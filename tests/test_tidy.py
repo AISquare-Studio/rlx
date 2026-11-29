@@ -663,6 +663,173 @@ def test_a_session_taken_up_after_the_plan_keeps_its_worktree(
     assert tree.is_dir() and tree.resolve() in _listed(repo)
 
 
+# --- round 2 (review #4577): what git status is told not to see, and refs a tree keeps alone ---
+
+
+def _hiding_fsmonitor(tree: Path, where: Path) -> Path:
+    """A file-system monitor hook for ``tree`` that says nothing ever changed, counting each run
+    in the file it returns: git's status then shows no edit at all."""
+    runs = where / "fsmonitor-runs"
+    hook = where / "fsmonitor-hook"
+    hook.write_text(f"#!/bin/sh\necho ran >> '{runs}'\nprintf 'token\\0'\n", encoding="utf-8")
+    hook.chmod(0o755)
+    _git("config", "core.fsmonitor", str(hook), cwd=tree)
+    _git("update-index", "--fsmonitor", cwd=tree)
+    _git("status", "--porcelain", cwd=tree)  # the monitor's token is in the index now
+    return runs
+
+
+def _hide_an_edit(repo: Path, tree: Path, how: str, tmp_path: Path) -> None:
+    """Edit ``tree``'s tracked ``tracked.txt`` (or not, for the forms that hide nothing) where
+    ``git status`` is told not to look, and show that a plain status sees nothing."""
+    target = tree / "tracked.txt"
+    if how.startswith("an assume-unchanged"):
+        _git("update-index", "--assume-unchanged", "tracked.txt", cwd=tree)
+    elif how.startswith("a skip-worktree"):
+        _git("update-index", "--skip-worktree", "tracked.txt", cwd=tree)
+    elif how == "core.ignoreStat's marks":
+        _git("config", "core.ignoreStat", "true", cwd=repo)
+        aged(target, HOUR)
+        _git("add", "tracked.txt", cwd=tree)  # rewritten with the setting on: marked
+        assert _git("ls-files", "-v", "tracked.txt", cwd=tree).startswith("h ")
+    elif how == "a file-system monitor that says nothing changed":
+        _hiding_fsmonitor(tree, tmp_path)
+    if how == "a skip-worktree path with nothing there":
+        target.unlink()  # a sparse checkout's: nothing on disk to lose
+    elif not how.endswith("no edit"):
+        target.write_text("an edit status cannot see\n", encoding="utf-8")
+    assert _git("status", "--porcelain", cwd=tree) == "", how
+
+
+@pytest.mark.parametrize(
+    ("how", "why"),
+    [
+        ("an assume-unchanged edit", fleet_service.UNSEEN_EDITS),
+        ("a skip-worktree edit", fleet_service.UNSEEN_EDITS),
+        ("core.ignoreStat's marks", fleet_service.UNSEEN_EDITS),
+        ("a file-system monitor that says nothing changed", "uncommitted changes"),
+        ("an assume-unchanged mark, no edit", None),
+        ("a skip-worktree path with nothing there", None),
+    ],
+)
+def test_a_tracked_edit_git_status_is_told_not_to_see_keeps_a_session_worktree(
+    tmp_path: Path, repo: Path, project: ProjectInfo, how: str, why: str | None
+) -> None:
+    """Review #4577, MAJOR 1: an edit hidden from ``git status`` (and so from ``git worktree
+    remove``'s own check) read clean, and went with the tree. Reap's rule now looks past an
+    assume-unchanged mark by a forced refresh in the tree, keeps a tree with a skip-worktree
+    file on disk, and turns any file-system monitor off, so the edit it hid shows as a change.
+    A mark that hides no edit, and a sparse path with nothing there, keep nothing."""
+    _commit(repo, "tracked.txt")
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    _hide_an_edit(repo, tree, how, tmp_path)
+    aged(session, 3 * HOUR)
+    runs = tmp_path / "fsmonitor-runs"
+    ran_before = runs.read_text(encoding="utf-8") if runs.exists() else ""
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    if why is None:
+        assert rules(made) == {tree: tidy.SESSION_CHECKOUT} and not tree.exists()
+        return
+    assert made.items == [] and _kept_why(made, tree) == why
+    assert (tree / "tracked.txt").read_text(encoding="utf-8") == "an edit status cannot see\n"
+    assert tree.resolve() in _listed(repo)
+    # The monitor is never asked, nor its hook run, by anything tidy or reap does.
+    assert (runs.read_text(encoding="utf-8") if runs.exists() else "") == ran_before
+
+
+@pytest.mark.parametrize(
+    "how", ["an assume-unchanged edit", "a skip-worktree edit", "core.ignoreStat's marks"]
+)
+def test_reap_keeps_an_ended_agents_tree_with_an_edit_status_is_told_not_to_see(
+    tmp_path: Path, tmux: object, claude_on_path: Path, project: ProjectInfo, how: str
+) -> None:
+    """The same rule in reap itself: ``fleet._why_kept`` is reap's, and reap deleted the edit."""
+    _commit(project.root, "tracked.txt")
+    agent = _ended_coder(project, "coder-hidden")
+    _hide_an_edit(project.root, agent.cwd, how, tmp_path)
+
+    report = fleet_service.reap(project)
+
+    assert agent.cwd not in report.worktrees_removed
+    assert (agent.cwd, fleet_service.UNSEEN_EDITS) in report.worktrees_kept
+    assert (agent.cwd / "tracked.txt").read_text(encoding="utf-8") == "an edit status cannot see\n"
+
+
+@pytest.mark.parametrize("ref", ["refs/worktree/keep", "refs/bisect/bad", "refs/rewritten/onto"])
+def test_a_worktree_whose_own_ref_alone_reaches_a_commit_is_kept(
+    tmp_path: Path, repo: Path, project: ProjectInfo, ref: str
+) -> None:
+    """Review #4577, MINOR 4: a worktree's own refs go with it. One that points at a commit no
+    shared ref or remote reaches keeps the tree, though its HEAD is back on the default branch;
+    one at a commit a branch holds keeps nothing."""
+    ended, control = session_dir(), session_dir()
+    tree = _scratch_worktree(repo, ended / "scratchpad" / "wt")
+    _commit(tree, "only-here.txt")
+    _git("update-ref", ref, "HEAD", cwd=tree)
+    _git("checkout", "-q", "--detach", "main", cwd=tree)
+    shared = _scratch_worktree(repo, control / "scratchpad" / "wt")
+    _git("update-ref", ref, "main", cwd=shared)
+    for session in (ended, control):
+        aged(session, 3 * HOUR)
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    assert rules(made) == {shared: tidy.SESSION_CHECKOUT} and not shared.exists()
+    assert _kept_why(made, tree) == fleet_service.OWN_REF.format(ref=ref)
+    assert tree.resolve() in _listed(repo)
+    assert _git("rev-parse", "--verify", "--quiet", ref, cwd=tree)
+
+
+def test_reap_keeps_an_ended_agents_tree_whose_own_ref_alone_reaches_a_commit(
+    tmux: object, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    agent = _ended_coder(project, "coder-bisecting")
+    alone = _git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "on no branch", cwd=agent.cwd)
+    _git("update-ref", "refs/bisect/bad", alone, cwd=agent.cwd)
+
+    report = fleet_service.reap(project)
+
+    assert agent.cwd not in report.worktrees_removed
+    assert (agent.cwd, fleet_service.OWN_REF.format(ref="refs/bisect/bad")) in (
+        report.worktrees_kept
+    )
+
+
+def test_removing_a_worktree_leaves_every_other_worktrees_entry_in_its_main(
+    tmp_path: Path, repo: Path, project: ProjectInfo
+) -> None:
+    """Review #4577, MINOR 3: no ``git worktree prune``. The main may be any repository on the
+    machine, and another worktree of it whose folder is away (an unplugged disk's) keeps its
+    entry, its HEAD and its reflog: only the tree tidy removes loses its own."""
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    away = _scratch_worktree(repo, tmp_path / "on-an-unplugged-disk")
+    away_entry = _own_git_dir(away)
+    shutil.rmtree(away)
+    assert "prunable" in _git("worktree", "list", "--porcelain", cwd=repo)
+    aged(session, 3 * HOUR)
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    assert not tree.exists() and tree.resolve() not in _listed(repo)
+    assert away.resolve() in _listed(repo) and (away_entry / "HEAD").is_file()
+
+
+def test_tidys_help_says_a_removed_worktree_takes_its_ignored_files() -> None:
+    """Review #4577, MINOR 5: reap's rule lets git-ignored files go with a tree; said."""
+    shown = CliRunner().invoke(app, ["tidy", "--help"], env={"COLUMNS": "200"})
+    assert shown.exit_code == 0, shown.output
+    said = " ".join(shown.output.split())
+    assert "A worktree that goes takes its git-ignored files with it" in said, said
+    assert "a clone is never deleted" in said
+
+
 def test_a_worktree_whose_main_repository_is_gone_is_kept(tmp_path: Path) -> None:
     """Only ``git worktree remove`` in its main removes a worktree: with the main gone there is
     nothing to ask, so it stays, said so, and tidy deletes none of it itself."""
@@ -764,6 +931,8 @@ def test_a_worktree_git_refuses_after_the_plan_is_kept_in_gits_words(
     [(item, why)] = report.not_freed
     assert item.path == tree and why.startswith("git worktree remove refused: ")
     assert "locked" in why, why
+    # Its build output went before git refused: said, not lost from the report (review NIT).
+    assert why.endswith("; its build output went first: target") and not (tree / "target").exists()
     assert every_path(tree) == before and tree.resolve() in _listed(repo)
 
 

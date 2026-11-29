@@ -34,11 +34,13 @@ repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own
    tracking nothing in a checkout around them. Each LINKED worktree in it (hub #4443,
    :func:`_linked_worktree`) that reap's rule finds nothing only in (``fleet._why_kept``: no
    tracked change, no untracked file but ``CACHEDIR.TAG`` output, its HEAD on the main
-   repository's default branch or a remote one) goes whole, through ``git worktree remove``
-   in its main repository, then ``git worktree prune`` (:func:`_free_linked`); one git refuses
-   stays, with git's words. Every other repository in it is KEPT and listed with its size,
-   with why: a standalone one always (:data:`NEVER_A_REPOSITORY`), a worktree for reap's
-   reason or its main's (:data:`MAIN_GONE`, :data:`NOT_A_WORKTREE`, :data:`WORKTREE_LOCKED`).
+   repository's default branch or a remote one; no tracked edit ``status`` is told not to see;
+   no ref of its own alone reaching a commit) goes whole, ignored files and all, through ``git
+   worktree remove`` in its main repository, which removes its entry there and no other's
+   (:func:`_free_linked`); one git refuses stays, with git's words. Every other repository in
+   it is KEPT and listed with its size, with why: a standalone one always
+   (:data:`NEVER_A_REPOSITORY`), a worktree for reap's reason or its main's (:data:`MAIN_GONE`,
+   :data:`NOT_A_WORKTREE`, :data:`WORKTREE_LOCKED`).
    The whole directory goes only once it ended :data:`EVIDENCE_TTL` ago and holds no
    repository at all. The per-agent ``TMPDIR`` is rule 5's.
 3. **Idle live coders' build output**: a live coder whose board session has waited
@@ -981,8 +983,11 @@ def _free_linked(tree: Path, linked: _Linked, roots: Roots) -> Callable[[], str 
     its main (its ``.git`` file read again), still in rlx's roots and no link, and reap's rule
     asked again; then the untracked caches the plan listed in it (reap's own
     ``fleet._remove_untracked_caches``, which ``git worktree remove`` would refuse), reap's rule
-    once more, and ``git worktree remove`` in the main, never forced, then ``git worktree
-    prune``. A refusal is said in git's words; nothing here deletes the tree itself."""
+    once more, and ``git worktree remove`` in the main, never forced. That removes this tree's
+    entry in the main, and no other's:
+    no ``git worktree prune``, which would drop every other worktree's entry whose folder is
+    away, in a main that may be any repository (review of #76, MINOR 3). A refusal is said in
+    git's words, with the caches that went before it (NIT); nothing here deletes the tree."""
     main = linked.main
 
     def run() -> str | None:
@@ -993,17 +998,26 @@ def _free_linked(tree: Path, linked: _Linked, roots: Roots) -> Callable[[], str 
         why = _why_linked_kept(main, tree)
         if why is not None:
             return why
-        fleet_service._remove_untracked_caches(tree, linked.caches, roots.allows)
+        freed = fleet_service._remove_untracked_caches(tree, linked.caches, roots.allows)
         why = _why_linked_kept(main, tree)
         if why is not None:
-            return why
+            return why + _caches_said(tree, freed)
         removal = _git(main, "worktree", "remove", str(tree))
-        if removal.returncode != 0:
-            return f"git worktree remove refused: {removal.stderr.strip() or 'no reason'}"
-        _git(main, "worktree", "prune")
-        return None
+        if removal.returncode == 0:
+            return None
+        refused = removal.stderr.strip() or "no reason"
+        return f"git worktree remove refused: {refused}{_caches_said(tree, freed)}"
 
     return run
+
+
+def _caches_said(tree: Path, freed: list[Path]) -> str:
+    """The untracked build output that went from a tree that then stayed, said after why it
+    stayed: freed, though not the item the plan listed (review of #76, NIT)."""
+    if not freed:
+        return ""
+    names = ", ".join(sorted(os.path.relpath(path, tree) for path in freed))
+    return f"; its build output went first: {names}"
 
 
 def _session_checkouts(

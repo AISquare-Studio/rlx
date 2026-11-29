@@ -3209,6 +3209,83 @@ REAP_FREES_CACHES = sys.platform != "win32"
 #3647): reap judges a tree there as 0.10.1 did, and an untracked cache keeps it."""
 
 
+UNSEEN_EDITS = (
+    "some of its tracked files are ones git is told not to look at (skip-worktree, or an "
+    "assume-unchanged mark it could not look past), so a change in them would not show: kept"
+)
+"""Why a tree is kept whose tracked edits ``git status`` may not see (review of #76, MAJOR 1)."""
+OWN_REF = "{ref}, a ref of this worktree's own, holds commits no shared ref or remote has: kept"
+"""Why a tree is kept whose own refs reach a commit nothing else does (review of #76, MINOR 4):
+they go with the tree."""
+_WORKTREE_REFS = ("refs/worktree", "refs/bisect", "refs/rewritten")
+"""The refs each worktree keeps for itself (``git worktree``'s REFS section): they go with it."""
+
+
+def _marked_entries(tree: Path) -> tuple[bool, bool] | str:
+    """Whether ``tree``'s index marks any tracked file assume-unchanged (``git ls-files -v``
+    tags it in lower case), and any skip-worktree (``S``, ``s``) with something on disk at its
+    path; or why git would not say. A skip-worktree path with nothing there hides nothing: a
+    sparse checkout's."""
+    listed = _git(tree, "ls-files", "-v", "-z")
+    if listed.returncode != 0:
+        return f"git ls-files failed there ({listed.stderr.strip() or listed.returncode})"
+    assumed = skipped = False
+    for entry in listed.stdout.split("\0"):
+        if len(entry) < 3:
+            continue
+        tag, name = entry[0], entry[2:]
+        if tag in "Ss":
+            skipped = skipped or os.path.lexists(tree / name)
+        elif tag.islower():
+            assumed = True
+    return assumed, skipped
+
+
+def _hidden_tracked(tree: Path) -> str | None:
+    """Why a tracked change in ``tree`` may be one ``git status`` cannot see, or ``None``
+    (review of #76, MAJOR 1: such an edit read clean, and ``git worktree remove``, whose own
+    check is a status, deleted it). Asked once the status has shown no change.
+
+    An assume-unchanged mark (``git update-index --assume-unchanged``, or ``core.ignoreStat``,
+    which marks each entry git writes) is looked past by a forced refresh in the tree, ``git
+    update-index --really-refresh`` with ``core.ignoreStat`` off: it compares every tracked file
+    whatever its mark, and fails when one differs ("needs update"). Run only for a tree with a
+    mark or that setting, as it may write the tree's index; any failure (an edit, the index
+    locked) keeps the tree. A skip-worktree file on disk, which no refresh compares, keeps it
+    too. A file-system monitor hides nothing: the git seam turns it off for every command
+    (``core.workspace.GIT_OWN``), and runs no hook program it names."""
+    marked = _marked_entries(tree)
+    if isinstance(marked, str):
+        return marked
+    assumed, skipped = marked
+    if skipped:
+        return UNSEEN_EDITS
+    ignores_stat = _git(tree, "config", "--bool", "--get", "core.ignoreStat")
+    if not assumed and ignores_stat.stdout.strip() != "true":
+        return None
+    refreshed = _git(tree, "-c", "core.ignoreStat=false", "update-index", "--really-refresh")
+    return UNSEEN_EDITS if refreshed.returncode != 0 else None
+
+
+def _own_refs_alone(tree: Path) -> str | None:
+    """Why ``tree`` is kept for a ref of its own (``refs/worktree/*``, ``refs/bisect/*``,
+    ``refs/rewritten/*``, as ``git for-each-ref`` in the tree lists them) that points at a
+    commit no shared ref (a branch, a tag, a remote's, any ref every worktree sees) reaches:
+    those refs go with the tree (review of #76, MINOR 4). ``None`` when there is none. A ref git
+    cannot say this of (one at no commit) keeps the tree."""
+    listed = _git(tree, "for-each-ref", "--format=%(refname)", *_WORKTREE_REFS)
+    if listed.returncode != 0:
+        return f"git for-each-ref failed there ({listed.stderr.strip() or listed.returncode})"
+    own = tuple(f"{prefix}/" for prefix in _WORKTREE_REFS)
+    for ref in listed.stdout.splitlines():
+        reaching = _git(tree, "for-each-ref", "--format=%(refname)", "--contains", ref)
+        if reaching.returncode != 0 or all(
+            other.startswith(own) for other in reaching.stdout.splitlines()
+        ):
+            return OWN_REF.format(ref=ref)
+    return None
+
+
 def _untracked_caches(tree: Path) -> tuple[str | None, list[Path], bool]:
     """``tree``'s status read once: why git could not say (else ``None``), the untracked
     entries whose every file lies inside a ``CACHEDIR.TAG`` directory (``core.cachedir``:
@@ -3285,7 +3362,10 @@ def _why_kept(root: Path, tree: Path, default: str) -> str | None:
     An untracked directory holding nothing but ``CACHEDIR.TAG`` output (a ``target/`` on a
     branch with no ``.gitignore`` for it) is no work: it does not keep the tree, and
     :func:`_reap_tree` deletes it before the tree goes (the owner's disk tidy, #58). Anything
-    else changed or untracked does."""
+    else changed or untracked does, an edit ``status`` is told not to see too
+    (:func:`_hidden_tracked`), and so does a ref of the tree's own that alone reaches a commit
+    (:func:`_own_refs_alone`). Ignored files are no work: they go with the tree. Its HEAD's
+    reflog is not asked of, as ever."""
     if os.path.islink(tree):
         return LINKED_TREE
     failed, _caches, other = _untracked_caches(tree)
@@ -3293,6 +3373,9 @@ def _why_kept(root: Path, tree: Path, default: str) -> str | None:
         return failed
     if other:
         return "uncommitted changes"
+    hidden = _hidden_tracked(tree)
+    if hidden is not None:
+        return hidden
     if cachedir.holds_repository(tree, below_only=True):
         # Ignored by git, or a submodule's: its commits are judged by nothing here (#58, C-a).
         return NESTED_REPOSITORY
@@ -3301,7 +3384,7 @@ def _why_kept(root: Path, tree: Path, default: str) -> str | None:
         return "no commit to check"
     if not _pushed(root, head.stdout.strip(), default):
         return "commits on no remote branch yet — push them, then reap again"
-    return None
+    return _own_refs_alone(tree)
 
 
 def _remove_finished_worktrees(
