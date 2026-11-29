@@ -14,8 +14,10 @@ The guard: every call in ``services/**`` and ``core/**`` that spells a command s
 - ``agent``: text for an agent, which acts on the command wherever it is shown;
 - ``data``: a command returned or run as data (argv, a hook's command line), not shown as advice;
 - ``doctor-fix``: the doctor's ``fix``, the shell's; asq's Doctor says ``ui_way`` instead;
-- ``cli``: what only the shell runs, proven by the call graph: nothing asq runs reaches it;
-- ``phone``: the Remote page's own text, a web UI of its own (R13 design, B.6).
+- ``cli``: what only the shell runs, proven by the call graph: nothing asq runs reaches it.
+
+The Remote page's own text was a ``phone`` kind (R13 design, B.6) until #75: the phone is a
+person's page too, and names no command (manager #4320 and reviewer #4442 on #71).
 """
 
 from __future__ import annotations
@@ -335,9 +337,6 @@ ALLOWED: dict[str, str] = {
     "services/remote_server.py::_remote_serve_off": (
         "cli: the auto-off's failure, said by `remote serve` at its shell"
     ),
-    "services/remote_server.py::_remote_turn_pinned": (
-        "phone: a 404 the Remote page shows; the phone page is its own web UI (R13 design, B.6)"
-    ),
     "services/remote_server.py::_remote_uv_tool_hint": (
         "data: the install line remote_install_hint returns; its callers wrap it"
     ),
@@ -345,9 +344,6 @@ ALLOWED: dict[str, str] = {
     "services/remote_server.py::remote_install_hint": (
         "data: returns the install line; its callers wrap it"
     ),
-    "services/remote_server.py::revoke_later": "phone: a 503 the Remote page shows (B.6)",
-    "services/remote_server.py::revoke_unsaved": "phone: a 503 the Remote page shows (B.6)",
-    "services/remote_server.py::too_many_devices": "phone: a 409 the Remote page shows (B.6)",
     "services/store_broker.py::<module>": (
         "agent: what each command a sandboxed agent's broker runs does, as the agent is told"
     ),
@@ -469,7 +465,9 @@ def test_every_allowed_place_still_spells_a_command() -> None:
 
 
 def test_every_allowance_names_its_kind() -> None:
-    kinds = ("agent:", "data:", "doctor-fix:", "cli:", "phone:")
+    """No ``phone:`` kind since #75: the phone page is a person's page, which names no command
+    (R13), and its last four sentences say where in rlx instead (reviewer #4442 on #71)."""
+    kinds = ("agent:", "data:", "doctor-fix:", "cli:")
     assert [w for w, why in ALLOWED.items() if not why.startswith(kinds)] == []
 
 

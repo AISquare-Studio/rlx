@@ -701,7 +701,7 @@ def _resolve_in(
     if agent is not None and account.agent != agent:
         raise WrongAgent(
             account=account,
-            message=f"{core.label(account)} (slot {account.slot}) is a "
+            message=f"{_named(account)} (slot {account.slot}) is a "
             f"{core.agent_label(account.agent)} account, and this launch runs "
             f"{core.agent_label(agent)} — name a {core.agent_label(agent)} account"
             + prog.shell_advice(f" (see: {prog.word()} accounts)"),
@@ -956,7 +956,36 @@ def _role_binding_ref(role: str | None) -> tuple[str | None, str | None]:
     try:
         return settings_service.role_account_bindings().get(role), None
     except Exception as exc:  # a broken config.toml costs the binding, never the launch
-        return None, f"role bindings unreadable ({type(exc).__name__}: {exc})"
+        unread = "presets" if prog.in_app() else "role bindings"
+        return None, f"{unread} unreadable ({type(exc).__name__}: {exc})"
+
+
+def _bound_to(role: str | None) -> str:
+    """The role binding ``role``'s rung of :func:`choose` reads, as its notes and its refusal
+    name it: ``role binding for 'coder'`` at a shell, where ``team bind`` makes one; where
+    asq shows them, ``coder's preset``, as its Spawn dialog, its account picker and App
+    settings' *Presets* call it (the 0.10.2 UX audit's Q15; reviewer #4442 on #71)."""
+    return f"{role}'s preset" if prog.in_app() else f"the role binding for {role!r}"
+
+
+def _rung(role: str | None) -> str:
+    """Why a note's account was on the ladder at all, after its name: ``bound to coder`` at a
+    shell, ``coder's preset`` in asq (:func:`_bound_to`)."""
+    return f"{role}'s preset" if prog.in_app() else f"bound to {role}"
+
+
+def _named(account: ClaudeAccount) -> str:
+    """``account`` in a note of :func:`choose`'s: by :func:`core.label` at a shell, as a launch
+    line and an agent's own commands name it; where asq shows the note (a spawn's toast, the
+    Spawn dialog), by :func:`display_name`, its email, as the dialog's Account field names it
+    (Q1). The identity is read only for a note, a rung skipped: never on a launch's way."""
+    if not prog.in_app():
+        return core.label(account)
+    try:
+        identity = core.identity(account)
+    except Exception:  # an unreadable login costs the email, never the note
+        identity = None
+    return display_name(account, identity)
 
 
 def choose(
@@ -1056,9 +1085,7 @@ def choose(
             )
         except NoSuchAccount as exc:
             if registry_note is None or isinstance(exc, WrongAgent):
-                raise NoSuchAccount(
-                    f"the role binding for {role!r} names account {bound!r}: {exc}"
-                ) from exc
+                raise NoSuchAccount(f"{_bound_to(role)} names account {bound!r}: {exc}") from exc
             # The fallback list carries no aliases, so an alias binding cannot be
             # checked while the registry is unreadable: that costs this rung and
             # leaves a note — never the launch, which is the bar
@@ -1066,17 +1093,15 @@ def choose(
             # #205, second round).
             account = None
             notes.append(
-                f"the role binding for {role!r} names account {bound!r}, which cannot be "
+                f"{_bound_to(role)} names account {bound!r}, which cannot be "
                 f"resolved while the {registry_note} — skipped"
             )
         if account is None:
             pass
         elif account.disabled:
-            notes.append(f"{core.label(account)} (bound to {role}) is disabled — skipped")
+            notes.append(f"{_named(account)} ({_rung(role)}) is disabled — skipped")
         elif account.slot in skip:
-            notes.append(
-                f"{core.label(account)} (bound to {role}) is the account being left — skipped"
-            )
+            notes.append(f"{_named(account)} ({_rung(role)}) is the account being left — skipped")
         else:
             return AccountChoice(account, "role binding", notes)
     if registry_note is not None:
@@ -1093,10 +1118,10 @@ def choose(
                     + prog.shell_advice(f" — see: {prog.word()} accounts default --project")
                 )
             if preferred.disabled:
-                notes.append(f"{core.label(preferred)} (project default) is disabled — skipped")
+                notes.append(f"{_named(preferred)} (project default) is disabled — skipped")
             elif preferred.slot in skip:
                 notes.append(
-                    f"{core.label(preferred)} (project default) is the account being left — skipped"
+                    f"{_named(preferred)} (project default) is the account being left — skipped"
                 )
             else:
                 return AccountChoice(preferred, "project default", notes)
@@ -1231,7 +1256,7 @@ def preferred_account(
         if account.slot in skip:
             if notes is not None:
                 notes.append(
-                    f"{core.label(account)} (preferred, rank {account.position}) is the "
+                    f"{_named(account)} (preferred, rank {account.position}) is the "
                     "account being left — skipped"
                 )
             continue

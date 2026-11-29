@@ -3281,17 +3281,11 @@ async function refusalSentences() {
 }
 
 /* The machine's 503 sentence for a revoke it holds on the running Remote but could not save
- * (remote.json would not write), as remote_server.REVOKE_UNSAVED words it for `id`. */
+ * (remote.json would not write), for `id`: ASQ_UNSAVED_REVOKE, remote_server.revoke_unsaved()
+ * as tests/test_remote_page.py sends it, its {device} the id; a stand-in when none is sent. */
 function unsavedRevoke(id) {
-  return {
-    status: 503,
-    json: {
-      error: "remote_state_unwritable",
-      message: "revoked on the running Remote, but the machine's ~/.aisquare/remote.json would not write (a full disk, or a home " +
-        "it may not write): once it can, run  aisquare remote revoke " + id + "  on the machine, as until it is saved a change " +
-        "to that file from a shell, or a Remote turned on again, would take the device back",
-    },
-  };
+  const said = process.env.ASQ_UNSAVED_REVOKE || "revoked on the running Remote, but not saved: {device}";
+  return { status: 503, json: { error: "remote_state_unwritable", message: said.replace("{device}", id) } };
 }
 
 /* 503s whose reason the machine gives: Revoke of another device that held but was not saved,

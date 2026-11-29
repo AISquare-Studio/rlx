@@ -1208,7 +1208,7 @@ def test_the_label_follows_the_role_and_says_which_rung_picked(git_project: Proj
     ) -> accounts_service.LaunchDefault:
         asked.append((project.id, role))
         if role == "reviewer":
-            raise accounts_service.NoSuchAccount("the role binding for 'reviewer' names 9")
+            raise accounts_service.NoSuchAccount("reviewer's preset names account '9'")
         if role == "tester":
             choice = accounts_service.AccountChoice(_account(2), "role binding")
         else:
@@ -1228,7 +1228,7 @@ def test_the_label_follows_the_role_and_says_which_rung_picked(git_project: Proj
     assert seen[1] == ("(default: tester's preset · account 2)", None)
     assert seen[2] == (
         "(default)",
-        "with no account the spawn is refused: the role binding for 'reviewer' names 9",
+        "with no account the spawn is refused: reviewer's preset names account '9'",
     )
     assert seen[3][0] == "(default: rank 1 · work)"
     assert [role for _, role in asked] == ["coder", "tester", "reviewer", "coder"]
@@ -3386,6 +3386,168 @@ def test_the_bind_sweep_reads_what_a_person_sees_and_skips_ids_css_and_compared_
     )
     caught = sorted(line for line, text in _shown_literals(source) if BIND_WORDS.search(text))
     assert caught == [1, 2, 3, 4], "each shown one; never an id, CSS or a compared value"
+
+
+# --- what the account ladder says, which the app shows (#75) -----------------------------------
+
+
+def _ladder_says(
+    project: ProjectInfo,
+    role: str,
+    *,
+    in_app: bool,
+    exclude: Sequence[int] = (),
+    agent: str = accounts_core.AGENT,
+) -> list[str]:
+    """``choose``'s notes for ``role``, or its refusal alone, as asq shows them (``in_app``:
+    the app is up in this process, ``core.program.enter_app``) or as a shell prints them."""
+    from aisquare.core import program
+
+    if in_app:
+        program.enter_app()
+    try:
+        return accounts_service.choose(
+            role=role, project=project, exclude=exclude, agent=agent
+        ).notes
+    except accounts_service.NoSuchAccount as exc:
+        return [str(exc)]
+    finally:
+        program.leave_app()
+
+
+def _two_signed_in() -> None:
+    """Slots 2 and 3, signed in as slot2@ and slot3@example.com, by order alone (no usage read)."""
+    from aisquare.core.config import AccountsSettings
+    from tests.test_claude_accounts import _sign_in
+
+    config = load_config()
+    config.accounts = AccountsSettings(pick="default")
+    save_config(config)
+    for _ in range(2):
+        made = accounts_core.create_account()
+        _sign_in(made, f"slot{made.slot}@example.com")
+
+
+def test_a_skipped_preset_account_is_the_roles_preset_by_email_in_the_app_and_bound_at_a_shell(
+    git_project: ProjectInfo, fake_home: Path
+) -> None:
+    """Reviewer #4442 on #71: the notes of the ladder's preset rung reach a spawn's toast, and
+    said "account 2 (bound to coder) is disabled — skipped" there, in the CLI's word and by
+    its built-in name. The app shows them as its Spawn dialog names the rung and the account:
+    the role's preset, by email (Q15, Q1). The rungs beside it name the account by email too.
+    A shell's are byte for byte what they were (tests/test_account_defaults.py)."""
+    _two_signed_in()
+    settings_service.bind_role("coder", account="2")
+    accounts_service.set_disabled("2", True)
+    disabled = _ladder_says(git_project, "coder", in_app=True)
+    assert disabled == ["slot2@example.com (coder's preset) is disabled — skipped"]
+    assert _ladder_says(git_project, "coder", in_app=False) == [
+        "account 2 (bound to coder) is disabled — skipped"
+    ]
+    accounts_service.set_disabled("2", False)
+    left = _ladder_says(git_project, "coder", in_app=True, exclude=[2])
+    assert left[0] == "slot2@example.com (coder's preset) is the account being left — skipped"
+    assert "slot2@example.com (preferred, rank 2) is the account being left — skipped" in left
+    accounts_service.set_default("2", project=git_project)
+    accounts_service.set_disabled("2", True)
+    defaulted = _ladder_says(git_project, "tester", in_app=True)
+    assert defaulted == ["slot2@example.com (project default) is disabled — skipped"]
+    assert _ladder_says(git_project, "tester", in_app=False) == [
+        "account 2 (project default) is disabled — skipped"
+    ]
+    said = [*disabled, *left, *defaulted]
+    assert not [note for note in said if BIND_WORDS.search(note) or "account 2" in note], said
+
+
+def test_a_preset_naming_no_account_refuses_as_the_roles_preset_in_the_app(
+    git_project: ProjectInfo, fake_home: Path
+) -> None:
+    """The refusal the Spawn dialog says under Account, "the role binding for 'coder' names
+    account '9'", is the role's preset's in the app; a shell's launch says it as it did."""
+    settings_service.bind_role("coder", account="9")
+    [in_app] = _ladder_says(git_project, "coder", in_app=True)
+    assert in_app.startswith("coder's preset names account '9': "), in_app
+    assert not BIND_WORDS.search(in_app), in_app
+    [at_a_shell] = _ladder_says(git_project, "coder", in_app=False)
+    assert at_a_shell.startswith("the role binding for 'coder' names account '9': "), at_a_shell
+
+
+def test_a_preset_naming_another_agents_account_names_it_by_email_in_the_app(
+    git_project: ProjectInfo, fake_home: Path
+) -> None:
+    """The refusal's own reason, an account of another agent ("account 2 (slot 2) is a Claude
+    Code account, and this launch runs Codex"), names that account as the dialog does."""
+    _two_signed_in()
+    settings_service.bind_role("coder", account="2")
+    [in_app] = _ladder_says(git_project, "coder", in_app=True, agent="codex")
+    assert in_app.startswith(
+        "coder's preset names account '2': slot2@example.com (slot 2) is a Claude Code account"
+    ), in_app
+    [at_a_shell] = _ladder_says(git_project, "coder", in_app=False, agent="codex")
+    assert at_a_shell.startswith(
+        "the role binding for 'coder' names account '2': account 2 (slot 2) is a Claude Code"
+    ), at_a_shell
+
+
+def test_presets_that_cannot_be_read_are_presets_in_the_app(
+    git_project: ProjectInfo, fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config.toml the ladder cannot read costs the preset rung and leaves a note, which the
+    app's toast says in its own word; a shell's stays "role bindings unreadable"."""
+
+    def unreadable() -> dict[str, str]:
+        raise ValueError("bad toml")
+
+    monkeypatch.setattr(settings_service, "role_account_bindings", unreadable)
+    assert _ladder_says(git_project, "coder", in_app=True)[0] == (
+        "presets unreadable (ValueError: bad toml)"
+    )
+    assert _ladder_says(git_project, "coder", in_app=False)[0] == (
+        "role bindings unreadable (ValueError: bad toml)"
+    )
+
+
+def test_a_preset_the_unreadable_registry_cannot_resolve_is_skipped_as_the_roles_preset(
+    git_project: ProjectInfo, fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An alias preset cannot be checked while the registry is unreadable: the rung is skipped
+    with a note, which names the role's preset in the app."""
+    settings_service.bind_role("coder", account="work")
+    monkeypatch.setattr(
+        accounts_service,
+        "_read_registry",
+        lambda project=None, *, agent=accounts_core.AGENT: ([], "registry is unreadable", None),
+    )
+    assert _ladder_says(git_project, "coder", in_app=True)[0] == (
+        "coder's preset names account 'work', which cannot be resolved while the registry is "
+        "unreadable — skipped"
+    )
+    assert _ladder_says(git_project, "coder", in_app=False)[0].startswith(
+        "the role binding for 'coder' names account 'work', which cannot be resolved"
+    )
+
+
+def test_the_spawn_dialog_says_a_presets_refusal_in_the_apps_words_by_the_real_ladder(
+    git_project: ProjectInfo, fake_home: Path
+) -> None:
+    """What the dialog shows under Account, from the ladder itself with the app up in this
+    process (the bare host here is not asq, which enters the app at its first event)."""
+    from aisquare.core import program
+
+    settings_service.bind_role("coder", account="9")
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> str | None:
+        return note(dialog, "#spawn-account-note")
+
+    program.enter_app()
+    try:
+        said = drive(git_project, scenario)
+    finally:
+        program.leave_app()
+    assert said is not None and said.startswith(
+        "with no account the spawn is refused: coder's preset names account '9': "
+    ), said
+    assert not BIND_WORDS.search(said), said
 
 
 @pytest.mark.needs_captain
