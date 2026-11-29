@@ -639,6 +639,28 @@ listing, 5.5 and 7.7): `crate::connectors`, and the gate in `crate::runner::conn
   `connector` topic: `connector.added {account, id}`, `connector.removed {account, id}`,
   and `connector.changed {account, id, status, previous_status}` once for each real
   change.
+- **The listing** (task #49). Each account's latest listing with no model turn
+  (`refresh`'s `mcp_status`, below) is kept in its entry apart from its connectors, which
+  every read replaces, a run's init too: it holds the read-only hints the tool-call gate
+  takes for a tool when a run's own init carries none (hub #2718, ruled in #4436). It is
+  rlxd's own, in `connectors.json`, and never on the wire. Its staleness rule: a server's
+  entries hold until that server is listed again.
+  - The account's next listing replaces the last whole: a tool it lacks has none, and
+    nothing of an older one is kept.
+  - A later `system/init` of the account that lists servers but not that one, or lists
+    it `connected` with another set of tools, drops its entries until the next listing
+    (the server went, or changed). One that shows it `pending`, `needs-auth` or `failed`
+    lists none of its tools, and leaves them.
+  - A `connectors.call`'s own `mcp_status` of the account that shows it `connected` with
+    other tools or hints drops them too; it never adds any.
+  - Another sign-in (a new login mark) drops the account's whole listing, as it forgets
+    who the account was.
+  - The gate takes an entry only while the run's own init lists that server, from the
+    same source, with exactly its tools. It reads the listings from memory, refreshed as
+    the cache is written, so it never waits on the cache's lock or its file.
+
+  There is no age bound: an entry holds as long as its server's tools are unchanged, and
+  the background lists each account again daily.
 - **`connectors.list {refresh?, allow_turn?, account?}`** gives the cache, to every
   role: `accounts`, each account's `{account, label, connectors, as_of, from, error}`
   (only `account`'s with one; a slot rlx doesn't know is `no_such_account`), and, at the
@@ -820,9 +842,26 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
   call is denied. A mount's `claude.ai ` connector is only a server whose init `source`
   is `claudeai`: a local, user, project or plugin server named exactly `claude.ai Slack`
   never passes as it.
-- **Read-only.** A tool is read-only only when its `system/init` entry says `annotations.readOnlyHint: true`; a hint that isn't there
-  (`null`) counts as a write, in one function, `read_only`, until the hub decides
-  otherwise (#2718).
+- **Read-only** (hub #2718, ruled in #4436). A tool's hint is taken in one function,
+  `hint_of`, which the kind rule reads (and the app-absent policy will):
+  - its run's own `system/init` entry's `annotations.readOnlyHint`, `true` or `false`,
+    when it carries one (`init`);
+  - else the latest listing with no model turn (`mcp_status`) of the account the run's
+    attempt ran on, never another's, for that exact tool of its one server (`listing`):
+    `true`, or `null` when it lists the tool with no `readOnly` (`mcp_status` gives that
+    for `readOnlyHint: false` and for no hint alike). The entry counts only while the
+    run's own init lists that server, from the same source, with exactly the listing's
+    tools; the listing's staleness rule is under Connectors. Listings are taken only by an
+    rlxd with `connectors.no_turn`; with it off (release, until the owner's probe) there
+    is none, and a listing another build kept is not taken;
+  - else none: `null`.
+
+  Anything but `true` is a write. A `connectors.call` run's own `mcp_status` is its
+  account's freshest listing, so it decides alone: a tool it lists with no hint is a
+  write, whatever an older listing said. Real Claude Code's init carries no annotations
+  (spike #5's e2), so its hints are the listing's. That an init and `mcp_status` list a
+  connected server's tools alike is an owner-run check; where they don't, the hint stays
+  `null`.
 - **Every other call goes to the app** as `run.tool_call {call_id, tool, input,
   input_sha256, deadline_ms}`, `input_sha256` being the SHA-256 of the input as RFC 8785
   canonical JSON. Only `run.decide {run_id, call_id, decision, reason, draft_id?, stop?}`
@@ -842,8 +881,10 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
   timeout in the run's settings is the deadline plus 10 s, so rlxd always answers first.
   A hook connection that ends before its call is decided (the hook killed, rlxd
   stopping) denies it `by: "rlxd"`, and a hook that can't reach rlxd denies.
-- **The ledger**, `run.json`'s `calls` and `run.get`'s, holds each call: `decided`, or
-  `executing` for an allow, written and fsynced before the hook gets its answer, and an
+- **The ledger**, `run.json`'s `calls` and `run.get`'s, holds each call, with the tool's
+  `read_only_hint` as the gate took it (absent: `null`) and where from, `hint_from`
+  (`init`, `listing`, or `none`; `app` is kept for app-supplied hints, which rlxd takes
+  none of yet): `decided`, or `executing` for an allow, written and fsynced before the hook gets its answer, and an
   allow whose entry can't be written is a deny `by: "rlxd"` instead (a pinned call stays
   used); `ok` or `error` from the call's `tool_result`; `unknown` when the run ends, or
   rlxd restarts, with it still executing (it may have sent). A call still waiting as its

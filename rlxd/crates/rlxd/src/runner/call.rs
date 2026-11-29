@@ -60,14 +60,15 @@
 //! does that a no-turn call never does (a model turn, a garbled reply), kills the process
 //! tree.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rlxd_proto::{
     CallState, ConnectorState, ConnectorStatus, ConnectorsCallData, ConnectorsCallParams,
-    DecidedBy, Decision, ErrorBody, FailReason, McpServer, Mount, PinnedCall, RouteBy, RunAccount,
-    RunDoneData, RunFailedData, RunId, RunKind, RunRef, RunStartParams, RunStartedData, RunState,
-    RunToolResultData, codes, run_types,
+    DecidedBy, Decision, ErrorBody, FailReason, HintFrom, McpServer, Mount, PinnedCall, RouteBy,
+    RunAccount, RunDoneData, RunFailedData, RunId, RunKind, RunRef, RunStartParams, RunStartedData,
+    RunState, RunToolResultData, codes, run_types,
 };
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncWriteExt, BufReader};
@@ -80,7 +81,7 @@ use super::{
     End, JobTag, Run, RunNote, Runner, account_env, argv, blocking, check_start, claude_from,
     ended_early, jcs, process, refusal, run_env, store, stream, tail, with_detail,
 };
-use crate::connectors::{Account, RanOn};
+use crate::connectors::{Account, Observed, RanOn};
 use crate::log::{info, warning};
 
 /// Who an identity read's run is recorded as started by.
@@ -453,7 +454,12 @@ impl Runner {
                  connectors' cache knows it",
                 pinned.tool
             );
-            self.deny_unsent(run, call, &reason);
+            // Only an init's annotations say `false` (`mcp_status` gives `true` or none).
+            let known = gate::Hint {
+                value: Some(false),
+                from: HintFrom::Init,
+            };
+            self.deny_unsent(run, call, &reason, Some(known));
             return denied_end(call);
         }
         let times = Times::get();
@@ -727,6 +733,23 @@ impl Runner {
                 return Driven::Ended(reason);
             }
         };
+        // The call's own mcp_status lists the account's servers again: a listing entry
+        // of the account it ran on that it shows otherwise no longer holds (task #49).
+        {
+            let sources: HashMap<String, String> = listed
+                .servers
+                .iter()
+                .filter_map(|server| Some((server.name.clone(), server.source.clone()?)))
+                .collect();
+            let tools: Vec<String> = listed.tools.iter().cloned().collect();
+            let seen = Observed {
+                servers: &servers,
+                sources: &sources,
+                tools: &tools,
+                hints: &listed.hints,
+            };
+            blocking(|| self.connectors.relisted(seen, ran_on));
+        }
         let refused = {
             let mut inner = run.inner();
             let mut tools: Vec<String> = listed.tools.iter().cloned().collect();
@@ -737,16 +760,18 @@ impl Runner {
                 .on_account(inner.account);
             self.emit(run, &mut inner, run_types::STARTED, &data);
             // rlxd's own rules, before anything is sent (the module's doc).
+            let hint = self.hint_for(&inner, &pinned.tool);
             gate::rlxd_rule(
                 &run.params,
                 inner.pinned_call_used,
                 &inner.listed,
                 &pinned.tool,
                 &pinned.input_sha256,
+                hint.value,
             )
         };
         if let Some(reason) = refused {
-            self.deny_unsent(run, call, &reason);
+            self.deny_unsent(run, call, &reason, None);
             return Driven::Denied;
         }
         // Nothing planted since Claude Code started: no rule or hook can skip the ask.
@@ -828,7 +853,7 @@ impl Runner {
                             // Unread, it is the one ask all the same, denied by rlxd: any
                             // after it is a second.
                             denied = true;
-                            self.deny_unsent(run, call, UNREADABLE);
+                            self.deny_unsent(run, call, UNREADABLE, None);
                             json!({"behavior": "deny", "message": UNREADABLE})
                         }
                     };
@@ -1016,16 +1041,18 @@ impl Runner {
 impl Runner {
     /// Denies the run's call `by: "rlxd"` for `reason` before it is sent: into the ledger
     /// (under [`RLXD_CALL_ID`]) and the stream (`run.tool_decided`).
-    fn deny_unsent(&self, run: &Run, call: &CallRun, reason: &str) {
+    fn deny_unsent(&self, run: &Run, call: &CallRun, reason: &str, known: Option<gate::Hint>) {
         let Some(pinned) = &run.params.pinned_call else {
             return;
         };
         let mut inner = run.inner();
+        let hint = known.unwrap_or_else(|| self.hint_for(&inner, &pinned.tool));
         let unsent = Call::new(
             RLXD_CALL_ID.to_owned(),
             pinned.tool.clone(),
             Value::Object(call.input.clone()),
-        );
+        )
+        .with_hint(hint);
         let taken = self.decide_now(
             run,
             &mut inner,
@@ -1055,7 +1082,8 @@ impl Runner {
         let known = inner.gate.contains_key(id) || inner.calls.iter().any(|c| c.call_id == id);
         if !known {
             let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
-            let second = Call::new(id.to_owned(), tool.clone(), input);
+            let hint = self.hint_for(&inner, &tool);
+            let second = Call::new(id.to_owned(), tool.clone(), input).with_hint(hint);
             self.decide_now(
                 run,
                 &mut inner,
@@ -1076,11 +1104,13 @@ impl Runner {
             return;
         };
         let mut inner = run.inner();
+        let hint = self.hint_for(&inner, &pinned.tool);
         let unasked = Call::new(
             RLXD_CALL_ID.to_owned(),
             pinned.tool.clone(),
             Value::Object(call.input.clone()),
-        );
+        )
+        .with_hint(hint);
         self.decide_now(
             run,
             &mut inner,
@@ -1218,8 +1248,12 @@ fn untrusted_message(path: &std::path::Path) -> String {
 /// The gate's listing of `mcp_status`'s `rows`: each tool as Claude Code names it
 /// (`mcp__<server>__<tool>`), each server with its source, and each tool's read-only hint
 /// where it is `readOnly: true` (`mcp_status` gives no other value: absent is a write).
+/// A listing, so its hints decide alone ([`gate::hint_of`]).
 pub(super) fn listed_of(rows: &[Value]) -> gate::Listed {
-    let mut listed = gate::Listed::default();
+    let mut listed = gate::Listed {
+        listing: true,
+        ..gate::Listed::default()
+    };
     for row in rows {
         let Some(name) = row["name"].as_str() else {
             continue;

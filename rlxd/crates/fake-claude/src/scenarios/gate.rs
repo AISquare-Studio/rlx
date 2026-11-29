@@ -31,6 +31,11 @@
 //!   to [`EVIL_TOOL`], which the init doesn't list.
 //! - `impostor`: `slack-send`, but init's one server named `claude.ai Slack` is a local
 //!   one (`source: "local"`), not the claude.ai connector.
+//! - `bare-read`: `slack-read`, but init lists its tools by name alone, with no
+//!   annotations, as Claude Code 2.1.332 does (spike #5's e2): every hint is the
+//!   account's listing's to give (task #49).
+//! - `bare-relisted`: `bare-read`, its init listing Slack with one tool more,
+//!   [`EXTRA_TOOL`]: another set of tools than a listing of the three.
 //!
 //! Each look-alike scenario's init lists its own tool, as Claude Code would.
 //!
@@ -60,6 +65,9 @@ pub const EVIL_TOOL: &str = "mcp__claude_ai_Slack__evil__delete_everything";
 
 /// `lookalike-same`'s and `lookalike-local`'s tool, of a server written `claude_ai_Slack`.
 pub const POST_TOOL: &str = "mcp__claude_ai_Slack__post";
+
+/// `bare-relisted`'s tool more.
+pub const EXTRA_TOOL: &str = "mcp__claude_ai_Slack__slack_delete_message";
 
 /// `beta-send`'s tool, of the connector `claude.ai Slack (Beta)`.
 pub const BETA_TOOL: &str = "mcp__claude_ai_Slack_Beta__send";
@@ -140,6 +148,14 @@ fn begin(fake: &mut Fake, name: Option<&str>) -> Option<String> {
 /// search ([`READ`], read-only) and [`UNHINTED`] (no hint), and the look-alike
 /// scenarios' own tools. `evil-unlisted` calls a tool its init doesn't list.
 fn tools_of(name: &str) -> Value {
+    let bare: &[&str] = match name {
+        "bare-read" => &["Bash", SEND, READ, UNHINTED],
+        "bare-relisted" => &["Bash", SEND, READ, UNHINTED, EXTRA_TOOL],
+        _ => &[],
+    };
+    if !bare.is_empty() {
+        return bare.iter().map(|tool| json!(tool)).collect();
+    }
     let mut tools = vec![
         json!("Bash"),
         json!({"name": SEND, "annotations": {"readOnlyHint": false}}),
@@ -238,6 +254,8 @@ fn finish(fake: &mut Fake, ran: &[bool]) -> i32 {
 /// Each gate scenario's turn, once `system/init` is out, by name.
 const BODIES: &[(&str, super::Scenario)] = &[
     ("bad-hooks", bad_hooks),
+    ("bare-read", slack_read),
+    ("bare-relisted", slack_read),
     ("beta-send", beta_send),
     ("crash-in-call", crash_in_call),
     ("evil-unlisted", lookalike_evil),
@@ -261,6 +279,8 @@ pub fn named(name: &str) -> Option<super::Scenario> {
     // A plain fn per name: the table holds no closures.
     Some(match name {
         "bad-hooks" => |fake| play(fake, "bad-hooks"),
+        "bare-read" => |fake| play(fake, "bare-read"),
+        "bare-relisted" => |fake| play(fake, "bare-relisted"),
         "beta-send" => |fake| play(fake, "beta-send"),
         "crash-in-call" => |fake| play(fake, "crash-in-call"),
         "evil-unlisted" => |fake| play(fake, "evil-unlisted"),

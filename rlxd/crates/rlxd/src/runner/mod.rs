@@ -2628,6 +2628,7 @@ impl Runner {
                                 })
                                 .collect(),
                             hints: init.hints.clone(),
+                            listing: false,
                         };
                         let data = RunStartedData::new(init.cwd, init.model, init.claude_version)
                             .with_tools(init.tools, init.mcp_servers)
