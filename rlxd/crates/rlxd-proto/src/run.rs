@@ -1614,6 +1614,43 @@ pub struct RunCall {
     pub by: Option<String>,
     /// Where it stands.
     pub state: CallState,
+    /// The tool's MCP `readOnlyHint` as the gate took it: `true` or `false`, absent for
+    /// none, which every rule counts as a write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub read_only_hint: Option<bool>,
+    /// Which source gave the gate that hint: `init`, `listing`, `app` or `none`. Absent
+    /// in a ledger written before rlxd recorded it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub hint_from: Option<HintFrom>,
+}
+
+/// Where the gate took a tool's read-only hint from (5.1's kind rule, hub #2718).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HintFrom {
+    /// The run's own `system/init`, whose entry for the tool carried a hint.
+    Init,
+    /// A listing with no model turn of the account the run ran on: its own `mcp_status`
+    /// for a `connectors.call`, else that account's latest one (`connectors.no_turn`).
+    Listing,
+    /// A hint the app supplied. Reserved: rlxd takes none yet.
+    App,
+    /// No source had one: the hint is `null`, a write.
+    None,
+}
+
+impl HintFrom {
+    /// Its name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Init => "init",
+            Self::Listing => "listing",
+            Self::App => "app",
+            Self::None => "none",
+        }
+    }
 }
 
 impl RunCall {
@@ -1634,7 +1671,17 @@ impl RunCall {
             decision: Some(decision.as_str().to_owned()),
             by: Some(by.as_str().to_owned()),
             state,
+            read_only_hint: None,
+            hint_from: None,
         }
+    }
+
+    /// With the read-only hint the gate took, `read_only_hint`, and where it took it from.
+    #[must_use]
+    pub fn with_hint(mut self, read_only_hint: Option<bool>, from: HintFrom) -> Self {
+        self.read_only_hint = read_only_hint;
+        self.hint_from = Some(from);
+        self
     }
 }
 
