@@ -8,7 +8,9 @@
 //! app-role connection alone. Widening a job's policy is the gate holder's alone.
 //!
 //! Each home runs fake-claude's gate scenarios (named by the run's prompt) with rlxd as
-//! their hook (`RLXD_TEST_HOOK`), on a test clock, so no job fires but by `job.run_now`.
+//! their hook (`RLXD_TEST_HOOK`), on a test clock: a job fires when the test moves the
+//! clock on an hour (a scheduled fire, the only kind that runs with no app watching,
+//! #4766), or by `job.run_now`, which needs an app.
 
 mod common;
 
@@ -118,10 +120,10 @@ impl Drop for App {
 }
 
 /// A run job `id` of the gate scenario `scenario`, mounting Slack, that runs `always`
-/// (or only with the app present) and allows `tools`. It never comes due on the test
-/// clock: it fires by `job.run_now` alone.
+/// (or only with the app present) and allows `tools`, hourly: it comes due each time the
+/// test moves the clock on an hour ([`fire_due`]).
 fn job(id: &str, scenario: &str, always: bool, tools: &[&str]) -> Value {
-    let mut job = json!({"job_id": id, "type": "run", "schedule": {"every_minutes": 44_640},
+    let mut job = json!({"job_id": id, "type": "run", "schedule": {"every_minutes": 60},
         "run": {"kind": "task", "prompt": scenario,
                 "mount": {"kind": "connectors", "connectors": ["claude.ai Slack"]},
                 "space": "default"},
@@ -155,11 +157,34 @@ fn seq(home: &TestHome) -> u64 {
     home.status()["seq"].as_u64().unwrap()
 }
 
-/// `job.run_now` of `id`, from the cli, which must fire: its run's id.
+/// `job.run_now` of `id`, from the cli, which must fire (an app is connected): its run.
 fn run_now(home: &TestHome, id: &str) -> String {
     let fired = as_who(home, &[], "job.run_now", &json!({"job_id": id}));
     assert_eq!(fired.code(), Some(0), "{fired:?}");
     fired.data()["run_id"].as_str().unwrap().to_owned()
+}
+
+/// Moves the test clock on an hour, with every decision made: each hourly job put at the
+/// same clock time comes due, a scheduled fire.
+fn fire_due(home: &TestHome) {
+    let moved = as_who(home, &[], "debug.clock_advance", &json!({"seconds": 3600}));
+    assert_eq!(moved.code(), Some(0), "{moved:?}");
+}
+
+/// The run job `id`'s last fire started.
+fn fired(home: &TestHome, id: &str) -> String {
+    let jobs = as_who(home, &[], "job.list", &json!({})).data();
+    let job = jobs["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|j| j["job_id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("no job {id}: {jobs:#}"));
+    job["last_run_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("job {id} has not fired: {job:#}"))
+        .to_owned()
 }
 
 /// The run events rlxd holds after `since`.
@@ -278,7 +303,8 @@ fn with_no_app_an_always_job_reads_its_allowed_read_and_its_send_is_a_pending_ca
     put_as_app(&home, &job("brief", "read-and-send", true, &[READ, SEND]));
     assert_eq!(home.app_clients(), 0);
     let since = seq(&home);
-    let id = run_now(&home, "brief");
+    fire_due(&home);
+    let id = fired(&home, "brief");
     let events = end_of(&home, since, &id);
     assert!(of(&events, &id, "run.tool_call").is_empty(), "{events:#?}");
     let read = decided(&events, &id, CALL_ID);
@@ -352,13 +378,17 @@ fn with_no_app_an_always_job_reads_its_allowed_read_and_its_send_is_a_pending_ca
 #[test]
 fn a_read_the_job_did_not_allow_and_an_unhinted_tool_are_denied_into_candidates() {
     let home = home();
-    for (job_id, scenario, tools) in [
+    let jobs = [
         ("unlisted", "slack-read", &[SEND][..]),
         ("unhinted", "write-call", &[UNHINTED][..]),
-    ] {
+    ];
+    for (job_id, scenario, tools) in jobs {
         put_as_app(&home, &job(job_id, scenario, true, tools));
-        let since = seq(&home);
-        let id = run_now(&home, job_id);
+    }
+    let since = seq(&home);
+    fire_due(&home);
+    for (job_id, _, _) in jobs {
+        let id = fired(&home, job_id);
         let events = end_of(&home, since, &id);
         let one = decided(&events, &id, CALL_ID);
         assert_eq!(
@@ -385,7 +415,8 @@ fn the_read_hint_may_come_from_the_accounts_listing() {
     let home = home_with(&[("RLXD_TEST_CONNECTORS_NO_TURN", "1")], Some(&seeded));
     put_as_app(&home, &job("listed", "bare-read", true, &[READ]));
     let since = seq(&home);
-    let id = run_now(&home, "listed");
+    fire_due(&home);
+    let id = fired(&home, "listed");
     let events = end_of(&home, since, &id);
     let read = decided(&events, &id, CALL_ID);
     assert_eq!(read["reason"], "app_absent_read", "{events:#?}");
@@ -505,4 +536,154 @@ fn only_the_gate_holder_changes_an_always_job_and_any_client_narrows_it() {
         &job("w", "slack-read", true, &["Bash"]),
     );
     assert_eq!(bad.error_code(), "invalid_params", "{bad:?}");
+}
+
+const RESUMED_CALL_ID: &str = "toolu_01FakeGateCall0000000000r1";
+const EVIL_TOOL: &str = "mcp__claude_ai_Slack__evil__delete_everything";
+/// Another send's input hash: not the call's.
+const OTHER_SHA256: &str = "0ddf929659dddfd2dcff23112d2a6a51710824462bd0be4e8500fa6a75229f6a";
+
+/// `run.resume` of run `id` with `reply`, as `who`: its run.
+fn resume(home: &TestHome, who: &[&str], id: &str, reply: &str) -> common::Run {
+    as_who(
+        home,
+        who,
+        "run.resume",
+        &json!({"run_id": id, "reply": reply}),
+    )
+}
+
+#[test]
+fn with_no_app_only_a_scheduled_fire_runs_and_run_now_and_resume_wait_for_an_app() {
+    let home = home();
+    // #4765's repro: an always job's scheduled fire, with no app.
+    put_as_app(&home, &job("brief2", "write-call", true, &[READ]));
+    let since = seq(&home);
+    fire_due(&home);
+    let id = fired(&home, "brief2");
+    let events = end_of(&home, since, &id);
+    assert_eq!(decided(&events, &id, CALL_ID)["reason"], "app_absent");
+    let cli: &[&str] = &[];
+    let remote: &[&str] = &["--role", "remote"];
+    // With no app, neither run_now nor a resume (a new prompt) runs, from any role.
+    let refused_all = |when: &str| {
+        for who in [cli, remote, &["--role", "tui"][..]] {
+            let now = as_who(&home, who, "job.run_now", &json!({"job_id": "brief2"}));
+            if when == "set" {
+                assert_eq!(now.error_code(), "app_absent", "{when} {who:?}: {now:?}");
+            }
+            let again = resume(&home, who, &id, "slack-read");
+            assert_eq!(
+                again.error_code(),
+                "app_absent",
+                "{when} {who:?}: {again:?}"
+            );
+        }
+    };
+    refused_all("set");
+    // Narrowed by the cli, then deleted: the run still carries its policy.
+    assert_eq!(
+        as_who(
+            &home,
+            cli,
+            "job.put",
+            &job("brief2", "write-call", false, &[])
+        )
+        .code(),
+        Some(0)
+    );
+    refused_all("narrowed");
+    assert_eq!(
+        as_who(&home, cli, "job.delete", &json!({"job_id": "brief2"})).code(),
+        Some(0)
+    );
+    refused_all("deleted");
+    // After a restart too: the run's policy comes back with it.
+    home.stop();
+    home.start_dev();
+    refused_all("restarted");
+    assert_eq!(home.app_clients(), 0);
+    // With an app connected, the resume runs, and the app decides its call.
+    let _app = App::open(&home);
+    let since = seq(&home);
+    let again = resume(&home, cli, &id, "slack-read");
+    assert_eq!(again.code(), Some(0), "{again:?}");
+    wait_until(&home, since, "the resumed call reaches the app", |events| {
+        of(events, &id, "run.tool_call")
+            .iter()
+            .any(|e| e["data"]["call_id"] == RESUMED_CALL_ID)
+    });
+    let params = json!({"run_id": id, "call_id": RESUMED_CALL_ID, "decision": "deny",
+        "reason": "not this"});
+    let decided_by_app = as_who(&home, &["--as-app"], "run.decide", &params);
+    assert_eq!(decided_by_app.code(), Some(0), "{decided_by_app:?}");
+    let events = end_of(&home, since, &id);
+    assert_eq!(decided(&events, &id, RESUMED_CALL_ID)["by"], "app");
+}
+
+#[test]
+fn a_candidate_that_cannot_be_kept_leaves_the_call_denied() {
+    let home = home();
+    // A file where the candidates' folder goes: no candidate can be written.
+    std::fs::write(
+        home.root().join("rlxd").join("pending-candidates"),
+        "not a folder",
+    )
+    .unwrap();
+    put_as_app(&home, &job("brief", "read-and-send", true, &[READ, SEND]));
+    let since = seq(&home);
+    fire_due(&home);
+    let id = fired(&home, "brief");
+    let events = end_of(&home, since, &id);
+    let send = decided(&events, &id, SECOND_CALL_ID);
+    assert_eq!(
+        (&send["decision"], &send["by"], &send["reason"]),
+        (&json!("deny"), &json!("rlxd"), &json!("app_absent"))
+    );
+    assert_eq!(tool_runs(&home, &id), 1, "the read alone ran");
+    let calls = ledger(&home, &[], &id);
+    let send = entry(&calls, SECOND_CALL_ID);
+    assert_eq!(send["decision"], "deny");
+    assert!(send.get("candidate").is_none(), "{send:#}");
+    let log = home.log();
+    assert!(log.contains("pending candidate was not kept"), "{log}");
+    assert!(!log.contains(MARKER));
+}
+
+#[test]
+fn rlxds_own_rules_deny_an_always_jobs_call_before_the_absent_branch() {
+    let home = home();
+    let slack = json!({"kind": "connectors", "connectors": ["claude.ai Slack"]});
+    // Each job allows its own call's tool: only rlxd's rules stand in the way.
+    let mut no_tools = job("mount", "slack-read", true, &[READ]);
+    no_tools["run"]["mount"] = json!({"kind": "no_tools"});
+    let unlisted = job("init", "evil-unlisted", true, &[EVIL_TOOL]);
+    let mut refresh = job("kind", "slack-send", true, &[SEND]);
+    refresh["run"]["kind"] = json!("widget_refresh");
+    let mut pinned = job("pinned", "slack-send", true, &[SEND]);
+    pinned["run"]["kind"] = json!("send_executor");
+    pinned["run"]["mount"] = slack;
+    pinned["run"]["pinned_call"] = json!({"tool": SEND, "input_sha256": OTHER_SHA256});
+    let cases = [
+        ("mount", no_tools, "no_tools"),
+        ("init", unlisted, "tool_not_in_init"),
+        ("kind", refresh, "not marked read-only"),
+        ("pinned", pinned, "pinned call"),
+    ];
+    for (_, job, _) in &cases {
+        put_as_app(&home, job);
+    }
+    let since = seq(&home);
+    fire_due(&home);
+    for (job_id, _, says) in &cases {
+        let id = fired(&home, job_id);
+        let events = end_of(&home, since, &id);
+        let one = decided(&events, &id, CALL_ID);
+        assert_eq!(one["by"], "rlxd", "{job_id}");
+        assert_eq!(one["decision"], "deny", "{job_id}");
+        let reason = one["reason"].as_str().unwrap();
+        assert!(reason.contains(says), "{job_id}: {reason}");
+        assert_eq!(tool_runs(&home, &id), 0, "{job_id}");
+        assert!(candidates(&home, &id).is_empty(), "{job_id}: no candidate");
+    }
 }

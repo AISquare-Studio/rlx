@@ -882,8 +882,10 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
   other calls, waiting or to come, are denied by rlxd. Nothing a run writes (its text, a
   tool's result) decides a call.
 - **No app, a lost app.** With no app connected, a call is denied `by: "unreachable"` at
-  once, a read too, but for a `run_when: always` job's run (the app-absent policy, #26,
-  hub decision B): after rlxd's own rules, its call is allowed `by: "rlxd"`, reason
+  once, a read too, but for a `run_when: always` job's scheduled fire, its first attempt
+  alone (the app-absent policy, #26, hub decision B; a resumed attempt's calls are
+  `unreachable`, as any run's): after rlxd's own rules, its call is allowed `by: "rlxd"`,
+  reason
   `app_absent_read`, only when its tool is in the job's `allowed_tools`, by its exact
   name, AND its read-only hint is `true` (`hint_of`, below); every other call is denied
   `by: "rlxd"`, reason `app_absent`, and kept as a pending candidate. Pre-approved and
@@ -946,7 +948,8 @@ them by `job_id`; rlxd keeps a definition only to fire it, and records what each
   enabled again; otherwise it keeps where the schedule is, a fire it owes, and a missed
   fire waiting for an app. A replace keeps the job's record and whether it is paused. `job.list`, `job.delete`, `job.pause`, `job.resume`, and `job.run_now`, which
   fires the job now. `job.run_now` needs an app gate client (`app_absent` otherwise),
-  but for a `run_when: always` job;
+  for every job, a `run_when: always` one too (only a scheduled fire runs with no app
+  watching, #4766);
   `paused` doesn't stop it, a live run of the job (`job_running`) or its rate limit
   (`rate_limited`, `detail.resets_at`) do. `job.list`'s `last_state` is the job's last run's state as the runner has it now.
 - **When.** `every_minutes` fires on a grid from `job.put`, so a late fire never drifts
@@ -966,8 +969,13 @@ them by `job_id`; rlxd keeps a definition only to fire it, and records what each
   connectors, mount or space, its schedule, its tools, any field), and for `job.resume`
   of an `always` job. Narrowing is open to every client: removing tools, disabling it
   (`enabled: false`), `run_when` back to `app_present`, `job.pause`, `job.delete`, and
-  putting it as it was. `job.run_now` fires the job as the app set it, so it stays open.
-  `job.list` shows both fields. No setting turns the policy off: the jobs' fields are the
+  putting it as it was. With no app gate client connected, only a scheduled fire starts
+  or goes on with a run under the policy (#4766): `job.run_now` of any job, and
+  `run.resume` of any run that carries a policy (after a restart too, whatever became of
+  its job since), are `app_absent` from every role, remote included. With an app
+  connected they work as ever, and the app decides each call; a `run_now` fire carries
+  no policy, and a resumed attempt never runs under one, so if the app leaves, their
+  calls are `unreachable`. `job.list` shows both fields. No setting turns the policy off: the jobs' fields are the
   policy.
 - **Whether.** One function decides each fire, in this order: a paused job's due fire is
   skipped `paused`; with no app gate client connected, `app_absent` (2.3), unless the job

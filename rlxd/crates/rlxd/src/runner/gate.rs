@@ -356,9 +356,9 @@ impl Runner {
             ) {
                 deny(DecidedBy::Rlxd, &reason)
             } else if !self.app_present() {
-                // No app: a run_when: always job's run is rlxd's to decide (#26); any
-                // other run's call is unreachable.
-                match &run.absent {
+                // No app: a run_when: always job's scheduled fire is rlxd's to decide
+                // (#26); any other run's call, a resumed attempt's too, is unreachable.
+                match super::absent_for(run.absent.as_ref(), inner.attempt) {
                     Some(policy) => match absent(policy, &call.tool, call.hint) {
                         Absent::Read => {
                             Some((Decision::Allow, DecidedBy::Rlxd, APP_ABSENT_READ.to_owned()))

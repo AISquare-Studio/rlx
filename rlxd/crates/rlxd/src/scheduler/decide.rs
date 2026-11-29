@@ -133,12 +133,14 @@ pub enum RunNowRefused {
 }
 
 /// Whether `job.run_now` fires `job` now. It is an explicit act, so `paused` doesn't stop
-/// it; a disabled job, the app's presence, overlap and the rate limit do.
+/// it; a disabled job, the app's absence, overlap and the rate limit do. With no app gate
+/// client it is refused for every job, a `run_when: always` one too: only a scheduled
+/// fire runs with no app watching (#26, #4766).
 pub fn run_now(job: &Job, moment: &Moment) -> Result<(), RunNowRefused> {
     if !job.enabled {
         return Err(RunNowRefused::Disabled);
     }
-    if app_policy(job, moment.presence) == AppPolicy::Skip {
+    if moment.presence == Presence::Absent {
         return Err(RunNowRefused::AppAbsent);
     }
     if moment.last_run_live {
@@ -310,7 +312,9 @@ mod tests {
         );
         let missed = moment(Cause::Missed, Presence::Absent);
         assert_eq!(decide(&always, &missed), Decision::Fire(FireCause::CatchUp));
-        assert_eq!(run_now(&always, &absent), Ok(()));
+        // Not by run_now: only a scheduled fire runs with no app watching.
+        assert_eq!(run_now(&always, &absent), Err(RunNowRefused::AppAbsent));
+        assert_eq!(run_now(&always, &moment(Cause::Due, Presence::App)), Ok(()));
         // Paused still skips it, as any job.
         let paused = Job {
             paused: true,

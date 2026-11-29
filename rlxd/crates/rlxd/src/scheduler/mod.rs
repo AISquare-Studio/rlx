@@ -877,9 +877,10 @@ impl Scheduler {
                     job_id: job.def.job_id.to_string(),
                     loud: job.def.loud,
                     watch: job.def.r#type == JobType::Watch,
-                    // A run_when: always job's run takes its policy with it, as the job
-                    // holds it at this fire (#26).
-                    absent: (job.def.run_when == RunWhen::Always)
+                    // A run_when: always job's scheduled fire takes its policy with it,
+                    // as the job holds it at this fire (#26). A run_now fire never does: only
+                    // a scheduled fire runs with no app watching (#4766).
+                    absent: (job.def.run_when == RunWhen::Always && cause != FireCause::RunNow)
                         .then(|| AbsentPolicy::new(job.def.allowed_tools.iter().cloned())),
                 };
                 let started = match (test_refusal(), params) {

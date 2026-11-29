@@ -1097,6 +1097,19 @@ impl Runner {
             ));
         }
         let run = self.find(&params.run_id)?;
+        // Only a scheduled fire starts or goes on with a run under an app-absent policy
+        // (#26, #4766): with no app, its resume is no one's, whatever the role.
+        if run.absent.is_some() && !self.app_present() {
+            return Err(refusal(
+                codes::APP_ABSENT,
+                format!(
+                    "run {} is a run_when: always job's: with no app gate client connected, \
+                     only the job's scheduled fires run; resume it once an app is connected, \
+                     which then decides each of its calls",
+                    params.run_id
+                ),
+            ));
+        }
         self.claude_to_run()?;
         let id = params.run_id;
         {
@@ -3015,6 +3028,14 @@ impl Run {
     }
 }
 
+/// The app-absent policy that decides a call of attempt `attempt` of a run fired with
+/// `policy` (#26, #4766): the scheduled fire's own attempt alone, the first. A resumed
+/// attempt never runs under it, though an app was there to resume it and has left since:
+/// its calls with no app are unreachable, as any run's.
+pub(crate) fn absent_for(policy: Option<&AbsentPolicy>, attempt: u64) -> Option<&AbsentPolicy> {
+    policy.filter(|_| attempt == 1)
+}
+
 /// What a start takes of the job that fired it, if one did.
 pub(crate) struct Started {
     job_id: Option<String>,
@@ -3555,6 +3576,16 @@ fn blocking<T>(work: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_scheduled_fires_own_attempt_runs_under_its_absent_policy() {
+        let policy = AbsentPolicy::new(["mcp__s__t".to_owned()]);
+        assert_eq!(absent_for(Some(&policy), 1), Some(&policy));
+        for resumed in [2, 3, 17] {
+            assert_eq!(absent_for(Some(&policy), resumed), None, "{resumed}");
+        }
+        assert_eq!(absent_for(None, 1), None);
+    }
 
     #[test]
     fn only_one_plain_name_is_joined_below_a_home() {
