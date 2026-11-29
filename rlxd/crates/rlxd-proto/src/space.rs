@@ -137,16 +137,28 @@ impl SpaceEnsureData {
     }
 }
 
-/// `space.erase`'s reply: every path it removed, and the links inside the space that went
-/// as links. It refuses with `runs_live` while a run in the space is queued or running (or
-/// being started), with `erase_in_progress` while another erase of it runs,
-/// and with `link_refused` when a link is on the way to what it removes (`<home>/spaces`,
-/// the space, a Claude Code config directory, its `projects` or the space's folder
-/// there), and removes nothing then.
+/// `space.erase`'s reply: every path it removed, the links inside the space that went as
+/// links, and the runs whose session files beyond the transcript it left, unverified. It
+/// refuses with `runs_live` while a run in the space is queued or running (or being
+/// started), with `erase_in_progress` while another erase of it runs, and with
+/// `link_refused` when a link is on the way to what it removes (`<home>/spaces`, the
+/// space, a Claude Code config directory, its `projects` or the space's folder there,
+/// its `file-history`, `tasks`, `session-env` or `debug`), and removes nothing then.
+///
+/// Besides each run's transcript, `projects/<folder>/<run_id>.jsonl`, it removes the
+/// files Claude Code keeps for that one session, keyed on its session id (the run's
+/// `run_id`), under the config directory the run ran on: its `projects/<folder>/<run_id>/`
+/// (subagent transcripts, tool results), `file-history/<run_id>/`, `tasks/<run_id>/`,
+/// `session-env/<run_id>/` and `debug/<run_id>.txt`. It does so only where rlxd has read,
+/// in that Claude Code version's own code, that it keeps them there: for a run whose
+/// Claude Code version it has no such evidence for, only the transcript goes, and the run
+/// is named in `skipped_unverified`.
 ///
 /// ```json
 /// {"removed": ["/Users/u/.aisquare/spaces/default",
-///              "/Users/u/.claude/projects/-Users-u--aisquare-spaces-default/<run_id>.jsonl"]}
+///              "/Users/u/.claude/projects/-Users-u--aisquare-spaces-default/<run_id>.jsonl",
+///              "/Users/u/.claude/file-history/<run_id>"],
+///  "skipped_unverified": [{"run_id": "<another run_id>", "claude_versions": ["2.1.299"]}]}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(title = "SpaceEraseData")]
@@ -159,11 +171,55 @@ pub struct SpaceEraseData {
     /// it was. Named under the space's resolved path, as `removed` names the space.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
+    /// The runs whose session files beyond the transcript were left, because rlxd has no
+    /// evidence of where the Claude Code version they ran on keeps them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_unverified: Vec<EraseSkipped>,
 }
 
 impl SpaceEraseData {
     /// The reply that names `removed`, and the `links` that went as links.
     pub fn new(removed: Vec<String>, links: Vec<String>) -> Self {
-        Self { removed, links }
+        Self {
+            removed,
+            links,
+            skipped_unverified: Vec::new(),
+        }
+    }
+
+    /// This reply, naming the runs whose session files beyond the transcript were left.
+    #[must_use]
+    pub fn with_skipped(mut self, skipped_unverified: Vec<EraseSkipped>) -> Self {
+        self.skipped_unverified = skipped_unverified;
+        self
+    }
+}
+
+/// A run whose session files beyond its transcript `space.erase` left unverified: the
+/// Claude Code versions it ran on, none of which, or not all of which, rlxd has evidence
+/// for. No version means none is known: the run recorded none, and none was found
+/// installed.
+///
+/// ```json
+/// {"run_id": "1b4e28ba-2fa1-11d2-883f-0016d3cca427", "claude_versions": ["2.1.299"]}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(title = "EraseSkipped")]
+#[non_exhaustive]
+pub struct EraseSkipped {
+    /// The run.
+    pub run_id: String,
+    /// The Claude Code versions its attempts ran on, or the one installed when it
+    /// recorded none.
+    pub claude_versions: Vec<String>,
+}
+
+impl EraseSkipped {
+    /// Run `run_id`, on `claude_versions`.
+    pub fn new(run_id: impl Into<String>, claude_versions: Vec<String>) -> Self {
+        Self {
+            run_id: run_id.into(),
+            claude_versions,
+        }
     }
 }

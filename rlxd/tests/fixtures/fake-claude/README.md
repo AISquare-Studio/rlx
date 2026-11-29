@@ -27,6 +27,13 @@ handoff's `RLXD_CLAUDE_BIN=rlxd/tests/fixtures/fake-claude/<scenario>` can't ser
 data stays in its folder here, compiled into the binary, and the checks compare against
 the same files.
 
+**The version it claims** is 2.1.314, in its `system/init`'s `claude_code_version` and in
+`claude --version`, unless its name says another after an `@`, the version's dots written
+`_`: `persist@2_1_332` plays `persist` and claims 2.1.332. A name carries it, not an
+environment variable, which rlxd may not pass on to a run; and no dot, which a program
+lookup would read as an extension. `space.erase`'s checks (task #50) pick a version with
+an evidence row, or one without, this way.
+
 | Scenario | What it does |
 |---|---|
 | `hello` | One answer, then a successful result |

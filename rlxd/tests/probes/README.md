@@ -66,3 +66,28 @@ on that account's home, which Claude Code may update as any start of it does. M3
 | M2 | `connectors.list {refresh: true}` through a test build of rlxd in a temp home, with `connectors.no_turn` on: `model_turns` 0, valid against `connectors.json`, and each account's connectors (name, kind, status, tool count) | The map; a release build announces `connectors.no_turn` once this matches the brief's measured table |
 | M3 | Whether user-scope local MCP servers (kind `mcp`) show up under rlxd's `--setting-sources project`, against `claude mcp list` in each account's home | Whether the map's local servers are complete |
 | M4 | Per account, the read-only tool names of Slack, Gmail and Calendar, from M2's listing (names and `read_only_hint` only: no content, no call) | The identity table (task #14, step 2), which holds no release entry until the owner names each connector's tool and a sample of its answer |
+
+## `erase_evidence.py`: where Claude Code keeps a session's files
+
+For task #50 (the privacy-grade `space.erase`, hub #2519/#4436). Unlike the probes above it
+runs no Claude Code at all and needs no sign-in: it reads published code. For each version
+named, it fetches `@anthropic-ai/claude-code-linux-x64@<version>` with `npm pack` (which runs
+no install script), reads the Bun single-file binary inside as bytes, and never runs it. It
+needs `npm` and Python 3.
+
+```sh
+rlxd/tests/probes/erase_evidence.py "$(mktemp -d)" evidence.json 2.1.333   # a new release
+```
+
+For each version it records the package's SHA-256 and, from the binary's own module table,
+the chunk holding each function that writes a per-session path (`file-history/<sid>/`,
+`tasks/<listId>/`, `debug/<sid>.txt`, `session-env/<sid>/`, `projects/<folder>/<sid>/`'s
+`subagents/` and `tool-results/`), and Claude Code's own per-session purge list. It also
+counts code joining a path into `todos/` (`todos_writers`, none so far). Each package is
+deleted as soon as it is read, and the work folder is left empty.
+
+A version becomes a row of `crates/rlxd/src/runner/erase_layouts.rs`'s `ROWS`, with its
+SHA-256 and its chunks in the module doc's table, only when every pattern finds its
+function, `todos_writers` is 0, and the code reads as that doc says. A version without a row
+is never guessed at: `space.erase` erases only its transcript, and names the run in
+`skipped_unverified`.

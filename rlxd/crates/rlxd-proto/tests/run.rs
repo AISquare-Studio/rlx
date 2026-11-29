@@ -338,3 +338,36 @@ fn needs_you_events_validate_on_their_topic() {
     no_id["data"].as_object_mut().unwrap().remove("id");
     assert!(!valid("run-event.json", &no_id));
 }
+
+#[test]
+fn space_erase_names_the_runs_it_left_unverified() {
+    // Task #50: a run whose Claude Code version has no evidence row keeps its session files
+    // beyond the transcript, and the reply names it with its versions.
+    use rlxd_proto::{EraseSkipped, SpaceEraseData};
+    let plain = SpaceEraseData::new(vec!["/s".to_owned()], Vec::new());
+    let printed = serde_json::to_value(&plain).unwrap();
+    assert!(
+        printed.get("skipped_unverified").is_none(),
+        "absent when none: {printed}"
+    );
+    assert!(valid("space-erase-reply.json", &printed));
+    let skipped = plain.with_skipped(vec![
+        EraseSkipped::new(ID, vec!["2.1.299".to_owned()]),
+        EraseSkipped::new(ID, Vec::new()),
+    ]);
+    let printed = serde_json::to_value(&skipped).unwrap();
+    assert!(valid("space-erase-reply.json", &printed), "{printed}");
+    assert_eq!(
+        printed["skipped_unverified"][0],
+        json!({"run_id": ID, "claude_versions": ["2.1.299"]})
+    );
+    assert_eq!(
+        serde_json::from_value::<SpaceEraseData>(printed).unwrap(),
+        skipped
+    );
+    let wrong = json!({"removed": [], "skipped_unverified": [{"run_id": ID}]});
+    assert!(
+        !valid("space-erase-reply.json", &wrong),
+        "claude_versions is required"
+    );
+}

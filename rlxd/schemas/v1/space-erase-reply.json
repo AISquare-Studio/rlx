@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SpaceEraseData",
-  "description": "`space.erase`'s reply: every path it removed, and the links inside the space that went\nas links. It refuses with `runs_live` while a run in the space is queued or running (or\nbeing started), with `erase_in_progress` while another erase of it runs,\nand with `link_refused` when a link is on the way to what it removes (`<home>/spaces`,\nthe space, a Claude Code config directory, its `projects` or the space's folder\nthere), and removes nothing then.\n\n```json\n{\"removed\": [\"/Users/u/.aisquare/spaces/default\",\n             \"/Users/u/.claude/projects/-Users-u--aisquare-spaces-default/<run_id>.jsonl\"]}\n```",
+  "description": "`space.erase`'s reply: every path it removed, the links inside the space that went as\nlinks, and the runs whose session files beyond the transcript it left, unverified. It\nrefuses with `runs_live` while a run in the space is queued or running (or being\nstarted), with `erase_in_progress` while another erase of it runs, and with\n`link_refused` when a link is on the way to what it removes (`<home>/spaces`, the\nspace, a Claude Code config directory, its `projects` or the space's folder there,\nits `file-history`, `tasks`, `session-env` or `debug`), and removes nothing then.\n\nBesides each run's transcript, `projects/<folder>/<run_id>.jsonl`, it removes the\nfiles Claude Code keeps for that one session, keyed on its session id (the run's\n`run_id`), under the config directory the run ran on: its `projects/<folder>/<run_id>/`\n(subagent transcripts, tool results), `file-history/<run_id>/`, `tasks/<run_id>/`,\n`session-env/<run_id>/` and `debug/<run_id>.txt`. It does so only where rlxd has read,\nin that Claude Code version's own code, that it keeps them there: for a run whose\nClaude Code version it has no such evidence for, only the transcript goes, and the run\nis named in `skipped_unverified`.\n\n```json\n{\"removed\": [\"/Users/u/.aisquare/spaces/default\",\n             \"/Users/u/.claude/projects/-Users-u--aisquare-spaces-default/<run_id>.jsonl\",\n             \"/Users/u/.claude/file-history/<run_id>\"],\n \"skipped_unverified\": [{\"run_id\": \"<another run_id>\", \"claude_versions\": [\"2.1.299\"]}]}\n```",
   "type": "object",
   "properties": {
     "links": {
@@ -17,9 +17,40 @@
       "items": {
         "type": "string"
       }
+    },
+    "skipped_unverified": {
+      "description": "The runs whose session files beyond the transcript were left, because rlxd has no\nevidence of where the Claude Code version they ran on keeps them.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/EraseSkipped"
+      }
     }
   },
   "required": [
     "removed"
-  ]
+  ],
+  "$defs": {
+    "EraseSkipped": {
+      "title": "EraseSkipped",
+      "description": "A run whose session files beyond its transcript `space.erase` left unverified: the\nClaude Code versions it ran on, none of which, or not all of which, rlxd has evidence\nfor. No version means none is known: the run recorded none, and none was found\ninstalled.\n\n```json\n{\"run_id\": \"1b4e28ba-2fa1-11d2-883f-0016d3cca427\", \"claude_versions\": [\"2.1.299\"]}\n```",
+      "type": "object",
+      "properties": {
+        "claude_versions": {
+          "description": "The Claude Code versions its attempts ran on, or the one installed when it\nrecorded none.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "run_id": {
+          "description": "The run.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "claude_versions"
+      ]
+    }
+  }
 }

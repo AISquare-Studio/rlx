@@ -86,8 +86,19 @@ pub use log::Log;
 /// binary's name.
 pub const SCENARIO_FILE_ENV: &str = "FAKE_CLAUDE_SCENARIO_FILE";
 
-/// The Claude Code version every scenario claims.
+/// The Claude Code version every scenario claims, unless its name says another.
 pub const VERSION: &str = "2.1.314";
+
+/// The version this run claims: [`VERSION`], or the one its binary's name gives after an
+/// `@`, its dots written `_` (`persist@2_1_332` claims 2.1.332, and has no extension a
+/// program lookup would read), so a test can pick a version with no environment
+/// variable, which rlxd may not pass on to a run.
+static CLAIMED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The Claude Code version this run claims, in `system/init` and `--version`.
+pub fn claimed_version() -> &'static str {
+    CLAIMED.get().map_or(VERSION, String::as_str)
+}
 
 /// The model every scenario claims.
 pub const MODEL: &str = "claude-sonnet-4-5-20250929";
@@ -151,10 +162,17 @@ pub fn main() -> ExitCode {
 /// without its extension, or `--scenario=<name>` for the plain binary.
 fn scenario_of(argv: &[String]) -> (String, Vec<String>) {
     let program = argv.first().map(PathBuf::from).unwrap_or_default();
-    let stem = program
+    let mut stem = program
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // `<scenario>@<version>`, the version's dots written `_`: the scenario, claiming it.
+    if let Some((scenario, claimed)) = stem.clone().split_once('@')
+        && !claimed.is_empty()
+    {
+        let _ = CLAIMED.set(claimed.replace('_', "."));
+        stem = scenario.to_owned();
+    }
     let args = argv.get(1..).unwrap_or_default().to_vec();
     if let Some(name) = std::env::var_os(SCENARIO_FILE_ENV)
         .and_then(|path| std::fs::read_to_string(path).ok())
@@ -370,7 +388,7 @@ impl Fake {
             "type": "system", "subtype": "init", "cwd": self.cwd,
             "session_id": self.session_id, "tools": tools, "mcp_servers": mcp_servers,
             "model": MODEL, "permissionMode": self.value("--permission-mode").unwrap_or("default"),
-            "slash_commands": [], "apiKeySource": "none", "claude_code_version": VERSION,
+            "slash_commands": [], "apiKeySource": "none", "claude_code_version": claimed_version(),
             "output_style": "default", "agents": [], "skills": [], "plugins": [],
             "uuid": uuid(), "fake_strict_mcp_config": strict,
         });

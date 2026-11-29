@@ -91,6 +91,12 @@ pub struct Record {
     /// Whether the run is a `connectors.call` (5.3): it is never resumed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub connectors_call: bool,
+    /// The Claude Code versions its attempts ran on, as each attempt's `system/init` named
+    /// them, each once, in the order they came: which of Claude Code's session files
+    /// `space.erase` may take (task #50, `erase_layouts`). Empty in a record from before,
+    /// or when no init came.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claude_versions: Vec<String>,
 }
 
 /// A run's process, as the sweep finds it again.
