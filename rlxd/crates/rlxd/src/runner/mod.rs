@@ -3246,20 +3246,32 @@ fn remove_entry(
     failed: &mut Vec<Value>,
 ) {
     let path = folder.path().join(name);
+    let mut fail = |at: &std::path::Path, error: &std::io::Error| {
+        failed.push(json!({"path": at.display().to_string(), "error": error.to_string()}));
+    };
     match folder.child(name) {
         Ok(remove::Opened::Missing) => {}
-        Ok(_) => {
+        // A file, such as a debug log, goes as a file: Windows' tree removal takes
+        // folders only.
+        Ok(remove::Opened::File) => match folder.remove_file(name) {
+            Ok(_) => removed.push(path.display().to_string()),
+            Err(e) => fail(&path, &e),
+        },
+        Ok(opened) => {
             let mut found = Vec::new();
             let removal = folder.remove_tree(name, &mut found);
+            // The entry itself a link goes as a link, and is named, on every OS: Windows'
+            // tree removal names only the links inside what it removes.
+            if matches!(opened, remove::Opened::Link) && !found.contains(&path) {
+                found.insert(0, path.clone());
+            }
             links.extend(found.iter().map(|link| link.display().to_string()));
             match removal {
                 Ok(()) => removed.push(path.display().to_string()),
-                Err(e) => failed.push(
-                    json!({"path": e.path.display().to_string(), "error": e.error.to_string()}),
-                ),
+                Err(e) => fail(&e.path, &e.error),
             }
         }
-        Err(e) => failed.push(json!({"path": path.display().to_string(), "error": e.to_string()})),
+        Err(e) => fail(&path, &e),
     }
 }
 
