@@ -14,7 +14,10 @@ run alongside — and holds the #20 delivery contract in bulk:
     have committed, so absence is deliberately NOT asserted);
 (c) zero ``aisquare serve --stdio`` daemons accumulate across the run
     (where the probe can tell ours from anyone else's: ``/proc``);
-(d) the whole storm stays inside a CI-friendly time box.
+(d) the whole storm stays inside a CI-friendly time box;
+(e) no more than ``MAX_DROPPED`` writes drop (none), so every write is
+    confirmed: a lock convoy shows up here, as writes that gave up waiting
+    on the store's lock, long before it shows up in (d).
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from functools import partial
@@ -39,19 +43,44 @@ from tests.budgets import budget
 WRITERS = 8
 WRITES_PER_WRITER = 25
 READERS = 2
-#: The CI budget for the whole storm — NOT the pathology detector. A lock convoy
-#: or a serialisation stall shows up as one call outliving ``_CLI_TIMEOUT`` long
-#: before it shows up as a slow storm, so this box only has to hold what a
-#: healthy run costs on the slowest machine that runs it. Measured: 11.7 s on a
-#: 16-core workstation; 61.6 s and 61.7 s on GitHub's two-core ubuntu-latest
-#: runners (a4975fd on #108, c0946fb on main) against the 60 s this was set to
-#: when the CLI imported less — 200 CLI invocations at ~0.3 s of import each,
-#: eight abreast on two cores, is a minute. Three times that keeps the box a
-#: guard against the catastrophic and stops it grading the runner. The Windows
-#: leg is held to ``budget(TIME_BOX_SECONDS)`` (tests/budgets.py): a process
-#: starts slower there, and the storm took 86-143 s on eight windows-latest
-#: runs and 191.7 s on a ninth (job 108259151826).
-TIME_BOX_SECONDS = 180.0
+#: The CI budget for the whole storm, NOT the pathology detector. It is the clock
+#: ``elapsed`` reads, from the readers' start to their end: the 280 CLI starts
+#: inside the box (200 writes, 80 reads). A hung call fails at ``_CLI_TIMEOUT``. A
+#: lock convoy does not: a write that waits on the store's lock past its 5 s busy
+#: timeout (``_DEFAULT_BUSY_MS``) exits ``store_locked``, so a convoy is a storm of
+#: loud drops inside both limits, and ``MAX_DROPPED`` is what fails it. So this box
+#: only has to hold what a healthy run costs on the slowest machine that runs it.
+#: Measured: 11.7 s on a 16-core workstation; 61.6 s and 61.7 s on GitHub's
+#: two-core ubuntu-latest runners (a4975fd on #108, c0946fb on main) against the
+#: 60 s this was set to when the CLI imported less — 200 CLI invocations at ~0.3 s
+#: of import each, eight abreast on two cores, is a minute. Three times that,
+#: 180 s, kept the box a guard against the catastrophic and stopped it grading the
+#: runner, until the storm grew with the CLI. In pytest's durations (the whole
+#: test: ``team on``, the storm and the read-back), CI went 54.5 s (2026-10) ->
+#: 98.8 -> 127.5 -> 117.9 -> 133.5 s (2026-11-27), and rc's push run 46171646076
+#: (2026-11-28) took 144, 151, 167 and 196 s on its four Linux legs (py3.12,
+#: captain-off, py3.11 proxy-down, py3.13 proxy-up); on the last, the box read
+#: 190.0 s and failed 180 s. 0.10.2 itself added ~4% a start (#73, medians of 10
+#: on one Mac: `import aisquare.cli.app` 263 -> 277 ms; the storm's own commands
+#: 381 -> 395 ms); the rest is the runner, one tree spanning 144-196 s in one run.
+#: 400 s is twice the slowest healthy run measured. Beside the suite's other
+#: clocks: a test past pyproject's ``faulthandler_timeout`` (300 s) dumps every
+#: thread's stack to stderr and runs on, so a storm that passes in 300-400 s leaves
+#: stacks in the log that are a slow storm's, not a hang's. The Windows leg is held
+#: to ``budget(TIME_BOX_SECONDS)`` (tests/budgets.py), 1200 s, 20 of its job's 25
+#: minutes: barely a box there, so ``MAX_DROPPED`` and ``_CLI_TIMEOUT`` are what
+#: hold that leg. The storm took 86-143 s on eight windows-latest runs, 191.7 s on
+#: a ninth (job 108259151826) and 195 s in 46171646076.
+TIME_BOX_SECONDS = 400.0
+#: How many of the storm's 200 writes may drop: none. Measured on one Mac (#73),
+#: three healthy storms dropped 0 of 200 (31-37 s in pytest's durations); in each
+#: one's 265 write transactions, the longest wait for the store's lock was 6-10 ms
+#: and the longest hold 10-29 ms, against its 5 s busy timeout. Made to convoy (a
+#: sleep after ``BEGIN IMMEDIATE`` in ``SqliteStore.transaction``, so every write
+#: holds the lock longer; no load), the storm dropped 18 writes at 0.25 s a write,
+#: 61 at 0.5 s and 109 at 1 s, in 65, 96 and 124 s on the box's clock: inside the
+#: box each time, and without this bound the 1 s convoy passed.
+MAX_DROPPED = 0
 _CLI_TIMEOUT = 30.0  # any single call outliving this is already a failure
 
 
@@ -146,6 +175,21 @@ def _writer(index: int, *, project: Path, env: dict[str, str]) -> list[WriteResu
             )
         )
     return results
+
+
+def _every_write_confirmed() -> Counter[str]:
+    """The kinds ``_writer`` writes when every write is confirmed: on each writer's turns,
+    a note, a task add, then the review of that task (72, 64 and 64 at 8 x 25)."""
+    shapes = ("note", "task_add", "task_review")
+    return Counter(shapes[turn % 3] for _ in range(WRITERS) for turn in range(WRITES_PER_WRITER))
+
+
+def _dropped_summary(dropped: list[WriteResult]) -> str:
+    """The dropped writes by kind and error code, e.g. ``note store_locked x3``."""
+    counts = Counter(
+        (result.kind, str((_json_or_none(result.stdout) or {}).get("error"))) for result in dropped
+    )
+    return ", ".join(f"{kind} {error} x{n}" for (kind, error), n in sorted(counts.items()))
 
 
 _READER_SCRIPT = """\
@@ -295,6 +339,18 @@ def test_bulk_concurrent_writes_never_lose_a_confirmed_write(tmp_path: Path) -> 
         failure = _json_or_none(result.stdout)
         assert failure is not None and "error" in failure, (result.kind, result.stdout)
         assert "✓" not in result.stdout + result.stderr
+
+    # (e) ...and a healthy storm drops none. A write that waits on the store's lock past its
+    # 5 s busy timeout gives up as `store_locked`: loudly, so (b) passes it, and inside both
+    # `_CLI_TIMEOUT` and the time box. So a lock convoy fails here or nowhere (MAX_DROPPED).
+    assert len(dropped) <= MAX_DROPPED, (
+        f"{len(dropped)} of {len(results)} writes dropped in {elapsed:.1f}s "
+        f"({_dropped_summary(dropped)}); a healthy storm drops {MAX_DROPPED}"
+    )
+    # So the whole storm was confirmed: each writer's notes and task adds, and the review of
+    # each task it added. That also pins the storm's shape: a writer that stopped reviewing
+    # its tasks (its turns quietly becoming notes) fails here.
+    assert Counter(result.kind for result in confirmed) == _every_write_confirmed()
 
     # Read back the whole board through fresh CLI calls.
     log = _cli(["--json", "team", "log", "--limit", "5000"], cwd=project, env=env)

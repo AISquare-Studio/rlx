@@ -365,11 +365,17 @@ def main(prog_name: str | None = None) -> None:
     launch's broker outside it and prints what ran there (``services.store_broker``).
     ``prog_name`` is what a usage line calls the program: ``python -m aisquare`` (what the
     broker, the hooks and the fleet run) passes ``aisquare``, which Click would otherwise
-    print as ``python -m aisquare`` (SMOKE6)."""
+    print as ``python -m aisquare`` (SMOKE6).
+
+    First of all, a Windows pipe or file gets stdout and stderr in UTF-8
+    (``console.ensure_utf8_output``): a command printing with ``typer.echo``, and what the
+    broker hands back, raised on their first ``✓`` in the ANSI code page (#74)."""
     import sys
 
+    from aisquare.core.console import ensure_utf8_output
     from aisquare.services import store_broker
 
+    ensure_utf8_output()
     code = store_broker.forward(sys.argv[1:])
     if code is not None:
         raise SystemExit(code)
