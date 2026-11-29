@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -348,6 +349,108 @@ def test_tmux_below_the_recommended_version_is_ok_but_says_what_is_missing() -> 
     assert older.status is CheckStatus.ok and "3.5+ carries the shifted chords" in older.detail
     assert "shift+enter travels as ctrl+j" in older.detail, older.detail
     assert current.status is CheckStatus.ok and "ctrl+j" not in current.detail
+
+
+def _socket_tail() -> str:
+    """``/tmux-<uid>/<socket>``: what tmux puts after its folder."""
+    getuid = getattr(os, "getuid", None)
+    assert callable(getuid), "no uid, no tmux socket (Windows)"
+    return f"/tmux-{getuid()}/{FleetSettings().tmux_socket}"
+
+
+def _tmux_tmpdir_for(size: int, *, base: str | None = None) -> str:
+    """A ``TMUX_TMPDIR`` that puts the fleet's socket at ``size`` bytes as tmux resolves it:
+    under ``base``, by default ``/tmp`` resolved (``/private/tmp`` on macOS), which a name
+    below it that does not exist leaves as written. Named, never made: the check asks no tmux
+    and nothing on disk."""
+    folder = (base or os.path.realpath("/tmp")) + "/"
+    return folder + "d" * (size - len(folder) - len(_socket_tail()))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no tmux socket: no uid")
+def test_a_fleet_socket_path_too_long_for_a_socket_warns_and_names_the_fix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The validator's F14 (live): under a long ``TMUX_TMPDIR`` the fleet's socket path was 131
+    bytes, too long for a socket, so the fleet's server could not start ("File name too
+    long"); the tmux row said "fleet available". It warns now and names the fix: a command
+    at the shell, words in asq. At the cap itself it passes."""
+    from aisquare.cli.ui.views.doctor import names_a_command, ui_way
+    from aisquare.core import program
+
+    monkeypatch.setenv("TMUX_TMPDIR", _tmux_tmpdir_for(131))
+    check = diagnostics._check_tmux(FakeServer(version=(3, 7)))
+    monkeypatch.setenv(program.IN_APP_ENV, "1")  # as asq's `doctor --json` builds the row
+    in_app = diagnostics._check_tmux(FakeServer(version=(3, 7)))
+    monkeypatch.delenv(program.IN_APP_ENV)
+    monkeypatch.setenv("TMUX_TMPDIR", _tmux_tmpdir_for(diagnostics.SOCKET_PATH_MAX))
+    at_the_cap = diagnostics._check_tmux(FakeServer(version=(3, 7)))
+
+    cap = diagnostics.SOCKET_PATH_MAX
+    assert check.status is CheckStatus.warn and "fleet available" not in check.detail
+    assert check.detail.startswith(
+        f"tmux 3.7, but the fleet's socket path is 131 bytes, over the {cap}"
+    )
+    assert "the fleet's server cannot start" in check.detail
+    assert check.fix is not None and check.fix.endswith("unset TMUX_TMPDIR"), check.fix
+    way = ui_way(in_app, {})
+    assert way == in_app.ui_fix and way is not None and "shorter folder" in way, way
+    assert "TMUX_TMPDIR" in way and not names_a_command(way), way
+    assert "rlx's agent server cannot start" in in_app.detail and "/tmp/" not in in_app.detail
+    assert at_the_cap.status is CheckStatus.ok and at_the_cap.detail == "tmux 3.7 — fleet available"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no tmux socket: no uid")
+def test_the_socket_path_is_measured_as_tmux_resolves_its_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #678 (nit): tmux makes the socket under the realpath of its folder
+    (``make_label``), and on macOS ``/tmp`` is ``/private/tmp``, 8 bytes the check did not
+    count. A ``TMUX_TMPDIR`` under ``/tmp`` at the cap as written is measured as resolved:
+    over it on macOS, at it where ``/tmp`` is no link (Linux)."""
+    cap = diagnostics.SOCKET_PATH_MAX
+    written = _tmux_tmpdir_for(cap, base="/tmp")
+    monkeypatch.setenv("TMUX_TMPDIR", written)
+    resolved = len(os.fsencode(os.path.realpath(written) + _socket_tail()))
+
+    check = diagnostics._check_tmux(FakeServer(version=(3, 7)))
+
+    assert len(written + _socket_tail()) == cap, "the premise: at the cap as written"
+    if sys.platform == "darwin":
+        assert resolved == cap + len("/private"), "the premise: /tmp is /private/tmp"
+    if resolved > cap:
+        assert check.status is CheckStatus.warn, check.detail
+        assert f"the fleet's socket path is {resolved} bytes" in check.detail, check.detail
+        assert os.path.realpath(written) in check.detail, check.detail
+    else:
+        assert check.status is CheckStatus.ok, check.detail
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no AF_UNIX path socket to bind here")
+def test_the_cap_is_the_longest_path_a_socket_binds_to_here(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tester's #4510 (nit): the cap pinned against a real socket, not only read from the
+    constant. A path of :data:`SOCKET_PATH_MAX` bytes binds, one byte more does not (``sun_path``
+    and its NUL, which tmux's own ``strlcpy`` keeps room for). Relative, in this test's own
+    folder, so the folder's length does not count."""
+    import socket
+
+    if sys.platform == "win32":  # the marker's, for mypy too: AF_UNIX is POSIX's here
+        pytest.skip("no AF_UNIX path socket to bind here")
+    monkeypatch.chdir(tmp_path)
+    cap = diagnostics.SOCKET_PATH_MAX
+
+    def binds(size: int) -> bool:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind("s" * size)
+            except OSError:
+                return False
+            return True
+
+    assert binds(cap), f"a {cap}-byte socket path binds here"
+    assert not binds(cap + 1), f"a {cap + 1}-byte one does not: the cap is the longest"
 
 
 def test_tmux_with_an_unreadable_version_fails_open_and_says_so() -> None:
