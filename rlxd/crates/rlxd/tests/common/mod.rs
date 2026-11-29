@@ -198,18 +198,17 @@ impl TestHome {
         self.envs.retain(|(each, _)| each != name);
     }
 
-    /// This home, its rlxd given a `HOME`, `USERPROFILE` and `CLAUDE_CONFIG_DIR` of its own
-    /// in the home (`user-home`, `claude-config`), so a `claude` it starts reads none of
-    /// the user's: for a test whose rlxd looks for `claude` on a `PATH` (the stub).
+    /// This home, its rlxd given a `HOME` and `USERPROFILE` of its own in the home
+    /// (`user-home`, whose `.claude` is the Claude Code config a child takes: rlxd passes
+    /// no `CLAUDE_CONFIG_DIR` of its own, #48), so a `claude` it starts reads none of the
+    /// user's: for a test whose rlxd looks for `claude` on a `PATH` (the stub).
     pub fn with_own_user(self) -> Self {
         let user = self.root.join("user-home");
-        let config = self.root.join("claude-config");
+        let config = self.root.join("user-home").join(".claude");
         std::fs::create_dir_all(&user).unwrap();
         std::fs::create_dir_all(&config).unwrap();
-        let (user, config) = (user.display().to_string(), config.display().to_string());
-        self.with_env("HOME", &user)
-            .with_env("USERPROFILE", &user)
-            .with_env("CLAUDE_CONFIG_DIR", &config)
+        let user = user.display().to_string();
+        self.with_env("HOME", &user).with_env("USERPROFILE", &user)
     }
 
     /// This home, run by the rlxd at `binary` rather than this test build's.

@@ -2605,10 +2605,16 @@ fn env_not_gate(what: &str) -> ErrorBody {
     )
 }
 
-/// The error a refused env change gets: `bad_env_key`, or `invalid_params` for a value.
+/// The error a refused env change gets: `bad_env_key`, `secret_not_stored` for one of
+/// Claude Code's secrets (named, its value never), or `invalid_params` for a value.
 fn env_refused(refusal: EnvRefusal) -> ErrorBody {
     match &refusal {
         EnvRefusal::BadKey(_) => error(codes::BAD_ENV_KEY, &refusal.to_string()),
+        EnvRefusal::Secret(_) => error(codes::SECRET_NOT_STORED, &refusal.to_string()).with_hint(
+            "rlxd passes Claude Code's selectors (provider, endpoint, regions, models), but keeps \
+             no secret until its credential store: sign Claude Code in, or keep the secret \
+             where Claude Code reads it.",
+        ),
         EnvRefusal::BadValue { .. } => error(codes::INVALID_PARAMS, &refusal.to_string()),
     }
 }

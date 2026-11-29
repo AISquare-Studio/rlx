@@ -158,7 +158,7 @@ a watch job's fallback run is), each plays `watch-call`.
 | `mcp-direct-slow-ask` | Asks `can_use_tool` only 3 s after the call |
 | `mcp-direct-orphan` | Leaves a process in a process group of its own holding its stderr for a minute (`lingering_pid` in the log), then writes an `assistant` line |
 
-Each writes `$AISQUARE_HOME/fake-claude.log.json` in the handoff's shape: see the crate's
+Each writes `$RLX_HOME/fake-claude.log.json` (rlxd sets `RLX_HOME` for every child; else `$AISQUARE_HOME`) in the handoff's shape: see the crate's
 documentation for each field. Like Claude Code, every scenario exits 1 for
 `-p --output-format stream-json` without `--verbose`, waits for its first stream-json user
 message before `system/init`, and also writes a message type and fields rlxd must ignore.

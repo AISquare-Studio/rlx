@@ -2239,11 +2239,17 @@ fn env_documents_and_the_env_type_agree() {
         json!({"PATH": "/bin", "CLAUDE_CONFIG_DIR": "cc-test",
                "CLAUDE_SECURESTORAGE_CONFIG_DIR": "/Users/u/.claude-store"}),
         json!({"PATH": "x".repeat(rlxd_proto::ENV_MAX_VALUE)}),
+        // Claude Code's selectors (hub #4527).
+        json!({"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_MODEL": "claude-test",
+               "AWS_REGION": "eu-west-1", "GOOGLE_APPLICATION_CREDENTIALS": "/x/c.json"}),
     ] {
         assert_eq!(agrees::<EnvValues>("env.json", &doc), doc);
     }
     for wrong in [
         json!({"HOME": "x"}),
+        // Claude Code's secrets are never in env.json (hub #4527).
+        json!({"ANTHROPIC_API_KEY": "sk-x"}),
+        json!({"AWS_SECRET_ACCESS_KEY": "x"}),
         json!({"PATH": 1}),
         json!({"PATH": null}),
         json!({"PATH": "a\u{0}b"}),
@@ -2255,14 +2261,47 @@ fn env_documents_and_the_env_type_agree() {
     assert_eq!(methods::ENV_SET, "env.set");
     assert_eq!(methods::ENV_GET, "env.get");
     assert_eq!(codes::BAD_ENV_KEY, "bad_env_key");
+    assert_eq!(codes::SECRET_NOT_STORED, "secret_not_stored");
     assert_eq!(codes::CLAUDE_NOT_FOUND, "claude_not_found");
     assert_eq!(codes::CLAUDE_NOT_RUNNABLE, "claude_not_runnable");
+    let selectors = [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL",
+        "ANTHROPIC_SMALL_FAST_MODEL",
+        "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION",
+        "ANTHROPIC_CUSTOM_MODEL_OPTION",
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+        "CLAUDE_CODE_AUTO_MODE_MODEL",
+        "AWS_REGION",
+        "AWS_PROFILE",
+        "CLOUD_ML_REGION",
+        "ANTHROPIC_VERTEX_PROJECT_ID",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    ];
+    assert_eq!(env_keys::SELECTORS, selectors);
+    let mut all = vec![
+        "PATH",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    ];
+    all.extend(selectors);
+    assert_eq!(env_keys::ALL, all);
     assert_eq!(
-        env_keys::ALL,
+        env_keys::SECRETS,
         [
-            "PATH",
-            "CLAUDE_CONFIG_DIR",
-            "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+            "ANTHROPIC_API_KEY",
+            "ANTHROPIC_AUTH_TOKEN",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "AWS_SESSION_TOKEN",
+            "AWS_BEARER_TOKEN_BEDROCK"
         ]
     );
 }

@@ -944,173 +944,71 @@ fn spawn_sets_the_terminal_and_the_environment_asked_for() {
     });
 }
 
-/// #2574 major 3: a PTY's process doesn't inherit what ties rlxd's starter to a session,
-/// a board, an agent or a tmux server, as the fleet's tmux server gives a window none of
-/// it; `env` can put it back.
+/// #48 (hub #4436): a PTY's process starts from nothing but the allowlist of rlxd's own
+/// environment (`rlxd::child_env`), `RLX_HOME` and the terminal: not a session's secret
+/// (the `CLAUDE_CODE_MESSAGING_TOKEN` canary), nor what ties rlxd's starter to a session,
+/// a board, an agent or a tmux server (#2574 major 3), nor anything else. `env` can put
+/// any of it back.
 #[test]
-fn spawn_leaves_out_what_ties_rlxds_starter_to_a_session() {
+fn a_ptys_process_gets_the_allowlist_of_rlxds_environment_alone() {
     if cfg!(windows) {
         return;
     }
     let mut home = TestHome::new();
     for (name, value) in [
+        ("CLAUDE_CODE_MESSAGING_TOKEN", "canary-5f1e9a"),
         ("CLAUDECODE", "1"),
         ("TERM_PROGRAM", "vscode"),
-        ("TERM_PROGRAM_VERSION", "1.99"),
         ("TMUX", "/private/tmp/tmux-501/asq,1,0"),
         ("TMUX_PANE", "%9"),
         ("AISQUARE_PERSONA", "Ava"),
-        ("AISQUARE_BROKERED_SCOPE", "x"),
         ("ANTHROPIC_CUSTOM_HEADERS", "x-run: 1"),
-        ("CODEX_THREAD_ID", "t1"),
         ("CODEX_HOME", "/somewhere/codex"),
-        ("RLXD_KEPT", "yes"),
+        ("RLXD_DROPPED", "yes"),
+        ("LC_RLXD_CHECK", "kept"),
+        ("NO_PROXY", "kept.invalid"),
     ] {
         home = home.with_env(name, value);
     }
     home.start();
-    let names = "CLAUDECODE TERM_PROGRAM TERM_PROGRAM_VERSION TMUX TMUX_PANE AISQUARE_PERSONA \
-                 AISQUARE_BROKERED_SCOPE ANTHROPIC_CUSTOM_HEADERS CODEX_THREAD_ID CODEX_HOME \
-                 RLXD_KEPT";
-    let script = format!("for v in {names}; do eval \"echo $v=\\${{$v-unset}}\"; done; sleep 30");
+    let names = "CLAUDE_CODE_MESSAGING_TOKEN CLAUDECODE TERM_PROGRAM TMUX TMUX_PANE \
+                 AISQUARE_PERSONA ANTHROPIC_CUSTOM_HEADERS CODEX_HOME RLXD_DROPPED LC_RLXD_CHECK \
+                 NO_PROXY TERM";
+    let script = format!(
+        "for v in {names}; do eval \"echo $v=\\${{$v-unset}}\"; done; \
+         [ \"$RLX_HOME\" -ef . ] && echo RLX_HOME=here; sleep 30"
+    );
+    let root = std::fs::canonicalize(home.root()).unwrap();
     let id = spawn(
         &home,
         json!({"argv": ["sh", "-c", script], "cols": 80, "rows": 24,
-               "env": {"TMUX_PANE": "%1"}}),
+               "cwd": root.to_string_lossy(), "env": {"TMUX_PANE": "%1"}}),
     );
     let expected = [
+        "CLAUDE_CODE_MESSAGING_TOKEN=unset",
         "CLAUDECODE=unset",
         "TERM_PROGRAM=unset",
-        "TERM_PROGRAM_VERSION=unset",
         "TMUX=unset",
         "TMUX_PANE=%1",
         "AISQUARE_PERSONA=unset",
-        "AISQUARE_BROKERED_SCOPE=unset",
         "ANTHROPIC_CUSTOM_HEADERS=unset",
-        "CODEX_THREAD_ID=unset",
         "CODEX_HOME=unset",
-        "RLXD_KEPT=yes",
+        "RLXD_DROPPED=unset",
+        "LC_RLXD_CHECK=kept",
+        "NO_PROXY=kept.invalid",
+        "TERM=xterm-256color",
+        "RLX_HOME=here",
     ];
     let shown = || screen(&home, &id)["text"].as_str().unwrap().to_owned();
     eventually("the program prints its environment", || {
-        shown().contains("RLXD_KEPT=")
+        shown().contains("RLX_HOME=")
     });
     let lines: Vec<String> = shown().lines().map(str::to_owned).collect();
     assert_eq!(lines[..expected.len()], expected, "{lines:?}");
-}
-
-/// The lists rlxd takes out of a PTY's environment (`rlxd::pty::env`) are the fleet's,
-/// as core/spawn.py has them, and both leave the same of one environment: checked
-/// against Python's own, through `uv run python`, so the two can't drift. It skips
-/// unless `RLXD_INTEROP_REQUIRED` or `RLXD_BIN` is set, as registry_interop.rs does.
-#[test]
-fn the_environment_rlxd_takes_out_is_the_fleets() {
-    use rlxd::pty::env;
-    if !["RLXD_INTEROP_REQUIRED", "RLXD_BIN"]
-        .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
-    {
-        eprintln!("skipped: set RLXD_INTEROP_REQUIRED=1 to run Python's side (rlxd.yml does)");
-        return;
-    }
-    const PYTHON: &str = r#"
-import json, sys
-from aisquare.core import spawn
-from aisquare.core.agent_adapters import adapters
-bases = json.loads(sys.stdin.read())
-print(json.dumps({
-    "identity": list(spawn.IDENTITY_ENV_VARS),
-    "team": list(spawn.TEAM_ENV_VARS),
-    "agent": list(spawn.agent_identity_env_vars()),
-    "homes": [[a.home_env, [n for n in (a.capabilities.tool_shell_env, *a.capabilities.tool_shell_vars) if n]]
-              for a in adapters() if a.home_env],
-    "kept": [sorted(spawn.tmux_client_env(base)) for base in bases],
-}))
-"#;
-    let names: Vec<&str> = [env::IDENTITY, env::TEAM, env::AGENT, env::TERMINAL]
-        .concat()
-        .into_iter()
-        .chain(
-            env::HOMES
-                .iter()
-                .flat_map(|(home, markers)| std::iter::once(*home).chain(markers.iter().copied())),
-        )
-        .chain([
-            "AISQUARE_BROKERED_X",
-            "AISQUARE_HOME",
-            "AISQUARE_TEAM",
-            "PATH",
-            "RLXD_KEPT",
-        ])
-        .collect();
-    // One as a person's shell is, one as a Codex tool shell is.
-    let plain: serde_json::Map<String, Value> = names
-        .iter()
-        .filter(|name| !name.starts_with("CODEX_") || **name == "CODEX_HOME")
-        .map(|name| ((*name).to_owned(), json!("v")))
-        .collect();
-    let codex: serde_json::Map<String, Value> = names
-        .iter()
-        .map(|name| ((*name).to_owned(), json!("v")))
-        .collect();
-    let bases = vec![plain, codex];
-    let repo = common::workspace().parent().unwrap().to_path_buf();
-    let mut python = Command::new("uv")
-        .args(["run", "--quiet", "python", "-c", PYTHON])
-        .current_dir(&repo)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap_or_else(|e| panic!("uv must run here (RLXD_INTEROP_REQUIRED is set): {e}"));
-    use std::io::Write as _;
-    python
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(serde_json::to_string(&bases).unwrap().as_bytes())
-        .unwrap();
-    let out = python.wait_with_output().unwrap();
-    assert!(out.status.success(), "{out:?}");
-    let python: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(
-        python["identity"],
-        json!(env::IDENTITY),
-        "IDENTITY_ENV_VARS"
-    );
-    assert_eq!(python["team"], json!(env::TEAM), "TEAM_ENV_VARS");
-    assert_eq!(
-        python["agent"],
-        json!(env::AGENT),
-        "agent_identity_env_vars()"
-    );
-    let homes: Vec<Value> = env::HOMES
-        .iter()
-        .map(|(home, markers)| json!([home, markers]))
-        .collect();
-    assert_eq!(python["homes"], json!(homes), "tool_shell_homes's agents");
-    for (n, base) in bases.iter().enumerate() {
-        let ours: Vec<String> = env::inherited(
-            base.iter()
-                .map(|(k, v)| (k.into(), v.as_str().unwrap().into())),
-        )
-        .into_iter()
-        .map(|(k, _)| k.into_string().unwrap())
-        .collect();
-        let mut theirs: Vec<String> = python["kept"][n]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|k| k.as_str().unwrap().to_owned())
-            .filter(|k| !env::TERMINAL.contains(&k.as_str()))
-            .collect();
-        let mut ours = ours;
-        ours.sort();
-        theirs.sort();
-        assert_eq!(
-            ours, theirs,
-            "base {n}: rlxd keeps what tmux_client_env keeps, less tmux's own"
-        );
-    }
+    // rlxd's log names what it left out, never a value.
+    let log = home.log();
+    assert!(!log.contains("canary-5f1e9a"), "{log}");
+    assert!(log.contains("CLAUDE_CODE_MESSAGING_TOKEN"), "{log}");
 }
 
 /// The handoff's own check, with `cmp`: tmux and rlxd show the same frame for the same

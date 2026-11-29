@@ -35,8 +35,9 @@
 //!   three tries, each its own Claude Code, and starts no turn until each named
 //!   connector is `connected`. Each `system/init` taken as a run's truth updates the
 //!   connectors' cache ([`crate::connectors`]).
-//! - **Claude Code's environment** is rlxd's own with the app's `PATH` and config
-//!   directories on top, raw ([`run_env`], 4.3), and its program the absolute `claude`
+//! - **Claude Code's environment** is the allowlist of rlxd's own ([`crate::child_env`],
+//!   hub #4436) with the app's `PATH`, config directories and Claude Code's selectors on
+//!   top, raw ([`run_env`], 4.3), and its program the absolute `claude`
 //!   the app's environment resolved to ([`claude_from`]), both read together when each
 //!   attempt starts. `RLXD_CLAUDE_BIN` is read from rlxd's own environment only; no
 //!   client names the program. A `connectors.call`'s attempt, the connectors' probe and a
@@ -3062,13 +3063,14 @@ struct Kept {
     files: Vec<(PathBuf, Option<u64>)>,
 }
 
-/// The Claude Code config directories a gated try takes its session back from:
-/// `CLAUDE_CONFIG_DIR` from rlxd's environment, and the default `~/.claude`, and a pinned
-/// or routed try's account's own (#15). (`space.erase` takes each run's transcript from
+/// The Claude Code config directories a gated try takes its session back from: the
+/// `CLAUDE_CONFIG_DIR` a child keeps of rlxd's environment (none, unless the allowlist
+/// passes it: [`crate::child_env::kept`]), and the default `~/.claude`, and a pinned or
+/// routed try's account's own (#15). (`space.erase` takes each run's transcript from
 /// the one home that run recorded: [`transcript_home`].)
 fn config_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
+    if let Some(dir) = crate::child_env::kept("CLAUDE_CONFIG_DIR").filter(|v| !v.is_empty()) {
         dirs.push(PathBuf::from(dir));
     }
     if let Some(home) = std::env::home_dir() {
@@ -3080,10 +3082,11 @@ fn config_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// The `CLAUDE_CONFIG_DIR` Claude Code takes on rlxd's own environment: rlxd's
-/// `CLAUDE_CONFIG_DIR`, else the default `~/.claude`.
+/// The `CLAUDE_CONFIG_DIR` Claude Code takes on rlxd's own environment, as a child gets it
+/// ([`crate::child_env`]): the `CLAUDE_CONFIG_DIR` the allowlist passes of rlxd's (none, as
+/// ruled), else the default `~/.claude`.
 fn own_config_dir() -> Option<PathBuf> {
-    std::env::var_os("CLAUDE_CONFIG_DIR")
+    crate::child_env::kept("CLAUDE_CONFIG_DIR")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| std::env::home_dir().map(|home| home.join(".claude")))
@@ -3263,9 +3266,10 @@ pub(crate) fn claude_from(
     }
 }
 
-/// The environment a run's Claude Code gets beyond rlxd's own, which it inherits: the
-/// app's `PATH`, `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` (4.3), raw, those
-/// it set. A run takes the values current when its attempt starts, and the brain those
+/// The environment a run's Claude Code gets on top of the allowlist of rlxd's own
+/// ([`crate::child_env`]): the app's `PATH`, `CLAUDE_CONFIG_DIR` and
+/// `CLAUDE_SECURESTORAGE_CONFIG_DIR` (4.3), and Claude Code's selectors (hub #4527), raw,
+/// those it set. A run takes the values current when its attempt starts, and the brain those
 /// current when it starts (`crate::brain`).
 pub(crate) fn run_env(values: &EnvValues) -> Vec<(OsString, OsString)> {
     values

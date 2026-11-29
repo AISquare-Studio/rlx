@@ -55,10 +55,10 @@ pub struct Launch {
     pub program: PathBuf,
     pub args: Vec<OsString>,
     pub cwd: PathBuf,
-    /// What the process's environment adds to rlxd's own, which it inherits.
+    /// What the process's environment adds to the allowlist of rlxd's own
+    /// ([`crate::child_env`]): the app's values, the account's, the run's own.
     pub env: Vec<(OsString, OsString)>,
-    /// What it takes away from rlxd's own: these variables are not set, whatever `env` and
-    /// rlxd's own say.
+    /// What it takes away: these variables are not set, whatever `env` and rlxd's own say.
     pub unset: Vec<OsString>,
 }
 
@@ -211,13 +211,12 @@ fn command(launch: Launch) -> Command {
     command
         .args(&launch.args)
         .current_dir(&launch.cwd)
-        .envs(launch.env)
+        // Nothing of rlxd's own but the allowlist (hub #4436).
+        .env_clear()
+        .envs(crate::child_env::vars(launch.env, &launch.unset))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    for name in &launch.unset {
-        command.env_remove(name);
-    }
     // Not kill_on_drop: a kill of the guard alone would leave Claude Code behind. A
     // dropped run's guard sees rlxd go, or rlxd's shutdown kills its group.
     command
