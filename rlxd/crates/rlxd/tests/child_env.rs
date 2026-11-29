@@ -178,8 +178,8 @@ fn an_ordinary_ptys_process_never_gets_the_canary_on_any_os() {
         json!([
             "cmd",
             "/c",
-            "if defined CLAUDE_CODE_MESSAGING_TOKEN (echo T=set) else (echo T=unset)\
-             & if defined RLX_HOME (echo H=set) else (echo H=unset)"
+            "(if defined CLAUDE_CODE_MESSAGING_TOKEN (echo T=set) else (echo T=unset)) & \
+             (if defined RLX_HOME (echo H=set) else (echo H=unset))"
         ])
     } else {
         json!([

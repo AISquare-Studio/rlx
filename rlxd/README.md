@@ -382,7 +382,8 @@ client's command; `rlxd-hook` is Claude Code's child, and gets what the run had.
 rlxd's log names the variables it leaves out, once as it starts, sorted, never a value:
 `child environment: N of rlxd's M variables are left out of every child's: A, B, …`. A
 test build (the cargo feature `debug-methods`) also passes the fixtures' settings,
-`FAKE_CLAUDE_*` and `RLXD_TEST_*`; a release build has no such seam.
+`FAKE_CLAUDE_*` and `RLXD_TEST_*`; a release build has no such seam
+(`tests/release_build.rs` plants both in a release rlxd and checks a PTY gets neither).
 `crates/rlxd/tests/child_env.rs` and the canary in the connectors', brain's and PTY
 suites check it on three OSes.
 
