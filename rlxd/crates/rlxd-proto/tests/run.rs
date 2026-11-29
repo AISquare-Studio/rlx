@@ -340,34 +340,54 @@ fn needs_you_events_validate_on_their_topic() {
 }
 
 #[test]
-fn space_erase_names_the_runs_it_left_unverified() {
-    // Task #50: a run whose Claude Code version has no evidence row keeps its session files
-    // beyond the transcript, and the reply names it with its versions.
-    use rlxd_proto::{EraseSkipped, SpaceEraseData};
+fn space_erase_never_claims_a_full_erase_while_anything_may_remain() {
+    // Task #50, and the hub's ruling (b) (#4875): extra.complete is false whenever a run's
+    // files were left unverified or Claude Code's storage backend was not checked.
+    use rlxd_proto::{EraseExtra, EraseSkipped, SpaceEraseData};
     let plain = SpaceEraseData::new(vec!["/s".to_owned()], Vec::new());
     let printed = serde_json::to_value(&plain).unwrap();
-    assert!(
-        printed.get("skipped_unverified").is_none(),
-        "absent when none: {printed}"
-    );
+    assert_eq!(printed["extra"], json!({"complete": true}), "{printed}");
     assert!(valid("space-erase-reply.json", &printed));
-    let skipped = plain.with_skipped(vec![
-        EraseSkipped::new(ID, vec!["2.1.299".to_owned()]),
-        EraseSkipped::new(ID, Vec::new()),
-    ]);
-    let printed = serde_json::to_value(&skipped).unwrap();
-    assert!(valid("space-erase-reply.json", &printed), "{printed}");
-    assert_eq!(
-        printed["skipped_unverified"][0],
-        json!({"run_id": ID, "claude_versions": ["2.1.299"]})
-    );
-    assert_eq!(
-        serde_json::from_value::<SpaceEraseData>(printed).unwrap(),
-        skipped
-    );
-    let wrong = json!({"removed": [], "skipped_unverified": [{"run_id": ID}]});
+    let storage = vec![
+        "fileHistory".to_owned(),
+        "task".to_owned(),
+        "log".to_owned(),
+    ];
+    for (skipped, storage) in [
+        (
+            vec![EraseSkipped::new(ID, vec!["2.1.299".to_owned()])],
+            Vec::new(),
+        ),
+        (Vec::new(), storage.clone()),
+        (vec![EraseSkipped::new(ID, Vec::new())], storage.clone()),
+    ] {
+        let reply = plain.clone().with_unverified(skipped, storage);
+        let printed = serde_json::to_value(&reply).unwrap();
+        assert_eq!(printed["extra"]["complete"], false, "{printed}");
+        assert!(valid("space-erase-reply.json", &printed), "{printed}");
+        assert_eq!(
+            serde_json::from_value::<SpaceEraseData>(printed).unwrap(),
+            reply
+        );
+    }
+    // A reply claiming a full erase with something named, or none with nothing named,
+    // is refused by the schema and the type alike.
+    for extra in [
+        json!({"complete": true, "storage_backend_unverified": ["fileHistory"]}),
+        json!({"complete": true, "skipped_unverified": [{"run_id": ID, "claude_versions": []}]}),
+        json!({"complete": false}),
+        json!({"complete": false, "storage_backend_unverified": [""]}),
+        json!({"complete": false, "skipped_unverified": [{"run_id": ID}]}),
+    ] {
+        let reply = json!({"removed": [], "extra": extra});
+        assert!(!valid("space-erase-reply.json", &reply), "{reply}");
+        assert!(
+            serde_json::from_value::<EraseExtra>(extra.clone()).is_err(),
+            "{extra}"
+        );
+    }
     assert!(
-        !valid("space-erase-reply.json", &wrong),
-        "claude_versions is required"
+        !valid("space-erase-reply.json", &json!({"removed": []})),
+        "extra is always there"
     );
 }

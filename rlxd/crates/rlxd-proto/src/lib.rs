@@ -278,7 +278,7 @@ pub use settings::{
     keys as setting_keys, send_safety_lowers, send_safety_modes,
 };
 pub use space::{
-    DEFAULT_SPACE, EraseSkipped, MAX_SPACE_NAME, SPACE_NAME_PATTERN, SpaceEnsureData,
+    DEFAULT_SPACE, EraseExtra, EraseSkipped, MAX_SPACE_NAME, SPACE_NAME_PATTERN, SpaceEnsureData,
     SpaceEraseData, SpaceParams, check_name as check_space_name,
 };
 pub use status::{Brain, Claude, Clients, Jobs, Paths, Runs, StatusData};

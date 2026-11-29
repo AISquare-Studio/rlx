@@ -75,7 +75,20 @@
 //!   When that backend is handed to a session, writes go through it, not the path. Its
 //!   key-to-path mapping was not found in the bundle. Claude Code's own purge names the
 //!   same paths in both modes, which suggests one layout, but that is not proof. So every
-//!   row here is the file layout only (the manager's decision on #50, Q4; with the hub).
+//!   row here is the file layout only, and `space.erase` says so: some data may remain in
+//!   Claude Code's own storage ([`STORAGE_UNVERIFIED`]), and its reply is never a full
+//!   erase while the space had a run (the hub's ruling (b), #4875; task #58 maps them).
+
+/// The keys of Claude Code's storage-v5 backend that may hold a session's data where rlxd
+/// has not verified it is on disk: `space.erase` names them in `storage_backend_unverified`
+/// whenever the space had a run, and so never claims a full erase (the hub's ruling (b) on
+/// #50, #4875; mapping them is task #58). Each is the twin, in the bundle, of a path above:
+/// `transcript` the transcripts and subagents' (`it.transcript(…)`), `fileHistory`
+/// file-history's (`it.fileHistory(…)`), `task` the task lists' (`it.task(…)`), `log` the
+/// debug log's (`it.log(sid, "debug")`), `userConfigDir` session-env's
+/// (`it.userConfigDir("session-env", …)`).
+pub const STORAGE_UNVERIFIED: &[&str] =
+    &["transcript", "fileHistory", "task", "log", "userConfigDir"];
 
 /// One of a session's files or folders that `space.erase` may take, keyed on its session
 /// id.

@@ -138,12 +138,12 @@ impl SpaceEnsureData {
 }
 
 /// `space.erase`'s reply: every path it removed, the links inside the space that went as
-/// links, and the runs whose session files beyond the transcript it left, unverified. It
-/// refuses with `runs_live` while a run in the space is queued or running (or being
-/// started), with `erase_in_progress` while another erase of it runs, and with
-/// `link_refused` when a link is on the way to what it removes (`<home>/spaces`, the
-/// space, a Claude Code config directory, its `projects` or the space's folder there,
-/// its `file-history`, `tasks`, `session-env` or `debug`), and removes nothing then.
+/// links, and how far the erase can vouch for itself (`extra`). It refuses with
+/// `runs_live` while a run in the space is queued or running (or being started), with
+/// `erase_in_progress` while another erase of it runs, and with `link_refused` when a
+/// link is on the way to what it removes (`<home>/spaces`, the space, a Claude Code config
+/// directory, its `projects` or the space's folder there, its `file-history`, `tasks`,
+/// `session-env` or `debug`), and removes nothing then.
 ///
 /// Besides each run's transcript, `projects/<folder>/<run_id>.jsonl`, it removes the
 /// files Claude Code keeps for that one session, keyed on its session id (the run's
@@ -152,13 +152,23 @@ impl SpaceEnsureData {
 /// `session-env/<run_id>/` and `debug/<run_id>.txt`. It does so only where rlxd has read,
 /// in that Claude Code version's own code, that it keeps them there: for a run whose
 /// Claude Code version it has no such evidence for, only the transcript goes, and the run
-/// is named in `skipped_unverified`.
+/// is named in `extra.skipped_unverified`.
+///
+/// **Some data may remain in Claude Code's own storage.** Claude Code can also keep a
+/// session's data through a storage backend of its own, whose place on disk rlxd has not
+/// verified (`extra.storage_backend_unverified`). So `extra.complete` is `false` whenever
+/// the space had a run, and a client never shows a bare "Erased": it says what was removed,
+/// and that some data may remain in Claude Code's storage.
 ///
 /// ```json
 /// {"removed": ["/Users/u/.aisquare/spaces/default",
 ///              "/Users/u/.claude/projects/-Users-u--aisquare-spaces-default/<run_id>.jsonl",
 ///              "/Users/u/.claude/file-history/<run_id>"],
-///  "skipped_unverified": [{"run_id": "<another run_id>", "claude_versions": ["2.1.299"]}]}
+///  "extra": {"complete": false,
+///            "skipped_unverified": [{"run_id": "<another run_id>",
+///                                    "claude_versions": ["2.1.299"]}],
+///            "storage_backend_unverified": ["transcript", "fileHistory", "task", "log",
+///                                           "userConfigDir"]}}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(title = "SpaceEraseData")]
@@ -171,28 +181,150 @@ pub struct SpaceEraseData {
     /// it was. Named under the space's resolved path, as `removed` names the space.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
-    /// The runs whose session files beyond the transcript were left, because rlxd has no
-    /// evidence of where the Claude Code version they ran on keeps them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skipped_unverified: Vec<EraseSkipped>,
+    /// How far the erase can vouch for itself: never a full erase while anything of the
+    /// space's runs may remain.
+    pub extra: EraseExtra,
 }
 
 impl SpaceEraseData {
-    /// The reply that names `removed`, and the `links` that went as links.
+    /// The reply that names `removed`, and the `links` that went as links, for a space
+    /// whose runs left nothing unverified: `extra.complete` is `true`.
     pub fn new(removed: Vec<String>, links: Vec<String>) -> Self {
         Self {
             removed,
             links,
-            skipped_unverified: Vec::new(),
+            extra: EraseExtra::new(Vec::new(), Vec::new()),
         }
     }
 
-    /// This reply, naming the runs whose session files beyond the transcript were left.
+    /// This reply, saying what may remain: `extra.complete` is `false` once either is set.
     #[must_use]
-    pub fn with_skipped(mut self, skipped_unverified: Vec<EraseSkipped>) -> Self {
-        self.skipped_unverified = skipped_unverified;
+    pub fn with_unverified(
+        mut self,
+        skipped_unverified: Vec<EraseSkipped>,
+        storage_backend_unverified: Vec<String>,
+    ) -> Self {
+        self.extra = EraseExtra::new(skipped_unverified, storage_backend_unverified);
         self
     }
+}
+
+/// What `space.erase` can vouch for: whether the erase was complete, and what may remain.
+/// `complete` is `false` whenever either list is set, so the reply never claims a full
+/// erase while something may remain.
+///
+/// ```json
+/// {"complete": false,
+///  "storage_backend_unverified": ["transcript", "fileHistory", "task", "log",
+///                                 "userConfigDir"]}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(title = "EraseExtra", transform = extra_rules)]
+#[non_exhaustive]
+pub struct EraseExtra {
+    /// Whether rlxd can say nothing of the space's runs remains: `false` whenever
+    /// `skipped_unverified` or `storage_backend_unverified` is set. A client shows a full
+    /// erase only when it is `true`.
+    pub complete: bool,
+    /// The runs whose session files beyond the transcript were left, because rlxd has no
+    /// evidence of where the Claude Code version they ran on keeps them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_unverified: Vec<EraseSkipped>,
+    /// The keys of Claude Code's own storage backend that may still hold the runs' data,
+    /// whose place on disk rlxd has not verified, so did not erase: Claude Code's names
+    /// for them, such as `fileHistory`, `task` and `log`. Set whenever the space had a run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(inner(length(min = 1)))]
+    pub storage_backend_unverified: Vec<String>,
+}
+
+/// The serde code of `EraseExtra`'s fields, unchecked: see `UncheckedRunStart`.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "EraseExtra")]
+struct UncheckedExtra {
+    complete: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    skipped_unverified: Vec<EraseSkipped>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    storage_backend_unverified: Vec<String>,
+}
+
+impl EraseExtra {
+    /// What may remain: `complete` only when neither is set.
+    pub fn new(
+        skipped_unverified: Vec<EraseSkipped>,
+        storage_backend_unverified: Vec<String>,
+    ) -> Self {
+        Self {
+            complete: skipped_unverified.is_empty() && storage_backend_unverified.is_empty(),
+            skipped_unverified,
+            storage_backend_unverified,
+        }
+    }
+
+    /// Whether `complete` says exactly that nothing is unverified: never a full erase
+    /// while something may remain, nor an incomplete one with nothing named.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        let nothing_left =
+            self.skipped_unverified.is_empty() && self.storage_backend_unverified.is_empty();
+        if self.complete != nothing_left {
+            return Err(Invalid::new(
+                "complete",
+                if self.complete {
+                    "is true while skipped_unverified or storage_backend_unverified names \
+                     something that may remain"
+                } else {
+                    "is false while nothing is named as remaining"
+                },
+            ));
+        }
+        if let Some(empty) = self
+            .storage_backend_unverified
+            .iter()
+            .find(|k| k.is_empty())
+        {
+            return Err(Invalid::new(
+                "storage_backend_unverified",
+                format!("names an empty key {empty:?}"),
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Serialize for EraseExtra {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.validate().map_err(serde::ser::Error::custom)?;
+        UncheckedExtra::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for EraseExtra {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let object = Data::deserialize(deserializer)?;
+        let extra =
+            UncheckedExtra::deserialize(Value::Object(object)).map_err(de::Error::custom)?;
+        extra.validate().map_err(de::Error::custom)?;
+        Ok(extra)
+    }
+}
+
+/// The schema's half of [`EraseExtra::validate`]: `complete` is `true` exactly when
+/// neither list names anything.
+fn extra_rules(schema: &mut schemars::Schema) {
+    let named = |field: &str| serde_json::json!({"properties": {field: {"minItems": 1}}, "required": [field]});
+    schema.insert(
+        "if".to_owned(),
+        serde_json::json!({"anyOf": [named("skipped_unverified"), named("storage_backend_unverified")]}),
+    );
+    schema.insert(
+        "then".to_owned(),
+        serde_json::json!({"properties": {"complete": {"const": false}}}),
+    );
+    schema.insert(
+        "else".to_owned(),
+        serde_json::json!({"properties": {"complete": {"const": true}}}),
+    );
 }
 
 /// A run whose session files beyond its transcript `space.erase` left unverified: the

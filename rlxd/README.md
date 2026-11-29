@@ -573,11 +573,18 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   each with its package's SHA-256, found by `tests/probes/erase_evidence.py`). Each
   attempt's version is kept in `run.json` (`claude_versions`), from its `system/init`; a
   record without one is taken as on the version installed now. Any other run keeps those
-  files: only its transcript goes, and the reply names it in `skipped_unverified
+  files: only its transcript goes, and the reply names it in `extra.skipped_unverified
   [{run_id, claude_versions}]`. `todos/` is not erased: no version read writes it. A team's
-  task list, or one `CLAUDE_CODE_TASK_LIST_ID` named, is not the session's and stays. These
-  rows are the file layout only: Claude Code's storage-v5 backend, when a host hands it
-  one, keeps the same data through keys whose place on disk was not found in its code.
+  task list, or one `CLAUDE_CODE_TASK_LIST_ID` named, is not the session's and stays.
+  **Some data may remain in Claude Code's own storage.** These rows are the file layout
+  only: Claude Code's storage-v5 backend, when a host hands it one, keeps the same data
+  through keys whose place on disk was not found in its code (task #58 maps them). So
+  whenever the space had a run, the reply's `extra.storage_backend_unverified` names those
+  keys (`transcript`, `fileHistory`, `task`, `log`, `userConfigDir`) and `extra.complete`
+  is `false`: `space.erase` never claims a full erase while anything may remain (the hub's
+  ruling (b), #4875). A client says what was removed, and that some data may remain in
+  Claude Code's storage, never a bare "Erased"; `complete: true` (a space no run ran in)
+  is the only full erase.
   It refuses `runs_live` while a run in the space is queued, running, being started or
   being resumed, and `link_refused` (`detail.paths`) when a link, a junction or a mount
   point is below a root on the way: `spaces/`, the space itself, a run's home's

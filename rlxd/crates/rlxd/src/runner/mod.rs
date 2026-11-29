@@ -1384,8 +1384,11 @@ impl Runner {
     ///   `projects/<folder>/<run_id>/`, `file-history/<run_id>/`, `tasks/<run_id>/`,
     ///   `session-env/<run_id>/` and `debug/<run_id>.txt`, as far as the evidence row of
     ///   every Claude Code version the run ran on says. A run whose versions are not all
-    ///   evidenced, or unknown, keeps them, and is named in `skipped_unverified`. A run
-    ///   that recorded no version is taken as on `probed`, the version installed now.
+    ///   evidenced, or unknown, keeps them, and is named in `extra.skipped_unverified`. A
+    ///   run that recorded no version is taken as on `probed`, the version installed now.
+    /// - Some data may remain in Claude Code's own storage backend, whose place on disk is
+    ///   not verified: whenever the space had a run, `extra.storage_backend_unverified`
+    ///   names its keys, and `extra.complete` is `false` (#4875). Never a full erase then.
     /// - A run whose files can't all be removed keeps its record, and the erase fails
     ///   `erase_incomplete` with `detail {removed, failed}`; erasing again finishes it.
     /// - The runner's lock is held only to decide; every removal happens outside it, while
@@ -1465,12 +1468,28 @@ impl Runner {
                 json!({"removed": removed, "failed": failed, "links": links}),
             ));
         }
+        // Claude Code's own storage backend may hold any run's data where rlxd has not
+        // verified it on disk: never a full erase while the space had a run (#4875).
+        let storage: Vec<String> = if ours.is_empty() {
+            Vec::new()
+        } else {
+            erase_layouts::STORAGE_UNVERIFIED
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect()
+        };
         info!(
-            "space {name:?} erased: {} paths removed, {} run(s) left unverified",
+            "space {name:?} erased: {} paths removed, {} run(s) left unverified; some data \
+             may remain in Claude Code's own storage ({})",
             removed.len(),
-            skipped.len()
+            skipped.len(),
+            if storage.is_empty() {
+                "none of its runs"
+            } else {
+                "not verified"
+            }
         );
-        Ok(SpaceEraseData::new(removed, links).with_skipped(skipped))
+        Ok(SpaceEraseData::new(removed, links).with_unverified(skipped, storage))
     }
 
     /// The removals of `space.erase`, with no lock held: what it removed, the links inside

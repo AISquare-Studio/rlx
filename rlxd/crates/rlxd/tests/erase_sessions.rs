@@ -163,7 +163,10 @@ fn an_evidenced_version_erases_its_sessions_files_and_a_siblings_stay() {
             path.display()
         );
     }
-    assert!(erased.get("skipped_unverified").is_none(), "{erased:#}");
+    assert!(
+        erased["extra"].get("skipped_unverified").is_none(),
+        "{erased:#}"
+    );
     for file in theirs.iter().chain([&their_transcript, &team, &todos]) {
         assert!(file.exists(), "{} was taken", file.display());
     }
@@ -186,10 +189,11 @@ fn a_version_without_a_row_erases_only_the_transcript_and_says_so() {
         assert!(file.exists(), "{} was taken unverified", file.display());
     }
     assert_eq!(
-        erased["skipped_unverified"],
+        erased["extra"]["skipped_unverified"],
         json!([{"run_id": r, "claude_versions": ["2.1.314"]}]),
         "{erased:#}"
     );
+    assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
 }
 
 #[test]
@@ -213,7 +217,10 @@ fn a_run_that_recorded_no_version_is_taken_as_on_the_installed_one() {
     for path in session_paths(&home, &space, &r) {
         assert!(!path.exists(), "{} stays: {erased:#}", path.display());
     }
-    assert!(erased.get("skipped_unverified").is_none(), "{erased:#}");
+    assert!(
+        erased["extra"].get("skipped_unverified").is_none(),
+        "{erased:#}"
+    );
 }
 
 /// A link (a junction on Windows) at `link`, to the folder `target`.
@@ -275,4 +282,32 @@ fn a_link_on_the_way_to_a_sessions_folder_refuses_the_erase_and_removes_nothing(
             .exists()
     );
     assert!(elsewhere.join(&r).join("1.json").exists());
+}
+
+#[test]
+fn the_erase_never_claims_to_be_complete_while_claude_codes_storage_is_unverified() {
+    // The hub's ruling (b) on #50 (#4875): even when every evidenced file went, Claude
+    // Code's own storage backend may still hold the runs' data, so complete is false and
+    // the keys not checked are named.
+    let home = home_with(EVIDENCED, &[]);
+    let (r, space) = finished_run(&home);
+    plant_session(&home, &space, &r);
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for path in session_paths(&home, &space, &r) {
+        assert!(!path.exists(), "{} stays", path.display());
+    }
+    let extra = &erased["extra"];
+    assert!(extra.get("skipped_unverified").is_none(), "{erased:#}");
+    assert_eq!(
+        extra["storage_backend_unverified"],
+        json!(["transcript", "fileHistory", "task", "log", "userConfigDir"]),
+        "{erased:#}"
+    );
+    assert_eq!(extra["complete"], false, "never a full erase: {erased:#}");
+    // A space no run ever ran in leaves nothing of Claude Code's: complete.
+    call(&home, "space.ensure", &json!({"name": "empty"}));
+    let erased = call(&home, "space.erase", &json!({"name": "empty"}));
+    assert_valid("space-erase-reply.json", &erased);
+    assert_eq!(erased["extra"], json!({"complete": true}), "{erased:#}");
 }
