@@ -13,10 +13,12 @@ a standard says, never from a directory's name:
 
 The rules (:data:`RULES`):
 
-**rlx tidy never deletes a git repository** (manager #3585, for 0.10.2): every round of review
-found a new way whole-checkout deletion could lose commits, while most of the space is
-regenerable build output inside the checkouts. Deleting scratch checkouts is 0.10.3's, behind an
-explicit confirmation per path.
+**rlx tidy never deletes a standalone git repository** (manager #3585, for 0.10.2): every round
+of review found a new way whole-checkout deletion could lose commits. A clone (a ``.git``
+folder), a bare repository and a bundle are kept, whatever they hold. The owner's middle rule
+(hub #4443): a LINKED worktree in an ended session (a ``.git`` FILE its main repository lists)
+is git's to remove, as reap removes an ended agent's: ``git worktree remove`` in its main
+repository, under reap's own rule (``fleet._why_kept``), and never by tidy's own delete.
 
 1. **Ended agents' worktrees**: reap's worktree half, the trees ``fleet.ended_trees`` chooses,
    each judged by ``fleet._why_kept`` and removed by ``fleet._reap_tree`` under reap's branch
@@ -27,10 +29,17 @@ explicit confirmation per path.
    A session is ENDED on CURRENT positive evidence alone: its board row's ``ended_at``, set and
    not cleared by a resume; every row naming it ended (``fleet-held:`` ids included) and none
    made after; no live or paused row working in its directory; no running process naming it;
-   and nothing of it moved for :data:`ENDED_IDLE`. Then only its caches go: ``CACHEDIR.TAG``
+   and nothing of it moved for :data:`ENDED_IDLE`. Then its caches go: ``CACHEDIR.TAG``
    folders strictly inside it, holding no repository at any depth, in no tag-at-a-root, and
-   tracking nothing in a checkout around them. Every repository in it is KEPT and listed with
-   its size. The whole directory goes only once it ended :data:`EVIDENCE_TTL` ago and holds no
+   tracking nothing in a checkout around them. Each LINKED worktree in it (hub #4443,
+   :func:`_linked_worktree`) that reap's rule finds nothing only in (``fleet._why_kept``: no
+   tracked change, no untracked file but ``CACHEDIR.TAG`` output, its HEAD on the main
+   repository's default branch or a remote one) goes whole, through ``git worktree remove``
+   in its main repository, then ``git worktree prune`` (:func:`_free_linked`); one git refuses
+   stays, with git's words. Every other repository in it is KEPT and listed with its size,
+   with why: a standalone one always (:data:`NEVER_A_REPOSITORY`), a worktree for reap's
+   reason or its main's (:data:`MAIN_GONE`, :data:`NOT_A_WORKTREE`, :data:`WORKTREE_LOCKED`).
+   The whole directory goes only once it ended :data:`EVIDENCE_TTL` ago and holds no
    repository at all. The per-agent ``TMPDIR`` is rule 5's.
 3. **Idle live coders' build output**: a live coder whose board session has waited
    ``[tidy] idle_build_hours`` with no task in doing loses the tagged directories in its
@@ -53,7 +62,9 @@ explicit confirmation per path.
 the accounts' temp root, the agents' temp root, and those lock names in the system temp
 directory); a project's own checkout; ``~/.claude``; a paused agent's anything. Every delete
 goes through :func:`_remove`, which refuses a path outside the roots :func:`plan` computed, the
-roots themselves, and any symlink, whose target is never followed.
+roots themselves, and any symlink, whose target is never followed; but a worktree, which git
+alone removes (rule 1 through reap, rule 2 through :func:`_free_linked`), once those roots
+allow its path and it is no link.
 
 :func:`plan` decides and reads only; :func:`apply` carries out exactly the plan's items, each
 re-checked just before (still there, still in its root, its session or agent still ended),
@@ -140,8 +151,23 @@ ROOT_TAG = (
 )
 """What a plan says of the tags it ignores (review of #58, C2): :attr:`Plan.ignored`."""
 NEVER_A_REPOSITORY = "rlx won't delete a repository: remove it by hand if you don't need it"
-"""Why every repository in a session's temp is kept (manager #3585: ``rlx tidy`` never deletes
-a git repository in 0.10.2)."""
+"""Why a STANDALONE repository is kept wherever tidy finds one (manager #3585, as ruled again
+in hub #4443): a clone's ``.git`` folder (or a ``.git`` link), a bare repository, a bundle, and
+a session folder that is a checkout itself. An agent's own temp (rule 5) keeps every
+repository so. A session's linked worktrees are reap's rule's to judge
+(:func:`_linked_worktree`)."""
+MAIN_GONE = (
+    "a worktree whose main repository is gone: git cannot remove it, so it is kept "
+    "(remove it by hand if you don't need it)"
+)
+"""Why a session's worktree whose ``.git`` names a main repository that is no longer there is
+kept: only ``git worktree remove`` in its main removes a worktree, never tidy's own delete."""
+NOT_A_WORKTREE = "its .git names no worktree a main repository lists: kept"
+"""Why a session's checkout whose ``.git`` file is not a worktree its main repository lists is
+kept: a gitdir outside a main's ``.git/worktrees`` (a submodule's, a hand-made one), one its
+main has forgotten, or a main git does not answer for."""
+WORKTREE_LOCKED = "its main repository has it locked, and git removes no locked worktree: kept"
+"""Why a session's worktree its main repository has locked is kept: git refuses to remove it."""
 UNSEEN_THROUGH = (
     "part of it cannot be read, or is another disk: kept, as a repository could be there"
 )
@@ -792,10 +818,12 @@ def _session_cache(tagged: Path, directory: Path) -> bool:
     return checkout is None or not _tracked_inside(checkout, tagged)
 
 
-def _session_caches(directory: Path, result: Plan) -> list[Path]:
+def _session_caches(directory: Path, result: Plan, going: Iterable[Path] = ()) -> list[Path]:
     """The caches in a session ``directory`` (:func:`_session_cache`), outermost, found through
     every folder but a bare repository and a mount, checkouts included: their ignored or
-    untracked build output is most of the space (the brief). Ignored roots are said."""
+    untracked build output is most of the space (the brief). Ignored roots are said. Not walked
+    into: a tree in ``going``, which takes its caches with it (:func:`_session_checkouts`)."""
+    skip = frozenset(going)
     found: list[Path] = []
     unread: list[Path] = []
     pending = [directory]
@@ -814,8 +842,8 @@ def _session_caches(directory: Path, result: Plan) -> list[Path]:
             unread.append(here)
             size = cachedir.allocated_bytes(here) if result.size_kept else None
             result.kept.append(Kept(SESSION_CACHE, here, UNSEEN_THROUGH, size))
-        if cachedir._is_bare_repository(here):
-            continue
+        if here in skip or cachedir._is_bare_repository(here):
+            continue  # a tree that goes whole (it has a .git: none of the above but its tag)
         for inner in _subdirs(here):
             if cachedir._device(inner) != device:
                 continue  # a mount (or unreadable): not walked, not freed (review of #58, M3)
@@ -831,6 +859,195 @@ def _kept_unread(tagged: Path, named: list[Path]) -> bool:
     return cachedir.holds_repository(tagged) and not _repositories(tagged)
 
 
+_GITFILE_MAX = 4096
+"""The most of a ``.git`` file tidy reads: git's own is one ``gitdir:`` line."""
+
+
+def _gitfile_line(path: Path, prefix: str = "") -> Path | None:
+    """The path a small git file names on its first line after ``prefix`` (a worktree's
+    ``.git``: ``gitdir: <path>``; its own git directory's ``gitdir``: ``<path>``), resolved,
+    a relative one from the file's folder; ``None`` for a link, a folder, a file too long or
+    unreadable, or another first line."""
+    try:
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _GITFILE_MAX:
+            return None
+        line = path.read_bytes().decode("utf-8").partition("\n")[0].rstrip("\r")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not line.startswith(prefix) or line == prefix:
+        return None
+    named = Path(line.removeprefix(prefix))
+    return _real(named if named.is_absolute() else path.parent / named)
+
+
+def _own_git_dir(tree: Path) -> Path | str:
+    """The git directory ``tree``'s ``.git`` FILE names, read from the file alone, when it is a
+    linked worktree's: ``<main>/.git/worktrees/<name>``, the only place git keeps one. Else why
+    ``tree`` is kept: :data:`NEVER_A_REPOSITORY` for a STANDALONE repository (no ``.git`` of its
+    own: a bare repository or a bundle; or a ``.git`` that is a folder, or a link, never
+    followed); :data:`NOT_A_WORKTREE` for a ``.git`` file that names no such place (a
+    submodule's, under ``modules``; a hand-made one; one that cannot be read)."""
+    dot = tree / ".git"
+    try:
+        info = os.lstat(dot)
+    except OSError:
+        return NEVER_A_REPOSITORY
+    if not stat.S_ISREG(info.st_mode):
+        return NEVER_A_REPOSITORY
+    own = _gitfile_line(dot, "gitdir: ")
+    if own is None or own.parent.name != "worktrees" or own.parent.parent.name != ".git":
+        return NOT_A_WORKTREE
+    return own
+
+
+@dataclass(frozen=True)
+class _Linked:
+    """A session's LINKED worktree (:func:`_linked_worktree`): the main repository that lists
+    it, where ``git worktree remove`` runs, and whose branches reap's rule judges it by."""
+
+    main: Path
+    own: Path
+    """Its own git directory there, ``<main>/.git/worktrees/<name>``."""
+    caches: tuple[Path, ...] = ()
+    """Its untracked ``CACHEDIR.TAG`` output, as the plan found it: freed just before git
+    removes the tree, those alone (``fleet._remove_untracked_caches``)."""
+
+
+@dataclass(frozen=True)
+class _Listed:
+    path: Path
+    locked: bool
+
+
+def _worktrees_of(main: Path) -> list[_Listed] | None:
+    """The worktrees ``git worktree list --porcelain`` in ``main`` lists, the main one first;
+    ``None`` when git would not list them. ``main`` is asked whether it is a repository by
+    the same call: git asked in a folder that is not one answers for the one above it, whose
+    own path then heads the list."""
+    listed = _git(main, "worktree", "list", "--porcelain")
+    if listed.returncode != 0:
+        return None
+    found: list[_Listed] = []
+    for line in listed.stdout.splitlines():
+        if line.startswith("worktree "):
+            found.append(_Listed(Path(line.removeprefix("worktree ")), locked=False))
+        elif found and (line == "locked" or line.startswith("locked ")):
+            found[-1] = replace(found[-1], locked=True)
+    return found
+
+
+def _linked_worktree(tree: Path, directory: Path) -> _Linked | str:
+    """How a repository found in the session ``directory`` is judged (the owner's middle rule,
+    hub #4443): a :class:`_Linked` worktree, for reap's rule; else why it is kept.
+
+    LINKED: its ``.git`` is a FILE (:func:`_own_git_dir`) naming ``<main>/.git/worktrees/<name>``,
+    whose own ``gitdir`` names that ``.git`` back, as git keeps the two; ``<main>/.git`` is a
+    folder, not a link; and git, asked in ``<main>``, lists ``<main>`` first and ``tree`` among
+    its worktrees, unlocked. A STANDALONE repository, and the session's own folder (which goes
+    whole or not at all, after :data:`EVIDENCE_TTL`), are :data:`NEVER_A_REPOSITORY`."""
+    own = NEVER_A_REPOSITORY if tree == directory else _own_git_dir(tree)
+    if isinstance(own, str):
+        return own
+    main = own.parent.parent.parent
+    try:
+        info = os.lstat(main / ".git")
+    except FileNotFoundError:
+        return MAIN_GONE
+    except OSError:
+        return NOT_A_WORKTREE
+    if not stat.S_ISDIR(info.st_mode) or _gitfile_line(own / "gitdir") != _real(tree / ".git"):
+        return NOT_A_WORKTREE
+    listed = _worktrees_of(main)
+    if not listed or _real(listed[0].path) != main:
+        return NOT_A_WORKTREE
+    here = _real(tree)
+    mine = [entry for entry in listed[1:] if _real(entry.path) == here]
+    if not mine:
+        return NOT_A_WORKTREE
+    if mine[0].locked:
+        return WORKTREE_LOCKED
+    return _Linked(main, own)
+
+
+def _why_linked_kept(main: Path, tree: Path) -> str | None:
+    """Reap's own rule, asked of ``tree`` against its main repository: ``fleet._why_kept`` with
+    the branch reap judges by there (``fleet._default_branch``), never a copy of either."""
+    return fleet_service._why_kept(main, tree, fleet_service._default_branch(main))
+
+
+def _free_linked(tree: Path, linked: _Linked, roots: Roots) -> Callable[[], str | None]:
+    """Remove the linked worktree ``tree`` as reap removes an ended agent's: still a worktree of
+    its main (its ``.git`` file read again), still in rlx's roots and no link, and reap's rule
+    asked again; then the untracked caches the plan listed in it (reap's own
+    ``fleet._remove_untracked_caches``, which ``git worktree remove`` would refuse), reap's rule
+    once more, and ``git worktree remove`` in the main, never forced, then ``git worktree
+    prune``. A refusal is said in git's words; nothing here deletes the tree itself."""
+    main = linked.main
+
+    def run() -> str | None:
+        if _own_git_dir(tree) != linked.own:
+            return f"skipped: it is no longer a worktree of {main}"
+        if os.path.islink(tree) or not roots.allows(tree):
+            raise Refused(f"{tree} is outside rlx's own folders")
+        why = _why_linked_kept(main, tree)
+        if why is not None:
+            return why
+        fleet_service._remove_untracked_caches(tree, linked.caches, roots.allows)
+        why = _why_linked_kept(main, tree)
+        if why is not None:
+            return why
+        removal = _git(main, "worktree", "remove", str(tree))
+        if removal.returncode != 0:
+            return f"git worktree remove refused: {removal.stderr.strip() or 'no reason'}"
+        _git(main, "worktree", "prune")
+        return None
+
+    return run
+
+
+def _session_checkouts(
+    directory: Path,
+    session_id: str,
+    repositories: list[Path],
+    result: Plan,
+    board: str | None,
+) -> list[Path]:
+    """Each of a session's ``repositories`` kept, with why and its size, or planned to go whole:
+    a linked worktree reap's rule keeps nothing in (:func:`_free_linked`). The trees that go,
+    whose caches go with them, never listed apart."""
+    going: list[Path] = []
+    for repository in repositories:
+        cachedir.in_time()  # no tree's git steps start past a budgeted look's deadline
+        judged = _session_checkout_kept(repository, directory, result.roots)
+        if isinstance(judged, _Linked):
+            going.append(repository)
+            item = Item(SESSION_CHECKOUT, repository, cachedir.allocated_bytes(repository), board)
+            run = _free_linked(repository, judged, result.roots)
+            result.add([item], _guarded(session_id, directory, run))
+            continue
+        size = cachedir.allocated_bytes(repository) if result.size_kept else None
+        result.kept.append(Kept(SESSION_CHECKOUT, repository, judged, size))
+    return going
+
+
+def _session_checkout_kept(repository: Path, directory: Path, roots: Roots) -> _Linked | str:
+    """Why a session's ``repository`` is kept, or the worktree it is, judged by reap's rule
+    and free to go (:func:`_linked_worktree`, :func:`_why_linked_kept`)."""
+    try:
+        found = _linked_worktree(repository, directory)
+        if isinstance(found, str):
+            return found
+        if not roots.allows(repository):
+            return f"{repository} is outside rlx's own folders"
+        why = _why_linked_kept(found.main, repository)
+        return (
+            why if why is not None else replace(found, caches=tuple(_untracked_caches(repository)))
+        )
+    except fleet_service.FleetError as exc:
+        return f"git could not be asked ({exc})"
+
+
 def _one_session(
     directory: Path,
     session_id: str,
@@ -840,20 +1057,13 @@ def _one_session(
     *,
     board: str | None = None,
 ) -> None:
-    """An ENDED session (current evidence, no process, idle): its repositories are kept and
-    listed with their size, never removed (manager #3585); its caches holding no repository go;
-    and once it ended :data:`EVIDENCE_TTL` ago, the whole directory, if it holds no repository
-    at all."""
+    """An ENDED session (current evidence, no process, idle): its linked worktrees that reap's
+    rule keeps nothing in go, through git (hub #4443); every other repository is kept and listed
+    with its size and why (a standalone one always, manager #3585); its caches holding no
+    repository go, but those in a tree that goes, which are the tree's; and once it ended
+    :data:`EVIDENCE_TTL` ago, the whole directory, if it holds no repository at all."""
     repositories = _repositories(directory)
-    for repository in repositories:
-        result.kept.append(
-            Kept(
-                SESSION_CHECKOUT,
-                repository,
-                NEVER_A_REPOSITORY,
-                cachedir.allocated_bytes(repository) if result.size_kept else None,
-            )
-        )
+    going = _session_checkouts(directory, session_id, repositories, result, board)
     roots = result.roots
     if (
         not repositories
@@ -873,7 +1083,7 @@ def _one_session(
 
         result.add([whole], _guarded(session_id, directory, drop, at_least=EVIDENCE_TTL))
         return
-    for tagged in _session_caches(directory, result):
+    for tagged in _session_caches(directory, result, going):
         item = Item(SESSION_CACHE, tagged, cachedir.allocated_bytes(tagged), board)
 
         def free(path: Path = tagged) -> str | None:
@@ -1436,7 +1646,7 @@ def _pass_report(at: datetime, done: Report) -> PassReport:
 
 
 _RECEIPT_PARTS = (
-    ((ENDED_WORKTREE,), "worktree", "worktrees"),
+    ((ENDED_WORKTREE, SESSION_CHECKOUT), "worktree", "worktrees"),
     ((SESSION_DIR, SESSION_CACHE), "session temp path", "session temp paths"),
     ((ENDED_WORKTREE_CACHE, IDLE_BUILD_CACHE), "build cache", "build caches"),
     ((MIGRATION_LOCK,), "lock", "locks"),
