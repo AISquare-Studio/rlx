@@ -1287,11 +1287,13 @@ struct TestFn {
     /// Its hold: the reason of `#[ignore = "…"]`, and an empty one for any other
     /// attribute that ignores it, such as a bare `#[ignore]` or a `cfg_attr` one.
     held: Option<String>,
-    /// A `#[cfg…]` attribute, which leaves it out of some builds.
-    cfg: Option<String>,
+    /// An attribute that changes what it checks: a `#[cfg…]`, which leaves it out of some
+    /// builds, or a `#[should_panic…]`, which turns it inside out, so that a broken reply
+    /// would pass it.
+    altered: Option<String>,
 }
 
-/// The self-checks, which neither hold nor leave out.
+/// The self-checks, which are never held or altered.
 const SELF_CHECKS: &[&str] = &[
     "every_row_has_a_test",
     "the_held_set_is_the_handoffs",
@@ -1306,15 +1308,20 @@ fn tests_here() -> BTreeMap<String, TestFn> {
     for line in source.lines().map(str::trim) {
         if line == "#[test]" {
             is_test = true;
-        } else if line.starts_with("#[") && line.contains("ignore") {
+            continue;
+        }
+        let inverts = line.starts_with("#[should_panic");
+        if inverts || line.starts_with("#[cfg") {
+            attrs.altered = Some(line.to_owned());
+        }
+        if !inverts && line.starts_with("#[") && line.contains("ignore") {
             let reason = line
                 .strip_prefix("#[ignore = \"")
                 .and_then(|rest| rest.strip_suffix("\"]"))
                 .unwrap_or_default();
             attrs.held = Some(reason.to_owned());
-        } else if line.starts_with("#[cfg") {
-            attrs.cfg = Some(line.to_owned());
-        } else if let Some(rest) = line.strip_prefix("fn ") {
+        }
+        if let Some(rest) = line.strip_prefix("fn ") {
             if is_test {
                 let name = rest.split('(').next().unwrap().to_owned();
                 tests.insert(name, std::mem::take(&mut attrs));
@@ -1350,8 +1357,11 @@ fn every_row_has_a_test() {
             let name = test_name(row, method);
             match tests.get(&name) {
                 None => missing.push(format!("{} {}: fn {name}", row.id, method.name)),
-                Some(TestFn { cfg: Some(cfg), .. }) => {
-                    panic!("{name} runs on every OS, without {cfg}")
+                Some(TestFn {
+                    altered: Some(attr),
+                    ..
+                }) => {
+                    panic!("{name} runs on every OS and passes only as it is, not under {attr}")
                 }
                 Some(_) => {}
             }
@@ -1378,7 +1388,7 @@ fn every_row_has_a_test() {
             .get(*name)
             .unwrap_or_else(|| panic!("no self-check {name}"));
         assert!(
-            check.held.is_none() && check.cfg.is_none(),
+            check.held.is_none() && check.altered.is_none(),
             "the self-check {name} always runs"
         );
     }
