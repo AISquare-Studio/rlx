@@ -46,13 +46,12 @@ fn unstarted(scenario: &str, clock: &str) -> TestHome {
 fn unstarted_with(scenario: &str, clock: &str, envs: &[(&str, &str)]) -> TestHome {
     let home = TestHome::new();
     let claude = link(home.root(), scenario);
-    let config = home.root().join("claude-config");
+    let config = home.root().join("user-home").join(".claude");
     std::fs::create_dir_all(&config).unwrap();
     let user = home.root().join("user-home");
     std::fs::create_dir_all(&user).unwrap();
     let mut home = home
         .with_claude(claude)
-        .with_env("CLAUDE_CONFIG_DIR", config.to_str().unwrap())
         .with_env("HOME", user.to_str().unwrap())
         .with_env("USERPROFILE", user.to_str().unwrap())
         .with_env("RLXD_TEST_CLOCK", clock);

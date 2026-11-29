@@ -44,15 +44,18 @@ fn link(root: &Path, scenario: &str) -> PathBuf {
 fn home_with(scenario: &str, envs: &[(&str, &str)]) -> TestHome {
     let home = TestHome::new();
     let claude = link(home.root(), scenario);
-    let config = home.root().join("claude-config");
+    let config = home.root().join("user-home").join(".claude");
     std::fs::create_dir_all(&config).unwrap();
     // A user home of its own too, so nothing reads or writes the real ~/.claude
     // (space.erase looks there as well as in CLAUDE_CONFIG_DIR).
     let user = home.root().join("user-home");
     std::fs::create_dir_all(&user).unwrap();
+    // rlxd's own CLAUDE_CONFIG_DIR, which reaches no run (#48): a run takes HOME's
+    // .claude, and so does space.erase.
+    let own = home.root().join("rlxd-own-config");
     let mut home = home
         .with_claude(claude)
-        .with_env("CLAUDE_CONFIG_DIR", config.to_str().unwrap())
+        .with_env("CLAUDE_CONFIG_DIR", own.to_str().unwrap())
         .with_env("HOME", user.to_str().unwrap())
         .with_env("USERPROFILE", user.to_str().unwrap());
     for (name, value) in envs {
@@ -1195,7 +1198,11 @@ fn space_erase_removes_the_space_its_sessions_and_rlxds_records() {
     let mut params = task("hi");
     params["persist_session"] = json!(true);
     let (r, _, _) = gated_start(&home, &params).wait();
-    let config = home.root().join("claude-config").join("projects");
+    let config = home
+        .root()
+        .join("user-home")
+        .join(".claude")
+        .join("projects");
     let sessions = |id: &str| -> Vec<PathBuf> {
         std::fs::read_dir(&config)
             .map(|entries| {
@@ -1987,15 +1994,16 @@ fn log_path(home: &TestHome, r: &str) -> PathBuf {
         .join("events.jsonl")
 }
 
-/// Claude Code's project folder for the space `p` (its resolved path), in this home's
-/// CLAUDE_CONFIG_DIR.
+/// Claude Code's project folder for the space `p` (its resolved path), in the config a
+/// run takes: HOME's `.claude`.
 fn project_of(home: &TestHome, p: &str) -> PathBuf {
     let folder: String = p
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
     home.root()
-        .join("claude-config")
+        .join("user-home")
+        .join(".claude")
         .join("projects")
         .join(folder)
 }
@@ -2276,7 +2284,8 @@ fn space_erase_touches_only_the_spaces_own_project_folder() {
     // A session of the same id in an unrelated project is not the space's.
     let unrelated = home
         .root()
-        .join("claude-config")
+        .join("user-home")
+        .join(".claude")
         .join("projects")
         .join("-Users-someone-Code-unrelated-project");
     std::fs::create_dir_all(&unrelated).unwrap();
@@ -2672,8 +2681,8 @@ fn a_structured_output_too_large_for_run_done_still_ends_the_run() {
 #[cfg(unix)]
 #[test]
 fn a_config_dir_that_is_a_link_is_taken_as_it_resolves() {
-    // A dotfiles setup: the run's own config dir (rlxd's CLAUDE_CONFIG_DIR here, the home
-    // its run.json names) is a link. It is a root, so it is followed, and only links
+    // A dotfiles setup: the run's own config dir (HOME's .claude here, the default a run
+    // takes, rlxd passing no CLAUDE_CONFIG_DIR of its own: #48) is a link. It is a root, so it is followed, and only links
     // below it are refused.
     let home = home("persist");
     let p = call(&home, "space.ensure", &json!({"name": "default"}))["path"]
@@ -2683,7 +2692,7 @@ fn a_config_dir_that_is_a_link_is_taken_as_it_resolves() {
     let mut params = task("hi");
     params["persist_session"] = json!(true);
     let (r, _, _) = gated_start(&home, &params).wait();
-    let config = home.root().join("claude-config");
+    let config = home.root().join("user-home").join(".claude");
     let dotfiles = home.root().join("dotfiles-claude");
     std::fs::rename(&config, &dotfiles).unwrap();
     std::os::unix::fs::symlink(&dotfiles, &config).unwrap();

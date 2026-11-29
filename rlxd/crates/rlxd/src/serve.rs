@@ -101,6 +101,8 @@ pub fn serve(background: bool, gate_dev_mode: bool) -> ExitCode {
         std::process::id(),
         home.root().display()
     );
+    // Every child's environment from here on: the allowlist, and this home (hub #4436).
+    crate::child_env::init(&home);
     #[cfg(windows)]
     if std::env::var_os(IN_JOB_VAR).is_some() {
         warning!("{IN_JOB}; started inside it, rlxd ends when that job is closed");

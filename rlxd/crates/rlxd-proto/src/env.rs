@@ -2,7 +2,11 @@
 //! `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR`, which the app reads once from
 //! a login shell and hands to rlxd, which passes them raw to the brain and to every Claude
 //! Code it starts. They decide which `claude` a gated run starts and where it reads its
-//! settings, so only the gate holder sets them.
+//! settings, so only the gate holder sets them. So do Claude Code's selectors
+//! ([`keys::SELECTORS`], hub #4527): its provider, endpoint, regions and models, none a
+//! secret. A child gets nothing of rlxd's own environment but an allowlist, so these come
+//! only from here. Claude Code's secrets ([`keys::SECRETS`]) are refused,
+//! `secret_not_stored`, until rlxd keeps them in the system's credential store (#52).
 //!
 //! - `env.set {<key>: <value>, …}` → [`EnvValues`], every value now: only on an app-role
 //!   connection that holds the gate, else `not_gate`. A key it doesn't name keeps its
@@ -11,8 +15,9 @@
 //! - `hello {…, env}`: as `env.set`, in the hello that takes the app role; any other
 //!   hello with `env` is refused with `not_gate`.
 //!
-//! Any key but [`keys::ALL`] is refused with `bad_env_key`, and so is the whole request:
-//! nothing changes ([`EnvValues::from_object`]). A value is a string of at most
+//! Any key but [`keys::ALL`] is refused with `bad_env_key`, and a secret with
+//! `secret_not_stored`, and so is the whole request: nothing changes
+//! ([`EnvValues::from_object`]). A value is a string of at most
 //! [`MAX_VALUE`] bytes with no NUL, kept as it was sent: a relative path stays relative.
 
 use std::collections::BTreeMap;
@@ -33,8 +38,160 @@ pub mod keys {
     /// Where Claude Code's secure storage keeps its config.
     pub const CLAUDE_SECURESTORAGE_CONFIG_DIR: &str = "CLAUDE_SECURESTORAGE_CONFIG_DIR";
 
-    /// Every key above.
-    pub const ALL: &[&str] = &[PATH, CLAUDE_CONFIG_DIR, CLAUDE_SECURESTORAGE_CONFIG_DIR];
+    // Claude Code's selectors (hub #4527): which provider, endpoint, region and models it
+    // takes. None is a secret: each may be kept in `env.json`. Every name is Claude Code's
+    // own, from its documentation (code.claude.com/docs/en/env-vars and model-config).
+    /// Claude Code on Amazon Bedrock.
+    pub const CLAUDE_CODE_USE_BEDROCK: &str = "CLAUDE_CODE_USE_BEDROCK";
+    /// Claude Code on Google Cloud's Vertex AI (Agent Platform).
+    pub const CLAUDE_CODE_USE_VERTEX: &str = "CLAUDE_CODE_USE_VERTEX";
+    /// The API endpoint, through a proxy or gateway.
+    pub const ANTHROPIC_BASE_URL: &str = "ANTHROPIC_BASE_URL";
+    /// The model setting to use.
+    pub const ANTHROPIC_MODEL: &str = "ANTHROPIC_MODEL";
+    /// The model new sessions start on.
+    pub const ANTHROPIC_DEFAULT_MODEL: &str = "ANTHROPIC_DEFAULT_MODEL";
+    /// The model `opus` resolves to.
+    pub const ANTHROPIC_DEFAULT_OPUS_MODEL: &str = "ANTHROPIC_DEFAULT_OPUS_MODEL";
+    /// The model `sonnet` resolves to.
+    pub const ANTHROPIC_DEFAULT_SONNET_MODEL: &str = "ANTHROPIC_DEFAULT_SONNET_MODEL";
+    /// The model `haiku` resolves to, for background work too.
+    pub const ANTHROPIC_DEFAULT_HAIKU_MODEL: &str = "ANTHROPIC_DEFAULT_HAIKU_MODEL";
+    /// The model `fable` resolves to.
+    pub const ANTHROPIC_DEFAULT_FABLE_MODEL: &str = "ANTHROPIC_DEFAULT_FABLE_MODEL";
+    /// The Haiku-class model for background tasks (deprecated by Claude Code for `ANTHROPIC_DEFAULT_HAIKU_MODEL`).
+    pub const ANTHROPIC_SMALL_FAST_MODEL: &str = "ANTHROPIC_SMALL_FAST_MODEL";
+    /// The Haiku-class model's AWS region on Bedrock.
+    pub const ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION: &str = "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION";
+    /// A model to add to the `/model` picker.
+    pub const ANTHROPIC_CUSTOM_MODEL_OPTION: &str = "ANTHROPIC_CUSTOM_MODEL_OPTION";
+    /// The model for subagents and teammates given none.
+    pub const CLAUDE_CODE_SUBAGENT_MODEL: &str = "CLAUDE_CODE_SUBAGENT_MODEL";
+    /// The model for auto mode's classifier.
+    pub const CLAUDE_CODE_AUTO_MODE_MODEL: &str = "CLAUDE_CODE_AUTO_MODE_MODEL";
+    /// The AWS region, for Bedrock.
+    pub const AWS_REGION: &str = "AWS_REGION";
+    /// The AWS profile, for Bedrock.
+    pub const AWS_PROFILE: &str = "AWS_PROFILE";
+    /// The Google Cloud region, for Vertex AI.
+    pub const CLOUD_ML_REGION: &str = "CLOUD_ML_REGION";
+    /// The Google Cloud project, for Vertex AI.
+    pub const ANTHROPIC_VERTEX_PROJECT_ID: &str = "ANTHROPIC_VERTEX_PROJECT_ID";
+    /// The path of a Google Cloud credentials file, for Vertex AI (a path, not the secret).
+    pub const GOOGLE_APPLICATION_CREDENTIALS: &str = "GOOGLE_APPLICATION_CREDENTIALS";
+
+    /// Claude Code's selectors above, the app's to set: none a secret.
+    pub const SELECTORS: &[&str] = &[
+        CLAUDE_CODE_USE_BEDROCK,
+        CLAUDE_CODE_USE_VERTEX,
+        ANTHROPIC_BASE_URL,
+        ANTHROPIC_MODEL,
+        ANTHROPIC_DEFAULT_MODEL,
+        ANTHROPIC_DEFAULT_OPUS_MODEL,
+        ANTHROPIC_DEFAULT_SONNET_MODEL,
+        ANTHROPIC_DEFAULT_HAIKU_MODEL,
+        ANTHROPIC_DEFAULT_FABLE_MODEL,
+        ANTHROPIC_SMALL_FAST_MODEL,
+        ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION,
+        ANTHROPIC_CUSTOM_MODEL_OPTION,
+        CLAUDE_CODE_SUBAGENT_MODEL,
+        CLAUDE_CODE_AUTO_MODE_MODEL,
+        AWS_REGION,
+        AWS_PROFILE,
+        CLOUD_ML_REGION,
+        ANTHROPIC_VERTEX_PROJECT_ID,
+        GOOGLE_APPLICATION_CREDENTIALS,
+    ];
+
+    /// Every key the app may set: the three above the selectors, and the selectors.
+    pub const ALL: &[&str] = &[
+        PATH,
+        CLAUDE_CONFIG_DIR,
+        CLAUDE_SECURESTORAGE_CONFIG_DIR,
+        CLAUDE_CODE_USE_BEDROCK,
+        CLAUDE_CODE_USE_VERTEX,
+        ANTHROPIC_BASE_URL,
+        ANTHROPIC_MODEL,
+        ANTHROPIC_DEFAULT_MODEL,
+        ANTHROPIC_DEFAULT_OPUS_MODEL,
+        ANTHROPIC_DEFAULT_SONNET_MODEL,
+        ANTHROPIC_DEFAULT_HAIKU_MODEL,
+        ANTHROPIC_DEFAULT_FABLE_MODEL,
+        ANTHROPIC_SMALL_FAST_MODEL,
+        ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION,
+        ANTHROPIC_CUSTOM_MODEL_OPTION,
+        CLAUDE_CODE_SUBAGENT_MODEL,
+        CLAUDE_CODE_AUTO_MODE_MODEL,
+        AWS_REGION,
+        AWS_PROFILE,
+        CLOUD_ML_REGION,
+        ANTHROPIC_VERTEX_PROJECT_ID,
+        GOOGLE_APPLICATION_CREDENTIALS,
+    ];
+
+    // Claude Code's secrets (hub #4527, #4647), every one in ONE table, [`SECRETS`], which
+    // `env.set`'s refusal and every printed environment's redaction read: adding a name is
+    // one line. Never in `env.json`, a log or an event. Each name is Claude Code's own,
+    // from its documentation (code.claude.com/docs/en/env-vars).
+
+    /// A provider's API key: Anthropic's.
+    pub const ANTHROPIC_API_KEY: &str = "ANTHROPIC_API_KEY";
+    /// A provider's bearer token: Anthropic's, or a gateway's.
+    pub const ANTHROPIC_AUTH_TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
+    /// Amazon Bedrock's access key id.
+    pub const AWS_ACCESS_KEY_ID: &str = "AWS_ACCESS_KEY_ID";
+    /// Amazon Bedrock's secret access key.
+    pub const AWS_SECRET_ACCESS_KEY: &str = "AWS_SECRET_ACCESS_KEY";
+    /// Amazon Bedrock's session token.
+    pub const AWS_SESSION_TOKEN: &str = "AWS_SESSION_TOKEN";
+    /// Amazon Bedrock's API key.
+    pub const AWS_BEARER_TOKEN_BEDROCK: &str = "AWS_BEARER_TOKEN_BEDROCK";
+    /// Microsoft Foundry's API key.
+    pub const ANTHROPIC_FOUNDRY_API_KEY: &str = "ANTHROPIC_FOUNDRY_API_KEY";
+    /// Microsoft Foundry's bearer token.
+    pub const ANTHROPIC_FOUNDRY_AUTH_TOKEN: &str = "ANTHROPIC_FOUNDRY_AUTH_TOKEN";
+    /// Claude Platform on AWS's workspace API key.
+    pub const ANTHROPIC_AWS_API_KEY: &str = "ANTHROPIC_AWS_API_KEY";
+    /// A claude.ai subscription login's access token (`claude setup-token`).
+    pub const CLAUDE_CODE_OAUTH_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+    /// A claude.ai subscription login's refresh token.
+    pub const CLAUDE_CODE_OAUTH_REFRESH_TOKEN: &str = "CLAUDE_CODE_OAUTH_REFRESH_TOKEN";
+
+    /// What kind of secret a name is, which says how `env.set` refuses it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SecretKind {
+        /// A provider's key or token: `secret_not_stored` until rlxd keeps secrets in the
+        /// system's credential store (#52), which then stores it.
+        Provider,
+        /// A claude.ai subscription login: always refused, `subscription_login`, as it
+        /// would override every run's own account (its `CLAUDE_CONFIG_DIR`), so every run
+        /// would quietly use one subscription. `rlx accounts add` signs an account in.
+        Login,
+    }
+
+    /// Every one of Claude Code's secrets, and its kind: the one table (hub #4647).
+    pub const SECRETS: &[(&str, SecretKind)] = &[
+        (ANTHROPIC_API_KEY, SecretKind::Provider),
+        (ANTHROPIC_AUTH_TOKEN, SecretKind::Provider),
+        (AWS_ACCESS_KEY_ID, SecretKind::Provider),
+        (AWS_SECRET_ACCESS_KEY, SecretKind::Provider),
+        (AWS_SESSION_TOKEN, SecretKind::Provider),
+        (AWS_BEARER_TOKEN_BEDROCK, SecretKind::Provider),
+        (ANTHROPIC_FOUNDRY_API_KEY, SecretKind::Provider),
+        (ANTHROPIC_FOUNDRY_AUTH_TOKEN, SecretKind::Provider),
+        (ANTHROPIC_AWS_API_KEY, SecretKind::Provider),
+        (CLAUDE_CODE_OAUTH_TOKEN, SecretKind::Login),
+        (CLAUDE_CODE_OAUTH_REFRESH_TOKEN, SecretKind::Login),
+    ];
+
+    /// Whether `name` is one of [`SECRETS`], and which kind: whatever its case, so a name
+    /// Windows would take as the secret is one too.
+    pub fn secret(name: &str) -> Option<SecretKind> {
+        SECRETS
+            .iter()
+            .find(|(secret, _)| secret.eq_ignore_ascii_case(name))
+            .map(|(_, kind)| *kind)
+    }
 }
 
 /// The longest value, in bytes: 64 KiB, room for any `PATH`.
@@ -74,6 +231,158 @@ pub struct EnvValues {
     )]
     #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
     pub claude_securestorage_config_dir: Option<String>,
+    /// `CLAUDE_CODE_USE_BEDROCK`: Claude Code on Amazon Bedrock.
+    #[serde(
+        rename = "CLAUDE_CODE_USE_BEDROCK",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub claude_code_use_bedrock: Option<String>,
+    /// `CLAUDE_CODE_USE_VERTEX`: Claude Code on Google Cloud's Vertex AI (Agent Platform).
+    #[serde(
+        rename = "CLAUDE_CODE_USE_VERTEX",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub claude_code_use_vertex: Option<String>,
+    /// `ANTHROPIC_BASE_URL`: The API endpoint, through a proxy or gateway.
+    #[serde(
+        rename = "ANTHROPIC_BASE_URL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub anthropic_base_url: Option<String>,
+    /// `ANTHROPIC_MODEL`: The model setting to use.
+    #[serde(
+        rename = "ANTHROPIC_MODEL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub anthropic_model: Option<String>,
+    /// `ANTHROPIC_DEFAULT_MODEL`: The model new sessions start on.
+    #[serde(
+        rename = "ANTHROPIC_DEFAULT_MODEL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub anthropic_default_model: Option<String>,
+    /// `ANTHROPIC_DEFAULT_OPUS_MODEL`: The model `opus` resolves to.
+    #[serde(
+        rename = "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub anthropic_default_opus_model: Option<String>,
+    /// `ANTHROPIC_DEFAULT_SONNET_MODEL`: The model `sonnet` resolves to.
+    #[serde(
+        rename = "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub anthropic_default_sonnet_model: Option<String>,
+    /// `ANTHROPIC_DEFAULT_HAIKU_MODEL`: The model `haiku` resolves to, for background work too.
+    #[serde(
+        rename = "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub anthropic_default_haiku_model: Option<String>,
+    /// `ANTHROPIC_DEFAULT_FABLE_MODEL`: The model `fable` resolves to.
+    #[serde(
+        rename = "ANTHROPIC_DEFAULT_FABLE_MODEL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub anthropic_default_fable_model: Option<String>,
+    /// `ANTHROPIC_SMALL_FAST_MODEL`: The Haiku-class model for background tasks (deprecated by Claude Code for `ANTHROPIC_DEFAULT_HAIKU_MODEL`).
+    #[serde(
+        rename = "ANTHROPIC_SMALL_FAST_MODEL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub anthropic_small_fast_model: Option<String>,
+    /// `ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION`: The Haiku-class model's AWS region on Bedrock.
+    #[serde(
+        rename = "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub anthropic_small_fast_model_aws_region: Option<String>,
+    /// `ANTHROPIC_CUSTOM_MODEL_OPTION`: A model to add to the `/model` picker.
+    #[serde(
+        rename = "ANTHROPIC_CUSTOM_MODEL_OPTION",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub anthropic_custom_model_option: Option<String>,
+    /// `CLAUDE_CODE_SUBAGENT_MODEL`: The model for subagents and teammates given none.
+    #[serde(
+        rename = "CLAUDE_CODE_SUBAGENT_MODEL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub claude_code_subagent_model: Option<String>,
+    /// `CLAUDE_CODE_AUTO_MODE_MODEL`: The model for auto mode's classifier.
+    #[serde(
+        rename = "CLAUDE_CODE_AUTO_MODE_MODEL",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub claude_code_auto_mode_model: Option<String>,
+    /// `AWS_REGION`: The AWS region, for Bedrock.
+    #[serde(
+        rename = "AWS_REGION",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub aws_region: Option<String>,
+    /// `AWS_PROFILE`: The AWS profile, for Bedrock.
+    #[serde(
+        rename = "AWS_PROFILE",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub aws_profile: Option<String>,
+    /// `CLOUD_ML_REGION`: The Google Cloud region, for Vertex AI.
+    #[serde(
+        rename = "CLOUD_ML_REGION",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub cloud_ml_region: Option<String>,
+    /// `ANTHROPIC_VERTEX_PROJECT_ID`: The Google Cloud project, for Vertex AI.
+    #[serde(
+        rename = "ANTHROPIC_VERTEX_PROJECT_ID",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub anthropic_vertex_project_id: Option<String>,
+    /// `GOOGLE_APPLICATION_CREDENTIALS`: The path of a Google Cloud credentials file, for Vertex AI (a path, not the secret).
+    #[serde(
+        rename = "GOOGLE_APPLICATION_CREDENTIALS",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
+    pub google_application_credentials: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for EnvValues {
@@ -88,6 +397,26 @@ impl<'de> Deserialize<'de> for EnvValues {
             path: read.remove(keys::PATH),
             claude_config_dir: read.remove(keys::CLAUDE_CONFIG_DIR),
             claude_securestorage_config_dir: read.remove(keys::CLAUDE_SECURESTORAGE_CONFIG_DIR),
+            claude_code_use_bedrock: read.remove(keys::CLAUDE_CODE_USE_BEDROCK),
+            claude_code_use_vertex: read.remove(keys::CLAUDE_CODE_USE_VERTEX),
+            anthropic_base_url: read.remove(keys::ANTHROPIC_BASE_URL),
+            anthropic_model: read.remove(keys::ANTHROPIC_MODEL),
+            anthropic_default_model: read.remove(keys::ANTHROPIC_DEFAULT_MODEL),
+            anthropic_default_opus_model: read.remove(keys::ANTHROPIC_DEFAULT_OPUS_MODEL),
+            anthropic_default_sonnet_model: read.remove(keys::ANTHROPIC_DEFAULT_SONNET_MODEL),
+            anthropic_default_haiku_model: read.remove(keys::ANTHROPIC_DEFAULT_HAIKU_MODEL),
+            anthropic_default_fable_model: read.remove(keys::ANTHROPIC_DEFAULT_FABLE_MODEL),
+            anthropic_small_fast_model: read.remove(keys::ANTHROPIC_SMALL_FAST_MODEL),
+            anthropic_small_fast_model_aws_region: read
+                .remove(keys::ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION),
+            anthropic_custom_model_option: read.remove(keys::ANTHROPIC_CUSTOM_MODEL_OPTION),
+            claude_code_subagent_model: read.remove(keys::CLAUDE_CODE_SUBAGENT_MODEL),
+            claude_code_auto_mode_model: read.remove(keys::CLAUDE_CODE_AUTO_MODE_MODEL),
+            aws_region: read.remove(keys::AWS_REGION),
+            aws_profile: read.remove(keys::AWS_PROFILE),
+            cloud_ml_region: read.remove(keys::CLOUD_ML_REGION),
+            anthropic_vertex_project_id: read.remove(keys::ANTHROPIC_VERTEX_PROJECT_ID),
+            google_application_credentials: read.remove(keys::GOOGLE_APPLICATION_CREDENTIALS),
         };
         values.check().map_err(serde::de::Error::custom)?;
         Ok(values)
@@ -99,6 +428,13 @@ impl<'de> Deserialize<'de> for EnvValues {
 pub enum EnvRefusal {
     /// A key that is not one of [`keys::ALL`]: `bad_env_key`.
     BadKey(String),
+    /// One of Claude Code's provider secrets ([`keys::SECRETS`]), which rlxd keeps nowhere
+    /// until its credential store (#52): `secret_not_stored`. Only the key is named, never
+    /// the value.
+    Secret(String),
+    /// A claude.ai subscription login's token ([`keys::SecretKind::Login`]):
+    /// `subscription_login`, always. Only the key is named, never the value.
+    Login(String),
     /// A value that is not a string, is longer than [`MAX_VALUE`] or holds a NUL:
     /// `invalid_params`, with why.
     BadValue {
@@ -118,11 +454,38 @@ impl std::fmt::Display for EnvRefusal {
                 keys::ALL.join(", ")
             ),
             Self::BadValue { key, why } => write!(f, "{key}'s value {why}"),
+            Self::Secret(key) => write!(
+                f,
+                "{key} is one of Claude Code's secrets, which rlxd keeps nowhere yet, so it is \
+                 not set through env.set: nothing changed"
+            ),
+            Self::Login(key) => write!(
+                f,
+                "{key} is a claude.ai subscription login, which would override every run's own \
+                 account, so it is never set through env.set: sign the account in with \
+                 `rlx accounts add` instead. Nothing changed"
+            ),
         }
     }
 }
 
 impl std::error::Error for EnvRefusal {}
+
+/// `env` as it may be printed: the value of every one of Claude Code's secrets
+/// ([`keys::SECRETS`], whatever the name's case) shown as `<redacted>`, so a logged `hello`
+/// leaks none.
+pub fn redacted(env: &BTreeMap<String, String>) -> BTreeMap<&str, &str> {
+    env.iter()
+        .map(|(key, value)| {
+            let shown = if keys::secret(key).is_some() {
+                "<redacted>"
+            } else {
+                value.as_str()
+            };
+            (key.as_str(), shown)
+        })
+        .collect()
+}
 
 /// A change to the values: each key given to set, or with `None` to remove.
 pub type EnvChange = BTreeMap<String, Option<String>>;
@@ -131,6 +494,15 @@ impl EnvValues {
     /// The change `object` asks for: `env.set`'s params or `hello`'s `env`, every key and
     /// value checked first, so a refusal changes nothing. An empty string removes its key.
     pub fn from_object(object: &Data) -> Result<EnvChange, EnvRefusal> {
+        // The one place a secret is refused (hub #4527, #4647), before any value is read,
+        // from the one table: #52's credential store replaces the provider ones' refusal.
+        for key in object.keys() {
+            match keys::secret(key) {
+                Some(keys::SecretKind::Provider) => return Err(EnvRefusal::Secret(key.clone())),
+                Some(keys::SecretKind::Login) => return Err(EnvRefusal::Login(key.clone())),
+                None => {}
+            }
+        }
         if let Some(key) = object.keys().find(|key| !keys::ALL.contains(&key.as_str())) {
             return Err(EnvRefusal::BadKey(key.clone()));
         }
@@ -171,10 +543,62 @@ impl EnvValues {
     /// Every key set, and its value, in key order.
     pub fn pairs(&self) -> Vec<(&'static str, &str)> {
         [
+            (keys::ANTHROPIC_BASE_URL, &self.anthropic_base_url),
+            (
+                keys::ANTHROPIC_CUSTOM_MODEL_OPTION,
+                &self.anthropic_custom_model_option,
+            ),
+            (
+                keys::ANTHROPIC_DEFAULT_FABLE_MODEL,
+                &self.anthropic_default_fable_model,
+            ),
+            (
+                keys::ANTHROPIC_DEFAULT_HAIKU_MODEL,
+                &self.anthropic_default_haiku_model,
+            ),
+            (keys::ANTHROPIC_DEFAULT_MODEL, &self.anthropic_default_model),
+            (
+                keys::ANTHROPIC_DEFAULT_OPUS_MODEL,
+                &self.anthropic_default_opus_model,
+            ),
+            (
+                keys::ANTHROPIC_DEFAULT_SONNET_MODEL,
+                &self.anthropic_default_sonnet_model,
+            ),
+            (keys::ANTHROPIC_MODEL, &self.anthropic_model),
+            (
+                keys::ANTHROPIC_SMALL_FAST_MODEL,
+                &self.anthropic_small_fast_model,
+            ),
+            (
+                keys::ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION,
+                &self.anthropic_small_fast_model_aws_region,
+            ),
+            (
+                keys::ANTHROPIC_VERTEX_PROJECT_ID,
+                &self.anthropic_vertex_project_id,
+            ),
+            (keys::AWS_PROFILE, &self.aws_profile),
+            (keys::AWS_REGION, &self.aws_region),
+            (
+                keys::CLAUDE_CODE_AUTO_MODE_MODEL,
+                &self.claude_code_auto_mode_model,
+            ),
+            (
+                keys::CLAUDE_CODE_SUBAGENT_MODEL,
+                &self.claude_code_subagent_model,
+            ),
+            (keys::CLAUDE_CODE_USE_BEDROCK, &self.claude_code_use_bedrock),
+            (keys::CLAUDE_CODE_USE_VERTEX, &self.claude_code_use_vertex),
             (keys::CLAUDE_CONFIG_DIR, &self.claude_config_dir),
             (
                 keys::CLAUDE_SECURESTORAGE_CONFIG_DIR,
                 &self.claude_securestorage_config_dir,
+            ),
+            (keys::CLOUD_ML_REGION, &self.cloud_ml_region),
+            (
+                keys::GOOGLE_APPLICATION_CREDENTIALS,
+                &self.google_application_credentials,
             ),
             (keys::PATH, &self.path),
         ]
@@ -197,6 +621,27 @@ impl EnvValues {
             keys::CLAUDE_SECURESTORAGE_CONFIG_DIR => {
                 Some(&mut self.claude_securestorage_config_dir)
             }
+            keys::CLAUDE_CODE_USE_BEDROCK => Some(&mut self.claude_code_use_bedrock),
+            keys::CLAUDE_CODE_USE_VERTEX => Some(&mut self.claude_code_use_vertex),
+            keys::ANTHROPIC_BASE_URL => Some(&mut self.anthropic_base_url),
+            keys::ANTHROPIC_MODEL => Some(&mut self.anthropic_model),
+            keys::ANTHROPIC_DEFAULT_MODEL => Some(&mut self.anthropic_default_model),
+            keys::ANTHROPIC_DEFAULT_OPUS_MODEL => Some(&mut self.anthropic_default_opus_model),
+            keys::ANTHROPIC_DEFAULT_SONNET_MODEL => Some(&mut self.anthropic_default_sonnet_model),
+            keys::ANTHROPIC_DEFAULT_HAIKU_MODEL => Some(&mut self.anthropic_default_haiku_model),
+            keys::ANTHROPIC_DEFAULT_FABLE_MODEL => Some(&mut self.anthropic_default_fable_model),
+            keys::ANTHROPIC_SMALL_FAST_MODEL => Some(&mut self.anthropic_small_fast_model),
+            keys::ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION => {
+                Some(&mut self.anthropic_small_fast_model_aws_region)
+            }
+            keys::ANTHROPIC_CUSTOM_MODEL_OPTION => Some(&mut self.anthropic_custom_model_option),
+            keys::CLAUDE_CODE_SUBAGENT_MODEL => Some(&mut self.claude_code_subagent_model),
+            keys::CLAUDE_CODE_AUTO_MODE_MODEL => Some(&mut self.claude_code_auto_mode_model),
+            keys::AWS_REGION => Some(&mut self.aws_region),
+            keys::AWS_PROFILE => Some(&mut self.aws_profile),
+            keys::CLOUD_ML_REGION => Some(&mut self.cloud_ml_region),
+            keys::ANTHROPIC_VERTEX_PROJECT_ID => Some(&mut self.anthropic_vertex_project_id),
+            keys::GOOGLE_APPLICATION_CREDENTIALS => Some(&mut self.google_application_credentials),
             _ => None,
         }
     }
@@ -251,6 +696,71 @@ mod tests {
             assert!(said.contains(why), "{said}");
         }
         assert!(EnvValues::from_object(&object(json!({"PATH": "x".repeat(MAX_VALUE)}))).is_ok());
+    }
+
+    #[test]
+    fn a_secret_is_refused_first_naming_only_its_key_and_selectors_are_set() {
+        for (secret, kind) in keys::SECRETS {
+            for name in [secret.to_string(), secret.to_lowercase()] {
+                let refused = EnvValues::from_object(&object(
+                    json!({"PATH": "/bin", "bogus": "1", name.clone(): "sk-value-7d1e"}),
+                ));
+                let expected = match kind {
+                    keys::SecretKind::Provider => EnvRefusal::Secret(name.clone()),
+                    keys::SecretKind::Login => EnvRefusal::Login(name.clone()),
+                };
+                assert_eq!(refused, Err(expected));
+                let said = refused.unwrap_err().to_string();
+                assert!(
+                    said.contains(&name) && !said.contains("sk-value-7d1e"),
+                    "{said}"
+                );
+                assert_eq!(
+                    said.contains("rlx accounts add"),
+                    *kind == keys::SecretKind::Login,
+                    "{said}"
+                );
+            }
+        }
+        assert!(
+            keys::SECRETS
+                .iter()
+                .all(|(key, _)| !keys::ALL.contains(key))
+        );
+        let change = EnvValues::from_object(&object(
+            json!({"ANTHROPIC_MODEL": "m", "AWS_REGION": "eu-west-1", "CLAUDE_CODE_USE_VERTEX": ""}),
+        ))
+        .unwrap();
+        let values = EnvValues::default().with(&change);
+        assert_eq!(
+            values.pairs(),
+            [("ANTHROPIC_MODEL", "m"), ("AWS_REGION", "eu-west-1")]
+        );
+        for selector in keys::SELECTORS {
+            let set = EnvValues::from_object(&object(json!({*selector: "v"}))).unwrap();
+            let values = EnvValues::default().with(&set);
+            assert_eq!(values.pairs(), [(*selector, "v")], "{selector}");
+            let read: EnvValues = serde_json::from_value(json!({*selector: "v"})).unwrap();
+            assert_eq!(read, values, "{selector} read back from env.json");
+        }
+    }
+
+    #[test]
+    fn a_printed_env_shows_no_secrets_value() {
+        let env: BTreeMap<String, String> = keys::SECRETS
+            .iter()
+            .map(|(secret, _)| ((*secret).to_owned(), format!("value-of-{secret}")))
+            .chain([
+                ("PATH".to_owned(), "/bin".to_owned()),
+                ("anthropic_api_key".to_owned(), "lower-value".to_owned()),
+            ])
+            .collect();
+        let shown = format!("{:?}", redacted(&env));
+        assert!(shown.contains("/bin"), "{shown}");
+        assert!(
+            !shown.contains("value-of-") && !shown.contains("lower-value"),
+            "{shown}"
+        );
     }
 
     #[test]

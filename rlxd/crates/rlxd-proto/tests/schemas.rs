@@ -1082,16 +1082,31 @@ fn the_gate_credential_is_carried_here_and_checked_by_rlxd() {
         both_refuse::<HelloParams>("hello.json", with(&app, "gate_credential", bad));
     }
 
-    // Neither secret shows in a logged hello.
+    // Neither secret shows in a logged hello, nor a Claude Code secret's value in its env
+    // (hub #4647: the one table's redaction), whatever the name's case.
+    let env = BTreeMap::from([
+        ("ANTHROPIC_API_KEY".to_owned(), "sk-env-secret".to_owned()),
+        (
+            "claude_code_oauth_token".to_owned(),
+            "oat-env-secret".to_owned(),
+        ),
+        ("PATH".to_owned(), "/bin".to_owned()),
+    ]);
     let hello = HelloParams::new("tok-secret", "rlxapp", "0.1.0", Role::App)
         .unwrap()
         .with_gate_credential("gc-secret")
-        .unwrap();
+        .unwrap()
+        .with_env(env);
     let shown = format!("{hello:?}");
     assert!(
         !shown.contains("gc-secret") && !shown.contains("tok-secret"),
         "{shown}"
     );
+    assert!(
+        !shown.contains("sk-env-secret") && !shown.contains("oat-env-secret"),
+        "{shown}"
+    );
+    assert!(shown.contains("/bin"), "{shown}");
     assert!(
         shown.contains("<redacted>") && shown.contains("rlxapp"),
         "{shown}"
@@ -2275,11 +2290,17 @@ fn env_documents_and_the_env_type_agree() {
         json!({"PATH": "/bin", "CLAUDE_CONFIG_DIR": "cc-test",
                "CLAUDE_SECURESTORAGE_CONFIG_DIR": "/Users/u/.claude-store"}),
         json!({"PATH": "x".repeat(rlxd_proto::ENV_MAX_VALUE)}),
+        // Claude Code's selectors (hub #4527).
+        json!({"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_MODEL": "claude-test",
+               "AWS_REGION": "eu-west-1", "GOOGLE_APPLICATION_CREDENTIALS": "/x/c.json"}),
     ] {
         assert_eq!(agrees::<EnvValues>("env.json", &doc), doc);
     }
     for wrong in [
         json!({"HOME": "x"}),
+        // Claude Code's secrets are never in env.json (hub #4527).
+        json!({"ANTHROPIC_API_KEY": "sk-x"}),
+        json!({"AWS_SECRET_ACCESS_KEY": "x"}),
         json!({"PATH": 1}),
         json!({"PATH": null}),
         json!({"PATH": "a\u{0}b"}),
@@ -2291,16 +2312,59 @@ fn env_documents_and_the_env_type_agree() {
     assert_eq!(methods::ENV_SET, "env.set");
     assert_eq!(methods::ENV_GET, "env.get");
     assert_eq!(codes::BAD_ENV_KEY, "bad_env_key");
+    assert_eq!(codes::SECRET_NOT_STORED, "secret_not_stored");
     assert_eq!(codes::CLAUDE_NOT_FOUND, "claude_not_found");
     assert_eq!(codes::CLAUDE_NOT_RUNNABLE, "claude_not_runnable");
+    let selectors = [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL",
+        "ANTHROPIC_SMALL_FAST_MODEL",
+        "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION",
+        "ANTHROPIC_CUSTOM_MODEL_OPTION",
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+        "CLAUDE_CODE_AUTO_MODE_MODEL",
+        "AWS_REGION",
+        "AWS_PROFILE",
+        "CLOUD_ML_REGION",
+        "ANTHROPIC_VERTEX_PROJECT_ID",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    ];
+    assert_eq!(env_keys::SELECTORS, selectors);
+    let mut all = vec![
+        "PATH",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    ];
+    all.extend(selectors);
+    assert_eq!(env_keys::ALL, all);
+    let secrets: Vec<(&str, bool)> = env_keys::SECRETS
+        .iter()
+        .map(|(name, kind)| (*name, *kind == env_keys::SecretKind::Login))
+        .collect();
     assert_eq!(
-        env_keys::ALL,
+        secrets,
         [
-            "PATH",
-            "CLAUDE_CONFIG_DIR",
-            "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+            ("ANTHROPIC_API_KEY", false),
+            ("ANTHROPIC_AUTH_TOKEN", false),
+            ("AWS_ACCESS_KEY_ID", false),
+            ("AWS_SECRET_ACCESS_KEY", false),
+            ("AWS_SESSION_TOKEN", false),
+            ("AWS_BEARER_TOKEN_BEDROCK", false),
+            ("ANTHROPIC_FOUNDRY_API_KEY", false),
+            ("ANTHROPIC_FOUNDRY_AUTH_TOKEN", false),
+            ("ANTHROPIC_AWS_API_KEY", false),
+            ("CLAUDE_CODE_OAUTH_TOKEN", true),
+            ("CLAUDE_CODE_OAUTH_REFRESH_TOKEN", true),
         ]
     );
+    assert_eq!(codes::SUBSCRIPTION_LOGIN, "subscription_login");
 }
 
 // --- the brain protocol (1.6) -----------------------------------------------------------------

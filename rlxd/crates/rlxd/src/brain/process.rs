@@ -73,8 +73,8 @@ pub struct Process {
 }
 
 impl Process {
-    /// Starts `program args…` in `cwd`, with `env` added to rlxd's own, its stderr logged
-    /// to `log`.
+    /// Starts `program args…` in `cwd`, with `env` added to the allowlist of rlxd's own
+    /// ([`crate::child_env`]), its stderr logged to `log`.
     pub fn spawn(
         program: &Path,
         args: &[&str],
@@ -86,7 +86,9 @@ impl Process {
         command
             .args(args)
             .current_dir(cwd)
-            .envs(env.iter().map(|(k, v)| (k, v)))
+            // Nothing of rlxd's own but the allowlist (hub #4436).
+            .env_clear()
+            .envs(crate::child_env::vars(env.iter().cloned(), &[]))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

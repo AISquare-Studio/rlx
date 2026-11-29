@@ -45,6 +45,7 @@ pub const THIRD_PARTY_NOTICES: &str = include_str!("../../../THIRD_PARTY_NOTICES
 mod attach;
 mod brain;
 pub mod bus;
+pub mod child_env;
 mod claude;
 mod cli;
 mod clock;

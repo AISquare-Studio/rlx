@@ -138,6 +138,20 @@ fn a_hanging_probe_leaves_status_answering_within_a_second() {
     assert!(error.contains("did not answer within"), "{claude}");
 }
 
+/// #48 (hub #4436): the probe starts from the allowlist, so rlxd's own
+/// `CLAUDE_CONFIG_DIR` never reaches it: with no app value it reads Claude Code's default.
+#[test]
+fn the_probe_never_takes_rlxds_own_claude_config_dir() {
+    let home = TestHome::new()
+        .with_own_user()
+        .with_env("CLAUDE_CONFIG_DIR", "rlxd-own");
+    let claude = fake(home.root(), "auth-env");
+    let home = home.with_claude(claude);
+    home.start_dev();
+    let claude = claude_until(&home, "probed", probed);
+    assert_eq!(claude["account"], "probe+@example.com", "{claude}");
+}
+
 #[test]
 fn an_env_set_probes_again_with_the_new_values() {
     let home = home_with("auth-env");
