@@ -916,13 +916,18 @@ fn servers_of<'a>(listed: &'a Listed, tool: &str) -> Vec<&'a Server> {
 ///
 /// A `connectors.call` run's own `mcp_status` is that account's freshest listing, so it
 /// decides alone (`listing`): a tool it lists with no hint is a write, whatever an older
-/// listing said. An app-supplied hint (hub (b)) would come after the listing, and is not
-/// taken yet.
+/// listing said. A tool more than one listed server could own has no hint from anywhere:
+/// none is its own. An app-supplied hint (hub (b)) would come after the listing, and is
+/// not taken yet.
 pub fn hint_of(
     listed: &Listed,
     tool: &str,
     listing: impl FnOnce(&Server, &BTreeSet<String>) -> Option<Option<bool>>,
 ) -> Hint {
+    let of = servers_of(listed, tool);
+    if of.len() > 1 {
+        return Hint::NONE;
+    }
     if listed.listing {
         if !listed.tools.contains(tool) {
             return Hint::NONE;
@@ -938,7 +943,7 @@ pub fn hint_of(
             from: HintFrom::Init,
         };
     }
-    let [server] = servers_of(listed, tool)[..] else {
+    let [server] = of[..] else {
         return Hint::NONE;
     };
     let prefix = format!("mcp__{}__", claude_server_name(&server.name));
@@ -1309,13 +1314,20 @@ mod tests {
         // A tool of no server, or of two, asks no listing.
         let (taken, asked) = hint_with(&bare, "Bash", Some(Some(true)));
         assert_eq!((taken, asked), (Hint::NONE, None));
+        // Nor does an init's own hint count for it: none is its own.
         let nested = listed(
             &["mcp__claude_ai_Slack__x__send"],
             &["claude.ai Slack", "claude_ai_Slack__x"],
-            &[],
+            &[("mcp__claude_ai_Slack__x__send", true)],
         );
         let (taken, asked) = hint_with(&nested, "mcp__claude_ai_Slack__x__send", Some(Some(true)));
         assert_eq!((taken, asked), (Hint::NONE, None));
+        let mut own = nested.clone();
+        own.listing = true;
+        assert_eq!(
+            hint_with(&own, "mcp__claude_ai_Slack__x__send", None).0,
+            Hint::NONE
+        );
     }
 
     #[test]

@@ -40,7 +40,7 @@ use super::call::{MAX_LINE, Message, listed_of, untrusted};
 use super::probe::Tended;
 use super::process::Launch;
 use super::{Runner, account_env, argv, blocking, claude_from, refusal, stream};
-use crate::connectors::{Account, Observed, Read};
+use crate::connectors::{Account, ListedRows, Observed, Read};
 use crate::log::{info, warning};
 
 /// How long Claude Code has to answer `initialize`.
@@ -65,6 +65,8 @@ struct Listing {
     sources: HashMap<String, String>,
     tools: Vec<String>,
     hints: HashMap<String, bool>,
+    /// Server by server, each from its own row: the account's listing of hints.
+    rows: ListedRows,
 }
 
 impl Listing {
@@ -75,6 +77,7 @@ impl Listing {
         let listed = listed_of(rows);
         let mut listing = Self {
             hints: listed.hints,
+            rows: ListedRows::of(rows),
             ..Self::default()
         };
         for row in rows {
@@ -135,8 +138,11 @@ impl Runner {
         match self.list_connectors(account).await {
             Ok(listing) => {
                 blocking(|| {
-                    self.connectors
-                        .observe_on(account, listing.observed(), Read::Listing);
+                    self.connectors.observe_on(
+                        account,
+                        listing.observed(),
+                        Read::Listing(&listing.rows),
+                    );
                 });
                 Ok(())
             }

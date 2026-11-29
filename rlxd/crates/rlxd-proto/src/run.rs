@@ -1630,10 +1630,12 @@ pub struct RunCall {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HintFrom {
-    /// The run's own `system/init`, whose entry for the tool carried a hint.
+    /// A `system/init` whose entry for the tool carried a hint: the run's own; for a
+    /// `connectors.call` denied before its Claude Code starts, the account's latest read
+    /// as rlxd's connectors cache holds it.
     Init,
-    /// A listing with no model turn of the account the run ran on: its own `mcp_status`
-    /// for a `connectors.call`, else that account's latest one (`connectors.no_turn`).
+    /// A listing with no model turn of the account the run ran on: a `connectors.call`'s
+    /// own `mcp_status`, else that account's latest one (`connectors.no_turn`).
     Listing,
     /// A hint the app supplied. Reserved: rlxd takes none yet.
     App,

@@ -56,6 +56,21 @@ fn slack(read_only: bool, more: &[&str]) -> Value {
     json!([{"name": SLACK, "status": "connected", "source": "claudeai", "tools": tools}])
 }
 
+/// #4556's rows: the connector, listing `connector` (of the gate scenarios' tools, by
+/// their own names) with no `readOnly`, and beside it a local server Claude Code names as
+/// it does (`claude_ai_Slack`), listing the read tool read-only.
+fn look_alike(connector: &[&str]) -> Value {
+    let tools: Vec<Value> = connector
+        .iter()
+        .map(|name| json!({"name": name, "annotations": {}}))
+        .collect();
+    json!([
+        {"name": SLACK, "status": "connected", "source": "claudeai", "tools": tools},
+        {"name": "claude_ai_Slack", "status": "connected", "source": "local",
+            "tools": [{"name": "slack_search_public", "annotations": {"readOnly": true}}]},
+    ])
+}
+
 /// Gmail alone, `connected`: an account with no Slack. (A list of no server never
 /// settles, so its read would fail.)
 fn no_slack() -> Value {
@@ -391,4 +406,60 @@ fn with_no_turn_off_no_listing_is_taken_and_the_hint_is_a_write() {
     // An annotated init still decides by its own hint.
     let entry = reaches_the_app(&home, &refresh_run("slack-read", None));
     hinted(&entry, Some(true), "init");
+}
+
+#[test]
+fn a_look_alike_servers_read_only_never_counts_for_the_connectors_tool() {
+    let (home, accounts) = hint_home(&slack(true, &[]), &no_slack(), true, None);
+    let _app = App::open(&home);
+    // The control: the connector's own row says read-only, so a read.
+    let entry = reaches_the_app(&home, &refresh_run("bare-read", None));
+    hinted(&entry, Some(true), "listing");
+    // 7a: the connector lists the read tool with no readOnly, the look-alike with it.
+    // 7b: the connector doesn't list it at all. Either way a write, from no source.
+    let three = ["send_message", "slack_search_public", "slack_read_canvas"];
+    for connector in [&three[..], &["send_message", "slack_read_canvas"][..]] {
+        accounts.set(1, &look_alike(connector));
+        refresh(&home);
+        let saved: Value = serde_json::from_str(
+            &std::fs::read_to_string(home.root().join("rlxd").join("connectors.json")).unwrap(),
+        )
+        .unwrap();
+        let listing = &saved["accounts"]["1"]["listing"]["servers"];
+        assert!(
+            listing[SLACK]["tools"].get(READ).is_none(),
+            "{connector:?}: {listing:#}"
+        );
+        let entry = denied_as_a_write(&home, &refresh_run("bare-read", None));
+        hinted(&entry, None, "none");
+    }
+}
+
+#[test]
+fn a_call_open_as_its_run_ends_keeps_its_hint_in_the_ledger() {
+    let (home, _accounts) = hint_home(&slack(true, &[]), &no_slack(), true, None);
+    let _app = App::open(&home);
+    let since = seq(&home);
+    let id = start(&home, &refresh_run("bare-read", None));
+    wait_until(&home, since, "the call reaches the app", |events| {
+        !of(events, &id, "run.tool_call").is_empty()
+    });
+    let cancel = home.rlxd(&["call", "run.cancel", &json!({"run_id": id}).to_string()]);
+    assert_eq!(cancel.code(), Some(0), "{cancel:?}");
+    let events = end_of(&home, since, &id);
+    let decisions = of(&events, &id, "run.tool_decided");
+    assert_eq!(decisions.len(), 1, "{events:#?}");
+    assert_eq!(decisions[0]["data"]["by"], "rlxd");
+    // The run's end denies it (on Windows, the hook's connection may end first: the same
+    // call, the same hint).
+    if cfg!(unix) {
+        assert_eq!(
+            decisions[0]["data"]["reason"], "the run ended before the call was decided",
+            "{events:#?}"
+        );
+    }
+    let entry = entry(&home, &id);
+    assert_eq!(entry["decision"], "deny", "{entry:#}");
+    assert_eq!(entry["state"], "decided", "{entry:#}");
+    hinted(&entry, Some(true), "listing");
 }

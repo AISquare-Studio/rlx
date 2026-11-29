@@ -643,8 +643,13 @@ listing, 5.5 and 7.7): `crate::connectors`, and the gate in `crate::runner::conn
   (`refresh`'s `mcp_status`, below) is kept in its entry apart from its connectors, which
   every read replaces, a run's init too: it holds the read-only hints the tool-call gate
   takes for a tool when a run's own init carries none (hub #2718, ruled in #4436). It is
-  rlxd's own, in `connectors.json`, and never on the wire. Its staleness rule: a server's
-  entries hold until that server is listed again.
+  rlxd's own, in `connectors.json`, and never on the wire. Each server's entry is made
+  from its own `mcp_status` row alone (its own tools, its own `readOnly`), and a tool whose
+  name fits two listed servers (as Claude Code writes their names: a local
+  `claude_ai_Slack` beside the connector `claude.ai Slack`, or one named
+  `claude_ai_Slack__x`) is in neither's, so no look-alike lends the connector a hint; a
+  `connectors.call`'s own listing gives such a tool no hint either. Its staleness rule: a
+  server's entries hold until that server is listed again.
   - The account's next listing replaces the last whole: a tool it lacks has none, and
     nothing of an older one is kept.
   - A later `system/init` of the account that lists servers but not that one, or lists
@@ -856,6 +861,7 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
     is none, and a listing another build kept is not taken;
   - else none: `null`.
 
+  A tool more than one of the run's listed servers could own has no hint from any source.
   Anything but `true` is a write. A `connectors.call` run's own `mcp_status` is its
   account's freshest listing, so it decides alone: a tool it lists with no hint is a
   write, whatever an older listing said. Real Claude Code's init carries no annotations
@@ -884,7 +890,8 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
 - **The ledger**, `run.json`'s `calls` and `run.get`'s, holds each call, with the tool's
   `read_only_hint` as the gate took it (absent: `null`) and where from, `hint_from`
   (`init`, `listing`, or `none`; `app` is kept for app-supplied hints, which rlxd takes
-  none of yet): `decided`, or `executing` for an allow, written and fsynced before the hook gets its answer, and an
+  none of yet; a `connectors.call` denied before its Claude Code starts, on a `false` its
+  account's connectors cache holds, says the read that gave it): `decided`, or `executing` for an allow, written and fsynced before the hook gets its answer, and an
   allow whose entry can't be written is a deny `by: "rlxd"` instead (a pinned call stays
   used); `ok` or `error` from the call's `tool_result`; `unknown` when the run ends, or
   rlxd restarts, with it still executing (it may have sent). A call still waiting as its

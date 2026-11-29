@@ -60,15 +60,14 @@
 //! does that a no-turn call never does (a model turn, a garbled reply), kills the process
 //! tree.
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rlxd_proto::{
     CallState, ConnectorState, ConnectorStatus, ConnectorsCallData, ConnectorsCallParams,
-    DecidedBy, Decision, ErrorBody, FailReason, HintFrom, McpServer, Mount, PinnedCall, RouteBy,
-    RunAccount, RunDoneData, RunFailedData, RunId, RunKind, RunRef, RunStartParams, RunStartedData,
-    RunState, RunToolResultData, codes, run_types,
+    DecidedBy, Decision, ErrorBody, FailReason, HintFrom, ListedFrom, McpServer, Mount, PinnedCall,
+    RouteBy, RunAccount, RunDoneData, RunFailedData, RunId, RunKind, RunRef, RunStartParams,
+    RunStartedData, RunState, RunToolResultData, codes, run_types,
 };
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufRead, AsyncWriteExt, BufReader};
@@ -81,7 +80,7 @@ use super::{
     End, JobTag, Run, RunNote, Runner, account_env, argv, blocking, check_start, claude_from,
     ended_early, jcs, process, refusal, run_env, store, stream, tail, with_detail,
 };
-use crate::connectors::{Account, Observed, RanOn};
+use crate::connectors::{Account, ListedRows, RanOn};
 use crate::log::{info, warning};
 
 /// Who an identity read's run is recorded as started by.
@@ -442,11 +441,15 @@ impl Runner {
         // A tool rlxd already knows is not read-only: denied before Claude Code starts.
         if let (Some(pinned), Mount::Connectors { connectors }) =
             (&params.pinned_call, &params.mount)
-            && connectors.iter().any(|connector| {
+            && let Some(read) = connectors.iter().find_map(|connector| {
                 // The account this call runs on (4.3).
-                self.connectors
+                match self
+                    .connectors
                     .read_only_hint(connector, &pinned.tool, ran_on)
-                    == Some(Some(false))
+                {
+                    Some((Some(false), read)) => Some(read),
+                    _ => None,
+                }
             })
         {
             let reason = format!(
@@ -454,10 +457,15 @@ impl Runner {
                  connectors' cache knows it",
                 pinned.tool
             );
-            // Only an init's annotations say `false` (`mcp_status` gives `true` or none).
+            // Not the run's own (it has none yet): the read the account's cache holds, which
+            // only a `system/init`'s annotations make `false` (`mcp_status` gives `true` or
+            // none).
             let known = gate::Hint {
                 value: Some(false),
-                from: HintFrom::Init,
+                from: match read {
+                    ListedFrom::Init => HintFrom::Init,
+                    ListedFrom::Listing => HintFrom::Listing,
+                },
             };
             self.deny_unsent(run, call, &reason, Some(known));
             return denied_end(call);
@@ -674,7 +682,7 @@ impl Runner {
         let until = Instant::now() + times.connect;
         let mut asked = 0_u32;
         let mut last = named.none_seen();
-        let (listed, servers) = loop {
+        let (listed, rows, servers) = loop {
             asked += 1;
             let id = format!("rlxd-mcp-status-{asked}");
             let status = json!({"type": "control_request", "request_id": id,
@@ -706,7 +714,7 @@ impl Runner {
                 })
                 .collect();
             match named.verdict(&servers) {
-                Verdict::Connected => break (listed_of(&rows), servers),
+                Verdict::Connected => break (listed_of(&rows), ListedRows::of(&rows), servers),
                 Verdict::Stopped(connectors) => {
                     // A connector the call found signed out or failing is so in the map
                     // too, with no refresh (task #14): in the account the call ran on.
@@ -735,21 +743,7 @@ impl Runner {
         };
         // The call's own mcp_status lists the account's servers again: a listing entry
         // of the account it ran on that it shows otherwise no longer holds (task #49).
-        {
-            let sources: HashMap<String, String> = listed
-                .servers
-                .iter()
-                .filter_map(|server| Some((server.name.clone(), server.source.clone()?)))
-                .collect();
-            let tools: Vec<String> = listed.tools.iter().cloned().collect();
-            let seen = Observed {
-                servers: &servers,
-                sources: &sources,
-                tools: &tools,
-                hints: &listed.hints,
-            };
-            blocking(|| self.connectors.relisted(seen, ran_on));
-        }
+        blocking(|| self.connectors.relisted(&rows, ran_on));
         let refused = {
             let mut inner = run.inner();
             let mut tools: Vec<String> = listed.tools.iter().cloned().collect();
@@ -1247,13 +1241,15 @@ fn untrusted_message(path: &std::path::Path) -> String {
 
 /// The gate's listing of `mcp_status`'s `rows`: each tool as Claude Code names it
 /// (`mcp__<server>__<tool>`), each server with its source, and each tool's read-only hint
-/// where it is `readOnly: true` (`mcp_status` gives no other value: absent is a write).
-/// A listing, so its hints decide alone ([`gate::hint_of`]).
+/// where it is `readOnly: true` (`mcp_status` gives no other value: absent is a write),
+/// and only for a name no other listed server could own. A listing, so its hints decide
+/// alone ([`gate::hint_of`]).
 pub(super) fn listed_of(rows: &[Value]) -> gate::Listed {
     let mut listed = gate::Listed {
         listing: true,
         ..gate::Listed::default()
     };
+    let prefixes = crate::connectors::prefixes_of(rows);
     for row in rows {
         let Some(name) = row["name"].as_str() else {
             continue;
@@ -1271,7 +1267,10 @@ pub(super) fn listed_of(rows: &[Value]) -> gate::Listed {
                 continue;
             };
             let full = format!("mcp__{server}__{tool_name}");
-            if tool["annotations"]["readOnly"] == true {
+            // A name two listed servers could own has no row's hint as its own: a write.
+            if tool["annotations"]["readOnly"] == true
+                && !crate::connectors::fits_more_than_one(&full, &prefixes)
+            {
                 listed.hints.insert(full.clone(), true);
             }
             listed.tools.insert(full);
@@ -1559,6 +1558,22 @@ mod tests {
         );
         assert_eq!(listed.servers.len(), 2);
         assert_eq!(listed.servers[0].source.as_deref(), Some("claudeai"));
+    }
+
+    #[test]
+    fn a_tool_name_two_listed_servers_could_own_takes_neither_rows_hint() {
+        // #4556: a local server Claude Code names as the connector does lists the same
+        // tool read-only; the connector's own row says nothing.
+        let rows = json!([
+            {"name": "claude.ai Slack", "status": "connected", "source": "claudeai",
+                "tools": [{"name": "slack_search_public", "annotations": {}}]},
+            {"name": "claude_ai_Slack", "status": "connected", "source": "local",
+                "tools": [{"name": "slack_search_public", "annotations": {"readOnly": true}}]},
+        ]);
+        let listed = listed_of(rows.as_array().unwrap());
+        let tool = "mcp__claude_ai_Slack__slack_search_public";
+        assert!(listed.tools.contains(tool));
+        assert_eq!(gate::read_only(&listed.hints, tool), None);
     }
 
     #[test]

@@ -479,12 +479,12 @@
       "description": "Where the gate took a tool's read-only hint from (5.1's kind rule, hub #2718).",
       "oneOf": [
         {
-          "description": "The run's own `system/init`, whose entry for the tool carried a hint.",
+          "description": "A `system/init` whose entry for the tool carried a hint: the run's own; for a\n`connectors.call` denied before its Claude Code starts, the account's latest read\nas rlxd's connectors cache holds it.",
           "type": "string",
           "const": "init"
         },
         {
-          "description": "A listing with no model turn of the account the run ran on: its own `mcp_status`\nfor a `connectors.call`, else that account's latest one (`connectors.no_turn`).",
+          "description": "A listing with no model turn of the account the run ran on: a `connectors.call`'s\nown `mcp_status`, else that account's latest one (`connectors.no_turn`).",
           "type": "string",
           "const": "listing"
         },
