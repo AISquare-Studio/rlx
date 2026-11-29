@@ -557,8 +557,9 @@ fn check_6_each_role_gets_what_it_may() {
         ("pty.resize", json!({"pty_id": id, "cols": 81, "rows": 24})),
         ("pty.spawn", spawn_params),
     ];
+    // remote lists the PTYs and reads none (hub #4574).
     let allowed = |role: Role, method: &str| match role {
-        Role::Remote => matches!(method, "pty.list" | "pty.screen"),
+        Role::Remote => method == "pty.list",
         _ => true,
     };
     for role in [Role::Tui, Role::Remote] {
@@ -1440,16 +1441,20 @@ fn a_read_only_watcher_may_not_write_and_only_cli_and_tui_may_watch_to_write() {
         assert!(connection.hello(&hello).unwrap().is_ok());
         connection
     };
-    // #2574's nit: remote and app may watch read-only, and get the screen first.
-    for (role, connection) in [("remote", connect(&home, Role::Remote)), ("app", app())] {
-        let mut watching = connection.subscribe_pty(&params).unwrap();
-        match watching.next_frame().unwrap() {
-            Next::Event(event) => {
-                let event: Value = serde_json::from_str(&event.line).unwrap();
-                assert_eq!(event["type"], "pty.snapshot", "{role}");
-            }
-            Next::End(reply) => panic!("{role} may watch read-only: {}", reply.line),
+    // #2574's nit: the app may watch read-only, and gets the screen first.
+    let mut watching = app().subscribe_pty(&params).unwrap();
+    match watching.next_frame().unwrap() {
+        Next::Event(event) => {
+            let event: Value = serde_json::from_str(&event.line).unwrap();
+            assert_eq!(event["type"], "pty.snapshot");
         }
+        Next::End(reply) => panic!("the app may watch read-only: {}", reply.line),
+    }
+    // remote may not, read-only either (hub #4574).
+    let mut refused = connect(&home, Role::Remote).subscribe_pty(&params).unwrap();
+    match refused.next_frame().unwrap() {
+        Next::End(reply) => assert_eq!(reply.error().unwrap().code, "role_not_allowed"),
+        Next::Event(event) => panic!("remote watched read-only: {}", event.line),
     }
     let writable = PtySubscribeParams::new(&id, false).unwrap();
     let mut refused = app().subscribe_pty(&writable).unwrap();

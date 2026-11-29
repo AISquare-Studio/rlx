@@ -201,13 +201,17 @@ One numbered stream of events per home (1.7, 7.3), the `crate::bus` module:
   gets `unknown_topic`, and a `since` past the last event gets `since_ahead` with
   `detail.head`.
 - **Sign-in events reach `app`, `cli` and `tui` alone** (hub #4416): a connector
-  sign-in's `connector.login.*` events, and its PTY's `pty.output` and `pty.exited`. The
-  sign-in URL, with its OAuth state, is a live credential, and only those roles may call
-  `connectors.login`. A `remote` stream passes over them as over another topic's, live
-  and replayed alike. `connector.added`, `removed` and `changed` reach everyone. Each
-  held event has an audience, the roles that may read it (everyone, unless published
-  otherwise), and a stream reads as its connection's role: only the events whose
-  audience holds it. A role rlxd does not know reads only what is for everyone.
+  sign-in's `connector.login.*` events. The sign-in URL, with its OAuth state, is a live
+  credential, and only those roles may call `connectors.login`. `connector.added`,
+  `removed` and `changed` reach everyone.
+- **So does every PTY's output** (hub #4574): every PTY's `pty.output` and `pty.exited`,
+  the sign-in's and any other, reach `app`, `cli` and `tui` alone, as `remote` reads no
+  PTY in 0.10.3 (see the PTY host's roles below). A `remote` stream passes over these
+  events, and the sign-in's, as over another topic's: on the `pty` topic or every topic,
+  live and replayed alike.
+- **Each held event has an audience**, the roles that may read it (everyone, unless
+  published otherwise), and a stream reads as its connection's role: only the events
+  whose audience holds it. A role rlxd does not know reads only what is for everyone.
 - **A slow client holds up no one.** A subscriber is a place in the buffer, not a
   queue. It is written at its own pace, at most 256 events or 1 MiB at a time, straight
   from the buffer, and when the buffer drops events it hasn't read, it gets a
@@ -386,17 +390,19 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   the console sends the program too, and turns Ctrl-C back on for the program first: a
   detached rlxd's process group ignores it, and every process would inherit that.
   `pty.list`'s `pid` there is the shim's.
-- **Who may do what:** `cli` and `tui` every method; `app` and `remote` the reads
-  only: `pty.list`, `pty.screen` and `pty.subscribe` with `read_only: true`. Any other
-  call gets `role_not_allowed`.
-- **`remote` writes no PTY** (hub #4436), an agent's or any other: `pty.write` gets
-  `role_not_allowed`. If the phone ever needs to message an agent, that will be a
-  dedicated, gated verb, never raw PTY writes.
+- **Who may do what:** `cli` and `tui` every method; `app` the reads only:
+  `pty.list`, `pty.screen` and `pty.subscribe` with `read_only: true`; `remote`
+  `pty.list` alone. Any other call gets `role_not_allowed`.
+- **`remote` reads and writes no PTY in 0.10.3**, an agent's or any other. Its
+  `pty.screen` and `pty.subscribe` get `role_not_allowed` on every PTY (hub #4574), as
+  does `pty.write` (hub #4436). No PTY's `pty.output` or `pty.exited` reaches its event
+  streams, and it still gets `pty.list`. A screen holds whatever its program prints,
+  secrets included. The fleet agents' panes come to `remote` with 1.8, through a
+  dedicated, gated verb, and so will messaging an agent from the phone, never raw PTY
+  reads or writes.
 - **A connector sign-in's PTY** (`connectors.login`'s, whose screen holds the sign-in
-  URL) is `app`, `cli` and `tui`'s alone (hub #4416). `pty.list` leaves it out for
-  `remote`, and `pty.screen` and `pty.subscribe` on it from `remote` get
-  `role_not_allowed`, as every other pty call from `remote` does anyway. Its output
-  reaches only those roles' event streams.
+  URL) is `app`, `cli` and `tui`'s alone (hub #4416): `pty.list` leaves it out for
+  `remote` too.
 - **Limits:** 64 PTYs a home, the exited ones included; 50,000 lines of history each;
   128 KiB a write, so the longest one fits a frame however it is escaped. A longer write
   gets `write_too_large`, and a frame over 1 MiB `frame_too_large`; the connection stays
