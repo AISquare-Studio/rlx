@@ -38,14 +38,14 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use common::runs::{link, run_id};
 use common::{TestHome, assert_valid, eventually};
 use rlxd_client::proto::{
-    Data, HelloParams, PROTOCOL_VERSION, PtySubscribeParams, Role, SubscribeParams,
+    Data, HelloParams, PROTOCOL_VERSION, PtySubscribeParams, Role, SubscribeParams, b64,
 };
 use rlxd_client::{Connection, Home, Incoming, Next, Reply, Subscription};
 use serde_json::{Value, json};
@@ -471,7 +471,7 @@ impl Stream {
     }
 
     /// Reads until an event satisfies `done`: that event.
-    fn until(&mut self, what: &str, done: impl Fn(&Value) -> bool) -> Value {
+    fn until(&mut self, what: &str, mut done: impl FnMut(&Value) -> bool) -> Value {
         let deadline = Instant::now() + STREAM_LIMIT;
         loop {
             assert!(Instant::now() < deadline, "never: {what}: {:#?}", self.seen);
@@ -524,34 +524,134 @@ fn end_seq(method: &str, line: &str) -> u64 {
     ok_data(schemas_of(method), line)["seq"].as_u64().unwrap()
 }
 
-/// Checks the event `line`: `event.json`, and its type's schema. The event.
+/// The event types v1 names besides the `run`, `needs_you` and `job` ones, which
+/// run-event.json and job-event.json name ([`event_types`]), each with the schema of its
+/// `data`. 7.3 names the daemon's too, whose `data` no v1 schema describes yet.
+const OTHER_EVENT_TYPES: &[(&str, Option<&str>)] = &[
+    ("daemon.started", None),
+    ("daemon.stopping", None),
+    ("daemon.gap", None),
+    ("pty.snapshot", Some("pty-screen-reply.json")),
+    ("pty.output", Some("pty-output.json")),
+    ("pty.exited", Some("pty-exited.json")),
+    ("connector.added", Some("connector-id.json")),
+    ("connector.removed", Some("connector-id.json")),
+    ("connector.changed", Some("connector-changed.json")),
+    (
+        "connector.login.open_url",
+        Some("connector-login-open-url.json"),
+    ),
+    (
+        "connector.login.waiting",
+        Some("connector-login-waiting.json"),
+    ),
+    ("connector.login.done", Some("connector-login-done.json")),
+    ("connector.login.error", Some("connector-login-error.json")),
+    ("settings.changed", Some("settings-changed.json")),
+    ("settings.deleted", Some("settings-changed.json")),
+    ("hook.session_start", Some("hook-event.json")),
+    ("hook.user_prompt_submit", Some("hook-event.json")),
+    ("hook.session_end", Some("hook-event.json")),
+    ("hook.stop", Some("hook-event.json")),
+    ("hook.stop_failure", Some("hook-event.json")),
+    ("hook.notification", Some("hook-event.json")),
+];
+
+/// How an event of a type v1 names is checked, beyond `event.json`.
+enum Check {
+    /// The whole event, against a schema that holds each of its types' fields.
+    Event(&'static str),
+    /// Its `data`, against the type's own schema.
+    Data(&'static str),
+    /// `event.json` alone: v1 describes no more of it.
+    Envelope,
+}
+
+/// Every event type v1 names, the closed set an event's `type` must be in: those whose
+/// fields run-event.json and job-event.json hold, read from the files, and
+/// [`OTHER_EVENT_TYPES`].
+fn event_types() -> &'static BTreeMap<String, Check> {
+    static TYPES: OnceLock<BTreeMap<String, Check>> = OnceLock::new();
+    TYPES.get_or_init(|| {
+        let mut types = BTreeMap::new();
+        for schema in ["run-event.json", "job-event.json"] {
+            let path = common::workspace().join("schemas").join("v1").join(schema);
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut named = BTreeSet::new();
+            types_named(&serde_json::from_str(&text).unwrap(), &mut named);
+            assert!(!named.is_empty(), "{schema} names no event type");
+            for name in named {
+                types.insert(name, Check::Event(schema));
+            }
+        }
+        for (name, data) in OTHER_EVENT_TYPES {
+            let check = data.map_or(Check::Envelope, Check::Data);
+            assert!(
+                types.insert((*name).to_owned(), check).is_none(),
+                "{name} twice"
+            );
+        }
+        types
+    })
+}
+
+/// The event types `schema` names: each `properties.type.const`, the `if` that picks a
+/// type's fields.
+fn types_named(schema: &Value, found: &mut BTreeSet<String>) {
+    match schema {
+        Value::Object(object) => {
+            if let Some(name) = object
+                .get("properties")
+                .and_then(|p| p.get("type"))
+                .and_then(|t| t.get("const"))
+                .and_then(Value::as_str)
+            {
+                found.insert(name.to_owned());
+            }
+            object.values().for_each(|value| types_named(value, found));
+        }
+        Value::Array(items) => items.iter().for_each(|item| types_named(item, found)),
+        _ => {}
+    }
+}
+
+/// Checks the event `line`: `event.json`, its type one v1 names ([`event_types`]), and
+/// that type's schema. The event.
 fn assert_event(line: &str) -> Value {
     let event: Value = serde_json::from_str(line).unwrap();
     assert_valid("event.json", &event);
     let r#type = event["type"].as_str().unwrap();
-    match event["topic"].as_str().unwrap() {
-        "run" | "needs_you" => assert_valid("run-event.json", &event),
-        "job" => assert_valid("job-event.json", &event),
-        _ => {}
-    }
-    let data_schema = match r#type {
-        "pty.snapshot" => Some("pty-screen-reply.json"),
-        "pty.output" => Some("pty-output.json"),
-        "pty.exited" => Some("pty-exited.json"),
-        "connector.added" | "connector.removed" => Some("connector-id.json"),
-        "connector.changed" => Some("connector-changed.json"),
-        "connector.login.open_url" => Some("connector-login-open-url.json"),
-        "connector.login.waiting" => Some("connector-login-waiting.json"),
-        "connector.login.done" => Some("connector-login-done.json"),
-        "connector.login.error" => Some("connector-login-error.json"),
-        "settings.changed" | "settings.deleted" => Some("settings-changed.json"),
-        hook if hook.starts_with("hook.") => Some("hook-event.json"),
-        _ => None,
-    };
-    if let Some(schema) = data_schema {
-        assert_valid(schema, &event["data"]);
+    match event_types().get(r#type) {
+        Some(Check::Event(schema)) => assert_valid(schema, &event),
+        Some(Check::Data(schema)) => assert_valid(schema, &event["data"]),
+        Some(Check::Envelope) => {}
+        None => panic!(
+            "{type} is no event type v1 names (run-event.json, job-event.json, \
+             OTHER_EVENT_TYPES): {line}"
+        ),
     }
     event
+}
+
+/// Checks that run `r`'s `run` events in `events` are a `hello` run's: `run.started`,
+/// then `run.text`, then `run.done`, its last.
+fn assert_hello_run(events: &[Value], r: &str) {
+    let types: Vec<&str> = events
+        .iter()
+        .filter(|e| e["topic"] == "run" && e["data"]["run_id"] == r)
+        .map(|e| e["type"].as_str().unwrap())
+        .collect();
+    let at = |wanted: &str| {
+        types
+            .iter()
+            .position(|t| *t == wanted)
+            .unwrap_or_else(|| panic!("run {r} has no {wanted}: {types:?}"))
+    };
+    assert!(
+        at("run.started") < at("run.text") && at("run.text") < at("run.done"),
+        "{types:?}"
+    );
+    assert_eq!(types.last(), Some(&"run.done"), "{types:?}");
 }
 
 /// The run of `params`, given a new `run_id`, started by the app: its id.
@@ -582,7 +682,8 @@ fn one_run() -> (TestHome, App, String) {
     let since = app.seq();
     let mut watch = app.watch(&home, &["run"], since);
     let r = start(&mut app, &task("hi"));
-    assert_eq!(watch.run_end(&r)["type"], "run.done");
+    watch.run_end(&r);
+    assert_hello_run(&watch.seen, &r);
     (home, app, r)
 }
 
@@ -683,7 +784,7 @@ fn r4_events_subscribe() {
         .collect();
     assert!(!run_seqs.is_empty(), "{events:#?}");
     assert!(run_seqs.windows(2).all(|w| w[0] < w[1]), "{run_seqs:?}");
-    assert_eq!(ours.last().unwrap()["type"], "run.done");
+    assert_hello_run(&events, &r);
     assert_valid(
         "run-event-list.json",
         &Value::Array(ours.into_iter().cloned().collect()),
@@ -755,8 +856,8 @@ fn r6_run_start() {
     let since = app.seq();
     let mut watch = app.watch(&home, &["run"], since);
     let r = start(&mut app, &task("hi"));
-    let done = watch.run_end(&r);
-    assert_eq!(done["type"], "run.done", "{:#?}", watch.seen);
+    watch.run_end(&r);
+    assert_hello_run(&watch.seen, &r);
 }
 
 #[test]
@@ -862,7 +963,7 @@ fn r6_run_events() {
         Some(&ended["last_run_seq"].as_u64().unwrap()),
         run_seqs.last()
     );
-    assert_eq!(events.last().unwrap()["type"], "run.done");
+    assert_hello_run(&events, &r);
 }
 
 // --- R7: the scheduler ------------------------------------------------------------------------
@@ -1049,19 +1150,53 @@ fn ready_argv() -> Value {
     }
 }
 
-/// A home with a PTY that a TUI started (1.4), and its app paired: the TUI's connection,
-/// and the PTY's id.
-fn one_pty() -> (TestHome, App, Connection, String) {
-    let home = home("hello", &[]);
-    let app = App::new(&home);
-    let (mut tui, _) = hello_with(&home, &hello_params(&home, Role::Tui));
+/// A TUI's connection to `home`'s rlxd (1.4): `rlx ui`'s, which starts PTYs.
+fn tui(home: &TestHome) -> Connection {
+    hello_with(home, &hello_params(home, Role::Tui)).0
+}
+
+/// A PTY of [`ready_argv`], labelled `contract`, started on `tui`: its id.
+fn spawn_pty(tui: &mut Connection) -> String {
     let spawned = call(
-        &mut tui,
+        tui,
         "pty.spawn",
         json!({"argv": ready_argv(), "cols": 80, "rows": 24, "label": "contract"}),
     );
-    let id = spawned["pty_id"].as_str().unwrap().to_owned();
+    spawned["pty_id"].as_str().unwrap().to_owned()
+}
+
+/// A home with a PTY that a TUI started, and its app paired: the TUI's connection, and
+/// the PTY's id.
+fn one_pty() -> (TestHome, App, Connection, String) {
+    let home = home("hello", &[]);
+    let app = App::new(&home);
+    let mut tui = tui(&home);
+    let id = spawn_pty(&mut tui);
     (home, app, tui, id)
+}
+
+#[test]
+fn r4_events_subscribe_pty_output() {
+    // What a PTY prints comes as its pty.output events (7.3), to a stream open before it
+    // started; the PTY's own stream gives it inside its first pty.snapshot instead.
+    let home = home("hello", &[]);
+    let mut app = App::new(&home);
+    let since = app.seq();
+    let mut watch = app.watch(&home, &["pty"], since);
+    let mut tui = tui(&home);
+    let id = spawn_pty(&mut tui);
+    let mut printed = Vec::new();
+    watch.until("the PTY's pty.output says ready", |e| {
+        if e["type"] == "pty.output" && e["data"]["pty_id"] == id.as_str() {
+            let bytes = e["data"]["bytes_b64"].as_str().unwrap();
+            printed.extend(b64::decode(bytes).expect("standard base64"));
+        }
+        String::from_utf8_lossy(&printed).contains("ready")
+    });
+    call(&mut tui, "pty.kill", json!({"pty_id": id}));
+    watch.until("the PTY's pty.exited", |e| {
+        e["type"] == "pty.exited" && e["data"]["pty_id"] == id.as_str()
+    });
 }
 
 #[test]
@@ -1146,25 +1281,45 @@ fn r10_env_get() {
 
 // --- The self-checks --------------------------------------------------------------------------
 
-/// This file's tests: each `#[test]` fn's name, and its `#[ignore]` reason when it has one.
-fn tests_here() -> BTreeMap<String, Option<String>> {
+/// One `#[test]` fn of this file, as its attributes leave it.
+#[derive(Default)]
+struct TestFn {
+    /// Its hold: the reason of `#[ignore = "…"]`, and an empty one for any other
+    /// attribute that ignores it, such as a bare `#[ignore]` or a `cfg_attr` one.
+    held: Option<String>,
+    /// A `#[cfg…]` attribute, which leaves it out of some builds.
+    cfg: Option<String>,
+}
+
+/// The self-checks, which neither hold nor leave out.
+const SELF_CHECKS: &[&str] = &[
+    "every_row_has_a_test",
+    "the_held_set_is_the_handoffs",
+    "the_rows_are_the_handoffs_socket_rows",
+];
+
+/// This file's tests, by name.
+fn tests_here() -> BTreeMap<String, TestFn> {
     let source = include_str!("contract.rs");
     let mut tests = BTreeMap::new();
-    let (mut is_test, mut ignored) = (false, None);
+    let (mut is_test, mut attrs) = (false, TestFn::default());
     for line in source.lines().map(str::trim) {
         if line == "#[test]" {
             is_test = true;
-        } else if let Some(reason) = line
-            .strip_prefix("#[ignore = \"")
-            .and_then(|rest| rest.strip_suffix("\"]"))
-        {
-            ignored = Some(reason.to_owned());
+        } else if line.starts_with("#[") && line.contains("ignore") {
+            let reason = line
+                .strip_prefix("#[ignore = \"")
+                .and_then(|rest| rest.strip_suffix("\"]"))
+                .unwrap_or_default();
+            attrs.held = Some(reason.to_owned());
+        } else if line.starts_with("#[cfg") {
+            attrs.cfg = Some(line.to_owned());
         } else if let Some(rest) = line.strip_prefix("fn ") {
             if is_test {
                 let name = rest.split('(').next().unwrap().to_owned();
-                tests.insert(name, ignored.take());
+                tests.insert(name, std::mem::take(&mut attrs));
             }
-            (is_test, ignored) = (false, None);
+            (is_test, attrs) = (false, TestFn::default());
         }
     }
     tests
@@ -1172,13 +1327,33 @@ fn tests_here() -> BTreeMap<String, Option<String>> {
 
 #[test]
 fn every_row_has_a_test() {
+    let ids: Vec<&str> = ROWS.iter().map(|row| row.id).collect();
+    let expected: Vec<String> = (1..=10).map(|n| format!("R{n}")).collect();
+    assert_eq!(ids, expected, "R1 to R10, in §7.1's order");
+    // Each row's methods are the ones its Call column names, every one, in order.
+    for row in ROWS {
+        let named: Vec<&str> = row
+            .call
+            .split('`')
+            .skip(1)
+            .step_by(2)
+            .map(|call| call.split_whitespace().next().unwrap_or_default())
+            .collect();
+        let methods: Vec<&str> = row.methods.iter().map(|m| m.name).collect();
+        assert!(!methods.is_empty(), "{} has no method", row.id);
+        assert_eq!(methods, named, "{}'s methods are its Call column's", row.id);
+    }
     let tests = tests_here();
     let mut missing = Vec::new();
     for row in ROWS {
         for method in row.methods {
             let name = test_name(row, method);
-            if !tests.contains_key(&name) {
-                missing.push(format!("{} {}: fn {name}", row.id, method.name));
+            match tests.get(&name) {
+                None => missing.push(format!("{} {}: fn {name}", row.id, method.name)),
+                Some(TestFn { cfg: Some(cfg), .. }) => {
+                    panic!("{name} runs on every OS, without {cfg}")
+                }
+                Some(_) => {}
             }
         }
     }
@@ -1198,19 +1373,42 @@ fn every_row_has_a_test() {
             "{name} names no row of ROWS"
         );
     }
-    // Every schema the table names is one of v1's.
-    for method in ROWS.iter().flat_map(|row| row.methods).chain(SUPPORT) {
-        for schema in method.params.into_iter().chain([method.reply]) {
-            let path = common::workspace().join("schemas").join("v1").join(schema);
-            assert!(path.is_file(), "{}: no {}", method.name, path.display());
-        }
+    for name in SELF_CHECKS {
+        let check = tests
+            .get(*name)
+            .unwrap_or_else(|| panic!("no self-check {name}"));
+        assert!(
+            check.held.is_none() && check.cfg.is_none(),
+            "the self-check {name} always runs"
+        );
+    }
+    // Every schema the tables name is one of v1's.
+    let schemas = ROWS
+        .iter()
+        .flat_map(|row| row.methods)
+        .chain(SUPPORT)
+        .flat_map(|m| m.params.into_iter().chain([m.reply]))
+        .chain(OTHER_EVENT_TYPES.iter().filter_map(|(_, data)| *data));
+    for schema in schemas {
+        let path = common::workspace().join("schemas").join("v1").join(schema);
+        assert!(path.is_file(), "no {}", path.display());
+    }
+    for wanted in [
+        "run.started",
+        "run.text",
+        "run.done",
+        "job.fired",
+        "pty.output",
+    ] {
+        assert!(event_types().contains_key(wanted), "v1 names no {wanted}");
     }
 }
 
 #[test]
 fn the_held_set_is_the_handoffs() {
     // §7.1 tags a row held with "needs 0.10.2": its tests are held, with the reason and
-    // the 0.10.2 PR, and no other row's are. Of the socket rows, none is.
+    // the 0.10.2 PR, and no other row's are. Of the socket rows, none is. Any attribute
+    // that ignores a test is a hold, so a bare #[ignore] can't drop a row unseen.
     let tagged: BTreeSet<&str> = ROWS
         .iter()
         .filter(|row| row.tag.starts_with("needs 0.10.2"))
@@ -1220,11 +1418,15 @@ fn the_held_set_is_the_handoffs() {
     let mut held = BTreeSet::new();
     for row in ROWS {
         for method in row.methods {
-            if let Some(Some(reason)) = tests.get(&test_name(row, method)) {
+            let name = test_name(row, method);
+            if let Some(TestFn {
+                held: Some(reason), ..
+            }) = tests.get(&name)
+            {
                 assert!(
                     reason.starts_with("needs 0.10.2: #"),
-                    "{}'s hold names its 0.10.2 PR: {reason}",
-                    row.id
+                    "{name} is held without \"needs 0.10.2: #<PR>\" as its #[ignore]'s \
+                     reason (a bare #[ignore] drops its row): {reason:?}"
                 );
                 held.insert(row.id);
             }
@@ -1239,7 +1441,7 @@ fn the_held_set_is_the_handoffs() {
                 .iter()
                 .any(|row| row.methods.iter().any(|m| test_name(row, m) == **name))
         })
-        .filter_map(|(name, reason)| Some((name.as_str(), reason.as_deref()?)))
+        .filter_map(|(name, test)| Some((name.as_str(), test.held.as_deref()?)))
         .collect();
     assert_eq!(parts, HELD_PARTS.iter().copied().collect());
 }
