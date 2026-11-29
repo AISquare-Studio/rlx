@@ -10,6 +10,10 @@ built. The tests skip when ``RLXD_BIN`` is unset, so the Python suite, which bui
 Rust, passes without it, unless ``RLXD_INTEROP_REQUIRED`` is set (rlxd.yml sets it): then
 a missing binary fails instead. ``RLXD_BIN`` set to a file that is not there always fails
 (tests/real_rlxd.py).
+
+This file also runs tests/test_app_contract.py's rlxd rows (7.1's P10, 1.3), imported at
+its end: rlxd.yml's interop step runs this file with the rlxd it built, and the Python
+suite's shards build none, so there they skip as these do.
 """
 
 from __future__ import annotations
@@ -63,3 +67,14 @@ def test_after_a_kill_rlxd_reads_as_dead(rlxd: Rlxd) -> None:  # noqa: F811 - th
         os.kill(pid, signal.SIGKILL)
     _eventually("the killed rlxd reads as dead", lambda: _live() == [])
 
+
+# tests/test_app_contract.py's rlxd rows (7.1, P10), imported so that rlxd.yml's interop
+# step, which runs this file with RLXD_BIN and RLXD_INTEROP_REQUIRED, runs them too (pytest
+# collects a test function a module imports). Their fixture comes with them. There is no
+# workflow edit for it: no token here has the workflow scope (#4372, P Q2).
+from tests.test_app_contract import (  # noqa: E402, F401 - the rows and their fixture, by name
+    app_contract_env,
+    test_p10_rlxd_serve_detach_starts_rlxd_once_and_prints_its_status,
+    test_p10_rlxd_status_json_is_the_envelope_of_the_running_rlxd,
+    test_p10_rlxd_stop_stops_it_and_status_then_says_not_running,
+)
