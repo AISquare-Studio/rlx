@@ -5,7 +5,8 @@
 //! in, on every OS: linked as `bin/claude` on macOS and Linux, as the Accept does, and
 //! copied as `bin\claude.exe` on Windows, with `FAKE_CLAUDE_SCENARIO` naming the scenario.
 //!
-//! Runs pass `persist_session: false`, and rlxd's own `CLAUDE_CONFIG_DIR` is in the home,
+//! Runs pass `persist_session: false`, and rlxd's `HOME` is in the home (its `.claude` the
+//! config a run takes, as rlxd passes no `CLAUDE_CONFIG_DIR` of its own),
 //! so nothing touches the real `~/.claude`.
 
 mod common;
@@ -104,7 +105,7 @@ fn run_to_its_end(home: &TestHome) -> (String, Value) {
 
 /// A home whose rlxd runs with `RLXD_CLAUDE_BIN` unset, so `claude` is resolved on the
 /// app's `PATH` (on rlxd's own, the stub, until the app sets one), in gate dev mode, with
-/// `HOME`, `USERPROFILE` and `CLAUDE_CONFIG_DIR` in the home.
+/// `HOME` and `USERPROFILE` in the home.
 fn home_without_claude_bin() -> TestHome {
     let mut home = TestHome::new().with_own_user();
     if cfg!(windows) {

@@ -289,10 +289,31 @@ rlxd call env.get
   nothing changes: an `env.set` from a `cli` or `tui` client, a `hello` with `env` that
   doesn't take the app role, or an app `hello` the gate refuses, whatever keys its `env`
   holds. **`env.get`** is open to every client. Each replies with every value now: `schemas/v1/env.json`.
-- **Keys.** Exactly the three. Any other key gets `bad_env_key`, and so does the whole
-  request, valid keys included: nothing changes, and an app `hello` refused so takes no
-  hold of the gate. A key the request doesn't name keeps
-  its value, and an empty value removes its key.
+- **Keys.** The three, and Claude Code's selectors (hub #4527), none a secret:
+  `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `ANTHROPIC_BASE_URL`,
+  `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`,
+  `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`,
+  `ANTHROPIC_DEFAULT_FABLE_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`,
+  `ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION`, `ANTHROPIC_CUSTOM_MODEL_OPTION`,
+  `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_AUTO_MODE_MODEL`, `AWS_REGION`, `AWS_PROFILE`,
+  `CLOUD_ML_REGION`, `ANTHROPIC_VERTEX_PROJECT_ID` and `GOOGLE_APPLICATION_CREDENTIALS`
+  (a path), each Claude Code's own name from its documentation. These come only from
+  here: no child inherits them from rlxd. Any other key gets `bad_env_key`, and so does
+  the whole request, valid keys included: nothing changes, and an app `hello` refused so
+  takes no hold of the gate. A key the request doesn't name keeps its value, and an empty
+  value removes its key.
+- **Claude Code's secrets**, every one in one table (`rlxd-proto`'s `env::keys::SECRETS`,
+  hub #4647), which the refusal and the redaction of a printed `hello` both read. Its
+  provider keys (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`,
+  `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_AUTH_TOKEN`, `ANTHROPIC_AWS_API_KEY`) get
+  `secret_not_stored`: rlxd keeps no secret until its credential store (#52). A claude.ai
+  subscription login's tokens (`CLAUDE_CODE_OAUTH_TOKEN`,
+  `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`) get `subscription_login`, always: set for every run,
+  one would override each run's own account, so `rlx accounts add` signs an account in
+  instead. Either way the whole request is refused, the name matches whatever its case,
+  the refusal names the key and never the value, and the value is in no file, log or
+  event.
 - **Values** are strings of at most 64 KiB with no NUL (`invalid_params` otherwise),
   kept as sent: a relative `CLAUDE_CONFIG_DIR` stays relative.
 - **`<home>/rlxd/env.json`** (0600) keeps them, written whole and durably (a 0600
@@ -318,7 +339,7 @@ rlxd call env.get
     then says Claude Code isn't installed. `RLXD_CLAUDE_BIN`, the tests' override, is
     taken as it names, as the `auth-status.cmd` fixture needs.
 - **Runs** start that `claude`, by its absolute path, with the values raw on top of
-  rlxd's own environment. A run takes the values and the `claude` current when its
+  the allowlist of rlxd's own environment ([What a child gets](#what-a-child-gets)). A run takes the values and the `claude` current when its
   attempt's process starts: one still queued picks up a change made before it starts,
   and one running keeps what it started with. `run.start` and `run.resume` refuse
   `claude_not_found` when no `claude` was found where rlxd looked, and
@@ -326,8 +347,8 @@ rlxd call env.get
   looked. Every other Claude Code rlxd starts does the same: a connector's login, a
   `connectors.call`, and the connectors' reads and one-turn probe, each on its account's
   environment ([Connectors](#connectors)).
-- **The brain** (`rlx brain --stdio`) runs with the values raw on top of rlxd's own
-  environment too, as they are when it starts. A change that alters them starts it again
+- **The brain** (`rlx brain --stdio`) runs with the values raw on top of the allowlist
+  of rlxd's own environment too, as they are when it starts. A change that alters them starts it again
   with the new values once it is idle: the request it runs ends first, and the next one,
   queued or not, runs on the new brain. It is stopped as rlxd's stop stops it and started
   at once, with no backoff and no `error`; `status.brain.restarts` counts it. A change to
@@ -341,6 +362,48 @@ rlxd call env.get
 `crates/rlxd/tests/env.rs` runs 4.3's Accept lines that start no run, and
 `crates/rlxd/tests/env_runs.rs` those that do, with fake-claude's `print-env`, on three
 OSes.
+
+### What a child gets
+
+Nothing of rlxd's own environment as it was inherited (hub #2651, ruled #4436): rlxd
+started from inside a Claude Code session holds that session's secrets, such as
+`CLAUDE_CODE_MESSAGING_TOKEN`, and they must reach no run. Every child starts from an
+empty environment (`env_clear`), then gets (`src/child_env.rs`, the one builder):
+
+1. **The allowlist** of rlxd's own variables, each an exact name: `PATH`, `HOME`, `USER`,
+   `LOGNAME`, `SHELL`, `TZ`, `LANG`, `TMPDIR`, `TERM`, `COLORTERM`; `HTTP_PROXY`,
+   `HTTPS_PROXY`, `NO_PROXY` and `ALL_PROXY`, in upper and lower case; `SSL_CERT_FILE`,
+   `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`; on Windows also
+   `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`, `TEMP`, `TMP`, `USERPROFILE`, `APPDATA`,
+   `LOCALAPPDATA` and `ProgramData`, and (hub #4688) `PSModulePath`, `SystemDrive`,
+   `USERNAME`, `USERDOMAIN`, `COMPUTERNAME`, `HOMEDRIVE`, `HOMEPATH`,
+   `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE` and `OS` (not `ALLUSERSPROFILE`,
+   `PUBLIC` or `CommonProgramFiles*`: no tool a child starts is known to read them). And three prefix families, the only ones: `LC_*`,
+   `XDG_*` on Linux, `ProgramFiles*` on Windows. On Windows a name matches whatever its
+   case and passes on in its own.
+2. **The home** rlxd serves, as `RLX_HOME` and `AISQUARE_HOME`, set by rlxd: the brain
+   and `rlxd-hook` find this rlxd by them.
+3. **What rlxd adds**: the app's values above; the account's homes (`CLAUDE_CONFIG_DIR`,
+   `CLAUDE_CODE_TMPDIR`, and the secure-storage seam) for a connectors' read or a routed
+   run; a run's `RLXD_RUN_ID` and `RLXD_HOOK_KEY`; a PTY's `TERM`, `COLORTERM` and the
+   `env` its `pty.spawn` asked for.
+
+So rlxd's own `CLAUDE_CONFIG_DIR` reaches no child either: a run the app gave no
+`CLAUDE_CONFIG_DIR` takes Claude Code's default `~/.claude`, and rlxd's view of where a
+run keeps its files (its session, the transcript `space.erase` removes) follows. The
+children: a run's Claude Code and the guard it runs under, each connectors' read
+(`connectors.call`, identity reads, discovery and the one-turn probe), `status`'s probe
+(`claude --version`, `claude auth status`), the brain, and every PTY, a connector
+sign-in's included. Not `rlxd serve --detach`'s start of rlxd itself, nor `rlxd here`, a
+client's command; `rlxd-hook` is Claude Code's child, and gets what the run had.
+
+rlxd's log names the variables it leaves out, once as it starts, sorted, never a value:
+`child environment: N of rlxd's M variables are left out of every child's: A, B, …`. A
+test build (the cargo feature `debug-methods`) also passes the fixtures' settings,
+`FAKE_CLAUDE_*` and `RLXD_TEST_*`; a release build has no such seam
+(`tests/release_build.rs` plants both in a release rlxd and checks a PTY gets neither).
+`crates/rlxd/tests/child_env.rs` and the canary in the connectors', brain's and PTY
+suites check it on three OSes.
 
 ## PTYs
 
@@ -403,10 +466,10 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   open for both. A paste over 128 KiB would need a paste in parts: §1.8's to decide.
 - **The terminal** is `TERM=xterm-256color`, `COLORTERM=truecolor`, unless `env` says
   otherwise.
-- **The environment** is rlxd's, less what the fleet's tmux server takes out of a
-  window's (`core/spawn.py`'s `tmux_client_env`) and tmux's own `TMUX`, `TMUX_PANE`,
-  `TERM_PROGRAM` and `TERM_PROGRAM_VERSION` (`src/pty/env.rs`). `tests/pty.rs` checks
-  the lists against Python's through `uv run`, so they can't drift.
+- **The environment** is a child's ([What a child gets](#what-a-child-gets)): the
+  allowlist of rlxd's own and the home, then the terminal, then the `env` asked for. The
+  allowlist leaves out everything the fleet's tmux server would take out of a window's
+  (#2574 major 3: a session's, board's, agent's or tmux server's identity), and far more.
 - **A process that ends** stays a zombie until `pty.kill` or `rlxd stop` reaps it, after
   signalling its group, so the group's id is never another's by then.
 

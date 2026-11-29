@@ -35,7 +35,7 @@
 //!
 //! # The fixture log
 //!
-//! Each start adds an entry to `$AISQUARE_HOME/fake-claude.log.json`, in the handoff's
+//! Each start adds an entry to `$RLX_HOME/fake-claude.log.json`, in the handoff's
 //! shape, and keeps it current as it goes:
 //!
 //! ```json
@@ -46,10 +46,13 @@
 //! ```
 //!
 //! - `argv` is the whole command line, the program as rlxd named it first.
-//! - `env` holds `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`
-//!   and `PATH`, those that are set.
+//! - `env` holds `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`,
+//!   `PATH`, and two of Claude Code's selectors, `ANTHROPIC_MODEL` and
+//!   `CLAUDE_CODE_USE_BEDROCK`, those that are set.
+//! - `env_names` is the name of every variable the start has, sorted, and never a value:
+//!   what reaches rlxd's children (hub #4436).
 //! - Times are milliseconds since the first start in this home, one clock across every
-//!   start: its origin is kept in `$AISQUARE_HOME/fake-claude.clock`.
+//!   start: its origin is kept in `$RLX_HOME/fake-claude.clock`.
 //! - `stdin_eof_at` is when stdin closed while the scenario still ran: an early close. A
 //!   close after the scenario wrote its `result`, which is how a run ends, is not one.
 //! - `delivered` is whether the scenario got to write its `result`; a start that was
@@ -263,7 +266,7 @@ impl Fake {
         &self.session_id
     }
 
-    /// The fixture log, when `AISQUARE_HOME` names a home.
+    /// The fixture log, when `RLX_HOME` (else `AISQUARE_HOME`) names a home.
     pub fn log(&self) -> Option<&Log> {
         self.log.as_ref()
     }
@@ -672,6 +675,16 @@ fn printable(argv: &[String]) -> Vec<Value> {
     argv.iter().map(|arg| Value::String(arg.clone())).collect()
 }
 
+/// The name of every variable this start has, sorted: never a value. A check of what
+/// reaches rlxd's children (hub #4436) reads it.
+fn env_names() -> Vec<Value> {
+    let mut names: Vec<String> = std::env::vars_os()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names.into_iter().map(Value::String).collect()
+}
+
 /// The variables the log records, those that are set.
 fn recorded_env() -> serde_json::Map<String, Value> {
     [
@@ -679,6 +692,8 @@ fn recorded_env() -> serde_json::Map<String, Value> {
         "CLAUDE_CODE_TMPDIR",
         "CLAUDE_SECURESTORAGE_CONFIG_DIR",
         "PATH",
+        "ANTHROPIC_MODEL",
+        "CLAUDE_CODE_USE_BEDROCK",
     ]
     .into_iter()
     .filter_map(|name| {
