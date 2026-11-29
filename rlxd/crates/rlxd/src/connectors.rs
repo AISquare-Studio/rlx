@@ -17,6 +17,11 @@
 //!   ([`Connectors::on_connected`]), which clears a run's `needs_you {reason: "auth"}`
 //!   once each connector it named is back.
 //! - **`connectors.list`** gives the cache: `from: "init"`, `model_turns: 0`.
+//! - **The listing.** Each account's latest listing with no model turn (`mcp_status`,
+//!   capability `connectors.no_turn`) is kept apart from its entry, which every read
+//!   replaces: the read-only hints the tool-call gate takes for a tool when a run's own
+//!   `system/init` carries none (hub #2718, ruled in #4436), for that run's account alone.
+//!   Its staleness rule is [`Listing`]'s.
 //! - **`connectors.login {id}`** runs `claude mcp login <id>` in an rlxd PTY and reports
 //!   its steps as `connector.login.*` events. Only an `https://` URL is passed on, and no
 //!   URL's query, which holds the login's secrets, is ever in rlxd's log. It starts the
@@ -336,6 +341,9 @@ struct Entry {
     error: Option<ErrorBody>,
     /// The connectors, by `id`.
     connectors: Vec<Connector>,
+    /// The account's latest listing with no model turn, as far as it still holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    listing: Option<Listing>,
 }
 
 impl Default for Entry {
@@ -350,8 +358,164 @@ impl Default for Entry {
             from: ListedFrom::Init,
             error: None,
             connectors: Vec::new(),
+            listing: None,
         }
     }
+}
+
+/// An account's latest listing with no model turn (`mcp_status`), kept apart from its
+/// entry, which every read replaces (a run's `system/init` too, whose tools carry no
+/// annotations): the read-only hints the tool-call gate takes for a tool of a run on that
+/// account when the run's init carries none (hub #2718, ruled in #4436).
+///
+/// **The staleness rule:** a server's entries hold until that server is listed again.
+/// - The account's next listing replaces this one whole. A tool it lacks has no entry,
+///   and nothing of an older listing is kept.
+/// - A later `system/init` of the account that lists servers, but not this one, or lists
+///   it `connected` with another set of tools, drops its entries until the next listing:
+///   the server went, or changed. One that shows it `pending`, `needs-auth` or `failed`
+///   lists none of its tools, and leaves them.
+/// - A `connectors.call`'s own `mcp_status` of the account that shows it `connected`
+///   with other tools, or other hints, drops them too ([`Connectors::relisted`]). It
+///   never adds any.
+/// - Another sign-in (another login mark) drops the whole listing, as it forgets who the
+///   account was.
+/// - The gate takes an entry only while the run's own init lists that server, from the
+///   same source, with exactly its tools ([`Connectors::listing_hint`]).
+///
+/// There is no age bound: an entry is as good as its server's tools are unchanged, and
+/// the background lists each account again daily.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct Listing {
+    /// When it was read.
+    as_of: String,
+    /// The login mark it was read under.
+    #[serde(default)]
+    login: Option<String>,
+    /// Each server it listed `connected`, by name.
+    servers: BTreeMap<String, ListedServer>,
+}
+
+/// One server of a [`Listing`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct ListedServer {
+    /// Its `source`, where the listing carried one: `claudeai` for a claude.ai connector.
+    #[serde(default)]
+    source: Option<String>,
+    /// Its tools as Claude Code names them, each with its `readOnlyHint`: `true`, or
+    /// `null` (`mcp_status` gives no other value).
+    tools: BTreeMap<String, Option<bool>>,
+}
+
+/// What one `mcp_status` listed, server by server: each `connected` server's own tools,
+/// as Claude Code names them, each with its own row's `readOnly`, never another row's.
+/// A tool whose name fits two listed servers (as Claude Code writes their names: a local
+/// `claude_ai_Slack` beside the connector `claude.ai Slack`, or one named
+/// `claude_ai_Slack__x`) is left out, so it has no hint: a write. A server named twice is
+/// left out whole. What a [`Listing`] is made of, and what a `connectors.call`'s own
+/// `mcp_status` is compared with ([`Connectors::relisted`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ListedRows {
+    servers: BTreeMap<String, ListedServer>,
+}
+
+impl ListedRows {
+    /// `mcp_status`'s `rows`, each `{name, status, source?, tools: [{name, annotations}]}`.
+    pub fn of(rows: &[Value]) -> Self {
+        let prefixes = prefixes_of(rows);
+        let mut named: HashMap<&str, usize> = HashMap::new();
+        for row in rows {
+            if let Some(name) = row["name"].as_str() {
+                *named.entry(name).or_default() += 1;
+            }
+        }
+        let mut servers = BTreeMap::new();
+        for row in rows {
+            let Some(name) = row["name"].as_str() else {
+                continue;
+            };
+            if row["status"] != "connected"
+                || named.get(name) != Some(&1)
+                || rlxd_proto::check_connector_id("id", name).is_err()
+            {
+                continue;
+            }
+            let prefix = tool_prefix(name);
+            let tools = row["tools"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|tool| {
+                    let own = tool["name"].as_str().filter(|n| !n.is_empty())?;
+                    let full = format!("{prefix}{own}");
+                    if fits_more_than_one(&full, &prefixes) {
+                        return None;
+                    }
+                    let hint = (tool["annotations"]["readOnly"] == true).then_some(true);
+                    Some((full, hint))
+                })
+                .collect();
+            let listed = ListedServer {
+                source: row["source"].as_str().map(str::to_owned),
+                tools,
+            };
+            servers.insert(name.to_owned(), listed);
+        }
+        Self { servers }
+    }
+}
+
+impl Listing {
+    /// What a listing with no model turn listed (`rows`), read under the sign-in `login`
+    /// at `at`.
+    fn of(rows: &ListedRows, at: String, login: Option<String>) -> Self {
+        Self {
+            as_of: at,
+            login,
+            servers: rows.servers.clone(),
+        }
+    }
+
+    /// Drops each server's entries that `seen`, a later `system/init` of the account,
+    /// lists otherwise ([`Listing`]'s rule): gone from it (an init lists them all), or
+    /// `connected` with another set of tools. Whether any went.
+    fn relist_init(&mut self, seen: &Observed<'_>) -> bool {
+        if seen.servers.is_empty() {
+            // It can't be told from a Claude Code that loaded no server.
+            return false;
+        }
+        let before = self.servers.len();
+        self.servers.retain(|name, listed| {
+            let Some(server) = seen.servers.iter().find(|s| &s.name == name) else {
+                return false;
+            };
+            ConnectorState::of(&server.status) != ConnectorState::Connected
+                || tools_of(name, seen).keys().eq(listed.tools.keys())
+        });
+        self.servers.len() != before
+    }
+
+    /// Drops each server's entries that `rows`, a `connectors.call`'s own `mcp_status` of
+    /// the account, shows `connected` otherwise: another source, other tools or other
+    /// hints. A server it doesn't show connected stays (the call waited for its own
+    /// connector alone), and nothing is added. Whether any went.
+    fn relist_call(&mut self, rows: &ListedRows) -> bool {
+        let before = self.servers.len();
+        self.servers
+            .retain(|name, listed| rows.servers.get(name).is_none_or(|now| now == listed));
+        self.servers.len() != before
+    }
+}
+
+/// The tools of the server `name` in `read`, each with its hint where `read` carried one:
+/// those Claude Code names with its prefix ([`tool_prefix`]).
+fn tools_of(name: &str, read: &Observed<'_>) -> BTreeMap<String, Option<bool>> {
+    let prefix = tool_prefix(name);
+    read.tools
+        .iter()
+        .filter(|tool| tool.starts_with(&prefix))
+        .map(|tool| (tool.clone(), read.hints.get(tool).copied()))
+        .collect()
 }
 
 fn from_init() -> ListedFrom {
@@ -393,7 +557,7 @@ impl Entry {
     /// Keeps `account`'s label, homes and mark, as rlx gave them, with what was read.
     fn keep(&mut self, account: &Account) {
         if account.signed_in_again(self) {
-            self.forget_identities();
+            self.forget_sign_in();
         }
         self.label.clone_from(&account.label);
         self.config_dir.clone_from(&account.config_dir);
@@ -408,15 +572,25 @@ impl Entry {
             connector.identity = None;
         }
     }
+
+    /// Forgets what was read under the account's last sign-in that another may not share:
+    /// who it was on each connector, and its listing. Whether anything was forgotten.
+    fn forget_sign_in(&mut self) -> bool {
+        let known = self.connectors.iter().any(|c| c.identity.is_some()) || self.listing.is_some();
+        self.forget_identities();
+        self.listing = None;
+        known
+    }
 }
 
 /// What a read of one account's connectors found ([`Connectors::observe_on`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Read {
+pub enum Read<'a> {
     /// A `system/init`: a run's, or a one-turn probe's.
     Init,
-    /// A listing with no model turn (`mcp_status`).
-    Listing,
+    /// A listing with no model turn (`mcp_status`), its rows server by server: the
+    /// account's [`Listing`] is made of them.
+    Listing(&'a ListedRows),
 }
 
 /// The home's connectors, for each account.
@@ -458,6 +632,10 @@ pub struct Connectors {
     on_connected: OnceLock<OnConnected>,
     /// The app's environment (4.3): a login's `claude` and the environment it gets.
     env: Arc<Env>,
+    /// Each account's [`Listing`], by slot, as the cache holds it: what the tool-call gate
+    /// reads, under a run's lock, so it never waits on the cache's (held across its file's
+    /// fsync). Lock order: the cache's, then this.
+    listings: Mutex<HashMap<u32, Arc<Listing>>>,
 }
 
 impl Connectors {
@@ -520,6 +698,7 @@ impl Connectors {
             rlxd_dir.as_deref(),
         );
         let runs = runs_of(runs_dir.as_deref(), &accounts, false, saved.listed);
+        let listings = Mutex::new(listings_of(&saved));
         Arc::new(Self {
             home,
             bus,
@@ -537,6 +716,7 @@ impl Connectors {
             logins: Mutex::new(HashMap::new()),
             on_connected: OnceLock::new(),
             env,
+            listings,
         })
     }
 
@@ -607,24 +787,76 @@ impl Connectors {
     }
 
     /// What the cache of the account a call runs on (`on`) says of `connector`'s `tool`:
-    /// its `read_only_hint`, or `None` when it doesn't list that tool of that connector, or
+    /// its `read_only_hint`, and what the read that gave it was (the account's latest: an
+    /// init or a listing), or `None` when it doesn't list that tool of that connector, or
     /// that account is not known ([`Connectors::slot_of`]).
     pub fn read_only_hint(
         &self,
         connector: &str,
         tool: &str,
         on: RanOn<'_>,
-    ) -> Option<Option<bool>> {
+    ) -> Option<(Option<bool>, ListedFrom)> {
         let slot = self.slot_of(on)?;
         let cache = self.cache();
-        cache
-            .accounts
-            .get(&slot)?
+        let entry = cache.accounts.get(&slot)?;
+        entry
             .connectors
             .iter()
             .find(|c| c.id == connector)
             .and_then(|c| c.tools.iter().find(|t| t.name == tool))
-            .map(|t| t.read_only_hint)
+            .map(|t| (t.read_only_hint, entry.from))
+    }
+
+    /// What the latest listing with no model turn of account `slot` says of `tool`, a tool
+    /// of the server `server` (from `source`) whose tools a run's own `system/init` lists as
+    /// `tools`: its `readOnlyHint` (`Some(None)`: listed with none), or `None` when that
+    /// listing has no entry for it that holds ([`Listing`]'s rule): none read, that server
+    /// not in it, from another source or with other tools than the init's. `None` too when
+    /// this rlxd reads no listing (`connectors.no_turn` off): a listing another build kept
+    /// is not taken. Another account's listing is never read. No I/O, and not the cache's
+    /// lock: the gate asks under a run's.
+    pub fn listing_hint(
+        &self,
+        slot: u32,
+        server: &str,
+        source: Option<&str>,
+        tools: &std::collections::BTreeSet<String>,
+        tool: &str,
+    ) -> Option<Option<bool>> {
+        if !self.no_turn {
+            return None;
+        }
+        let listing = self
+            .listings
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(&slot)
+            .cloned()?;
+        let listed = listing.servers.get(server)?;
+        if listed.source.as_deref() != source || !listed.tools.keys().eq(tools.iter()) {
+            return None;
+        }
+        listed.tools.get(tool).copied()
+    }
+
+    /// Takes what a `connectors.call` run's own `mcp_status` (`rows`) shows of the account
+    /// it ran on (`on`) as that account's servers listed again: a listing entry it shows
+    /// otherwise no longer holds ([`Listing`]'s rule). It adds none: it is the servers as
+    /// far as the call waited.
+    pub fn relisted(&self, rows: &ListedRows, on: RanOn<'_>) {
+        let Some(slot) = self.slot_of(on) else {
+            return;
+        };
+        let mut cache = self.cache();
+        let dropped = cache
+            .accounts
+            .get_mut(&slot)
+            .and_then(|entry| entry.listing.as_mut())
+            .is_some_and(|listing| listing.relist_call(rows));
+        if dropped {
+            info!("connectors: a call listed account {slot}'s servers otherwise: their hints go");
+            self.save(&cache);
+        }
     }
 
     /// The gate's times.
@@ -824,9 +1056,9 @@ impl Connectors {
                 None => to_read.push(account.clone()),
                 Some(entry) => {
                     if account.signed_in_again(entry) {
-                        // Signed in as someone else: who it was is forgotten at once.
-                        if entry.connectors.iter().any(|c| c.identity.is_some()) {
-                            entry.forget_identities();
+                        // Signed in as someone else: who it was, and its listing, are
+                        // forgotten at once.
+                        if entry.forget_sign_in() {
                             changed = true;
                         }
                         to_read.push(account.clone());
@@ -955,7 +1187,8 @@ impl Connectors {
     /// The account's entry and the file are replaced, then each change is published. A
     /// read that lists no server changes nothing in an entry that holds some.
     /// `account` is as rlx knows it: its home and mark are kept with the entry.
-    pub fn observe_on(&self, account: &Account, init: Observed<'_>, read: Read) {
+    pub fn observe_on(&self, account: &Account, init: Observed<'_>, read: Read<'_>) {
+        let seen = init;
         let Observed {
             servers,
             sources,
@@ -1038,12 +1271,28 @@ impl Connectors {
         entry.connectors = now.into_values().collect();
         entry.error = None;
         entry.tried_at = Some(at.clone());
-        entry.as_of = Some(at);
+        entry.as_of = Some(at.clone());
         entry.from = match read {
             Read::Init => ListedFrom::Init,
-            Read::Listing => ListedFrom::Listing,
+            Read::Listing(_) => ListedFrom::Listing,
         };
+        // Another sign-in forgets the listing first ([`Listing`]'s rule).
         entry.keep(account);
+        match read {
+            Read::Listing(rows) => {
+                entry.listing = Some(Listing::of(rows, at, account.login.clone()));
+            }
+            Read::Init => {
+                if let Some(listing) = entry.listing.as_mut()
+                    && listing.relist_init(&seen)
+                {
+                    info!(
+                        "connectors: an init listed account {slot}'s servers otherwise: their \
+                         hints go until the next listing"
+                    );
+                }
+            }
+        }
         let connected = connected_now.then(|| connected_in(entry));
         // Kept, then published, both under the cache's lock: two reads' changes are
         // written and published in their order, and none is published before it is
@@ -1165,7 +1414,9 @@ impl Connectors {
         self.home.rlxd_dir().join(FILE)
     }
 
+    /// Writes `saved`, the cache, whole, and takes its listings as the gate's.
     fn save(&self, saved: &Saved) {
+        *self.listings.lock().unwrap_or_else(|p| p.into_inner()) = listings_of(saved);
         let path = self.path();
         let written = serde_json::to_string_pretty(saved)
             .map_err(std::io::Error::other)
@@ -1427,6 +1678,18 @@ pub struct Observed<'a> {
     pub hints: &'a HashMap<String, bool>,
 }
 
+/// Each account's listing in `saved`, by slot, read under the sign-in its entry holds now.
+fn listings_of(saved: &Saved) -> HashMap<u32, Arc<Listing>> {
+    saved
+        .accounts
+        .iter()
+        .filter_map(|(slot, entry)| {
+            let listing = entry.listing.as_ref()?;
+            (listing.login == entry.login).then(|| (*slot, Arc::new(listing.clone())))
+        })
+        .collect()
+}
+
 /// The connectors `entry` holds `connected`.
 fn connected_in(entry: &Entry) -> Vec<String> {
     entry
@@ -1442,6 +1705,24 @@ fn connected_in(entry: &Entry) -> Vec<String> {
 /// [`crate::runner::claude_server_name`]), then `__`.
 pub fn tool_prefix(name: &str) -> String {
     format!("mcp__{}__", crate::runner::claude_server_name(name))
+}
+
+/// The tool prefix of each server `mcp_status`'s `rows` list, whatever its status.
+pub fn prefixes_of(rows: &[Value]) -> Vec<String> {
+    rows.iter()
+        .filter_map(|row| row["name"].as_str())
+        .map(tool_prefix)
+        .collect()
+}
+
+/// Whether the tool named `full` could be a tool of more than one of the servers whose
+/// tool prefixes are `prefixes`: then no row's hint is its own.
+pub fn fits_more_than_one(full: &str, prefixes: &[String]) -> bool {
+    prefixes
+        .iter()
+        .filter(|p| full.starts_with(p.as_str()))
+        .count()
+        > 1
 }
 
 /// Where a server comes from: `claude.ai` for a claude.ai connector, else `mcp`. A
@@ -1594,6 +1875,8 @@ fn test_no_turn() -> bool {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     #[test]
@@ -1729,7 +2012,7 @@ mod tests {
         connectors.observe_on(
             &managed(2, "b"),
             seen(&slack("needs-auth"), &[], &none),
-            Read::Listing,
+            Read::Listing(&ListedRows::default()),
         );
         let list = connectors.list(0, None);
         assert_eq!(list.connectors[0].status, ConnectorState::Connected);
@@ -1811,6 +2094,375 @@ mod tests {
         );
     }
 
+    // --- the listing (task #49) ----------------------------------------------------------
+
+    const SLACK_ID: &str = "claude.ai Slack";
+    const SEARCH: &str = "mcp__claude_ai_Slack__search";
+    const SEND: &str = "mcp__claude_ai_Slack__send";
+
+    impl Dir {
+        /// [`Dir::connectors`], reading with no turn (`connectors.no_turn`), as test builds
+        /// do with `RLXD_TEST_CONNECTORS_NO_TURN=1`.
+        fn listing_connectors(&self) -> Arc<Connectors> {
+            let mut connectors = self.connectors();
+            Arc::get_mut(&mut connectors).expect("new").no_turn = true;
+            connectors
+        }
+    }
+
+    /// What one read lists: each server with its status, from claude.ai, and each tool
+    /// with its hint where it has one.
+    struct Lists {
+        servers: Vec<McpServer>,
+        sources: HashMap<String, String>,
+        tools: Vec<String>,
+        hints: HashMap<String, bool>,
+        /// The same, as `mcp_status`'s rows: each server's own tools, by their own names.
+        rows: Vec<Value>,
+    }
+
+    impl Lists {
+        fn of(servers: &[(&str, &str)], tools: &[(&str, Option<bool>)]) -> Self {
+            let rows = servers
+                .iter()
+                .map(|(name, status)| {
+                    let prefix = tool_prefix(name);
+                    let own: Vec<Value> = tools
+                        .iter()
+                        .filter_map(|(tool, hint)| {
+                            let own = tool.strip_prefix(prefix.as_str())?;
+                            let annotations = match hint {
+                                Some(true) => json!({"readOnly": true}),
+                                _ => json!({}),
+                            };
+                            Some(json!({"name": own, "annotations": annotations}))
+                        })
+                        .collect();
+                    json!({"name": name, "status": status, "source": "claudeai", "tools": own})
+                })
+                .collect();
+            Self {
+                rows,
+                servers: servers
+                    .iter()
+                    .map(|(name, status)| McpServer::new(*name, *status))
+                    .collect(),
+                sources: servers
+                    .iter()
+                    .map(|(name, _)| ((*name).to_owned(), "claudeai".to_owned()))
+                    .collect(),
+                tools: tools.iter().map(|(t, _)| (*t).to_owned()).collect(),
+                hints: tools
+                    .iter()
+                    .filter_map(|(t, h)| Some(((*t).to_owned(), (*h)?)))
+                    .collect(),
+            }
+        }
+
+        /// Slack `connected`, its search read-only and its send with no hint: a listing.
+        fn slack_listing() -> Self {
+            Self::of(
+                &[(SLACK_ID, "connected")],
+                &[(SEARCH, Some(true)), (SEND, None)],
+            )
+        }
+
+        /// Slack `connected` with the same tools, and no hint at all: an init.
+        fn slack_init() -> Self {
+            Self::of(&[(SLACK_ID, "connected")], &[(SEARCH, None), (SEND, None)])
+        }
+
+        fn observed(&self) -> Observed<'_> {
+            Observed {
+                servers: &self.servers,
+                sources: &self.sources,
+                tools: &self.tools,
+                hints: &self.hints,
+            }
+        }
+
+        /// Its rows, server by server, as a listing takes them.
+        fn listed(&self) -> ListedRows {
+            ListedRows::of(&self.rows)
+        }
+    }
+
+    fn both() -> std::collections::BTreeSet<String> {
+        [SEARCH, SEND].iter().map(|t| (*t).to_owned()).collect()
+    }
+
+    /// What account `slot`'s listing says of `tool` for a run whose init lists Slack's
+    /// two tools, from claude.ai.
+    fn hint(connectors: &Connectors, slot: u32, tool: &str) -> Option<Option<bool>> {
+        connectors.listing_hint(slot, SLACK_ID, Some("claudeai"), &both(), tool)
+    }
+
+    fn plain(connectors: &Connectors) -> Account {
+        connectors.account(DEFAULT_ACCOUNT).unwrap()
+    }
+
+    #[test]
+    fn a_listing_outlives_the_init_that_replaces_its_entry_and_is_its_accounts_alone() {
+        let dir = Dir::new();
+        let connectors = dir.listing_connectors();
+        connectors.set_accounts(vec![managed(2, "b")]);
+        let one = plain(&connectors);
+        connectors.observe_on(
+            &one,
+            Lists::slack_listing().observed(),
+            Read::Listing(&Lists::slack_listing().listed()),
+        );
+        // A run's init, with no annotations, replaces the entry, not the listing.
+        connectors.observe(Lists::slack_init().observed(), None);
+        let list = connectors.list(0, None);
+        assert_eq!(list.from, ListedFrom::Init);
+        assert!(
+            list.connectors[0]
+                .tools
+                .iter()
+                .all(|t| t.read_only_hint.is_none())
+        );
+        assert_eq!(hint(&connectors, 1, SEARCH), Some(Some(true)));
+        assert_eq!(
+            hint(&connectors, 1, SEND),
+            Some(None),
+            "listed, with no hint"
+        );
+        // Never another account's.
+        assert_eq!(hint(&connectors, 2, SEARCH), None);
+        // Nor what the file holds of it, on the wire.
+        let text = serde_json::to_string(&list).unwrap();
+        assert!(!text.contains("\"listing\":"), "{text}");
+    }
+
+    /// `mcp_status` rows: the connector, from claude.ai, with `connector`'s tools, and a
+    /// local server named `local` with `others`, each `(own name, readOnly)`.
+    fn beside(connector: &[(&str, bool)], local: &str, others: &[(&str, bool)]) -> Value {
+        let tools = |tools: &[(&str, bool)]| -> Vec<Value> {
+            tools
+                .iter()
+                .map(|(name, read_only)| {
+                    let annotations = if *read_only {
+                        json!({"readOnly": true})
+                    } else {
+                        json!({})
+                    };
+                    json!({"name": name, "annotations": annotations})
+                })
+                .collect()
+        };
+        json!([
+            {"name": SLACK_ID, "status": "connected", "source": "claudeai",
+                "tools": tools(connector)},
+            {"name": local, "status": "connected", "source": "local", "tools": tools(others)},
+        ])
+    }
+
+    #[test]
+    fn each_server_is_its_own_rows_and_a_look_alike_lends_it_no_hint() {
+        // #4556's 7a: the connector lists its search with no readOnly, and a local server
+        // Claude Code names as it does lists a search read-only. 7b: the connector lists
+        // no search at all.
+        let seven_a = beside(
+            &[("search", false), ("send", false)],
+            "claude_ai_Slack",
+            &[("search", true)],
+        );
+        let seven_b = beside(&[("send", false)], "claude_ai_Slack", &[("search", true)]);
+        for rows in [seven_a, seven_b] {
+            let dir = Dir::new();
+            let connectors = dir.listing_connectors();
+            let listed = ListedRows::of(rows.as_array().unwrap());
+            // A name both could own is in neither's entry.
+            for (name, server) in &listed.servers {
+                assert!(!server.tools.contains_key(SEARCH), "{name}: {listed:?}");
+            }
+            let none = (HashMap::new(), HashMap::new());
+            let servers = [
+                McpServer::new(SLACK_ID, "connected"),
+                McpServer::new("claude_ai_Slack", "connected"),
+            ];
+            let one = plain(&connectors);
+            connectors.observe_on(&one, seen(&servers, &[], &none), Read::Listing(&listed));
+            let search_only: std::collections::BTreeSet<String> = [SEARCH.to_owned()].into();
+            for tools in [both(), search_only] {
+                assert_eq!(
+                    connectors.listing_hint(1, SLACK_ID, Some("claudeai"), &tools, SEARCH),
+                    None,
+                    "{rows}"
+                );
+            }
+        }
+        // A nested name: the connector keeps its own tool and hint; the nested server's
+        // tool, which the connector's name also begins, is neither's.
+        let nested = beside(&[("send", true)], "claude_ai_Slack__x", &[("y", true)]);
+        let listed = ListedRows::of(nested.as_array().unwrap());
+        assert_eq!(
+            listed.servers[SLACK_ID].tools,
+            BTreeMap::from([(SEND.to_owned(), Some(true))])
+        );
+        assert!(listed.servers["claude_ai_Slack__x"].tools.is_empty());
+        // Another server's rows never reach the connector's entry by its name's prefix.
+        let apart = beside(&[("send", false)], "claude.ai Gmail", &[("search", true)]);
+        let listed = ListedRows::of(apart.as_array().unwrap());
+        assert_eq!(
+            listed.servers[SLACK_ID].tools,
+            BTreeMap::from([(SEND.to_owned(), None)])
+        );
+    }
+
+    #[test]
+    fn the_gate_takes_an_entry_only_as_the_runs_own_init_lists_its_server() {
+        let dir = Dir::new();
+        let connectors = dir.listing_connectors();
+        let one = plain(&connectors);
+        connectors.observe_on(
+            &one,
+            Lists::slack_listing().observed(),
+            Read::Listing(&Lists::slack_listing().listed()),
+        );
+        let search_only: std::collections::BTreeSet<String> = [SEARCH.to_owned()].into();
+        let more: std::collections::BTreeSet<String> =
+            [SEARCH, SEND, "mcp__claude_ai_Slack__delete"]
+                .iter()
+                .map(|t| (*t).to_owned())
+                .collect();
+        for tools in [&search_only, &more] {
+            assert_eq!(
+                connectors.listing_hint(1, SLACK_ID, Some("claudeai"), tools, SEARCH),
+                None,
+                "{tools:?}"
+            );
+        }
+        // Another source, another server.
+        for (server, source) in [(SLACK_ID, Some("local")), (SLACK_ID, None), ("x", None)] {
+            assert_eq!(
+                connectors.listing_hint(1, server, source, &both(), SEARCH),
+                None
+            );
+        }
+        // A tool the listing lacks.
+        assert_eq!(hint(&connectors, 1, "mcp__claude_ai_Slack__other"), None);
+    }
+
+    #[test]
+    fn the_next_listing_replaces_the_last_whole() {
+        let dir = Dir::new();
+        let connectors = dir.listing_connectors();
+        let one = plain(&connectors);
+        connectors.observe_on(
+            &one,
+            Lists::slack_listing().observed(),
+            Read::Listing(&Lists::slack_listing().listed()),
+        );
+        let unhinted = Lists::of(&[(SLACK_ID, "connected")], &[(SEARCH, None), (SEND, None)]);
+        connectors.observe_on(&one, unhinted.observed(), Read::Listing(&unhinted.listed()));
+        assert_eq!(
+            hint(&connectors, 1, SEARCH),
+            Some(None),
+            "never the older true"
+        );
+        let gmail = Lists::of(
+            &[("claude.ai Gmail", "connected"), (SLACK_ID, "needs-auth")],
+            &[("mcp__claude_ai_Gmail__search", Some(true))],
+        );
+        connectors.observe_on(&one, gmail.observed(), Read::Listing(&gmail.listed()));
+        assert_eq!(hint(&connectors, 1, SEARCH), None, "not listed connected");
+    }
+
+    #[test]
+    fn an_init_that_lists_a_server_otherwise_drops_its_entries_until_the_next_listing() {
+        let dir = Dir::new();
+        let connectors = dir.listing_connectors();
+        let one = plain(&connectors);
+        let listing = Lists::slack_listing();
+        connectors.observe_on(&one, listing.observed(), Read::Listing(&listing.listed()));
+        // Pending (no tools) or the same tools: it holds.
+        let pending = Lists::of(&[(SLACK_ID, "pending")], &[]);
+        connectors.observe(pending.observed(), None);
+        connectors.observe(Lists::slack_init().observed(), None);
+        assert_eq!(hint(&connectors, 1, SEARCH), Some(Some(true)));
+        // Another set of tools: the server changed.
+        let changed = Lists::of(
+            &[(SLACK_ID, "connected")],
+            &[
+                (SEARCH, None),
+                (SEND, None),
+                ("mcp__claude_ai_Slack__delete", None),
+            ],
+        );
+        connectors.observe(changed.observed(), None);
+        assert_eq!(hint(&connectors, 1, SEARCH), None);
+        // Listed again, then gone from an init that lists another server.
+        connectors.observe_on(&one, listing.observed(), Read::Listing(&listing.listed()));
+        assert_eq!(hint(&connectors, 1, SEARCH), Some(Some(true)));
+        let gone = Lists::of(&[("claude.ai Gmail", "connected")], &[]);
+        connectors.observe(gone.observed(), None);
+        assert_eq!(hint(&connectors, 1, SEARCH), None);
+    }
+
+    #[test]
+    fn a_new_sign_in_drops_the_listing_and_a_restart_keeps_it() {
+        let dir = Dir::new();
+        let connectors = dir.listing_connectors();
+        connectors.set_accounts(vec![managed(2, "b")]);
+        let two = managed(2, "b");
+        connectors.observe_on(
+            &two,
+            Lists::slack_listing().observed(),
+            Read::Listing(&Lists::slack_listing().listed()),
+        );
+        assert_eq!(hint(&connectors, 2, SEARCH), Some(Some(true)));
+        drop(connectors);
+        let again = dir.listing_connectors();
+        assert_eq!(
+            hint(&again, 2, SEARCH),
+            Some(Some(true)),
+            "kept in the file"
+        );
+        // A release rlxd (no connectors.no_turn) takes none, and deletes none.
+        let release = dir.connectors();
+        assert_eq!(hint(&release, 2, SEARCH), None);
+        drop(release);
+        assert_eq!(hint(&dir.listing_connectors(), 2, SEARCH), Some(Some(true)));
+        // Signed in as someone else: forgotten at once, in the file too.
+        again.set_accounts(vec![managed(2, "c")]);
+        assert_eq!(hint(&again, 2, SEARCH), None);
+        assert_eq!(hint(&dir.listing_connectors(), 2, SEARCH), None);
+        // So too when a read comes back under another mark.
+        again.observe_on(
+            &managed(2, "c"),
+            Lists::slack_listing().observed(),
+            Read::Listing(&Lists::slack_listing().listed()),
+        );
+        assert_eq!(hint(&again, 2, SEARCH), Some(Some(true)));
+        again.observe_on(&managed(2, "d"), Lists::slack_init().observed(), Read::Init);
+        assert_eq!(hint(&again, 2, SEARCH), None);
+    }
+
+    #[test]
+    fn a_calls_own_listing_drops_what_it_shows_otherwise_and_adds_nothing() {
+        let dir = Dir::new();
+        let connectors = dir.listing_connectors();
+        let one = plain(&connectors);
+        connectors.observe_on(
+            &one,
+            Lists::slack_listing().observed(),
+            Read::Listing(&Lists::slack_listing().listed()),
+        );
+        // As listed, or without Slack (the call waited for its own connector alone).
+        connectors.relisted(&Lists::slack_listing().listed(), RanOn::Home(None));
+        let other = Lists::of(&[("claude.ai Gmail", "connected")], &[]);
+        connectors.relisted(&other.listed(), RanOn::Home(None));
+        assert_eq!(hint(&connectors, 1, SEARCH), Some(Some(true)));
+        // Its hints otherwise: the listing's no longer holds.
+        connectors.relisted(&Lists::slack_init().listed(), RanOn::Home(None));
+        assert_eq!(hint(&connectors, 1, SEARCH), None);
+        // It never adds one.
+        connectors.relisted(&Lists::slack_listing().listed(), RanOn::Home(None));
+        assert_eq!(hint(&connectors, 1, SEARCH), None);
+    }
+
     fn row_of(list: &ConnectorsList, slot: u32) -> AccountConnectors {
         list.accounts
             .iter()
@@ -1870,7 +2522,11 @@ mod tests {
             hints: &hints,
         };
         connectors.set_accounts(vec![managed(2, "b")]);
-        connectors.observe_on(&managed(2, "b"), fixture, Read::Listing);
+        connectors.observe_on(
+            &managed(2, "b"),
+            fixture,
+            Read::Listing(&ListedRows::default()),
+        );
         let said = |user: &str| {
             let mut identity = ConnectorIdentity::default();
             identity.user = Some(user.to_owned());
@@ -1919,7 +2575,11 @@ mod tests {
             tools: &[],
             hints: &hints,
         };
-        connectors.observe_on(&managed(2, "b"), listing, Read::Listing);
+        connectors.observe_on(
+            &managed(2, "b"),
+            listing,
+            Read::Listing(&ListedRows::default()),
+        );
         let rows = seen(2).connectors.expect("read now");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].state, ConnectorState::NeedsAuth);

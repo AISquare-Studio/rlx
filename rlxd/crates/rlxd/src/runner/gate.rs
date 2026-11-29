@@ -18,7 +18,8 @@
 //!   pinned call ([`rlxd_rule`]). A tool's server is the one MCP server of the attempt's
 //!   `system/init` whose name, as Claude Code writes it, the tool's name starts with
 //!   ([`claude_server_name`]); none, or more than one, is a deny. A tool's read-only hint
-//!   is [`read_only`]'s alone.
+//!   is [`hint_of`]'s alone: the run's own `system/init`'s, else the latest listing with no
+//!   model turn of the account the run ran on, else none (a write). The ledger keeps which.
 //! - **Every other call goes to the app** as `run.tool_call`, and only `run.decide` from an
 //!   app-role connection answers it; the first answer wins. With no app connected it is
 //!   denied `by: "unreachable"` at once. Pending when the last app leaves, it is held
@@ -38,13 +39,14 @@
 //! [`crate::hooks`]), which sends the attempt's key it has in [`HOOK_KEY_ENV`] and is
 //! pinned as the connection's peer; test builds also take it from `debug.pre_tool_use`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
 use rlxd_proto::{
-    CallState, DecidedBy, Decision, ErrorBody, Mount, RunCall, RunDecideData, RunDecideParams,
-    RunKind, RunStartParams, RunState, RunToolCallData, RunToolDecidedData, codes, run_types,
+    CallState, DecidedBy, Decision, ErrorBody, HintFrom, Mount, RunCall, RunDecideData,
+    RunDecideParams, RunKind, RunStartParams, RunState, RunToolCallData, RunToolDecidedData, codes,
+    run_types,
 };
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -68,6 +70,27 @@ pub struct Listed {
     pub servers: Vec<Server>,
     /// Each tool's `readOnlyHint`, where its entry carried one.
     pub hints: HashMap<String, bool>,
+    /// Whether it is a listing with no model turn (a `connectors.call` run's own
+    /// `mcp_status`), not a `system/init`: then its hints are the account's freshest, and
+    /// a tool it lists with none is a write, never an older listing's ([`hint_of`]).
+    pub listing: bool,
+}
+
+/// A tool's read-only hint as the gate took it, and where from (5.1's kind rule, hub
+/// #2718): what the ledger keeps with the call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Hint {
+    /// `readOnlyHint`: `None` is a write, as every rule counts it.
+    pub value: Option<bool>,
+    pub from: HintFrom,
+}
+
+impl Hint {
+    /// No source had one: a write.
+    pub const NONE: Self = Self {
+        value: None,
+        from: HintFrom::None,
+    };
 }
 
 /// An MCP server an attempt's `system/init` listed.
@@ -128,6 +151,7 @@ pub(super) enum Status {
     Open {
         tool: String,
         sha256: String,
+        hint: Hint,
         answer: Option<oneshot::Sender<AppAnswer>>,
     },
     /// Decided, by whom.
@@ -151,6 +175,9 @@ pub(super) struct Call {
     pub(super) tool: String,
     pub(super) input: Value,
     pub(super) sha256: String,
+    /// Its tool's read-only hint, once the gate has taken it ([`Runner::hint_for`]):
+    /// [`Hint::NONE`] until then.
+    pub(super) hint: Hint,
 }
 
 impl Call {
@@ -162,7 +189,14 @@ impl Call {
             tool,
             input,
             sha256,
+            hint: Hint::NONE,
         }
+    }
+
+    /// The call, its tool's read-only hint being `hint`.
+    pub(super) fn with_hint(mut self, hint: Hint) -> Self {
+        self.hint = hint;
+        self
     }
 }
 
@@ -283,7 +317,7 @@ impl Runner {
     pub(super) async fn decide_call(
         self: &Arc<Self>,
         run: &Arc<Run>,
-        call: Call,
+        mut call: Call,
         via: Via,
     ) -> Option<Taken> {
         let deadline_ms = run.params.deadline_ms;
@@ -297,6 +331,8 @@ impl Runner {
                 let reason = "rlxd already decided a call of this id";
                 return Some(Taken::deny(DecidedBy::Rlxd, reason));
             }
+            // Taken once, before rlxd's rules, and kept with the call into the ledger.
+            call.hint = self.hint_for(&inner, &call.tool);
             let at_once = if inner.stopped.is_some() {
                 Some((DecidedBy::Rlxd, STOPPED.to_owned()))
             } else if let Some(reason) = rlxd_rule(
@@ -305,6 +341,7 @@ impl Runner {
                 &inner.listed,
                 &call.tool,
                 &call.sha256,
+                call.hint.value,
             ) {
                 Some((DecidedBy::Rlxd, reason))
             } else if !self.app_present() {
@@ -322,6 +359,7 @@ impl Runner {
             let open = Status::Open {
                 tool: call.tool.clone(),
                 sha256: call.sha256.clone(),
+                hint: call.hint,
                 answer: Some(answer),
             };
             inner.gate.insert(call.id.clone(), open);
@@ -459,6 +497,18 @@ impl Runner {
         Some(taken)
     }
 
+    /// `tool`'s read-only hint for a call of the run whose state is `inner` ([`hint_of`]):
+    /// the account a listing is looked up in is the one its attempt ran on, as recorded
+    /// (`None`: no account rlx knows, so no listing). Reads the connectors' listings in
+    /// memory only: no I/O, and never the cache's lock, under the run's.
+    pub(super) fn hint_for(&self, inner: &RunInner, tool: &str) -> Hint {
+        let slot = inner.account.slot;
+        hint_of(&inner.listed, tool, |server, tools| {
+            self.connectors
+                .listing_hint(slot?, &server.name, server.source.as_deref(), tools, tool)
+        })
+    }
+
     /// The run and the call a hook request is about, when it is bound to the run's live
     /// attempt: its key, and a process inside the run (the module's doc).
     fn bind(&self, ask: &Ask) -> Result<(Arc<Run>, Call), String> {
@@ -526,6 +576,7 @@ impl Runner {
                 by,
                 state,
             )
+            .with_hint(call.hint.value, call.hint.from)
         };
         inner.gate.insert(call.id.clone(), Status::Decided(by));
         let state = if decision == Decision::Allow {
@@ -587,28 +638,31 @@ impl Runner {
 
     /// Denies, by rlxd for `reason`, every call of `run` still open.
     fn settle(&self, run: &Run, inner: &mut RunInner, reason: &str) {
-        let open: Vec<(String, String, String)> = inner
+        let open: Vec<(String, String, String, Hint)> = inner
             .gate
             .iter()
             .filter_map(|(id, status)| match status {
-                Status::Open { tool, sha256, .. } => {
-                    Some((id.clone(), tool.clone(), sha256.clone()))
-                }
+                Status::Open {
+                    tool, sha256, hint, ..
+                } => Some((id.clone(), tool.clone(), sha256.clone(), *hint)),
                 Status::Decided(_) => None,
             })
             .collect();
-        for (id, tool, sha256) in open {
+        for (id, tool, sha256, hint) in open {
             inner
                 .gate
                 .insert(id.clone(), Status::Decided(DecidedBy::Rlxd));
-            inner.calls.push(RunCall::new(
-                id.clone(),
-                tool,
-                sha256,
-                Decision::Deny,
-                DecidedBy::Rlxd,
-                CallState::Decided,
-            ));
+            inner.calls.push(
+                RunCall::new(
+                    id.clone(),
+                    tool,
+                    sha256,
+                    Decision::Deny,
+                    DecidedBy::Rlxd,
+                    CallState::Decided,
+                )
+                .with_hint(hint.value, hint.from),
+            );
             let data = RunToolDecidedData::new(id, Decision::Deny, DecidedBy::Rlxd, reason);
             self.emit(run, inner, run_types::TOOL_DECIDED, &data);
         }
@@ -769,8 +823,9 @@ impl Drop for Unanswered {
 }
 
 /// rlxd's own rules (5.1), in order: the mount, the kind, the pinned call. `listed` is
-/// what the attempt's `system/init` listed. The reason a call is denied, or `None` when
-/// the app is to decide it.
+/// what the attempt's `system/init` listed, and `hint` the tool's read-only hint as
+/// [`hint_of`] took it. The reason a call is denied, or `None` when the app is to decide
+/// it.
 ///
 /// Under a `connectors` mount, a call reaches the app only when its tool is one the init
 /// listed, by its exact name, and is a tool of exactly one listed MCP server, one the
@@ -783,6 +838,7 @@ pub fn rlxd_rule(
     listed: &Listed,
     tool: &str,
     input_sha256: &str,
+    hint: Option<bool>,
 ) -> Option<String> {
     match &params.mount {
         Mount::NoTools => {
@@ -792,19 +848,7 @@ pub fn rlxd_rule(
             if !listed.tools.contains(tool) {
                 return Some(TOOL_NOT_IN_INIT.to_owned());
             }
-            // Every listed server whose name, as Claude Code writes it, begins the tool's.
-            let of: Vec<&Server> = listed
-                .servers
-                .iter()
-                .filter(|server| {
-                    tool.strip_prefix("mcp__")
-                        .and_then(|rest| {
-                            rest.strip_prefix(claude_server_name(&server.name).as_str())
-                        })
-                        .is_some_and(|rest| rest.starts_with("__"))
-                })
-                .collect();
-            match of.as_slice() {
+            match servers_of(listed, tool).as_slice() {
                 [server]
                     if connectors
                         .iter()
@@ -826,9 +870,7 @@ pub fn rlxd_rule(
     if kind.needs_no_tools() {
         return Some(format!("a {kind} run makes no tool calls"));
     }
-    if matches!(kind, RunKind::WidgetRefresh | RunKind::Watch)
-        && read_only(&listed.hints, tool) != Some(true)
-    {
+    if matches!(kind, RunKind::WidgetRefresh | RunKind::Watch) && hint != Some(true) {
         return Some(format!(
             "a {kind} run makes read calls only, and {tool} is not marked read-only"
         ));
@@ -844,10 +886,86 @@ pub fn rlxd_rule(
     None
 }
 
-/// Whether `tool` is read-only, as its MCP `readOnlyHint` says: from the run's own
-/// `system/init` (tools listed as `{name, annotations: {readOnlyHint}}`). `None` when no
-/// hint is known, which every rule counts as a write (fail closed). The one place the hint
-/// comes from (hub question #2718).
+/// Every server `listed` lists whose name, as Claude Code writes it, begins `tool`'s
+/// (`mcp__<server>__…`): a tool is a server's only when exactly one is.
+fn servers_of<'a>(listed: &'a Listed, tool: &str) -> Vec<&'a Server> {
+    listed
+        .servers
+        .iter()
+        .filter(|server| {
+            tool.strip_prefix("mcp__")
+                .and_then(|rest| rest.strip_prefix(claude_server_name(&server.name).as_str()))
+                .is_some_and(|rest| rest.starts_with("__"))
+        })
+        .collect()
+}
+
+/// `tool`'s read-only hint, and where it came from (5.1's kind rule; hub #2718, ruled in
+/// #4436): the one place the gate takes it, which the kind rule and the app-absent policy
+/// both read. `listed` is what the run's attempt listed; `listing` looks a tool up in the
+/// latest listing with no model turn of the account the run ran on, given the tool's
+/// server and that server's tools as the run's own init lists them, and gives its hint
+/// (`Some(None)`: listed with none), or `None` when that listing has no entry for it that
+/// still holds ([`crate::connectors::Connectors::listing_hint`]).
+///
+/// - A `system/init`'s own hint for the tool, `true` or `false`, decides (`init`).
+/// - Else, the run's account's listing entry for that exact tool of its one server
+///   (`listing`): `true`, or `null` when it lists the tool with no `readOnly`, which
+///   `mcp_status` gives for `readOnlyHint: false` and for none alike.
+/// - Else none: `null`, a write.
+///
+/// A `connectors.call` run's own `mcp_status` is that account's freshest listing, so it
+/// decides alone (`listing`): a tool it lists with no hint is a write, whatever an older
+/// listing said. A tool more than one listed server could own has no hint from anywhere:
+/// none is its own. An app-supplied hint (hub (b)) would come after the listing, and is
+/// not taken yet.
+pub fn hint_of(
+    listed: &Listed,
+    tool: &str,
+    listing: impl FnOnce(&Server, &BTreeSet<String>) -> Option<Option<bool>>,
+) -> Hint {
+    let of = servers_of(listed, tool);
+    if of.len() > 1 {
+        return Hint::NONE;
+    }
+    if listed.listing {
+        if !listed.tools.contains(tool) {
+            return Hint::NONE;
+        }
+        return Hint {
+            value: read_only(&listed.hints, tool),
+            from: HintFrom::Listing,
+        };
+    }
+    if let Some(value) = read_only(&listed.hints, tool) {
+        return Hint {
+            value: Some(value),
+            from: HintFrom::Init,
+        };
+    }
+    let [server] = of[..] else {
+        return Hint::NONE;
+    };
+    let prefix = format!("mcp__{}__", claude_server_name(&server.name));
+    let tools: BTreeSet<String> = listed
+        .tools
+        .iter()
+        .filter(|t| t.starts_with(&prefix))
+        .cloned()
+        .collect();
+    match listing(server, &tools) {
+        Some(value) => Hint {
+            value,
+            from: HintFrom::Listing,
+        },
+        None => Hint::NONE,
+    }
+}
+
+/// `tool`'s MCP `readOnlyHint` as `hints` (what an attempt listed) carry it: from a
+/// `system/init` whose tools are listed as `{name, annotations: {readOnlyHint}}`, or a
+/// `connectors.call`'s `mcp_status` (`readOnly: true` only). `None` when they carry none.
+/// The gate takes a hint through [`hint_of`] alone.
 pub fn read_only(hints: &HashMap<String, bool>, tool: &str) -> Option<bool> {
     hints.get(tool).copied()
 }
@@ -934,6 +1052,25 @@ mod tests {
         params
     }
 
+    /// rlxd's rules for a call of `tool`, its hint the init's alone (no listing).
+    fn rule(
+        params: &RunStartParams,
+        pinned_call_used: bool,
+        listed: &Listed,
+        tool: &str,
+        input_sha256: &str,
+    ) -> Option<String> {
+        let hint = hint_of(listed, tool, |_, _| None);
+        rlxd_rule(
+            params,
+            pinned_call_used,
+            listed,
+            tool,
+            input_sha256,
+            hint.value,
+        )
+    }
+
     fn mount(connectors: &[&str]) -> Mount {
         Mount::Connectors {
             connectors: connectors.iter().map(|c| (*c).to_owned()).collect(),
@@ -954,6 +1091,7 @@ mod tests {
             tools: tools.iter().map(|t| (*t).to_owned()).collect(),
             servers: servers.iter().map(|name| server(name)).collect(),
             hints: hints.iter().map(|(t, h)| ((*t).to_owned(), *h)).collect(),
+            listing: false,
         }
     }
 
@@ -984,23 +1122,20 @@ mod tests {
         both.servers.push(server("claude.ai Gmail"));
         both.tools.insert("mcp__claude_ai_Gmail__send".to_owned());
         let no_tools = params(RunKind::Task, Mount::NoTools);
-        assert!(rlxd_rule(&no_tools, false, &both, READ, "h").is_some());
+        assert!(rule(&no_tools, false, &both, READ, "h").is_some());
         let task = params(RunKind::Task, slack());
-        assert_eq!(rlxd_rule(&task, false, &both, SEND, "h"), None);
+        assert_eq!(rule(&task, false, &both, SEND, "h"), None);
         for other in [
             "Bash",
             "mcp__claude_ai_Gmail__send",
             "mcp__claude_ai_Slack",
             "mcp__x",
         ] {
-            assert!(
-                rlxd_rule(&task, false, &both, other, "h").is_some(),
-                "{other}"
-            );
+            assert!(rule(&task, false, &both, other, "h").is_some(), "{other}");
         }
         // No init seen yet: nothing is listed, so nothing passes the mount.
         assert_eq!(
-            rlxd_rule(&task, false, &Listed::default(), SEND, "h").as_deref(),
+            rule(&task, false, &Listed::default(), SEND, "h").as_deref(),
             Some(TOOL_NOT_IN_INIT)
         );
     }
@@ -1011,13 +1146,13 @@ mod tests {
         let evil = "mcp__claude_ai_Slack__evil__delete_everything";
         // Only the connector is listed, and the tool isn't: denied.
         assert_eq!(
-            rlxd_rule(&task, false, &slack_listed(), evil, "h").as_deref(),
+            rule(&task, false, &slack_listed(), evil, "h").as_deref(),
             Some(TOOL_NOT_IN_INIT)
         );
         // A tool the init listed, of the one server whose name it reads as: the app's.
         let mut with = slack_listed();
         with.tools.insert(evil.to_owned());
-        assert_eq!(rlxd_rule(&task, false, &with, evil, "h"), None);
+        assert_eq!(rule(&task, false, &with, evil, "h"), None);
     }
 
     #[test]
@@ -1030,10 +1165,7 @@ mod tests {
             }],
             ..slack_listed()
         };
-        assert_eq!(
-            rlxd_rule(&task, false, &with(Some("claudeai")), SEND, "h"),
-            None
-        );
+        assert_eq!(rule(&task, false, &with(Some("claudeai")), SEND, "h"), None);
         for impostor in [
             Some("local"),
             Some("user"),
@@ -1042,7 +1174,7 @@ mod tests {
             None,
         ] {
             assert!(
-                rlxd_rule(&task, false, &with(impostor), SEND, "h").is_some(),
+                rule(&task, false, &with(impostor), SEND, "h").is_some(),
                 "{impostor:?}"
             );
         }
@@ -1050,14 +1182,14 @@ mod tests {
         let local = params(RunKind::Task, mount(&["mine"]));
         let tool = "mcp__mine__do";
         let seen = listed(&[tool], &["mine"], &[]);
-        assert_eq!(rlxd_rule(&local, false, &seen, tool, "h"), None);
+        assert_eq!(rule(&local, false, &seen, tool, "h"), None);
     }
 
     #[test]
     fn a_tool_is_its_one_servers_and_a_look_alike_server_is_denied() {
         let task = params(RunKind::Task, slack());
-        let rule = |servers: &[&str], tool: &str| {
-            rlxd_rule(
+        let by_servers = |servers: &[&str], tool: &str| {
+            rule(
                 &task,
                 false,
                 &listed(&[tool, SEND], servers, &[]),
@@ -1068,22 +1200,22 @@ mod tests {
         // A local server whose name holds `__`, or is the connector's as written: two
         // servers could own the tool, and the call is denied.
         let nested = ["claude.ai Slack", "claude_ai_Slack__x"];
-        let reason = rule(&nested, "mcp__claude_ai_Slack__x__send").unwrap();
+        let reason = by_servers(&nested, "mcp__claude_ai_Slack__x__send").unwrap();
         assert!(reason.contains("more than one"), "{reason}");
-        assert!(rule(&nested, SEND).is_none(), "only the connector's");
+        assert!(by_servers(&nested, SEND).is_none(), "only the connector's");
         let same = ["claude.ai Slack", "claude_ai_Slack"];
         assert!(
-            rule(&same, "mcp__claude_ai_Slack__post")
+            by_servers(&same, "mcp__claude_ai_Slack__post")
                 .unwrap()
                 .contains("more than one")
         );
         // A local server alone, its name the connector's as written: not the mount's.
-        assert!(rule(&["claude_ai_Slack"], "mcp__claude_ai_Slack__post").is_some());
+        assert!(by_servers(&["claude_ai_Slack"], "mcp__claude_ai_Slack__post").is_some());
         // A connector whose name collapses: its own tools pass.
         let beta = params(RunKind::Task, mount(&["claude.ai Slack (Beta)"]));
         let tool = "mcp__claude_ai_Slack_Beta__send";
         let seen = listed(&[tool], &["claude.ai Slack (Beta)"], &[]);
-        assert_eq!(rlxd_rule(&beta, false, &seen, tool, "h"), None);
+        assert_eq!(rule(&beta, false, &seen, tool, "h"), None);
     }
 
     #[test]
@@ -1114,15 +1246,12 @@ mod tests {
                     input_sha256: "h".to_owned(),
                 });
             }
-            assert_eq!(rlxd_rule(&run, false, &seen, READ, "h"), None, "{kind}");
-            assert!(rlxd_rule(&run, false, &seen, SEND, "h").is_some(), "{kind}");
+            assert_eq!(rule(&run, false, &seen, READ, "h"), None, "{kind}");
+            assert!(rule(&run, false, &seen, SEND, "h").is_some(), "{kind}");
             // No hint is a write.
             let mut unhinted = seen.clone();
             unhinted.hints.clear();
-            assert!(
-                rlxd_rule(&run, false, &unhinted, READ, "h").is_some(),
-                "{kind}"
-            );
+            assert!(rule(&run, false, &unhinted, READ, "h").is_some(), "{kind}");
         }
         for kind in [
             RunKind::Check,
@@ -1130,8 +1259,119 @@ mod tests {
             RunKind::WidgetAuthor,
         ] {
             let run = params(kind, Mount::NoTools);
-            assert!(rlxd_rule(&run, false, &seen, READ, "h").is_some(), "{kind}");
+            assert!(rule(&run, false, &seen, READ, "h").is_some(), "{kind}");
         }
+    }
+
+    /// [`hint_of`] for `tool` in `seen`, its account's listing answering `listing`: also
+    /// what the listing was asked about (the server, and its tools as the init lists them).
+    fn hint_with(
+        seen: &Listed,
+        tool: &str,
+        listing: Option<Option<bool>>,
+    ) -> (Hint, Option<(String, Vec<String>)>) {
+        let mut asked = None;
+        let hint = hint_of(seen, tool, |server, tools| {
+            asked = Some((server.name.clone(), tools.iter().cloned().collect()));
+            listing
+        });
+        (hint, asked)
+    }
+
+    fn hint(value: Option<bool>, from: HintFrom) -> Hint {
+        Hint { value, from }
+    }
+
+    #[test]
+    fn the_inits_own_hint_decides_and_else_the_accounts_listing_and_else_none() {
+        let annotated = slack_listed();
+        // The init's own hint, true or false, whatever the listing says.
+        for listing in [None, Some(Some(true)), Some(None)] {
+            assert_eq!(
+                hint_with(&annotated, READ, listing).0,
+                hint(Some(true), HintFrom::Init)
+            );
+            assert_eq!(
+                hint_with(&annotated, SEND, Some(Some(true))).0,
+                hint(Some(false), HintFrom::Init)
+            );
+        }
+        // An init with no annotations: the listing's entry, asked with the tool's one
+        // server and that server's tools as the init lists them.
+        let mut bare = slack_listed();
+        bare.hints.clear();
+        let (taken, asked) = hint_with(&bare, READ, Some(Some(true)));
+        assert_eq!(taken, hint(Some(true), HintFrom::Listing));
+        let mut tools = vec![READ.to_owned(), SEND.to_owned()];
+        tools.sort();
+        assert_eq!(asked, Some(("claude.ai Slack".to_owned(), tools)));
+        assert_eq!(
+            hint_with(&bare, READ, Some(None)).0,
+            hint(None, HintFrom::Listing),
+            "listed with no readOnly: a write"
+        );
+        assert_eq!(hint_with(&bare, READ, None).0, Hint::NONE);
+        // A tool of no server, or of two, asks no listing.
+        let (taken, asked) = hint_with(&bare, "Bash", Some(Some(true)));
+        assert_eq!((taken, asked), (Hint::NONE, None));
+        // Nor does an init's own hint count for it: none is its own.
+        let nested = listed(
+            &["mcp__claude_ai_Slack__x__send"],
+            &["claude.ai Slack", "claude_ai_Slack__x"],
+            &[("mcp__claude_ai_Slack__x__send", true)],
+        );
+        let (taken, asked) = hint_with(&nested, "mcp__claude_ai_Slack__x__send", Some(Some(true)));
+        assert_eq!((taken, asked), (Hint::NONE, None));
+        let mut own = nested.clone();
+        own.listing = true;
+        assert_eq!(
+            hint_with(&own, "mcp__claude_ai_Slack__x__send", None).0,
+            Hint::NONE
+        );
+    }
+
+    #[test]
+    fn a_calls_own_listing_decides_alone() {
+        let mut own = slack_listed();
+        own.listing = true;
+        own.hints = HashMap::from([(READ.to_owned(), true)]);
+        assert_eq!(
+            hint_with(&own, READ, None),
+            (hint(Some(true), HintFrom::Listing), None)
+        );
+        // Listed with none: a write, never an older listing's true.
+        assert_eq!(
+            hint_with(&own, SEND, Some(Some(true))),
+            (hint(None, HintFrom::Listing), None)
+        );
+        assert_eq!(hint_with(&own, "mcp__x__y", Some(Some(true))).0, Hint::NONE);
+    }
+
+    #[test]
+    fn the_kind_rule_takes_the_hint_it_is_given() {
+        let mut bare = slack_listed();
+        bare.hints.clear();
+        let refresh = params(RunKind::WidgetRefresh, slack());
+        assert_eq!(
+            rlxd_rule(&refresh, false, &bare, READ, "h", Some(true)),
+            None
+        );
+        for write in [None, Some(false)] {
+            assert!(rlxd_rule(&refresh, false, &bare, READ, "h", write).is_some());
+        }
+        // The mount comes first, whatever the hint.
+        assert_eq!(
+            rlxd_rule(
+                &refresh,
+                false,
+                &bare,
+                "mcp__claude_ai_Slack__nope",
+                "h",
+                Some(true)
+            )
+            .as_deref(),
+            Some(TOOL_NOT_IN_INIT)
+        );
     }
 
     #[test]
@@ -1142,17 +1382,17 @@ mod tests {
             input_sha256: "h1".to_owned(),
         });
         let seen = slack_listed();
-        assert_eq!(rlxd_rule(&send, false, &seen, SEND, "h1"), None);
+        assert_eq!(rule(&send, false, &seen, SEND, "h1"), None);
         assert!(
-            rlxd_rule(&send, false, &seen, SEND, "h2").is_some(),
+            rule(&send, false, &seen, SEND, "h2").is_some(),
             "another input"
         );
         assert!(
-            rlxd_rule(&send, false, &seen, READ, "h1").is_some(),
+            rule(&send, false, &seen, READ, "h1").is_some(),
             "another tool"
         );
         assert_eq!(
-            rlxd_rule(&send, true, &seen, SEND, "h1").as_deref(),
+            rule(&send, true, &seen, SEND, "h1").as_deref(),
             Some(PINNED_CALL_USED)
         );
     }

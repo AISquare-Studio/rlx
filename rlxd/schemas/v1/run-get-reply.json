@@ -475,6 +475,31 @@
         "data"
       ]
     },
+    "HintFrom": {
+      "description": "Where the gate took a tool's read-only hint from (5.1's kind rule, hub #2718).",
+      "oneOf": [
+        {
+          "description": "A `system/init` whose entry for the tool carried a hint: the run's own; for a\n`connectors.call` denied before its Claude Code starts, the account's latest read\nas rlxd's connectors cache holds it.",
+          "type": "string",
+          "const": "init"
+        },
+        {
+          "description": "A listing with no model turn of the account the run ran on: a `connectors.call`'s\nown `mcp_status`, else that account's latest one (`connectors.no_turn`).",
+          "type": "string",
+          "const": "listing"
+        },
+        {
+          "description": "A hint the app supplied. Reserved: rlxd takes none yet.",
+          "type": "string",
+          "const": "app"
+        },
+        {
+          "description": "No source had one: the hint is `null`, a write.",
+          "type": "string",
+          "const": "none"
+        }
+      ]
+    },
     "RouteBy": {
       "description": "Why a run is on the account it is on (#15).",
       "oneOf": [
@@ -531,9 +556,17 @@
           "description": "`allow`, `deny` or `draft`.",
           "type": "string"
         },
+        "hint_from": {
+          "description": "Which source gave the gate that hint: `init`, `listing`, `app` or `none`. Absent\nin a ledger written before rlxd recorded it.",
+          "$ref": "#/$defs/HintFrom"
+        },
         "input_sha256": {
           "description": "The SHA-256 of the call's input as RFC 8785 JSON.",
           "type": "string"
+        },
+        "read_only_hint": {
+          "description": "The tool's MCP `readOnlyHint` as the gate took it: `true` or `false`, absent for\nnone, which every rule counts as a write.",
+          "type": "boolean"
         },
         "state": {
           "description": "Where it stands.",
