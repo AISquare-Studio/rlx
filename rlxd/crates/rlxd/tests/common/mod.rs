@@ -316,10 +316,7 @@ impl TestHome {
     /// unset, so neither a developer's home nor CI's is touched, and no agent's variables
     /// are passed on.
     pub fn command(&self, args: &[&str]) -> Command {
-        let binary = self
-            .binary
-            .clone()
-            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_rlxd")));
+        let binary = self.binary.clone().unwrap_or_else(rlxd_binary);
         self.command_of(&binary, args)
     }
 
@@ -874,12 +871,89 @@ pub fn stub_claude_dir() -> &'static Path {
         } else {
             "claude"
         });
-        let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-        if std::fs::hard_link(binary, &stub).is_err() {
-            std::fs::copy(binary, &stub).unwrap();
+        let binary = fake_claude_binary();
+        if std::fs::hard_link(&binary, &stub).is_err() {
+            std::fs::copy(&binary, &stub).unwrap();
         }
         dir
     })
+}
+
+/// The rlxd this test build runs: `CARGO_BIN_EXE_rlxd` in rlxd's own tests, else
+/// [`test_binaries`]'.
+pub fn rlxd_binary() -> PathBuf {
+    option_env!("CARGO_BIN_EXE_rlxd").map_or_else(|| test_binaries().rlxd.clone(), PathBuf::from)
+}
+
+/// fake-claude, the stand-in for Claude Code: `CARGO_BIN_EXE_fake-claude` in rlxd's own
+/// tests, else [`test_binaries`]'.
+pub fn fake_claude_binary() -> PathBuf {
+    option_env!("CARGO_BIN_EXE_fake-claude")
+        .map_or_else(|| test_binaries().fake_claude.clone(), PathBuf::from)
+}
+
+/// The features rlxd's dev-dependency on itself turns on, so the binary its tests run has
+/// them: the debug methods, gate dev mode and fake-claude.
+pub const TEST_FEATURES: &str = "debug-methods,gate-dev-mode,fake-claude";
+
+/// What `cargo build -p rlxd --bins --features` [`TEST_FEATURES`] made: [`test_binaries`].
+pub struct TestBinaries {
+    /// The rlxd executable cargo reports.
+    pub rlxd: PathBuf,
+    /// The fake-claude executable cargo reports.
+    pub fake_claude: PathBuf,
+}
+
+/// rlxd's binaries as its own tests run them, for the tests of another package that share
+/// this harness: rlxd-client's contract suite (handoff 0.10.3, 7.1). Cargo sets
+/// `CARGO_BIN_EXE_*` only for a package's own binaries, so these are built, with
+/// [`TEST_FEATURES`], in the workspace's own target folder: where `cargo test` has built
+/// them already, cargo finds them fresh. Set `CARGO_BUILD_JOBS` to bound it.
+///
+/// Built ONCE per test process, before its first rlxd starts, the first caller building
+/// while the others wait: each `cargo build` links `target/debug/rlxd` afresh, which would
+/// pull it from under a running rlxd ([`release_build`]).
+pub fn test_binaries() -> &'static TestBinaries {
+    static BUILT: OnceLock<TestBinaries> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        let built = cargo_build(&["--package", "rlxd", "--bins", "--features", TEST_FEATURES]);
+        let named = |wanted: &str| {
+            built
+                .iter()
+                .find_map(|(name, executable)| (name == wanted).then(|| executable.clone()))
+                .unwrap_or_else(|| panic!("cargo names the {wanted} executable it built"))
+        };
+        TestBinaries {
+            rlxd: named("rlxd"),
+            fake_claude: named("fake-claude"),
+        }
+    })
+}
+
+/// `cargo build --locked args…` in the workspace, which must succeed: each executable it
+/// made, by its target's name.
+fn cargo_build(args: &[&str]) -> Vec<(String, PathBuf)> {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let output = Command::new(cargo)
+        .args(["build", "--locked"])
+        .args(args)
+        .arg("--message-format=json-render-diagnostics")
+        .current_dir(workspace())
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output()
+        .expect("cargo runs");
+    assert!(output.status.success(), "cargo build {args:?} failed");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact")
+        .filter_map(|message| {
+            let name = message["target"]["name"].as_str()?.to_owned();
+            let executable = message["executable"].as_str()?;
+            Some((name, PathBuf::from(executable)))
+        })
+        .collect()
 }
 
 /// `rlxd/tests/fixtures/fake-claude/<scenario>`.
@@ -936,33 +1010,7 @@ pub struct ReleaseBuild {
 pub fn release_build() -> &'static ReleaseBuild {
     static BUILT: std::sync::OnceLock<ReleaseBuild> = std::sync::OnceLock::new();
     BUILT.get_or_init(|| {
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let output = std::process::Command::new(cargo)
-            .args([
-                "build",
-                "--release",
-                "--locked",
-                "--package",
-                "rlxd",
-                "--bins",
-                "--message-format=json-render-diagnostics",
-            ])
-            .current_dir(workspace())
-            .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::inherit())
-            .output()
-            .expect("cargo runs");
-        assert!(output.status.success(), "cargo build --release failed");
-        let built: Vec<(String, PathBuf)> = String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter(|message| message["reason"] == "compiler-artifact")
-            .filter_map(|message| {
-                let name = message["target"]["name"].as_str()?.to_owned();
-                let executable = message["executable"].as_str()?;
-                Some((name, PathBuf::from(executable)))
-            })
-            .collect();
+        let built = cargo_build(&["--release", "--package", "rlxd", "--bins"]);
         let rlxd = built
             .iter()
             .find_map(|(name, executable)| (name == "rlxd").then(|| executable.clone()))
