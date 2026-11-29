@@ -41,13 +41,13 @@ use std::time::Duration;
 use rlxd_client::Home;
 use rlxd_proto::{
     Claude, Clients, ConnectorsCallParams, ConnectorsListParams, ConnectorsLoginParams, Data,
-    EnvRefusal, EnvValues, Envelope, ErrorBody, Event, HelloData, HelloParams, JobListParams,
-    JobPutParams, JobRef, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Params, Paths, PtyKillParams,
-    PtyResizeParams, PtyScreenParams, PtySpawnParams, PtySubscribeParams, PtyWriteParams, Request,
-    RequestId, Role, RouteBy, RunAccount, RunDecideParams, RunEventsParams, RunListParams, RunRef,
-    RunResumeParams, RunStartParams, SettingsDeleteParams, SettingsGetParams, SettingsListParams,
-    SettingsSetParams, SpaceEnsureData, SpaceParams, StatusData, SubscribeParams, VERSION, codes,
-    event_types, methods, setting_keys, topics,
+    EnvRefusal, EnvValues, Envelope, ErrorBody, Event, GatePairData, HelloData, HelloParams,
+    JobListParams, JobPutParams, JobRef, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Params, Paths,
+    PtyKillParams, PtyResizeParams, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
+    PtyWriteParams, Request, RequestId, Role, RouteBy, RunAccount, RunDecideParams,
+    RunEventsParams, RunListParams, RunRef, RunResumeParams, RunStartParams, SettingsDeleteParams,
+    SettingsGetParams, SettingsListParams, SettingsSetParams, SpaceEnsureData, SpaceParams,
+    StatusData, SubscribeParams, VERSION, codes, event_types, methods, setting_keys, topics,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1325,11 +1325,7 @@ impl Daemon {
                 paired.route.name()
             );
         }
-        let data = json!({
-            "gate_credential": paired.credential,
-            "device": paired.device,
-            "route": paired.route.name(),
-        });
+        let data = GatePairData::new(paired.credential, paired.device.clone(), paired.route);
         let minted = Minted {
             device: paired.device,
             sha256: paired.sha256,

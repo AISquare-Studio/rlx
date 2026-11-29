@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "GatePairData",
+  "description": "`gate.pair`'s reply: `{gate_credential, device, route}`, the credential just minted for\n`device`. It is shown this once: present it as `hello`'s `gate_credential`, and as\n`gate.pair`'s to pair the device again.",
+  "type": "object",
+  "properties": {
+    "device": {
+      "description": "The device it is for, as rlxd keeps its name: NFKC, trimmed, 1 to 64 characters.",
+      "type": "string",
+      "maxLength": 64,
+      "minLength": 1
+    },
+    "gate_credential": {
+      "description": "The new credential. Any credential the device had before is refused from now on.",
+      "type": "string",
+      "minLength": 1
+    },
+    "route": {
+      "description": "How the device paired: over the socket, always `local`.",
+      "$ref": "#/$defs/GateRoute"
+    }
+  },
+  "required": [
+    "gate_credential",
+    "device",
+    "route"
+  ],
+  "$defs": {
+    "GateRoute": {
+      "description": "How a device was paired (5.1).",
+      "oneOf": [
+        {
+          "description": "Over the local socket, from a peer that passed the identity check.",
+          "type": "string",
+          "const": "local"
+        },
+        {
+          "description": "Inside an authenticated SSH session, as the host's user. Its connections' peer is\nsshd, so the credential alone would admit them. SSH pairing isn't built yet, so\nsuch a device is refused.",
+          "type": "string",
+          "const": "ssh"
+        }
+      ]
+    }
+  }
+}

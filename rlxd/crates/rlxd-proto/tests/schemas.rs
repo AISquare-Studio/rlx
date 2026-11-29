@@ -9,16 +9,17 @@ use std::path::{Path, PathBuf};
 
 use rlxd_proto::{
     Auth, BRAIN_PROTOCOL, BRAIN_PROTOCOLS, BrainInput, BrainOutput, DaemonRecord, Data, Detail,
-    EnvValues, Envelope, ErrorBody, Event, HOOK_ENV_NAMES, HOOK_ENV_VALUE_MOST, HOOK_EVENTS,
-    HelloData, HelloParams, HereData, HookEventData, HookParams, HookReply, InstalledRlx,
-    InstalledRlxd, Invalid, PRE_TOOL_USE, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Paths, PtyCursor,
-    PtyExited, PtyInfo, PtyKillParams, PtyList, PtyOutput, PtyRef, PtyResizeParams, PtyScreen,
-    PtyScreenParams, PtySpawnParams, PtySubscribeParams, PtyWriteParams, Request, RequestId, Role,
-    RunScope, SCHEMA_VERSION, Setting, SettingsChanged, SettingsDeleteParams, SettingsGetParams,
-    SettingsList, SettingsListParams, SettingsSetParams, StatusData, SubscribeParams, b64,
-    brain_codes, codes, daemon_kinds, deny_output, env_keys, event_types, hook_codes,
-    hook_env_forwarded, hook_event_type, methods, protocol_version_of, schema_version_of, schemas,
-    send_safety_lowers, send_safety_modes, setting_is_protected, setting_keys, topics,
+    EnvValues, Envelope, ErrorBody, Event, GatePairData, GateRoute, HOOK_ENV_NAMES,
+    HOOK_ENV_VALUE_MOST, HOOK_EVENTS, HelloData, HelloParams, HereData, HookEventData, HookParams,
+    HookReply, InstalledRlx, InstalledRlxd, Invalid, PRE_TOOL_USE, PROTOCOL_VERSION,
+    PROTOCOL_VERSIONS, Paths, PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList, PtyOutput,
+    PtyRef, PtyResizeParams, PtyScreen, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
+    PtyWriteParams, Request, RequestId, Role, RunScope, SCHEMA_VERSION, Setting, SettingsChanged,
+    SettingsDeleteParams, SettingsGetParams, SettingsList, SettingsListParams, SettingsSetParams,
+    StatusData, SubscribeParams, b64, brain_codes, codes, daemon_kinds, deny_output, env_keys,
+    event_types, hook_codes, hook_env_forwarded, hook_event_type, methods, protocol_version_of,
+    schema_version_of, schemas, send_safety_lowers, send_safety_modes, setting_is_protected,
+    setting_keys, topics,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -389,6 +390,28 @@ fn the_handshake_validates_and_prints_back_as_itself() {
     assert_eq!(agrees::<HelloData>("hello-reply.json", &reply), reply);
     let cli = with(&hello_base(), "role", json!("cli"));
     assert_eq!(agrees::<HelloParams>("hello.json", &cli), cli);
+}
+
+#[test]
+fn gate_pairs_reply_is_the_type_rlxd_prints() {
+    let paired = GatePairData::new("0f".repeat(32), "my Mac", GateRoute::Local);
+    let printed = serde_json::to_value(&paired).unwrap();
+    assert_eq!(
+        printed,
+        json!({"gate_credential": "0f".repeat(32), "device": "my Mac", "route": "local"})
+    );
+    assert_eq!(
+        agrees::<GatePairData>("gate-pair-reply.json", &printed),
+        printed
+    );
+    for field in ["gate_credential", "device", "route"] {
+        both_refuse::<GatePairData>("gate-pair-reply.json", without(&printed, field));
+    }
+    both_refuse::<GatePairData>(
+        "gate-pair-reply.json",
+        with(&printed, "route", json!("remote")),
+    );
+    assert_eq!(GateRoute::Ssh.name(), "ssh");
 }
 
 #[test]

@@ -7,6 +7,8 @@
 //! - [`Request`] (7.2): one newline-delimited request frame on the socket;
 //! - [`HelloParams`] and [`HelloData`] (7.2, 5.1): the protocol handshake, the first
 //!   frame on a connection and its reply;
+//! - [`GatePairData`] (5.1): `gate.pair`'s reply, the gate credential minted for one
+//!   device, and how it paired ([`GateRoute`]);
 //! - [`Event`] (7.3): one event on the event stream; `event-list.json` is an array of
 //!   them;
 //! - [`SubscribeParams`] (7.3): `events.subscribe`'s params, which open the stream;
@@ -200,6 +202,7 @@ mod daemon;
 mod env;
 mod envelope;
 mod event;
+mod gate;
 mod hello;
 mod here;
 mod hook;
@@ -229,6 +232,7 @@ pub use daemon::{DaemonRecord, kinds as daemon_kinds};
 pub use env::{EnvChange, EnvRefusal, EnvValues, MAX_VALUE as ENV_MAX_VALUE, keys as env_keys};
 pub use envelope::{Data, Detail, Envelope, ErrorBody, Outcome, codes};
 pub use event::{Event, RunScope, topics, types as event_types};
+pub use gate::{GatePairData, GateRoute};
 pub use hello::{HelloData, HelloParams, Role};
 pub use here::{Auth, HereData, InstalledRlx, InstalledRlxd};
 pub use hook::{
