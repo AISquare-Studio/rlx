@@ -424,6 +424,8 @@ def _outside_git(repo: Path) -> set[Path]:
         "with untracked build output",
         "with ignored files",
         "with a relative gitdir",
+        "with its main named through a link",
+        "named back through a link",
     ],
 )
 def test_a_clean_pushed_linked_worktree_of_an_ended_session_goes_through_git(
@@ -452,6 +454,19 @@ def test_a_clean_pushed_linked_worktree_of_an_ended_session_goes_through_git(
             f"gitdir: {os.path.relpath(_own_git_dir(tree), tree)}\n", encoding="utf-8"
         )
         assert _git("status", "--porcelain", cwd=tree) == ""
+    elif form == "with its main named through a link":
+        # The four-way check compares resolved paths (manager #4465 (a)).
+        link = tmp_path / "repo-link"
+        link.symlink_to(repo, target_is_directory=True)
+        named = link / _own_git_dir(tree).relative_to(repo.resolve())
+        (tree / ".git").write_text(f"gitdir: {named}\n", encoding="utf-8")
+        assert _git("status", "--porcelain", cwd=tree) == ""
+    elif form == "named back through a link":
+        link = tmp_path / "session-link"
+        link.symlink_to(session, target_is_directory=True)
+        back = link / (tree / ".git").relative_to(session)
+        (_own_git_dir(tree) / "gitdir").write_text(f"{back}\n", encoding="utf-8")
+        assert tree.resolve() in _listed(repo)
     own = _own_git_dir(tree)
     aged(session, 3 * HOUR)
     main_before = _outside_git(repo)
@@ -467,6 +482,33 @@ def test_a_clean_pushed_linked_worktree_of_an_ended_session_goes_through_git(
     assert tree.resolve() not in _listed(repo)
     assert _outside_git(repo) == main_before
     assert (session / "scratchpad" / "notes.md").is_file()
+
+
+def test_two_ended_sessions_worktrees_of_one_main_both_go_and_its_list_ends_clean(
+    tmp_path: Path, repo: Path, project: ProjectInfo
+) -> None:
+    """Manager #4465 (b): each removal and prune in the same main leaves the other's entry to
+    its own turn; at the end the main lists itself alone, with nothing left to prune."""
+    first, second = session_dir(), session_dir()
+    trees = [
+        _scratch_worktree(repo, first / "scratchpad" / "wt"),
+        _scratch_worktree(repo, second / "scratchpad" / "wt-mut"),
+    ]
+    tag(trees[1] / "target")
+    for session in (first, second):
+        aged(session, 3 * HOUR)
+
+    made = planned(tmp_path)
+    report = tidy.apply(made)
+
+    assert rules(made) == {tree: tidy.SESSION_CHECKOUT for tree in trees}
+    assert sorted(item.path for item in report.freed) == sorted(trees)
+    assert report.not_freed == [] and not any(tree.exists() for tree in trees)
+    assert _listed(repo) == {repo.resolve()}
+    assert _git("worktree", "prune", "--dry-run", "--verbose", cwd=repo) == ""
+    assert not (repo / ".git" / "worktrees").exists() or not any(
+        (repo / ".git" / "worktrees").iterdir()
+    )
 
 
 @pytest.mark.parametrize(
