@@ -1,9 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "JobPutParams",
-  "description": "`job.put`'s params (7.6). It creates or replaces the job by `job_id`, idempotently,\nand returns `{job_id}` (`job-ref.json`).\n\n```json\n{\"job_id\": \"slack-digest\", \"type\": \"run\", \"schedule\": {\"every_minutes\": 15},\n \"run\": {\"kind\": \"widget_refresh\", \"prompt\": \"…\", \"mount\": {\"kind\": \"no_tools\"},\n         \"space\": \"default\"},\n \"catch_up\": \"once\", \"enabled\": true, \"loud\": false}\n{\"job_id\": \"ci-green\", \"type\": \"watch\", \"schedule\": {\"every_minutes\": 5},\n \"connector\": \"claude.ai GitHub\", \"tool\": \"mcp__claude_ai_GitHub__get_check_runs\",\n \"input\": {\"ref\": \"main\"}, \"catch_up\": \"skip\", \"enabled\": true}\n```\n\nrlxd refuses, by error code: `kind_mount_mismatch` and `pinned_call_required` for a\ntemplate `run.start` would refuse; `invalid_params` for anything else, an unknown\nfield, a cron expression it can't read, a time zone it doesn't know, or a watch job's\ntool that isn't its connector's included.",
+  "description": "`job.put`'s params (7.6). It creates or replaces the job by `job_id`, idempotently,\nand returns `{job_id}` (`job-ref.json`).\n\n```json\n{\"job_id\": \"slack-digest\", \"type\": \"run\", \"schedule\": {\"every_minutes\": 15},\n \"run\": {\"kind\": \"widget_refresh\", \"prompt\": \"…\", \"mount\": {\"kind\": \"no_tools\"},\n         \"space\": \"default\"},\n \"catch_up\": \"once\", \"enabled\": true, \"loud\": false}\n{\"job_id\": \"ci-green\", \"type\": \"watch\", \"schedule\": {\"every_minutes\": 5},\n \"connector\": \"claude.ai GitHub\", \"tool\": \"mcp__claude_ai_GitHub__get_check_runs\",\n \"input\": {\"ref\": \"main\"}, \"catch_up\": \"skip\", \"enabled\": true}\n```\n\nrlxd refuses, by error code: `kind_mount_mismatch` and `pinned_call_required` for a\ntemplate `run.start` would refuse; `invalid_params` for anything else, an unknown\nfield, a cron expression it can't read, a time zone it doesn't know, a watch job's\ntool that isn't its connector's included, or an `allowed_tools` that isn't distinct\n`mcp__` tool names; `not_gate` for a put that widens the app-absent policy (#26) from\nanything but an app-role connection holding the gate: `run_when: always` where the job\nhad none (a new job too), or a tool added to `allowed_tools`. Narrowing it, or leaving\nit as it was, is open to every role.",
   "type": "object",
   "properties": {
+    "allowed_tools": {
+      "description": "The tools, by their exact names, that a `run_when: always` job's run may call with\nno app connected, and then only those whose connector marks them read-only. Absent:\nnone. At most 128, each 1 to 256 characters and beginning `mcp__`, none twice.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 256,
+        "minLength": 1
+      },
+      "maxItems": 128
+    },
     "catch_up": {
       "description": "What it does about fires it couldn't make.",
       "$ref": "#/$defs/CatchUp"
@@ -35,6 +45,10 @@
     "run": {
       "description": "A `run` job's template. Required for `run`, refused for `watch`.",
       "$ref": "#/$defs/RunTemplate"
+    },
+    "run_when": {
+      "description": "When it fires: `app_present` (absent: the default) or `always` (#26).",
+      "$ref": "#/$defs/RunWhen"
     },
     "schedule": {
       "description": "When it fires.",
@@ -322,6 +336,21 @@
       "required": [
         "kind",
         "mount"
+      ]
+    },
+    "RunWhen": {
+      "description": "When a job fires, as the app gate's presence goes (#26, the app-absent policy).",
+      "oneOf": [
+        {
+          "description": "Only while an app gate client is connected: with none, a fire is skipped\n`app_absent` (2.3).",
+          "type": "string",
+          "const": "app_present"
+        },
+        {
+          "description": "Also while none is: rlxd then decides the run's gated calls itself, allowing only a\nread of a tool in the job's `allowed_tools` and denying every other call\n`app_absent` into a pending candidate.",
+          "type": "string",
+          "const": "always"
+        }
       ]
     },
     "Schedule": {

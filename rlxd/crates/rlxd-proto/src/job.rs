@@ -146,6 +146,40 @@ impl CatchUp {
     }
 }
 
+/// When a job fires, as the app gate's presence goes (#26, the app-absent policy).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunWhen {
+    /// Only while an app gate client is connected: with none, a fire is skipped
+    /// `app_absent` (2.3).
+    #[default]
+    AppPresent,
+    /// Also while none is: rlxd then decides the run's gated calls itself, allowing only a
+    /// read of a tool in the job's `allowed_tools` and denying every other call
+    /// `app_absent` into a pending candidate.
+    Always,
+}
+
+impl RunWhen {
+    /// Its name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AppPresent => "app_present",
+            Self::Always => "always",
+        }
+    }
+
+    fn is_app_present(&self) -> bool {
+        *self == Self::AppPresent
+    }
+}
+
+/// The most tools a job's `allowed_tools` names.
+pub const MAX_ALLOWED_TOOLS: usize = 128;
+
+/// The longest name in a job's `allowed_tools`.
+pub const MAX_ALLOWED_TOOL: usize = 256;
+
 /// A `run` job's template: `run.start`'s params (run-start.json) without `run_id`, which
 /// rlxd picks for each fire. `job.put` checks it as `run.start` checks its params.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -211,8 +245,12 @@ impl JsonSchema for RunTemplate {
 ///
 /// rlxd refuses, by error code: `kind_mount_mismatch` and `pinned_call_required` for a
 /// template `run.start` would refuse; `invalid_params` for anything else, an unknown
-/// field, a cron expression it can't read, a time zone it doesn't know, or a watch job's
-/// tool that isn't its connector's included.
+/// field, a cron expression it can't read, a time zone it doesn't know, a watch job's
+/// tool that isn't its connector's included, or an `allowed_tools` that isn't distinct
+/// `mcp__` tool names; `not_gate` for a put that widens the app-absent policy (#26) from
+/// anything but an app-role connection holding the gate: `run_when: always` where the job
+/// had none (a new job too), or a tool added to `allowed_tools`. Narrowing it, or leaving
+/// it as it was, is open to every role.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "JobPutParams")]
@@ -252,6 +290,15 @@ pub struct JobPutParams {
     /// `run.done` and `run.needs_you`. Absent: `false`.
     #[serde(default)]
     pub loud: bool,
+    /// When it fires: `app_present` (absent: the default) or `always` (#26).
+    #[serde(default, skip_serializing_if = "RunWhen::is_app_present")]
+    pub run_when: RunWhen,
+    /// The tools, by their exact names, that a `run_when: always` job's run may call with
+    /// no app connected, and then only those whose connector marks them read-only. Absent:
+    /// none. At most 128, each 1 to 256 characters and beginning `mcp__`, none twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 128), inner(length(min = 1, max = 256)))]
+    pub allowed_tools: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -272,6 +319,8 @@ impl JobPutParams {
             catch_up,
             enabled: true,
             loud: false,
+            run_when: RunWhen::AppPresent,
+            allowed_tools: Vec::new(),
         }
     }
 
@@ -296,6 +345,8 @@ impl JobPutParams {
             catch_up,
             enabled: true,
             loud: false,
+            run_when: RunWhen::AppPresent,
+            allowed_tools: Vec::new(),
         }
     }
 
@@ -337,7 +388,49 @@ impl JobPutParams {
             check::at_least("schedule.every_minutes", u64::from(every_minutes), 1)?;
             check::at_most("schedule.every_minutes", u64::from(every_minutes), 44_640)?;
         }
+        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        check::at_most(
+            "allowed_tools",
+            count(self.allowed_tools.len()),
+            count(MAX_ALLOWED_TOOLS),
+        )?;
+        let mut seen = std::collections::BTreeSet::new();
+        for tool in &self.allowed_tools {
+            let field = "allowed_tools";
+            if tool.len() > MAX_ALLOWED_TOOL || !tool.starts_with("mcp__") || tool.len() <= 5 {
+                return Err(Invalid::new(
+                    field,
+                    format!(
+                        "{tool:?} is not a connector tool's exact name: mcp__<server>__<tool>, \
+                         at most {MAX_ALLOWED_TOOL} characters"
+                    ),
+                ));
+            }
+            if tool.chars().any(char::is_whitespace) {
+                return Err(Invalid::new(field, format!("{tool:?} holds whitespace")));
+            }
+            if !seen.insert(tool.as_str()) {
+                return Err(Invalid::new(field, format!("{tool:?} is named twice")));
+            }
+        }
         Ok(())
+    }
+
+    /// Whether this definition, replacing `before` (`None`: a new job), widens what rlxd
+    /// lets its runs do with no app connected (#26): `run_when: always` where `before`
+    /// had none, or a tool in `allowed_tools` that `before` didn't name. Only an app-role
+    /// connection holding the gate makes such a put.
+    pub fn widens_absent_policy(&self, before: Option<&Self>) -> bool {
+        let was_always = before.is_some_and(|b| b.run_when == RunWhen::Always);
+        if self.run_when == RunWhen::Always && !was_always {
+            return true;
+        }
+        let had: std::collections::BTreeSet<&str> = before
+            .map(|b| b.allowed_tools.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        self.allowed_tools
+            .iter()
+            .any(|tool| !had.contains(tool.as_str()))
     }
 }
 
@@ -393,6 +486,12 @@ pub struct JobSummary {
     pub last_state: Option<RunState>,
     /// How many of its due fires were skipped.
     pub skipped_count: u64,
+    /// When it fires: as `job.put` gave it (absent: `app_present`).
+    #[serde(default, skip_serializing_if = "RunWhen::is_app_present")]
+    pub run_when: RunWhen,
+    /// As `job.put` gave it (absent: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
 }
 
 impl JobSummary {
@@ -411,6 +510,8 @@ impl JobSummary {
             last_run_id: None,
             last_state: None,
             skipped_count: 0,
+            run_when: RunWhen::AppPresent,
+            allowed_tools: Vec::new(),
         }
     }
 }
@@ -709,6 +810,105 @@ mod tests {
     }
 
     #[test]
+    fn a_put_reads_the_app_absent_policy_and_leaves_it_out_when_default() {
+        let put: JobPutParams = serde_json::from_value(json!({
+            "job_id": "brief", "type": "run", "schedule": {"every_minutes": 60},
+            "run": {"kind": "task", "prompt": "hi", "mount": {"kind": "no_tools"}},
+            "catch_up": "skip", "run_when": "always",
+            "allowed_tools": ["mcp__claude_ai_Slack__slack_search_public"]}))
+        .unwrap();
+        assert_eq!(put.run_when, RunWhen::Always);
+        assert_eq!(put.allowed_tools.len(), 1);
+        let plain = JobPutParams::run(
+            JobId::new("t").unwrap(),
+            Schedule::Every { every_minutes: 1 },
+            Data::new(),
+            CatchUp::Skip,
+        );
+        let printed = serde_json::to_value(&plain).unwrap();
+        assert!(printed.get("run_when").is_none() && printed.get("allowed_tools").is_none());
+        assert!(
+            serde_json::from_value::<RunWhen>(json!("sometimes")).is_err(),
+            "only the two"
+        );
+    }
+
+    #[test]
+    fn only_a_wider_absent_policy_widens() {
+        let base = JobPutParams::run(
+            JobId::new("t").unwrap(),
+            Schedule::Every { every_minutes: 1 },
+            Data::new(),
+            CatchUp::Skip,
+        );
+        let tools = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let (a, b) = ("mcp__claude_ai_Slack__a", "mcp__claude_ai_Slack__b");
+        let always = JobPutParams {
+            run_when: RunWhen::Always,
+            ..base.clone()
+        };
+        let always_a = JobPutParams {
+            allowed_tools: tools(&[a]),
+            ..always.clone()
+        };
+        let present_a = JobPutParams {
+            allowed_tools: tools(&[a]),
+            ..base.clone()
+        };
+        // New jobs.
+        assert!(!base.widens_absent_policy(None));
+        assert!(always.widens_absent_policy(None));
+        assert!(present_a.widens_absent_policy(None));
+        // Widening: always where it wasn't, or a tool added (whatever run_when is).
+        assert!(always.widens_absent_policy(Some(&base)));
+        assert!(always_a.widens_absent_policy(Some(&always)));
+        assert!(present_a.widens_absent_policy(Some(&base)));
+        let swapped = JobPutParams {
+            allowed_tools: tools(&[b]),
+            ..always_a.clone()
+        };
+        assert!(swapped.widens_absent_policy(Some(&always_a)));
+        // The same, or narrower: back to app_present, a tool removed.
+        assert!(!always_a.widens_absent_policy(Some(&always_a)));
+        assert!(!base.widens_absent_policy(Some(&always_a)));
+        assert!(!always.widens_absent_policy(Some(&always_a)));
+        assert!(!present_a.widens_absent_policy(Some(&always_a)));
+        let both = JobPutParams {
+            allowed_tools: tools(&[b, a]),
+            ..always.clone()
+        };
+        assert!(!always_a.widens_absent_policy(Some(&both)));
+    }
+
+    #[test]
+    fn allowed_tools_are_distinct_connector_tool_names() {
+        let job = |names: Vec<String>| JobPutParams {
+            allowed_tools: names,
+            ..JobPutParams::run(
+                JobId::new("t").unwrap(),
+                Schedule::Every { every_minutes: 1 },
+                Data::new(),
+                CatchUp::Skip,
+            )
+        };
+        let one = "mcp__claude_ai_Slack__slack_search_public".to_owned();
+        assert!(job(vec![one.clone()]).validate().is_ok());
+        for bad in [
+            vec!["Bash".to_owned()],
+            vec!["mcp__".to_owned()],
+            vec![String::new()],
+            vec!["mcp__a b".to_owned()],
+            vec![format!("mcp__{}", "x".repeat(MAX_ALLOWED_TOOL))],
+            vec![one.clone(), one.clone()],
+            (0..=MAX_ALLOWED_TOOLS)
+                .map(|n| format!("mcp__s__t{n}"))
+                .collect(),
+        ] {
+            assert!(job(bad.clone()).validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn a_put_reads_both_schedules_and_refuses_unknown_fields() {
         let every: JobPutParams = serde_json::from_value(json!({
             "job_id": "t1", "type": "run", "schedule": {"every_minutes": 1},
@@ -726,7 +926,7 @@ mod tests {
         assert!(
             serde_json::from_value::<JobPutParams>(json!({
                 "job_id": "t3", "type": "run", "schedule": {"every_minutes": 1},
-                "run": {}, "catch_up": "skip", "run_when": "always"}))
+                "run": {}, "catch_up": "skip", "runs_when": "always"}))
             .is_err(),
             "an unknown field"
         );
