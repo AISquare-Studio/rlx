@@ -436,9 +436,10 @@ fn a_job_that_runs_with_the_app_present_is_still_skipped_app_absent() {
 }
 
 #[test]
-fn only_the_gate_holder_widens_a_jobs_absent_policy_and_any_client_narrows_it() {
+fn only_the_gate_holder_changes_an_always_job_and_any_client_narrows_it() {
     let home = home();
     let cli = |job: &Value| as_who(&home, &[], "job.put", job);
+    let cli_call = |method: &str| as_who(&home, &[], method, &json!({"job_id": "w"}));
     // From the cli: a new always job, or one with allowed tools, is refused.
     for widening in [
         job("w", "slack-read", true, &[]),
@@ -454,23 +455,48 @@ fn only_the_gate_holder_widens_a_jobs_absent_policy_and_any_client_narrows_it() 
             .unwrap_or_default()
     };
     assert!(listed(&home).is_empty(), "nothing was put");
-    // The gate's holder widens it; job.list says so.
-    put_as_app(&home, &job("w", "slack-read", true, &[READ]));
+    // The gate's holder sets it; job.list says so.
+    put_as_app(&home, &job("w", "slack-read", true, &[READ, SEND]));
     let jobs = listed(&home);
     assert_eq!(jobs[0]["run_when"], "always");
-    assert_eq!(jobs[0]["allowed_tools"], json!([READ]));
-    // From the cli: the same policy again is no widening; adding a tool, or always where
-    // it is not, is.
+    assert_eq!(jobs[0]["allowed_tools"], json!([READ, SEND]));
+    // From the cli, any change to an always job is refused: its prompt, its schedule, a
+    // tool added. The same definition again is no change.
+    let set = job("w", "slack-read", true, &[READ, SEND]);
+    assert_eq!(cli(&set).code(), Some(0));
+    let mut schedule = set.clone();
+    schedule["schedule"] = json!({"every_minutes": 5});
+    let mut account = set.clone();
+    account["run"]["account"] = json!(2);
+    for changed in [
+        job("w", "write-call", true, &[READ, SEND]),
+        schedule,
+        account,
+        job("w", "slack-read", true, &[READ, SEND, UNHINTED]),
+    ] {
+        let refused = cli(&changed);
+        assert_eq!(refused.error_code(), "not_gate", "{changed}: {refused:?}");
+    }
+    assert_eq!(listed(&home)[0]["allowed_tools"], json!([READ, SEND]));
+    // Pausing it is open to the cli; resuming it is the gate holder's.
+    assert_eq!(cli_call("job.pause").code(), Some(0));
+    assert_eq!(cli_call("job.resume").error_code(), "not_gate");
+    assert_eq!(listed(&home)[0]["paused"], true);
+    let resumed = as_who(&home, &["--as-app"], "job.resume", &json!({"job_id": "w"}));
+    assert_eq!(resumed.code(), Some(0), "{resumed:?}");
+    common::eventually("the app is gone", || home.app_clients() == 0);
+    // Narrowing is open to every client: a tool removed, disabled, back to app_present.
     assert_eq!(cli(&job("w", "slack-read", true, &[READ])).code(), Some(0));
-    let more = cli(&job("w", "slack-read", true, &[READ, SEND]));
-    assert_eq!(more.error_code(), "not_gate", "{more:?}");
-    // Narrowing is open to every client: a tool removed, then back to app_present.
-    assert_eq!(cli(&job("w", "slack-read", true, &[])).code(), Some(0));
+    let mut disabled = job("w", "slack-read", true, &[READ]);
+    disabled["enabled"] = json!(false);
+    assert_eq!(cli(&disabled).code(), Some(0));
     assert_eq!(cli(&job("w", "slack-read", false, &[])).code(), Some(0));
-    let again = cli(&job("w", "slack-read", true, &[]));
-    assert_eq!(again.error_code(), "not_gate", "{again:?}");
     let jobs = listed(&home);
     assert!(jobs[0].get("run_when").is_none(), "{jobs:#?}");
+    // Once app_present, it is any client's again, but making it always is not.
+    assert_eq!(cli(&job("w", "write-call", false, &[])).code(), Some(0));
+    let again = cli(&job("w", "write-call", true, &[]));
+    assert_eq!(again.error_code(), "not_gate", "{again:?}");
     // A name that is no connector tool's is refused, from anyone.
     let bad = as_who(
         &home,

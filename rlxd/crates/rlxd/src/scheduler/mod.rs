@@ -399,8 +399,9 @@ impl Scheduler {
     /// it is paused.
     ///
     /// `holds_gate`: whether the caller is an app-role connection holding the gate, which
-    /// alone widens the app-absent policy (#26, [`JobPutParams::widens_absent_policy`]):
-    /// from any other, such a put is `not_gate`, and changes nothing.
+    /// alone adds a tool to a job's `allowed_tools`, or changes a job that is, or becomes,
+    /// `run_when: always` but to narrow it (#26, [`JobPutParams::needs_the_gate`]): from any
+    /// other, such a put is `not_gate`, and changes nothing.
     pub fn put(&self, params: JobPutParams, holds_gate: bool) -> Result<JobRef, ErrorBody> {
         params
             .validate()
@@ -420,15 +421,8 @@ impl Scheduler {
         let id = params.job_id.clone();
         let mut jobs = self.jobs();
         // Checked against the job as it is now, under the jobs' lock.
-        if !holds_gate && params.widens_absent_policy(jobs.get(&id).map(|kept| &kept.def)) {
-            return Err(refusal(
-                codes::NOT_GATE,
-                format!(
-                    "job {id}: only an app-role connection holding the gate lets a job run with \
-                     no app connected (run_when: always) or adds to its allowed_tools; \
-                     narrowing them is open to every client"
-                ),
-            ));
+        if !holds_gate && params.needs_the_gate(jobs.get(&id).map(|kept| &kept.def)) {
+            return Err(not_the_gate(&id));
         }
         let job = match jobs.get(&id) {
             // The same definition again: nothing changes.
@@ -531,13 +525,18 @@ impl Scheduler {
         Ok(job.clone())
     }
 
-    /// `job.pause` and `job.resume`.
-    pub fn pause(&self, job: &JobRef, paused: bool) -> Result<JobRef, ErrorBody> {
+    /// `job.pause` and `job.resume`. A pause narrows any job, so every role may; resuming
+    /// a `run_when: always` job lets it run with no app watching again, which only an
+    /// app-role connection holding the gate (`holds_gate`) does (#26): `not_gate` else.
+    pub fn pause(&self, job: &JobRef, paused: bool, holds_gate: bool) -> Result<JobRef, ErrorBody> {
         let now = self.clock.now();
         let mut jobs = self.jobs();
         let held = jobs
             .get_mut(&job.job_id)
             .ok_or_else(|| unknown_job(&job.job_id))?;
+        if !paused && !holds_gate && held.def.run_when == RunWhen::Always {
+            return Err(not_the_gate(&job.job_id));
+        }
         held.paused = paused;
         self.store(held, now);
         drop(jobs);
@@ -1263,6 +1262,19 @@ fn limited_of(error: &ErrorBody) -> Option<rlxd_proto::ConnectorAccountLimited> 
 
 fn refusal(code: &str, message: String) -> ErrorBody {
     ErrorBody::new(code, message).expect("a scheduler refusal has a code and a message")
+}
+
+/// `not_gate` for a change to job `id` only the gate's holder makes (#26).
+fn not_the_gate(id: &JobId) -> ErrorBody {
+    refusal(
+        codes::NOT_GATE,
+        format!(
+            "job {id}: only an app-role connection holding the gate adds to a job's \
+             allowed_tools, or changes or resumes a job that runs with no app connected \
+             (run_when: always); narrowing it (removing tools, disabling, pausing, deleting, \
+             run_when back to app_present) is open to every client"
+        ),
+    )
 }
 
 fn unknown_job(job_id: &JobId) -> ErrorBody {

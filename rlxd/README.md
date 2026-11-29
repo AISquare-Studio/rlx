@@ -959,12 +959,16 @@ them by `job_id`; rlxd keeps a definition only to fire it, and records what each
   `allowed_tools` names, by their exact names, the tools its run may call then, and only
   those whose read-only hint is `true`: at most 128, each beginning `mcp__`, none twice
   (`invalid_params` otherwise). Each run keeps the policy its fire had, in `run.json`.
-  Widening a job's policy is the gate's holder's alone: a `job.put` that makes a job
-  `always` where it wasn't (a new job too), or adds a tool to its `allowed_tools`, from
-  anything but an app-role connection holding the gate is `not_gate`, and changes
-  nothing. Narrowing it (back to `app_present`, a tool removed), or putting it as it was,
-  is open to every client, as are `job.pause` and `job.delete`. `job.list` shows both
-  fields. No setting turns the policy off: the jobs' fields are the policy.
+  A job that runs with no app watching only ever does what the app set: from anything
+  but an app-role connection holding the gate, `not_gate`, and nothing changes, for a
+  `job.put` that adds a tool to any job's `allowed_tools`, or that changes a job that is,
+  or becomes, `always` in any way (a new one too: its run template, its prompt, account,
+  connectors, mount or space, its schedule, its tools, any field), and for `job.resume`
+  of an `always` job. Narrowing is open to every client: removing tools, disabling it
+  (`enabled: false`), `run_when` back to `app_present`, `job.pause`, `job.delete`, and
+  putting it as it was. `job.run_now` fires the job as the app set it, so it stays open.
+  `job.list` shows both fields. No setting turns the policy off: the jobs' fields are the
+  policy.
 - **Whether.** One function decides each fire, in this order: a paused job's due fire is
   skipped `paused`; with no app gate client connected, `app_absent` (2.3), unless the job
   is `run_when: always`; while the

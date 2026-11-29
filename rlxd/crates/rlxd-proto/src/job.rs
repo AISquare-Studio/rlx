@@ -247,10 +247,11 @@ impl JsonSchema for RunTemplate {
 /// template `run.start` would refuse; `invalid_params` for anything else, an unknown
 /// field, a cron expression it can't read, a time zone it doesn't know, a watch job's
 /// tool that isn't its connector's included, or an `allowed_tools` that isn't distinct
-/// `mcp__` tool names; `not_gate` for a put that widens the app-absent policy (#26) from
-/// anything but an app-role connection holding the gate: `run_when: always` where the job
-/// had none (a new job too), or a tool added to `allowed_tools`. Narrowing it, or leaving
-/// it as it was, is open to every role.
+/// `mcp__` tool names; `not_gate` from anything but an app-role connection holding the
+/// gate for a put that adds a tool to `allowed_tools`, or changes a job that is, or
+/// becomes, `run_when: always` in any way but narrowing it (#26,
+/// [`JobPutParams::needs_the_gate`]): a job that runs with no app watching only ever does
+/// what the app set.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "JobPutParams")]
@@ -416,21 +417,44 @@ impl JobPutParams {
         Ok(())
     }
 
-    /// Whether this definition, replacing `before` (`None`: a new job), widens what rlxd
-    /// lets its runs do with no app connected (#26): `run_when: always` where `before`
-    /// had none, or a tool in `allowed_tools` that `before` didn't name. Only an app-role
-    /// connection holding the gate makes such a put.
-    pub fn widens_absent_policy(&self, before: Option<&Self>) -> bool {
-        let was_always = before.is_some_and(|b| b.run_when == RunWhen::Always);
-        if self.run_when == RunWhen::Always && !was_always {
-            return true;
-        }
+    /// Whether this definition, replacing `before` (`None`: a new job), is a put only an
+    /// app-role connection holding the gate makes (#26): a job that runs with no app
+    /// watching must only ever do what the app set.
+    /// - Any tool added to `allowed_tools`, whatever `run_when` is.
+    /// - Any put of a job that is, or becomes, `run_when: always` (a new one too): its
+    ///   run template, schedule, `allowed_tools` or any other field, but a put that only
+    ///   narrows it: removes tools from `allowed_tools`, or disables it (`enabled: false`),
+    ///   and changes nothing else. The same definition again changes nothing, so it needs
+    ///   no gate either.
+    ///
+    /// Going back to `run_when: app_present` narrows it, as do `job.pause` and
+    /// `job.delete`, so those are open to every role.
+    pub fn needs_the_gate(&self, before: Option<&Self>) -> bool {
         let had: std::collections::BTreeSet<&str> = before
             .map(|b| b.allowed_tools.iter().map(String::as_str).collect())
             .unwrap_or_default();
-        self.allowed_tools
+        if self
+            .allowed_tools
             .iter()
             .any(|tool| !had.contains(tool.as_str()))
+        {
+            return true;
+        }
+        if self.run_when != RunWhen::Always {
+            return false;
+        }
+        let Some(before) = before.filter(|b| b.run_when == RunWhen::Always) else {
+            // A new always job, or one becoming always.
+            return true;
+        };
+        // What's left once the narrowing is taken back (tools removed, disabled) must be
+        // the job as it was.
+        let mut same = self.clone();
+        same.allowed_tools.clone_from(&before.allowed_tools);
+        if before.enabled && !same.enabled {
+            same.enabled = true;
+        }
+        same != *before
     }
 }
 
@@ -834,7 +858,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_wider_absent_policy_widens() {
+    fn only_the_gate_changes_an_always_job_but_any_client_narrows_it() {
         let base = JobPutParams::run(
             JobId::new("t").unwrap(),
             Schedule::Every { every_minutes: 1 },
@@ -847,37 +871,69 @@ mod tests {
             run_when: RunWhen::Always,
             ..base.clone()
         };
-        let always_a = JobPutParams {
-            allowed_tools: tools(&[a]),
+        let always_ab = JobPutParams {
+            allowed_tools: tools(&[a, b]),
             ..always.clone()
         };
         let present_a = JobPutParams {
             allowed_tools: tools(&[a]),
             ..base.clone()
         };
-        // New jobs.
-        assert!(!base.widens_absent_policy(None));
-        assert!(always.widens_absent_policy(None));
-        assert!(present_a.widens_absent_policy(None));
-        // Widening: always where it wasn't, or a tool added (whatever run_when is).
-        assert!(always.widens_absent_policy(Some(&base)));
-        assert!(always_a.widens_absent_policy(Some(&always)));
-        assert!(present_a.widens_absent_policy(Some(&base)));
-        let swapped = JobPutParams {
+        // New jobs: an app_present one with no tools is anyone's.
+        assert!(!base.needs_the_gate(None));
+        assert!(always.needs_the_gate(None));
+        assert!(present_a.needs_the_gate(None));
+        // Becoming always, or a tool added, whatever run_when is.
+        assert!(always.needs_the_gate(Some(&base)));
+        assert!(always_ab.needs_the_gate(Some(&always)));
+        assert!(present_a.needs_the_gate(Some(&base)));
+        // Any other change to an always job: its template, schedule, loud, catch_up.
+        let mut prompt = Data::new();
+        prompt.insert("prompt".to_owned(), json!("something else"));
+        for changed in [
+            JobPutParams {
+                run: Some(RunTemplate(prompt)),
+                ..always_ab.clone()
+            },
+            JobPutParams {
+                schedule: Schedule::Every { every_minutes: 2 },
+                ..always_ab.clone()
+            },
+            JobPutParams {
+                loud: true,
+                ..always_ab.clone()
+            },
+            JobPutParams {
+                catch_up: CatchUp::Once,
+                ..always_ab.clone()
+            },
+        ] {
+            assert!(changed.needs_the_gate(Some(&always_ab)), "{changed:?}");
+        }
+        // Narrowing alone: tools removed, disabled, back to app_present; or no change.
+        let fewer = JobPutParams {
             allowed_tools: tools(&[b]),
-            ..always_a.clone()
+            ..always_ab.clone()
         };
-        assert!(swapped.widens_absent_policy(Some(&always_a)));
-        // The same, or narrower: back to app_present, a tool removed.
-        assert!(!always_a.widens_absent_policy(Some(&always_a)));
-        assert!(!base.widens_absent_policy(Some(&always_a)));
-        assert!(!always.widens_absent_policy(Some(&always_a)));
-        assert!(!present_a.widens_absent_policy(Some(&always_a)));
-        let both = JobPutParams {
-            allowed_tools: tools(&[b, a]),
-            ..always.clone()
+        let disabled = JobPutParams {
+            enabled: false,
+            ..always_ab.clone()
         };
-        assert!(!always_a.widens_absent_policy(Some(&both)));
+        let back = JobPutParams {
+            run_when: RunWhen::AppPresent,
+            run: Some(RunTemplate(Data::new())),
+            ..always_ab.clone()
+        };
+        for narrower in [&always_ab, &fewer, &disabled, &back] {
+            assert!(!narrower.needs_the_gate(Some(&always_ab)), "{narrower:?}");
+        }
+        // Narrowing and a change at once is a change; enabling again is not narrowing.
+        let fewer_and_slower = JobPutParams {
+            schedule: Schedule::Every { every_minutes: 9 },
+            ..fewer.clone()
+        };
+        assert!(fewer_and_slower.needs_the_gate(Some(&always_ab)));
+        assert!(always_ab.needs_the_gate(Some(&disabled)));
     }
 
     #[test]

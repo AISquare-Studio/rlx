@@ -1084,7 +1084,8 @@ impl Daemon {
             methods::JOB_PAUSE | methods::JOB_RESUME => {
                 let job = params_of::<JobRef>(method, params)?;
                 let paused = method == methods::JOB_PAUSE;
-                printed(&off_worker(|| scheduler.pause(&job, paused))?)
+                let holds_gate = holds_gate(session);
+                printed(&off_worker(|| scheduler.pause(&job, paused, holds_gate))?)
             }
             methods::JOB_RUN_NOW => {
                 let job = params_of::<JobRef>(method, params)?;
