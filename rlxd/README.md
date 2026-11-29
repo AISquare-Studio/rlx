@@ -385,13 +385,17 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   the console sends the program too, and turns Ctrl-C back on for the program first: a
   detached rlxd's process group ignores it, and every process would inherit that.
   `pty.list`'s `pid` there is the shim's.
-- **Who may do what:** `cli` and `tui` every method; `remote` the reads and
-  `pty.write`; `app` the reads only. Any other call gets `role_not_allowed`.
+- **Who may do what:** `cli` and `tui` every method; `app` and `remote` the reads
+  only: `pty.list`, `pty.screen` and `pty.subscribe` with `read_only: true`. Any other
+  call gets `role_not_allowed`.
+- **`remote` writes no PTY** (hub #4436), an agent's or any other: `pty.write` gets
+  `role_not_allowed`. If the phone ever needs to message an agent, that will be a
+  dedicated, gated verb, never raw PTY writes.
 - **A connector sign-in's PTY** (`connectors.login`'s, whose screen holds the sign-in
   URL) is `app`, `cli` and `tui`'s alone (hub #4416). `pty.list` leaves it out for
-  `remote`, and `pty.screen`, `pty.subscribe`, `pty.write`, `pty.resize` and `pty.kill`
-  on it from `remote` get `role_not_allowed`. Its output reaches only those roles' event
-  streams.
+  `remote`, and `pty.screen` and `pty.subscribe` on it from `remote` get
+  `role_not_allowed`, as every other pty call from `remote` does anyway. Its output
+  reaches only those roles' event streams.
 - **Limits:** 64 PTYs a home, the exited ones included; 50,000 lines of history each;
   128 KiB a write, so the longest one fits a frame however it is escaped. A longer write
   gets `write_too_large`, and a frame over 1 MiB `frame_too_large`; the connection stays

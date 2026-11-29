@@ -20,9 +20,10 @@
 //! was not given. A process that ended keeps its last screen and its exit status until
 //! `pty.kill`, as tmux's `remain-on-exit on` keeps a pane.
 //!
-//! **Who may do what.** `cli` and `tui` connections may use every method. An `app`
-//! connection may only list, read the screen and subscribe with `read_only: true`, and a
-//! `remote` one may also write. Any other call gets `role_not_allowed`. A connection
+//! **Who may do what.** `cli` and `tui` connections may use every method. An `app` or
+//! `remote` connection may only list, read the screen and subscribe with
+//! `read_only: true`: `remote` writes no PTY (hub #4436). Any other call gets
+//! `role_not_allowed`. A connection
 //! subscribed to a PTY read-only may not write to it (`read_only`).
 
 use std::collections::BTreeMap;

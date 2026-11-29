@@ -2431,9 +2431,10 @@ fn sees_sign_in(role: Role) -> bool {
 }
 
 /// Whether a connection of `role` may call the PTY `method` (1.4): `cli` and `tui`, the
-/// fleet and the user, every one; `remote` the reads and `pty.write`, as the phone answers
-/// prompts; `app` the reads only, its panes being read-only. On a connector sign-in's PTY,
-/// `remote` none (`Daemon::sign_in_pty`), and `pty.list` leaves that PTY out for it.
+/// fleet and the user, every one; `app` and `remote` the reads only. `remote` writes no
+/// PTY (hub #4436): a phone that ever messages an agent will do it through a dedicated
+/// gated verb, never raw PTY writes. On a connector sign-in's PTY, `remote` none
+/// (`Daemon::sign_in_pty`), and `pty.list` leaves that PTY out for it.
 fn pty_allowed(role: Role, method: &str) -> bool {
     let read = matches!(
         method,
@@ -2441,8 +2442,7 @@ fn pty_allowed(role: Role, method: &str) -> bool {
     );
     match role {
         Role::Cli | Role::Tui => true,
-        Role::Remote => read || method == methods::PTY_WRITE,
-        Role::App => read,
+        Role::App | Role::Remote => read,
         _ => false,
     }
 }
@@ -2451,8 +2451,8 @@ fn role_not_allowed(role: Role, method: &str) -> ErrorBody {
     role_refused(
         role,
         method,
-        "cli and tui may use every pty method; remote may list, read, subscribe read-only \
-         and write; app may list, read and subscribe read-only.",
+        "cli and tui may use every pty method; app and remote may list, read and \
+         subscribe read-only.",
     )
 }
 
