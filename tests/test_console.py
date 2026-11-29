@@ -111,3 +111,47 @@ def test_a_hooks_pipes_speak_utf8_on_every_platform(monkeypatch: pytest.MonkeyPa
 
     assert [s.encoding.lower() for s in (stdin, stdout, stderr)] == ["utf-8"] * 3
     assert stdin.read() == SYMBOLS
+
+
+def _gone(how: str) -> io.TextIOWrapper | None:
+    """A standard stream that cannot be written: none at all (``pythonw``, or a parent that
+    closed the descriptor), closed, or detached from its buffer."""
+    if how == "none":
+        return None
+    stream = _cp1252_stream()
+    if how == "closed":
+        stream.close()
+    else:
+        stream.detach()
+    return stream
+
+
+@pytest.mark.parametrize("how", ["none", "closed", "detached"])
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_a_missing_or_closed_stream_is_left_alone_and_nothing_raises(
+    monkeypatch: pytest.MonkeyPatch, how: str, platform: str
+) -> None:
+    """The manager on #679 (#4605): the entry point now touches every stream before anything
+    else runs, so a stream that is None or closed must not be what fails. On every platform,
+    and through ``cli.app.main`` itself: it goes on to the broker as before."""
+    from aisquare.cli import app as cli_app
+    from aisquare.services import store_broker
+
+    pipes = SimpleNamespace(
+        platform=platform, stdin=_gone(how), stdout=_gone(how), stderr=_gone(how)
+    )
+    monkeypatch.setattr(console, "sys", pipes)
+    asked: list[object] = []
+
+    def forward(argv: object) -> int:
+        asked.append(argv)
+        return 0
+
+    monkeypatch.setattr(store_broker, "forward", forward)
+
+    console.ensure_utf8_output()
+    console.speak_utf8_to_the_agent()
+    with pytest.raises(SystemExit) as ended:
+        cli_app.main()
+
+    assert ended.value.code == 0 and len(asked) == 1, "main went on to the broker"
