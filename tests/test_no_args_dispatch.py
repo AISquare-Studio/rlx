@@ -244,7 +244,10 @@ def test_the_fleet_group_with_no_verb_prints_its_usage(runner: CliRunner) -> Non
 
 def _bare_binary(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """The real entry point with real stdio: stdin from /dev/null, stdout a pipe,
-    ``TERM`` a real terminal so the pipe (or ``--json``) ALONE is what decides."""
+    ``TERM`` a real terminal so the pipe (or ``--json``) ALONE is what decides. Read as
+    UTF-8, as asq reads its own children (``core.selfcli``): rlx writes UTF-8 to a pipe on
+    Windows too since #74, where the locale's code page could not carry the usage panel's
+    box (``┐`` is E2 94 90, and 0x90 is no cp1252 character)."""
     env = os.environ.copy()
     env[HOME_ENV_VAR] = str(tmp_path / "home")
     env["TERM"] = "xterm-256color"
@@ -254,6 +257,7 @@ def _bare_binary(tmp_path: Path, *args: str) -> subprocess.CompletedProcess[str]
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         env=env,
         cwd=tmp_path,
         timeout=60,
