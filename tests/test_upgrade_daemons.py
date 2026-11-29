@@ -262,7 +262,9 @@ def test_windows_refuses_a_running_daemon_unless_it_is_restarted() -> None:
     # --restart-daemons can't help there, as rlx can't replace its own files (#681).
     assert "--restart-daemons" not in refused.message, refused.message
     assert "`rlxd stop`" in refused.message and "quit rlx" in refused.message
-    assert refused.message.endswith(f"then run: {command}"), refused.message
+    assert refused.message.endswith(f"then run this after rlx and its daemons exit: {command}"), (
+        refused.message
+    )
     assert upgrade_daemons.refusal(found, Options(restart_daemons=True), windows=True) is None
     # macOS and Linux only warn: mixed releases until the daemons restart.
     assert upgrade_daemons.refusal(found, Options(), windows=False) is None
@@ -636,21 +638,35 @@ def test_on_windows_a_running_daemon_refuses_a_plain_upgrade(
 ) -> None:
     """4.2's Windows Accept line. rlx can't replace itself there (its route refuses), so the
     refusal names the daemons too, with the command to run by hand, and never advises
-    --restart-daemons, which could not help (review M6)."""
+    --restart-daemons, which could not help (review M6). Every Windows path says the same:
+    the install's own command (uv tool install --force), run after rlx and its daemons exit.
+    Once #568 makes install.ps1 a native installer, they name its one-liner instead."""
     fake.start()
     _on_windows(tool, monkeypatch)
+
+    def says_what_works(message: str) -> None:
+        assert "uv tool install --force" in message, message
+        assert "after rlx and its daemons exit" in message, message
+        assert "--restart-daemons" not in message, message
+
     result = CliRunner().invoke(app, ["upgrade", "--yes", "--json-lines"])
     assert result.exit_code == 1, result.output
-    last = json.loads(result.stdout.splitlines()[-1])
+    last = _lines(result)[-1]
     assert last["type"] == "upgrade.error" and last["data"]["code"] == "daemon_running"
-    assert "uv tool install" in last["data"]["message"]
-    assert "--restart-daemons" not in last["data"]["message"]
+    says_what_works(last["data"]["message"])
     restarted = CliRunner().invoke(app, ["upgrade", "--yes", "--restart-daemons", "--json-lines"])
-    last = json.loads(restarted.stdout.splitlines()[-1])
+    last = _lines(restarted)[-1]
     assert last["data"]["code"] == "upgrade_unsupported_route"
+    says_what_works(last["data"]["message"])
     plain = CliRunner().invoke(app, ["--json", "upgrade", "--yes"])
     assert plain.exit_code == 1
-    assert json.loads(plain.stdout)["error"] == "daemon_running"
+    refused = json.loads(plain.stdout)
+    assert refused["error"] == "daemon_running"
+    assert refused["hint"].startswith("uv tool install --force"), refused
+    # The plain CLI's message, which `fail` gives a person on stderr.
+    told = CliRunner().invoke(app, ["upgrade", "--yes"])
+    assert told.exit_code == 1, told.output
+    says_what_works(told.stderr)
 
 
 def test_json_lines_refusing_with_no_detail_prints_none(tool: Path) -> None:

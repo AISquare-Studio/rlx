@@ -1303,9 +1303,14 @@ def _windows_blocker(route: InstallRoute, verb: str) -> str | None:
     """Why Windows rules out a self-``verb`` (``replace``, ``remove``), or ``None``."""
     if route.facts.platform != "win32":
         return None
+    # needs 0.10.2: #568. Said beside the route's own command (uv tool install --force for a
+    # uv tool), which works on this build. Once #568 makes install.ps1 a native installer
+    # (3.4 D), a self-upgrade's refusal names its one-liner, `irm
+    # https://aisquare.studio/rlx/install.ps1 | iex`, instead: until then install.ps1 hands
+    # off to WSL2, where it would install a second rlx and leave this one as it is.
     return (
         f"Windows locks the files of a running program, so rlx cannot {verb} itself "
-        "— run it after rlx exits"
+        "— run it after rlx and its daemons exit"
     )
 
 

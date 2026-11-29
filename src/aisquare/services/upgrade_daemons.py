@@ -587,7 +587,16 @@ def _daemons_hold_rlx(held: Sequence[str], command: str | None) -> Refused:
     """4.2's ``daemon_running`` on Windows: what works there, which is the command run by
     hand once rlx and its daemons have exited. Never ``--restart-daemons``: rlx can't
     replace its own files there either (``install_route.not_automated``), so it can't help."""
-    then = f", then run: {command}" if command else ", then reinstall it"
+    # needs 0.10.2: #568. The command is the install's own (uv tool install --force for a
+    # uv tool), which works on this build. Once #568 makes install.ps1 a native installer
+    # (3.4 D), this names its one-liner, `irm https://aisquare.studio/rlx/install.ps1 |
+    # iex`, instead: until then install.ps1 hands off to WSL2, where it would install a
+    # second rlx and leave this one as it is.
+    then = (
+        f", then run this after rlx and its daemons exit: {command}"
+        if command
+        else ", then reinstall it after rlx and its daemons exit"
+    )
     return Refused(
         "daemon_running",
         "rlx can't upgrade itself on Windows, and rlx daemons are running, whose files "
