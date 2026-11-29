@@ -2902,10 +2902,10 @@ def test_a_tell_to_a_label_no_row_holds_is_404_and_makes_no_lock(
 ) -> None:
     response = phone.post("agent/tell", agent="ghost-7", text="hi")
     assert response.status_code == 404
-    listing = f"rlx fleet ls --project {project.codename or project.id} --all"
     assert response.json() == {
         "error": "no_such_agent",
-        "message": f"no agent 'ghost-7' in api — `{listing}` shows every row",
+        "message": "no agent 'ghost-7' in api — it has ended, or never ran there; the "
+        "project's Fleet tab lists the agents it has now",
     }
     assert fleet.calls == []
     assert (project.id, "ghost-7") not in remote_server._agent_locks

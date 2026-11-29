@@ -35,6 +35,19 @@ app = typer.Typer(
 )
 
 
+@app.callback()
+def _speak_utf8() -> None:
+    """Internal hook handlers for agent integrations.
+
+    Runs before EVERY subcommand, so none prints before its pipes speak the agent's
+    UTF-8 (``console.speak_utf8_to_the_agent``): on native Windows they open in the
+    ANSI code page, and the session-start context's ``✓`` raised, failing the hook open
+    with no rlx context at all (#74). A subcommand added later is covered unasked."""
+    from aisquare.core.console import speak_utf8_to_the_agent
+
+    speak_utf8_to_the_agent()
+
+
 #: What each boundary actually costs when it fails open. Named per hook rather
 #: than shared, because four of the six do not inject context at all and a
 #: line claiming they did would be a wrong sentence printed on every turn — the

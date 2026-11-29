@@ -21,6 +21,7 @@ from textual.widgets import Button, DataTable, Input, OptionList
 from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
 from aisquare.cli.ui.board import (
+    BOARD_KEYS,
     GROUP_ROW,
     TASK_COLUMNS,
     BoardPanel,
@@ -520,6 +521,29 @@ def test_a_click_on_the_heading_under_the_cursor_folds_it_once(board: dict[str, 
     assert folded, "one click, one fold"
 
 
+def test_the_help_says_what_a_click_on_a_task_does_and_a_click_does_it(
+    board: dict[str, Any],
+) -> None:
+    """Finding 17 of the 0.10.2 gate (#4295): the help said a click on a task shows "its full
+    content below", and the detail's title "click a task or feed line", while a click on a
+    task opens its reader (B2). Both say what a click does now, and a click does it."""
+
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> tuple[str, str]:
+        table = panel.query_one("#tasks", DataTable)
+        row = table.get_row_index("tsk_0002")
+        table.move_cursor(row=0, column=0)  # the cursor elsewhere: the click picks the task
+        await settle_page(app)
+        await pilot.click("#tasks", offset=(2, 2 + row))  # under the border and the header
+        await settle_page(app)
+        return panel.reader_text, str(panel.query_one("#detailwrap").border_title)
+
+    reader, detail_title = drive((140, 40), go)
+    assert reader.startswith("fix the login race\n#2 · blocked"), "a click opens its reader"
+    said = dict(BOARD_KEYS)["click"]
+    assert said == "a task: its reader · a stream line: in full below", said
+    assert detail_title == "detail — click a stream line", "a task's click is the reader's"
+
+
 @SIZES
 def test_the_new_lines_marker_counts_only_what_the_filter_shows(
     board: dict[str, Any], size: tuple[int, int]
@@ -592,6 +616,44 @@ def test_lines_that_come_in_while_the_stream_is_out_of_sight_are_shown_or_counte
         assert not at_end and unseen == 5 and marker.startswith("↓ 5 new since ")
     else:
         assert at_end and unseen == 0 and not marker, "it caught up as it showed"
+
+
+@SIZES
+def test_the_new_count_waits_while_the_stream_is_out_of_sight_and_counts_as_it_shows(
+    board: dict[str, Any], size: tuple[int, int]
+) -> None:
+    """The tester's #4510 (nits b, c) on F10's cap: it reads the feed's sizes, and out of sight
+    they are the last laid out, not what it will show. So the count waits while Work has the
+    column or the reader covers it, through a resize meanwhile too, and counts as the Stream
+    shows again: the lines below the view, not every line that came."""
+    board["events"] = [_event(1, CODER.id, "note", "line 1")]
+
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> dict[str, Any]:
+        await _stream_in_view(pilot, app, panel)
+        panel.action_toggle_autoscroll()  # off: the view stays where it is
+        await settle_page(app)
+        feed = panel.query_one("#feed", OptionList)
+        seen: dict[str, Any] = {"fit": feed.max_scroll_y == 0}
+        await _hide_stream(pilot, app, panel)
+        board["events"] = [_event(seq, CODER.id, "note", f"line {seq}") for seq in range(2, 61)]
+        panel.refresh_data()
+        await settle_page(app)
+        await pilot.resize_terminal(size[0], size[1] - 1)  # its recount waits too
+        await settle_page(app)
+        seen["out of sight"] = panel.unseen
+        await _show_stream(pilot, app, panel)
+        rows = feed.scrollable_content_region.height
+        seen["shown"] = (feed.scroll_y, feed.option_count, rows, panel.unseen)
+        seen["marker"] = str(feed.border_subtitle or "")
+        return seen
+
+    seen = drive(size, go)
+    top, lines, rows, unseen = seen["shown"]
+    assert seen["fit"], "the premise: a feed that fit"
+    assert seen["out of sight"] == 59, "out of sight: every line that came, uncounted yet"
+    assert top == 0 and lines == 60 and 1 < rows < 59, seen
+    assert unseen == lines - rows, f"shown: the lines below the view ({rows} rows in view)"
+    assert seen["marker"].startswith(f"↓ {lines - rows} new since "), seen["marker"]
 
 
 @pytest.mark.parametrize("how", ["after-a-resize", "after-a-restart"])
