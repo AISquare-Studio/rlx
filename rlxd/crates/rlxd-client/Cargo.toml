@@ -25,5 +25,13 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
+# The app contract's socket rows (tests/contract.rs, handoff 0.10.3, 7.1) share rlxd's
+# test harness (crates/rlxd/tests/common), which reads rlxd's registry and validates
+# against the v1 schemas: rlxd, with the features its own tests turn on, and the JSON
+# Schema validator rlxd's tests use (MIT; dev-dependencies ship in nothing).
+[dev-dependencies]
+jsonschema = { version = "0.63", default-features = false }
+rlxd = { path = "../rlxd", features = ["debug-methods", "gate-dev-mode", "fake-claude"] }
+
 [lints]
 workspace = true

@@ -166,3 +166,26 @@ impl<'de> Deserialize<'de> for SubscribeParams {
         Ok(params)
     }
 }
+
+/// The reply that ends a stream, `events.subscribe`'s and `pty.subscribe`'s: `{seq}`, the
+/// last seq the stream covered, whatever its topics. Keep it as the `since` to resume
+/// from. Without `follow` it comes once the replay is done; with it, when rlxd stops (or,
+/// for a PTY's stream, once the PTY is gone).
+///
+/// ```json
+/// {"seq": 42}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(title = "SubscribeData")]
+#[non_exhaustive]
+pub struct SubscribeData {
+    /// The last seq the stream covered: resume after it.
+    pub seq: u64,
+}
+
+impl SubscribeData {
+    /// A stream that covered the events up to `seq`.
+    pub fn new(seq: u64) -> Self {
+        Self { seq }
+    }
+}

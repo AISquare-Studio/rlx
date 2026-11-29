@@ -40,9 +40,11 @@ bound both validators agree on.
 | `event.json` | One event: `{schema_version, seq, time, topic, type, data}`. `topic` is snake_case. `type` is `<topic>.<event>`, the event one or more snake_case names joined by `.` (`run.text`, `connector.login.open_url`). On the `run` topic, `data` also carries `run_id`, `run_seq`, `kind`, `attempt` and `job_id?` (7.5) |
 | `event-list.json` | A JSON array of events, as `jq -s .` makes of `rlxd events`' lines |
 | `events-subscribe.json` | `events.subscribe`'s params: `{topics?, since?, follow?}`. `topics` is a non-empty list, absent for every topic; `since` replays the events after that seq first; `follow` (default `true`) goes on with live events |
+| `subscribe-reply.json` | The reply that ends a stream, `events.subscribe`'s and `pty.subscribe`'s: `{seq}`, the last seq the stream covered, whatever its topics, to resume from |
 | `request.json` | One socket request frame: `{id, method, params?}`. `id` is at most 2^53 - 1 |
 | `hello.json` | `hello`'s params: `{token, protocol_version, client, client_version, role, gate_credential?, capabilities, env?}`, where `role` is `app`, `tui`, `remote` or `cli` |
 | `hello-reply.json` | `hello`'s reply data: `{protocol_version, protocol_versions, rlxd_version, capabilities}` |
+| `gate-pair-reply.json` | `gate.pair`'s reply data (5.1): `{gate_credential, device, route}`, the credential just minted for `device`, shown this once; `route` is `local` over the socket |
 | `here-reply.json` | `rlxd here`'s data, the probe rlx.app runs over SSH: `{installed: true, running, started, supported, version?, protocol_versions, pid?, socket, home, platform, auth{token_file, token?}, rlxd{version, path, protocol_versions}, rlx{installed, version?, path?}}` |
 | `status-reply.json` | `status`'s reply data (7.4): `{version, pid, platform, protocol_version, capabilities, seq, clients, gate, brain, claude, runs, jobs, paths, pipe_acl?}`. `clients` counts open connections by `hello` role, and `pipe_acl` is Windows' |
 | `settings-get.json` | `settings.get`'s params: `{key}`. A key is a known one (`theme`, `layout`, `agent_sign_off`, `send_safety_mode`) or dotted snake_case names, such as `rlxapp.sidebar` |
@@ -116,8 +118,8 @@ Only rlxapp may be the tool-call gate. The shared token lets a client in, but it
 make the connection the gate.
 
 - **The credential.** A `hello {role: "app"}` also carries `gate_credential`. `gate.pair`
-  mints it once, for a peer that passes rlxd's identity check. Other roles have none to
-  send.
+  mints it once, for a peer that passes rlxd's identity check, and replies with it
+  (`gate-pair-reply.json`). Other roles have none to send.
 - **The identity check.** Where the OS allows it, rlxd also checks the peer's identity.
   Gate dev mode is for unsigned dev and CI builds and is never the default. It relaxes
   only this check, so the credential is still required.

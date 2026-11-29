@@ -7,9 +7,12 @@
 //! - [`Request`] (7.2): one newline-delimited request frame on the socket;
 //! - [`HelloParams`] and [`HelloData`] (7.2, 5.1): the protocol handshake, the first
 //!   frame on a connection and its reply;
+//! - [`GatePairData`] (5.1): `gate.pair`'s reply, the gate credential minted for one
+//!   device, and how it paired ([`GateRoute`]);
 //! - [`Event`] (7.3): one event on the event stream; `event-list.json` is an array of
 //!   them;
-//! - [`SubscribeParams`] (7.3): `events.subscribe`'s params, which open the stream;
+//! - [`SubscribeParams`] (7.3): `events.subscribe`'s params, which open the stream, and
+//!   [`SubscribeData`], the `{seq}` reply that ends it (and a `pty.subscribe`'s);
 //! - the settings API (the multi-device brief, §4): [`SettingsGetParams`],
 //!   [`SettingsSetParams`], [`SettingsDeleteParams`], [`SettingsListParams`],
 //!   [`Setting`], [`SettingsList`] and [`SettingsChanged`], app settings every device
@@ -200,6 +203,7 @@ mod daemon;
 mod env;
 mod envelope;
 mod event;
+mod gate;
 mod hello;
 mod here;
 mod hook;
@@ -229,6 +233,7 @@ pub use daemon::{DaemonRecord, kinds as daemon_kinds};
 pub use env::{EnvChange, EnvRefusal, EnvValues, MAX_VALUE as ENV_MAX_VALUE, keys as env_keys};
 pub use envelope::{Data, Detail, Envelope, ErrorBody, Outcome, codes};
 pub use event::{Event, RunScope, topics, types as event_types};
+pub use gate::{GatePairData, GateRoute};
 pub use hello::{HelloData, HelloParams, Role};
 pub use here::{Auth, HereData, InstalledRlx, InstalledRlxd};
 pub use hook::{
@@ -277,7 +282,7 @@ pub use space::{
     SpaceParams, check_name as check_space_name,
 };
 pub use status::{Brain, Claude, Clients, Jobs, Paths, Runs, StatusData};
-pub use subscribe::SubscribeParams;
+pub use subscribe::{SubscribeData, SubscribeParams};
 
 /// The protocol version this crate speaks: `hello`'s `protocol_version`.
 pub const PROTOCOL_VERSION: u32 = 1;
