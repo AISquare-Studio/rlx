@@ -1373,7 +1373,8 @@ impl Runner {
     ///   is on the way: `<home>/spaces`, the space itself, a config directory, its
     ///   `projects`, the space's project folder there, or (for a run whose session files
     ///   go) its `file-history`, `tasks`, `session-env` or `debug`.
-    /// - A link inside the space goes as a link, never followed, and is named in `links`.
+    /// - A link inside the space goes as a link, never followed, and is named in `links`;
+    ///   so does one at or inside a run's session folder or file in its config directory.
     /// - A run's session file is `projects/<encoded space dir>/<run_id>.jsonl` (2.5's
     ///   alone), the space dir encoded as Claude Code does ([`project_folder`]), for its
     ///   resolved path and the path as given, under the one home that run recorded
@@ -1660,7 +1661,7 @@ impl Runner {
                         if runs.contains(&i)
                             && let Some(project) = held.last()
                         {
-                            remove_entry(project, &session, &mut removed, &mut failed);
+                            remove_entry(project, &session, &mut removed, &mut links, &mut failed);
                         }
                     }
                 }
@@ -1673,7 +1674,7 @@ impl Runner {
                     }
                     let entry = kind.entry(&session);
                     if plain_name(&entry) {
-                        remove_entry(folder, &entry, &mut removed, &mut failed);
+                        remove_entry(folder, &entry, &mut removed, &mut links, &mut failed);
                     }
                 }
             }
@@ -3235,19 +3236,23 @@ struct Erased {
 
 /// Removes `name` in the held `folder`, whatever it is, following no link: a folder with
 /// all it holds, a file, or a link as a link. Nothing there is nothing to do. What it
-/// removed, or why it could not, is added.
+/// removed, each link it removed as a link (`name` itself, or one inside it), or why it
+/// could not, is added.
 fn remove_entry(
     folder: &remove::Dir,
     name: &OsStr,
     removed: &mut Vec<String>,
+    links: &mut Vec<String>,
     failed: &mut Vec<Value>,
 ) {
     let path = folder.path().join(name);
     match folder.child(name) {
         Ok(remove::Opened::Missing) => {}
         Ok(_) => {
-            let mut inside = Vec::new();
-            match folder.remove_tree(name, &mut inside) {
+            let mut found = Vec::new();
+            let removal = folder.remove_tree(name, &mut found);
+            links.extend(found.iter().map(|link| link.display().to_string()));
+            match removal {
                 Ok(()) => removed.push(path.display().to_string()),
                 Err(e) => failed.push(
                     json!({"path": e.path.display().to_string(), "error": e.error.to_string()}),

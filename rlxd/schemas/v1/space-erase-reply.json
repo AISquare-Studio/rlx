@@ -9,7 +9,7 @@
       "$ref": "#/$defs/EraseExtra"
     },
     "links": {
-      "description": "Every link that was inside the space, removed as a link: what it named is left as\nit was. Named under the space's resolved path, as `removed` names the space.",
+      "description": "Every link removed as a link, what it named left as it was: each inside the space,\nnamed under the space's resolved path, as `removed` names the space; and each at or\ninside a run's session folder or file in its config directory (such as\n`file-history/<run_id>`), named under that directory as `removed` names it.",
       "type": "array",
       "items": {
         "type": "string"

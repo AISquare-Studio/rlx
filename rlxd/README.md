@@ -567,7 +567,8 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   removes what Claude Code keeps for that one session, keyed on its session id, the
   run's `run_id`: `projects/<encoded space dir>/<run_id>/` (subagent transcripts, tool
   results), `file-history/<run_id>/`, `tasks/<run_id>/`, `session-env/<run_id>/` and
-  `debug/<run_id>.txt`. Never a whole folder, never another session's entries. It does so
+  `debug/<run_id>.txt`. Never a whole folder, never another session's entries; a link at
+  or inside one goes as a link, its target left, and is named in `links`. It does so
   only for a run whose every attempt ran on a Claude Code version rlxd has read the code
   of (`crates/rlxd/src/runner/erase_layouts.rs`: every release from 2.1.318 to 2.1.332,
   each with its package's SHA-256, found by `tests/probes/erase_evidence.py`). Each

@@ -26,18 +26,31 @@
 //! `C` is the config directory: `rt()`, `CLAUDE_CONFIG_DIR` else `~/.claude`. `sid` is
 //! the session id: `B()`.
 //!
-//! | Path | Where the code writes it (2.1.332) |
+//! | Path | Where the code writes it (2.1.332, quoted exactly) |
 //! |---|---|
-//! | `C/file-history/<sid>/<backup>` | `$D(e,n){…return FD(rt(),"file-history",n\|\|B(),e)}`, chunk-bqhgd24a.js: an edited file's backup, for the session's rewind |
-//! | `C/tasks/<listId>/<taskId>.json` | `x0(e){return ce(rt(),"tasks",ej(e))}`, chunk-j4k181gr.js. The list id is `ck()`: `CLAUDE_CODE_TASK_LIST_ID`, else a team's name (`Pf()`), else the session's list id, else its leader team's, else `MKt(B())`: an own task list id, else the session id. The to-do list lives here; `todos/` is no longer written |
-//! | `C/debug/<sid>.txt` | `defaultLogPath(e=this.deps.sessionId()){return J(this.deps.configHomeDir(),"debug",`${e}.txt`)}`, chunk-625sh1p3.js, unless `CLAUDE_CODE_DEBUG_LOGS_DIR` moves it |
-//! | `C/session-env/<sid>/` | `tyo(a=B()){let e=g(rt(),"session-env",a);…}`, chunk-ky56btmg.js: the session's environment scripts, which may hold environment values |
-//! | `C/projects/<folder>/<sid>/subagents/agent-<id>.jsonl` | `Q6t(){return s(zie(),B(),"subagents")}`, chunk-xmfn040z.js, `zie()` the project folder |
-//! | `C/projects/<folder>/<sid>/tool-results/` | `H0s(e,r,a){…return f(o,e,dne)}`, `dne="tool-results"`, chunk-vhw4w89d.js |
+//! | `C/file-history/<sid>/<backup>` | `function $D(e,n){Z2n(e,n);let o=rt();return FD(o,"file-history",n\|\|B(),e)}`, chunk-bqhgd24a.js: an edited file's backup, for the session's rewind |
+//! | `C/tasks/<listId>/<taskId>.json` | `function x0(e){return ce(rt(),"tasks",ej(e))}`, chunk-j4k181gr.js, the list id being `ck()`, below. The to-do list lives here; `todos/` is no longer written |
+//! | `C/debug/<sid>.txt` | `` defaultLogPath(e=this.deps.sessionId()){return J(this.deps.configHomeDir(),"debug",`${e}.txt`)} ``, chunk-625sh1p3.js, unless `CLAUDE_CODE_DEBUG_LOGS_DIR` moves it |
+//! | `C/session-env/<sid>/` | `async function tyo(a=B()){let e=g(rt(),"session-env",a);return await se().mkdir(e),e}`, chunk-ky56btmg.js: the session's environment scripts, which may hold environment values |
+//! | `C/projects/<folder>/<sid>/subagents/agent-<id>.jsonl` | `function Q6t(){return s(zie(),B(),"subagents")}`, chunk-xmfn040z.js, `zie()` the project folder |
+//! | `C/projects/<folder>/<sid>/tool-results/` | `function H0s(e,r,a){let o=r!==null&&P9t(r,Co)!==void 0?r:U6e()??lR(a());return f(o,e,dne)}` with `var dne="tool-results"`, chunk-vhw4w89d.js: `o` the project folder, `e` the session id |
+//!
+//! The task list's id, `ck()` (chunk-j4k181gr.js), quoted exactly:
+//!
+//! ```text
+//! function ck(){if(s.CLAUDE_CODE_TASK_LIST_ID)return s.CLAUDE_CODE_TASK_LIST_ID;let{sessionListId:e,leaderTeamName:n}=Br().taskList,o=GB();if(o)return e??o.teamName;return Pf()||e||n||MKt(B())}
+//! ```
+//!
+//! That is `CLAUDE_CODE_TASK_LIST_ID`, else a team's name (`Pf()`), else the session's
+//! list id, else its leader team's, else `MKt(B())`: an own task list id
+//! (`ure()?.ownTaskListId`), else the session id.
 //!
 //! Every published version from 2.1.318 to 2.1.332, the latest when this was read, was read
 //! (`rlxd/tests/probes/erase_evidence.py`, which records each package's SHA-256 in [`ROWS`]),
-//! and each holds every function above, in these chunks (`chunk-<name>.js`):
+//! and each holds every function above, in these chunks (`chunk-<name>.js`). There is no
+//! 2.1.320: npm has no such version of either package (`npm view` answers 404), and none is
+//! in the registry's publish times, which go from 2.1.319 (2026-11-06) to 2.1.321
+//! (2026-11-09). A version that is not here, 2.1.320 included, is never guessed at.
 //!
 //! | Version | `file-history` | `tasks`, list id | `debug` | `session-env` | `subagents` | `tool-results` | own purge |
 //! |---|---|---|---|---|---|---|---|

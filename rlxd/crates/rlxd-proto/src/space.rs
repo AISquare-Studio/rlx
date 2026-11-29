@@ -177,8 +177,10 @@ pub struct SpaceEraseData {
     /// The paths removed: the space's folder, its runs' session files, and rlxd's records
     /// of its runs.
     pub removed: Vec<String>,
-    /// Every link that was inside the space, removed as a link: what it named is left as
-    /// it was. Named under the space's resolved path, as `removed` names the space.
+    /// Every link removed as a link, what it named left as it was: each inside the space,
+    /// named under the space's resolved path, as `removed` names the space; and each at or
+    /// inside a run's session folder or file in its config directory (such as
+    /// `file-history/<run_id>`), named under that directory as `removed` names it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub links: Vec<String>,
     /// How far the erase can vouch for itself: never a full erase while anything of the
