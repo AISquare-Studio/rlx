@@ -20,12 +20,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Restart rlx, Quit rlx, the agents and accounts at a glance), with the `tray` extra the
   installer adds; App settings ▸ User preferences ▸ Tray switches it.
 - **`rlx tidy` frees the disk rlx's ended agents and sessions left** (their worktrees, temp
-  files and build output, by the CACHEDIR.TAG standard), keeping any worktree with work
-  found nowhere else and every git repository; `--dry-run` lists every path with its size
-  and why. Every run also deletes the build output in a live coder's worktree once that
-  coder has waited 24 hours with no task in progress (`[tidy] idle_build_hours = 24`; 0
-  turns it off); its next build is slower, not wrong. On native Windows it only reports in
-  0.10.2; the fleet runs in WSL, where it frees.
+  files and build output, by the CACHEDIR.TAG standard). A worktree goes, by `git worktree
+  remove` and with its git-ignored files, only when it holds no uncommitted change and every
+  commit in it is on the default branch or a remote one; any other is kept and named with
+  why, and a clone or any other standalone git repository is never deleted. `--dry-run`
+  lists every path with its size and why. Every run also deletes the build output in a live
+  coder's worktree once that coder has waited 24 hours with no task in progress (`[tidy]
+  idle_build_hours = 24`; 0 turns it off); its next build is slower, not wrong. On native
+  Windows it only reports in 0.10.2; the fleet runs in WSL, where it frees.
 - **The watcher runs `rlx tidy`'s rules on its own every hour** (`[tidy] every_minutes`),
   idle coders' build output included, one pass at a time and never during a home move, and
   says so on a board only when it frees 1 GB or more. On native Windows, where tidy only
@@ -120,6 +122,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pause toast no longer lists agents you unticked, internal issue numbers are gone from the
   restart notes, and the spawn and add-project screens say "Continue from", "Preset" and
   "Add a project".
+- **rlx's own words replace leftover command-line and internal names:** the phone page names
+  no command, and its device-limit, unsaved-revoke and missing-agent messages say where in
+  rlx to act; the Start manager toast names the manager as the Spawn dialog does; presets
+  are called presets everywhere, the Spawn dialog's account notes included; the Spawn dialog
+  and the board name accounts by email; and the board's help says a click on a task opens
+  its reader.
 - **The installer and the WSL installer name the command you will actually type,** rlx's
   Update says up front when another program's rlx is in the way, and copies made inside tmux
   no longer stay on its paste-buffer list.
@@ -155,9 +163,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **rlx no longer types into Claude Code's session-rating survey** when an effort row sits
   between it and the input box (Claude Code 2.1.318 and later).
+- **On Windows, rlx's hooks no longer fail on a session's start or a prompt with characters
+  outside the system code page,** so fleet agents get their rlx context again; there,
+  commands piped to a file or another program no longer fail on their first ✓.
 - **On Windows, answering yes to quit another rlx no longer fails with "has not quit within
   15 s"** when that rlx's registry record could not be deleted as it quit.
 - **A notification redrawn just as it was being dismissed no longer crashes rlx.**
+- **`ctrl+q` now quits from inside Settings pages too,** as from anywhere but an agent's
+  pane, where every key is the agent's.
+- **The Doctor's tmux row warns when the fleet's tmux socket path is too long for the fleet
+  to start,** and names the fix (a shorter `TMUX_TMPDIR`, or none), instead of saying the
+  fleet is available.
 - **When attaching a persona can't be confirmed, the rlx app no longer tells you to run
   `aisquare log`.**
 - **A Codex agent spawned with Claude Code flags now starts.** `--effort` reaches Codex as
