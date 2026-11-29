@@ -687,3 +687,79 @@ fn rlxds_own_rules_deny_an_always_jobs_call_before_the_absent_branch() {
         assert!(candidates(&home, &id).is_empty(), "{job_id}: no candidate");
     }
 }
+
+/// Waits for run `id`'s `n`th `run.started` after `since`: its working folder (the
+/// space, where `held-read` waits for `./go`).
+fn started(home: &TestHome, since: u64, id: &str, n: usize) -> PathBuf {
+    let events = wait_until(home, since, &format!("{id} starts ({n})"), |events| {
+        of(events, id, "run.started").len() >= n
+    });
+    let started = &of(&events, id, "run.started")[n - 1];
+    PathBuf::from(started["data"]["cwd"].as_str().unwrap())
+}
+
+/// Lets `held-read` in `cwd` make its call.
+fn go(cwd: &Path) {
+    std::fs::write(cwd.join("go"), "").unwrap();
+}
+
+/// Run `id`'s call `call_id` was denied `unreachable` (the app gone, no policy): no
+/// candidate, no tool run.
+fn unreachable(home: &TestHome, since: u64, id: &str, call_id: &str) {
+    let events = end_of(home, since, id);
+    let one = decided(&events, id, call_id);
+    assert_eq!(
+        (&one["decision"], &one["by"]),
+        (&json!("deny"), &json!("unreachable")),
+        "call {call_id}: {one}"
+    );
+    let calls = ledger(home, &[], id);
+    assert!(
+        entry(&calls, call_id).get("candidate").is_none(),
+        "{calls:#?}"
+    );
+}
+
+#[test]
+fn a_run_now_fire_and_a_resumed_attempt_started_with_an_app_are_unreachable_once_it_leaves() {
+    let home = home();
+    // A run_now fire, made while an app is connected: it carries no policy, so once the
+    // app has gone its read is unreachable, though the job allows it (N05).
+    put_as_app(&home, &job("held", "held-read", true, &[READ]));
+    let app = App::open(&home);
+    let since = seq(&home);
+    let id = run_now(&home, "held");
+    let cwd = started(&home, since, &id, 1);
+    drop(app);
+    common::eventually("the app is gone", || home.app_clients() == 0);
+    go(&cwd);
+    unreachable(&home, since, &id, CALL_ID);
+    assert_eq!(tool_runs(&home, &id), 0);
+    assert!(candidates(&home, &id).is_empty());
+    std::fs::remove_file(cwd.join("go")).unwrap();
+    assert_eq!(
+        as_who(&home, &[], "job.delete", &json!({"job_id": "held"})).code(),
+        Some(0)
+    );
+    // A scheduled fire with no app, then its resume with a fresh reply, made while an
+    // app is connected: a resumed attempt never runs under the policy, so once the app
+    // has gone its read is unreachable too (N04).
+    put_as_app(&home, &job("held2", "write-call", true, &[READ]));
+    let since = seq(&home);
+    fire_due(&home);
+    let id = fired(&home, "held2");
+    let events = end_of(&home, since, &id);
+    assert_eq!(decided(&events, &id, CALL_ID)["reason"], "app_absent");
+    assert_eq!(candidates(&home, &id).len(), 1, "the first attempt's write");
+    let app = App::open(&home);
+    let since = seq(&home);
+    let again = resume(&home, &[], &id, "held-read");
+    assert_eq!(again.code(), Some(0), "{again:?}");
+    let cwd = started(&home, since, &id, 1);
+    drop(app);
+    common::eventually("the app is gone", || home.app_clients() == 0);
+    go(&cwd);
+    unreachable(&home, since, &id, RESUMED_CALL_ID);
+    assert_eq!(tool_runs(&home, &id), 0);
+    assert_eq!(candidates(&home, &id).len(), 1, "none for the resumed call");
+}
