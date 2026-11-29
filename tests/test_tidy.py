@@ -795,6 +795,15 @@ def test_judging_a_hidden_edit_never_writes_the_trees_index(
     temp = tmp_path / "rlx-process-temp"
     temp.mkdir()
     monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    made_in: list[str] = []
+    real_folder = tempfile.TemporaryDirectory
+
+    def folder(**kwargs: Any) -> tempfile.TemporaryDirectory[str]:
+        made_in.append(str(kwargs.get("dir")))
+        assert str(kwargs.get("prefix")) == fleet_service.INDEX_COPY_PREFIX
+        return real_folder(**kwargs)
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", folder)
 
     made = planned(tmp_path)
 
@@ -803,7 +812,11 @@ def test_judging_a_hidden_edit_never_writes_the_trees_index(
     for tree, state in before.items():
         assert _index_state(tree) == state, tree
         assert state[2].startswith("h tracked.txt")
-    assert list(temp.iterdir()) == [], "the index copies are removed"
+    # Round 4: each copy is made in rlx's own temp root, under a name it can be found by, and
+    # removed; none in the process's temp folder.
+    assert made_in == [str(paths.agent_tmp_root())] * 2
+    assert not list(paths.agent_tmp_root().glob(f"{fleet_service.INDEX_COPY_PREFIX}*"))
+    assert list(temp.iterdir()) == []
     tidy.apply(made)
     assert _index_state(edited) == before[edited] and not unedited.exists()
     assert (edited / "tracked.txt").read_text(encoding="utf-8") == "an edit status cannot see\n"
@@ -865,6 +878,107 @@ def test_judging_a_hidden_edit_takes_no_index_lock_even_while_another_git_holds_
     for tree, (lock, state) in held.items():
         assert lock.read_bytes() == b"another git's\n", tree
         assert _index_state(tree) == state, tree
+
+
+def _no_index_copy_folder(**_kwargs: Any) -> tempfile.TemporaryDirectory[str]:
+    raise OSError(28, "No space left on device")
+
+
+def test_a_copy_folder_that_cannot_be_made_keeps_the_tree_and_reap_carries_on(
+    tmux: object, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review #4694, round 4: an ``OSError`` making the index copy's folder (the temp folder
+    gone, unwritable, the disk full) escaped reap's rule, and reap, which catches FleetError
+    alone, stopped mid-loop. Now the check fails closed: the marked tree is kept, said, and
+    reap goes on to remove the clean tree after it."""
+    _commit(project.root, "tracked.txt")
+    marked = _ended_coder(project, "coder-marked")
+    _git("update-index", "--assume-unchanged", "tracked.txt", cwd=marked.cwd)
+    clean = _ended_coder(project, "coder-clean")
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", _no_index_copy_folder)
+
+    report = fleet_service.reap(project)
+
+    assert (marked.cwd, fleet_service.UNSEEN_EDITS) in report.worktrees_kept
+    assert clean.cwd in report.worktrees_removed and not clean.cwd.exists()
+    assert marked.cwd.is_dir()
+
+
+def test_a_copy_folder_that_cannot_be_made_keeps_a_session_worktree_and_the_plan_goes_on(
+    tmp_path: Path, repo: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edited, unedited = _marked_pair(repo)
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", _no_index_copy_folder)
+
+    made = planned(tmp_path)
+
+    assert made.items == []
+    assert _kept_why(made, unedited) == _kept_why(made, edited) == fleet_service.UNSEEN_EDITS
+
+
+def _shared_indexes(tree: Path) -> set[str]:
+    git_dir = Path(_git("rev-parse", "--absolute-git-dir", cwd=tree))
+    return {path.name for path in git_dir.glob("sharedindex.*")}
+
+
+def test_a_split_index_is_judged_on_its_copy_and_writes_no_shared_index(
+    tmp_path: Path, repo: Path, project: ProjectInfo
+) -> None:
+    """Review #4694's scratch shape, in the suite: worktrees whose index is split, in a
+    repository set to split it (``core.splitIndex``). The copy reads its base from the git dir;
+    ``core.splitIndex=false`` on the refresh writes the copy whole, so no new shared index lands
+    in the real git dir. The edited tree is kept, the unedited one goes, and each index keeps
+    its bytes, mtime and marks."""
+    edited, unedited = _marked_pair(repo)
+    _git("config", "core.splitIndex", "true", cwd=repo)
+    for tree in (edited, unedited):
+        _git("update-index", "--split-index", cwd=tree)
+        assert _shared_indexes(tree), "the index is split"
+    # Every index write splits anew (git-config: 0 always writes a new shared index): a refresh
+    # writing the copy split would put a new shared index in the real git dir.
+    _git("config", "splitIndex.maxPercentChange", "0", cwd=repo)
+    before = {tree: (_index_state(tree), _shared_indexes(tree)) for tree in (edited, unedited)}
+
+    made = planned(tmp_path)
+
+    assert rules(made) == {unedited: tidy.SESSION_CHECKOUT}
+    assert _kept_why(made, edited) == fleet_service.UNSEEN_EDITS
+    for tree, (state, shared) in before.items():
+        assert (_index_state(tree), _shared_indexes(tree)) == (state, shared), tree
+    tidy.apply(made)
+    assert not unedited.exists() and _index_state(edited) == before[edited][0]
+
+
+@pytest.mark.parametrize("sparse_index", [False, True], ids=["cone", "cone, sparse index"])
+def test_a_sparse_checkouts_skipped_paths_hide_nothing_but_a_file_written_there_keeps_it(
+    tmp_path: Path, repo: Path, project: ProjectInfo, sparse_index: bool
+) -> None:
+    """Review #4694's other shape: a sparse checkout's skip-worktree paths with nothing on disk
+    hide nothing, so its tree goes; a file written at such a path keeps the tree."""
+    for name in ("inside/kept.txt", "outside/skipped.txt"):
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text(f"{name}\n", encoding="utf-8")
+    _git("add", ".", cwd=repo)
+    _git("commit", "-q", "-m", "two folders", cwd=repo)
+    sparse, written = session_dir(), session_dir()
+    trees = [_scratch_worktree(repo, s / "scratchpad" / "wt") for s in (sparse, written)]
+    for tree in trees:
+        flags = ["--sparse-index"] if sparse_index else []
+        _git("sparse-checkout", "set", "--cone", *flags, "inside", cwd=tree)
+        assert not (tree / "outside").exists()
+    (trees[1] / "outside").mkdir()
+    (trees[1] / "outside" / "skipped.txt").write_text("written by hand\n", encoding="utf-8")
+    for session in (sparse, written):
+        aged(session, 3 * HOUR)
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    assert rules(made) == {trees[0]: tidy.SESSION_CHECKOUT} and not trees[0].exists()
+    assert _kept_why(made, trees[1]) in (fleet_service.UNSEEN_EDITS, "uncommitted changes")
+    assert (trees[1] / "outside" / "skipped.txt").read_text(encoding="utf-8") == (
+        "written by hand\n"
+    )
 
 
 @pytest.mark.parametrize("ref", ["refs/worktree/keep", "refs/bisect/bad", "refs/rewritten/onto"])

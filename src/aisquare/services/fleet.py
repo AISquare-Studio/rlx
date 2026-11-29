@@ -3270,35 +3270,49 @@ def _hidden_tracked(tree: Path) -> str | None:
     return None if _refreshes_clean(tree) else UNSEEN_EDITS
 
 
+INDEX_COPY_PREFIX = "rlx-index-copy-"
+"""The name each folder a throwaway index copy is made in starts with (:func:`_refreshes_clean`),
+under rlx's own temp root (``<home>/tmp``, ``core.paths.agent_tmp_root``), where the agents'
+temp sweeps, which take agent keys alone, never look: one a killed process left behind can be
+found by it (review of #76, round 4; cleaning such leftovers is 0.10.3's)."""
+
+
 def _refreshes_clean(tree: Path) -> bool:
     """Whether every tracked file in ``tree`` is as its index has it, whatever its
     assume-unchanged mark: ``git update-index --really-refresh``, with ``core.ignoreStat`` off,
-    run on a COPY of the tree's index in a folder of its own (``GIT_INDEX_FILE``), removed
-    after. It fails ("needs update") when a file differs. Run on the real index, it cleared an
-    edited file's mark and wrote the index though it failed, so a tree kept for a hidden edit
-    lost the mark, and the edit went into the next ``commit -a``; and it took the tree's
-    ``index.lock`` outside reap's branch lock (review of #76, round 3). Its lock, and the copy
-    it writes whole (``core.splitIndex`` off), are the copy's. Anything that fails is False."""
+    run on a COPY of the tree's index in a folder of its own (``GIT_INDEX_FILE``,
+    :data:`INDEX_COPY_PREFIX`), removed after. It fails ("needs update") when a file differs.
+    Run on the real index, it cleared an edited file's mark and wrote the index though it
+    failed, so a tree kept for a hidden edit lost the mark, and the edit went into the next
+    ``commit -a``; and it took the tree's ``index.lock`` outside reap's branch lock (review of
+    #76, round 3). Its lock, and the copy it writes whole (``core.splitIndex`` off, so no new
+    shared index lands in the git dir), are the copy's. Anything that fails is False, a folder
+    that cannot be made or written included (round 4: such an ``OSError`` stopped reap's loop
+    and tidy's plan); one that cannot be removed after is left, said by nothing."""
     where = _git(tree, "rev-parse", "--git-path", "index")
     if where.returncode != 0 or not where.stdout.strip():
         return False
     index = Path(where.stdout.strip())
-    with tempfile.TemporaryDirectory(prefix="rlx-index-") as scratch:
-        copy = Path(scratch) / "index"
-        try:
+    try:
+        root = paths.agent_tmp_root()
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix=INDEX_COPY_PREFIX, dir=root, ignore_cleanup_errors=True
+        ) as scratch:
+            copy = Path(scratch) / "index"
             shutil.copyfile(index if index.is_absolute() else tree / index, copy)
-        except OSError:
-            return False
-        refreshed = _git(
-            tree,
-            "-c",
-            "core.ignoreStat=false",
-            "-c",
-            "core.splitIndex=false",
-            "update-index",
-            "--really-refresh",
-            index=copy,
-        )
+            refreshed = _git(
+                tree,
+                "-c",
+                "core.ignoreStat=false",
+                "-c",
+                "core.splitIndex=false",
+                "update-index",
+                "--really-refresh",
+                index=copy,
+            )
+    except OSError:
+        return False
     return refreshed.returncode == 0
 
 
