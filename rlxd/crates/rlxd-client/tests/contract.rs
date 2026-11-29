@@ -70,16 +70,11 @@ struct Method {
     name: &'static str,
     /// The schema of its params, when v1 has one.
     params: Option<&'static str>,
-    /// The schema of its reply's `data`. `None` for the two streams whose closing reply,
-    /// `{seq}`, v1 has no schema for: their events are what is checked ([`end_seq`]).
-    reply: Option<&'static str>,
+    /// The schema of its reply's `data`: for a stream, of the reply that ends it.
+    reply: &'static str,
 }
 
-const fn method(
-    name: &'static str,
-    params: Option<&'static str>,
-    reply: Option<&'static str>,
-) -> Method {
+const fn method(name: &'static str, params: Option<&'static str>, reply: &'static str) -> Method {
     Method {
         name,
         params,
@@ -93,23 +88,19 @@ const ROWS: &[Row] = &[
         id: "R1",
         call: "`hello`",
         tag: "independent",
-        methods: &[method(
-            "hello",
-            Some("hello.json"),
-            Some("hello-reply.json"),
-        )],
+        methods: &[method("hello", Some("hello.json"), "hello-reply.json")],
     },
     Row {
         id: "R2",
         call: "`gate.pair`",
         tag: "independent",
-        methods: &[method("gate.pair", None, Some("gate-pair-reply.json"))],
+        methods: &[method("gate.pair", None, "gate-pair-reply.json")],
     },
     Row {
         id: "R3",
         call: "`status`",
         tag: "independent",
-        methods: &[method("status", None, Some("status-reply.json"))],
+        methods: &[method("status", None, "status-reply.json")],
     },
     Row {
         id: "R4",
@@ -118,7 +109,7 @@ const ROWS: &[Row] = &[
         methods: &[method(
             "events.subscribe",
             Some("events-subscribe.json"),
-            None,
+            "subscribe-reply.json",
         )],
     },
     Row {
@@ -129,13 +120,9 @@ const ROWS: &[Row] = &[
             method(
                 "space.ensure",
                 Some("space.json"),
-                Some("space-ensure-reply.json"),
+                "space-ensure-reply.json",
             ),
-            method(
-                "space.erase",
-                Some("space.json"),
-                Some("space-erase-reply.json"),
-            ),
+            method("space.erase", Some("space.json"), "space-erase-reply.json"),
         ],
     },
     Row {
@@ -144,32 +131,24 @@ const ROWS: &[Row] = &[
                `run.events`",
         tag: "independent",
         methods: &[
-            method("run.start", Some("run-start.json"), Some("run-ref.json")),
+            method("run.start", Some("run-start.json"), "run-ref.json"),
             method(
                 "run.decide",
                 Some("run-decide.json"),
-                Some("run-decide-reply.json"),
+                "run-decide-reply.json",
             ),
             method(
                 "run.resume",
                 Some("run-resume.json"),
-                Some("run-resume-reply.json"),
+                "run-resume-reply.json",
             ),
-            method(
-                "run.cancel",
-                Some("run-ref.json"),
-                Some("run-cancel-reply.json"),
-            ),
-            method("run.get", Some("run-ref.json"), Some("run-get-reply.json")),
-            method(
-                "run.list",
-                Some("run-list.json"),
-                Some("run-list-reply.json"),
-            ),
+            method("run.cancel", Some("run-ref.json"), "run-cancel-reply.json"),
+            method("run.get", Some("run-ref.json"), "run-get-reply.json"),
+            method("run.list", Some("run-list.json"), "run-list-reply.json"),
             method(
                 "run.events",
                 Some("run-events.json"),
-                Some("run-events-reply.json"),
+                "run-events-reply.json",
             ),
         ],
     },
@@ -178,19 +157,15 @@ const ROWS: &[Row] = &[
         call: "`job.put`, `job.delete`, `job.list`, `job.pause`, `job.resume`, `job.run_now`",
         tag: "independent",
         methods: &[
-            method("job.put", Some("job-put.json"), Some("job-ref.json")),
-            method("job.delete", Some("job-ref.json"), Some("job-ref.json")),
-            method(
-                "job.list",
-                Some("job-list.json"),
-                Some("job-list-reply.json"),
-            ),
-            method("job.pause", Some("job-ref.json"), Some("job-ref.json")),
-            method("job.resume", Some("job-ref.json"), Some("job-ref.json")),
+            method("job.put", Some("job-put.json"), "job-ref.json"),
+            method("job.delete", Some("job-ref.json"), "job-ref.json"),
+            method("job.list", Some("job-list.json"), "job-list-reply.json"),
+            method("job.pause", Some("job-ref.json"), "job-ref.json"),
+            method("job.resume", Some("job-ref.json"), "job-ref.json"),
             method(
                 "job.run_now",
                 Some("job-ref.json"),
-                Some("job-run-now-reply.json"),
+                "job-run-now-reply.json",
             ),
         ],
     },
@@ -202,17 +177,17 @@ const ROWS: &[Row] = &[
             method(
                 "connectors.list",
                 Some("connectors-list.json"),
-                Some("connectors.json"),
+                "connectors.json",
             ),
             method(
                 "connectors.call",
                 Some("connectors-call.json"),
-                Some("connectors-call-reply.json"),
+                "connectors-call-reply.json",
             ),
             method(
                 "connectors.login",
                 Some("connectors-login.json"),
-                Some("connectors-login-reply.json"),
+                "connectors-login-reply.json",
             ),
         ],
     },
@@ -221,8 +196,12 @@ const ROWS: &[Row] = &[
         call: "`pty.list`, `pty.subscribe {read_only: true}`",
         tag: "independent (fleet panes: after 1.8)",
         methods: &[
-            method("pty.list", None, Some("pty-list-reply.json")),
-            method("pty.subscribe", Some("pty-subscribe.json"), None),
+            method("pty.list", None, "pty-list-reply.json"),
+            method(
+                "pty.subscribe",
+                Some("pty-subscribe.json"),
+                "subscribe-reply.json",
+            ),
         ],
     },
     Row {
@@ -230,16 +209,16 @@ const ROWS: &[Row] = &[
         call: "`env.set`, `env.get`",
         tag: "independent",
         methods: &[
-            method("env.set", Some("env.json"), Some("env.json")),
-            method("env.get", None, Some("env.json")),
+            method("env.set", Some("env.json"), "env.json"),
+            method("env.get", None, "env.json"),
         ],
     },
 ];
 
 /// Methods the tests call to set a row up, which no app row lists: a TUI's PTY.
 const SUPPORT: &[Method] = &[
-    method("pty.spawn", Some("pty-spawn.json"), Some("pty-ref.json")),
-    method("pty.kill", Some("pty-kill.json"), Some("pty-ref.json")),
+    method("pty.spawn", Some("pty-spawn.json"), "pty-ref.json"),
+    method("pty.kill", Some("pty-kill.json"), "pty-ref.json"),
 ];
 
 /// The parts of rows that wait for 0.10.2, each held as a test of its own: its name, and
@@ -417,9 +396,7 @@ fn ok_data(method: &Method, line: &str) -> Value {
     assert_eq!(envelope["ok"], true, "{}: {line}", method.name);
     assert!(envelope["id"].is_u64(), "{}: no id: {line}", method.name);
     let data = envelope["data"].clone();
-    if let Some(schema) = method.reply {
-        assert_valid(schema, &data);
-    }
+    assert_valid(method.reply, &data);
     data
 }
 
@@ -541,14 +518,10 @@ fn of_subscription(mut subscription: Subscription) -> Stream {
     })
 }
 
-/// The `seq` of a subscription's closing reply `line`, `{seq}`: the last seq the stream
-/// covered. v1 has no schema for it, so it is checked here: the envelope, `ok`, and
-/// `data` an object holding `seq` only, an unsigned integer.
+/// The `seq` of the reply `line` that ended `method`'s stream, `{seq}`, checked as every
+/// reply is ([`ok_data`]): the last seq the stream covered.
 fn end_seq(method: &str, line: &str) -> u64 {
-    let data = ok_data(schemas_of(method), line);
-    let keys: Vec<&String> = data.as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["seq"], "{method}'s end: {line}");
-    data["seq"].as_u64().unwrap()
+    ok_data(schemas_of(method), line)["seq"].as_u64().unwrap()
 }
 
 /// Checks the event `line`: `event.json`, and its type's schema. The event.
@@ -1227,7 +1200,7 @@ fn every_row_has_a_test() {
     }
     // Every schema the table names is one of v1's.
     for method in ROWS.iter().flat_map(|row| row.methods).chain(SUPPORT) {
-        for schema in [method.params, method.reply].into_iter().flatten() {
+        for schema in method.params.into_iter().chain([method.reply]) {
             let path = common::workspace().join("schemas").join("v1").join(schema);
             assert!(path.is_file(), "{}: no {}", method.name, path.display());
         }

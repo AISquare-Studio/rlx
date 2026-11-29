@@ -21,7 +21,7 @@ use crate::{
     RunGetData, RunListData, RunListParams, RunRef, RunResumeData, RunResumeParams, RunStartParams,
     Setting, SettingsChanged, SettingsDeleteParams, SettingsGetParams, SettingsList,
     SettingsListParams, SettingsSetParams, SpaceEnsureData, SpaceEraseData, SpaceParams,
-    StatusData, SubscribeParams,
+    StatusData, SubscribeData, SubscribeParams,
 };
 
 /// One schema file: its name under `schemas/v1/`, and its contents.
@@ -108,6 +108,7 @@ pub fn all() -> Vec<SchemaFile> {
         file::<RunResumeData>("run-resume-reply.json"),
         file::<RunStartParams>("run-start.json"),
         file::<StatusData>("status-reply.json"),
+        file::<SubscribeData>("subscribe-reply.json"),
         file::<Setting>("setting.json"),
         file::<SettingsChanged>("settings-changed.json"),
         file::<SettingsDeleteParams>("settings-delete.json"),

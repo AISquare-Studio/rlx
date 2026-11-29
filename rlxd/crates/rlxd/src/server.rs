@@ -47,7 +47,8 @@ use rlxd_proto::{
     PtyWriteParams, Request, RequestId, Role, RouteBy, RunAccount, RunDecideParams,
     RunEventsParams, RunListParams, RunRef, RunResumeParams, RunStartParams, SettingsDeleteParams,
     SettingsGetParams, SettingsListParams, SettingsSetParams, SpaceEnsureData, SpaceParams,
-    StatusData, SubscribeParams, VERSION, codes, event_types, methods, setting_keys, topics,
+    StatusData, SubscribeData, SubscribeParams, VERSION, codes, event_types, methods, setting_keys,
+    topics,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1853,7 +1854,7 @@ where
             .as_ref()
             .is_some_and(|pty| !daemon.ptys.exists(&pty.id));
         if stopping || subscription.cursor.is_done() || pty_gone {
-            let data = object(&json!({"seq": subscription.cursor.after()}));
+            let data = object(&SubscribeData::new(subscription.cursor.after()));
             let reply = Envelope::ok(data).with_id(subscription.id);
             if send(writer, &reply).await.is_err() {
                 return Flow::Close;

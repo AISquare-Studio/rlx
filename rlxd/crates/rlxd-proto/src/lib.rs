@@ -11,7 +11,8 @@
 //!   device, and how it paired ([`GateRoute`]);
 //! - [`Event`] (7.3): one event on the event stream; `event-list.json` is an array of
 //!   them;
-//! - [`SubscribeParams`] (7.3): `events.subscribe`'s params, which open the stream;
+//! - [`SubscribeParams`] (7.3): `events.subscribe`'s params, which open the stream, and
+//!   [`SubscribeData`], the `{seq}` reply that ends it (and a `pty.subscribe`'s);
 //! - the settings API (the multi-device brief, §4): [`SettingsGetParams`],
 //!   [`SettingsSetParams`], [`SettingsDeleteParams`], [`SettingsListParams`],
 //!   [`Setting`], [`SettingsList`] and [`SettingsChanged`], app settings every device
@@ -280,7 +281,7 @@ pub use space::{
     SpaceParams, check_name as check_space_name,
 };
 pub use status::{Brain, Claude, Clients, Jobs, Paths, Runs, StatusData};
-pub use subscribe::SubscribeParams;
+pub use subscribe::{SubscribeData, SubscribeParams};
 
 /// The protocol version this crate speaks: `hello`'s `protocol_version`.
 pub const PROTOCOL_VERSION: u32 = 1;

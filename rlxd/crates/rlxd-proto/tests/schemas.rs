@@ -16,10 +16,10 @@ use rlxd_proto::{
     PtyRef, PtyResizeParams, PtyScreen, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
     PtyWriteParams, Request, RequestId, Role, RunScope, SCHEMA_VERSION, Setting, SettingsChanged,
     SettingsDeleteParams, SettingsGetParams, SettingsList, SettingsListParams, SettingsSetParams,
-    StatusData, SubscribeParams, b64, brain_codes, codes, daemon_kinds, deny_output, env_keys,
-    event_types, hook_codes, hook_env_forwarded, hook_event_type, methods, protocol_version_of,
-    schema_version_of, schemas, send_safety_lowers, send_safety_modes, setting_is_protected,
-    setting_keys, topics,
+    StatusData, SubscribeData, SubscribeParams, b64, brain_codes, codes, daemon_kinds, deny_output,
+    env_keys, event_types, hook_codes, hook_env_forwarded, hook_event_type, methods,
+    protocol_version_of, schema_version_of, schemas, send_safety_lowers, send_safety_modes,
+    setting_is_protected, setting_keys, topics,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -412,6 +412,19 @@ fn gate_pairs_reply_is_the_type_rlxd_prints() {
         with(&printed, "route", json!("remote")),
     );
     assert_eq!(GateRoute::Ssh.name(), "ssh");
+}
+
+#[test]
+fn a_streams_closing_reply_is_the_type_rlxd_prints() {
+    let printed = serde_json::to_value(SubscribeData::new(42)).unwrap();
+    assert_eq!(printed, json!({"seq": 42}));
+    assert_eq!(
+        agrees::<SubscribeData>("subscribe-reply.json", &printed),
+        printed
+    );
+    both_refuse::<SubscribeData>("subscribe-reply.json", json!({}));
+    both_refuse::<SubscribeData>("subscribe-reply.json", json!({"seq": -1}));
+    both_refuse::<SubscribeData>("subscribe-reply.json", json!({"seq": "42"}));
 }
 
 #[test]
