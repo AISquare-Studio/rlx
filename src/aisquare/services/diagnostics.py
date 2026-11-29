@@ -2887,11 +2887,16 @@ def _fleet_socket_too_long() -> tuple[Path, int] | None:
     """The fleet's socket path and its length in bytes when it is over
     :data:`SOCKET_PATH_MAX`, else ``None``. Where tmux would put it (``TmuxServer.socket_path``:
     ``$TMUX_TMPDIR``, else ``/tmp``, then ``tmux-<uid>/<[fleet] tmux_socket>``), asked of no
-    tmux and nothing on disk; ``None`` where there is no uid (Windows: no tmux)."""
+    tmux and nothing on disk; ``None`` where there is no uid (Windows: no tmux).
+
+    Measured as tmux resolves it: ``make_label`` takes the realpath of ``<base>/tmux-<uid>``,
+    and on macOS ``/tmp`` and ``/var`` are links into ``/private``, 8 bytes more than the path
+    as written (review of #678)."""
     try:
-        path = _fleet_server(fleet_service.settings().tmux_socket).socket_path()
+        written = _fleet_server(fleet_service.settings().tmux_socket).socket_path()
     except tmux_core.TmuxUnavailable:
         return None
+    path = Path(os.path.realpath(written.parent)) / written.name
     size = len(os.fsencode(str(path)))
     return (path, size) if size > SOCKET_PATH_MAX else None
 

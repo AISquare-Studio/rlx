@@ -1487,8 +1487,12 @@ class BoardPanel(Vertical):
             if shown and not self.unseen:
                 self._unseen_since = shown[0].created_at
             self.unseen += len(shown)  # a line the filter hides is not unseen (review of #573)
-            self._show_unseen()
-            self.call_after_refresh(self._recount_unseen)
+            if self._stream_out_of_sight():
+                self._show_unseen()  # counted again when it shows (_recount_unseen)
+            else:
+                # Painted once laid out, by the recount: painted now, the overcount it caps
+                # showed for a frame first (review of #678).
+                self.call_after_refresh(self._recount_unseen)
 
     def _feed_scrolled(self, _old: float, new: float) -> None:
         """The feed moved: following again once it is back at its last line, which clears the
@@ -1507,7 +1511,8 @@ class BoardPanel(Vertical):
         autoscroll off never has (review of #554). Nor more than the rows below the view: a
         refresh that pushed a feed that fit into overflow counted every line it brought,
         those the view still shows among them (the validator's F10). The newest lines are the
-        unseen ones, so the count's "since" is the first of those it keeps.
+        unseen ones, so the count's "since" is the first of those it keeps. What comes in
+        while the Stream shows is painted here alone, so no frame shows it uncapped.
 
         Out of sight (Work has the column, or the reader is open) the feed's sizes are the
         last ones laid out, not what it will show: the count waits until the Stream shows
@@ -1516,10 +1521,9 @@ class BoardPanel(Vertical):
             return
         feed = self.query_one("#feed", OptionList)
         below = max(0, math.ceil(feed.max_scroll_y - feed.scroll_y))
-        if self.unseen <= below:
-            return
-        self.unseen = below
-        self._unseen_since = self._first_unseen_at(feed) if below else None
+        if self.unseen > below:
+            self.unseen = below
+            self._unseen_since = self._first_unseen_at(feed) if below else None
         self._show_unseen()
 
     def _stream_out_of_sight(self) -> bool:

@@ -366,6 +366,85 @@ def test_stop_on_an_agents_own_exited_window_stops_the_agent_through_the_fleet(
     assert f"{world.agent.label} is recorded as stopped" in question, "the confirm says so"
 
 
+def _fleet_stop_that_leaves_the_window(
+    monkeypatch: pytest.MonkeyPatch, tmux: PagedTmux, meanwhile: Callable[[], object] = lambda: None
+) -> list[dict[str, object]]:
+    """``fleet.stop`` as it is, but with every kill of tmux's ignored while it runs (it can mark
+    a row stopped with no kill), then ``meanwhile``; each call's arguments, as it was asked."""
+    real = fleet_service.stop
+    calls: list[dict[str, object]] = []
+
+    def stop(project: ProjectInfo, label: str, **kwargs: object) -> object:
+        calls.append({"project": project.id, "label": label, **kwargs})
+        with monkeypatch.context() as during:
+            during.setattr(tmux, "kill_window", lambda pane_id: None)
+            during.setattr(tmux, "kill_pane", lambda pane_id: None)
+            done = real(project, label, **kwargs)  # type: ignore[arg-type]
+        meanwhile()
+        return done
+
+    monkeypatch.setattr(fleet_service, "stop", stop)
+    return calls
+
+
+def test_a_window_the_fleets_stop_leaves_standing_is_closed_once_still_dead_and_the_rows(
+    world: World, tmux: PagedTmux, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #678 (nit), F9's fallback: when the fleet's stop marks the row stopped and
+    leaves its window, the page asks tmux and the records again and closes it, being still
+    dead and still that row's."""
+    calls = _fleet_stop_that_leaves_the_window(monkeypatch, tmux)
+    tmux.die(world.agent_pane, 0)
+    pane = _by_pane(tmux_panes.read())[world.agent_pane]
+
+    said = tmux_panes.stop(pane)
+
+    with store_session() as store:
+        row = store.get_fleet_agent(world.agent.id)
+    assert calls == [
+        {
+            "project": world.project.id,
+            "label": world.agent.label,
+            "agent_id": world.agent.id,
+            "actor": "user",
+        }
+    ], "pinned to the row, on the owner's word"
+    assert row is not None and row.ended_by == "stopped"
+    assert tmux.kills == [("window", world.agent_pane)], "closed by the page, once"
+    assert said == f"stopped {world.agent.label}: closed {pane.where}"
+
+
+def test_a_window_that_runs_again_after_the_fleet_stopped_its_agent_is_left_as_it_is(
+    world: World, tmux: PagedTmux, monkeypatch: pytest.MonkeyPatch, ps: list[Process]
+) -> None:
+    """Review of #678 (nit), F9's other branch: the window the fleet's stop left runs again
+    when asked again (respawned meanwhile, a shell in it), so the page closes nothing and says
+    why in words of its own; the agent is stopped all the same. Before, it said the pane was
+    the agent's, alive, to stop from its agent view: the agent it had just stopped."""
+
+    def respawn() -> None:
+        facts = tmux.facts[world.agent_pane]
+        tmux.facts[world.agent_pane] = replace(facts, dead=False, dead_status=None)
+        tmux.set_command(world.agent_pane, "zsh")
+        tmux.pids[world.agent_pane] = 7500
+        ps.append(Process(7500, 1, 5, "-zsh"))
+
+    _fleet_stop_that_leaves_the_window(monkeypatch, tmux, respawn)
+    tmux.die(world.agent_pane, 0)
+    pane = _by_pane(tmux_panes.read())[world.agent_pane]
+
+    said = tmux_panes.stop(pane)
+
+    with store_session() as store:
+        row = store.get_fleet_agent(world.agent.id)
+    assert row is not None and row.ended_by == "stopped", "the agent is stopped all the same"
+    assert tmux.kills == [], "nothing closed: something runs in it again"
+    assert not _by_pane(tmux_panes.read())[world.agent_pane].dead
+    assert said == (
+        f"stopped {world.agent.label}; {pane.where} is left as it is: something runs in it again"
+    )
+
+
 # --- Adopt: a live Claude Code or Codex nobody's ---------------------------------------------
 
 

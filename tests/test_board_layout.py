@@ -594,6 +594,44 @@ def test_lines_that_come_in_while_the_stream_is_out_of_sight_are_shown_or_counte
         assert at_end and unseen == 0 and not marker, "it caught up as it showed"
 
 
+@SIZES
+def test_the_new_count_waits_while_the_stream_is_out_of_sight_and_counts_as_it_shows(
+    board: dict[str, Any], size: tuple[int, int]
+) -> None:
+    """The tester's #4510 (nits b, c) on F10's cap: it reads the feed's sizes, and out of sight
+    they are the last laid out, not what it will show. So the count waits while Work has the
+    column or the reader covers it, through a resize meanwhile too, and counts as the Stream
+    shows again: the lines below the view, not every line that came."""
+    board["events"] = [_event(1, CODER.id, "note", "line 1")]
+
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> dict[str, Any]:
+        await _stream_in_view(pilot, app, panel)
+        panel.action_toggle_autoscroll()  # off: the view stays where it is
+        await settle_page(app)
+        feed = panel.query_one("#feed", OptionList)
+        seen: dict[str, Any] = {"fit": feed.max_scroll_y == 0}
+        await _hide_stream(pilot, app, panel)
+        board["events"] = [_event(seq, CODER.id, "note", f"line {seq}") for seq in range(2, 61)]
+        panel.refresh_data()
+        await settle_page(app)
+        await pilot.resize_terminal(size[0], size[1] - 1)  # its recount waits too
+        await settle_page(app)
+        seen["out of sight"] = panel.unseen
+        await _show_stream(pilot, app, panel)
+        rows = feed.scrollable_content_region.height
+        seen["shown"] = (feed.scroll_y, feed.option_count, rows, panel.unseen)
+        seen["marker"] = str(feed.border_subtitle or "")
+        return seen
+
+    seen = drive(size, go)
+    top, lines, rows, unseen = seen["shown"]
+    assert seen["fit"], "the premise: a feed that fit"
+    assert seen["out of sight"] == 59, "out of sight: every line that came, uncounted yet"
+    assert top == 0 and lines == 60 and 1 < rows < 59, seen
+    assert unseen == lines - rows, f"shown: the lines below the view ({rows} rows in view)"
+    assert seen["marker"].startswith(f"↓ {lines - rows} new since "), seen["marker"]
+
+
 @pytest.mark.parametrize("how", ["after-a-resize", "after-a-restart"])
 def test_work_alone_fills_the_column_however_the_stream_was_left(
     board: dict[str, Any], how: str

@@ -588,7 +588,9 @@ def _stop_through_the_fleet(
     with no kill, where its own listing finds no window of the row's), it is handed back for
     :func:`stop` to close, once tmux still lists it dead and that row's: asked again of tmux
     and the records (:func:`_again`), so a pane gone meanwhile, or a server restarted since,
-    is left alone."""
+    is left alone, and so is one that changed: it runs again, it is no longer that row's, or
+    an agent's live pane shares its window now. Each is said in its own words, not
+    :func:`_kept`'s, which are about a pane Stop was never offered for (review of #678)."""
     agent = pane.agent
     assert agent is not None  # the caller's
     with store_session() as store:
@@ -601,10 +603,15 @@ def _stop_through_the_fleet(
         after, _srv = _again(pane, config, listed)
     except PaneRefused:
         return stopped, None  # gone with the fleet's stop
-    same = after.agent is not None and after.agent.id == agent.id
-    if not (after.dead and same and not after.shares_window):
-        return f"stopped {agent.label}; {pane.where} is left as it is: {_kept(after)}", None
-    return stopped, after
+    if not after.dead:
+        why = "something runs in it again"
+    elif after.agent is None or after.agent.id != agent.id:
+        why = f"it is no longer {agent.label}'s"
+    elif after.shares_window:
+        why = "an agent's live pane shares its window now"
+    else:
+        return stopped, after
+    return f"stopped {agent.label}; {pane.where} is left as it is: {why}", None
 
 
 def plan_adopt(

@@ -34,6 +34,7 @@ from aisquare.core import harness, personas
 from aisquare.core.config import AppConfig, RoleLaunchProfile, save_config
 from aisquare.core.paths import aisquare_home, config_path
 from aisquare.core.personas import PersonaError
+from aisquare.core.shell_line import split_line
 from aisquare.core.spawn import EXCLUDED, SEAMS
 from aisquare.services import persona_import
 from aisquare.services import personas as service
@@ -1491,25 +1492,29 @@ def test_the_soft_cap_warning_names_an_import_that_condenses_the_persona_in_plac
     (long / "SKILL.md").write_text(
         "---\nname: long-skill\ndescription: Long.\n---\n" + "w" * 4_100 + "\n", encoding="utf-8"
     )
-    hint = f"`rlx persona import {long} --condense --force` rewrites it shorter"
 
     warned = personas.warnings(personas.resolve("long-skill"))
     result = _import(str(long), condense=True, force=True)  # what it says, as it says it
 
-    assert any(hint in warning for warning in warned), warned
+    advice = next(warning for warning in warned if "soft cap" in warning)
+    assert advice.endswith("` rewrites it shorter"), advice
+    said = split_line(advice.split("`")[1])
+    assert said == ["rlx", "persona", "import", str(long), "--condense", "--force"], advice
     assert result.replaced and result.persona.path == long
     assert len(result.persona.body) < personas.BODY_SOFT_CAP
 
 
+@pytest.mark.parametrize("folder", ["repo", "my repo"])
 def test_a_project_personas_soft_cap_warning_names_an_import_that_runs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner, folder: str
 ) -> None:
     """The validator's F8: for a project's own persona the warning added ``--project``, which
     ``persona import`` refuses since 0.10.2 (``project_layer_retired``). The command it names
     runs as it says it, and the warning says the shorter copy is yours, which the project's
-    own copy still shadows there."""
+    own copy still shadows there. Quoted for the shell: under ``my repo`` the path was pasted
+    bare, split in two, and the import found no source (the tester's #4510)."""
     _drafts_named(monkeypatch, "long-skill")
-    theirs = tmp_path / "repo" / ".aisquare" / "personas" / "long-skill"
+    theirs = tmp_path / folder / ".aisquare" / "personas" / "long-skill"
     theirs.mkdir(parents=True)
     source = "---\nname: long-skill\ndescription: Long.\n---\n" + "w" * 4_100 + "\n"
     (theirs / "SKILL.md").write_text(source, encoding="utf-8")
@@ -1517,14 +1522,63 @@ def test_a_project_personas_soft_cap_warning_names_an_import_that_runs(
     warned = personas.warnings(personas.load(theirs, layer="project"))
     advice = next(warning for warning in warned if "soft cap" in warning)
     said = advice.split("`")[1]
-    program, *argv = said.split(" ")
+    program, *argv = split_line(said)  # read back as the shell reads what is pasted
     ran = runner.invoke(app, [*argv, "--yes"])  # what it says, as it says it
 
     assert program == "rlx" and argv[:2] == ["persona", "import"], said
     assert argv[2] == str(theirs) and "--project" not in argv, said
+    assert "--force" not in argv, said  # nothing of yours to replace, so nothing to force
     assert ran.exit_code == 0, ran.output
     assert "project_layer_retired" not in ran.output and "--project is retired" not in ran.output
     mine = personas.load(_user_layer() / "long-skill", layer="user")
     assert len(mine.body) < personas.BODY_SOFT_CAP, "the shorter copy is yours"
     assert (theirs / "SKILL.md").read_text(encoding="utf-8") == source, "theirs is untouched"
     assert f"shadows here until {theirs} is removed" in advice, advice
+
+
+def test_a_project_persona_whose_name_you_have_too_is_advised_beside_yours_never_over_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, runner: CliRunner
+) -> None:
+    """Review of #678, minor 1: the advice said ``--force``, which replaces a persona of the
+    same name in your layer, and the one-time copy keeps yours when it differs
+    (``kept_yours``), so following it overwrote yours unwarned. Now the advice names yours
+    and a free ``--name``; what it says runs, and yours is untouched."""
+    _drafts_named(monkeypatch, "long-skill")
+    theirs = tmp_path / "repo" / ".aisquare" / "personas" / "long-skill"
+    theirs.mkdir(parents=True)
+    (theirs / "SKILL.md").write_text(
+        "---\nname: long-skill\ndescription: Long.\n---\n" + "w" * 4_100 + "\n",
+        encoding="utf-8",
+    )
+    yours = _user_layer() / "long-skill"
+    yours.mkdir(parents=True)
+    own = "---\nname: long-skill\ndescription: Mine.\n---\nMy own, kept by the copy.\n"
+    (yours / "SKILL.md").write_text(own, encoding="utf-8")
+
+    warned = personas.warnings(personas.load(theirs, layer="project"))
+    advice = next(warning for warning in warned if "soft cap" in warning)
+    said = advice.split("`")[1]
+    program, *argv = split_line(said)  # read back as the shell reads what is pasted
+    ran = runner.invoke(app, [*argv, "--yes"])  # what it says, as it says it
+
+    assert f"you have a persona named long-skill too ({yours}), which --force" in advice, advice
+    assert program == "rlx" and argv[:3] == ["persona", "import", str(theirs)], said
+    assert "--force" not in argv and argv[-2:] == ["--name", "long-skill-short"], said
+    assert ran.exit_code == 0, ran.output
+    assert (yours / "SKILL.md").read_text(encoding="utf-8") == own, "yours is untouched"
+    copy = personas.load(_user_layer() / "long-skill-short", layer="user")
+    assert len(copy.body) < personas.BODY_SOFT_CAP, "the shorter copy is beside yours"
+
+
+def test_the_copys_name_is_free_and_a_legal_skill_name(tmp_path: Path) -> None:
+    """``<name>-short``, then ``-short-2`` while that is yours too; a long name is cut to keep
+    the whole within the skill-name rule, with no double hyphen."""
+    user = tmp_path / "user"
+    (user / "long-skill-short").mkdir(parents=True)
+    longest = "a" * 57 + "-bcdef1"  # 64: cut at 58 it would end in a hyphen
+
+    assert personas._free_name(user, "plain") == "plain-short"
+    assert personas._free_name(user, "long-skill") == "long-skill-short-2"
+    cut = personas._free_name(user, longest)
+    personas.check_name(cut, user)  # raises if the rule is broken
+    assert cut == "a" * 57 + "-short", cut

@@ -638,7 +638,8 @@ def test_a_refresh_that_pushes_a_short_feed_past_its_foot_counts_only_the_lines_
 ) -> None:
     """The validator's F10 (the tester's, on #4): with autoscroll off, one refresh took a feed
     that fit past its foot, and ``↓ N new`` counted every line it brought, those the view still
-    showed among them. It counts the lines below the view, since the first of those."""
+    showed among them. It counts the lines below the view, since the first of those, and
+    paints only that: never the uncapped count for a frame first (review of #678)."""
     from textual.widgets import OptionList
 
     def line(seq: int) -> TeamEvent:
@@ -654,6 +655,7 @@ def test_a_refresh_that_pushes_a_short_feed_past_its_foot_counts_only_the_lines_
         seen: dict[str, Any] = {"fit": feed.max_scroll_y == 0}
         board["events"] = [line(seq) for seq in range(2, 61)]
         panel.refresh_data()
+        seen["next frame"] = str(feed.border_subtitle or "")  # what the next refresh paints
         await settle_page(app)
         seen["top"] = feed.scroll_y == 0
         seen["rows"] = feed.scrollable_content_region.height
@@ -663,6 +665,7 @@ def test_a_refresh_that_pushes_a_short_feed_past_its_foot_counts_only_the_lines_
 
     seen = drive(go)
     assert seen["fit"] and seen["top"], "the premise: a feed that fit, and a view that stayed"
+    assert seen["next frame"] == "", "review of #678: no frame paints the 59 before the cap"
     assert seen["lines"] == 60 and 1 < seen["rows"] < 59, seen
     below = seen["lines"] - seen["rows"]
     since = watch.clock(line(60 - below + 1).created_at)

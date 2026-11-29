@@ -532,6 +532,48 @@ def render(
     return f"---\n{front}---\n{body.strip()}\n"
 
 
+#: What a project persona's shorter copy is called when you have a persona of its name:
+#: ``<name>-short``, then ``<name>-short-2`` … (:func:`_copy_into_yours`).
+_COPY_SUFFIX = "short"
+
+
+def _copy_into_yours(persona: Persona) -> str:
+    """The soft cap's advice for a project's own persona: the import that writes a shorter
+    copy into your personas, and never over one of yours (review of #678, minor 1).
+
+    With no persona of yours by its name, the import needs no ``--force`` and the copy is
+    the one the project's shadows. With one (the one-time copy keeps yours when it differs,
+    ``kept_yours``), ``--force`` would replace it, so the advice says so and names a
+    ``--name`` that is free instead, and the copy goes beside yours. Followed without
+    ``--name``, the import refuses rather than replace yours (``persona_exists``). The command
+    is quoted for the shell it is pasted into (``prog.words``): a project under ``my repo``
+    split in two, and the import found no source (the tester's #4510)."""
+    user = dict(layer_dirs(None))["user"]
+    yours = user / persona.name
+    if not (yours.exists() or yours.is_symlink()):
+        return prog.shell_advice(
+            f"; `{prog.words('persona', 'import', str(persona.path), '--condense')}` writes a "
+            "shorter copy into your personas, which this project's own copy shadows here until "
+            f"{persona.path} is removed"
+        )
+    free = _free_name(user, persona.name)
+    return prog.shell_advice(
+        f"; you have a persona named {persona.name} too ({yours}), which --force would "
+        f"replace: `{prog.words('persona', 'import', str(persona.path), '--condense')} "
+        f"--name {free}` writes the shorter copy beside it"  # a skill name: never quoted
+    )
+
+
+def _free_name(user: Path, name: str) -> str:
+    """``<name>-short`` (or ``-short-2`` …), held to the skill-name rule, free in ``user``."""
+    for n in range(1, 100):
+        suffix = _COPY_SUFFIX if n == 1 else f"{_COPY_SUFFIX}-{n}"
+        candidate = f"{name[: SKILL_NAME_MAX - len(suffix) - 1].rstrip('-')}-{suffix}"
+        if not ((user / candidate).exists() or (user / candidate).is_symlink()):
+            return candidate
+    return candidate
+
+
 def warnings(persona: Persona) -> list[str]:
     """What is legal but worth a second look: the soft cap, keys Claude Code does
     not document, a label that differs from the directory."""
@@ -543,15 +585,11 @@ def warnings(persona: Persona) -> list[str]:
         # own persona is told that its shorter copy is yours, which the project's still
         # shadows there until it goes (the validator's F8).
         if persona.layer == "project":
-            advice = prog.shell_advice(
-                f"; `{prog.word()} persona import {persona.path} --condense --force` writes a "
-                "shorter copy into your personas, which this project's own copy shadows here "
-                f"until {persona.path} is removed"
-            )
+            advice = _copy_into_yours(persona)
         else:
             advice = prog.shell_advice(
-                f"; `{prog.word()} persona import {persona.path} --condense --force` "
-                "rewrites it shorter"
+                f"; `{prog.words('persona', 'import', str(persona.path), '--condense', '--force')}`"
+                " rewrites it shorter"
             )
         found.append(
             f"the body is {len(persona.body):,} characters, over the {BODY_SOFT_CAP:,} soft "
