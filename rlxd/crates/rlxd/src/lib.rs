@@ -56,6 +56,7 @@ mod env;
 mod events;
 mod files;
 mod gate;
+mod gate_audit;
 mod here;
 mod hooks;
 mod host;
@@ -228,7 +229,8 @@ enum Action {
 enum GateAction {
     /// List the paired devices, with each one's route and when it was last seen.
     Devices,
-    /// List the waiting pairing requests, or answer one, on this host. Without
+    /// List the waiting pairing requests, or answer one, on this host: only while no
+    /// device is paired. Once one is, rlx's app on a paired device answers them. Without
     /// --request-id it lists them (id, device, the asking process and its binary) and
     /// approves nothing.
     Pair {
@@ -242,10 +244,14 @@ enum GateAction {
         #[arg(long, requires = "request_id", conflicts_with = "deny")]
         force: bool,
     },
-    /// Unpair a device, or every device, and drop its app connections.
+    /// Unpair a device, or every device, and drop its app connections. Unpairing every
+    /// device is the reset: the next device pairs on trust, approved on this host.
     Unpair {
         /// The device to unpair. Without it, every device is unpaired.
         device: Option<String>,
+        /// Unpair every device, said outright (as no device does).
+        #[arg(long, conflicts_with = "device")]
+        all: bool,
     },
 }
 
@@ -390,7 +396,7 @@ pub fn main() -> ExitCode {
             deny,
             force,
         }) => cli::gate_pair(request_id, !deny, force),
-        Action::Gate(GateAction::Unpair { device }) => cli::gate_unpair(device),
+        Action::Gate(GateAction::Unpair { device, all }) => cli::gate_unpair(device, all),
         #[cfg(windows)]
         Action::PtyShim { job, argv } => pty::shim(&job, &argv),
         Action::Attach { pty_id, read_only } => {
