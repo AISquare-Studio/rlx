@@ -39,6 +39,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -2496,8 +2497,12 @@ class _GitResult:
     stderr: str
 
 
-def _git(cwd: Path, *args: str) -> _GitResult:
+def _git(cwd: Path, *args: str, index: Path | None = None) -> _GitResult:
     """THE git seam: worktree add/remove/list and the branch queries behind ``reap``.
+
+    ``index``: the index file git reads and writes in place of the tree's own
+    (``GIT_INDEX_FILE``, which :func:`git_env` otherwise strips): a throwaway copy, for a
+    command that must leave the real index unwritten and unlocked (:func:`_refreshes_clean`).
 
     Registered in ``core.spawn.SEAMS`` as EXCLUDED and stripped, as every git seam is: git
     starts no model process, exactly like the ``rev-parse`` seams in ``core``. A non-zero
@@ -2534,7 +2539,7 @@ def _git(cwd: Path, *args: str) -> _GitResult:
             errors="replace",
             timeout=_GIT_TIMEOUT,
             check=False,
-            env=git_env(),
+            env=git_env() if index is None else {**git_env(), "GIT_INDEX_FILE": str(index)},
         )
     except FileNotFoundError as exc:
         raise FleetError("git is not installed (or not on PATH) — worktrees need it") from exc
@@ -3244,14 +3249,13 @@ def _marked_entries(tree: Path) -> tuple[bool, bool] | str:
 def _hidden_tracked(tree: Path) -> str | None:
     """Why a tracked change in ``tree`` may be one ``git status`` cannot see, or ``None``
     (review of #76, MAJOR 1: such an edit read clean, and ``git worktree remove``, whose own
-    check is a status, deleted it). Asked once the status has shown no change.
+    check is a status, deleted it). Asked once the status has shown no change, and READ-ONLY:
+    the tree's index is neither written nor locked (round 3).
 
     An assume-unchanged mark (``git update-index --assume-unchanged``, or ``core.ignoreStat``,
-    which marks each entry git writes) is looked past by a forced refresh in the tree, ``git
-    update-index --really-refresh`` with ``core.ignoreStat`` off: it compares every tracked file
-    whatever its mark, and fails when one differs ("needs update"). Run only for a tree with a
-    mark or that setting, as it may write the tree's index; any failure (an edit, the index
-    locked) keeps the tree. A skip-worktree file on disk, which no refresh compares, keeps it
+    which marks each entry git writes) is looked past by a forced refresh of a throwaway copy
+    of the index (:func:`_refreshes_clean`); a refresh that finds a file differing, or cannot
+    run, keeps the tree. A skip-worktree file on disk, which no refresh compares, keeps it
     too. A file-system monitor hides nothing: the git seam turns it off for every command
     (``core.workspace.GIT_OWN``), and runs no hook program it names."""
     marked = _marked_entries(tree)
@@ -3263,8 +3267,39 @@ def _hidden_tracked(tree: Path) -> str | None:
     ignores_stat = _git(tree, "config", "--bool", "--get", "core.ignoreStat")
     if not assumed and ignores_stat.stdout.strip() != "true":
         return None
-    refreshed = _git(tree, "-c", "core.ignoreStat=false", "update-index", "--really-refresh")
-    return UNSEEN_EDITS if refreshed.returncode != 0 else None
+    return None if _refreshes_clean(tree) else UNSEEN_EDITS
+
+
+def _refreshes_clean(tree: Path) -> bool:
+    """Whether every tracked file in ``tree`` is as its index has it, whatever its
+    assume-unchanged mark: ``git update-index --really-refresh``, with ``core.ignoreStat`` off,
+    run on a COPY of the tree's index in a folder of its own (``GIT_INDEX_FILE``), removed
+    after. It fails ("needs update") when a file differs. Run on the real index, it cleared an
+    edited file's mark and wrote the index though it failed, so a tree kept for a hidden edit
+    lost the mark, and the edit went into the next ``commit -a``; and it took the tree's
+    ``index.lock`` outside reap's branch lock (review of #76, round 3). Its lock, and the copy
+    it writes whole (``core.splitIndex`` off), are the copy's. Anything that fails is False."""
+    where = _git(tree, "rev-parse", "--git-path", "index")
+    if where.returncode != 0 or not where.stdout.strip():
+        return False
+    index = Path(where.stdout.strip())
+    with tempfile.TemporaryDirectory(prefix="rlx-index-") as scratch:
+        copy = Path(scratch) / "index"
+        try:
+            shutil.copyfile(index if index.is_absolute() else tree / index, copy)
+        except OSError:
+            return False
+        refreshed = _git(
+            tree,
+            "-c",
+            "core.ignoreStat=false",
+            "-c",
+            "core.splitIndex=false",
+            "update-index",
+            "--really-refresh",
+            index=copy,
+        )
+    return refreshed.returncode == 0
 
 
 def _own_refs_alone(tree: Path) -> str | None:

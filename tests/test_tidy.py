@@ -725,6 +725,7 @@ def test_a_tracked_edit_git_status_is_told_not_to_see_keeps_a_session_worktree(
     tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
     _hide_an_edit(repo, tree, how, tmp_path)
     aged(session, 3 * HOUR)
+    marks = _git("ls-files", "-v", cwd=tree)  # plain git: a monitor's hook runs for it
     runs = tmp_path / "fsmonitor-runs"
     ran_before = runs.read_text(encoding="utf-8") if runs.exists() else ""
 
@@ -734,11 +735,11 @@ def test_a_tracked_edit_git_status_is_told_not_to_see_keeps_a_session_worktree(
     if why is None:
         assert rules(made) == {tree: tidy.SESSION_CHECKOUT} and not tree.exists()
         return
-    assert made.items == [] and _kept_why(made, tree) == why
-    assert (tree / "tracked.txt").read_text(encoding="utf-8") == "an edit status cannot see\n"
-    assert tree.resolve() in _listed(repo)
     # The monitor is never asked, nor its hook run, by anything tidy or reap does.
     assert (runs.read_text(encoding="utf-8") if runs.exists() else "") == ran_before
+    assert made.items == [] and _kept_why(made, tree) == why
+    assert (tree / "tracked.txt").read_text(encoding="utf-8") == "an edit status cannot see\n"
+    assert tree.resolve() in _listed(repo) and _git("ls-files", "-v", cwd=tree) == marks
 
 
 @pytest.mark.parametrize(
@@ -751,12 +752,119 @@ def test_reap_keeps_an_ended_agents_tree_with_an_edit_status_is_told_not_to_see(
     _commit(project.root, "tracked.txt")
     agent = _ended_coder(project, "coder-hidden")
     _hide_an_edit(project.root, agent.cwd, how, tmp_path)
+    marks = _git("ls-files", "-v", cwd=agent.cwd)
 
     report = fleet_service.reap(project)
+
+    assert _git("ls-files", "-v", cwd=agent.cwd) == marks, "reap wrote the marks away"
 
     assert agent.cwd not in report.worktrees_removed
     assert (agent.cwd, fleet_service.UNSEEN_EDITS) in report.worktrees_kept
     assert (agent.cwd / "tracked.txt").read_text(encoding="utf-8") == "an edit status cannot see\n"
+
+
+def _marked_pair(repo: Path) -> tuple[Path, Path]:
+    """Two ended sessions' worktrees with ``tracked.txt`` marked assume-unchanged: the first
+    edited under its mark, the second not."""
+    _commit(repo, "tracked.txt")
+    edited = _scratch_worktree(repo, session_dir() / "scratchpad" / "wt")
+    unedited = _scratch_worktree(repo, session_dir() / "scratchpad" / "wt")
+    for tree in (edited, unedited):
+        _git("update-index", "--assume-unchanged", "tracked.txt", cwd=tree)
+        aged(tree.parent.parent, 3 * HOUR)
+    (edited / "tracked.txt").write_text("an edit status cannot see\n", encoding="utf-8")
+    return edited, unedited
+
+
+def _index_state(tree: Path) -> tuple[bytes, int, str]:
+    """``tree``'s index as a judge must leave it: its bytes, its mtime, and its marks."""
+    index = Path(_git("rev-parse", "--absolute-git-dir", cwd=tree)) / "index"
+    return index.read_bytes(), index.stat().st_mtime_ns, _git("ls-files", "-v", cwd=tree)
+
+
+def test_judging_a_hidden_edit_never_writes_the_trees_index(
+    tmp_path: Path, repo: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review #4652, round 3: the forced refresh ran on the real index, and on an edited file it
+    cleared the person's assume-unchanged mark and wrote the index though it failed: the tree,
+    kept, then gave its hidden edit to the next ``commit -a``. It runs on a throwaway copy now:
+    each tree's index keeps its bytes, its mtime and its marks, the edited tree is kept, the
+    unedited one goes, and no copy is left behind."""
+    edited, unedited = _marked_pair(repo)
+    before = {tree: _index_state(tree) for tree in (edited, unedited)}
+    temp = tmp_path / "rlx-process-temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+
+    made = planned(tmp_path)
+
+    assert rules(made) == {unedited: tidy.SESSION_CHECKOUT}
+    assert _kept_why(made, edited) == fleet_service.UNSEEN_EDITS
+    for tree, state in before.items():
+        assert _index_state(tree) == state, tree
+        assert state[2].startswith("h tracked.txt")
+    assert list(temp.iterdir()) == [], "the index copies are removed"
+    tidy.apply(made)
+    assert _index_state(edited) == before[edited] and not unedited.exists()
+    assert (edited / "tracked.txt").read_text(encoding="utf-8") == "an edit status cannot see\n"
+
+
+@pytest.mark.parametrize("marked_by", ["update-index --assume-unchanged", "core.ignoreStat"])
+def test_a_secret_hidden_by_assume_unchanged_stays_hidden_through_every_look(
+    tmp_path: Path, repo: Path, project: ProjectInfo, marked_by: str
+) -> None:
+    """Tester #4662's repro, in rlx: ``local.cfg`` marked assume-unchanged holds a password
+    written under the mark. Round 2's refresh of the real index cleared the mark on the first
+    look, so ``git status`` showed the edit and the next ``commit -a`` took it, and every later
+    look said "uncommitted changes". Two plans (``--dry-run``, the watcher's pass, the Doctor's
+    row) and the real run now each keep the tree as UNSEEN_EDITS, and the person's git still
+    shows nothing."""
+    _commit(repo, "local.cfg")
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    if marked_by == "core.ignoreStat":
+        _git("config", "core.ignoreStat", "true", cwd=repo)
+        aged(tree / "local.cfg", HOUR)
+        _git("add", "local.cfg", cwd=tree)
+    else:
+        _git("update-index", "--assume-unchanged", "local.cfg", cwd=tree)
+    (tree / "local.cfg").write_text("password=hunter2\n", encoding="utf-8")
+    aged(session, 3 * HOUR)
+    assert _git("ls-files", "-v", "local.cfg", cwd=tree) == "h local.cfg"
+    assert _git("status", "--porcelain", cwd=tree) == ""
+
+    looks = [planned(tmp_path), planned(tmp_path)]
+    report = tidy.apply(looks[-1])
+
+    for made in looks:
+        assert made.items == [] and _kept_why(made, tree) == fleet_service.UNSEEN_EDITS
+    assert [(k.path, k.why) for k in report.kept if k.path == tree] == [
+        (tree, fleet_service.UNSEEN_EDITS)
+    ]
+    assert _git("ls-files", "-v", "local.cfg", cwd=tree) == "h local.cfg"
+    assert _git("status", "--porcelain", cwd=tree) == ""
+    assert (tree / "local.cfg").read_text(encoding="utf-8") == "password=hunter2\n"
+
+
+def test_judging_a_hidden_edit_takes_no_index_lock_even_while_another_git_holds_it(
+    tmp_path: Path, repo: Path, project: ProjectInfo
+) -> None:
+    """Round 3: the refresh took the tree's ``index.lock`` outside reap's branch lock (the
+    respawn checkout #259 round 20 saw fail). Reap's rule never takes it now: with a lock
+    another git holds in each tree, the edited tree is still judged kept and the unedited one
+    clean, and each lock and index is left exactly as it was."""
+    edited, unedited = _marked_pair(repo)
+    held: dict[Path, tuple[Path, tuple[bytes, int, str]]] = {}
+    for tree in (edited, unedited):
+        lock = Path(_git("rev-parse", "--absolute-git-dir", cwd=tree)) / "index.lock"
+        lock.write_bytes(b"another git's\n")
+        held[tree] = (lock, _index_state(tree))
+
+    assert fleet_service._why_kept(repo, edited, "main") == fleet_service.UNSEEN_EDITS
+    assert fleet_service._why_kept(repo, unedited, "main") is None
+    for tree, (lock, state) in held.items():
+        assert lock.read_bytes() == b"another git's\n", tree
+        assert _index_state(tree) == state, tree
 
 
 @pytest.mark.parametrize("ref", ["refs/worktree/keep", "refs/bisect/bad", "refs/rewritten/onto"])

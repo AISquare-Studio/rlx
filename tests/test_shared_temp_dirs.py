@@ -49,6 +49,11 @@ SHARED: dict[str, tuple[int, str]] = {
         "agent's own directory, and goes with it",
     ),
     "services/persona_import.py": (1, "a scratch dir whose paths go to the headless call"),
+    "services/fleet.py": (
+        1,
+        "reap's rule refreshes a throwaway copy of a tree's index in a scratch dir, its path "
+        "handed to git as GIT_INDEX_FILE, removed after (#76 round 3)",
+    ),
     "core/launch_seal.py": (1, "dir= explicit: a probe beside the record"),
     "services/explainability_ops.py": (1, "dir= explicit: doctor's scratch beside its target"),
     "services/personas.py": (3, "dir= explicit beside the destination; two docstring lines"),
