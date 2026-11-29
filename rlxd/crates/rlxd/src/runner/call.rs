@@ -311,10 +311,7 @@ impl Runner {
         }
         start.timeout_s = Some(Times::get().timeout_s(start.deadline_ms));
         check_start(&start)?;
-        let (job_id, loud, watch_job) = match job {
-            Some(job) => (Some(job.job_id), Some(job.loud), job.watch),
-            None => (None, None, false),
-        };
+        let job = super::Started::of(job);
         // An identity read is on its account, which rlxd pins; any other call on the app's
         // environment, as a default run is (#15).
         let on = match &account {
@@ -327,7 +324,7 @@ impl Runner {
             withheld: account.is_some(),
             account,
         };
-        self.start_checked(start, client, job_id, loud, watch_job, Some(call), on)
+        self.start_checked(start, client, job, Some(call), on)
     }
 
     /// `connectors.call`: the call's run, started and waited for, and its reply. A deny is

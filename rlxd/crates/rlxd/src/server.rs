@@ -224,11 +224,15 @@ impl Daemon {
     ) -> Arc<Self> {
         let bus = Arc::new(bus);
         let connectors = Connectors::new(home.clone(), Arc::clone(&bus), Arc::clone(&env));
+        // The calls rlxd denies app_absent are kept here (#26). The 0.10.2 sync gives the
+        // runner a BrainSink here instead, this FileSink its outbox (crate::pending).
+        let pending = Arc::new(crate::pending::FileSink::of(&home));
         let runner = Runner::new(
             home.clone(),
             Arc::clone(&bus),
             Arc::clone(&env),
             Arc::clone(&connectors),
+            pending,
         );
         let gate = Arc::new(gate);
         runner.follow_apps(gate.apps());
@@ -589,7 +593,7 @@ impl Daemon {
             | methods::JOB_DELETE
             | methods::JOB_PAUSE
             | methods::JOB_RESUME
-            | methods::JOB_RUN_NOW => self.jobs(&request.method, request.params).await,
+            | methods::JOB_RUN_NOW => self.jobs(session, &request.method, request.params).await,
             #[cfg(feature = "debug-methods")]
             methods::DEBUG_CLOCK_ADVANCE | methods::DEBUG_CLOCK_SET => {
                 self.debug_clock(&request.method, request.params).await
@@ -989,6 +993,7 @@ impl Daemon {
                     job_id,
                     loud: false,
                     watch: false,
+                    absent: None,
                 }),
                 account,
             )
@@ -1049,7 +1054,12 @@ impl Daemon {
 
     /// The scheduler's methods (handoff 0.10.3, 7.6): `job.put`, `job.list`, `job.delete`,
     /// `job.pause`, `job.resume` and `job.run_now`. They write its store: blocking work.
-    async fn jobs(&self, method: &str, params: Params) -> Result<Data, ErrorBody> {
+    async fn jobs(
+        &self,
+        session: &Session,
+        method: &str,
+        params: Params,
+    ) -> Result<Data, ErrorBody> {
         let scheduler = self.scheduler.as_ref().map_err(|why| {
             error(
                 codes::INTERNAL,
@@ -1059,7 +1069,9 @@ impl Daemon {
         match method {
             methods::JOB_PUT => {
                 let params = params_of::<JobPutParams>(method, params)?;
-                printed(&off_worker(|| scheduler.put(params))?)
+                // Only the gate's holder widens a job's app-absent policy (#26).
+                let holds_gate = holds_gate(session);
+                printed(&off_worker(|| scheduler.put(params, holds_gate))?)
             }
             methods::JOB_LIST => {
                 params_of::<JobListParams>(method, params)?;
@@ -1169,7 +1181,9 @@ impl Daemon {
             }
             methods::RUN_GET => {
                 let params = params_of::<RunRef>(method, params)?;
-                printed(&off_worker(|| self.runner.get(&params.run_id))?)
+                // A pending candidate's drafted input is the gate holder's to read alone.
+                let app = holds_gate(session);
+                printed(&off_worker(|| self.runner.get_for(&params.run_id, app))?)
             }
             methods::RUN_LIST => {
                 let params = params_of::<RunListParams>(method, params)?;
@@ -2324,6 +2338,12 @@ fn off_worker<T>(work: impl FnOnce() -> T) -> T {
 }
 
 /// Who a connection is, to the settings: app-role only while it holds the gate.
+/// Whether `session` is an app-role connection that holds the gate now: a paired device
+/// whose credential still stands.
+fn holds_gate(session: &Session) -> bool {
+    session.app.as_ref().is_some_and(|hold| !hold.is_kicked())
+}
+
 fn writer<'a>(session: &'a Session, who: &'a str) -> settings::Writer<'a> {
     let hold = session.app.as_ref().filter(|hold| !hold.is_kicked());
     settings::Writer {

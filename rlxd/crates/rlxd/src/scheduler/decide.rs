@@ -1,13 +1,13 @@
 //! Whether a job fires: the one place every fire is decided (handoff 0.10.3, 2.3 and 7.6),
 //! a pure function of the job and the moment, so each rule is a unit test.
 //!
-//! The app-absent rule is [`app_policy`] alone. Today a job with no app gate client
-//! connected is skipped `app_absent` (2.3). The app-absent policy (#26) adds a job's
-//! `run_when: always` and `allowed_tools` there, which fire such a job under a static
-//! policy instead: an addition to [`app_policy`] and the [`Job`] it reads, not a rewrite.
+//! The app-absent rule is [`app_policy`] alone. A job with no app gate client connected
+//! is skipped `app_absent` (2.3), unless its `run_when` is `always` (#26): then it fires,
+//! and rlxd decides its run's gated calls under the job's `allowed_tools` (the gate's
+//! app-absent branch, `runner::gate`).
 
 use jiff::Timestamp;
-use rlxd_proto::{CatchUp, FireCause, SkipReason};
+use rlxd_proto::{CatchUp, FireCause, RunWhen, SkipReason};
 
 /// What [`decide`] reads of a job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -16,6 +16,8 @@ pub struct Job {
     pub enabled: bool,
     pub paused: bool,
     pub catch_up: CatchUp,
+    /// `app_present`, or `always`: it fires with no app too (#26).
+    pub run_when: RunWhen,
 }
 
 /// Whether an app gate client is connected.
@@ -61,7 +63,7 @@ pub enum Decision {
     Nothing,
 }
 
-/// What the app's presence allows: the app-absent rule, in one place (#26 adds to it).
+/// What the app's presence allows: the app-absent rule, in one place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppPolicy {
     /// Fire as usual: the app is there to decide the run's gated calls.
@@ -70,12 +72,12 @@ pub enum AppPolicy {
     Skip,
 }
 
-/// Whether `job` may fire with the app's `presence` (2.3: only while an app gate client is
-/// connected).
-pub fn app_policy(_job: &Job, presence: Presence) -> AppPolicy {
-    match presence {
-        Presence::App => AppPolicy::Fire,
-        Presence::Absent => AppPolicy::Skip,
+/// Whether `job` may fire with the app's `presence`: while an app gate client is
+/// connected (2.3), and with none only for `run_when: always` (#26).
+pub fn app_policy(job: &Job, presence: Presence) -> AppPolicy {
+    match (presence, job.run_when) {
+        (Presence::App, _) | (Presence::Absent, RunWhen::Always) => AppPolicy::Fire,
+        (Presence::Absent, RunWhen::AppPresent) => AppPolicy::Skip,
     }
 }
 
@@ -157,6 +159,7 @@ mod tests {
             enabled: true,
             paused,
             catch_up,
+            run_when: RunWhen::AppPresent,
         }
     }
 
@@ -166,6 +169,7 @@ mod tests {
             enabled: false,
             paused: false,
             catch_up: CatchUp::Once,
+            run_when: RunWhen::Always,
         };
         for cause in [Cause::Due, Cause::Missed, Cause::Owed] {
             for presence in [Presence::App, Presence::Absent] {
@@ -284,5 +288,34 @@ mod tests {
             run_now(&paused, &now),
             Err(RunNowRefused::RateLimited(until))
         );
+    }
+
+    #[test]
+    fn a_job_that_runs_always_fires_with_no_app_and_never_owes() {
+        let always = Job {
+            run_when: RunWhen::Always,
+            ..job(false, CatchUp::Once)
+        };
+        assert_eq!(app_policy(&always, Presence::Absent), AppPolicy::Fire);
+        assert_eq!(app_policy(&always, Presence::App), AppPolicy::Fire);
+        assert_eq!(
+            app_policy(&job(false, CatchUp::Once), Presence::Absent),
+            AppPolicy::Skip
+        );
+        let absent = moment(Cause::Due, Presence::Absent);
+        assert_eq!(decide(&always, &absent), Decision::Fire(FireCause::Due));
+        assert_eq!(
+            decide(&job(false, CatchUp::Once), &absent),
+            Decision::Skip(SkipReason::AppAbsent)
+        );
+        let missed = moment(Cause::Missed, Presence::Absent);
+        assert_eq!(decide(&always, &missed), Decision::Fire(FireCause::CatchUp));
+        assert_eq!(run_now(&always, &absent), Ok(()));
+        // Paused still skips it, as any job.
+        let paused = Job {
+            paused: true,
+            ..always
+        };
+        assert_eq!(decide(&paused, &absent), Decision::Skip(SkipReason::Paused));
     }
 }

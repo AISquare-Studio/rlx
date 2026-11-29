@@ -65,6 +65,7 @@ mod lock;
 mod log;
 mod out;
 pub mod peer;
+mod pending;
 pub mod pty;
 pub mod registry;
 mod route;

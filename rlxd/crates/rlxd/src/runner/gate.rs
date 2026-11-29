@@ -60,6 +60,13 @@ pub const PINNED_CALL_USED: &str = "pinned_call_used";
 /// The reason of a call to a tool the attempt's `system/init` didn't list.
 pub const TOOL_NOT_IN_INIT: &str = "tool_not_in_init";
 
+/// The reason of a `run_when: always` job's call rlxd denied with no app connected (#26):
+/// it became a pending candidate.
+pub const APP_ABSENT: &str = "app_absent";
+
+/// The reason of a `run_when: always` job's read rlxd allowed with no app connected (#26).
+pub const APP_ABSENT_READ: &str = "app_absent_read";
+
 /// What an attempt's `system/init` listed (a `connectors.call` run's: its `mcp_status`),
 /// which rlxd's rules decide by.
 #[derive(Clone, Debug, Default)]
@@ -178,6 +185,8 @@ pub(super) struct Call {
     /// Its tool's read-only hint, once the gate has taken it ([`Runner::hint_for`]):
     /// [`Hint::NONE`] until then.
     pub(super) hint: Hint,
+    /// The pending candidate it became, when rlxd denied it `app_absent` (#26).
+    pub(super) candidate: Option<String>,
 }
 
 impl Call {
@@ -190,6 +199,7 @@ impl Call {
             input,
             sha256,
             hint: Hint::NONE,
+            candidate: None,
         }
     }
 
@@ -333,8 +343,9 @@ impl Runner {
             }
             // Taken once, before rlxd's rules, and kept with the call into the ledger.
             call.hint = self.hint_for(&inner, &call.tool);
+            let deny = |by, reason: &str| Some((Decision::Deny, by, reason.to_owned()));
             let at_once = if inner.stopped.is_some() {
-                Some((DecidedBy::Rlxd, STOPPED.to_owned()))
+                deny(DecidedBy::Rlxd, STOPPED)
             } else if let Some(reason) = rlxd_rule(
                 &run.params,
                 inner.pinned_call_used,
@@ -343,16 +354,30 @@ impl Runner {
                 &call.sha256,
                 call.hint.value,
             ) {
-                Some((DecidedBy::Rlxd, reason))
+                deny(DecidedBy::Rlxd, &reason)
             } else if !self.app_present() {
-                let reason = "no app is connected to decide the call".to_owned();
-                Some((DecidedBy::Unreachable, reason))
+                // No app: a run_when: always job's run is rlxd's to decide (#26); any
+                // other run's call is unreachable.
+                match &run.absent {
+                    Some(policy) => match absent(policy, &call.tool, call.hint) {
+                        Absent::Read => {
+                            Some((Decision::Allow, DecidedBy::Rlxd, APP_ABSENT_READ.to_owned()))
+                        }
+                        Absent::Pending => {
+                            call.candidate = self.keep_candidate(run, &inner, &call);
+                            deny(DecidedBy::Rlxd, APP_ABSENT)
+                        }
+                    },
+                    None => deny(
+                        DecidedBy::Unreachable,
+                        "no app is connected to decide the call",
+                    ),
+                }
             } else {
                 None
             };
-            if let Some((by, reason)) = at_once {
-                let taken =
-                    self.decide_now(run, &mut inner, &call, Decision::Deny, by, &reason, None);
+            if let Some((decision, by, reason)) = at_once {
+                let taken = self.decide_now(run, &mut inner, &call, decision, by, &reason, None);
                 return Some(taken);
             }
             let (answer, waiting) = oneshot::channel();
@@ -497,6 +522,44 @@ impl Runner {
         Some(taken)
     }
 
+    /// Keeps `call` of `run`, denied `app_absent`, as a pending candidate (#26), before its
+    /// deny is written: its id, or `None` when it could not be kept. The call is denied
+    /// all the same then (it fails closed), and rlxd's log says so, never with its input.
+    fn keep_candidate(&self, run: &Run, inner: &RunInner, call: &Call) -> Option<String> {
+        let Some(id) = crate::pending::new_id() else {
+            warning!(
+                "gate: run {} call {:?}: no randomness for a pending candidate's id: it is \
+                 not kept",
+                run.params.run_id,
+                call.id
+            );
+            return None;
+        };
+        let candidate = crate::pending::Candidate {
+            id: id.clone(),
+            run_id: run.params.run_id.to_string(),
+            job_id: run.job_id.clone(),
+            attempt: inner.attempt,
+            call_id: call.id.clone(),
+            tool: call.tool.clone(),
+            input: call.input.clone(),
+            input_sha256: call.sha256.clone(),
+            space: run.params.space.clone(),
+            decided_at: crate::clock::now(),
+        };
+        match blocking(|| self.pending.keep(&candidate)) {
+            Ok(()) => Some(id),
+            Err(e) => {
+                warning!(
+                    "gate: run {} call {:?}: its pending candidate was not kept: {e}",
+                    run.params.run_id,
+                    call.id
+                );
+                None
+            }
+        }
+    }
+
     /// `tool`'s read-only hint for a call of the run whose state is `inner` ([`hint_of`]):
     /// the account a listing is looked up in is the one its attempt ran on, as recorded
     /// (`None`: no account rlx knows, so no listing). Reads the connectors' listings in
@@ -577,6 +640,7 @@ impl Runner {
                 state,
             )
             .with_hint(call.hint.value, call.hint.from)
+            .with_candidate(call.candidate.clone())
         };
         inner.gate.insert(call.id.clone(), Status::Decided(by));
         let state = if decision == Decision::Allow {
@@ -884,6 +948,28 @@ pub fn rlxd_rule(
         }
     }
     None
+}
+
+/// What the app-absent policy (#26) does with a call that passed rlxd's own rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Absent {
+    /// Allow it, `app_absent_read`.
+    Read,
+    /// Deny it, `app_absent`, into a pending candidate.
+    Pending,
+}
+
+/// What `policy`, a `run_when: always` job's, does with a call of `tool`, whose read-only
+/// hint is `hint`, while no app gate client is connected: a read only when the tool is in
+/// its `allowed_tools`, by its exact name, AND the hint is `true` ([`hint_of`]); else
+/// pending. A `null` or `false` hint is a write. Pre-approved and Auto write policies
+/// never apply here: nothing but a read goes out with no app.
+pub fn absent(policy: &super::AbsentPolicy, tool: &str, hint: Hint) -> Absent {
+    if policy.allowed_tools.contains(tool) && hint.value == Some(true) {
+        Absent::Read
+    } else {
+        Absent::Pending
+    }
 }
 
 /// Every server `listed` lists whose name, as Claude Code writes it, begins `tool`'s
@@ -1372,6 +1458,35 @@ mod tests {
             .as_deref(),
             Some(TOOL_NOT_IN_INIT)
         );
+    }
+
+    #[test]
+    fn with_no_app_an_always_job_reads_only_its_allowed_read_only_tools() {
+        use crate::runner::AbsentPolicy;
+        let policy = AbsentPolicy::new([READ.to_owned(), SEND.to_owned()]);
+        let from = |value, from| Hint { value, from };
+        for source in [HintFrom::Init, HintFrom::Listing] {
+            assert_eq!(
+                absent(&policy, READ, from(Some(true), source)),
+                Absent::Read
+            );
+        }
+        // No hint, or false: a write, though allowed.
+        for hint in [Hint::NONE, from(Some(false), HintFrom::Init)] {
+            assert_eq!(absent(&policy, READ, hint), Absent::Pending);
+        }
+        assert_eq!(
+            absent(&policy, SEND, from(Some(false), HintFrom::Init)),
+            Absent::Pending
+        );
+        // A read the job didn't allow, by its exact name.
+        let read = from(Some(true), HintFrom::Init);
+        assert_eq!(
+            absent(&AbsentPolicy::default(), READ, read),
+            Absent::Pending
+        );
+        let near = AbsentPolicy::new(["mcp__claude_ai_Slack__slack_search".to_owned()]);
+        assert_eq!(absent(&near, READ, read), Absent::Pending);
     }
 
     #[test]

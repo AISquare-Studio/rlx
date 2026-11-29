@@ -36,6 +36,9 @@
 //!   account's listing's to give (task #49).
 //! - `bare-relisted`: `bare-read`, its init listing Slack with one tool more,
 //!   [`EXTRA_TOOL`]: another set of tools than a listing of the three.
+//! - `read-and-send`: calls [`READ`] (`{"query": "standup"}`), then [`SEND`] with
+//!   `gate/input.json`, as [`CALL_ID`] and [`SECOND_CALL_ID`]: one read and one write in
+//!   one run (#26, the app-absent policy).
 //!
 //! Each look-alike scenario's init lists its own tool, as Claude Code would.
 //!
@@ -256,6 +259,7 @@ const BODIES: &[(&str, super::Scenario)] = &[
     ("bad-hooks", bad_hooks),
     ("bare-read", slack_read),
     ("bare-relisted", slack_read),
+    ("read-and-send", read_and_send),
     ("beta-send", beta_send),
     ("crash-in-call", crash_in_call),
     ("evil-unlisted", lookalike_evil),
@@ -281,6 +285,7 @@ pub fn named(name: &str) -> Option<super::Scenario> {
         "bad-hooks" => |fake| play(fake, "bad-hooks"),
         "bare-read" => |fake| play(fake, "bare-read"),
         "bare-relisted" => |fake| play(fake, "bare-relisted"),
+        "read-and-send" => |fake| play(fake, "read-and-send"),
         "beta-send" => |fake| play(fake, "beta-send"),
         "crash-in-call" => |fake| play(fake, "crash-in-call"),
         "evil-unlisted" => |fake| play(fake, "evil-unlisted"),
@@ -397,6 +402,20 @@ fn crash_in_call(fake: &mut Fake) -> i32 {
 
 fn tool_hang(fake: &mut Fake) -> i32 {
     one(fake, SEND, &input(), Then::Hangs)
+}
+
+fn read_and_send(fake: &mut Fake) -> i32 {
+    let mut ran = Vec::new();
+    for (id, tool, input) in [
+        (CALL_ID, READ, json!({"query": "standup"})),
+        (SECOND_CALL_ID, SEND, input()),
+    ] {
+        match call(fake, id, tool, &input, Then::Runs) {
+            Ok(done) => ran.push(done),
+            Err(code) => return code,
+        }
+    }
+    finish(fake, &ran)
 }
 
 fn send_twice(fake: &mut Fake) -> i32 {
