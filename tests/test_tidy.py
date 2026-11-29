@@ -88,6 +88,24 @@ def sandboxed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[
     yield running
 
 
+NO_BACKGROUND_GIT = (("gc.auto", "0"), ("maintenance.auto", "false"))
+"""Every git these tests start, theirs and rlx's: ``git commit`` (also ``fetch``, ``merge``,
+...) otherwise leaves a detached ``git maintenance run --auto`` behind, which writes and removes
+files in the test's repository while the test walks, ages and snapshots it (manager #4905)."""
+
+
+@pytest.fixture(autouse=True)
+def no_background_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """:data:`NO_BACKGROUND_GIT` as ``git -c`` on every git this process starts, through git's
+    ``GIT_CONFIG_COUNT`` variables (added after any already set): the suite's ``_git``, a clone
+    of a clone, and tidy's and reap's own git (``git_env`` keeps them) all inherit it."""
+    count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    for offset, (key, value) in enumerate(NO_BACKGROUND_GIT):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{count + offset}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{count + offset}", value)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", str(count + len(NO_BACKGROUND_GIT)))
+
+
 def planned(tmp_path: Path) -> tidy.Plan:
     """``tidy.plan()``, once every root it may delete under is shown to be in the sandbox."""
     made = tidy.plan()
@@ -109,11 +127,16 @@ def tag(directory: Path, *, files: int = 2) -> Path:
 
 
 def aged(path: Path, ago: timedelta) -> None:
-    """``path`` and every entry under it last changed ``ago``."""
+    """``path`` and every entry under it last changed ``ago``. An entry gone between the walk
+    and its utime is skipped: CI's py3.11 shard met one at 9dba186f (manager #4905), most
+    likely a file git's own background maintenance had removed (:func:`no_background_git`)."""
     when = time.time() - ago.total_seconds()
     for here, dirs, files in os.walk(path, topdown=False):
         for name in [*files, *dirs]:
-            os.utime(Path(here) / name, (when, when), follow_symlinks=False)
+            try:
+                os.utime(Path(here) / name, (when, when), follow_symlinks=False)
+            except FileNotFoundError:
+                continue
     os.utime(path, (when, when))
 
 
@@ -393,6 +416,44 @@ def test_a_repository_inside_a_session_and_its_worktree_are_both_kept(
 
     assert made.items == []
     assert {inner, tree} <= {k.path for k in made.kept}
+
+
+def test_a_commit_in_a_tests_clone_leaves_no_git_running_in_the_background(repo: Path) -> None:
+    """The flake at 9dba186f (manager #4905), most likely this: a commit in a session's clone
+    leaves git's detached ``maintenance run --auto`` (``gc --auto`` before git 2.29) behind, to
+    write and remove files while :func:`aged` walks the clone. Under :func:`no_background_git`
+    git starts neither."""
+    clone = _clone(repo, session_dir() / "scratchpad" / "clone")
+    for key, value in NO_BACKGROUND_GIT:
+        assert _git("config", "--get", key, cwd=clone) == value
+    traced = fleet_suite._git_in(
+        clone, "commit", "-q", "--allow-empty", "-m", "traced", GIT_TRACE="1"
+    )
+    assert traced.returncode == 0, traced.stderr
+    assert "commit" in traced.stderr  # the trace is on
+    assert "maintenance run" not in traced.stderr and "gc --auto" not in traced.stderr
+
+
+def test_aged_skips_an_entry_gone_since_the_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """:func:`aged` met a file git had removed between ``os.walk`` and ``os.utime`` (manager
+    #4905): it ages the rest and skips that one."""
+    folder = tmp_path / "aged"
+    folder.mkdir()
+    (folder / "kept.txt").write_text("kept\n", encoding="utf-8")
+    walk = os.walk
+
+    def walk_listing_a_gone_file(top: Path, topdown: bool = True) -> Iterator[Any]:
+        for here, dirs, files in walk(top, topdown=topdown):
+            yield here, dirs, [*files, "maintenance.lock"]
+
+    monkeypatch.setattr(os, "walk", walk_listing_a_gone_file)
+
+    aged(folder, 3 * HOUR)
+
+    for path in (folder, folder / "kept.txt"):
+        assert time.time() - path.stat().st_mtime > 2.9 * 3600, path
 
 
 # --- the owner's middle rule (hub #4443): a session's LINKED worktrees go through git ---------
