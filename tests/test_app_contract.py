@@ -4,7 +4,7 @@ checked against its schema.
 7.1 lists every command rlxapp calls. This suite has the process rows (part P); the socket
 rows are rlxd-client's ``tests/contract.rs`` (part R, ``cargo test -p rlxd-client --test
 contract``). :data:`ROWS` is the whole table, in 7.1's order, with the ids both suites use
-(P1-P10, R1-R10) and each row's calls as 7.1's Call column writes them.
+(P1-P11, R1-R10) and each row's calls as 7.1's Call column writes them.
 
 How each process row runs:
 
@@ -28,9 +28,9 @@ How each process row runs:
   ``RLXD_INTEROP_REQUIRED``, runs them too, and fails them if no rlxd is there.
 - **Held** rows (:data:`HELD`), 7.1's ``needs 0.10.2`` ones, have a test that skips
   with its 0.10.2 PR. Un-holding a row means writing its test where its skip is.
-  ``rlxd autostart on|off`` is the one exception (:data:`NOT_BUILT`): 7.1 tags it
-  independent, but it is not built (login registration is #19, held for 0.10.2), so its
-  test skips too, and touches no login item.
+  **P11** ``rlxd autostart on|off`` is one: rev 8 tags it ``needs 0.10.2`` (0.10.2's
+  ``rlx service``, whose login registration rlxd takes over: board task 19), so its test
+  skips, and touches no login item.
 
 Every test runs with HOME, USERPROFILE, CLAUDE_CONFIG_DIR,
 CLAUDE_SECURESTORAGE_CONFIG_DIR, AISQUARE_HOME and RLX_HOME in temp folders, and a
@@ -89,7 +89,7 @@ posix_only = pytest.mark.skipif(
 
 @dataclass(frozen=True)
 class Row:
-    """One row of 7.1: its id (P1-P10, R1-R10, as both suites name them), its calls as the
+    """One row of 7.1: its id (P1-P11, R1-R10, as both suites name them), its calls as the
     Call column writes them, and its Via and Tag columns as they are."""
 
     id: str
@@ -133,7 +133,8 @@ ROWS: tuple[Row, ...] = (
     ),
     Row("P8", (DAEMON_INSTALL,), "process", "independent"),
     Row("P9", (UI,), "process, in the user's terminal", "independent"),
-    Row("P10", (SERVE, STATUS, STOP, AUTOSTART), "process", "independent"),
+    Row("P10", (SERVE, STATUS, STOP), "process", "independent"),
+    Row("P11", (AUTOSTART,), "process", "needs 0.10.2: #588, #601, #602 (board task 19)"),
     Row("R1", ("hello",), "socket", "independent"),
     Row("R2", ("gate.pair",), "socket", "independent"),
     Row("R3", ("status",), "socket", "independent"),
@@ -168,7 +169,7 @@ ROWS: tuple[Row, ...] = (
     ),
     Row("R10", ("env.set", "env.get"), "socket", "independent"),
 )
-"""7.1, as rev 7 of the handoff (a76e4592) has it. The socket rows are part R's."""
+"""7.1, as rev 8 of the handoff has it. The socket rows are part R's."""
 
 WHOLE = ""
 """A hold's part: the whole call."""
@@ -186,17 +187,13 @@ HELD: dict[tuple[str, str], str] = {
     (DOCTOR, WHOLE): "needs 0.10.2: #578 (A1, --schema-version 1's envelope); its rlxd row: #566",
     (FLEET_LS, WHOLE): "needs 0.10.2: #562, #563 (the fleet on rlxd's PTYs)",
     (BOARD, WHOLE): "needs 0.10.2: #578 (A1, --schema-version 1's envelope)",
+    (AUTOSTART, WHOLE): (
+        "needs 0.10.2: #588, #601, #602 (0.10.2's rlx service and its login registration, "
+        "which rlxd takes over: board task 19)"
+    ),
 }
 """The rows 7.1 tags ``needs 0.10.2``, and the part of upgrade --check it holds for A1:
 each one's test skips with this reason, which names its 0.10.2 PR."""
-
-NOT_BUILT: dict[tuple[str, str], str] = {
-    (AUTOSTART, WHOLE): (
-        "not built: #19 (rlxd's login registration, held until the 0.10.2 sync), though 7.1 "
-        "tags its row independent (#4372)"
-    ),
-}
-"""The one held call 7.1 does not tag: there is no ``rlxd autostart`` yet."""
 
 TestFunction = TypeVar("TestFunction", bound=Callable[..., None])
 
@@ -227,7 +224,7 @@ def holds(call: str, part: str = WHOLE) -> Callable[[TestFunction], TestFunction
 
 
 def _hold_reason(call: str, part: str = WHOLE) -> str:
-    return {**HELD, **NOT_BUILT}[(call, part)]
+    return HELD[(call, part)]
 
 
 # --- what every test runs in -------------------------------------------------------------
@@ -695,7 +692,7 @@ def test_p9_rlx_ui_help_exits_0() -> None:
     assert "Usage:" in helped.stdout and " ui" in helped.stdout, helped.stdout
 
 
-# --- P10: rlxd serve --detach, rlxd status --json, rlxd stop, rlxd autostart on|off --------
+# --- P10: rlxd serve --detach, rlxd status --json, rlxd stop ------------------------------
 #
 # tests/test_daemon_registry.py imports these three and `app_contract_env`, so that rlxd.yml's
 # interop step runs them with the rlxd it built. Each asks for `app_contract_env` itself:
@@ -767,13 +764,16 @@ def test_p10_rlxd_stop_stops_it_and_status_then_says_not_running(rlxd: Rlxd) -> 
     assert refused["ok"] is False and refused["error"]["code"] == "not_running", refused
 
 
+# --- P11: rlxd autostart on|off -------------------------------------------------------------
+
+
 @holds(AUTOSTART)
-def test_p10_rlxd_autostart_on_off() -> None:
-    """Once #19 builds it: ``rlxd autostart on|off`` against a temp home, only where it
-    touches no LaunchAgent, systemd unit or Run key of this machine, else at its dry-run.
-    Never the machine's login items."""
+def test_p11_rlxd_autostart_on_off() -> None:
+    """Once 0.10.2's service is in and board task 19 builds it: ``rlxd autostart on|off``
+    against a temp home, only where it touches no LaunchAgent, systemd unit or logon task of
+    this machine, else at its dry-run. Never the machine's login items."""
     reason = _hold_reason(AUTOSTART)
-    assert reason.startswith("not built: #19")
+    assert "#588" in reason
     pytest.skip(reason)
 
 
@@ -813,13 +813,13 @@ def test_every_process_call_has_a_test_that_this_module_collects() -> None:
     rows = {name for name in tests if re.match(r"test_p\d+_", name)}
     assert sorted(rows - set(registered)) == [], "a row's test no call registers"
     ids = [row.id for row in ROWS]
-    assert ids == [f"P{n}" for n in range(1, 11)] + [f"R{n}" for n in range(1, 11)]
+    assert ids == [f"P{n}" for n in range(1, 12)] + [f"R{n}" for n in range(1, 11)]
 
 
-def test_the_held_set_is_7_1s_needs_0_10_2_set_and_the_one_named_exception() -> None:
+def test_the_held_set_is_7_1s_needs_0_10_2_set() -> None:
     tagged = {key for row in ROWS if row.process for key in _tagged(row)}
     assert tagged == set(HELD), "HELD must be what 7.1's tags hold, exactly"
-    assert set(HOLDING) == set(HELD) | set(NOT_BUILT), "a hold with no test, or the reverse"
+    assert set(HOLDING) == set(HELD), "a hold with no test, or the reverse"
     assert [names for names in HOLDING.values() if len(names) != 1] == []
     whole = {call for call, part in HOLDING if part == WHOLE}
     assert not whole & set(COVERED), "a call both run and held whole"
@@ -829,10 +829,6 @@ def test_the_held_set_is_7_1s_needs_0_10_2_set_and_the_one_named_exception() -> 
         named = set(re.findall(r"#\d+", row.tag)) | ({A1} if "A1" in row.tag else set())
         prs = set(re.findall(r"#\d+", reason))
         assert reason.startswith("needs 0.10.2: #") and prs <= named, (call, part, reason)
-    # The one exception, by name: a call 7.1 tags independent, held as not built.
-    assert list(NOT_BUILT) == [(AUTOSTART, WHOLE)]
-    autostart = next(row for row in ROWS if AUTOSTART in row.calls)
-    assert autostart.tag == "independent" and not _tagged(autostart)
 
 
 HANDOFF = REPO / "docs" / "plans" / "0.10.3-handoff.md"
