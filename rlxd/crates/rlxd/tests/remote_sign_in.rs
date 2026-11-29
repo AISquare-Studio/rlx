@@ -327,7 +327,7 @@ fn a_remote_client_may_not_list_read_watch_or_write_a_sign_ins_pty() {
     let mut remote = connect(&home, Role::Remote, None);
     assert_eq!(
         listed(&mut remote),
-        [other.clone()],
+        std::slice::from_ref(&other),
         "listed, but not the sign-in's"
     );
     let screen = request(&mut remote, "pty.screen", json!({ "pty_id": sign_in }));

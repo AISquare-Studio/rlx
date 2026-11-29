@@ -205,8 +205,9 @@ One numbered stream of events per home (1.7, 7.3), the `crate::bus` module:
   sign-in URL, with its OAuth state, is a live credential, and only those roles may call
   `connectors.login`. A `remote` stream passes over them as over another topic's, live
   and replayed alike. `connector.added`, `removed` and `changed` reach everyone. Each
-  held event carries the mark, and a stream reads marked events only when its
-  connection's role may: none by default.
+  held event has an audience, the roles that may read it (everyone, unless published
+  otherwise), and a stream reads as its connection's role: only the events whose
+  audience holds it. A role rlxd does not know reads only what is for everyone.
 - **A slow client holds up no one.** A subscriber is a place in the buffer, not a
   queue. It is written at its own pace, at most 256 events or 1 MiB at a time, straight
   from the buffer, and when the buffer drops events it hasn't read, it gets a

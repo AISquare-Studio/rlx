@@ -55,7 +55,7 @@ use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader
 use tokio::sync::watch;
 
 use crate::brain::Brain;
-use crate::bus::{self, Bus, Cursor, Line, Topics};
+use crate::bus::{self, Audience, Bus, Cursor, Line, Topics};
 use crate::connector_map::ConnectorMap;
 use crate::connectors::Connectors;
 use crate::env::Env;
@@ -664,8 +664,8 @@ impl Daemon {
     }
 
     /// `events.subscribe`, taken: where its stream starts. Every topic named must be
-    /// one the bus carries, and `since` one it has reached. A connector sign-in's events
-    /// are in it only for `app`, `cli` and `tui` ([`sees_sign_in`]).
+    /// one the bus carries, and `since` one it has reached. It reads as the connection's
+    /// role ([`Audience::reader`]): only the events for an audience that holds it.
     fn subscribe(
         &self,
         session: &Session,
@@ -695,9 +695,13 @@ impl Daemon {
         };
         let cursor = self
             .bus
-            .cursor(topics, params.since, params.follow)
-            .map_err(|head| ErrorBody::since_ahead(params.since.unwrap_or_default(), head))?
-            .with_sign_in(sees_sign_in(session.role));
+            .cursor(
+                topics,
+                params.since,
+                params.follow,
+                Audience::reader(session.role),
+            )
+            .map_err(|head| ErrorBody::since_ahead(params.since.unwrap_or_default(), head))?;
         Ok(Subscription {
             id,
             cursor,
@@ -776,7 +780,7 @@ impl Daemon {
             methods::PTY_WRITE => {
                 write_fits(&params)?;
                 let params = params_of::<PtyWriteParams>(method, params)?;
-                self.sign_in_pty(session.role, method, &params.pty_id)?;
+                self.pty_seen(session.role, method, &params.pty_id)?;
                 if watching_read_only(session, &params.pty_id) {
                     return Err(error(
                         codes::READ_ONLY,
@@ -788,12 +792,12 @@ impl Daemon {
             }
             methods::PTY_RESIZE => {
                 let params = params_of::<PtyResizeParams>(method, params)?;
-                self.sign_in_pty(session.role, method, &params.pty_id)?;
+                self.pty_seen(session.role, method, &params.pty_id)?;
                 printed(&off_worker(|| self.ptys.resize(&params)).map_err(pty_refused)?)
             }
             methods::PTY_SCREEN => {
                 let params = params_of::<PtyScreenParams>(method, params)?;
-                self.sign_in_pty(session.role, method, &params.pty_id)?;
+                self.pty_seen(session.role, method, &params.pty_id)?;
                 let data =
                     printed(&off_worker(|| self.ptys.screen(&params)).map_err(pty_refused)?)?;
                 let long = serde_json::to_vec(&data).map_or(usize::MAX, |data| data.len());
@@ -805,20 +809,20 @@ impl Daemon {
             }
             methods::PTY_KILL => {
                 let params = params_of::<PtyKillParams>(method, params)?;
-                self.sign_in_pty(session.role, method, &params.pty_id)?;
+                self.pty_seen(session.role, method, &params.pty_id)?;
                 printed(&off_worker(|| self.ptys.kill(&params, &who)).map_err(pty_refused)?)
             }
             _ => {
-                let sign_in = sees_sign_in(session.role);
-                printed(&off_worker(|| self.ptys.list(sign_in)).map_err(pty_refused)?)
+                let reader = Audience::reader(session.role);
+                printed(&off_worker(|| self.ptys.list(reader)).map_err(pty_refused)?)
             }
         }
     }
 
-    /// `role_not_allowed` for `method` on the PTY `pty_id` when it is a connector
-    /// sign-in's and a connection of `role` does not see one ([`sees_sign_in`]).
-    fn sign_in_pty(&self, role: Role, method: &str, pty_id: &str) -> Result<(), ErrorBody> {
-        if sees_sign_in(role) || !self.ptys.is_sign_in(pty_id) {
+    /// `role_not_allowed` for `method` on the PTY `pty_id` when a connection of `role`
+    /// does not see it (`pty::Host::sees`): a connector sign-in's, for `remote`.
+    fn pty_seen(&self, role: Role, method: &str, pty_id: &str) -> Result<(), ErrorBody> {
+        if self.ptys.sees(pty_id, Audience::reader(role)) {
             return Ok(());
         }
         Err(role_refused(
@@ -841,7 +845,7 @@ impl Daemon {
             return Err(role_not_allowed(session.role, method));
         }
         let params = params_of::<PtySubscribeParams>(method, params)?;
-        self.sign_in_pty(session.role, method, &params.pty_id)?;
+        self.pty_seen(session.role, method, &params.pty_id)?;
         if !params.read_only && !matches!(session.role, Role::Cli | Role::Tui) {
             return Err(role_not_allowed(session.role, method).with_hint(
                 "Only cli and tui may watch a pty with read_only false; subscribe with \
@@ -852,9 +856,8 @@ impl Daemon {
         let topics = Topics::of([topics::PTY]).expect("the bus carries pty events");
         let cursor = self
             .bus
-            .cursor(topics, Some(seq), true)
-            .map_err(|head| ErrorBody::since_ahead(seq, head))?
-            .with_sign_in(sees_sign_in(session.role));
+            .cursor(topics, Some(seq), true, Audience::reader(session.role))
+            .map_err(|head| ErrorBody::since_ahead(seq, head))?;
         *session.watching.lock().unwrap_or_else(|p| p.into_inner()) =
             Some((params.pty_id.clone(), params.read_only));
         Ok(Subscription {
@@ -2424,17 +2427,17 @@ fn refused(refused: settings::Refused) -> ErrorBody {
 
 /// Whether a connection of `role` sees a connector sign-in (hub #4416): the
 /// `connector.login.*` events, whose `open_url` holds the URL with its OAuth state, and the
-/// sign-in's PTY. `app`, `cli` and `tui` do, as they may call `connectors.login`; `remote`
-/// does not.
+/// sign-in's PTY ([`Audience::LOCAL`]). `app`, `cli` and `tui` do, as they may call
+/// `connectors.login`; `remote` does not.
 fn sees_sign_in(role: Role) -> bool {
-    matches!(role, Role::App | Role::Cli | Role::Tui)
+    Audience::LOCAL.holds(Audience::reader(role))
 }
 
 /// Whether a connection of `role` may call the PTY `method` (1.4): `cli` and `tui`, the
 /// fleet and the user, every one; `app` and `remote` the reads only. `remote` writes no
 /// PTY (hub #4436): a phone that ever messages an agent will do it through a dedicated
 /// gated verb, never raw PTY writes. On a connector sign-in's PTY, `remote` none
-/// (`Daemon::sign_in_pty`), and `pty.list` leaves that PTY out for it.
+/// (`Daemon::pty_seen`), and `pty.list` leaves that PTY out for it.
 fn pty_allowed(role: Role, method: &str) -> bool {
     let read = matches!(
         method,

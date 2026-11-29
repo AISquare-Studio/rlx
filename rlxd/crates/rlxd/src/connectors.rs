@@ -23,7 +23,7 @@
 //!   `claude` the app's environment resolved to, with that environment, as a run does
 //!   (4.3). The URL with its OAuth state is a live credential, so only `app`, `cli` and
 //!   `tui` get the login's events and its PTY (hub #4416), as only they may log in: the
-//!   events are sign-in events ([`Bus::publish_sign_in`]) and the PTY a sign-in's
+//!   events are published for [`Audience::LOCAL`] and the PTY is a sign-in's
 //!   ([`Host::spawn_sign_in`]). `connector.added`, `removed` and `changed` reach every
 //!   subscriber.
 
@@ -45,7 +45,7 @@ use rlxd_proto::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::bus::Bus;
+use crate::bus::{Audience, Bus};
 use crate::env::Env;
 use crate::log::{info, warning};
 use crate::pty::Host;
@@ -54,7 +54,7 @@ use crate::{clock, durable};
 /// The cache's file, under `<home>/rlxd/`.
 const FILE: &str = "connectors.json";
 
-/// What a login's events' types begin with: each is a sign-in event.
+/// What a login's events' types begin with: each goes to [`Audience::LOCAL`] alone.
 const LOGIN_EVENTS: &str = "connector.login.";
 
 /// How long a login may print nothing to open before it is ended `no_url`.
@@ -1185,19 +1185,22 @@ impl Connectors {
         }
     }
 
-    /// Publishes `type` on the `connector` topic. A login's (`connector.login.*`) goes out
-    /// as a sign-in event, which only `app`, `cli` and `tui` get (hub #4416): its
-    /// `open_url` holds the URL with its OAuth state, a live credential.
+    /// Publishes `type` on the `connector` topic. A login's (`connector.login.*`) goes to
+    /// `app`, `cli` and `tui` alone ([`Audience::LOCAL`], hub #4416): its `open_url` holds
+    /// the URL with its OAuth state, a live credential.
     fn publish(&self, r#type: &str, data: Value) {
         let Value::Object(data) = data else {
             warning!("connectors: {type} did not print as an object");
             return;
         };
-        let published = if r#type.starts_with(LOGIN_EVENTS) {
-            self.bus.publish_sign_in(topics::CONNECTOR, r#type, data)
+        let audience = if r#type.starts_with(LOGIN_EVENTS) {
+            Audience::LOCAL
         } else {
-            self.bus.publish(topics::CONNECTOR, r#type, data)
+            Audience::EVERYONE
         };
+        let published = self
+            .bus
+            .publish_to(audience, topics::CONNECTOR, r#type, data);
         if let Err(e) = published {
             warning!("connectors: {type} was not published: {e}");
         }

@@ -7,11 +7,12 @@
 //!   it to end. A process that ends keeps its last screen and exit status until
 //!   `pty.kill`, as tmux's `remain-on-exit on` keeps a pane.
 //! - **Every PTY is the home's.** One spawned by any connection is in every connection's
-//!   `pty.list`; each has 128 random bits for its id. All but a connector sign-in's
-//!   ([`Host::spawn_sign_in`], `connectors.login`'s), whose screen holds the sign-in URL
-//!   with its OAuth state: only `app`, `cli` and `tui` see that one (hub #4416), so it
-//!   is listed only for them, and its `pty.output` and `pty.exited` are sign-in events
-//!   ([`Bus::publish_sign_in`]).
+//!   `pty.list`; each has 128 random bits for its id. Each has an [`Audience`] too, the
+//!   roles that see it: everyone, but for a connector sign-in's ([`Host::spawn_sign_in`],
+//!   `connectors.login`'s), whose screen holds the sign-in URL with its OAuth state, and
+//!   which only `app`, `cli` and `tui` see ([`Audience::LOCAL`], hub #4416). A PTY is
+//!   listed only for the roles that see it ([`Host::list`]), and its `pty.output` and
+//!   `pty.exited` go to them alone ([`Bus::publish_to`]).
 //! - **Keys are tmux's** (`keys`): a name is read as `send-keys` reads it, and sent as
 //!   tmux sends it, honouring the program's modes; a name tmux doesn't know is typed.
 //! - **Writes queue**, in order, behind the program's own replies to its queries: a
@@ -48,7 +49,7 @@ use rlxd_proto::{
     event_types, pty_errors, topics,
 };
 
-use crate::bus::Bus;
+use crate::bus::{Audience, Bus};
 use crate::clock;
 use crate::log::{error, info, warning};
 use crate::vt::Terminal;
@@ -201,8 +202,8 @@ struct Pty {
     exited: AtomicBool,
     /// rlxd is ending the PTY: the reader takes no more of its output.
     ending: AtomicBool,
-    /// A connector sign-in's: only `app`, `cli` and `tui` see it.
-    sign_in: bool,
+    /// Who sees it: its events' audience.
+    audience: Audience,
     /// The Job Object that holds the PTY's processes.
     #[cfg(windows)]
     job: windows::Job,
@@ -213,14 +214,10 @@ impl Pty {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Publishes its event of `type`: a sign-in event, when it is a sign-in's.
+    /// Publishes its event of `type`, for its audience.
     fn publish(&self, bus: &Bus, r#type: &str, data: rlxd_proto::Data) -> Result<u64, String> {
-        let published = if self.sign_in {
-            bus.publish_sign_in(topics::PTY, r#type, data)
-        } else {
-            bus.publish(topics::PTY, r#type, data)
-        };
-        published.map_err(|e| e.to_string())
+        bus.publish_to(self.audience, topics::PTY, r#type, data)
+            .map_err(|e| e.to_string())
     }
 
     /// Queues `bytes` for the program, after what is queued already.
@@ -308,23 +305,32 @@ impl Host {
             .ok_or_else(|| Refused::Unknown(id.to_owned()))
     }
 
-    /// Starts `params.argv` on a new PTY, for `who`, as logged.
+    /// Starts `params.argv` on a new PTY everyone sees, for `who`, as logged.
     pub fn spawn(&self, params: &PtySpawnParams, who: &str) -> Result<PtyRef, Refused> {
-        self.start(params, who, false)
+        self.start(params, who, Audience::EVERYONE)
     }
 
     /// Starts `params.argv` on a new PTY for a connector sign-in, for `who`: one only
-    /// `app`, `cli` and `tui` see, its events sign-in events.
+    /// `app`, `cli` and `tui` see ([`Audience::LOCAL`]).
     pub fn spawn_sign_in(&self, params: &PtySpawnParams, who: &str) -> Result<PtyRef, Refused> {
-        self.start(params, who, true)
+        self.start(params, who, Audience::LOCAL)
     }
 
-    /// Whether the PTY `id` is a connector sign-in's: none once it is gone.
-    pub fn is_sign_in(&self, id: &str) -> bool {
-        self.ptys().iter().any(|pty| pty.id == id && pty.sign_in)
+    /// Whether a connection that reads as `reader` sees the PTY `id`: one that is not the
+    /// home's, any longer or ever, it does (a call on it fails `unknown_pty`).
+    pub fn sees(&self, id: &str, reader: Audience) -> bool {
+        self.ptys()
+            .iter()
+            .find(|pty| pty.id == id)
+            .is_none_or(|pty| pty.audience.holds(reader))
     }
 
-    fn start(&self, params: &PtySpawnParams, who: &str, sign_in: bool) -> Result<PtyRef, Refused> {
+    fn start(
+        &self,
+        params: &PtySpawnParams,
+        who: &str,
+        audience: Audience,
+    ) -> Result<PtyRef, Refused> {
         let mut ptys = self.ptys();
         if ptys.len() >= max_ptys() {
             return Err(Refused::TooMany);
@@ -450,7 +456,7 @@ impl Host {
             queued: Arc::clone(&queued),
             exited: AtomicBool::new(false),
             ending: AtomicBool::new(false),
-            sign_in,
+            audience,
             #[cfg(windows)]
             job,
         });
@@ -588,13 +594,13 @@ impl Host {
             .map_err(|e| Refused::Invalid(e.to_string()))
     }
 
-    /// Every PTY of the home, in the order they started: a connector sign-in's only when
-    /// `sign_in`, for an `app`, `cli` or `tui` connection.
-    pub fn list(&self, sign_in: bool) -> Result<PtyList, Refused> {
+    /// Every PTY of the home that a connection reading as `reader` sees, in the order
+    /// they started.
+    pub fn list(&self, reader: Audience) -> Result<PtyList, Refused> {
         let ptys: Vec<Arc<Pty>> = self.ptys().clone();
         let infos = ptys
             .iter()
-            .filter(|pty| sign_in || !pty.sign_in)
+            .filter(|pty| pty.audience.holds(reader))
             .map(|pty| pty.info())
             .collect::<Result<Vec<_>, _>>()?;
         PtyList::new(infos).map_err(|e| Refused::Invalid(e.to_string()))
