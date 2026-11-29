@@ -18,6 +18,20 @@ use common::runs::{
 use common::{TestHome, eventually};
 use serde_json::{Value, json};
 
+/// Windows' machine and user names on the allowlist there alone (hub #4688).
+const WINDOWS_TEN: [&str; 10] = [
+    "PSModulePath",
+    "SystemDrive",
+    "USERNAME",
+    "USERDOMAIN",
+    "COMPUTERNAME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+];
+
 /// A Claude Code secret in rlxd's own environment (hub #4527): never inherited.
 const API_KEY: (&str, &str) = ("ANTHROPIC_API_KEY", "sk-ant-inherited-canary-81c2");
 
@@ -80,6 +94,11 @@ fn a_run_and_a_sign_in_get_the_allowlist_and_the_apps_values_never_the_canary() 
         ("ANTHROPIC_BASE_URL", "https://inherited.invalid"),
         ("CLAUDE_CONFIG_DIR", own_config.as_str()),
     ];
+    // Windows' machine and user names (hub #4688): on macOS and Linux, set here and never
+    // passed on; on Windows the test's own environment has them, and each must arrive.
+    if !cfg!(windows) {
+        envs.extend(WINDOWS_TEN.iter().map(|name| (*name, "rlxd-check")));
+    }
     envs.extend(probes.iter().map(|(name, value)| (*name, value.as_str())));
     let home = home_with_scenario_file_in(root, "hello", &envs);
     // The app's CLAUDE_CONFIG_DIR, which wins: rlxd's own reaches no child.
@@ -142,6 +161,29 @@ fn a_run_and_a_sign_in_get_the_allowlist_and_the_apps_values_never_the_canary() 
         );
     }
     assert!(holds(&names, "RLX_HOME"), "{names:?}");
+    for name in WINDOWS_TEN {
+        let has = std::env::var_os(name).is_some_and(|v| !v.is_empty());
+        if cfg!(windows) {
+            assert!(
+                !has || holds(&names, name),
+                "{name} did not reach the run: {names:?}"
+            );
+        } else {
+            assert!(
+                !holds(&names, name),
+                "{name} reached the run off Windows: {names:?}"
+            );
+        }
+    }
+    if cfg!(windows) {
+        // A Windows runner has them: the check above is no empty one.
+        assert!(
+            WINDOWS_TEN
+                .iter()
+                .any(|name| std::env::var_os(name).is_some()),
+            "none of the ten in the test's environment"
+        );
+    }
     assert_eq!(
         run["env"]["CLAUDE_CONFIG_DIR"],
         app_config.as_str(),

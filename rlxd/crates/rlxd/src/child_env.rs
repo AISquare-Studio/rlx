@@ -66,7 +66,10 @@ pub const NAMES: &[&str] = &[
     "REQUESTS_CA_BUNDLE",
 ];
 
-/// Windows' own, which a child keeps there too.
+/// Windows' own, which a child keeps there too: the system's folders and shell, and (hub
+/// #4688) what PowerShell, Node and other tools read of the machine and the user, so a
+/// child's start is not slowed or misled by their absence. `ALLUSERSPROFILE`, `PUBLIC`
+/// and `CommonProgramFiles*` are left out: no tool a child starts is known to read them.
 pub const WINDOWS_NAMES: &[&str] = &[
     "SystemRoot",
     "windir",
@@ -78,6 +81,16 @@ pub const WINDOWS_NAMES: &[&str] = &[
     "APPDATA",
     "LOCALAPPDATA",
     "ProgramData",
+    "PSModulePath",
+    "SystemDrive",
+    "USERNAME",
+    "USERDOMAIN",
+    "COMPUTERNAME",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
 ];
 
 /// Where a prefix family is kept.
@@ -301,6 +314,38 @@ mod tests {
         }
         expected.push("LC_CTYPE");
         assert_eq!(names(&kept), expected);
+    }
+
+    /// Hub #4688: ten more of Windows' own, kept there whatever their case, and nowhere
+    /// else.
+    #[test]
+    fn windows_machine_and_user_names_are_kept_on_windows_alone() {
+        let ten = [
+            "PSModulePath",
+            "SystemDrive",
+            "USERNAME",
+            "USERDOMAIN",
+            "COMPUTERNAME",
+            "HOMEDRIVE",
+            "HOMEPATH",
+            "NUMBER_OF_PROCESSORS",
+            "PROCESSOR_ARCHITECTURE",
+            "OS",
+        ];
+        let lower: Vec<String> = ten.iter().map(|name| name.to_lowercase()).collect();
+        for given in [ten.to_vec(), lower.iter().map(String::as_str).collect()] {
+            let (kept, dropped) = split(env(&given));
+            if cfg!(windows) {
+                assert_eq!(names(&kept), given, "kept, in their own case");
+                assert!(dropped.is_empty(), "{dropped:?}");
+            } else {
+                assert!(kept.is_empty(), "{kept:?}");
+                assert_eq!(dropped.len(), ten.len());
+            }
+        }
+        // Left out, by the hub's rule: no tool a child starts is known to read them.
+        let (kept, _) = split(env(&["ALLUSERSPROFILE", "PUBLIC", "CommonProgramFiles"]));
+        assert!(kept.is_empty(), "{kept:?}");
     }
 
     #[test]

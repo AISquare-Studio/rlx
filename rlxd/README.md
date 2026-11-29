@@ -367,7 +367,10 @@ empty environment (`env_clear`), then gets (`src/child_env.rs`, the one builder)
    `HTTPS_PROXY`, `NO_PROXY` and `ALL_PROXY`, in upper and lower case; `SSL_CERT_FILE`,
    `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`; on Windows also
    `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`, `TEMP`, `TMP`, `USERPROFILE`, `APPDATA`,
-   `LOCALAPPDATA` and `ProgramData`. And three prefix families, the only ones: `LC_*`,
+   `LOCALAPPDATA` and `ProgramData`, and (hub #4688) `PSModulePath`, `SystemDrive`,
+   `USERNAME`, `USERDOMAIN`, `COMPUTERNAME`, `HOMEDRIVE`, `HOMEPATH`,
+   `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE` and `OS` (not `ALLUSERSPROFILE`,
+   `PUBLIC` or `CommonProgramFiles*`: no tool a child starts is known to read them). And three prefix families, the only ones: `LC_*`,
    `XDG_*` on Linux, `ProgramFiles*` on Windows. On Windows a name matches whatever its
    case and passes on in its own.
 2. **The home** rlxd serves, as `RLX_HOME` and `AISQUARE_HOME`, set by rlxd: the brain
