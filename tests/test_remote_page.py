@@ -1474,7 +1474,13 @@ def _paused_fleet() -> dict[str, object]:
 
 @pytest.fixture(scope="module")
 def boot_report() -> dict[str, Any]:
-    return _node_report(BOOT_HARNESS, env={"ASQ_PAUSED_FLEET": json.dumps(_paused_fleet())})
+    return _node_report(
+        BOOT_HARNESS,
+        env={
+            "ASQ_PAUSED_FLEET": json.dumps(_paused_fleet()),
+            "ASQ_UNSAVED_REVOKE": remote_server.revoke_unsaved(),
+        },
+    )
 
 
 def test_a_page_opened_at_unlock_without_a_sign_in_draws_the_unlock_form(
@@ -3232,20 +3238,23 @@ def test_a_503_says_the_machines_reason_and_a_revoke_it_holds_unsaved_leaves_the
 ) -> None:
     """Every 503 said "try again in a moment", whatever the machine said: Tasks with Team
     off, a store that would not open, tmux missing, all for good. A revoke the running Remote
-    held but could not save (remote.json would not write) is answered 503 with the command that
-    saves it, and the phone said to try again while the device stayed listed; tapped again it
+    held but could not save (remote.json would not write) is answered 503 with how to make it
+    hold, and the phone said to try again while the device stayed listed; tapped again it
     answered 404, which looked like success, and a later change to remote.json from a shell
-    signed the stolen phone back in. The page says the machine's sentence, reads the list
-    again (as after a 404: another tab had revoked it), and a sign-out held that way goes to
-    unlock."""
+    signed the stolen phone back in. The page says the machine's sentence, the server's own
+    here, which names Revoke selected in rlx rather than a command (reviewer #4442 on #71),
+    reads the list again (as after a 404: another tab had revoked it), and a sign-out held that
+    way goes to unlock."""
     given = boot_report["reasonsGiven"]
     revoked = given["revoked"]
-    assert "run  aisquare remote revoke dev_4e5f6a7b  on the machine" in revoked["toast"]
+    assert remote_server.revoke_unsaved().format(device="dev_4e5f6a7b") in revoked["toast"]
     assert revoked["toast"].startswith("revoked on the running Remote, but")
+    assert "if dev_4e5f6a7b is there, select it and press Revoke selected" in revoked["toast"]
+    assert "remote revoke" not in revoked["toast"]
     assert revoked["rows"] == ["This device"] and revoked["reads"] == 2
     signed_out = given["signedOut"]
     assert signed_out["hash"] == "#/unlock"
-    assert "aisquare remote revoke dev_0a1b2c3d" in signed_out["toast"]
+    assert remote_server.revoke_unsaved().format(device="dev_0a1b2c3d") in signed_out["toast"]
     assert given["revokedElsewhere"] == {"toast": "no such device", "rows": ["This device"]}
     assert given["tasks"] == [
         "The machine could not answer: the agent orchestrator is disabled (AISQUARE_TEAM=0)"

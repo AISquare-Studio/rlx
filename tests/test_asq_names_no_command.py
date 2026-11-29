@@ -320,6 +320,55 @@ def test_what_the_machine_says_on_the_phone_names_no_command() -> None:
     assert PHONE_GUARD.search(fleet_service.PAUSED_DETAIL), "why the Fleet tab says its own"
 
 
+def _phone_sentence(name: str) -> str:
+    """What the Remote's ``name`` says to a phone, a device id in place (``{device}``)."""
+    from aisquare.services import remote_server
+
+    if name == "no_such_agent":
+        return remote_server.no_such_agent("ghost-7", "api")
+    said: str = getattr(remote_server, name)()
+    return said.format(device="dev_4e5f6a7b")
+
+
+@pytest.mark.parametrize(
+    ("name", "where", "was"),
+    [
+        (
+            "too_many_devices",
+            "Connected devices in rlx's Settings > Remote control",
+            "revoke one on the machine (rlx remote revoke), then unlock again",
+        ),
+        (
+            "revoke_unsaved",
+            "Connected devices in rlx's Settings > Remote control",
+            "once it can, run  rlx remote revoke dev_4e5f6a7b  on the machine",
+        ),
+        (
+            "revoke_later",
+            "in that rlx's Settings > Remote control",
+            "run  rlx remote revoke dev_4e5f6a7b  on the machine with that rlx",
+        ),
+        (
+            "no_such_agent",
+            "the project's Fleet tab",
+            "no agent 'ghost-7' in api — `rlx fleet ls --project api --all` shows every row",
+        ),
+    ],
+)
+def test_each_phone_sentence_that_named_a_command_says_where_in_rlx(
+    name: str, where: str, was: str
+) -> None:
+    """Reviewer #4442 on #71: four of the Remote's sentences a phone shows still named a
+    command, allowed in test_shell_advice as the page's own: a 409 past the device cap, the
+    two 503s of a revoke the machine could not save, and the 404 of a write to a label no row
+    holds. Each says where in rlx now, and the guard reads what each said before."""
+    said = _phone_sentence(name)
+    assert not PHONE_GUARD.search(said), said
+    assert where in said, said
+    assert "Revoke selected" in said or name == "no_such_agent", said
+    assert PHONE_GUARD.search(was), f"the guard catches what {name} said before"
+
+
 # --- the Doctor's own list (#69) ---------------------------------------------------------------
 
 

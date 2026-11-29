@@ -2944,6 +2944,17 @@ def remote_stale(
     )
 
 
+def no_such_agent(label: str, where: str) -> str:
+    """404 ``no_such_agent`` for a write to ``label``, which no row of project ``where`` holds,
+    ended or live. It named the shell's ``fleet ls --all``, the one listing of every row; a
+    phone names no command (R13; reviewer #4442 on #71), and the page's Fleet tab lists what
+    the project has now."""
+    return (
+        f"no agent {label!r} in {where} — it has ended, or never ran there; the project's "
+        "Fleet tab lists the agents it has now"
+    )
+
+
 def _remote_turn_pinned(
     target: ProjectInfo, label: str, pin: str | None, *, live_only: bool, done: str
 ) -> FleetAgent:
@@ -2955,7 +2966,7 @@ def _remote_turn_pinned(
     hand-over, after the old row ended and before the new one was made, it was 404
     ``no_such_agent``, and the page left the agent's screen for the fleet it was about to
     come back to (merge of round 5 of #243). Unpinned it is :class:`NoSuchAgent` for a live
-    row, and 404 ``no_such_agent`` naming ``fleet ls --all`` for any row.
+    row, and 404 ``no_such_agent`` for any row (:func:`no_such_agent`).
     """
     if live_only and pin is None:
         return _remote_live_row(target, label)
@@ -2966,9 +2977,7 @@ def _remote_turn_pinned(
         from aisquare.services import project as project_service
 
         where = project_service.display_name(target)
-        listing = project_service.fleet_command("ls", target, "--all")
-        said = f"no agent {label!r} in {where} — `{listing}` shows every row"
-        raise RequestError(404, "no_such_agent", said)
+        raise RequestError(404, "no_such_agent", no_such_agent(label, where))
     if row is None or (pin is not None and row.id != pin):
         raise remote_stale(target, label, row, done=done)
     return _remote_placed(row)
@@ -4824,11 +4833,18 @@ NO_SOCKET_HERE = "there is no socket here: the page's stream is at ws"
 """404 ``not_found`` (4404 without the denial extension) for a socket at any path but ``ws``."""
 
 
+CONNECTED_DEVICES = "Connected devices in rlx's Settings > Remote control"
+"""Where a person revokes a device, in the app's words: the list *Revoke selected* acts on. A
+phone is a person's page and names no command (R13; reviewer #4442 on #71), so its sentences
+say this for the shell's ``remote revoke``."""
+
+
 def too_many_devices() -> str:
     """409 ``too_many_devices``: an unlock past :data:`DEVICES_MAX` with every device signed in."""
     return (
         f"{DEVICES_MAX} devices are signed in already — sign one out on its Devices screen, or "
-        f"revoke one on the machine ({prog.word()} remote revoke), then unlock again"
+        f"revoke one on the machine: select it under {CONNECTED_DEVICES} and press Revoke "
+        "selected. Then unlock again"
     )
 
 
@@ -4851,13 +4867,16 @@ def revoke_unsaved() -> str:
     the gate reads it, and the next flush that can write saves it (:meth:`Runtime.flush_last_seen`
     writes memory whenever it differs from the file). Not always: a write from another process
     before then is read by this one (``reload_if_changed``) with the device still in it, so the
-    sentence names the command that makes the revoke hold (review of #243, round 4)."""
+    sentence says how to make the revoke hold (review of #243, round 4): Revoke selected, on the
+    device if asq's list has it, as it does when asq reads the file this Remote could not write
+    (another process runs the Remote) or such a write brought it back. Not the shell's ``remote
+    revoke``, which a phone does not name (R13; reviewer #4442 on #71)."""
     return (
         "revoked on the running Remote, but the machine's remote.json would not write "
-        f"(a full disk, or a home it may not write): once it can, run  {prog.word()} remote "
-        "revoke {device}  "
-        "on the machine, as until it is saved a change to that file from a shell, or a Remote "
-        "turned on again, would take the device back"
+        "(a full disk, or a home it may not write): once it can, look under "
+        f"{CONNECTED_DEVICES} on the machine, and if {{device}} is there, select it and "
+        "press Revoke selected, as until it is saved a change to that file from a shell, or a "
+        "Remote turned on again, would take the device back"
     )
 
 
@@ -4872,13 +4891,14 @@ freed space to no end (review of #259, round 8, 7/9): no write of this Remote's 
 
 
 def revoke_later() -> str:
-    """503 ``remote_state_unwritable`` for a revoke refused as :class:`LaterRemoteState`."""
+    """503 ``remote_state_unwritable`` for a revoke refused as :class:`LaterRemoteState`: only
+    the later rlx writes the file, so its Remote control page is where the revoke is made to
+    hold (the shell's ``remote revoke`` with that rlx, which a phone does not name)."""
     return (
         "revoked on the running Remote, but the machine's remote.json was upgraded by "
-        f"a later rlx while this Remote ran, and is never written over: run  {prog.word()} "
-        "remote "
-        "revoke {device}  on the machine with that rlx, or the next Remote it starts takes "
-        "the device back"
+        "a later rlx while this Remote ran, and is never written over: in that rlx's "
+        "Settings > Remote control, on the machine, select {device} under Connected devices "
+        "and press Revoke selected, or the next Remote it starts takes the device back"
     )
 
 
