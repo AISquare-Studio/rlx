@@ -2606,7 +2606,8 @@ fn env_not_gate(what: &str) -> ErrorBody {
 }
 
 /// The error a refused env change gets: `bad_env_key`, `secret_not_stored` for one of
-/// Claude Code's secrets (named, its value never), or `invalid_params` for a value.
+/// Claude Code's provider secrets and `subscription_login` for a subscription login's token
+/// (each named, its value never), or `invalid_params` for a value.
 fn env_refused(refusal: EnvRefusal) -> ErrorBody {
     match &refusal {
         EnvRefusal::BadKey(_) => error(codes::BAD_ENV_KEY, &refusal.to_string()),
@@ -2614,6 +2615,10 @@ fn env_refused(refusal: EnvRefusal) -> ErrorBody {
             "rlxd passes Claude Code's selectors (provider, endpoint, regions, models), but keeps \
              no secret until its credential store: sign Claude Code in, or keep the secret \
              where Claude Code reads it.",
+        ),
+        EnvRefusal::Login(_) => error(codes::SUBSCRIPTION_LOGIN, &refusal.to_string()).with_hint(
+            "A subscription login set for every run would override each run's own account: add \
+             the account with `rlx accounts add`, and rlxd runs on it by its own home.",
         ),
         EnvRefusal::BadValue { .. } => error(codes::INVALID_PARAMS, &refusal.to_string()),
     }

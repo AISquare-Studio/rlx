@@ -214,7 +214,8 @@ impl<'de> Deserialize<'de> for HelloParams {
     }
 }
 
-/// Shows every field but the two secrets, so a logged `hello` leaks neither.
+/// Shows every field but the two secrets, and no value of a Claude Code secret in `env`
+/// ([`crate::env::redacted`]), so a logged `hello` leaks none.
 impl fmt::Debug for HelloParams {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const REDACTED: &str = "<redacted>";
@@ -229,7 +230,7 @@ impl fmt::Debug for HelloParams {
                 &self.gate_credential.as_ref().map(|_| REDACTED),
             )
             .field("capabilities", &self.capabilities)
-            .field("env", &self.env)
+            .field("env", &self.env.as_ref().map(crate::env::redacted))
             .finish()
     }
 }

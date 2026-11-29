@@ -419,11 +419,17 @@ pub mod codes {
     /// `CLAUDE_SECURESTORAGE_CONFIG_DIR` or one of Claude Code's selectors (4.3, hub #4527).
     /// Nothing changed.
     pub const BAD_ENV_KEY: &str = "bad_env_key";
-    /// `env.set` or `hello`'s `env` named one of Claude Code's secrets (`ANTHROPIC_API_KEY`,
-    /// `ANTHROPIC_AUTH_TOKEN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
-    /// `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`), which rlxd keeps nowhere until its
-    /// credential store (#52). Nothing changed, and the value is in no file, log or event.
+    /// `env.set` or `hello`'s `env` named one of Claude Code's provider secrets (the one
+    /// table, `env::keys::SECRETS`: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, the AWS,
+    /// Bedrock, Microsoft Foundry and Claude Platform on AWS keys), which rlxd keeps nowhere
+    /// until its credential store (#52). Nothing changed, and the value is in no file, log
+    /// or event.
     pub const SECRET_NOT_STORED: &str = "secret_not_stored";
+    /// `env.set` or `hello`'s `env` named a claude.ai subscription login's token
+    /// (`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`): never set there, as it
+    /// would override every run's own account (hub #4647). `rlx accounts add` signs an
+    /// account in. Nothing changed, and the value is in no file, log or event.
+    pub const SUBSCRIPTION_LOGIN: &str = "subscription_login";
     /// `connectors.list {refresh: true}`: rlxd has no route to Claude Code's connectors
     /// that makes no model turn yet. `allow_turn: true` lets it take one. And
     /// `connectors.call`: no route to one call with no model turn (no capability

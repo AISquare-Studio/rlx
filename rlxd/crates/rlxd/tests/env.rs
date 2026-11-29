@@ -143,6 +143,9 @@ fn claude_codes_secrets_are_refused_and_their_value_is_in_no_file_log_or_event()
         "AWS_SECRET_ACCESS_KEY",
         "AWS_SESSION_TOKEN",
         "AWS_BEARER_TOKEN_BEDROCK",
+        "ANTHROPIC_FOUNDRY_API_KEY",
+        "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
+        "ANTHROPIC_AWS_API_KEY",
     ] {
         for params in [
             serde_json::json!({ secret: value }),
@@ -178,6 +181,43 @@ fn claude_codes_secrets_are_refused_and_their_value_is_in_no_file_log_or_event()
     assert!(
         !format!("{events:?}").contains(value),
         "the secret's value in an event"
+    );
+}
+
+/// Hub #4647: a claude.ai subscription login's tokens are refused, `subscription_login`,
+/// pointing to `rlx accounts add`: set for every run, one would override each run's own
+/// account. Nothing changes, and the value is in no file, log or event.
+#[test]
+fn a_subscription_logins_tokens_are_refused_pointing_to_accounts_add() {
+    let home = TestHome::new();
+    home.start_dev();
+    let (before, file) = (env_get(&home), env_file(&home));
+    let since = home.status()["seq"].as_u64().unwrap();
+    let value = "sk-ant-oat-login-canary-55d0";
+    for token in ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN"] {
+        let params = serde_json::json!({ token: value }).to_string();
+        let run = home.rlxd(&["call", "--as-app", "env.set", &params]);
+        assert_eq!(run.error_code(), "subscription_login", "{token}: {run:?}");
+        assert_valid("envelope.json", &run.json());
+        let error = &run.json()["error"];
+        let said = format!("{} {}", error["message"], error["hint"]);
+        assert!(
+            said.contains(token) && said.contains("rlx accounts add"),
+            "{said}"
+        );
+        assert!(!run.json().to_string().contains(value), "{run:?}");
+        let run = home.rlxd(&["call", "--as-app", "--env", &params, "status"]);
+        assert_eq!(run.error_code(), "subscription_login", "hello: {run:?}");
+    }
+    assert_eq!(env_get(&home), before);
+    assert_eq!(env_file(&home), file);
+    for (path, text) in every_file_under(home.root()) {
+        assert!(!text.contains(value), "the token in {}", path.display());
+    }
+    let events = home.rlxd(&["events", "--since", &since.to_string()]);
+    assert!(
+        !format!("{events:?}").contains(value),
+        "the token in an event"
     );
 }
 

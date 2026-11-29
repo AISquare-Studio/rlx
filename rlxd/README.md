@@ -294,11 +294,18 @@ rlxd call env.get
   the whole request, valid keys included: nothing changes, and an app `hello` refused so
   takes no hold of the gate. A key the request doesn't name keeps its value, and an empty
   value removes its key.
-- **Claude Code's secrets** (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
-  `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`,
-  `AWS_BEARER_TOKEN_BEDROCK`) get `secret_not_stored`, and so does the whole request:
-  rlxd keeps no secret until its credential store (#52). The refusal names the key,
-  never the value, and the value is in no file, log or event.
+- **Claude Code's secrets**, every one in one table (`rlxd-proto`'s `env::keys::SECRETS`,
+  hub #4647), which the refusal and the redaction of a printed `hello` both read. Its
+  provider keys (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`,
+  `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_AUTH_TOKEN`, `ANTHROPIC_AWS_API_KEY`) get
+  `secret_not_stored`: rlxd keeps no secret until its credential store (#52). A claude.ai
+  subscription login's tokens (`CLAUDE_CODE_OAUTH_TOKEN`,
+  `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`) get `subscription_login`, always: set for every run,
+  one would override each run's own account, so `rlx accounts add` signs an account in
+  instead. Either way the whole request is refused, the name matches whatever its case,
+  the refusal names the key and never the value, and the value is in no file, log or
+  event.
 - **Values** are strings of at most 64 KiB with no NUL (`invalid_params` otherwise),
   kept as sent: a relative `CLAUDE_CONFIG_DIR` stays relative.
 - **`<home>/rlxd/env.json`** (0600) keeps them, written whole and durably (a 0600

@@ -129,31 +129,69 @@ pub mod keys {
         GOOGLE_APPLICATION_CREDENTIALS,
     ];
 
-    // Claude Code's secrets (hub #4527): refused by `env.set` and `hello`'s `env`
-    // ([`super::EnvRefusal::Secret`]) until rlxd keeps them in the system's credential store
-    // (#52). Never in `env.json`, a log or an event.
-    /// Claude Code's secret: never set through `env.set` until rlxd stores secrets (#52).
-    pub const ANTHROPIC_API_KEY: &str = "ANTHROPIC_API_KEY";
-    /// Claude Code's secret: never set through `env.set` until rlxd stores secrets (#52).
-    pub const ANTHROPIC_AUTH_TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
-    /// Claude Code's secret: never set through `env.set` until rlxd stores secrets (#52).
-    pub const AWS_ACCESS_KEY_ID: &str = "AWS_ACCESS_KEY_ID";
-    /// Claude Code's secret: never set through `env.set` until rlxd stores secrets (#52).
-    pub const AWS_SECRET_ACCESS_KEY: &str = "AWS_SECRET_ACCESS_KEY";
-    /// Claude Code's secret: never set through `env.set` until rlxd stores secrets (#52).
-    pub const AWS_SESSION_TOKEN: &str = "AWS_SESSION_TOKEN";
-    /// Claude Code's secret: never set through `env.set` until rlxd stores secrets (#52).
-    pub const AWS_BEARER_TOKEN_BEDROCK: &str = "AWS_BEARER_TOKEN_BEDROCK";
+    // Claude Code's secrets (hub #4527, #4647), every one in ONE table, [`SECRETS`], which
+    // `env.set`'s refusal and every printed environment's redaction read: adding a name is
+    // one line. Never in `env.json`, a log or an event. Each name is Claude Code's own,
+    // from its documentation (code.claude.com/docs/en/env-vars).
 
-    /// Claude Code's secrets above.
-    pub const SECRETS: &[&str] = &[
-        ANTHROPIC_API_KEY,
-        ANTHROPIC_AUTH_TOKEN,
-        AWS_ACCESS_KEY_ID,
-        AWS_SECRET_ACCESS_KEY,
-        AWS_SESSION_TOKEN,
-        AWS_BEARER_TOKEN_BEDROCK,
+    /// A provider's API key: Anthropic's.
+    pub const ANTHROPIC_API_KEY: &str = "ANTHROPIC_API_KEY";
+    /// A provider's bearer token: Anthropic's, or a gateway's.
+    pub const ANTHROPIC_AUTH_TOKEN: &str = "ANTHROPIC_AUTH_TOKEN";
+    /// Amazon Bedrock's access key id.
+    pub const AWS_ACCESS_KEY_ID: &str = "AWS_ACCESS_KEY_ID";
+    /// Amazon Bedrock's secret access key.
+    pub const AWS_SECRET_ACCESS_KEY: &str = "AWS_SECRET_ACCESS_KEY";
+    /// Amazon Bedrock's session token.
+    pub const AWS_SESSION_TOKEN: &str = "AWS_SESSION_TOKEN";
+    /// Amazon Bedrock's API key.
+    pub const AWS_BEARER_TOKEN_BEDROCK: &str = "AWS_BEARER_TOKEN_BEDROCK";
+    /// Microsoft Foundry's API key.
+    pub const ANTHROPIC_FOUNDRY_API_KEY: &str = "ANTHROPIC_FOUNDRY_API_KEY";
+    /// Microsoft Foundry's bearer token.
+    pub const ANTHROPIC_FOUNDRY_AUTH_TOKEN: &str = "ANTHROPIC_FOUNDRY_AUTH_TOKEN";
+    /// Claude Platform on AWS's workspace API key.
+    pub const ANTHROPIC_AWS_API_KEY: &str = "ANTHROPIC_AWS_API_KEY";
+    /// A claude.ai subscription login's access token (`claude setup-token`).
+    pub const CLAUDE_CODE_OAUTH_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
+    /// A claude.ai subscription login's refresh token.
+    pub const CLAUDE_CODE_OAUTH_REFRESH_TOKEN: &str = "CLAUDE_CODE_OAUTH_REFRESH_TOKEN";
+
+    /// What kind of secret a name is, which says how `env.set` refuses it.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum SecretKind {
+        /// A provider's key or token: `secret_not_stored` until rlxd keeps secrets in the
+        /// system's credential store (#52), which then stores it.
+        Provider,
+        /// A claude.ai subscription login: always refused, `subscription_login`, as it
+        /// would override every run's own account (its `CLAUDE_CONFIG_DIR`), so every run
+        /// would quietly use one subscription. `rlx accounts add` signs an account in.
+        Login,
+    }
+
+    /// Every one of Claude Code's secrets, and its kind: the one table (hub #4647).
+    pub const SECRETS: &[(&str, SecretKind)] = &[
+        (ANTHROPIC_API_KEY, SecretKind::Provider),
+        (ANTHROPIC_AUTH_TOKEN, SecretKind::Provider),
+        (AWS_ACCESS_KEY_ID, SecretKind::Provider),
+        (AWS_SECRET_ACCESS_KEY, SecretKind::Provider),
+        (AWS_SESSION_TOKEN, SecretKind::Provider),
+        (AWS_BEARER_TOKEN_BEDROCK, SecretKind::Provider),
+        (ANTHROPIC_FOUNDRY_API_KEY, SecretKind::Provider),
+        (ANTHROPIC_FOUNDRY_AUTH_TOKEN, SecretKind::Provider),
+        (ANTHROPIC_AWS_API_KEY, SecretKind::Provider),
+        (CLAUDE_CODE_OAUTH_TOKEN, SecretKind::Login),
+        (CLAUDE_CODE_OAUTH_REFRESH_TOKEN, SecretKind::Login),
     ];
+
+    /// Whether `name` is one of [`SECRETS`], and which kind: whatever its case, so a name
+    /// Windows would take as the secret is one too.
+    pub fn secret(name: &str) -> Option<SecretKind> {
+        SECRETS
+            .iter()
+            .find(|(secret, _)| secret.eq_ignore_ascii_case(name))
+            .map(|(_, kind)| *kind)
+    }
 }
 
 /// The longest value, in bytes: 64 KiB, room for any `PATH`.
@@ -390,9 +428,13 @@ impl<'de> Deserialize<'de> for EnvValues {
 pub enum EnvRefusal {
     /// A key that is not one of [`keys::ALL`]: `bad_env_key`.
     BadKey(String),
-    /// One of Claude Code's secrets ([`keys::SECRETS`]), which rlxd keeps nowhere until its
-    /// credential store (#52): `secret_not_stored`. Only the key is named, never the value.
+    /// One of Claude Code's provider secrets ([`keys::SECRETS`]), which rlxd keeps nowhere
+    /// until its credential store (#52): `secret_not_stored`. Only the key is named, never
+    /// the value.
     Secret(String),
+    /// A claude.ai subscription login's token ([`keys::SecretKind::Login`]):
+    /// `subscription_login`, always. Only the key is named, never the value.
+    Login(String),
     /// A value that is not a string, is longer than [`MAX_VALUE`] or holds a NUL:
     /// `invalid_params`, with why.
     BadValue {
@@ -417,11 +459,33 @@ impl std::fmt::Display for EnvRefusal {
                 "{key} is one of Claude Code's secrets, which rlxd keeps nowhere yet, so it is \
                  not set through env.set: nothing changed"
             ),
+            Self::Login(key) => write!(
+                f,
+                "{key} is a claude.ai subscription login, which would override every run's own \
+                 account, so it is never set through env.set: sign the account in with \
+                 `rlx accounts add` instead. Nothing changed"
+            ),
         }
     }
 }
 
 impl std::error::Error for EnvRefusal {}
+
+/// `env` as it may be printed: the value of every one of Claude Code's secrets
+/// ([`keys::SECRETS`], whatever the name's case) shown as `<redacted>`, so a logged `hello`
+/// leaks none.
+pub fn redacted(env: &BTreeMap<String, String>) -> BTreeMap<&str, &str> {
+    env.iter()
+        .map(|(key, value)| {
+            let shown = if keys::secret(key).is_some() {
+                "<redacted>"
+            } else {
+                value.as_str()
+            };
+            (key.as_str(), shown)
+        })
+        .collect()
+}
 
 /// A change to the values: each key given to set, or with `None` to remove.
 pub type EnvChange = BTreeMap<String, Option<String>>;
@@ -430,13 +494,14 @@ impl EnvValues {
     /// The change `object` asks for: `env.set`'s params or `hello`'s `env`, every key and
     /// value checked first, so a refusal changes nothing. An empty string removes its key.
     pub fn from_object(object: &Data) -> Result<EnvChange, EnvRefusal> {
-        // The one place a secret is refused (hub #4527), before any value is read: #52's
-        // credential store replaces it.
-        if let Some(key) = object
-            .keys()
-            .find(|key| keys::SECRETS.contains(&key.as_str()))
-        {
-            return Err(EnvRefusal::Secret(key.clone()));
+        // The one place a secret is refused (hub #4527, #4647), before any value is read,
+        // from the one table: #52's credential store replaces the provider ones' refusal.
+        for key in object.keys() {
+            match keys::secret(key) {
+                Some(keys::SecretKind::Provider) => return Err(EnvRefusal::Secret(key.clone())),
+                Some(keys::SecretKind::Login) => return Err(EnvRefusal::Login(key.clone())),
+                None => {}
+            }
         }
         if let Some(key) = object.keys().find(|key| !keys::ALL.contains(&key.as_str())) {
             return Err(EnvRefusal::BadKey(key.clone()));
@@ -635,18 +700,33 @@ mod tests {
 
     #[test]
     fn a_secret_is_refused_first_naming_only_its_key_and_selectors_are_set() {
-        for secret in keys::SECRETS {
-            let refused = EnvValues::from_object(&object(
-                json!({"PATH": "/bin", "bogus": "1", *secret: "sk-value-7d1e"}),
-            ));
-            assert_eq!(refused, Err(EnvRefusal::Secret((*secret).to_owned())));
-            let said = refused.unwrap_err().to_string();
-            assert!(
-                said.contains(secret) && !said.contains("sk-value-7d1e"),
-                "{said}"
-            );
+        for (secret, kind) in keys::SECRETS {
+            for name in [secret.to_string(), secret.to_lowercase()] {
+                let refused = EnvValues::from_object(&object(
+                    json!({"PATH": "/bin", "bogus": "1", name.clone(): "sk-value-7d1e"}),
+                ));
+                let expected = match kind {
+                    keys::SecretKind::Provider => EnvRefusal::Secret(name.clone()),
+                    keys::SecretKind::Login => EnvRefusal::Login(name.clone()),
+                };
+                assert_eq!(refused, Err(expected));
+                let said = refused.unwrap_err().to_string();
+                assert!(
+                    said.contains(&name) && !said.contains("sk-value-7d1e"),
+                    "{said}"
+                );
+                assert_eq!(
+                    said.contains("rlx accounts add"),
+                    *kind == keys::SecretKind::Login,
+                    "{said}"
+                );
+            }
         }
-        assert!(keys::SECRETS.iter().all(|key| !keys::ALL.contains(key)));
+        assert!(
+            keys::SECRETS
+                .iter()
+                .all(|(key, _)| !keys::ALL.contains(key))
+        );
         let change = EnvValues::from_object(&object(
             json!({"ANTHROPIC_MODEL": "m", "AWS_REGION": "eu-west-1", "CLAUDE_CODE_USE_VERTEX": ""}),
         ))
@@ -663,6 +743,24 @@ mod tests {
             let read: EnvValues = serde_json::from_value(json!({*selector: "v"})).unwrap();
             assert_eq!(read, values, "{selector} read back from env.json");
         }
+    }
+
+    #[test]
+    fn a_printed_env_shows_no_secrets_value() {
+        let env: BTreeMap<String, String> = keys::SECRETS
+            .iter()
+            .map(|(secret, _)| ((*secret).to_owned(), format!("value-of-{secret}")))
+            .chain([
+                ("PATH".to_owned(), "/bin".to_owned()),
+                ("anthropic_api_key".to_owned(), "lower-value".to_owned()),
+            ])
+            .collect();
+        let shown = format!("{:?}", redacted(&env));
+        assert!(shown.contains("/bin"), "{shown}");
+        assert!(
+            !shown.contains("value-of-") && !shown.contains("lower-value"),
+            "{shown}"
+        );
     }
 
     #[test]
