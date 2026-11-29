@@ -7,7 +7,11 @@
 //!   it to end. A process that ends keeps its last screen and exit status until
 //!   `pty.kill`, as tmux's `remain-on-exit on` keeps a pane.
 //! - **Every PTY is the home's.** One spawned by any connection is in every connection's
-//!   `pty.list`; each has 128 random bits for its id.
+//!   `pty.list`; each has 128 random bits for its id. All but a connector sign-in's
+//!   ([`Host::spawn_sign_in`], `connectors.login`'s), whose screen holds the sign-in URL
+//!   with its OAuth state: only `app`, `cli` and `tui` see that one (hub #4416), so it
+//!   is listed only for them, and its `pty.output` and `pty.exited` are sign-in events
+//!   ([`Bus::publish_sign_in`]).
 //! - **Keys are tmux's** (`keys`): a name is read as `send-keys` reads it, and sent as
 //!   tmux sends it, honouring the program's modes; a name tmux doesn't know is typed.
 //! - **Writes queue**, in order, behind the program's own replies to its queries: a
@@ -197,6 +201,8 @@ struct Pty {
     exited: AtomicBool,
     /// rlxd is ending the PTY: the reader takes no more of its output.
     ending: AtomicBool,
+    /// A connector sign-in's: only `app`, `cli` and `tui` see it.
+    sign_in: bool,
     /// The Job Object that holds the PTY's processes.
     #[cfg(windows)]
     job: windows::Job,
@@ -205,6 +211,16 @@ struct Pty {
 impl Pty {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Publishes its event of `type`: a sign-in event, when it is a sign-in's.
+    fn publish(&self, bus: &Bus, r#type: &str, data: rlxd_proto::Data) -> Result<u64, String> {
+        let published = if self.sign_in {
+            bus.publish_sign_in(topics::PTY, r#type, data)
+        } else {
+            bus.publish(topics::PTY, r#type, data)
+        };
+        published.map_err(|e| e.to_string())
     }
 
     /// Queues `bytes` for the program, after what is queued already.
@@ -294,6 +310,21 @@ impl Host {
 
     /// Starts `params.argv` on a new PTY, for `who`, as logged.
     pub fn spawn(&self, params: &PtySpawnParams, who: &str) -> Result<PtyRef, Refused> {
+        self.start(params, who, false)
+    }
+
+    /// Starts `params.argv` on a new PTY for a connector sign-in, for `who`: one only
+    /// `app`, `cli` and `tui` see, its events sign-in events.
+    pub fn spawn_sign_in(&self, params: &PtySpawnParams, who: &str) -> Result<PtyRef, Refused> {
+        self.start(params, who, true)
+    }
+
+    /// Whether the PTY `id` is a connector sign-in's: none once it is gone.
+    pub fn is_sign_in(&self, id: &str) -> bool {
+        self.ptys().iter().any(|pty| pty.id == id && pty.sign_in)
+    }
+
+    fn start(&self, params: &PtySpawnParams, who: &str, sign_in: bool) -> Result<PtyRef, Refused> {
         let mut ptys = self.ptys();
         if ptys.len() >= max_ptys() {
             return Err(Refused::TooMany);
@@ -419,6 +450,7 @@ impl Host {
             queued: Arc::clone(&queued),
             exited: AtomicBool::new(false),
             ending: AtomicBool::new(false),
+            sign_in,
             #[cfg(windows)]
             job,
         });
@@ -556,11 +588,13 @@ impl Host {
             .map_err(|e| Refused::Invalid(e.to_string()))
     }
 
-    /// Every PTY of the home, in the order they started.
-    pub fn list(&self) -> Result<PtyList, Refused> {
+    /// Every PTY of the home, in the order they started: a connector sign-in's only when
+    /// `sign_in`, for an `app`, `cli` or `tui` connection.
+    pub fn list(&self, sign_in: bool) -> Result<PtyList, Refused> {
         let ptys: Vec<Arc<Pty>> = self.ptys().clone();
         let infos = ptys
             .iter()
+            .filter(|pty| sign_in || !pty.sign_in)
             .map(|pty| pty.info())
             .collect::<Result<Vec<_>, _>>()?;
         PtyList::new(infos).map_err(|e| Refused::Invalid(e.to_string()))
@@ -767,10 +801,7 @@ fn read_output(pty: &Arc<Pty>, mut reader: Box<dyn Read + Send>, bus: &Bus) {
             }
             let data = PtyOutput::new(&pty.id, base64(chunk)).and_then(|o| o.to_data());
             let published = match data {
-                Ok(data) => bus
-                    .publish(topics::PTY, event_types::PTY_OUTPUT, data)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string()),
+                Ok(data) => pty.publish(bus, event_types::PTY_OUTPUT, data).map(|_| ()),
                 Err(e) => Err(e.to_string()),
             };
             if let Err(why) = published
@@ -804,10 +835,7 @@ fn wait_for_end(pty: &Pty, child: Box<dyn portable_pty::Child + Send + Sync>, bu
         .and_then(|e| e.to_data());
     let error = state.error;
     let published = match data {
-        Ok(data) => bus
-            .publish(topics::PTY, event_types::PTY_EXITED, data)
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
+        Ok(data) => pty.publish(bus, event_types::PTY_EXITED, data).map(|_| ()),
         Err(e) => Err(e.to_string()),
     };
     drop(state);

@@ -53,6 +53,17 @@
 //! gets a `daemon.gap` for the output partition only when it asked for the `pty` topic.
 //! `pty.exited` stays with the other events.
 //!
+//! # Sign-in events
+//!
+//! A connector sign-in's events ([`Bus::publish_sign_in`]) carry a live credential: the
+//! `connector.login.*` events, whose `open_url` holds the URL with its OAuth state, and
+//! the sign-in's PTY's `pty.output` and `pty.exited`. Only `app`, `cli` and `tui` get them
+//! (hub #4416), as only they may call `connectors.login`. Each held event carries the mark,
+//! and a [`Cursor`] reads marked events only when it was made for one of those roles
+//! ([`Cursor::with_sign_in`]); any other passes over them as over another topic's, live and
+//! in a replay alike. A cursor gets none by default, so a path that forgets the role
+//! leaks nothing.
+//!
 //! # Subscribers
 //!
 //! A subscriber is a place in the buffer ([`Cursor`]), not a queue of its own. Publishing
@@ -259,12 +270,27 @@ pub struct Cursor {
     output_after: u64,
     topics: Topics,
     until: Option<u64>,
+    /// It reads sign-in events: it is an `app`, `cli` or `tui` connection's.
+    sign_in: bool,
 }
 
 impl Cursor {
     /// The last seq this subscriber was given or passed over: a `since` to resume from.
     pub fn after(&self) -> u64 {
         self.after
+    }
+
+    /// The same cursor, reading sign-in events ([`Bus::publish_sign_in`]) when `sign_in`:
+    /// for an `app`, `cli` or `tui` connection only. A cursor reads none until told to.
+    #[must_use]
+    pub fn with_sign_in(mut self, sign_in: bool) -> Self {
+        self.sign_in = sign_in;
+        self
+    }
+
+    /// Whether it reads sign-in events.
+    pub fn sign_in(&self) -> bool {
+        self.sign_in
     }
 
     /// Whether it has reached its end: never, while it follows.
@@ -318,6 +344,22 @@ struct Held {
     at: SystemTime,
     run: Option<Arc<str>>,
     line: Line,
+    /// A sign-in event: only a cursor that reads them gets it.
+    sign_in: bool,
+}
+
+impl Held {
+    /// Event `seq` of the topic whose bit is `topic`, held from now.
+    fn new(seq: u64, topic: u32, run: Option<Arc<str>>, line: Line, sign_in: bool) -> Self {
+        Self {
+            seq,
+            topic,
+            at: SystemTime::now(),
+            run,
+            line,
+            sign_in,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -410,6 +452,22 @@ impl Bus {
 
     /// Publishes an event on `topic`, which is not `run`, and returns its seq.
     pub fn publish(&self, topic: &str, r#type: &str, data: Data) -> Result<u64, Refused> {
+        self.publish_marked(topic, r#type, data, false)
+    }
+
+    /// Publishes a sign-in event on `topic`, which is not `run`, and returns its seq: one
+    /// only `app`, `cli` and `tui` connections get ([`Cursor::with_sign_in`]).
+    pub fn publish_sign_in(&self, topic: &str, r#type: &str, data: Data) -> Result<u64, Refused> {
+        self.publish_marked(topic, r#type, data, true)
+    }
+
+    fn publish_marked(
+        &self,
+        topic: &str,
+        r#type: &str,
+        data: Data,
+        sign_in: bool,
+    ) -> Result<u64, Refused> {
         let bit = bit(topic)
             .filter(|_| topic != topics::RUN)
             .ok_or_else(|| Refused::Topic(topic.to_owned()))?;
@@ -418,7 +476,8 @@ impl Bus {
         let event = Event::new(seq, clock::now(), topic, r#type, data).map_err(Refused::Event)?;
         let line = line(&event)?;
         let output = topic == topics::PTY && r#type == event_types::PTY_OUTPUT;
-        let write = self.append_to(&mut state, seq, bit, None, line, output);
+        let held = Held::new(seq, bit, None, line, sign_in);
+        let write = self.append_to(&mut state, held, output);
         drop(state);
         self.after_unlock(seq, write);
         Ok(seq)
@@ -475,7 +534,8 @@ impl Bus {
         let log = state.runs.entry(Arc::clone(&id)).or_default();
         log.last = run_seq;
         log.held.push_back((run_seq, seq));
-        let write = self.append_to(&mut state, seq, bit, Some(id), Arc::clone(&line), false);
+        let held = Held::new(seq, bit, Some(id), Arc::clone(&line), false);
+        let write = self.append_to(&mut state, held, false);
         drop(state);
         self.after_unlock(seq, write);
         Ok((Numbered { seq, run_seq }, line))
@@ -549,7 +609,7 @@ impl Bus {
     /// A subscriber to `topics` after `since`, or after the last event when `since` is
     /// `None`. One that does not `follow` ends at the last event published now. A
     /// `since` past the last event is refused, with the last event's seq: it comes from
-    /// another numbering.
+    /// another numbering. It reads no sign-in event until [`Cursor::with_sign_in`].
     pub fn cursor(&self, topics: Topics, since: Option<u64>, follow: bool) -> Result<Cursor, u64> {
         let head = self.state().head;
         match since {
@@ -559,8 +619,20 @@ impl Bus {
                 output_after: since.unwrap_or(head),
                 topics,
                 until: (!follow).then_some(head),
+                sign_in: false,
             }),
         }
+    }
+
+    /// Moves `cursor` to after `since`, following, as a new cursor of its topics and its
+    /// reach ([`Cursor::with_sign_in`]) would be: a `pty.subscribe` stream's resync to a
+    /// fresh snapshot after a gap. Refused, with the last event's seq, as
+    /// [`Bus::cursor`] refuses a `since` past it.
+    pub fn resync(&self, cursor: &mut Cursor, since: u64) -> Result<(), u64> {
+        *cursor = self
+            .cursor(cursor.topics, Some(since), true)?
+            .with_sign_in(cursor.sign_in);
+        Ok(())
     }
 
     /// The next lines for `cursor`, at most `lines` of them and, past the first, at most
@@ -656,7 +728,8 @@ impl Bus {
                     b
                 };
                 let held = held.expect("the next seq is one of the held events'");
-                if cursor.topics.has(held.topic) {
+                // A sign-in event is passed over as another topic's, unless it reads them.
+                if cursor.topics.has(held.topic) && (cursor.sign_in || !held.sign_in) {
                     taken += held.line.len();
                     batch.push(Arc::clone(&held.line));
                 }
@@ -714,25 +787,11 @@ impl Bus {
         }
     }
 
-    /// Appends event `seq`, the next, to the `output` partition or the other, and moves
+    /// Appends `held`, the next event, to the `output` partition or the other, and moves
     /// the head watch on while the lock is still held, so it never goes back. The mark to
     /// write ahead, when this publisher is to.
-    fn append_to(
-        &self,
-        state: &mut State,
-        seq: u64,
-        topic: u32,
-        run: Option<Arc<str>>,
-        line: Line,
-        output: bool,
-    ) -> Option<u64> {
-        let held = Held {
-            seq,
-            topic,
-            at: SystemTime::now(),
-            run,
-            line,
-        };
+    fn append_to(&self, state: &mut State, held: Held, output: bool) -> Option<u64> {
+        let seq = held.seq;
         if output {
             state.output_bytes += held.line.len();
             state.output.push_back(held);
@@ -1793,6 +1852,73 @@ mod tests {
                 .unwrap();
         }
         last
+    }
+
+    #[test]
+    fn a_sign_in_event_reaches_only_a_cursor_that_reads_them_live_and_replayed() {
+        let dir = Dir::new();
+        let bus = dir.bus(CAPACITY);
+        let mut live = follower(&bus, Some(0));
+        let mut live_app = follower(&bus, Some(0)).with_sign_in(true);
+        assert!(!live.sign_in() && live_app.sign_in());
+        let changed = || data(json!({"account": 1, "id": "Slack"}));
+        let pty = |id: &str| {
+            rlxd_proto::PtyOutput::new(id, "aHR0cHM6Ly8=")
+                .unwrap()
+                .to_data()
+                .unwrap()
+        };
+        let login = data(json!({"login_id": "login-1", "id": "Slack", "url": "https://x"}));
+        bus.publish(topics::CONNECTOR, "connector.added", changed())
+            .unwrap();
+        bus.publish_sign_in(topics::CONNECTOR, "connector.login.open_url", login)
+            .unwrap();
+        // The sign-in PTY's output, in the output partition, and another PTY's.
+        bus.publish_sign_in(topics::PTY, event_types::PTY_OUTPUT, pty(PTY_ID))
+            .unwrap();
+        let other = "0123456789abcdef0123456789abcdef";
+        bus.publish(topics::PTY, event_types::PTY_OUTPUT, pty(other))
+            .unwrap();
+        bus.publish_sign_in(topics::PTY, event_types::PTY_EXITED, pty(PTY_ID))
+            .unwrap();
+        bus.publish(topics::CONNECTOR, "connector.changed", changed())
+            .unwrap();
+        let replay = |sign_in: bool| {
+            let mut cursor = bus
+                .cursor(Topics::ALL, Some(0), false)
+                .unwrap()
+                .with_sign_in(sign_in);
+            let lines = read_all(&bus, &mut cursor);
+            assert_eq!(cursor.after(), 6, "it passes over what it does not get");
+            lines
+        };
+        for (lines, after) in [
+            (read_all(&bus, &mut live), live.after()),
+            (replay(false), 6),
+        ] {
+            assert_eq!(seqs(&lines), [1, 4, 6]);
+            assert_eq!(after, 6);
+            assert!(
+                !events(&lines).iter().any(|e| e["data"]["pty_id"] == PTY_ID),
+                "{:?}",
+                events(&lines)
+            );
+        }
+        assert_eq!(seqs(&read_all(&bus, &mut live_app)), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(seqs(&replay(true)), [1, 2, 3, 4, 5, 6]);
+        // A resync, as a pty.subscribe stream's after a gap, keeps the cursor's reach.
+        bus.resync(&mut live_app, 1).unwrap();
+        assert!(live_app.sign_in());
+        assert_eq!(seqs(&read_all(&bus, &mut live_app)), [2, 3, 4, 5, 6]);
+        bus.resync(&mut live, 1).unwrap();
+        assert!(!live.sign_in());
+        assert_eq!(seqs(&read_all(&bus, &mut live)), [4, 6]);
+        assert_eq!(bus.resync(&mut live, 7), Err(6));
+        // A cursor of the pty topic alone passes over the sign-in PTY's events too.
+        let mut ptys = bus
+            .cursor(Topics::of([topics::PTY]).unwrap(), Some(0), false)
+            .unwrap();
+        assert_eq!(seqs(&read_all(&bus, &mut ptys)), [4]);
     }
 
     #[test]

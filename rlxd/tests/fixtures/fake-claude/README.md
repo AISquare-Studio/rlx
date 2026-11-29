@@ -62,6 +62,7 @@ One connector, `claude.ai Slack`, with made-up tools (`init-connectors/expected-
 | `mcp-login` | `claude mcp login <name>`: prints an `https://` URL whose query holds made-up secrets, waits, says it signed in, and exits 0 |
 | `mcp-login-slow` | As `mcp-login`, its wait 3 s: room to change the app's environment while it runs |
 | `mcp-login-fails` | The same URL, then says the sign-in failed, and exits 1 |
+| `mcp-login-waits` | The same URL, then waits a minute: its PTY stays up with the URL on screen |
 | `mcp-login-http` | Prints an `http://` URL, then waits a minute |
 | `mcp-login-silent` | Prints no URL, and exits 0 |
 
