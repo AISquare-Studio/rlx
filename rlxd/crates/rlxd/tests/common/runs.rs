@@ -98,7 +98,7 @@ pub fn session_file(home: &TestHome, id: &str) -> Option<PathBuf> {
 }
 
 /// Plays `scenario` in `home`, as [`home_with`] says.
-fn home_in(home: TestHome, scenario: &str, envs: &[(&str, &str)]) -> TestHome {
+pub fn home_in(home: TestHome, scenario: &str, envs: &[(&str, &str)]) -> TestHome {
     let claude = link(home.root(), scenario);
     let config = home.root().join("claude-config");
     std::fs::create_dir_all(&config).unwrap();

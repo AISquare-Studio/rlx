@@ -11,7 +11,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::runs::{gated_start, home_with};
+use common::runs::{gated_start, home_in, home_with};
 use common::{TestHome, assert_valid};
 use serde_json::{Value, json};
 
@@ -30,11 +30,16 @@ fn config(home: &TestHome) -> PathBuf {
 
 /// The space's project folder in the config directory, as Claude Code names it.
 fn project_of(home: &TestHome, space: &str) -> PathBuf {
+    project_in(&config(home), space)
+}
+
+/// The space's project folder in the config directory `c`.
+fn project_in(c: &Path, space: &str) -> PathBuf {
     let folder: String = space
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    config(home).join("projects").join(folder)
+    c.join("projects").join(folder)
 }
 
 /// A finished run in the space `default`, its session kept: its id and the space's path.
@@ -52,8 +57,12 @@ fn finished_run(home: &TestHome) -> (String, String) {
 /// Lays out, under the config directory, every per-session file the evidence names for
 /// session `sid`, as Claude Code writes them: the paths made.
 fn plant_session(home: &TestHome, space: &str, sid: &str) -> Vec<PathBuf> {
-    let c = config(home);
-    let project = project_of(home, space);
+    plant_in(&config(home), space, sid)
+}
+
+/// [`plant_session`] in the config directory `c`.
+fn plant_in(c: &Path, space: &str, sid: &str) -> Vec<PathBuf> {
+    let project = project_in(c, space);
     let files = [
         c.join("file-history").join(sid).join("3c9f0e1a@v1"),
         c.join("tasks").join(sid).join("1.json"),
@@ -73,9 +82,13 @@ fn plant_session(home: &TestHome, space: &str, sid: &str) -> Vec<PathBuf> {
 
 /// What `space.erase` takes for session `sid`: its folders and its debug log.
 fn session_paths(home: &TestHome, space: &str, sid: &str) -> Vec<PathBuf> {
-    let c = config(home);
+    paths_in(&config(home), space, sid)
+}
+
+/// [`session_paths`] in the config directory `c`.
+fn paths_in(c: &Path, space: &str, sid: &str) -> Vec<PathBuf> {
     vec![
-        project_of(home, space).join(sid),
+        project_in(c, space).join(sid),
         c.join("file-history").join(sid),
         c.join("tasks").join(sid),
         c.join("session-env").join(sid),
@@ -249,12 +262,40 @@ fn a_link_in_a_sessions_place_goes_as_a_link_and_is_never_followed() {
     std::fs::write(elsewhere.join("keep"), "x").unwrap();
     let link = config(&home).join("file-history").join(&r);
     link_folder(&elsewhere, &link);
+    // A link inside a session's folder goes as a link too.
+    let inner_target = home.root().join("elsewhere-inner");
+    std::fs::create_dir_all(&inner_target).unwrap();
+    std::fs::write(inner_target.join("keep"), "x").unwrap();
+    let inner = config(&home).join("tasks").join(&r).join("inner");
+    link_folder(&inner_target, &inner);
     let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
     assert!(
         !link.exists() && std::fs::symlink_metadata(&link).is_err(),
         "{erased:#}"
     );
+    assert!(!config(&home).join("tasks").join(&r).exists(), "{erased:#}");
     assert!(elsewhere.join("keep").exists(), "the link was not followed");
+    assert!(inner_target.join("keep").exists(), "nor the one inside");
+    // Both are named in links, as links inside the space are.
+    let links: Vec<String> = erased["links"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no links: {erased:#}"))
+        .iter()
+        .map(|l| l.as_str().unwrap().to_owned())
+        .collect();
+    for (at, tail) in [
+        (&link, ["file-history", r.as_str()]),
+        (&inner, [r.as_str(), "inner"]),
+    ] {
+        assert!(
+            links
+                .iter()
+                .any(|l| Path::new(l).ends_with(Path::new(tail[0]).join(tail[1]))),
+            "{} not in links: {erased:#}",
+            at.display()
+        );
+    }
     let _ = space;
 }
 
@@ -310,4 +351,166 @@ fn the_erase_never_claims_to_be_complete_while_claude_codes_storage_is_unverifie
     let erased = call(&home, "space.erase", &json!({"name": "empty"}));
     assert_valid("space-erase-reply.json", &erased);
     assert_eq!(erased["extra"], json!({"complete": true}), "{erased:#}");
+}
+
+#[test]
+fn two_homes_in_one_space_each_runs_files_go_from_its_own_home_only() {
+    // The hub's condition (2): only inside the run's own recorded CLAUDE_CONFIG_DIR. Two
+    // runs of one space, on two config directories (env.set between them); each one's
+    // session files in the other's home are not its own, and stay.
+    let home = home_with(EVIDENCED, &[]);
+    let (first, space) = finished_run(&home);
+    let other = home.root().join("app-claude");
+    std::fs::create_dir_all(&other).unwrap();
+    let change = json!({"CLAUDE_CONFIG_DIR": other});
+    let set = home.rlxd(&["call", "--as-app", "env.set", &change.to_string()]);
+    assert_eq!(set.code(), Some(0), "{set:?}");
+    let (second, _) = finished_run(&home);
+    let own = config(&home);
+    plant_in(&own, &space, &first);
+    plant_in(&other, &space, &second);
+    let twins: Vec<PathBuf> = plant_in(&other, &space, &first)
+        .into_iter()
+        .chain(plant_in(&own, &space, &second))
+        .collect();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for path in paths_in(&own, &space, &first)
+        .into_iter()
+        .chain(paths_in(&other, &space, &second))
+    {
+        assert!(!path.exists(), "{} stays: {erased:#}", path.display());
+    }
+    for twin in &twins {
+        assert!(
+            twin.exists(),
+            "{} is another home's: {erased:#}",
+            twin.display()
+        );
+    }
+}
+
+#[test]
+fn names_that_only_start_or_end_like_the_session_id_are_not_its_own() {
+    // Each path is the session id exactly, never a prefix or a glob.
+    let home = home_with(EVIDENCED, &[]);
+    let (r, space) = finished_run(&home);
+    plant_session(&home, &space, &r);
+    let c = config(&home);
+    let short = &r[..r.len() - 1];
+    let near_names = [format!("{r}-x"), format!("{r}x"), short.to_owned()];
+    let mut near = Vec::new();
+    for folder in ["file-history", "tasks", "session-env"] {
+        for name in &near_names {
+            near.push(c.join(folder).join(name).join("f"));
+        }
+    }
+    for name in [
+        format!("{r}-x.txt"),
+        format!("{r}x.txt"),
+        format!("{short}.txt"),
+        format!("{r}.txt.bak"),
+    ] {
+        near.push(c.join("debug").join(name));
+    }
+    let project = project_of(&home, &space);
+    for name in &near_names {
+        near.push(project.join(name).join("f"));
+    }
+    near.push(project.join(format!("{r}-x.jsonl")));
+    // The same id in another project's folder is not the space's.
+    let elsewhere = c.join("projects").join("-other-project");
+    near.push(elsewhere.join(&r).join("subagents").join("agent-a1.jsonl"));
+    near.push(elsewhere.join(format!("{r}.jsonl")));
+    for file in &near {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x").unwrap();
+    }
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    for path in session_paths(&home, &space, &r) {
+        assert!(!path.exists(), "{} stays", path.display());
+    }
+    for file in &near {
+        assert!(file.exists(), "{} was taken: {erased:#}", file.display());
+    }
+}
+
+#[test]
+fn a_task_list_id_or_debug_logs_dir_in_the_environment_moves_nothing_into_the_erase() {
+    // CLAUDE_CODE_TASK_LIST_ID names a list that is not the session's, and
+    // CLAUDE_CODE_DEBUG_LOGS_DIR a folder that is not the config directory's: the erase
+    // reads neither, and leaves both alone.
+    let base = TestHome::new();
+    let logs = base.root().join("debug-logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let logs_text = logs.to_str().unwrap().to_owned();
+    let home = home_in(
+        base,
+        EVIDENCED,
+        &[
+            ("CLAUDE_CODE_TASK_LIST_ID", "team-x"),
+            ("CLAUDE_CODE_DEBUG_LOGS_DIR", &logs_text),
+        ],
+    );
+    let (r, space) = finished_run(&home);
+    plant_session(&home, &space, &r);
+    let team = config(&home).join("tasks").join("team-x").join("1.json");
+    let moved = logs.join(format!("{r}.txt"));
+    for file in [&team, &moved] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x").unwrap();
+    }
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    for path in session_paths(&home, &space, &r) {
+        assert!(!path.exists(), "{} stays", path.display());
+    }
+    assert!(team.exists(), "a team's list: {erased:#}");
+    assert!(moved.exists(), "a debug log moved out: {erased:#}");
+}
+
+#[test]
+fn mixed_recorded_versions_are_skipped_and_a_record_wins_over_the_probe() {
+    // One attempt on a version with no row keeps them all; a recorded version, even one
+    // with no row, is never replaced by the installed one (2.1.332 here, which has one).
+    let home = home_with(EVIDENCED, &[]);
+    let (mixed, space) = finished_run(&home);
+    let (older, _) = finished_run(&home);
+    let kept: Vec<PathBuf> = plant_session(&home, &space, &mixed)
+        .into_iter()
+        .chain(plant_session(&home, &space, &older))
+        .collect();
+    home.stop();
+    for (id, versions) in [
+        (&mixed, json!(["2.1.332", "2.1.320"])),
+        (&older, json!(["2.1.314"])),
+    ] {
+        let path = home
+            .root()
+            .join("rlxd")
+            .join("runs")
+            .join(id)
+            .join("run.json");
+        let mut record: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        record["claude_versions"] = versions;
+        std::fs::write(&path, record.to_string()).unwrap();
+    }
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for file in &kept {
+        assert!(file.exists(), "{} was taken: {erased:#}", file.display());
+    }
+    let mut skipped = erased["extra"]["skipped_unverified"]
+        .as_array()
+        .unwrap()
+        .clone();
+    skipped.sort_by_key(|s| s["run_id"].as_str().unwrap().to_owned());
+    let mut expected = vec![
+        json!({"run_id": mixed, "claude_versions": ["2.1.332", "2.1.320"]}),
+        json!({"run_id": older, "claude_versions": ["2.1.314"]}),
+    ];
+    expected.sort_by_key(|s| s["run_id"].as_str().unwrap().to_owned());
+    assert_eq!(skipped, expected, "{erased:#}");
+    assert_eq!(erased["extra"]["complete"], false);
 }
