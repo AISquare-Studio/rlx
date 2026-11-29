@@ -53,6 +53,23 @@
 //! gets a `daemon.gap` for the output partition only when it asked for the `pty` topic.
 //! `pty.exited` stays with the other events.
 //!
+//! # Audiences
+//!
+//! Each event has an [`Audience`], the roles whose connections may read it, given when it
+//! is published ([`Bus::publish_to`]; [`Bus::publish`] is [`Audience::EVERYONE`]'s), and
+//! each [`Cursor`] a reader, the role its connection said `hello` as
+//! ([`Audience::reader`]). A cursor reads an event only when the event's audience holds
+//! its reader, and passes over any other as over another topic's: live, in a replay, and
+//! after a resync alike. A cursor whose reader is [`Audience::EVERYONE`], as one for a
+//! role the bus does not know is, reads only the events for everyone, so a path that
+//! forgets the role leaks nothing.
+//!
+//! - [`Audience::LOCAL`], `app`, `cli` and `tui`: a connector sign-in's events, which
+//!   carry a live credential (hub #4416): the `connector.login.*` events, whose `open_url`
+//!   holds the URL with its OAuth state, and the sign-in's PTY's `pty.output` and
+//!   `pty.exited`. Only those roles may call `connectors.login`.
+//! - [`Audience::APP`], `app` alone.
+//!
 //! # Subscribers
 //!
 //! A subscriber is a place in the buffer ([`Cursor`]), not a queue of its own. Publishing
@@ -85,7 +102,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use rlxd_client::Home;
-use rlxd_proto::{Data, Event, Invalid, RunScope, event_types, topics};
+use rlxd_proto::{Data, Event, Invalid, Role, RunScope, event_types, topics};
 use serde_json::Value;
 use tokio::sync::watch;
 
@@ -142,6 +159,48 @@ const _: () = assert!(topics::ALL.len() < 32, "a topic set is a u32");
 
 /// One event as it is sent: its JSON and a newline.
 pub type Line = Arc<[u8]>;
+
+/// Who may read an event: a set of the roles a connection says `hello` as. As a cursor's
+/// reader ([`Audience::reader`]), the role it reads as: it reads an event whose audience
+/// holds every role of its reader's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Audience(u8);
+
+impl Audience {
+    const APP_BIT: u8 = 1;
+    const CLI_BIT: u8 = 1 << 1;
+    const TUI_BIT: u8 = 1 << 2;
+    const REMOTE_BIT: u8 = 1 << 3;
+
+    /// Every connection, of every role: an event's, unless it says otherwise.
+    pub const EVERYONE: Self =
+        Self(Self::APP_BIT | Self::CLI_BIT | Self::TUI_BIT | Self::REMOTE_BIT);
+
+    /// `app`, `cli` and `tui`, the user's own clients on this machine: never `remote`. A
+    /// connector sign-in's events (hub #4416).
+    pub const LOCAL: Self = Self(Self::APP_BIT | Self::CLI_BIT | Self::TUI_BIT);
+
+    /// `app` alone.
+    pub const APP: Self = Self(Self::APP_BIT);
+
+    /// The reader a connection of `role` reads as: its role alone. A role the bus does
+    /// not know reads as [`Audience::EVERYONE`], which reads only the events for everyone.
+    pub fn reader(role: Role) -> Self {
+        match role {
+            Role::App => Self(Self::APP_BIT),
+            Role::Cli => Self(Self::CLI_BIT),
+            Role::Tui => Self(Self::TUI_BIT),
+            Role::Remote => Self(Self::REMOTE_BIT),
+            _ => Self::EVERYONE,
+        }
+    }
+
+    /// Whether this audience holds `reader`, every role of it: whether a cursor that
+    /// reads as `reader` reads an event for this audience.
+    pub fn holds(self, reader: Self) -> bool {
+        self.0 & reader.0 == reader.0
+    }
+}
 
 /// A set of the topics the bus carries, [`topics::ALL`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,12 +318,19 @@ pub struct Cursor {
     output_after: u64,
     topics: Topics,
     until: Option<u64>,
+    /// Whom it reads as: it reads the events whose audience holds it.
+    reader: Audience,
 }
 
 impl Cursor {
     /// The last seq this subscriber was given or passed over: a `since` to resume from.
     pub fn after(&self) -> u64 {
         self.after
+    }
+
+    /// Whom it reads as.
+    pub fn reader(&self) -> Audience {
+        self.reader
     }
 
     /// Whether it has reached its end: never, while it follows.
@@ -318,6 +384,22 @@ struct Held {
     at: SystemTime,
     run: Option<Arc<str>>,
     line: Line,
+    /// Who may read it.
+    audience: Audience,
+}
+
+impl Held {
+    /// Event `seq` of the topic whose bit is `topic`, for `audience`, held from now.
+    fn new(seq: u64, topic: u32, run: Option<Arc<str>>, line: Line, audience: Audience) -> Self {
+        Self {
+            seq,
+            topic,
+            at: SystemTime::now(),
+            run,
+            line,
+            audience,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -408,8 +490,21 @@ impl Bus {
         }
     }
 
-    /// Publishes an event on `topic`, which is not `run`, and returns its seq.
+    /// Publishes an event for everyone on `topic`, which is not `run`, and returns its
+    /// seq.
     pub fn publish(&self, topic: &str, r#type: &str, data: Data) -> Result<u64, Refused> {
+        self.publish_to(Audience::EVERYONE, topic, r#type, data)
+    }
+
+    /// Publishes an event on `topic`, which is not `run`, that only cursors whose reader
+    /// `audience` holds read, and returns its seq.
+    pub fn publish_to(
+        &self,
+        audience: Audience,
+        topic: &str,
+        r#type: &str,
+        data: Data,
+    ) -> Result<u64, Refused> {
         let bit = bit(topic)
             .filter(|_| topic != topics::RUN)
             .ok_or_else(|| Refused::Topic(topic.to_owned()))?;
@@ -418,7 +513,8 @@ impl Bus {
         let event = Event::new(seq, clock::now(), topic, r#type, data).map_err(Refused::Event)?;
         let line = line(&event)?;
         let output = topic == topics::PTY && r#type == event_types::PTY_OUTPUT;
-        let write = self.append_to(&mut state, seq, bit, None, line, output);
+        let held = Held::new(seq, bit, None, line, audience);
+        let write = self.append_to(&mut state, held, output);
         drop(state);
         self.after_unlock(seq, write);
         Ok(seq)
@@ -475,7 +571,8 @@ impl Bus {
         let log = state.runs.entry(Arc::clone(&id)).or_default();
         log.last = run_seq;
         log.held.push_back((run_seq, seq));
-        let write = self.append_to(&mut state, seq, bit, Some(id), Arc::clone(&line), false);
+        let held = Held::new(seq, bit, Some(id), Arc::clone(&line), Audience::EVERYONE);
+        let write = self.append_to(&mut state, held, false);
         drop(state);
         self.after_unlock(seq, write);
         Ok((Numbered { seq, run_seq }, line))
@@ -549,8 +646,14 @@ impl Bus {
     /// A subscriber to `topics` after `since`, or after the last event when `since` is
     /// `None`. One that does not `follow` ends at the last event published now. A
     /// `since` past the last event is refused, with the last event's seq: it comes from
-    /// another numbering.
-    pub fn cursor(&self, topics: Topics, since: Option<u64>, follow: bool) -> Result<Cursor, u64> {
+    /// another numbering. It reads as `reader`: the events whose audience holds it.
+    pub fn cursor(
+        &self,
+        topics: Topics,
+        since: Option<u64>,
+        follow: bool,
+        reader: Audience,
+    ) -> Result<Cursor, u64> {
         let head = self.state().head;
         match since {
             Some(since) if since > head => Err(head),
@@ -559,8 +662,17 @@ impl Bus {
                 output_after: since.unwrap_or(head),
                 topics,
                 until: (!follow).then_some(head),
+                reader,
             }),
         }
+    }
+
+    /// Moves `cursor` to after `since`, following, as a new cursor of its topics and its
+    /// reader would be: a `pty.subscribe` stream's resync to a fresh snapshot after a gap.
+    /// Refused, with the last event's seq, as [`Bus::cursor`] refuses a `since` past it.
+    pub fn resync(&self, cursor: &mut Cursor, since: u64) -> Result<(), u64> {
+        *cursor = self.cursor(cursor.topics, Some(since), true, cursor.reader)?;
+        Ok(())
     }
 
     /// The next lines for `cursor`, at most `lines` of them and, past the first, at most
@@ -656,7 +768,9 @@ impl Bus {
                     b
                 };
                 let held = held.expect("the next seq is one of the held events'");
-                if cursor.topics.has(held.topic) {
+                // An event for an audience without its reader is passed over as another
+                // topic's.
+                if cursor.topics.has(held.topic) && held.audience.holds(cursor.reader) {
                     taken += held.line.len();
                     batch.push(Arc::clone(&held.line));
                 }
@@ -714,25 +828,11 @@ impl Bus {
         }
     }
 
-    /// Appends event `seq`, the next, to the `output` partition or the other, and moves
+    /// Appends `held`, the next event, to the `output` partition or the other, and moves
     /// the head watch on while the lock is still held, so it never goes back. The mark to
     /// write ahead, when this publisher is to.
-    fn append_to(
-        &self,
-        state: &mut State,
-        seq: u64,
-        topic: u32,
-        run: Option<Arc<str>>,
-        line: Line,
-        output: bool,
-    ) -> Option<u64> {
-        let held = Held {
-            seq,
-            topic,
-            at: SystemTime::now(),
-            run,
-            line,
-        };
+    fn append_to(&self, state: &mut State, held: Held, output: bool) -> Option<u64> {
+        let seq = held.seq;
         if output {
             state.output_bytes += held.line.len();
             state.output.push_back(held);
@@ -1093,7 +1193,8 @@ mod tests {
     }
 
     fn follower(bus: &Bus, since: Option<u64>) -> Cursor {
-        bus.cursor(Topics::ALL, since, true).unwrap()
+        bus.cursor(Topics::ALL, since, true, Audience::EVERYONE)
+            .unwrap()
     }
 
     fn run(id: &str) -> Run<'_> {
@@ -1206,8 +1307,15 @@ mod tests {
         assert!(read(&bus, &mut live, BATCH).is_empty());
         emit(&bus, 1);
         assert_eq!(seqs(&read(&bus, &mut live, BATCH)), [3]);
-        assert_eq!(bus.cursor(Topics::ALL, Some(4), true).unwrap_err(), 3);
-        assert!(bus.cursor(Topics::ALL, Some(3), true).is_ok());
+        assert_eq!(
+            bus.cursor(Topics::ALL, Some(4), true, Audience::EVERYONE)
+                .unwrap_err(),
+            3
+        );
+        assert!(
+            bus.cursor(Topics::ALL, Some(3), true, Audience::EVERYONE)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -1248,7 +1356,12 @@ mod tests {
         let bus = dir.bus(3);
         emit(&bus, 6);
         let mut runs_only = bus
-            .cursor(Topics::of(["run"]).unwrap(), Some(0), true)
+            .cursor(
+                Topics::of(["run"]).unwrap(),
+                Some(0),
+                true,
+                Audience::EVERYONE,
+            )
             .unwrap();
         let lines = read_all(&bus, &mut runs_only);
         assert_eq!(types(&lines), ["daemon.gap"]);
@@ -1327,7 +1440,9 @@ mod tests {
             .unwrap();
         bus.publish(topics::PTY, "pty.exited", Data::new()).unwrap();
         let topics = Topics::of(["daemon", "pty"]).unwrap();
-        let mut cursor = bus.cursor(topics, Some(0), true).unwrap();
+        let mut cursor = bus
+            .cursor(topics, Some(0), true, Audience::EVERYONE)
+            .unwrap();
         let lines = read_all(&bus, &mut cursor);
         assert_eq!(seqs(&lines), [2, 3]);
         assert_eq!(cursor.after(), 3);
@@ -1361,7 +1476,9 @@ mod tests {
         let dir = Dir::new();
         let bus = dir.bus(CAPACITY);
         emit(&bus, 5);
-        let mut replay = bus.cursor(Topics::ALL, Some(0), false).unwrap();
+        let mut replay = bus
+            .cursor(Topics::ALL, Some(0), false, Audience::EVERYONE)
+            .unwrap();
         assert_eq!(seqs(&read(&bus, &mut replay, 2)), [1, 2]);
         emit(&bus, 5);
         assert_eq!(seqs(&read_all(&bus, &mut replay)), [3, 4, 5]);
@@ -1373,7 +1490,9 @@ mod tests {
         let small = Dir::new();
         let bus = small.bus(2);
         emit(&bus, 3);
-        let mut replay = bus.cursor(Topics::ALL, Some(0), false).unwrap();
+        let mut replay = bus
+            .cursor(Topics::ALL, Some(0), false, Audience::EVERYONE)
+            .unwrap();
         emit(&bus, 4);
         let lines = read_all(&bus, &mut replay);
         assert_eq!(events(&lines)[0]["data"], json!({"from": 1, "to": 3}));
@@ -1692,7 +1811,12 @@ mod tests {
         let replay = bus.run_events("r", 1).unwrap();
         bus.publish_run(run("r"), "run.text", Data::new()).unwrap();
         let mut live = bus
-            .cursor(Topics::of(["run"]).unwrap(), Some(replay.through), true)
+            .cursor(
+                Topics::of(["run"]).unwrap(),
+                Some(replay.through),
+                true,
+                Audience::EVERYONE,
+            )
             .unwrap();
         let run_seq = |e: &Value| e["data"]["run_seq"].as_u64().unwrap();
         let mut run_seqs: Vec<u64> = events(&replay.lines).iter().map(run_seq).collect();
@@ -1796,6 +1920,90 @@ mod tests {
     }
 
     #[test]
+    fn an_event_reaches_only_cursors_whose_reader_its_audience_holds_live_and_replayed() {
+        let dir = Dir::new();
+        let bus = dir.bus(CAPACITY);
+        let reader = Audience::reader;
+        let follow = |as_: Audience| bus.cursor(Topics::ALL, Some(0), true, as_).unwrap();
+        let mut live_remote = follow(reader(Role::Remote));
+        let mut live_app = follow(reader(Role::App));
+        assert_eq!(live_app.reader(), reader(Role::App));
+        let changed = || data(json!({"account": 1, "id": "Slack"}));
+        let pty = |id: &str| {
+            rlxd_proto::PtyOutput::new(id, "aHR0cHM6Ly8=")
+                .unwrap()
+                .to_data()
+                .unwrap()
+        };
+        let login = data(json!({"login_id": "login-1", "id": "Slack", "url": "https://x"}));
+        let local = Audience::LOCAL;
+        bus.publish(topics::CONNECTOR, "connector.added", changed())
+            .unwrap();
+        bus.publish_to(local, topics::CONNECTOR, "connector.login.open_url", login)
+            .unwrap();
+        // The sign-in PTY's output, in the output partition, and another PTY's.
+        bus.publish_to(local, topics::PTY, event_types::PTY_OUTPUT, pty(PTY_ID))
+            .unwrap();
+        let other = "0123456789abcdef0123456789abcdef";
+        bus.publish(topics::PTY, event_types::PTY_OUTPUT, pty(other))
+            .unwrap();
+        bus.publish_to(local, topics::PTY, event_types::PTY_EXITED, pty(PTY_ID))
+            .unwrap();
+        bus.publish(topics::CONNECTOR, "connector.changed", changed())
+            .unwrap();
+        bus.publish_to(Audience::APP, topics::DAEMON, "daemon.debug", Data::new())
+            .unwrap();
+        let replay = |as_: Audience| {
+            let mut cursor = bus.cursor(Topics::ALL, Some(0), false, as_).unwrap();
+            let lines = read_all(&bus, &mut cursor);
+            assert_eq!(cursor.after(), 7, "it passes over what it does not get");
+            seqs(&lines)
+        };
+        // remote, and a role the bus does not know (EVERYONE), only what is for everyone.
+        let lines = read_all(&bus, &mut live_remote);
+        assert_eq!(seqs(&lines), [1, 4, 6]);
+        assert_eq!(live_remote.after(), 7);
+        assert!(
+            !events(&lines).iter().any(|e| e["data"]["pty_id"] == PTY_ID),
+            "{:?}",
+            events(&lines)
+        );
+        assert_eq!(replay(reader(Role::Remote)), [1, 4, 6]);
+        assert_eq!(replay(Audience::EVERYONE), [1, 4, 6]);
+        // cli and tui, the sign-in's too; app, everything.
+        assert_eq!(replay(reader(Role::Cli)), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(replay(reader(Role::Tui)), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(seqs(&read_all(&bus, &mut live_app)), [1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(replay(reader(Role::App)), [1, 2, 3, 4, 5, 6, 7]);
+        // A resync, as a pty.subscribe stream's after a gap, keeps the cursor's reader.
+        bus.resync(&mut live_app, 1).unwrap();
+        assert_eq!(live_app.reader(), reader(Role::App));
+        assert_eq!(seqs(&read_all(&bus, &mut live_app)), [2, 3, 4, 5, 6, 7]);
+        bus.resync(&mut live_remote, 1).unwrap();
+        assert_eq!(live_remote.reader(), reader(Role::Remote));
+        assert_eq!(seqs(&read_all(&bus, &mut live_remote)), [4, 6]);
+        assert_eq!(bus.resync(&mut live_remote, 8), Err(7));
+        // A cursor of the pty topic alone passes over the sign-in PTY's events too.
+        let mut ptys = bus
+            .cursor(
+                Topics::of([topics::PTY]).unwrap(),
+                Some(0),
+                false,
+                reader(Role::Remote),
+            )
+            .unwrap();
+        assert_eq!(seqs(&read_all(&bus, &mut ptys)), [4]);
+        // What each audience holds.
+        for role in [Role::App, Role::Cli, Role::Tui, Role::Remote] {
+            assert!(Audience::EVERYONE.holds(reader(role)), "{role:?}");
+            assert_eq!(Audience::LOCAL.holds(reader(role)), role != Role::Remote);
+            assert_eq!(Audience::APP.holds(reader(role)), role == Role::App);
+        }
+        assert!(Audience::EVERYONE.holds(Audience::EVERYONE));
+        assert!(!Audience::LOCAL.holds(Audience::EVERYONE));
+    }
+
+    #[test]
     fn pty_output_never_pushes_another_topics_event_out() {
         let dir = Dir::new();
         let few = Limits {
@@ -1819,7 +2027,12 @@ mod tests {
         let replay = bus.run_events("r1", 1).unwrap();
         assert_eq!(seqs(&replay.lines), [1, 2, 3]);
         let mut runs = bus
-            .cursor(Topics::of([topics::RUN]).unwrap(), Some(0), false)
+            .cursor(
+                Topics::of([topics::RUN]).unwrap(),
+                Some(0),
+                false,
+                Audience::EVERYONE,
+            )
             .unwrap();
         let read = bus.read(&mut runs, BATCH, BATCH_BYTES);
         assert_eq!(
@@ -1834,7 +2047,12 @@ mod tests {
         assert_eq!(runs.after(), flood);
         // The output partition kept its last three.
         let mut pty = bus
-            .cursor(Topics::of([topics::PTY]).unwrap(), Some(0), false)
+            .cursor(
+                Topics::of([topics::PTY]).unwrap(),
+                Some(0),
+                false,
+                Audience::EVERYONE,
+            )
             .unwrap();
         let read = events(&bus.read(&mut pty, BATCH, BATCH_BYTES));
         assert_eq!(read[0]["type"], "daemon.gap");
@@ -1896,7 +2114,9 @@ mod tests {
             ),
             (Topics::of([topics::PTY]).unwrap(), vec![1]),
         ] {
-            let mut cursor = bus.cursor(topics, Some(0), false).unwrap();
+            let mut cursor = bus
+                .cursor(topics, Some(0), false, Audience::EVERYONE)
+                .unwrap();
             let mut read = Vec::new();
             loop {
                 let batch = bus.read(&mut cursor, 7, BATCH_BYTES);
@@ -1929,7 +2149,12 @@ mod tests {
         }
         // A cursor without pty never hears of the output's loss.
         let mut runs = bus
-            .cursor(Topics::of([topics::RUN]).unwrap(), Some(0), false)
+            .cursor(
+                Topics::of([topics::RUN]).unwrap(),
+                Some(0),
+                false,
+                Audience::EVERYONE,
+            )
             .unwrap();
         let read = events(&bus.read(&mut runs, BATCH, BATCH_BYTES));
         assert!(read.iter().all(|e| e["type"] == "run.text"), "{read:?}");
@@ -1976,7 +2201,9 @@ mod tests {
                 } else {
                     emit(&bus, 1)
                 };
-                let mut cursor = bus.cursor(topics, Some(0), false).unwrap();
+                let mut cursor = bus
+                    .cursor(topics, Some(0), false, Audience::EVERYONE)
+                    .unwrap();
                 output(&bus, 10);
                 let read = read_by(&bus, &mut cursor, lines);
                 let seqs: Vec<u64> = read.iter().map(|e| e["seq"].as_u64().unwrap()).collect();
@@ -2016,7 +2243,9 @@ mod tests {
         let held = emit(&bus, 1);
         let flood = output(&bus, 10);
         for lines in [256, 1] {
-            let mut cursor = bus.cursor(Topics::ALL, Some(0), false).unwrap();
+            let mut cursor = bus
+                .cursor(Topics::ALL, Some(0), false, Audience::EVERYONE)
+                .unwrap();
             let read = read_by(&bus, &mut cursor, lines);
             assert_eq!(read[0]["seq"], held, "{lines}: {read:?}");
             assert_eq!(
@@ -2053,7 +2282,9 @@ mod tests {
         output(&bus, 1);
         emit(&bus, 1);
         output(&bus, 2);
-        let mut cursor = bus.cursor(Topics::ALL, Some(0), true).unwrap();
+        let mut cursor = bus
+            .cursor(Topics::ALL, Some(0), true, Audience::EVERYONE)
+            .unwrap();
         let first = events(&bus.read(&mut cursor, 1, BATCH_BYTES));
         assert_eq!(
             (first[0]["seq"].as_u64(), &first[0]["type"]),
@@ -2092,7 +2323,9 @@ mod tests {
             bus.publish(topics::PTY, event_types::PTY_EXITED, pty_exited)
                 .unwrap(),
         );
-        let mut all = bus.cursor(Topics::ALL, Some(0), false).unwrap();
+        let mut all = bus
+            .cursor(Topics::ALL, Some(0), false, Audience::EVERYONE)
+            .unwrap();
         let mut read = Vec::new();
         loop {
             let batch = bus.read(&mut all, 4, BATCH_BYTES);
@@ -2104,7 +2337,12 @@ mod tests {
         assert_eq!(read, expected);
         // A cursor that didn't ask for pty passes the output over, and still ends.
         let mut daemon = bus
-            .cursor(Topics::of([topics::DAEMON]).unwrap(), Some(0), false)
+            .cursor(
+                Topics::of([topics::DAEMON]).unwrap(),
+                Some(0),
+                false,
+                Audience::EVERYONE,
+            )
             .unwrap();
         let read = seqs(&bus.read(&mut daemon, BATCH, BATCH_BYTES));
         assert_eq!(read, [1, 4, 7, 10, 13, 16, 19]);

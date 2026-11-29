@@ -745,7 +745,12 @@ mod tests {
 
     fn events(bus: &Bus) -> Vec<Value> {
         let mut cursor = bus
-            .cursor(Topics::of([topics::SETTINGS]).unwrap(), Some(0), true)
+            .cursor(
+                Topics::of([topics::SETTINGS]).unwrap(),
+                Some(0),
+                true,
+                bus::Audience::EVERYONE,
+            )
             .unwrap();
         bus.read(&mut cursor, bus::BATCH, bus::BATCH_BYTES)
             .iter()

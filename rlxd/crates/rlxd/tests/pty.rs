@@ -558,7 +558,7 @@ fn check_6_each_role_gets_what_it_may() {
         ("pty.spawn", spawn_params),
     ];
     let allowed = |role: Role, method: &str| match role {
-        Role::Remote => matches!(method, "pty.list" | "pty.screen" | "pty.write"),
+        Role::Remote => matches!(method, "pty.list" | "pty.screen"),
         _ => true,
     };
     for role in [Role::Tui, Role::Remote] {
@@ -1318,6 +1318,69 @@ fn pty_subscribe_streams_its_screen_then_its_output_and_end() {
         call(&home, "pty.kill", &json!({ "pty_id": other })).code(),
         Some(0)
     );
+}
+
+/// #51 (hub #4436): a `remote` client writes no PTY, an ordinary one nor a connector
+/// sign-in's: a phone that ever messages an agent will do it through a dedicated gated
+/// verb. `cli` and `tui` still write to both; `app` still only reads (1.4).
+#[test]
+fn a_remote_client_writes_no_pty_and_cli_and_tui_still_do() {
+    let home = common::runs::home_with("mcp-login-waits", &[]);
+    let ordinary = spawn(&home, json!({"argv": ready_argv(), "cols": 80, "rows": 24}));
+    let login = call(&home, "connectors.login", &json!({"id": "claude.ai Slack"}));
+    assert_eq!(login.code(), Some(0), "{login:?}");
+    let mut sign_in = String::new();
+    eventually("the sign-in's pty is up", || {
+        let found = list(&home)["ptys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|pty| pty["label"] == "connectors.login claude.ai Slack")
+            .map(|pty| pty["pty_id"].as_str().unwrap().to_owned());
+        found.map(|id| sign_in = id).is_some()
+    });
+    let mut remote = connect(&home, Role::Remote);
+    let mut tui = connect(&home, Role::Tui);
+    for (which, id) in [("ordinary", &ordinary), ("sign-in", &sign_in)] {
+        let write = |text: &str| json!({"pty_id": id, "text": text});
+        let refused = request(&mut remote, "pty.write", write("r"));
+        let error = refused
+            .error()
+            .unwrap_or_else(|| panic!("remote wrote the {which} pty: {}", refused.line));
+        assert_eq!(error.code, "role_not_allowed", "{which}: {}", refused.line);
+        let line: Value = serde_json::from_str(&refused.line).unwrap();
+        assert_eq!(
+            line["error"]["detail"],
+            json!({"role": "remote", "method": "pty.write"}),
+            "{which}"
+        );
+        let by_tui = request(&mut tui, "pty.write", write("t"));
+        assert!(by_tui.is_ok(), "tui, {which}: {}", by_tui.line);
+        let by_cli = call(&home, "pty.write", &write("c"));
+        assert_eq!(by_cli.code(), Some(0), "cli, {which}: {by_cli:?}");
+        let by_app = home.rlxd(&["call", "--as-app", "pty.write", &write("a").to_string()]);
+        assert_eq!(
+            by_app.error_code(),
+            "role_not_allowed",
+            "app, {which}: {by_app:?}"
+        );
+    }
+    // What tui and cli wrote reached the program, and remote's never did: the terminal
+    // echoes what it is sent.
+    if cfg!(unix) {
+        eventually("tui's and cli's writes are echoed", || {
+            screen(&home, &ordinary)["text"]
+                .as_str()
+                .unwrap()
+                .contains("tc")
+        });
+        let text = screen(&home, &ordinary)["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // remote's `r` was sent before tui's `t`, so it would be echoed just before it.
+        assert!(!text.contains("rtc"), "{text}");
+    }
 }
 
 #[test]

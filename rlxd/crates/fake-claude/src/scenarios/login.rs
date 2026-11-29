@@ -7,6 +7,8 @@
 //! - `mcp-login-slow` signs in as `mcp-login` does, after a wait of [`SLOW_MS`]: room
 //!   for a check to change the app's environment while it runs.
 //! - `mcp-login-fails` says the sign-in failed after the wait, and exits 1.
+//! - `mcp-login-waits` prints the `https://` URL, then waits a minute, as for a browser
+//!   that never comes: its PTY stays up, the URL on its screen, for a check to read it.
 //! - `mcp-login-http` prints an `http://` URL, then waits a minute, as for a browser.
 //! - `mcp-login-silent` prints no URL, and exits 0.
 //!
@@ -34,6 +36,9 @@ pub const ALL: &[(&str, Login)] = &[
     }),
     ("mcp-login-fails", |argv, id| {
         play(argv, id, Some(HTTPS), Ending::Fails)
+    }),
+    ("mcp-login-waits", |argv, id| {
+        play(argv, id, Some(HTTPS), Ending::Waits)
     }),
     ("mcp-login-http", |argv, id| {
         play(argv, id, Some(HTTP), Ending::Waits)

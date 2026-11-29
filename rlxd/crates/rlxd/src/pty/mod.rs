@@ -7,7 +7,12 @@
 //!   it to end. A process that ends keeps its last screen and exit status until
 //!   `pty.kill`, as tmux's `remain-on-exit on` keeps a pane.
 //! - **Every PTY is the home's.** One spawned by any connection is in every connection's
-//!   `pty.list`; each has 128 random bits for its id.
+//!   `pty.list`; each has 128 random bits for its id. Each has an [`Audience`] too, the
+//!   roles that see it: everyone, but for a connector sign-in's ([`Host::spawn_sign_in`],
+//!   `connectors.login`'s), whose screen holds the sign-in URL with its OAuth state, and
+//!   which only `app`, `cli` and `tui` see ([`Audience::LOCAL`], hub #4416). A PTY is
+//!   listed only for the roles that see it ([`Host::list`]), and its `pty.output` and
+//!   `pty.exited` go to them alone ([`Bus::publish_to`]).
 //! - **Keys are tmux's** (`keys`): a name is read as `send-keys` reads it, and sent as
 //!   tmux sends it, honouring the program's modes; a name tmux doesn't know is typed.
 //! - **Writes queue**, in order, behind the program's own replies to its queries: a
@@ -44,7 +49,7 @@ use rlxd_proto::{
     event_types, pty_errors, topics,
 };
 
-use crate::bus::Bus;
+use crate::bus::{Audience, Bus};
 use crate::clock;
 use crate::log::{error, info, warning};
 use crate::vt::Terminal;
@@ -197,6 +202,8 @@ struct Pty {
     exited: AtomicBool,
     /// rlxd is ending the PTY: the reader takes no more of its output.
     ending: AtomicBool,
+    /// Who sees it: its events' audience.
+    audience: Audience,
     /// The Job Object that holds the PTY's processes.
     #[cfg(windows)]
     job: windows::Job,
@@ -205,6 +212,12 @@ struct Pty {
 impl Pty {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Publishes its event of `type`, for its audience.
+    fn publish(&self, bus: &Bus, r#type: &str, data: rlxd_proto::Data) -> Result<u64, String> {
+        bus.publish_to(self.audience, topics::PTY, r#type, data)
+            .map_err(|e| e.to_string())
     }
 
     /// Queues `bytes` for the program, after what is queued already.
@@ -292,8 +305,32 @@ impl Host {
             .ok_or_else(|| Refused::Unknown(id.to_owned()))
     }
 
-    /// Starts `params.argv` on a new PTY, for `who`, as logged.
+    /// Starts `params.argv` on a new PTY everyone sees, for `who`, as logged.
     pub fn spawn(&self, params: &PtySpawnParams, who: &str) -> Result<PtyRef, Refused> {
+        self.start(params, who, Audience::EVERYONE)
+    }
+
+    /// Starts `params.argv` on a new PTY for a connector sign-in, for `who`: one only
+    /// `app`, `cli` and `tui` see ([`Audience::LOCAL`]).
+    pub fn spawn_sign_in(&self, params: &PtySpawnParams, who: &str) -> Result<PtyRef, Refused> {
+        self.start(params, who, Audience::LOCAL)
+    }
+
+    /// Whether a connection that reads as `reader` sees the PTY `id`: one that is not the
+    /// home's, any longer or ever, it does (a call on it fails `unknown_pty`).
+    pub fn sees(&self, id: &str, reader: Audience) -> bool {
+        self.ptys()
+            .iter()
+            .find(|pty| pty.id == id)
+            .is_none_or(|pty| pty.audience.holds(reader))
+    }
+
+    fn start(
+        &self,
+        params: &PtySpawnParams,
+        who: &str,
+        audience: Audience,
+    ) -> Result<PtyRef, Refused> {
         let mut ptys = self.ptys();
         if ptys.len() >= max_ptys() {
             return Err(Refused::TooMany);
@@ -419,6 +456,7 @@ impl Host {
             queued: Arc::clone(&queued),
             exited: AtomicBool::new(false),
             ending: AtomicBool::new(false),
+            audience,
             #[cfg(windows)]
             job,
         });
@@ -556,11 +594,13 @@ impl Host {
             .map_err(|e| Refused::Invalid(e.to_string()))
     }
 
-    /// Every PTY of the home, in the order they started.
-    pub fn list(&self) -> Result<PtyList, Refused> {
+    /// Every PTY of the home that a connection reading as `reader` sees, in the order
+    /// they started.
+    pub fn list(&self, reader: Audience) -> Result<PtyList, Refused> {
         let ptys: Vec<Arc<Pty>> = self.ptys().clone();
         let infos = ptys
             .iter()
+            .filter(|pty| pty.audience.holds(reader))
             .map(|pty| pty.info())
             .collect::<Result<Vec<_>, _>>()?;
         PtyList::new(infos).map_err(|e| Refused::Invalid(e.to_string()))
@@ -767,10 +807,7 @@ fn read_output(pty: &Arc<Pty>, mut reader: Box<dyn Read + Send>, bus: &Bus) {
             }
             let data = PtyOutput::new(&pty.id, base64(chunk)).and_then(|o| o.to_data());
             let published = match data {
-                Ok(data) => bus
-                    .publish(topics::PTY, event_types::PTY_OUTPUT, data)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string()),
+                Ok(data) => pty.publish(bus, event_types::PTY_OUTPUT, data).map(|_| ()),
                 Err(e) => Err(e.to_string()),
             };
             if let Err(why) = published
@@ -804,10 +841,7 @@ fn wait_for_end(pty: &Pty, child: Box<dyn portable_pty::Child + Send + Sync>, bu
         .and_then(|e| e.to_data());
     let error = state.error;
     let published = match data {
-        Ok(data) => bus
-            .publish(topics::PTY, event_types::PTY_EXITED, data)
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
+        Ok(data) => pty.publish(bus, event_types::PTY_EXITED, data).map(|_| ()),
         Err(e) => Err(e.to_string()),
     };
     drop(state);

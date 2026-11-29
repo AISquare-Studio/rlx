@@ -26,7 +26,11 @@
 //!   its steps as `connector.login.*` events. Only an `https://` URL is passed on, and no
 //!   URL's query, which holds the login's secrets, is ever in rlxd's log. It starts the
 //!   `claude` the app's environment resolved to, with that environment, as a run does
-//!   (4.3).
+//!   (4.3). The URL with its OAuth state is a live credential, so only `app`, `cli` and
+//!   `tui` get the login's events and its PTY (hub #4416), as only they may log in: the
+//!   events are published for [`Audience::LOCAL`] and the PTY is a sign-in's
+//!   ([`Host::spawn_sign_in`]). `connector.added`, `removed` and `changed` reach every
+//!   subscriber.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
@@ -46,7 +50,7 @@ use rlxd_proto::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::bus::Bus;
+use crate::bus::{Audience, Bus};
 use crate::env::Env;
 use crate::log::{info, warning};
 use crate::pty::Host;
@@ -54,6 +58,9 @@ use crate::{clock, durable};
 
 /// The cache's file, under `<home>/rlxd/`.
 const FILE: &str = "connectors.json";
+
+/// What a login's events' types begin with: each goes to [`Audience::LOCAL`] alone.
+const LOGIN_EVENTS: &str = "connector.login.";
 
 /// How long a login may print nothing to open before it is ended `no_url`.
 const URL_WAIT: Duration = Duration::from_secs(60);
@@ -1429,12 +1436,23 @@ impl Connectors {
         }
     }
 
+    /// Publishes `type` on the `connector` topic. A login's (`connector.login.*`) goes to
+    /// `app`, `cli` and `tui` alone ([`Audience::LOCAL`], hub #4416): its `open_url` holds
+    /// the URL with its OAuth state, a live credential.
     fn publish(&self, r#type: &str, data: Value) {
         let Value::Object(data) = data else {
             warning!("connectors: {type} did not print as an object");
             return;
         };
-        if let Err(e) = self.bus.publish(topics::CONNECTOR, r#type, data) {
+        let audience = if r#type.starts_with(LOGIN_EVENTS) {
+            Audience::LOCAL
+        } else {
+            Audience::EVERYONE
+        };
+        let published = self
+            .bus
+            .publish_to(audience, topics::CONNECTOR, r#type, data);
+        if let Err(e) = published {
             warning!("connectors: {type} was not published: {e}");
         }
     }
@@ -1537,7 +1555,9 @@ impl Connectors {
             .and_then(|params| params.validate().map(|()| params))
             .map_err(|e| e.to_string())
             .and_then(|params| {
-                host.spawn(&params, "rlxd connectors.login")
+                // A sign-in's PTY: its screen holds the URL, so only app, cli and tui see
+                // it (hub #4416).
+                host.spawn_sign_in(&params, "rlxd connectors.login")
                     .map_err(|e| e.to_string())
             });
         let pty_id = match spawned {

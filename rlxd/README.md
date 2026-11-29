@@ -200,6 +200,14 @@ One numbered stream of events per home (1.7, 7.3), the `crate::bus` module:
   stream. A connection carries one stream, so event frames carry no `id`. An unknown topic
   gets `unknown_topic`, and a `since` past the last event gets `since_ahead` with
   `detail.head`.
+- **Sign-in events reach `app`, `cli` and `tui` alone** (hub #4416): a connector
+  sign-in's `connector.login.*` events, and its PTY's `pty.output` and `pty.exited`. The
+  sign-in URL, with its OAuth state, is a live credential, and only those roles may call
+  `connectors.login`. A `remote` stream passes over them as over another topic's, live
+  and replayed alike. `connector.added`, `removed` and `changed` reach everyone. Each
+  held event has an audience, the roles that may read it (everyone, unless published
+  otherwise), and a stream reads as its connection's role: only the events whose
+  audience holds it. A role rlxd does not know reads only what is for everyone.
 - **A slow client holds up no one.** A subscriber is a place in the buffer, not a
   queue. It is written at its own pace, at most 256 events or 1 MiB at a time, straight
   from the buffer, and when the buffer drops events it hasn't read, it gets a
@@ -378,8 +386,17 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   the console sends the program too, and turns Ctrl-C back on for the program first: a
   detached rlxd's process group ignores it, and every process would inherit that.
   `pty.list`'s `pid` there is the shim's.
-- **Who may do what:** `cli` and `tui` every method; `remote` the reads and
-  `pty.write`; `app` the reads only. Any other call gets `role_not_allowed`.
+- **Who may do what:** `cli` and `tui` every method; `app` and `remote` the reads
+  only: `pty.list`, `pty.screen` and `pty.subscribe` with `read_only: true`. Any other
+  call gets `role_not_allowed`.
+- **`remote` writes no PTY** (hub #4436), an agent's or any other: `pty.write` gets
+  `role_not_allowed`. If the phone ever needs to message an agent, that will be a
+  dedicated, gated verb, never raw PTY writes.
+- **A connector sign-in's PTY** (`connectors.login`'s, whose screen holds the sign-in
+  URL) is `app`, `cli` and `tui`'s alone (hub #4416). `pty.list` leaves it out for
+  `remote`, and `pty.screen` and `pty.subscribe` on it from `remote` get
+  `role_not_allowed`, as every other pty call from `remote` does anyway. Its output
+  reaches only those roles' event streams.
 - **Limits:** 64 PTYs a home, the exited ones included; 50,000 lines of history each;
   128 KiB a write, so the longest one fits a frame however it is escaped. A longer write
   gets `write_too_large`, and a frame over 1 MiB `frame_too_large`; the connection stays
@@ -741,7 +758,9 @@ listing, 5.5 and 7.7): `crate::connectors`, and the gate in `crate::runner::conn
   `claude_not_found`, `claude_not_runnable`). Its `claude` and environment are a run's:
   the app's (4.3), on top of rlxd's own, and its sign-in is filed in the account of the
   home it started on. No URL's query, where a login's secrets are, is
-  ever in rlxd's log. The PTY is killed when the login ends.
+  ever in rlxd's log. The PTY is killed when the login ends. The login's events and
+  its PTY reach `app`, `cli` and `tui` only, never `remote` (hub #4416): see the event
+  bus and PTYs.
 - **`connectors.call {run_id, connector, tool, input}`** (5.3 phase 2; spike #5, route a)
   makes exactly one call of the connector's tool through Claude Code's own MCP client,
   with no model turn, for `app`, `cli` and `tui` (`remote` gets `role_not_allowed`). It
