@@ -19,7 +19,8 @@ bodies in one place (:meth:`RemoteKit.kit_json_object`).
 **Reads** are exactly what ``asq --json`` prints: the handlers call the builders
 the typer commands use (``projects_json``, ``agents_json``, ``board_json``, the
 task and entry dumps), so nobody invents a field here; the board carries its newest
-:data:`BOARD_EVENTS` events where the CLI's glance has five. Each takes ``?project=``
+:data:`BOARD_EVENTS` events where the CLI's glance has five, rlx's own lines in the phone's
+words (:func:`remote_board_text`). Each takes ``?project=``
 (default: the CURRENT project; an unknown one is a 404 shaped like an unknown
 agent), and each cached snapshot is keyed by it. Remote's own state is
 ``GET api/remote``.
@@ -3296,6 +3297,98 @@ BOARD_EVENTS = 200
 """The newest board events ``api/board`` and the ``board`` frame carry: as many as the page's
 Board tab draws. ``asq board --json`` prints five, a glance in a terminal."""
 
+_REMOTE_HANDOVER_WORD = (re.compile(r"\bhand-over\b"), "handover")
+"""The hand-over, in one word: hyphenated, it is the name of ``hook hand-over``."""
+
+REMOTE_BOARD_WORDS: dict[str, tuple[tuple[re.Pattern[str], str], ...]] = {
+    "limited_handing_over": ((re.compile(r' \(`on_limit = "switch"`\)'), ""),),
+    "handover_failed": (
+        (re.compile(r"\bover switch_at\b"), "over the line"),
+        _REMOTE_HANDOVER_WORD,
+    ),
+    "watch": ((re.compile(r": \S+ watch show .*\Z", re.S), ""),),
+    "agent_exited": (
+        (re.compile(r" \(--force\)"), " (forced)"),
+        (re.compile(r"\bstopped by auto-stop\b"), "stopped automatically"),
+        _REMOTE_HANDOVER_WORD,
+    ),
+}
+"""What else a machine's line says for the shell, by kind, and the phone's words for it, past
+the commands asq's board leaves out (``watch.STORED_TAILS``): the setting a hand-over line
+names, a hand-over refusal's ``switch_at``, the ``watch show`` a ``watch`` line hands its
+manager, a stop's ``--force``, said ``(forced)`` as the app's own stop says it, and the two
+names of subcommands an exit or a failed hand-over says in prose, ``auto-stop`` (who stopped
+it) and ``hand-over``."""
+
+REMOTE_BOARD_MACHINE_KINDS: frozenset[str] = frozenset(
+    {
+        "limited",
+        "limited_handing_over",
+        "before_limit",
+        "handover_failed",
+        "agent_paused",
+        "agent_exited",
+        "watch",
+    }
+)
+"""The board kinds rlx writes itself, never an agent: their text is rlx's, and anything in it
+the phone has no use for is cut (:func:`_remote_code_cut`). A note, a question or a result is
+its author's, and the phone shows it whole, as asq does."""
+
+_REMOTE_BOARD_CODE = re.compile(r"`[^`\n]*`|(?<![\w`-])--[a-z][\w-]*")
+"""A command, a setting or a flag that a machine's line still says: a code span, or a long
+flag on its own."""
+
+_REMOTE_CLAUSE_OPENS = (", or ", " — ", "; ", ": ", " (")
+_REMOTE_CLAUSE_ENDS = (", or ", " — ", "; ", " (", ")")
+
+
+def _remote_code_cut(text: str) -> str:
+    """``text`` without each clause that names a command, a setting or a flag: from the
+    nearest ``, or``, dash, semicolon, colon or open bracket before it to the next clause, or
+    the whole aside in brackets. For a line the known tails missed: a hand-over that failed
+    says why ``fleet.switch`` refused, which ends ", or `<switch>` moves it by hand" when
+    every account is over the line, and "with no process to move: `<resume>` brings it back,
+    and a switch then moves it" for a paused agent."""
+    while (code := _REMOTE_BOARD_CODE.search(text)) is not None:
+        at, opened = max((text.rfind(sep, 0, code.start()), sep) for sep in _REMOTE_CLAUSE_OPENS)
+        if at >= 0 and opened == " (":
+            close = text.find(")", code.end())
+            end = len(text) if close < 0 else close + 1
+        else:
+            found = (text.find(sep, code.end()) for sep in _REMOTE_CLAUSE_ENDS)
+            end = min((n for n in found if n >= 0), default=len(text))
+        if at < 0:  # the line opens with it: the clause and the separator after it go
+            at = 0
+            after = next((sep for sep in _REMOTE_CLAUSE_ENDS[:3] if text.startswith(sep, end)), "")
+            end += len(after)
+        text = text[:at] + text[end:]
+    return text
+
+
+def remote_board_text(kind: str, text: str) -> str:
+    """A board line of ``kind`` as the phone shows it, on its Board tab and a card: a person's
+    page, which never names a command (R13). rlx's own lines keep a command for the agents who
+    act on them (``watch.STORED_TAILS``: ``limited``, ``before_limit``, ``handover_failed``
+    and ``agent_paused``), and asq's board leaves it out; ``api/board`` and the ``board`` frame
+    sent them whole, so the Board tab drew "— `rlx fleet switch --project <id> coder-1` moves
+    it to the account with the most headroom", from the rlx service and asq alike (validator
+    #5592, gap 1). Here the same rule, then :data:`REMOTE_BOARD_WORDS`, and for any of rlx's
+    own kinds (:data:`REMOTE_BOARD_MACHINE_KINDS`), a clause that still names one is cut
+    (:func:`_remote_code_cut`). The phone has nothing to say in their place: it shows what was
+    said, and what can be done is on the card and the agent's own screen.
+
+    The reset stays: the page tells it by the phone's clock (``RESET_SAID``). An agent's line
+    is its own, whole. The stored text, asq's board and the CLI's are byte for byte what they
+    were: this is the phone's alone, so it says the same whichever process asks."""
+    from aisquare.cli.watch import STORED_TAILS
+
+    tail = STORED_TAILS.get(kind)
+    said = text if tail is None else tail.sub("", text)
+    for pattern, words in REMOTE_BOARD_WORDS.get(kind, ()):
+        said = pattern.sub(words, said)
+    return _remote_code_cut(said) if kind in REMOTE_BOARD_MACHINE_KINDS else said
+
 
 def remote_board_payload(project: str | None = None, *, glance: bool = False) -> dict[str, object]:
     """``GET api/board`` and the ``board`` frame — the ONE call into ``board_data_in``.
@@ -3346,6 +3439,9 @@ def remote_board_payload(project: str | None = None, *, glance: bool = False) ->
     window is counted, as ``aisquare board`` leaves it out: one ``captain_action`` line per
     captain call filled the tab's 200 events and pushed every real one off it (review of
     #240, F3; the fold main 0.8.2 marked here).
+
+    Each event's text is the phone's (:func:`remote_board_text`): rlx's own lines without the
+    command they keep for the agents, which ``board --json`` prints (validator #5592, gap 1).
     """
     from aisquare.cli.team import board_json
     from aisquare.core.store import store_session
@@ -3355,7 +3451,7 @@ def remote_board_payload(project: str | None = None, *, glance: bool = False) ->
         target = _resolve_project_in(store, project)
         team_service._require_enabled()
         board = _remote_project_board(target, store)
-        read = team_service.board_data_in(
+        found, sessions, tasks, events = team_service.board_data_in(
             store,
             target.root,
             events=BOARD_EVENTS,
@@ -3363,7 +3459,11 @@ def remote_board_payload(project: str | None = None, *, glance: bool = False) ->
             glance=glance,
             exclude_kinds=team_service.CAPTAIN_AUDIT_KINDS,
         )
-    return board_json(*read)
+    shown = [
+        event.model_copy(update={"text": remote_board_text(event.kind, event.text)})
+        for event in events
+    ]
+    return board_json(found, sessions, tasks, shown)
 
 
 def live_sources() -> Sources:
