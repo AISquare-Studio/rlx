@@ -206,7 +206,9 @@ impl Runner {
             "connectors: account {}'s connectors are read (model_turns: 0)",
             account.slot
         );
-        let (env, unset) = account_env(&values, account);
+        let (mut env, unset) = account_env(&values, account);
+        // Claude Code's secrets the app set (#52): none had, no start.
+        env.extend(self.secrets.for_child().await.map_err(|u| u.error())?);
         let launch = Launch {
             program: program.clone(),
             args: argv::call_args(),

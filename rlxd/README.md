@@ -313,7 +313,9 @@ rlxd call env.get
   app-role connection that holds the gate (5.1). Anything else gets `not_gate`, and
   nothing changes: an `env.set` from a `cli` or `tui` client, a `hello` with `env` that
   doesn't take the app role, or an app `hello` the gate refuses, whatever keys its `env`
-  holds. **`env.get`** is open to every client. Each replies with every value now: `schemas/v1/env.json`.
+  holds. A `remote` client's `env.set` gets `role_not_allowed`. **`env.get`** is open to
+  every client but `remote` (`role_not_allowed`, #52). Each replies with every value now,
+  and the names of the secrets the app set: `schemas/v1/env.json`.
 - **Keys.** The three, and Claude Code's selectors (hub #4527), none a secret:
   `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `ANTHROPIC_BASE_URL`,
   `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`,
@@ -328,17 +330,18 @@ rlxd call env.get
   takes no hold of the gate. A key the request doesn't name keeps its value, and an empty
   value removes its key.
 - **Claude Code's secrets**, every one in one table (`rlxd-proto`'s `env::keys::SECRETS`,
-  hub #4647), which the refusal and the redaction of a printed `hello` both read. Its
-  provider keys (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `AWS_ACCESS_KEY_ID`,
-  `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`,
-  `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_AUTH_TOKEN`, `ANTHROPIC_AWS_API_KEY`) get
-  `secret_not_stored`: rlxd keeps no secret until its credential store (#52). A claude.ai
-  subscription login's tokens (`CLAUDE_CODE_OAUTH_TOKEN`,
-  `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`) get `subscription_login`, always: set for every run,
-  one would override each run's own account, so `rlx accounts add` signs an account in
-  instead. Either way the whole request is refused, the name matches whatever its case,
-  the refusal names the key and never the value, and the value is in no file, log or
-  event.
+  hub #4647), which `env.set` and the redaction of a printed `hello` both read; a name
+  matches whatever its case. Its provider keys (`ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+  `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, `ANTHROPIC_FOUNDRY_API_KEY`,
+  `ANTHROPIC_FOUNDRY_AUTH_TOKEN`, `ANTHROPIC_AWS_API_KEY`) are kept in the system's
+  credential store, through the brain ([Claude Code's secrets](#claude-codes-secrets)):
+  never in `env.json`, a log or an event. A value is printable ASCII (`invalid_params`
+  otherwise); `null` or an empty string removes it. A claude.ai subscription login's
+  tokens (`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`) get
+  `subscription_login`, always, and so does the whole request: set for every run, one
+  would override each run's own account, so `rlx accounts add` signs an account in
+  instead. A refusal names the key, never the value.
 - **Values** are strings of at most 64 KiB with no NUL (`invalid_params` otherwise),
   kept as sent: a relative `CLAUDE_CONFIG_DIR` stays relative.
 - **`<home>/rlxd/env.json`** (0600) keeps them, written whole and durably (a 0600
@@ -388,6 +391,66 @@ rlxd call env.get
 `crates/rlxd/tests/env_runs.rs` those that do, with fake-claude's `print-env`, on three
 OSes.
 
+### Claude Code's secrets
+
+The app sets a provider's key through `env.set`, as any of its values (#52, hub #4532).
+rlxd keeps none: it hands each value straight to the brain (`secret.set`, brain protocol
+2), which keeps it in the system's credential store with rlx's `core.secret_store`: the
+macOS login Keychain through `/usr/bin/security`, its command on stdin, never a command
+line (handoff 4.3's one Keychain reader; rlxd itself links no Keychain crate); the Secret
+Service through `secret-tool` on Linux; Credential Manager on Windows. There is no
+plaintext fallback, ever (hub #4593): with no store, or a locked one, the `env.set` gets
+`secret_unavailable`, and nothing changes.
+
+- **What rlxd keeps** is the names set, in `<home>/rlxd/secrets-set.json` (0600). `env.get`
+  answers from it, with no trip to the brain: `"secrets": {"ANTHROPIC_API_KEY": "set"}`.
+  It fails closed (#4969): a secret kept is recorded first, so a record that cannot be
+  written fails the `env.set` (`internal`) and nothing is kept; a secret removed leaves the
+  record only once the store has let it go. A record that cannot be read (not JSON, a
+  folder) never reads as "none set": rlxd asks the brain which of the table's names it
+  holds, and writes the record again; with no brain to say, `env.get` and every Claude Code
+  start fail `secret_unavailable`.
+- **A long value**, such as a 4 KB `AWS_SESSION_TOKEN`, is kept as several items
+  (`NAME`, `NAME.1`, …), each as long as the store allows without a command line: on
+  macOS one `security -i` line of at most 4,032 characters as hex (securitytool reads at
+  most 4095; `-w` with no value prompts through `getpass`, which reads the terminal and keeps
+  128 characters, so it cannot take one), on Windows a 2,560-byte credential blob. The
+  Secret Service takes it whole. The first piece, written last, says how many pieces
+  there are, the value's length and a digest of it: a piece gone, or not the pieces it
+  was kept as, fails the read (`secret_unavailable`), never a truncated secret. A delete,
+  and a put's cleanup, clear every piece a value can have, gaps or not, and a put that
+  fails leaves none.
+- **At each Claude Code's start**, a run's attempt, a `connectors.call`, an identity read,
+  discovery, the one-turn probe, a connector's login and `status`'s probe, rlxd asks the
+  brain for those names (`secret.get`, one request) and puts the values in that child's
+  environment alone. A brain that is down, a store that is locked, or a secret no longer
+  there: the start never happens, and Claude Code never runs without its secret. A run
+  ends `failed {reason: "secret_unavailable"}`, a `connectors.call`, a connectors' read
+  or a login `secret_unavailable`, and `status.claude.error` says why. With no secret set,
+  no brain is asked. An ordinary PTY, and the brain itself, never get one.
+- **In memory**, rlxd holds a value as a `Secret`, which prints nowhere and is zeroed when
+  dropped. What it cannot zero: the client's frame as rlxd read it, its parsed params (and
+  `hello`'s `env` map), `EnvRequest`'s copy, the JSON line that carries a value to or from
+  the brain and serde's buffers, the copies the OS and `std::process` make of a child's
+  environment, and the child's own memory. The brain is Python, which cannot zero a `str`.
+- **Never printed.** A parse error is logged and replied with every quoted or backticked
+  value blanked (`invalid type: string "…"`, `` unknown variant `…` ``), and a brain frame
+  is named by its kind and request alone. After the brain's hello, a line that is no frame
+  is said by its length alone (a reply cut short could hold a value).
+- **`env.set` replies what took effect**: when which secrets are set cannot be known (the
+  record unreadable, the brain down), it is refused whole, `secret_unavailable`, before
+  anything changes.
+- **Roles.** Only the app, holding the gate, sets one; `remote` may neither set
+  (`role_not_allowed`) nor read which are set (`env.get` refused).
+- **The macOS layer** is thin on purpose: at the 0.10.2 sync it moves onto
+  `core.claude_accounts`' Keychain helpers (rc/0.10.2's `_run_security`,
+  `add_keychain_item`, `keychain_item_data`, `delete_keychain_item`), sharing one
+  `security` stdin runner with them rather than keeping a second.
+
+`crates/rlxd/tests/secrets.rs` and `connectors_call.rs` check it through the real socket,
+with fake-claude's `brain --stdio` as the brain; `tests/test_secret_store.py` checks the
+store's four calls on each platform's store, faked.
+
 ### What a child gets
 
 Nothing of rlxd's own environment as it was inherited (hub #2651, ruled #4436): rlxd
@@ -408,7 +471,9 @@ empty environment (`env_clear`), then gets (`src/child_env.rs`, the one builder)
    case and passes on in its own.
 2. **The home** rlxd serves, as `RLX_HOME` and `AISQUARE_HOME`, set by rlxd: the brain
    and `rlxd-hook` find this rlxd by them.
-3. **What rlxd adds**: the app's values above; the account's homes (`CLAUDE_CONFIG_DIR`,
+3. **What rlxd adds**: the app's values above; to each Claude Code it starts, Claude
+   Code's secrets the app set, had from the brain ([Claude Code's secrets](#claude-codes-secrets));
+   the account's homes (`CLAUDE_CONFIG_DIR`,
    `CLAUDE_CODE_TMPDIR`, and the secure-storage seam) for a connectors' read or a routed
    run; a run's `RLXD_RUN_ID` and `RLXD_HOOK_KEY`; a PTY's `TERM`, `COLORTERM` and the
    `env` its `pty.spawn` asked for.
@@ -648,8 +713,9 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   file is `projects/<encoded space dir>/<run_id>.jsonl`, the space dir encoded as Claude Code
   does, under the one home that run recorded in `run.json` (contract #4276): the
   `CLAUDE_CONFIG_DIR` its latest attempt ran on, a pinned or routed run's account's (the
-  plain account's `~/.claude`), or, with none recorded, rlxd's own (its
-  `CLAUDE_CONFIG_DIR`, else `~/.claude`). A relative one is taken in the space, as Claude
+  plain account's `~/.claude`), or, with none recorded, Claude Code's default
+  `~/.claude`: rlxd's own `CLAUDE_CONFIG_DIR` reaches no run (#48), so a run the app gave no
+  `CLAUDE_CONFIG_DIR` (`env.set`) took the default. A relative one is taken in the space, as Claude
   Code took it. No other home and no other project folder is touched, and a home that
   is gone has nothing of the run's to remove. What is joined below the home is one plain
   name each, never `..`.

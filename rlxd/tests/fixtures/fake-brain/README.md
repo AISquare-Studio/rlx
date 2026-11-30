@@ -3,7 +3,9 @@
 Stand-ins for `rlx brain --stdio`, the resident Python brain rlxd supervises (handoff
 0.10.3, 1.6), for the checks a real rlx cannot fail on purpose.
 
-`RLXD_RLX_BIN=<absolute path>` makes rlxd run one in place of the `rlx` it would find.
+`RLXD_RLX_BIN=<absolute path>` makes rlxd run one in place of the `rlx` it would find. Each that says hello
+speaks brain protocol 2 (#52), as this rlxd does; the secret methods' stand-in is
+fake-claude's `brain --stdio`.
 Each scenario is a POSIX shell script (`<scenario>`, executable) beside a batch file
 (`<scenario>.cmd`, CRLF); the tests name the one for their OS. A scenario that reads
 rlxd's frames runs a PowerShell script (`<scenario>.ps1`) from its batch file, since cmd's

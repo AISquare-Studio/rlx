@@ -1111,6 +1111,21 @@ def no_real_keychain(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def no_real_secret_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never reach the machine's own credential store (#52): not its Keychain, its Secret
+    Service or its Credential Manager. A test of the store installs a fake of its own
+    (tests/test_secret_store.py)."""
+    from aisquare.core import secret_store
+
+    def no_windows_api() -> Any:
+        raise secret_store.SecretStoreError("the suite reaches no Credential Manager")
+
+    monkeypatch.setattr(secret_store, "SECURITY_TOOL", os.devnull)
+    monkeypatch.setattr(secret_store, "SECRET_TOOL", "rlx-suite-has-no-secret-tool")
+    monkeypatch.setattr(secret_store, "_windows_api", no_windows_api)
+
+
+@pytest.fixture(autouse=True)
 def no_native_clipboard(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never write the clipboard of the machine the suite runs on.
 

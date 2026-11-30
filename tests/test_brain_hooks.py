@@ -460,7 +460,7 @@ class Brain:
         self.next_id = 0
         hello = {
             "type": "hello",
-            "protocol": 1,
+            "protocol": 2,
             "rlxd_version": "test",
             "env_allowlist": list(brain.ENV_NAMES),
         }

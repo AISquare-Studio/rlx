@@ -47,7 +47,7 @@ use std::time::Duration;
 use rlxd_client::Home;
 use rlxd_proto::{
     Claude, Clients, ConnectorsCallParams, ConnectorsListParams, ConnectorsLoginParams, Data,
-    EnvRefusal, EnvValues, Envelope, ErrorBody, Event, GateAuditData, GateAuditParams,
+    EnvRefusal, EnvRequest, EnvValues, Envelope, ErrorBody, Event, GateAuditData, GateAuditParams,
     GatePairData, HelloData, HelloParams, JobListParams, JobPutParams, JobRef, PROTOCOL_VERSION,
     PROTOCOL_VERSIONS, Params, Paths, PtyKillParams, PtyResizeParams, PtyScreenParams,
     PtySpawnParams, PtySubscribeParams, PtyWriteParams, Request, RequestId, Role, RouteBy,
@@ -74,6 +74,7 @@ use crate::pty::{self, Host};
 use crate::route::Router;
 use crate::runner::{Replay, Runner};
 use crate::scheduler::{Prefetch, Scheduler};
+use crate::secrets::{Secret, Secrets};
 use crate::settings::{self, Settings};
 use crate::{claude, spaces, token};
 
@@ -126,6 +127,8 @@ pub struct Daemon {
     stop: watch::Sender<bool>,
     gate: Arc<Gate>,
     brain: Arc<Brain>,
+    /// Claude Code's secrets the app set (#52): their names, and the brain that keeps them.
+    secrets: Arc<Secrets>,
 }
 
 /// What a connection was let in as.
@@ -228,6 +231,7 @@ impl Daemon {
         settings: Settings,
         env: Arc<Env>,
         brain: Arc<Brain>,
+        secrets: Arc<Secrets>,
     ) -> Arc<Self> {
         let bus = Arc::new(bus);
         let connectors = Connectors::new(home.clone(), Arc::clone(&bus), Arc::clone(&env));
@@ -239,6 +243,7 @@ impl Daemon {
             Arc::clone(&bus),
             Arc::clone(&env),
             Arc::clone(&connectors),
+            Arc::clone(&secrets),
             pending,
         );
         let gate = Arc::new(gate);
@@ -284,6 +289,7 @@ impl Daemon {
             stop: watch::Sender::new(false),
             gate,
             brain,
+            secrets,
         })
     }
 
@@ -314,7 +320,7 @@ impl Daemon {
 
     /// Publishes `daemon.started {version, pid}`, the first event of this rlxd's life.
     pub fn started(&self) {
-        self.claude.start(&self.env);
+        self.claude.start(&self.env, &self.secrets);
         let data = object(&json!({"version": VERSION, "pid": self.pid}));
         if let Err(e) = self
             .bus
@@ -392,7 +398,15 @@ impl Daemon {
         let id = request_id(&value);
         let request = match Request::deserialize(value) {
             Ok(request) => request,
-            Err(e) => return refuse(id, format!("the first frame must be a hello request: {e}")),
+            Err(e) => {
+                return refuse(
+                    id,
+                    format!(
+                        "the first frame must be a hello request: {}",
+                        without_values(&e)
+                    ),
+                );
+            }
         };
         if request.method != methods::HELLO {
             let message = format!("the first frame must be hello, not {}", request.method);
@@ -416,7 +430,12 @@ impl Daemon {
         }
         let hello = match HelloParams::deserialize(Value::Object(params)) {
             Ok(hello) => hello,
-            Err(e) => return refuse(id, format!("hello's params are not valid: {e}")),
+            Err(e) => {
+                return refuse(
+                    id,
+                    format!("hello's params are not valid: {}", without_values(&e)),
+                );
+            }
         };
         if !token::matches(&self.token, &hello.token) {
             info!("hello refused: a wrong token, from {}", hello.client);
@@ -452,7 +471,7 @@ impl Daemon {
             };
             if let Some(env) = &hello.env {
                 match EnvValues::from_map(env) {
-                    Ok(change) => env_change = Some(change),
+                    Ok(request) => env_change = Some(request),
                     Err(refusal) => {
                         info!("hello refused: {refusal}");
                         return Err(Envelope::err(env_refused(refusal)).with_optional_id(id));
@@ -470,12 +489,11 @@ impl Daemon {
             };
             (None, Some(counted))
         };
-        if let Some(change) = env_change.filter(|change| !change.is_empty()) {
+        if let Some(request) = env_change {
             let who = format!("app {}", hello.client);
-            if let Err(e) = off_worker(|| self.env.set(&change, &who)) {
-                return Err(reply_err(id, codes::INTERNAL, e.to_string()));
+            if let Err(error) = self.env_apply(request, &who).await {
+                return Err(Envelope::err(error).with_optional_id(id));
             }
-            self.claude.start(&self.env);
         }
         info!(
             "hello: {} {} as {}{}",
@@ -552,7 +570,7 @@ impl Daemon {
         let request = match Request::deserialize(value) {
             Ok(request) => request,
             Err(e) => {
-                let message = format!("the frame is not a request: {e}");
+                let message = format!("the frame is not a request: {}", without_values(&e));
                 return Answer::Reply(reply_err(id, codes::INVALID_REQUEST, message));
             }
         };
@@ -630,7 +648,7 @@ impl Daemon {
             methods::SETTINGS_SET => self.settings_set(session, request.params),
             methods::SETTINGS_LIST => self.settings_list(request.params),
             methods::SETTINGS_DELETE => self.settings_delete(session, request.params),
-            methods::ENV_GET => printed(&self.env.values()),
+            methods::ENV_GET => self.env_get(session).await,
             methods::ENV_SET => self.env_set(session, request.params).await,
             methods::PTY_SUBSCRIBE if streaming => Err(error(
                 codes::INVALID_REQUEST,
@@ -656,7 +674,7 @@ impl Daemon {
             methods::GATE_PAIR_ANSWER => self.gate_pair_answer(session, &request.params),
             methods::GATE_DEVICES => Ok(object(&json!({"devices": self.gate.devices()}))),
             methods::CONNECTORS_LIST => self.connectors_list(session, request.params).await,
-            methods::CONNECTORS_LOGIN => self.connectors_login(session, request.params),
+            methods::CONNECTORS_LOGIN => self.connectors_login(session, request.params).await,
             methods::CONNECTORS_CALL => self.connectors_call(session, request.params).await,
             methods::GATE_UNPAIR => self.gate_unpair(session, &request.params),
             methods::GATE_AUDIT => self.gate_audit(session, request.params),
@@ -775,15 +793,73 @@ impl Daemon {
     /// device, sets the app's environment; any other gets `not_gate`. A key that is not
     /// one of the three is `bad_env_key`. Either way, nothing changes.
     async fn env_set(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
+        // remote never sets the app's environment, nor a secret (#52, acceptance 5).
+        if session.role == Role::Remote {
+            return Err(role_refused(
+                session.role,
+                methods::ENV_SET,
+                "only rlx's app, holding the gate, sets the app's environment and Claude Code's \
+                 secrets.",
+            ));
+        }
         if !session.app.as_ref().is_some_and(|hold| !hold.is_kicked()) {
             return Err(env_not_gate("env.set"));
         }
-        let change = EnvValues::from_object(&params).map_err(env_refused)?;
+        let request = EnvValues::from_object(&params).map_err(env_refused)?;
+        drop(params);
+        // The reply names the secrets set: when which are set cannot be known (the record
+        // unreadable, the brain down), the call is refused whole, before anything changes,
+        // never a failure replied for a change that took (#4991's c).
+        self.secrets.reported().await.map_err(|u| u.error())?;
         let who = format!("{} {}", role_name(session.role), session.client);
-        let values = off_worker(|| self.env.set(&change, &who))
-            .map_err(|e| error(codes::INTERNAL, &e.to_string()))?;
-        self.claude.start(&self.env);
-        printed(&values)
+        self.env_apply(request, &who).await?;
+        printed(&self.env_now().await?)
+    }
+
+    /// What an `env.set`, or an app `hello`'s `env`, asks, from `who`: Claude Code's
+    /// secrets first, each handed straight to the brain (#52), then the values. A secret
+    /// that cannot be kept stops it, `secret_unavailable`, before any value changes.
+    /// `status`'s probe runs again when either changed.
+    async fn env_apply(&self, request: EnvRequest, who: &str) -> Result<(), ErrorBody> {
+        let EnvRequest { change, secrets } = request;
+        let changed = !change.is_empty() || !secrets.is_empty();
+        if !secrets.is_empty() {
+            let secrets = secrets
+                .into_iter()
+                .map(|(name, value)| (name, value.map(Secret::new)))
+                .collect();
+            self.secrets.apply(secrets).await?;
+        }
+        if !change.is_empty() {
+            off_worker(|| self.env.set(&change, who))
+                .map_err(|e| error(codes::INTERNAL, &e.to_string()))?;
+        }
+        if changed {
+            self.claude.start(&self.env, &self.secrets);
+        }
+        Ok(())
+    }
+
+    /// The app's values now, with the names of the secrets it set: `env.get`'s and
+    /// `env.set`'s reply. `secret_unavailable` when which are set is not known (the record
+    /// unreadable, and the brain down): never a reply that says none is.
+    async fn env_now(&self) -> Result<EnvValues, ErrorBody> {
+        let mut values = self.env.values();
+        values.secrets = self.secrets.reported().await.map_err(|u| u.error())?;
+        Ok(values)
+    }
+
+    /// `env.get`: every client but `remote` (#52, the contract's Q3), which never reads
+    /// which secrets are set.
+    async fn env_get(&self, session: &Session) -> Result<Data, ErrorBody> {
+        if session.role == Role::Remote {
+            return Err(role_refused(
+                session.role,
+                methods::ENV_GET,
+                "app, cli and tui may read the app's environment; remote may not.",
+            ));
+        }
+        printed(&self.env_now().await?)
     }
 
     /// `settings.list {prefix?}`.
@@ -1021,7 +1097,7 @@ impl Daemon {
 
     /// What Claude Code says about itself: the background probe's answer (7.4).
     async fn claude(&self) -> Claude {
-        self.claude.answer(&self.env).await
+        self.claude.answer(&self.env, &self.secrets).await
     }
 
     /// `debug.run_start`: `run.start`'s params plus a scheduler `job_id`, which only rlxd
@@ -1252,7 +1328,7 @@ impl Daemon {
                 let params = params_of::<SpaceParams>(method, params)?;
                 // The Claude Code installed now: what a run that recorded no version is
                 // taken as on, to choose its session files' layout (task #50).
-                let probed = self.claude.answer(&self.env).await.version;
+                let probed = self.claude().await.version;
                 printed(&off_worker(|| {
                     self.runner.erase(&params.name, probed.as_deref())
                 })?)
@@ -2496,7 +2572,7 @@ impl Daemon {
     }
 
     /// `connectors.login {id}`: for `app`, `cli` and `tui`; `remote` is refused.
-    fn connectors_login(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
+    async fn connectors_login(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
         let method = methods::CONNECTORS_LOGIN;
         if !sees_sign_in(session.role) {
             return Err(role_refused(
@@ -2506,7 +2582,10 @@ impl Daemon {
             ));
         }
         let params = params_of::<ConnectorsLoginParams>(method, params)?;
-        printed(&self.connectors.login(&self.ptys, &params.id))
+        // Its Claude Code's secrets (#52), had before it starts: a login that cannot have
+        // them ends `secret_unavailable`.
+        let secrets = self.secrets.for_child().await;
+        printed(&self.connectors.login(&self.ptys, &params.id, secrets))
     }
 }
 
@@ -2541,9 +2620,46 @@ fn params_of<T: serde::de::DeserializeOwned>(method: &str, params: Params) -> Re
     serde_json::from_value(Value::Object(params)).map_err(|e| {
         error(
             codes::INVALID_PARAMS,
-            &format!("{method}'s params are not valid: {e}"),
+            &format!("{method}'s params are not valid: {}", without_values(&e)),
         )
     })
+}
+
+/// `error`, a parse error, as a log or a reply may say it: each quoted span shown as `"…"`
+/// and each backticked one as `` `…` `` (serde writes a value it was given as `string "…"`,
+/// and a name it did not expect as `` unknown variant `…` ``), so no value, a secret among
+/// them (#52), is ever repeated. What kind of error, and where, is kept.
+fn without_values(error: &dyn std::fmt::Display) -> String {
+    let text = error.to_string();
+    let mut shown = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                shown.push_str("\"…\"");
+                // To the closing quote, past any escaped one.
+                while let Some(inner) = chars.next() {
+                    match inner {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '`' => {
+                shown.push_str("`…`");
+                for inner in chars.by_ref() {
+                    if inner == '`' {
+                        break;
+                    }
+                }
+            }
+            _ => shown.push(c),
+        }
+    }
+    shown
 }
 
 /// `value`, printed as a reply's `data`.
@@ -2821,17 +2937,11 @@ fn env_not_gate(what: &str) -> ErrorBody {
     )
 }
 
-/// The error a refused env change gets: `bad_env_key`, `secret_not_stored` for one of
-/// Claude Code's provider secrets and `subscription_login` for a subscription login's token
-/// (each named, its value never), or `invalid_params` for a value.
+/// The error a refused env change gets: `bad_env_key`, `subscription_login` for a
+/// subscription login's token (named, its value never), or `invalid_params` for a value.
 fn env_refused(refusal: EnvRefusal) -> ErrorBody {
     match &refusal {
         EnvRefusal::BadKey(_) => error(codes::BAD_ENV_KEY, &refusal.to_string()),
-        EnvRefusal::Secret(_) => error(codes::SECRET_NOT_STORED, &refusal.to_string()).with_hint(
-            "rlxd passes Claude Code's selectors (provider, endpoint, regions, models), but keeps \
-             no secret until its credential store: sign Claude Code in, or keep the secret \
-             where Claude Code reads it.",
-        ),
         EnvRefusal::Login(_) => error(codes::SUBSCRIPTION_LOGIN, &refusal.to_string()).with_hint(
             "A subscription login set for every run would override each run's own account: add \
              the account with `rlx accounts add`, and rlxd runs on it by its own home.",
@@ -2927,5 +3037,40 @@ mod tests {
             "the credential the client holds is paired again"
         );
         assert!(reloaded.device_of(&again.credential).is_none());
+    }
+
+    /// #52 (#4969's N2): a parse error is logged and replied with no value it was given:
+    /// serde's `invalid type: string "sk-…"` keeps its kind and loses the value.
+    #[test]
+    fn a_parse_error_is_said_without_the_values_it_was_given() {
+        let error = serde_json::from_value::<HelloParams>(json!({
+            "token": "t", "client": "c", "client_version": "1", "role": "app",
+            "env": "sk-ant-api03-hello-canary-91ab"
+        }))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("sk-ant-api03-hello-canary-91ab"),
+            "{error}"
+        );
+        let shown = without_values(&error);
+        assert!(!shown.contains("sk-ant"), "{shown}");
+        assert!(shown.contains("invalid type"), "{shown}");
+        assert_eq!(
+            without_values(&r#"a "q\"uoted" b and "two""#),
+            r#"a "…" b and "…""#
+        );
+        // serde's backticks too: `unknown variant `sk-…``.
+        let error = serde_json::from_value::<HelloParams>(json!({
+            "token": "t", "client": "c", "client_version": "1",
+            "role": "sk-ant-api03-role-canary-77"
+        }))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("sk-ant-api03-role-canary-77"),
+            "{error}"
+        );
+        let shown = without_values(&error);
+        assert!(!shown.contains("sk-ant"), "{shown}");
+        assert!(shown.contains("unknown variant `…`"), "{shown}");
     }
 }

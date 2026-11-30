@@ -216,7 +216,19 @@ async fn serve_until_stopped(
     let settings = Settings::open(&home);
     let env = Arc::new(Env::open(&home));
     let brain = Brain::start(&home, env.subscribe())?;
-    let daemon = Daemon::new(home, token, listener.acl(), gate, bus, settings, env, brain);
+    // Claude Code's secrets the app set (#52): their names here, their values with the brain.
+    let secrets = crate::secrets::Secrets::open(&home, Arc::clone(&brain));
+    let daemon = Daemon::new(
+        home,
+        token,
+        listener.acl(),
+        gate,
+        bus,
+        settings,
+        env,
+        brain,
+        secrets,
+    );
     daemon.started();
     tokio::spawn(watch_signals(Arc::clone(&daemon)));
     info!("listening on {endpoint}");

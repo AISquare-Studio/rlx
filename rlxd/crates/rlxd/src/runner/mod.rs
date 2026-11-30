@@ -73,6 +73,7 @@ use crate::connectors::{Account, Connectors, RanOn};
 use crate::env::Env;
 use crate::log::{info, warning};
 use crate::pending::PendingSink;
+use crate::secrets::Secrets;
 use crate::{clock, spaces};
 
 mod argv;
@@ -189,6 +190,8 @@ pub struct Runner {
     env: Arc<Env>,
     /// The connectors' cache, which each run's `system/init` updates.
     connectors: Arc<Connectors>,
+    /// Claude Code's secrets the app set (#52): each Claude Code start asks for them.
+    secrets: Arc<Secrets>,
     spawner: Spawner,
     /// `rlxd-hook` beside this rlxd, which each run's settings name, or why it can't be
     /// named: then `run.start` refuses `hook_not_found`.
@@ -507,6 +510,7 @@ impl Runner {
         bus: Arc<Bus>,
         env: Arc<Env>,
         connectors: Arc<Connectors>,
+        secrets: Arc<Secrets>,
         pending: Arc<dyn PendingSink>,
     ) -> Arc<Self> {
         let rlxd = std::env::current_exe().ok();
@@ -520,6 +524,7 @@ impl Runner {
             bus,
             env,
             connectors,
+            secrets,
             spawner: Spawner::start(),
             hook: argv::hook_beside(rlxd.as_deref()),
             launch_delay: test_delay("RLXD_TEST_LAUNCH_DELAY_MS"),
@@ -2469,6 +2474,17 @@ impl Runner {
             Some(account) => account_env(values, account),
             None => (run_env(values), Vec::new()),
         };
+        // Claude Code's secrets the app set (#52): none had, no start.
+        match self.secrets.for_child().await {
+            Ok(secrets) => env.extend(secrets),
+            Err(unavailable) => {
+                return Tried::End(End::Failed(RunFailedData::new(
+                    FailReason::SecretUnavailable,
+                    unavailable.message,
+                    run.inner().text.clone(),
+                )));
+            }
+        }
         // Every process of the run inherits it: the start sweep's way to know them.
         env.push((process::RUN_ID_ENV.into(), params.run_id.as_str().into()));
         // The attempt's hook key: its hooks inherit it, and the gate wants it back (5.1).
