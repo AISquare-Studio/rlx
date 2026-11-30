@@ -338,9 +338,9 @@ fn a_remote_client_may_not_list_read_watch_or_write_a_sign_ins_pty() {
         json!({ "pty_id": sign_in, "text": "x" }),
     );
     assert_role_not_allowed(&write, "pty.write");
-    // Another PTY it still reads.
+    // Nor does it read another PTY (hub #4574): `remote_pty.rs`.
     let theirs = request(&mut remote, "pty.screen", json!({ "pty_id": other }));
-    assert!(theirs.is_ok(), "{}", theirs.line);
+    assert_role_not_allowed(&theirs, "pty.screen");
     let watch = PtySubscribeParams::new(&sign_in, true).unwrap();
     let mut refused = connect(&home, Role::Remote, None)
         .subscribe_pty(&watch)

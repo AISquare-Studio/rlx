@@ -825,7 +825,8 @@ impl Daemon {
     }
 
     /// `role_not_allowed` for `method` on the PTY `pty_id` when a connection of `role`
-    /// does not see it (`pty::Host::sees`): a connector sign-in's, for `remote`.
+    /// does not see it (`pty::Host::sees`): a connector sign-in's, for `remote`, which
+    /// `pty_allowed` lets list PTYs and nothing more in 0.10.3 anyway.
     fn pty_seen(&self, role: Role, method: &str, pty_id: &str) -> Result<(), ErrorBody> {
         if self.ptys.sees(pty_id, Audience::reader(role)) {
             return Ok(());
@@ -2457,10 +2458,12 @@ fn sees_sign_in(role: Role) -> bool {
 }
 
 /// Whether a connection of `role` may call the PTY `method` (1.4): `cli` and `tui`, the
-/// fleet and the user, every one; `app` and `remote` the reads only. `remote` writes no
-/// PTY (hub #4436): a phone that ever messages an agent will do it through a dedicated
-/// gated verb, never raw PTY writes. On a connector sign-in's PTY, `remote` none
-/// (`Daemon::pty_seen`), and `pty.list` leaves that PTY out for it.
+/// fleet and the user, every one; `app` the reads only; `remote` `pty.list` alone. In
+/// 0.10.3 `remote` reads no PTY (hub #4574), neither `pty.screen` nor `pty.subscribe` on
+/// any, and no PTY's events reach it (`pty::EVENTS`); nor does it write one (hub #4436).
+/// The fleet's panes it will read with 1.8, and a phone that ever messages an agent will
+/// do it, through a dedicated gated verb, never raw PTY reads or writes. `pty.list`
+/// leaves a connector sign-in's PTY out for it (`pty::Host::list`).
 fn pty_allowed(role: Role, method: &str) -> bool {
     let read = matches!(
         method,
@@ -2468,7 +2471,8 @@ fn pty_allowed(role: Role, method: &str) -> bool {
     );
     match role {
         Role::Cli | Role::Tui => true,
-        Role::App | Role::Remote => read,
+        Role::App => read,
+        Role::Remote => method == methods::PTY_LIST,
         _ => false,
     }
 }
@@ -2477,8 +2481,8 @@ fn role_not_allowed(role: Role, method: &str) -> ErrorBody {
     role_refused(
         role,
         method,
-        "cli and tui may use every pty method; app and remote may list, read and \
-         subscribe read-only.",
+        "cli and tui may use every pty method; app may list, read and subscribe \
+         read-only; remote may only list.",
     )
 }
 

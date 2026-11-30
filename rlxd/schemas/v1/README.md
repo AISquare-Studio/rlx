@@ -267,15 +267,19 @@ every connection's `pty.list`.
   has it after a flood of output.
 - **Who may do what.**
 
-  | Role | `pty.list`, `pty.screen`, `pty.subscribe {read_only: true}` | `pty.write` | `pty.spawn`, `pty.resize`, `pty.kill`, `pty.subscribe {read_only: false}` |
-  |---|---|---|---|
-  | `cli`, `tui` | yes | yes | yes |
-  | `remote` | yes | yes | no |
-  | `app` | yes | no | no |
+  | Role | `pty.list` | `pty.screen`, `pty.subscribe {read_only: true}` | `pty.write` | `pty.spawn`, `pty.resize`, `pty.kill`, `pty.subscribe {read_only: false}` |
+  |---|---|---|---|---|
+  | `cli`, `tui` | yes | yes | yes | yes |
+  | `app` | yes | yes | no | no |
+  | `remote` | yes | no | no | no |
 
-  Any other call gets `role_not_allowed`, with `detail.role` and `detail.method`. A
-  connection subscribed to a PTY read-only gets `read_only` for its `pty.write` to it.
-  `pty.spawn` never waits on the app gate, and a PTY keeps working with the app quit.
+  `remote` reads and writes no PTY in 0.10.3 (hub #4574, #4436), and no PTY's
+  `pty.output` or `pty.exited` reaches its event streams; `pty.list` leaves a connector
+  sign-in's PTY out for it. The fleet agents' panes come to `remote` with 1.8, through a
+  dedicated, gated verb. Any other call gets `role_not_allowed`, with `detail.role` and
+  `detail.method`. A connection subscribed to a PTY read-only gets `read_only` for its
+  `pty.write` to it. `pty.spawn` never waits on the app gate, and a PTY keeps working
+  with the app quit.
 - **Limits.** A home holds at most 64 PTYs, the exited ones included, else
   `too_many_ptys`. Each keeps at most 50,000 lines of history. A `pty.write` carries at
   most 128 KiB: an eighth of a frame, so even one of control characters, six bytes of
