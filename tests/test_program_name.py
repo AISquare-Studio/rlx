@@ -427,9 +427,6 @@ _KEEP_TEXTS: dict[tuple[str, str], str] = {
     ("services/context.py", "# aisquare context"): "an exported file's header",
     ("cli/hook.py", "this session starts with no rlx context"): "the product's name",
     ("cli/watch.py", "rlx board"): "the board window's title (Q11)",
-    ("services/remote_push.py", "This is the test you asked for from rlx remote."): (
-        "the product's name in a test notification"
-    ),
 }
 
 

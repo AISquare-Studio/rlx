@@ -1776,8 +1776,9 @@ def fake_tunnel_factory(
 def test_fresh_state_is_off_and_one_hour_and_the_sentence_names_both_switches() -> None:
     assert load_remote_state() == RemoteState(remote_enabled=False, auto_off_minutes=60)
     assert read_only_reason() == remote_server.read_only_reason(), "one sentence, the server's"
-    assert "rlx remote allow-write on" in read_only_reason()
-    assert "Allow write actions in the R panel" in read_only_reason()
+    # A phone's: where in rlx, never the shell's `remote allow-write on` (R13; tester #4949).
+    assert "Allow write actions in rlx's Settings > Remote control" in read_only_reason()
+    assert "allow-write" not in read_only_reason()
 
 
 def test_turn_on_starts_the_server_leaves_the_write_switch_alone_and_persists() -> None:

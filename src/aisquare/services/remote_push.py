@@ -154,7 +154,15 @@ PUSH_INSTALL_HINT = (
 )
 """Only a damaged install's: cryptography is core since #34. Said in the one command that fits
 how aisquare-cli was installed: ``pip install`` reaches neither a uv tool's environment nor a
-pipx one."""
+pipx one. The machine's: its log says it once (:func:`push_crypto_missing`); a phone is told
+:data:`PUSH_MISSING`."""
+PUSH_MISSING = (
+    "Web Push needs the cryptography package, which the machine's rlx is missing — reinstall "
+    "rlx on the machine"
+)
+"""Why a phone cannot have notifications on a damaged install, as ``GET api/push`` and a
+refused subscribe or test say it: a phone is a person's page and names no command (R13;
+tester #4949), so the repair's command is the machine's log's (:data:`PUSH_INSTALL_HINT`)."""
 
 AUTO_OFF_TITLE = "Remote turns off in {minutes} min"
 """With the minutes left, rounded up: 10 when the first check inside :data:`AUTO_OFF_WARNING`
@@ -169,7 +177,7 @@ LOCKOUT_TITLE = "Someone is guessing the Remote password"
 EXPIRY_TITLE = "Notifications on this phone end in 24 h"
 EXPIRY_BODY = "Its 7-day sign-in ends then; unlock again afterwards to keep them."
 TEST_TITLE = "Notifications work"
-TEST_BODY = "This is the test you asked for from rlx remote."
+TEST_BODY = "This is the test you asked for on rlx's Remote page."
 
 PushTransport = Callable[[str, dict[str, str], bytes], int]
 """Endpoint, headers, encrypted body → the push service's HTTP status. Raises on a network
@@ -247,14 +255,19 @@ def _push_warn_once(key: str, message: str, *args: object) -> None:
 
 
 def push_crypto_missing() -> str | None:
-    """Why Web Push cannot run here, or ``None`` when it can: it needs ``cryptography``.
+    """Why Web Push cannot run here, as a phone is told it (:data:`PUSH_MISSING`), or ``None``
+    when it can: it needs ``cryptography``. The machine's log says the command that repairs it
+    (:data:`PUSH_INSTALL_HINT`), once.
 
     Found, not imported: ``GET api/push`` asks on every call, and a server that
     never pushes should not load the library for it.
     """
     import importlib.util
 
-    return PUSH_INSTALL_HINT if importlib.util.find_spec("cryptography") is None else None
+    if importlib.util.find_spec("cryptography") is not None:
+        return None
+    _push_warn_once("cryptography", "remote: %s", PUSH_INSTALL_HINT)
+    return PUSH_MISSING
 
 
 # --- which push services we talk to (SPEC §5.4) -----------------------------------------------

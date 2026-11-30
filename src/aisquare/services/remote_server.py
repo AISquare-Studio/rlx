@@ -254,14 +254,19 @@ an ungated write that is not listed, and ``tests/test_remote_gates.py`` walks th
 built app for any that slipped past it."""
 
 
+REMOTE_CONTROL = "rlx's Settings > Remote control"
+"""Where a phone's sentences send a person on the machine: Remote's own page in rlx, which
+*R* opens too. The phone is a person's page and names no command (R13)."""
+
+
 def read_only_reason() -> str:
-    """Every 403 ``read_only`` says this, and so do the page and the modal: the two ways to
-    turn writes on, both of which write the one switch in ``remote.json``."""
-    return (
-        "writes are off — "
-        + prog.shell_advice(f"on the machine run `{prog.word()} remote allow-write on`, or ")
-        + "switch Allow write actions in the R panel"
-    )
+    """Every 403 ``read_only`` says this, and so does ``GET api/remote``, which the page shows
+    before any write is refused: where in rlx writes are turned on, never the shell's ``remote
+    allow-write on`` (R13), whichever process serves the phone. It went through
+    ``prog.shell_advice``, which keeps a command wherever no rlx app is up in the process, so
+    the phone of the rlx service and of ``remote serve`` was told one (tester #4949). The
+    CLI's ``remote status`` names its own command for the same switch."""
+    return f"writes are off — turn on Allow write actions in {REMOTE_CONTROL}, on the machine"
 
 
 WRITE_ENDPOINTS = (
@@ -333,13 +338,14 @@ DAMAGED_INSTALL = "this install is damaged: Remote's own dependencies are missin
 """The start of the one line a damaged install gets, before the command that repairs it."""
 
 NO_DIST_INDEX = (
-    "no index.html in the --dist directory (is it still being built?) — build the page on the "
-    "machine, or serve it without --dist"
+    "no index.html in the page build this Remote serves (is it still being built?) — build the "
+    "page on the machine, or serve the page rlx carries"
 )
 """404 ``no_dist`` for a request while ``--dist`` has no ``index.html``, a build that is still
 writing it or one that removed it. Without the directory: anyone holding the link reads it
 before any passphrase, and its absolute path is the machine's home and user name. The log
-names it, as :func:`_page_missing` names it to the machine's own terminal."""
+names it, as :func:`_page_missing` names it to the machine's own terminal. Without the flag:
+what a phone reads names no command, nor a flag of one (R13; tester #4949)."""
 
 PAGE_NOT_SERVED = (
     "the built page can be changed by another account on the machine, so it is not served — "
@@ -4833,7 +4839,7 @@ NO_SOCKET_HERE = "there is no socket here: the page's stream is at ws"
 """404 ``not_found`` (4404 without the denial extension) for a socket at any path but ``ws``."""
 
 
-CONNECTED_DEVICES = "Connected devices in rlx's Settings > Remote control"
+CONNECTED_DEVICES = f"Connected devices in {REMOTE_CONTROL}"
 """Where a person revokes a device, in the app's words: the list *Revoke selected* acts on. A
 phone is a person's page and names no command (R13; reviewer #4442 on #71), so its sentences
 say this for the shell's ``remote revoke``."""
@@ -5046,7 +5052,7 @@ async def remote_gate_body(scope: Any, receive: Any) -> Any | None:
     return receive_replayed
 
 
-NEW_LINK_IN_RLX = "New link in rlx's Settings > Remote control, on the machine"
+NEW_LINK_IN_RLX = f"New link in {REMOTE_CONTROL}, on the machine"
 """Where a person replaces a leaked link, in the app's words: a phone is a person's page and
 names no command (R13; manager #4320 on #71). The shell's ``remote regenerate-password
 --new-link`` does the same, and the server's own log line still names it."""
@@ -5153,16 +5159,19 @@ class _TokenGate:
         if kind not in ("http", "websocket"):  # lifespan: the lanes start and stop with the app
             await self._app(scope, receive, send)
             return
-        # remote.json is checked for another process's change once, here, for the gates
-        # and, over HTTP, for the route behind them (Runtime.remote_state_checked).
-        with self._runtime.remote_state_checked():
-            passed = await self._remote_gated(scope, receive, send)
-            if passed is not None and kind == "http":
+        # Everything said in answer is the phone's, a person's page: rlx's words, never a
+        # command, whichever process serves it (prog.for_the_phone; tester #4949).
+        with prog.for_the_phone():
+            # remote.json is checked for another process's change once, here, for the gates
+            # and, over HTTP, for the route behind them (Runtime.remote_state_checked).
+            with self._runtime.remote_state_checked():
+                passed = await self._remote_gated(scope, receive, send)
+                if passed is not None and kind == "http":
+                    await self._app(scope, passed, send)
+                    return
+            if passed is not None:
+                # A socket lives for hours: its stream checks the file once a tick instead.
                 await self._app(scope, passed, send)
-                return
-        if passed is not None:
-            # A socket lives for hours: its stream checks the file once a tick instead.
-            await self._app(scope, passed, send)
 
     async def _remote_gated(self, scope: Any, receive: Any, send: Any) -> Any | None:
         """The five gates: the ``receive`` to hand the app, or ``None`` once a refusal went."""

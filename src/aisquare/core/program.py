@@ -17,6 +17,7 @@ agents' protocol). The product's name in prose ("rlx is quitting") is the plain 
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import functools
 import os
 import shutil
@@ -97,9 +98,35 @@ def leave_app() -> None:
 
 
 def in_app() -> bool:
-    """Whether what this process says now is shown in asq: the app is up here
-    (:func:`enter_app`), and this thread is not building for a shell (:func:`at_a_shell`)."""
-    return _in_app and not getattr(_here, "shell", False)
+    """Whether what this process says now is shown in asq, or on the phone page: the app is up
+    here (:func:`enter_app`), or this context answers a phone (:func:`for_the_phone`); and this
+    thread is not building for a shell (:func:`at_a_shell`)."""
+    return (_in_app or _phone.get()) and not getattr(_here, "shell", False)
+
+
+_phone: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "aisquare_for_the_phone", default=False
+)
+
+
+@contextlib.contextmanager
+def for_the_phone() -> Iterator[None]:
+    """What this context builds inside is shown on the Remote's phone page, a person's page
+    too, which never names a command (R13): every :func:`shell_advice` gives rlx's way, as in
+    asq, whichever process serves the phone. ``asq``'s own Remote runs where the app is up
+    (:func:`enter_app`), and so said rlx's words; the rlx service and ``remote serve`` run
+    Remote with no app in their process (#588), and their phone was told the shell's command
+    (tester #4949). The Remote's gate answers every request and socket inside this.
+
+    A context variable, so it follows the request into the threads it hands work to
+    (``asyncio.to_thread``, the write pool's ``copy_context``), and never reaches the lines
+    the process prints or logs at its own shell outside it: ``remote serve``'s stderr, the
+    service's log."""
+    token = _phone.set(True)
+    try:
+        yield
+    finally:
+        _phone.reset(token)
 
 
 @contextlib.contextmanager
@@ -118,7 +145,8 @@ def at_a_shell() -> Iterator[None]:
 
 def shell_advice(text: str, app: str = "") -> str:
     """``text``, a clause of a shared message that tells a person a command to type, for a
-    shell; in asq, ``app`` instead: nothing by default, or the way in asq.
+    shell; in asq, and on the phone page (:func:`for_the_phone`), ``app`` instead: nothing by
+    default, or the way in asq.
 
     The CLI's text is byte-for-byte what it was, and asq gets the sentence without its tail:
     nothing travels in the text to be cut out later. A message for an agent never goes
@@ -129,9 +157,10 @@ def shell_advice(text: str, app: str = "") -> str:
 def detail_advice(text: str, app: str = "") -> str:
     """:func:`shell_advice` for a clause of a doctor row's DETAIL, dropped wherever asq shows
     the report: built in asq's process, at a shell (``diagnostics.doctor`` builds every fix
-    there) or not, and in the ``doctor --json`` asq runs to show it (:data:`IN_APP_ENV`). Never
-    for a fix."""
-    return app if _in_app or os.environ.get(IN_APP_ENV) == "1" else text
+    there) or not, in the ``doctor --json`` asq runs to show it (:data:`IN_APP_ENV`), and in
+    what the Remote answers a phone (:func:`for_the_phone`). Never for a fix."""
+    shown = _in_app or _phone.get() or os.environ.get(IN_APP_ENV) == "1"
+    return app if shown else text
 
 
 def words(*args: str) -> str:
@@ -149,6 +178,7 @@ __all__ = [
     "at_a_shell",
     "detail_advice",
     "enter_app",
+    "for_the_phone",
     "in_app",
     "leave_app",
     "ours_on_path",

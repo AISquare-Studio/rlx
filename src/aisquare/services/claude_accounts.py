@@ -6033,11 +6033,15 @@ def _retarget_bindings(
     binding's account is cleared instead. Both go through the one config
     writer, ``bind_role``.
     """
+    # The notes, where asq shows them (Settings > Accounts' Remove notice), say *preset*, as
+    # its Spawn dialog and App settings do (Q15; tester #4949); a shell's are as they were.
+    app = prog.in_app()
     try:
         bindings = settings_service.role_account_bindings()
     except Exception as exc:  # an unreadable config.toml is doctor's to report
         if notes is not None:
-            notes.append(f"role bindings not checked ({type(exc).__name__}: {exc})")
+            unread = "presets" if app else "role bindings"
+            notes.append(f"{unread} not checked ({type(exc).__name__}: {exc})")
         return
     for role, ref in sorted(bindings.items()):
         typed = ref.strip()
@@ -6048,17 +6052,24 @@ def _retarget_bindings(
             if email:
                 settings_service.bind_role(role, account=email)
                 note = (
-                    f"role {role} was bound to {named}; it now names {email} — refused at "
+                    f"{role}'s preset named {named}; it now names {email} — refused at launch "
+                    "until that account is signed in again, or the preset names another"
+                    if app
+                    else f"role {role} was bound to {named}; it now names {email} — refused at "
                     "launch until that account is signed in again, or re-bound"
                 )
             else:
                 settings_service.bind_role(role, clear_account=True)
                 note = (
-                    f"role {role} was bound to {named}, which had no login — the account "
+                    f"{role}'s preset named {named}, which had no login — the preset's "
+                    "account is cleared"
+                    if app
+                    else f"role {role} was bound to {named}, which had no login — the account "
                     "binding is cleared"
                 )
         except Exception as exc:
-            note = f"role {role} still names {named} — config.toml could not be written ({exc})"
+            whose = f"{role}'s preset" if app else f"role {role}"
+            note = f"{whose} still names {named} — config.toml could not be written ({exc})"
         if notes is not None:
             notes.append(note)
 
