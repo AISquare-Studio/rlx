@@ -12,7 +12,10 @@
 //!
 //! Keys are rlxd's known keys ([`keys`]), whose values have a shape, and dotted keys,
 //! `<namespace>.<name>` such as `rlxapp.sidebar`, which hold any JSON value but `null`
-//! for later needs. Every value is at most [`MAX_DEPTH`] arrays or objects deep.
+//! for later needs. Every value is at most [`MAX_DEPTH`] arrays or objects deep. The
+//! `routing.` namespace is rlxd's: its two keys, `routing.connectors` and
+//! `routing.spaces` (#62, [`crate::routing`]), have shapes too, and any other key under it
+//! is refused as a key without a `.` that rlxd doesn't know is ([`is_known`]).
 //!
 //! **Protected keys** ([`is_protected`]): `send_safety_mode` and every key under `policy.`,
 //! such as the app-absent policy or a connector's write policy. Only an app-role
@@ -30,6 +33,7 @@ use serde_json::{Value, json};
 
 use crate::Data;
 use crate::check::{self, Invalid, drop_null, present};
+use crate::routing;
 
 /// The keys rlxd knows. A key without a `.` that is not one of these gets the error
 /// `unknown_setting`; a later rlxd may know more.
@@ -75,6 +79,16 @@ pub const MAX_KEY: usize = 128;
 /// The most arrays or objects a value nests: 32. A scalar is 0 deep, `{"a": 1}` 1.
 /// JSON Schema cannot count depth, so the types alone check it.
 pub const MAX_DEPTH: usize = 32;
+
+/// Whether rlxd knows `key`, given a key's shape: one of [`keys::KNOWN`], one of the
+/// routing keys ([`crate::routing::keys::ALL`]), or a dotted key outside the `routing.`
+/// namespace. A key it doesn't know gets `unknown_setting`: a later rlxd may know it.
+pub fn is_known(key: &str) -> bool {
+    if key.starts_with(routing::keys::PREFIX) {
+        return routing::keys::ALL.contains(&key);
+    }
+    key.contains('.') || keys::KNOWN.contains(&key)
+}
 
 /// Whether only an app-role connection that holds the gate may set or delete `key`:
 /// `send_safety_mode`, and every key under [`keys::PROTECTED_PREFIX`].
@@ -412,6 +426,30 @@ fn check_shape(field: &str, key: &str, value: &Value, strict: bool) -> Result<()
                  connectors an object from connector names to modes"
             })
         }),
+        routing::keys::CONNECTORS => {
+            routing::connectors_of(value, strict)
+                .map(|_| ())
+                .map_err(|why| {
+                    Invalid::new(
+                        field,
+                        format!(
+                            "{key} takes an object from connector ids to {{account, identity?}}: \
+                         {why}"
+                        ),
+                    )
+                })
+        }
+        routing::keys::SPACES => routing::spaces_of(value, strict)
+            .map(|_| ())
+            .map_err(|why| {
+                Invalid::new(
+                    field,
+                    format!(
+                        "{key} takes an object from space names to {{account?, connectors?}}: \
+                         {why}"
+                    ),
+                )
+            }),
         _ if value.is_null() => wrong("any JSON value but null"),
         _ => Ok(()),
     }
@@ -734,8 +772,12 @@ fn value_shapes(strict: bool) -> Vec<Value> {
         ),
         (keys::SEND_SAFETY_MODE, send_safety),
     ];
+    let routing = routing::keys::ALL
+        .iter()
+        .filter_map(|key| Some((*key, routing::schema_of(key, strict)?)));
     shapes
         .into_iter()
+        .chain(routing)
         .map(|(key, shape)| {
             json!({
                 "if": {"properties": {"key": {"const": key}}, "required": ["key"]},

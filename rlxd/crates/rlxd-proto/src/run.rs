@@ -303,7 +303,9 @@ pub struct NeedsYouWhen {
 ///   rlx doesn't know, or whose homes rlxd doesn't; `connector_unavailable` when no
 ///   account it may start on holds `connectors` connected; `ambiguous_account` when two or
 ///   more do and aren't known to be the same one there; `connector_account_limited` when
-///   every one that does is usage-limited;
+///   every one that does is usage-limited. The same codes, with `detail.preference`, when
+///   a routing preference's choice doesn't hold now (#62): its account unknown, lacking
+///   a connector, someone else there than it says, or limited; or two choices disagree;
 /// - `invalid_params`: anything else these rules or the schema refuse.
 #[derive(Clone, Debug, PartialEq, JsonSchema)]
 #[schemars(title = "RunStartParams")]
@@ -329,8 +331,9 @@ pub struct RunStartParams {
     /// The connectors to route the run by (#15), each a connector's id as
     /// `connectors.list` gives it. Each must be `connected` now on the account the run
     /// starts on, and is checked again at init as `needs_connectors` are (5.5). With no
-    /// `account`, rlxd picks one: an account where every one is connected, the one with
-    /// the most headroom. It refuses with `connector_unavailable` when none has them all,
+    /// `account`, the routing preferences choose one when one applies (#62:
+    /// `routing.connectors` and `routing.spaces` in the settings); else rlxd picks one: an
+    /// account where every one is connected, the one with the most headroom. It refuses with `connector_unavailable` when none has them all,
     /// `ambiguous_account` when two or more do and their identities on one aren't all
     /// known and the same, and `connector_account_limited` when every one that does is
     /// usage-limited. A `no_tools` run loads none, so it names none.
@@ -339,8 +342,9 @@ pub struct RunStartParams {
     pub connectors: Vec<String>,
     /// The account to run on, pinned: its rlx slot, as `connectors.list` names it. Each
     /// of `connectors` must be `connected` there (`connector_unavailable` otherwise); a
-    /// pin is never refused as usage-limited. Absent: rlxd routes by `connectors`, or,
-    /// with none, the run goes on the app's environment, as before routing.
+    /// pin is never refused as usage-limited, and reads no routing preference. Absent:
+    /// rlxd routes by the routing preferences or `connectors`, or, with neither, the run
+    /// goes on the app's environment, as before routing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = drop_null, range(min = 1))]
     pub account: Option<u32>,
@@ -726,7 +730,10 @@ pub enum RouteBy {
     Pinned,
     /// rlxd picked it by the run's `connectors`.
     Connectors,
-    /// Neither was given: the run is on the app's environment, as every run was before
+    /// A routing preference in the settings store chose it (#62): `routing.connectors`'
+    /// or `routing.spaces`' choice for the run's space or connectors.
+    Preference,
+    /// None of these: the run is on the app's environment, as every run was before
     /// routing.
     Default,
 }
@@ -737,6 +744,7 @@ impl RouteBy {
         match self {
             Self::Pinned => "pinned",
             Self::Connectors => "connectors",
+            Self::Preference => "preference",
             Self::Default => "default",
         }
     }

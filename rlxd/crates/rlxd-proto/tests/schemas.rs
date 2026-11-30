@@ -8,17 +8,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rlxd_proto::{
-    Auth, BRAIN_PROTOCOL, BRAIN_PROTOCOLS, BrainInput, BrainOutput, DaemonRecord, Data, Detail,
-    EnvValues, Envelope, ErrorBody, Event, GatePairData, GateRoute, HOOK_ENV_NAMES,
-    HOOK_ENV_VALUE_MOST, HOOK_EVENTS, HelloData, HelloParams, HereData, HookEventData, HookParams,
-    HookReply, InstalledRlx, InstalledRlxd, Invalid, PRE_TOOL_USE, PROTOCOL_VERSION,
-    PROTOCOL_VERSIONS, Paths, PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList, PtyOutput,
-    PtyRef, PtyResizeParams, PtyScreen, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
-    PtyWriteParams, Request, RequestId, Role, RunScope, SCHEMA_VERSION, Setting, SettingsChanged,
-    SettingsDeleteParams, SettingsGetParams, SettingsList, SettingsListParams, SettingsSetParams,
-    StatusData, SubscribeData, SubscribeParams, b64, brain_codes, codes, daemon_kinds, deny_output,
-    env_keys, event_types, hook_codes, hook_env_forwarded, hook_event_type, methods,
-    protocol_version_of, schema_version_of, schemas, send_safety_lowers, send_safety_modes,
+    AmbiguousAccount, Auth, BRAIN_PROTOCOL, BRAIN_PROTOCOLS, BrainInput, BrainOutput,
+    ConnectorAccountLimited, ConnectorUnavailable, DaemonRecord, Data, Detail, EnvValues, Envelope,
+    ErrorBody, Event, GatePairData, GateRoute, HOOK_ENV_NAMES, HOOK_ENV_VALUE_MOST, HOOK_EVENTS,
+    HelloData, HelloParams, HereData, HookEventData, HookParams, HookReply, InstalledRlx,
+    InstalledRlxd, Invalid, PRE_TOOL_USE, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Paths,
+    PreferredAccount, PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList, PtyOutput, PtyRef,
+    PtyResizeParams, PtyScreen, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
+    PtyWriteParams, Request, RequestId, Role, RouteBy, RoutePreference, RunAccount, RunScope,
+    SCHEMA_VERSION, Setting, SettingsChanged, SettingsDeleteParams, SettingsGetParams,
+    SettingsList, SettingsListParams, SettingsSetParams, StatusData, SubscribeData,
+    SubscribeParams, b64, brain_codes, codes, daemon_kinds, deny_output, env_keys, event_types,
+    hook_codes, hook_env_forwarded, hook_event_type, methods, protocol_version_of, routing,
+    schema_version_of, schemas, send_safety_lowers, send_safety_modes, setting_is_known,
     setting_is_protected, setting_keys, topics,
 };
 use serde::Serialize;
@@ -2279,6 +2281,231 @@ fn send_safety_mode_is_strict_for_a_writer_and_additive_for_a_reader() {
         json!({"key": "send_safety_mode", "version": 7, "value": {"default": "often"},
                "updated_at": "2026-11-26T12:00:00.000Z"}),
     );
+}
+
+// --- routing preferences (#62) -------------------------------------------------------
+
+const SLACK: &str = "claude.ai Slack";
+
+#[test]
+fn routing_preferences_validate_and_print_back_as_themselves() {
+    for (key, value) in [
+        (routing::keys::CONNECTORS, json!({})),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 1}, "claude.ai Gmail": {"account": 4_294_967_295_u32}}),
+        ),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 2, "identity": {"workspace": "Acme", "user": "sam",
+                "email": "sam@example.com"}}}),
+        ),
+        // Who it is alone (rlx.app's rule: identity first, then the slot).
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"identity": {"workspace": "Acme"}}}),
+        ),
+        (routing::keys::SPACES, json!({})),
+        (routing::keys::SPACES, json!({"acme": {"account": 2}})),
+        (
+            routing::keys::SPACES,
+            json!({"acme": {"connectors": {SLACK: {"account": 1, "identity": {"user": "u"}}}},
+                   "0-side_b.x": {"account": 3, "connectors": {SLACK: {"account": 1}}}}),
+        ),
+        (
+            routing::keys::SPACES,
+            json!({"acme": {"connectors": {SLACK: {"identity": {"user": "u"}}}}}),
+        ),
+    ] {
+        let set = json!({"key": key, "value": value});
+        assert_eq!(agrees::<SettingsSetParams>("settings-set.json", &set), set);
+        let stored = json!({"key": key, "version": 3, "value": value, "updated_at": TIME});
+        assert_eq!(agrees::<Setting>("setting.json", &stored), stored);
+    }
+    assert!(setting_is_known(routing::keys::CONNECTORS));
+    assert!(setting_is_known(routing::keys::SPACES));
+    assert_eq!(routing::keys::ALL.len(), 2);
+}
+
+#[test]
+fn routing_preferences_refuse_their_wrong_shapes() {
+    let long_id = "x".repeat(257);
+    let long_space = "a".repeat(65);
+    for (key, value) in [
+        (routing::keys::CONNECTORS, json!([])),
+        (routing::keys::CONNECTORS, json!("account 1")),
+        (routing::keys::CONNECTORS, json!({SLACK: 1})),
+        (routing::keys::CONNECTORS, json!({SLACK: {}})),
+        // Neither a slot nor an identity: it chooses no account.
+        (routing::keys::CONNECTORS, json!({SLACK: {"later": 1}})),
+        (routing::keys::CONNECTORS, json!({SLACK: {"account": 0}})),
+        (routing::keys::CONNECTORS, json!({SLACK: {"account": "1"}})),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 4_294_967_296_u64}}),
+        ),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 1, "identity": {}}}),
+        ),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 1, "identity": null}}),
+        ),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 1, "identity": {"workspace": ""}}}),
+        ),
+        (routing::keys::CONNECTORS, json!({"": {"account": 1}})),
+        (
+            routing::keys::CONNECTORS,
+            json!({ long_id: {"account": 1} }),
+        ),
+        (routing::keys::SPACES, json!([])),
+        (routing::keys::SPACES, json!({"acme": 2})),
+        (routing::keys::SPACES, json!({"acme": {}})),
+        (routing::keys::SPACES, json!({"acme": {"connectors": {}}})),
+        (routing::keys::SPACES, json!({"acme": {"account": 0}})),
+        (
+            routing::keys::SPACES,
+            json!({"acme": {"connectors": {SLACK: {}}}}),
+        ),
+        (routing::keys::SPACES, json!({"Acme": {"account": 1}})),
+        (routing::keys::SPACES, json!({"a b": {"account": 1}})),
+        (routing::keys::SPACES, json!({"-a": {"account": 1}})),
+        (routing::keys::SPACES, json!({ long_space: {"account": 1} })),
+    ] {
+        both_refuse::<SettingsSetParams>("settings-set.json", json!({"key": key, "value": value}));
+        both_refuse::<Setting>(
+            "setting.json",
+            json!({"key": key, "version": 3, "value": value, "updated_at": TIME}),
+        );
+    }
+}
+
+#[test]
+fn routing_preferences_are_strict_for_a_writer_and_additive_for_a_reader() {
+    for (key, later) in [
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 1, "later": true}}),
+        ),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 1, "identity": {"workspace": "Acme", "team": "T1"}}}),
+        ),
+        (
+            routing::keys::SPACES,
+            json!({"acme": {"account": 1, "later": [1]}}),
+        ),
+        (
+            routing::keys::SPACES,
+            json!({"acme": {"connectors": {SLACK: {"account": 1, "later": 1}}}}),
+        ),
+    ] {
+        // What a client reads: taken, and printed back with it.
+        let stored = json!({"key": key, "version": 3, "value": later, "updated_at": TIME});
+        assert_eq!(agrees::<Setting>("setting.json", &stored), stored);
+        assert!(rlxd_proto::check_setting_value("value", key, &later).is_ok());
+        // What a writer sends: refused, by the schema and the type alike.
+        let error = both_refuse::<SettingsSetParams>(
+            "settings-set.json",
+            json!({"key": key, "value": later}),
+        );
+        assert!(error.contains("a field rlxd doesn't know"), "{error}");
+    }
+}
+
+#[test]
+fn the_routing_namespace_is_rlxds() {
+    for key in [
+        "routing.later",
+        "routing.connectors.slack",
+        "routing.spaces.acme",
+    ] {
+        assert!(!setting_is_known(key), "{key}");
+        // Its shape is a key's: rlxd refuses it as unknown_setting, which is its to say.
+        agrees::<SettingsGetParams>("settings-get.json", &json!({ "key": key }));
+    }
+    for key in ["theme", "rlxapp.sidebar", "routingx.a", "agents.routing"] {
+        assert!(setting_is_known(key), "{key}");
+    }
+    assert!(!setting_is_known("later_known_key"));
+    for key in routing::keys::ALL {
+        assert!(
+            !setting_is_protected(key),
+            "{key}: any client but remote may write it"
+        );
+        assert!(key.starts_with(routing::keys::PREFIX));
+    }
+}
+
+#[test]
+fn a_route_refusal_names_the_preference_that_chose_its_account() {
+    let by_space = RoutePreference::space("acme", Some(SLACK.to_owned()));
+    let by_connector = RoutePreference::connector(SLACK);
+    let unavailable = ConnectorUnavailable::new(SLACK, Vec::new()).of_preference(by_space);
+    let printed = agrees::<ConnectorUnavailable>(
+        "connector-unavailable.json",
+        &serde_json::to_value(&unavailable).unwrap(),
+    );
+    assert_eq!(
+        printed["preference"],
+        json!({"key": "routing.spaces", "space": "acme", "connector": SLACK})
+    );
+    let limited = ConnectorAccountLimited::new(SLACK, 1, None)
+        .of_preference(RoutePreference::space("acme", None));
+    let printed = agrees::<ConnectorAccountLimited>(
+        "connector-account-limited.json",
+        &serde_json::to_value(&limited).unwrap(),
+    );
+    assert_eq!(
+        printed,
+        json!({"connector": SLACK, "account": 1,
+            "preference": {"key": "routing.spaces", "space": "acme"}})
+    );
+    let ambiguous = AmbiguousAccount::new(SLACK, Vec::new()).of_preference(by_connector.clone());
+    agrees::<AmbiguousAccount>(
+        "ambiguous-account.json",
+        &serde_json::to_value(&ambiguous).unwrap(),
+    );
+    let account = PreferredAccount::new(4, by_connector);
+    let printed = agrees::<PreferredAccount>(
+        "preferred-account.json",
+        &serde_json::to_value(&account).unwrap(),
+    );
+    assert_eq!(
+        printed,
+        json!({"account": 4, "preference": {"key": "routing.connectors", "connector": SLACK}})
+    );
+    // Without a preference, each is as it was: no `preference` field.
+    let plain = serde_json::to_value(ConnectorUnavailable::new(SLACK, Vec::new())).unwrap();
+    assert_eq!(plain, json!({"connector": SLACK, "accounts": []}));
+    for wrong in [
+        json!({"account": 4}),
+        json!({"account": 0, "preference": {"key": "routing.connectors"}}),
+        json!({"account": 4, "preference": {"key": "routing.later"}}),
+        json!({"account": 4, "preference": {"key": "routing.spaces", "space": "A B"}}),
+        json!({"account": 4, "preference": {"key": "routing.spaces", "connector": ""}}),
+    ] {
+        // Like every route refusal's detail, rlxd's to write and a client's to read: the
+        // schema holds the rules, and a preference's key is one of the two.
+        assert!(
+            !validator("preferred-account.json").is_valid(&wrong),
+            "{wrong}"
+        );
+    }
+    assert!(serde_json::from_value::<RoutePreference>(json!({"key": "routing.later"})).is_err());
+}
+
+#[test]
+fn a_run_routed_by_preference_says_so() {
+    assert_eq!(RouteBy::Preference.as_str(), "preference");
+    assert_eq!(
+        serde_json::to_value(RunAccount::new(Some(2), RouteBy::Preference)).unwrap(),
+        json!({"slot": 2, "by": "preference"})
+    );
+    assert!(serde_json::from_value::<RouteBy>(json!("preferred")).is_err());
 }
 
 #[test]

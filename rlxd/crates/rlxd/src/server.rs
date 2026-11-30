@@ -54,7 +54,7 @@ use rlxd_proto::{
     RunAccount, RunDecideParams, RunEventsParams, RunListParams, RunRef, RunResumeParams,
     RunStartParams, SettingsDeleteParams, SettingsGetParams, SettingsListParams, SettingsSetParams,
     SpaceEnsureData, SpaceParams, StatusData, SubscribeData, SubscribeParams, VERSION, codes,
-    event_types, methods, setting_keys, topics,
+    event_types, methods, routing::keys as routing_keys, setting_keys, topics,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -117,9 +117,11 @@ pub struct Daemon {
     map: Arc<ConnectorMap>,
     /// The scheduler, or why it couldn't start (its database couldn't be made).
     scheduler: Result<Arc<Scheduler>, String>,
-    /// Picks a run's account by its connectors (#15), for `run.start` and job fires.
+    /// Picks a run's account by its connectors (#15) and the routing preferences (#62),
+    /// for `run.start` and job fires.
     router: Arc<Router>,
-    settings: Settings,
+    /// The settings, which the router reads its preferences from.
+    settings: Arc<Settings>,
     /// The app's environment for Claude Code (4.3), and the `claude` it resolves to.
     env: Arc<Env>,
     ptys: Arc<Host>,
@@ -234,6 +236,7 @@ impl Daemon {
         secrets: Arc<Secrets>,
     ) -> Arc<Self> {
         let bus = Arc::new(bus);
+        let settings = Arc::new(settings);
         let connectors = Connectors::new(home.clone(), Arc::clone(&bus), Arc::clone(&env));
         // The calls rlxd denies app_absent are kept here (#26). The 0.10.2 sync gives the
         // runner a BrainSink here instead, this FileSink its outbox (crate::pending).
@@ -255,7 +258,11 @@ impl Daemon {
             Arc::clone(&brain),
         );
         tokio::spawn(Arc::clone(&map).run());
-        let router = Router::new(Arc::clone(&connectors), Arc::clone(&brain));
+        let router = Router::new(
+            Arc::clone(&connectors),
+            Arc::clone(&brain),
+            Arc::clone(&settings),
+        );
         let scheduler = Scheduler::new(
             &home,
             Arc::clone(&bus),
@@ -771,6 +778,7 @@ impl Daemon {
     /// no longer does.
     fn settings_set(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
         let params = params_of::<SettingsSetParams>(methods::SETTINGS_SET, params)?;
+        remote_routes_nothing(session, methods::SETTINGS_SET, &params.key)?;
         let who = format!("{} {}", role_name(session.role), session.client);
         let setting = off_worker(|| self.settings.set(params, writer(session, &who), &self.bus))
             .map_err(refused)?;
@@ -780,6 +788,7 @@ impl Daemon {
     /// `settings.delete {key, expected_version?}`, by the same rules as `settings.set`.
     fn settings_delete(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
         let params = params_of::<SettingsDeleteParams>(methods::SETTINGS_DELETE, params)?;
+        remote_routes_nothing(session, methods::SETTINGS_DELETE, &params.key)?;
         let who = format!("{} {}", role_name(session.role), session.client);
         let setting = off_worker(|| {
             self.settings
@@ -2599,6 +2608,25 @@ fn off_worker<T>(work: impl FnOnce() -> T) -> T {
     tokio::task::block_in_place(work)
 }
 
+/// Refuses `method` of a routing preference (#62) to a `remote` connection: it may read
+/// them, but a preference outlives its run, and would move every later run of every
+/// client, where a remote run's own pin moves only that run. Nothing changes.
+fn remote_routes_nothing(session: &Session, method: &str, key: &str) -> Result<(), ErrorBody> {
+    if session.role == Role::Remote && key.starts_with(routing_keys::PREFIX) {
+        info!(
+            "settings: {method} of {key} refused for {} {} (role_not_allowed)",
+            role_name(session.role),
+            session.client
+        );
+        return Err(role_refused(
+            session.role,
+            method,
+            "app, cli and tui may change a routing preference; remote may read them.",
+        ));
+    }
+    Ok(())
+}
+
 /// Who a connection is, to the settings: app-role only while it holds the gate.
 /// Whether `session` is an app-role connection that holds the gate now: a paired device
 /// whose credential still stands.
@@ -2685,8 +2713,10 @@ fn refused(refused: settings::Refused) -> ErrorBody {
             &format!("rlxd knows no setting {key:?}"),
         )
         .with_hint(format!(
-            "Its settings: {}; any dotted key, <namespace>.<name>, is free to use.",
-            setting_keys::KNOWN.join(", ")
+            "Its settings: {}, {}; any dotted key, <namespace>.<name>, is free to use but \
+             under routing., which is rlxd's.",
+            setting_keys::KNOWN.join(", "),
+            routing_keys::ALL.join(", ")
         )),
         settings::Refused::NotGate(key) => error(
             codes::NOT_GATE,

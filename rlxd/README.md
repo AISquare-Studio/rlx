@@ -265,12 +265,17 @@ token reads every one.
   `rlxd call`. A stale `expected_version` gets `conflict`, with `detail.version`.
   Versions come from one count for the whole home, so a key's only rises, even across
   a delete and a re-create.
-- **The keys:** `theme`, `layout`, `agent_sign_off`, `send_safety_mode`, and any dotted
-  key, `<namespace>.<name>`, for later needs. Their shapes are in `schemas/v1/README.md`.
+- **The keys:** `theme`, `layout`, `agent_sign_off`, `send_safety_mode`, the routing
+  preferences `routing.connectors` and `routing.spaces` (task #62, under **Its account**
+  below), and any other dotted key, `<namespace>.<name>`, for later needs. `routing.` is
+  rlxd's: any other key under it is `unknown_setting`. Their shapes are in
+  `schemas/v1/README.md`.
 - **Protected keys:** `send_safety_mode` and every key under `policy.`. Only an app-role
   connection may set or delete them; any other gets `not_gate`. Every other key, agents
   and preferences included, any client may change, so a CLI or TUI user with no app can
-  too.
+  too. A `remote` client may read the routing preferences, but its `settings.set` or
+  `settings.delete` of one gets `role_not_allowed`: a preference moves every later run,
+  where a remote run's own pin moves only that run.
 - **The log.** Every change is logged with who made it. A `send_safety_mode` change that
   lowers send safety for any connector is logged as a warning. It needs no confirm in
   rlxd yet; that is with the hub.
@@ -580,12 +585,43 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   `run.start`, so its refusals are the start's reply, and it is kept in `run.json`: a
   queued run, every try (5.5) and `run.resume` keep it, and none is picked again.
   `run.started`, `run.get` and `run.list` carry it as `account: {slot, by}`, `by` being
-  `pinned`, `connectors` or `default`.
+  `pinned`, `preference`, `connectors` or `default`.
   - **Pinned** (`account`, a slot as `connectors.list` names it): the slot must be one
     rlx knows (`no_such_account`) with both its homes (`account_unknown`), and each of
     `connectors` connected there now (`connector_unavailable`). A pin is never refused
-    as usage-limited: the run may end `rate_limited`.
-  - **By connectors** (`connectors` and no `account`): the accounts whose connector map
+    as usage-limited: the run may end `rate_limited`. It reads no routing preference.
+  - **By preference** (task #62, the hub's ruling 2): with no `account`, the routing
+    preferences in the settings choose it, when one applies. They are structured, never
+    free text: `routing.connectors` (`{"<connector id>": {account?, identity?}}`, at least
+    one) and `routing.spaces` (`{"<space>": {account?, connectors?}}`), both under
+    **Settings** above. One applies whenever it exists, not only on ambiguity, by the
+    rule rlx.app ships (rlxapp PR #18). For each of `connectors`, the choice is the run's space's own for it, else
+    the space's `account`, else `routing.connectors`'; with no connectors, the space's
+    `account`, which then runs the run on that account's homes exactly as a routed run.
+    A choice with an `identity` names, first, the one account where the connector is
+    connected now and rlxd knows that identity on every field the choice names, whatever
+    its `account` says (logged as the identity matching another slot); else its
+    `account`, when rlxd knows no one else there now (a release build reads no identity).
+    Every choice that applies must name one account, taken as a pin is, and the run's
+    other connectors are that account's. A choice that doesn't hold now **refuses** the
+    run, naming it in `detail.preference` (`{key, space?, connector?}`), and is never
+    skipped, since the rules below could hand the run to another company's Slack:
+    - `connector_unavailable` when its account lacks a connector;
+    - `no_such_account` and `account_unknown` (`detail: {account, preference}`) for an
+      account rlx doesn't know, or one without both homes;
+    - `connector_account_limited` when its account is limited: the run is never moved
+      to another, unlike a pin it is refused;
+    - `connector_unavailable` also when no account has the choice's identity connected
+      now, but one rlxd last read as that identity holds the connector not connected;
+    - `ambiguous_account` when two choices name different accounts; when two or more
+      accounts have the choice's identity connected now; when none does and the choice's
+      `account` is someone else there by what rlxd reads now; or when it names no
+      `account` and rlxd knows no account as that identity.
+
+    rlxd's log names the run, its slot and the preference's key and settings version,
+    never its value.
+  - **By connectors** (`connectors`, no `account`, no preference that applies): the
+    accounts whose connector map
     holds every one of them `connected` now, with both homes known, may take it. None:
     `connector_unavailable {connector, accounts: [{account, status}]}`, for the first of
     `connectors` that leaves none, `status` being the map's (`needs-auth`, `pending`,
@@ -604,7 +640,7 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
     one whose limit resets soonest; no run starts on an account without the connector.
     Ambiguity is decided before limits, so a limited account's workspace is never traded
     for another's.
-  - **Neither:** the app's environment, as every run before routing (`by: default`, its
+  - **None of these:** the app's environment, as every run before routing (`by: default`, its
     slot the account the attempt's home is, when rlx knows one).
   - The route reads the connector map as it is: nothing is read at `run.start`, which
     stays fast; a refusal names what is `unread`, and the client refreshes

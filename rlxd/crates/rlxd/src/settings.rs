@@ -18,8 +18,10 @@
 //!   `send_safety_mode` and every key under `policy.` (`setting_is_protected`), only an
 //!   app-role connection holding the gate, a paired device, may set or delete; any other
 //!   gets `not_gate`. Any client may set or delete the rest, so a user with the CLI or the
-//!   TUI and no app can still define agents and preferences. Every change is logged with
-//!   who made it. A `send_safety_mode` change is logged with its old and new values, and
+//!   TUI and no app can still define agents and preferences, routing ones among them:
+//!   `routing.connectors` and `routing.spaces` (#62), which a `remote` connection may
+//!   read but not change (`role_not_allowed`, the server's to say). Every change is logged
+//!   with who made it. A `send_safety_mode` change is logged with its old and new values, and
 //!   as a warning when it lowers send safety for any connector. Lowering it needs no
 //!   confirm here: whether it should is the hub's to decide.
 //! - **Order.** A change is on disk before its reply and its event, and one key's events
@@ -35,8 +37,9 @@
 //!   whose entry this rlxd cannot hold, past a limit included, is set aside: written to
 //!   `settings.json.unreadable-<time>`, a new file each time, logged, and left out of
 //!   the file from then on. If that file can't be written, the key stays in the settings
-//!   file as it was, unserved. A key without a `.` that this rlxd does not know, a newer
-//!   rlxd's, is kept as it is through every write, and not served.
+//!   file as it was, unserved. A key this rlxd does not know, a newer rlxd's (one without
+//!   a `.`, or one under `routing.`), is kept as it is through every write, and not
+//!   served.
 //! - **A file rlxd can't read**, or that is not one of these documents at all, is moved
 //!   to such a file whole, logged as an error, and rlxd starts with no settings: clients
 //!   see every key at version 0 and apply their defaults, `send_safety_mode`'s `draft`,
@@ -52,8 +55,8 @@ use std::sync::{Mutex, MutexGuard};
 use rlxd_client::Home;
 use rlxd_proto::{
     Setting, SettingsChanged, SettingsDeleteParams, SettingsList, SettingsSetParams,
-    check_setting_key, check_setting_value, event_types, send_safety_lowers, setting_is_protected,
-    setting_keys, topics,
+    check_setting_key, check_setting_value, event_types, send_safety_lowers, setting_is_known,
+    setting_is_protected, setting_keys, topics,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -387,10 +390,11 @@ fn json_length(value: &Value) -> usize {
     serde_json::to_vec(value).map_or(usize::MAX, |text| text.len())
 }
 
-/// Refuses a key without a `.` that rlxd does not know.
+/// Refuses a key rlxd does not know: one without a `.`, or one under `routing.`, that is
+/// none of its own.
 fn known(key: &str) -> Result<(), Refused> {
     check_setting_key("key", key).map_err(|e| Refused::Invalid(e.to_string()))?;
-    if key.contains('.') || setting_keys::KNOWN.contains(&key) {
+    if setting_is_known(key) {
         return Ok(());
     }
     Err(Refused::UnknownKey(key.to_owned()))
@@ -536,10 +540,10 @@ fn load(path: &Path, text: &[u8], limits: Limits) -> (Store, Option<String>) {
     (store, None)
 }
 
-/// One key's entry: `None` for a key without a `.` this rlxd does not know, kept as it is.
+/// One key's entry: `None` for a key this rlxd does not know, kept as it is.
 fn read_entry(key: &str, raw: &RawValue) -> Result<Option<Entry>, String> {
     check_setting_key("key", key).map_err(|e| e.to_string())?;
-    if !key.contains('.') && !setting_keys::KNOWN.contains(&key) {
+    if !setting_is_known(key) {
         return Ok(None);
     }
     let entry: Entry = serde_json::from_str(raw.get()).map_err(|e| e.to_string())?;
@@ -1404,6 +1408,85 @@ mod tests {
                 .version,
             13
         );
+    }
+
+    #[test]
+    fn the_routing_preferences_are_any_clients_to_set_in_their_shape_alone() {
+        let dir = Dir::new();
+        let bus = dir.bus();
+        let settings = dir.settings();
+        let connectors = json!({"claude.ai Slack": {"account": 2}});
+        let spaces = json!({"acme": {"account": 1}});
+        for (key, value) in [
+            ("routing.connectors", connectors.clone()),
+            ("routing.spaces", spaces.clone()),
+        ] {
+            assert!(settings.set(set(key, value), CLI, &bus).is_ok(), "{key}");
+        }
+        let again = dir.settings();
+        assert_eq!(
+            again.get("routing.connectors").unwrap().value,
+            Some(connectors)
+        );
+        assert_eq!(again.get("routing.spaces").unwrap().value, Some(spaces));
+        // A writer's shape is the params': one rlxd would misroute by never gets this far.
+        assert!(
+            SettingsSetParams::new("routing.connectors", json!({"s": {"account": 0}})).is_err()
+        );
+        // The namespace is rlxd's: a key it doesn't know there is refused, as a bare one is.
+        for key in ["routing.later", "routing.connectors.slack"] {
+            assert!(matches!(
+                settings.set(set(key, json!({"a": 1})), CLI, &bus),
+                Err(Refused::UnknownKey(_))
+            ));
+            assert!(matches!(settings.get(key), Err(Refused::UnknownKey(_))));
+            assert!(matches!(
+                settings.delete(delete(key), CLI, &bus),
+                Err(Refused::UnknownKey(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_routing_value_in_the_file_is_read_as_a_reader_and_a_newer_routing_key_kept() {
+        let dir = Dir::new();
+        let newer = r#"{"version":9,"value":{"x":1},"updated_at":"2026-11-26T12:00:00.000Z"}"#;
+        write_raw(
+            &dir,
+            &[
+                // A later rlxd's field: read, and kept.
+                (
+                    "routing.connectors",
+                    entry(r#"{"claude.ai Slack":{"account":2,"later":true}}"#),
+                ),
+                // No account's slot: set aside alone.
+                ("routing.spaces", entry(r#"{"acme":{"account":0}}"#)),
+                // A later rlxd's key in the namespace: kept verbatim, unserved.
+                ("routing.later", newer.to_owned()),
+                ("theme", entry(r#""rlx""#)),
+            ],
+        );
+        let bus = dir.bus();
+        let settings = dir.settings();
+        let read = settings.get("routing.connectors").unwrap();
+        assert_eq!(read.version, 3);
+        assert_eq!(
+            read.value,
+            Some(json!({"claude.ai Slack": {"account": 2, "later": true}}))
+        );
+        assert_eq!(settings.get("routing.spaces").unwrap().version, 0);
+        assert_eq!(dir.unreadable().len(), 1);
+        assert!(matches!(
+            settings.get("routing.later"),
+            Err(Refused::UnknownKey(_))
+        ));
+        settings
+            .set(set("theme", json!("rlx_light")), CLI, &bus)
+            .unwrap();
+        let file: Value = serde_json::from_str(&fs::read_to_string(dir.file()).unwrap()).unwrap();
+        let kept: Value = serde_json::from_str(newer).unwrap();
+        assert_eq!(file["settings"]["routing.later"], kept, "kept as it was");
+        assert!(file["settings"].get("routing.spaces").is_none());
     }
 
     #[cfg(unix)]
