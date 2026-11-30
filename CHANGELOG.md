@@ -179,6 +179,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `aisquare log`.**
 - **The app's Doctor, Spawn dialog, Restart and Stop now say "preset" and point to where in
   rlx to act,** never a command-line flag; the CLI's wording is unchanged.
+- **In the app, the persona Import dialog's refusal when no import engine can run, Welcome's
+  agent step and the explainability Reset now say "preset" and where in rlx to act,** never
+  a command, a pip extra or a binding; the CLI's wording is unchanged.
 - **A Codex agent spawned with Claude Code flags now starts.** `--effort` reaches Codex as
   its reasoning effort, `--model` and `--add-dir` pass as they are, and any flag Codex has
   no equivalent for is refused before its window opens, with the setting it came from and
