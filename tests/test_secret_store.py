@@ -232,7 +232,9 @@ def test_windows_keeps_a_value_in_credential_manager_and_says_why_it_cannot(
     monkeypatch.setattr(secret_store, "_windows_api", lambda: fake)
     monkeypatch.setattr(secret_store, "_backend", secret_store._CredentialManager)
     secret_store.put("ANTHROPIC_FOUNDRY_API_KEY", VALUE)
-    assert fake.items == {"rlx.claude-code/ANTHROPIC_FOUNDRY_API_KEY": VALUE.encode()}
+    (target,) = fake.items
+    assert target == "rlx.claude-code/ANTHROPIC_FOUNDRY_API_KEY"
+    assert fake.items[target].startswith(b"rlx:1:") and fake.items[target].endswith(VALUE.encode())
     assert secret_store.get(["ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_API_KEY"]) == {
         "ANTHROPIC_FOUNDRY_API_KEY": VALUE
     }
@@ -285,6 +287,116 @@ def test_a_4_kb_value_round_trips_in_credential_manager(monkeypatch: pytest.Monk
     assert secret_store.get(["AWS_SESSION_TOKEN"]) == {"AWS_SESSION_TOKEN": LONG}
     secret_store.delete("AWS_SESSION_TOKEN")
     assert fake.items == {}
+
+
+class PieceStore:
+    """A backend over a dict, one item a piece, ``most`` characters each: it can fail the
+    put of chosen accounts, and records the order of what it wrote."""
+
+    def __init__(self, most: int = 100) -> None:
+        self.items: dict[str, str] = {}
+        self.written: list[str] = []
+        self.fail_on: set[str] = set()
+        self._most = most
+
+    def most(self, account: str) -> int | None:
+        return self._most
+
+    def put(self, account: str, value: str) -> None:
+        if account in self.fail_on:
+            raise secret_store.SecretStoreError(f"{account} could not be written (fake)")
+        assert len(value) <= self._most, (account, len(value))
+        self.written.append(account)
+        self.items[account] = value
+
+    def get(self, account: str) -> str | None:
+        return self.items.get(account)
+
+    def delete(self, account: str) -> None:
+        self.items.pop(account, None)
+
+
+@pytest.fixture
+def pieces(monkeypatch: pytest.MonkeyPatch) -> PieceStore:
+    store = PieceStore()
+    monkeypatch.setattr(secret_store, "_backend", lambda: store)
+    return store
+
+
+def test_a_value_in_pieces_is_had_whole_or_not_at_all(pieces: PieceStore) -> None:
+    secret_store.put("AWS_SESSION_TOKEN", LONG)
+    assert len(pieces.items) > 2
+    # The first piece, which says what the rest make, is written last.
+    assert pieces.written[-1] == "AWS_SESSION_TOKEN"
+    assert secret_store.get(["AWS_SESSION_TOKEN"]) == {"AWS_SESSION_TOKEN": LONG}
+    # A piece gone: never a truncated value, but an error (hub #4532).
+    gone = pieces.items.pop("AWS_SESSION_TOKEN.1")
+    with pytest.raises(secret_store.SecretStoreError, match="in part only") as raised:
+        secret_store.get(["AWS_SESSION_TOKEN"])
+    assert LONG[:50] not in str(raised.value)
+    # A piece not its own (another value's): its digest says so.
+    pieces.items["AWS_SESSION_TOKEN.1"] = "x" * len(gone)
+    with pytest.raises(secret_store.SecretStoreError, match="do not make the value"):
+        secret_store.get(["AWS_SESSION_TOKEN"])
+    # A first piece not as rlx keeps it.
+    pieces.items["AWS_SESSION_TOKEN"] = "plain"
+    with pytest.raises(secret_store.SecretStoreError, match="not as rlx keeps it"):
+        secret_store.get(["AWS_SESSION_TOKEN"])
+
+
+def test_a_delete_clears_every_piece_past_a_gap(pieces: PieceStore) -> None:
+    secret_store.put("AWS_SESSION_TOKEN", LONG)
+    last = max(pieces.items, key=lambda account: len(account))
+    del pieces.items["AWS_SESSION_TOKEN.1"]
+    # And a stray piece far along, as a failed put of another time could leave.
+    pieces.items["AWS_SESSION_TOKEN.30"] = "stray"
+    secret_store.delete("AWS_SESSION_TOKEN")
+    assert pieces.items == {}, f"left {sorted(pieces.items)} (last was {last})"
+
+
+def test_a_put_that_fails_leaves_no_piece_and_never_half_a_value(pieces: PieceStore) -> None:
+    # A new value whose third piece cannot be written: nothing of it stays.
+    pieces.fail_on = {"AWS_SESSION_TOKEN.2"}
+    with pytest.raises(secret_store.SecretStoreError):
+        secret_store.put("AWS_SESSION_TOKEN", LONG)
+    assert pieces.items == {}
+    # Over an older value: the name is not held, never the old start with a new end.
+    pieces.fail_on = set()
+    secret_store.put("AWS_SESSION_TOKEN", "B" * 700)
+    pieces.fail_on = {"AWS_SESSION_TOKEN"}
+    with pytest.raises(secret_store.SecretStoreError):
+        secret_store.put("AWS_SESSION_TOKEN", LONG)
+    assert secret_store.get(["AWS_SESSION_TOKEN"]) == {}
+    assert pieces.items == {}
+    # A shorter value over a longer one leaves none of the longer one's pieces.
+    pieces.fail_on = set()
+    secret_store.put("AWS_SESSION_TOKEN", LONG)
+    secret_store.put("AWS_SESSION_TOKEN", "short")
+    assert list(pieces.items) == ["AWS_SESSION_TOKEN"]
+
+
+@posix_only
+def test_a_piece_gone_from_the_keychain_fails_the_brains_get_never_truncates(
+    fake_tools: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#4991's repro: a 4,100-character token in the fake Keychain, one piece removed."""
+    _use("keychain", monkeypatch)
+    token = "T" * 4100
+    assert brain.answer("secret.set", {"name": "AWS_SESSION_TOKEN", "value": token}, brain.METHODS)[
+        "ok"
+    ]
+    store = fake_tools / "store.json"
+    items = json.loads(store.read_text())
+    assert len(items) >= 3
+    del items["rlx.claude-code/AWS_SESSION_TOKEN.1"]
+    store.write_text(json.dumps(items))
+    failed = brain.answer("secret.get", {"names": ["AWS_SESSION_TOKEN"]}, brain.METHODS)
+    assert failed["ok"] is False
+    assert failed["error"]["code"] == "secret_unavailable"
+    assert "TTTT" not in json.dumps(failed)
+    # And a delete then clears what is left, past the gap.
+    assert brain.answer("secret.delete", {"name": "AWS_SESSION_TOKEN"}, brain.METHODS)["ok"]
+    assert json.loads(store.read_text()) == {}
 
 
 def test_names_and_values_are_checked_before_any_store_is_asked(

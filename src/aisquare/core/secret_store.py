@@ -42,11 +42,13 @@ what it means. Python cannot zero a ``str``; a value lives in memory until colle
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable
 from typing import Protocol
 
 #: The service every item is kept under.
@@ -368,32 +370,83 @@ def _piece(name: str, index: int) -> str:
     return name if index == 0 else f"{name}.{index}"
 
 
-def _pieces_after(backend: _Backend, name: str, first: int) -> Iterator[int]:
-    """Each piece of ``name`` the store holds from ``first`` on, in order, until one it lacks."""
-    index = first
-    while backend.get(_piece(name, index)) is not None:
-        yield index
-        index += 1
+#: What every value's first piece begins with: its pieces' count, its length and a digest
+#: of it, so a value is had whole or not at all (hub #4532: never a truncated secret).
+_HEADER = re.compile(r"rlx:(\d{1,3}):(\d{1,6}):([0-9a-f]{16}):")
+
+#: The room one piece leaves for the header, the longest it can be.
+_HEADER_ROOM = 32
+
+
+def _digest(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()[:16]
+
+
+def _size(backend: _Backend, name: str) -> int:
+    """How much of a value one piece holds, its header's room kept."""
+    most = backend.most(name)
+    return MAX_VALUE if most is None else most - _HEADER_ROOM
+
+
+def _bound(backend: _Backend, name: str) -> int:
+    """How many pieces a value of ``name`` can have, at most: every one is cleared."""
+    return -(-MAX_VALUE // _size(backend, name)) + 1
+
+
+def _clear(backend: _Backend, name: str) -> None:
+    """Deletes every piece ``name`` can have, across the whole bound, gaps or not."""
+    for index in range(_bound(backend, name)):
+        backend.delete(_piece(name, index))
 
 
 def put(name: str, value: str) -> None:
     """Keeps ``value`` as ``name``, in place of any value it had: in pieces, each as long as
-    one item of the store may be, and no piece of an older, longer value left."""
+    one item of the store may be, the first, written last, saying how many there are and
+    what they make. No piece of an older value is left. When a piece cannot be written,
+    every piece is cleared, so the name is not held, never half held, and it raises."""
     _check_name(name)
     _check_value(name, value)
     backend = _backend()
-    most = backend.most(name) or len(value)
-    pieces = [value[at : at + most] for at in range(0, len(value), most)]
-    # The later pieces first, so a reader never pieces the new start to an old end.
-    for index in reversed(range(len(pieces))):
-        backend.put(_piece(name, index), pieces[index])
-    for index in list(_pieces_after(backend, name, len(pieces))):
+    size = _size(backend, name)
+    pieces = [value[at : at + size] for at in range(0, len(value), size)]
+    pieces[0] = f"rlx:{len(pieces)}:{len(value)}:{_digest(value)}:{pieces[0]}"
+    try:
+        for index in range(1, len(pieces)):
+            backend.put(_piece(name, index), pieces[index])
+        backend.put(name, pieces[0])
+    except SecretStoreError:
+        # Should the clearing fail too, what is left fails its first piece's digest on any
+        # read: never a wrong value.
+        with contextlib.suppress(SecretStoreError):
+            _clear(backend, name)
+        raise
+    for index in range(len(pieces), _bound(backend, name)):
         backend.delete(_piece(name, index))
 
 
+def _whole(backend: _Backend, name: str, first: str) -> str:
+    """``name``'s value, from its first piece ``first`` and the rest: every piece its header
+    counts, their length and digest the header's, or :class:`SecretStoreError`."""
+    header = _HEADER.match(first)
+    if header is None:
+        raise SecretStoreError(f"{name} is not as rlx keeps it in the store")
+    count, length, digest = int(header[1]), int(header[2]), header[3]
+    parts = [first[header.end() :]]
+    for index in range(1, count):
+        part = backend.get(_piece(name, index))
+        if part is None:
+            raise SecretStoreError(f"{name} is in the store in part only: piece {index} is gone")
+        parts.append(part)
+    value = "".join(parts)
+    if len(value) != length or _digest(value) != digest:
+        raise SecretStoreError(f"{name}'s pieces in the store do not make the value kept")
+    return value
+
+
 def get(names: Iterable[str]) -> dict[str, str]:
-    """Each of ``names`` the store holds, and its value, its pieces put together: a name it
-    does not hold is absent. Raises :class:`SecretStoreError` when the store cannot be read."""
+    """Each of ``names`` the store holds, and its value, whole: a name it does not hold is
+    absent. Raises :class:`SecretStoreError` when the store cannot be read, or holds a
+    value in part only (a piece gone, or not the pieces it was kept as)."""
     wanted = list(names)
     for name in wanted:
         _check_name(name)
@@ -401,25 +454,15 @@ def get(names: Iterable[str]) -> dict[str, str]:
     found: dict[str, str] = {}
     for name in wanted:
         first = backend.get(name)
-        if first is None:
-            continue
-        parts = [first]
-        index = 1
-        while (part := backend.get(_piece(name, index))) is not None:
-            parts.append(part)
-            index += 1
-        found[name] = "".join(parts)
+        if first is not None:
+            found[name] = _whole(backend, name, first)
     return found
 
 
 def delete(name: str) -> None:
-    """Forgets ``name``, every piece of it: one it did not hold is fine."""
+    """Forgets ``name``, every piece it can have, gaps or not: one it did not hold is fine."""
     _check_name(name)
-    backend = _backend()
-    later = list(_pieces_after(backend, name, 1))
-    backend.delete(name)
-    for index in later:
-        backend.delete(_piece(name, index))
+    _clear(_backend(), name)
 
 
 def has(name: str) -> bool:
