@@ -201,6 +201,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   runs in a home of its own, and a guard in the test process and in every process a test
   starts refuses the real home, `/usr/bin/security` and real agents, so running the tests
   never reads or writes your Claude Code, Codex or rlx state.
+- **The test suite can no longer reach the network:** outside the native Claude Code and
+  Codex suites and the real-account end-to-end tests, a connection to anything but this
+  machine, or a lookup of any name but `localhost`, is refused before any DNS query or
+  packet, in the pytest process and in each Python child that keeps the suite's environment,
+  and fails the test that tried, even when the code swallows the error. The Keychain guard
+  still installs first. A `python -E` or `-I` child is guarded only in a venv the run owns
+  (CI's, or a scratch one), never the project's `.venv`.
 
 ## [0.10.1] - 2026-11-18
 
