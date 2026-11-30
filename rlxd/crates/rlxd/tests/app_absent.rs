@@ -790,7 +790,14 @@ fn erasing_the_space_takes_an_absent_runs_candidate_and_its_session_files_alike(
     // and, on a Claude Code version with an evidence row, the run's own session files.
     let base = TestHome::new();
     let claude = link_as(base.root(), "gate@2_1_332");
-    let home = home_on(base, claude, &[], None);
+    // fake-claude's binary as a build of 2.1.332 the evidence read (a test-only row).
+    let rows = common::runs::proven_fake(&["2.1.332"]);
+    let home = home_on(
+        base,
+        claude,
+        &[("RLXD_TEST_PROVEN_BINARIES", rows.as_str())],
+        None,
+    );
     put_as_app(&home, &job("brief", "read-and-send", true, &[READ, SEND]));
     let since = seq(&home);
     fire_due(&home);

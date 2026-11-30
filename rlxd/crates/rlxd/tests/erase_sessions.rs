@@ -92,6 +92,15 @@ fn erase_home(scenario: &str) -> TestHome {
     home
 }
 
+/// [`erase_home`], whose fake-claude binary the evidence holds as a build of 2.1.332 (a
+/// test-only row): its runs' binaries are proven, as a real 2.1.332's would be.
+fn proven_home(scenario: &str) -> TestHome {
+    let rows = common::runs::proven_fake(&["2.1.332"]);
+    let home = home_with(scenario, &[("RLXD_TEST_PROVEN_BINARIES", rows.as_str())]);
+    point_app_at(&home, &config(&home));
+    home
+}
+
 /// A finished run in the space `default`, its session kept: its id and the space's path.
 /// Its transcript is where the config directory it recorded keeps it, so a check that
 /// something is gone there checks a file that was.
@@ -423,7 +432,7 @@ fn record_versions(home: &TestHome, id: &str, versions: Value) {
 fn a_space_whose_runs_ran_only_versions_that_build_no_storage_backend_is_a_complete_erase() {
     // Task #58: 2.1.332's every build, on every platform, makes no storage-v5 backend, so
     // its data is all in the files the erase takes, and the erase can say it is complete.
-    let home = erase_home(EVIDENCED);
+    let home = proven_home(EVIDENCED);
     let (r, space) = finished_run(&home);
     plant_session(&home, &space, &r);
     let erased = call(&home, "space.erase", &json!({"name": "default"}));
@@ -444,7 +453,7 @@ fn the_erase_never_claims_to_be_complete_while_claude_codes_storage_is_unverifie
     // The hub's ruling (b) on #50 (#4875) and its conditions on #58: a run with one attempt
     // on a version not read for every platform of this machine keeps the flag, whatever
     // the files the erase took. 2.1.318 is read for darwin alone.
-    let home = erase_home(EVIDENCED);
+    let home = proven_home(EVIDENCED);
     let (darwin, space) = finished_run(&home);
     plant_session(&home, &space, &darwin);
     home.stop();
@@ -611,6 +620,9 @@ fn a_start_counted_before_rlxd_is_killed_is_still_counted_after() {
     );
     let pid = home.status()["pid"].as_u64().unwrap();
     common::kill_hard(pid);
+    common::eventually("rlxd is gone", || {
+        home.rlxd(&["call", "status"]).code() == Some(3)
+    });
     home.start_dev();
     let state = || {
         let got = home.rlxd(&["call", "run.get", &json!({"run_id": r}).to_string()]);
@@ -631,6 +643,86 @@ fn a_start_counted_before_rlxd_is_killed_is_still_counted_after() {
         "{erased:#}"
     );
     assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
+}
+
+#[test]
+fn the_binary_each_start_ran_is_recorded_and_only_a_build_the_evidence_read_proves_it() {
+    // The manager's ruling on #5848 (the hub's condition (2)): the artifact that ran is
+    // proven by its hash, whatever installed it. fake-claude's binary is no build the
+    // evidence read, so its runs keep the flag; given a test-only row for it, they don't.
+    let home = erase_home(EVIDENCED);
+    let (r, _) = finished_run(&home);
+    let record = record_of(&home, &r);
+    assert_eq!(
+        record["claude_binaries"],
+        json!([{"sha256": common::runs::fake_claude_sha256(), "version": "2.1.332"}]),
+        "{record:#}"
+    );
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    let home = proven_home(EVIDENCED);
+    finished_run(&home);
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(erased["extra"], memory_only(), "{erased:#}");
+    // A row for another version proves nothing: the hash must be a build of the version
+    // the start's init named.
+    let rows = common::runs::proven_fake(&["2.1.331"]);
+    let home = home_with(EVIDENCED, &[("RLXD_TEST_PROVEN_BINARIES", rows.as_str())]);
+    point_app_at(&home, &config(&home));
+    finished_run(&home);
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+}
+
+#[test]
+fn a_record_without_its_binaries_keeps_the_flag() {
+    // A record from before the hashes, or one whose binary could not be hashed: unproven.
+    let home = proven_home(EVIDENCED);
+    let (r, _) = finished_run(&home);
+    home.stop();
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(&r)
+        .join("run.json");
+    let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    record["claude_binaries"] = json!([{"version": "2.1.332"}]);
+    std::fs::write(&path, record.to_string()).unwrap();
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "no hash: {erased:#}"
+    );
+    let home = proven_home(EVIDENCED);
+    let (r, _) = finished_run(&home);
+    home.stop();
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(&r)
+        .join("run.json");
+    let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    record.as_object_mut().unwrap().remove("claude_binaries");
+    std::fs::write(&path, record.to_string()).unwrap();
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "a record from before: {erased:#}"
+    );
 }
 
 #[test]
@@ -666,7 +758,7 @@ fn a_downloads_mirror_in_the_runs_settings_or_the_machines_keeps_the_flag() {
     );
     // The machine's managed settings (a test home's own, never this machine's), here a
     // policy helper, whose output rlxd can't see.
-    let home = erase_home(EVIDENCED);
+    let home = proven_home(EVIDENCED);
     finished_run(&home);
     let managed = home.root().join("managed");
     std::fs::create_dir_all(managed.join("managed-settings.d")).unwrap();

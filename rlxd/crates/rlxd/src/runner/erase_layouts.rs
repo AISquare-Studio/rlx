@@ -147,6 +147,14 @@
 //! in [`NO_BACKEND`]. Otherwise `space.erase` names [`STORAGE_UNVERIFIED`] and is not
 //! complete; and so it does when any of these holds (the manager's rulings on #5816):
 //!
+//! - a start ran a binary the evidence did not read for the version its init named
+//!   ([`binaries_proven`], the manager's ruling on #5848; the hub's condition (2), "cover
+//!   the build that actually ran"). rlxd records the SHA-256 of the file each start
+//!   executed (`run.json`'s `claude_binaries`, [`super::binary`]), and only a hash that is
+//!   a row's npm binary (the native installer's too) or app-bundle binary proves it,
+//!   whatever installed it: a mirror, an updater under another config directory. A start
+//!   with no hash (it could not be read, or changed meanwhile) or a record from before
+//!   proves nothing;
 //! - a run started a Claude Code whose init never named a version (its record's
 //!   `unversioned_starts`, counted durably once the process is spawned; a record from
 //!   before can't tell, and counts as such). That run's files beyond its transcript stay
@@ -722,6 +730,49 @@ pub fn backend_absent(versions: &[String]) -> bool {
     backend_absent_on(versions, family())
 }
 
+/// Whether the binary whose SHA-256 is `sha256`, a start of Claude Code `version` ran, is
+/// a build the evidence read for that version on one of `family`'s platforms (task #58,
+/// the hub's condition (2)): the npm binary, which is the native installer's too, or the
+/// app bundle's.
+pub fn binary_proven_on(version: &str, sha256: &str, family: &[&str]) -> bool {
+    NO_BACKEND.iter().any(|row| {
+        row.version == version
+            && family.contains(&row.platform)
+            && (row.binary_sha256 == sha256
+                || row.app_bundle.is_some_and(|(_, binary)| binary == sha256))
+    }) || test_proven(version, sha256)
+}
+
+/// Whether every Claude Code process a run started ran a build [`binary_proven_on`] this
+/// machine's [`family`]: each hashed, each with its version. `false` for a record from
+/// before (`None`).
+pub fn binaries_proven(starts: Option<&[super::store::BinaryStart]>) -> bool {
+    starts.is_some_and(|starts| {
+        starts
+            .iter()
+            .all(|start| match (&start.version, &start.sha256) {
+                (Some(version), Some(sha256)) => binary_proven_on(version, sha256, family()),
+                _ => false,
+            })
+    })
+}
+
+/// Test builds only: `RLXD_TEST_PROVEN_BINARIES=<version>=<sha256>[,…]` adds rows for a
+/// fixture's binary, as if the evidence had read it. A release build has none.
+#[cfg(feature = "debug-methods")]
+fn test_proven(version: &str, sha256: &str) -> bool {
+    std::env::var("RLXD_TEST_PROVEN_BINARIES").is_ok_and(|rows| {
+        rows.split(',')
+            .filter_map(|row| row.split_once('='))
+            .any(|(v, s)| v == version && s == sha256)
+    })
+}
+
+#[cfg(not(feature = "debug-methods"))]
+fn test_proven(_version: &str, _sha256: &str) -> bool {
+    false
+}
+
 /// [`backend_absent`] for the platforms `family`.
 pub fn backend_absent_on(versions: &[String], family: &[&str]) -> bool {
     !versions.is_empty()
@@ -841,6 +892,49 @@ mod tests {
             assert!(!backend_absent_on(&versions(&[prefix]), DARWIN), "{prefix}");
             assert!(evidenced(&versions(&[prefix])).is_none(), "{prefix}");
         }
+    }
+
+    #[test]
+    fn only_a_build_the_evidence_read_for_that_version_proves_a_start() {
+        let arm = "5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f";
+        assert!(binary_proven_on("2.1.332", arm, DARWIN));
+        assert!(
+            !binary_proven_on("2.1.331", arm, DARWIN),
+            "another version's"
+        );
+        assert!(
+            !binary_proven_on("2.1.332", arm, LINUX),
+            "another platform's"
+        );
+        assert!(
+            !binary_proven_on("2.1.332", &"0".repeat(64), DARWIN),
+            "unread"
+        );
+        let bundle = NO_BACKEND
+            .iter()
+            .find(|row| row.version == "2.1.332" && row.platform == "darwin-arm64")
+            .and_then(|row| row.app_bundle)
+            .unwrap()
+            .1;
+        assert!(
+            binary_proven_on("2.1.332", bundle, DARWIN),
+            "the app bundle's"
+        );
+        let start =
+            |sha256: Option<&str>, version: Option<&str>| super::super::store::BinaryStart {
+                sha256: sha256.map(str::to_owned),
+                version: version.map(str::to_owned),
+            };
+        assert!(!binaries_proven(None), "a record from before");
+        assert!(binaries_proven(Some(&[])), "no Claude Code started");
+        assert!(
+            !binaries_proven(Some(&[start(None, Some("2.1.332"))])),
+            "no hash"
+        );
+        assert!(
+            !binaries_proven(Some(&[start(Some(arm), None)])),
+            "no version"
+        );
     }
 
     #[test]

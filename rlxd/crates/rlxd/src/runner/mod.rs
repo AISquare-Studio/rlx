@@ -77,6 +77,7 @@ use crate::secrets::Secrets;
 use crate::{clock, spaces};
 
 mod argv;
+mod binary;
 mod call;
 mod connector_gate;
 mod discover;
@@ -210,6 +211,8 @@ pub struct Runner {
     /// Test builds only: a space whose erases take this long before they remove anything
     /// (`RLXD_TEST_SLOW_ERASE=<space>:<ms>`).
     slow_erase: Option<(String, Duration)>,
+    /// The SHA-256 of each Claude Code binary runs have executed, by file identity.
+    binaries: Arc<binary::Hashes>,
     /// Test builds only: a space whose runs' state events wait this long, once published,
     /// before their lines are appended to the log (`RLXD_TEST_SLOW_APPEND=<space>:<ms>`).
     slow_append: Option<(String, Duration)>,
@@ -399,6 +402,9 @@ struct RunInner {
     /// The Claude Code processes started whose `system/init` has not named a version yet,
     /// as `run.json` keeps them; `None` for a record from before, which can't tell.
     unversioned_starts: Option<u32>,
+    /// Each Claude Code process started, the binary it ran and its version, as `run.json`
+    /// keeps them; `None` for a record from before.
+    claude_binaries: Option<Vec<store::BinaryStart>>,
     /// What the attempt's `system/init` listed: its tools, its MCP servers and each
     /// tool's `readOnlyHint`, which rlxd's rules decide by. Empty until the init comes.
     listed: gate::Listed,
@@ -535,6 +541,7 @@ impl Runner {
             slow_persist: test_slow_in("RLXD_TEST_SLOW_PERSIST"),
             slow_start: test_slow_in("RLXD_TEST_SLOW_START"),
             slow_erase: test_slow_in("RLXD_TEST_SLOW_ERASE"),
+            binaries: Arc::new(binary::Hashes::default()),
             slow_append: test_slow_in("RLXD_TEST_SLOW_APPEND"),
             slow_record: test_slow_in("RLXD_TEST_SLOW_RECORD"),
             slow_raise: test_slow_in("RLXD_TEST_SLOW_RAISE"),
@@ -706,6 +713,7 @@ impl Runner {
                     home: record.home.clone(),
                     claude_versions: record.claude_versions.clone(),
                     unversioned_starts: record.unversioned_starts,
+                    claude_binaries: record.claude_binaries.clone(),
                     account: record
                         .account
                         .unwrap_or(RunAccount::new(None, RouteBy::Default)),
@@ -943,6 +951,7 @@ impl Runner {
                 home: None,
                 claude_versions: Vec::new(),
                 unversioned_starts: Some(0),
+                claude_binaries: Some(Vec::new()),
                 account,
                 unsynced: 0,
                 logged: 0,
@@ -1581,6 +1590,11 @@ impl Runner {
                 if inner.unversioned_starts != Some(0) {
                     Some(format!(
                         "run {id} started a Claude Code that named no version"
+                    ))
+                } else if !erase_layouts::binaries_proven(inner.claude_binaries.as_deref()) {
+                    Some(format!(
+                        "run {id} ran a Claude Code binary the evidence does not hold, or one \
+                         not hashed"
                     ))
                 } else if !erase_layouts::backend_absent(&inner.claude_versions) {
                     Some(format!(
@@ -2567,6 +2581,15 @@ impl Runner {
             inner.listed = gate::Listed::default();
             inner.stopped = None;
         }
+        // The binary this start runs (task #58): hashed off the runtime, once per file.
+        let hashed = {
+            let hashes = Arc::clone(&self.binaries);
+            let target = program.to_owned();
+            tokio::task::spawn_blocking(move || hashes.of(&target))
+                .await
+                .ok()
+                .flatten()
+        };
         let launch = Launch {
             program: program.to_owned(),
             args: argv::args(params, attempt, settings),
@@ -2595,6 +2618,16 @@ impl Runner {
             // line of it is read, so a process that dies first still counts (task #58).
             if let Some(starts) = inner.unversioned_starts.as_mut() {
                 *starts += 1;
+            }
+            // The file it ran, unless it changed since it was hashed.
+            let sha256 = hashed
+                .filter(|(was, _)| blocking(|| binary::identity(program)).as_ref() == Some(was))
+                .map(|(_, sha256)| sha256);
+            if let Some(binaries) = inner.claude_binaries.as_mut() {
+                binaries.push(store::BinaryStart {
+                    sha256,
+                    version: None,
+                });
             }
             let record = run.record(&inner);
             if let Err(e) = blocking(|| run.dir.write_record(&record)) {
@@ -3176,6 +3209,15 @@ fn note_version(run: &Run, version: &str) {
     if let Some(starts) = inner.unversioned_starts.as_mut() {
         *starts = starts.saturating_sub(1);
     }
+    // This process's start is the last one recorded.
+    if let Some(start) = inner
+        .claude_binaries
+        .as_mut()
+        .and_then(|binaries| binaries.last_mut())
+        .filter(|start| start.version.is_none())
+    {
+        start.version = Some(version.to_owned());
+    }
     // Written under the run's lock, as every write of its record is, so none lands out of
     // order.
     let record = run.record(&inner);
@@ -3289,6 +3331,7 @@ impl Run {
             connectors_call: self.call.is_some(),
             claude_versions: inner.claude_versions.clone(),
             unversioned_starts: inner.unversioned_starts,
+            claude_binaries: inner.claude_binaries.clone(),
             app_absent: self.absent.clone(),
         }
     }

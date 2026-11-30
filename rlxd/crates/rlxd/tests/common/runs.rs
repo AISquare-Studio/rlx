@@ -131,6 +131,32 @@ pub fn home_in(home: TestHome, scenario: &str, envs: &[(&str, &str)]) -> TestHom
     home
 }
 
+/// The SHA-256 of fake-claude's binary, which every [`link`] is (a hard link or a copy):
+/// what rlxd records as the binary a test's run executed (task #58).
+pub fn fake_claude_sha256() -> String {
+    use sha2::{Digest, Sha256};
+    static SHA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SHA.get_or_init(|| {
+        let bytes = std::fs::read(super::fake_claude_binary()).unwrap();
+        Sha256::digest(&bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    })
+    .clone()
+}
+
+/// `RLXD_TEST_PROVEN_BINARIES` naming fake-claude's binary as a build of each of
+/// `versions` the evidence read: a test-only row, honoured by test builds alone.
+pub fn proven_fake(versions: &[&str]) -> String {
+    let sha = fake_claude_sha256();
+    versions
+        .iter()
+        .map(|version| format!("{version}={sha}"))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 /// A new run id, as `uuidgen | tr A-Z a-z` makes one.
 pub fn run_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};

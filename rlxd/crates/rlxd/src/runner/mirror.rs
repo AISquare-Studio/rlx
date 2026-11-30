@@ -2,7 +2,9 @@
 //! manager's ruling on #5816, B2): the one install source [`super::erase_layouts`]'s
 //! evidence does not cover. A FedStart mirror's builds were never read, so a run whose
 //! Claude Code may have come from one is not proven to build no storage backend, and
-//! `space.erase` keeps `storage_backend_unverified` for it.
+//! `space.erase` keeps `storage_backend_unverified` for it. Since #5848 this is the second
+//! line: each start's binary is proven by its own hash first ([`super::binary`]), which no
+//! mirror, nor an updater under another config directory, can get past.
 //!
 //! **Where Claude Code reads the setting** (2.1.332, chunk-t6vcmx11.js, quoted exactly):
 //! `function e(){return he("policySettings")?.downloadsMirrorUrl??cy()?.downloadsMirrorUrl}`,
@@ -28,7 +30,7 @@
 //! **The rule, failing closed.** The flag stays when any of them names `downloadsMirrorUrl`,
 //! or a policy helper (`policyHelper`, `policyHelpers`: a command whose output rlxd can't
 //! see), or is there but can't be read. A source is read as bytes, the names looked for in
-//! ASCII and UTF-16 either way round; one holding a JSON `\u` escape or an XML `&#` entity,
+//! ASCII and UTF-16 either way round; one holding a JSON `\u` escape, an XML `&#` entity or a CDATA section,
 //! which could spell a name another way, counts as unreadable, as 2.1.332 itself refuses a
 //! `\u` in a key it guards. Under WSL, where Claude Code may also read the
 //! Windows registry through `reg.exe`, which rlxd does not run, it stays too. The sources
@@ -170,7 +172,8 @@ fn forms(text: &str) -> [Vec<u8>; 3] {
 }
 
 /// What `bytes` say: which of [`NAMES`] they name, or that they hold an escape that could
-/// spell one another way (a JSON `\u`, an XML `&#`), so can't be read as bytes.
+/// spell one another way (a JSON `\u`, an XML `&#` or `<![CDATA[`), so can't be read as
+/// bytes.
 fn names_one(bytes: &[u8]) -> Option<&'static str> {
     if let Some(name) = NAMES
         .into_iter()
@@ -178,7 +181,7 @@ fn names_one(bytes: &[u8]) -> Option<&'static str> {
     {
         return Some(name);
     }
-    ["\\u", "&#"]
+    ["\\u", "&#", "<![CDATA["]
         .into_iter()
         .find(|escape| forms(escape).iter().any(|form| contains(bytes, form)))
         .map(|_| "an escape, so the names in it can't be read as written")
@@ -427,6 +430,8 @@ mod tests {
         assert!(!escaped.windows(18).any(|w| w == b"downloadsMirrorUrl"));
         assert!(names_one(escaped).is_some());
         assert!(names_one(b"<key>downloads&#77;irrorUrl</key>").is_some());
+        // A CDATA split, which plutil reads as the one key (#5848).
+        assert!(names_one(b"<key>downloads<![CDATA[Mirror]]>Url</key>").is_some());
         let be: Vec<u8> = "downloadsMirrorUrl"
             .encode_utf16()
             .flat_map(u16::to_be_bytes)

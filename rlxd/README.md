@@ -821,7 +821,11 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   platform a Claude Code on this machine may be (both darwin builds on a Mac, glibc and
   musl on Linux, x64 and arm64 on Windows), the reply's `extra.storage_backend_unverified`
   names those keys (`transcript`, `fileHistory`, `task`, `log`, `userConfigDir`). It names
-  them too when a run started a Claude Code whose init named no version (`run.json`'s
+  them too when a run's Claude Code was not a build the evidence read: rlxd records the
+  SHA-256 of the binary each start executed (`run.json`'s `claude_binaries`, hashed once
+  per file, links followed), and only one that is a read build of the version its init
+  named counts, however it was installed. And it names them when a run started a Claude
+  Code whose init named no version (`run.json`'s
   `unversioned_starts`; that run keeps its files beyond the transcript), when a run record
   could not be read, and when a downloads mirror may have served Claude Code: the run's
   server-managed settings (`remote-settings.json` in its config directory, and under an
