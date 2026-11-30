@@ -218,6 +218,11 @@ impl TestHome {
     }
 
     /// This home, its rlxd running `program` as Claude Code.
+    /// The `claude` the next rlxd started runs (`RLXD_CLAUDE_BIN`).
+    pub fn set_claude(&mut self, program: PathBuf) {
+        self.claude = Some(program);
+    }
+
     pub fn with_claude(mut self, program: PathBuf) -> Self {
         self.claude = Some(program);
         self

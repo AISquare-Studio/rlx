@@ -533,7 +533,7 @@ fn an_attempt_that_started_claude_code_and_named_no_version_keeps_all_but_its_tr
 fn a_record_from_before_the_start_count_keeps_the_flag() {
     // A record without unversioned_starts can't tell whether a start named no version: its
     // recorded versions still say which files go, but the storage backend is not proven.
-    let home = erase_home(EVIDENCED);
+    let home = proven_home(EVIDENCED);
     let (r, space) = finished_run(&home);
     plant_session(&home, &space, &r);
     home.stop();
@@ -674,6 +674,157 @@ fn the_binary_each_start_ran_is_recorded_and_only_a_build_the_evidence_read_prov
     let home = home_with(EVIDENCED, &[("RLXD_TEST_PROVEN_BINARIES", rows.as_str())]);
     point_app_at(&home, &config(&home));
     finished_run(&home);
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+}
+
+/// fake-claude's file for `scenario` in `home`: what its runs execute.
+fn program_of(home: &TestHome, scenario: &str) -> PathBuf {
+    let dir = home.root().join("bin").join("fake-claude");
+    if cfg!(windows) {
+        dir.join(format!("{scenario}.exe"))
+    } else {
+        dir.join(scenario)
+    }
+}
+
+#[test]
+fn a_binary_swapped_between_its_hash_and_its_spawn_records_no_hash() {
+    // #5867, N6: the start's binary is hashed, then replaced (a copy renamed over it)
+    // before the spawn. Its identity is read again after the spawn, so no hash is kept,
+    // and the run proves nothing.
+    let rows = common::runs::proven_fake(&["2.1.332"]);
+    let home = home_with(
+        EVIDENCED,
+        &[
+            ("RLXD_TEST_PROVEN_BINARIES", rows.as_str()),
+            ("RLXD_TEST_HOLD_SPAWN", "default:3000"),
+        ],
+    );
+    point_app_at(&home, &config(&home));
+    call(&home, "space.ensure", &json!({"name": "default"}));
+    let r = common::runs::run_id();
+    let params = json!({"kind": "task", "prompt": "hi", "mount": {"kind": "no_tools"},
+        "space": "default", "persist_session": true});
+    common::runs::start(&home, &params, &r);
+    let mark = home.root().join("rlxd").join("test-spawn-held");
+    common::eventually_or(
+        "the start is held after its hash",
+        || mark.exists(),
+        || home.log(),
+    );
+    let program = program_of(&home, EVIDENCED);
+    let fresh = program.with_file_name("swapped");
+    std::fs::copy(common::fake_claude_binary(), &fresh).unwrap();
+    std::fs::rename(&fresh, &program).unwrap();
+    common::eventually_or(
+        "the run ends",
+        || {
+            let got = home.rlxd(&["call", "run.get", &json!({"run_id": r}).to_string()]);
+            ["done", "failed"].contains(&got.data()["state"].as_str().unwrap_or_default())
+        },
+        || home.log(),
+    );
+    let record = record_of(&home, &r);
+    let start = &record["claude_binaries"][0];
+    assert!(start.get("sha256").is_none(), "{record:#}");
+    assert_eq!(start["version"], "2.1.332", "{record:#}");
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+}
+
+#[test]
+fn each_start_records_its_own_binary_and_version() {
+    // #5867, N7: a run resumed on another Claude Code. Each start keeps the version its
+    // own init named, in order.
+    let rows = common::runs::proven_fake(&["2.1.332", "2.1.331"]);
+    let mut home = home_with(EVIDENCED, &[("RLXD_TEST_PROVEN_BINARIES", rows.as_str())]);
+    point_app_at(&home, &config(&home));
+    let (r, _) = finished_run(&home);
+    home.stop();
+    home.set_claude(common::runs::link(home.root(), "persist@2_1_331"));
+    home.start_dev();
+    let events = common::runs::resumed(&home, &r, "go on", 60);
+    assert!(
+        events.iter().any(|e| e["type"] == "run.done"),
+        "{events:#?}"
+    );
+    let record = record_of(&home, &r);
+    let sha = common::runs::fake_claude_sha256();
+    let starts: Vec<(Value, Value)> = record["claude_binaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|start| (start["version"].clone(), start["sha256"].clone()))
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            (json!("2.1.332"), json!(sha)),
+            (json!("2.1.331"), json!(sha))
+        ],
+        "{record:#}"
+    );
+    assert_eq!(
+        record["claude_versions"],
+        json!(["2.1.332", "2.1.331"]),
+        "{record:#}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_binary_rewritten_in_place_with_its_time_put_back_is_hashed_again() {
+    // The tester's case (#5867, blocking 1), end to end: the run's claude is a wrapper,
+    // proven; it is rewritten in place, at the same size, its modification time put back.
+    // The next run records the new bytes' hash, which proves nothing.
+    use std::os::unix::fs::PermissionsExt;
+    let base = TestHome::new();
+    let target = base.root().join("bin").join("fake-claude").join(EVIDENCED);
+    let wrapper = base.root().join("claude-wrapper");
+    let body = |mark: char| format!("#!/bin/sh\n# {mark}\nexec '{}' \"$@\"\n", target.display());
+    std::fs::write(&wrapper, body('A')).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let proven = format!("2.1.332={}", common::runs::sha256_of(&wrapper));
+    let mut home = home_in(
+        base,
+        EVIDENCED,
+        &[("RLXD_TEST_PROVEN_BINARIES", proven.as_str())],
+    );
+    home.stop();
+    home.set_claude(wrapper.clone());
+    home.start_dev();
+    point_app_at(&home, &config(&home));
+    let (first, _) = finished_run(&home);
+    assert_eq!(
+        record_of(&home, &first)["claude_binaries"][0]["sha256"],
+        common::runs::sha256_of(&wrapper)
+    );
+    let modified = std::fs::metadata(&wrapper).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    {
+        use std::io::Write;
+        let mut open = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&wrapper)
+            .unwrap();
+        open.write_all(body('B').as_bytes()).unwrap();
+        open.set_modified(modified).unwrap();
+    }
+    let (second, _) = finished_run(&home);
+    assert_eq!(
+        record_of(&home, &second)["claude_binaries"][0]["sha256"],
+        common::runs::sha256_of(&wrapper),
+        "the old bytes' hash was kept"
+    );
     let erased = call(&home, "space.erase", &json!({"name": "default"}));
     assert_eq!(
         erased["extra"]["storage_backend_unverified"],

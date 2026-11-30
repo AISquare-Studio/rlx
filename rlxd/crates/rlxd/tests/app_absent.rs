@@ -55,10 +55,9 @@ fn link_as(root: &Path, name: &str) -> PathBuf {
     } else {
         name.to_owned()
     };
+    // A copy of its own, as common::runs::link makes (#58's binary identity).
     let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, dir.join(&file)).is_err() {
-        std::fs::copy(binary, dir.join(&file)).unwrap();
-    }
+    std::fs::copy(binary, dir.join(&file)).unwrap();
     dir.join(name)
 }
 
