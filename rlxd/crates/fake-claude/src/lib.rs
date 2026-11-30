@@ -178,7 +178,13 @@ fn scenario_of(argv: &[String]) -> (String, Vec<String>) {
     if let Some((scenario, claimed)) = stem.clone().split_once('@')
         && !claimed.is_empty()
     {
-        let _ = CLAIMED.set(claimed.replace('_', "."));
+        // `@none`: a `system/init` that names no version.
+        let claimed = if claimed == "none" {
+            String::new()
+        } else {
+            claimed.replace('_', ".")
+        };
+        let _ = CLAIMED.set(claimed);
         stem = scenario.to_owned();
     }
     let args = argv.get(1..).unwrap_or_default().to_vec();
@@ -389,8 +395,15 @@ impl Fake {
         Some(message)
     }
 
-    /// Writes `system/init`, listing `tools` and `mcp_servers`.
+    /// Writes `system/init`, listing `tools` and `mcp_servers`, after
+    /// `FAKE_CLAUDE_INIT_DELAY_MS` when it is set: a Claude Code slow to start.
     pub fn init(&mut self, tools: Value, mcp_servers: Value) {
+        if let Some(ms) = std::env::var("FAKE_CLAUDE_INIT_DELAY_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+        {
+            self.sleep_ms(ms);
+        }
         let strict = self.flag("--strict-mcp-config");
         let init = json!({
             "type": "system", "subtype": "init", "cwd": self.cwd,

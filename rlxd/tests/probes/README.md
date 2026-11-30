@@ -141,6 +141,7 @@ A version without a row is never guessed at: `space.erase` erases only its trans
 and names the run in `skipped_unverified`. A version without its pairs in `NO_BACKEND`
 keeps `storage_backend_unverified`, and the erase is not complete. So does a run that
 started a Claude Code whose init named no version, a run record rlxd could not read, and
-a downloads mirror named in the run's server-managed settings or this machine's managed
-settings (`crates/rlxd/src/runner/mirror.rs`). Claude Code's memory (`memory`) is named
+a downloads mirror named in the run's server-managed settings (`remote-settings.json`,
+and an organization's `state/hybrid-settings*.json`) or this machine's managed settings
+(`crates/rlxd/src/runner/mirror.rs`). Claude Code's memory (`memory`) is named
 whenever the space had a run.

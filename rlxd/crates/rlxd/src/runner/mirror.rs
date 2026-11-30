@@ -12,7 +12,11 @@
 //! chunk-hbrwk192.js), each looked at here:
 //!
 //! - server-managed settings, kept by Claude Code in the run's own config directory as
-//!   `remote-settings.json`;
+//!   `remote-settings.json`, and under an organization's sign-in its hybrid cache,
+//!   `state/hybrid-settings<suffix>.json` there (chunk-hbrwk192.js: `function CVr(){{let
+//!   e=Ua();if(e!==null)return Un(e,"state",`hybrid-settings${xH()}.json`)}return null}`,
+//!   `Ua()` the config directory), whose filter keeps keys by the settings schema, so may
+//!   keep this one: every `state/hybrid-settings*` file is read;
 //! - `managed-settings.json` and the files of `managed-settings.d/` in
 //!   `/Library/Application Support/ClaudeCode` (macOS), `/etc/claude-code` (Linux) or
 //!   `C:\Program Files\ClaudeCode` (Windows), and under WSL the Windows one through
@@ -23,7 +27,10 @@
 //!
 //! **The rule, failing closed.** The flag stays when any of them names `downloadsMirrorUrl`,
 //! or a policy helper (`policyHelper`, `policyHelpers`: a command whose output rlxd can't
-//! see), or is there but can't be read. Under WSL, where Claude Code may also read the
+//! see), or is there but can't be read. A source is read as bytes, the names looked for in
+//! ASCII and UTF-16 either way round; one holding a JSON `\u` escape or an XML `&#` entity,
+//! which could spell a name another way, counts as unreadable, as 2.1.332 itself refuses a
+//! `\u` in a key it guards. Under WSL, where Claude Code may also read the
 //! Windows registry through `reg.exe`, which rlxd does not run, it stays too. The sources
 //! are read when the space is erased: a mirror setting removed since an install from it is
 //! not seen.
@@ -121,6 +128,17 @@ pub fn why(homes: &[PathBuf], sources: &Sources) -> Option<String> {
             return Some(why);
         }
     }
+    // An organization's hybrid settings cache, each suffix of it.
+    for home in homes {
+        if let Some(why) = each_file(&home.join("state"), |path| {
+            let hybrid = path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("hybrid-settings"));
+            hybrid.then(|| file_says(path)).flatten()
+        }) {
+            return Some(why);
+        }
+    }
     for dir in &sources.dirs {
         if let Some(why) = each_file(dir, file_says) {
             return Some(why);
@@ -141,13 +159,29 @@ pub fn why(homes: &[PathBuf], sources: &Sources) -> Option<String> {
     None
 }
 
-/// Whether `bytes` names one of [`NAMES`], as ASCII or UTF-16LE (a plist or a registry
-/// string may hold either).
+/// The forms a name may take in a source's bytes: ASCII, and UTF-16 either way round (a
+/// registry string, a binary plist's non-ASCII strings).
+fn forms(text: &str) -> [Vec<u8>; 3] {
+    [
+        text.as_bytes().to_vec(),
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        text.encode_utf16().flat_map(u16::to_be_bytes).collect(),
+    ]
+}
+
+/// What `bytes` say: which of [`NAMES`] they name, or that they hold an escape that could
+/// spell one another way (a JSON `\u`, an XML `&#`), so can't be read as bytes.
 fn names_one(bytes: &[u8]) -> Option<&'static str> {
-    NAMES.into_iter().find(|name| {
-        let utf16: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        contains(bytes, name.as_bytes()) || contains(bytes, &utf16)
-    })
+    if let Some(name) = NAMES
+        .into_iter()
+        .find(|name| forms(name).iter().any(|form| contains(bytes, form)))
+    {
+        return Some(name);
+    }
+    ["\\u", "&#"]
+        .into_iter()
+        .find(|escape| forms(escape).iter().any(|form| contains(bytes, form)))
+        .map(|_| "an escape, so the names in it can't be read as written")
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -364,6 +398,41 @@ mod tests {
         }
         let utf16: Vec<u8> = MIRROR.encode_utf16().flat_map(u16::to_le_bytes).collect();
         assert_eq!(names_one(&utf16), Some("downloadsMirrorUrl"));
+    }
+
+    #[test]
+    fn an_organizations_hybrid_settings_cache_is_read_every_suffix() {
+        let dir = Dir::new();
+        let home = dir.0.join("claude");
+        std::fs::create_dir_all(home.join("state")).unwrap();
+        std::fs::write(home.join("state/hybrid-organization-lock.json"), MIRROR).unwrap();
+        assert_eq!(
+            why(std::slice::from_ref(&home), &sources(&dir.0)),
+            None,
+            "the lock is not a settings cache"
+        );
+        for name in ["hybrid-settings.json", "hybrid-settings-staging.json"] {
+            std::fs::write(home.join("state").join(name), MIRROR).unwrap();
+            let said = why(std::slice::from_ref(&home), &sources(&dir.0)).unwrap();
+            assert!(said.contains(name), "{said}");
+            std::fs::remove_file(home.join("state").join(name)).unwrap();
+        }
+    }
+
+    #[test]
+    fn an_escape_that_could_spell_a_name_counts_as_unreadable() {
+        // The key written with JSON escapes; an XML plist's character reference; UTF-16BE.
+        let escaped =
+            br#"{"downloads\u004DirrorUrl": "https://claude.fedstart.com/claude-downloads"}"#;
+        assert!(!escaped.windows(18).any(|w| w == b"downloadsMirrorUrl"));
+        assert!(names_one(escaped).is_some());
+        assert!(names_one(b"<key>downloads&#77;irrorUrl</key>").is_some());
+        let be: Vec<u8> = "downloadsMirrorUrl"
+            .encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        assert_eq!(names_one(&be), Some("downloadsMirrorUrl"));
+        assert_eq!(names_one(br#"{"model": "opus", "env": {"A": "b"}}"#), None);
     }
 
     #[test]

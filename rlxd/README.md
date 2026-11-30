@@ -824,7 +824,8 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   them too when a run started a Claude Code whose init named no version (`run.json`'s
   `unversioned_starts`; that run keeps its files beyond the transcript), when a run record
   could not be read, and when a downloads mirror may have served Claude Code: the run's
-  server-managed settings (`remote-settings.json` in its config directory) or this
+  server-managed settings (`remote-settings.json` in its config directory, and under an
+  organization's sign-in its hybrid cache, `state/hybrid-settings*.json` there) or this
   machine's managed settings (`managed-settings.json`, `managed-settings.d`, the MDM plist
   or policy registry keys) name `downloadsMirrorUrl` or a policy helper, or can't be read.
   **Claude Code's memory** (its auto-memory, `projects/<folder>/memory/` unless moved, and

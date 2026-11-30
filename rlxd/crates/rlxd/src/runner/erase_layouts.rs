@@ -159,10 +159,11 @@
 //! [`MEMORY`] is named whenever the space had a run: Claude Code's memory is not proven
 //! empty, and rlxd leaves it.
 //!
-//! **What this does not cover**, and so leaves to the flag: a version or platform not read
-//! (before 2.1.318, after the latest read, and outside the darwin family before 2.1.332);
-//! a mirror setting removed after an install from it; and a backend built generically (a
-//! `Proxy` answering any method), which V1-V3 show no source of in the read builds. Each
+//! **What this does not cover.** A version or platform not read (before 2.1.318, after the
+//! latest read, and outside the darwin family before 2.1.332) is left to the flag. Not
+//! covered, and not detected: a mirror setting removed after an install from it, and a
+//! backend built generically (a `Proxy` answering any method), which V1-V3 show no source
+//! of in the read builds. Each
 //! module's Bun bytecode is compiled from the source read here, and every name above in
 //! the graph outside a module's source (the bytecode) is counted with it.
 

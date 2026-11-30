@@ -552,6 +552,88 @@ fn a_record_from_before_the_start_count_keeps_the_flag() {
 }
 
 #[test]
+fn an_init_that_names_no_version_settles_nothing() {
+    // #5838, minor 1 (B1b): a system/init with an empty claude_version leaves its start
+    // unsettled, so the run is not proven and keeps its files.
+    let home = erase_home("persist@none");
+    let (r, space) = finished_run(&home);
+    let kept = plant_session(&home, &space, &r);
+    let record = record_of(&home, &r);
+    assert!(record.get("claude_versions").is_none(), "{record:#}");
+    assert_eq!(record["unversioned_starts"], 1, "{record:#}");
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for file in &kept {
+        assert!(file.exists(), "{} was taken: {erased:#}", file.display());
+    }
+    assert_eq!(
+        erased["extra"]["skipped_unverified"],
+        json!([{"run_id": r, "claude_versions": []}]),
+        "{erased:#}"
+    );
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+}
+
+#[test]
+fn a_start_counted_before_rlxd_is_killed_is_still_counted_after() {
+    // #5838, minor 1 (B1f): the count is durable from the spawn on. rlxd is killed while
+    // Claude Code is slow to send its init, and a new rlxd still knows the start.
+    let home = home_in(
+        TestHome::new(),
+        EVIDENCED,
+        &[("FAKE_CLAUDE_INIT_DELAY_MS", "60000")],
+    );
+    point_app_at(&home, &config(&home));
+    call(&home, "space.ensure", &json!({"name": "default"}));
+    let r = common::runs::run_id();
+    let params = json!({"kind": "task", "prompt": "hi", "mount": {"kind": "no_tools"},
+        "space": "default", "persist_session": true});
+    common::runs::start(&home, &params, &r);
+    let record_path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(&r)
+        .join("run.json");
+    let read = |path: &std::path::Path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    };
+    common::eventually_or(
+        "the start is counted",
+        || read(&record_path).is_some_and(|record| record["unversioned_starts"] == 1),
+        || format!("{:#?}\n{}", read(&record_path), home.log()),
+    );
+    let pid = home.status()["pid"].as_u64().unwrap();
+    common::kill_hard(pid);
+    home.start_dev();
+    let state = || {
+        let got = home.rlxd(&["call", "run.get", &json!({"run_id": r}).to_string()]);
+        got.data()["state"].as_str().unwrap_or_default().to_owned()
+    };
+    common::eventually_or(
+        "the run is no longer live",
+        || !["queued", "running"].contains(&state().as_str()),
+        || format!("state {:?}\n{}", state(), home.log()),
+    );
+    let record = record_of(&home, &r);
+    assert_eq!(record["unversioned_starts"], 1, "{record:#}");
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
+}
+
+#[test]
 fn a_downloads_mirror_in_the_runs_settings_or_the_machines_keeps_the_flag() {
     // The manager's ruling on #5816 (blocking 2): a FedStart mirror's builds were never
     // read, so a run whose Claude Code may have come from one is not proven.
@@ -562,6 +644,21 @@ fn a_downloads_mirror_in_the_runs_settings_or_the_machines_keeps_the_flag() {
     std::fs::write(config(&home).join("remote-settings.json"), mirror).unwrap();
     let erased = call(&home, "space.erase", &json!({"name": "default"}));
     assert_valid("space-erase-reply.json", &erased);
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    // An organization's hybrid settings cache, in the run's config directory too (#5838).
+    let home = erase_home(EVIDENCED);
+    finished_run(&home);
+    std::fs::create_dir_all(config(&home).join("state")).unwrap();
+    std::fs::write(
+        config(&home).join("state").join("hybrid-settings.json"),
+        mirror,
+    )
+    .unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
     assert_eq!(
         erased["extra"]["storage_backend_unverified"],
         storage(),
