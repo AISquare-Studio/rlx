@@ -140,7 +140,11 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
       as it is now (the kernel's code-directory hash of its running code equals the
       file's), and `rlxapp`, `MacOS`, `Contents` and `rlx.app` are each owned by root or
       the user, with no group or other write and no ACL entry that allows anything. The
-      signing identifier and the Info.plist prove nothing here and aren't read. Windows:
+      signing identifier and the Info.plist prove nothing here and aren't read. The
+      linker's signature has no hardened runtime, so nothing keeps `DYLD_INSERT_LIBRARIES`
+      or a debugger out of the real `rlxapp`: the three refused entitlements are checked,
+      but they only refuse a build that asks for them, and are no injection protection.
+      `unsigned_user`'s guarantee (below) already counts such code as a pass. Windows:
       the held image is a table executable, and it and each folder up to the install's
       top let only the user, SYSTEM and Administrators write (per user), or only SYSTEM,
       Administrators and TrustedInstaller (per machine). Linux: where the package is
@@ -1596,8 +1600,9 @@ cargo deny check            # licences and advisories (deny.toml)
 ```
 
 The gate's peer checks sign or build helpers with a test identity, or install them where
-a test points the table (`RLXD_TEST_GATE_INSTALL`, and on Linux `RLXD_TEST_FORCE_PIN` for
-an older kernel's pin), which only the `gate-test-requirement` feature lets rlxd accept,
+a test points the table (`RLXD_TEST_GATE_INSTALL`; on Linux `RLXD_TEST_FORCE_PIN` for an
+older kernel's pin; on macOS `RLXD_TEST_NO_CSOPS` for a macOS without `csops_audittoken`),
+which only the `gate-test-requirement` feature lets rlxd accept,
 so they are their own runs. Each test compiles to nothing on another OS. The Linux
 other-uid and root-owned package checks and the Windows signed tests need `sudo -n` or an
 administrator: they skip with a note elsewhere, and `RLXD_GATE_PEER_REQUIRED=1` (CI)
