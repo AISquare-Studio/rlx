@@ -33,9 +33,10 @@ rlxd stop               # stop it, and wait until it has
 rlxd call [--as-app] [--role R] [--client NAME]
           [--gate-credential C | --gate-credential-file F] [--token T | --token-file F]
           [--protocol-version N] [--env JSON] [--socket PATH] [--raw] <method> [<params-json>]
+          # --as-app, --gate-credential-file: gate dev mode builds only
 rlxd events [--as-app] [--topics a,b] [--since SEQ] [--follow] [--until TYPE[,TYPE…]]
             [--limit N] [--timeout S] [--socket PATH] [--token T | --token-file F]
-            [--gate-credential-file F]
+            [--gate-credential-file F]  # --as-app, --gate-credential-file: dev builds only
 rlxd here [--json] [--start] [--show-token] [--protocols VERSIONS]
                         # what is installed and running here: rlx.app's probe over SSH
 rlxd gate devices       # the devices paired as the app gate: route, created, last seen
@@ -217,6 +218,11 @@ One numbered stream of events per home (1.7, 7.3), the `crate::bus` module:
   4 at `--timeout`. `--until` implies `--follow`. A refusal goes to stderr as its
   envelope. `--as-app` presents the test gate credential that `rlxd call --as-app` kept
   when it paired, and never pairs itself.
+- **The test client** (`--as-app` and `--gate-credential-file`, of `rlxd call` and `rlxd
+  events`, and the credential it keeps in `<home>/test-gate-credential`) exists only in
+  a `gate-dev-mode` build, the tests' and dev builds' (handoff 0.10.3 rev 7, #2284). A
+  release build has neither flag (a usage error, exit 2, and neither is in `--help`) nor
+  the file's name: `tests/release_build.rs` checks both, with `strings`.
 - **The `daemon` topic:** `daemon.started {version, pid}`, `daemon.stopping {reason}`
   and `daemon.gap {from, to}`.
 - **`debug.emit {count}`** publishes `count` events, for tests. It exists only with the
@@ -279,6 +285,7 @@ hands them to rlxd (handoff 0.10.3, 4.3). They decide which `claude` every gated
 starts and where it reads its settings, so only the gate holder sets them.
 
 ```sh
+# In a gate-dev-mode build, as the test client (rlx.app makes the same calls itself):
 rlxd call --as-app env.set '{"CLAUDE_CONFIG_DIR":"/Users/u/.claude-work"}'
 rlxd call --as-app --env '{"PATH":"/opt/homebrew/bin:/usr/bin:/bin"}' status
 rlxd call env.get
@@ -1307,9 +1314,10 @@ brief, §3). Nothing listens on a TCP port, on the host or on the device.
    local home's, and keeps nothing there:
    - the token must be given, with `--token-file` or `--token`: without either,
      `--socket` is a usage error (exit 2), and the home's token file is never read;
-   - `--as-app` needs `--gate-credential-file <file>` (or `--gate-credential`), where
-     the test client keeps its credential for the rlxd at `--socket`: the home's
-     `test-gate-credential` is never sent there, nor that rlxd's credential kept here;
+   - in a gate-dev-mode build, `--as-app` needs `--gate-credential-file <file>` (or
+     `--gate-credential`), where the test client keeps its credential for the rlxd at
+     `--socket`: the home's `test-gate-credential` is never sent there, nor that rlxd's
+     credential kept here;
    - the socket must be a socket, not a link, that this user owns, as ssh makes it, and
      the process listening on it must run as this user, read from the connection
      itself (`getpeereid`, `SO_PEERCRED`): otherwise nothing is sent. A connection to

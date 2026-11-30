@@ -266,7 +266,8 @@ impl Home {
 
     /// `<home>/test-gate-credential`: where a test client keeps the gate credential its
     /// first `--as-app` call paired (handoff 0.10.3, "How to read the checks"). Only
-    /// tests use it.
+    /// tests use it, and only a `gate-dev-mode` build has it (rev 7, #2284).
+    #[cfg(feature = "gate-dev-mode")]
     pub fn test_gate_credential(&self) -> PathBuf {
         self.root.join("test-gate-credential")
     }
@@ -376,6 +377,7 @@ mod tests {
         assert_eq!(home.logs(), at(&["rlxd", "logs"]));
         assert_eq!(home.log_file(), at(&["rlxd", "logs", "rlxd.log"]));
         assert_eq!(home.daemons(), at(&["daemons"]));
+        #[cfg(feature = "gate-dev-mode")]
         assert_eq!(home.test_gate_credential(), at(&["test-gate-credential"]));
     }
 

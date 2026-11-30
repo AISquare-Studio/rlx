@@ -29,8 +29,10 @@ use rlxd_proto::{Data, PROTOCOL_VERSION, StatusData, VERSION, codes, methods};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+#[cfg(feature = "gate-dev-mode")]
+use crate::files;
 use crate::log::warning;
-use crate::{files, gate, lock, log, out};
+use crate::{gate, lock, log, out};
 
 /// The `client` a `hello` from these commands names, unless `--client` says otherwise.
 const CLIENT: &str = "rlxd-cli";
@@ -136,6 +138,7 @@ impl Target {
                     .to_owned(),
             );
         }
+        #[cfg(feature = "gate-dev-mode")]
         if as_app && self.gate_credential_file.is_none() {
             return Err(
                 "--as-app with --socket needs --gate-credential-file, where this \
@@ -145,6 +148,8 @@ impl Target {
                     .to_owned(),
             );
         }
+        #[cfg(not(feature = "gate-dev-mode"))]
+        let _ = as_app;
         Ok(())
     }
 
@@ -165,12 +170,16 @@ impl Target {
     }
 
     /// Where `--as-app` keeps its gate credential: `--gate-credential-file`, else, without
-    /// `--socket`, `<home>/test-gate-credential`. None with `--socket` and no file.
+    /// `--socket`, `<home>/test-gate-credential`. None with `--socket` and no file, and
+    /// always in a build without gate dev mode, which has no test client (rev 7, #2284).
     pub fn credential_file(&self, home: &Home) -> Option<PathBuf> {
+        #[cfg(not(feature = "gate-dev-mode"))]
+        let _ = home;
         match (&self.gate_credential_file, &self.socket) {
             (Some(file), _) => Some(file.clone()),
+            #[cfg(feature = "gate-dev-mode")]
             (None, None) => Some(home.test_gate_credential()),
-            (None, Some(_)) => None,
+            _ => None,
         }
     }
 }
@@ -260,6 +269,9 @@ pub fn call(args: CallArgs) -> ExitCode {
     let socket = args.target.socket.as_deref();
     let credential = match (args.gate_credential.clone(), args.as_app) {
         (Some(credential), _) => Some(credential),
+        // The test client's kept credential, paired first when there is none: gate dev
+        // mode builds only (rev 7, #2284).
+        #[cfg(feature = "gate-dev-mode")]
         (None, true) => {
             let Some(file) = args.target.credential_file(&home) else {
                 return out::usage("--as-app with --socket needs --gate-credential-file");
@@ -272,7 +284,7 @@ pub fn call(args: CallArgs) -> ExitCode {
                 },
             }
         }
-        (None, false) => None,
+        _ => None,
     };
     let mut connection = match connect(&home, socket) {
         Ok(connection) => connection,
@@ -307,11 +319,12 @@ pub fn call(args: CallArgs) -> ExitCode {
     }
 }
 
-/// The test client's first pairing: `gate.pair` as `cli`, keeping the credential in
-/// `file` (0600): `<home>/test-gate-credential`, or `--gate-credential-file`. On a
-/// refusal, prints it and gives the exit. With `socket` (`--socket`), it pairs with the
-/// rlxd there, whose gate checks it as any other connection: through an SSH forward its
-/// peer is sshd.
+/// The test client's first pairing (gate dev mode builds only): `gate.pair` as `cli`,
+/// keeping the credential in `file` (0600): `<home>/test-gate-credential`, or
+/// `--gate-credential-file`. On a refusal, prints it and gives the exit. With `socket`
+/// (`--socket`), it pairs with the rlxd there, whose gate checks it as any other
+/// connection: through an SSH forward its peer is sshd.
+#[cfg(feature = "gate-dev-mode")]
 fn pair_test_client(
     home: &Home,
     socket: Option<&Path>,
