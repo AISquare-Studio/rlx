@@ -55,8 +55,11 @@ SPELLERS = frozenset(
 ADVICE = frozenset({"shell_advice", "detail_advice"})
 """What keeps a clause for a shell and drops it in asq (``core.program``)."""
 
-DOCTORS = frozenset({"services/diagnostics.py", "services/explainability_ops.py"})
-"""The doctors: ``doctor``'s rows, and ``explainability doctor``'s."""
+DOCTORS = frozenset(
+    {"services/diagnostics.py", "services/explainability_ops.py", "services/ci_doctor.py"}
+)
+"""The doctors: ``doctor``'s rows, ``explainability doctor``'s, and the CI test bed's (parked,
+whose ``export …`` fixes are commands since #82 taught ``COMMAND`` an ``export``)."""
 
 DOCTOR_ROWS = frozenset({"_warn", "_fail", "degrade", "DoctorCheck"})
 """Their row builders: the ``fix`` (third, or ``fix=``) is the doctor's fix, the shell's."""
@@ -188,6 +191,9 @@ ALLOWED: dict[str, str] = {
     "services/destinations.py::<module>": (
         "doctor-fix: REVOKE_RETRY, the revocation row's fix and the CLI's hint; revoke_retry() "
         "says it where asq may show it"
+    ),
+    "services/ci_doctor.py::_check_ci_descriptor": (
+        "doctor-fix: the descriptor row's fix, set before its row; asq says its ui_fix"
     ),
     "services/diagnostics.py::<module>": "doctor-fix: the global install line the fixes name",
     "services/diagnostics.py::_account_limit_checks": (

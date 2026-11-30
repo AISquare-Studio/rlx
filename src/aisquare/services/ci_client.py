@@ -45,11 +45,12 @@ import json
 import os
 import threading
 import time
+import unicodedata
 import urllib.error
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from aisquare.core import tls
@@ -111,40 +112,71 @@ def raw_endpoint() -> str:
 
 
 def endpoint() -> str:
-    """The base URL requests go to, or ``""`` when there is no usable one.
+    """The base URL requests go to, or ``""`` when there is no usable one
+    (:func:`url_problem`).
 
     ``http(s)://`` only. A scheme-less ``example.com`` used to raise out of the
     request constructor, past every reason the ladder knows — and a hook that
     raises loses its whole output, saved context included. It is now simply
     "not configured", and ``doctor`` names the missing scheme.
 
-    Nor one carrying a user or password (``https://user:secret@host``, #82):
-    urllib took ``user:secret@host`` for the host name and looked it up, so the
-    credential went to the machine's resolver in a DNS query before the request
-    failed. The test bed authenticates with its bearer token alone
-    (:func:`api_key`); there is no Basic auth to hand them to, so the URL is
-    refused, never taken apart, and ``doctor`` says why without them.
+    Nor one holding a user name or password, however spelt, nor one that cannot
+    be read (#82): urllib took ``user:secret@host`` for the host name and looked
+    it up, so the credential went to the machine's resolver in a DNS query, and
+    a URL it could not read raised an error quoting part of it. The test bed
+    authenticates with its bearer token alone (:func:`api_key`); there is no
+    Basic auth to hand them to, so the URL is refused, never taken apart, and
+    nothing says what it held.
     """
     url = raw_endpoint().rstrip("/")
-    if not url.lower().startswith(("http://", "https://")) or carries_userinfo(url):
-        return ""
-    return url
+    return "" if url_problem(url) else url
 
 
-USERINFO_REFUSED = (
-    "the URL carries a user or password, which the test bed never sends (its token is "
-    f"{KEY_ENV_VAR})"
+URL_REFUSED = (
+    "the test bed's URL can't be used: it holds a user name or password, or can't be read "
+    f"(its token is {KEY_ENV_VAR})"
 )
-"""Why a URL with a user or password is not asked: never what they are."""
+"""Why a URL :func:`url_problem` refuses is not asked: never what it holds."""
+
+CREDENTIALS = "credentials"
+UNREADABLE = "unreadable"
+NO_SCHEME = "scheme"
+
+
+def url_problem(url: str) -> str:
+    """Why ``url`` cannot be the test bed's endpoint, or ``""``: :data:`CREDENTIALS` (a user
+    name or password in it), :data:`UNREADABLE` (a URL a client would read otherwise, or not
+    at all), :data:`NO_SCHEME` (not ``http(s)://``). Never what the URL holds.
+
+    Read as a client would read it, every spelling folded first (reviewer #5246 on #82):
+    NFKC (a fullwidth commercial at, U+FF20, is an ``@`` to urllib, whose check of it raised an
+    error quoting the whole password), and percent-decoding (``user%3As3cr3t%40host``, which urllib
+    unquoted into the host it looked up). Then the authority, up to the first ``/``, ``?``
+    or ``#`` as urllib splits it, holds no ``@``; its port is a number (a ``/``, ``?`` or
+    ``#`` inside a password cut it short at ``user:s3c``, an error quoting it); and a URL
+    with a port has no ``@`` after it (a password of digits before the ``/``)."""
+    folded = unicodedata.normalize("NFKC", unquote(unicodedata.normalize("NFKC", url)))
+    after = folded.split("://", 1)[1] if "://" in folded else folded.lstrip("/")
+    cut = min((at for at in (after.find(mark) for mark in "/?#") if at >= 0), default=len(after))
+    authority, rest = after[:cut], after[cut:]
+    if "@" in authority:
+        return CREDENTIALS
+    try:
+        parts = urlsplit(url)
+        port = parts.port  # a ValueError for 'user:s3c' of 'user:s3c/ret@host'
+    except ValueError:
+        return UNREADABLE
+    if port is not None and "@" in rest:
+        return CREDENTIALS
+    if not url.lower().startswith(("http://", "https://")) or not parts.hostname:
+        return NO_SCHEME
+    return ""
 
 
 def carries_userinfo(url: str) -> bool:
-    """Whether ``url``'s authority holds a ``user[:password]@`` part. Says nothing of what it
-    is; a URL urllib cannot split counts when it has an ``@`` at all, as it is never sent."""
-    try:
-        return "@" in urlsplit(url).netloc
-    except ValueError:
-        return "@" in url
+    """Whether ``url`` is refused for what it may hold (:func:`url_problem`): a user name or
+    password, or a URL that cannot be read. Says nothing of what it is."""
+    return url_problem(url) in (CREDENTIALS, UNREADABLE)
 
 
 def api_key() -> str:
@@ -279,13 +311,15 @@ def exchange(
     hook has already waited too long, and counting it would hide exactly the
     latency being measured.
     """
-    if carries_userinfo(url):  # never to urllib, which looks the whole authority up (#82)
+    # Never to urllib, which looks the whole authority up and quotes what it cannot read
+    # (#82); a scheme it does not know it refuses by itself, asking no one.
+    if carries_userinfo(url):
         return Exchange(
             status=None,
             body="",
             elapsed_ms=0,
             reason=ClientReason.not_configured,
-            detail=USERINFO_REFUSED,
+            detail=URL_REFUSED,
         )
     # The opener is built once per process before the clock (on 3.12+ HTTPSHandler builds a
     # ~3 ms default context of its own). The verified context is the exchange thread's own,

@@ -270,7 +270,7 @@ def test_a_url_with_a_user_and_password_is_refused_and_never_looked_up(
     assert looked_up == [], "no name resolution at all, the password in it or not"
     assert ci_client.endpoint() == "", "refused, as not configured"
     assert direct.reason == "not_configured" and direct.status is None
-    assert direct.detail == ci_client.USERINFO_REFUSED
+    assert direct.detail == ci_client.URL_REFUSED
     said = [direct.detail, *(text for row in rows for text in (row.detail, row.fix, row.ui_fix))]
     assert not [text for text in said if text and ("s3cr3t" in text or "user:" in text)], said
 
@@ -284,16 +284,15 @@ def test_the_test_bed_row_says_why_the_url_is_refused_in_the_app_s_words_and_the
 
     assert row.name == "ci test bed" and row.status is CheckStatus.warn
     assert row.detail == (
-        "enabled, but http://127.0.0.1:1 has a user and password in it, which rlx never "
-        "sends — every prompt records not_configured"
-    )
+        "enabled, but the test bed's URL can't be used: it holds a user name or password, or "
+        "can't be read — every prompt records not_configured"
+    ), "never the URL, nor any part of it (round 2, reviewer #5246)"
     assert row.fix == (
-        "Drop them from the URL and give the token on its own: export "
-        "AISQUARE_CI_URL=https://… and export AISQUARE_CI_KEY=…"
+        "Give the URL alone and the token on its own: export AISQUARE_CI_URL=https://… and "
+        "export AISQUARE_CI_KEY=…"
     )
     assert row.ui_fix == (
-        "Remove the user and password from the test bed's URL, and give rlx its token as "
-        "AISQUARE_CI_KEY instead"
+        "Give the test bed's URL without a user name or password, and its token as AISQUARE_CI_KEY"
     )
 
 
@@ -356,8 +355,11 @@ def test_the_checks_still_answer_when_the_url_is_garbage(
     monkeypatch.setenv(ci_client.RUN_ENV_VAR, RUN)
     for url in ("http://localhost:99999", "http://host:notaport", "http://a..example.com"):
         monkeypatch.setenv(ci_client.URL_ENV_VAR, url)
+        # A port that is no port is a URL urllib cannot read: refused, and said so without it
+        # (#82 round 2); a host that does not answer, the endpoint row.
         assert any(
-            c.name == "ci endpoint" and c.status is CheckStatus.warn for c in ci_doctor.checks()
+            c.name in ("ci endpoint", "ci test bed") and c.status is CheckStatus.warn
+            for c in ci_doctor.checks()
         ), url
         assert any(c.name == "python" for c in diagnostics.doctor()), "the rest of doctor answers"
 

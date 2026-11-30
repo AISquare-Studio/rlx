@@ -237,13 +237,19 @@ def _refusal_scope(base: str) -> str:
 
 
 def _read_refusal(run: str, now: datetime, base: str) -> str | None:
-    """The detail of a recent refusal against ``base``, or ``None``."""
+    """The detail of a recent refusal against ``base``, or ``None``. One an earlier build
+    wrote with a URL that held a user name or password is deleted unread
+    (:func:`scrub_refusals`)."""
     try:
         raw = json.loads(_refusal_path(run).read_text(encoding="utf-8"))
         until = datetime.fromisoformat(raw["until"])
         detail = raw["detail"]
         scope = raw.get("endpoint")
     except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if isinstance(scope, str) and ci_client.carries_userinfo(scope):
+        with contextlib.suppress(OSError):
+            _refusal_path(run).unlink()
         return None
     if not isinstance(detail, str) or now >= until:
         return None
@@ -268,6 +274,25 @@ def _replace(target: Path, body: str) -> None:
         # a cache lost to a crash is a refetch — not worth two fsyncs on the path
         # the experiment measures.
         write_replacing(target, body, keep_mode=False, durable=False)
+
+
+def scrub_refusals() -> int:
+    """Delete every cached refusal whose endpoint held a user name or password, or cannot be
+    read (``ci_client.url_problem``), and say how many. A build before #82 sent such a URL,
+    and its refusal file kept the URL whole, password and all, beside a detail that may quote
+    it; a refusal no URL can be read from is not kept either. Never raises."""
+    gone = 0
+    with contextlib.suppress(OSError):
+        for path in paths.ci_cache_dir().glob("descriptor-*.refused.json"):
+            try:
+                scope = json.loads(path.read_text(encoding="utf-8")).get("endpoint")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if isinstance(scope, str) and ci_client.carries_userinfo(scope):
+                with contextlib.suppress(OSError):
+                    path.unlink()
+                    gone += 1
+    return gone
 
 
 def cached(run: str, now: datetime | None = None) -> DeliveryDescriptor | None:
