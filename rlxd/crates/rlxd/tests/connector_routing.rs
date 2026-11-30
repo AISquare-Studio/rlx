@@ -1518,6 +1518,13 @@ fn a_choice_whose_account_lacks_the_connector_refuses_and_never_falls_to_another
     // refused instead, and nothing starts on 1.
     let (home, _accounts) = routing_home(Some("connected"), Some("needs-auth"), None);
     prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    // The fix first, as the handoff quotes it (7.5).
+    let error = refusal(&home, &task(&[SLACK], None));
+    assert_eq!(
+        error["hint"],
+        "Connect claude.ai Slack on slot 2; or pin the run's account, or settings.set \
+         routing.connectors to change the choice"
+    );
     let (code, detail) = refused(&home, &task(&[SLACK], None), "connector-unavailable.json");
     assert_eq!(code, "connector_unavailable");
     assert_eq!(
@@ -1830,27 +1837,240 @@ fn a_choices_identity_names_its_account_first_whatever_its_slot_says() {
 }
 
 #[test]
-fn an_identity_both_accounts_are_connected_as_is_ambiguous() {
-    let (home, _accounts) = routing_home(
+fn accounts_connected_as_the_identity_narrow_to_those_and_the_most_headroom_takes_the_run() {
+    // (a), the manager's decision of 2026-11-30: both accounts are Gizmo's Slack, which
+    // the choice wants, so D2's own exception holds (each identity known and the same). The
+    // one with more room takes the run: slot 2, neither the choice's slot nor the lowest.
+    let (home, accounts) = routing_home(
         Some("connected"),
         Some("connected"),
         Some((Some("Gizmo"), Some("Gizmo"))),
     );
+    accounts.usage(&json!([
+        {"slot": 1, "used_percent": 80.0, "limited": false},
+        {"slot": 2, "used_percent": 10.0, "limited": false},
+    ]));
     prefer(
         &home,
         BY_SLACKS_CHOICE,
-        &json!({SLACK: {"account": 2, "identity": {"workspace": "Gizmo"}}}),
+        &json!({SLACK: {"account": 1, "identity": {"workspace": "Gizmo"}}}),
     );
-    let (code, detail) = refused(&home, &task(&[SLACK], None), "ambiguous-account.json");
-    assert_eq!(code, "ambiguous_account");
+    let since = seq(&home);
+    let id = run_id();
+    let log = logged_during(&home, || {
+        assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+        ended(&home, &id, "done");
+    });
     assert_eq!(
-        detail["candidates"],
-        json!([
-            {"account": 1, "identity": {"workspace": "Gizmo"}},
-            {"account": 2, "identity": {"workspace": "Gizmo"}},
-        ])
+        started(&home, since, &id)[0]["data"]["account"],
+        json!({"slot": 2, "by": "preference"})
     );
+    on_slot_2(&starts_of(&home, &id)[0], &accounts);
+    assert!(
+        log.contains(&format!(
+            "run {id}: a choice in the routing preferences names account 1, but the \
+             identity it names is account 2's"
+        )),
+        "{log}"
+    );
+    // Both at their limit: refused as limited, naming the choice; it moves nowhere.
+    accounts.usage(&json!([
+        {"slot": 1, "used_percent": 100.0, "limited": true, "resets_at": "2026-11-29T18:00:00Z"},
+        {"slot": 2, "used_percent": 100.0, "limited": true, "resets_at": RESETS},
+    ]));
+    let (code, detail) = refused(
+        &home,
+        &task(&[SLACK], None),
+        "connector-account-limited.json",
+    );
+    assert_eq!(code, "connector_account_limited");
+    assert_eq!(detail["account"], 2, "the soonest reset: {detail}");
     assert_eq!(detail["preference"]["key"], "routing.connectors");
+}
+
+/// `run.start`'s refusal of `params`: its whole error, after checking no run was made.
+fn refusal(home: &TestHome, params: &Value) -> Value {
+    let id = run_id();
+    let run = start(home, params, &id);
+    assert_eq!(run.code(), Some(1), "{run:?}");
+    assert!(no_run(home, &id), "a run was made: {run:?}");
+    run.json()["error"].clone()
+}
+
+#[test]
+fn an_identity_only_choice_with_no_identity_read_anywhere_waits_and_nothing_starts() {
+    // (b): Slack connected on both, neither identity read, and a choice of Acme's Slack
+    // with no slot: it waits, connector_unavailable naming the choice; it is no
+    // ambiguous_account, as there is nothing to choose between yet.
+    let (home, _accounts) = routing_home(Some("connected"), Some("connected"), None);
+    prefer(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"identity": {"workspace": "Acme"}}}),
+    );
+    let before = fixture_log(&home)["starts"].as_array().unwrap().len();
+    let error = refusal(&home, &task(&[SLACK], None));
+    assert_eq!(error["code"], "connector_unavailable", "{error}");
+    assert_valid("connector-unavailable.json", &error["detail"]);
+    assert_eq!(
+        error["detail"],
+        json!({"connector": SLACK, "accounts": [
+            {"account": 1, "status": "connected"},
+            {"account": 2, "status": "connected"},
+        ], "preference": {"key": "routing.connectors", "connector": SLACK}})
+    );
+    assert_eq!(
+        error["hint"],
+        "Connect claude.ai Slack where the chosen workspace is, or connectors.list \
+         {\"refresh\": true} reads who each account is; or pin the run's account, or \
+         settings.set routing.connectors to change the choice",
+        "{error}"
+    );
+    assert_eq!(
+        fixture_log(&home)["starts"].as_array().unwrap().len(),
+        before
+    );
+}
+
+#[test]
+fn a_chosen_slot_known_as_another_workspace_and_the_only_holder_waits() {
+    // (c): slot 2, the choice's, is Quorum's Slack and the only one connected (slot 1's
+    // needs sign-in); the choice wants Acme's. It waits on slot 2, connector_unavailable
+    // naming the choice, not an ambiguous_account of one candidate, and nothing starts.
+    let (home, _accounts) = routing_home(
+        Some("needs-auth"),
+        Some("connected"),
+        Some((None, Some("Quorum"))),
+    );
+    prefer(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"account": 2, "identity": {"workspace": "Acme"}}}),
+    );
+    let before = fixture_log(&home)["starts"].as_array().unwrap().len();
+    let error = refusal(&home, &task(&[SLACK], None));
+    assert_eq!(error["code"], "connector_unavailable", "{error}");
+    assert_valid("connector-unavailable.json", &error["detail"]);
+    assert_eq!(
+        error["detail"],
+        json!({"connector": SLACK, "accounts": [
+            {"account": 1, "status": "needs-auth"},
+            {"account": 2, "status": "connected"},
+        ], "preference": {"key": "routing.connectors", "connector": SLACK}})
+    );
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("account 2 is another workspace"),
+        "{error}"
+    );
+    assert!(
+        !message.contains("Quorum") && !message.contains("Acme"),
+        "{error}"
+    );
+    assert_eq!(
+        error["hint"],
+        "Connect claude.ai Slack on slot 2; or pin the run's account, or settings.set \
+         routing.connectors to change the choice"
+    );
+    assert_eq!(
+        fixture_log(&home)["starts"].as_array().unwrap().len(),
+        before
+    );
+}
+
+#[test]
+fn a_chosen_slot_whose_identity_is_unread_takes_the_run_whoever_else_is_read() {
+    // (d): no account known as Acme. Slot 1 is read as OtherCo; slot 2, the choice's, is
+    // unread there: the fall back to slot 2 holds, whoever else rlxd has read.
+    let (home, accounts) = routing_home(
+        Some("connected"),
+        Some("connected"),
+        Some((Some("OtherCo"), None)),
+    );
+    prefer(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"account": 2, "identity": {"workspace": "Acme"}}}),
+    );
+    let since = seq(&home);
+    let id = run_id();
+    assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+    ended(&home, &id, "done");
+    assert_eq!(
+        started(&home, since, &id)[0]["data"]["account"],
+        json!({"slot": 2, "by": "preference"})
+    );
+    on_slot_2(&starts_of(&home, &id)[0], &accounts);
+}
+
+const GMAIL: &str = "claude.ai Gmail";
+
+#[test]
+fn e7_an_identitys_account_lacking_the_runs_other_connector_waits_and_never_falls_back() {
+    // (e), rlxapp #41's E7: a Slack and Gmail run. Slot 1 is Acme's Slack (the choice's
+    // identity), connected, with no Gmail; slot 2, the choice's slot, unread, holds both.
+    // Identity first is judged on Slack alone, so Acme is slot 1's: the run waits on slot
+    // 1's Gmail, and never falls back to slot 2, which may be another company's Slack.
+    let (home, accounts) = routing_home(
+        Some("connected"),
+        Some("connected"),
+        Some((Some("Acme"), None)),
+    );
+    accounts.set(
+        2,
+        &json!([
+            {"name": SLACK, "status": "connected", "source": "claudeai",
+             "tools": [{"name": "slack_search_public", "annotations": {"readOnly": true}}]},
+            {"name": GMAIL, "status": "connected", "source": "claudeai",
+             "tools": [{"name": "gmail_search", "annotations": {"readOnly": true}}]},
+        ]),
+    );
+    // Read again with the map's scenario, then back to the runs'.
+    std::fs::write(home.root().join("scenario"), "mcp-accounts").unwrap();
+    read_map(&home);
+    std::fs::write(home.root().join("scenario"), "init-connectors").unwrap();
+    // Slot 2 could take the run: both connected there, so a fall back would start.
+    let map = home.rlxd(&["call", "connectors.list"]).data();
+    let gmail_on_2 = map["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["account"] == 2)
+        .and_then(|row| row["connectors"].as_array())
+        .and_then(|rows| rows.iter().find(|c| c["id"] == GMAIL))
+        .map_or(Value::Null, |c| c["status"].clone());
+    assert_eq!(gmail_on_2, "connected", "{map:#}");
+    assert_eq!(slack_on(&home, 2), "connected");
+    prefer(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"account": 2, "identity": {"workspace": "Acme"}}}),
+    );
+    let params = json!({"kind": "task", "prompt": "digest",
+        "mount": {"kind": "connectors", "connectors": [SLACK, GMAIL]},
+        "connectors": [SLACK, GMAIL]});
+    let before = fixture_log(&home)["starts"].as_array().unwrap().len();
+    let error = refusal(&home, &params);
+    assert_eq!(error["code"], "connector_unavailable", "{error}");
+    assert_valid("connector-unavailable.json", &error["detail"]);
+    assert_eq!(error["detail"]["connector"], GMAIL, "{error}");
+    assert_eq!(
+        error["detail"]["preference"],
+        json!({"key": "routing.connectors", "connector": SLACK})
+    );
+    assert!(
+        error["message"].as_str().unwrap().contains("account 1"),
+        "{error}"
+    );
+    assert_eq!(
+        error["hint"],
+        "Connect claude.ai Gmail on slot 1; or pin the run's account, or settings.set \
+         routing.connectors to change the choice"
+    );
+    assert_eq!(
+        fixture_log(&home)["starts"].as_array().unwrap().len(),
+        before
+    );
 }
 
 #[test]

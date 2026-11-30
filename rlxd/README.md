@@ -598,25 +598,38 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
     rule rlx.app ships (rlxapp PR #18). For each of `connectors`, the choice is the run's space's own for it, else
     the space's `account`, else `routing.connectors`'; with no connectors, the space's
     `account`, which then runs the run on that account's homes exactly as a routed run.
-    A choice with an `identity` names, first, the one account where the connector is
+    A choice with an `identity` names, first, the accounts where the connector is
     connected now and rlxd knows that identity on every field the choice names, whatever
-    its `account` says (logged as the identity matching another slot); else its
-    `account`, when rlxd knows no one else there now (a release build reads no identity).
-    Every choice that applies must name one account, taken as a pin is, and the run's
-    other connectors are that account's. A choice that doesn't hold now **refuses** the
-    run, naming it in `detail.preference` (`{key, space?, connector?}`), and is never
-    skipped, since the rules below could hand the run to another company's Slack:
-    - `connector_unavailable` when its account lacks a connector;
+    its `account` says (logged as the identity matching another slot), judged on that
+    connector alone, as rlx.app's `route()` does. Two or more narrow the run to them,
+    and the one with the most headroom takes it (each one's identity known and the same).
+    When none is, it falls back to its `account` while rlxd knows nobody there on that
+    connector (a release build reads no identity), whatever other accounts it has read.
+    Every choice that applies must name the same accounts; the ones of those that hold
+    every one of the run's connectors take it, as a pin is taken. A choice that doesn't
+    hold now **refuses** the run, naming it in `detail.preference`
+    (`{key, space?, connector?}`), and is never skipped, since the rules below could
+    hand the run to another company's Slack. It waits, and never moves:
+    - `connector_unavailable` when its account lacks a connector, including the account
+      its identity names (so a Slack and Gmail run whose Slack is Acme's, on an account
+      without Gmail, waits for that Gmail and never falls back to the choice's slot);
     - `no_such_account` and `account_unknown` (`detail: {account, preference}`) for an
       account rlx doesn't know, or one without both homes;
-    - `connector_account_limited` when its account is limited: the run is never moved
-      to another, unlike a pin it is refused;
+    - `connector_account_limited` when every account it names is limited: the run is
+      never moved to another, unlike a pin it is refused;
     - `connector_unavailable` also when no account has the choice's identity connected
-      now, but one rlxd last read as that identity holds the connector not connected;
-    - `ambiguous_account` when two choices name different accounts; when two or more
-      accounts have the choice's identity connected now; when none does and the choice's
-      `account` is someone else there by what rlxd reads now; or when it names no
-      `account` and rlxd knows no account as that identity.
+      now: one rlxd last read as that identity holds the connector not connected (on it);
+      the choice's `account` is known as another workspace there (on it); or it names
+      no `account`. With two or more accounts connected and known as workspaces, none
+      of them the choice's, it is `ambiguous_account` instead, for the person to choose
+      again;
+    - `ambiguous_account` when two choices name no account in common.
+
+    The hint of a preference's `connector_unavailable` names the fix first: "Connect
+    <connector> on slot N; or pin the run's account, or settings.set <key> to change the
+    choice", or, with no account to name (an identity-only choice), "Connect <connector>
+    where the chosen workspace is, or connectors.list {"refresh": true} reads who each
+    account is; or pin the run's account, or settings.set <key> to change the choice".
 
     rlxd's log names the run, its slot and the preference's key and settings version,
     never its value.
