@@ -100,7 +100,11 @@ def test_missing_sdk_is_unavailable_with_reason_but_keeps_fleet_facts() -> None:
         agent=_agent(), session=_session(), turns=[_turn(1, 7, 3)], verdict=NO_SDK, policy=None
     )
     assert card["available"] is False
-    assert card["reason"] == "explainability SDK not installed (pip install x)"
+    # The card is a phone's: where the extra goes, never the install line (#84).
+    assert (
+        card["reason"]
+        == "explainability SDK not installed (the machine needs rlx's explainability extra)"
+    )
     assert card["model"] == "claude-fable-5-1"
     assert card["tokens_in"] == 7 and card["tokens_out"] == 3
     assert "policy" not in card
