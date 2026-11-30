@@ -30,6 +30,7 @@ for byte what it was.
 from __future__ import annotations
 
 import ast
+import asyncio
 import functools
 import os
 import re
@@ -39,12 +40,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from textual.app import App, ComposeResult
 from textual.pilot import Pilot
-from textual.widgets import Input
+from textual.widgets import Button, Collapsible, Input, Static
 
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.cli.ui.views import doctor as doctor_view
-from aisquare.cli.ui.views.doctor import render_checks, ui_way
+from aisquare.cli.ui.views.doctor import ask_text, render_checks, ui_way
 from aisquare.core import harness
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import get_adapter, register, unregister
@@ -71,6 +73,7 @@ from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
 )
 from tests.test_shell_advice import ALLOWED as SPELT_ALLOWED
 from tests.test_ui_spawn import BIND_WORDS, Host, drive, note, settle
+from tests.ui_workers import pause_until
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "aisquare"
 UI = SRC / "cli" / "ui"
@@ -1567,3 +1570,68 @@ def test_the_captured_projects_row_names_no_listing_in_the_app(
     why = " (a hooked session ran there; nothing added it on purpose)"
     assert shell.detail.startswith(f"{said} and `project list`{why} — see them: "), shell.detail
     assert app.detail == f"{said}{why}", app.detail
+
+
+# --- round 3 (tester #5136): the whole Doctor page in the app ---------------------------------
+
+
+class _DoctorHost(App[None]):
+    def __init__(self, view: doctor_view.DoctorView) -> None:
+        super().__init__()
+        self.view = view
+
+    def compose(self) -> ComposeResult:
+        yield self.view
+
+
+def _page_said(view: doctor_view.DoctorView) -> list[str]:
+    """Every line the Doctor page shows: each title, detail and fix way (its report and its
+    fold), each button's label, each tooltip, the fold's title."""
+    said: list[str] = []
+    for widget in view.query("*"):
+        if isinstance(widget, Button):
+            said.append(str(widget.label))
+        elif isinstance(widget, Static):
+            said.append(str(widget.render()))
+        if isinstance(widget, Collapsible):
+            said.append(str(widget.title))
+        if widget.tooltip is not None:
+            said.append(str(widget.tooltip))
+    return [line for text in said for line in text.splitlines() if line.strip()]
+
+
+@pytest.mark.parametrize("manager", [None, "api's manager"], ids=["no-manager", "a-manager"])
+def test_the_whole_doctor_page_in_the_app_names_no_command(
+    tmp_path: Path,
+    manager: str | None,
+    in_the_app_s_doctor: Callable[[bool], None],
+) -> None:
+    """Tester #5136 on #79's round 2: the app's Doctor named a command in one row title,
+    ``asq instances`` (asq is a console script). This home's whole report on the machine
+    Doctor page, every title, detail, fix, button and tooltip, passes ``names_a_command``;
+    the row's key, the CLI's doctor and ``--json`` keep the name."""
+    in_the_app_s_doctor(True)
+    rows = diagnostics.doctor()
+    assert "asq instances" in {row.name for row in rows}, "the premise: the row is there"
+
+    async def drive() -> list[str]:
+        view = doctor_view.DoctorView(
+            cwd=tmp_path,
+            machine=True,
+            refresh=lambda cwd: rows,
+            update_refusal=lambda: None,
+            manager=lambda cwd: manager,
+        )
+        host = _DoctorHost(view)
+        async with host.run_test(size=(140, 60)) as pilot:
+            view.show(rows)
+            update = view.query_one("#doctor-update", Button)
+            await pause_until(pilot, lambda: not update.disabled, what="Update offered")
+            return _page_said(view)
+
+    said = asyncio.run(drive())
+    assert [line for line in said if doctor_view.names_a_command(line)] == []
+    assert "rlx windows open: no rlx is running on this home" in " ".join(said), said
+    assert doctor_view.shown_name("asq instances") == "rlx windows open"
+    row = next(row for row in rows if row.name == "asq instances")
+    assert ask_text(row).startswith("rlx's doctor: its asq instances check"), "the key, unchanged"

@@ -210,7 +210,10 @@ ALLOWED: dict[str, str] = {
     ),
     "services/diagnostics.py::_check_dead_managers": "doctor-fix: the restarts its row's fix names",
     "services/diagnostics.py::_check_fleet": "doctor-fix: the fleet row's fix",
-    "services/diagnostics.py::_check_instances": "data: 'asq instances' is the row's name",
+    "services/diagnostics.py::_check_instances": (
+        "data: 'asq instances' is the row's key; the app shows it as 'rlx windows open' "
+        "(views.doctor.shown_name)"
+    ),
     "services/diagnostics.py::_check_other_agents": "doctor-fix: the coding-agent rows' fixes",
     "services/diagnostics.py::_check_remote_control": "doctor-fix: the Remote Control row's fix",
     "services/diagnostics.py::_check_role_bindings.unset": "doctor-fix: returns the fix line",
