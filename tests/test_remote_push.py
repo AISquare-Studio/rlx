@@ -64,7 +64,7 @@ from aisquare.services.remote_push import (
     EXPIRY_TITLE,
     FAREWELL_TITLE,
     LOCKOUT_TITLE,
-    PUSH_INSTALL_HINT,
+    PUSH_MISSING,
     TEST_TITLE,
     PushSubscriptionRecord,
     RemotePushSender,
@@ -2215,7 +2215,7 @@ def test_without_cryptography_push_says_how_to_get_it_and_nothing_else_breaks(
     monkeypatch.setitem(sys.modules, "cryptography", None)
     assert client.get(f"{base(runtime)}/api/push").json() == {
         "supported": False,
-        "reason": PUSH_INSTALL_HINT,
+        "reason": PUSH_MISSING,
         "vapid_public_key": None,
         "subscribed": False,
     }

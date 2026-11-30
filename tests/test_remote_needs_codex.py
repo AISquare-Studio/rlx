@@ -16,6 +16,7 @@ budget read as a walk cut short, a tool pending for good.
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import threading
@@ -720,9 +721,14 @@ def test_a_codex_questions_digit_waits_until_its_view_is_drawn(
     assert drawn.status_code == 200, drawn.text
     assert tmux.typed == [("keys", "%1", "2")]
     # The scan each answer starts on a timer ends within the test: one left running scanned
-    # once the test's home was gone, and wrote a store in the run's own.
+    # once the test's home was gone, and wrote a store in the run's own. The timer runs it as
+    # a phone's lane (prog.phone_lane), which unwraps to it: matched as it was, the wrapper
+    # matched no timer, and the scan outlived the test (#696's CI, py3.11, shard 2/4).
     watcher = remote_needs._needs_watcher(app.kit)
     watcher.stop_watching()
     for timer in threading.enumerate():
-        if isinstance(timer, threading.Timer) and timer.function == watcher._needs_rescan:
+        if (
+            isinstance(timer, threading.Timer)
+            and inspect.unwrap(timer.function) == watcher._needs_rescan
+        ):
             timer.join(5.0)
