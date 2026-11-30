@@ -598,11 +598,6 @@ def _row(
     return agent
 
 
-def _listing(project: ProjectInfo) -> str:
-    """``fleet ls`` for ``project``, as a refusal names it (review of #259, round 21)."""
-    return f"rlx fleet ls --project {project.codename or project.id}"
-
-
 def _replaced(project: ProjectInfo) -> None:
     """What a manager's ``fleet restart coder-1`` leaves: agt_one ended, agt_new holding it."""
     _row(project, "agt_one", ended=True)
@@ -1899,7 +1894,8 @@ def test_a_pinned_action_in_a_hand_overs_gap_is_stale_not_a_gone_agent(
     ``no_such_agent``, which the page reads as "That agent is gone." and leaves the
     agent's screen for the fleet, where coder-1 came back a moment later. Pinned keys
     answer that gap ``stale``, and so does every pinned action now. A tell that named no
-    agent is still 404: it asked for whoever holds the label."""
+    agent is still 404: it asked for whoever holds the label. In the fleet's sentence without
+    its ``fleet ls``: a phone names no command, whichever process serves it (R13; #77)."""
     _row(project, ended=True)
     needs.window_gone = True  # and its window went with it
     pane.gone = True  # as tmux says too: no pane runs under its id (`fleet._pane_alive`)
@@ -1908,7 +1904,7 @@ def test_a_pinned_action_in_a_hand_overs_gap_is_stale_not_a_gone_agent(
     assert response.status_code == 409, response.text
     assert response.json() == {
         "error": "stale",
-        "message": f"no live agent 'coder-1' in api — `{_listing(project)}` shows who is running",
+        "message": "no live agent 'coder-1' in api",
         "current": {"agent_id": None},
     }
     assert pane.sent == []
@@ -1928,7 +1924,8 @@ def test_a_pinned_action_whose_label_was_handed_on_during_the_fleet_call_is_stal
     """The replacement was recorded just after the lock's check, and the fleet's own pin
     refused it: the same state as a replacement seen at the check, which is ``stale``
     naming it, and so is this now, with the fleet's sentence. It was 404, and the page
-    said the agent was gone over the server's "is another agent now"."""
+    said the agent was gone over the server's "is another agent now". Without its ``fleet
+    ls``: a phone names no command, whichever process serves it (R13; #77)."""
     _row(project)
 
     def handed_on(*args: object, **kwargs: object) -> object:
@@ -1945,7 +1942,7 @@ def test_a_pinned_action_whose_label_was_handed_on_during_the_fleet_call_is_stal
     assert response.json() == {
         "error": "stale",
         "message": "'coder-1' is another agent now (agt_new) — agt_one ended and was "
-        f"replaced since; nothing was done to either (`{_listing(project)}` shows who is running)",
+        "replaced since; nothing was done to either",
         "current": {"agent_id": "agt_new"},
     }
     assert pane.sent == []

@@ -3325,9 +3325,17 @@ def test_the_preset_row_says_preset_as_its_label_tooltip_and_picker_do(
     assert re.search(r"\bbind\b", said) is None, said
 
 
-PRESET_SURFACES = ("spawn.py", "attach.py", "views/app_settings.py")
-"""The Spawn dialog, the target picker with its New preset form, and App settings, under
-``cli/ui``: where a role binding is shown, and is a *preset* (Q15)."""
+PRESET_SURFACES = (
+    "spawn.py",
+    "attach.py",
+    "views/app_settings.py",
+    "views/doctor.py",
+    "views/accounts.py",
+)
+"""The Spawn dialog, the target picker with its New preset form, App settings, the Doctor and
+Settings > Accounts, under ``cli/ui``: where a role binding is shown, and is a *preset* (Q15;
+the last two, tester #4949 on #26). The Doctor's row names and the Accounts page's Remove notes
+are composed in services, and read where the app shows them below."""
 
 BIND_WORDS = re.compile(r"\b(?:un|re)?(?:bind|binds|bound|binding|bindings)\b", re.IGNORECASE)
 """The old word, in any of its forms: what a person reads as rlx's own word for a preset."""
@@ -3386,6 +3394,74 @@ def test_the_bind_sweep_reads_what_a_person_sees_and_skips_ids_css_and_compared_
     )
     caught = sorted(line for line, text in _shown_literals(source) if BIND_WORDS.search(text))
     assert caught == [1, 2, 3, 4], "each shown one; never an id, CSS or a compared value"
+
+
+# --- the Doctor's rows and the Accounts page's Remove notice, as the app shows them (#77) -----
+
+
+def test_the_doctor_names_a_presets_rows_preset_in_the_app(fake_home: Path, tmp_path: Path) -> None:
+    """Tester #4949 on #26: asq's Doctor shows each row by its name, and two still said
+    binding: ``role bindings`` (a preset that points an agent's home at a directory without
+    rlx's hooks) and ``claude-account-bindings`` (a preset naming an account this machine
+    lacks). The app says presets. The CLI's ``doctor``, its ``--json`` and what a manager is
+    handed keep the names, which are the rows' keys (its buttons, ``KNOWN_FIXES``)."""
+    from aisquare.cli.ui.views.doctor import ask_text, render_checks, shown_name
+    from aisquare.services import diagnostics
+
+    _two_signed_in()
+    bare = tmp_path / "claude-bare"
+    bare.mkdir()
+    settings_service.bind_role("coder", account="9", env={"CLAUDE_CONFIG_DIR": str(bare)})
+    with store_session():  # the accounts' rows read the registry only once the store exists
+        pass
+    rows = [*diagnostics._claude_accounts_checks(), *diagnostics._check_role_bindings()]
+    assert {"role bindings", "claude-account-bindings"} <= {row.name for row in rows}, rows
+    shown = render_checks(rows).plain
+    assert not BIND_WORDS.search(shown), shown
+    assert "⚠ presets: coder: CLAUDE_CONFIG_DIR" in shown, shown
+    assert "⚠ claude-account-presets: these name an account" in shown, shown
+    assert shown_name("codex-account-bindings") == "codex-account-presets"
+    assert shown_name("claude-account-default") == "claude-account-default", "the rest as named"
+    preset = next(row for row in rows if row.name == "role bindings")
+    assert ask_text(preset).startswith("rlx's doctor: its role bindings check warns: ")
+
+
+def test_the_accounts_remove_notice_says_preset_in_the_app(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tester #4949 on #26: Settings > Accounts' Remove says what became of a preset that named
+    the slot it removed, and said "role coder was bound to slot 2; … or re-bound" and "the
+    account binding is cleared". Where the app shows them (its worker, the app up) they say
+    preset; a shell's are byte for byte what they were (tests/test_account_defaults.py)."""
+    from aisquare.core import program
+    from tests.test_claude_accounts import _sign_in
+
+    signed = accounts_core.create_account()
+    _sign_in(signed, "two@example.com")
+    blank = accounts_core.create_account()
+    settings_service.bind_role("coder", account=str(signed.slot))
+    settings_service.bind_role("tester", account=str(blank.slot))
+    notes: list[str] = []
+    program.enter_app()
+    try:
+        accounts_service.remove(signed, notes=notes)
+        accounts_service.remove(blank, notes=notes)
+
+        def unreadable() -> dict[str, str]:
+            raise ValueError("bad toml")
+
+        monkeypatch.setattr(settings_service, "role_account_bindings", unreadable)
+        accounts_service.remove(accounts_core.create_account(), notes=notes)
+    finally:
+        program.leave_app()
+    assert notes == [
+        f"coder's preset named slot {signed.slot}; it now names two@example.com — refused at "
+        "launch until that account is signed in again, or the preset names another",
+        f"tester's preset named slot {blank.slot}, which had no login — the preset's account "
+        "is cleared",
+        "presets not checked (ValueError: bad toml)",
+    ]
+    assert not [note for note in notes if BIND_WORDS.search(note)], notes
 
 
 # --- what the account ladder says, which the app shows (#75) -----------------------------------

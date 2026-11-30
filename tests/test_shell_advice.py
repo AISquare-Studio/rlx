@@ -331,9 +331,6 @@ ALLOWED: dict[str, str] = {
     "services/project.py::fleet_command": "data: returns the command line",
     "services/project.py::forget_command": "data: returns the command line",
     "services/project.py::onboard_command": "data: returns the command line",
-    "services/remote_push.py::<module>": (
-        "data: a phone notification's text, 'from rlx remote' names where it was asked"
-    ),
     "services/remote_server.py::_remote_serve_off": (
         "cli: the auto-off's failure, said by `remote serve` at its shell"
     ),

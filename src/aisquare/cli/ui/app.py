@@ -195,7 +195,13 @@ from aisquare.cli.ui.views.agent import (
     start_restart,
 )
 from aisquare.cli.ui.views.app_settings import AppSettingsView, UiSettingsChanged
-from aisquare.cli.ui.views.doctor import ASK_WORKER, DoctorRefreshed, DoctorView, ask_text
+from aisquare.cli.ui.views.doctor import (
+    ASK_WORKER,
+    DoctorRefreshed,
+    DoctorView,
+    ask_text,
+    shown_name,
+)
 from aisquare.cli.ui.views.fleet_bulk import (
     BULK_WORKER,
     BulkAsked,
@@ -5225,7 +5231,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             )
             return
         project, manager = found
-        check, text = event.check.name, ask_text(event.check)
+        check, text = shown_name(event.check.name), ask_text(event.check)
 
         def ask() -> None:
             try:

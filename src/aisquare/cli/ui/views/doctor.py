@@ -158,6 +158,19 @@ def ui_way(
     return NO_MANAGER_WAY
 
 
+def shown_name(name: str) -> str:
+    """A row's name as asq shows it: a preset's rows say *preset*, as the Spawn dialog and App
+    settings do (Q15, #71): ``role bindings`` is *presets*, and ``claude-account-bindings``
+    (and Codex's) is ``claude-account-presets`` (tester #4949). Every other row is named as
+    the CLI's ``doctor`` names it, and the name stays the row's key everywhere: a fix's
+    button, the CLI's report, ``doctor --json``, and what a manager is handed (:func:`ask_text`),
+    which it reads beside its own ``doctor``."""
+    if name == "role bindings":
+        return "presets"
+    stem, dash, last = name.rpartition("-")
+    return f"{stem}-presets" if dash and last == "bindings" else name
+
+
 def render_checks(
     checks: list[DoctorCheck],
     buttons: Mapping[str, str] | None = None,
@@ -168,7 +181,7 @@ def render_checks(
     rlx itself has for it (:func:`ui_way`), never the shell's command."""
     text = Text()
     for check in checks:
-        name = check.name + stage_mark_of(check.name)  # a beta agent's row, as the CLI's
+        name = shown_name(check.name) + stage_mark_of(check.name)  # a beta agent's, as the CLI's
         text.append(f"{_SYMBOL[check.status]} {name}: ", style=_STYLE[check.status])
         text.append(f"{check.detail}\n")
         way = ui_way(check, buttons or {}, manager=manager)
@@ -494,11 +507,12 @@ class DoctorView(VerticalScroll):
             button = Button(
                 Text(fix.title), variant="default" if fix.quiet else "warning", id=button_id
             )
-            tooltip = Text(f"Fixes the {fix.check} check.")
+            check_name = shown_name(fix.check)
+            tooltip = Text(f"Fixes the {check_name} check.")
             if fix.quiet:
                 tooltip = Text("Optional: opens it in a pane of its own here.")
             elif fix.pane:
-                tooltip = Text(f"Fixes the {fix.check} check, in a pane of its own here.")
+                tooltip = Text(f"Fixes the {check_name} check, in a pane of its own here.")
             if slot is not None:
                 tooltip = Text(f"Opens the Accounts page to sign in to account {slot}.")
             if fix.scope == "project" and self.cwd is None:
@@ -522,8 +536,9 @@ class DoctorView(VerticalScroll):
                 continue
             button_id = f"ask-{index}"
             asks[button_id] = check
-            button = Button(Text(f"Ask the manager: {check.name}"), id=button_id)
-            button.tooltip = Text(f"Hands the {check.name} check's fix to {manager}.")
+            shown = shown_name(check.name)
+            button = Button(Text(f"Ask the manager: {shown}"), id=button_id)
+            button.tooltip = Text(f"Hands the {shown} check's fix to {manager}.")
             buttons.append(button)
         self.asks = asks
         if buttons:

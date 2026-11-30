@@ -3077,7 +3077,8 @@ def test_a_board_write_where_nothing_was_added_is_refused_not_added(
     nobody added takes no write, and ``asq note`` says so with the command that adds it.
     The phone's note resolves the server's current project when it names none, and that
     refusal (``NotAdded``) reached it as a 500 ``internal_error``. It is 409 ``not_added``,
-    in ``asq``'s words, and nothing is written."""
+    in ``asq``'s words, and nothing is written. Without the command: a phone is a person's
+    page, whichever process serves it (R13; tester #4949, tests/test_remote_phone_words.py)."""
     work = _repo(home / "code" / "unadded")
     monkeypatch.chdir(work)
     client = _project_writes(runtime, tmp_path)
@@ -3086,7 +3087,7 @@ def test_a_board_write_where_nothing_was_added_is_refused_not_added(
 
     assert (refused.status_code, refused.json()["error"]) == (409, "not_added"), refused.text
     said = refused.json()["message"]
-    assert "is not one of your projects — add it first: rlx project onboard" in said
+    assert said.endswith("is not one of your projects — add it first"), said
     assert project_service.list_projects(all=True) == []
 
 

@@ -86,8 +86,8 @@ def served_elsewhere_link() -> str:
 WRITES_ON = "writes reach the fleet"
 WRITES_OFF = "writes are off: phones can watch the fleet, not act on it"
 """Beside *Allow write actions* while it is off. Not the server's refusal
-(``read_only_reason``), which tells a phone to switch it "in the R panel": said in the R
-panel, beside the switch it names (0.10.1's final review)."""
+(``read_only_reason``), which tells a phone where in rlx to turn it on ("rlx's Settings >
+Remote control", this page): said here, beside the switch it names (0.10.1's final review)."""
 LOCKOUT = "new unlocks paused; if the link leaked, New link replaces it and the password"
 LOCKOUT_OFF = "new unlocks paused; if the link leaked, turn Remote on, then New link"
 """The lockout's advice while Remote is off here: New link is greyed until Remote is on, so
