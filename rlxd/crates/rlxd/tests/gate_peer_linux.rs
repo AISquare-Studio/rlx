@@ -91,11 +91,28 @@ fn call(connection: &mut Connection, method: &str, params: Value) -> Value {
     serde_json::from_str(&reply.line).unwrap()
 }
 
+/// `reply`, `gate.pair`'s on `connection`, or, when it waits for a confirm (an
+/// unsigned_user app's first pairing, #57 part 3), what `gate.pair_wait` there gives once
+/// the user on the host confirms it, on a connection of its own, with its code.
+fn confirmed(root: &Path, connection: &mut Connection, reply: Value) -> Value {
+    if reply["data"]["status"] != "pending" {
+        return reply;
+    }
+    let (mut host, hello) = connect(root, Role::Cli, None);
+    assert_eq!(hello["ok"], true, "{hello}");
+    let answer = json!({"request_id": reply["data"]["request_id"], "approve": true,
+        "code": reply["data"]["code"]});
+    let answered = call(&mut host, "gate.pair_answer", answer);
+    assert_eq!(answered["ok"], true, "{answered}");
+    call(connection, "gate.pair_wait", json!({}))
+}
+
 /// Pairs this process (the expected binary): its credential.
 fn pair(root: &Path) -> String {
     let (mut connection, hello) = connect(root, Role::Cli, None);
     assert_eq!(hello["ok"], true, "{hello}");
     let reply = call(&mut connection, "gate.pair", json!({}));
+    let reply = confirmed(root, &mut connection, reply);
     assert_eq!(reply["ok"], true, "{reply}");
     reply["data"]["gate_credential"]
         .as_str()
@@ -189,7 +206,7 @@ fn without_a_packaged_install_the_uid_and_the_binarys_name_are_checked() {
     home.start();
     let run = home.rlxd(&["call", "gate.pair"]);
     assert_eq!(run.error_code(), "not_gate", "rlxd's own client: {run:?}");
-    let run = home.run_of(&app, &["call", "gate.pair"]);
+    let run = home.pair_confirmed(&app, &["call", "gate.pair"]);
     assert_eq!(run.code(), Some(0), "{run:?}");
     assert_eq!(run.data()["trust"], "unsigned_user", "{run:?}");
     let credential = run.data()["gate_credential"].as_str().unwrap().to_owned();
@@ -203,6 +220,17 @@ fn without_a_packaged_install_the_uid_and_the_binarys_name_are_checked() {
     ];
     assert_eq!(home.run_of(&app, &app_hello).code(), Some(0));
     assert_eq!(home.rlxd(&app_hello).error_code(), "not_gate");
+    // #57 part 3: the pin is the SHA-256 of the binary it runs; a byte more is another
+    // app, refused at its hello until it pairs again.
+    assert_eq!(run.data()["pin"]["kind"], "sha256", "{run:?}");
+    common::append_a_byte(&app);
+    let changed = home.run_of(&app, &app_hello);
+    assert_eq!(changed.error_code(), "not_gate", "{changed:?}");
+    assert_eq!(
+        changed.json()["error"]["detail"]["reason"],
+        "app_changed",
+        "{changed:?}"
+    );
     assert!(
         home.log().contains("Linux's weaker guarantee"),
         "{}",

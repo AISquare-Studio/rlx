@@ -41,6 +41,9 @@ rlxd here [--json] [--start] [--show-token] [--protocols VERSIONS]
                         # what is installed and running here: rlx.app's probe over SSH
 rlxd gate devices       # the devices paired as the app gate: route, created, last seen
 rlxd gate pair [--request-id ID [--deny | --force]]  # list or answer pairings: only while none is paired
+rlxd gate requests      # the pairing requests this host may answer
+rlxd gate approve <id> [--force]  # confirm one; an unsigned app's at a terminal, with its code
+rlxd gate deny <id>     # deny one
 rlxd gate unpair [<device> | --all]      # unpair one device, or every device (the reset)
 ```
 
@@ -156,13 +159,28 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
       `unsigned_protected` for an install only root or the administrators can write
       (the MSI, the .deb and .rpm), so a process of the user can't replace the binary;
       `unsigned_user` for one the user can write (the NSIS install, `/Applications/rlx.app`,
-      the AppImage), whose guarantee is **the user id plus the credential, at the app's
-      path: a process of the same user that replaces the app's binary is not kept out**;
+      the AppImage), whose guarantee is **the user id, the credential and the
+      executable's pin, at the app's path** (below), labelled "unsigned (weaker)";
       `signed`; and `dev`, in gate dev mode only. A protected install that fails its
       check is refused, never taken as a user install. `gate.paired`, the audit,
       `gate.pair`'s reply and `gate devices` carry the pairing's; `status`'s
       `gate_holder_trust` the weakest of the app connections holding the gate now,
       checked afresh at each hello. Signing is the real fix.
+    - **The `unsigned_user` pin** (#57 part 3). A pairing at a user-writable install pins
+      the hash of the code the app runs, read through the peer's pin: macOS's kernel
+      cdhash, the SHA-256 of the image file on Windows, of `/proc/<pid>/exe` on Linux. It
+      is kept whole in gate.json alone; replies, events, the audit and the log carry
+      `pin {kind, short}`, 12 hex digits. Every later hello must run that code, else
+      `not_gate` with `detail.reason: "app_changed"`, and the app pairs again: a first
+      pairing and every re-pairing wait for a confirm from outside the app, on another
+      paired device or with `rlxd gate approve <id>` at a terminal, typing the code the
+      app shows (8 characters, single use, three tries, never logged). `gate.pair` then
+      replies `status: "pending"`, and `gate.pair_wait` on the same connection collects
+      the credential; `rlxd call gate.pair` does both, saying the code on stderr. A
+      same-user process that makes the request itself can type its own code through a
+      pty: the paired-device confirm is the stronger path, and signing the real fix. A
+      device paired before pins pairs again once; a build with a signer set refuses
+      unsigned peers outright (`signature_required`), with no pin.
     - **Linux kernels.** 6.5 and later pin the peer with `SO_PEERPIDFD`; 5.3 to 6.4 with
       `pidfd_open` at accept, a weaker pin, logged at start. **Below 5.3 local pairing is
       refused**: "local pairing needs Linux 5.3 or later; connect over SSH instead". The

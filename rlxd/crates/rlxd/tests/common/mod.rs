@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::ffi::{OsStr, OsString};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -233,6 +233,68 @@ impl TestHome {
     }
 
     /// `program args…` in this home, run to its end.
+    /// `program args…` (a `call gate.pair`) in this home, as rlx's app pairs: when rlxd
+    /// leaves the pairing pending (#57 part 3), the user on the host confirms it with the
+    /// code the app shows (the pending line on its stderr), over the socket as `rlxd gate
+    /// approve` does. Its run, once paired or refused. A pairing rlxd needs no confirm for
+    /// runs as [`TestHome::run_of`] would.
+    #[allow(dead_code)]
+    pub fn pair_confirmed(&self, program: &Path, args: &[&str]) -> Run {
+        let pairing = self.start_pairing(program, args);
+        if let Some((request_id, code)) = &pairing.pending {
+            let answer =
+                serde_json::json!({"request_id": request_id, "approve": true, "code": code});
+            let confirmed = self.rlxd(&["call", "gate.pair_answer", &answer.to_string()]);
+            assert_eq!(
+                confirmed.code(),
+                Some(0),
+                "the host's confirm: {confirmed:?}"
+            );
+        }
+        pairing.finish()
+    }
+
+    /// `program args…` (a `call gate.pair`) started in this home: once it says its pairing
+    /// is pending (#57 part 3), with that request's id and code, or once it ends.
+    #[allow(dead_code)]
+    pub fn start_pairing(&self, program: &Path, args: &[&str]) -> Pairing {
+        let mut command = self.command_of(program, args);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = launch(&mut command).expect("the app starts");
+        let stdout = read_all(child.stdout.take().unwrap());
+        let pipe = child.stderr.take().unwrap();
+        let (said, lines) = mpsc::channel::<String>();
+        thread::spawn(move || {
+            for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+                if said.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut stderr = String::new();
+        let mut pending = None;
+        let deadline = Instant::now() + COMMAND_LIMIT;
+        while let Ok(line) = lines.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+        {
+            stderr.push_str(&line);
+            stderr.push('\n');
+            pending = pending_of(&line);
+            if pending.is_some() {
+                break;
+            }
+        }
+        Pairing {
+            child,
+            stdout,
+            lines,
+            stderr,
+            pending,
+        }
+    }
+
     pub fn run_of(&self, program: &Path, args: &[&str]) -> Run {
         let mut command = self.command_of(program, args);
         command.stdin(Stdio::null());
@@ -578,6 +640,58 @@ fn run_or_say(mut command: Command, stdin: Option<&str>) -> Result<Run, String> 
             .map_err(|e| format!("cannot write to {command:?}'s stdin: {e}"))?;
     }
     end(child)
+}
+
+/// Appends one byte to the file at `path`: the same program to the OS that runs it, and
+/// another to a hash of its file, as an unsigned_user pin is on Windows and Linux (#57
+/// part 3).
+#[allow(dead_code)]
+pub fn append_a_byte(path: &Path) {
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(b"\0").unwrap();
+}
+
+/// A `call gate.pair` started in a home ([`TestHome::start_pairing`]).
+#[allow(dead_code)]
+pub struct Pairing {
+    child: Child,
+    stdout: mpsc::Receiver<String>,
+    lines: mpsc::Receiver<String>,
+    stderr: String,
+    /// The pending request's id and code, when it said them.
+    pub pending: Option<(String, String)>,
+}
+
+#[allow(dead_code)]
+impl Pairing {
+    /// Its run, once it ends.
+    pub fn finish(mut self) -> Run {
+        let status =
+            wait(&mut self.child, COMMAND_LIMIT).unwrap_or_else(|failure| panic!("{failure}"));
+        while let Ok(line) = self.lines.recv_timeout(OUTPUT_LIMIT) {
+            self.stderr.push_str(&line);
+            self.stderr.push('\n');
+        }
+        let stdout = self
+            .stdout
+            .recv_timeout(OUTPUT_LIMIT)
+            .expect("the app's stdout closes once it ends");
+        Run {
+            status,
+            stdout,
+            stderr: self.stderr,
+        }
+    }
+}
+
+/// A pending pairing's request id and code, from the line `rlxd call gate.pair` says them
+/// in on its stderr (#57 part 3).
+#[allow(dead_code)]
+pub fn pending_of(line: &str) -> Option<(String, String)> {
+    let rest = line.strip_prefix("gate.pair: pending request ")?;
+    let (request_id, rest) = rest.split_once(", code ")?;
+    let (code, _) = rest.split_once(':')?;
+    Some((request_id.to_owned(), code.to_owned()))
 }
 
 /// Waits for `child`, started with its stdout and stderr piped, to end, failing the test if

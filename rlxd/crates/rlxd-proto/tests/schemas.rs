@@ -403,8 +403,8 @@ fn gate_pairs_reply_is_the_type_rlxd_prints() {
     let printed = serde_json::to_value(&paired).unwrap();
     assert_eq!(
         printed,
-        json!({"gate_credential": "0f".repeat(32), "device": "my Mac", "route": "local",
-               "trust": "unsigned_user"})
+        json!({"status": "paired", "gate_credential": "0f".repeat(32), "device": "my Mac",
+               "route": "local", "trust": "unsigned_user"})
     );
     assert_eq!(
         agrees::<GatePairData>("gate-pair-reply.json", &printed),
@@ -417,6 +417,56 @@ fn gate_pairs_reply_is_the_type_rlxd_prints() {
         "gate-pair-reply.json",
         with(&printed, "route", json!("remote")),
     );
+    // A pinned pairing's reply carries the pin's short form (#57 part 3).
+    let pinned = with(
+        &printed,
+        "pin",
+        json!({"kind": "cdhash", "short": "3f9a0c1d2e4b"}),
+    );
+    assert_eq!(
+        agrees::<GatePairData>("gate-pair-reply.json", &pinned),
+        pinned
+    );
+    for short in ["3f9a0c1d2e4", "3F9A0C1D2E4B", "3f9a0c1d2e4b5"] {
+        both_refuse::<GatePairData>(
+            "gate-pair-reply.json",
+            with(&pinned, "pin", json!({"kind": "cdhash", "short": short})),
+        );
+    }
+    // The pending reply, which gate.pair_wait collects.
+    let pending = json!({"status": "pending", "request_id": "3f9a0c1d2e4b5a69",
+        "code": "7KQ2-M9XA", "expires_at": "2026-11-30T12:02:00.000Z", "device": "my Mac",
+        "trust": "unsigned_user", "pin": {"kind": "sha256", "short": "a01b2c3d4e5f"},
+        "re_pair": false, "confirm": ["host"]});
+    assert_eq!(
+        agrees::<rlxd_proto::GatePairReply>("gate-pair-reply.json", &pending),
+        pending
+    );
+    for (field, wrong) in [
+        ("code", json!("7kq2-m9xa")),
+        ("code", json!("7KQ2M9XA")),
+        ("code", json!("7KQ2-M9XI")),
+        ("request_id", json!("3f9a")),
+        ("confirm", json!([])),
+        ("confirm", json!(["phone"])),
+    ] {
+        let value = with(&pending, field, wrong);
+        assert!(
+            validator("gate-pair-reply.json").validate(&value).is_err(),
+            "{value}"
+        );
+    }
+    // Neither shape passes for the other: a pending status on a paired reply, or the
+    // reverse.
+    for value in [
+        with(&printed, "status", json!("pending")),
+        with(&pending, "status", json!("paired")),
+    ] {
+        assert!(
+            validator("gate-pair-reply.json").validate(&value).is_err(),
+            "{value}"
+        );
+    }
     assert_eq!(GateRoute::Ssh.name(), "ssh");
 }
 
@@ -3170,7 +3220,10 @@ fn the_gate_topics_events_and_audit_agree_with_their_types() {
     };
     assert!(topics::ALL.contains(&topics::GATE));
     assert_eq!(methods::GATE_AUDIT, "gate.audit");
-    assert_eq!(gate_approvers::ALL, ["cli-tofu", "cli-reset", "cli"]);
+    assert_eq!(
+        gate_approvers::ALL,
+        ["cli-tofu", "cli-reset", "cli", "cli-code"]
+    );
     let id = "0123456789abcdef";
     let requested = json!({"request_id": id, "device": "phone", "route": "local",
         "peer": {"pid": 42, "image": "/x/rlx"}, "revoked": false,

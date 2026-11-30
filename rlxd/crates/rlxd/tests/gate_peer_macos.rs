@@ -416,7 +416,9 @@ fn install_app(home: &TestHome) -> PathBuf {
 
 /// The first pairing `app` makes, which must pass: its reply.
 fn pair_unsigned(home: &TestHome, app: &Path) -> serde_json::Value {
-    let run = call(home, app, &["gate.pair"]);
+    // An unsigned_user app's first pairing waits for a confirm from outside it, which the
+    // user on the host gives with the code the app shows (#57 part 3).
+    let run = home.pair_confirmed(app, &["call", "gate.pair"]);
     assert_eq!(run.code(), Some(0), "{run:?}");
     run.data()
 }
@@ -612,10 +614,8 @@ fn an_app_whose_file_was_replaced_after_it_started_is_refused() {
     let home = unsigned_home();
     let app = install_app(&home);
     home.start();
-    let credential = pair_unsigned(&home, &app)["gate_credential"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    // The helper pairs itself, so its device's pin is its own code (#57 part 3).
+    let credential = pair_helper(&home, &app);
     let hello = |replace: bool| {
         helper_says_hello(&home, &app, &credential, false, || {
             if replace {
@@ -642,6 +642,67 @@ fn an_app_whose_file_was_replaced_after_it_started_is_refused() {
 /// Set in the helper process: before its `hello`, hold the connection on its standard
 /// input, as code lending the app its connection would.
 const HELPER_ON_STDIN: &str = "RLXD_GATE_HELPER_ON_STDIN";
+/// Set in the helper: it pairs on its own connection instead of saying hello as the app
+/// (#57 part 3), so its device's pin is its own code.
+const HELPER_PAIR: &str = "RLXD_GATE_HELPER_PAIR";
+/// What the pairing helper prints before it waits: `gate.pair`'s pending reply.
+const HELPER_PENDING: &str = "RLXD_GATE_HELPER pending ";
+
+/// Pairs a helper, a copy of this test binary at `app`, on its own connection: its first
+/// pairing waits for a confirm from outside it, which the user on the host gives with
+/// the code it shows (#57 part 3). The credential.
+fn pair_helper(home: &TestHome, app: &Path) -> String {
+    install_copy(&std::env::current_exe().unwrap(), app);
+    let mut command = home.command_of(
+        app,
+        &[
+            "--exact",
+            "helper_connects_waits_and_says_hello",
+            "--nocapture",
+            "--test-threads=1",
+        ],
+    );
+    command.env(HELPER_WAIT, "").env(HELPER_PAIR, "1");
+    let mut helper = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let out = helper.stdout.take().unwrap();
+    let (lines, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufRead::lines(std::io::BufReader::new(out)).map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next = |marker: &str| loop {
+        let line = said
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|e| panic!("the helper said no {marker:?}: {e}"));
+        if let Some(at) = line.find(marker) {
+            break serde_json::from_str::<serde_json::Value>(&line[at + marker.len()..]).unwrap();
+        }
+    };
+    let pending = next(HELPER_PENDING);
+    assert_eq!(pending["data"]["status"], "pending", "{pending}");
+    let answer = serde_json::json!({
+        "request_id": pending["data"]["request_id"],
+        "approve": true,
+        "code": pending["data"]["code"],
+    });
+    let confirmed = home.rlxd(&["call", "gate.pair_answer", &answer.to_string()]);
+    assert_eq!(confirmed.code(), Some(0), "{confirmed:?}");
+    let paired = next(HELPER_REPLY);
+    let _ = helper.wait();
+    assert_eq!(paired["data"]["trust"], "unsigned_user", "{paired}");
+    paired["data"]["gate_credential"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
 
 /// Runs a copy of this test binary, installed at `app`, as the helper below: it connects,
 /// then `meanwhile` runs, then it says `hello` as the app with `credential` (holding the
@@ -732,6 +793,32 @@ fn helper_connects_waits_and_says_hello() {
     };
     let home = Home::from_env().unwrap();
     let stream = UnixStream::connect(home.socket()).unwrap();
+    if std::env::var_os(HELPER_PAIR).is_some() {
+        use std::io::{BufRead, BufReader, Write};
+        let token = std::fs::read_to_string(home.token()).unwrap();
+        let mut writer = stream.try_clone().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut ask = |id: u64, method: &str, params: serde_json::Value| {
+            let request = serde_json::json!({"id": id, "method": method, "params": params});
+            writer.write_all(format!("{request}\n").as_bytes()).unwrap();
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            line.trim().to_owned()
+        };
+        let hello = serde_json::json!({"token": token.trim(), "protocol_version": 1,
+            "client": "gate-peer-test", "client_version": "0", "role": "cli",
+            "capabilities": []});
+        ask(1, "hello", hello);
+        println!(
+            "\n{HELPER_PENDING}{}",
+            ask(2, "gate.pair", serde_json::json!({}))
+        );
+        println!(
+            "\n{HELPER_REPLY}{}",
+            ask(3, "gate.pair_wait", serde_json::json!({}))
+        );
+        return;
+    }
     println!("\n{HELPER_CONNECTED}");
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).unwrap();
@@ -742,4 +829,166 @@ fn helper_connects_waits_and_says_hello() {
     let token = std::fs::read_to_string(home.token()).unwrap();
     let reply = raw_hello(&stream, token.trim(), &credential);
     println!("\n{HELPER_REPLY}{reply}");
+}
+
+// --- #57 part 3: the unsigned_user executable-hash pin, end to end ----------------------
+
+/// `path`'s code-directory hash, in full, as `codesign` reads it.
+fn cdhash_of(path: &Path) -> String {
+    let out = Command::new("codesign")
+        .arg("-dvvv")
+        .arg(path)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stderr);
+    text.lines()
+        .find_map(|line| line.strip_prefix("CDHash="))
+        .unwrap_or_else(|| panic!("no CDHash for {}: {text}", path.display()))
+        .to_lowercase()
+}
+
+/// `rlxd args…` in `home` with a terminal on its stdin, `line` typed at it: as the user
+/// runs `rlxd gate approve`, which reads the code from a terminal alone.
+fn at_a_terminal(home: &TestHome, args: &[&str], line: &str) -> common::Run {
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: openpty fills both descriptors, which the Files below then own.
+    let made = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(made, 0, "openpty: {}", std::io::Error::last_os_error());
+    // SAFETY: both are open, and owned by nothing else.
+    let (master, slave) = unsafe {
+        (
+            std::fs::File::from_raw_fd(master),
+            std::fs::File::from_raw_fd(slave),
+        )
+    };
+    let mut command = home.command(args);
+    command
+        .stdin(Stdio::from(slave))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let child = common::launch(&mut command).unwrap();
+    drop(command);
+    (&master).write_all(format!("{line}\n").as_bytes()).unwrap();
+    common::finish(child)
+}
+
+#[test]
+fn an_unsigned_user_app_is_pinned_and_a_changed_one_pairs_again_only_by_a_confirm_from_outside_it()
+{
+    let home = unsigned_home();
+    let app = install_app(&home);
+    home.start();
+    // Its first pairing waits for a confirm from outside it.
+    let first = home.start_pairing(&app, &["call", "gate.pair"]);
+    let (request_id, code) = first.pending.clone().expect("it waits for a confirm");
+    // `rlxd gate approve` takes the code at a terminal alone.
+    let mut no_terminal = home.command(&["gate", "approve", &request_id]);
+    no_terminal.stdin(Stdio::null());
+    let refused = common::run(no_terminal, None);
+    assert_eq!(refused.error_code(), "not_gate", "{refused:?}");
+    let approved = at_a_terminal(&home, &["gate", "approve", &request_id], &code);
+    assert_eq!(approved.code(), Some(0), "{approved:?}");
+    assert_eq!(approved.data()["approved_by"], "cli-code", "{approved:?}");
+    assert!(
+        approved.stderr.contains("unsigned (weaker), pin cdhash "),
+        "the confirm shows the level and the pin: {approved:?}"
+    );
+    let paired = first.finish();
+    assert_eq!(paired.code(), Some(0), "{paired:?}");
+    let pin = paired.data()["pin"].clone();
+    assert_eq!(pin["kind"], "cdhash", "{paired:?}");
+    let full = cdhash_of(&app);
+    assert!(
+        full.starts_with(pin["short"].as_str().unwrap()),
+        "the pin is the kernel's cdhash of the app: {full} {pin}"
+    );
+    let credential = paired.data()["gate_credential"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let app_status = |credential: &str| {
+        call(
+            &home,
+            &app,
+            &["--role", "app", "--gate-credential", credential, "status"],
+        )
+    };
+    // The same app holds the gate, labelled as the weaker guarantee.
+    let status = app_status(&credential);
+    assert_eq!(status.code(), Some(0), "{status:?}");
+    assert_eq!(
+        status.data()["gate"],
+        "unsigned app at its install path, held now by an unsigned (weaker) app"
+    );
+    let devices = home.rlxd(&["gate", "devices"]).data();
+    assert_eq!(
+        devices["devices"][0]["label"], "unsigned (weaker)",
+        "{devices}"
+    );
+    assert_eq!(devices["devices"][0]["pin"], pin, "{devices}");
+    // A changed app at the same path, another code directory, is refused at its hello.
+    let resigned = Command::new("codesign")
+        .args([
+            "--force",
+            "--sign",
+            "-",
+            "--identifier",
+            "studio.aisquare.other",
+        ])
+        .arg(&app)
+        .status()
+        .unwrap();
+    assert!(resigned.success());
+    let changed_full = cdhash_of(&app);
+    assert_ne!(changed_full, full, "the code directory changed");
+    let changed = app_status(&credential);
+    assert_eq!(changed.error_code(), "not_gate", "{changed:?}");
+    let detail = changed.json()["error"]["detail"].clone();
+    assert_eq!(detail["reason"], "app_changed", "{changed:?}");
+    assert_eq!(detail["pinned"], pin, "{changed:?}");
+    assert!(
+        changed_full.starts_with(detail["now"]["short"].as_str().unwrap()),
+        "{changed:?}"
+    );
+    // Its old credential never moves the pin: it asks again, and waits for a confirm.
+    let params = serde_json::json!({"gate_credential": credential}).to_string();
+    let again = home.start_pairing(&app, &["call", "gate.pair", &params]);
+    let (request_id, code) = again.pending.clone().expect("a re-pairing waits");
+    let answer = serde_json::json!({"request_id": request_id, "approve": true, "code": code});
+    let confirmed = home.rlxd(&["call", "gate.pair_answer", &answer.to_string()]);
+    assert_eq!(confirmed.code(), Some(0), "{confirmed:?}");
+    let repaired = again.finish();
+    assert_eq!(repaired.code(), Some(0), "{repaired:?}");
+    assert_ne!(repaired.data()["pin"], pin, "pinned anew: {repaired:?}");
+    let renewed = repaired.data()["gate_credential"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(app_status(&renewed).code(), Some(0));
+    assert_eq!(
+        app_status(&credential).error_code(),
+        "not_gate",
+        "the old one"
+    );
+    // gate.json alone holds a whole hash: never the log, nor the audit.
+    let log = home.log();
+    let audit = std::fs::read_to_string(home.root().join("rlxd").join("gate-audit.jsonl")).unwrap();
+    for whole in [&full, &changed_full] {
+        assert!(!log.contains(whole.as_str()), "{whole} logged");
+        assert!(!audit.contains(whole.as_str()), "{whole} audited");
+    }
+    let gate_json = std::fs::read_to_string(home.gate_json()).unwrap();
+    assert!(gate_json.contains(&changed_full), "{gate_json}");
+    // Nor the code: the app said it once, on its own stderr.
+    assert!(!log.contains(&code) && !audit.contains(&code));
 }

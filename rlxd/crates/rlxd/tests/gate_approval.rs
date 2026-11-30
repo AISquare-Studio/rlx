@@ -310,14 +310,23 @@ fn the_reviewers_repro_a_cli_client_approving_its_own_request_is_not_gate_and_mi
         &["call", "gate.pair_answer", &answer],
         &["call", "--role", "tui", "gate.pair_answer", &answer],
         &["call", "--role", "remote", "gate.pair_answer", &answer],
-        &["gate", "pair"],
-        &["call", "gate.pair_requests"],
-        &["call", "--role", "tui", "gate.pair_requests"],
     ] {
         let run = home.rlxd(args);
         assert_eq!(run.code(), Some(1), "{args:?}: {run:?}");
         assert_eq!(run.error_code(), "not_gate", "{args:?}");
         assert_valid("envelope.json", &run.json());
+    }
+    // Nor do they see it: once a device is paired, the host lists only an unsigned app's
+    // pin requests, which it confirms with their code (#57 part 3).
+    for args in [
+        &["gate", "pair"][..],
+        &["gate", "requests"],
+        &["call", "gate.pair_requests"],
+        &["call", "--role", "tui", "gate.pair_requests"],
+    ] {
+        let run = home.rlxd(args);
+        assert_eq!(run.code(), Some(0), "{args:?}: {run:?}");
+        assert_eq!(run.data()["requests"], json!([]), "{args:?}");
     }
     let refusal = home.rlxd(&["gate", "pair", "--request-id", &id]).json();
     assert!(

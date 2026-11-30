@@ -555,9 +555,11 @@ fn a_paired_app_approves_or_denies_a_new_device_and_the_host_does_neither() {
     assert_eq!(envelope["error"]["code"], "not_gate");
     assert_eq!(devices(&home).len(), 2, "default and phone");
 
+    // Once a device is paired, the host lists only an unsigned app's pin requests, which
+    // it confirms with their code (#57 part 3): in dev mode, none.
     let run = home.rlxd(&["gate", "pair"]);
-    assert_eq!(run.code(), Some(1), "the host lists nothing: {run:?}");
-    assert_eq!(run.error_code(), "not_gate");
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    assert_eq!(run.data()["requests"], json!([]), "the host lists nothing");
     assert_eq!(requests_as(&home, &first), json!([]), "nothing waits");
     let answer = json!({"request_id": "no-such-request", "approve": true});
     let run = as_device(&home, &first, "gate.pair_answer", &answer);
@@ -753,10 +755,8 @@ fn a_requester_that_leaves_withdraws_its_request_and_nothing_is_paired() {
     let run = answer_as(&home, &first, &request, true, false);
     assert_eq!(run.error_code(), "no_pair_request", "{run:?}");
     assert_eq!(devices(&home).len(), 1, "no orphan device");
-    assert!(
-        home.log()
-            .contains("a client left before its request was answered")
-    );
+    // The request is its connection's (#57 part 3): it is withdrawn when the connection
+    // closes, whether `gate.pair_wait` was waiting on it yet or not.
 }
 
 #[test]
@@ -795,7 +795,11 @@ fn a_kicked_connection_aborts_the_request_it_is_in() {
     home.start_dev();
     let credential = pair_test_client(&home);
     let mut app = App::connect(&home, &credential).unwrap();
-    let asking = std::thread::spawn(move || app.call("gate.pair", json!({"device": "newdev"})));
+    let asking = std::thread::spawn(move || {
+        let pending = app.call("gate.pair", json!({"device": "newdev"}));
+        assert_eq!(pending["data"]["status"], "pending", "{pending}");
+        app.call("gate.pair_wait", json!({}))
+    });
     until_requested(&home, &credential, "newdev");
     assert_eq!(home.rlxd(&["gate", "unpair", "default"]).code(), Some(0));
     let reply = asking.join().unwrap();
@@ -884,8 +888,9 @@ fn a_client_that_half_closes_still_gets_its_last_reply() {
                 "client_version": "0", "role": "cli", "capabilities": [],
             }});
             let request = json!({"id": 2, "method": "gate.pair", "params": {"device": "later"}});
+            let wait = json!({"id": 3, "method": "gate.pair_wait", "params": {}});
             stream
-                .write_all(format!("{hello}\n{request}\n").as_bytes())
+                .write_all(format!("{hello}\n{request}\n{wait}\n").as_bytes())
                 .unwrap();
             stream.shutdown(Shutdown::Write).unwrap();
             let lines: Vec<String> = BufReader::new(stream).lines().map(Result::unwrap).collect();
@@ -954,7 +959,8 @@ fn a_half_closed_client_with_unread_replies_keeps_its_waiting_request() {
         left -= reply;
     }
     let pair = json!({"id": 2 + fillers, "method": "gate.pair", "params": {"device": "unread"}});
-    frames.push_str(&format!("{pair}\n"));
+    let wait = json!({"id": 3 + fillers, "method": "gate.pair_wait", "params": {}});
+    frames.push_str(&format!("{pair}\n{wait}\n"));
     stream.write_all(frames.as_bytes()).unwrap();
     stream.shutdown(Shutdown::Write).unwrap();
     let request = until_requested(&home, &first, "unread");
@@ -967,14 +973,16 @@ fn a_half_closed_client_with_unread_replies_keeps_its_waiting_request() {
     let lines: Vec<String> = BufReader::new(stream).lines().map(Result::unwrap).collect();
     assert_eq!(
         lines.len(),
-        2 + fillers,
-        "hello's reply, the fillers' and gate.pair's"
+        3 + fillers,
+        "hello's reply, the fillers', gate.pair's pending and gate.pair_wait's"
     );
     for line in &lines[1..=fillers] {
         let filled: Value = serde_json::from_str(line).unwrap();
         assert_eq!(filled["error"]["code"], "unknown_method");
     }
-    let paired: Value = serde_json::from_str(&lines[1 + fillers]).unwrap();
+    let pending: Value = serde_json::from_str(&lines[1 + fillers]).unwrap();
+    assert_eq!(pending["data"]["status"], "pending", "{pending}");
+    let paired: Value = serde_json::from_str(&lines[2 + fillers]).unwrap();
     assert_eq!(paired["ok"], true, "{paired}");
     assert_eq!(paired["data"]["device"], "unread");
     assert_eq!(devices(&home).len(), 2);
@@ -998,11 +1006,12 @@ fn a_client_gone_after_a_half_close_or_with_frames_queued_withdraws_its_request(
     for (device, half_close, extra) in [("halfgone", true, 0), ("queued", false, 3)] {
         let mut stream = UnixStream::connect(home.root().join("run").join("rlxd.sock")).unwrap();
         let mut frames = format!(
-            "{hello}\n{}\n",
-            json!({"id": 2, "method": "gate.pair", "params": {"device": device}})
+            "{hello}\n{}\n{}\n",
+            json!({"id": 2, "method": "gate.pair", "params": {"device": device}}),
+            json!({"id": 3, "method": "gate.pair_wait", "params": {}})
         );
         for n in 0..extra {
-            frames.push_str(&format!("{}\n", json!({"id": 3 + n, "method": "status"})));
+            frames.push_str(&format!("{}\n", json!({"id": 4 + n, "method": "status"})));
         }
         stream.write_all(frames.as_bytes()).unwrap();
         if half_close {

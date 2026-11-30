@@ -313,10 +313,54 @@ pub fn call(args: CallArgs) -> ExitCode {
     if STREAMING.contains(&method) {
         return print_stream(connection, method, params);
     }
-    match connection.request(method, params) {
+    let reply = match connection.request(method, params) {
+        Ok(reply) => reply,
+        Err(e) => return report(call_error(e)),
+    };
+    if method != methods::GATE_PAIR {
+        return out::print_reply(&reply);
+    }
+    match collect_pending(&mut connection, reply) {
         Ok(reply) => out::print_reply(&reply),
         Err(e) => report(call_error(e)),
     }
+}
+
+/// `gate.pair`'s `reply`, or, when it left the pairing pending (#57 part 3), what
+/// `gate.pair_wait` on the same `connection` gives once it is confirmed or refused. The
+/// request and its code are said on stderr first, as rlx's app shows them: the user types
+/// the code at `rlxd gate approve`.
+fn collect_pending(connection: &mut Connection, reply: Reply) -> Result<Reply, CallError> {
+    let pending = reply
+        .data()
+        .filter(|data| data.get("status").and_then(Value::as_str) == Some("pending"));
+    let Some(pending) = pending else {
+        return Ok(reply);
+    };
+    let field = |name: &str| {
+        pending
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let request_id = field("request_id").to_owned();
+    let by_host = pending
+        .get("confirm")
+        .and_then(Value::as_array)
+        .is_some_and(|by| by.iter().any(|who| who == "host"));
+    let how = if by_host {
+        format!("in rlx's app on another paired device, or with `rlxd gate approve {request_id}`")
+    } else {
+        "in rlx's app on another paired device".to_owned()
+    };
+    eprintln!(
+        "gate.pair: pending request {request_id}, code {}: confirm it {how} before {}",
+        field("code"),
+        field("expires_at")
+    );
+    let mut wait = Data::new();
+    wait.insert("request_id".to_owned(), Value::String(request_id));
+    connection.request(methods::GATE_PAIR_WAIT, wait)
 }
 
 /// The test client's first pairing (gate dev mode builds only): `gate.pair` as `cli`,
@@ -341,6 +385,7 @@ fn pair_test_client(
     }
     let reply = connection
         .request(methods::GATE_PAIR, Data::new())
+        .and_then(|reply| collect_pending(&mut connection, reply))
         .map_err(|e| report(call_error(e)))?;
     let credential = reply
         .data()
@@ -381,10 +426,13 @@ pub fn gate_devices() -> ExitCode {
     }
 }
 
-/// `rlxd gate pair [--request-id ID [--deny | --force]]`, as the user on this host:
-/// without an id, the waiting requests, each with the process that asked; with one, its
-/// answer. A request is never approved without its id. rlxd allows both only while no
-/// device is paired; once one is, they get `not_gate`, and a paired app answers.
+/// `rlxd gate pair [--request-id ID [--deny | --force]]`, `rlxd gate requests`, `rlxd
+/// gate approve ID` and `rlxd gate deny ID`, as the user on this host: without an id, the
+/// waiting requests this host may answer, each with the process that asked; with one,
+/// its answer. A request is never approved without its id. rlxd lets the host answer any
+/// request while no device is paired, and once one is, an unsigned_user app's pin
+/// requests alone, each with its code (#57 part 3), which needs a terminal here: it is
+/// typed, never passed as an argument.
 pub fn gate_pair(request_id: Option<String>, approve: bool, force: bool) -> ExitCode {
     let home = match Home::from_env() {
         Ok(home) => home,
@@ -397,13 +445,80 @@ pub fn gate_pair(request_id: Option<String>, approve: bool, force: bool) -> Exit
         };
     };
     let mut params = Data::new();
-    params.insert("request_id".to_owned(), Value::String(request_id));
+    params.insert("request_id".to_owned(), Value::String(request_id.clone()));
     params.insert("approve".to_owned(), Value::Bool(approve));
     params.insert("force".to_owned(), Value::Bool(force));
+    if let Some(request) = pin_request(&home, &request_id) {
+        match ask_code(&request) {
+            Ok(code) => {
+                params.insert("code".to_owned(), Value::String(code));
+            }
+            Err(exit) => return exit,
+        }
+    }
     match ask_with(&home, methods::GATE_PAIR_ANSWER, params) {
         Ok(reply) => out::print_reply(&reply),
         Err(error) => report(error),
     }
+}
+
+/// Request `request_id`, as this host lists it, when it is a pin request: an
+/// unsigned_user app's, which the host confirms with its code.
+fn pin_request(home: &Home, request_id: &str) -> Option<Data> {
+    let reply = ask(home, methods::GATE_PAIR_REQUESTS).ok()?;
+    let requests = reply.data()?.get("requests")?.as_array()?;
+    requests
+        .iter()
+        .filter_map(Value::as_object)
+        .find(|request| {
+            request.get("request_id").and_then(Value::as_str) == Some(request_id)
+                && request.get("trust").and_then(Value::as_str) == Some("unsigned_user")
+        })
+        .cloned()
+}
+
+/// The code of the pin request `request`, which the user types at this terminal, as rlx's
+/// app shows it. Refused when stdin is no terminal: a script can't answer blindly (the
+/// hub's #5572).
+fn ask_code(request: &Data) -> Result<String, ExitCode> {
+    use std::io::{BufRead, IsTerminal, Write};
+    if !io::stdin().is_terminal() {
+        let message = "confirming an unsigned app's pairing takes the code it shows, typed at a \
+                       terminal, and stdin is not one";
+        return Err(out::fail(codes::NOT_GATE, message, None));
+    }
+    let field = |name: &str| {
+        request
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let pin = request
+        .get("pin")
+        .and_then(Value::as_object)
+        .map(|pin| {
+            let field = |name: &str| pin.get(name).and_then(Value::as_str).unwrap_or_default();
+            format!(", pin {} {}", field("kind"), field("short"))
+        })
+        .unwrap_or_default();
+    let again = if request.get("re_pair").and_then(Value::as_bool) == Some(true) {
+        ", pairing again"
+    } else {
+        ""
+    };
+    eprint!(
+        "Pairing request {}: device {:?}, {}{pin}{again}.\nType the code rlx's app shows: ",
+        field("request_id"),
+        field("device"),
+        field("label"),
+    );
+    let _ = io::stderr().flush();
+    let mut code = String::new();
+    io::stdin()
+        .lock()
+        .read_line(&mut code)
+        .map_err(|e| out::fail(codes::INTERNAL, &format!("cannot read the code: {e}"), None))?;
+    Ok(code.trim().to_owned())
 }
 
 /// `rlxd gate unpair [<device> | --all]`: unpairs through rlxd, which drops the device's

@@ -112,15 +112,122 @@ impl GateTrust {
             Self::Signed => "signed",
         }
     }
+
+    /// How `rlxd gate devices`, the audit's view and `status` name the level for a person.
+    /// `unsigned_user` is "unsigned (weaker)", the owner's word (#57 part 3): it rests on
+    /// the user id, the credential and the executable's pinned hash, not a signature.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dev => "dev mode",
+            Self::UnsignedUser => "unsigned (weaker)",
+            Self::UnsignedProtected => "unsigned, protected install",
+            Self::Signed => "signed",
+        }
+    }
 }
 
-/// `gate.pair`'s reply: `{gate_credential, device, route, trust}`, the credential just
-/// minted for `device`. It is shown this once: present it as `hello`'s `gate_credential`,
-/// and as `gate.pair`'s to pair the device again.
+/// What a pin's hash is (#57 part 3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GatePinKind {
+    /// macOS: the kernel's code-directory hash of the running code.
+    Cdhash,
+    /// Windows and the Linux AppImage: the SHA-256 of the executable file the process
+    /// runs, read through the pinned process.
+    Sha256,
+}
+
+impl GatePinKind {
+    /// The kind as the wire writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cdhash => "cdhash",
+            Self::Sha256 => "sha256",
+        }
+    }
+}
+
+/// An `unsigned_user` device's pin as the wire shows it (#57 part 3): its kind and the
+/// first [`GatePin::SHORT`] hex digits of its hash. The full hash is kept in gate.json
+/// alone: no reply, event, audit record or log line carries it.
+///
+/// ```json
+/// {"kind": "cdhash", "short": "3f9a0c1d2e4b"}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(title = "GatePin")]
+#[non_exhaustive]
+pub struct GatePin {
+    /// What the hash is.
+    pub kind: GatePinKind,
+    /// The hash's first 12 hex digits.
+    #[schemars(regex(pattern = "^[0-9a-f]{12}$"))]
+    pub short: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "GatePin")]
+struct UncheckedPin {
+    kind: GatePinKind,
+    short: String,
+}
+
+impl GatePin {
+    /// How many hex digits of the hash the wire shows.
+    pub const SHORT: usize = 12;
+
+    /// A pin of `kind` whose hash begins with `short`.
+    pub fn new(kind: GatePinKind, short: impl Into<String>) -> Result<Self, Invalid> {
+        let pin = Self {
+            kind,
+            short: short.into(),
+        };
+        pin.validate()?;
+        Ok(pin)
+    }
+
+    /// Whether this pin keeps every rule of its schema.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        if self.short.len() == Self::SHORT && self.short.bytes().all(hex) {
+            return Ok(());
+        }
+        Err(Invalid::new("short", "is not 12 lowercase hex digits"))
+    }
+}
+
+/// Whether `gate.pair` paired, or waits for a confirm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GatePairStatus {
+    /// Paired: the reply carries the credential.
+    Paired,
+    /// Waiting for a confirm from outside the asking app: `gate.pair_wait` collects it.
+    Pending,
+}
+
+/// Who may confirm a pairing that waits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateConfirmBy {
+    /// rlx's app on another paired device, by `gate.pair_answer`.
+    Device,
+    /// The user on the host, by `rlxd gate approve <request_id>` in a terminal, typing the
+    /// request's code.
+    Host,
+}
+
+/// `gate.pair`'s reply when it paired, and `gate.pair_wait`'s: `{status: "paired",
+/// gate_credential, device, route, trust, pin?}`, the credential just minted for
+/// `device`. It is shown this once: present it as `hello`'s `gate_credential`, and as
+/// `gate.pair`'s to pair the device again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(title = "GatePairData")]
 #[non_exhaustive]
 pub struct GatePairData {
+    /// `paired`.
+    #[schemars(extend("const" = "paired"))]
+    pub status: GatePairStatus,
     /// The new credential. Any credential the device had before is refused from now on.
     #[schemars(length(min = 1))]
     pub gate_credential: String,
@@ -131,6 +238,11 @@ pub struct GatePairData {
     pub route: GateRoute,
     /// What the peer check that let it pair rests on.
     pub trust: GateTrust,
+    /// For `unsigned_user`, the executable's pinned hash: every later `hello` must match
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub pin: Option<GatePin>,
 }
 
 impl GatePairData {
@@ -143,11 +255,213 @@ impl GatePairData {
         trust: GateTrust,
     ) -> Self {
         Self {
+            status: GatePairStatus::Paired,
             gate_credential: gate_credential.into(),
             device: device.into(),
             route,
             trust,
+            pin: None,
         }
+    }
+
+    /// This reply, with the device's pin.
+    #[must_use]
+    pub fn with_pin(mut self, pin: Option<GatePin>) -> Self {
+        self.pin = pin;
+        self
+    }
+}
+
+/// `gate.pair`'s reply when the pairing waits for a confirm from outside the asking app
+/// (#57 part 3): every new device once one is paired, and an `unsigned_user` app's first
+/// pairing and re-pairing after its executable changed. Keep the connection open and call
+/// `gate.pair_wait {request_id}` on it: it returns [`GatePairData`] once confirmed. Show
+/// `code`: the user types it at `rlxd gate approve`. It is valid for this request alone,
+/// once, until `expires_at`, and three wrong tries end the request.
+///
+/// ```json
+/// {"status": "pending", "request_id": "3f9a0c1d2e4b5a69", "code": "7KQ2-M9XA",
+///  "expires_at": "2026-11-30T12:02:00.000Z", "device": "Sam MacBook",
+///  "trust": "unsigned_user", "pin": {"kind": "cdhash", "short": "3f9a0c1d2e4b"},
+///  "re_pair": false, "confirm": ["host"]}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(title = "GatePairPending")]
+#[non_exhaustive]
+pub struct GatePairPending {
+    /// `pending`.
+    #[schemars(extend("const" = "pending"))]
+    pub status: GatePairStatus,
+    /// The request, for `gate.pair_wait` and the confirm.
+    #[schemars(regex(pattern = "^[0-9a-f]{16}$"))]
+    pub request_id: String,
+    /// The request's code, 8 characters of Crockford base32 as `XXXX-XXXX`.
+    #[schemars(regex(pattern = "^[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}$"))]
+    pub code: String,
+    /// When the request ends unconfirmed.
+    #[schemars(extend("format" = "date-time"))]
+    pub expires_at: String,
+    /// The device, as rlxd keeps its name.
+    #[schemars(length(min = 1, max = 64))]
+    pub device: String,
+    /// What the asking app's peer check rests on now.
+    pub trust: GateTrust,
+    /// For `unsigned_user`, the hash a confirm pins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub pin: Option<GatePin>,
+    /// Whether a paired device pairs again (its executable changed, or it had no pin).
+    pub re_pair: bool,
+    /// Who may confirm it.
+    #[schemars(length(min = 1))]
+    pub confirm: Vec<GateConfirmBy>,
+}
+
+impl GatePairPending {
+    /// Request `request_id` for `device`, whose peer check rests on `trust` (pinning
+    /// `pin`), with `code`, until `expires_at`, which `confirm` may confirm; `re_pair` for
+    /// a paired device pairing again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        request_id: impl Into<String>,
+        code: impl Into<String>,
+        expires_at: impl Into<String>,
+        device: impl Into<String>,
+        trust: GateTrust,
+        pin: Option<GatePin>,
+        re_pair: bool,
+        confirm: Vec<GateConfirmBy>,
+    ) -> Self {
+        Self {
+            status: GatePairStatus::Pending,
+            request_id: request_id.into(),
+            code: code.into(),
+            expires_at: expires_at.into(),
+            device: device.into(),
+            trust,
+            pin,
+            re_pair,
+            confirm,
+        }
+    }
+}
+
+/// `gate.pair`'s reply, either shape: what `gate-pair-reply.json` holds.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+#[schemars(title = "GatePairReply")]
+pub enum GatePairReply {
+    /// Paired: the credential.
+    Paired(GatePairData),
+    /// Waiting for a confirm.
+    Pending(GatePairPending),
+}
+
+/// Why `not_gate` refused, in a word a client can act on (#57 part 3): `detail.reason`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NotGateReason {
+    /// The app is not the one that paired: its executable's hash isn't the device's pin,
+    /// or the device has none. Pair again (`gate.pair` with its credential), confirmed
+    /// outside the app.
+    AppChanged,
+    /// This rlxd was built to require a signed app, and the peer isn't: no unsigned
+    /// pairing, and no hash pin, exists in such a build.
+    SignatureRequired,
+    /// A confirm from the request's own device or connection.
+    SelfConfirm,
+    /// The user on the host answered a request that needs its code without one.
+    CodeRequired,
+    /// The code was wrong: `tries_left` more before the request ends.
+    WrongCode,
+    /// `gate.pair_wait` on a connection that didn't ask.
+    NotTheRequester,
+    /// The request was denied.
+    Denied,
+    /// No confirm came before the request's expiry.
+    Expired,
+    /// Three wrong codes ended the request.
+    TooManyTries,
+}
+
+/// `not_gate`'s detail when it names a reason (#57 part 3).
+///
+/// ```json
+/// {"reason": "app_changed", "device": "Sam MacBook",
+///  "pinned": {"kind": "cdhash", "short": "3f9a0c1d2e4b"},
+///  "now": {"kind": "cdhash", "short": "a01b2c3d4e5f"}}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(title = "NotGateDetail")]
+#[non_exhaustive]
+pub struct NotGateDetail {
+    /// Why.
+    pub reason: NotGateReason,
+    /// The device it is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null, length(min = 1, max = 64))]
+    pub device: Option<String>,
+    /// For `app_changed`: the device's pin, absent when it paired before rlxd pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub pinned: Option<GatePin>,
+    /// For `app_changed`: the connecting app's hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub now: Option<GatePin>,
+    /// For `wrong_code`: the tries left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null, range(min = 1))]
+    pub tries_left: Option<u32>,
+}
+
+impl NotGateDetail {
+    /// `reason`, about nothing more.
+    pub fn new(reason: NotGateReason) -> Self {
+        Self {
+            reason,
+            device: None,
+            pinned: None,
+            now: None,
+            tries_left: None,
+        }
+    }
+
+    /// This detail, about `device`.
+    #[must_use]
+    pub fn of_device(mut self, device: impl Into<String>) -> Self {
+        self.device = Some(device.into());
+        self
+    }
+
+    /// This detail, with the device's pin and the connecting app's.
+    #[must_use]
+    pub fn with_pins(mut self, pinned: Option<GatePin>, now: Option<GatePin>) -> Self {
+        self.pinned = pinned;
+        self.now = now;
+        self
+    }
+
+    /// This detail, with the tries left.
+    #[must_use]
+    pub fn with_tries_left(mut self, tries_left: u32) -> Self {
+        self.tries_left = Some(tries_left);
+        self
+    }
+}
+
+impl From<NotGateDetail> for Data {
+    fn from(detail: NotGateDetail) -> Self {
+        match serde_json::to_value(&detail) {
+            Ok(Value::Object(data)) => data,
+            _ => Data::new(),
+        }
+    }
+}
+
+impl From<NotGateDetail> for crate::envelope::Detail {
+    fn from(detail: NotGateDetail) -> Self {
+        Self::Object(detail.into())
     }
 }
 
@@ -163,6 +477,9 @@ pub mod types {
     pub const PAIR_WITHDRAWN: &str = "gate.pair_withdrawn";
     /// [`GatePairEnded`](crate::GatePairEnded): no answer came in time.
     pub const PAIR_EXPIRED: &str = "gate.pair_expired";
+    /// [`GatePairEnded`](crate::GatePairEnded): three wrong codes ended the request (#57
+    /// part 3).
+    pub const PAIR_CANCELLED: &str = "gate.pair_cancelled";
     /// [`GatePaired`](crate::GatePaired): a device got a new credential.
     pub const PAIRED: &str = "gate.paired";
     /// [`GateUnpaired`](crate::GateUnpaired): the user unpaired devices.
@@ -186,9 +503,12 @@ pub mod approvers {
     pub const CLI_RESET: &str = "cli-reset";
     /// The user on the host, unpairing one device.
     pub const CLI: &str = "cli";
+    /// The user on the host, confirming a pairing with its code at `rlxd gate approve`
+    /// (#57 part 3): an `unsigned_user` app's pin, at any time.
+    pub const CLI_CODE: &str = "cli-code";
 
     /// Every name above.
-    pub const ALL: &[&str] = &[CLI_TOFU, CLI_RESET, CLI];
+    pub const ALL: &[&str] = &[CLI_TOFU, CLI_RESET, CLI, CLI_CODE];
 }
 
 /// The process that asked to pair, as the socket's peer check saw it.
@@ -284,6 +604,17 @@ pub struct GatePairRequested {
     /// When it stops waiting.
     #[schemars(extend("format" = "date-time"))]
     pub expires_at: String,
+    /// What the asking app's peer check rests on (#57 part 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub trust: Option<GateTrust>,
+    /// For `unsigned_user`, the hash a confirm pins: show its short form in the confirm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub pin: Option<GatePin>,
+    /// Whether a paired device pairs again: its executable changed, or it had no pin.
+    #[serde(default)]
+    pub re_pair: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -296,6 +627,20 @@ struct UncheckedRequested {
     revoked: bool,
     requested_at: String,
     expires_at: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    trust: Option<GateTrust>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pin: Option<GatePin>,
+    #[serde(default)]
+    re_pair: bool,
 }
 
 impl GatePairRequested {
@@ -318,9 +663,22 @@ impl GatePairRequested {
             revoked,
             requested_at: requested_at.into(),
             expires_at: expires_at.into(),
+            trust: None,
+            pin: None,
+            re_pair: false,
         };
         requested.validate()?;
         Ok(requested)
+    }
+
+    /// This request, from an app whose peer check rests on `trust`, which a confirm pins
+    /// at `pin`; `re_pair` for a paired device pairing again.
+    #[must_use]
+    pub fn with_confirm(mut self, trust: GateTrust, pin: Option<GatePin>, re_pair: bool) -> Self {
+        self.trust = Some(trust);
+        self.pin = pin;
+        self.re_pair = re_pair;
+        self
     }
 
     /// Whether this request keeps every rule of its schema.
@@ -330,7 +688,11 @@ impl GatePairRequested {
         check_route("route", &self.route)?;
         self.peer.validate().map_err(|e| e.within("peer"))?;
         check::date_time("requested_at", &self.requested_at)?;
-        check::date_time("expires_at", &self.expires_at)
+        check::date_time("expires_at", &self.expires_at)?;
+        if let Some(pin) = &self.pin {
+            pin.validate().map_err(|e| e.within("pin"))?;
+        }
+        Ok(())
     }
 }
 
@@ -500,6 +862,10 @@ pub struct GatePaired {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = drop_null)]
     pub peer: Option<GatePeer>,
+    /// For `unsigned_user`, the executable's pinned hash (#57 part 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub pin: Option<GatePin>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -522,6 +888,12 @@ struct UncheckedPaired {
         deserialize_with = "present"
     )]
     peer: Option<GatePeer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pin: Option<GatePin>,
 }
 
 impl GatePaired {
@@ -542,9 +914,17 @@ impl GatePaired {
             trust,
             request_id: None,
             peer: None,
+            pin: None,
         };
         paired.validate()?;
         Ok(paired)
+    }
+
+    /// This pairing, pinned at `pin`.
+    #[must_use]
+    pub fn with_pin(mut self, pin: Option<GatePin>) -> Self {
+        self.pin = pin;
+        self
     }
 
     /// This pairing, naming the process that paired, when anything of it is known.
@@ -571,6 +951,9 @@ impl GatePaired {
         }
         if let Some(peer) = &self.peer {
             peer.validate().map_err(|e| e.within("peer"))?;
+        }
+        if let Some(pin) = &self.pin {
+            pin.validate().map_err(|e| e.within("pin"))?;
         }
         Ok(())
     }
@@ -891,6 +1274,7 @@ impl JsonSchema for GateEvent {
                 types::PAIR_ANSWERED,
                 types::PAIR_WITHDRAWN,
                 types::PAIR_EXPIRED,
+                types::PAIR_CANCELLED,
                 types::PAIRED,
                 types::UNPAIRED,
                 types::PAIR_UNDONE,
@@ -912,7 +1296,7 @@ fn typed_data(generator: &mut SchemaGenerator, of: &[&str]) -> Vec<Value> {
             let data = match r#type {
                 types::PAIR_REQUESTED => generator.subschema_for::<GatePairRequested>(),
                 types::PAIR_ANSWERED => generator.subschema_for::<GatePairAnswered>(),
-                types::PAIR_WITHDRAWN | types::PAIR_EXPIRED => {
+                types::PAIR_WITHDRAWN | types::PAIR_EXPIRED | types::PAIR_CANCELLED => {
                     generator.subschema_for::<GatePairEnded>()
                 }
                 types::PAIRED => generator.subschema_for::<GatePaired>(),
@@ -983,6 +1367,7 @@ macro_rules! checked_serde {
 }
 
 checked_serde!(GatePeer, UncheckedPeer);
+checked_serde!(GatePin, UncheckedPin);
 checked_serde!(GatePairRequested, UncheckedRequested);
 checked_serde!(GatePairAnswered, UncheckedAnswered);
 checked_serde!(GatePairEnded, UncheckedEnded);

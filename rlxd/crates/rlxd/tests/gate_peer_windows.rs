@@ -637,7 +637,9 @@ fn an_unsigned_app_at_a_user_install_pairs_as_one_and_still_needs_the_credential
         "{status}"
     );
     assert_eq!(status["gate_trust"], "unsigned", "{status}");
-    let run = home.run_of(&exe, &["call", "gate.pair"]);
+    // An unsigned_user app's first pairing waits for a confirm from outside it: the user on
+    // the host's, with the code it shows (#57 part 3).
+    let run = home.pair_confirmed(&exe, &["call", "gate.pair"]);
     assert_eq!(run.code(), Some(0), "{run:?}");
     assert_eq!(run.data()["trust"], "unsigned_user", "{run:?}");
     let credential = run.data()["gate_credential"].as_str().unwrap().to_owned();
@@ -661,6 +663,22 @@ fn an_unsigned_app_at_a_user_install_pairs_as_one_and_still_needs_the_credential
         devices.data()["devices"][0]["trust"],
         "unsigned_user",
         "{devices:?}"
+    );
+    assert_eq!(
+        devices.data()["devices"][0]["label"],
+        "unsigned (weaker)",
+        "{devices:?}"
+    );
+    // #57 part 3: the pin is the SHA-256 of the image file; a byte more is another app,
+    // refused at its hello until it pairs again.
+    assert_eq!(devices.data()["devices"][0]["pin"]["kind"], "sha256");
+    common::append_a_byte(&exe);
+    let changed = home.run_of(&exe, &app);
+    assert_eq!(changed.error_code(), "not_gate", "{changed:?}");
+    assert_eq!(
+        changed.json()["error"]["detail"]["reason"],
+        "app_changed",
+        "{changed:?}"
     );
 }
 

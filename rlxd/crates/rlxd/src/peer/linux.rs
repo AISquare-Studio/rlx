@@ -22,7 +22,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
-use super::{Expected, OLD_KERNEL, Trust, Verified, walk};
+use super::{CodeHash, Expected, OLD_KERNEL, Trust, Verified, walk};
 use crate::log::warning;
 
 /// `SO_PEERPIDFD`, Linux 6.5 and later: a pidfd for the process that connected.
@@ -257,6 +257,27 @@ impl Peer {
         // that connected.
         alive(pidfd.as_raw_fd())
             .map_err(|e| format!("{how}: pid {pid} is no longer the peer that connected: {e}"))?;
+        // An unsigned_user pairing pins the code the peer runs (#57 part 3): the SHA-256 of
+        // /proc/<pid>/exe, opened while the pidfd says pid is the peer, its file the one it
+        // runs, and read through that open file.
+        let pinned_code = || -> Result<CodeHash, String> {
+            let file = fs::File::open(&proc_exe)
+                .map_err(|e| format!("{how}: pid {pid}'s binary can't be opened to hash: {e}"))?;
+            let opened = file
+                .metadata()
+                .map(|m| (m.dev(), m.ino()))
+                .map_err(|e| format!("{how}: pid {pid}'s binary can't be read: {e}"))?;
+            alive(pidfd.as_raw_fd()).map_err(|e| {
+                format!("{how}: pid {pid} is no longer the peer that connected: {e}")
+            })?;
+            if opened != running {
+                return Err(format!(
+                    "{how}: pid {pid}'s binary changed while rlxd read it"
+                ));
+            }
+            CodeHash::sha256_of(&file)
+                .map_err(|e| format!("{how}: pid {pid}'s binary can't be read to hash: {e}"))
+        };
         // Which packaged installs are there. Only ENOENT means one isn't: any other answer
         // (EACCES, ENOTDIR, an I/O error) about a protected install refuses, rather than
         // let the AppImage's name-only check stand in for a package it can't see.
@@ -285,6 +306,7 @@ impl Peer {
             {
                 return Ok(Verified {
                     trust: Trust::UnsignedUser,
+                    code: Some(pinned_code()?),
                     how: format!(
                         "{how}: pid {pid} runs {}; no packaged rlx app on this host, so only \
                          its uid and its binary's name are checked (an AppImage, Linux's \
@@ -309,8 +331,14 @@ impl Peer {
             walk::walk(path, walk_from, install.class)
                 .map_err(|e| format!("{how}: pid {pid} runs {}: {e}", path.display()))?;
             let trust = install.class.trust();
+            let code = if trust == Trust::UnsignedUser {
+                Some(pinned_code()?)
+            } else {
+                None
+            };
             return Ok(Verified {
                 trust,
+                code,
                 how: format!(
                     "{how}: pid {pid} runs {}, rlx's app, unsigned ({})",
                     path.display(),
