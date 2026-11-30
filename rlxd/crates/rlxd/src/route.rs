@@ -59,6 +59,12 @@
 //! preferences say later. [`route`], [`preferred`], [`eligible`] and [`pick`] are pure;
 //! [`Router`] gives them the map, the preferences and the brain's usage. Python owns
 //! usage: rlxd only orders what the brain says.
+//!
+//! A routing key the settings set aside at start, as rlxd couldn't read it, fails closed
+//! (#5498): until a set or a delete of it, [`Router`] refuses each unpinned run it could
+//! decide, as it does when it can't read the preferences, rather than route as if they
+//! said nothing. rlxd's log names a preference's key and version, never a connector id or
+//! a space name of its value.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -765,8 +771,14 @@ impl Refused {
                     ),
                 };
                 // A preference's names the fix first, as the handoff quotes it: "Connect
-                // <connector> on slot N" (the rlx handoff addendum's 5.4, 7.5).
+                // <connector> on slot N" (the rlx handoff addendum's 5.4, 7.5); or, connected
+                // there as another workspace, that it is (#5498 MINOR 5).
                 let hint = match (&detail.preference, pinned) {
+                    (Some(preference), Some(slot)) if connected_on(*slot) => format!(
+                        "{} on slot {slot} is another workspace; {}",
+                        detail.connector,
+                        again(preference)
+                    ),
                     (Some(preference), Some(slot)) => format!(
                         "Connect {} on slot {slot}; or {}",
                         detail.connector,
@@ -892,12 +904,14 @@ impl Router {
     /// value the settings hold has passed the reader's check already, so one that can't be
     /// read here is rlxd's fault: the route fails, rather than run as if it said nothing.
     fn preferences(&self) -> Result<Read, ErrorBody> {
-        let value = |key: &str| {
+        // Why not, as the key and the kind of problem alone: the log never names a
+        // connector id or a space name (#5498).
+        let value = |key: &'static str| {
             let setting = self
                 .settings
                 .get(key)
-                .map_err(|why| format!("{key}: {why:?}"))?;
-            Ok::<_, String>((setting.version, setting.value))
+                .map_err(|_| (key, "its setting can't be read"))?;
+            Ok::<_, (&str, &str)>((setting.version, setting.value))
         };
         let read = || {
             let (connectors_version, connectors) = value(routing::keys::CONNECTORS)?;
@@ -905,21 +919,21 @@ impl Router {
             let connectors = connectors
                 .map(|v| routing::connectors_of(&v, false))
                 .transpose()
-                .map_err(|why| format!("{}: {why}", routing::keys::CONNECTORS))?
+                .map_err(|why| (routing::keys::CONNECTORS, why.kind))?
                 .unwrap_or_default();
             let spaces = spaces
                 .map(|v| routing::spaces_of(&v, false))
                 .transpose()
-                .map_err(|why| format!("{}: {why}", routing::keys::SPACES))?
+                .map_err(|why| (routing::keys::SPACES, why.kind))?
                 .unwrap_or_default();
-            Ok::<_, String>(Read {
+            Ok::<_, (&str, &str)>(Read {
                 prefs: Preferences { connectors, spaces },
                 connectors_version,
                 spaces_version,
             })
         };
-        read().map_err(|why| {
-            error!("route: the routing preferences could not be read: {why}");
+        read().map_err(|(key, kind)| {
+            error!("route: the routing preferences could not be read: {key}: {kind}");
             ErrorBody::new(
                 codes::INTERNAL,
                 "rlxd could not read its routing preferences, so it routes no run by them",
@@ -927,6 +941,48 @@ impl Router {
             .expect("an internal error has a code and a message")
             .with_hint("pin the run's account; rlxd's log says why")
         })
+    }
+
+    /// Refuses an unpinned run that a routing key set aside at start could decide, until a
+    /// set or a delete of that key (#5498). rlxd can't tell what the key chose, so routing
+    /// such a run by the rest, or by the strict rule, could put it on another workspace's
+    /// account. `routing.connectors` could decide any run naming a connector;
+    /// `routing.spaces` a run of a space it names, or any run when what it held can't be
+    /// read as an object. Refused as a read error is, naming the key alone.
+    fn set_aside(&self, params: &RunStartParams) -> Result<(), ErrorBody> {
+        for key in routing::keys::ALL {
+            let Some(aside) = self.settings.set_aside(key) else {
+                continue;
+            };
+            let decides = if *key == routing::keys::CONNECTORS {
+                !params.connectors.is_empty()
+            } else {
+                match &aside.value {
+                    Some(serde_json::Value::Object(spaces)) => spaces.contains_key(&params.space),
+                    _ => true,
+                }
+            };
+            if decides {
+                info!(
+                    "run {}: refused, as {key} was set aside at start and no set or delete \
+                     of it has come since",
+                    params.run_id
+                );
+                return Err(ErrorBody::new(
+                    codes::INTERNAL,
+                    format!(
+                        "rlxd set {key} aside at start, as it could not read it, so it routes \
+                         no run {key} could decide"
+                    ),
+                )
+                .expect("an internal error has a code and a message")
+                .with_hint(format!(
+                    "settings.set {key} again, or settings.delete it; until then, pin the \
+                     run's account"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Whether routing `params` asks the brain for usage: a route by connectors, with no
@@ -977,10 +1033,14 @@ impl Router {
         usage: Option<&Usage>,
     ) -> Result<RunAccount, ErrorBody> {
         let accounts = self.connectors.route_view();
-        // A pin reads no preference, so one rlxd can't read never refuses a pinned run.
+        // A pin reads no preference, so one rlxd can't read, or set aside, never refuses a
+        // pinned run.
         let read = match params.account {
             Some(_) => None,
-            None => Some(self.preferences()?),
+            None => {
+                self.set_aside(params)?;
+                Some(self.preferences()?)
+            }
         };
         let none = Preferences::default();
         let prefs = read.as_ref().map_or(&none, |read| &read.prefs);
@@ -2348,8 +2408,9 @@ mod tests {
 
     #[test]
     fn a_preferences_connector_unavailable_names_the_fix_as_the_handoff_quotes_it() {
-        // 7.5 quotes both: "Connect <connector> on slot N", or, with no slot, where the
-        // chosen workspace is; then pin or change the choice.
+        // 7.5 quotes all three: "Connect <connector> on slot N"; connected there as another
+        // workspace, that it is; or, with no slot, where the chosen workspace is; then pin or
+        // change the choice.
         let detail = ConnectorUnavailable::new(
             SLACK,
             vec![
@@ -2387,11 +2448,12 @@ mod tests {
             "{}",
             on_one.message
         );
-        assert!(
-            on_one
-                .hint
-                .unwrap()
-                .starts_with("Connect claude.ai Slack on slot 1;")
+        assert_eq!(
+            on_one.hint.as_deref(),
+            Some(
+                "claude.ai Slack on slot 1 is another workspace; pin the run's account, or \
+                 settings.set routing.connectors to change the choice"
+            )
         );
         // No slot: where the chosen workspace is.
         let nowhere = Refused::Unavailable {

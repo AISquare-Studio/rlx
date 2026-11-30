@@ -40,6 +40,11 @@
 //!   file as it was, unserved. A key this rlxd does not know, a newer rlxd's (one without
 //!   a `.`, or one under `routing.`), is kept as it is through every write, and not
 //!   served.
+//! - **A routing key set aside** (#5498) is logged by its key and its problem's kind
+//!   alone, never a connector id or a space name, which stay in the file it goes to.
+//!   rlxd remembers it ([`Settings::set_aside`]) until a set or a delete of that key, and
+//!   until then routes no unpinned run the key could decide (`route.rs`): it can't tell
+//!   what the key chose.
 //! - **A file rlxd can't read**, or that is not one of these documents at all, is moved
 //!   to such a file whole, logged as an error, and rlxd starts with no settings: clients
 //!   see every key at version 0 and apply their defaults, `send_safety_mode`'s `draft`,
@@ -55,8 +60,8 @@ use std::sync::{Mutex, MutexGuard};
 use rlxd_client::Home;
 use rlxd_proto::{
     Setting, SettingsChanged, SettingsDeleteParams, SettingsList, SettingsSetParams,
-    check_setting_key, check_setting_value, event_types, send_safety_lowers, setting_is_known,
-    setting_is_protected, setting_keys, topics,
+    check_setting_key, check_setting_value, event_types, routing, send_safety_lowers,
+    setting_is_known, setting_is_protected, setting_keys, topics,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -118,6 +123,19 @@ struct Store {
     kept: BTreeMap<String, Box<RawValue>>,
     /// The last version given, home-wide: the next set takes the one after.
     last_version: u64,
+    /// Known keys set aside at start, or left in the file unserved, each with its value
+    /// as the file held it, when that much could be read: each until a set or a delete of
+    /// it.
+    aside: BTreeMap<String, Option<Value>>,
+}
+
+/// A key rlxd set aside at start, as it can't hold it, that no set or delete has replaced
+/// since.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct SetAside {
+    /// Its value as the file held it, when that much could be read.
+    pub value: Option<Value>,
 }
 
 /// One setting as the file holds it.
@@ -200,6 +218,15 @@ impl Settings {
             store: Mutex::new(store),
             frozen,
         }
+    }
+
+    /// `key`, when rlxd set it aside at start and no set or delete of it has come since.
+    pub fn set_aside(&self, key: &str) -> Option<SetAside> {
+        let store = self.store();
+        let value = store.aside.get(key)?;
+        Some(SetAside {
+            value: value.clone(),
+        })
     }
 
     /// `key`'s setting: version 0 when it was never set.
@@ -286,6 +313,7 @@ impl Settings {
             return Err(why);
         }
         log_set(key, old.as_ref(), &entry, writer);
+        store.replaced(key, "set");
         publish(
             bus,
             event_types::SETTINGS_CHANGED,
@@ -320,6 +348,18 @@ impl Settings {
         }
         let unset = Setting::unset(key).map_err(|e| Refused::Invalid(e.to_string()))?;
         let Some(old) = store.entries.remove(key) else {
+            // Never served, but perhaps set aside at start: the delete settles it, and a
+            // copy left in the file goes too.
+            if store.aside.contains_key(key) {
+                if let Some(kept) = store.kept.remove(key)
+                    && let Err(why) = self.write(&store)
+                {
+                    store.kept.insert(key.to_owned(), kept);
+                    return Err(why);
+                }
+                info!("settings: {key} deleted, by {}", by(writer));
+                store.replaced(key, "delete");
+            }
             return Ok(unset);
         };
         if let Err(why) = self.write(&store) {
@@ -330,6 +370,7 @@ impl Settings {
             "settings: {key} deleted, was version {version}, by {}",
             by(writer)
         );
+        store.replaced(key, "delete");
         let by_device = writer.device.filter(|_| writer.app);
         publish(bus, event_types::SETTINGS_DELETED, key, version, by_device);
         Ok(unset)
@@ -366,6 +407,17 @@ impl Store {
             .iter()
             .map(|(key, entry)| size(key, entry))
             .sum()
+    }
+}
+
+impl Store {
+    /// After a set or a delete of `key` is on disk: a key set aside at start is settled,
+    /// and a copy of it left in the file is gone (the entry, if any, is written over it).
+    fn replaced(&mut self, key: &str, what: &str) {
+        self.kept.remove(key);
+        if self.aside.remove(key).is_some() {
+            info!("settings: {key} was set aside at start; this {what} settles it");
+        }
     }
 }
 
@@ -488,7 +540,7 @@ fn load(path: &Path, text: &[u8], limits: Limits) -> (Store, Option<String>) {
         last_version: file.last_version,
         ..Store::default()
     };
-    let mut aside: BTreeMap<String, (Box<RawValue>, String)> = BTreeMap::new();
+    let mut aside: BTreeMap<String, Aside> = BTreeMap::new();
     let mut total = 0;
     for (key, raw) in file.settings {
         if let Ok(of) = serde_json::from_str::<VersionOf>(raw.get()) {
@@ -505,25 +557,30 @@ fn load(path: &Path, text: &[u8], limits: Limits) -> (Store, Option<String>) {
                         "its value is {length} bytes of JSON, more than {}",
                         limits.value
                     );
-                    aside.insert(key, (raw, why));
+                    aside.insert(key, Aside::plain(raw, why));
                     continue;
                 }
                 let grows = key.len() + length;
                 if store.entries.len() >= limits.keys || total + grows > limits.total {
-                    aside.insert(key, (raw, "past the home's limits".to_owned()));
+                    aside.insert(key, Aside::plain(raw, "past the home's limits".to_owned()));
                     continue;
                 }
                 total += grows;
                 store.entries.insert(key, entry);
             }
             Err(why) => {
-                aside.insert(key, (raw, why));
+                let logged = logged_why(&key, &raw, &why);
+                aside.insert(key, Aside { raw, why, logged });
             }
         }
     }
     if aside.is_empty() {
         return (store, None);
     }
+    store.aside = aside
+        .iter()
+        .map(|(key, aside)| (key.clone(), value_of(&aside.raw)))
+        .collect();
     if set_aside_keys(path, &aside) {
         if let Err(e) = write_file(path, &store) {
             error!(
@@ -535,9 +592,51 @@ fn load(path: &Path, text: &[u8], limits: Limits) -> (Store, Option<String>) {
         // Nowhere else holds them: they stay in the file as they were, unserved.
         store
             .kept
-            .extend(aside.into_iter().map(|(key, (raw, _))| (key, raw)));
+            .extend(aside.into_iter().map(|(key, aside)| (key, aside.raw)));
     }
     (store, None)
+}
+
+/// A key set aside: its entry as the file held it, why, and why as the log says it.
+struct Aside {
+    raw: Box<RawValue>,
+    why: String,
+    logged: String,
+}
+
+impl Aside {
+    /// One whose why names nothing of its value, so the log says it as it is.
+    fn plain(raw: Box<RawValue>, why: String) -> Self {
+        Self {
+            raw,
+            logged: why.clone(),
+            why,
+        }
+    }
+}
+
+/// Why `key`'s entry `raw` can't be held (`why`), as rlxd's log says it: for a routing
+/// key, its problem's kind alone, since `why` names connector ids and space names, which
+/// the log never does. The file it is set aside to says `why` in full.
+fn logged_why(key: &str, raw: &RawValue, why: &str) -> String {
+    if !key.starts_with(routing::keys::PREFIX) {
+        return why.to_owned();
+    }
+    value_of(raw)
+        .and_then(|value| routing::problem_of(key, &value))
+        .unwrap_or("its entry is not one rlxd can read")
+        .to_owned()
+}
+
+/// The value of the entry `raw`, if it has one rlxd can read as JSON.
+fn value_of(raw: &RawValue) -> Option<Value> {
+    #[derive(Deserialize)]
+    struct ValueOf {
+        value: Value,
+    }
+    serde_json::from_str::<ValueOf>(raw.get())
+        .ok()
+        .map(|of| of.value)
 }
 
 /// One key's entry: `None` for a key this rlxd does not know, kept as it is.
@@ -581,25 +680,28 @@ fn set_aside_whole(path: &Path, why: &str) -> Option<String> {
 
 /// Writes the keys set aside, each with why, to a new file beside the settings. Whether it
 /// was written.
-fn set_aside_keys(path: &Path, aside: &BTreeMap<String, (Box<RawValue>, String)>) -> bool {
+fn set_aside_keys(path: &Path, aside: &BTreeMap<String, Aside>) -> bool {
     #[derive(Serialize)]
-    struct Aside<'a> {
+    struct Doc<'a> {
         settings: BTreeMap<&'a str, &'a RawValue>,
         why: BTreeMap<&'a str, &'a str>,
     }
-    let doc = Aside {
+    let doc = Doc {
         settings: aside
             .iter()
-            .map(|(k, (raw, _))| (k.as_str(), &**raw))
+            .map(|(k, aside)| (k.as_str(), &*aside.raw))
             .collect(),
         why: aside
             .iter()
-            .map(|(k, (_, why))| (k.as_str(), why.as_str()))
+            .map(|(k, aside)| (k.as_str(), aside.why.as_str()))
             .collect(),
     };
     let target = unreadable(path);
     let keys: Vec<&str> = aside.keys().map(String::as_str).collect();
-    let reasons: Vec<String> = doc.why.iter().map(|(k, w)| format!("{k}: {w}")).collect();
+    let reasons: Vec<String> = aside
+        .iter()
+        .map(|(k, aside)| format!("{k}: {}", aside.logged))
+        .collect();
     let written = serde_json::to_vec(&doc)
         .map_err(io::Error::other)
         .and_then(|text| durable::write(&target, &text));
@@ -1487,6 +1589,125 @@ mod tests {
         let kept: Value = serde_json::from_str(newer).unwrap();
         assert_eq!(file["settings"]["routing.later"], kept, "kept as it was");
         assert!(file["settings"].get("routing.spaces").is_none());
+    }
+
+    #[test]
+    fn a_routing_key_set_aside_is_remembered_until_a_set_or_a_delete_of_it() {
+        let dir = Dir::new();
+        let connectors = r#"{"claude.ai quuxmail":{"account":"two"}}"#;
+        write_raw(
+            &dir,
+            &[
+                ("routing.connectors", entry(connectors)),
+                ("routing.spaces", entry(r#"{"zebracorp":{"account":0}}"#)),
+                ("theme", entry(r#""rlx""#)),
+            ],
+        );
+        let bus = dir.bus();
+        let settings = dir.settings();
+        assert_eq!(
+            settings.set_aside("routing.connectors"),
+            Some(SetAside {
+                value: Some(serde_json::from_str(connectors).unwrap())
+            })
+        );
+        assert!(settings.set_aside("routing.spaces").is_some());
+        assert_eq!(settings.set_aside("theme"), None);
+        // The file they go to says why in full, naming where.
+        let aside = dir.unreadable();
+        let file: Value =
+            serde_json::from_str(&fs::read_to_string(dir.0.join(&aside[0])).unwrap()).unwrap();
+        let why = file["why"]["routing.connectors"].as_str().unwrap();
+        assert!(why.contains("quuxmail"), "{why}");
+        // A set settles one; a delete of the other, never served, settles it too.
+        settings
+            .set(
+                set(
+                    "routing.connectors",
+                    json!({"claude.ai Slack": {"account": 2}}),
+                ),
+                CLI,
+                &bus,
+            )
+            .unwrap();
+        assert_eq!(settings.set_aside("routing.connectors"), None);
+        assert!(settings.set_aside("routing.spaces").is_some());
+        let deleted = settings
+            .delete(delete("routing.spaces"), CLI, &bus)
+            .unwrap();
+        assert_eq!(deleted.version, 0);
+        assert_eq!(settings.set_aside("routing.spaces"), None);
+        // Gone from the file at the first start, so the next sets nothing aside.
+        drop(settings);
+        let again = dir.settings();
+        assert_eq!(again.set_aside("routing.spaces"), None);
+        assert_eq!(again.get("routing.connectors").unwrap().version, 4);
+    }
+
+    #[test]
+    fn a_routing_keys_problem_is_logged_by_its_kind_naming_no_connector_or_space() {
+        let raw = |text: &str| RawValue::from_string(text.to_owned()).unwrap();
+        let named = "\"claude.ai quuxmail\".account is not an account's slot";
+        assert_eq!(
+            logged_why(
+                "routing.connectors",
+                &raw(&entry(r#"{"claude.ai quuxmail":{"account":"two"}}"#)),
+                named
+            ),
+            routing::kinds::SLOT
+        );
+        assert_eq!(
+            logged_why(
+                "routing.spaces",
+                &raw(&entry(r#"{"Zebracorp":{"account":1}}"#)),
+                "named"
+            ),
+            routing::kinds::SPACE_NAME
+        );
+        // An entry with no value to read: the key alone, with what it is.
+        let none = logged_why(
+            "routing.spaces",
+            &raw(r#"{"version":"zebracorp"}"#),
+            "named",
+        );
+        assert_eq!(none, "its entry is not one rlxd can read");
+        // Any other key's why is logged as it is.
+        assert_eq!(
+            logged_why("layout", &raw(&entry("1")), "layout is not"),
+            "layout is not"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_routing_key_that_cannot_be_set_aside_is_remembered_and_a_delete_takes_it_out() {
+        let dir = Dir::new();
+        if !modes_bind(&dir) {
+            return;
+        }
+        let bad = entry(r#"{"zebracorp":{"account":0}}"#);
+        write_raw(
+            &dir,
+            &[
+                ("routing.spaces", bad.clone()),
+                ("theme", entry(r#""rlx""#)),
+            ],
+        );
+        let folder = Mode::set(&dir.0, 0o500, 0o700);
+        let settings = dir.settings();
+        drop(folder);
+        assert!(dir.unreadable().is_empty(), "nowhere to set it aside");
+        assert!(settings.set_aside("routing.spaces").is_some(), "unserved");
+        let text = fs::read_to_string(dir.file()).unwrap();
+        assert!(text.contains(&format!(r#""routing.spaces":{bad}"#)));
+        let bus = dir.bus();
+        settings
+            .delete(delete("routing.spaces"), CLI, &bus)
+            .unwrap();
+        assert_eq!(settings.set_aside("routing.spaces"), None);
+        let text = fs::read_to_string(dir.file()).unwrap();
+        assert!(!text.contains("routing.spaces"), "{text}");
+        assert_eq!(settings.get("theme").unwrap().version, 3);
     }
 
     #[cfg(unix)]

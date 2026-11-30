@@ -2357,6 +2357,16 @@ fn routing_preferences_refuse_their_wrong_shapes() {
             json!({SLACK: {"account": 1, "identity": {"workspace": ""}}}),
         ),
         (routing::keys::CONNECTORS, json!({"": {"account": 1}})),
+        // A control character in a connector's id (#5498 MINOR 4).
+        (routing::keys::CONNECTORS, json!({"a\nb": {"account": 1}})),
+        (
+            routing::keys::CONNECTORS,
+            json!({"a\u{7f}b": {"account": 1}}),
+        ),
+        (
+            routing::keys::SPACES,
+            json!({"acme": {"connectors": {"a\u{9f}b": {"account": 1}}}}),
+        ),
         (
             routing::keys::CONNECTORS,
             json!({ long_id: {"account": 1} }),

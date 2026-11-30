@@ -214,7 +214,10 @@
                 },
                 "propertyNames": {
                   "maxLength": 256,
-                  "minLength": 1
+                  "minLength": 1,
+                  "not": {
+                    "pattern": "[\\x00-\\x1f\\x7f-\\x9f]"
+                  }
                 }
               }
             }
@@ -287,7 +290,10 @@
                       },
                       "propertyNames": {
                         "maxLength": 256,
-                        "minLength": 1
+                        "minLength": 1,
+                        "not": {
+                          "pattern": "[\\x00-\\x1f\\x7f-\\x9f]"
+                        }
                       }
                     }
                   },

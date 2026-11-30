@@ -198,8 +198,9 @@ size and position, per-device notifications, caches.
   - `send_safety_mode`;
   - the routing preferences (task #62, the hub's ruling 2), each one object, since a
     key's segments are snake_case and a connector's id or a space's name need not be:
-    - `routing.connectors`: `{"<connector id>": {account?, identity?}}`, at least one of
-      the two, `account` a slot from 1, `identity` `{workspace?, user?, email?}` with at
+    - `routing.connectors`: `{"<connector id>": {account?, identity?}}`, an id 1 to 256
+      bytes with no control character, and at least one of the two, `account` a slot
+      from 1, `identity` `{workspace?, user?, email?}` with at
       least one, each a string with something in it. A route matches `identity` first,
       then `account`;
     - `routing.spaces`: `{"<space>": {account?, connectors?}}`, a space's name as

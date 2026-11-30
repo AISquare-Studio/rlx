@@ -290,7 +290,9 @@ token reads every one.
   blocking work, so no other connection waits on the disk.
   - It is read key by key. A key rlxd can't hold, such as a value nested too deep or
     over 64 KiB, is set aside alone, to a new `settings.json.unreadable-<time>`, and the
-    rest are kept. If that file can't be written, the key stays as it was, unserved.
+    rest are kept. If that file can't be written, the key stays as it was, unserved. A
+    routing key set aside refuses the runs it could decide until it is set or deleted
+    again (under **Its account**).
   - A key a newer rlxd wrote is kept as it is, and not served.
   - A file rlxd can't read, or one that isn't a settings document at all, is moved to
     such a file whole and logged as an error, and rlxd starts with no settings. If it
@@ -627,12 +629,24 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
 
     The hint of a preference's `connector_unavailable` names the fix first: "Connect
     <connector> on slot N; or pin the run's account, or settings.set <key> to change the
-    choice", or, with no account to name (an identity-only choice), "Connect <connector>
-    where the chosen workspace is, or connectors.list {"refresh": true} reads who each
-    account is; or pin the run's account, or settings.set <key> to change the choice".
+    choice"; with the connector connected there as another workspace, "<connector> on
+    slot N is another workspace; pin the run's account, or settings.set <key> to change
+    the choice"; or, with no account to name (an identity-only choice), "Connect
+    <connector> where the chosen workspace is, or connectors.list {"refresh": true} reads
+    who each account is; or pin the run's account, or settings.set <key> to change the
+    choice".
+
+    A routing key rlxd can't read at start is set aside whole, as any setting is, and it
+    then **fails closed**: until a `settings.set` or `settings.delete` of that key, an
+    unpinned run the key could decide is refused (`internal`, as a read error is, with
+    the hint "settings.set <key> again, or settings.delete it; until then, pin the run's
+    account"). For `routing.connectors` that is any run naming a connector. For
+    `routing.spaces` it is a run of a space the key named, or any run when what it held
+    isn't an object. A pinned run still starts.
 
     rlxd's log names the run, its slot and the preference's key and settings version,
-    never its value.
+    never its value. A value set aside is logged by its key and the kind of problem
+    alone; its connector ids and space names stay in the file it is set aside to.
   - **By connectors** (`connectors`, no `account`, no preference that applies): the
     accounts whose connector map
     holds every one of them `connected` now, with both homes known, may take it. None:

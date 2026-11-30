@@ -22,8 +22,14 @@
 //! As `send_safety_mode`'s: a writer sends no field rlxd doesn't know (`settings.set`
 //! refuses one), and a reader ignores one, which a later rlxd may add. A field whose
 //! meaning can't be ignored takes a new key.
+//!
+//! A value that can't be read says why twice ([`Unreadable`]): in full, naming where, for
+//! the writer and the file a value rlxd sets aside goes to; and as its kind alone, naming
+//! no connector id and no space name, for rlxd's log, which never names a preference's
+//! value.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -42,6 +48,68 @@ pub mod keys {
     /// The namespace, rlxd's: a key under it that rlxd doesn't know is refused, as a key
     /// without a `.` is, since a later rlxd may know it.
     pub const PREFIX: &str = "routing.";
+}
+
+/// Why a routing value can't be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Unreadable {
+    /// What is wrong, naming no connector id and no space name: for a log. One of
+    /// [`kinds`].
+    pub kind: &'static str,
+    /// Where, and what: for the writer, and the file a value set aside goes to.
+    pub message: String,
+}
+
+impl Unreadable {
+    fn new(kind: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            kind,
+            message: message.into(),
+        }
+    }
+
+    /// This one, inside `outer`.
+    fn within(self, outer: &str) -> Self {
+        Self::new(self.kind, format!("{outer}: {}", self.message))
+    }
+}
+
+impl fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// What can be wrong with a routing value, as [`Unreadable::kind`] says it.
+pub mod kinds {
+    /// The value isn't an object.
+    pub const NOT_AN_OBJECT: &str = "the value is not an object";
+    /// A connector id that is empty, too long, or holds a control character.
+    pub const CONNECTOR_ID: &str = "a connector id rlxd can't hold";
+    /// A space name that isn't one.
+    pub const SPACE_NAME: &str = "a space name rlxd can't hold";
+    /// A choice, or a space's choices, that isn't an object.
+    pub const ENTRY: &str = "an entry that is not an object";
+    /// A field rlxd doesn't know, which only a writer is refused.
+    pub const FIELD: &str = "a field rlxd doesn't know";
+    /// An `account` that isn't a slot.
+    pub const SLOT: &str = "an account that is not a slot, an integer from 1";
+    /// A choice with neither an account nor an identity, or a space's with neither an
+    /// account nor a connector's.
+    pub const NOTHING: &str = "an entry that chooses no account";
+    /// An identity that isn't an object of non-empty strings.
+    pub const IDENTITY: &str = "an identity rlxd can't read";
+}
+
+/// What a reader finds wrong with `key`'s value, `key` one of [`keys::ALL`]: its kind
+/// alone, for a log. `None` when it reads, or for any other key.
+pub fn problem_of(key: &str, value: &Value) -> Option<&'static str> {
+    match key {
+        keys::CONNECTORS => connectors_of(value, false).err().map(|why| why.kind),
+        keys::SPACES => spaces_of(value, false).err().map(|why| why.kind),
+        _ => None,
+    }
 }
 
 /// An account chosen for one connector: by its slot, by who it is there, or both. At
@@ -86,30 +154,42 @@ pub type SpaceChoices = BTreeMap<String, SpaceChoice>;
 
 /// `routing.connectors`' value, read: with `strict`, a writer's, with no field rlxd
 /// doesn't know. Why not, naming where.
-pub fn connectors_of(value: &Value, strict: bool) -> Result<ConnectorChoices, String> {
+pub fn connectors_of(value: &Value, strict: bool) -> Result<ConnectorChoices, Unreadable> {
     let Value::Object(by_id) = value else {
-        return Err("an object of connector ids".to_owned());
+        return Err(Unreadable::new(
+            kinds::NOT_AN_OBJECT,
+            "an object of connector ids",
+        ));
     };
     by_id
         .iter()
         .map(|(id, choice)| {
-            check_id("connector", id).map_err(|e| format!("{id:?}: {}", e.problem()))?;
+            check_id("connector", id).map_err(|e| {
+                Unreadable::new(kinds::CONNECTOR_ID, format!("{id:?}: {}", e.problem()))
+            })?;
             Ok((id.clone(), choice_of(id, choice, strict)?))
         })
         .collect()
 }
 
 /// `routing.spaces`' value, read: with `strict`, a writer's. Why not, naming where.
-pub fn spaces_of(value: &Value, strict: bool) -> Result<SpaceChoices, String> {
+pub fn spaces_of(value: &Value, strict: bool) -> Result<SpaceChoices, Unreadable> {
     let Value::Object(by_name) = value else {
-        return Err("an object of space names".to_owned());
+        return Err(Unreadable::new(
+            kinds::NOT_AN_OBJECT,
+            "an object of space names",
+        ));
     };
     by_name
         .iter()
         .map(|(name, space)| {
-            check_name("space", name).map_err(|e| e.problem().to_owned())?;
+            check_name("space", name)
+                .map_err(|e| Unreadable::new(kinds::SPACE_NAME, e.problem()))?;
             let Value::Object(fields) = space else {
-                return Err(format!("{name:?} is not an object"));
+                return Err(Unreadable::new(
+                    kinds::ENTRY,
+                    format!("{name:?} is not an object"),
+                ));
             };
             only(name, fields, &["account", "connectors"], strict)?;
             let account = match fields.get("account") {
@@ -118,12 +198,13 @@ pub fn spaces_of(value: &Value, strict: bool) -> Result<SpaceChoices, String> {
             };
             let connectors = match fields.get("connectors") {
                 Some(choices) => connectors_of(choices, strict)
-                    .map_err(|why| format!("{name:?}.connectors: {why}"))?,
+                    .map_err(|why| why.within(&format!("{name:?}.connectors")))?,
                 None => ConnectorChoices::new(),
             };
             if account.is_none() && connectors.is_empty() {
-                return Err(format!(
-                    "{name:?} chooses nothing: it needs an account or a connector's"
+                return Err(Unreadable::new(
+                    kinds::NOTHING,
+                    format!("{name:?} chooses nothing: it needs an account or a connector's"),
                 ));
             }
             Ok((
@@ -138,9 +219,12 @@ pub fn spaces_of(value: &Value, strict: bool) -> Result<SpaceChoices, String> {
 }
 
 /// One connector's choice, at `at`.
-fn choice_of(at: &str, value: &Value, strict: bool) -> Result<ConnectorChoice, String> {
+fn choice_of(at: &str, value: &Value, strict: bool) -> Result<ConnectorChoice, Unreadable> {
     let Value::Object(fields) = value else {
-        return Err(format!("{at:?} is not an object"));
+        return Err(Unreadable::new(
+            kinds::ENTRY,
+            format!("{at:?} is not an object"),
+        ));
     };
     only(at, fields, &["account", "identity"], strict)?;
     let account = match fields.get("account") {
@@ -152,8 +236,9 @@ fn choice_of(at: &str, value: &Value, strict: bool) -> Result<ConnectorChoice, S
         None => None,
     };
     if account.is_none() && identity.is_none() {
-        return Err(format!(
-            "{at:?} chooses no account: it needs an account, an identity or both"
+        return Err(Unreadable::new(
+            kinds::NOTHING,
+            format!("{at:?} chooses no account: it needs an account, an identity or both"),
         ));
     }
     Ok(ConnectorChoice { account, identity })
@@ -161,12 +246,13 @@ fn choice_of(at: &str, value: &Value, strict: bool) -> Result<ConnectorChoice, S
 
 /// A choice's identity: an object of at least one field, each of `workspace`, `user` and
 /// `email` a string that isn't empty.
-fn identity_of(at: &str, value: &Value, strict: bool) -> Result<ConnectorIdentity, String> {
+fn identity_of(at: &str, value: &Value, strict: bool) -> Result<ConnectorIdentity, Unreadable> {
+    let wrong = |what: String| Unreadable::new(kinds::IDENTITY, what);
     let Value::Object(fields) = value else {
-        return Err(format!("{at:?}.identity is not an object"));
+        return Err(wrong(format!("{at:?}.identity is not an object")));
     };
     if fields.is_empty() {
-        return Err(format!("{at:?}.identity names no one"));
+        return Err(wrong(format!("{at:?}.identity names no one")));
     }
     only(
         &format!("{at}.identity"),
@@ -177,9 +263,9 @@ fn identity_of(at: &str, value: &Value, strict: bool) -> Result<ConnectorIdentit
     let field = |name: &str| match fields.get(name) {
         None => Ok(None),
         Some(Value::String(text)) if !text.is_empty() => Ok(Some(text.clone())),
-        Some(_) => Err(format!(
+        Some(_) => Err(wrong(format!(
             "{at:?}.identity.{name} is not a string with something in it"
-        )),
+        ))),
     };
     Ok(ConnectorIdentity {
         workspace: field("workspace")?,
@@ -189,18 +275,31 @@ fn identity_of(at: &str, value: &Value, strict: bool) -> Result<ConnectorIdentit
 }
 
 /// An rlx slot, from 1.
-fn slot_of(at: &str, value: &Value) -> Result<u32, String> {
+fn slot_of(at: &str, value: &Value) -> Result<u32, Unreadable> {
     value
         .as_u64()
         .filter(|slot| *slot >= 1)
         .and_then(|slot| u32::try_from(slot).ok())
-        .ok_or_else(|| format!("{at} is not an account's slot, an integer from 1"))
+        .ok_or_else(|| {
+            Unreadable::new(
+                kinds::SLOT,
+                format!("{at} is not an account's slot, an integer from 1"),
+            )
+        })
 }
 
 /// With `strict`, refuses a field of `fields` that isn't one of `known`.
-fn only(at: &str, fields: &Map<String, Value>, known: &[&str], strict: bool) -> Result<(), String> {
+fn only(
+    at: &str,
+    fields: &Map<String, Value>,
+    known: &[&str],
+    strict: bool,
+) -> Result<(), Unreadable> {
     match fields.keys().find(|field| !known.contains(&field.as_str())) {
-        Some(field) if strict => Err(format!("{at:?} has {field:?}, a field rlxd doesn't know")),
+        Some(field) if strict => Err(Unreadable::new(
+            kinds::FIELD,
+            format!("{at:?} has {field:?}, a field rlxd doesn't know"),
+        )),
         _ => Ok(()),
     }
 }
@@ -226,9 +325,14 @@ pub(crate) fn schema_of(key: &str, strict: bool) -> Option<Value> {
         "properties": {"account": slot, "identity": identity},
         "anyOf": [{"required": ["account"]}, {"required": ["identity"]}],
     }));
+    // A connector's id: 1 to MAX_ID bytes with no control character, as `check_id` says.
     let by_connector = json!({
         "type": "object",
-        "propertyNames": {"minLength": 1, "maxLength": MAX_ID},
+        "propertyNames": {
+            "minLength": 1,
+            "maxLength": MAX_ID,
+            "not": {"pattern": "[\\x00-\\x1f\\x7f-\\x9f]"},
+        },
         "additionalProperties": choice,
     });
     match key {
@@ -340,6 +444,71 @@ mod tests {
     }
 
     #[test]
+    fn a_values_problem_has_a_kind_that_names_no_connector_and_no_space() {
+        // rlxd's log carries the kind alone; the full message names where (#5498 MINOR 1).
+        let quux = "claude.ai quuxmail";
+        for (key, value, kind) in [
+            (keys::CONNECTORS, json!([quux]), kinds::NOT_AN_OBJECT),
+            (
+                keys::CONNECTORS,
+                json!({quux: {"account": "two"}}),
+                kinds::SLOT,
+            ),
+            (keys::CONNECTORS, json!({quux: {}}), kinds::NOTHING),
+            (keys::CONNECTORS, json!({quux: 1}), kinds::ENTRY),
+            (
+                keys::CONNECTORS,
+                json!({quux: {"identity": {"workspace": 7}}}),
+                kinds::IDENTITY,
+            ),
+            (
+                keys::CONNECTORS,
+                json!({"quuxmail\u{7}": {"account": 1}}),
+                kinds::CONNECTOR_ID,
+            ),
+            (keys::SPACES, json!("zebracorp"), kinds::NOT_AN_OBJECT),
+            (
+                keys::SPACES,
+                json!({"zebracorp": {"account": 0}}),
+                kinds::SLOT,
+            ),
+            (keys::SPACES, json!({"zebracorp": {}}), kinds::NOTHING),
+            (keys::SPACES, json!({"zebracorp": 2}), kinds::ENTRY),
+            (
+                keys::SPACES,
+                json!({"Zebracorp": {"account": 1}}),
+                kinds::SPACE_NAME,
+            ),
+            (
+                keys::SPACES,
+                json!({"zebracorp": {"connectors": {quux: {"account": 0}}}}),
+                kinds::SLOT,
+            ),
+        ] {
+            assert_eq!(problem_of(key, &value), Some(kind), "{key} {value}");
+            let why = match key {
+                keys::SPACES => spaces_of(&value, false).unwrap_err(),
+                _ => connectors_of(&value, false).unwrap_err(),
+            };
+            assert_eq!(why.kind, kind);
+            if kind != kinds::NOT_AN_OBJECT {
+                let named = ["quuxmail", "ebracorp"]
+                    .iter()
+                    .any(|name| why.message.contains(name));
+                assert!(named, "the message says where: {why}");
+            }
+            for name in ["quuxmail", "ebracorp"] {
+                assert!(!why.kind.contains(name), "{key} {value}: {}", why.kind);
+            }
+        }
+        assert_eq!(
+            problem_of(keys::CONNECTORS, &json!({quux: {"account": 1}})),
+            None
+        );
+        assert_eq!(problem_of("theme", &json!(7)), None);
+    }
+
+    #[test]
     fn a_field_rlxd_does_not_know_is_refused_to_a_writer_and_ignored_by_a_reader() {
         for (value, spaces) in [
             (json!({SLACK: {"account": 1, "later": true}}), false),
@@ -357,7 +526,8 @@ mod tests {
                 }
             };
             let why = read(true).unwrap_err();
-            assert!(why.contains("a field rlxd doesn't know"), "{why}");
+            assert!(why.message.contains("a field rlxd doesn't know"), "{why}");
+            assert_eq!(why.kind, kinds::FIELD);
             assert!(read(false).is_ok(), "{value}");
         }
     }
