@@ -10,7 +10,9 @@ being cached — a diagnostic must not create state.
 
 from __future__ import annotations
 
+import socket
 import time
+import urllib.error
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -219,6 +221,17 @@ def test_an_unreachable_server_warns_truthfully(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_credentials_in_the_url_never_reach_the_output(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the suite's transport, never a real one (#80): urllib takes the URL's
+    ``user:s3cr3t@`` for part of the host, and the real transport asked the resolver for
+    ``user:s3cr3t@127.0.0.1``, a DNS query, which the network guard refuses. It answers as
+    the resolver did, so what the checks say of a failed probe is still read for the secret."""
+    asked: list[str] = []
+
+    def resolver_fails(request: Any, timeout: float) -> Any:
+        asked.append(request.full_url)
+        raise urllib.error.URLError(socket.gaierror(8, "nodename nor servname provided"))
+
+    monkeypatch.setattr(ci_client, "urlopen", resolver_fails)
     monkeypatch.setenv(ci_client.ENABLED_ENV_VAR, "1")
     monkeypatch.setenv(ci_client.URL_ENV_VAR, "http://user:s3cr3t@127.0.0.1:1")
     monkeypatch.setenv(ci_client.KEY_ENV_VAR, "k")
@@ -226,6 +239,7 @@ def test_credentials_in_the_url_never_reach_the_output(monkeypatch: pytest.Monke
     for check in [*ci_doctor.checks(), *diagnostics.doctor()]:
         assert "s3cr3t" not in check.detail
         assert "s3cr3t" not in (check.fix or "")
+    assert asked, "the probe was made, through the stand-in"
 
 
 def test_a_black_hole_endpoint_cannot_hang_the_checks(monkeypatch: pytest.MonkeyPatch) -> None:

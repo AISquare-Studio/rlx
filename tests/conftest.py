@@ -14,6 +14,7 @@ import shlex
 import shutil
 import sqlite3
 import sys
+import sysconfig
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
@@ -36,7 +37,7 @@ from aisquare.services import ci_client
 from aisquare.services import hooks as hooks_service
 from aisquare.services import project as project_service
 from tests import private_fleets, shards
-from tests.keychain_guard import rlx_keychain_guard
+from tests.keychain_guard import rlx_keychain_guard, rlx_network_guard
 from tests.usage_stats_support import Machine, pin_hook_clock
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -449,6 +450,9 @@ AMBIENT_ENV_PREFIXES = ("AISQUARE_BIN_", "AISQUARE_MODEL_", "AISQUARE_EFFORT_")
 #: The Keychain guard's directory (``tests/keychain_guard``): first on every child's
 #: ``PYTHONPATH``, so its ``sitecustomize`` installs the guard there (:func:`keychain_guard`).
 KEYCHAIN_GUARD_DIR = str(Path(__file__).resolve().parent / "keychain_guard")
+#: What the suite's ``.pth`` runs in a ``python -E`` child, to install the network guard there
+#: (:func:`network_guard`; ``tests/keychain_guard/rlx_network_guard.py``).
+NETWORK_GUARD_BOOT = str(Path(KEYCHAIN_GUARD_DIR) / "network_guard_boot.py")
 
 #: The rlx home the shell named, if it named one. The run never uses it: it names its own for
 #: wherever no test's own home is in force (:func:`home_outside_a_test`), and the guard refuses
@@ -572,6 +576,16 @@ USER_HOME_VARS = ("HOME", "USERPROFILE") if os.name == "nt" else ("HOME",)
 NATIVE_SUITES = ("test_claude_native", "test_codex_native")
 #: The one test file that may ask for :func:`real_home`: the opt-in real-account e2e.
 REAL_HOME_FILES = frozenset({"test_cross_account_e2e.py"})
+#: The test files whose tests, and their children, may reach the network (#80): the opt-in
+#: real-account e2e, beside the native suites (:data:`NATIVE_SUITES`), which drive the real
+#: Claude Code and Codex. Every other test reaches no host but this machine
+#: (:func:`no_real_network`).
+NETWORK_FILES = REAL_HOME_FILES
+
+
+def network_allowed(file_name: str) -> bool:
+    """Whether the tests of ``file_name`` may reach the network (:data:`NETWORK_FILES`)."""
+    return file_name.startswith(NATIVE_SUITES) or file_name in NETWORK_FILES
 
 
 def _may_ask(request: pytest.FixtureRequest, fixture: str, allowed: bool) -> None:
@@ -1616,6 +1630,75 @@ def keychain_guard(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
             os.environ.pop(name, None)
         else:
             os.environ[name] = value
+
+
+rlx_network_guard.install()  # in this process from its first test on (#80)
+
+
+def network_guard_pth() -> Path:
+    """Where the suite's ``.pth`` is: this interpreter's ``site-packages``, which every child
+    started with ``sys.executable`` reads, under ``-E`` and ``-I`` too."""
+    return Path(sysconfig.get_paths()["purelib"]) / rlx_network_guard.PTH_NAME
+
+
+def _write_network_guard_pth() -> None:
+    """Put the ``.pth`` in place, once: it runs the guard's bootstrap only where the
+    environment names it (:data:`rlx_network_guard.BOOT_VAR`), so every other Python of the
+    venv starts as it did. Written whole or not at all, as runs in parallel may each write it."""
+    pth = network_guard_pth()
+    with contextlib.suppress(OSError):
+        if pth.read_text(encoding="utf-8") == rlx_network_guard.PTH_LINE:
+            return
+    temporary = pth.with_name(f".{pth.name}.{os.getpid()}")
+    temporary.write_text(rlx_network_guard.PTH_LINE, encoding="utf-8")
+    os.replace(temporary, pth)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def network_guard(tmp_path_factory: pytest.TempPathFactory, keychain_guard: Path) -> Iterator[Path]:
+    """No process of the run, the tests' own or a child they start, reaches a host but this
+    machine (#80; ``tests/keychain_guard/rlx_network_guard.py``).
+
+    ``test_with_the_registry_unreadable_a_limit_still_reaches_the_worker_that_says_why`` sent
+    made-up tokens to ``api.anthropic.com``'s usage API in every run since f2d33811 (tester
+    #5112). The hook is in this process; the Keychain guard's ``sitecustomize``, first on
+    ``PYTHONPATH`` (:func:`keychain_guard`), puts it in every child; and a ``python -E`` child,
+    which skips ``PYTHONPATH``, gets it from the ``.pth`` (:func:`network_guard_pth`). Each
+    refusal is a line in the returned log, which :func:`no_real_network` reads after each test.
+    """
+    log = tmp_path_factory.mktemp("network-guard", numbered=False) / "refusals.jsonl"
+    log.touch()
+    rlx_network_guard.install()
+    _write_network_guard_pth()
+    names = (rlx_network_guard.LOG_VAR, rlx_network_guard.BOOT_VAR, rlx_network_guard.OPEN_VAR)
+    before = {name: os.environ.get(name) for name in names}
+    os.environ[rlx_network_guard.LOG_VAR] = str(log)
+    os.environ[rlx_network_guard.BOOT_VAR] = NETWORK_GUARD_BOOT
+    os.environ.pop(rlx_network_guard.OPEN_VAR, None)
+    yield log
+    for name, value in before.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
+@pytest.fixture(autouse=True)
+def no_real_network(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, network_guard: Path
+) -> Iterator[None]:
+    """Reach no host but this machine, here or in a child (:func:`network_guard`): a test that
+    tries fails at teardown, named, with each host it tried. A test of the native suites or the
+    e2e (:func:`network_allowed`) is let through, and its children with it."""
+    if network_allowed(request.node.path.name):
+        monkeypatch.setenv(rlx_network_guard.OPEN_VAR, "1")
+    else:
+        monkeypatch.delenv(rlx_network_guard.OPEN_VAR, raising=False)
+    start = network_guard.stat().st_size
+    yield
+    refusals, _ = rlx_network_guard.read_log(network_guard, start)
+    if refusals:
+        pytest.fail(rlx_network_guard.failure(request.node.nodeid, refusals), pytrace=False)
 
 
 @pytest.fixture

@@ -831,6 +831,11 @@ def test_with_the_registry_unreadable_a_limit_still_reaches_the_worker_that_says
         store.upsert_fleet_agent(row.model_copy(update={"account_slot": mine.slot}))
     unreadable = "accounts registry unreadable (database is locked)"
     monkeypatch.setattr(service, "_read_arranged", lambda: (core.list_accounts(), unreadable))
+    # The pick reads each slot's usage: through the suite's endpoint, never the real one. It
+    # made a real HTTPS request to api.anthropic.com since f2d33811 (tester #5112, #80), and the
+    # endpoint answered these made-up tokens 401, as this does.
+    usage = _Usage({})
+    monkeypatch.setattr(service, "_http_get", usage)
 
     assert service.somewhere_to_hand_over(mine.slot)
     _fire_limit(runner, work, WEEKLY_LIMIT_DAYS_OUT, "sess-fleet")
@@ -839,6 +844,7 @@ def test_with_the_registry_unreadable_a_limit_still_reaches_the_worker_that_says
     hooks_service.hand_over("sess-fleet", reason="weekly limit")
     said = [text for kind, text in _events(work) if "not switched" in text]
     assert said and unreadable in said[0], _events(work)
+    assert set(usage.calls) <= {"tok-work", "tok-home"} and usage.calls, usage.calls
 
 
 def test_with_the_registry_unreadable_and_no_other_slot_a_limit_starts_no_hand_over(
