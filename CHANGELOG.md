@@ -129,6 +129,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   as the Spawn dialog does; presets are called presets in the Spawn dialog and its account
   notes, App settings, Settings ▸ Accounts and the Doctor; the Spawn dialog and the board
   name accounts by email; and the board's help says a click on a task opens its reader.
+- **The Remote's explainability reply (`/api/explainability/<agent>`) names no install
+  command:** with the explainability extra missing, it says the machine needs rlx's
+  explainability extra rather than a pip command, and when its doctor finds no workspace
+  key, it says the key's variable is not set "where rlx runs" rather than "in this shell";
+  the CLI's wording is unchanged.
 - **The installer and the WSL installer name the command you will actually type,** rlx's
   Update says up front when another program's rlx is in the way, and copies made inside tmux
   no longer stay on its paste-buffer list.
