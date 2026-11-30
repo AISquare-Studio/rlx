@@ -1611,7 +1611,8 @@ def _check_switch(
             "tracing is off"
             + prog.detail_advice(" (turn it on with: aisquare explainability enable)"),
         )
-    suffix = "" if live else " (add --live for the gateway round-trip)"
+    # The flag is the shell's: the phone's lane verdict and the app say none (R13, #84).
+    suffix = "" if live else prog.detail_advice(" (add --live for the gateway round-trip)")
     return _ok(
         "explainability",
         f"tracing on, target '{target.name}' via {target.gateway_source}{suffix}",
@@ -1663,7 +1664,7 @@ def _check_sdk(*, on: bool, live: bool, deployable: bool) -> DoctorCheck:
             "rlx cannot ship its own insights as spans"
         )
         if not on:
-            return _ok(name, f"{detail} ({_install_remedy('install')})")
+            return _ok(name, detail + prog.detail_advice(f" ({_install_remedy('install')})"))
         return _warn(name, detail, _install_remedy("Install it"))
     if deployable and not presence.importable:
         # `present` is an OR — importable or a console script on PATH — but the
@@ -1685,14 +1686,17 @@ def _check_sdk(*, on: bool, live: bool, deployable: bool) -> DoctorCheck:
             f"reachable only as a console script ({presence.script}) and cannot "
             "be imported here — the proxy "
             "lane still traces model traffic, but the client lane is OFF: "
-            "rlx cannot ship its own insights as spans, and 'init "
-            "--explainability' will decline to turn shipping on",
+            "rlx cannot ship its own insights as spans, and "
+            + prog.detail_advice(
+                "'init --explainability' will decline to turn shipping on",
+                "rlx will decline to turn shipping on",
+            ),
             _install_remedy("Install the SDK into the same environment as aisquare"),
         )
     where = "console script" if presence.script else "importable"
     detail = f"SDK {presence.version or 'present'} ({where})"
     if not live:
-        detail += " — its own checks run under --live"
+        detail += prog.detail_advice(" — its own checks run under --live")
     return _ok(name, detail)
 
 

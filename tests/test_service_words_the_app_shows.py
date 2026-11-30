@@ -85,6 +85,7 @@ SWEPT = (
     "services/agent_launch.py",
     "services/persona_import.py",
     "services/first_run.py",
+    "services/explainability_ops.py",
 )
 """The services whose sentences the app shows most (the contract of #79): the Doctor's rows,
 the fleet's refusals, notes and events (the Spawn dialog, Restart, Switch, Stop, the board),
@@ -109,7 +110,7 @@ ADVICE = frozenset({"shell_advice", "detail_advice"})
 ADDS = frozenset({"append", "extend", "insert"})
 """A list's own methods that add to it: what they add is what it says."""
 
-FIXES = {"_warn": 2, "_fail": 2, "DoctorCheck": None}
+FIXES = {"_warn": 2, "_fail": 2, "DoctorCheck": None, "degrade": 2}
 """The doctor's row builders, and where each takes its ``fix`` besides ``fix=``. asq's Doctor
 shows a row's ``ui_fix`` in its place; else ``ui_way`` turns a fix that names a command into a
 button or the manager; and a fix that names none it shows AS IT IS (reviewer #5120): app text."""
@@ -200,11 +201,58 @@ ALLOWED: dict[tuple[str, str], str] = {
         "data: an argument of the command Welcome's Connect runs (FixCommand.argv), never "
         "shown; its shown source is the command before it"
     ),
+    # services/explainability_ops.py (#84): every sentence below is the shell's or data. The
+    # phone's lane verdict shows only failing rows' details (remote_server._lane_verdict),
+    # whose flags go through detail_advice; the routing row and a proxy's remediation name a
+    # command, so asq shows ui_way, or nothing, in their place.
+    ("services/explainability_ops.py::deployment_fix", "--target"): (
+        "data: returns the command the config row's fix and a proxy's remediation give; asq "
+        "shows a remediation only when it names no command (views/explainability.py)"
+    ),
+    ("services/explainability_ops.py::probe_ingest", "--live"): (
+        "data: the probe span's source attribute, sent to the gateway, never shown"
+    ),
+    ("services/explainability_ops.py::<module>", "--proxy-url"): (
+        "data: _PROXY_FIX and _PROXY_DESTINATION_FIX, a proxy's remediation, which asq's "
+        "Explainability page shows only when it names no command, and these name one"
+    ),
+    ("services/explainability_ops.py::apply_fixes", "--reinit"): (
+        "cli: `explainability doctor --fix`'s own steps, printed at a shell"
+    ),
+    ("services/explainability_ops.py::apply_fixes", "--yes"): (
+        "cli: `explainability doctor --fix`'s own steps, printed at a shell"
+    ),
+    ("services/explainability_ops.py::apply_fixes", "--target"): (
+        "cli: `explainability doctor --fix`'s own steps, printed at a shell"
+    ),
+    ("services/explainability_ops.py::apply_fixes", "--fix"): (
+        "cli: `explainability doctor --fix`'s own steps, printed at a shell"
+    ),
+    ("services/explainability_ops.py::install_sdk", "pip install"): (
+        "cli: the SDK's install, run and said at a shell"
+    ),
+    ("services/explainability_ops.py::routing_sources", "bind"): (
+        "data: a binding source's fix, said by `explainability reset` at a shell; the "
+        "Anthropic-routing row gives the reset command instead (tests/"
+        "test_explainability_ops_words.py)"
+    ),
+    ("services/explainability_ops.py::routing_sources", "--unset"): (
+        "data: a binding source's fix, said by `explainability reset` at a shell; the "
+        "Anthropic-routing row gives the reset command instead (tests/"
+        "test_explainability_ops_words.py)"
+    ),
+    ("services/explainability_ops.py::routing_sources", "binding"): (
+        "data: a binding source's fix, said by `explainability reset` at a shell; the "
+        "Anthropic-routing row gives the reset command instead (tests/"
+        "test_explainability_ops_words.py)"
+    ),
 }
 """``(path::qualname, what)`` → why a sentence there says it where the app may show it. Kinds:
 ``agent`` (text an agent reads, and acts on), ``data`` (a value, never said as it is),
 ``flag-only`` (said only when the CLI's flag of that name was given, a keyword the app never
-passes: :func:`test_a_flag_only_sentence_is_one_the_app_never_reaches`)."""
+passes: :func:`test_a_flag_only_sentence_is_one_the_app_never_reaches`), ``cli`` (said only
+where the CLI runs it, every call in the CLI's own modules:
+:func:`test_what_only_the_cli_says_is_out_of_the_app_s_reach`)."""
 
 
 # --- the sweep --------------------------------------------------------------------------------
@@ -590,8 +638,59 @@ def test_every_allowance_is_still_needed() -> None:
 
 
 def test_every_allowance_names_its_kind() -> None:
-    kinds = ("agent:", "data:", "flag-only:")
+    kinds = ("agent:", "data:", "flag-only:", "cli:")
     assert [key for key, why in ALLOWED.items() if not why.startswith(kinds)] == []
+
+
+def test_what_only_the_cli_says_is_out_of_the_app_s_reach() -> None:
+    """A ``cli`` allowance is proven by its call sites: every call of the function, anywhere in
+    the package, is in the CLI's own modules (``cli/``, never ``cli/ui``) or in another ``cli``
+    function. Read by the module the call names (``ops.apply_fixes``), not by name alone: the
+    by-name graph the shell advice guard reads joins asq's Doctor to the CLI's ``explainability
+    doctor`` through the one name ``doctor``."""
+    cli = {
+        (where.split("::")[0], where.split("::")[1].split(".")[-1])
+        for (where, _), why in ALLOWED.items()
+        if why.startswith("cli:")
+    }
+    assert cli == {
+        ("services/explainability_ops.py", "apply_fixes"),
+        ("services/explainability_ops.py", "install_sdk"),
+    }
+    names = {name for _, name in cli}
+    module_names = {"ops", "explainability_ops"}
+    callers: dict[str, set[str]] = defaultdict(set)
+    for path in sorted(SRC.rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for function in ast.walk(tree):
+            if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            for call in ast.walk(function):
+                if not isinstance(call, ast.Call):
+                    continue
+                func = call.func
+                if (
+                    isinstance(func, ast.Attribute)
+                    and func.attr in names
+                    and isinstance(func.value, ast.Name)
+                    and func.value.id in module_names
+                ) or (
+                    isinstance(func, ast.Name)
+                    and func.id in names
+                    and rel == "services/explainability_ops.py"
+                ):
+                    name = func.attr if isinstance(func, ast.Attribute) else func.id
+                    callers[name].add(f"{rel}::{function.name}")
+    assert set(callers) == names, "each is called somewhere"
+    outside = sorted(
+        f"{name} <- {caller}"
+        for name, found in callers.items()
+        for caller in found
+        if not (caller.startswith("cli/") and not caller.startswith("cli/ui/"))
+        and caller.split("::")[1] not in names
+    )
+    assert outside == []
 
 
 def test_a_flag_only_sentence_is_one_the_app_never_reaches() -> None:
