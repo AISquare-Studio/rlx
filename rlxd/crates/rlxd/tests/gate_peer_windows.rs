@@ -698,48 +698,205 @@ fn a_missing_install_refuses_a_copy_anywhere_else() {
     assert!(why.contains("which is not rlx's app at"), "{why}");
 }
 
+/// The MSI's %ProgramFiles%\rlx folder, as SDDL: owned by Administrators, written by
+/// SYSTEM and Administrators only, read and run by Users, nothing inherited.
+const PROTECTED_FOLDER: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+/// Its rlxapp.exe, the same.
+const PROTECTED_EXE: &str = "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x1200a9;;;BU)";
+
+/// `path` as a NUL-terminated wide string.
+fn wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+/// Gives `path` the whole owner and DACL of `sddl`, its DACL protected so nothing is
+/// inherited. Setting an owner other than the user needs an administrator.
+fn set_security(path: &Path, sddl: &str) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT,
+        SetNamedSecurityInfoW,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl, GetSecurityDescriptorOwner,
+        OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
+    let text: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `text` is NUL-terminated, and `descriptor` receives a LocalAlloc'ed
+    // descriptor, freed below.
+    let made = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            text.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if made == 0 {
+        return Err(format!("{sddl}: {}", std::io::Error::last_os_error()));
+    }
+    let (mut owner, mut dacl) = (std::ptr::null_mut(), std::ptr::null_mut());
+    let (mut present, mut defaulted) = (0, 0);
+    // SAFETY: `descriptor` is valid until it is freed below, and `owner` and `dacl` are
+    // left pointing into it.
+    let read = unsafe {
+        GetSecurityDescriptorOwner(descriptor, &mut owner, &mut defaulted) != 0
+            && GetSecurityDescriptorDacl(descriptor, &mut present, &mut dacl, &mut defaulted) != 0
+    };
+    let set = if !read || present == 0 || owner.is_null() || dacl.is_null() {
+        Err(format!("{sddl} has no owner or DACL"))
+    } else {
+        let name = wide(path);
+        // SAFETY: `name` is NUL-terminated, and `owner` and `dacl` point into the live
+        // descriptor.
+        let status = unsafe {
+            SetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION
+                    | DACL_SECURITY_INFORMATION
+                    | PROTECTED_DACL_SECURITY_INFORMATION,
+                owner,
+                std::ptr::null_mut(),
+                dacl,
+                std::ptr::null(),
+            )
+        };
+        match status {
+            0 => Ok(()),
+            error => Err(format!(
+                "{}: {}",
+                path.display(),
+                std::io::Error::from_raw_os_error(error as i32)
+            )),
+        }
+    };
+    // SAFETY: LocalAlloc'ed by the conversion, and freed once.
+    unsafe { LocalFree(descriptor as HLOCAL) };
+    set
+}
+
+/// `path`'s owner and DACL as SDDL, read back: what a failure shows.
+fn security_of(path: &Path) -> String {
+    use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+        SDDL_REVISION_1, SE_FILE_OBJECT,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    };
+    let which = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    let name = wide(path);
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    // SAFETY: `name` is NUL-terminated, and `descriptor` receives a LocalAlloc'ed
+    // descriptor, freed below.
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            which,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    if status != 0 {
+        return format!(
+            "{}: unread, {}",
+            path.display(),
+            std::io::Error::from_raw_os_error(status as i32)
+        );
+    }
+    let mut text: *mut u16 = std::ptr::null_mut();
+    // SAFETY: `descriptor` is the call's, and `text` receives a LocalAlloc'ed string.
+    let made = unsafe {
+        ConvertSecurityDescriptorToStringSecurityDescriptorW(
+            descriptor,
+            SDDL_REVISION_1,
+            which,
+            &mut text,
+            std::ptr::null_mut(),
+        )
+    };
+    let sddl = if made == 0 || text.is_null() {
+        format!("unconverted, {}", std::io::Error::last_os_error())
+    } else {
+        // SAFETY: the call returned a NUL-terminated wide string at `text`.
+        let len = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+        // SAFETY: `len` wide chars precede the NUL.
+        let sddl = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, len) });
+        // SAFETY: LocalAlloc'ed by the call, and freed once.
+        unsafe { LocalFree(text as HLOCAL) };
+        sddl
+    };
+    // SAFETY: LocalAlloc'ed by the call, and freed once.
+    unsafe { LocalFree(descriptor as HLOCAL) };
+    format!("{}: {sddl}", path.display())
+}
+
+/// The trustees of `sddl`'s DACL entries, as SDDL names them: `SY`, or a SID's string.
+fn trustees(sddl: &str) -> Vec<String> {
+    let dacl = sddl.split_once("D:").map_or("", |(_, dacl)| dacl);
+    dacl.split('(')
+        .skip(1)
+        .filter_map(|ace| ace.split(')').next()?.rsplit(';').next())
+        .map(str::to_owned)
+        .collect()
+}
+
 #[test]
 fn an_unsigned_app_at_a_protected_install_pairs_as_one_when_an_administrator_makes_it() {
-    // The MSI's %ProgramFiles%\rlx, end to end: owned by Administrators, written by SYSTEM
-    // and Administrators only, read and run by Users, nothing inherited. Making that needs
-    // an administrator, as CI's runner is; elsewhere it is skipped, with a note, unless
-    // RLXD_GATE_PEER_REQUIRED says it must run.
+    // The MSI's %ProgramFiles%\rlx, end to end. Making it needs an administrator, as CI's
+    // runner is; elsewhere it is skipped, with a note, unless RLXD_GATE_PEER_REQUIRED says
+    // it must run. Each path's whole owner and DACL is set, then read back before rlxd
+    // starts: in run 46406234201 icacls (/setowner, /inheritance:r with /grant:r on the
+    // folder, /reset on the exe) left the exe writable by the runner's user, and nothing
+    // in the log said how (#5468).
     let (home, exe) = unsigned_install("protected");
     let top = exe.parent().unwrap().to_path_buf();
-    let icacls = |path: &Path, args: &[&str]| {
-        Command::new("icacls")
-            .arg(path)
-            .args(args)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success())
-    };
-    let administrators = "*S-1-5-32-544";
-    let made = icacls(&top, &["/setowner", administrators])
-        && icacls(&exe, &["/setowner", administrators])
-        && icacls(
-            &top,
-            &[
-                "/inheritance:r",
-                "/grant:r",
-                "*S-1-5-18:(OI)(CI)F",
-                "*S-1-5-32-544:(OI)(CI)F",
-                "*S-1-5-32-545:(OI)(CI)RX",
-            ],
-        )
-        && icacls(&exe, &["/reset"]);
-    if !made {
+    let made =
+        set_security(&top, PROTECTED_FOLDER).and_then(|()| set_security(&exe, PROTECTED_EXE));
+    if let Err(why) = made {
         assert!(
             std::env::var_os("RLXD_GATE_PEER_REQUIRED").is_none(),
-            "an administrator is required here, to make an install only administrators write"
+            "an administrator is required here, to make an install only administrators \
+             write: {why}"
         );
-        eprintln!("skipped: only an administrator can make an install only administrators write");
+        eprintln!(
+            "skipped: only an administrator can make an install only administrators write \
+             ({why})"
+        );
         return;
+    }
+    let user = rlxd_client::windows::Sid::current_user()
+        .and_then(|sid| sid.to_string_form())
+        .unwrap();
+    let dump = || {
+        format!(
+            "{}\n{}\nrlxd's user: {user}",
+            security_of(&exe),
+            security_of(&top)
+        )
+    };
+    for path in [&exe, &top] {
+        let read = security_of(path);
+        assert!(
+            read.contains(": O:BAD:P"),
+            "the setup's owner or protection: {}",
+            dump()
+        );
+        let mut who = trustees(&read);
+        who.sort();
+        assert_eq!(who, ["BA", "BU", "SY"], "the setup's entries: {}", dump());
     }
     home.start();
     let run = home.run_of(&exe, &["call", "gate.pair"]);
-    assert_eq!(run.code(), Some(0), "{run:?}\n{}", home.log());
+    assert_eq!(run.code(), Some(0), "{run:?}\n{}\n{}", dump(), home.log());
     assert_eq!(run.data()["trust"], "unsigned_protected", "{run:?}");
     let credential = run.data()["gate_credential"].as_str().unwrap().to_owned();
     let app = [
