@@ -1966,9 +1966,7 @@ def pytest_configure(config: pytest.Config) -> None:
     )
     # A CI shard notes what it collected and ran, for the `shards` job's check that a
     # leg's shards ran its suite exactly once (tests/shards.py).
-    manifest = config.getoption(shards.OPTION)
-    if manifest:
-        config.pluginmanager.register(shards.plugin(Path(manifest), config), "shard-manifest")
+    shards.register(config)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

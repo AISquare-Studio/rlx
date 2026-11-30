@@ -12,6 +12,15 @@ The note is written from collection itself (a wrapper around
 ``pytest_collection_modifyitems``), not from what pytest-split reports as deselected:
 the split is what is being checked, so it does not get to say what the suite was.
 
+It is kept beside its path (:func:`staged`) until the run ends, and only then moved to the
+path the command line names (#78). An xdist worker that crashes is replaced by one that
+parses the same command line, and pytest finds its rootdir before any plugin has added
+``--shard-manifest``: an unknown option's value that is a file which EXISTS is taken for a
+test path, outside the checkout (CI's ``runner.temp``), so the rootdir was ``/home/runner/
+work``, no ``pyproject.toml`` was read, this suite's conftest never loaded, and the worker
+died on "unrecognized arguments: --shard-manifest", each replacement in turn. One crash
+took a shard's coverage down with it. A path that does not exist yet is no test path.
+
 Each shard also writes what its tests took beside the note (``<group>.durations.json``),
 so the times pytest-split splits by can come from CI's own runners:
 ``python -m tests.shards durations <dir> <leg>...`` turns a run's notes into a
@@ -56,8 +65,22 @@ def add_option(parser: pytest.Parser) -> None:
     )
 
 
+def staged(path: Path) -> Path:
+    """Where the note for ``path`` waits until the run ends: beside it, under a name that is
+    no note (``check`` reads ``*.json`` alone), so a shard that never finished has none."""
+    return path.with_name(f"{path.name}.collecting")
+
+
+def register(config: pytest.Config) -> None:
+    """Register the plugin for ``--shard-manifest``, when it is given (``tests/conftest.py``)."""
+    manifest = config.getoption(OPTION)
+    if manifest:
+        config.pluginmanager.register(plugin(Path(manifest), config), "shard-manifest")
+
+
 def plugin(path: Path, config: pytest.Config) -> object:
-    """The plugin that writes ``path`` once collection, and the split, are done.
+    """The plugin that notes collection, and the split, once they are done, and puts the
+    note at ``path`` once the run is (:func:`staged`).
 
     And, at the end of the run, what each test took (setup, call and teardown, as
     pytest-split's ``--store-durations`` counts it), from the process that sees every
@@ -85,6 +108,9 @@ def plugin(path: Path, config: pytest.Config) -> object:
                 durations = path.with_name(f"{path.stem}.durations.json")
                 durations.parent.mkdir(parents=True, exist_ok=True)
                 durations.write_text(json.dumps(self.took, sort_keys=True), encoding="utf-8")
+                # Every worker is done: none starts again, so the path may exist now.
+                if staged(path).exists():
+                    staged(path).replace(path)
 
         @pytest.hookimpl(wrapper=True)
         def pytest_collection_modifyitems(
@@ -96,7 +122,7 @@ def plugin(path: Path, config: pytest.Config) -> object:
             # one of them writes. No worker at all (`-n 0`) is the same run, unsplit.
             if worker in (None, "gw0"):
                 write(
-                    path,
+                    staged(path),
                     splits=config.getoption("splits", None),
                     group=config.getoption("group", None),
                     collected=collected,

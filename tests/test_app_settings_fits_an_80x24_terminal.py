@@ -174,7 +174,18 @@ def test_at_80x24_every_row_of_every_tab_ends_inside_the_tab_folded_and_unfolded
     (a ``Horizontal`` or a ``Vertical``) and every ``Static`` (``Label`` included). No select
     arrow, field, switch or line of text is cut off at the edge (#44, m4). Rows were
     ``Horizontal``s alone, and Remote's write hint, a ``Static`` in a ``Vertical`` row, ran
-    to column 151 (final delta review, m3)."""
+    to column 151 (final delta review, m3).
+
+    Each body is paged through a screenful at a time, and every part on screen at a stop is
+    read there: how far left and right a part reaches does not change as the body scrolls
+    up or down. It scrolled to each of its 540 parts in turn and settled after each, and a
+    settle asks every node of a screen of up to 742 twice: 550 settles, 830,000 callbacks,
+    48 s on a fast Mac and 135 s on CI's runners, past the 5:00 per-test timeout on the
+    py3.12 leg's coverage run, which took the worker down with it (#78). Paged, it reads the
+    same 540 parts at the same columns (compared on rc 341d8fdd), in 18 settles and 3 s."""
+
+    missed: dict[str, list[str]] = {}
+    read: dict[str, int] = {}
 
     async def go(pilot: Pilot[None]) -> tuple[dict[str, int], list[str]]:
         app = fleet_app(pilot)
@@ -199,24 +210,36 @@ def test_at_80x24_every_row_of_every_tab_ends_inside_the_tab_folded_and_unfolded
                 for row in shown:
                     parts.update({id(part): part for part in row.children})
                 parts.update({id(text): text for text in body.query(Static) if _shown(text, body)})
-                for part in parts.values():
-                    if not _shown(part, body):
-                        continue
-                    part.scroll_visible(animate=False, top=True)
-                    await settle(app)
-                    if part.region.area == 0:
-                        continue
+                unread = {key: part for key, part in parts.items() if _shown(part, body)}
+                body.scroll_to(x=0, y=0, animate=False)
+                await settle(app)
+                while True:
                     port = body.scrollable_content_region
-                    if part.region.x < port.x or part.region.right > port.right:
-                        name = part.id or f"{type(part).__name__} in {part.parent}"
-                        cut.append(
-                            f"{tab}: {name} spans {part.region.x}..{part.region.right},"
-                            f" the tab {port.x}..{port.right}"
-                        )
+                    for key, part in list(unread.items()):
+                        if part.region.area == 0:
+                            continue  # not on screen at this stop
+                        del unread[key]
+                        if part.region.x < port.x or part.region.right > port.right:
+                            name = part.id or f"{type(part).__name__} in {part.parent}"
+                            cut.append(
+                                f"{tab}: {name} spans {part.region.x}..{part.region.right},"
+                                f" the tab {port.x}..{port.right}"
+                            )
+                    if not unread or body.scroll_y >= body.max_scroll_y:
+                        break
+                    body.scroll_to(y=body.scroll_y + port.height, animate=False)
+                    await settle(app)
+                # Every part with a size was on screen at some stop, so none went unread.
+                missed[f"{tab} {'folded' if folded else 'unfolded'}"] = [
+                    part.id or type(part).__name__ for part in unread.values() if part.size.area
+                ]
+                read[tab] = read.get(tab, 0) + len(parts) - len(unread)
         return rows, cut
 
     rows, cut = drive(go, size=(80, 24))
     assert cut == []
+    assert all(not names for names in missed.values()), missed
+    assert all(read.get(tab, 0) > 0 for tab in TABS), read
     # Measured, not vacuous: the folds hide most rows, and opened they are all there.
     assert rows[f"{AGENT_TAB} unfolded"] > rows[f"{AGENT_TAB} folded"] >= 3, rows
     assert rows[f"{PREFERENCES_TAB} folded"] >= 1 and rows[f"{REMOTE_TAB} unfolded"] >= 1, rows
