@@ -21,6 +21,7 @@ The hand-over itself (``fleet switch``) is exercised against the fake tmux in
 
 from __future__ import annotations
 
+import ast
 import json
 import sqlite3
 import subprocess
@@ -80,6 +81,20 @@ _CLOCK = WEEKLY_LIFTS.strftime("%I:%M%p").lstrip("0").lower()
 WEEKLY_LIMIT_DAYS_OUT = (
     f"You've hit your weekly limit · resets {_WEEKDAY} {_CLOCK} (America/Toronto)"
 )
+#: The session limit's message with its reset three hours out, whatever the clock says:
+#: ``SESSION_LIMIT`` lifts at 12:30am in Toronto, inside ``wait_if_reset_within_minutes`` from
+#: 12:15 every night, so a hook fired with it on the real clock may wait instead (#78).
+SESSION_LIFTS = (datetime.now(ZoneInfo("America/Toronto")) + timedelta(hours=3)).replace(
+    second=0, microsecond=0
+)
+SESSION_LIMIT_HOURS_OUT = (
+    "You've hit your session limit · resets "
+    f"{SESSION_LIFTS.strftime('%I:%M%p').lstrip('0').lower()} (America/Toronto)"
+)
+FIXED_RESETS = frozenset({"WEEKLY_LIMIT", "SESSION_LIMIT"})
+"""The limits whose reset is a fixed wall-clock time: a test that fires the hook on the real
+clock with one fails in the quarter hour before it (#433's CI run; #78's, at 04:47 UTC on a
+Sunday night in Toronto). The parser's tests pass their own ``now`` and keep them."""
 API_KEY_429 = "API Error: Request rejected (429) · this may be a temporary capacity issue."
 #: Claude Code's own limit notices, from the binaries: each version's StopFailure payload for
 #: each window that refused (``limit_notices_<version>.json`` says how they were made).
@@ -348,7 +363,7 @@ def test_a_rate_limit_stop_failure_parks_the_session_limited_once_and_wakes_the_
             "hook_event_name": "StopFailure",
             "error": "rate_limit",
             "error_details": "429 Too Many Requests",
-            "last_assistant_message": SESSION_LIMIT,
+            "last_assistant_message": SESSION_LIMIT_HOURS_OUT,
         }
     )
 
@@ -398,7 +413,7 @@ def test_a_limited_fleet_agent_is_named_by_its_label_with_the_switch_command(
             "session_id": "sess-fleet",
             "cwd": str(work.root),
             "error": "rate_limit",
-            "last_assistant_message": SESSION_LIMIT,
+            "last_assistant_message": SESSION_LIMIT_HOURS_OUT,
         }
     )
 
@@ -479,7 +494,7 @@ def test_a_board_write_that_fails_still_closes_the_turn_and_hands_nothing_over(
 
     with pytest.raises(sqlite3.OperationalError, match="locked"):
         hooks_service.turn_failed(
-            session_id="sess-coder", error="rate_limit", message=SESSION_LIMIT
+            session_id="sess-coder", error="rate_limit", message=SESSION_LIMIT_HOURS_OUT
         )
 
     [turn] = metrics_service.recent(session_id="sess-coder")
@@ -515,7 +530,7 @@ def test_claude_codes_routine_notices_leave_a_parked_or_handed_over_row_as_it_is
     monkeypatch.setattr(team_service, "_nudge_manager", lambda project_id, *, reason, board: None)
     _session(work, "sess-coder")
     team_service.hook_stop_failure(
-        "sess-coder", error="rate_limit", message=SESSION_LIMIT, details=None
+        "sess-coder", error="rate_limit", message=SESSION_LIMIT_HOURS_OUT, details=None
     )
     parked = _state("sess-coder")
     assert parked[0] == "limited" and parked[1] is not None  # control: it is parked
@@ -773,7 +788,7 @@ def test_a_row_with_no_agent_recorded_counts_no_codex_account_as_somewhere_to_go
         store.upsert_fleet_agent(row.model_copy(update={"account_slot": mine.slot}))
     assert service.somewhere_to_hand_over(mine.slot), "the premise: every agent's, the Codex"
 
-    _fire_limit(runner, work, WEEKLY_LIMIT, "sess-fleet")
+    _fire_limit(runner, work, WEEKLY_LIMIT_DAYS_OUT, "sess-fleet")
 
     assert started == []
     now = datetime.now(UTC)
@@ -2640,3 +2655,51 @@ def test_accounts_usage_json_stays_a_list_and_summary_adds_the_aggregate(
     assert summary.week_resets_soonest is not None and summary.week_resets_soonest.slot == 3
     # An object in the JSON, its fields named (review of #357), not a bare [slot, time] pair.
     assert set(both["summary"]["week_resets_soonest"]) == {"slot", "resets_at"}
+
+
+def _fired_on_the_real_clock(source: str) -> list[tuple[int, str]]:
+    """``(line, name)`` of each limit a hook is fired with in ``source`` whose reset is a fixed
+    wall-clock time (:data:`FIXED_RESETS`): ``_fire_limit``'s message, a hook payload's
+    ``last_assistant_message``, a hook function's ``message=``."""
+    fired: list[ast.expr] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+            if name == "_fire_limit" and len(node.args) > 2:
+                fired.append(node.args[2])
+            fired += [kw.value for kw in node.keywords if kw.arg == "message"]
+        elif isinstance(node, ast.Dict):
+            fired += [
+                value
+                for key, value in zip(node.keys, node.values, strict=True)
+                if isinstance(key, ast.Constant) and key.value == "last_assistant_message"
+            ]
+    return sorted(
+        (each.lineno, each.id)
+        for each in fired
+        if isinstance(each, ast.Name) and each.id in FIXED_RESETS
+    )
+
+
+def test_every_hook_this_file_fires_on_the_real_clock_names_a_reset_hours_away() -> None:
+    """#78: a hook fired with a fixed-time reset (``WEEKLY_LIMIT``, ``SESSION_LIMIT``) on the
+    real clock fails in the quarter hour before that reset: one did at 04:47 UTC on a Sunday
+    night (#700's CI, four legs). Each fires ``WEEKLY_LIMIT_DAYS_OUT`` or
+    ``SESSION_LIMIT_HOURS_OUT``, or a reset it builds from the clock itself."""
+    assert _fired_on_the_real_clock(Path(__file__).read_text(encoding="utf-8")) == []
+
+
+def test_the_real_clock_guard_catches_a_fixed_reset_however_it_is_fired() -> None:
+    source = (
+        '_fire_limit(runner, work, WEEKLY_LIMIT, "sess-fleet")\n'
+        'payload = {"last_assistant_message": SESSION_LIMIT}\n'
+        'team_service.hook_stop_failure("s", error="rate_limit", message=SESSION_LIMIT)\n'
+        '_fire_limit(runner, work, WEEKLY_LIMIT_DAYS_OUT, "sess-fleet")\n'
+        "core.parse_limit_notice(WEEKLY_LIMIT, now=SUNDAY)\n"
+    )
+    assert _fired_on_the_real_clock(source) == [
+        (1, "WEEKLY_LIMIT"),
+        (2, "SESSION_LIMIT"),
+        (3, "SESSION_LIMIT"),
+    ], "each way a hook is fired; never a parse that passes its own now"
