@@ -367,7 +367,10 @@ ALLOWED: dict[str, str] = {
     "services/store_broker.py::<module>": (
         "agent: what each command a sandboxed agent's broker runs does, as the agent is told"
     ),
-    "services/store_broker.py::_remedy": "agent: the broker's refusal, read by the sandboxed agent",
+    "services/store_broker.py::_remedy": (
+        "data: its install lines, which only each remedy's shell side names; the app's and the "
+        "phone's say rlx's installer (#86, round 3)"
+    ),
     "services/store_broker.py::ask": "agent: the broker's refusal, read by the sandboxed agent",
     "services/store_broker.py::sandbox_environment": (
         "agent: the broker's refusal, read by the sandboxed agent"

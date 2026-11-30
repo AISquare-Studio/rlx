@@ -21,6 +21,7 @@ from aisquare.core.agent_adapters import codex_config
 from aisquare.core.agent_adapters.codex_shared import SHARE_PARTS
 from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_NAME, DEVTOOLS_PACKAGE, CodexMcp
 from aisquare.core.agent_adapters.types import (
+    ROLES_IN_SETTINGS,
     AgentCapabilities,
     AgentEvent,
     AgentMark,
@@ -149,9 +150,6 @@ FOREIGN_FLAGS: Mapping[str, str] = MappingProxyType(
         "--bare": _PRINT_MODE,
     }
 )
-#: Where the app keeps a role's permission, sandbox, approval and approve for me: Agent
-#: settings' Advanced, folded by default (tester #5654, nit 1).
-ROLES_IN_SETTINGS = "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
 #: Where the app chooses what Codex's permissions are: the role's Sandbox and Approval rows.
 IN_THE_ROLES = f"choose the role's sandbox and approval in {ROLES_IN_SETTINGS}"
 #: Each reason of :data:`FOREIGN_FLAGS` as the app and the phone say it (R13; validator #5592,
@@ -1472,11 +1470,16 @@ class CodexAdapter:
         # and on the phone, each refusal says where in rlx to choose, never a flag or a key
         # (R13; manager #5646 on #86).
         if sandbox is not None and permission_mode is not None:
+            # Where the app or the phone meets it, a Restart replayed the mode the agent was
+            # started with (``LaunchSpec.permission_mode``), and its role has a sandbox since:
+            # the Spawn dialog never passes a mode for Codex (tester #5701).
+            role_sandbox = f" ({sandbox})" if sandbox else ""
             raise ValueError(
                 prog.shell_advice(
                     "Use --sandbox for Codex, without --permission-mode",
-                    app="Codex takes a sandbox, not a Claude Code permission mode: choose the "
-                    "sandbox alone",
+                    app=f"this agent was started with a permission of its own ({permission_mode}),"
+                    f" and its role now has a sandbox{role_sandbox}: Codex takes one of them, so "
+                    f"choose the role's sandbox in {ROLES_IN_SETTINGS}",
                 )
             )
         sandbox = sandbox if sandbox is not None else permission_mode

@@ -83,6 +83,7 @@ from aisquare.core.agent_adapters import (
 )
 from aisquare.core.agent_adapters.native_models import configured as configured_models
 from aisquare.core.agent_adapters.types import (
+    ROLES_IN_SETTINGS,
     AgentAdapter,
     AgentScreen,
     ForkArgs,
@@ -7199,9 +7200,14 @@ def _permission_intent(
     try:
         return PermissionIntent.parse(role_config.permission)
     except ValueError as exc:
+        # The config's grammar at a shell; in the app and on the phone, where to choose it (a
+        # hand-edited value; App settings' select makes none, tester #5701).
         raise FleetError(
-            prog.shell_advice(f"fleet.roles.{role}.permission", app=f"the {role} role's permission")
-            + f": {exc}"
+            prog.shell_advice(
+                f"fleet.roles.{role}.permission: {exc}",
+                app=f"the {role} role's permission ({role_config.permission}) cannot be read: "
+                f"choose one in {ROLES_IN_SETTINGS}",
+            )
         ) from exc
 
 
@@ -8895,7 +8901,8 @@ def _admit_by_load(
     if live < floor:
         notes.append(
             f"the machine is busy ({busy}) — admitted: {_name(project)} runs {live} of the "
-            f"{floor} agents a project always gets (busy_floor)"
+            f"{floor} agents a project always gets" + prog.shell_advice(" (busy_floor)")
+            # The setting's key at a shell; the app toasts the note (tester #5701 on #86).
         )
         return _Seats(
             floor, busy=busy, hold_minutes=_hold_minutes(config), project_name=_name(project)

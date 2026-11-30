@@ -2312,6 +2312,12 @@ def fleet_extra_args(
     ]
 
 
+ROLES_IN_SETTINGS = "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
+"""Where the app keeps a role's permission, its agents' own permission settings (Claude Code's
+mode; a sandboxed agent's sandbox, approval and approve for me) and its persona: Agent settings'
+Advanced, folded by default. A refusal of them says it there, never a key (R13; #86)."""
+
+
 class BadEffortError(ValueError):
     """An explicit reasoning level is invalid for the selected agent."""
 

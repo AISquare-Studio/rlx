@@ -15,6 +15,7 @@ phone, and the CLI's is byte for byte what it was.
 from __future__ import annotations
 
 import ast
+import contextlib
 import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -25,20 +26,31 @@ from textual.pilot import Pilot
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import codex, get_adapter
-from aisquare.core.agent_adapters.types import PermissionIntent
-from aisquare.core.config import FleetRoleSettings, RoleLaunchProfile, load_config, save_config
+from aisquare.core.agent_adapters.types import ROLES_IN_SETTINGS, PermissionIntent
+from aisquare.core.config import (
+    AccountsSettings,
+    FleetRoleSettings,
+    FleetSettings,
+    RoleLaunchProfile,
+    load_config,
+    save_config,
+)
 from aisquare.models import ProjectInfo
 from aisquare.services import fleet as fleet_service
+from aisquare.services import store_broker
 from aisquare.services.fleet import FleetError
 from tests.test_asq_names_no_command import PHONE_GUARD
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
+from tests.test_fleet_auto_admission import Machine, machine  # noqa: F401 - fixture, by name
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     FakeTmux,
+    claude_on_path,
     project,
     repo,
     tmux,
 )
 from tests.test_service_words_the_app_shows import FLAG, SHELL_LINE
+from tests.test_store_broker import _installed_at, beyond_tmp  # noqa: F401 - fixture, by name
 from tests.test_ui_spawn import BIND_WORDS, Host, drive, note, settle
 
 CODEX = get_adapter("codex")
@@ -144,10 +156,10 @@ def test_every_reason_has_the_app_s_words_and_the_permission_ones_say_where() ->
     assert set(codex.APP_REASONS) == set(codex.FOREIGN_FLAGS.values())
     for flag in ("--permission-mode", "--dangerously-skip-permissions", "--allowedTools"):
         said = codex.APP_REASONS[codex.FOREIGN_FLAGS[flag]]
-        assert said.endswith(f"in {codex.ROLES_IN_SETTINGS}"), said
+        assert said.endswith(f"in {ROLES_IN_SETTINGS}"), said
     assert codex.IN_THE_ROLES.startswith("choose the role's sandbox and approval")
     # Where the rows are: Agent settings' Advanced, folded by default (tester #5654, nit 1).
-    assert codex.ROLES_IN_SETTINGS == "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
+    assert ROLES_IN_SETTINGS == "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
 
 
 def test_the_phone_is_told_the_app_s_words() -> None:
@@ -328,7 +340,7 @@ def test_a_codex_permission_refusal_says_where_in_rlx_in_the_app_and_the_cli_s_w
     shell, app = _codex_refusal(build)
     assert shell == shell_said
     _app_says_no_codex_word(app, "<none typed>")
-    assert codex.ROLES_IN_SETTINGS in app or app == (
+    assert ROLES_IN_SETTINGS in app or app == (
         "Codex takes a sandbox, not a Claude Code permission mode: choose the sandbox alone"
     ), app
     with prog.for_the_phone():
@@ -346,7 +358,7 @@ def test_the_approve_for_me_refusal_names_what_was_chosen_in_the_app() -> None:
     assert app == (
         "Codex's approve for me reviews approvals only in the workspace-write sandbox, so it "
         "cannot run with the read-only sandbox: turn approve for me off for coder, or choose "
-        f"another sandbox and approval, in {codex.ROLES_IN_SETTINGS}"
+        f"another sandbox and approval, in {ROLES_IN_SETTINGS}"
     )
     own = _codex_refusal(PERMISSION_REFUSALS["approve-for-me-beside-its-own-args"][0])[1]
     assert "the sandbox or approval its own args give" in own
@@ -363,7 +375,7 @@ def test_app_settings_launch_line_says_a_refused_role_in_rlx_s_words() -> None:
         line = launch_line("coder", "codex", settings).plain
     finally:
         prog.leave_app()
-    assert "refused at spawn" in line and codex.ROLES_IN_SETTINGS in line, line
+    assert "refused at spawn" in line and ROLES_IN_SETTINGS in line, line
     _app_says_no_codex_word(line.split("refused at spawn — ", 1)[1], "<none typed>")
 
 
@@ -379,8 +391,12 @@ def test_a_role_s_permission_codex_cannot_read_names_the_role_not_its_key_in_the
         )
     finally:
         prog.leave_app()
-    assert shell.startswith("fleet.roles.coder.permission: ")
-    assert app == "the coder role's permission: " + shell.split(": ", 1)[1]
+    assert shell.startswith("fleet.roles.coder.permission: permission intent must be ")
+    assert app == (
+        "the coder role's permission (bogus) cannot be read: choose one in Settings ▸ App "
+        "settings ▸ Agent settings ▸ Advanced ▸ Roles"
+    )
+    _app_says_no_codex_word(app, "<none typed>")
 
 
 def _fleet_refusal(build: Callable[[], object]) -> str:
@@ -436,12 +452,23 @@ launch's, the hand-off's and each agent's."""
 NOTE_LISTS = frozenset({"notes", "failures"})
 """The names a receipt's notes are gathered under before it is made."""
 
+SETTING_NAMES = frozenset(
+    name
+    for model in (FleetSettings, FleetRoleSettings, AccountsSettings)
+    for name in model.model_fields
+    if "_" in name
+)
+"""The settings a spawn reads, by the names the config file gives them (``busy_floor``,
+``switch_at``, ``extra_args``…): those with a ``_``, which no English word has (tester #5701)."""
+
 CONFIG_KEY = re.compile(
     r"\b(?:fleet|team|accounts|agents|ui|updates|projects|remote|experimental)\.[a-z_]+"
     r"|\b[a-z][a-z_]+ = [\"'\w]"
     r"|\[(?:fleet|accounts|team|ui|agents)\b[^\]]*\]"
+    rf"|\b(?:{'|'.join(sorted(SETTING_NAMES, key=len, reverse=True))})\b"
 )
-"""A setting as the config file writes it: a dotted key, ``key = value``, a ``[table]``."""
+"""A setting as the config file writes it: a dotted key, ``key = value``, a ``[table]``, or a
+setting's own name alone."""
 
 
 def _app_text(node: ast.AST) -> str:
@@ -462,6 +489,17 @@ def _app_text(node: ast.AST) -> str:
     return "{}"
 
 
+NOT_A_RECEIPT_S = {
+    "skill_listing withheld: --settings already given": (
+        "claude_code.tool_policy's note, which `launch` prints in the agent's own window and "
+        "`team spawn` at a shell (cli/launch.py, cli/team.py): no fleet receipt carries it "
+        "(tester #5701)"
+    ),
+}
+"""Notes written in :data:`NOTE_SOURCES` that never reach a spawn's or restart's receipt, with
+where they go instead."""
+
+
 def _notes_naming_a_setting(source: str, where: str) -> list[str]:
     found = []
     for node in ast.walk(ast.parse(source)):
@@ -473,6 +511,8 @@ def _notes_naming_a_setting(source: str, where: str) -> list[str]:
             continue
         for arg in node.args:
             said = _app_text(arg)
+            if said in NOT_A_RECEIPT_S:
+                continue
             if (hit := CONFIG_KEY.search(said)) is not None:
                 found.append(f"{where}:{node.lineno}: {hit.group(0)!r} in {said[:90]!r}")
     return found
@@ -501,5 +541,124 @@ def test_the_notes_sweep_catches_what_it_is_for() -> None:
         'notes.append(f"fleet.roles.manager.board_context = {x!r} is ignored: a manager reads")\n'
         'notes.append(f"headroom: {s} under the line (prefer = reset-soonest)")\n'
         'notes.append(prog.shell_advice("fleet.roles.x = 1", app="the role\'s preset"))\n'
+        'notes.append(f"admitted: {p} runs {n} of the {f} agents a project always gets '
+        '(busy_floor)")\n'
+        'notes.append(f"the {f} agents a project always gets"'
+        ' + prog.shell_advice(" (busy_floor)"))\n'
     )
-    assert [line.split(":")[1] for line in _notes_naming_a_setting(before, "x")] == ["1", "2", "3"]
+    caught = [line.split(":")[1] for line in _notes_naming_a_setting(before, "x")]
+    assert caught == ["1", "2", "3", "5"], "the bare busy_floor too; its app side alone, not"
+    assert {"busy_floor", "switch_at", "extra_args", "agent_args"} <= SETTING_NAMES
+
+
+# --- round 3 (manager #5704 on tester #5701) -----------------------------------------------------
+
+
+def test_the_busy_note_a_spawn_toasts_names_no_setting_in_the_app(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    machine: Machine,  # noqa: F811
+) -> None:
+    """On a busy machine a spawn below the floor is admitted, and its note named the setting,
+    '(busy_floor)', which the app toasts. The CLI's note is byte for byte."""
+    machine.busy()
+    shell = fleet_service.spawn(project, "coder", worktree=False).notes
+    prog.enter_app()
+    try:
+        app = fleet_service.spawn(project, "coder", worktree=False, label="coder-9").notes
+    finally:
+        prog.leave_app()
+    said = [note for note in shell if "agents a project always gets" in note]
+    assert len(said) == 1 and said[0].endswith(" agents a project always gets (busy_floor)"), shell
+    told = [note for note in app if "agents a project always gets" in note]
+    assert len(told) == 1 and told[0].endswith(" of the 3 agents a project always gets"), app
+    assert not [note for note in app if CONFIG_KEY.search(note)], app
+
+
+@pytest.mark.parametrize("mode", ["read-only", "danger-full-access"])
+@pytest.mark.parametrize("where", ["app", "phone"])
+def test_a_restart_replaying_codex_s_own_mode_beside_a_role_sandbox_says_where_in_rlx(
+    tmux: FakeTmux,  # noqa: F811
+    codex_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    mode: str,
+    where: str,
+) -> None:
+    """Tester #5701: an agent spawned with Codex's own mode (``fleet spawn --permission-mode
+    read-only``), whose role has a sandbox since, is refused on a Restart, which replays the
+    mode (``LaunchSpec.permission_mode``). The app and the phone called 'read-only' a Claude
+    Code mode; they say what happened and where to choose now. The CLI's is byte for byte."""
+    config = load_config()
+    config.fleet.roles["coder"] = FleetRoleSettings(worktree=False)
+    save_config(config)
+    agent = fleet_service.spawn(project, "coder", agent="codex", permission_mode=mode).agent
+    config.fleet.roles["coder"] = FleetRoleSettings(worktree=False, sandbox="workspace-write")
+    save_config(config)
+    spawned = len(tmux.spawned)
+
+    with pytest.raises(FleetError) as at_a_shell:
+        fleet_service.restart(project, agent.label)
+    if where == "app":
+        prog.enter_app()
+    try:
+        phone = prog.for_the_phone() if where == "phone" else contextlib.nullcontext()
+        with phone, pytest.raises(FleetError) as refused:
+            fleet_service.restart(project, agent.label)
+    finally:
+        prog.leave_app()
+
+    assert "Use --sandbox for Codex, without --permission-mode" in str(at_a_shell.value)
+    said = str(refused.value)
+    assert said.endswith(
+        f"this agent was started with a permission of its own ({mode}), and its role now has a "
+        "sandbox (workspace-write): Codex takes one of them, so choose the role's sandbox in "
+        "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
+    ), said
+    assert "Claude Code" not in said
+    _app_says_no_codex_word(said, "<none typed>")
+    assert len(tmux.spawned) == spawned, "refused before anything was stopped or started"
+
+
+def test_an_install_the_sandbox_may_write_is_refused_in_rlx_s_words_in_the_app(
+    beyond_tmp: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Manager #5704 (4): ``store_broker._remedy``, which a fleet launch's refusal says
+    (``fleet._refuse_an_install_the_sandbox_writes``), named two install commands, a flag, a
+    setting's key and an ``agents connect`` in the app. Each of its four remedies says rlx's
+    installer there; the CLI's, and the sandboxed agent's, are byte for byte."""
+    monkeypatch.delenv("TMPDIR", raising=False)
+    writes = ["codex", "--sandbox", "workspace-write"]
+    checkout = beyond_tmp / "Code" / "Proj"
+    (checkout / ".aisquare").mkdir(parents=True)
+    added = beyond_tmp / "Shared" / "Tools"
+    added.mkdir(parents=True)
+    cases = {
+        "an added folder": (added / "venv", [*writes, "--add-dir", str(added)], checkout),
+        "the project": (checkout / ".venv", writes, checkout),
+        "a launch from above": (checkout / ".venv", writes, beyond_tmp / "Code"),
+        "a temporary folder": (Path("/tmp/asq-tools-x"), writes, checkout),
+    }
+    for name, (install, argv, cwd) in cases.items():
+        _installed_at(monkeypatch, install)
+        shell = _launch_refusal(argv, cwd)
+        prog.enter_app()
+        try:
+            app = _launch_refusal(argv, cwd)
+        finally:
+            prog.leave_app()
+        with prog.for_the_phone():
+            assert _launch_refusal(argv, cwd) == app, name
+        assert "(`uv tool install aisquare-cli`, or `pipx install aisquare-cli`)" in shell, name
+        assert "rlx's installer" in app, (name, app)
+        for said in ("`", "install aisquare-cli", "--add-dir", "writable_roots", "agents connect"):
+            assert said not in app, (name, said, app)
+        assert PHONE_GUARD.search(app) is None, (name, app)
+        assert app.split(". ", 1)[0] == shell.split(". ", 1)[0], "what happened, said alike"
+
+
+def _launch_refusal(argv: list[str], cwd: Path) -> str:
+    with pytest.raises(store_broker.LaunchRefused) as refused:
+        store_broker.refuse_inside(argv, cwd, CODEX)
+    return str(refused.value)
