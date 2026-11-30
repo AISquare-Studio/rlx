@@ -221,10 +221,11 @@ def test_an_unreachable_server_warns_truthfully(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_credentials_in_the_url_never_reach_the_output(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Through the suite's transport, never a real one (#80): urllib takes the URL's
-    ``user:s3cr3t@`` for part of the host, and the real transport asked the resolver for
-    ``user:s3cr3t@127.0.0.1``, a DNS query, which the network guard refuses. It answers as
-    the resolver did, so what the checks say of a failed probe is still read for the secret."""
+    """Nothing the doctor says carries the URL's password: no row's detail, nor its fix in
+    the shell's words or the app's. Since #82 the URL is refused before any probe, so no
+    transport is asked at all. The transport is the suite's stand-in all the same (#80): a
+    probe that slipped past the refusal is recorded here, answered as the resolver once
+    answered ``user:s3cr3t@127.0.0.1``, and fails the test; it never reaches a resolver."""
     asked: list[str] = []
 
     def resolver_fails(request: Any, timeout: float) -> Any:
@@ -239,7 +240,8 @@ def test_credentials_in_the_url_never_reach_the_output(monkeypatch: pytest.Monke
     for check in [*ci_doctor.checks(), *diagnostics.doctor()]:
         assert "s3cr3t" not in check.detail
         assert "s3cr3t" not in (check.fix or "")
-    assert asked, "the probe was made, through the stand-in"
+        assert "s3cr3t" not in (check.ui_fix or "")
+    assert asked == [], "refused before any probe (#82): the transport is never asked"
 
 
 SECRET_URL = "http://user:s3cr3t@127.0.0.1:1"
