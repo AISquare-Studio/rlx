@@ -79,7 +79,7 @@ def _stored_lines(project: ProjectInfo) -> dict[str, tuple[str, str]]:
     ``fleet stop --force`` write them; the ``watch`` line is ``watch.event_text``'s; the rest
     are the writers' sentences as ``hooks`` and ``fleet`` build them (tests/test_shell_advice's
     ``STORED`` holds the same)."""
-    resets = datetime.now(UTC) + timedelta(hours=8)
+    resets = team_service._now() + timedelta(hours=8)  # the clock _limited_text reads
     notice = claude_accounts_core.LimitNotice(window="session", resets_at=resets)
     switch = project_service.fleet_command("switch", project, "coder-1")
     resume = project_service.fleet_command("resume", project)
@@ -890,10 +890,23 @@ def test_every_kind_rlx_writes_is_said_one_way_or_named_an_author_s() -> None:
     assert {"routed", "auto_mode_blocked", "task_released"} <= written, "the reviewer's three"
 
 
-def test_the_reviewer_s_three_kinds_say_rlx_s_part_in_rlx_s_words(board_home: ProjectInfo) -> None:
+@pytest.mark.parametrize("hour", [9, 20], ids=["reset_the_same_day", "reset_across_midnight"])
+def test_the_reviewer_s_three_kinds_say_rlx_s_part_in_rlx_s_words(
+    board_home: ProjectInfo, monkeypatch: pytest.MonkeyPatch, hour: int
+) -> None:
     """routed drops its pointer to the member's board and says the line it quotes as that line's
     own kind is said; auto_mode_blocked says where to choose the role's permission, and that a
-    Restart keeps the mode; a shutdown's release says it in plain words. At a shell, whole."""
+    Restart keeps the mode; a shutdown's release says it in plain words. At a shell, whole.
+
+    The quoted limit resets 8h on, by the machine's clock: at 09:00 the same day, "(17:00)";
+    at 20:00 across midnight, with its day, "(Tue 04:00)". The clock is pinned to each: read
+    off the wall, this test failed on ci.yml within 8h of midnight (#85, round 6)."""
+    now = datetime.now().astimezone().replace(hour=hour, minute=0, second=0, microsecond=0)
+    monkeypatch.setattr(team_service, "_now", lambda: now.astimezone(UTC))
+    reset = (now + timedelta(hours=8)).astimezone()
+    across = reset.date() != now.date()
+    assert across == (hour == 20), "the premise: only the evening's reset crosses midnight"
+    clock = f"{reset:%a %H:%M}" if across else f"{reset:%H:%M}"
     with program.at_a_shell():
         stored = _store(board_home)
     for name in ("routed", "auto_mode_blocked", "released_at_shutdown"):
@@ -907,9 +920,11 @@ def test_the_reviewer_s_three_kinds_say_rlx_s_part_in_rlx_s_words(board_home: Pr
     routed = remote_server.remote_board_text(*stored["routed"])
     assert re.fullmatch(
         rf"routed from {re.escape(board_home.codename or board_home.id)}#\d+ \(limited by "
-        r"coder-1\): coder-1 hit its session limit · resets in \d+h(?: \d+m)? \(\d\d:\d\d\)",
+        rf"coder-1\): coder-1 hit its session limit · resets in 8h \({re.escape(clock)}\)",
         routed,
     ), routed
+    said_its_day = re.search(r" \((?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) \d\d:\d\d\)\Z", routed)
+    assert (said_its_day is not None) == across, "a reset across midnight says its day"
     blocked = remote_server.remote_board_text(*stored["auto_mode_blocked"])
     assert blocked.endswith(
         " · choose a permission other than auto for its role in Settings ▸ App settings ▸ Agent "
