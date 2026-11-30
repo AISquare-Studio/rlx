@@ -53,6 +53,9 @@ bound both validators agree on.
 | `setting.json` | One setting, `settings.get`'s and `settings.set`'s reply: `{key, version, value?, updated_at?, by_device?}`. Version 0, with nothing else, is a key never set |
 | `settings-list-reply.json` | `settings.list`'s reply: `{settings: [setting]}`, in key order |
 | `settings-changed.json` | `settings.changed`'s and `settings.deleted`'s data, on the `settings` topic: `{key, version, by_device?}` |
+| `gate-event.json` | One event of the `gate` topic (5.1, the hub's ruling of 2026-11-29), which only an app-role connection holding the gate reads: `event.json`, plus `gate.pair_requested {request_id, device, route, peer{pid?, image?}, revoked, requested_at, expires_at}`, `gate.pair_answered {request_id, device, approved, approved_by}`, `gate.pair_withdrawn` and `gate.pair_expired {request_id, device}`, `gate.paired {device, route, approved_by, re_paired, request_id?}`, `gate.unpaired {devices, all, approved_by, dropped}` and `gate.pair_undone {device, re_paired}`. `approved_by` is a paired device's name, or `cli-tofu`, `cli-reset` or `cli` |
+| `gate-audit.json` | `gate.audit`'s params: `{limit?}`, 1 to 1000, 100 when absent |
+| `gate-audit-reply.json` | `gate.audit`'s reply: `{records: [{time, type, data}], unreadable}`, the latest records of `<home>/rlxd/gate-audit.jsonl`, oldest first. Each is a `gate.paired`, `gate.pair_answered`, `gate.unpaired` or `gate.pair_undone`, with that type's data |
 | `settings-delete.json` | `settings.delete`'s params: `{key, expected_version?}`. The reply is the setting at version 0 |
 | `pty-spawn.json` | `pty.spawn`'s params (1.4): `{argv, cols, rows, cwd?, env?, label?}`. `env` sets a variable, or removes it with `null`. Sizes are 1 to 1000 cells |
 | `pty-ref.json` | One PTY, `{pty_id}`: the reply of `pty.spawn`, `pty.write`, `pty.resize` and `pty.kill`. A `pty_id` is 128 random bits, as 32 lowercase hex digits |

@@ -24,9 +24,15 @@
 //!   the last event published when it was asked for. How a slow client is kept from
 //!   holding up the rest is the bus's (`crate::bus`).
 //! - **The gate** (`gate`): `gate.pair`, `gate.pair_requests`, `gate.pair_answer`,
-//!   `gate.devices` and `gate.unpair`. An app connection whose credential is replaced, or
-//!   whose device is unpaired, gets a last `not_gate` envelope (with no `id`) and is
-//!   closed, also while it carries a stream: that envelope then ends the stream.
+//!   `gate.devices`, `gate.unpair` and `gate.audit`. An app connection whose credential is
+//!   replaced, or whose device is unpaired, gets a last `not_gate` envelope (with no `id`)
+//!   and is closed, also while it carries a stream: that envelope then ends the stream,
+//!   after the events published before the drop, so the stream carries the
+//!   `gate.unpaired` or `gate.paired` that dropped it. Once a device is paired, only an
+//!   app connection lists and answers pairing requests; a `cli` or `tui` one does only
+//!   while none is. Only an app connection reads `gate.audit`, and the `gate` topic: a
+//!   stream reads as its connection's role, and any other that names that topic gets
+//!   `not_gate`.
 //! - **Stopping.** `daemon.stopping {reason}` is published before any connection learns
 //!   of the stop, so every stream carries it before its reply.
 //! - **`debug.emit {count}`**, in test builds only (the `debug-methods` feature), publishes
@@ -41,14 +47,14 @@ use std::time::Duration;
 use rlxd_client::Home;
 use rlxd_proto::{
     Claude, Clients, ConnectorsCallParams, ConnectorsListParams, ConnectorsLoginParams, Data,
-    EnvRefusal, EnvValues, Envelope, ErrorBody, Event, GatePairData, HelloData, HelloParams,
-    JobListParams, JobPutParams, JobRef, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Params, Paths,
-    PtyKillParams, PtyResizeParams, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
-    PtyWriteParams, Request, RequestId, Role, RouteBy, RunAccount, RunDecideParams,
-    RunEventsParams, RunListParams, RunRef, RunResumeParams, RunStartParams, SettingsDeleteParams,
-    SettingsGetParams, SettingsListParams, SettingsSetParams, SpaceEnsureData, SpaceParams,
-    StatusData, SubscribeData, SubscribeParams, VERSION, codes, event_types, methods, setting_keys,
-    topics,
+    EnvRefusal, EnvValues, Envelope, ErrorBody, Event, GateAuditData, GateAuditParams,
+    GatePairData, HelloData, HelloParams, JobListParams, JobPutParams, JobRef, PROTOCOL_VERSION,
+    PROTOCOL_VERSIONS, Params, Paths, PtyKillParams, PtyResizeParams, PtyScreenParams,
+    PtySpawnParams, PtySubscribeParams, PtyWriteParams, Request, RequestId, Role, RouteBy,
+    RunAccount, RunDecideParams, RunEventsParams, RunListParams, RunRef, RunResumeParams,
+    RunStartParams, SettingsDeleteParams, SettingsGetParams, SettingsListParams, SettingsSetParams,
+    SpaceEnsureData, SpaceParams, StatusData, SubscribeData, SubscribeParams, VERSION, codes,
+    event_types, methods, setting_keys, topics,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -60,7 +66,7 @@ use crate::bus::{self, Audience, Bus, Cursor, Line, Topics};
 use crate::connector_map::ConnectorMap;
 use crate::connectors::Connectors;
 use crate::env::Env;
-use crate::gate::{self, AnswerError, Gate, Hold, Refused, Route, UnpairError};
+use crate::gate::{self, AnswerError, Approver, Gate, Hold, Refused, Route, UnpairError};
 use crate::listener::Hangup;
 use crate::log::{info, warning};
 use crate::peer::Peer;
@@ -236,6 +242,7 @@ impl Daemon {
             pending,
         );
         let gate = Arc::new(gate);
+        gate.publish_on(Arc::clone(&bus));
         runner.follow_apps(gate.apps());
         let map = ConnectorMap::new(
             Arc::clone(&runner),
@@ -652,6 +659,7 @@ impl Daemon {
             methods::CONNECTORS_LOGIN => self.connectors_login(session, request.params),
             methods::CONNECTORS_CALL => self.connectors_call(session, request.params).await,
             methods::GATE_UNPAIR => self.gate_unpair(session, &request.params),
+            methods::GATE_AUDIT => self.gate_audit(session, request.params),
             methods::HELLO => Err(error(
                 codes::INVALID_REQUEST,
                 "hello was already said on this connection",
@@ -670,7 +678,9 @@ impl Daemon {
 
     /// `events.subscribe`, taken: where its stream starts. Every topic named must be
     /// one the bus carries, and `since` one it has reached. It reads as the connection's
-    /// role ([`Audience::reader`]): only the events for an audience that holds it.
+    /// role ([`Audience::reader`]): only the events for an audience that holds it,
+    /// so the `gate` topic's only to an app connection. Any other that names that topic
+    /// gets `not_gate`.
     fn subscribe(
         &self,
         session: &Session,
@@ -698,6 +708,20 @@ impl Daemon {
             None => Topics::ALL,
             Some(names) => Topics::of(names.iter().map(String::as_str)).map_err(unknown_topic)?,
         };
+        let gate_holder = session.app.as_ref().is_some_and(|hold| !hold.is_kicked());
+        if !gate_holder
+            && params
+                .topics
+                .iter()
+                .flatten()
+                .any(|name| name == topics::GATE)
+        {
+            return Err(error(
+                codes::NOT_GATE,
+                "only rlx's app, holding the gate, reads the gate topic",
+            )
+            .with_hint("Subscribe without the gate topic."));
+        }
         let cursor = self
             .bus
             .cursor(
@@ -1287,11 +1311,18 @@ impl Drop for Withdraw<'_> {
 struct UnpairParams {
     #[serde(default)]
     device: Option<String>,
+    /// Every device, said outright: as no `device` does.
+    #[serde(default)]
+    all: bool,
 }
 
 /// What a `not_gate` refusal says to do.
 const NOT_GATE_HINT: &str = "Only rlx's app holds the gate. A paired app presents its \
     gate_credential; to pair again, the user runs `rlxd gate unpair` on this host first.";
+
+/// What a host's `not_gate` on a pairing request says to do.
+const HOST_NOT_GATE_HINT: &str = "Approve the new device in rlx's app on a paired device. To \
+    start over instead, run `rlxd gate unpair --all` on this host, then pair again.";
 
 impl Daemon {
     /// `gate.pair` (5.1): mints a device's credential, for a peer that passes the
@@ -1334,22 +1365,33 @@ impl Daemon {
             }
         }
         let caller = session.app.as_ref().map(Hold::id);
-        let result = self
-            .gate
-            .pair(device.as_deref(), params.gate_credential.as_deref(), caller);
+        // The process asking, as the peer check saw it: the audit keeps it with the pairing.
+        let asker =
+            rlxd_proto::GatePeer::new(session.peer.pid(), session.peer.image()).unwrap_or_default();
+        let result = self.gate.pair_as(
+            device.as_deref(),
+            params.gate_credential.as_deref(),
+            caller,
+            asker.clone(),
+        );
         let paired = match result {
             Ok(paired) => paired,
             Err(Refused::NeedsApproval(device)) => {
-                if let Err(message) = self.await_approval(&device, &session.peer).await {
-                    return refuse(message);
-                }
+                let (approver, request_id) = match self.await_approval(&device, &session.peer).await
+                {
+                    Ok(approved) => approved,
+                    Err(message) => return refuse(message),
+                };
                 // The wait can be long: check the peer again before minting.
                 if !self.gate.dev_mode()
                     && let Err(message) = verify(&session.peer).await
                 {
                     return refuse(format!("after the approval, {message}"));
                 }
-                match self.gate.pair_approved(&device) {
+                match self
+                    .gate
+                    .pair_approved_as(&device, &approver, &request_id, asker)
+                {
                     Ok(paired) => paired,
                     Err(Refused::NotGate(message) | Refused::Failed(message)) => {
                         return refuse(message);
@@ -1365,6 +1407,7 @@ impl Daemon {
                 return Err(error(codes::INTERNAL, &message));
             }
         };
+        // The pairing is in the audit, and on the gate topic, before its reply.
         if params.gate_credential.is_some() {
             warning!(
                 "gate: device {:?} paired again; its old credential is refused from now on, \
@@ -1389,10 +1432,15 @@ impl Daemon {
         Ok((object(&data), minted))
     }
 
-    /// Waits for a paired device or the user to approve a new device's pairing. The
-    /// request is withdrawn however the wait ends, also when this future is dropped
-    /// because the requester left.
-    async fn await_approval(&self, device: &str, peer: &Peer) -> Result<(), String> {
+    /// Waits for a paired device's app (or, while none is paired, the user on the host)
+    /// to approve a new device's pairing: who did, and the request's id. The request is
+    /// withdrawn however the wait ends, also when this future is dropped because the
+    /// requester left, and expires when no answer comes in time.
+    async fn await_approval(
+        &self,
+        device: &str,
+        peer: &Peer,
+    ) -> Result<(Approver, String), String> {
         let request = match self.gate.request(device, peer.pid(), peer.image()) {
             Ok(request) => request,
             Err(Refused::NotGate(message) | Refused::Failed(message)) => return Err(message),
@@ -1404,46 +1452,66 @@ impl Daemon {
             request_id: &id,
         };
         warning!(
-            "gate: device {device:?} ({peer}) asks to pair as request {id}; a paired device \
-             approves it, or the user runs `rlxd gate pair --request-id {id}` on this host, \
-             within {} s",
-            gate::PAIR_WAIT.as_secs()
+            "gate: device {device:?} ({peer}) asks to pair as request {id}; rlx's app on a \
+             paired device approves it within {} s",
+            gate::pair_wait().as_secs()
         );
         let answered = tokio::select! {
-            answered = tokio::time::timeout(gate::PAIR_WAIT, request.answer) => Some(answered),
+            answered = tokio::time::timeout(gate::pair_wait(), request.answer) => Some(answered),
             () = self.stopped() => None,
         };
         match answered {
             // gate.pair_answer logged who approved it.
-            Some(Ok(Ok(gate::Answer::Approved))) => Ok(()),
+            Some(Ok(Ok(gate::Answer::Approved(approver)))) => Ok((approver, id.clone())),
             Some(Ok(Ok(gate::Answer::Denied(by)))) => {
                 Err(format!("pairing device {device:?} was denied by {by}"))
             }
             Some(Ok(Err(_))) | None => Err("rlxd is stopping".to_owned()),
-            Some(Err(_)) => Err(format!(
-                "pairing device {device:?} needs an approval: a paired device, or `rlxd gate \
-                 pair --request-id {id}` on this host, within {} s, and none came",
-                gate::PAIR_WAIT.as_secs()
-            )),
+            Some(Err(_)) => {
+                self.gate.expire(&id);
+                Err(format!(
+                    "pairing device {device:?} needs an approval from rlx's app on a paired \
+                     device, within {} s, and none came",
+                    gate::pair_wait().as_secs()
+                ))
+            }
         }
     }
 
-    /// `gate.pair_requests`: for a paired app, or the user (a cli or tui client).
+    /// `gate.pair_requests`: for whoever may answer them ([`Daemon::may_answer`]).
     fn gate_pair_requests(&self, session: &Session) -> Result<Data, ErrorBody> {
-        self.may_answer(session)?;
+        self.may_answer(session, methods::GATE_PAIR_REQUESTS)?;
         Ok(object(&json!({"requests": self.gate.requests()})))
     }
 
-    /// `gate.pair_answer`: a paired app, or the user (a cli or tui client), approves or
-    /// denies a waiting request.
+    /// `gate.pair_answer`: a paired app approves or denies a waiting request; the user on
+    /// the host (a cli or tui client) only while no device is paired.
     fn gate_pair_answer(&self, session: &Session, params: &Data) -> Result<Data, ErrorBody> {
-        let by = self.may_answer(session)?;
+        let approver = self.may_answer(session, methods::GATE_PAIR_ANSWER)?;
         let params: AnswerParams = parse(params)?;
         let request_id = params.request_id;
-        let device = self
+        let (device, by) = self
             .gate
-            .answer(&request_id, params.approve, params.force, &by)
+            .answer(&request_id, params.approve, params.force, &approver)
             .map_err(|e| match e {
+                AnswerError::NotGate(message) => {
+                    info!(
+                        "gate.pair_answer refused ({} {}, {}): {message} (not_gate)",
+                        role_name(session.role),
+                        session.client,
+                        session.peer
+                    );
+                    let hint = if approver == Approver::Host {
+                        HOST_NOT_GATE_HINT
+                    } else {
+                        NOT_GATE_HINT
+                    };
+                    error(codes::NOT_GATE, &message).with_hint(hint)
+                }
+                AnswerError::Failed(message) => {
+                    warning!("gate.pair_answer failed: {message}");
+                    error(codes::INTERNAL, &message)
+                }
                 AnswerError::NoRequest => {
                     let waiting = self.gate.requests().len();
                     error(
@@ -1462,27 +1530,50 @@ impl Daemon {
                 .with_hint("If this is that device, approve it with `--force`."),
             })?;
         info!(
-            "gate: pairing request {request_id} for {device:?} {} by {by}",
+            "gate: pairing request {request_id} for {device:?} {} by {by:?}",
             if params.approve { "approved" } else { "denied" }
         );
         Ok(object(&json!({
             "request_id": request_id,
             "device": device,
             "approved": params.approve,
+            "approved_by": by,
         })))
     }
 
-    /// Who answers for `session`: its device, or the user. `not_gate` for anyone else.
-    fn may_answer(&self, session: &Session) -> Result<String, ErrorBody> {
+    /// Who answers pairing requests for `session`, in `method`: an app connection holding
+    /// the gate, as its device; the user on the host (a cli or tui client) only while no
+    /// device is paired, in dev mode too. `not_gate` for anyone else: once a device is
+    /// paired, only a paired app approves a new one (the hub's ruling on review #1991).
+    /// The gate checks the approver again when it answers, under its lock.
+    fn may_answer(&self, session: &Session, method: &str) -> Result<Approver, ErrorBody> {
         if let Some(hold) = &session.app {
-            return Ok(format!("device {:?}", hold.device()));
+            return self.gate.approver_of(hold).ok_or_else(|| {
+                error(codes::NOT_GATE, "this connection no longer holds the gate")
+                    .with_hint(NOT_GATE_HINT)
+            });
         }
+        let refused = |message: &str, hint: &str| {
+            info!(
+                "{method} refused ({} {}, {}): {message} (not_gate)",
+                role_name(session.role),
+                session.client,
+                session.peer
+            );
+            Err(error(codes::NOT_GATE, message).with_hint(hint))
+        };
         match session.role {
-            Role::Cli | Role::Tui => Ok("the user on this host".to_owned()),
-            _ => Err(error(
-                codes::NOT_GATE,
-                "only a paired app, or the user on this host, answers pairing requests",
-            )),
+            Role::Cli | Role::Tui if self.gate.host_may_answer() => Ok(Approver::Host),
+            Role::Cli | Role::Tui => refused(
+                "a device is paired, so only rlx's app on a paired device lists and answers \
+                 pairing requests; the user on this host does only while no device is paired",
+                HOST_NOT_GATE_HINT,
+            ),
+            _ => refused(
+                "only rlx's app on a paired device, or the user on this host while no device \
+                 is paired, answers pairing requests",
+                NOT_GATE_HINT,
+            ),
         }
     }
 
@@ -1495,6 +1586,12 @@ impl Daemon {
             ));
         }
         let params: UnpairParams = parse(params)?;
+        if params.all && params.device.is_some() {
+            return Err(error(
+                codes::INVALID_PARAMS,
+                "gate.unpair takes a device or all, not both",
+            ));
+        }
         let (names, dropped) = self
             .gate
             .unpair(params.device.as_deref())
@@ -1512,6 +1609,27 @@ impl Daemon {
         };
         warning!("gate unpaired: {which}, by the user; {dropped} app connection(s) dropped");
         Ok(object(&json!({"unpaired": names, "dropped": dropped})))
+    }
+
+    /// `gate.audit {limit?}`: the gate's latest audit records, for an app connection
+    /// holding the gate only. Any other gets `not_gate`.
+    fn gate_audit(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
+        if session.app.as_ref().is_none_or(Hold::is_kicked) {
+            return Err(error(
+                codes::NOT_GATE,
+                "only rlx's app, holding the gate, reads the gate's audit",
+            )
+            .with_hint(NOT_GATE_HINT));
+        }
+        let params = params_of::<GateAuditParams>(methods::GATE_AUDIT, params)?;
+        let limit = usize::try_from(params.limit()).unwrap_or(usize::MAX);
+        let (records, unreadable) = off_worker(|| self.gate.audit(limit)).map_err(|e| {
+            error(
+                codes::INTERNAL,
+                &format!("cannot read the gate's audit: {e}"),
+            )
+        })?;
+        printed(&GateAuditData::new(records, unreadable))
     }
 }
 
@@ -1921,14 +2039,43 @@ where
             }
             _ = gone.changed(), if subscription.pty.is_some() => {}
             () = daemon.stopped() => stopping = true,
-            () = kicked(session) => return end_watch(session, Flow::Dropped),
+            () = kicked(session) => {
+                drain_before_drop(daemon, &mut subscription, writer).await;
+                return end_watch(session, Flow::Dropped);
+            }
             frame = watch.next_line(frames) => {
                 if let Some(flow) =
                     answer_in_stream(daemon, session, frames, writer, watch, frame).await
                 {
+                    if matches!(flow, Flow::Dropped) {
+                        drain_before_drop(daemon, &mut subscription, writer).await;
+                    }
                     return end_watch(session, flow);
                 }
             }
+        }
+    }
+}
+
+/// Sends an event stream's events published before its app connection was dropped from
+/// the gate, so the connection gets the `gate.unpaired` or `gate.paired` that dropped it
+/// (published before the kick) ahead of its `not_gate`. Stops at the head as it was
+/// when called, and at the first failed write. A PTY's stream carries none of those.
+async fn drain_before_drop<W: AsyncWrite + Unpin>(
+    daemon: &Daemon,
+    subscription: &mut Subscription,
+    writer: &mut W,
+) {
+    if subscription.pty.is_some() {
+        return;
+    }
+    let head = daemon.bus.head();
+    while subscription.cursor.after() < head {
+        let lines = daemon
+            .bus
+            .read(&mut subscription.cursor, bus::BATCH, bus::BATCH_BYTES);
+        if lines.is_empty() || send_lines(writer, &lines).await.is_err() {
+            return;
         }
     }
 }
@@ -2611,6 +2758,7 @@ fn served() -> Vec<&'static str> {
         methods::GATE_PAIR_ANSWER,
         methods::GATE_DEVICES,
         methods::GATE_UNPAIR,
+        methods::GATE_AUDIT,
         methods::PTY_SPAWN,
         methods::PTY_WRITE,
         methods::PTY_RESIZE,

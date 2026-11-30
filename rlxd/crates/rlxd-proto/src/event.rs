@@ -163,10 +163,14 @@ pub mod topics {
     pub const UPGRADE: &str = "upgrade";
     /// App settings kept in the rlx home (the multi-device brief, §4): `settings.changed`.
     pub const SETTINGS: &str = "settings";
+    /// The app gate's pairings (5.1, the hub's ruling of 2026-11-29): requests, answers,
+    /// pairings and unpairings ([`gate_types`](crate::gate_types)). Only an app-role
+    /// connection that holds the gate reads it.
+    pub const GATE: &str = "gate";
 
     /// Every topic above: the stream's, 7.3's.
     pub const ALL: &[&str] = &[
-        DAEMON, RUN, JOB, CONNECTOR, PTY, HOOK, FLEET, BOARD, NEEDS_YOU, UPGRADE, SETTINGS,
+        DAEMON, RUN, JOB, CONNECTOR, PTY, HOOK, FLEET, BOARD, NEEDS_YOU, UPGRADE, SETTINGS, GATE,
     ];
 
     /// The installer's JSON lines (7.8): `install.step`, `install.done`, `install.error`.

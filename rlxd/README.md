@@ -39,8 +39,8 @@ rlxd events [--as-app] [--topics a,b] [--since SEQ] [--follow] [--until TYPE[,TY
 rlxd here [--json] [--start] [--show-token] [--protocols VERSIONS]
                         # what is installed and running here: rlx.app's probe over SSH
 rlxd gate devices       # the devices paired as the app gate: route, created, last seen
-rlxd gate pair [--request-id ID [--deny | --force]]  # list waiting pairings, or answer one
-rlxd gate unpair [<device>]              # unpair one device, or every device
+rlxd gate pair [--request-id ID [--deny | --force]]  # list or answer pairings: only while none is paired
+rlxd gate unpair [<device> | --all]      # unpair one device, or every device (the reset)
 ```
 
 - **The home** is `RLX_HOME`, else `AISQUARE_HOME`, else `~/.aisquare`, as rlx resolves
@@ -67,10 +67,15 @@ rlxd gate unpair [<device>]              # unpair one device, or every device
     on first use. Re-pairing a device needs its current credential, and drops every
     connection that used the old one: a last `not_gate` envelope with no `id`, which
     also ends an event stream the connection carries. A new device, once one is paired, waits up to
-    120 s for an approval: a paired app answers `gate.pair_answer` (it lists them with
-    `gate.pair_requests`), or the user does on the host. `rlxd gate pair` lists each
-    waiting request with its id, device name, route and the process that asked (pid and
-    binary), and approves only the one `--request-id` names. A request whose client
+    120 s for an approval from a paired app, which lists the requests with
+    `gate.pair_requests` and answers with `gate.pair_answer`. The user on the host lists
+    and answers them only while no device is paired (`rlxd gate pair`, a cli or tui
+    connection): the first device, and once after `rlxd gate unpair --all`; any other
+    time that gets `not_gate`, in dev mode too (the hub's ruling on review #1991, so
+    same-user code can't ask on one connection and approve on another). `rlxd gate pair`
+    lists each waiting request with its id, device name, route and the process that
+    asked (pid and binary), and approves only the one `--request-id` names. A host
+    approval counts once: it is checked again when the credential is minted. A request whose client
     leaves is withdrawn, and a credential whose reply can't be delivered is revoked, so
     no device is left paired with a credential nobody received; an undelivered
     re-pairing keeps the device's old credential. That holds when rlxd stops with the
@@ -84,8 +89,24 @@ rlxd gate unpair [<device>]              # unpair one device, or every device
     `laptọp` and `café` compare as `laptop` and `cafe`) count as one, so they are
     unique, and a new device may take the name of one the user unpaired, or a
     look-alike, only with `--force`.
-    `rlxd gate unpair [<device>]` is the only reset; unpairing one device never touches
-    another. A `hello {role: "app"}` without a paired device's credential (an empty one
+    `rlxd gate unpair [<device> | --all]` is the only reset (with no device, every
+    device, as `--all` says outright); unpairing one device never touches another.
+  - **The audit, and the `gate` topic.** Every pairing, answer and unpairing is appended
+    to `<home>/rlxd/gate-audit.jsonl` (0600, fsynced, before its reply) with who approved
+    it, `approved_by`: a paired device's name, `cli-tofu` (the very first pairing),
+    `cli-reset` (`unpair --all`, and a pairing while none is paired after that) or `cli`
+    (one device unpaired). No device may take one of those names, nor one that looks
+    like it or differs only in case, spaces, `.`, `_` or `-` (`cli_reset`). A pairing's
+    and an answer's record keeps the process that asked, its pid and binary. It never
+    holds a credential, a hash or the token, and it outlives `gate.json`. A paired app reads it
+    with `gate.audit {limit?}`. The same changes, and the requests as they come and go
+    (`gate.pair_requested`, `gate.pair_answered`, `gate.pair_withdrawn`,
+    `gate.pair_expired`, `gate.paired`, `gate.unpaired`, `gate.pair_undone`), go out on
+    the `gate` topic, which only app connections read: a cli, tui or remote stream
+    never carries them, and one that names the topic gets `not_gate`. An app
+    connection an unpairing drops gets its `gate.unpaired` before its `not_gate`. When
+    the audit can't be written, a pairing or an answer fails and changes nothing; an
+    unpairing goes on, logged loudly. A `hello {role: "app"}` without a paired device's credential (an empty one
     included) gets `not_gate`, and so does anything else the gate refuses. A client
     that half-closes its connection still gets every reply; one that goes away entirely
     withdraws its waiting request.
