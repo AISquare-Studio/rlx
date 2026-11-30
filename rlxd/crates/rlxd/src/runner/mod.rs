@@ -54,12 +54,12 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rlxd_client::Home;
 use rlxd_proto::{
-    Data, EnvValues, ErrorBody, Event, FailReason, Mount, NeedsYouClearedData, NeedsYouRaisedData,
-    NeedsYouReason, RouteBy, RunAccount, RunCancelData, RunDoneData, RunEventsData,
-    RunEventsParams, RunFailedData, RunGetData, RunId, RunKind, RunListData, RunListParams,
-    RunNeedsYouData, RunQueuedData, RunRateLimitedData, RunRef, RunResumeData, RunResumeParams,
-    RunStartParams, RunStartedData, RunState, RunSummary, RunTextData, RunToolResultData,
-    SpaceEraseData, codes, run_types, topics,
+    Data, EnvValues, EraseSkipped, ErrorBody, Event, FailReason, Mount, NeedsYouClearedData,
+    NeedsYouRaisedData, NeedsYouReason, RouteBy, RunAccount, RunCancelData, RunDoneData,
+    RunEventsData, RunEventsParams, RunFailedData, RunGetData, RunId, RunKind, RunListData,
+    RunListParams, RunNeedsYouData, RunQueuedData, RunRateLimitedData, RunRef, RunResumeData,
+    RunResumeParams, RunStartParams, RunStartedData, RunState, RunSummary, RunTextData,
+    RunToolResultData, SpaceEraseData, codes, run_types, topics,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -80,6 +80,7 @@ mod argv;
 mod call;
 mod connector_gate;
 mod discover;
+mod erase_layouts;
 mod gate;
 #[cfg(unix)]
 pub(crate) mod guard;
@@ -391,6 +392,9 @@ struct RunInner {
     pinned_call_used: bool,
     /// The running attempt's hook key ([`gate`]): in memory only, never logged or written.
     hook_key: Option<String>,
+    /// The Claude Code versions its attempts ran on, each once, as `run.json` keeps them:
+    /// which of Claude Code's session files `space.erase` may take ([`erase_layouts`]).
+    claude_versions: Vec<String>,
     /// What the attempt's `system/init` listed: its tools, its MCP servers and each
     /// tool's `readOnlyHint`, which rlxd's rules decide by. Empty until the init comes.
     listed: gate::Listed,
@@ -696,6 +700,7 @@ impl Runner {
                     needs_you,
                     auth,
                     home: record.home.clone(),
+                    claude_versions: record.claude_versions.clone(),
                     account: record
                         .account
                         .unwrap_or(RunAccount::new(None, RouteBy::Default)),
@@ -931,6 +936,7 @@ impl Runner {
                 needs_you: None,
                 auth: Vec::new(),
                 home: None,
+                claude_versions: Vec::new(),
                 account,
                 unsynced: 0,
                 logged: 0,
@@ -1431,18 +1437,30 @@ impl Runner {
     /// - Refused, removing nothing: `runs_live` while a run in the space is queued or
     ///   running; `link_refused`, with `detail.paths`, when a link (a junction on Windows)
     ///   is on the way: `<home>/spaces`, the space itself, a config directory, its
-    ///   `projects`, or the space's project folder there.
-    /// - A link inside the space goes as a link, never followed, and is named in `links`.
+    ///   `projects`, the space's project folder there, or (for a run whose session files
+    ///   go) its `file-history`, `tasks`, `session-env` or `debug`.
+    /// - A link inside the space goes as a link, never followed, and is named in `links`;
+    ///   so does one at or inside a run's session folder or file in its config directory.
     /// - A run's session file is `projects/<encoded space dir>/<run_id>.jsonl` (2.5's
     ///   alone), the space dir encoded as Claude Code does ([`project_folder`]), for its
     ///   resolved path and the path as given, under the one home that run recorded
     ///   ([`transcript_home`], contract #4276), and under no other. No other project folder
     ///   is touched, and a home that is gone has nothing of the run's.
+    /// - Besides it, the files Claude Code keeps for that one session, keyed on its
+    ///   session id (the `run_id`), under that same home ([`erase_layouts`], task #50):
+    ///   `projects/<folder>/<run_id>/`, `file-history/<run_id>/`, `tasks/<run_id>/`,
+    ///   `session-env/<run_id>/` and `debug/<run_id>.txt`, as far as the evidence row of
+    ///   every Claude Code version the run ran on says. A run whose versions are not all
+    ///   evidenced, or unknown, keeps them, and is named in `extra.skipped_unverified`. A
+    ///   run that recorded no version is taken as on `probed`, the version installed now.
+    /// - Some data may remain in Claude Code's own storage backend, whose place on disk is
+    ///   not verified: whenever the space had a run, `extra.storage_backend_unverified`
+    ///   names its keys, and `extra.complete` is `false` (#4875). Never a full erase then.
     /// - A run whose files can't all be removed keeps its record, and the erase fails
     ///   `erase_incomplete` with `detail {removed, failed}`; erasing again finishes it.
     /// - The runner's lock is held only to decide; every removal happens outside it, while
     ///   the space is marked as being erased, so no run starts in it meanwhile.
-    pub fn erase(&self, name: &str) -> Result<SpaceEraseData, ErrorBody> {
+    pub fn erase(&self, name: &str, probed: Option<&str>) -> Result<SpaceEraseData, ErrorBody> {
         let root = spaces::root(&self.home);
         let space = root.join(name);
         let ours = {
@@ -1487,11 +1505,17 @@ impl Runner {
         };
         let erased = blocking(|| {
             wait_if(self.slow_erase.as_ref(), name);
-            self.erase_files(&root, &space, &ours)
+            self.erase_files(&root, &space, &ours, probed)
         });
         let mut runs = self.runs();
         runs.erasing.remove(name);
-        let (removed, links, failed, gone) = erased?;
+        let Erased {
+            removed,
+            links,
+            failed,
+            gone,
+            skipped,
+        } = erased?;
         for run in &gone {
             runs.by_id.remove(&run.params.run_id);
         }
@@ -1517,8 +1541,28 @@ impl Runner {
                 json!({"removed": removed, "failed": failed, "links": links}),
             ));
         }
-        info!("space {name:?} erased: {} paths removed", removed.len());
-        Ok(SpaceEraseData::new(removed, links))
+        // Claude Code's own storage backend may hold any run's data where rlxd has not
+        // verified it on disk: never a full erase while the space had a run (#4875).
+        let storage: Vec<String> = if ours.is_empty() {
+            Vec::new()
+        } else {
+            erase_layouts::STORAGE_UNVERIFIED
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect()
+        };
+        info!(
+            "space {name:?} erased: {} paths removed, {} run(s) left unverified; some data \
+             may remain in Claude Code's own storage ({})",
+            removed.len(),
+            skipped.len(),
+            if storage.is_empty() {
+                "none of its runs"
+            } else {
+                "not verified"
+            }
+        );
+        Ok(SpaceEraseData::new(removed, links).with_unverified(skipped, storage))
     }
 
     /// The removals of `space.erase`, with no lock held: what it removed, the links inside
@@ -1528,13 +1572,13 @@ impl Runner {
     /// resolve; `spaces/`, the space, `projects/` and the space's project folder must not
     /// be links. Each run's home is gone into once, for the runs that recorded it, and
     /// only their session files are removed there; one that is a link goes as a link.
-    #[allow(clippy::type_complexity)]
     fn erase_files(
         &self,
         root: &std::path::Path,
         space: &std::path::Path,
         ours: &[Arc<Run>],
-    ) -> Result<(Vec<String>, Vec<String>, Vec<Value>, Vec<Arc<Run>>), ErrorBody> {
+        probed: Option<&str>,
+    ) -> Result<Erased, ErrorBody> {
         let name = remove::name_of(space).to_owned();
         // The space as Claude Code saw it: resolved, before anything is removed.
         let resolved = spaces::resolved(space)
@@ -1586,6 +1630,46 @@ impl Runner {
             return Err(internal(std::io::Error::other(
                 "the space's project folder is not one plain name",
             )));
+        }
+        // Each run's session files beyond the transcript (task #50): only those the evidence
+        // rows of every Claude Code version it ran on name, else none, and it is named.
+        let mut skipped = Vec::new();
+        let extra: Vec<Vec<erase_layouts::SessionPath>> = ours
+            .iter()
+            .map(|run| {
+                let mut versions = run.inner().claude_versions.clone();
+                if versions.is_empty()
+                    && let Some(probed) = probed
+                {
+                    versions.push(probed.to_owned());
+                }
+                erase_layouts::evidenced(&versions).unwrap_or_else(|| {
+                    skipped.push(EraseSkipped::new(run.params.run_id.as_str(), versions));
+                    Vec::new()
+                })
+            })
+            .collect();
+        // The config directory's folders those files are in, held, under each home that
+        // runs needing them recorded: `file-history`, `tasks`, `session-env`, `debug`.
+        let mut config_held: Vec<(Vec<usize>, erase_layouts::SessionPath, Vec<remove::Dir>)> =
+            Vec::new();
+        for (home, runs) in &homes {
+            for kind in erase_layouts::SessionPath::IN_CONFIG_HOME {
+                let needing: Vec<usize> = runs
+                    .iter()
+                    .copied()
+                    .filter(|&i| extra[i].contains(&kind))
+                    .collect();
+                if needing.is_empty() {
+                    continue;
+                }
+                match remove::walk(home, &[OsStr::new(kind.folder())]) {
+                    Ok(Ok(Some(held))) => config_held.push((needing, kind, held)),
+                    Ok(Ok(None)) => {}
+                    Ok(Err(link)) => linked.push(link.display().to_string()),
+                    Err(e) => return Err(internal(e)),
+                }
+            }
         }
         let mut projects_held: Vec<(Vec<usize>, Vec<remove::Dir>)> = Vec::new();
         for (home, runs) in &homes {
@@ -1641,6 +1725,31 @@ impl Runner {
                     Err(e) => fail(&mut failed, &path, &e),
                 }
             }
+            // Its session's own files beside it (task #50), keyed on its session id alone.
+            let session = std::ffi::OsString::from(run.params.run_id.as_str());
+            if plain_name(&session) {
+                if extra[i].contains(&erase_layouts::SessionPath::SessionDir) {
+                    for (runs, held) in &projects_held {
+                        if runs.contains(&i)
+                            && let Some(project) = held.last()
+                        {
+                            remove_entry(project, &session, &mut removed, &mut links, &mut failed);
+                        }
+                    }
+                }
+                for (runs, kind, held) in &config_held {
+                    let Some(folder) = held.last() else {
+                        continue;
+                    };
+                    if !runs.contains(&i) {
+                        continue;
+                    }
+                    let entry = kind.entry(&session);
+                    if plain_name(&entry) {
+                        remove_entry(folder, &entry, &mut removed, &mut links, &mut failed);
+                    }
+                }
+            }
             if failed.len() > before {
                 kept.push(run);
             }
@@ -1679,9 +1788,16 @@ impl Runner {
                 Err(e) => fail(&mut failed, run.dir.path(), &e),
             }
         }
+        drop(config_held);
         drop(projects_held);
         drop(spaces_held);
-        Ok((removed, links, failed, gone))
+        Ok(Erased {
+            removed,
+            links,
+            failed,
+            gone,
+            skipped,
+        })
     }
 
     /// Ends every run in flight as rlxd stops: no run starts from then on, each process
@@ -2713,6 +2829,13 @@ impl Runner {
                             hints: init.hints.clone(),
                             listing: false,
                         };
+                        // The version this attempt writes its session files with, for
+                        // space.erase (task #50): kept with the record the event writes.
+                        if !init.claude_version.is_empty()
+                            && !inner.claude_versions.contains(&init.claude_version)
+                        {
+                            inner.claude_versions.push(init.claude_version.clone());
+                        }
                         let data = RunStartedData::new(init.cwd, init.model, init.claude_version)
                             .with_tools(init.tools, init.mcp_servers)
                             .resumed(attempt > 1)
@@ -3040,6 +3163,7 @@ impl Run {
             home: inner.home.clone(),
             account: Some(inner.account),
             connectors_call: self.call.is_some(),
+            claude_versions: inner.claude_versions.clone(),
             app_absent: self.absent.clone(),
         }
     }
@@ -3218,6 +3342,58 @@ fn account_home(account: &Account) -> Option<PathBuf> {
         return std::env::home_dir().map(|home| home.join(".claude"));
     }
     account.config_dir.clone()
+}
+
+/// What `space.erase`'s removals did: what they removed, the links inside the space that
+/// went as links, what failed, the runs now gone, and the runs whose session files beyond
+/// the transcript were left unverified.
+struct Erased {
+    removed: Vec<String>,
+    links: Vec<String>,
+    failed: Vec<Value>,
+    gone: Vec<Arc<Run>>,
+    skipped: Vec<EraseSkipped>,
+}
+
+/// Removes `name` in the held `folder`, whatever it is, following no link: a folder with
+/// all it holds, a file, or a link as a link. Nothing there is nothing to do. What it
+/// removed, each link it removed as a link (`name` itself, or one inside it), or why it
+/// could not, is added.
+fn remove_entry(
+    folder: &remove::Dir,
+    name: &OsStr,
+    removed: &mut Vec<String>,
+    links: &mut Vec<String>,
+    failed: &mut Vec<Value>,
+) {
+    let path = folder.path().join(name);
+    let mut fail = |at: &std::path::Path, error: &std::io::Error| {
+        failed.push(json!({"path": at.display().to_string(), "error": error.to_string()}));
+    };
+    match folder.child(name) {
+        Ok(remove::Opened::Missing) => {}
+        // A file, such as a debug log, goes as a file: Windows' tree removal takes
+        // folders only.
+        Ok(remove::Opened::File) => match folder.remove_file(name) {
+            Ok(_) => removed.push(path.display().to_string()),
+            Err(e) => fail(&path, &e),
+        },
+        Ok(opened) => {
+            let mut found = Vec::new();
+            let removal = folder.remove_tree(name, &mut found);
+            // The entry itself a link goes as a link, and is named, on every OS: Windows'
+            // tree removal names only the links inside what it removes.
+            if matches!(opened, remove::Opened::Link) && !found.contains(&path) {
+                found.insert(0, path.clone());
+            }
+            links.extend(found.iter().map(|link| link.display().to_string()));
+            match removal {
+                Ok(()) => removed.push(path.display().to_string()),
+                Err(e) => fail(&e.path, &e.error),
+            }
+        }
+        Err(e) => fail(&path, &e),
+    }
 }
 
 /// Where `space.erase` takes a run's transcript from: the home it `recorded`

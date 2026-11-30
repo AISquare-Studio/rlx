@@ -39,8 +39,8 @@ rlxd events [--as-app] [--topics a,b] [--since SEQ] [--follow] [--until TYPE[,TY
 rlxd here [--json] [--start] [--show-token] [--protocols VERSIONS]
                         # what is installed and running here: rlx.app's probe over SSH
 rlxd gate devices       # the devices paired as the app gate: route, created, last seen
-rlxd gate pair [--request-id ID [--deny | --force]]  # list waiting pairings, or answer one
-rlxd gate unpair [<device>]              # unpair one device, or every device
+rlxd gate pair [--request-id ID [--deny | --force]]  # list or answer pairings: only while none is paired
+rlxd gate unpair [<device> | --all]      # unpair one device, or every device (the reset)
 ```
 
 - **The home** is `RLX_HOME`, else `AISQUARE_HOME`, else `~/.aisquare`, as rlx resolves
@@ -67,10 +67,15 @@ rlxd gate unpair [<device>]              # unpair one device, or every device
     on first use. Re-pairing a device needs its current credential, and drops every
     connection that used the old one: a last `not_gate` envelope with no `id`, which
     also ends an event stream the connection carries. A new device, once one is paired, waits up to
-    120 s for an approval: a paired app answers `gate.pair_answer` (it lists them with
-    `gate.pair_requests`), or the user does on the host. `rlxd gate pair` lists each
-    waiting request with its id, device name, route and the process that asked (pid and
-    binary), and approves only the one `--request-id` names. A request whose client
+    120 s for an approval from a paired app, which lists the requests with
+    `gate.pair_requests` and answers with `gate.pair_answer`. The user on the host lists
+    and answers them only while no device is paired (`rlxd gate pair`, a cli or tui
+    connection): the first device, and once after `rlxd gate unpair --all`; any other
+    time that gets `not_gate`, in dev mode too (the hub's ruling on review #1991, so
+    same-user code can't ask on one connection and approve on another). `rlxd gate pair`
+    lists each waiting request with its id, device name, route and the process that
+    asked (pid and binary), and approves only the one `--request-id` names. A host
+    approval counts once: it is checked again when the credential is minted. A request whose client
     leaves is withdrawn, and a credential whose reply can't be delivered is revoked, so
     no device is left paired with a credential nobody received; an undelivered
     re-pairing keeps the device's old credential. That holds when rlxd stops with the
@@ -84,8 +89,24 @@ rlxd gate unpair [<device>]              # unpair one device, or every device
     `laptọp` and `café` compare as `laptop` and `cafe`) count as one, so they are
     unique, and a new device may take the name of one the user unpaired, or a
     look-alike, only with `--force`.
-    `rlxd gate unpair [<device>]` is the only reset; unpairing one device never touches
-    another. A `hello {role: "app"}` without a paired device's credential (an empty one
+    `rlxd gate unpair [<device> | --all]` is the only reset (with no device, every
+    device, as `--all` says outright); unpairing one device never touches another.
+  - **The audit, and the `gate` topic.** Every pairing, answer and unpairing is appended
+    to `<home>/rlxd/gate-audit.jsonl` (0600, fsynced, before its reply) with who approved
+    it, `approved_by`: a paired device's name, `cli-tofu` (the very first pairing),
+    `cli-reset` (`unpair --all`, and a pairing while none is paired after that) or `cli`
+    (one device unpaired). No device may take one of those names, nor one that looks
+    like it or differs only in case, spaces, `.`, `_` or `-` (`cli_reset`). A pairing's
+    and an answer's record keeps the process that asked, its pid and binary. It never
+    holds a credential, a hash or the token, and it outlives `gate.json`. A paired app reads it
+    with `gate.audit {limit?}`. The same changes, and the requests as they come and go
+    (`gate.pair_requested`, `gate.pair_answered`, `gate.pair_withdrawn`,
+    `gate.pair_expired`, `gate.paired`, `gate.unpaired`, `gate.pair_undone`), go out on
+    the `gate` topic, which only app connections read: a cli, tui or remote stream
+    never carries them, and one that names the topic gets `not_gate`. An app
+    connection an unpairing drops gets its `gate.unpaired` before its `not_gate`. When
+    the audit can't be written, a pairing or an answer fails and changes nothing; an
+    unpairing goes on, logged loudly. A `hello {role: "app"}` without a paired device's credential (an empty one
     included) gets `not_gate`, and so does anything else the gate refuses. A client
     that half-closes its connection still gets every reply; one that goes away entirely
     withdraws its waiting request.
@@ -201,13 +222,17 @@ One numbered stream of events per home (1.7, 7.3), the `crate::bus` module:
   gets `unknown_topic`, and a `since` past the last event gets `since_ahead` with
   `detail.head`.
 - **Sign-in events reach `app`, `cli` and `tui` alone** (hub #4416): a connector
-  sign-in's `connector.login.*` events, and its PTY's `pty.output` and `pty.exited`. The
-  sign-in URL, with its OAuth state, is a live credential, and only those roles may call
-  `connectors.login`. A `remote` stream passes over them as over another topic's, live
-  and replayed alike. `connector.added`, `removed` and `changed` reach everyone. Each
-  held event has an audience, the roles that may read it (everyone, unless published
-  otherwise), and a stream reads as its connection's role: only the events whose
-  audience holds it. A role rlxd does not know reads only what is for everyone.
+  sign-in's `connector.login.*` events. The sign-in URL, with its OAuth state, is a live
+  credential, and only those roles may call `connectors.login`. `connector.added`,
+  `removed` and `changed` reach everyone.
+- **So does every PTY's output** (hub #4574): every PTY's `pty.output` and `pty.exited`,
+  the sign-in's and any other, reach `app`, `cli` and `tui` alone, as `remote` reads no
+  PTY in 0.10.3 (see the PTY host's roles below). A `remote` stream passes over these
+  events, and the sign-in's, as over another topic's: on the `pty` topic or every topic,
+  live and replayed alike.
+- **Each held event has an audience**, the roles that may read it (everyone, unless
+  published otherwise), and a stream reads as its connection's role: only the events
+  whose audience holds it. A role rlxd does not know reads only what is for everyone.
 - **A slow client holds up no one.** A subscriber is a place in the buffer, not a
   queue. It is written at its own pace, at most 256 events or 1 MiB at a time, straight
   from the buffer, and when the buffer drops events it hasn't read, it gets a
@@ -514,17 +539,19 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   the console sends the program too, and turns Ctrl-C back on for the program first: a
   detached rlxd's process group ignores it, and every process would inherit that.
   `pty.list`'s `pid` there is the shim's.
-- **Who may do what:** `cli` and `tui` every method; `app` and `remote` the reads
-  only: `pty.list`, `pty.screen` and `pty.subscribe` with `read_only: true`. Any other
-  call gets `role_not_allowed`.
-- **`remote` writes no PTY** (hub #4436), an agent's or any other: `pty.write` gets
-  `role_not_allowed`. If the phone ever needs to message an agent, that will be a
-  dedicated, gated verb, never raw PTY writes.
+- **Who may do what:** `cli` and `tui` every method; `app` the reads only:
+  `pty.list`, `pty.screen` and `pty.subscribe` with `read_only: true`; `remote`
+  `pty.list` alone. Any other call gets `role_not_allowed`.
+- **`remote` reads and writes no PTY in 0.10.3**, an agent's or any other. Its
+  `pty.screen` and `pty.subscribe` get `role_not_allowed` on every PTY (hub #4574), as
+  does `pty.write` (hub #4436). No PTY's `pty.output` or `pty.exited` reaches its event
+  streams, and it still gets `pty.list`. A screen holds whatever its program prints,
+  secrets included. The fleet agents' panes come to `remote` with 1.8, through a
+  dedicated, gated verb, and so will messaging an agent from the phone, never raw PTY
+  reads or writes.
 - **A connector sign-in's PTY** (`connectors.login`'s, whose screen holds the sign-in
-  URL) is `app`, `cli` and `tui`'s alone (hub #4416). `pty.list` leaves it out for
-  `remote`, and `pty.screen` and `pty.subscribe` on it from `remote` get
-  `role_not_allowed`, as every other pty call from `remote` does anyway. Its output
-  reaches only those roles' event streams.
+  URL) is `app`, `cli` and `tui`'s alone (hub #4416): `pty.list` leaves it out for
+  `remote` too.
 - **Limits:** 64 PTYs a home, the exited ones included; 50,000 lines of history each;
   128 KiB a write, so the longest one fits a frame however it is escaped. A longer write
   gets `write_too_large`, and a frame over 1 MiB `frame_too_large`; the connection stays
@@ -683,8 +710,7 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   not onboarded. Names are 1 to 64 lower-case letters, digits, `-`, `_` and `.`, with no
   separator, no `..` and no leading dot. `space.erase {name}` deletes the folder, the
   Claude Code session files of its runs, and rlxd's records of them. A run's session
-  file (2.5's alone: hub #2519 on other kinds is open) is
-  `projects/<encoded space dir>/<run_id>.jsonl`, the space dir encoded as Claude Code
+  file is `projects/<encoded space dir>/<run_id>.jsonl`, the space dir encoded as Claude Code
   does, under the one home that run recorded in `run.json` (contract #4276): the
   `CLAUDE_CONFIG_DIR` its latest attempt ran on, a pinned or routed run's account's (the
   plain account's `~/.claude`), or, with none recorded, Claude Code's default
@@ -693,10 +719,34 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   Code took it. No other home and no other project folder is touched, and a home that
   is gone has nothing of the run's to remove. What is joined below the home is one plain
   name each, never `..`.
+  **Privacy grade** (hub #2519, ruled in #4436; task #50). Under that same home it also
+  removes what Claude Code keeps for that one session, keyed on its session id, the
+  run's `run_id`: `projects/<encoded space dir>/<run_id>/` (subagent transcripts, tool
+  results), `file-history/<run_id>/`, `tasks/<run_id>/`, `session-env/<run_id>/` and
+  `debug/<run_id>.txt`. Never a whole folder, never another session's entries; a link at
+  or inside one goes as a link, its target left, and is named in `links`. It does so
+  only for a run whose every attempt ran on a Claude Code version rlxd has read the code
+  of (`crates/rlxd/src/runner/erase_layouts.rs`: every release from 2.1.318 to 2.1.332,
+  each with its package's SHA-256, found by `tests/probes/erase_evidence.py`). Each
+  attempt's version is kept in `run.json` (`claude_versions`), from its `system/init`; a
+  record without one is taken as on the version installed now. Any other run keeps those
+  files: only its transcript goes, and the reply names it in `extra.skipped_unverified
+  [{run_id, claude_versions}]`. `todos/` is not erased: no version read writes it. A team's
+  task list, or one `CLAUDE_CODE_TASK_LIST_ID` named, is not the session's and stays.
+  **Some data may remain in Claude Code's own storage.** These rows are the file layout
+  only: Claude Code's storage-v5 backend, when a host hands it one, keeps the same data
+  through keys whose place on disk was not found in its code (task #58 maps them). So
+  whenever the space had a run, the reply's `extra.storage_backend_unverified` names those
+  keys (`transcript`, `fileHistory`, `task`, `log`, `userConfigDir`) and `extra.complete`
+  is `false`: `space.erase` never claims a full erase while anything may remain (the hub's
+  ruling (b), #4875). A client says what was removed, and that some data may remain in
+  Claude Code's storage, never a bare "Erased"; `complete: true` (a space no run ran in)
+  is the only full erase.
   It refuses `runs_live` while a run in the space is queued, running, being started or
   being resumed, and `link_refused` (`detail.paths`) when a link, a junction or a mount
   point is below a root on the way: `spaces/`, the space itself, a run's home's
-  `projects/`, or the space's folder there; nothing is removed then. `<home>` and each
+  `projects/`, the space's folder there, or the home's `file-history/`, `tasks/`,
+  `session-env/` or `debug/` where a run's files are to go; nothing is removed then. `<home>` and each
   run's home are roots, taken as they resolve once (a `~/.claude` kept in dotfiles is
   fine), and a home is only gone into for a run of the space. A run's session file that
   is a link goes as a link, its target left. Every folder on the way is

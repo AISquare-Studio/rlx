@@ -27,7 +27,9 @@ How each process row runs:
   imports them, so rlxd.yml's interop step, which runs that file with ``RLXD_BIN`` and
   ``RLXD_INTEROP_REQUIRED``, runs them too, and fails them if no rlxd is there.
 - **Held** rows (:data:`HELD`), 7.1's ``needs 0.10.2`` ones, have a test that skips
-  with its 0.10.2 PR. Un-holding a row means writing its test where its skip is.
+  with its 0.10.2 PR. Un-holding a row means writing its test where its skip is. A
+  check held inside a row that runs (:data:`HELD_CHECKS`) skips the same way, and is
+  un-held by deleting its skip.
   ``rlxd autostart on|off`` is the one exception (:data:`NOT_BUILT`): 7.1 tags it
   independent, but it is not built (login registration is #19, held for 0.10.2), so its
   test skips too, and touches no login item.
@@ -198,6 +200,21 @@ NOT_BUILT: dict[tuple[str, str], str] = {
 }
 """The one held call 7.1 does not tag: there is no ``rlxd autostart`` yet."""
 
+WINDOWS_ONE_LINER = "irm https://aisquare.studio/rlx/install.ps1 | iex"
+"""The repo's Windows install line (README.md)."""
+NAMES_INSTALL_PS1 = "the Windows refusal names install.ps1's one-liner"
+"""A held check's part: P2's Windows refusal, once install.ps1 is a native installer."""
+
+HELD_CHECKS: dict[tuple[str, str], str] = {
+    (UPGRADE, NAMES_INSTALL_PS1): (
+        "needs 0.10.2: #568 (install.ps1 becomes a native installer, 3.4 D; until then it "
+        "hands off to WSL2, so the refusal names the install's own command: board #53)"
+    ),
+}
+"""Checks held inside rows 7.1 tags independent: each is a part of a row that runs, waiting
+on a 0.10.2 PR. They sit outside 7.1's held-set equality, as #4372 has it for part R's,
+and each has its test."""
+
 TestFunction = TypeVar("TestFunction", bound=Callable[..., None])
 
 COVERED: dict[str, list[str]] = {}
@@ -227,7 +244,7 @@ def holds(call: str, part: str = WHOLE) -> Callable[[TestFunction], TestFunction
 
 
 def _hold_reason(call: str, part: str = WHOLE) -> str:
-    return {**HELD, **NOT_BUILT}[(call, part)]
+    return {**HELD, **NOT_BUILT, **HELD_CHECKS}[(call, part)]
 
 
 # --- what every test runs in -------------------------------------------------------------
@@ -468,6 +485,14 @@ def test_p1_install_ps1_app_json_lines() -> None:
 
 # --- P2: rlx upgrade --yes --restart-daemons [--end-ptys] [--wait-runs M] --json-lines ---
 
+
+def _as_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The install's facts made Windows', as tests/test_upgrade_daemons.py's ``_on_windows``
+    does."""
+    facts = install_route.facts()
+    monkeypatch.setattr(install_route, "facts", lambda: replace(facts, platform="win32"))
+
+
 UPGRADE_ARGV = ("upgrade", "--yes", "--restart-daemons", "--json-lines")
 """P2's argv without its two optional flags."""
 
@@ -546,18 +571,49 @@ def test_p2_where_rlx_cant_replace_itself_the_row_ends_upgrade_error_and_stops_n
     upgrading: Daemons, rlx: Rlx, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On Windows rlx can't replace its own running files, so its route refuses the row's
-    upgrade: one ``upgrade.error``, exit 1, rlxd left running. Run on every OS with the
-    install's facts made Windows', as tests/test_upgrade_daemons.py's Windows test does; on
-    windows-latest they are Windows' own."""
+    upgrade: one ``upgrade.error``, exit 1, rlxd left running. The refusal says what works on
+    this build: the install's own command (uv tool install --force for a uv tool), run after
+    rlx and its daemons exit, and never --restart-daemons. The held check below takes over
+    once #568 is in. Run on every OS with the install's facts made Windows', as
+    tests/test_upgrade_daemons.py's Windows test does; on windows-latest they are Windows'
+    own."""
     old = upgrading.start()
-    facts = install_route.facts()
-    monkeypatch.setattr(install_route, "facts", lambda: replace(facts, platform="win32"))
+    _as_windows(monkeypatch)
 
     refused = rlx(*UPGRADE_ARGV)
 
     assert refused.code == 1, refused
-    error = _ended(_upgrade_events(refused.stdout), "upgrade.error")
-    assert "uv tool install" in error["message"], error
+    message = _ended(_upgrade_events(refused.stdout), "upgrade.error")["message"]
+    assert "uv tool install --force" in message, message
+    assert "after rlx and its daemons exit" in message, message
+    assert "--restart-daemons" not in message, message
+    assert [daemon.pid for daemon in upgrading.live("rlxd")] == [old.pid], "nothing stopped"
+
+
+@holds(UPGRADE, NAMES_INSTALL_PS1)
+def test_p2_where_rlx_cant_replace_itself_the_refusal_names_install_ps1s_one_liner(
+    upgrading: Daemons, rlx: Rlx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once #568 makes install.ps1 a native installer (3.4 D; the hub's ruling (A)): the
+    Windows refusal names its one-liner, the repo's Windows install line, to run after rlx
+    and its daemons exit. Until then install.ps1 hands off to WSL2, where it would install
+    a second rlx and leave this one as it is, so the refusal names the install's own
+    command (the test above). The sync un-holds this by deleting its first three lines
+    (board #53)."""
+    reason = _hold_reason(UPGRADE, NAMES_INSTALL_PS1)
+    assert "#568" in reason
+    pytest.skip(reason)
+    assert WINDOWS_ONE_LINER in (REPO / "README.md").read_text(encoding="utf-8")
+    old = upgrading.start()
+    _as_windows(monkeypatch)
+
+    refused = rlx(*UPGRADE_ARGV)
+
+    assert refused.code == 1, refused
+    message = _ended(_upgrade_events(refused.stdout), "upgrade.error")["message"]
+    assert WINDOWS_ONE_LINER in message, message
+    assert "after rlx and its daemons exit" in message, message
+    assert "--restart-daemons" not in message, message
     assert [daemon.pid for daemon in upgrading.live("rlxd")] == [old.pid], "nothing stopped"
 
 
@@ -819,7 +875,8 @@ def test_every_process_call_has_a_test_that_this_module_collects() -> None:
 def test_the_held_set_is_7_1s_needs_0_10_2_set_and_the_one_named_exception() -> None:
     tagged = {key for row in ROWS if row.process for key in _tagged(row)}
     assert tagged == set(HELD), "HELD must be what 7.1's tags hold, exactly"
-    assert set(HOLDING) == set(HELD) | set(NOT_BUILT), "a hold with no test, or the reverse"
+    held = set(HELD) | set(NOT_BUILT) | set(HELD_CHECKS)
+    assert set(HOLDING) == held, "a hold with no test, or the reverse"
     assert [names for names in HOLDING.values() if len(names) != 1] == []
     whole = {call for call, part in HOLDING if part == WHOLE}
     assert not whole & set(COVERED), "a call both run and held whole"
@@ -829,6 +886,11 @@ def test_the_held_set_is_7_1s_needs_0_10_2_set_and_the_one_named_exception() -> 
         named = set(re.findall(r"#\d+", row.tag)) | ({A1} if "A1" in row.tag else set())
         prs = set(re.findall(r"#\d+", reason))
         assert reason.startswith("needs 0.10.2: #") and prs <= named, (call, part, reason)
+    # A held check is a part of a call that runs, in a row 7.1 does not hold, and it names
+    # its 0.10.2 PR.
+    for (call, part), reason in HELD_CHECKS.items():
+        assert part != WHOLE and call in COVERED and (call, part) not in tagged, (call, part)
+        assert reason.startswith("needs 0.10.2: #"), (call, part, reason)
     # The one exception, by name: a call 7.1 tags independent, held as not built.
     assert list(NOT_BUILT) == [(AUTOSTART, WHOLE)]
     autostart = next(row for row in ROWS if AUTOSTART in row.calls)

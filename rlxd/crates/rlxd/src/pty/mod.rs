@@ -11,8 +11,11 @@
 //!   roles that see it: everyone, but for a connector sign-in's ([`Host::spawn_sign_in`],
 //!   `connectors.login`'s), whose screen holds the sign-in URL with its OAuth state, and
 //!   which only `app`, `cli` and `tui` see ([`Audience::LOCAL`], hub #4416). A PTY is
-//!   listed only for the roles that see it ([`Host::list`]), and its `pty.output` and
-//!   `pty.exited` go to them alone ([`Bus::publish_to`]).
+//!   listed only for the roles that see it ([`Host::list`]).
+//! - **No PTY's events reach `remote`** in 0.10.3 (hub #4574): every PTY's `pty.output`
+//!   and `pty.exited` go to `app`, `cli` and `tui` alone ([`EVENTS`], [`Bus::publish_to`]),
+//!   as `remote` may call `pty.list` and no other PTY method. The fleet's panes it will
+//!   read with 1.8, through a dedicated gated verb.
 //! - **Keys are tmux's** (`keys`): a name is read as `send-keys` reads it, and sent as
 //!   tmux sends it, honouring the program's modes; a name tmux doesn't know is typed.
 //! - **Writes queue**, in order, behind the program's own replies to its queries: a
@@ -56,6 +59,12 @@ use crate::vt::Terminal;
 
 /// The most PTYs a home holds, live and exited.
 pub const MAX_PTYS: usize = 64;
+
+/// Who reads every PTY's events, `pty.output` and `pty.exited`, whoever sees the PTY:
+/// `app`, `cli` and `tui`, never `remote` (hub #4574). A PTY's screen is whatever its
+/// program prints, so in 0.10.3 `remote` reads none, as it calls no `pty.screen` or
+/// `pty.subscribe`.
+pub const EVENTS: Audience = Audience::LOCAL;
 
 /// The most PTYs this rlxd's home holds: [`MAX_PTYS`]. A test build takes a smaller
 /// `RLXD_TEST_MAX_PTYS` (1 to [`MAX_PTYS`]), so the check of the cap needs no 64
@@ -202,7 +211,7 @@ struct Pty {
     exited: AtomicBool,
     /// rlxd is ending the PTY: the reader takes no more of its output.
     ending: AtomicBool,
-    /// Who sees it: its events' audience.
+    /// Who sees it: who has it in `pty.list` and may call it. Its events are [`EVENTS`]'s.
     audience: Audience,
     /// The Job Object that holds the PTY's processes.
     #[cfg(windows)]
@@ -214,9 +223,9 @@ impl Pty {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Publishes its event of `type`, for its audience.
+    /// Publishes its event of `type`, for [`EVENTS`], whoever sees the PTY.
     fn publish(&self, bus: &Bus, r#type: &str, data: rlxd_proto::Data) -> Result<u64, String> {
-        bus.publish_to(self.audience, topics::PTY, r#type, data)
+        bus.publish_to(EVENTS, topics::PTY, r#type, data)
             .map_err(|e| e.to_string())
     }
 

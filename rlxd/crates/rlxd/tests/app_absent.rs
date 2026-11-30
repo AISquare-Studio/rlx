@@ -42,14 +42,24 @@ fn input() -> Value {
 
 /// fake-claude, linked (or copied) to `<home>/bin/fake-claude/gate`.
 fn link(root: &Path) -> PathBuf {
+    link_as(root, "gate")
+}
+
+/// fake-claude, linked (or copied) to `<home>/bin/fake-claude/<name>`: `gate`, or
+/// `gate@2_1_332` to claim that Claude Code version.
+fn link_as(root: &Path, name: &str) -> PathBuf {
     let dir = root.join("bin").join("fake-claude");
     std::fs::create_dir_all(&dir).unwrap();
-    let name = if cfg!(windows) { "gate.exe" } else { "gate" };
+    let file = if cfg!(windows) {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
     let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, dir.join(name)).is_err() {
-        std::fs::copy(binary, dir.join(name)).unwrap();
+    if std::fs::hard_link(binary, dir.join(&file)).is_err() {
+        std::fs::copy(binary, dir.join(&file)).unwrap();
     }
-    dir.join("gate")
+    dir.join(name)
 }
 
 /// A home whose rlxd runs the gate scenarios with rlxd as their hook, on the plain
@@ -58,6 +68,16 @@ fn link(root: &Path) -> PathBuf {
 fn home_with(envs: &[(&str, &str)], seeded: Option<&Value>) -> TestHome {
     let home = TestHome::new();
     let claude = link(home.root());
+    home_on(home, claude, envs, seeded)
+}
+
+/// [`home_with`], its rlxd running the fake-claude at `claude`.
+fn home_on(
+    home: TestHome,
+    claude: PathBuf,
+    envs: &[(&str, &str)],
+    seeded: Option<&Value>,
+) -> TestHome {
     let user = home.root().join("user-home");
     std::fs::create_dir_all(&user).unwrap();
     if let Some(saved) = seeded {
@@ -762,4 +782,61 @@ fn a_run_now_fire_and_a_resumed_attempt_started_with_an_app_are_unreachable_once
     unreachable(&home, since, &id, RESUMED_CALL_ID);
     assert_eq!(tool_runs(&home, &id), 0);
     assert_eq!(candidates(&home, &id).len(), 1, "none for the resumed call");
+}
+
+#[test]
+fn erasing_the_space_takes_an_absent_runs_candidate_and_its_session_files_alike() {
+    // #26 and #50 together (manager #4958): space.erase removes a run's pending candidates
+    // and, on a Claude Code version with an evidence row, the run's own session files.
+    let base = TestHome::new();
+    let claude = link_as(base.root(), "gate@2_1_332");
+    let home = home_on(base, claude, &[], None);
+    put_as_app(&home, &job("brief", "read-and-send", true, &[READ, SEND]));
+    let since = seq(&home);
+    fire_due(&home);
+    let id = fired(&home, "brief");
+    end_of(&home, since, &id);
+    assert_eq!(candidates(&home, &id).len(), 1, "the send is a candidate");
+    let record_path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(&id)
+        .join("run.json");
+    let record: Value =
+        serde_json::from_str(&std::fs::read_to_string(&record_path).unwrap()).unwrap();
+    assert_eq!(record["claude_versions"], json!(["2.1.332"]), "{record:#}");
+    assert!(
+        record["app_absent"].is_object(),
+        "both fields kept: {record:#}"
+    );
+    // Its config directory: the one it recorded, else the plain ~/.claude it ran on.
+    let config = record["home"].as_str().map_or_else(
+        || home.root().join("user-home").join(".claude"),
+        PathBuf::from,
+    );
+    let session = [
+        config.join("file-history").join(&id).join("3c9f0e1a@v1"),
+        config.join("debug").join(format!("{id}.txt")),
+    ];
+    for file in &session {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x").unwrap();
+    }
+    let erased = as_who(&home, &[], "space.erase", &json!({"name": "default"}));
+    assert_eq!(erased.code(), Some(0), "{erased:?}");
+    let data = erased.data();
+    assert_valid("space-erase-reply.json", &data);
+    assert!(
+        candidates(&home, &id).is_empty(),
+        "the candidate went: {data:#}"
+    );
+    for file in &session {
+        assert!(!file.exists(), "{} stays: {data:#}", file.display());
+    }
+    assert!(
+        data["extra"].get("skipped_unverified").is_none(),
+        "{data:#}"
+    );
+    assert_eq!(data["extra"]["complete"], false, "never a full erase");
 }
