@@ -36,6 +36,12 @@
 //!   account's listing's to give (task #49).
 //! - `bare-relisted`: `bare-read`, its init listing Slack with one tool more,
 //!   [`EXTRA_TOOL`]: another set of tools than a listing of the three.
+//! - `read-and-send`: calls [`READ`] (`{"query": "standup"}`), then [`SEND`] with
+//!   `gate/input.json`, as [`CALL_ID`] and [`SECOND_CALL_ID`]: one read and one write in
+//!   one run (#26, the app-absent policy).
+//! - `held-read`: `slack-read`, once `./go` is in its working folder (the run's space; at
+//!   most [`HOLD`]): a test makes the call come after something else has happened, such
+//!   as the app leaving.
 //!
 //! Each look-alike scenario's init lists its own tool, as Claude Code would.
 //!
@@ -71,6 +77,9 @@ pub const EXTRA_TOOL: &str = "mcp__claude_ai_Slack__slack_delete_message";
 
 /// `beta-send`'s tool, of the connector `claude.ai Slack (Beta)`.
 pub const BETA_TOOL: &str = "mcp__claude_ai_Slack_Beta__send";
+
+/// How long `held-read` waits for `./go`.
+pub const HOLD: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// The first call's `tool_use_id`.
 pub const CALL_ID: &str = "toolu_01FakeGateCall000000000001";
@@ -256,6 +265,8 @@ const BODIES: &[(&str, super::Scenario)] = &[
     ("bad-hooks", bad_hooks),
     ("bare-read", slack_read),
     ("bare-relisted", slack_read),
+    ("read-and-send", read_and_send),
+    ("held-read", held_read),
     ("beta-send", beta_send),
     ("crash-in-call", crash_in_call),
     ("evil-unlisted", lookalike_evil),
@@ -281,6 +292,8 @@ pub fn named(name: &str) -> Option<super::Scenario> {
         "bad-hooks" => |fake| play(fake, "bad-hooks"),
         "bare-read" => |fake| play(fake, "bare-read"),
         "bare-relisted" => |fake| play(fake, "bare-relisted"),
+        "read-and-send" => |fake| play(fake, "read-and-send"),
+        "held-read" => |fake| play(fake, "held-read"),
         "beta-send" => |fake| play(fake, "beta-send"),
         "crash-in-call" => |fake| play(fake, "crash-in-call"),
         "evil-unlisted" => |fake| play(fake, "evil-unlisted"),
@@ -397,6 +410,29 @@ fn crash_in_call(fake: &mut Fake) -> i32 {
 
 fn tool_hang(fake: &mut Fake) -> i32 {
     one(fake, SEND, &input(), Then::Hangs)
+}
+
+fn held_read(fake: &mut Fake) -> i32 {
+    let go = std::path::Path::new("go");
+    let until = std::time::Instant::now() + HOLD;
+    while !go.exists() && std::time::Instant::now() < until {
+        fake.sleep_ms(50);
+    }
+    slack_read(fake)
+}
+
+fn read_and_send(fake: &mut Fake) -> i32 {
+    let mut ran = Vec::new();
+    for (id, tool, input) in [
+        (CALL_ID, READ, json!({"query": "standup"})),
+        (SECOND_CALL_ID, SEND, input()),
+    ] {
+        match call(fake, id, tool, &input, Then::Runs) {
+            Ok(done) => ran.push(done),
+            Err(code) => return code,
+        }
+    }
+    finish(fake, &ran)
 }
 
 fn send_twice(fake: &mut Fake) -> i32 {

@@ -672,9 +672,10 @@ fn a_template_run_start_would_refuse_is_refused_at_put() {
             ),
             "invalid_params",
         ),
+        // The job's own unknown fields are refused (run_when is #26's: app_absent.rs).
         (
             every_minute("bad", "skip").pipe(|mut b| {
-                b["run_when"] = json!("always");
+                b["runs_when"] = json!("always");
                 b
             }),
             "invalid_params",
