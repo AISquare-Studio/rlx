@@ -42,7 +42,25 @@ fn project_in(c: &Path, space: &str) -> PathBuf {
     c.join("projects").join(folder)
 }
 
+/// Points the app's `CLAUDE_CONFIG_DIR` at `dir` (`env.set`): the config directory the
+/// next runs run on and record. With none named, a run is on the plain `~/.claude` (#48).
+fn point_app_at(home: &TestHome, dir: &Path) {
+    std::fs::create_dir_all(dir).unwrap();
+    let change = json!({"CLAUDE_CONFIG_DIR": dir});
+    let set = home.rlxd(&["call", "--as-app", "env.set", &change.to_string()]);
+    assert_eq!(set.code(), Some(0), "{set:?}");
+}
+
+/// A home playing `scenario`, whose runs run on, and record, its `claude-config`.
+fn erase_home(scenario: &str) -> TestHome {
+    let home = home_with(scenario, &[]);
+    point_app_at(&home, &config(&home));
+    home
+}
+
 /// A finished run in the space `default`, its session kept: its id and the space's path.
+/// Its transcript is where the config directory it recorded keeps it, so a check that
+/// something is gone there checks a file that was.
 fn finished_run(home: &TestHome) -> (String, String) {
     let space = call(home, "space.ensure", &json!({"name": "default"}))["path"]
         .as_str()
@@ -51,6 +69,22 @@ fn finished_run(home: &TestHome) -> (String, String) {
     let params = json!({"kind": "task", "prompt": "hi", "mount": {"kind": "no_tools"},
         "space": "default", "persist_session": true});
     let (r, _) = gated_start(home, &params, 60).wait();
+    let record: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            home.root()
+                .join("rlxd")
+                .join("runs")
+                .join(&r)
+                .join("run.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let recorded = record["home"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no home: {record}"));
+    let transcript = project_in(Path::new(recorded), &space).join(format!("{r}.jsonl"));
+    assert!(transcript.exists(), "{}", transcript.display());
     (r, space)
 }
 
@@ -125,7 +159,7 @@ fn sibling() -> String {
 #[test]
 fn an_evidenced_version_erases_its_sessions_files_and_a_siblings_stay() {
     // Acceptance, and the hub's conditions (1) and (3).
-    let home = home_with(EVIDENCED, &[]);
+    let home = erase_home(EVIDENCED);
     let (r, space) = finished_run(&home);
     let record: Value = serde_json::from_str(
         &std::fs::read_to_string(
@@ -191,7 +225,7 @@ fn an_evidenced_version_erases_its_sessions_files_and_a_siblings_stay() {
 
 #[test]
 fn a_version_without_a_row_erases_only_the_transcript_and_says_so() {
-    let home = home_with("persist", &[]);
+    let home = erase_home("persist");
     let (r, space) = finished_run(&home);
     let kept = plant_session(&home, &space, &r);
     let transcript = project_of(&home, &space).join(format!("{r}.jsonl"));
@@ -212,7 +246,7 @@ fn a_version_without_a_row_erases_only_the_transcript_and_says_so() {
 #[test]
 fn a_run_that_recorded_no_version_is_taken_as_on_the_installed_one() {
     // A record from before task #50: the erase asks the installed Claude Code.
-    let home = home_with(EVIDENCED, &[]);
+    let home = erase_home(EVIDENCED);
     let (r, space) = finished_run(&home);
     plant_session(&home, &space, &r);
     home.stop();
@@ -255,7 +289,7 @@ fn link_folder(target: &Path, link: &Path) {
 
 #[test]
 fn a_link_in_a_sessions_place_goes_as_a_link_and_is_never_followed() {
-    let home = home_with(EVIDENCED, &[]);
+    let home = erase_home(EVIDENCED);
     let (r, space) = finished_run(&home);
     let elsewhere = home.root().join("elsewhere");
     std::fs::create_dir_all(&elsewhere).unwrap();
@@ -301,7 +335,7 @@ fn a_link_in_a_sessions_place_goes_as_a_link_and_is_never_followed() {
 
 #[test]
 fn a_link_on_the_way_to_a_sessions_folder_refuses_the_erase_and_removes_nothing() {
-    let home = home_with(EVIDENCED, &[]);
+    let home = erase_home(EVIDENCED);
     let (r, space) = finished_run(&home);
     // tasks/ itself, swapped for a link out of the config directory.
     let elsewhere = home.root().join("elsewhere-tasks");
@@ -330,7 +364,7 @@ fn the_erase_never_claims_to_be_complete_while_claude_codes_storage_is_unverifie
     // The hub's ruling (b) on #50 (#4875): even when every evidenced file went, Claude
     // Code's own storage backend may still hold the runs' data, so complete is false and
     // the keys not checked are named.
-    let home = home_with(EVIDENCED, &[]);
+    let home = erase_home(EVIDENCED);
     let (r, space) = finished_run(&home);
     plant_session(&home, &space, &r);
     let erased = call(&home, "space.erase", &json!({"name": "default"}));
@@ -358,13 +392,10 @@ fn two_homes_in_one_space_each_runs_files_go_from_its_own_home_only() {
     // The hub's condition (2): only inside the run's own recorded CLAUDE_CONFIG_DIR. Two
     // runs of one space, on two config directories (env.set between them); each one's
     // session files in the other's home are not its own, and stay.
-    let home = home_with(EVIDENCED, &[]);
+    let home = erase_home(EVIDENCED);
     let (first, space) = finished_run(&home);
     let other = home.root().join("app-claude");
-    std::fs::create_dir_all(&other).unwrap();
-    let change = json!({"CLAUDE_CONFIG_DIR": other});
-    let set = home.rlxd(&["call", "--as-app", "env.set", &change.to_string()]);
-    assert_eq!(set.code(), Some(0), "{set:?}");
+    point_app_at(&home, &other);
     let (second, _) = finished_run(&home);
     let own = config(&home);
     plant_in(&own, &space, &first);
@@ -393,7 +424,7 @@ fn two_homes_in_one_space_each_runs_files_go_from_its_own_home_only() {
 #[test]
 fn names_that_only_start_or_end_like_the_session_id_are_not_its_own() {
     // Each path is the session id exactly, never a prefix or a glob.
-    let home = home_with(EVIDENCED, &[]);
+    let home = erase_home(EVIDENCED);
     let (r, space) = finished_run(&home);
     plant_session(&home, &space, &r);
     let c = config(&home);
@@ -452,6 +483,7 @@ fn a_task_list_id_or_debug_logs_dir_in_the_environment_moves_nothing_into_the_er
             ("CLAUDE_CODE_DEBUG_LOGS_DIR", &logs_text),
         ],
     );
+    point_app_at(&home, &config(&home));
     let (r, space) = finished_run(&home);
     plant_session(&home, &space, &r);
     let team = config(&home).join("tasks").join("team-x").join("1.json");
@@ -472,7 +504,7 @@ fn a_task_list_id_or_debug_logs_dir_in_the_environment_moves_nothing_into_the_er
 fn mixed_recorded_versions_are_skipped_and_a_record_wins_over_the_probe() {
     // One attempt on a version with no row keeps them all; a recorded version, even one
     // with no row, is never replaced by the installed one (2.1.332 here, which has one).
-    let home = home_with(EVIDENCED, &[]);
+    let home = erase_home(EVIDENCED);
     let (mixed, space) = finished_run(&home);
     let (older, _) = finished_run(&home);
     let kept: Vec<PathBuf> = plant_session(&home, &space, &mixed)
