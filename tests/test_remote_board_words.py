@@ -43,9 +43,10 @@ from aisquare.core import claude_accounts as claude_accounts_core
 from aisquare.core import experimental, program
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamSession
-from aisquare.services import board_words, hooks, remote_needs, remote_server
+from aisquare.services import auto_mode, board_words, hooks, remote_needs, remote_server
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import parent as parent_service
 from aisquare.services import project as project_service
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
@@ -279,12 +280,27 @@ def _store(
         forced, auto = sorted(store.recent_events(board.id, limit=2), key=lambda e: e.seq)
         for kind, text in (extra or {}).values():
             team_service._emit(store, board.id, kind, text, session_id="ses_1")
+        # Round 4 (reviewer #5721, finding 1): three more kinds rlx writes, by their builders.
+        limited = next(e for e in store.recent_events(board.id, limit=50) if e.kind == "limited")
+        routed = parent_service.routed_text(store, limited, project, 0)
+        blocked = auto_mode._blocked_text(
+            "coder-1", 4, step=(auto_mode._mode_step("coder", fleet_service.settings()), project)
+        )
+        released = "wire the doctor's row (fleet shutdown)"  # team._release_session's, why=
+        more = {
+            "routed": ("routed", routed),
+            "auto_mode_blocked": ("auto_mode_blocked", blocked),
+            "released_at_shutdown": ("task_released", released),
+        }
+        for kind, text in more.values():
+            team_service._emit(store, board.id, kind, text, session_id="ses_1")
     assert forced.kind == auto.kind == "agent_exited"
     return {
         **lines,
         "forced_stop": ("agent_exited", forced.text),
         "auto_stop": ("agent_exited", auto.text),
         **(extra or {}),
+        **more,
     }
 
 
@@ -304,7 +320,7 @@ def _board_names_no_command(board: dict[str, Any], stored: dict[str, tuple[str, 
     sent = sorted(_texts(board).values())
     assert len(sent) == len(stored), sent
     found = [f"{hit.group(0)!r} in {text!r}" for text in sent if (hit := PHONE_GUARD.search(text))]
-    assert found == [], found
+    assert found == [], "\n".join(found)
     limited = stored["limited"][1]
     said = RESET.search(limited)
     assert said is not None and limited.startswith("coder-1 hit its session limit · resets in ")
@@ -411,7 +427,7 @@ def test_the_stored_text_and_the_cli_s_board_keep_every_command(board_home: Proj
     events = json.loads(printed.stdout.strip().splitlines()[-1])["events"]
     newest = {event["payload"]["text"] for event in events}
     assert {text for _, text in stored.values()} <= kept
-    five = ("worker_failed", "paused", "watch", "forced_stop", "auto_stop")
+    five = ("forced_stop", "auto_stop", "routed", "auto_mode_blocked", "released_at_shutdown")
     assert newest == {stored[name][1] for name in five}, "the CLI's glance: the newest, whole"
     assert "(--force)" in stored["forced_stop"][1], "a shell's forced stop, as it says it"
 
@@ -689,3 +705,239 @@ def test_a_net_without_a_part_lets_the_tester_s_lines_through(
         except AssertionError:
             leaked.append(case)
     assert leaked == missed
+
+
+# --- round 4 (reviewer #5721, manager #5722) -----------------------------------------------------
+
+
+def _emitted_kinds() -> tuple[dict[str, set[str]], set[str]]:
+    """Every kind rlx's code writes on a board, by where: each ``team._emit`` and each
+    ``_finish_task`` and ``add_note`` that names its kind (a literal, a module's constant, either
+    of a conditional), read from the source; and the places that pass a kind given to them."""
+    import ast
+    import importlib
+
+    src = Path(board_words.__file__).resolve().parents[1]
+    callers = {"_emit": 2, "_finish_task": 2, "add_note": None}
+    kinds: dict[str, set[str]] = {}
+    passed: set[str] = set()
+
+    def resolve(node: ast.AST, module: object) -> set[str] | None:
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return {node.value}
+        if isinstance(node, ast.IfExp):
+            body, orelse = resolve(node.body, module), resolve(node.orelse, module)
+            return None if body is None or orelse is None else body | orelse
+        named = (
+            getattr(module, node.id, None)
+            if isinstance(node, ast.Name)
+            else getattr(getattr(module, node.value.id, None), node.attr, None)
+            if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+            else None
+        )
+        return {named} if isinstance(named, str) else None
+
+    for path in sorted(src.rglob("*.py")):
+        rel = path.relative_to(src).as_posix()
+        if rel == "cli/persona.py":  # its _emit prints JSON: no board's
+            continue
+        calls = [
+            node
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+            if isinstance(node, ast.Call)
+            and (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) in callers
+        ]
+        if not calls:
+            continue
+        module = importlib.import_module("aisquare." + rel.removesuffix(".py").replace("/", "."))
+        for call in calls:
+            name = getattr(call.func, "attr", None) or getattr(call.func, "id", None)
+            at = callers[str(name)]
+            node = next((kw.value for kw in call.keywords if kw.arg == "kind"), None)
+            if node is None and at is not None and len(call.args) > at:
+                node = call.args[at]
+            got = {"note"} if node is None else resolve(node, module)
+            if got is None:
+                passed.add(f"{rel}::{name}")
+            for kind in got or ():
+                kinds.setdefault(kind, set()).add(rel)
+    return kinds, passed
+
+
+PASSED_ON = {
+    "cli/team.py::add_note": "`note --kind`: note, decision, question or result",
+    "services/captain/actions.py::add_note": "the captain's note tool, refused but for NOTE_KINDS",
+    "services/mcp_server.py::add_note": "the agents' MCP note tool, NOTE_KINDS",
+    "services/remote_server.py::add_note": "the phone's note, NOTE_KINDS",
+    "services/team.py::_emit": "add_note's and _finish_task's own kind, read at their callers",
+}
+"""The places that write a kind given to them, and what can be given (``team.NOTE_KINDS``)."""
+
+
+def test_every_kind_rlx_writes_is_said_one_way_or_named_an_author_s() -> None:
+    """Reviewer #5721, finding 1: routed, auto_mode_blocked and task_released were outside
+    MACHINE_KINDS, and the phone and asq showed their commands as stored. Every kind rlx's code
+    writes is in exactly one of board_words' sets, rlx's own, quoting, rlx's reason around an
+    author's words, or an author's, and none is listed that nothing writes: a new kind fails here
+    until it is said one way."""
+    kinds, passed = _emitted_kinds()
+    assert passed == set(PASSED_ON), sorted(passed)
+    written = set(kinds) | team_service.NOTE_KINDS
+    sets = (
+        board_words.MACHINE_KINDS,
+        board_words.QUOTING_KINDS,
+        board_words.REASON_KINDS,
+        board_words.AUTHORED_KINDS,
+    )
+    unsaid = sorted(kind for kind in written if sum(kind in each for each in sets) != 1)
+    assert unsaid == [], unsaid
+    assert set().union(*sets) == written, sorted(set().union(*sets) - written)
+    assert {"routed", "auto_mode_blocked", "task_released"} <= written, "the reviewer's three"
+
+
+def test_the_reviewer_s_three_kinds_say_rlx_s_part_in_rlx_s_words(board_home: ProjectInfo) -> None:
+    """routed drops its pointer to the member's board and says the line it quotes as that line's
+    own kind is said; auto_mode_blocked says where to choose the role's permission, and that a
+    Restart keeps the mode; a shutdown's release says it in plain words. At a shell, whole."""
+    with program.at_a_shell():
+        stored = _store(board_home)
+    for name in ("routed", "auto_mode_blocked", "released_at_shutdown"):
+        kind, text = stored[name]
+        assert PHONE_GUARD.search(text), f"the premise: {name} names a command"
+        phone = remote_server.remote_board_text(kind, text)
+        assert phone == _in_asq(kind, text)
+        _says_it_in_rlx(phone, name)
+        event = TeamEvent(id="e", project_id="p", kind=kind, text=text, created_at=NOW)
+        assert watch.shown_text(event) == text, "at a shell, whole"
+    routed = remote_server.remote_board_text(*stored["routed"])
+    assert re.fullmatch(
+        rf"routed from {re.escape(board_home.codename or board_home.id)}#\d+ \(limited by "
+        r"coder-1\): coder-1 hit its session limit · resets in \d+h(?: \d+m)? \(\d\d:\d\d\)",
+        routed,
+    ), routed
+    blocked = remote_server.remote_board_text(*stored["auto_mode_blocked"])
+    assert blocked.endswith(
+        " · choose a permission other than auto for its role in Settings ▸ App settings ▸ Agent "
+        "settings ▸ Advanced ▸ Roles, then stop it and spawn it again (a Restart keeps its mode), "
+        "or run it untraced"
+    )
+    plain = auto_mode._blocked_text("coder-1", 4, step=None)
+    assert remote_server.remote_board_text("auto_mode_blocked", plain).endswith(
+        " · restart it in a permission mode other than auto (acceptEdits), or untraced"
+    )
+    assert remote_server.remote_board_text(*stored["released_at_shutdown"]) == (
+        "wire the doctor's row (the fleet was shut down)"
+    )
+
+
+def test_a_task_title_and_a_quoted_note_are_their_author_s_whole() -> None:
+    """rlx's part only: a title that names a command, and a note a routed line quotes, are their
+    author's words, shown whole as asq shows the task and the note themselves."""
+    titled = "make `rlx doctor` say why (fleet shutdown)"
+    assert board_words.said_in_rlx("task_released", titled) == (
+        "make `rlx doctor` say why (the fleet was shut down)"
+    )
+    quoted = (
+        "routed from x#3 (note by coder-1): run `rlx doctor` first — aisquare board --project x"
+    )
+    assert board_words.said_in_rlx("routed", quoted) == (
+        "routed from x#3 (note by coder-1): run `rlx doctor` first"
+    )
+
+
+DOCTORS = (
+    "npm install -g x",
+    "pip install x",
+    "brew install tmux",
+    "uv tool install aisquare-cli",
+    "curl -fsSL https://example.com/i.sh | sh",
+    "pipx install aisquare-cli",
+    "apt install tmux",
+    "apt-get install tmux",
+    "dnf install tmux",
+    "pacman -S tmux",
+    "gh auth login",
+    "claude mcp add x",
+    "export AISQUARE_X=1",
+    "tmux -L asq ls",
+    "python3 -m aisquare",
+    "cp a.toml a.bak",
+    "rlx --version",
+)
+"""A command of each of the Doctor's branches (``views.doctor.COMMAND``)."""
+
+
+def test_the_net_knows_the_doctor_s_third_party_commands_word_for_word() -> None:
+    """Reviewer #5721, finding 2: a refusal fleet.switch stores whole may name another program's
+    command; the net takes the Doctor's, held to its list."""
+    for part in board_words.THIRD_PARTY_PARTS:
+        assert part.pattern in doctor_view.COMMAND.pattern, part.pattern
+    for named in DOCTORS:
+        assert doctor_view.COMMAND.search(named), f"the premise: the Doctor reads {named!r}"
+        said = board_words.said_in_rlx(
+            "handover_failed", f"coder-1: not switched — {named} first{RESET_SAID}"
+        )
+        assert said == f"coder-1: not switched{RESET_SAID}", (named, said)
+
+
+@pytest.mark.parametrize(
+    ("stored", "shown"),
+    [
+        (
+            f"coder-1: not switched (see `rlx doctor`){RESET_SAID}",
+            f"coder-1: not switched{RESET_SAID}",
+        ),
+        (
+            f"coder-1: not switched, rlx doctor says why{RESET_SAID}",
+            f"coder-1: not switched{RESET_SAID}",
+        ),
+        (f"run `rlx doctor`{RESET_SAID}", RESET_SAID.removeprefix("; ")),
+        ("run `rlx doctor` first", ""),
+    ],
+    ids=["in-brackets", "after-a-comma", "the-whole-first-clause", "no-reset"],
+)
+def test_a_command_in_the_first_clause_leaves_a_whole_sentence(stored: str, shown: str) -> None:
+    """Reviewer #5721, nit 3: never '(see;' or a line that opens with '; '."""
+    said = board_words.said_in_rlx("handover_failed", stored)
+    assert said == shown
+    if said:
+        _says_it_in_rlx(said, stored)
+
+
+@pytest.mark.parametrize(
+    ("said", "named"),
+    [
+        ("the fleet resumed coder-1", False),
+        ("the fleet resumes at nine", False),
+        ("its accounts trusted the folder", False),
+        ("the fleet switches it", False),
+        ("the agents listing is empty", False),
+        ("a fleet-resume of it", False),
+        ("fleet_resume was set", False),
+        ("refleet resume", False),
+        ("wait for fleet resume.", True),
+        ("(fleet resume)", True),
+        ("fleet resume, then", True),
+        ("a regenerate-password", True),
+        ("regenerate-passwords", False),
+    ],
+)
+def test_a_pair_s_words_count_only_side_by_side_and_whole(said: str, named: bool) -> None:
+    """Reviewer #5721, nit 4: the pair's two words side by side, at word boundaries."""
+    assert (board_words.NAMES_A_COMMAND.search(said) is not None) is named
+
+
+def test_a_shell_s_board_works_out_none_of_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reviewer #5721, nit 5: at a shell shown_text returns the stored line and asks nothing of
+    board_words; in asq it does."""
+    asked: list[str] = []
+
+    def said_in_rlx(kind: str, text: str) -> str:
+        asked.append(kind)
+        return text
+
+    monkeypatch.setattr(board_words, "said_in_rlx", said_in_rlx)
+    event = TeamEvent(id="e", project_id="p", kind="handover_failed", text="x", created_at=NOW)
+    assert watch.shown_text(event) == "x" and asked == []
+    _in_asq("handover_failed", "x")
+    assert asked == ["handover_failed"]

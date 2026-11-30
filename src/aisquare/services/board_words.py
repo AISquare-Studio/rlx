@@ -34,13 +34,65 @@ MACHINE_KINDS: frozenset[str] = frozenset(
         "agent_paused",
         "agent_exited",
         "watch",
+        "auto_mode_blocked",
+        "switched",
+        "restarted",
+        "forked",
+        "agent_renamed",
+        "sessions_pruned",
+        "prompt_unsent",
+        "activate",
     }
 )
-"""The board kinds rlx writes itself, never an agent (``services.team``, ``services.hooks``,
-``services.fleet``, ``services.watch``)."""
+"""The board kinds rlx writes itself, every word its own (``services.team``, ``services.hooks``,
+``services.fleet``, ``services.watch``, ``services.auto_mode``): said in rlx's words
+(:data:`IN_RLX`), then through the net (:func:`_net`)."""
+
+QUOTING_KINDS: frozenset[str] = frozenset({"routed"})
+"""The kinds rlx writes about another line, which they quote (``parent.routed_text``: a member's
+event routed to its parent's board): rlx's frame, the quoted line said as its own kind is, and
+no pointer to the member's board."""
+
+REASON_KINDS: frozenset[str] = frozenset({"task_released", "linked_all_done"})
+"""The kinds rlx writes around an author's words: a task's title, with why rlx released it or
+closed what it was delegated from. rlx's part in rlx's words (:data:`IN_RLX`), the author's
+whole: never through the net, which would cut a title that names a command."""
+
+SAID_IN_RLX: frozenset[str] = MACHINE_KINDS | QUOTING_KINDS | REASON_KINDS
+"""Every kind :func:`said_in_rlx` says otherwise than as stored."""
+
+AUTHORED_KINDS: frozenset[str] = frozenset(
+    {
+        "note",
+        "decision",
+        "question",
+        "result",
+        "task_added",
+        "task_claimed",
+        "task_done",
+        "task_review",
+        "task_blocked",
+        "task_dropped",
+        "task_reopened",
+        "focus",
+        "persona_attached",
+        "captain_action",
+        "attention",
+        "notice",
+        "turn_failed",
+    }
+)
+"""The kinds whose text is an author's, shown whole as asq always showed them: an agent's or a
+person's note, a task's title and why it moved, a session's focus, a persona's note, the
+captain's audit (which asq's board leaves out), and an agent's own words (a notification, an
+API error). ``tests/test_remote_board_words.py`` holds these four sets to every kind rlx's code
+writes."""
 
 ACCOUNTS_PAGE = "see the Accounts page"
 """Where in rlx an account is added, enabled or named: the app's Accounts page."""
+
+ROLES_IN_SETTINGS = "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
+"""Where the app keeps a role's permission: Agent settings' Advanced, folded by default."""
 
 IN_RLX: tuple[tuple[re.Pattern[str], str], ...] = (
     # fleet._refuse_the_captain_while_off, which a hand-over of the captain's row meets.
@@ -91,6 +143,22 @@ IN_RLX: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bover switch_at\b"), "over the line"),
     (re.compile(r" \(--force\)"), " (forced)"),
     (re.compile(r": \S+ watch show .*\Z", re.S), ""),
+    # services.auto_mode's line: its step off auto, for a fleet agent and for any other row.
+    (
+        re.compile(
+            r" · set a non-classifier mode \(.*\) and `[^`]*` \(its session resumes\), or run it "
+            r"untraced\Z",
+            re.S,
+        ),
+        f" · choose a permission other than auto for its role in {ROLES_IN_SETTINGS}, then stop "
+        "it and spawn it again (a Restart keeps its mode), or run it untraced",
+    ),
+    (
+        re.compile(r" · restart it with --permission-mode acceptEdits, or untraced\Z"),
+        " · restart it in a permission mode other than auto (acceptEdits), or untraced",
+    ),
+    # A task released by a shutdown: why, in plain words (fleet._release_or_say).
+    (re.compile(r" \(fleet shutdown\)\Z"), " (the fleet was shut down)"),
     # The names of two subcommands said in prose: `hook hand-over` and `fleet auto-stop`.
     (re.compile(r"\bhand-over\b"), "handover"),
     (re.compile(r"\bstopped by auto-stop\b"), "stopped automatically"),
@@ -184,17 +252,33 @@ def _either(words: tuple[str, ...]) -> str:
     return "|".join(sorted(map(re.escape, words), key=lambda word: (-len(word), word)))
 
 
+THIRD_PARTY_PARTS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\btmux -[A-Za-z]\b|\bpython3? -[A-Za-z]\b|\bcp \S"),
+    re.compile(r"\bnpm install\b|\bpip install\b|\bbrew install\b|\buv tool\b"),
+    re.compile(r"curl -fsSL|\bpipx (?:install|inject|upgrade)\b"),
+    re.compile(r"\b(?:apt|apt-get|dnf|yum|zypper) install\b|\bpacman -S\b|\bgh auth login\b"),
+    re.compile(r"\bclaude mcp add\b"),
+    re.compile(r"\bexport [A-Za-z_][A-Za-z0-9_]*="),
+)
+THIRD_PARTY = "|".join(part.pattern for part in THIRD_PARTY_PARTS)
+"""The other programs' commands the Doctor's ``COMMAND`` knows (an install line, tmux, python
+-m, gh's sign-in, a variable exported), word for word (a test holds it to the Doctor's): a
+refusal ``fleet.switch`` stores whole may name one (reviewer #5721, finding 2)."""
+
 NAMES_A_COMMAND = re.compile(
     r"`"
     r"|(?<![\w-])--[a-z]"
     rf"|\b(?:{_either(PROGRAMS)}) (?:{_either(RLX_COMMANDS)})\b"
+    rf"|\b(?:{_either(PROGRAMS)}) --?[a-zA-Z]"
+    rf"|{THIRD_PARTY}"
     rf"|\b(?:{_either(COMMAND_PAIRS)})\b"
     rf"|(?<![\w-])(?:{_either(HYPHENATED_COMMANDS)})(?![\w-])"
     r"|\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+="
 )
 """What the net looks for in a line after :data:`IN_RLX`: a code span, a long flag, one of
 rlx's commands with or without its program word (a path's last two words, a hyphenated name),
-a variable set for a command (``AISQUARE_EXPERIMENTAL_CAPTAIN=1``): PHONE_GUARD's parts."""
+a program's flag, another program's command (:data:`THIRD_PARTY`), a variable set for a command
+(``AISQUARE_EXPERIMENTAL_CAPTAIN=1``): PHONE_GUARD's parts and the Doctor's."""
 
 _CLAUSES = (" — ", "; ")
 """What a line of rlx's is made of: its first clause, then the rest, each after one of these."""
@@ -203,24 +287,53 @@ _RESET = re.compile(r"(?:; its own limit resets| · resets) [^;—]*?(?=; | — 
 """How a line says when a limit lifts (``hooks._own_reset``, ``team._limited_text``)."""
 
 
+_WITHIN = (" (", ", ", ": ", " · ")
+"""Where a first clause that names a command is cut back to, the nearest before it: what it
+says before the bracket, the comma, the colon or the dot it opens the command with."""
+
+
 def _net(text: str) -> str:
     """``text``, or, while it still names a command (:data:`NAMES_A_COMMAND`), its first clause
-    and when its limit resets: up to the command where the first clause names it."""
+    and when its limit resets. Where the first clause itself names one, it is cut back to its
+    words before it (:data:`_WITHIN`), whole: '<label>: not switched; its own limit resets …',
+    never "(see;" or a line that opens with "; " (reviewer #5721, nit 3)."""
     hit = NAMES_A_COMMAND.search(text)
     if hit is None:
         return text
     first = min((at for at in (text.find(sep) for sep in _CLAUSES) if at >= 0), default=len(text))
-    head = text[: min(first, hit.start())].rstrip(" :;,(—")
-    reset = _RESET.search(text, len(head))
-    said = head + (reset.group(0) if reset is not None and reset.start() >= first else "")
+    head = text[:first]
+    if hit.start() < first:
+        cut = max(text.rfind(sep, 0, hit.start()) for sep in _WITHIN)
+        head = text[:cut] if cut > 0 else ""
+    head = head.rstrip(" :;,(—·")
+    reset = _RESET.search(text, first)
+    said = head + (reset.group(0) if reset is not None else "")
+    said = said.removeprefix("; ") if not head else said
     return said if NAMES_A_COMMAND.search(said) is None else ""
+
+
+_ROUTED = re.compile(
+    r"(?P<frame>routed from \S+ \((?P<kind>\w+) by [^)]*\): )(?P<line>.*?)"
+    r"(?: — \S+ board --project \S+)?\Z",
+    re.S,
+)
+"""``parent.routed_text``: its frame, the quoted line's kind, the line, and the pointer a
+parent's manager is given to the member's board."""
 
 
 def said_in_rlx(kind: str, text: str) -> str:
     """A line of ``kind`` as asq and the phone say it: rlx's own (:data:`MACHINE_KINDS`) in
-    rlx's words (:data:`IN_RLX`), then through the net (:func:`_net`); an agent's whole."""
-    if kind not in MACHINE_KINDS:
+    rlx's words (:data:`IN_RLX`), then through the net (:func:`_net`); one that quotes another
+    (:data:`QUOTING_KINDS`) with the quoted line said as its own kind is, and no pointer; rlx's
+    part of a line around an author's words (:data:`REASON_KINDS`) in rlx's words; an author's
+    (:data:`AUTHORED_KINDS`, or any other) whole."""
+    if kind in QUOTING_KINDS:
+        routed = _ROUTED.match(text)
+        if routed is None:
+            return _net(text)
+        return routed["frame"] + said_in_rlx(routed["kind"], routed["line"])
+    if kind not in MACHINE_KINDS and kind not in REASON_KINDS:
         return text
     for pattern, words in IN_RLX:
         text = pattern.sub(words, text)
-    return _net(text)
+    return _net(text) if kind in MACHINE_KINDS else text

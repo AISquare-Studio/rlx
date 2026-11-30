@@ -3315,7 +3315,7 @@ def remote_board_text(kind: str, text: str) -> str:
     from aisquare.cli.watch import STORED_TAILS
     from aisquare.services import board_words
 
-    if kind not in board_words.MACHINE_KINDS:
+    if kind not in board_words.SAID_IN_RLX:
         return text
     tail = STORED_TAILS.get(kind)
     return board_words.said_in_rlx(kind, text if tail is None else tail.sub("", text))
