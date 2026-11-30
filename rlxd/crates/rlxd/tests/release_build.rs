@@ -460,7 +460,12 @@ fn a_signer_named_in_rlxds_environment_changes_nothing() {
 fn install_app(binary: &Path, to: &Path) {
     let folder = to.parent().unwrap();
     std::fs::create_dir_all(folder).unwrap();
+    // `copy_executable` keeps a Linux program from being started while it is written
+    // (ETXTBSY); Windows has no such race, and no such helper.
+    #[cfg(unix)]
     common::copy_executable(binary, to);
+    #[cfg(windows)]
+    std::fs::copy(binary, to).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
