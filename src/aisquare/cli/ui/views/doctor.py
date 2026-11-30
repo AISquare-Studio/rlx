@@ -113,8 +113,14 @@ def _either(words: Iterable[str]) -> str:
 
 COMMAND = re.compile(
     rf"\b(?:{_either(PROGRAMS)}) (?:{_either(RLX_COMMANDS)})\b"
+    # Any other shell line (#79, reviewer #5120): a program and a flag (`rlx --version`), one
+    # of rlx's commands named alone in backticks (`fleet ls`), any tmux line, a module run
+    # (`python -m aisquare`), a copy (`cp … …bak`).
+    rf"|\b(?:{_either(PROGRAMS)}) --?[a-zA-Z]"
+    rf"|`(?:{_either(RLX_COMMANDS)})(?: [^`]*)?`"
+    r"|\btmux -[A-Za-z]\b|\bpython3? -[A-Za-z]\b|\bcp \S"
     r"|`--[a-z][\w-]*"
-    r"|\btmux -[LS]\b|\bnpm install\b|\bpip install\b|\bbrew install\b|\buv tool\b"
+    r"|\bnpm install\b|\bpip install\b|\bbrew install\b|\buv tool\b"
     r"|curl -fsSL|\bpipx (?:install|inject|upgrade)\b"
     # Linux's package managers, as install_hint names them there and on WSL, and gh's sign-in
     # (review of #503, m1: asq's Doctor passed these through as plain words).
@@ -158,15 +164,23 @@ def ui_way(
     return NO_MANAGER_WAY
 
 
+SHOWN_NAMES = {("role", "bindings"): "presets", ("asq", "instances"): "rlx windows open"}
+"""Rows the app names in its own words, by the words of their key: the presets row (Q15),
+and ``asq instances``, a command a person could type (``asq`` is one of :data:`PROGRAMS`;
+tester #5136 on #79). Keyed by words, as no key is ever shown."""
+
+
 def shown_name(name: str) -> str:
     """A row's name as asq shows it: a preset's rows say *preset*, as the Spawn dialog and App
     settings do (Q15, #71): ``role bindings`` is *presets*, and ``claude-account-bindings``
-    (and Codex's) is ``claude-account-presets`` (tester #4949). Every other row is named as
-    the CLI's ``doctor`` names it, and the name stays the row's key everywhere: a fix's
-    button, the CLI's report, ``doctor --json``, and what a manager is handed (:func:`ask_text`),
-    which it reads beside its own ``doctor``."""
-    if name == "role bindings":
-        return "presets"
+    (and Codex's) is ``claude-account-presets`` (tester #4949); ``asq instances``, which names
+    a command, is *rlx windows open* (#79). Every other row is named as the CLI's ``doctor``
+    names it, and the name stays the row's key everywhere: a fix's button, the CLI's report,
+    ``doctor --json``, and what a manager is handed (:func:`ask_text`), which it reads beside
+    its own ``doctor``."""
+    first, _, rest = name.partition(" ")
+    if (first, rest) in SHOWN_NAMES:
+        return SHOWN_NAMES[(first, rest)]
     stem, dash, last = name.rpartition("-")
     return f"{stem}-presets" if dash and last == "bindings" else name
 
