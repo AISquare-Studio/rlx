@@ -838,7 +838,9 @@ _ISSUES_URL = "https://github.com/AISquare-Studio/rlx/issues"
 #: the ``team_meta_*`` ones date the launch metadata its cleanup reads (#113). One per
 #: trigger the ladder makes, in its order (pinned by the tests), so a trigger added
 #: without its sentence fails a test, not the operator. ``{search}`` is the search, filled
-#: in where the row is written: ``rlx context search`` at a shell, "the notes' search" in asq.
+#: in where the row is written: ``rlx context search`` at a shell, "the notes' search" in asq;
+#: ``{meta}`` is a launch's record, "binding" at a shell and "record" in asq, whose word for
+#: a binding is a role's preset (#79).
 _TRIGGER_COSTS = {
     "entry_ai": (
         "without trigger entry_ai a new note is not indexed: {search} "
@@ -855,11 +857,11 @@ _TRIGGER_COSTS = {
         "{search} matches what it said, not what it says"
     ),
     "team_meta_insert_time": (
-        "without trigger team_meta_insert_time a new launch binding or replay record is "
+        "without trigger team_meta_insert_time a new launch {meta} or replay record is "
         "never dated, so the launch-metadata cleanup keeps it for good"
     ),
     "team_meta_update_time": (
-        "without trigger team_meta_update_time a binding a session refreshes keeps the date "
+        "without trigger team_meta_update_time a {meta} a session refreshes keeps the date "
         "it was first written, so the launch-metadata cleanup can drop it while it is in use"
     ),
 }
@@ -949,8 +951,9 @@ def _check_database() -> DoctorCheck:
                 "fail with a traceback ending in SQLite's error, though the notes "
                 "are intact"
             )
+        meta = prog.detail_advice("binding", app="record")
         costs += [
-            cost.format(search=search)
+            cost.format(search=search, meta=meta)
             for trigger, cost in _TRIGGER_COSTS.items()
             if f"trigger {trigger}" in missing
         ]
@@ -964,14 +967,21 @@ def _check_database() -> DoctorCheck:
         lacks = f"context.db opens{counted} but lacks part of this build's schema: {shown}"
         database = paths.db_path()
         keep = install_route.command_line(["cp", str(database), f"{database}.bak"])
-        return _fail(
-            "database",
-            "; ".join([lacks, *costs]),
+        why = (
             "The open that just ran adds back the tables and columns this build knows "
             "another line can skip, and these are not among them: another build or a "
             "hand edit changed the store in a way this build does not know. The history "
-            f"in it is intact, so do not move it aside: keep a copy ({keep}) and report "
-            f"this line, with the output of `{prog.word()} --version`, at {_ISSUES_URL}",
+            "in it is intact, so do not move it aside: "
+        )
+        return _fail(
+            "database",
+            "; ".join([lacks, *costs]),
+            f"{why}keep a copy ({keep}) and report this line, with the output of "
+            f"`{prog.word()} --version`, at {_ISSUES_URL}",
+            # The app's Doctor shows a fix naming no command as it is: this one's copy and
+            # version are the shell's (#79, reviewer #5120).
+            ui_fix=f"{why}keep a copy of {database}, and report this row, with the version of "
+            f"rlx you run, at {_ISSUES_URL}",
         )
     marker = paths.truncation_marker_path()
     if marker.exists():
@@ -2080,8 +2090,9 @@ def _check_captured_projects() -> list[DoctorCheck]:
     return [
         _ok(
             "projects",
-            f"{len(captured)} captured {noun} hidden from the sidebar and `project list` (a "
-            "hooked session ran there; nothing added it on purpose)"
+            f"{len(captured)} captured {noun} hidden from the sidebar"
+            + prog.detail_advice(" and `project list`")
+            + " (a hooked session ran there; nothing added it on purpose)"
             + prog.detail_advice(
                 f" — see them: {prog.word()} project list --all; drop the stale ones: "
                 f"{prog.word()} project prune --captured-only"
@@ -3888,7 +3899,9 @@ def _check_browser_tools(cwd: Path | None = None) -> DoctorCheck:
     declared.extend(f"{tool} ({_short_path(mcp_json)})" for tool in project_servers)
     chrome_note = (
         "Claude in Chrome cannot be detected from here (a browser extension); "
-        "the ui-tester role passes --chrome and learns at its first tool call"
+        # Claude Code's own flag, which the app does not name (R13; #79).
+        + prog.detail_advice("the ui-tester role passes --chrome", "the ui-tester role turns it on")
+        + " and learns at its first tool call"
     )
     if declared:
         # The directory beside each tool, which is the one thing an operator
@@ -4015,7 +4028,7 @@ def _agents_own_browser(cwd: Path) -> DoctorCheck | None:
         return _ok(
             name,
             f"the ui-tester runs {where}: {' and '.join(tools)} — it browses with "
-            f"{selected.adapter.label}'s own browser tools (no --chrome)",
+            f"{selected.adapter.label}'s own browser tools" + prog.detail_advice(" (no --chrome)"),
         )
     config = selected.config_dir / "config.toml"
     registration = selected.adapter.mcp_registration
@@ -4368,8 +4381,14 @@ def _check_self_invocation(cwd: Path | None = None) -> DoctorCheck:
         return _ok("self-invocation", "no ./aisquare package or aisquare.py shadows rlx here")
     return _warn(
         "self-invocation",
-        f"{shadow.relative_to(root)} in {root} shadows `python -m aisquare` run from here "
-        "(the cwd goes first on sys.path); rlx's own re-invocations pass -P and are fine",
+        f"{shadow.relative_to(root)} in {root} "
+        + prog.detail_advice(
+            "shadows `python -m aisquare` run from here (the cwd goes first on sys.path); "
+            "rlx's own re-invocations pass -P and are fine",
+            # The module run and its flag are the shell's (#79, reviewer #5120).
+            "shadows rlx's package for a Python module run started in this folder; rlx's own "
+            "runs are not affected",
+        ),
         "By hand, use the `aisquare`/`asq` script or `python -P -m aisquare`; hooks written by "
         "an earlier rlx use the bare module form — re-run "
         f"`{prog.word()} agents connect <agent>`",
@@ -4445,6 +4464,9 @@ def _check_remote_control(
     if not roles:
         return None
     inherited, source = _window_environment(environ, server)
+    # A variable the role's own binding sets: the app calls a binding a preset, as its Spawn
+    # dialog and App settings do (Q15; tester #5056 on #26).
+    in_its_preset = prog.detail_advice("in its binding", "in its preset")
     blockers: list[str] = []
     for role in roles:
         profile = harness.resolve_profile(role)
@@ -4455,11 +4477,11 @@ def _check_remote_control(
         env = {**inherited, **profile.env}
         base_url = (env.get("ANTHROPIC_BASE_URL") or "").strip()
         if base_url and urlsplit(base_url).hostname != REMOTE_CONTROL_HOST:
-            where = "in its binding" if "ANTHROPIC_BASE_URL" in profile.env else source
+            where = in_its_preset if "ANTHROPIC_BASE_URL" in profile.env else source
             host = urlsplit(base_url).hostname or "another host"
             blockers.append(f"{role}: ANTHROPIC_BASE_URL {where} points at {host}")
         if env.get("CLAUDE_CODE_OAUTH_TOKEN"):
-            where = "in its binding" if "CLAUDE_CODE_OAUTH_TOKEN" in profile.env else source
+            where = in_its_preset if "CLAUDE_CODE_OAUTH_TOKEN" in profile.env else source
             blockers.append(f"{role}: CLAUDE_CODE_OAUTH_TOKEN is set {where}")
     if config.explainability.enabled:
         blockers.append("explainability tracing sends every traced launch through its proxy")

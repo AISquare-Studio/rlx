@@ -249,6 +249,8 @@ def gate() -> Gate:
         return Gate(ClientReason.disabled)
     base = ci_client.endpoint()
     if not base:
+        if ci_client.carries_userinfo(ci_client.raw_endpoint()):
+            ci_descriptor.scrub_refusals()  # an earlier build's, which kept the URL whole (#82)
         return Gate(ClientReason.not_configured, "no usable AISQUARE_CI_URL")
     run = ci_client.run_id()
     if not run:

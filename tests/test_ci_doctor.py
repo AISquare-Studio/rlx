@@ -242,6 +242,104 @@ def test_credentials_in_the_url_never_reach_the_output(monkeypatch: pytest.Monke
     assert asked, "the probe was made, through the stand-in"
 
 
+SECRET_URL = "http://user:s3cr3t@127.0.0.1:1"
+"""A test bed URL with a user and password in it (#82)."""
+
+
+@pytest.fixture
+def looked_up(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Every name resolution from here on: recorded, and refused, never sent to a resolver."""
+    import socket
+
+    asked: list[tuple[Any, ...]] = []
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        asked.append(args)
+        raise socket.gaierror(socket.EAI_NONAME, "not looked up in this test")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    return asked
+
+
+def _secret_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ci_client.ENABLED_ENV_VAR, "1")
+    monkeypatch.setenv(ci_client.URL_ENV_VAR, SECRET_URL)
+    monkeypatch.setenv(ci_client.KEY_ENV_VAR, "k")
+    monkeypatch.setenv(ci_client.RUN_ENV_VAR, RUN)
+
+
+def test_a_url_with_a_user_and_password_is_refused_and_never_looked_up(
+    monkeypatch: pytest.MonkeyPatch, looked_up: list[tuple[Any, ...]]
+) -> None:
+    """#82, found by #80's network guard: urllib took ``user:s3cr3t@127.0.0.1`` for the host
+    and asked the resolver for it, the credential in the DNS query. The test bed's auth is
+    its bearer token (``AISQUARE_CI_KEY``) with no Basic auth, so the URL is refused: not
+    configured, as a scheme-less one is. No name is looked up, by the doctor or by a request
+    straight to the transport, and nothing said carries the password."""
+    _secret_url(monkeypatch)
+
+    rows = ci_doctor.checks()
+    direct = ci_client.exchange(f"{SECRET_URL}/ready", method="GET", deadline_ms=2_000)
+
+    assert looked_up == [], "no name resolution at all, the password in it or not"
+    assert ci_client.endpoint() == "", "refused, as not configured"
+    assert direct.reason == "not_configured" and direct.status is None
+    assert direct.detail == ci_client.CREDENTIALS_REFUSED
+    said = [direct.detail, *(text for row in rows for text in (row.detail, row.fix, row.ui_fix))]
+    assert not [text for text in said if text and ("s3cr3t" in text or "user:" in text)], said
+
+
+def test_the_test_bed_row_says_why_the_url_is_refused_in_the_app_s_words_and_the_shell_s(
+    monkeypatch: pytest.MonkeyPatch, looked_up: list[tuple[Any, ...]]
+) -> None:
+    _secret_url(monkeypatch)
+
+    [row] = ci_doctor.checks()
+
+    assert row.name == "ci test bed" and row.status is CheckStatus.warn
+    assert row.detail == (
+        "enabled, but the test bed's URL can't be used: it holds a user name or password — "
+        "every prompt records not_configured"
+    ), "never the URL, nor any part of it (round 2, reviewer #5246)"
+    assert row.fix == (
+        "Give the URL alone and the token on its own: export AISQUARE_CI_URL=https://… and "
+        "export AISQUARE_CI_KEY=…"
+    )
+    assert row.ui_fix == (
+        "Give the test bed's URL without a user name or password, and its token as AISQUARE_CI_KEY"
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://ci.example/base", "http://127.0.0.1:8080"],
+    ids=["plain", "loopback-with-a-port"],
+)
+def test_a_url_with_no_user_or_password_is_used_as_it_was(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ci_client.URL_ENV_VAR, url)
+    assert not ci_client.carries_userinfo(url)
+    assert ci_client.endpoint() == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://user:s3cr3t@127.0.0.1:1",
+        "https://user@ci.example",
+        "https://:s3cr3t@ci.example",
+        "https://ci.example/a@b",
+    ],
+    ids=["user-and-password", "a-user", "a-password", "an-@-in-the-path"],
+)
+def test_any_at_in_the_url_is_refused_a_user_a_password_or_one_in_the_path(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ci_client.URL_ENV_VAR, url)
+    assert ci_client.carries_userinfo(url) and ci_client.endpoint() == ""
+
+
 def test_a_black_hole_endpoint_cannot_hang_the_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Deterministic: a fake transport that sleeps well past the probe bound,
     recording the timeout it was handed. The bound is the transport's wall
@@ -276,20 +374,13 @@ def test_the_checks_still_answer_when_the_url_is_garbage(
     monkeypatch.setenv(ci_client.RUN_ENV_VAR, RUN)
     for url in ("http://localhost:99999", "http://host:notaport", "http://a..example.com"):
         monkeypatch.setenv(ci_client.URL_ENV_VAR, url)
+        # A port that is no port is a URL urllib cannot read: refused, and said so without it
+        # (#82 round 2); a host that does not answer, the endpoint row.
         assert any(
-            c.name == "ci endpoint" and c.status is CheckStatus.warn for c in ci_doctor.checks()
+            c.name in ("ci endpoint", "ci test bed") and c.status is CheckStatus.warn
+            for c in ci_doctor.checks()
         ), url
         assert any(c.name == "python" for c in diagnostics.doctor()), "the rest of doctor answers"
-
-
-def test_the_display_url_keeps_scheme_host_and_path_and_drops_credentials() -> None:
-    assert (
-        ci_doctor._display_url("https://user:pw@ci.example:9443/base")
-        == "https://ci.example:9443/base"
-    ), "the route actually probed is /base/ready, so /base must show"
-    assert ci_doctor._display_url("https://ci.example/") == "https://ci.example"
-    assert ci_doctor._display_url("example.com") == "example.com"
-    assert "pw" not in ci_doctor._display_url("user:pw@example.com")
 
 
 def test_a_transport_failure_that_mentions_expiry_does_not_get_the_fresh_run_fix(

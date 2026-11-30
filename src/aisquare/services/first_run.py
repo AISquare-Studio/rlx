@@ -73,6 +73,10 @@ CODERS = 2
 FLEET_ROLE = "manager"
 """The role whose agent step 2 looks for: the first agent Welcome starts."""
 
+PRESET = f"the {FLEET_ROLE}'s preset"
+"""What step 2 reads its agent from, as Welcome says it (Q15; reviewer #5292 on #26, #83):
+the role's preset, which a shell calls its binding."""
+
 CODER_ROLE = "coder"
 
 CANDIDATE_LIMIT = 4
@@ -319,7 +323,10 @@ def _probe_claude(
     try:
         resolution = harness.resolve_binary(FLEET_ROLE)
     except Exception as exc:  # a config that will not parse costs the override, not the step
-        problems.append(f"could not read the agent binding: {_why(exc)}")
+        # Welcome shows it: the manager's preset there, the CLI's binding at a shell (#83).
+        problems.append(
+            f"could not read {prog.shell_advice('the agent binding', app=PRESET)}: {_why(exc)}"
+        )
         resolution = harness.BinaryResolution(binary=harness.default_binary(), source="default")
     try:
         binary = which(resolution.binary)
@@ -528,7 +535,9 @@ def _probe_agent(
             *fleet_service.role_settings(FLEET_ROLE).agent_args.get(adapter.id, []),
         ]
     except Exception as exc:  # the launch would refuse too; the rest is still worth reading
-        problems.append(f"could not read the agent binding: {_why(exc)}")
+        problems.append(
+            f"could not read {prog.shell_advice('the agent binding', app=PRESET)}: {_why(exc)}"
+        )
         wanted, home = adapter.binary, agent_core.ambient_hook_dir(adapter.id)
     chosen: ClaudeAccount | None = None
     answered = adapter.accounts is not None
