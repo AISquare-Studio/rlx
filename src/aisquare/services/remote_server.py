@@ -3486,7 +3486,11 @@ def explainability_payload(
         policy = {"source": source, **(policy or {})}
     payload: dict[str, object] = {"available": verdict.sdk_present and not verdict.red}
     if not verdict.sdk_present:
-        hint = f" ({verdict.install_hint})" if verdict.install_hint else ""
+        from aisquare.services import explainability as explainability_service
+
+        # The card is a phone's: it says where the extra goes, never the install line, which
+        # is the shell's (install_hint, unchanged). R13; #84.
+        hint = f" ({explainability_service.INSTALL_WORDS})" if verdict.install_hint else ""
         payload["reason"] = f"explainability SDK not installed{hint}"
     elif verdict.red:
         payload["reason"] = "doctor is RED: " + "; ".join(verdict.red)

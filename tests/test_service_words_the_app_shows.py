@@ -213,8 +213,9 @@ ALLOWED: dict[tuple[str, str], str] = {
         "data: the probe span's source attribute, sent to the gateway, never shown"
     ),
     ("services/explainability_ops.py::<module>", "--proxy-url"): (
-        "data: _PROXY_FIX and _PROXY_DESTINATION_FIX, a proxy's remediation, which asq's "
-        "Explainability page shows only when it names no command, and these name one"
+        "data: _PROXY_FIX and _PROXY_DESTINATION_FIX, the CLI doctor's proxy row's fix and a "
+        "proxy's remediation, which asq's Explainability page shows only when it names no "
+        "command, and these name one"
     ),
     ("services/explainability_ops.py::apply_fixes", "--reinit"): (
         "cli: `explainability doctor --fix`'s own steps, printed at a shell"
@@ -642,12 +643,34 @@ def test_every_allowance_names_its_kind() -> None:
     assert [key for key, why in ALLOWED.items() if not why.startswith(kinds)] == []
 
 
+def _mentions(tree: ast.AST, names: set[str], unread: set[int]) -> Iterator[str]:
+    """The function around each mention of ``names`` in ``tree``: a name or an attribute, an
+    import's alias, or the name as a string (not a docstring)."""
+
+    def visit(node: ast.AST, around: str) -> Iterator[str]:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            around = node.name
+        if (
+            (isinstance(node, ast.Name) and node.id in names)
+            or (isinstance(node, ast.Attribute) and node.attr in names)
+            or (isinstance(node, ast.alias) and node.name.rsplit(".", 1)[-1] in names)
+            or (isinstance(node, ast.Constant) and node.value in names and id(node) not in unread)
+        ):
+            yield around
+        for child in ast.iter_child_nodes(node):
+            yield from visit(child, around)
+
+    yield from visit(tree, "<module>")
+
+
 def test_what_only_the_cli_says_is_out_of_the_app_s_reach() -> None:
-    """A ``cli`` allowance is proven by its call sites: every call of the function, anywhere in
-    the package, is in the CLI's own modules (``cli/``, never ``cli/ui``) or in another ``cli``
-    function. Read by the module the call names (``ops.apply_fixes``), not by name alone: the
-    by-name graph the shell advice guard reads joins asq's Doctor to the CLI's ``explainability
-    doctor`` through the one name ``doctor``."""
+    """A ``cli`` allowance is proven by every mention of its function anywhere in the package:
+    an import of it (under any alias), a reference to it (called, or handed on uncalled), or
+    its name as a string (``getattr``). Each is in the CLI's own modules (``cli/``, never
+    ``cli/ui``), or inside another ``cli`` function of its own module (reviewer #5417: a proof
+    by ``ops.``-qualified calls let a from-import elsewhere through). The by-name call graph
+    the shell advice guard reads cannot prove it: it joins asq's Doctor to the CLI's
+    ``explainability doctor`` through the one name ``doctor``."""
     cli = {
         (where.split("::")[0], where.split("::")[1].split(".")[-1])
         for (where, _), why in ALLOWED.items()
@@ -658,37 +681,21 @@ def test_what_only_the_cli_says_is_out_of_the_app_s_reach() -> None:
         ("services/explainability_ops.py", "install_sdk"),
     }
     names = {name for _, name in cli}
-    module_names = {"ops", "explainability_ops"}
-    callers: dict[str, set[str]] = defaultdict(set)
+    homes = {home for home, _ in cli}
+    mentions: list[tuple[str, str]] = []
     for path in sorted(SRC.rglob("*.py")):
         rel = path.relative_to(SRC).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for function in ast.walk(tree):
-            if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
-                continue
-            for call in ast.walk(function):
-                if not isinstance(call, ast.Call):
-                    continue
-                func = call.func
-                if (
-                    isinstance(func, ast.Attribute)
-                    and func.attr in names
-                    and isinstance(func.value, ast.Name)
-                    and func.value.id in module_names
-                ) or (
-                    isinstance(func, ast.Name)
-                    and func.id in names
-                    and rel == "services/explainability_ops.py"
-                ):
-                    name = func.attr if isinstance(func, ast.Attribute) else func.id
-                    callers[name].add(f"{rel}::{function.name}")
-    assert set(callers) == names, "each is called somewhere"
+        unread = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}  # docstrings
+        mentions += [(rel, around) for around in _mentions(tree, names, unread)]
+    cli_modules = {
+        rel for rel, _ in mentions if rel.startswith("cli/") and not rel.startswith("cli/ui/")
+    }
+    assert "cli/explainability.py" in cli_modules, "the premise: the CLI is what calls them"
     outside = sorted(
-        f"{name} <- {caller}"
-        for name, found in callers.items()
-        for caller in found
-        if not (caller.startswith("cli/") and not caller.startswith("cli/ui/"))
-        and caller.split("::")[1] not in names
+        f"{rel}::{around}"
+        for rel, around in mentions
+        if rel not in cli_modules and not (rel in homes and around in names)
     )
     assert outside == []
 

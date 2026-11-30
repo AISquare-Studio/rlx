@@ -31,7 +31,9 @@ from aisquare.core.config import ExplainabilityTarget, load_config, save_config
 from aisquare.models import CheckStatus, DoctorCheck
 from aisquare.services import diagnostics, remote_server
 from aisquare.services import explainability_ops as ops
+from tests.remote_kit_helpers import make_client
 from tests.test_explainability_routing import FakeServer, _profile
+from tests.test_remote_explainability import PASSWORD, fleet_home, runtime  # noqa: F401 - fixtures
 from tests.test_service_words_the_app_shows import SAID
 
 GATEWAY = "https://stg-gateway.example"
@@ -171,19 +173,36 @@ def test_the_phone_s_lane_verdict_names_no_flag_or_command(
 ) -> None:
     """The phone's card says the details of the rows that fail (``_lane_verdict``), worked out
     where the Remote's gate answers the phone (``for_the_phone``), as the service's process
-    does with no app up. Tracing on with no key and an SDK that cannot import: the rows that
-    fail say what is wrong, never a flag or a command; their fixes stay the shell's."""
+    does with no app up. Tracing on with no key, an SDK that cannot import, and a proxy that
+    does not answer (stubbed: no port is probed, reviewer #5417): the rows that fail say what
+    is wrong, never a flag or a command, and the key's row says where rlx runs, where the
+    CLI's doctor says this shell."""
+    from aisquare.services import explainability as explainability_service
+
     _configure(enabled=True, key=False, monkeypatch=monkeypatch)
     presence = ops.SdkPresence(False, "/usr/local/bin/explainability", "1.2.0", False)
     monkeypatch.setattr(ops, "sdk_presence", lambda: presence)
+    probed: list[str] = []
+
+    def refused(url: str) -> Any:
+        probed.append(url)
+        return explainability_service.ProxyProbe(False, "connection refused")
+
+    monkeypatch.setattr(ops, "probe_proxy", refused)
     monkeypatch.setattr(remote_server, "_doctor_cache", None)
 
     with prog.for_the_phone():
         verdict = remote_server._lane_verdict(None)
+    shell = [row for row in ops.checks() if row.status is CheckStatus.fail]
 
     assert verdict.red, "the premise: a row fails"
     _says_nothing_of_the_shell(*verdict.red)
     assert prog.in_app() is False, "the service's process: no app up"
+    [key_row] = [line for line in verdict.red if line.startswith("explainability config: ")]
+    assert key_row.endswith("is not set where rlx runs"), key_row
+    [shell_key] = [row for row in shell if row.name == "explainability config"]
+    assert shell_key.detail.endswith("is not set in this shell"), shell_key.detail
+    assert probed, "the proxy was asked, of the stub alone"
 
 
 # --- the Doctor's anthropic routing row ---------------------------------------------------------
@@ -222,3 +241,45 @@ def test_the_routing_row_s_fix_is_the_shell_s_and_the_app_says_its_own_way(
     assert app.fix == shell.fix, "the manager is handed the shell's fix whole"
     _says_nothing_of_the_shell(app.detail, ui_way(app, {}) or "", render_checks([app]).plain)
     assert "--unset" not in shell.detail + (shell.fix or ""), "the binding's fix is not the row's"
+
+
+# --- the phone's explainability card (the manager's decision on #84, #5415) -----------------------
+
+
+def test_the_phone_s_card_names_no_install_command_from_a_server_started_the_service_way(
+    fleet_home: str,  # noqa: F811
+    runtime: remote_server.Runtime,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The card said 'explainability SDK not installed (pip install --upgrade
+    "aisquare-cli[explainability]")' on a person's page. Asked of a server built as the rlx
+    service builds it (no app up: the gate answers the phone), it says where the extra goes.
+    The card is only ever a phone's (the Remote's own sentences ask no process, which
+    tests/test_remote_phone_words.py holds), so it says so however it is asked; the CLI's
+    hint, install_hint, is byte for byte what it was."""
+    from aisquare.services import explainability as explainability_service
+
+    monkeypatch.setattr(ops, "sdk_presence", lambda: ops.SdkPresence(False, None, None, False))
+    monkeypatch.setattr(ops, "checks", lambda *a, **k: [])
+    monkeypatch.setattr(remote_server, "_doctor_cache", None)
+    app = remote_server.build_app(runtime, sources=remote_server.live_sources(), dist_dir=tmp_path)
+    with make_client(app) as client:
+        unlocked = client.post(f"/r/{runtime.token}/api/unlock", json={"password": PASSWORD})
+        assert unlocked.status_code == 200
+        card = client.get(f"/r/{runtime.token}/api/explainability/coder-1").json()
+
+    assert prog.in_app() is False, "the service's process: no app up"
+    said = f"explainability SDK not installed ({explainability_service.INSTALL_WORDS})"
+    assert card["reason"] == said, card
+    _says_nothing_of_the_shell(card["reason"])
+    assert "pip" not in card["reason"]
+    assert remote_server.live_sources().explainability("coder-1", None)["reason"] == said
+    assert explainability_service.install_hint() in (
+        explainability_service.INSTALL_HINT,
+        explainability_service.EDITABLE_INSTALL_HINT,
+    ), "the CLI's hint, unchanged"
+    assert (
+        explainability_service.INSTALL_HINT
+        == 'pip install --upgrade "aisquare-cli[explainability]"'
+    )

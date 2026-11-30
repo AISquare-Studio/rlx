@@ -1741,6 +1741,9 @@ def _check_config(target: ResolvedTarget, *, on: bool) -> DoctorCheck:
                 "point the target at another variable: aisquare explainability enable "
                 f"--target {target.name} --key-env <VAR>"
             )
+        # Where the variable is not set: this shell, as the CLI's doctor runs; where rlx runs,
+        # as the phone's lane verdict (a failing row) and the app say it (#84, reviewer #5417).
+        here = prog.detail_advice("in this shell", "where rlx runs")
         if target.api_key_env == KEY_ENV_VAR and key_path().is_file():
             # The key file is there and reads as no key. Its writer was told to export
             # the variable "the CLI never stores" (review of the #203 final-review
@@ -1749,7 +1752,7 @@ def _check_config(target: ResolvedTarget, *, on: bool) -> DoctorCheck:
             return degrade(
                 name,
                 f"target '{target.name}' -> {target.gateway_url} ({target.gateway_source}), "
-                f"but ${target.api_key_env} is not set in this shell and {key_path()} holds no "
+                f"but ${target.api_key_env} is not set {here} and {key_path()} holds no "
                 "key (blank, not UTF-8, or unreadable)",
                 f"Write the workspace key into {key_path()} again, as UTF-8 text this user can "
                 f"read (PowerShell 5.1's `>` writes UTF-16), export it as "
@@ -1758,7 +1761,7 @@ def _check_config(target: ResolvedTarget, *, on: bool) -> DoctorCheck:
         return degrade(
             name,
             f"target '{target.name}' -> {target.gateway_url} ({target.gateway_source}), "
-            f"but ${target.api_key_env} is not set in this shell",
+            f"but ${target.api_key_env} is not set {here}",
             f"Export the workspace key as ${target.api_key_env} (rlx reads it from "
             f"the environment and never stores it), or {other}",
         )
