@@ -838,7 +838,9 @@ _ISSUES_URL = "https://github.com/AISquare-Studio/rlx/issues"
 #: the ``team_meta_*`` ones date the launch metadata its cleanup reads (#113). One per
 #: trigger the ladder makes, in its order (pinned by the tests), so a trigger added
 #: without its sentence fails a test, not the operator. ``{search}`` is the search, filled
-#: in where the row is written: ``rlx context search`` at a shell, "the notes' search" in asq.
+#: in where the row is written: ``rlx context search`` at a shell, "the notes' search" in asq;
+#: ``{meta}`` is a launch's record, "binding" at a shell and "record" in asq, whose word for
+#: a binding is a role's preset (#79).
 _TRIGGER_COSTS = {
     "entry_ai": (
         "without trigger entry_ai a new note is not indexed: {search} "
@@ -855,11 +857,11 @@ _TRIGGER_COSTS = {
         "{search} matches what it said, not what it says"
     ),
     "team_meta_insert_time": (
-        "without trigger team_meta_insert_time a new launch binding or replay record is "
+        "without trigger team_meta_insert_time a new launch {meta} or replay record is "
         "never dated, so the launch-metadata cleanup keeps it for good"
     ),
     "team_meta_update_time": (
-        "without trigger team_meta_update_time a binding a session refreshes keeps the date "
+        "without trigger team_meta_update_time a {meta} a session refreshes keeps the date "
         "it was first written, so the launch-metadata cleanup can drop it while it is in use"
     ),
 }
@@ -949,8 +951,9 @@ def _check_database() -> DoctorCheck:
                 "fail with a traceback ending in SQLite's error, though the notes "
                 "are intact"
             )
+        meta = prog.detail_advice("binding", app="record")
         costs += [
-            cost.format(search=search)
+            cost.format(search=search, meta=meta)
             for trigger, cost in _TRIGGER_COSTS.items()
             if f"trigger {trigger}" in missing
         ]
@@ -3888,7 +3891,9 @@ def _check_browser_tools(cwd: Path | None = None) -> DoctorCheck:
     declared.extend(f"{tool} ({_short_path(mcp_json)})" for tool in project_servers)
     chrome_note = (
         "Claude in Chrome cannot be detected from here (a browser extension); "
-        "the ui-tester role passes --chrome and learns at its first tool call"
+        # Claude Code's own flag, which the app does not name (R13; #79).
+        + prog.detail_advice("the ui-tester role passes --chrome", "the ui-tester role turns it on")
+        + " and learns at its first tool call"
     )
     if declared:
         # The directory beside each tool, which is the one thing an operator
@@ -4015,7 +4020,7 @@ def _agents_own_browser(cwd: Path) -> DoctorCheck | None:
         return _ok(
             name,
             f"the ui-tester runs {where}: {' and '.join(tools)} — it browses with "
-            f"{selected.adapter.label}'s own browser tools (no --chrome)",
+            f"{selected.adapter.label}'s own browser tools" + prog.detail_advice(" (no --chrome)"),
         )
     config = selected.config_dir / "config.toml"
     registration = selected.adapter.mcp_registration
@@ -4445,6 +4450,9 @@ def _check_remote_control(
     if not roles:
         return None
     inherited, source = _window_environment(environ, server)
+    # A variable the role's own binding sets: the app calls a binding a preset, as its Spawn
+    # dialog and App settings do (Q15; tester #5056 on #26).
+    in_its_preset = prog.detail_advice("in its binding", "in its preset")
     blockers: list[str] = []
     for role in roles:
         profile = harness.resolve_profile(role)
@@ -4455,11 +4463,11 @@ def _check_remote_control(
         env = {**inherited, **profile.env}
         base_url = (env.get("ANTHROPIC_BASE_URL") or "").strip()
         if base_url and urlsplit(base_url).hostname != REMOTE_CONTROL_HOST:
-            where = "in its binding" if "ANTHROPIC_BASE_URL" in profile.env else source
+            where = in_its_preset if "ANTHROPIC_BASE_URL" in profile.env else source
             host = urlsplit(base_url).hostname or "another host"
             blockers.append(f"{role}: ANTHROPIC_BASE_URL {where} points at {host}")
         if env.get("CLAUDE_CODE_OAUTH_TOKEN"):
-            where = "in its binding" if "CLAUDE_CODE_OAUTH_TOKEN" in profile.env else source
+            where = in_its_preset if "CLAUDE_CODE_OAUTH_TOKEN" in profile.env else source
             blockers.append(f"{role}: CLAUDE_CODE_OAUTH_TOKEN is set {where}")
     if config.explainability.enabled:
         blockers.append("explainability tracing sends every traced launch through its proxy")

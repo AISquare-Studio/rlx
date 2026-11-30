@@ -5200,7 +5200,9 @@ def _require_role(role: str) -> None:
         raise FleetError(
             f"unknown role {role!r} — expected one of: {', '.join(FLEET_ROLES)}, a harness "
             "role, "
-            + prog.shell_advice(f"one bound with `{prog.word()} team bind`, ", app="a bound one, ")
+            + prog.shell_advice(
+                f"one bound with `{prog.word()} team bind`, ", app="one with a preset, "
+            )
             + f"or {PLAIN_ROLE!r} for no role"
         )
 
@@ -5870,8 +5872,10 @@ def spawn(
     resolution = selected.binary
     if wrapper is not None and shutil.which(wrapper) is None:
         raise FleetError(
-            f"{wrapper!r} is not on your PATH (--command: the program run as "
-            f"{selected.adapter.label}) — install it, or spawn without --command"
+            f"{wrapper!r} is not on your PATH ("
+            + prog.shell_advice("--command: ")
+            + f"the program run as {selected.adapter.label}) — install it"
+            + prog.shell_advice(", or spawn without --command")
         )
     if agent_launch.executable(selected) is None:
         if selected.source == "model":
@@ -5880,18 +5884,13 @@ def spawn(
             named = named_model(agent_args, model)
             raise FleetError(
                 f"{resolution.binary!r} is not on your PATH (chosen by: the model {named!r}, "
-                f"{selected.adapter.label}'s) — install it, name another agent's model, or "
-                "pass --agent"
+                f"{selected.adapter.label}'s) — "
+                + prog.shell_advice(
+                    "install it, name another agent's model, or pass --agent",
+                    app="install it, or choose another Model or Agent",
+                )
             )
-        way_out = (
-            "install it, pass --bin, or change the role's binding"
-            if bin_flag
-            else "install it, or change the role's binding"
-        )
-        raise FleetError(
-            f"{resolution.binary!r} is not on your PATH (chosen by: {resolution.source}) — "
-            + way_out
-        )
+        raise _not_on_path(resolution, bin_flag=bin_flag)
     _refuse_an_env_file_it_cannot_read(role)
     role_config = role_settings(role, config)
     chosen_persona = _chosen_persona(project, role, persona, role_config, notes)
@@ -6253,7 +6252,11 @@ def spawn(
     if use_worktree:
         if not is_git_project(project.root):
             raise FleetError(
-                "not a git repository — spawn without --worktree or pick a repo inside it"
+                "not a git repository — "
+                + prog.shell_advice(
+                    "spawn without --worktree or pick a repo inside it",
+                    app="spawn with Worktree off, or pick a repo inside it",
+                )
             )
         refuse_if_taken()
 
@@ -6320,14 +6323,15 @@ def spawn(
                 # `fleet spawn -a never` for an agent whose own -a that is: the spawn's -a is
                 # --account, as launch's is (#105), and launch's words say where the agent's
                 # goes.
-                message += (
+                message += prog.shell_advice(
                     f". fleet spawn's -a is --account: for {selected.adapter.label}'s own -a, "
                     f"pass -a {account} after --"
                 )
             raise FleetError(message) from exc
     elif account is not None:
         raise FleetError(
-            f"--account selects an account, and {selected.adapter.label} has no account slots"
+            prog.shell_advice("--account selects an account", app="an Account was chosen")
+            + f", and {selected.adapter.label} has no account slots"
         )
     # The lists again, under the home the window runs in now that its account is chosen: what
     # only that home can say (a Codex profile is a file there) is asked of it, still before
@@ -7149,8 +7153,12 @@ def _permission_intent(
             return None
         if native_given:
             raise FleetError(
-                f"--permission-mode {permission_mode} is mapped to each agent's own flags; "
-                "pass it without --sandbox or --approval, or pass those alone"
+                prog.shell_advice(
+                    f"--permission-mode {permission_mode} is mapped to each agent's own flags; "
+                    "pass it without --sandbox or --approval, or pass those alone",
+                    app=f"Permission {permission_mode} is mapped to each agent's own settings; "
+                    "choose it without a Sandbox or an Approval, or those alone",
+                )
             )
         try:
             return PermissionIntent.parse(permission_mode)
@@ -7191,7 +7199,12 @@ def _chosen_persona(
         if flag is not None:
             raise FleetError(exc.rule) from exc
         raise FleetError(
-            f"[fleet.roles.{role}].persona = {name!r}: {exc.rule} — fix the key or pass --persona"
+            f"[fleet.roles.{role}].persona = {name!r}: {exc.rule} — "
+            + prog.shell_advice(
+                "fix the key or pass --persona",
+                app=f"change {role}'s persona in Settings ▸ App settings, or choose another "
+                "Persona",
+            )
         ) from exc
     # ``harness.base_role``: a seat of a profiled role counts as it, and a declared role
     # that ends in a digit stays itself, as everywhere else (review of #201, R1-F8).
@@ -7248,16 +7261,52 @@ def _binary_for(
     """
     resolution = harness.resolve_binary(role, override=override)
     if shutil.which(resolution.binary) is None:
-        way_out = (
+        raise _not_on_path(resolution, bin_flag=bin_flag)
+    return resolution
+
+
+_CHOSEN_IN_APP = {
+    "flag": "named in Binary",
+    "env": "set in the environment rlx runs in",
+    "env:global": "set in the environment rlx runs in",
+    "config": "the role's preset",
+    "default": "the default",
+}
+"""Where a role's binary came from (``harness.BinaryResolution.source``), as the app says it:
+a flag is the Spawn dialog's Binary there, and a binding the role's preset (#79)."""
+
+IN_THE_PRESET = "change the role's preset in Settings ▸ App settings"
+"""Where the app changes the binary a role launches: its preset (Q15), where a shell says
+"the role's binding" (tester #5056 on #26)."""
+
+
+def _chosen_by(source: str) -> str:
+    """``chosen by: config``, why a role's binary is that one, as a shell reads it; where the app
+    shows it, in the app's words (:data:`_CHOSEN_IN_APP`): no flag, no binding (#79)."""
+    said = f"chosen by: {source}"
+    return prog.shell_advice(said, app=_CHOSEN_IN_APP.get(source, said))
+
+
+def _not_on_path(resolution: harness.BinaryResolution, *, bin_flag: bool) -> FleetError:
+    """The refusal of a role's binary that is not on PATH, with its way out: at a shell
+    ``--bin`` (only where the caller takes it) or the role's binding; in the app, where the
+    Spawn dialog shows it (R13; tester #5056 on #26), the role's preset in Settings and, where
+    a ``--bin`` was, the Spawn dialog's Binary. Never a flag there."""
+    way_out = prog.shell_advice(
+        (
             "install it, pass --bin, or change the role's binding"
             if bin_flag
             else "install it, or change the role's binding"
-        )
-        raise FleetError(
-            f"{resolution.binary!r} is not on your PATH (chosen by: {resolution.source}) — "
-            + way_out
-        )
-    return resolution
+        ),
+        app=(
+            f"install it, {IN_THE_PRESET}, or name another Binary in the Spawn dialog"
+            if bin_flag
+            else f"install it, or {IN_THE_PRESET}"
+        ),
+    )
+    return FleetError(
+        f"{resolution.binary!r} is not on your PATH ({_chosen_by(resolution.source)}) — " + way_out
+    )
 
 
 def _in_place_of_recorded(
@@ -7289,16 +7338,18 @@ def _in_place_of_recorded(
     gone = f"{recorded!r}, the binary it was launched with, is no longer on your PATH"
     if today.binary == recorded:
         raise FleetError(
-            f"{gone}, and the role still resolves to it (chosen by: {today.source}) — "
-            "install it, or change the role's binding"
+            f"{gone}, and the role still resolves to it ({_chosen_by(today.source)}) — "
+            + prog.shell_advice(
+                "install it, or change the role's binding", app=f"install it, or {IN_THE_PRESET}"
+            )
         )
     same_name = Path(today.binary).name == Path(recorded).name
     was = family or getattr(adapter_for_binary(recorded), "id", None)
     now = adapter_for_binary(today.binary)
     if not same_name and not (was is not None and now is not None and now.id == was):
         raise FleetError(
-            f"{gone}, and the role resolves to {today.binary!r} today (chosen by: "
-            f"{today.source}), not known to be the same kind of program: the recorded "
+            f"{gone}, and the role resolves to {today.binary!r} today ("
+            f"{_chosen_by(today.source)}), not known to be the same kind of program: the recorded "
             f"arguments are {recorded!r}'s — put {recorded!r} back on your PATH, or start "
             "a new agent under today's config"
             + prog.shell_advice(f" with `{project_service.fleet_command('spawn', project, role)}`")
@@ -7306,9 +7357,10 @@ def _in_place_of_recorded(
     if shutil.which(today.binary) is None:
         raise FleetError(
             f"{gone}, and neither is {today.binary!r}, which the role resolves to today "
-            f"(chosen by: {today.source}) — install one of them, or change the role's binding"
+            f"({_chosen_by(today.source)}) — install one of them, or "
+            + prog.shell_advice("change the role's binding", app=IN_THE_PRESET)
         )
-    notes.append(f"{gone} — starting {today.binary!r} (chosen by: {today.source}) instead")
+    notes.append(f"{gone} — starting {today.binary!r} ({_chosen_by(today.source)}) instead")
     return today
 
 
@@ -7346,7 +7398,8 @@ def _launch_options(args: Sequence[str], adapter: AgentAdapter) -> tuple[list[st
         if name == delivery.FIRST_PROMPT_FLAG:
             raise FleetError(
                 f"{name} is the fleet's own: it hands a window the first message the fleet "
-                "wrote for it. Give the agent its first message with --prompt"
+                "wrote for it. Give the agent its first message "
+                + prog.shell_advice("with --prompt", app="in First prompt")
             )
         if name in LAUNCH_VALUE_OPTIONS and name not in agents_own:
             value: str
@@ -15273,9 +15326,10 @@ def _refuse_a_cross_agent_start(
         raise FleetError(f"{exc} — nothing was stopped") from exc
     if agent_launch.executable(selected) is None:
         raise FleetError(
-            f"{selected.binary.binary!r} is not on your PATH (chosen by: "
-            f"{selected.binary.source}) — install {selected.adapter.label}, or change the "
-            "role's binding; nothing was stopped"
+            f"{selected.binary.binary!r} is not on your PATH ("
+            f"{_chosen_by(selected.binary.source)}) — install {selected.adapter.label}, or "
+            + prog.shell_advice("change the role's binding", app=IN_THE_PRESET)
+            + "; nothing was stopped"
         )
     if selected.adapter.capabilities.sandboxes_tools:
         flags, _ = permission_flags(selected.adapter, runs_as, label, role_settings(runs_as))
@@ -15949,7 +16003,13 @@ def _refuse_a_replay_that_cannot_start(
     if wrapper is not None and shutil.which(wrapper) is None:
         # The program the record runs AS its agent (`--command`), gone: refused before the
         # stop, as spawn refuses it after (#105's reopen 2).
-        raise FleetError(f"{wrapper!r} is not on your PATH (the --command its spawn named)")
+        raise FleetError(
+            f"{wrapper!r} is not on your PATH ("
+            + prog.shell_advice(
+                "the --command its spawn named", app="the program its spawn ran the agent as"
+            )
+            + ")"
+        )
     try:
         selected = agent_launch.resolve(
             record.role, agent=record.agent, binary=chosen, cwd=project.root
@@ -18902,7 +18962,8 @@ def _emit_exit(
         f"{agent.label} exited ({status})"
         + (f": {why}" if why else "")
         + by
-        + (" (--force)" if force else "")
+        # The app's Stop is a forced stop as `fleet stop --force` is, and names no flag (#79).
+        + (prog.shell_advice(" (--force)", app=" (forced)") if force else "")
     )
     # The row is already ended; the event is the courtesy, not the record. On the board the
     # row recorded (`_board_of_row`), which its manager reads: under a hub not the row's
