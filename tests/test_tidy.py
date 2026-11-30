@@ -88,6 +88,24 @@ def sandboxed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[
     yield running
 
 
+NO_BACKGROUND_GIT = (("gc.auto", "0"), ("maintenance.auto", "false"))
+"""Every git these tests start, theirs and rlx's: ``git commit`` (also ``fetch``, ``merge``,
+...) otherwise leaves a detached ``git maintenance run --auto`` behind, which writes and removes
+files in the test's repository while the test walks, ages and snapshots it (manager #4905)."""
+
+
+@pytest.fixture(autouse=True)
+def no_background_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """:data:`NO_BACKGROUND_GIT` as ``git -c`` on every git this process starts, through git's
+    ``GIT_CONFIG_COUNT`` variables (added after any already set): the suite's ``_git``, a clone
+    of a clone, and tidy's and reap's own git (``git_env`` keeps them) all inherit it."""
+    count = int(os.environ.get("GIT_CONFIG_COUNT") or 0)
+    for offset, (key, value) in enumerate(NO_BACKGROUND_GIT):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{count + offset}", key)
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{count + offset}", value)
+    monkeypatch.setenv("GIT_CONFIG_COUNT", str(count + len(NO_BACKGROUND_GIT)))
+
+
 def planned(tmp_path: Path) -> tidy.Plan:
     """``tidy.plan()``, once every root it may delete under is shown to be in the sandbox."""
     made = tidy.plan()
@@ -109,11 +127,16 @@ def tag(directory: Path, *, files: int = 2) -> Path:
 
 
 def aged(path: Path, ago: timedelta) -> None:
-    """``path`` and every entry under it last changed ``ago``."""
+    """``path`` and every entry under it last changed ``ago``. An entry gone between the walk
+    and its utime is skipped: CI's py3.11 shard met one at 9dba186f (manager #4905), most
+    likely a file git's own background maintenance had removed (:func:`no_background_git`)."""
     when = time.time() - ago.total_seconds()
     for here, dirs, files in os.walk(path, topdown=False):
         for name in [*files, *dirs]:
-            os.utime(Path(here) / name, (when, when), follow_symlinks=False)
+            try:
+                os.utime(Path(here) / name, (when, when), follow_symlinks=False)
+            except FileNotFoundError:
+                continue
     os.utime(path, (when, when))
 
 
@@ -207,6 +230,21 @@ def every_path(root: Path) -> set[Path]:
     return found
 
 
+UNPUSHED = "commits on no remote branch yet — push them, then reap again"
+"""Reap's own words (``fleet._why_kept``) for a tree whose HEAD no remote branch has: what tidy
+says of a session's worktree it keeps for that (hub #4443)."""
+
+
+def _listed(repo: Path) -> set[Path]:
+    """The trees ``git worktree list`` in ``repo`` names, resolved."""
+    listed = _git("worktree", "list", "--porcelain", cwd=repo)
+    return {
+        Path(line.removeprefix("worktree ")).resolve()
+        for line in listed.splitlines()
+        if line.startswith("worktree ")
+    }
+
+
 # --- 1. live, paused and recently active sessions are untouched --------------------------------
 
 
@@ -248,11 +286,11 @@ def _scratch_worktree(repo: Path, where: Path) -> Path:
     return where
 
 
-def test_a_scratch_worktree_is_kept_with_its_size_and_only_its_build_output_goes(
+def test_a_scratch_worktree_with_an_unpushed_commit_is_kept_and_only_its_build_output_goes(
     tmp_path: Path, repo: Path, project: ProjectInfo
 ) -> None:
-    """rlx won't delete a repository (manager #3585): a session's checkout is listed under kept
-    with its size, whatever it holds; its untracked build output goes."""
+    """A linked worktree holding a commit no ref has is kept by reap's rule (hub #4443), listed
+    with its size and reap's own words; its untracked build output goes."""
     session = session_dir()
     checkout = _scratch_worktree(repo, session / "scratchpad" / "wt")
     (checkout / "probe.txt").write_text("a probe\n", encoding="utf-8")
@@ -266,25 +304,27 @@ def test_a_scratch_worktree_is_kept_with_its_size_and_only_its_build_output_goes
 
     assert rules(made) == {target: tidy.SESSION_CACHE}
     (kept,) = [k for k in made.kept if k.path == checkout]
-    assert kept.rule == tidy.SESSION_CHECKOUT and kept.why == tidy.NEVER_A_REPOSITORY
+    assert kept.rule == tidy.SESSION_CHECKOUT and kept.why == UNPUSHED
     assert kept.bytes is not None and kept.bytes > 0
     tidy.apply(made)
     assert not target.exists() and (checkout / "probe.txt").is_file()
-    assert str(checkout) in _git("worktree", "list", cwd=repo)
+    assert checkout.resolve() in _listed(repo)
 
 
-def test_even_a_clean_scratch_worktree_is_kept(
+def test_a_clean_scratch_worktree_on_the_default_branch_goes(
     tmp_path: Path, repo: Path, project: ProjectInfo
 ) -> None:
+    """The owner's middle rule (hub #4443) turned #3585's 'even a clean one is kept': a clean
+    linked worktree whose HEAD the default branch holds has nothing only in it."""
     session = session_dir()
     checkout = _scratch_worktree(repo, session / "scratchpad" / "wt")
     aged(session, 3 * HOUR)
 
     made = planned(tmp_path)
 
-    assert made.items == [] and checkout in {k.path for k in made.kept}
+    assert rules(made) == {checkout: tidy.SESSION_CHECKOUT} and made.kept == []
     tidy.apply(made)
-    assert checkout.is_dir() and str(checkout) in _git("worktree", "list", cwd=repo)
+    assert not checkout.exists() and checkout.resolve() not in _listed(repo)
 
 
 def test_a_scratch_checkout_with_a_tracked_change_is_kept(
@@ -301,7 +341,9 @@ def test_a_scratch_checkout_with_a_tracked_change_is_kept(
     made = planned(tmp_path)
 
     assert made.items == []
-    assert [(k.path, k.why) for k in made.kept] == [(checkout, tidy.NEVER_A_REPOSITORY)]
+    assert [(k.path, k.why) for k in made.kept] == [(checkout, "uncommitted changes")]
+    tidy.apply(made)
+    assert (checkout / "kept.txt").read_text(encoding="utf-8") == "a mutant left in\n"
 
 
 # --- F1 of #3507: a checkout whose repository goes with it keeps what no REMOTE has ------------
@@ -376,6 +418,898 @@ def test_a_repository_inside_a_session_and_its_worktree_are_both_kept(
     assert {inner, tree} <= {k.path for k in made.kept}
 
 
+def test_a_commit_in_a_tests_clone_leaves_no_git_running_in_the_background(repo: Path) -> None:
+    """The flake at 9dba186f (manager #4905), most likely this: a commit in a session's clone
+    leaves git's detached ``maintenance run --auto`` (``gc --auto`` before git 2.29) behind, to
+    write and remove files while :func:`aged` walks the clone. Under :func:`no_background_git`
+    git starts neither."""
+    clone = _clone(repo, session_dir() / "scratchpad" / "clone")
+    for key, value in NO_BACKGROUND_GIT:
+        assert _git("config", "--get", key, cwd=clone) == value
+    traced = fleet_suite._git_in(
+        clone, "commit", "-q", "--allow-empty", "-m", "traced", GIT_TRACE="1"
+    )
+    assert traced.returncode == 0, traced.stderr
+    assert "commit" in traced.stderr  # the trace is on
+    assert "maintenance run" not in traced.stderr and "gc --auto" not in traced.stderr
+
+
+def test_aged_skips_an_entry_gone_since_the_walk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """:func:`aged` met a file git had removed between ``os.walk`` and ``os.utime`` (manager
+    #4905): it ages the rest and skips that one."""
+    folder = tmp_path / "aged"
+    folder.mkdir()
+    (folder / "kept.txt").write_text("kept\n", encoding="utf-8")
+    walk = os.walk
+
+    def walk_listing_a_gone_file(top: Path, topdown: bool = True) -> Iterator[Any]:
+        for here, dirs, files in walk(top, topdown=topdown):
+            yield here, dirs, [*files, "maintenance.lock"]
+
+    monkeypatch.setattr(os, "walk", walk_listing_a_gone_file)
+
+    aged(folder, 3 * HOUR)
+
+    for path in (folder, folder / "kept.txt"):
+        assert time.time() - path.stat().st_mtime > 2.9 * 3600, path
+
+
+# --- the owner's middle rule (hub #4443): a session's LINKED worktrees go through git ---------
+
+
+def _origin(repo: Path) -> Path:
+    """``repo``'s ``origin``: a bare remote holding its ``main``."""
+    remote = repo.parent / "origin.git"
+    _git("clone", "-q", "--bare", str(repo), str(remote), cwd=repo.parent)
+    _git("remote", "add", "origin", str(remote), cwd=repo)
+    return remote
+
+
+def _own_git_dir(tree: Path) -> Path:
+    """A linked worktree's own git directory in its main repository (``.git/worktrees/<n>``)."""
+    return Path(_git("rev-parse", "--absolute-git-dir", cwd=tree)).resolve()
+
+
+def _outside_git(repo: Path) -> set[Path]:
+    """Every path of the checkout ``repo`` but its ``.git``: what a removal must not touch."""
+    return every_path(repo) - every_path(repo / ".git")
+
+
+@pytest.mark.parametrize(
+    "form",
+    [
+        "on the default branch",
+        "on a remote branch alone",
+        "with untracked build output",
+        "with ignored files",
+        "with a relative gitdir",
+        "with its main named through a link",
+        "named back through a link",
+    ],
+)
+def test_a_clean_pushed_linked_worktree_of_an_ended_session_goes_through_git(
+    tmp_path: Path, repo: Path, project: ProjectInfo, form: str
+) -> None:
+    """The owner's middle rule (hub #4443): a LINKED scratch worktree of an ended session that
+    reap's rule keeps nothing in goes whole, its size on the dry run's list, by ``git worktree
+    remove`` in its main repository: its own git directory there and its ``git worktree list``
+    entry go with it. Its untracked CACHEDIR.TAG output is no work (reap frees it first, or git
+    would refuse). The main checkout and the session's notes stay."""
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    if form == "on a remote branch alone":
+        _origin(repo)
+        _git("switch", "-q", "-c", "review", cwd=tree)
+        _commit(tree, "review.txt")
+        _git("push", "-q", "origin", "review", cwd=tree)
+    elif form == "with untracked build output":
+        tag(tree / "target")
+        tag(tree / "build" / "out")  # a folder holding nothing but a cache is build output too
+    elif form == "with ignored files":
+        (repo / ".git" / "info" / "exclude").write_text("*.log\n", encoding="utf-8")
+        (tree / "run.log").write_text("a test run's log\n", encoding="utf-8")
+    elif form == "with a relative gitdir":
+        (tree / ".git").write_text(
+            f"gitdir: {os.path.relpath(_own_git_dir(tree), tree)}\n", encoding="utf-8"
+        )
+        assert _git("status", "--porcelain", cwd=tree) == ""
+    elif form == "with its main named through a link":
+        # The four-way check compares resolved paths (manager #4465 (a)).
+        link = tmp_path / "repo-link"
+        link.symlink_to(repo, target_is_directory=True)
+        named = link / _own_git_dir(tree).relative_to(repo.resolve())
+        (tree / ".git").write_text(f"gitdir: {named}\n", encoding="utf-8")
+        assert _git("status", "--porcelain", cwd=tree) == ""
+    elif form == "named back through a link":
+        link = tmp_path / "session-link"
+        link.symlink_to(session, target_is_directory=True)
+        back = link / (tree / ".git").relative_to(session)
+        (_own_git_dir(tree) / "gitdir").write_text(f"{back}\n", encoding="utf-8")
+        assert tree.resolve() in _listed(repo)
+    own = _own_git_dir(tree)
+    aged(session, 3 * HOUR)
+    main_before = _outside_git(repo)
+
+    made = planned(tmp_path)
+
+    assert rules(made) == {tree: tidy.SESSION_CHECKOUT}, made.kept
+    assert tree not in {k.path for k in made.kept}
+    report = tidy.apply(made)
+    assert [item.path for item in report.freed] == [tree] and report.not_freed == []
+    assert report.bytes == made.bytes > 0
+    assert not tree.exists() and not own.exists()
+    assert tree.resolve() not in _listed(repo)
+    assert _outside_git(repo) == main_before
+    assert (session / "scratchpad" / "notes.md").is_file()
+
+
+def test_two_ended_sessions_worktrees_of_one_main_both_go_and_its_list_ends_clean(
+    tmp_path: Path, repo: Path, project: ProjectInfo
+) -> None:
+    """Manager #4465 (b): each removal and prune in the same main leaves the other's entry to
+    its own turn; at the end the main lists itself alone, with nothing left to prune."""
+    first, second = session_dir(), session_dir()
+    trees = [
+        _scratch_worktree(repo, first / "scratchpad" / "wt"),
+        _scratch_worktree(repo, second / "scratchpad" / "wt-mut"),
+    ]
+    tag(trees[1] / "target")
+    for session in (first, second):
+        aged(session, 3 * HOUR)
+
+    made = planned(tmp_path)
+    report = tidy.apply(made)
+
+    assert rules(made) == {tree: tidy.SESSION_CHECKOUT for tree in trees}
+    assert sorted(item.path for item in report.freed) == sorted(trees)
+    assert report.not_freed == [] and not any(tree.exists() for tree in trees)
+    assert _listed(repo) == {repo.resolve()}
+    assert _git("worktree", "prune", "--dry-run", "--verbose", cwd=repo) == ""
+    assert not (repo / ".git" / "worktrees").exists() or not any(
+        (repo / ".git" / "worktrees").iterdir()
+    )
+
+
+@pytest.mark.parametrize(
+    ("holds", "why"),
+    [
+        ("an unpushed commit", UNPUSHED),
+        ("a tracked change", "uncommitted changes"),
+        ("an untracked file", "uncommitted changes"),
+        ("an untracked file status hides", "uncommitted changes"),
+        ("an untracked file beside build output", "uncommitted changes"),
+        ("an ignored repository", fleet_service.NESTED_REPOSITORY),
+    ],
+)
+def test_a_linked_worktree_holding_work_is_kept_and_named_in_reaps_words(
+    tmp_path: Path, repo: Path, project: ProjectInfo, holds: str, why: str
+) -> None:
+    """Anything reap's rule keeps a tree for keeps a session's worktree, named with reap's own
+    reason and its size; the real run leaves every file in it, and its worktree entry."""
+    _commit(repo, "tracked.txt")
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    if holds == "an unpushed commit":
+        _commit(tree, "only-here.txt")
+    elif holds == "a tracked change":
+        (tree / "tracked.txt").write_text("a mutant left in\n", encoding="utf-8")
+    elif holds == "an untracked file status hides":
+        _git("config", "status.showUntrackedFiles", "no", cwd=tree)
+        (tree / "probe.txt").write_text("a probe\n", encoding="utf-8")
+    elif holds == "an untracked file beside build output":
+        tag(tree / "target")
+        (tree / "probe.txt").write_text("a probe\n", encoding="utf-8")
+    elif holds == "an ignored repository":
+        (repo / ".git" / "info" / "exclude").write_text("inner/\n", encoding="utf-8")
+        _git("init", "-q", str(tree / "inner"), cwd=tree)
+    else:
+        (tree / "probe.txt").write_text("a probe\n", encoding="utf-8")
+    aged(session, 3 * HOUR)
+
+    made = planned(tmp_path)
+
+    assert tree not in rules(made)
+    (kept,) = [k for k in made.kept if k.path == tree]
+    assert (kept.rule, kept.why) == (tidy.SESSION_CHECKOUT, why)
+    assert kept.bytes is not None and kept.bytes > 0
+    before = every_path(tree) - {tree / "target", *every_path(tree / "target")}
+    tidy.apply(made)
+    assert before <= every_path(tree) and tree.resolve() in _listed(repo)
+
+
+@pytest.mark.parametrize("standalone", ["a clone", "a clone whose .git is a link", "a bare clone"])
+def test_a_standalone_repository_is_kept_even_clean_and_pushed_beside_a_worktree_that_goes(
+    tmp_path: Path, repo: Path, project: ProjectInfo, standalone: str
+) -> None:
+    """The ruling's other half (hub #4443): a STANDALONE repository is never deleted, however
+    clean and pushed: a clone whose ``main`` is its remote's, one whose ``.git`` is a link, a
+    bare one. Kept with :data:`tidy.NEVER_A_REPOSITORY`, every file of it left, while a linked
+    worktree in the same session goes."""
+    session = session_dir()
+    scratchpad = session / "scratchpad"
+    linked = _scratch_worktree(repo, scratchpad / "wt")
+    if standalone == "a bare clone":
+        found = scratchpad / "bare.git"
+        _git("clone", "-q", "--bare", str(repo), str(found), cwd=tmp_path)
+    else:
+        found = _clone(repo, scratchpad / "clone")
+        assert _git("status", "--porcelain", cwd=found) == ""
+        assert _git("rev-parse", "HEAD", cwd=found) == _git("rev-parse", "origin/main", cwd=found)
+    if standalone == "a clone whose .git is a link":
+        elsewhere = tmp_path / "git-dirs" / "clone.git"
+        elsewhere.parent.mkdir()
+        (found / ".git").rename(elsewhere)
+        (found / ".git").symlink_to(elsewhere, target_is_directory=True)
+        assert _git("status", "--porcelain", cwd=found) == ""
+    aged(session, 3 * HOUR)
+    before = every_path(found)
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    assert rules(made) == {linked: tidy.SESSION_CHECKOUT}
+    assert _kept_why(made, found) == tidy.NEVER_A_REPOSITORY
+    assert every_path(found) == before and not linked.exists()
+
+
+@pytest.mark.parametrize("state", ["live", "paused", "running", "recently active"])
+def test_a_live_paused_running_or_recent_sessions_worktree_is_untouched(
+    tmp_path: Path, repo: Path, project: ProjectInfo, sandboxed: list[str], state: str
+) -> None:
+    """Liveness as for every session rule: a worktree in a session a live or paused row in any
+    project names, a running process names, or that moved in the last 2 h, is not looked at; an
+    ended session's beside it goes."""
+    held, ended = session_dir(), session_dir()
+    kept = _scratch_worktree(repo, held / "scratchpad" / "wt")
+    gone = _scratch_worktree(repo, ended / "scratchpad" / "wt")
+    if state == "live":
+        row(project, held.name)
+    elif state == "paused":
+        row(
+            project,
+            held.name,
+            ended_at=datetime.now(UTC) - 3 * HOUR,
+            ended_by="stopped",
+            paused_at=datetime.now(UTC),
+        )
+    elif state == "running":
+        sandboxed.append(f"claude --resume {held.name}")
+    aged(held, 30 * timedelta(minutes=1) if state == "recently active" else 3 * HOUR)
+    aged(ended, 3 * HOUR)
+    before = every_path(kept)
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    assert rules(made) == {gone: tidy.SESSION_CHECKOUT}
+    assert kept not in {k.path for k in made.kept}
+    assert every_path(kept) == before and kept.resolve() in _listed(repo)
+    assert not gone.exists()
+
+
+@pytest.mark.parametrize("how", ["a row takes it up", "its process runs", "it writes again"])
+def test_a_session_taken_up_after_the_plan_keeps_its_worktree(
+    tmp_path: Path, project: ProjectInfo, repo: Path, sandboxed: list[str], how: str
+) -> None:
+    """Liveness asked again just before ``git worktree remove`` (``tidy._guarded``)."""
+    ended = session_dir()
+    tree = _scratch_worktree(repo, ended / "scratchpad" / "wt")
+    aged(ended, 3 * HOUR)
+    made = planned(tmp_path)
+    assert rules(made) == {tree: tidy.SESSION_CHECKOUT}
+
+    if how == "a row takes it up":
+        row(project, ended.name)
+    elif how == "its process runs":
+        sandboxed.append(f"claude --session-id {ended.name}")
+    else:
+        with store_session() as store:
+            store.upsert_session(
+                TeamSession(
+                    id=ended.name,
+                    project_id=BOARD,
+                    role="reviewer",
+                    started_at=datetime.now(UTC),
+                    last_seen_at=datetime.now(UTC),
+                )
+            )
+    report = tidy.apply(made)
+
+    assert report.freed == []
+    assert [(i.path, why) for i, why in report.not_freed] == [
+        (tree, "skipped: the session is no longer ended")
+    ]
+    assert tree.is_dir() and tree.resolve() in _listed(repo)
+
+
+# --- round 2 (review #4577): what git status is told not to see, and refs a tree keeps alone ---
+
+
+def _hiding_fsmonitor(tree: Path, where: Path) -> Path:
+    """A file-system monitor hook for ``tree`` that says nothing ever changed, counting each run
+    in the file it returns: git's status then shows no edit at all."""
+    runs = where / "fsmonitor-runs"
+    hook = where / "fsmonitor-hook"
+    hook.write_text(f"#!/bin/sh\necho ran >> '{runs}'\nprintf 'token\\0'\n", encoding="utf-8")
+    hook.chmod(0o755)
+    _git("config", "core.fsmonitor", str(hook), cwd=tree)
+    _git("update-index", "--fsmonitor", cwd=tree)
+    _git("status", "--porcelain", cwd=tree)  # the monitor's token is in the index now
+    return runs
+
+
+def _hide_an_edit(repo: Path, tree: Path, how: str, tmp_path: Path) -> None:
+    """Edit ``tree``'s tracked ``tracked.txt`` (or not, for the forms that hide nothing) where
+    ``git status`` is told not to look, and show that a plain status sees nothing."""
+    target = tree / "tracked.txt"
+    if how.startswith("an assume-unchanged"):
+        _git("update-index", "--assume-unchanged", "tracked.txt", cwd=tree)
+    elif how.startswith("a skip-worktree"):
+        _git("update-index", "--skip-worktree", "tracked.txt", cwd=tree)
+    elif how == "core.ignoreStat's marks":
+        _git("config", "core.ignoreStat", "true", cwd=repo)
+        aged(target, HOUR)
+        _git("add", "tracked.txt", cwd=tree)  # rewritten with the setting on: marked
+        assert _git("ls-files", "-v", "tracked.txt", cwd=tree).startswith("h ")
+    elif how == "a file-system monitor that says nothing changed":
+        _hiding_fsmonitor(tree, tmp_path)
+    if how == "a skip-worktree path with nothing there":
+        target.unlink()  # a sparse checkout's: nothing on disk to lose
+    elif not how.endswith("no edit"):
+        target.write_text("an edit status cannot see\n", encoding="utf-8")
+    assert _git("status", "--porcelain", cwd=tree) == "", how
+
+
+@pytest.mark.parametrize(
+    ("how", "why"),
+    [
+        ("an assume-unchanged edit", fleet_service.UNSEEN_EDITS),
+        ("a skip-worktree edit", fleet_service.UNSEEN_EDITS),
+        ("core.ignoreStat's marks", fleet_service.UNSEEN_EDITS),
+        ("a file-system monitor that says nothing changed", "uncommitted changes"),
+        ("an assume-unchanged mark, no edit", None),
+        ("a skip-worktree path with nothing there", None),
+    ],
+)
+def test_a_tracked_edit_git_status_is_told_not_to_see_keeps_a_session_worktree(
+    tmp_path: Path, repo: Path, project: ProjectInfo, how: str, why: str | None
+) -> None:
+    """Review #4577, MAJOR 1: an edit hidden from ``git status`` (and so from ``git worktree
+    remove``'s own check) read clean, and went with the tree. Reap's rule now looks past an
+    assume-unchanged mark by a forced refresh in the tree, keeps a tree with a skip-worktree
+    file on disk, and turns any file-system monitor off, so the edit it hid shows as a change.
+    A mark that hides no edit, and a sparse path with nothing there, keep nothing."""
+    _commit(repo, "tracked.txt")
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    _hide_an_edit(repo, tree, how, tmp_path)
+    aged(session, 3 * HOUR)
+    marks = _git("ls-files", "-v", cwd=tree)  # plain git: a monitor's hook runs for it
+    runs = tmp_path / "fsmonitor-runs"
+    ran_before = runs.read_text(encoding="utf-8") if runs.exists() else ""
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    if why is None:
+        assert rules(made) == {tree: tidy.SESSION_CHECKOUT} and not tree.exists()
+        return
+    # The monitor is never asked, nor its hook run, by anything tidy or reap does.
+    assert (runs.read_text(encoding="utf-8") if runs.exists() else "") == ran_before
+    assert made.items == [] and _kept_why(made, tree) == why
+    assert (tree / "tracked.txt").read_text(encoding="utf-8") == "an edit status cannot see\n"
+    assert tree.resolve() in _listed(repo) and _git("ls-files", "-v", cwd=tree) == marks
+
+
+@pytest.mark.parametrize(
+    "how", ["an assume-unchanged edit", "a skip-worktree edit", "core.ignoreStat's marks"]
+)
+def test_reap_keeps_an_ended_agents_tree_with_an_edit_status_is_told_not_to_see(
+    tmp_path: Path, tmux: object, claude_on_path: Path, project: ProjectInfo, how: str
+) -> None:
+    """The same rule in reap itself: ``fleet._why_kept`` is reap's, and reap deleted the edit."""
+    _commit(project.root, "tracked.txt")
+    agent = _ended_coder(project, "coder-hidden")
+    _hide_an_edit(project.root, agent.cwd, how, tmp_path)
+    marks = _git("ls-files", "-v", cwd=agent.cwd)
+
+    report = fleet_service.reap(project)
+
+    assert _git("ls-files", "-v", cwd=agent.cwd) == marks, "reap wrote the marks away"
+
+    assert agent.cwd not in report.worktrees_removed
+    assert (agent.cwd, fleet_service.UNSEEN_EDITS) in report.worktrees_kept
+    assert (agent.cwd / "tracked.txt").read_text(encoding="utf-8") == "an edit status cannot see\n"
+
+
+def _marked_pair(repo: Path) -> tuple[Path, Path]:
+    """Two ended sessions' worktrees with ``tracked.txt`` marked assume-unchanged: the first
+    edited under its mark, the second not."""
+    _commit(repo, "tracked.txt")
+    edited = _scratch_worktree(repo, session_dir() / "scratchpad" / "wt")
+    unedited = _scratch_worktree(repo, session_dir() / "scratchpad" / "wt")
+    for tree in (edited, unedited):
+        _git("update-index", "--assume-unchanged", "tracked.txt", cwd=tree)
+        aged(tree.parent.parent, 3 * HOUR)
+    (edited / "tracked.txt").write_text("an edit status cannot see\n", encoding="utf-8")
+    return edited, unedited
+
+
+def _index_state(tree: Path) -> tuple[bytes, int, str]:
+    """``tree``'s index as a judge must leave it: its bytes, its mtime, and its marks."""
+    index = Path(_git("rev-parse", "--absolute-git-dir", cwd=tree)) / "index"
+    return index.read_bytes(), index.stat().st_mtime_ns, _git("ls-files", "-v", cwd=tree)
+
+
+def test_judging_a_hidden_edit_never_writes_the_trees_index(
+    tmp_path: Path, repo: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review #4652, round 3: the forced refresh ran on the real index, and on an edited file it
+    cleared the person's assume-unchanged mark and wrote the index though it failed: the tree,
+    kept, then gave its hidden edit to the next ``commit -a``. It runs on a throwaway copy now:
+    each tree's index keeps its bytes, its mtime and its marks, the edited tree is kept, the
+    unedited one goes, and no copy is left behind."""
+    edited, unedited = _marked_pair(repo)
+    before = {tree: _index_state(tree) for tree in (edited, unedited)}
+    temp = tmp_path / "rlx-process-temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    made_in: list[str] = []
+    real_folder = tempfile.TemporaryDirectory
+
+    def folder(**kwargs: Any) -> tempfile.TemporaryDirectory[str]:
+        made_in.append(str(kwargs.get("dir")))
+        assert str(kwargs.get("prefix")) == fleet_service.INDEX_COPY_PREFIX
+        return real_folder(**kwargs)
+
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", folder)
+
+    made = planned(tmp_path)
+
+    assert rules(made) == {unedited: tidy.SESSION_CHECKOUT}
+    assert _kept_why(made, edited) == fleet_service.UNSEEN_EDITS
+    for tree, state in before.items():
+        assert _index_state(tree) == state, tree
+        assert state[2].startswith("h tracked.txt")
+    # Round 4: each copy is made in rlx's own temp root, under a name it can be found by, and
+    # removed; none in the process's temp folder.
+    assert made_in == [str(paths.agent_tmp_root())] * 2
+    assert not list(paths.agent_tmp_root().glob(f"{fleet_service.INDEX_COPY_PREFIX}*"))
+    assert list(temp.iterdir()) == []
+    tidy.apply(made)
+    assert _index_state(edited) == before[edited] and not unedited.exists()
+    assert (edited / "tracked.txt").read_text(encoding="utf-8") == "an edit status cannot see\n"
+
+
+@pytest.mark.parametrize("marked_by", ["update-index --assume-unchanged", "core.ignoreStat"])
+def test_a_secret_hidden_by_assume_unchanged_stays_hidden_through_every_look(
+    tmp_path: Path, repo: Path, project: ProjectInfo, marked_by: str
+) -> None:
+    """Tester #4662's repro, in rlx: ``local.cfg`` marked assume-unchanged holds a password
+    written under the mark. Round 2's refresh of the real index cleared the mark on the first
+    look, so ``git status`` showed the edit and the next ``commit -a`` took it, and every later
+    look said "uncommitted changes". Two plans (``--dry-run``, the watcher's pass, the Doctor's
+    row) and the real run now each keep the tree as UNSEEN_EDITS, and the person's git still
+    shows nothing."""
+    _commit(repo, "local.cfg")
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    if marked_by == "core.ignoreStat":
+        _git("config", "core.ignoreStat", "true", cwd=repo)
+        aged(tree / "local.cfg", HOUR)
+        _git("add", "local.cfg", cwd=tree)
+    else:
+        _git("update-index", "--assume-unchanged", "local.cfg", cwd=tree)
+    (tree / "local.cfg").write_text("password=hunter2\n", encoding="utf-8")
+    aged(session, 3 * HOUR)
+    assert _git("ls-files", "-v", "local.cfg", cwd=tree) == "h local.cfg"
+    assert _git("status", "--porcelain", cwd=tree) == ""
+
+    looks = [planned(tmp_path), planned(tmp_path)]
+    report = tidy.apply(looks[-1])
+
+    for made in looks:
+        assert made.items == [] and _kept_why(made, tree) == fleet_service.UNSEEN_EDITS
+    assert [(k.path, k.why) for k in report.kept if k.path == tree] == [
+        (tree, fleet_service.UNSEEN_EDITS)
+    ]
+    assert _git("ls-files", "-v", "local.cfg", cwd=tree) == "h local.cfg"
+    assert _git("status", "--porcelain", cwd=tree) == ""
+    assert (tree / "local.cfg").read_text(encoding="utf-8") == "password=hunter2\n"
+
+
+def test_judging_a_hidden_edit_takes_no_index_lock_even_while_another_git_holds_it(
+    tmp_path: Path, repo: Path, project: ProjectInfo
+) -> None:
+    """Round 3: the refresh took the tree's ``index.lock`` outside reap's branch lock (the
+    respawn checkout #259 round 20 saw fail). Reap's rule never takes it now: with a lock
+    another git holds in each tree, the edited tree is still judged kept and the unedited one
+    clean, and each lock and index is left exactly as it was."""
+    edited, unedited = _marked_pair(repo)
+    held: dict[Path, tuple[Path, tuple[bytes, int, str]]] = {}
+    for tree in (edited, unedited):
+        lock = Path(_git("rev-parse", "--absolute-git-dir", cwd=tree)) / "index.lock"
+        lock.write_bytes(b"another git's\n")
+        held[tree] = (lock, _index_state(tree))
+
+    assert fleet_service._why_kept(repo, edited, "main") == fleet_service.UNSEEN_EDITS
+    assert fleet_service._why_kept(repo, unedited, "main") is None
+    for tree, (lock, state) in held.items():
+        assert lock.read_bytes() == b"another git's\n", tree
+        assert _index_state(tree) == state, tree
+
+
+def _no_index_copy_folder(**_kwargs: Any) -> tempfile.TemporaryDirectory[str]:
+    raise OSError(28, "No space left on device")
+
+
+def test_a_copy_folder_that_cannot_be_made_keeps_the_tree_and_reap_carries_on(
+    tmux: object, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review #4694, round 4: an ``OSError`` making the index copy's folder (the temp folder
+    gone, unwritable, the disk full) escaped reap's rule, and reap, which catches FleetError
+    alone, stopped mid-loop. Now the check fails closed: the marked tree is kept, said, and
+    reap goes on to remove the clean tree after it."""
+    _commit(project.root, "tracked.txt")
+    marked = _ended_coder(project, "coder-marked")
+    _git("update-index", "--assume-unchanged", "tracked.txt", cwd=marked.cwd)
+    clean = _ended_coder(project, "coder-clean")
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", _no_index_copy_folder)
+
+    report = fleet_service.reap(project)
+
+    assert (marked.cwd, fleet_service.UNSEEN_EDITS) in report.worktrees_kept
+    assert clean.cwd in report.worktrees_removed and not clean.cwd.exists()
+    assert marked.cwd.is_dir()
+
+
+def test_a_copy_folder_that_cannot_be_made_keeps_a_session_worktree_and_the_plan_goes_on(
+    tmp_path: Path, repo: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edited, unedited = _marked_pair(repo)
+    monkeypatch.setattr(tempfile, "TemporaryDirectory", _no_index_copy_folder)
+
+    made = planned(tmp_path)
+
+    assert made.items == []
+    assert _kept_why(made, unedited) == _kept_why(made, edited) == fleet_service.UNSEEN_EDITS
+
+
+def _shared_indexes(tree: Path) -> set[str]:
+    git_dir = Path(_git("rev-parse", "--absolute-git-dir", cwd=tree))
+    return {path.name for path in git_dir.glob("sharedindex.*")}
+
+
+def test_a_split_index_is_judged_on_its_copy_and_writes_no_shared_index(
+    tmp_path: Path, repo: Path, project: ProjectInfo
+) -> None:
+    """Review #4694's scratch shape, in the suite: worktrees whose index is split, in a
+    repository set to split it (``core.splitIndex``). The copy reads its base from the git dir;
+    ``core.splitIndex=false`` on the refresh writes the copy whole, so no new shared index lands
+    in the real git dir. The edited tree is kept, the unedited one goes, and each index keeps
+    its bytes, mtime and marks."""
+    edited, unedited = _marked_pair(repo)
+    _git("config", "core.splitIndex", "true", cwd=repo)
+    for tree in (edited, unedited):
+        _git("update-index", "--split-index", cwd=tree)
+        assert _shared_indexes(tree), "the index is split"
+    # Every index write splits anew (git-config: 0 always writes a new shared index): a refresh
+    # writing the copy split would put a new shared index in the real git dir.
+    _git("config", "splitIndex.maxPercentChange", "0", cwd=repo)
+    before = {tree: (_index_state(tree), _shared_indexes(tree)) for tree in (edited, unedited)}
+
+    made = planned(tmp_path)
+
+    assert rules(made) == {unedited: tidy.SESSION_CHECKOUT}
+    assert _kept_why(made, edited) == fleet_service.UNSEEN_EDITS
+    for tree, (state, shared) in before.items():
+        assert (_index_state(tree), _shared_indexes(tree)) == (state, shared), tree
+    tidy.apply(made)
+    assert not unedited.exists() and _index_state(edited) == before[edited][0]
+
+
+@pytest.mark.parametrize("sparse_index", [False, True], ids=["cone", "cone, sparse index"])
+def test_a_sparse_checkouts_skipped_paths_hide_nothing_but_a_file_written_there_keeps_it(
+    tmp_path: Path, repo: Path, project: ProjectInfo, sparse_index: bool
+) -> None:
+    """Review #4694's other shape: a sparse checkout's skip-worktree paths with nothing on disk
+    hide nothing, so its tree goes; a file written at such a path keeps the tree."""
+    for name in ("inside/kept.txt", "outside/skipped.txt"):
+        (repo / name).parent.mkdir(exist_ok=True)
+        (repo / name).write_text(f"{name}\n", encoding="utf-8")
+    _git("add", ".", cwd=repo)
+    _git("commit", "-q", "-m", "two folders", cwd=repo)
+    sparse, written = session_dir(), session_dir()
+    trees = [_scratch_worktree(repo, s / "scratchpad" / "wt") for s in (sparse, written)]
+    for tree in trees:
+        flags = ["--sparse-index"] if sparse_index else []
+        _git("sparse-checkout", "set", "--cone", *flags, "inside", cwd=tree)
+        assert not (tree / "outside").exists()
+    (trees[1] / "outside").mkdir()
+    (trees[1] / "outside" / "skipped.txt").write_text("written by hand\n", encoding="utf-8")
+    for session in (sparse, written):
+        aged(session, 3 * HOUR)
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    assert rules(made) == {trees[0]: tidy.SESSION_CHECKOUT} and not trees[0].exists()
+    assert _kept_why(made, trees[1]) in (fleet_service.UNSEEN_EDITS, "uncommitted changes")
+    assert (trees[1] / "outside" / "skipped.txt").read_text(encoding="utf-8") == (
+        "written by hand\n"
+    )
+
+
+@pytest.mark.parametrize("ref", ["refs/worktree/keep", "refs/bisect/bad", "refs/rewritten/onto"])
+def test_a_worktree_whose_own_ref_alone_reaches_a_commit_is_kept(
+    tmp_path: Path, repo: Path, project: ProjectInfo, ref: str
+) -> None:
+    """Review #4577, MINOR 4: a worktree's own refs go with it. One that points at a commit no
+    shared ref or remote reaches keeps the tree, though its HEAD is back on the default branch;
+    one at a commit a branch holds keeps nothing."""
+    ended, control = session_dir(), session_dir()
+    tree = _scratch_worktree(repo, ended / "scratchpad" / "wt")
+    _commit(tree, "only-here.txt")
+    _git("update-ref", ref, "HEAD", cwd=tree)
+    _git("checkout", "-q", "--detach", "main", cwd=tree)
+    shared = _scratch_worktree(repo, control / "scratchpad" / "wt")
+    _git("update-ref", ref, "main", cwd=shared)
+    for session in (ended, control):
+        aged(session, 3 * HOUR)
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    assert rules(made) == {shared: tidy.SESSION_CHECKOUT} and not shared.exists()
+    assert _kept_why(made, tree) == fleet_service.OWN_REF.format(ref=ref)
+    assert tree.resolve() in _listed(repo)
+    assert _git("rev-parse", "--verify", "--quiet", ref, cwd=tree)
+
+
+def test_reap_keeps_an_ended_agents_tree_whose_own_ref_alone_reaches_a_commit(
+    tmux: object, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    agent = _ended_coder(project, "coder-bisecting")
+    alone = _git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "on no branch", cwd=agent.cwd)
+    _git("update-ref", "refs/bisect/bad", alone, cwd=agent.cwd)
+
+    report = fleet_service.reap(project)
+
+    assert agent.cwd not in report.worktrees_removed
+    assert (agent.cwd, fleet_service.OWN_REF.format(ref="refs/bisect/bad")) in (
+        report.worktrees_kept
+    )
+
+
+def test_removing_a_worktree_leaves_every_other_worktrees_entry_in_its_main(
+    tmp_path: Path, repo: Path, project: ProjectInfo
+) -> None:
+    """Review #4577, MINOR 3: no ``git worktree prune``. The main may be any repository on the
+    machine, and another worktree of it whose folder is away (an unplugged disk's) keeps its
+    entry, its HEAD and its reflog: only the tree tidy removes loses its own."""
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    away = _scratch_worktree(repo, tmp_path / "on-an-unplugged-disk")
+    away_entry = _own_git_dir(away)
+    shutil.rmtree(away)
+    assert "prunable" in _git("worktree", "list", "--porcelain", cwd=repo)
+    aged(session, 3 * HOUR)
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    assert not tree.exists() and tree.resolve() not in _listed(repo)
+    assert away.resolve() in _listed(repo) and (away_entry / "HEAD").is_file()
+
+
+def test_tidys_help_says_a_removed_worktree_takes_its_ignored_files() -> None:
+    """Review #4577, MINOR 5: reap's rule lets git-ignored files go with a tree; said."""
+    shown = CliRunner().invoke(app, ["tidy", "--help"], env={"COLUMNS": "200"})
+    assert shown.exit_code == 0, shown.output
+    said = " ".join(shown.output.split())
+    assert "A worktree that goes takes its git-ignored files with it" in said, said
+    assert "a clone is never deleted" in said
+
+
+def test_a_worktree_whose_main_repository_is_gone_is_kept(tmp_path: Path) -> None:
+    """Only ``git worktree remove`` in its main removes a worktree: with the main gone there is
+    nothing to ask, so it stays, said so, and tidy deletes none of it itself."""
+    main = tmp_path / "gone-main"
+    main.mkdir()
+    _git("init", "-q", "-b", "main", cwd=main)
+    _git("commit", "-q", "--allow-empty", "-m", "init", cwd=main)
+    session = session_dir()
+    tree = _scratch_worktree(main, session / "scratchpad" / "wt")
+    shutil.rmtree(main)
+    aged(session, 3 * HOUR)
+    before = every_path(tree)
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    assert made.items == [] and _kept_why(made, tree) == tidy.MAIN_GONE
+    assert every_path(tree) == before
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        "outside any .git/worktrees",
+        "at a submodule's git dir",
+        "into a main that is no repository",
+        "into a main that forgot it",
+        "at another tree's entry",
+    ],
+)
+def test_a_gitdir_that_is_no_worktree_of_a_real_main_repository_is_kept(
+    tmp_path: Path, repo: Path, points: str
+) -> None:
+    """A ``.git`` file is a worktree only where a main repository's ``.git/worktrees`` holds it
+    and git, asked in that main, lists it: any other is kept, said so, and every file stays."""
+    session = session_dir()
+    tree = session / "scratchpad" / "wt"
+    if points in ("into a main that forgot it", "at another tree's entry"):
+        _scratch_worktree(repo, tree)
+        if points == "into a main that forgot it":
+            shutil.rmtree(_own_git_dir(tree))
+        else:
+            other = _scratch_worktree(repo, tmp_path / "other-wt")
+            (tree / ".git").write_text(f"gitdir: {_own_git_dir(other)}\n", encoding="utf-8")
+    else:
+        tree.mkdir(parents=True)
+        if points == "outside any .git/worktrees":
+            own = tmp_path / "elsewhere" / "wt"
+        elif points == "at a submodule's git dir":
+            own = repo / ".git" / "modules" / "wt"
+        else:
+            own = tmp_path / "not-a-repo" / ".git" / "worktrees" / "wt"
+        own.mkdir(parents=True)
+        (own / "gitdir").write_text(f"{tree / '.git'}\n", encoding="utf-8")
+        (tree / ".git").write_text(f"gitdir: {own}\n", encoding="utf-8")
+        (tree / "work.txt").write_text("work\n", encoding="utf-8")
+    aged(session, 3 * HOUR)
+    before = every_path(tree)
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    assert made.items == [] and _kept_why(made, tree) == tidy.NOT_A_WORKTREE
+    assert every_path(tree) == before
+
+
+def test_a_worktree_its_main_has_locked_is_kept(
+    tmp_path: Path, repo: Path, project: ProjectInfo
+) -> None:
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    _git("worktree", "lock", "--reason", "a person holds it", str(tree), cwd=repo)
+    aged(session, 3 * HOUR)
+
+    made = planned(tmp_path)
+    tidy.apply(made)
+
+    assert made.items == [] and _kept_why(made, tree) == tidy.WORKTREE_LOCKED
+    assert tree.is_dir() and tree.resolve() in _listed(repo)
+
+
+def test_a_worktree_git_refuses_after_the_plan_is_kept_in_gits_words(
+    tmp_path: Path, repo: Path, project: ProjectInfo
+) -> None:
+    """Locked between the plan and the real run: git refuses, tidy says so in git's words, and
+    no delete of tidy's own takes its place (never rmtree, hub #4443 (e))."""
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    tag(tree / "target")
+    aged(session, 3 * HOUR)
+    made = planned(tmp_path)
+    assert rules(made) == {tree: tidy.SESSION_CHECKOUT}
+    _git("worktree", "lock", "--reason", "a person holds it", str(tree), cwd=repo)
+    before = every_path(tree) - every_path(tree / "target")
+
+    report = tidy.apply(made)
+
+    assert report.freed == []
+    [(item, why)] = report.not_freed
+    assert item.path == tree and why.startswith("git worktree remove refused: ")
+    assert "locked" in why, why
+    # Its build output went before git refused: said, not lost from the report (review NIT).
+    assert why.endswith("; its build output went first: target") and not (tree / "target").exists()
+    assert every_path(tree) == before and tree.resolve() in _listed(repo)
+
+
+def test_tidy_removes_a_worktree_by_git_alone_and_keeps_it_when_git_refuses(
+    tmp_path: Path, repo: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """THE removal is ``git worktree remove <tree>`` in its main repository, never forced: when
+    git says no, the tree stays whole and the report says git's words."""
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    aged(session, 3 * HOUR)
+    real = fleet_service._git
+    asked: list[tuple[Path, tuple[str, ...]]] = []
+
+    def refusing(cwd: Path, *args: str) -> fleet_service._GitResult:
+        if args[:2] == ("worktree", "remove"):
+            asked.append((cwd, args))
+            return fleet_service._GitResult(128, "", "fatal: refused, for the test\n")
+        return real(cwd, *args)
+
+    monkeypatch.setattr(fleet_service, "_git", refusing)
+    made = planned(tmp_path)
+    before = every_path(tree)
+
+    report = tidy.apply(made)
+
+    assert asked == [(repo.resolve(), ("worktree", "remove", str(tree)))]
+    assert [(i.path, why) for i, why in report.not_freed] == [
+        (tree, "git worktree remove refused: fatal: refused, for the test")
+    ]
+    assert every_path(tree) == before and tree.resolve() in _listed(repo)
+
+
+def test_tidy_judges_a_worktree_by_reaps_own_rule_never_a_copy(
+    tmp_path: Path, repo: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``fleet._why_kept`` itself decides, asked against the worktree's main repository and the
+    branch reap judges by there: what it says keeps the tree, in its words, at the plan and
+    again just before git removes it."""
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    aged(session, 3 * HOUR)
+    asked: list[tuple[Path, Path, str]] = []
+    verdict: list[str | None] = ["reap keeps it, for the test"]
+
+    def reaps(root: Path, at: Path, default: str) -> str | None:
+        asked.append((root, at, default))
+        return verdict[0]
+
+    monkeypatch.setattr(fleet_service, "_why_kept", reaps)
+
+    kept = planned(tmp_path)
+    assert kept.items == [] and _kept_why(kept, tree) == "reap keeps it, for the test"
+    assert asked == [(repo.resolve(), tree, "main")]
+
+    verdict[0] = None
+    made = planned(tmp_path)
+    assert rules(made) == {tree: tidy.SESSION_CHECKOUT}
+    verdict[0] = "reap changed its mind, for the test"
+    report = tidy.apply(made)
+    assert [(i.path, why) for i, why in report.not_freed] == [
+        (tree, "reap changed its mind, for the test")
+    ]
+    assert tree.is_dir() and tree.resolve() in _listed(repo)
+
+
+def test_a_report_only_tidy_lists_a_worktree_and_removes_nothing(
+    tmp_path: Path, repo: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native Windows reports only (manager #3647): the worktree is on the list, and stays."""
+    monkeypatch.setattr(tidy, "DELETES", False)
+    session = session_dir()
+    tree = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    aged(session, 3 * HOUR)
+
+    made = planned(tmp_path)
+    report = tidy.apply(made)
+
+    assert rules(made) == {tree: tidy.SESSION_CHECKOUT}
+    assert report.freed == [] and report.not_freed == [(made.items[0], tidy.REPORTS_ONLY)]
+    assert tree.is_dir() and tree.resolve() in _listed(repo)
+
+
+def test_a_session_worktree_freed_counts_as_a_worktree_on_the_receipt() -> None:
+    report = tidy.PassReport(
+        at=datetime.now(UTC),
+        freed_bytes=3 * 10**9,
+        freed={tidy.SESSION_CHECKOUT: 2, tidy.ENDED_WORKTREE: 1, tidy.SESSION_CACHE: 1},
+        not_freed=0,
+        kept=0,
+    )
+    assert tidy.receipt_text(report) == "tidy freed 3.0 GB: 3 worktrees, 1 session temp path"
+
+
 # --- C2 of review #3522: a tag never authorises a root, nor anything holding a .git ----------
 
 
@@ -419,19 +1353,20 @@ def test_a_tag_at_a_live_coders_tree_root_never_takes_the_tree(
 
 def test_a_tracked_tagged_folder_is_never_build_output(tmp_path: Path, repo: Path) -> None:
     """A repository that tracks a CACHEDIR.TAG at its root and a tagged folder of tracked files:
-    in a session's checkout of it, neither goes; the checkout is kept."""
+    in a session's checkout of it that reap's rule keeps, neither goes."""
     (repo / cachedir.TAG).write_bytes(TAG)
     vendored = tag(repo / "vendor" / "cache", files=1)
     _git("add", "-f", cachedir.TAG, str(vendored.relative_to(repo)), cwd=repo)
     _git("commit", "-q", "-m", "tracked tags", cwd=repo)
     session = session_dir()
     checkout = _scratch_worktree(repo, session / "scratchpad" / "wt")
+    _commit(checkout, "only-here.txt")
     aged(session, 3 * HOUR)
 
     made = planned(tmp_path)
 
     assert made.items == [] and checkout in made.ignored
-    assert _kept_why(made, checkout) == tidy.NEVER_A_REPOSITORY
+    assert _kept_why(made, checkout) == UNPUSHED
 
 
 def test_a_tagged_folder_holding_a_repository_is_no_build_output(
@@ -969,6 +1904,7 @@ def test_an_ended_sessions_small_files_stay_a_week_then_its_directory_goes(
     aged(days_old, 3 * timedelta(days=1))
     holding_work = session_dir(ended=8 * timedelta(days=1))
     checkout = _scratch_worktree(repo, holding_work / "scratchpad" / "wt")
+    _commit(checkout, "only-here.txt")
     aged(holding_work, 8 * timedelta(days=1))
 
     made = planned(tmp_path)
@@ -1070,7 +2006,8 @@ def test_a_real_run_frees_exactly_the_dry_runs_list_and_nothing_else(
     tmp_path: Path, repo: Path, project: ProjectInfo
 ) -> None:
     ended = session_dir()
-    _scratch_worktree(repo, ended / "scratchpad" / "wt")
+    tree = _scratch_worktree(repo, ended / "scratchpad" / "wt")
+    tag(tree / "target")  # the tree's own: counted once, in the tree's item
     cache = tag(ended / "scratchpad" / "pytest-cache")
     aged(ended, 3 * HOUR)
     old = session_dir(ended=8 * timedelta(days=1))
@@ -1085,7 +2022,8 @@ def test_a_real_run_frees_exactly_the_dry_runs_list_and_nothing_else(
     report = tidy.apply(dry)
 
     listed = [item.path for item in dry.items]
-    assert sorted(listed) == sorted([cache, old, lock])
+    assert sorted(listed) == sorted([tree, cache, old, lock])
+    assert tree.resolve() not in _listed(repo)
     assert [item.path for item in report.freed] == listed and report.not_freed == []
     gone = before - set().union(*(every_path(root) for root in watched))
     assert all(any(p == item or p.is_relative_to(item) for item in listed) for p in gone)
