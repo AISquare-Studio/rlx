@@ -2307,6 +2307,22 @@ fn plant_setting(home: &TestHome, key: &str, value: &Value) {
     home.start_dev();
 }
 
+/// `settings.set {key, value}` from a `cli` connection of this test process, as rlxd's own
+/// client would send it: for a value no command line holds on Windows (32,767 characters
+/// at most). The reply envelope.
+fn set_by_socket(home: &TestHome, key: &str, value: Value) -> Value {
+    use rlxd_client::proto::{HelloParams, Role};
+    use rlxd_client::{Connection, Home};
+    let mut connection = Connection::open(&Home::at(home.root())).unwrap();
+    let hello = HelloParams::new(home.token(), "connector-routing-test", "0", Role::Cli).unwrap();
+    assert!(connection.hello(&hello).unwrap().is_ok());
+    let mut params = serde_json::Map::new();
+    params.insert("key".to_owned(), json!(key));
+    params.insert("value".to_owned(), value);
+    let reply = connection.request("settings.set", params).unwrap();
+    serde_json::from_str(&reply.line).unwrap()
+}
+
 /// Asserts `params` is refused as `key` set aside makes it: as a read error is, naming
 /// the key, and nothing starts.
 fn refused_as_set_aside(home: &TestHome, params: &Value, key: &str) {
@@ -2366,11 +2382,6 @@ fn a_failed_set_or_delete_of_a_routing_key_set_aside_leaves_it_refusing() {
         ),
         (
             vec!["call", "settings.set"],
-            json!({"key": key, "value": huge}),
-            "invalid_params",
-        ),
-        (
-            vec!["call", "settings.set"],
             json!({"key": key, "value": {SLACK: {"account": 0}}}),
             "invalid_params",
         ),
@@ -2394,6 +2405,11 @@ fn a_failed_set_or_delete_of_a_routing_key_set_aside_leaves_it_refusing() {
         assert_eq!(failed.error_code(), code, "{call:?}: {failed:?}");
         refused_as_set_aside(&home, &slack, key);
     }
+    // A value over 64 KiB, over a socket of the test's own: no command line holds it on
+    // Windows (32,767 characters at most).
+    let oversized = set_by_socket(&home, key, Value::Object(huge));
+    assert_eq!(oversized["error"]["code"], "invalid_params", "{oversized}");
+    refused_as_set_aside(&home, &slack, key);
     // A delete that succeeds, at the version a key never served is at, settles it: with no
     // choice, the strict rule sends the run to slot 1, Slack's sole holder.
     let deleted = home.rlxd(&[
