@@ -1,17 +1,36 @@
 #!/usr/bin/env python3
-"""erase_evidence.py: the evidence behind space.erase's session paths (task #50,
+"""erase_evidence.py: the evidence behind space.erase (tasks #50 and #58,
 crates/rlxd/src/runner/erase_layouts.rs). See README.md beside it.
 
-For each Claude Code version named, it fetches @anthropic-ai/claude-code-linux-x64@<version>
-from npm (`npm pack`, which runs no install script), reads the Bun single-file binary inside
-as bytes, and NEVER runs it. It finds, in the binary's own module table, the chunk of each
-function that writes a per-session path, checks that no code joins a path into todos/, and
-records the package's SHA-256. Each package is deleted as soon as it is read.
+It reads published Claude Code builds as bytes and NEVER runs one. For each (version,
+platform) named:
 
-    rlxd/tests/probes/erase_evidence.py <workdir> <out.json> 2.1.318 2.1.319 ...
+- The npm platform package, @anthropic-ai/claude-code-<platform>@<version>, from `npm pack`
+  (which runs no install script): the Bun single-file binary inside, its file layout (where
+  each per-session path is written) and its storage-v5 checks, V1-V6 below.
+- The native installer's build, from https://downloads.claude.ai/claude-code-releases (the
+  base claude.ai/install.sh and the updater use): when the manifest's SHA-256 for the
+  platform is the npm binary's, it is that same file, since the installer and the updater
+  install nothing else; otherwise its claude.zst is fetched, checked against both
+  manifests, and read as the npm binary is.
+- On darwin, the macOS app bundle the updater may install instead (claude.app.tar.zst,
+  checked against manifest.zst.json): its binary is read as the npm one is.
+- V0, once per version: the npm wrapper, @anthropic-ai/claude-code, downloads nothing and
+  runs the platform package's binary.
 
-A version becomes a row of erase_layouts.rs's ROWS only when every pattern here finds its
-function, todos_writers is 0, and the paths hold as the module's doc says.
+A pair is "absent" (Claude Code builds no storage-v5 backend there, whatever its runtime
+config) only when every check holds on every build of it. Anything not found, not matching
+or not fetched leaves it "unverified", never "absent".
+
+    rlxd/tests/probes/erase_evidence.py <workdir> <out.json> [--platform P ...] VERSION ...
+    rlxd/tests/probes/erase_evidence.py --self-test
+    rlxd/tests/probes/erase_evidence.py --summary <out.json> storage_v5_evidence.json
+
+--summary writes what is checked in beside this script: each pair's verdict, the SHA-256 of
+every build read and of its embedded module graph, and the chunk each check found it in.
+
+Pairs already in <out.json> are kept and not read again, so it adds one more (version,
+platform) at a time. Each download is deleted as soon as it is read.
 """
 
 import hashlib
@@ -23,8 +42,22 @@ import struct
 import subprocess
 import sys
 import tarfile
+import urllib.request
 
 NAME = rb"[\w$]+"
+BASE = "https://downloads.claude.ai/claude-code-releases"
+PLATFORMS = (
+    "darwin-arm64",
+    "darwin-x64",
+    "linux-x64",
+    "linux-arm64",
+    "linux-x64-musl",
+    "linux-arm64-musl",
+    "win32-x64",
+    "win32-arm64",
+)
+
+# --- The file layout (task #50) ---------------------------------------------------------
 
 # One per path: the function that writes it. Names are minified anew in each version, so
 # each name is NAME and each parameter one lower-case letter.
@@ -56,6 +89,19 @@ def named(pattern):
     return re.compile(pattern.replace(b"N", NAME), re.S)
 
 
+def blob(data):
+    """(start, end) of a Bun single-file binary's embedded module graph: the modules, their
+    table and the Offsets struct, up to the end of the trailer "\\n---- Bun! ----\\n"."""
+    trailer = data.rfind(b"\n---- Bun! ----\n")
+    if trailer < 32:
+        raise ValueError("no Bun trailer")
+    (byte_count,) = struct.unpack_from("<Q", data, trailer - 32)
+    start = trailer - 32 - byte_count
+    if start < 0:
+        raise ValueError("the Bun graph runs off the file")
+    return start, trailer + 16
+
+
 def modules(data):
     """The modules of a Bun single-file binary: (name, start, end) in the file.
 
@@ -65,12 +111,11 @@ def modules(data):
     StringPointer, then its contents'; its size is whichever divides the table and yields
     names under /$bunfs/.
     """
-    trailer = data.rfind(b"\n---- Bun! ----\n")
-    (byte_count,) = struct.unpack_from("<Q", data, trailer - 32)
+    start, end = blob(data)
+    trailer = end - 16
     table_offset, table_length = struct.unpack_from("<II", data, trailer - 24)
-    start = trailer - 32 - byte_count
     for size in range(32, 80, 4):
-        if table_length % size:
+        if table_length % size or table_length == 0:
             continue
         records = []
         for k in range(table_length // size):
@@ -84,7 +129,7 @@ def modules(data):
             records.append((name.decode(), start + body_at, start + body_at + body_len))
         if records:
             return records
-    raise SystemExit("no Bun module table found")
+    raise ValueError("no Bun module table found")
 
 
 def chunk_of(mods, offset):
@@ -102,19 +147,8 @@ def hits(mods, matches):
     ]
 
 
-def read(version, work):
-    folder = os.path.join(work, f"v{version}")
-    shutil.rmtree(folder, ignore_errors=True)
-    os.makedirs(folder)
-    package = f"@anthropic-ai/claude-code-linux-x64@{version}"
-    subprocess.run(["npm", "pack", "--silent", package], cwd=folder, check=True, capture_output=True)
-    tgz = next(f for f in os.listdir(folder) if f.endswith(".tgz"))
-    with open(os.path.join(folder, tgz), "rb") as f:
-        sha256 = hashlib.sha256(f.read()).hexdigest()
-    with tarfile.open(os.path.join(folder, tgz)) as tf:
-        data = tf.extractfile(tf.getmember("package/claude")).read()
-    shutil.rmtree(folder, ignore_errors=True)
-    mods = modules(data)
+def layout(mods, data):
+    """The file layout's checks (task #50): each path's writer, the own purge, todos/."""
     found = {k: hits(mods, list(named(p).finditer(data))) for k, p in PATTERNS.items()}
     # The tool-results folder: <project folder>/<session id>/tool-results.
     tool_results = []
@@ -138,36 +172,780 @@ def read(version, work):
         if purge_at >= 0 and all(p in window for p in OWN_PURGE)
         else []
     )
+    todos_writers = sum(len(named(p).findall(data)) for p in TODOS_WRITERS)
+    missing = sorted(k for k, v in found.items() if not v)
     return {
-        "version": version,
-        "package": package,
-        "tgz": tgz,
-        "tgz_sha256": sha256,
-        "binary_bytes": len(data),
-        "modules": len(mods),
+        "ok": not missing and todos_writers == 0,
+        "missing": missing,
         "found": found,
         "todos_literal_count": data.count(b'"todos"'),
-        "todos_writers": sum(len(named(p).findall(data)) for p in TODOS_WRITERS),
-        "version_string_present": version.encode() in data,
+        "todos_writers": todos_writers,
+    }
+
+
+# --- The storage-v5 backend (task #58) -------------------------------------------------
+
+
+# Names a storage-v5 backend's code would carry: no module but the Bun-built JavaScript
+# may name one, and no copy may sit outside the module graph (in Bun's own runtime).
+TERMS = (b"statMeta", b"listEntries", b"storageV5", b"pinStorageV5", b"tengu_hover_rest", b"CLAUDE_CODE_HOVER_REST")
+ZSTD_MAGIC = b"\x28\xb5\x2f\xfd"
+# Where a module's import names another: /$bunfs/root/ on macOS and Linux, B:/~BUN/root/ on Windows.
+ROOT = rb"(?:/\$bunfs/root/|B:/~BUN/root/)"
+
+
+def expand(body):
+    """`body` and what it holds as text: decompressed when zstd, decoded when UTF-16."""
+    texts = [body]
+    if body[:4] == ZSTD_MAGIC:
+        if shutil.which("zstd") is None:
+            raise RuntimeError("zstd is needed to read a compressed module")
+        texts.append(subprocess.run(["zstd", "-d", "-c", "-q"], input=body, capture_output=True, check=True).stdout)
+    for t in list(texts):
+        if t.count(b"\x00") > len(t) // 4:
+            texts.append(t.decode("utf-16-le", "ignore").encode("utf-8"))
+    return texts
+
+
+class Source:
+    """The modules of one binary, by name: the JavaScript Bun built (`// @bun`), and the rest."""
+
+    def __init__(self, data, mods):
+        self.data = data
+        self.mods = mods
+        self.bodies = {}
+        self.others = []
+        for name, start, end in mods:
+            body = data[start:end]
+            if body.startswith(b"// @bun"):
+                self.bodies[name.rsplit("/", 1)[-1]] = body
+            else:
+                self.others.append((name.rsplit("/", 1)[-1], body))
+
+    def exporting(self, export_name):
+        """(module, local name) of the module that defines `export_name`, following the
+        one re-export import Bun writes (`import{L}from"…/chunk-X.js";export{L as E}`)."""
+        found = []
+        for chunk, body in self.bodies.items():
+            for exports in re.finditer(rb"export\{([^}]*)\}", body):
+                for item in exports.group(1).split(b","):
+                    parts = item.strip().split(b" as ")
+                    if len(parts) == 2 and parts[1] == export_name.encode():
+                        found.append((chunk, parts[0]))
+        if len(found) != 1:
+            return None
+        chunk, local = found[0]
+        for _ in range(4):
+            source = self.imported(chunk, local)
+            if source is None:
+                return chunk, local
+            chunk, local = source
+        return None
+
+    def imported(self, chunk, local):
+        """(module, its name there) when `local` is imported into `chunk`, else None."""
+        body = self.bodies.get(chunk, b"")
+        for imp in re.finditer(rb'import\{([^}]*)\}from"' + ROOT + rb'([^"]+)"', body):
+            for item in imp.group(1).split(b","):
+                parts = item.strip().split(b" as ")
+                if parts[-1] == local:
+                    return imp.group(2).decode(), parts[0]
+        return None
+
+    def aliases(self, chunk, name):
+        """Every (module, local name) by which `chunk`'s `name` is in scope."""
+        out = [(chunk, name)]
+        for other, body in self.bodies.items():
+            for imp in re.finditer(rb'import\{([^}]*)\}from"' + ROOT + re.escape(chunk.encode()) + rb'"', body):
+                for item in imp.group(1).split(b","):
+                    parts = item.strip().split(b" as ")
+                    if parts[0] == name:
+                        out.append((other, parts[-1]))
+        return out
+
+    def function_span(self, chunk, name):
+        """(start, end) of `function name(…){…}` in `chunk`, the braces matched."""
+        body = self.bodies[chunk]
+        found = list(re.finditer(rb"(?<![\w$.])function " + re.escape(name) + rb"\(", body))
+        if len(found) != 1:
+            return None
+        i = found[0].end()
+        depth = 1  # the parameter list's parentheses, then the body's braces
+        while depth and i < len(body):
+            depth += {40: 1, 41: -1}.get(body[i], 0)
+            i += 1
+        if body[i : i + 1] != b"{":
+            return None
+        depth, j = 0, i
+        while j < len(body):
+            if body[j] == 123:
+                depth += 1
+            elif body[j] == 125:
+                depth -= 1
+                if depth == 0:
+                    return found[0].start(), j + 1
+            j += 1
+        return None
+
+
+def uses(body, name):
+    """Offsets where the identifier `name` occurs in `body`, outside import and export lists."""
+    lists = [m.span() for m in re.finditer(rb"(?:import|export)\{[^}]*\}", body)]
+    return [
+        m.start()
+        for m in re.finditer(rb"(?<![\w$.])" + re.escape(name) + rb"(?![\w$])", body)
+        if not any(a <= m.start() < b for a, b in lists)
+    ]
+
+
+def prose(body, start, end):
+    """Whether body[start:end] is a word in a message, such as "(tengu_hover_rest is off":
+    a space or "(" before it and a space or ").,;" after. In code these names are only
+    ever quoted ("tengu_hover_rest"), a member (.CLAUDE_CODE_HOVER_REST, .statMeta) or a
+    key (CLAUDE_CODE_HOVER_REST:), never a bare word."""
+    return body[start - 1 : start] in (b" ", b"(") and body[end : end + 1] in (b" ", b")", b".", b",", b";")
+
+
+def text(body, span):
+    return body[span[0] : span[1]][:600].decode("utf-8", "replace")
+
+
+def storage_v5(src):
+    """V1-V5: Claude Code builds no storage-v5 backend, whatever its runtime config."""
+    v = {}
+
+    def check(key, ok, chunk=None, quoted=None, why=None):
+        v[key] = {"ok": bool(ok), "chunk": chunk, "text": quoted, "why": None if ok else why}
+
+    factory = src.exporting("tryCreateV5Backend")
+    pin = src.exporting("pinStorageV5FromEnv")
+    adopt = src.exporting("adoptStorageV5EnvPin")
+    record = src.exporting("recordHoverRestDecision")
+    if None in (factory, pin, adopt, record) or len({factory[0], pin[0], adopt[0], record[0]}) != 1:
+        for key in ("V1", "V2", "V3", "V4", "V5"):
+            check(key, False, why="the storage-v5 module's four exports were not found in one module")
+        return v
+    home = factory[0]
+    body = src.bodies[home]
+    F, P, A, R = factory[1], pin[1], adopt[1], record[1]
+
+    # V1: tryCreateV5Backend builds nothing, on every path.
+    span = src.function_span(home, F)
+    stub = rb"function " + re.escape(F) + rb"\(\)\{if\(!" + NAME + rb"\(\)\)return;return\}"
+    ok = span is not None and re.fullmatch(stub, body[span[0] : span[1]]) is not None
+    reassigned = [o for o in uses(body, F) if body[o + len(F) : o + len(F) + 1] == b"="]
+    check("V1", ok and not reassigned, home, text(body, span) if span else None,
+          "tryCreateV5Backend is not the stub `function F(){if(!N())return;return}`")
+
+    # V2: pinStorageV5FromEnv's backend is only that stub, called by no one with another
+    # factory; adoptStorageV5EnvPin hands on only the pin's own backend.
+    span = src.function_span(home, P)
+    shape = (
+        rb"function " + re.escape(P) + rb"\(([a-z])=" + re.escape(F) + rb"\)\{let ([a-z])=" + NAME
+        + rb"\.CLAUDE_CODE_HOVER_REST;if\(\2===void 0\)return;if\(" + re.escape(R)
+        + rb'\(\2\)!=="pinned"\)return;return\{backend:' + NAME + rb"\(\)\?\1\(\):void 0,configHome:"
+        + NAME + rb"\(\)\}\}"
+    )
+    pin_ok = span is not None and re.fullmatch(shape, body[span[0] : span[1]]) is not None
+    calls_ok = True
+    for chunk, alias in src.aliases(home, P):
+        b = src.bodies[chunk]
+        for o in uses(b, alias):
+            if span and chunk == home and span[0] <= o < span[1]:
+                continue
+            if b[o + len(alias) : o + len(alias) + 2] != b"()":
+                calls_ok = False
+    for chunk, b in src.bodies.items():
+        for m in re.finditer(rb"\.pinStorageV5FromEnv(?![\w$])", b):
+            if b[m.end() : m.end() + 2] != b"()":
+                calls_ok = False
+    a_span = src.function_span(home, A)
+    adopt_ok = False
+    if a_span is not None:
+        a_body = body[a_span[0] : a_span[1]]
+        head = re.match(
+            rb"function " + re.escape(A) + rb"\(([a-z])\)\{let ([a-z])=" + NAME
+            + rb"\(\)\?\1\.backend:void 0;if\(\2===void 0\)return;", a_body
+        )
+        if head:
+            local = head.group(2)
+            returns = re.findall(rb"(?<![\w$])return(?![\w$])([^;}]*)", a_body)
+            builds = re.search(rb"[{,]backend:", a_body)
+            adopt_ok = all(r.strip() in (b"", local) for r in returns) and builds is None
+    check("V2", pin_ok and calls_ok and adopt_ok, home,
+          (text(body, span) if span else "") + " … " + (text(body, a_span) if a_span else ""),
+          "the env pin's backend is not only the stub's, or it is called with an argument, "
+          "or adoptStorageV5EnvPin hands on more than the pin's backend")
+
+    # V3: the start-up chooser reads the remote flag and the env var only to record the
+    # decision; what it returns is the stub's result or a pin's backend. Every other read of
+    # either is one of the known, inert kinds.
+    choosers = []
+    r_aliases, f_aliases, a_aliases = (dict(src.aliases(home, n)) for n in (R, F, A))
+    for chunk, b in src.bodies.items():
+        r_alias = r_aliases.get(chunk)
+        f_alias = f_aliases.get(chunk)
+        a_alias = a_aliases.get(chunk)
+        if None in (r_alias, f_alias, a_alias):
+            continue
+        shape = (
+            rb"function (" + NAME + rb")\(([a-z])\)\{if\(" + re.escape(r_alias) + rb"\(" + NAME
+            + rb'\.CLAUDE_CODE_HOVER_REST\?\?' + NAME + rb'\("tengu_hover_rest",!1\)\),\2===void 0\)'
+            + rb"return " + NAME + rb"\(\)\?" + re.escape(f_alias) + rb"\(\):void 0;return "
+            + re.escape(a_alias) + rb"\(\2\)\}"
+        )
+        choosers += [(chunk, m) for m in re.finditer(shape, b)]
+    r_span = src.function_span(home, R)
+    p_span = src.function_span(home, P)
+    stray = []
+    for chunk, b in src.bodies.items():
+        for m in re.finditer(rb"tengu_hover_rest", b):
+            o = m.start()
+            if prose(b, o, m.end()):
+                continue  # a word in a message, such as "tengu_hover_rest is off"
+            if any(c == chunk and ch.start() <= o < ch.end() for c, ch in choosers):
+                continue
+            if chunk == home and r_span and r_span[0] <= o < r_span[1]:
+                continue  # the recorder's own log lines
+            window = b[max(0, o - 40) : o + 60]
+            if re.search(NAME + rb'\("tengu_hover_rest",!1\)&&\{CLAUDE_CODE_HOVER_REST:"1"\}', window):
+                continue  # a child it starts gets the env var, so pins the same stub
+            stray.append((chunk, b[max(0, o - 80) : o + 80].decode("utf-8", "replace")))
+        for m in re.finditer(rb"CLAUDE_CODE_HOVER_REST", b):
+            o = m.start()
+            if prose(b, o, m.end()):
+                continue
+            if any(c == chunk and ch.start() <= o < ch.end() for c, ch in choosers):
+                continue
+            if chunk == home and p_span and p_span[0] <= o < p_span[1]:
+                continue
+            window = b[max(0, o - 60) : o + 140]
+            if (
+                re.search(NAME + rb'\("tengu_hover_rest",!1\)&&\{CLAUDE_CODE_HOVER_REST:"1"\}', window)
+                or b[o - 1 : o] in (b",", b"{") and re.match(rb"CLAUDE_CODE_HOVER_REST:\(\)=>" + NAME + rb"[,}]", b[o : o + 40])
+                or b[o - 2 : o] in (b',"', b'["') and b[o + 22 : o + 24] in (b'",', b'"]')
+                or re.match(
+                    rb'CLAUDE_CODE_HOVER_REST\?\(await import\("' + ROOT + rb'[\w.-]+"\)\)\.pinStorageV5FromEnv\(\):void 0',
+                    b[o : o + 140],
+                )
+            ):
+                continue  # an env registry or list entry, or the CLI's own env pin
+            stray.append((chunk, b[max(0, o - 80) : o + 80].decode("utf-8", "replace")))
+    ok = len(choosers) == 1 and not stray
+    check("V3", ok, choosers[0][0] if choosers else None,
+          choosers[0][1].group(0).decode("utf-8", "replace") if choosers else None,
+          "the chooser was not found exactly once, or the flag or env var is read elsewhere: %r"
+          % stray[:3])
+
+    # V4: no storage-v5 store is defined anywhere: statMeta, which every backend user calls,
+    # is only ever called or named in a log line, and listEntries is defined only by the
+    # node-fs wrapper over paths (or named by the cache that wraps an existing backend).
+    other = []
+    for chunk, b in src.bodies.items():
+        for m in re.finditer(rb"(?<![\w$])statMeta(?![\w$])", b):
+            pre, post = b[m.start() - 1 : m.start()], b[m.end() : m.end() + 1]
+            if (pre == b"." and post == b"(") or prose(b, m.start(), m.end()):
+                continue
+            other.append((chunk, "statMeta", b[m.start() - 60 : m.end() + 60].decode("utf-8", "replace")))
+        for m in re.finditer(rb"(?<![\w$])listEntries(?![\w$])", b):
+            pre, post = b[m.start() - 1 : m.start()], b[m.end() : m.end() + 1]
+            if pre == b"." and post == b"(":
+                continue
+            if re.match(
+                rb"listEntries\(([a-z])\)\{return\(await " + NAME + rb"\(\1,\{withFileTypes:!0\}\)\)\.map\(",
+                b[m.start() : m.start() + 120],
+            ) and b[m.start() - 6 : m.start()] == b"async ":
+                continue  # the node-fs wrapper: readdir over a path
+            if b[m.start() - 6 : m.start()] == b"async " and re.match(
+                rb'listEntries\(([a-z]),\{startup:[a-z]\}\)\{let [a-z]=\1==="skills"\?"sync_session_refs_skills"',
+                b[m.start() : m.start() + 120],
+            ):
+                continue  # the skills and plugins sync manifest, read from the server
+            if pre == b'"' and post == b'"' and re.search(
+                rb"new Proxy\(" + NAME + rb"\.backend,\{get\(", b[max(0, m.start() - 200) : m.start()]
+            ):
+                continue  # a cache wrapped around a backend that already exists
+            other.append((chunk, "listEntries", b[m.start() - 60 : m.end() + 60].decode("utf-8", "replace")))
+    # Every other module (scripts, preludes, compressed libraries, text, native addons),
+    # expanded, names none of these; and Bun's runtime, outside the graph, names none.
+    try:
+        for name, raw in src.others:
+            for t in expand(raw):
+                other += [(name, term.decode(), "a module Bun did not build names it") for term in TERMS if term in t]
+    except (RuntimeError, subprocess.CalledProcessError) as e:
+        other.append(("?", "?", "a module could not be read: %s" % e))
+    start, end = blob(src.data)
+    for term in TERMS:
+        for m in re.finditer(re.escape(term), src.data):
+            if not start <= m.start() < end:
+                other.append(("runtime", term.decode(), "named outside the module graph"))
+                break
+    calls = sum(len(re.findall(rb"\.statMeta\(", b)) for b in src.bodies.values())
+    check("V4", not other and calls > 0, None, "statMeta calls: %d" % calls,
+          "a statMeta or listEntries definition, a module or the runtime naming one, or none "
+          "called at all: %r" % other[:3])
+
+    # V5 (supporting): its own words for what it does instead.
+    check("V5", b"today's direct file access" in body, home, None, "the log line is missing")
+    v["V5"]["supporting"] = True
+    return v
+
+
+MIRROR_RULE = b"downloadsMirrorUrl setting must be https://claude.fedstart.com/claude-downloads"
+
+
+def updater(src):
+    """V6: the native updater installs only what the public manifests' SHA-256 names. It
+    downloads from the public base and refuses a binary whose SHA-256 isn't the manifest's;
+    when it installs the macOS app bundle, it refuses an archive whose SHA-256 isn't; and
+    the one other base it may take, an organization's downloadsMirrorUrl (2.1.331 on), must
+    be FedStart's."""
+    for chunk, b in src.bodies.items():
+        if b'="https://downloads.claude.ai/claude-code-releases"' not in b:
+            continue
+        if b"Checksum mismatch: expected ${" not in b or b"/manifest.zst.json" not in b:
+            continue
+        bundles = b"claude.app.tar.zst" in b
+        why = []
+        if bundles and b'("archive_checksum")' not in b:
+            why.append("it installs the app bundle without checking its archive")
+        settings = [c for c, other in src.bodies.items() if b"downloadsMirrorUrl" in other]
+        mirror = [c for c, other in src.bodies.items() if MIRROR_RULE in other]
+        if settings and not mirror:
+            why.append("it takes a downloadsMirrorUrl without the FedStart rule")
+        return {"ok": not why, "chunk": chunk, "installs_bundle": bundles,
+                "mirror": ("fedstart" if mirror else "none"), "mirror_chunk": mirror[0] if mirror else None,
+                "why": "; ".join(why) or None}
+    return {"ok": False, "chunk": None, "why": "the updater's base, manifests or checksum checks were not found"}
+
+
+def analyse(data):
+    """Every check on one binary."""
+    out = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    try:
+        mods = modules(data)
+        start, end = blob(data)
+    except ValueError as e:
+        out.update({"ok": False, "why": ["no Bun module graph: %s" % e]})
+        return out
+    out["graph_sha256"] = hashlib.sha256(data[start:end]).hexdigest()
+    out["modules"] = len(mods)
+    src = Source(data, mods)
+    out["layout"] = layout(mods, data)
+    out["v"] = storage_v5(src)
+    out["v"]["V6"] = updater(src)
+    why = []
+    if not out["layout"]["ok"]:
+        why.append("file layout: missing %s, todos_writers %d" % (out["layout"]["missing"], out["layout"]["todos_writers"]))
+    for key in ("V1", "V2", "V3", "V4", "V6"):
+        if not out["v"][key]["ok"]:
+            why.append("%s: %s" % (key, out["v"][key]["why"]))
+    out["ok"] = not why
+    out["why"] = why
+    return out
+
+
+# --- Fetching ---------------------------------------------------------------------------
+
+
+def get(url, dest=None):
+    """A plain GET of a public file: the default client, nothing else sent."""
+    with urllib.request.urlopen(url, timeout=300) as reply:
+        if dest is None:
+            return reply.read()
+        with open(dest, "wb") as f:
+            shutil.copyfileobj(reply, f, 1 << 22)
+    return None
+
+
+def sha256_of(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 22), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def npm_pack(package, folder):
+    subprocess.run(["npm", "pack", "--silent", package], cwd=folder, check=True, capture_output=True)
+    tgz = [f for f in os.listdir(folder) if f.endswith(".tgz")]
+    if len(tgz) != 1:
+        raise RuntimeError("npm pack left %r" % tgz)
+    return os.path.join(folder, tgz[0])
+
+
+def unzstd(path, dest):
+    if shutil.which("zstd") is None:
+        raise RuntimeError("zstd is needed to read a native download")
+    subprocess.run(["zstd", "-d", "-q", "-f", path, "-o", dest], check=True, capture_output=True)
+
+
+def wrapper(version, folder):
+    """V0: the npm wrapper downloads nothing, and runs or links the platform package's binary."""
+    tgz = npm_pack("@anthropic-ai/claude-code@%s" % version, folder)
+    out = {"tgz_sha256": sha256_of(tgz)}
+    with tarfile.open(tgz) as tf:
+        files = {m.name: tf.extractfile(m).read() for m in tf.getmembers() if m.isfile()}
+    os.remove(tgz)
+    scripts = {k: v for k, v in files.items() if k.endswith((".cjs", ".js", ".mjs"))}
+    manifest = json.loads(files.get("package/package.json", b"{}"))
+    install = manifest.get("scripts", {}).get("postinstall", "")
+    why = []
+    if any(re.search(rb"https?://", b) for b in scripts.values()):
+        why.append("a script names a URL")
+    resolve = rb"require\.resolve\([\w.]+ \+ '/package\.json'\)"  # the platform package, by name
+    if not all(re.search(resolve, scripts.get(k, b"")) for k in ("package/install.cjs", "package/cli-wrapper.cjs")):
+        why.append("install.cjs or cli-wrapper.cjs does not resolve the platform package")
+    if install not in ("node install.cjs", ""):
+        why.append("postinstall is %r" % install)
+    deps = manifest.get("optionalDependencies", {})
+    if sorted(deps) != sorted("@anthropic-ai/claude-code-%s" % p for p in PLATFORMS) or set(deps.values()) != {version}:
+        why.append("its platform packages are not the 8 at this version: %r" % deps)
+    out.update({"ok": not why, "why": why, "files": sorted(files)})
+    return out
+
+
+def native(version, platform, npm_sha, manifests, folder):
+    """The native installer's plain binary for the pair."""
+    entry = manifests["plain"].get("platforms", {}).get(platform)
+    if entry is None:
+        return {"ok": True, "kind": "not_published"}
+    if entry.get("checksum") == npm_sha:
+        return {"ok": True, "kind": "same_file", "checksum": npm_sha}
+    zentry = manifests["zst"].get("platforms", {}).get(platform, {})
+    if not re.fullmatch(r"[0-9a-f]{64}", str(zentry.get("checksum", ""))):
+        return {"ok": False, "kind": "differs", "checksum": entry.get("checksum"),
+                "why": ["the native binary is not the npm one, and manifest.zst.json names no claude.zst to read"]}
+    name = entry.get("binary", "claude")
+    archive = os.path.join(folder, name + ".zst")
+    get("%s/%s/%s/%s.zst" % (BASE, version, platform, name), archive)
+    out = {"kind": "read", "checksum": entry.get("checksum"), "zst_sha256": sha256_of(archive)}
+    if out["zst_sha256"] != zentry.get("checksum"):
+        os.remove(archive)
+        out.update({"ok": False, "why": ["its claude.zst is not manifest.zst.json's"]})
+        return out
+    binary = os.path.join(folder, name)
+    unzstd(archive, binary)
+    os.remove(archive)
+    with open(binary, "rb") as f:
+        data = f.read()
+    os.remove(binary)
+    read = analyse(data)
+    out["read"] = read
+    why = list(read["why"])
+    if read["sha256"] != entry.get("checksum"):
+        why.append("the native binary is not manifest.json's")
+    out.update({"ok": not why, "why": why})
+    return out
+
+
+def app_bundle(version, platform, manifests, folder):
+    """The macOS app bundle the updater may install in place of the plain binary."""
+    zentry = manifests["zst"].get("platforms", {}).get(platform, {})
+    bundle = zentry.get("bundle")
+    if bundle is None:
+        return {"ok": True, "kind": "not_published"}
+    archive = os.path.join(folder, "claude.app.tar.zst")
+    get("%s/%s/%s/claude.app.tar.zst" % (BASE, version, platform), archive)
+    out = {"kind": "read", "archive_sha256": sha256_of(archive), "binaries": []}
+    if out["archive_sha256"] != bundle.get("checksum"):
+        os.remove(archive)
+        out.update({"ok": False, "why": ["its archive is not manifest.zst.json's bundle"]})
+        return out
+    tar = os.path.join(folder, "claude.app.tar")
+    unzstd(archive, tar)
+    os.remove(archive)
+    why = []
+    with tarfile.open(tar) as tf:
+        for m in tf.getmembers():
+            if not (m.name == "claude.app" or m.name.startswith("claude.app/")) or ".." in m.name.split("/"):
+                why.append("an entry outside claude.app: %r" % m.name)
+            if not (m.isfile() or m.isdir()):
+                why.append("an entry that is neither a file nor a folder: %r" % m.name)
+            if m.isfile():
+                head = tf.extractfile(m).read(4)
+                if head in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xfe\xed\xfa\xcf"):
+                    read = analyse(tf.extractfile(m).read())
+                    read["name"] = m.name
+                    out["binaries"].append(read)
+                    why += ["%s: %s" % (m.name, w) for w in read["why"]]
+    os.remove(tar)
+    if len(out["binaries"]) != 1:
+        why.append("%d executables in the bundle, not 1" % len(out["binaries"]))
+    out.update({"ok": not why, "why": why})
+    return out
+
+
+def pair(version, platform, work, wrappers):
+    """Every published build of one (version, platform): its row."""
+    folder = os.path.join(work, "%s-%s" % (version, platform))
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    try:
+        if version not in wrappers:
+            wrappers[version] = wrapper(version, folder)
+        package = "@anthropic-ai/claude-code-%s@%s" % (platform, version)
+        tgz = npm_pack(package, folder)
+        row = {"version": version, "platform": platform, "package": package,
+               "tgz_sha256": sha256_of(tgz), "wrapper": wrappers[version]}
+        with tarfile.open(tgz) as tf:
+            names = [m.name for m in tf.getmembers()]
+            member = next((n for n in ("package/claude", "package/claude.exe") if n in names), None)
+            data = tf.extractfile(member).read() if member else b""
+        os.remove(tgz)
+        row["npm"] = analyse(data) if data else {"ok": False, "why": ["no binary in %r" % names]}
+        npm_sha = row["npm"].get("sha256")
+        del data
+        manifests = {
+            "plain": json.loads(get("%s/%s/manifest.json" % (BASE, version))),
+            "zst": json.loads(get("%s/%s/manifest.zst.json" % (BASE, version))),
+        }
+        row["native"] = native(version, platform, npm_sha, manifests, folder)
+        row["app_bundle"] = (
+            app_bundle(version, platform, manifests, folder)
+            if platform.startswith("darwin")
+            else {"ok": True, "kind": "not_published"}
+        )
+        return verdict(row)
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def verdict(row):
+    """"absent" only when every build of the pair holds every check; else "unverified"."""
+    why = []
+    for key in ("wrapper", "npm", "native", "app_bundle"):
+        part = row.get(key) or {}
+        if part.get("ok") is not True:
+            why += ["%s: %s" % (key, w) for w in (part.get("why") or ["not read"])]
+    row["verdict"] = "unverified" if why else "absent"
+    row["why"] = why
+    return row
+
+
+# --- Self-test --------------------------------------------------------------------------
+
+V5_MODULE = (
+    b'import{t}from"/$bunfs/root/chunk-log.js";function dea(e=nFs){let o=s.CLAUDE_CODE_HOVER_REST;'
+    b'if(o===void 0)return;if(tFs(o)!=="pinned")return;return{backend:ne()?e():void 0,configHome:Ua()}}'
+    b"function cea(e){let o=ne()?e.backend:void 0;if(o===void 0)return;if(!PLe(e.configHome)){let r=Ua();"
+    b"t(`not handing it on, so this process keeps today's direct file access`,{level:\"warn\"});return}return o}"
+    b'function tFs(e){if(typeof e!=="boolean")t(`tengu_hover_rest served a ${typeof e}`);let o=Vid(e);return o}'
+    b"function nFs(){if(!ne())return;return}export{dea,cea,tFs,nFs};"
+)
+REEXPORT = (
+    b'import{dea,cea,tFs,nFs}from"/$bunfs/root/chunk-v5.js";'
+    b"export{cea as adoptStorageV5EnvPin,dea as pinStorageV5FromEnv,tFs as recordHoverRestDecision,"
+    b"nFs as tryCreateV5Backend};"
+)
+CHOOSER = (
+    b'import{cea,tFs,nFs}from"/$bunfs/root/chunk-v5.js";function qX(e){if(tFs(s.CLAUDE_CODE_HOVER_REST??'
+    b'w("tengu_hover_rest",!1)),e===void 0)return ne()?nFs():void 0;return cea(e)}export{qX};'
+)
+USERS = (
+    b"async function h(e,r){let n=await e.statMeta(r);if(!n.ok)t(`backend statMeta failed`)}"
+    b"class Fs{async listEntries(e){return(await d(e,{withFileTypes:!0})).map((r)=>r.name)}}"
+    b'function O2r(e){return new Proxy(e.backend,{get(r,i,o){if(i!=="listEntries")return r[i];return(a,c)=>r.listEntries(a,c)}})}'
+    b'function ke(e){return{...ne()&&w("tengu_hover_rest",!1)&&{CLAUDE_CODE_HOVER_REST:"1"}}}'
+    b'var envs={CLAUDE_CODE_HOVER_REST:()=>ls,OTHER:()=>x};var names=["A","CLAUDE_CODE_HOVER_REST","B"];'
+    b'class _n{async listEntries(e,{startup:n}){let r=e==="skills"?"sync_session_refs_skills":"p";return r}}'
+    b'throw Error("no store was handed in, or tengu_hover_rest is off. Or CLAUDE_CODE_HOVER_REST is unset");'
+    b't(`an earlier caller started without the storage backend (tengu_hover_rest); this one`);'
+)
+CLI = b'let s=process.env.CLAUDE_CODE_HOVER_REST?(await import("/$bunfs/root/chunk-re.js")).pinStorageV5FromEnv():void 0;'
+UPDATER = (
+    b'var f="https://downloads.claude.ai/claude-code-releases";let m=`${r}/${e}/manifest.zst.json`;'
+    b'let b=`${r}/${e}/${R}/claude.app.tar.zst`;throw new T(`Checksum mismatch: expected ${n}, got ${oe}`);'
+    b'throw new ee("archive_checksum");'
+)
+MIRROR = b'throw Error("Your organization\'s ' + MIRROR_RULE + b'. Ask your admin.")'
+LAYOUT = (
+    b'function $D(e,n){Z2n(e,n);let o=rt();return FD(o,"file-history",n||B(),e)}'
+    b'function x0(e){return ce(rt(),"tasks",ej(e))}'
+    b"function ck(){if(s.CLAUDE_CODE_TASK_LIST_ID)return s.CLAUDE_CODE_TASK_LIST_ID;return MKt(B())}function z(){}"
+    b'defaultLogPath(e=this.deps.sessionId()){return J(this.deps.configHomeDir(),"debug",`${e}.txt`)}'
+    b'function Q6t(){return s(zie(),B(),"subagents")}'
+    b'async function tyo(a=B()){let e=g(rt(),"session-env",a);return e}'
+    b'var dne="tool-results";function H0s(e,r,a){let o=r;return f(o,e,dne)}'
+    b"reason:`tasks for session ${a}`reason:`debug log for session ${a}`reason:`file edit history for session ${a}`"
+)
+
+
+def fake_binary(chunks, others=None, prefix="/$bunfs/root/"):
+    """A Bun single-file binary's tail, laid out as modules() reads one: `chunks` as the
+    JavaScript Bun built, `others` as other modules."""
+    chunks = {k: b"// @bun\n" + v for k, v in chunks.items()}
+    chunks.update(others or {})
+    names = sorted(chunks)
+    body = b""
+    spans = []
+    for name in names:
+        spans.append((len(body), len(chunks[name])))
+        body += chunks[name] + b"\0"
+    name_spans = []
+    for name in names:
+        full = (prefix + name).encode()
+        name_spans.append((len(body), len(full)))
+        body += full + b"\0"
+    table_at = len(body)
+    for (n_at, n_len), (b_at, b_len) in zip(name_spans, spans):
+        body += struct.pack("<IIIIIIII", n_at, n_len, b_at, b_len, 0, 0, 0, 0)
+    table_len = len(body) - table_at
+    offsets = struct.pack("<QII", len(body), table_at, table_len) + b"\0" * 16
+    return b"\x7fELF-not-run" + b"\0" * 64 + body + offsets + b"\n---- Bun! ----\n"
+
+
+def self_test():
+    good = {
+        "chunk-v5.js": V5_MODULE, "chunk-re.js": REEXPORT, "chunk-ch.js": CHOOSER,
+        "chunk-users.js": USERS, "cli": CLI, "chunk-up.js": UPDATER, "chunk-mi.js": MIRROR,
+        "chunk-layout.js": LAYOUT,
+    }
+    result = analyse(fake_binary(good))
+    assert result["ok"], result["why"]
+    # Each check, its pattern missing or changed: never absent.
+    breaks = {
+        "V1 a factory that builds": ("chunk-v5.js", b"function nFs(){if(!ne())return;return}", b"function nFs(){return new Store()}"),
+        "V1 missing": ("chunk-v5.js", b"function nFs(){if(!ne())return;return}", b""),
+        "V2 another default": ("chunk-v5.js", b"function dea(e=nFs)", b"function dea(e=mk)"),
+        "V2 called with a factory": ("cli", b".pinStorageV5FromEnv()", b".pinStorageV5FromEnv(mk)"),
+        "V2 adopt builds": ("chunk-v5.js", b"return}return o}", b"return}return mk()}"),
+        "V2 adopt makes one": ("chunk-v5.js", b"return}return o}", b"return}return{backend:mk()}}"),
+        "V3 chooser returns another": ("chunk-ch.js", b"return cea(e)}", b"return mk(e)}"),
+        "V3 flag read elsewhere": ("chunk-users.js", b"var envs=", b'if(w("tengu_hover_rest",!1))useStore();var envs='),
+        "V3 env read elsewhere": ("chunk-users.js", b"var envs=", b"if(process.env.CLAUDE_CODE_HOVER_REST)useStore();var envs="),
+        "V4 statMeta defined": ("chunk-users.js", b"class Fs{", b"class St{async statMeta(k){return k}}class Fs{"),
+        "V4 statMeta property": ("chunk-users.js", b"class Fs{", b"var st={statMeta:(k)=>k};class Fs{"),
+        "V4 listEntries defined": ("chunk-users.js", b"class Fs{", b"class Kv{listEntries(k){return[k]}}class Fs{"),
+        "V4 nothing calls statMeta": ("chunk-users.js", b"e.statMeta(r)", b"e.other(r)"),
+        "V6 no checksum check": ("chunk-up.js", b"Checksum mismatch: expected ${", b"Downloaded ${"),
+        "V6 an open mirror": ("chunk-mi.js", MIRROR_RULE, b"downloadsMirrorUrl setting is taken as given"),
+        "V6 a bundle unchecked": ("chunk-up.js", b'throw new ee("archive_checksum");', b""),
+        "layout path missing": ("chunk-layout.js", b'"session-env"', b'"elsewhere"'),
+        "todos written": ("chunk-layout.js", b"function Q6t", b'function T(){return J(R(),"todos",x)}function Q6t'),
+    }
+    for label, (chunk, old, new) in breaks.items():
+        assert old in good[chunk], label
+        broken = dict(good)
+        broken[chunk] = good[chunk].replace(old, new)
+        assert not analyse(fake_binary(broken))["ok"], "%s was taken as absent" % label
+    assert not analyse(b"no graph here")["ok"]
+    for label, others in {
+        "a script names it": {"runner.mjs": b"export const s={async statMeta(k){return k}}"},
+        "UTF-16 text names it": {"prelude.txt": "x.statMeta=()=>1".encode("utf-16-le")},
+    }.items():
+        assert not analyse(fake_binary(good, others))["ok"], "%s was taken as absent" % label
+    assert analyse(fake_binary(good, {"notes.md": b"# nothing here"}))["ok"]
+    # An updater from before the mirror setting, or before app bundles, is fine.
+    older = dict(good, **{"chunk-mi.js": b"var unrelated=1;",
+                          "chunk-up.js": good["chunk-up.js"].replace(b'claude.app.tar.zst', b'claude.zst').replace(b'throw new ee("archive_checksum");', b"")})
+    assert analyse(fake_binary(older))["ok"], analyse(fake_binary(older))["why"]
+    # Windows names its modules B:/~BUN/root/.
+    windows = {k: v.replace(b"/$bunfs/root/", b"B:/~BUN/root/") for k, v in good.items()}
+    assert analyse(fake_binary(windows, prefix="B:/~BUN/root/"))["ok"]
+    runtime = b"statMeta" + fake_binary(good)
+    assert not analyse(runtime)["ok"], "the runtime naming it was taken as absent"
+    # A build not read, or not matching, leaves the pair unverified.
+    row = {"wrapper": {"ok": True}, "npm": result, "native": {"ok": True}, "app_bundle": {"ok": True}}
+    assert verdict(dict(row))["verdict"] == "absent"
+    for key in ("wrapper", "npm", "native", "app_bundle"):
+        missing = dict(row)
+        del missing[key]
+        assert verdict(missing)["verdict"] == "unverified", key
+        failed = dict(row)
+        failed[key] = {"ok": False, "why": ["x"]}
+        assert verdict(failed)["verdict"] == "unverified", key
+    # The plain native binary is the npm one only by the manifest's SHA-256.
+    manifests = {"plain": {"platforms": {"linux-x64": {"checksum": "a" * 64}}}, "zst": {"platforms": {}}}
+    assert native("0", "linux-x64", "a" * 64, manifests, ".")["kind"] == "same_file"
+    assert native("0", "darwin-x64", "b" * 64, manifests, ".")["kind"] == "not_published"
+    differs = native("0", "linux-x64", "b" * 64, manifests, ".")
+    assert differs["ok"] is False and differs["kind"] == "differs", differs
+    print("self-test: ok, %d broken builds all unverified" % len(breaks))
+
+
+def chunks(read):
+    """The chunk each check found its code in, for one binary."""
+    out = {k: v.get("chunk") for k, v in sorted((read.get("v") or {}).items())}
+    found = (read.get("layout") or {}).get("found") or {}
+    out.update({"layout." + k: (v[0]["chunk"] if v else None) for k, v in sorted(found.items())})
+    return out
+
+
+def binary(read):
+    return {"ok": read.get("ok"), "sha256": read.get("sha256"), "graph_sha256": read.get("graph_sha256"),
+            "modules": read.get("modules"), "chunks": chunks(read)}
+
+
+def summary(document):
+    """The checked-in evidence: hashes and chunks, no quoted code."""
+    pairs = []
+    for row in document["pairs"]:
+        out = {"version": row["version"], "platform": row["platform"], "verdict": row["verdict"],
+               "why": row.get("why", []), "package_tgz_sha256": row.get("tgz_sha256")}
+        if "npm" in row:
+            out["npm"] = binary(row["npm"])
+        native = row.get("native") or {}
+        out["native"] = {k: native.get(k) for k in ("kind", "checksum", "zst_sha256") if native.get(k)}
+        if "read" in native:
+            out["native"]["binary"] = binary(native["read"])
+        bundle = row.get("app_bundle") or {}
+        out["app_bundle"] = {k: bundle.get(k) for k in ("kind", "archive_sha256") if bundle.get(k)}
+        if bundle.get("binaries"):
+            out["app_bundle"]["binaries"] = [dict(binary(b), name=b.get("name")) for b in bundle["binaries"]]
+        pairs.append(out)
+    return {
+        "about": "rlxd/tests/probes/erase_evidence.py --summary: per (Claude Code version, platform), "
+        "whether every published build was read and builds no storage-v5 backend (task #58). "
+        "crates/rlxd/src/runner/erase_layouts.rs's NO_BACKEND holds the absent pairs.",
+        "wrappers": {v: {"ok": w.get("ok"), "tgz_sha256": w.get("tgz_sha256")} for v, w in sorted(document["wrappers"].items())},
+        "pairs": pairs,
     }
 
 
 def main():
-    work, out, versions = sys.argv[1], sys.argv[2], sys.argv[3:]
-    rows = json.load(open(out)) if os.path.exists(out) else []
-    done = {r["version"] for r in rows}
+    if sys.argv[1:] == ["--self-test"]:
+        self_test()
+        return
+    if sys.argv[1:2] == ["--summary"] and len(sys.argv) == 4:
+        with open(sys.argv[2]) as f:
+            document = json.load(f)
+        with open(sys.argv[3], "w") as f:
+            json.dump(summary(document), f, indent=1, sort_keys=True)
+            f.write("\n")
+        return
+    args = sys.argv[1:]
+    if len(args) < 3:
+        raise SystemExit(__doc__)
+    work, out, rest = args[0], args[1], args[2:]
+    platforms, versions = [], []
+    while rest:
+        item = rest.pop(0)
+        if item == "--platform":
+            platform = rest.pop(0)
+            if platform not in PLATFORMS:
+                raise SystemExit("unknown platform %r: one of %s" % (platform, ", ".join(PLATFORMS)))
+            platforms.append(platform)
+        else:
+            versions.append(item)
+    platforms = platforms or ["linux-x64"]
+    document = json.load(open(out)) if os.path.exists(out) else {"wrappers": {}, "pairs": []}
+    done = {(r["version"], r["platform"]) for r in document["pairs"]}
     for version in versions:
-        if version in done:
-            continue
-        try:
-            rows.append(read(version, work))
-        except Exception as e:  # one version failing names itself, the rest go on
-            rows.append({"version": version, "error": repr(e)})
-        with open(out, "w") as f:
-            json.dump(rows, f, indent=1)
-        row = rows[-1]
-        summary = "error" if "error" in row else {k: len(v) for k, v in row["found"].items()}
-        print(version, summary, "todos_writers:", row.get("todos_writers"), flush=True)
+        for platform in platforms:
+            if (version, platform) in done:
+                continue
+            try:
+                row = pair(version, platform, work, document["wrappers"])
+            except Exception as e:  # one pair failing names itself, the rest go on
+                row = {"version": version, "platform": platform, "verdict": "unverified", "why": [repr(e)]}
+            row.pop("wrapper", None)
+            document["pairs"].append(row)
+            document["pairs"].sort(key=lambda r: (tuple(int(n) for n in r["version"].split(".")), r["platform"]))
+            with open(out, "w") as f:
+                json.dump(document, f, indent=1, sort_keys=True)
+                f.write("\n")
+            print(version, platform, row["verdict"], row["why"][:3], flush=True)
 
 
 if __name__ == "__main__":

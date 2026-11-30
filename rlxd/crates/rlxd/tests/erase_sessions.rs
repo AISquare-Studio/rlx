@@ -6,6 +6,10 @@
 //!
 //! fake-claude claims a version by its name (`persist@2_1_332` claims 2.1.332, which has
 //! a row; plain `persist` claims 2.1.314, which has none).
+//!
+//! Claude Code's storage-v5 backend (task #58): 2.1.332 is read on every platform and
+//! builds none, so a space whose runs were all on it is a complete erase; 2.1.318 is read
+//! for darwin alone.
 
 mod common;
 
@@ -17,6 +21,11 @@ use serde_json::{Value, json};
 
 /// An evidenced version, as fake-claude's name claims it.
 const EVIDENCED: &str = "persist@2_1_332";
+
+/// The storage-v5 keys a reply names while it may not be complete.
+fn storage() -> Value {
+    json!(["transcript", "fileHistory", "task", "log", "userConfigDir"])
+}
 
 fn call(home: &TestHome, method: &str, params: &Value) -> Value {
     let run = home.rlxd(&["call", method, &params.to_string()]);
@@ -240,6 +249,11 @@ fn a_version_without_a_row_erases_only_the_transcript_and_says_so() {
         json!([{"run_id": r, "claude_versions": ["2.1.314"]}]),
         "{erased:#}"
     );
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "2.1.314 was never read: {erased:#}"
+    );
     assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
 }
 
@@ -268,6 +282,14 @@ fn a_run_that_recorded_no_version_is_taken_as_on_the_installed_one() {
         erased["extra"].get("skipped_unverified").is_none(),
         "{erased:#}"
     );
+    // The hub's third condition on #58: the storage backend is judged on the version the
+    // run used, never the installed one, so a run that recorded none keeps the flag.
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
 }
 
 /// A link (a junction on Windows) at `link`, to the folder `target`.
@@ -359,11 +381,23 @@ fn a_link_on_the_way_to_a_sessions_folder_refuses_the_erase_and_removes_nothing(
     assert!(elsewhere.join(&r).join("1.json").exists());
 }
 
+/// Rewrites run `id`'s recorded Claude Code versions, with rlxd stopped.
+fn record_versions(home: &TestHome, id: &str, versions: Value) {
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(id)
+        .join("run.json");
+    let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    record["claude_versions"] = versions;
+    std::fs::write(&path, record.to_string()).unwrap();
+}
+
 #[test]
-fn the_erase_never_claims_to_be_complete_while_claude_codes_storage_is_unverified() {
-    // The hub's ruling (b) on #50 (#4875): even when every evidenced file went, Claude
-    // Code's own storage backend may still hold the runs' data, so complete is false and
-    // the keys not checked are named.
+fn a_space_whose_runs_ran_only_versions_that_build_no_storage_backend_is_a_complete_erase() {
+    // Task #58: 2.1.332's every build, on every platform, makes no storage-v5 backend, so
+    // its data is all in the files the erase takes, and the erase can say it is complete.
     let home = erase_home(EVIDENCED);
     let (r, space) = finished_run(&home);
     plant_session(&home, &space, &r);
@@ -372,19 +406,56 @@ fn the_erase_never_claims_to_be_complete_while_claude_codes_storage_is_unverifie
     for path in session_paths(&home, &space, &r) {
         assert!(!path.exists(), "{} stays", path.display());
     }
-    let extra = &erased["extra"];
-    assert!(extra.get("skipped_unverified").is_none(), "{erased:#}");
-    assert_eq!(
-        extra["storage_backend_unverified"],
-        json!(["transcript", "fileHistory", "task", "log", "userConfigDir"]),
-        "{erased:#}"
-    );
-    assert_eq!(extra["complete"], false, "never a full erase: {erased:#}");
+    assert_eq!(erased["extra"], json!({"complete": true}), "{erased:#}");
     // A space no run ever ran in leaves nothing of Claude Code's: complete.
     call(&home, "space.ensure", &json!({"name": "empty"}));
     let erased = call(&home, "space.erase", &json!({"name": "empty"}));
     assert_valid("space-erase-reply.json", &erased);
     assert_eq!(erased["extra"], json!({"complete": true}), "{erased:#}");
+}
+
+#[test]
+fn the_erase_never_claims_to_be_complete_while_claude_codes_storage_is_unverified() {
+    // The hub's ruling (b) on #50 (#4875) and its conditions on #58: a run with one attempt
+    // on a version not read for every platform of this machine keeps the flag, whatever
+    // the files the erase took. 2.1.318 is read for darwin alone.
+    let home = erase_home(EVIDENCED);
+    let (darwin, space) = finished_run(&home);
+    plant_session(&home, &space, &darwin);
+    home.stop();
+    record_versions(&home, &darwin, json!(["2.1.318", "2.1.332"]));
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for path in session_paths(&home, &space, &darwin) {
+        assert!(
+            !path.exists(),
+            "{} stays: the file layout is read",
+            path.display()
+        );
+    }
+    let extra = &erased["extra"];
+    assert!(extra.get("skipped_unverified").is_none(), "{erased:#}");
+    if cfg!(target_os = "macos") {
+        assert_eq!(extra, &json!({"complete": true}), "{erased:#}");
+    } else {
+        assert_eq!(extra["storage_backend_unverified"], storage(), "{erased:#}");
+        assert_eq!(extra["complete"], false, "never a full erase: {erased:#}");
+    }
+
+    // One attempt on a version read nowhere keeps it everywhere.
+    let (unread, _) = finished_run(&home);
+    home.stop();
+    record_versions(&home, &unread, json!(["2.1.332", "2.1.333"]));
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
 }
 
 #[test]
@@ -544,5 +615,10 @@ fn mixed_recorded_versions_are_skipped_and_a_record_wins_over_the_probe() {
     ];
     expected.sort_by_key(|s| s["run_id"].as_str().unwrap().to_owned());
     assert_eq!(skipped, expected, "{erased:#}");
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
     assert_eq!(erased["extra"]["complete"], false);
 }

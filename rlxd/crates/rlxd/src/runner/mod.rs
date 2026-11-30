@@ -1454,8 +1454,11 @@ impl Runner {
     ///   evidenced, or unknown, keeps them, and is named in `extra.skipped_unverified`. A
     ///   run that recorded no version is taken as on `probed`, the version installed now.
     /// - Some data may remain in Claude Code's own storage backend, whose place on disk is
-    ///   not verified: whenever the space had a run, `extra.storage_backend_unverified`
-    ///   names its keys, and `extra.complete` is `false` (#4875). Never a full erase then.
+    ///   not verified: unless every run of the space ran only Claude Code versions proven to
+    ///   build no such backend on this machine's platforms ([`erase_layouts::backend_absent`],
+    ///   task #58), judged on each attempt's own recorded version and never the installed
+    ///   one, `extra.storage_backend_unverified` names its keys and `extra.complete` is
+    ///   `false` (#4875). Never a full erase then.
     /// - A run whose files can't all be removed keeps its record, and the erase fails
     ///   `erase_incomplete` with `detail {removed, failed}`; erasing again finishes it.
     /// - The runner's lock is held only to decide; every removal happens outside it, while
@@ -1541,9 +1544,14 @@ impl Runner {
                 json!({"removed": removed, "failed": failed, "links": links}),
             ));
         }
-        // Claude Code's own storage backend may hold any run's data where rlxd has not
-        // verified it on disk: never a full erase while the space had a run (#4875).
-        let storage: Vec<String> = if ours.is_empty() {
+        // Claude Code's own storage backend may hold a run's data where rlxd has not verified
+        // it on disk: never a full erase unless every run's own recorded versions are proven
+        // to build none on this machine's platforms (#4875, task #58). A run that recorded
+        // no version is not proven: the installed version may not be the one it ran.
+        let storage: Vec<String> = if ours
+            .iter()
+            .all(|run| erase_layouts::backend_absent(&run.inner().claude_versions))
+        {
             Vec::new()
         } else {
             erase_layouts::STORAGE_UNVERIFIED
@@ -1552,14 +1560,14 @@ impl Runner {
                 .collect()
         };
         info!(
-            "space {name:?} erased: {} paths removed, {} run(s) left unverified; some data \
-             may remain in Claude Code's own storage ({})",
+            "space {name:?} erased: {} paths removed, {} run(s) left unverified; Claude Code's \
+             own storage: {}",
             removed.len(),
             skipped.len(),
             if storage.is_empty() {
-                "none of its runs"
+                "none to erase, its runs' versions build no storage backend"
             } else {
-                "not verified"
+                "not verified, so some data may remain"
             }
         );
         Ok(SpaceEraseData::new(removed, links).with_unverified(skipped, storage))

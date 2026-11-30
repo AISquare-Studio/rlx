@@ -1,0 +1,2015 @@
+{
+ "about": "rlxd/tests/probes/erase_evidence.py --summary: per (Claude Code version, platform), whether every published build was read and builds no storage-v5 backend (task #58). crates/rlxd/src/runner/erase_layouts.rs's NO_BACKEND holds the absent pairs.",
+ "pairs": [
+  {
+   "app_bundle": {
+    "archive_sha256": "2d8d81d68faeee59165d30c2e266885f6a05ed17d9314e2ede6901d46fab64da",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-shwsbnkr.js",
+       "V2": "chunk-shwsbnkr.js",
+       "V3": "chunk-bx5ap3ak.js",
+       "V4": null,
+       "V5": "chunk-shwsbnkr.js",
+       "V6": "chunk-ta13dr61.js",
+       "layout.debug": "chunk-5nh49npx.js",
+       "layout.file_history": "chunk-0x9x817t.js",
+       "layout.own_purge": "chunk-f2zkh24x.js",
+       "layout.session_env": "chunk-wvg7srvx.js",
+       "layout.subagents": "chunk-cgdh2y2z.js",
+       "layout.task_list_id": "chunk-2nma2tga.js",
+       "layout.tasks": "chunk-2nma2tga.js",
+       "layout.tool_results": "chunk-qj8veqay.js"
+      },
+      "graph_sha256": "d2d2f423db4055f118c3630648010476b52733e475b9edc6d8cec2b4f471a495",
+      "modules": 3116,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "3d9385bf4a937910236a38682bc37681d7ec0ce7c0b7a32e6db6164a8b268d9c"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "677a2ea7bf576cedd20e191d973914ed8a41796f53a63b1923381ddc4d5b5e7d",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-shwsbnkr.js",
+     "V2": "chunk-shwsbnkr.js",
+     "V3": "chunk-bx5ap3ak.js",
+     "V4": null,
+     "V5": "chunk-shwsbnkr.js",
+     "V6": "chunk-ta13dr61.js",
+     "layout.debug": "chunk-5nh49npx.js",
+     "layout.file_history": "chunk-0x9x817t.js",
+     "layout.own_purge": "chunk-f2zkh24x.js",
+     "layout.session_env": "chunk-wvg7srvx.js",
+     "layout.subagents": "chunk-cgdh2y2z.js",
+     "layout.task_list_id": "chunk-2nma2tga.js",
+     "layout.tasks": "chunk-2nma2tga.js",
+     "layout.tool_results": "chunk-qj8veqay.js"
+    },
+    "graph_sha256": "d2d2f423db4055f118c3630648010476b52733e475b9edc6d8cec2b4f471a495",
+    "modules": 3116,
+    "ok": true,
+    "sha256": "677a2ea7bf576cedd20e191d973914ed8a41796f53a63b1923381ddc4d5b5e7d"
+   },
+   "package_tgz_sha256": "02a686b84bbd96a6fd33263770e784aa5a959c6287e669e298667f23e75a96ba",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.318",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "37553552f8e1495a18faec8e4b2984ea1111aec0519462ab3f8a29605c3b7963",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-s5kqcpdq.js",
+       "V2": "chunk-s5kqcpdq.js",
+       "V3": "chunk-aeg7c8hs.js",
+       "V4": null,
+       "V5": "chunk-s5kqcpdq.js",
+       "V6": "chunk-sesqxkky.js",
+       "layout.debug": "chunk-t1p5vagt.js",
+       "layout.file_history": "chunk-wh30cn6b.js",
+       "layout.own_purge": "chunk-wtz281gq.js",
+       "layout.session_env": "chunk-k8mmyxfs.js",
+       "layout.subagents": "chunk-asfeam5p.js",
+       "layout.task_list_id": "chunk-d5wg4gxz.js",
+       "layout.tasks": "chunk-d5wg4gxz.js",
+       "layout.tool_results": "chunk-9sy0p9w0.js"
+      },
+      "graph_sha256": "2b8c9c0004f3c09509da227b45a2edde2d04636aac9251579e042760377980ee",
+      "modules": 3116,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "837ea516f0cac2991dd1167ca44fb5732063536b60a45368c029bb9670dab6b7"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "ee9c8577a528aa8efa478bf552b17efa40bb58aa4981d2913c13d383a4d409a4",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-s5kqcpdq.js",
+     "V2": "chunk-s5kqcpdq.js",
+     "V3": "chunk-aeg7c8hs.js",
+     "V4": null,
+     "V5": "chunk-s5kqcpdq.js",
+     "V6": "chunk-sesqxkky.js",
+     "layout.debug": "chunk-t1p5vagt.js",
+     "layout.file_history": "chunk-wh30cn6b.js",
+     "layout.own_purge": "chunk-wtz281gq.js",
+     "layout.session_env": "chunk-k8mmyxfs.js",
+     "layout.subagents": "chunk-asfeam5p.js",
+     "layout.task_list_id": "chunk-d5wg4gxz.js",
+     "layout.tasks": "chunk-d5wg4gxz.js",
+     "layout.tool_results": "chunk-9sy0p9w0.js"
+    },
+    "graph_sha256": "2b8c9c0004f3c09509da227b45a2edde2d04636aac9251579e042760377980ee",
+    "modules": 3116,
+    "ok": true,
+    "sha256": "ee9c8577a528aa8efa478bf552b17efa40bb58aa4981d2913c13d383a4d409a4"
+   },
+   "package_tgz_sha256": "073a6d16915bd46cfb88c9f6f3a2b9fd55b7a791a0f087cfa8fd4f730cbf7782",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.318",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "604ca06d6a5bb0b844644ec45230cb0f111e0add43070cb3b960254524b9c31a",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-3wygfsec.js",
+       "V2": "chunk-3wygfsec.js",
+       "V3": "chunk-a419xakq.js",
+       "V4": null,
+       "V5": "chunk-3wygfsec.js",
+       "V6": "chunk-t8nt7f5e.js",
+       "layout.debug": "chunk-mme81m53.js",
+       "layout.file_history": "chunk-24jdhyyr.js",
+       "layout.own_purge": "chunk-bzvxvwkw.js",
+       "layout.session_env": "chunk-0fgx60r3.js",
+       "layout.subagents": "chunk-j36mm5qz.js",
+       "layout.task_list_id": "chunk-q5n2vtd2.js",
+       "layout.tasks": "chunk-q5n2vtd2.js",
+       "layout.tool_results": "chunk-ce2yznzs.js"
+      },
+      "graph_sha256": "0bfb2aad6a2cf55bca4ea3899426ba68484c47c13188bd347a205de42bed1a72",
+      "modules": 3147,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "26e356c64d52581ffbabee34f9df8ef2d62afd9dfb1ac53f45758e87ec9937a0"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "1f53587e92dee8e089fa349188a4cda64fa34ace6e7b0ca2ee278ddaa3cc2ebd",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-3wygfsec.js",
+     "V2": "chunk-3wygfsec.js",
+     "V3": "chunk-a419xakq.js",
+     "V4": null,
+     "V5": "chunk-3wygfsec.js",
+     "V6": "chunk-t8nt7f5e.js",
+     "layout.debug": "chunk-mme81m53.js",
+     "layout.file_history": "chunk-24jdhyyr.js",
+     "layout.own_purge": "chunk-bzvxvwkw.js",
+     "layout.session_env": "chunk-0fgx60r3.js",
+     "layout.subagents": "chunk-j36mm5qz.js",
+     "layout.task_list_id": "chunk-q5n2vtd2.js",
+     "layout.tasks": "chunk-q5n2vtd2.js",
+     "layout.tool_results": "chunk-ce2yznzs.js"
+    },
+    "graph_sha256": "0bfb2aad6a2cf55bca4ea3899426ba68484c47c13188bd347a205de42bed1a72",
+    "modules": 3147,
+    "ok": true,
+    "sha256": "1f53587e92dee8e089fa349188a4cda64fa34ace6e7b0ca2ee278ddaa3cc2ebd"
+   },
+   "package_tgz_sha256": "15d4176d3186db97836842e2c903c4a8d614246d8cb19b7bef2e5a2a4ed86e16",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.319",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "ef9da45c0f87263ebac1313e017afc02e6278167ca2d09fcea63884b733d9cde",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-fg4y34w5.js",
+       "V2": "chunk-fg4y34w5.js",
+       "V3": "chunk-sxk8j8je.js",
+       "V4": null,
+       "V5": "chunk-fg4y34w5.js",
+       "V6": "chunk-2bhtg03a.js",
+       "layout.debug": "chunk-2a8shb35.js",
+       "layout.file_history": "chunk-f7a4yjp6.js",
+       "layout.own_purge": "chunk-b9rsd6m9.js",
+       "layout.session_env": "chunk-rst1z28j.js",
+       "layout.subagents": "chunk-256kt832.js",
+       "layout.task_list_id": "chunk-7wk7gfcj.js",
+       "layout.tasks": "chunk-7wk7gfcj.js",
+       "layout.tool_results": "chunk-59dqs95n.js"
+      },
+      "graph_sha256": "a341bdfd008a98c5918f9d1f97617977c7ae76a74296c31f6e17ead429ffb06c",
+      "modules": 3147,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "5a719fcbb984eb3cc636a8d522b91dddc1b285deae2adc12eca9916457bf1460"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "af6f1f5510ae98d56a155bf8f007aa9d5b44efccc9c10c8e10ef35039e95a940",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-fg4y34w5.js",
+     "V2": "chunk-fg4y34w5.js",
+     "V3": "chunk-sxk8j8je.js",
+     "V4": null,
+     "V5": "chunk-fg4y34w5.js",
+     "V6": "chunk-2bhtg03a.js",
+     "layout.debug": "chunk-2a8shb35.js",
+     "layout.file_history": "chunk-f7a4yjp6.js",
+     "layout.own_purge": "chunk-b9rsd6m9.js",
+     "layout.session_env": "chunk-rst1z28j.js",
+     "layout.subagents": "chunk-256kt832.js",
+     "layout.task_list_id": "chunk-7wk7gfcj.js",
+     "layout.tasks": "chunk-7wk7gfcj.js",
+     "layout.tool_results": "chunk-59dqs95n.js"
+    },
+    "graph_sha256": "a341bdfd008a98c5918f9d1f97617977c7ae76a74296c31f6e17ead429ffb06c",
+    "modules": 3147,
+    "ok": true,
+    "sha256": "af6f1f5510ae98d56a155bf8f007aa9d5b44efccc9c10c8e10ef35039e95a940"
+   },
+   "package_tgz_sha256": "2fc9458395d7136871e81274d668b543c188b911bcaa05002c6915a378676f0c",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.319",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "ddbdf2b334e13d8bcd8f7957cbeaa6ebaa5be64e4859e63f9e362bbfee23d4e8",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-z1t4np6z.js",
+       "V2": "chunk-z1t4np6z.js",
+       "V3": "chunk-zx3tv6s2.js",
+       "V4": null,
+       "V5": "chunk-z1t4np6z.js",
+       "V6": "chunk-7mtbw5nt.js",
+       "layout.debug": "chunk-kd0vv9vh.js",
+       "layout.file_history": "chunk-ne1755n5.js",
+       "layout.own_purge": "chunk-dq6ghgb6.js",
+       "layout.session_env": "chunk-zp5p729y.js",
+       "layout.subagents": "chunk-dtxgqe8j.js",
+       "layout.task_list_id": "chunk-cj9qvsq6.js",
+       "layout.tasks": "chunk-cj9qvsq6.js",
+       "layout.tool_results": "chunk-qr00akc5.js"
+      },
+      "graph_sha256": "5d67c32a005d83c5618dbf5646c75c55a0c297d8bb9e3bdecbda2a3bf342eb68",
+      "modules": 3166,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "f309b01144b4a1c59b3deee5c033809725c3007686dd4ae254b64a49aa5a5f10"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "abc9feeeca8091d51b623291e044cf0528c2f6b74e0c1d6ef671d52c73f7cd3c",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-z1t4np6z.js",
+     "V2": "chunk-z1t4np6z.js",
+     "V3": "chunk-zx3tv6s2.js",
+     "V4": null,
+     "V5": "chunk-z1t4np6z.js",
+     "V6": "chunk-7mtbw5nt.js",
+     "layout.debug": "chunk-kd0vv9vh.js",
+     "layout.file_history": "chunk-ne1755n5.js",
+     "layout.own_purge": "chunk-dq6ghgb6.js",
+     "layout.session_env": "chunk-zp5p729y.js",
+     "layout.subagents": "chunk-dtxgqe8j.js",
+     "layout.task_list_id": "chunk-cj9qvsq6.js",
+     "layout.tasks": "chunk-cj9qvsq6.js",
+     "layout.tool_results": "chunk-qr00akc5.js"
+    },
+    "graph_sha256": "5d67c32a005d83c5618dbf5646c75c55a0c297d8bb9e3bdecbda2a3bf342eb68",
+    "modules": 3166,
+    "ok": true,
+    "sha256": "abc9feeeca8091d51b623291e044cf0528c2f6b74e0c1d6ef671d52c73f7cd3c"
+   },
+   "package_tgz_sha256": "c2a561c2f090d2875d5b7bfac7c65c9050db3416559e7f8b40979b3ca615d5a3",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.321",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "f6694539ba77354bb19bc9bf26dbebbb50ae1388dfc27b90e6ec795cad1b76cc",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-jx5xt9bd.js",
+       "V2": "chunk-jx5xt9bd.js",
+       "V3": "chunk-cfpenszg.js",
+       "V4": null,
+       "V5": "chunk-jx5xt9bd.js",
+       "V6": "chunk-cy1qbfyq.js",
+       "layout.debug": "chunk-x9fd8rkd.js",
+       "layout.file_history": "chunk-wfwkkvp6.js",
+       "layout.own_purge": "chunk-q37b630q.js",
+       "layout.session_env": "chunk-5hf91c4q.js",
+       "layout.subagents": "chunk-4yawcfhp.js",
+       "layout.task_list_id": "chunk-g82brpcm.js",
+       "layout.tasks": "chunk-g82brpcm.js",
+       "layout.tool_results": "chunk-gtzffasq.js"
+      },
+      "graph_sha256": "44ebbf2ebe97b55983964f2cfd0fb659eb9093cb633b7d8e38af19eebf003539",
+      "modules": 3166,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "b1c791c4c8c848a47213163f32c761207e04c80b6c730a549c8aa5f4c3f386c6"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "f4e04d8726ee1343999679ad745eca2f6d263c2941f132b1fdca4283ee6d5f02",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-jx5xt9bd.js",
+     "V2": "chunk-jx5xt9bd.js",
+     "V3": "chunk-cfpenszg.js",
+     "V4": null,
+     "V5": "chunk-jx5xt9bd.js",
+     "V6": "chunk-cy1qbfyq.js",
+     "layout.debug": "chunk-x9fd8rkd.js",
+     "layout.file_history": "chunk-wfwkkvp6.js",
+     "layout.own_purge": "chunk-q37b630q.js",
+     "layout.session_env": "chunk-5hf91c4q.js",
+     "layout.subagents": "chunk-4yawcfhp.js",
+     "layout.task_list_id": "chunk-g82brpcm.js",
+     "layout.tasks": "chunk-g82brpcm.js",
+     "layout.tool_results": "chunk-gtzffasq.js"
+    },
+    "graph_sha256": "44ebbf2ebe97b55983964f2cfd0fb659eb9093cb633b7d8e38af19eebf003539",
+    "modules": 3166,
+    "ok": true,
+    "sha256": "f4e04d8726ee1343999679ad745eca2f6d263c2941f132b1fdca4283ee6d5f02"
+   },
+   "package_tgz_sha256": "222a0feda4dde2ee3079c4d9b6f432872f385c11deb4e1f387c2e4ed5cd72a4a",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.321",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "605c046b1336f2f2735b1a586dc0ec0bb5723aa1b8dca8bb1ac3801a2fe1f3f8",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-62rfpacm.js",
+       "V2": "chunk-62rfpacm.js",
+       "V3": "chunk-jpn4e2jq.js",
+       "V4": null,
+       "V5": "chunk-62rfpacm.js",
+       "V6": "chunk-ez9865rg.js",
+       "layout.debug": "chunk-wwzax483.js",
+       "layout.file_history": "chunk-9r1hbf9p.js",
+       "layout.own_purge": "chunk-zjcqv4g9.js",
+       "layout.session_env": "chunk-4maw75w4.js",
+       "layout.subagents": "chunk-hck5saxv.js",
+       "layout.task_list_id": "chunk-87hpempw.js",
+       "layout.tasks": "chunk-87hpempw.js",
+       "layout.tool_results": "chunk-arwmc65y.js"
+      },
+      "graph_sha256": "9016bb331868304f4040e06fd50beb1bea28d4dd924123efac97f33bc760f3e4",
+      "modules": 3166,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "b6edc138b007f72f9265a67d45ba229c77d0efa17e3c3ead7af23a843936091a"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-62rfpacm.js",
+     "V2": "chunk-62rfpacm.js",
+     "V3": "chunk-jpn4e2jq.js",
+     "V4": null,
+     "V5": "chunk-62rfpacm.js",
+     "V6": "chunk-ez9865rg.js",
+     "layout.debug": "chunk-wwzax483.js",
+     "layout.file_history": "chunk-9r1hbf9p.js",
+     "layout.own_purge": "chunk-zjcqv4g9.js",
+     "layout.session_env": "chunk-4maw75w4.js",
+     "layout.subagents": "chunk-hck5saxv.js",
+     "layout.task_list_id": "chunk-87hpempw.js",
+     "layout.tasks": "chunk-87hpempw.js",
+     "layout.tool_results": "chunk-arwmc65y.js"
+    },
+    "graph_sha256": "9016bb331868304f4040e06fd50beb1bea28d4dd924123efac97f33bc760f3e4",
+    "modules": 3166,
+    "ok": true,
+    "sha256": "a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450"
+   },
+   "package_tgz_sha256": "906bde9402dfe0d2a38e931f582b7c831addef31b02b4dfa5bf05047075f4768",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.322",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "3bcc655bd03ba12a4426f0565162d5912b2a814700a04aed7456d12500d3d705",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-hr4va5x3.js",
+       "V2": "chunk-hr4va5x3.js",
+       "V3": "chunk-71vcswf4.js",
+       "V4": null,
+       "V5": "chunk-hr4va5x3.js",
+       "V6": "chunk-gkxtfhh9.js",
+       "layout.debug": "chunk-pgq2s0ky.js",
+       "layout.file_history": "chunk-q6ts55sr.js",
+       "layout.own_purge": "chunk-etm3seym.js",
+       "layout.session_env": "chunk-7dkfk92e.js",
+       "layout.subagents": "chunk-vjbebfxd.js",
+       "layout.task_list_id": "chunk-ghmxy5ac.js",
+       "layout.tasks": "chunk-ghmxy5ac.js",
+       "layout.tool_results": "chunk-q1t0bxyd.js"
+      },
+      "graph_sha256": "fe444b0be79d9aaca511f133e5e4cba4f539bb2b8fbdd51374b754f931cf74ea",
+      "modules": 3166,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "97aabc3b5e9965e0d77daa1956712100d14d160776f7d2047243f9a6ea5ec0b8"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "b513d15117cbf1bb05095dab41963fd394ff40de1fa99dcc6d7d1033bf292e9b",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-hr4va5x3.js",
+     "V2": "chunk-hr4va5x3.js",
+     "V3": "chunk-71vcswf4.js",
+     "V4": null,
+     "V5": "chunk-hr4va5x3.js",
+     "V6": "chunk-gkxtfhh9.js",
+     "layout.debug": "chunk-pgq2s0ky.js",
+     "layout.file_history": "chunk-q6ts55sr.js",
+     "layout.own_purge": "chunk-etm3seym.js",
+     "layout.session_env": "chunk-7dkfk92e.js",
+     "layout.subagents": "chunk-vjbebfxd.js",
+     "layout.task_list_id": "chunk-ghmxy5ac.js",
+     "layout.tasks": "chunk-ghmxy5ac.js",
+     "layout.tool_results": "chunk-q1t0bxyd.js"
+    },
+    "graph_sha256": "fe444b0be79d9aaca511f133e5e4cba4f539bb2b8fbdd51374b754f931cf74ea",
+    "modules": 3166,
+    "ok": true,
+    "sha256": "b513d15117cbf1bb05095dab41963fd394ff40de1fa99dcc6d7d1033bf292e9b"
+   },
+   "package_tgz_sha256": "ac5c3908e0b91048911310fe82d4113789b44919decbd84847fd730fc4266b7a",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.322",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "a5f13aba4b80632e135ba16cdc4447e09e6bda8b50ef161e56425e1814ddcd6a",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-v300cpf1.js",
+       "V2": "chunk-v300cpf1.js",
+       "V3": "chunk-dy9aj9bv.js",
+       "V4": null,
+       "V5": "chunk-v300cpf1.js",
+       "V6": "chunk-8dytwkpe.js",
+       "layout.debug": "chunk-h88m2nft.js",
+       "layout.file_history": "chunk-2x9ma4k7.js",
+       "layout.own_purge": "chunk-mw30c4jj.js",
+       "layout.session_env": "chunk-7dr3qp6d.js",
+       "layout.subagents": "chunk-egqxde6z.js",
+       "layout.task_list_id": "chunk-wnpd0aze.js",
+       "layout.tasks": "chunk-wnpd0aze.js",
+       "layout.tool_results": "chunk-njd2xv1r.js"
+      },
+      "graph_sha256": "d877bc2c52e629109e7773cb4c0f617a9344a4ba9c848f4c53af60dd69e5f5ed",
+      "modules": 3253,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "80460a3a79d255a11591b03caa57ba1566ff4d4ad796b8dafd1702f230dca205"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "5432918d904a9b6afef7bb79d20df24d76052eabc1f41bceb84091d21f8889a7",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-v300cpf1.js",
+     "V2": "chunk-v300cpf1.js",
+     "V3": "chunk-dy9aj9bv.js",
+     "V4": null,
+     "V5": "chunk-v300cpf1.js",
+     "V6": "chunk-8dytwkpe.js",
+     "layout.debug": "chunk-h88m2nft.js",
+     "layout.file_history": "chunk-2x9ma4k7.js",
+     "layout.own_purge": "chunk-mw30c4jj.js",
+     "layout.session_env": "chunk-7dr3qp6d.js",
+     "layout.subagents": "chunk-egqxde6z.js",
+     "layout.task_list_id": "chunk-wnpd0aze.js",
+     "layout.tasks": "chunk-wnpd0aze.js",
+     "layout.tool_results": "chunk-njd2xv1r.js"
+    },
+    "graph_sha256": "d877bc2c52e629109e7773cb4c0f617a9344a4ba9c848f4c53af60dd69e5f5ed",
+    "modules": 3253,
+    "ok": true,
+    "sha256": "5432918d904a9b6afef7bb79d20df24d76052eabc1f41bceb84091d21f8889a7"
+   },
+   "package_tgz_sha256": "e4913b878ee31ae62891bd3a8fc6631fef8919681ede0fcedef4e0153b0b6ddc",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.323",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "67b9e2580ee4409ed0cd96a0abc025ad780957dde929673d77d8df14bc13cc46",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-cb7z0v2t.js",
+       "V2": "chunk-cb7z0v2t.js",
+       "V3": "chunk-9pp8v69t.js",
+       "V4": null,
+       "V5": "chunk-cb7z0v2t.js",
+       "V6": "chunk-m93vmsty.js",
+       "layout.debug": "chunk-vf89dxhw.js",
+       "layout.file_history": "chunk-9866pjq8.js",
+       "layout.own_purge": "chunk-e9mrmgbv.js",
+       "layout.session_env": "chunk-25arrqwx.js",
+       "layout.subagents": "chunk-k8ntp0wh.js",
+       "layout.task_list_id": "chunk-c31vpx6d.js",
+       "layout.tasks": "chunk-c31vpx6d.js",
+       "layout.tool_results": "chunk-z1vrh5hp.js"
+      },
+      "graph_sha256": "1120713536338c486b3a8e190f33a0409f08a46975051572b799990980b79c31",
+      "modules": 3253,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "3820e9d4d0cb16d2ff6f0710f644317fc1d7dee5bf5bee31e9b62d6e07f04d4a"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "d68f8e14d65a1784391775cc1aadaf0f217ae5155813a9f91526e846018a25c4",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-cb7z0v2t.js",
+     "V2": "chunk-cb7z0v2t.js",
+     "V3": "chunk-9pp8v69t.js",
+     "V4": null,
+     "V5": "chunk-cb7z0v2t.js",
+     "V6": "chunk-m93vmsty.js",
+     "layout.debug": "chunk-vf89dxhw.js",
+     "layout.file_history": "chunk-9866pjq8.js",
+     "layout.own_purge": "chunk-e9mrmgbv.js",
+     "layout.session_env": "chunk-25arrqwx.js",
+     "layout.subagents": "chunk-k8ntp0wh.js",
+     "layout.task_list_id": "chunk-c31vpx6d.js",
+     "layout.tasks": "chunk-c31vpx6d.js",
+     "layout.tool_results": "chunk-z1vrh5hp.js"
+    },
+    "graph_sha256": "1120713536338c486b3a8e190f33a0409f08a46975051572b799990980b79c31",
+    "modules": 3253,
+    "ok": true,
+    "sha256": "d68f8e14d65a1784391775cc1aadaf0f217ae5155813a9f91526e846018a25c4"
+   },
+   "package_tgz_sha256": "364586b74fe0107fcb06167ea2773a5073789fd75f22bfd3df775114528f109f",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.323",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "6c80e65135b6ebab602ce18be3f2a2c28902bbb02bb6e1222c539800727c6675",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-8vxdy69d.js",
+       "V2": "chunk-8vxdy69d.js",
+       "V3": "chunk-986tm46j.js",
+       "V4": null,
+       "V5": "chunk-8vxdy69d.js",
+       "V6": "chunk-qaryab4a.js",
+       "layout.debug": "chunk-jpx20e5q.js",
+       "layout.file_history": "chunk-dpv6xykh.js",
+       "layout.own_purge": "chunk-debjf7t5.js",
+       "layout.session_env": "chunk-0emanctm.js",
+       "layout.subagents": "chunk-n0btar2d.js",
+       "layout.task_list_id": "chunk-41js3nrd.js",
+       "layout.tasks": "chunk-41js3nrd.js",
+       "layout.tool_results": "chunk-f4qaxjcp.js"
+      },
+      "graph_sha256": "e5cebc148a1a1033b1a3b21abc91cd983dff1d5c7f5ef72ac2b853ce2094c074",
+      "modules": 3316,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "75d10815ccd780327a9e42e804eda7bf591696e762a184ce2a42192566866da5"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "4f91ea2cc07280b01768fc581fdb9209420e040aed1765120ff8a01daa7c0a74",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-8vxdy69d.js",
+     "V2": "chunk-8vxdy69d.js",
+     "V3": "chunk-986tm46j.js",
+     "V4": null,
+     "V5": "chunk-8vxdy69d.js",
+     "V6": "chunk-qaryab4a.js",
+     "layout.debug": "chunk-jpx20e5q.js",
+     "layout.file_history": "chunk-dpv6xykh.js",
+     "layout.own_purge": "chunk-debjf7t5.js",
+     "layout.session_env": "chunk-0emanctm.js",
+     "layout.subagents": "chunk-n0btar2d.js",
+     "layout.task_list_id": "chunk-41js3nrd.js",
+     "layout.tasks": "chunk-41js3nrd.js",
+     "layout.tool_results": "chunk-f4qaxjcp.js"
+    },
+    "graph_sha256": "e5cebc148a1a1033b1a3b21abc91cd983dff1d5c7f5ef72ac2b853ce2094c074",
+    "modules": 3316,
+    "ok": true,
+    "sha256": "4f91ea2cc07280b01768fc581fdb9209420e040aed1765120ff8a01daa7c0a74"
+   },
+   "package_tgz_sha256": "d3b37ca7dba8d01ba3ca8603a9bacd2e875fc61e548dd5faab05d7be102b6fbe",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.324",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "01a935c91f393edf73f6e279cfae9af368d2ad12c2e04b073f1fde4dd11d42a3",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-ewdpz60c.js",
+       "V2": "chunk-ewdpz60c.js",
+       "V3": "chunk-d1n9n756.js",
+       "V4": null,
+       "V5": "chunk-ewdpz60c.js",
+       "V6": "chunk-36xvcmb8.js",
+       "layout.debug": "chunk-mnmkk577.js",
+       "layout.file_history": "chunk-wmn0vgx0.js",
+       "layout.own_purge": "chunk-drfh9jw7.js",
+       "layout.session_env": "chunk-m3ptc1a7.js",
+       "layout.subagents": "chunk-31mb37p5.js",
+       "layout.task_list_id": "chunk-hv30p3z7.js",
+       "layout.tasks": "chunk-hv30p3z7.js",
+       "layout.tool_results": "chunk-2axy4njp.js"
+      },
+      "graph_sha256": "572c9eccb6892599ffb365b4cddc3a8574dad471eaf71e94938733615340e299",
+      "modules": 3316,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "c56e8e21ac44099d8ba41cb70530d115cf4f00cdf5dc2c5bddb34e3ddadb6457"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "b02d5345916f2c8ec78ef05084c8904c40445d8c46ab1a9518b6c29f92e1b54c",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-ewdpz60c.js",
+     "V2": "chunk-ewdpz60c.js",
+     "V3": "chunk-d1n9n756.js",
+     "V4": null,
+     "V5": "chunk-ewdpz60c.js",
+     "V6": "chunk-36xvcmb8.js",
+     "layout.debug": "chunk-mnmkk577.js",
+     "layout.file_history": "chunk-wmn0vgx0.js",
+     "layout.own_purge": "chunk-drfh9jw7.js",
+     "layout.session_env": "chunk-m3ptc1a7.js",
+     "layout.subagents": "chunk-31mb37p5.js",
+     "layout.task_list_id": "chunk-hv30p3z7.js",
+     "layout.tasks": "chunk-hv30p3z7.js",
+     "layout.tool_results": "chunk-2axy4njp.js"
+    },
+    "graph_sha256": "572c9eccb6892599ffb365b4cddc3a8574dad471eaf71e94938733615340e299",
+    "modules": 3316,
+    "ok": true,
+    "sha256": "b02d5345916f2c8ec78ef05084c8904c40445d8c46ab1a9518b6c29f92e1b54c"
+   },
+   "package_tgz_sha256": "f78d277c43b474777afa25b9ec193f56526d873a3d34804d471dc4ef3bf3dee2",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.324",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "485fdac4332e02d74388bf7824d4bcc82207e7ded75c151869324ab0ab5d8ba8",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-6m4c5gxe.js",
+       "V2": "chunk-6m4c5gxe.js",
+       "V3": "chunk-hts2vzy3.js",
+       "V4": null,
+       "V5": "chunk-6m4c5gxe.js",
+       "V6": "chunk-835yx6cx.js",
+       "layout.debug": "chunk-bdfv2ky4.js",
+       "layout.file_history": "chunk-wqb2b4v0.js",
+       "layout.own_purge": "chunk-5qf24crs.js",
+       "layout.session_env": "chunk-gs86gvbc.js",
+       "layout.subagents": "chunk-ntahet54.js",
+       "layout.task_list_id": "chunk-1r207bn5.js",
+       "layout.tasks": "chunk-1r207bn5.js",
+       "layout.tool_results": "chunk-20mmnjv1.js"
+      },
+      "graph_sha256": "ca327c8d5695d12488a2c13ce17815af53163ea636a22278f19c5f2f3ab45f97",
+      "modules": 3312,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "25fc2449e6a110a26e4bfa43a056ff5e7d4847d5cb6500a8c7b11bf93a130234"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "84590fefe6338be9087f5814b61f9a54c5f21524163a4c127cb5a808e31009f2",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-6m4c5gxe.js",
+     "V2": "chunk-6m4c5gxe.js",
+     "V3": "chunk-hts2vzy3.js",
+     "V4": null,
+     "V5": "chunk-6m4c5gxe.js",
+     "V6": "chunk-835yx6cx.js",
+     "layout.debug": "chunk-bdfv2ky4.js",
+     "layout.file_history": "chunk-wqb2b4v0.js",
+     "layout.own_purge": "chunk-5qf24crs.js",
+     "layout.session_env": "chunk-gs86gvbc.js",
+     "layout.subagents": "chunk-ntahet54.js",
+     "layout.task_list_id": "chunk-1r207bn5.js",
+     "layout.tasks": "chunk-1r207bn5.js",
+     "layout.tool_results": "chunk-20mmnjv1.js"
+    },
+    "graph_sha256": "ca327c8d5695d12488a2c13ce17815af53163ea636a22278f19c5f2f3ab45f97",
+    "modules": 3312,
+    "ok": true,
+    "sha256": "84590fefe6338be9087f5814b61f9a54c5f21524163a4c127cb5a808e31009f2"
+   },
+   "package_tgz_sha256": "7f498c560491eb4a4f7b60b44e7598ad0226761bf163c3d7b113e59d064668ac",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.325",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "75357a81506001c34829251a40912ed73c33b8bb05e6822c6cd217c436c0257e",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-83698xqc.js",
+       "V2": "chunk-83698xqc.js",
+       "V3": "chunk-vvqfmn50.js",
+       "V4": null,
+       "V5": "chunk-83698xqc.js",
+       "V6": "chunk-578c9d1t.js",
+       "layout.debug": "chunk-b8b7p59h.js",
+       "layout.file_history": "chunk-c3aa9y8c.js",
+       "layout.own_purge": "chunk-9nqnmae2.js",
+       "layout.session_env": "chunk-t9n5p6tm.js",
+       "layout.subagents": "chunk-s0gkdarr.js",
+       "layout.task_list_id": "chunk-qhh9ypaq.js",
+       "layout.tasks": "chunk-qhh9ypaq.js",
+       "layout.tool_results": "chunk-kjwsgx1n.js"
+      },
+      "graph_sha256": "0f50f2698b5297809aac3363ba1e5a8c7437073ab797bde9ad3d63a400c10ae1",
+      "modules": 3312,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "7f69f2b88b060cf0baa406f9f353b6bb033ed1ea8fe3c73aa287470ff998d13d"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "af9760c59f947044e2a0d5072343de563f31efb68bd18ccee4f43c5240570de7",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-83698xqc.js",
+     "V2": "chunk-83698xqc.js",
+     "V3": "chunk-vvqfmn50.js",
+     "V4": null,
+     "V5": "chunk-83698xqc.js",
+     "V6": "chunk-578c9d1t.js",
+     "layout.debug": "chunk-b8b7p59h.js",
+     "layout.file_history": "chunk-c3aa9y8c.js",
+     "layout.own_purge": "chunk-9nqnmae2.js",
+     "layout.session_env": "chunk-t9n5p6tm.js",
+     "layout.subagents": "chunk-s0gkdarr.js",
+     "layout.task_list_id": "chunk-qhh9ypaq.js",
+     "layout.tasks": "chunk-qhh9ypaq.js",
+     "layout.tool_results": "chunk-kjwsgx1n.js"
+    },
+    "graph_sha256": "0f50f2698b5297809aac3363ba1e5a8c7437073ab797bde9ad3d63a400c10ae1",
+    "modules": 3312,
+    "ok": true,
+    "sha256": "af9760c59f947044e2a0d5072343de563f31efb68bd18ccee4f43c5240570de7"
+   },
+   "package_tgz_sha256": "1616dfc240c2445f568cabb875a80e49e967f6feb303a41de022129434d96f30",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.325",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "c4434d650cb33999939847a668017baf105911f3345d7e63df3dbd22de596ca2",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-sa49kkbk.js",
+       "V2": "chunk-sa49kkbk.js",
+       "V3": "chunk-yzhx0ng1.js",
+       "V4": null,
+       "V5": "chunk-sa49kkbk.js",
+       "V6": "chunk-1s5ws39j.js",
+       "layout.debug": "chunk-qvaw5eph.js",
+       "layout.file_history": "chunk-4h798pp0.js",
+       "layout.own_purge": "chunk-tjf38bfw.js",
+       "layout.session_env": "chunk-n0qzc6h3.js",
+       "layout.subagents": "chunk-d4df24q9.js",
+       "layout.task_list_id": "chunk-4ppe8dvb.js",
+       "layout.tasks": "chunk-4ppe8dvb.js",
+       "layout.tool_results": "chunk-brfk8t5n.js"
+      },
+      "graph_sha256": "a529c5070eb9e4ef13ede3e8ae582d4fddb58f250350c0051f75a285ce1f672c",
+      "modules": 3410,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "3b18c0188336273cde9733380a3ef36b7d64456f7f94d9f136a16769625c5565"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "e214ad76dcc0e846b03be28ed1c2734aacd4e27acb527cb7f8a9e2bed644e837",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-sa49kkbk.js",
+     "V2": "chunk-sa49kkbk.js",
+     "V3": "chunk-yzhx0ng1.js",
+     "V4": null,
+     "V5": "chunk-sa49kkbk.js",
+     "V6": "chunk-1s5ws39j.js",
+     "layout.debug": "chunk-qvaw5eph.js",
+     "layout.file_history": "chunk-4h798pp0.js",
+     "layout.own_purge": "chunk-tjf38bfw.js",
+     "layout.session_env": "chunk-n0qzc6h3.js",
+     "layout.subagents": "chunk-d4df24q9.js",
+     "layout.task_list_id": "chunk-4ppe8dvb.js",
+     "layout.tasks": "chunk-4ppe8dvb.js",
+     "layout.tool_results": "chunk-brfk8t5n.js"
+    },
+    "graph_sha256": "a529c5070eb9e4ef13ede3e8ae582d4fddb58f250350c0051f75a285ce1f672c",
+    "modules": 3410,
+    "ok": true,
+    "sha256": "e214ad76dcc0e846b03be28ed1c2734aacd4e27acb527cb7f8a9e2bed644e837"
+   },
+   "package_tgz_sha256": "bda994b80919b5df9588b81c98b8f8a08aa4ca6ba605efda74679ed8571e8136",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.326",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "657e649501ff044ed1e8d9f4f321dd1c20e3be6949d8472eba3db29cdf5b9a8d",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-m26pj97c.js",
+       "V2": "chunk-m26pj97c.js",
+       "V3": "chunk-k9xwfyjv.js",
+       "V4": null,
+       "V5": "chunk-m26pj97c.js",
+       "V6": "chunk-6zy8wmdw.js",
+       "layout.debug": "chunk-4jma032v.js",
+       "layout.file_history": "chunk-tmqhc5ny.js",
+       "layout.own_purge": "chunk-gvrv70bs.js",
+       "layout.session_env": "chunk-yg1v4v4k.js",
+       "layout.subagents": "chunk-egdkf5xh.js",
+       "layout.task_list_id": "chunk-aq57fkvt.js",
+       "layout.tasks": "chunk-aq57fkvt.js",
+       "layout.tool_results": "chunk-znpxzyec.js"
+      },
+      "graph_sha256": "a73d6387bb5d2473d338432297cd025b38fe3d3e6d581ba8018739dbf37a2197",
+      "modules": 3410,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "4cfa3197f48aa8b1e4d1eea65e4fa947c98d6062543b09879017f682b873518b"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "bd8e26290f93353590b831600a7ced02d625018fbaa2a82d8817368d3e2d2f82",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-m26pj97c.js",
+     "V2": "chunk-m26pj97c.js",
+     "V3": "chunk-k9xwfyjv.js",
+     "V4": null,
+     "V5": "chunk-m26pj97c.js",
+     "V6": "chunk-6zy8wmdw.js",
+     "layout.debug": "chunk-4jma032v.js",
+     "layout.file_history": "chunk-tmqhc5ny.js",
+     "layout.own_purge": "chunk-gvrv70bs.js",
+     "layout.session_env": "chunk-yg1v4v4k.js",
+     "layout.subagents": "chunk-egdkf5xh.js",
+     "layout.task_list_id": "chunk-aq57fkvt.js",
+     "layout.tasks": "chunk-aq57fkvt.js",
+     "layout.tool_results": "chunk-znpxzyec.js"
+    },
+    "graph_sha256": "a73d6387bb5d2473d338432297cd025b38fe3d3e6d581ba8018739dbf37a2197",
+    "modules": 3410,
+    "ok": true,
+    "sha256": "bd8e26290f93353590b831600a7ced02d625018fbaa2a82d8817368d3e2d2f82"
+   },
+   "package_tgz_sha256": "acf630622c93c5c2fffba532d540fa88f8f8ec04dbb0e60fc8639f28aa6ab1d3",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.326",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "12b8ad19c8e569093a03dc4ff3de9d93efee384810c05f7e79f2b3b6b2c56aba",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-8a78m7f9.js",
+       "V2": "chunk-8a78m7f9.js",
+       "V3": "chunk-yeb9870x.js",
+       "V4": null,
+       "V5": "chunk-8a78m7f9.js",
+       "V6": "chunk-hd16y10j.js",
+       "layout.debug": "chunk-0kfay0s8.js",
+       "layout.file_history": "chunk-m14bt1pz.js",
+       "layout.own_purge": "chunk-kp3dwsaa.js",
+       "layout.session_env": "chunk-h39a3jqt.js",
+       "layout.subagents": "chunk-91rzah6f.js",
+       "layout.task_list_id": "chunk-dvrnw8ty.js",
+       "layout.tasks": "chunk-dvrnw8ty.js",
+       "layout.tool_results": "chunk-dfcwebfb.js"
+      },
+      "graph_sha256": "34cee4bc70359e3032129cd31e4536e2a4d5ff81f338897e3155bdc892f71dd5",
+      "modules": 3399,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "0b73478d897d2a204e69275d9ec8eb8d6f36da346f98d0efc3991747563c0915"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "76d48205c926c8a6978cfc2171b631bcd01e20bbadd085638bb2ec57bea91c5b",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-8a78m7f9.js",
+     "V2": "chunk-8a78m7f9.js",
+     "V3": "chunk-yeb9870x.js",
+     "V4": null,
+     "V5": "chunk-8a78m7f9.js",
+     "V6": "chunk-hd16y10j.js",
+     "layout.debug": "chunk-0kfay0s8.js",
+     "layout.file_history": "chunk-m14bt1pz.js",
+     "layout.own_purge": "chunk-kp3dwsaa.js",
+     "layout.session_env": "chunk-h39a3jqt.js",
+     "layout.subagents": "chunk-91rzah6f.js",
+     "layout.task_list_id": "chunk-dvrnw8ty.js",
+     "layout.tasks": "chunk-dvrnw8ty.js",
+     "layout.tool_results": "chunk-dfcwebfb.js"
+    },
+    "graph_sha256": "34cee4bc70359e3032129cd31e4536e2a4d5ff81f338897e3155bdc892f71dd5",
+    "modules": 3399,
+    "ok": true,
+    "sha256": "76d48205c926c8a6978cfc2171b631bcd01e20bbadd085638bb2ec57bea91c5b"
+   },
+   "package_tgz_sha256": "c32373eba8c96c7671f0595eee9503a77fdabd4136aa87d9c389da86214e66ef",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.327",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "d69384a537eef9bc463326f6a2cab8d6d82debbe9f2b3f8e8ffdb11e670334c1",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-ffd904c9.js",
+       "V2": "chunk-ffd904c9.js",
+       "V3": "chunk-61c0gxvn.js",
+       "V4": null,
+       "V5": "chunk-ffd904c9.js",
+       "V6": "chunk-apjz71fw.js",
+       "layout.debug": "chunk-njs7v6ha.js",
+       "layout.file_history": "chunk-3ykcq5s1.js",
+       "layout.own_purge": "chunk-gv8cnzhm.js",
+       "layout.session_env": "chunk-tg0036gr.js",
+       "layout.subagents": "chunk-avf4sb8z.js",
+       "layout.task_list_id": "chunk-cwqr9d1p.js",
+       "layout.tasks": "chunk-cwqr9d1p.js",
+       "layout.tool_results": "chunk-s55qbn43.js"
+      },
+      "graph_sha256": "44cfc293b60dab263463a004b512a7655b5f4b216cc0796d583e24e48a2cd351",
+      "modules": 3399,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "ddaba06ce752a630ab8a305a81ff078b3788be0abae8f8e31347c0689eed8a0a"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "1fe75c05df7be824af1ed80ff9ccdf2be991f3a2212b97e05fc9a3bff2f39ef9",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-ffd904c9.js",
+     "V2": "chunk-ffd904c9.js",
+     "V3": "chunk-61c0gxvn.js",
+     "V4": null,
+     "V5": "chunk-ffd904c9.js",
+     "V6": "chunk-apjz71fw.js",
+     "layout.debug": "chunk-njs7v6ha.js",
+     "layout.file_history": "chunk-3ykcq5s1.js",
+     "layout.own_purge": "chunk-gv8cnzhm.js",
+     "layout.session_env": "chunk-tg0036gr.js",
+     "layout.subagents": "chunk-avf4sb8z.js",
+     "layout.task_list_id": "chunk-cwqr9d1p.js",
+     "layout.tasks": "chunk-cwqr9d1p.js",
+     "layout.tool_results": "chunk-s55qbn43.js"
+    },
+    "graph_sha256": "44cfc293b60dab263463a004b512a7655b5f4b216cc0796d583e24e48a2cd351",
+    "modules": 3399,
+    "ok": true,
+    "sha256": "1fe75c05df7be824af1ed80ff9ccdf2be991f3a2212b97e05fc9a3bff2f39ef9"
+   },
+   "package_tgz_sha256": "abb83465cbcdd42fc3c84ff12bf775adab08c3f1fe0fa692c096e3297d360b93",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.327",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "c141a31688d6f65741f837ff72ee5e50e55d414b3a2953802b1b1929d8684a07",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-t2c82bww.js",
+       "V2": "chunk-t2c82bww.js",
+       "V3": "chunk-8btes9aw.js",
+       "V4": null,
+       "V5": "chunk-t2c82bww.js",
+       "V6": "chunk-mxjgva1m.js",
+       "layout.debug": "chunk-rq7vgh0h.js",
+       "layout.file_history": "chunk-56bhcxay.js",
+       "layout.own_purge": "chunk-xba8j2pz.js",
+       "layout.session_env": "chunk-0sfzng37.js",
+       "layout.subagents": "chunk-q5f00d91.js",
+       "layout.task_list_id": "chunk-namfshcc.js",
+       "layout.tasks": "chunk-namfshcc.js",
+       "layout.tool_results": "chunk-sf4d8q3c.js"
+      },
+      "graph_sha256": "afba891d93e981f57a286398d27cc2a9f8fcf73d4711f8b22cf7d2545d8a03cd",
+      "modules": 3508,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "0310b0d1cb5d05de2af609ff033518000be6b0f01ffdf40103f2664a1f2ce566"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "e85547190ef8cd983033ba61b17194045a6fea00035da349efeabed86badacc9",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-t2c82bww.js",
+     "V2": "chunk-t2c82bww.js",
+     "V3": "chunk-8btes9aw.js",
+     "V4": null,
+     "V5": "chunk-t2c82bww.js",
+     "V6": "chunk-mxjgva1m.js",
+     "layout.debug": "chunk-rq7vgh0h.js",
+     "layout.file_history": "chunk-56bhcxay.js",
+     "layout.own_purge": "chunk-xba8j2pz.js",
+     "layout.session_env": "chunk-0sfzng37.js",
+     "layout.subagents": "chunk-q5f00d91.js",
+     "layout.task_list_id": "chunk-namfshcc.js",
+     "layout.tasks": "chunk-namfshcc.js",
+     "layout.tool_results": "chunk-sf4d8q3c.js"
+    },
+    "graph_sha256": "afba891d93e981f57a286398d27cc2a9f8fcf73d4711f8b22cf7d2545d8a03cd",
+    "modules": 3508,
+    "ok": true,
+    "sha256": "e85547190ef8cd983033ba61b17194045a6fea00035da349efeabed86badacc9"
+   },
+   "package_tgz_sha256": "df0047f7602ca25c4ad59e9ad885e818e39fa691daa8852229f8f79a7cc3afcf",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.328",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "5cca01867d63d5ddd68c1d5e3c24e26b936fa523801e4ebf48de19ae0c6e013e",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-ex1z68e6.js",
+       "V2": "chunk-ex1z68e6.js",
+       "V3": "chunk-cmk9r8z3.js",
+       "V4": null,
+       "V5": "chunk-ex1z68e6.js",
+       "V6": "chunk-rxpqj0hz.js",
+       "layout.debug": "chunk-hqqqk0bs.js",
+       "layout.file_history": "chunk-yahpjg75.js",
+       "layout.own_purge": "chunk-ynte74wa.js",
+       "layout.session_env": "chunk-ce04k28x.js",
+       "layout.subagents": "chunk-bwwh1g58.js",
+       "layout.task_list_id": "chunk-rtdpjnpx.js",
+       "layout.tasks": "chunk-rtdpjnpx.js",
+       "layout.tool_results": "chunk-61tqmk6a.js"
+      },
+      "graph_sha256": "45e0193dead7660faec68f6294b2f2dcfdb42c479917f5dbfa9eb6755f0cfb3a",
+      "modules": 3508,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "88443fc3d6f333bb325c6041234660596db3bb233cd701d805420d65de363a9c"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "bf40a5555c01e6afe6c028fbe0782f93580f4f0835fd5d13022e039ec76507e1",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-ex1z68e6.js",
+     "V2": "chunk-ex1z68e6.js",
+     "V3": "chunk-cmk9r8z3.js",
+     "V4": null,
+     "V5": "chunk-ex1z68e6.js",
+     "V6": "chunk-rxpqj0hz.js",
+     "layout.debug": "chunk-hqqqk0bs.js",
+     "layout.file_history": "chunk-yahpjg75.js",
+     "layout.own_purge": "chunk-ynte74wa.js",
+     "layout.session_env": "chunk-ce04k28x.js",
+     "layout.subagents": "chunk-bwwh1g58.js",
+     "layout.task_list_id": "chunk-rtdpjnpx.js",
+     "layout.tasks": "chunk-rtdpjnpx.js",
+     "layout.tool_results": "chunk-61tqmk6a.js"
+    },
+    "graph_sha256": "45e0193dead7660faec68f6294b2f2dcfdb42c479917f5dbfa9eb6755f0cfb3a",
+    "modules": 3508,
+    "ok": true,
+    "sha256": "bf40a5555c01e6afe6c028fbe0782f93580f4f0835fd5d13022e039ec76507e1"
+   },
+   "package_tgz_sha256": "967284caafb22908320f1e1e95de76699f20846af3359df3d215d5bb7d0adaa3",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.328",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "b02863af557379fdc924d8daf2e740f5892316620015563c07545a459b5316a3",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-p280ttkk.js",
+       "V2": "chunk-p280ttkk.js",
+       "V3": "chunk-8ef393bm.js",
+       "V4": null,
+       "V5": "chunk-p280ttkk.js",
+       "V6": "chunk-ecns4dsm.js",
+       "layout.debug": "chunk-c2c9kwmh.js",
+       "layout.file_history": "chunk-hg1yqkjk.js",
+       "layout.own_purge": "chunk-vdba82q2.js",
+       "layout.session_env": "chunk-wd9d0ct2.js",
+       "layout.subagents": "chunk-f0jgxfa3.js",
+       "layout.task_list_id": "chunk-zzhs43py.js",
+       "layout.tasks": "chunk-zzhs43py.js",
+       "layout.tool_results": "chunk-kgnm62yg.js"
+      },
+      "graph_sha256": "d9bd14e2c6f233cff4b2433aae439e900d444a6928626d08310ab12317c4604a",
+      "modules": 3657,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "5667c6ac24ca879f114f3fa6a5be25764b6721017d7e12b797df3f0ad534388d"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "8c1729568b19cdadedd0a978bf692f9f279ef554c8a333c4e132b94fd8725550",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-p280ttkk.js",
+     "V2": "chunk-p280ttkk.js",
+     "V3": "chunk-8ef393bm.js",
+     "V4": null,
+     "V5": "chunk-p280ttkk.js",
+     "V6": "chunk-ecns4dsm.js",
+     "layout.debug": "chunk-c2c9kwmh.js",
+     "layout.file_history": "chunk-hg1yqkjk.js",
+     "layout.own_purge": "chunk-vdba82q2.js",
+     "layout.session_env": "chunk-wd9d0ct2.js",
+     "layout.subagents": "chunk-f0jgxfa3.js",
+     "layout.task_list_id": "chunk-zzhs43py.js",
+     "layout.tasks": "chunk-zzhs43py.js",
+     "layout.tool_results": "chunk-kgnm62yg.js"
+    },
+    "graph_sha256": "d9bd14e2c6f233cff4b2433aae439e900d444a6928626d08310ab12317c4604a",
+    "modules": 3657,
+    "ok": true,
+    "sha256": "8c1729568b19cdadedd0a978bf692f9f279ef554c8a333c4e132b94fd8725550"
+   },
+   "package_tgz_sha256": "705b53d7138e476686708921e321b4603a7973823362bd079b0400e54756df39",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.329",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "ec1b97edc24ed9bbd8de4103800f4fdd537ca875baf9edadb40f54f0b30067c3",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-3sp09kz9.js",
+       "V2": "chunk-3sp09kz9.js",
+       "V3": "chunk-rbhch6b7.js",
+       "V4": null,
+       "V5": "chunk-3sp09kz9.js",
+       "V6": "chunk-dw906abe.js",
+       "layout.debug": "chunk-98mkttmz.js",
+       "layout.file_history": "chunk-y77cy2et.js",
+       "layout.own_purge": "chunk-cd858817.js",
+       "layout.session_env": "chunk-2ygaczqq.js",
+       "layout.subagents": "chunk-ap1berk4.js",
+       "layout.task_list_id": "chunk-r0djty3j.js",
+       "layout.tasks": "chunk-r0djty3j.js",
+       "layout.tool_results": "chunk-7yxk1k7q.js"
+      },
+      "graph_sha256": "717fffa129a5a09dbdff84b1b2c5e735bce6a4efb7eddb0dcf4cbd082266b7fb",
+      "modules": 3657,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "011cb1a919a150b1b4d339ac4d5e77e1d32222c53a28e041d6c884da59a61fde"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "681ae87ba919ea16761d522ca25afa4639914bda6d5cf89a6ac4898406856db1",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-3sp09kz9.js",
+     "V2": "chunk-3sp09kz9.js",
+     "V3": "chunk-rbhch6b7.js",
+     "V4": null,
+     "V5": "chunk-3sp09kz9.js",
+     "V6": "chunk-dw906abe.js",
+     "layout.debug": "chunk-98mkttmz.js",
+     "layout.file_history": "chunk-y77cy2et.js",
+     "layout.own_purge": "chunk-cd858817.js",
+     "layout.session_env": "chunk-2ygaczqq.js",
+     "layout.subagents": "chunk-ap1berk4.js",
+     "layout.task_list_id": "chunk-r0djty3j.js",
+     "layout.tasks": "chunk-r0djty3j.js",
+     "layout.tool_results": "chunk-7yxk1k7q.js"
+    },
+    "graph_sha256": "717fffa129a5a09dbdff84b1b2c5e735bce6a4efb7eddb0dcf4cbd082266b7fb",
+    "modules": 3657,
+    "ok": true,
+    "sha256": "681ae87ba919ea16761d522ca25afa4639914bda6d5cf89a6ac4898406856db1"
+   },
+   "package_tgz_sha256": "ea36a30eefe805fa05fcb6b8d84865ce6fd1d47b6aa8d9d019cd5ba829c28b33",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.329",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "4262a1273231dc7d7ada7914750fa9b5c724548cff6b2ae4a8d49ce55ac2456f",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-gt1m9nqp.js",
+       "V2": "chunk-gt1m9nqp.js",
+       "V3": "chunk-tbvdyndw.js",
+       "V4": null,
+       "V5": "chunk-gt1m9nqp.js",
+       "V6": "chunk-gqy9qzxq.js",
+       "layout.debug": "chunk-w578pjby.js",
+       "layout.file_history": "chunk-bzyb60p0.js",
+       "layout.own_purge": "chunk-zhp1wdxx.js",
+       "layout.session_env": "chunk-a152y2zc.js",
+       "layout.subagents": "chunk-hsqa3g9e.js",
+       "layout.task_list_id": "chunk-0dht3xy7.js",
+       "layout.tasks": "chunk-0dht3xy7.js",
+       "layout.tool_results": "chunk-mxhw2w5n.js"
+      },
+      "graph_sha256": "29ae168ec29c4d20bd9ca7f07ce3be1a49f69e347ad808c2cb705702c97b599e",
+      "modules": 3776,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "85f06ea3639ee5eaa55e766712c235f11c58e1e02e2a74cd08db8ab2c8efe943"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "f7c5093b9dd6560d08af28bc27b123fb55091deae3180ac39df199522da86815",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-gt1m9nqp.js",
+     "V2": "chunk-gt1m9nqp.js",
+     "V3": "chunk-tbvdyndw.js",
+     "V4": null,
+     "V5": "chunk-gt1m9nqp.js",
+     "V6": "chunk-gqy9qzxq.js",
+     "layout.debug": "chunk-w578pjby.js",
+     "layout.file_history": "chunk-bzyb60p0.js",
+     "layout.own_purge": "chunk-zhp1wdxx.js",
+     "layout.session_env": "chunk-a152y2zc.js",
+     "layout.subagents": "chunk-hsqa3g9e.js",
+     "layout.task_list_id": "chunk-0dht3xy7.js",
+     "layout.tasks": "chunk-0dht3xy7.js",
+     "layout.tool_results": "chunk-mxhw2w5n.js"
+    },
+    "graph_sha256": "29ae168ec29c4d20bd9ca7f07ce3be1a49f69e347ad808c2cb705702c97b599e",
+    "modules": 3776,
+    "ok": true,
+    "sha256": "f7c5093b9dd6560d08af28bc27b123fb55091deae3180ac39df199522da86815"
+   },
+   "package_tgz_sha256": "b8c91d706567b670e4f2b6112199c5db3125ca237ac214e6143e7094bd0cb33b",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.330",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "e206fbf8b125309a3b93d67ca06752dbd895c10114c37cedffb24ac7f1401161",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-zsene4dm.js",
+       "V2": "chunk-zsene4dm.js",
+       "V3": "chunk-1xb823nf.js",
+       "V4": null,
+       "V5": "chunk-zsene4dm.js",
+       "V6": "chunk-y8g4hghs.js",
+       "layout.debug": "chunk-b7t6wxq4.js",
+       "layout.file_history": "chunk-zdrfrx1f.js",
+       "layout.own_purge": "chunk-6x05faft.js",
+       "layout.session_env": "chunk-ahy3pvdd.js",
+       "layout.subagents": "chunk-rkysedts.js",
+       "layout.task_list_id": "chunk-kdm68xje.js",
+       "layout.tasks": "chunk-kdm68xje.js",
+       "layout.tool_results": "chunk-2wh7zj7d.js"
+      },
+      "graph_sha256": "2141892ae1b7ba9f4bfa9168be21884dfcf14181ce640a7a50d75be08af5f422",
+      "modules": 3776,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "a6bef8a2f560a641321532fdbcb1097c57c5b274e874ccaef07c471f3a7fa905"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "bbed99bb8a39bb3f94389c5c99d3d02cb75f3f983b5d1bc40b1b0d1efca84713",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-zsene4dm.js",
+     "V2": "chunk-zsene4dm.js",
+     "V3": "chunk-1xb823nf.js",
+     "V4": null,
+     "V5": "chunk-zsene4dm.js",
+     "V6": "chunk-y8g4hghs.js",
+     "layout.debug": "chunk-b7t6wxq4.js",
+     "layout.file_history": "chunk-zdrfrx1f.js",
+     "layout.own_purge": "chunk-6x05faft.js",
+     "layout.session_env": "chunk-ahy3pvdd.js",
+     "layout.subagents": "chunk-rkysedts.js",
+     "layout.task_list_id": "chunk-kdm68xje.js",
+     "layout.tasks": "chunk-kdm68xje.js",
+     "layout.tool_results": "chunk-2wh7zj7d.js"
+    },
+    "graph_sha256": "2141892ae1b7ba9f4bfa9168be21884dfcf14181ce640a7a50d75be08af5f422",
+    "modules": 3776,
+    "ok": true,
+    "sha256": "bbed99bb8a39bb3f94389c5c99d3d02cb75f3f983b5d1bc40b1b0d1efca84713"
+   },
+   "package_tgz_sha256": "f874e5f5ca6189b2a611ab25ecb9b15d7e527f1dc006787f81b71c699d0c83a8",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.330",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "5cdc5c10ac5c5038e87da4cf2511b1ca38b1697cd6298b653f1ae43de57e25d4",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-q7abjg54.js",
+       "V2": "chunk-q7abjg54.js",
+       "V3": "chunk-p2ks5x1z.js",
+       "V4": null,
+       "V5": "chunk-q7abjg54.js",
+       "V6": "chunk-a428p7p3.js",
+       "layout.debug": "chunk-mbm1g9xj.js",
+       "layout.file_history": "chunk-dkgv0tv2.js",
+       "layout.own_purge": "chunk-4z1j7twk.js",
+       "layout.session_env": "chunk-6nfk51mr.js",
+       "layout.subagents": "chunk-xksge0rw.js",
+       "layout.task_list_id": "chunk-35cw3mb0.js",
+       "layout.tasks": "chunk-35cw3mb0.js",
+       "layout.tool_results": "chunk-xrmn2vft.js"
+      },
+      "graph_sha256": "95ebdae933b916a571ba0626b9df92d1bb8c5d35a72352d5d3e5de8678d5c4a8",
+      "modules": 3857,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "b76a8345f6c00c407c2de237d7c1dc920d95390fcfb94e614a4a71e455686691"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "4874591dc39bff1188921b82cbeb8a44e3a33b0f92c888b3d43639b9344101f7",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-q7abjg54.js",
+     "V2": "chunk-q7abjg54.js",
+     "V3": "chunk-p2ks5x1z.js",
+     "V4": null,
+     "V5": "chunk-q7abjg54.js",
+     "V6": "chunk-a428p7p3.js",
+     "layout.debug": "chunk-mbm1g9xj.js",
+     "layout.file_history": "chunk-dkgv0tv2.js",
+     "layout.own_purge": "chunk-4z1j7twk.js",
+     "layout.session_env": "chunk-6nfk51mr.js",
+     "layout.subagents": "chunk-xksge0rw.js",
+     "layout.task_list_id": "chunk-35cw3mb0.js",
+     "layout.tasks": "chunk-35cw3mb0.js",
+     "layout.tool_results": "chunk-xrmn2vft.js"
+    },
+    "graph_sha256": "95ebdae933b916a571ba0626b9df92d1bb8c5d35a72352d5d3e5de8678d5c4a8",
+    "modules": 3857,
+    "ok": true,
+    "sha256": "4874591dc39bff1188921b82cbeb8a44e3a33b0f92c888b3d43639b9344101f7"
+   },
+   "package_tgz_sha256": "17154cb399700e76b7bbc74af4948b75a7c716843773a5a5eb4b502366c7fbbf",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.331",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "5864df22ce05cb199764549973927a0a69c2d44a35e0adf349323a1d674d4aef",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-s3wdb5mv.js",
+       "V2": "chunk-s3wdb5mv.js",
+       "V3": "chunk-zex03y5k.js",
+       "V4": null,
+       "V5": "chunk-s3wdb5mv.js",
+       "V6": "chunk-fpmnkbfw.js",
+       "layout.debug": "chunk-z4p89h2z.js",
+       "layout.file_history": "chunk-0jgsmacg.js",
+       "layout.own_purge": "chunk-tgsh4271.js",
+       "layout.session_env": "chunk-6hsevh80.js",
+       "layout.subagents": "chunk-b62bpbp7.js",
+       "layout.task_list_id": "chunk-0z4mkf16.js",
+       "layout.tasks": "chunk-0z4mkf16.js",
+       "layout.tool_results": "chunk-qqrv7qf3.js"
+      },
+      "graph_sha256": "21754bd779e9661e78e5d1576db5a92b5d1a89d20cf973809eedd445443ddd99",
+      "modules": 3857,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "ff730798a23dad7d6ad493e30aba53d6c76934dda6521d8c4c581dc600fe9b31"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "b5248771cfdcdb2907f7382b748590c976439daffb4bb1f32f2888fc12a06eba",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-s3wdb5mv.js",
+     "V2": "chunk-s3wdb5mv.js",
+     "V3": "chunk-zex03y5k.js",
+     "V4": null,
+     "V5": "chunk-s3wdb5mv.js",
+     "V6": "chunk-fpmnkbfw.js",
+     "layout.debug": "chunk-z4p89h2z.js",
+     "layout.file_history": "chunk-0jgsmacg.js",
+     "layout.own_purge": "chunk-tgsh4271.js",
+     "layout.session_env": "chunk-6hsevh80.js",
+     "layout.subagents": "chunk-b62bpbp7.js",
+     "layout.task_list_id": "chunk-0z4mkf16.js",
+     "layout.tasks": "chunk-0z4mkf16.js",
+     "layout.tool_results": "chunk-qqrv7qf3.js"
+    },
+    "graph_sha256": "21754bd779e9661e78e5d1576db5a92b5d1a89d20cf973809eedd445443ddd99",
+    "modules": 3857,
+    "ok": true,
+    "sha256": "b5248771cfdcdb2907f7382b748590c976439daffb4bb1f32f2888fc12a06eba"
+   },
+   "package_tgz_sha256": "f58a0289ddbab84947990033e1b27c55a8001b134c49b7e27a661c0bdeb1fb32",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.331",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "06a778666111d240be4c669fed0708b6a8f2f510b2f3f31da9b674ce5076a2b7",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-31e0rwxb.js",
+       "V2": "chunk-31e0rwxb.js",
+       "V3": "chunk-4sqhnxqj.js",
+       "V4": null,
+       "V5": "chunk-31e0rwxb.js",
+       "V6": "chunk-z969em9y.js",
+       "layout.debug": "chunk-7f9wwz2z.js",
+       "layout.file_history": "chunk-yc52gktf.js",
+       "layout.own_purge": "chunk-fh87sq79.js",
+       "layout.session_env": "chunk-cje5bj14.js",
+       "layout.subagents": "chunk-sf9sz57c.js",
+       "layout.task_list_id": "chunk-nd1c0sa6.js",
+       "layout.tasks": "chunk-nd1c0sa6.js",
+       "layout.tool_results": "chunk-r360aawj.js"
+      },
+      "graph_sha256": "ca52769e8f0788139f4b8c09d921d7bd81bd7934ac0e673531a1412d88099413",
+      "modules": 3934,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "2ab5fbc13d151104ec3ebb53ad2b862b4dd75443b5ba0ec6248288c39be4d603"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-31e0rwxb.js",
+     "V2": "chunk-31e0rwxb.js",
+     "V3": "chunk-4sqhnxqj.js",
+     "V4": null,
+     "V5": "chunk-31e0rwxb.js",
+     "V6": "chunk-z969em9y.js",
+     "layout.debug": "chunk-7f9wwz2z.js",
+     "layout.file_history": "chunk-yc52gktf.js",
+     "layout.own_purge": "chunk-fh87sq79.js",
+     "layout.session_env": "chunk-cje5bj14.js",
+     "layout.subagents": "chunk-sf9sz57c.js",
+     "layout.task_list_id": "chunk-nd1c0sa6.js",
+     "layout.tasks": "chunk-nd1c0sa6.js",
+     "layout.tool_results": "chunk-r360aawj.js"
+    },
+    "graph_sha256": "ca52769e8f0788139f4b8c09d921d7bd81bd7934ac0e673531a1412d88099413",
+    "modules": 3934,
+    "ok": true,
+    "sha256": "5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f"
+   },
+   "package_tgz_sha256": "5595da3b4ae283732a85a8588c5f8c6bc50ad39d0dd3de678c4d6307dd9a079d",
+   "platform": "darwin-arm64",
+   "verdict": "absent",
+   "version": "2.1.332",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "archive_sha256": "0cea28a126c9adb8aa85aa2ba041f0b182624c40cc6f0c8d65d5940b9b8e8232",
+    "binaries": [
+     {
+      "chunks": {
+       "V1": "chunk-d1khmx6s.js",
+       "V2": "chunk-d1khmx6s.js",
+       "V3": "chunk-rpdp70ms.js",
+       "V4": null,
+       "V5": "chunk-d1khmx6s.js",
+       "V6": "chunk-x7qyhgvw.js",
+       "layout.debug": "chunk-rv7m9t7x.js",
+       "layout.file_history": "chunk-k7k82j23.js",
+       "layout.own_purge": "chunk-a41b239z.js",
+       "layout.session_env": "chunk-kwx3j6zf.js",
+       "layout.subagents": "chunk-q6nxkjpw.js",
+       "layout.task_list_id": "chunk-23ppytmw.js",
+       "layout.tasks": "chunk-23ppytmw.js",
+       "layout.tool_results": "chunk-fc4d3418.js"
+      },
+      "graph_sha256": "2c8abd141c2c57a22ea4060c3e7c2d0cbd3e3c7b0dc75d1212250a84b54ba636",
+      "modules": 3934,
+      "name": "claude.app/Contents/MacOS/claude",
+      "ok": true,
+      "sha256": "b220a0221844f8c5d9387908a4794e70cad58fc334f1467ec3e62db15be6be28"
+     }
+    ],
+    "kind": "read"
+   },
+   "native": {
+    "checksum": "3ceb285194091d45b150561ac5d58ab5a58cddcdc6d086f883039a652c037cfa",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-d1khmx6s.js",
+     "V2": "chunk-d1khmx6s.js",
+     "V3": "chunk-rpdp70ms.js",
+     "V4": null,
+     "V5": "chunk-d1khmx6s.js",
+     "V6": "chunk-x7qyhgvw.js",
+     "layout.debug": "chunk-rv7m9t7x.js",
+     "layout.file_history": "chunk-k7k82j23.js",
+     "layout.own_purge": "chunk-a41b239z.js",
+     "layout.session_env": "chunk-kwx3j6zf.js",
+     "layout.subagents": "chunk-q6nxkjpw.js",
+     "layout.task_list_id": "chunk-23ppytmw.js",
+     "layout.tasks": "chunk-23ppytmw.js",
+     "layout.tool_results": "chunk-fc4d3418.js"
+    },
+    "graph_sha256": "2c8abd141c2c57a22ea4060c3e7c2d0cbd3e3c7b0dc75d1212250a84b54ba636",
+    "modules": 3934,
+    "ok": true,
+    "sha256": "3ceb285194091d45b150561ac5d58ab5a58cddcdc6d086f883039a652c037cfa"
+   },
+   "package_tgz_sha256": "c4ca1282b0d7bf9cc550268e37fa5d4c2bd19e39c61715cc7466eb5c41d5015a",
+   "platform": "darwin-x64",
+   "verdict": "absent",
+   "version": "2.1.332",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "kind": "not_published"
+   },
+   "native": {
+    "checksum": "50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-40230wrf.js",
+     "V2": "chunk-40230wrf.js",
+     "V3": "chunk-vy8m094m.js",
+     "V4": null,
+     "V5": "chunk-40230wrf.js",
+     "V6": "chunk-aays1kf2.js",
+     "layout.debug": "chunk-b4hgf7y9.js",
+     "layout.file_history": "chunk-dj2ncm8s.js",
+     "layout.own_purge": "chunk-4fgr0s6q.js",
+     "layout.session_env": "chunk-zrddy0p9.js",
+     "layout.subagents": "chunk-bwzxx7wz.js",
+     "layout.task_list_id": "chunk-07hmb3rj.js",
+     "layout.tasks": "chunk-07hmb3rj.js",
+     "layout.tool_results": "chunk-2q9arepz.js"
+    },
+    "graph_sha256": "5f118f6c7d10d320ff13f8c06b3ca1962028a276de972735c10e845ec47c2884",
+    "modules": 3914,
+    "ok": true,
+    "sha256": "50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0"
+   },
+   "package_tgz_sha256": "171a15f1192f411094f606a6602d11617e20d69984733ded2a79e85d9f5cc236",
+   "platform": "linux-arm64",
+   "verdict": "absent",
+   "version": "2.1.332",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "kind": "not_published"
+   },
+   "native": {
+    "checksum": "122dd3751257a9e769d8c08b19d16e45f3e86c43a09e18d7182fc01c81143246",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-r9g55k5a.js",
+     "V2": "chunk-r9g55k5a.js",
+     "V3": "chunk-pdtecytf.js",
+     "V4": null,
+     "V5": "chunk-r9g55k5a.js",
+     "V6": "chunk-nztzttp9.js",
+     "layout.debug": "chunk-bsx3wh16.js",
+     "layout.file_history": "chunk-5gcb4q7d.js",
+     "layout.own_purge": "chunk-6npq4vqx.js",
+     "layout.session_env": "chunk-sk6bbfer.js",
+     "layout.subagents": "chunk-kt38gw31.js",
+     "layout.task_list_id": "chunk-cke76arj.js",
+     "layout.tasks": "chunk-cke76arj.js",
+     "layout.tool_results": "chunk-ak4ere3v.js"
+    },
+    "graph_sha256": "93f129cf7e5761023a8da6fa5eea642bd56a69444fc985207a967185821b7a93",
+    "modules": 3914,
+    "ok": true,
+    "sha256": "122dd3751257a9e769d8c08b19d16e45f3e86c43a09e18d7182fc01c81143246"
+   },
+   "package_tgz_sha256": "dfab66c0dd4e017e9edf69aa2a84aadcb21fc22df9af2b1c802caa7ec5e7222a",
+   "platform": "linux-arm64-musl",
+   "verdict": "absent",
+   "version": "2.1.332",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "kind": "not_published"
+   },
+   "native": {
+    "checksum": "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-j72b4gcp.js",
+     "V2": "chunk-j72b4gcp.js",
+     "V3": "chunk-ed4f5v98.js",
+     "V4": null,
+     "V5": "chunk-j72b4gcp.js",
+     "V6": "chunk-3e9jwvh6.js",
+     "layout.debug": "chunk-625sh1p3.js",
+     "layout.file_history": "chunk-bqhgd24a.js",
+     "layout.own_purge": "chunk-bwahfctp.js",
+     "layout.session_env": "chunk-ky56btmg.js",
+     "layout.subagents": "chunk-xmfn040z.js",
+     "layout.task_list_id": "chunk-j4k181gr.js",
+     "layout.tasks": "chunk-j4k181gr.js",
+     "layout.tool_results": "chunk-vhw4w89d.js"
+    },
+    "graph_sha256": "1a19f6f514a41a5afbd7cd62a41a6299564600d53f72c316b0b1bec9c035d8aa",
+    "modules": 3914,
+    "ok": true,
+    "sha256": "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026"
+   },
+   "package_tgz_sha256": "1c89f2f1e0bee93742cff8de9181fc07c702ce0651f1492bb3b97487d3a84af1",
+   "platform": "linux-x64",
+   "verdict": "absent",
+   "version": "2.1.332",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "kind": "not_published"
+   },
+   "native": {
+    "checksum": "81f466623d672aed9504ad29b8bb2f240b24f3cc05c255054649250720a1900f",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-j72b4gcp.js",
+     "V2": "chunk-j72b4gcp.js",
+     "V3": "chunk-v7gt3hx3.js",
+     "V4": null,
+     "V5": "chunk-j72b4gcp.js",
+     "V6": "chunk-xamah234.js",
+     "layout.debug": "chunk-625sh1p3.js",
+     "layout.file_history": "chunk-9z4c76c8.js",
+     "layout.own_purge": "chunk-qfxt8hnn.js",
+     "layout.session_env": "chunk-ky56btmg.js",
+     "layout.subagents": "chunk-xmfn040z.js",
+     "layout.task_list_id": "chunk-nx5p7m2w.js",
+     "layout.tasks": "chunk-nx5p7m2w.js",
+     "layout.tool_results": "chunk-vhw4w89d.js"
+    },
+    "graph_sha256": "66c07ce3f3bfd2f6b840907ddc747711d75c77100cd0e738f34084e4b5c513ac",
+    "modules": 3914,
+    "ok": true,
+    "sha256": "81f466623d672aed9504ad29b8bb2f240b24f3cc05c255054649250720a1900f"
+   },
+   "package_tgz_sha256": "58665225171bf037406decce027e97242741136c58b53411da8de3647ab47eb3",
+   "platform": "linux-x64-musl",
+   "verdict": "absent",
+   "version": "2.1.332",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "kind": "not_published"
+   },
+   "native": {
+    "checksum": "3e5f5a60279364592f2be7b35a7812f8474e5c8ac809203ceb0a4b12bcd02f32",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-qhmzh61z.js",
+     "V2": "chunk-qhmzh61z.js",
+     "V3": "chunk-jmfffr9d.js",
+     "V4": null,
+     "V5": "chunk-qhmzh61z.js",
+     "V6": "chunk-4rcv2279.js",
+     "layout.debug": "chunk-rdhpzpw8.js",
+     "layout.file_history": "chunk-62tqsqzd.js",
+     "layout.own_purge": "chunk-a86p89rw.js",
+     "layout.session_env": "chunk-42mnbdsx.js",
+     "layout.subagents": "chunk-g3prwetn.js",
+     "layout.task_list_id": "chunk-zz8afhhs.js",
+     "layout.tasks": "chunk-zz8afhhs.js",
+     "layout.tool_results": "chunk-ztc6zqxh.js"
+    },
+    "graph_sha256": "d206ee7a3082ae71332a5f7cb9e6b65ea945ca03165232b1dc9af7153e07e303",
+    "modules": 3912,
+    "ok": true,
+    "sha256": "3e5f5a60279364592f2be7b35a7812f8474e5c8ac809203ceb0a4b12bcd02f32"
+   },
+   "package_tgz_sha256": "570f78856f4c3dc5479ef1259c0028c808496901004b7f6d70872902b9be185a",
+   "platform": "win32-arm64",
+   "verdict": "absent",
+   "version": "2.1.332",
+   "why": []
+  },
+  {
+   "app_bundle": {
+    "kind": "not_published"
+   },
+   "native": {
+    "checksum": "e6652f9170a07df45f1db3e0520f1df0f7b385181ff74f70f49398a67b5fd320",
+    "kind": "same_file"
+   },
+   "npm": {
+    "chunks": {
+     "V1": "chunk-gt69ydw0.js",
+     "V2": "chunk-gt69ydw0.js",
+     "V3": "chunk-5nz9j94p.js",
+     "V4": null,
+     "V5": "chunk-gt69ydw0.js",
+     "V6": "chunk-zhhx10c5.js",
+     "layout.debug": "chunk-9ks6mwd4.js",
+     "layout.file_history": "chunk-r0jfrrxn.js",
+     "layout.own_purge": "chunk-vk36p978.js",
+     "layout.session_env": "chunk-gdw4wjfk.js",
+     "layout.subagents": "chunk-n8g7a7qn.js",
+     "layout.task_list_id": "chunk-n7r2b5bm.js",
+     "layout.tasks": "chunk-n7r2b5bm.js",
+     "layout.tool_results": "chunk-yf2r1m6g.js"
+    },
+    "graph_sha256": "6c7d8050e3e2e718fa5e54b09500993b0e3a391f66d067dfd3fd4e6de11b12ce",
+    "modules": 3912,
+    "ok": true,
+    "sha256": "e6652f9170a07df45f1db3e0520f1df0f7b385181ff74f70f49398a67b5fd320"
+   },
+   "package_tgz_sha256": "69362d15b1d9817a1b346b65be57e901ce581a1119a2cf1cf9ca448b62ed1f66",
+   "platform": "win32-x64",
+   "verdict": "absent",
+   "version": "2.1.332",
+   "why": []
+  }
+ ],
+ "wrappers": {
+  "2.1.318": {
+   "ok": true,
+   "tgz_sha256": "d86c0189406af48b393f658ea1c0ba9a8fd10dc3c461e0ad50887b465a18b83c"
+  },
+  "2.1.319": {
+   "ok": true,
+   "tgz_sha256": "733a926c19df1c84f35a8e4285a637edce7bf2de13672cfe13a1397efd0bf823"
+  },
+  "2.1.321": {
+   "ok": true,
+   "tgz_sha256": "00ae37b8e165be25ffc4068ba698317b07fa2d3bf56146b21fb82ac950dbf161"
+  },
+  "2.1.322": {
+   "ok": true,
+   "tgz_sha256": "39f9d22aa2938cf276494d46b0c2bb593b4ef923323d02bf3cc5805b9d9a71c9"
+  },
+  "2.1.323": {
+   "ok": true,
+   "tgz_sha256": "819a894d734d8788b5f9b26fab780e3ce68667630b9bedf48204304ee611261c"
+  },
+  "2.1.324": {
+   "ok": true,
+   "tgz_sha256": "bab4af7c95286d9a6811ecb87d4cf59c61b28a1a8dff63980fb02583e3daeb5c"
+  },
+  "2.1.325": {
+   "ok": true,
+   "tgz_sha256": "e842def1f55378eeb736f43f7e172a7eb0fe767b9ae4522a9ce717fd541ee27f"
+  },
+  "2.1.326": {
+   "ok": true,
+   "tgz_sha256": "57495fd88ffe08a91197e37da28b8ca5973a746fa8ee4eba9cd3d53c23725d0c"
+  },
+  "2.1.327": {
+   "ok": true,
+   "tgz_sha256": "d8379a092ea36fd8654d78bd883957c1da984d671a30c89ad68b7a66cb650037"
+  },
+  "2.1.328": {
+   "ok": true,
+   "tgz_sha256": "441c0906137acabafcb209a71395e66afe770023017f5d4d3468b0c9e4db5e32"
+  },
+  "2.1.329": {
+   "ok": true,
+   "tgz_sha256": "88b008a13b4be2256b0dddc94101dc11fbf53f30ec1022271b37f5c1909a96ff"
+  },
+  "2.1.330": {
+   "ok": true,
+   "tgz_sha256": "53e85de819f0802ffa8550eddec2483428c4c79b0ef5bd16ddd13ea916c5a507"
+  },
+  "2.1.331": {
+   "ok": true,
+   "tgz_sha256": "50b8fbb46f4155fd908ed5b87df38be5a6b09e947b010cf55e4c675adbc71b33"
+  },
+  "2.1.332": {
+   "ok": true,
+   "tgz_sha256": "8d8ac8379d14f7de86bff9c3a687d70c3f3487f734e7cda66f563da1fd176d36"
+  }
+ }
+}

@@ -834,9 +834,6 @@ fn erasing_the_space_takes_an_absent_runs_candidate_and_its_session_files_alike(
     for file in &session {
         assert!(!file.exists(), "{} stays: {data:#}", file.display());
     }
-    assert!(
-        data["extra"].get("skipped_unverified").is_none(),
-        "{data:#}"
-    );
-    assert_eq!(data["extra"]["complete"], false, "never a full erase");
+    // 2.1.332 builds no storage-v5 backend on any platform (task #58): nothing remains.
+    assert_eq!(data["extra"], json!({"complete": true}), "{data:#}");
 }
