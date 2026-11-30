@@ -7,9 +7,12 @@
 //! - [`Request`] (7.2): one newline-delimited request frame on the socket;
 //! - [`HelloParams`] and [`HelloData`] (7.2, 5.1): the protocol handshake, the first
 //!   frame on a connection and its reply;
+//! - [`GatePairData`] (5.1): `gate.pair`'s reply, the gate credential minted for one
+//!   device, and how it paired ([`GateRoute`]);
 //! - [`Event`] (7.3): one event on the event stream; `event-list.json` is an array of
 //!   them;
-//! - [`SubscribeParams`] (7.3): `events.subscribe`'s params, which open the stream;
+//! - [`SubscribeParams`] (7.3): `events.subscribe`'s params, which open the stream, and
+//!   [`SubscribeData`], the `{seq}` reply that ends it (and a `pty.subscribe`'s);
 //! - the settings API (the multi-device brief, §4): [`SettingsGetParams`],
 //!   [`SettingsSetParams`], [`SettingsDeleteParams`], [`SettingsListParams`],
 //!   [`Setting`], [`SettingsList`] and [`SettingsChanged`], app settings every device
@@ -241,9 +244,10 @@ pub use envelope::{Data, Detail, Envelope, ErrorBody, Outcome, codes};
 pub use event::{Event, RunScope, topics, types as event_types};
 pub use gate::{
     DEFAULT_AUDIT_LIMIT as GATE_DEFAULT_AUDIT_LIMIT, GateAuditData, GateAuditParams,
-    GateAuditRecord, GateEvent, GatePairAnswered, GatePairEnded, GatePairRequested, GatePairUndone,
-    GatePaired, GatePeer, GateUnpaired, MAX_AUDIT_LIMIT as GATE_MAX_AUDIT_LIMIT,
-    MAX_DEVICE as GATE_MAX_DEVICE, approvers as gate_approvers, types as gate_types,
+    GateAuditRecord, GateEvent, GatePairAnswered, GatePairData, GatePairEnded, GatePairRequested,
+    GatePairUndone, GatePaired, GatePeer, GateRoute, GateUnpaired,
+    MAX_AUDIT_LIMIT as GATE_MAX_AUDIT_LIMIT, MAX_DEVICE as GATE_MAX_DEVICE,
+    approvers as gate_approvers, types as gate_types,
 };
 pub use hello::{HelloData, HelloParams, Role};
 pub use here::{Auth, HereData, InstalledRlx, InstalledRlxd};
@@ -255,7 +259,8 @@ pub use hook::{
 pub use job::{
     CatchUp, ClockAdvanceParams, ClockSetParams, FireCause, JobEvent, JobFiredData, JobId,
     JobListData, JobListParams, JobPutParams, JobRef, JobRunNowData, JobSkippedData, JobSummary,
-    JobType, JobWatchResultData, RunTemplate, Schedule, SkipReason, job_types,
+    JobType, JobWatchResultData, MAX_ALLOWED_TOOL, MAX_ALLOWED_TOOLS, RunTemplate, RunWhen,
+    Schedule, SkipReason, job_types,
 };
 pub use marker::{False, True, V1};
 pub use pty::{
@@ -272,14 +277,14 @@ pub use route::{
     RouteStatus,
 };
 pub use run::{
-    CallState, ConnectorStatus, DEFAULT_DEADLINE_MS, DecidedBy, Decision, FailReason, HintFrom,
-    McpServer, Mount, NeedsYouClearedData, NeedsYouRaisedData, NeedsYouReason, NeedsYouSource,
-    NeedsYouWhen, PinnedCall, RouteBy, RunAccount, RunCall, RunCancelData, RunDecideData,
-    RunDecideParams, RunDoneData, RunEvent, RunEventsData, RunEventsParams, RunFailedData,
-    RunGetData, RunId, RunKind, RunListData, RunListParams, RunNeedsYouData, RunQueuedData,
-    RunRateLimitedData, RunRef, RunResumeData, RunResumeParams, RunStartParams, RunStartedData,
-    RunState, RunSummary, RunTextData, RunToolCallData, RunToolDecidedData, RunToolResultData,
-    Usage, run_types,
+    CallCandidate, CallState, ConnectorStatus, DEFAULT_DEADLINE_MS, DecidedBy, Decision,
+    FailReason, HintFrom, McpServer, Mount, NeedsYouClearedData, NeedsYouRaisedData,
+    NeedsYouReason, NeedsYouSource, NeedsYouWhen, PinnedCall, RouteBy, RunAccount, RunCall,
+    RunCancelData, RunDecideData, RunDecideParams, RunDoneData, RunEvent, RunEventsData,
+    RunEventsParams, RunFailedData, RunGetData, RunId, RunKind, RunListData, RunListParams,
+    RunNeedsYouData, RunQueuedData, RunRateLimitedData, RunRef, RunResumeData, RunResumeParams,
+    RunStartParams, RunStartedData, RunState, RunSummary, RunTextData, RunToolCallData,
+    RunToolDecidedData, RunToolResultData, Usage, run_types,
 };
 pub use settings::{
     MAX_DEPTH as MAX_SETTING_DEPTH, MAX_KEY as MAX_SETTING_KEY, Setting, SettingsChanged,
@@ -293,7 +298,7 @@ pub use space::{
     SpaceParams, check_name as check_space_name,
 };
 pub use status::{Brain, Claude, Clients, Jobs, Paths, Runs, StatusData};
-pub use subscribe::SubscribeParams;
+pub use subscribe::{SubscribeData, SubscribeParams};
 
 /// The protocol version this crate speaks: `hello`'s `protocol_version`.
 pub const PROTOCOL_VERSION: u32 = 1;

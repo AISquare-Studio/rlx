@@ -108,6 +108,140 @@ fn any_other_key_is_bad_env_key_and_changes_nothing() {
     assert_eq!(env_file(&home), file, "the file byte for byte");
 }
 
+/// Every file under `dir`, read whole, as text: what a value must be in none of.
+fn every_file_under(dir: &Path) -> Vec<(PathBuf, String)> {
+    let mut found = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                todo.push(path);
+            } else if let Ok(bytes) = std::fs::read(&path) {
+                found.push((path, String::from_utf8_lossy(&bytes).into_owned()));
+            }
+        }
+    }
+    found
+}
+
+/// Hub #4527: Claude Code's secrets are refused, `secret_not_stored`, by `env.set` and by
+/// `hello`'s `env`, alone or beside a key the app may set, and nothing changes. The value
+/// is in no file of the home, no line of rlxd's log and no event.
+#[test]
+fn claude_codes_secrets_are_refused_and_their_value_is_in_no_file_log_or_event() {
+    let home = TestHome::new();
+    home.start_dev();
+    app_sets(&home, r#"{"CLAUDE_CONFIG_DIR":"kept"}"#);
+    let (before, file) = (env_get(&home), env_file(&home));
+    let since = home.status()["seq"].as_u64().unwrap();
+    let value = "sk-ant-secret-canary-3e9b";
+    for secret in [
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "AWS_ACCESS_KEY_ID",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SESSION_TOKEN",
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "ANTHROPIC_FOUNDRY_API_KEY",
+        "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
+        "ANTHROPIC_AWS_API_KEY",
+    ] {
+        for params in [
+            serde_json::json!({ secret: value }),
+            serde_json::json!({ secret: value, "ANTHROPIC_MODEL": "claude-test" }),
+        ] {
+            let run = home.rlxd(&["call", "--as-app", "env.set", &params.to_string()]);
+            assert_eq!(run.code(), Some(1), "{params}: {run:?}");
+            assert_eq!(run.error_code(), "secret_not_stored", "{params}");
+            assert_valid("envelope.json", &run.json());
+            let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
+            assert!(message.contains(secret), "{message}");
+            assert!(!run.json().to_string().contains(value), "{run:?}");
+        }
+        let hello = serde_json::json!({ secret: value }).to_string();
+        let run = home.rlxd(&["call", "--as-app", "--env", &hello, "status"]);
+        assert_eq!(run.error_code(), "secret_not_stored", "hello: {run:?}");
+    }
+    assert_eq!(env_get(&home), before);
+    assert_eq!(env_file(&home), file, "the file byte for byte");
+    for (path, text) in every_file_under(home.root()) {
+        assert!(
+            !text.contains(value),
+            "the secret's value in {}",
+            path.display()
+        );
+    }
+    assert!(
+        !home.log().contains(value),
+        "the secret's value in rlxd's log"
+    );
+    let events = home.rlxd(&["events", "--since", &since.to_string()]);
+    assert_eq!(events.code(), Some(0), "{events:?}");
+    assert!(
+        !format!("{events:?}").contains(value),
+        "the secret's value in an event"
+    );
+}
+
+/// Hub #4647: a claude.ai subscription login's tokens are refused, `subscription_login`,
+/// pointing to `rlx accounts add`: set for every run, one would override each run's own
+/// account. Nothing changes, and the value is in no file, log or event.
+#[test]
+fn a_subscription_logins_tokens_are_refused_pointing_to_accounts_add() {
+    let home = TestHome::new();
+    home.start_dev();
+    let (before, file) = (env_get(&home), env_file(&home));
+    let since = home.status()["seq"].as_u64().unwrap();
+    let value = "sk-ant-oat-login-canary-55d0";
+    for token in ["CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_REFRESH_TOKEN"] {
+        let params = serde_json::json!({ token: value }).to_string();
+        let run = home.rlxd(&["call", "--as-app", "env.set", &params]);
+        assert_eq!(run.error_code(), "subscription_login", "{token}: {run:?}");
+        assert_valid("envelope.json", &run.json());
+        let error = &run.json()["error"];
+        let said = format!("{} {}", error["message"], error["hint"]);
+        assert!(
+            said.contains(token) && said.contains("rlx accounts add"),
+            "{said}"
+        );
+        assert!(!run.json().to_string().contains(value), "{run:?}");
+        let run = home.rlxd(&["call", "--as-app", "--env", &params, "status"]);
+        assert_eq!(run.error_code(), "subscription_login", "hello: {run:?}");
+    }
+    assert_eq!(env_get(&home), before);
+    assert_eq!(env_file(&home), file);
+    for (path, text) in every_file_under(home.root()) {
+        assert!(!text.contains(value), "the token in {}", path.display());
+    }
+    let events = home.rlxd(&["events", "--since", &since.to_string()]);
+    assert!(
+        !format!("{events:?}").contains(value),
+        "the token in an event"
+    );
+}
+
+/// Hub #4527: Claude Code's selectors are the app's to set, as `PATH` is: kept in
+/// env.json, listed by `env.get`, and an rlxd started again has them. (A run's Claude Code
+/// gets them: child_env.rs.)
+#[test]
+fn claude_codes_selectors_are_set_kept_and_listed() {
+    let home = TestHome::new();
+    home.start_dev();
+    let selectors = serde_json::json!({
+        "CLAUDE_CODE_USE_BEDROCK": "1",
+        "ANTHROPIC_MODEL": "claude-test-model",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-test-haiku",
+        "AWS_REGION": "eu-west-1",
+        "GOOGLE_APPLICATION_CREDENTIALS": "/nowhere/credentials.json",
+    });
+    let data = app_sets(&home, &selectors.to_string());
+    assert_eq!(data, selectors);
+    home.stop();
+    home.start();
+    assert_eq!(env_get(&home), selectors, "kept as sent");
+}
+
 #[test]
 fn only_the_app_sets_them() {
     let home = TestHome::new();

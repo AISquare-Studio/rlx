@@ -1,4 +1,4 @@
-//! The fixture log, `$AISQUARE_HOME/fake-claude.log.json`: one entry per start, kept
+//! The fixture log, `$RLX_HOME/fake-claude.log.json`: one entry per start, kept
 //! current while the start runs.
 
 use std::fs::{self, File, OpenOptions};
@@ -21,10 +21,15 @@ pub struct Log {
 }
 
 impl Log {
-    /// Adds this start, run as `argv`, to the log of the home `AISQUARE_HOME` names:
+    /// Adds this start, run as `argv`, to the log of the home `RLX_HOME` names (else
+    /// `AISQUARE_HOME`):
     /// `None` when it names none, or the log can't be written.
     pub(crate) fn open(argv: &[String]) -> Option<Self> {
-        let home = PathBuf::from(std::env::var_os("AISQUARE_HOME").filter(|v| !v.is_empty())?);
+        // RLX_HOME, which rlxd sets for every child; AISQUARE_HOME when started otherwise.
+        let home = ["RLX_HOME", "AISQUARE_HOME"]
+            .iter()
+            .find_map(|name| std::env::var_os(name).filter(|v| !v.is_empty()))
+            .map(PathBuf::from)?;
         let path = home.join("fake-claude.log.json");
         let lock = home.join("fake-claude.log.lock");
         let clock = home.join("fake-claude.clock");
@@ -35,6 +40,7 @@ impl Log {
         starts.push(json!({
             "argv": super::printable(argv),
             "env": super::recorded_env(),
+            "env_names": super::env_names(),
             "stdin": [],
             "stdin_eof_at": null,
             "connected_at": null,

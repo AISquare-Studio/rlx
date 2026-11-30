@@ -114,8 +114,12 @@ fn routing_home(
     routing_home_with(one, two, who, false)
 }
 
-/// [`routing_home`]; with `own_config`, rlxd itself runs under a `CLAUDE_CONFIG_DIR` of its
-/// own, `<home>/claude-config`, which is no account's.
+/// The folder in the home that [`routing_home_with`]'s `own_config` runs under.
+const RUNS_HOME: &str = "runs-home";
+
+/// [`routing_home`]; with `own_config`, rlxd's default runs are under a `CLAUDE_CONFIG_DIR`
+/// the app set, `<home>/runs-home` ([`RUNS_HOME`]), which is no account's (rlxd's own
+/// reaches no run: #48).
 fn routing_home_with(
     one: Option<&str>,
     two: Option<&str>,
@@ -133,7 +137,7 @@ fn routing_home_with(
     }
     let listed = accounts.listed.to_str().unwrap().to_owned();
     let usage = accounts.usage.to_str().unwrap().to_owned();
-    let mut envs = vec![
+    let envs = vec![
         ("RLXD_TEST_ACCOUNTS", listed.as_str()),
         ("RLXD_TEST_USAGE", usage.as_str()),
         ("RLXD_TEST_CONNECTOR_MAP_MS", "off"),
@@ -141,11 +145,18 @@ fn routing_home_with(
         // Route 1: a try whose init shows Slack connected sends its prompt at once.
         ("RLXD_TEST_CONNECTOR_ROUTE", "1"),
     ];
-    if !own_config {
-        // rlxd, and so its default runs, on the plain account.
-        envs.push(("CLAUDE_CONFIG_DIR", ""));
-    }
     let home = home_with_scenario_file_in(root, "mcp-accounts", &envs);
+    if own_config {
+        let runs = home.root().join(RUNS_HOME);
+        std::fs::create_dir_all(&runs).unwrap();
+        let set = home.rlxd(&[
+            "call",
+            "--as-app",
+            "env.set",
+            &json!({ "CLAUDE_CONFIG_DIR": runs }).to_string(),
+        ]);
+        assert_eq!(set.code(), Some(0), "{set:?}");
+    }
     read_map(&home);
     std::fs::write(home.root().join("scenario"), "init-connectors").unwrap();
     (home, accounts)
@@ -823,8 +834,8 @@ fn a_run_pinned_to_the_plain_account_records_and_is_erased_from_its_default_home
     assert_eq!(recorded_home(&home, &id), accounts.plain.to_str().unwrap());
     let ours = transcripts(&accounts.plain, &id);
     assert_eq!(ours.len(), 1, "{ours:?}");
-    // The same name under rlxd's own home: not this run's.
-    let own = home.root().join("claude-config").join("projects");
+    // The same name under the home rlxd's default runs use: not this run's.
+    let own = home.root().join(RUNS_HOME).join("projects");
     let theirs = own.join(ours[0].parent().unwrap().file_name().unwrap());
     std::fs::create_dir_all(&theirs).unwrap();
     let theirs = theirs.join(format!("{id}.jsonl"));

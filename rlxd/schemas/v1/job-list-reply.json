@@ -42,6 +42,13 @@
       "description": "One job, as `job.list` lists it.",
       "type": "object",
       "properties": {
+        "allowed_tools": {
+          "description": "As `job.put` gave it (absent: none).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "catch_up": {
           "description": "What it does about fires it couldn't make.",
           "$ref": "#/$defs/CatchUp"
@@ -94,6 +101,10 @@
         "paused": {
           "description": "Whether `job.pause` paused it.",
           "type": "boolean"
+        },
+        "run_when": {
+          "description": "When it fires: as `job.put` gave it (absent: `app_present`).",
+          "$ref": "#/$defs/RunWhen"
         },
         "schedule": {
           "description": "When it fires.",
@@ -164,6 +175,21 @@
           "description": "It ended without one: `run.failed`'s `reason` says why.",
           "type": "string",
           "const": "failed"
+        }
+      ]
+    },
+    "RunWhen": {
+      "description": "When a job fires, as the app gate's presence goes (#26, the app-absent policy).",
+      "oneOf": [
+        {
+          "description": "Only while an app gate client is connected: with none, a fire is skipped\n`app_absent` (2.3).",
+          "type": "string",
+          "const": "app_present"
+        },
+        {
+          "description": "Also while none is: rlxd then decides the run's gated calls itself, allowing only a\nread of a tool in the job's `allowed_tools` and denying every other call\n`app_absent` into a pending candidate.",
+          "type": "string",
+          "const": "always"
         }
       ]
     },

@@ -24,7 +24,6 @@
 //! - **Limits:** [`MAX_PTYS`] PTYs a home, the exited ones included ([`max_ptys`]), and
 //!   [`SCROLLBACK`] lines of history each.
 
-pub mod env;
 pub mod keys;
 #[cfg(unix)]
 mod unix;
@@ -35,6 +34,7 @@ pub use keys::paste;
 #[cfg(windows)]
 pub use windows::shim;
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
@@ -381,19 +381,23 @@ impl Host {
             command
         };
         command.cwd(&cwd);
-        // rlxd's own environment, less what the fleet's tmux server would take out of a
-        // window's (env.rs), then the terminal, then what the caller asked for.
+        // Nothing of rlxd's own but the allowlist (`crate::child_env`, hub #4436), then the
+        // terminal, then what the caller asked for: a value set, `null` taken away.
+        let asked = params.env.iter().flatten();
+        let terminal = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let added = terminal.into_iter().chain(
+            asked
+                .clone()
+                .filter_map(|(name, value)| Some((name.into(), value.as_ref()?.into()))),
+        );
+        let unset: Vec<OsString> = asked
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.into())
+            .collect();
         command.env_clear();
-        for (name, value) in env::inherited(std::env::vars_os()) {
+        for (name, value) in crate::child_env::vars(added, &unset) {
             command.env(name, value);
-        }
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
-        for (name, value) in params.env.iter().flatten() {
-            match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
-            }
         }
         let size = PtySize {
             rows: params.rows,

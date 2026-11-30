@@ -47,13 +47,14 @@ use std::time::Duration;
 use rlxd_client::Home;
 use rlxd_proto::{
     Claude, Clients, ConnectorsCallParams, ConnectorsListParams, ConnectorsLoginParams, Data,
-    EnvRefusal, EnvValues, Envelope, ErrorBody, Event, GateAuditData, GateAuditParams, HelloData,
-    HelloParams, JobListParams, JobPutParams, JobRef, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Params,
-    Paths, PtyKillParams, PtyResizeParams, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
-    PtyWriteParams, Request, RequestId, Role, RouteBy, RunAccount, RunDecideParams,
-    RunEventsParams, RunListParams, RunRef, RunResumeParams, RunStartParams, SettingsDeleteParams,
-    SettingsGetParams, SettingsListParams, SettingsSetParams, SpaceEnsureData, SpaceParams,
-    StatusData, SubscribeParams, VERSION, codes, event_types, methods, setting_keys, topics,
+    EnvRefusal, EnvValues, Envelope, ErrorBody, Event, GateAuditData, GateAuditParams,
+    GatePairData, HelloData, HelloParams, JobListParams, JobPutParams, JobRef, PROTOCOL_VERSION,
+    PROTOCOL_VERSIONS, Params, Paths, PtyKillParams, PtyResizeParams, PtyScreenParams,
+    PtySpawnParams, PtySubscribeParams, PtyWriteParams, Request, RequestId, Role, RouteBy,
+    RunAccount, RunDecideParams, RunEventsParams, RunListParams, RunRef, RunResumeParams,
+    RunStartParams, SettingsDeleteParams, SettingsGetParams, SettingsListParams, SettingsSetParams,
+    SpaceEnsureData, SpaceParams, StatusData, SubscribeData, SubscribeParams, VERSION, codes,
+    event_types, methods, setting_keys, topics,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -230,11 +231,15 @@ impl Daemon {
     ) -> Arc<Self> {
         let bus = Arc::new(bus);
         let connectors = Connectors::new(home.clone(), Arc::clone(&bus), Arc::clone(&env));
+        // The calls rlxd denies app_absent are kept here (#26). The 0.10.2 sync gives the
+        // runner a BrainSink here instead, this FileSink its outbox (crate::pending).
+        let pending = Arc::new(crate::pending::FileSink::of(&home));
         let runner = Runner::new(
             home.clone(),
             Arc::clone(&bus),
             Arc::clone(&env),
             Arc::clone(&connectors),
+            pending,
         );
         let gate = Arc::new(gate);
         gate.publish_on(Arc::clone(&bus));
@@ -596,7 +601,7 @@ impl Daemon {
             | methods::JOB_DELETE
             | methods::JOB_PAUSE
             | methods::JOB_RESUME
-            | methods::JOB_RUN_NOW => self.jobs(&request.method, request.params).await,
+            | methods::JOB_RUN_NOW => self.jobs(session, &request.method, request.params).await,
             #[cfg(feature = "debug-methods")]
             methods::DEBUG_CLOCK_ADVANCE | methods::DEBUG_CLOCK_SET => {
                 self.debug_clock(&request.method, request.params).await
@@ -1045,6 +1050,7 @@ impl Daemon {
                     job_id,
                     loud: false,
                     watch: false,
+                    absent: None,
                 }),
                 account,
             )
@@ -1105,7 +1111,12 @@ impl Daemon {
 
     /// The scheduler's methods (handoff 0.10.3, 7.6): `job.put`, `job.list`, `job.delete`,
     /// `job.pause`, `job.resume` and `job.run_now`. They write its store: blocking work.
-    async fn jobs(&self, method: &str, params: Params) -> Result<Data, ErrorBody> {
+    async fn jobs(
+        &self,
+        session: &Session,
+        method: &str,
+        params: Params,
+    ) -> Result<Data, ErrorBody> {
         let scheduler = self.scheduler.as_ref().map_err(|why| {
             error(
                 codes::INTERNAL,
@@ -1115,7 +1126,9 @@ impl Daemon {
         match method {
             methods::JOB_PUT => {
                 let params = params_of::<JobPutParams>(method, params)?;
-                printed(&off_worker(|| scheduler.put(params))?)
+                // Only the gate's holder widens a job's app-absent policy (#26).
+                let holds_gate = holds_gate(session);
+                printed(&off_worker(|| scheduler.put(params, holds_gate))?)
             }
             methods::JOB_LIST => {
                 params_of::<JobListParams>(method, params)?;
@@ -1128,7 +1141,8 @@ impl Daemon {
             methods::JOB_PAUSE | methods::JOB_RESUME => {
                 let job = params_of::<JobRef>(method, params)?;
                 let paused = method == methods::JOB_PAUSE;
-                printed(&off_worker(|| scheduler.pause(&job, paused))?)
+                let holds_gate = holds_gate(session);
+                printed(&off_worker(|| scheduler.pause(&job, paused, holds_gate))?)
             }
             methods::JOB_RUN_NOW => {
                 let job = params_of::<JobRef>(method, params)?;
@@ -1225,7 +1239,9 @@ impl Daemon {
             }
             methods::RUN_GET => {
                 let params = params_of::<RunRef>(method, params)?;
-                printed(&off_worker(|| self.runner.get(&params.run_id))?)
+                // A pending candidate's drafted input is the gate holder's to read alone.
+                let app = holds_gate(session);
+                printed(&off_worker(|| self.runner.get_for(&params.run_id, app))?)
             }
             methods::RUN_LIST => {
                 let params = params_of::<RunListParams>(method, params)?;
@@ -1391,11 +1407,7 @@ impl Daemon {
                 paired.route.name()
             );
         }
-        let data = json!({
-            "gate_credential": paired.credential,
-            "device": paired.device,
-            "route": paired.route.name(),
-        });
+        let data = GatePairData::new(paired.credential, paired.device.clone(), paired.route);
         let minted = Minted {
             device: paired.device,
             sha256: paired.sha256,
@@ -1998,7 +2010,7 @@ where
             .as_ref()
             .is_some_and(|pty| !daemon.ptys.exists(&pty.id));
         if stopping || subscription.cursor.is_done() || pty_gone {
-            let data = object(&json!({"seq": subscription.cursor.after()}));
+            let data = object(&SubscribeData::new(subscription.cursor.after()));
             let reply = Envelope::ok(data).with_id(subscription.id);
             if send(writer, &reply).await.is_err() {
                 return Flow::Close;
@@ -2494,6 +2506,12 @@ fn off_worker<T>(work: impl FnOnce() -> T) -> T {
 }
 
 /// Who a connection is, to the settings: app-role only while it holds the gate.
+/// Whether `session` is an app-role connection that holds the gate now: a paired device
+/// whose credential still stands.
+fn holds_gate(session: &Session) -> bool {
+    session.app.as_ref().is_some_and(|hold| !hold.is_kicked())
+}
+
 fn writer<'a>(session: &'a Session, who: &'a str) -> settings::Writer<'a> {
     let hold = session.app.as_ref().filter(|hold| !hold.is_kicked());
     settings::Writer {
@@ -2785,10 +2803,21 @@ fn env_not_gate(what: &str) -> ErrorBody {
     )
 }
 
-/// The error a refused env change gets: `bad_env_key`, or `invalid_params` for a value.
+/// The error a refused env change gets: `bad_env_key`, `secret_not_stored` for one of
+/// Claude Code's provider secrets and `subscription_login` for a subscription login's token
+/// (each named, its value never), or `invalid_params` for a value.
 fn env_refused(refusal: EnvRefusal) -> ErrorBody {
     match &refusal {
         EnvRefusal::BadKey(_) => error(codes::BAD_ENV_KEY, &refusal.to_string()),
+        EnvRefusal::Secret(_) => error(codes::SECRET_NOT_STORED, &refusal.to_string()).with_hint(
+            "rlxd passes Claude Code's selectors (provider, endpoint, regions, models), but keeps \
+             no secret until its credential store: sign Claude Code in, or keep the secret \
+             where Claude Code reads it.",
+        ),
+        EnvRefusal::Login(_) => error(codes::SUBSCRIPTION_LOGIN, &refusal.to_string()).with_hint(
+            "A subscription login set for every run would override each run's own account: add \
+             the account with `rlx accounts add`, and rlxd runs on it by its own home.",
+        ),
         EnvRefusal::BadValue { .. } => error(codes::INVALID_PARAMS, &refusal.to_string()),
     }
 }

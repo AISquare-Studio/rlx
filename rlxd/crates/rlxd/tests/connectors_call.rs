@@ -89,7 +89,7 @@ fn home(scenario: &str, envs: &[(&str, &str)]) -> TestHome {
 fn home_with_cache(scenario: &str, cache: &Value) -> TestHome {
     let home = TestHome::new();
     let claude = link(home.root(), scenario);
-    let config = home.root().join("claude-config");
+    let config = home.root().join("user-home").join(".claude");
     let user = home.root().join("user-home");
     std::fs::create_dir_all(&config).unwrap();
     std::fs::create_dir_all(&user).unwrap();
@@ -99,7 +99,6 @@ fn home_with_cache(scenario: &str, cache: &Value) -> TestHome {
     let home = home
         .with_claude(claude)
         .with_env(ON.0, ON.1)
-        .with_env("CLAUDE_CONFIG_DIR", config.to_str().unwrap())
         .with_env("HOME", user.to_str().unwrap())
         .with_env("USERPROFILE", user.to_str().unwrap());
     home.start_dev();
@@ -297,7 +296,7 @@ fn with_no_app_the_call_is_denied_unreachable_with_a_ledger_entry() {
 
 #[test]
 fn through_the_gate_an_allow_gives_the_content_with_no_model_turn() {
-    let home = home("mcp-direct", &[]);
+    let home = home("mcp-direct", &[common::runs::CANARY]);
     let _app = App::open(&home);
     let since = seq(&home);
     let r = run_id();
@@ -404,6 +403,8 @@ fn through_the_gate_an_allow_gives_the_content_with_no_model_turn() {
     // And it is never resumed.
     let resume = home.rlxd(&["call", "run.resume", &json!({"run_id": r}).to_string()]);
     assert_eq!(resume.error_code(), "not_resumable", "{resume:?}");
+    // #48: #4118's canary in rlxd's environment reached none of its starts.
+    assert!(common::runs::assert_canary_reached_no_start(&home) > 0);
 }
 
 #[test]
@@ -962,7 +963,11 @@ fn allow_rules_planted_in_the_space_and_the_users_settings_cant_skip_can_use_too
     plant(&space.join("settings.json"), &rule);
     plant(&space.join("settings.local.json"), &rule);
     plant(
-        &home.root().join("claude-config").join("settings.json"),
+        &home
+            .root()
+            .join("user-home")
+            .join(".claude")
+            .join("settings.json"),
         &rule,
     );
     plant(

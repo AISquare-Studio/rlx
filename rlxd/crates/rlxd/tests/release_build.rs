@@ -10,11 +10,13 @@
 //! - no `fake-claude`: the runner tests' stand-in for Claude Code is a binary only the
 //!   test-only `fake-claude` feature builds;
 //! - no scheduler test clock: no `debug.clock_advance` or `debug.clock_set`, and
-//!   `RLXD_TEST_CLOCK` is not read, so its jobs run on the system's clock.
+//!   `RLXD_TEST_CLOCK` is not read, so its jobs run on the system's clock;
+//! - no fixtures' settings through to a child (#48): `RLXD_TEST_*` and `FAKE_CLAUDE_*`
+//!   reach a test build's children alone, never a release build's.
 
 mod common;
 
-use common::{TestHome, release_rlxd};
+use common::{TestHome, eventually, release_rlxd};
 
 #[test]
 fn check_7_a_release_build_has_no_debug_methods() {
@@ -306,4 +308,75 @@ fn a_release_build_has_no_fake_claude() {
     for test_only in ["fake-claude", "ticker"] {
         assert!(!built.iter().any(|name| name == test_only), "{built:?}");
     }
+}
+
+/// What a PTY of `home`'s rlxd says it got of the fixtures' two settings, planted in
+/// rlxd's own environment: `R=` and `F=`, `set` or `unset`.
+fn fixture_settings_a_pty_gets(home: &TestHome) -> String {
+    let argv = if cfg!(windows) {
+        serde_json::json!([
+            "cmd",
+            "/c",
+            "(if defined RLXD_TEST_X (echo R=set) else (echo R=unset)) & \
+             (if defined FAKE_CLAUDE_X (echo F=set) else (echo F=unset))"
+        ])
+    } else {
+        serde_json::json!([
+            "sh",
+            "-c",
+            "if [ -n \"${RLXD_TEST_X+x}\" ]; then echo R=set; else echo R=unset; fi; \
+             if [ -n \"${FAKE_CLAUDE_X+x}\" ]; then echo F=set; else echo F=unset; fi"
+        ])
+    };
+    let spawned = home.rlxd(&[
+        "call",
+        "pty.spawn",
+        &serde_json::json!({"argv": argv, "cols": 80, "rows": 24}).to_string(),
+    ]);
+    assert_eq!(spawned.code(), Some(0), "{spawned:?}");
+    let id = spawned.data()["pty_id"].as_str().unwrap().to_owned();
+    let screen = || {
+        home.rlxd(&[
+            "call",
+            "pty.screen",
+            &serde_json::json!({ "pty_id": id }).to_string(),
+        ])
+        .data()["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    eventually("the program says what it got", || screen().contains("F="));
+    screen()
+}
+
+/// #48: a test build passes the fixtures' settings (`RLXD_TEST_*`, `FAKE_CLAUDE_*`) to a
+/// child, so the tests can set fake-claude up; a release build never does, and its log
+/// names them among what it left out.
+#[test]
+fn a_release_build_passes_no_fixtures_settings_to_a_child() {
+    let planted = |home: TestHome| {
+        home.with_env("RLXD_TEST_X", "planted")
+            .with_env("FAKE_CLAUDE_X", "planted")
+    };
+    let release = planted(TestHome::new().with_binary(release_rlxd()));
+    release.start();
+    let text = fixture_settings_a_pty_gets(&release);
+    assert!(text.contains("R=unset"), "{text}");
+    assert!(text.contains("F=unset"), "{text}");
+    let log = release.log();
+    let left_out = log
+        .lines()
+        .find(|line| line.contains("child environment:"))
+        .unwrap_or_else(|| panic!("no child environment line: {log}"));
+    for name in ["RLXD_TEST_X", "FAKE_CLAUDE_X"] {
+        assert!(left_out.contains(name), "{name} not named: {left_out}");
+    }
+    assert!(!log.contains("planted"), "a value in the log");
+    // The test build, which the other tests run, passes them: so the check can tell.
+    let test = planted(TestHome::new());
+    test.start();
+    let text = fixture_settings_a_pty_gets(&test);
+    assert!(text.contains("R=set"), "{text}");
+    assert!(text.contains("F=set"), "{text}");
 }

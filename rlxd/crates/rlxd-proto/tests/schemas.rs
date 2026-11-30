@@ -9,16 +9,17 @@ use std::path::{Path, PathBuf};
 
 use rlxd_proto::{
     Auth, BRAIN_PROTOCOL, BRAIN_PROTOCOLS, BrainInput, BrainOutput, DaemonRecord, Data, Detail,
-    EnvValues, Envelope, ErrorBody, Event, HOOK_ENV_NAMES, HOOK_ENV_VALUE_MOST, HOOK_EVENTS,
-    HelloData, HelloParams, HereData, HookEventData, HookParams, HookReply, InstalledRlx,
-    InstalledRlxd, Invalid, PRE_TOOL_USE, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Paths, PtyCursor,
-    PtyExited, PtyInfo, PtyKillParams, PtyList, PtyOutput, PtyRef, PtyResizeParams, PtyScreen,
-    PtyScreenParams, PtySpawnParams, PtySubscribeParams, PtyWriteParams, Request, RequestId, Role,
-    RunScope, SCHEMA_VERSION, Setting, SettingsChanged, SettingsDeleteParams, SettingsGetParams,
-    SettingsList, SettingsListParams, SettingsSetParams, StatusData, SubscribeParams, b64,
-    brain_codes, codes, daemon_kinds, deny_output, env_keys, event_types, hook_codes,
-    hook_env_forwarded, hook_event_type, methods, protocol_version_of, schema_version_of, schemas,
-    send_safety_lowers, send_safety_modes, setting_is_protected, setting_keys, topics,
+    EnvValues, Envelope, ErrorBody, Event, GatePairData, GateRoute, HOOK_ENV_NAMES,
+    HOOK_ENV_VALUE_MOST, HOOK_EVENTS, HelloData, HelloParams, HereData, HookEventData, HookParams,
+    HookReply, InstalledRlx, InstalledRlxd, Invalid, PRE_TOOL_USE, PROTOCOL_VERSION,
+    PROTOCOL_VERSIONS, Paths, PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList, PtyOutput,
+    PtyRef, PtyResizeParams, PtyScreen, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
+    PtyWriteParams, Request, RequestId, Role, RunScope, SCHEMA_VERSION, Setting, SettingsChanged,
+    SettingsDeleteParams, SettingsGetParams, SettingsList, SettingsListParams, SettingsSetParams,
+    StatusData, SubscribeData, SubscribeParams, b64, brain_codes, codes, daemon_kinds, deny_output,
+    env_keys, event_types, hook_codes, hook_env_forwarded, hook_event_type, methods,
+    protocol_version_of, schema_version_of, schemas, send_safety_lowers, send_safety_modes,
+    setting_is_protected, setting_keys, topics,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -389,6 +390,41 @@ fn the_handshake_validates_and_prints_back_as_itself() {
     assert_eq!(agrees::<HelloData>("hello-reply.json", &reply), reply);
     let cli = with(&hello_base(), "role", json!("cli"));
     assert_eq!(agrees::<HelloParams>("hello.json", &cli), cli);
+}
+
+#[test]
+fn gate_pairs_reply_is_the_type_rlxd_prints() {
+    let paired = GatePairData::new("0f".repeat(32), "my Mac", GateRoute::Local);
+    let printed = serde_json::to_value(&paired).unwrap();
+    assert_eq!(
+        printed,
+        json!({"gate_credential": "0f".repeat(32), "device": "my Mac", "route": "local"})
+    );
+    assert_eq!(
+        agrees::<GatePairData>("gate-pair-reply.json", &printed),
+        printed
+    );
+    for field in ["gate_credential", "device", "route"] {
+        both_refuse::<GatePairData>("gate-pair-reply.json", without(&printed, field));
+    }
+    both_refuse::<GatePairData>(
+        "gate-pair-reply.json",
+        with(&printed, "route", json!("remote")),
+    );
+    assert_eq!(GateRoute::Ssh.name(), "ssh");
+}
+
+#[test]
+fn a_streams_closing_reply_is_the_type_rlxd_prints() {
+    let printed = serde_json::to_value(SubscribeData::new(42)).unwrap();
+    assert_eq!(printed, json!({"seq": 42}));
+    assert_eq!(
+        agrees::<SubscribeData>("subscribe-reply.json", &printed),
+        printed
+    );
+    both_refuse::<SubscribeData>("subscribe-reply.json", json!({}));
+    both_refuse::<SubscribeData>("subscribe-reply.json", json!({"seq": -1}));
+    both_refuse::<SubscribeData>("subscribe-reply.json", json!({"seq": "42"}));
 }
 
 #[test]
@@ -1046,16 +1082,31 @@ fn the_gate_credential_is_carried_here_and_checked_by_rlxd() {
         both_refuse::<HelloParams>("hello.json", with(&app, "gate_credential", bad));
     }
 
-    // Neither secret shows in a logged hello.
+    // Neither secret shows in a logged hello, nor a Claude Code secret's value in its env
+    // (hub #4647: the one table's redaction), whatever the name's case.
+    let env = BTreeMap::from([
+        ("ANTHROPIC_API_KEY".to_owned(), "sk-env-secret".to_owned()),
+        (
+            "claude_code_oauth_token".to_owned(),
+            "oat-env-secret".to_owned(),
+        ),
+        ("PATH".to_owned(), "/bin".to_owned()),
+    ]);
     let hello = HelloParams::new("tok-secret", "rlxapp", "0.1.0", Role::App)
         .unwrap()
         .with_gate_credential("gc-secret")
-        .unwrap();
+        .unwrap()
+        .with_env(env);
     let shown = format!("{hello:?}");
     assert!(
         !shown.contains("gc-secret") && !shown.contains("tok-secret"),
         "{shown}"
     );
+    assert!(
+        !shown.contains("sk-env-secret") && !shown.contains("oat-env-secret"),
+        "{shown}"
+    );
+    assert!(shown.contains("/bin"), "{shown}");
     assert!(
         shown.contains("<redacted>") && shown.contains("rlxapp"),
         "{shown}"
@@ -2239,11 +2290,17 @@ fn env_documents_and_the_env_type_agree() {
         json!({"PATH": "/bin", "CLAUDE_CONFIG_DIR": "cc-test",
                "CLAUDE_SECURESTORAGE_CONFIG_DIR": "/Users/u/.claude-store"}),
         json!({"PATH": "x".repeat(rlxd_proto::ENV_MAX_VALUE)}),
+        // Claude Code's selectors (hub #4527).
+        json!({"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_MODEL": "claude-test",
+               "AWS_REGION": "eu-west-1", "GOOGLE_APPLICATION_CREDENTIALS": "/x/c.json"}),
     ] {
         assert_eq!(agrees::<EnvValues>("env.json", &doc), doc);
     }
     for wrong in [
         json!({"HOME": "x"}),
+        // Claude Code's secrets are never in env.json (hub #4527).
+        json!({"ANTHROPIC_API_KEY": "sk-x"}),
+        json!({"AWS_SECRET_ACCESS_KEY": "x"}),
         json!({"PATH": 1}),
         json!({"PATH": null}),
         json!({"PATH": "a\u{0}b"}),
@@ -2255,16 +2312,59 @@ fn env_documents_and_the_env_type_agree() {
     assert_eq!(methods::ENV_SET, "env.set");
     assert_eq!(methods::ENV_GET, "env.get");
     assert_eq!(codes::BAD_ENV_KEY, "bad_env_key");
+    assert_eq!(codes::SECRET_NOT_STORED, "secret_not_stored");
     assert_eq!(codes::CLAUDE_NOT_FOUND, "claude_not_found");
     assert_eq!(codes::CLAUDE_NOT_RUNNABLE, "claude_not_runnable");
+    let selectors = [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL",
+        "ANTHROPIC_SMALL_FAST_MODEL",
+        "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION",
+        "ANTHROPIC_CUSTOM_MODEL_OPTION",
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+        "CLAUDE_CODE_AUTO_MODE_MODEL",
+        "AWS_REGION",
+        "AWS_PROFILE",
+        "CLOUD_ML_REGION",
+        "ANTHROPIC_VERTEX_PROJECT_ID",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    ];
+    assert_eq!(env_keys::SELECTORS, selectors);
+    let mut all = vec![
+        "PATH",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    ];
+    all.extend(selectors);
+    assert_eq!(env_keys::ALL, all);
+    let secrets: Vec<(&str, bool)> = env_keys::SECRETS
+        .iter()
+        .map(|(name, kind)| (*name, *kind == env_keys::SecretKind::Login))
+        .collect();
     assert_eq!(
-        env_keys::ALL,
+        secrets,
         [
-            "PATH",
-            "CLAUDE_CONFIG_DIR",
-            "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+            ("ANTHROPIC_API_KEY", false),
+            ("ANTHROPIC_AUTH_TOKEN", false),
+            ("AWS_ACCESS_KEY_ID", false),
+            ("AWS_SECRET_ACCESS_KEY", false),
+            ("AWS_SESSION_TOKEN", false),
+            ("AWS_BEARER_TOKEN_BEDROCK", false),
+            ("ANTHROPIC_FOUNDRY_API_KEY", false),
+            ("ANTHROPIC_FOUNDRY_AUTH_TOKEN", false),
+            ("ANTHROPIC_AWS_API_KEY", false),
+            ("CLAUDE_CODE_OAUTH_TOKEN", true),
+            ("CLAUDE_CODE_OAUTH_REFRESH_TOKEN", true),
         ]
     );
+    assert_eq!(codes::SUBSCRIPTION_LOGIN, "subscription_login");
 }
 
 // --- the brain protocol (1.6) -----------------------------------------------------------------

@@ -930,7 +930,9 @@ dependencies = [
 name = "rlxd-client"
 version = "0.10.1"
 dependencies = [
+ "jsonschema",
  "libc",
+ "rlxd",
  "rlxd-proto",
  "serde_json",
  "sha2",

@@ -80,27 +80,10 @@ const PENDING_MAX: usize = 4;
 /// `gate.json`'s format version.
 const FILE_VERSION: u32 = 1;
 
-/// How a device was paired.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Route {
-    /// Over the local socket, from a peer that passed the identity check.
-    Local,
-    /// Inside an authenticated SSH session, as the host's user. Its connections' peer is
-    /// sshd, so the credential alone would admit them. SSH pairing isn't built yet, so
-    /// such a device is refused (see [`ssh_refused`]).
-    Ssh,
-}
-
-impl Route {
-    /// The route as `gate.json` and the replies write it.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Local => "local",
-            Self::Ssh => "ssh",
-        }
-    }
-}
+/// How a device was paired: `gate.pair`'s reply carries it, so it is a wire type,
+/// `rlxd_proto::GateRoute`. An SSH device is refused until SSH pairing is built (see
+/// [`ssh_refused`]).
+pub use rlxd_proto::GateRoute as Route;
 
 /// One paired device, as `gate.json` holds it.
 #[derive(Clone, Debug, Serialize, Deserialize)]

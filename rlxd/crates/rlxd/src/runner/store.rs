@@ -91,6 +91,10 @@ pub struct Record {
     /// Whether the run is a `connectors.call` (5.3): it is never resumed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub connectors_call: bool,
+    /// The app-absent policy of the `run_when: always` job that fired it (#26): what rlxd
+    /// decides its gated calls by while no app is connected, every attempt alike.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_absent: Option<super::AbsentPolicy>,
 }
 
 /// A run's process, as the sweep finds it again.

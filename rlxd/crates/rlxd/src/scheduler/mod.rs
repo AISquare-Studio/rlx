@@ -33,7 +33,7 @@ use rlxd_client::Home;
 use rlxd_proto::{
     Data, ErrorBody, FireCause, JobFiredData, JobId, JobListData, JobPutParams, JobRef,
     JobRunNowData, JobSkippedData, JobSummary, JobType, JobWatchResultData, Jobs, RunId, RunState,
-    SkipReason, codes, job_types, topics,
+    RunWhen, SkipReason, codes, job_types, topics,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -45,7 +45,7 @@ use self::schedule::Plan;
 use crate::bus::Bus;
 use crate::log::{info, warning};
 use crate::route::{Router, Usage};
-use crate::runner::{JobTag, RunNote, Runner};
+use crate::runner::{AbsentPolicy, JobTag, RunNote, Runner};
 
 /// How late a due fire may be decided and still count as on time: later, it was missed
 /// (rlxd was down, or the clock jumped), and `catch_up` decides it.
@@ -397,7 +397,12 @@ impl Scheduler {
     /// else it keeps where its schedule is, a fire it owes, and a missed fire waiting for
     /// an app. A replace keeps what the job has done (its last fire, its skips) and whether
     /// it is paused.
-    pub fn put(&self, params: JobPutParams) -> Result<JobRef, ErrorBody> {
+    ///
+    /// `holds_gate`: whether the caller is an app-role connection holding the gate, which
+    /// alone adds a tool to a job's `allowed_tools`, or changes a job that is, or becomes,
+    /// `run_when: always` but to narrow it (#26, [`JobPutParams::needs_the_gate`]): from any
+    /// other, such a put is `not_gate`, and changes nothing.
+    pub fn put(&self, params: JobPutParams, holds_gate: bool) -> Result<JobRef, ErrorBody> {
         params
             .validate()
             .map_err(|invalid| refusal(codes::INVALID_PARAMS, invalid.to_string()))?;
@@ -415,6 +420,10 @@ impl Scheduler {
         let now = self.clock.now();
         let id = params.job_id.clone();
         let mut jobs = self.jobs();
+        // Checked against the job as it is now, under the jobs' lock.
+        if !holds_gate && params.needs_the_gate(jobs.get(&id).map(|kept| &kept.def)) {
+            return Err(not_the_gate(&id));
+        }
         let job = match jobs.get(&id) {
             // The same definition again: nothing changes.
             Some(kept) if kept.def == params => None,
@@ -516,13 +525,18 @@ impl Scheduler {
         Ok(job.clone())
     }
 
-    /// `job.pause` and `job.resume`.
-    pub fn pause(&self, job: &JobRef, paused: bool) -> Result<JobRef, ErrorBody> {
+    /// `job.pause` and `job.resume`. A pause narrows any job, so every role may; resuming
+    /// a `run_when: always` job lets it run with no app watching again, which only an
+    /// app-role connection holding the gate (`holds_gate`) does (#26): `not_gate` else.
+    pub fn pause(&self, job: &JobRef, paused: bool, holds_gate: bool) -> Result<JobRef, ErrorBody> {
         let now = self.clock.now();
         let mut jobs = self.jobs();
         let held = jobs
             .get_mut(&job.job_id)
             .ok_or_else(|| unknown_job(&job.job_id))?;
+        if !paused && !holds_gate && held.def.run_when == RunWhen::Always {
+            return Err(not_the_gate(&job.job_id));
+        }
         held.paused = paused;
         self.store(held, now);
         drop(jobs);
@@ -863,6 +877,11 @@ impl Scheduler {
                     job_id: job.def.job_id.to_string(),
                     loud: job.def.loud,
                     watch: job.def.r#type == JobType::Watch,
+                    // A run_when: always job's scheduled fire takes its policy with it,
+                    // as the job holds it at this fire (#26). A run_now fire never does: only
+                    // a scheduled fire runs with no app watching (#4766).
+                    absent: (job.def.run_when == RunWhen::Always && cause != FireCause::RunNow)
+                        .then(|| AbsentPolicy::new(job.def.allowed_tools.iter().cloned())),
                 };
                 let started = match (test_refusal(), params) {
                     (Some(code), _) => Err(refusal(
@@ -1071,6 +1090,7 @@ impl Job {
             enabled: self.def.enabled,
             paused: self.paused,
             catch_up: self.def.catch_up,
+            run_when: self.def.run_when,
         }
     }
 
@@ -1089,6 +1109,8 @@ impl Job {
         summary.last_run_id.clone_from(&self.last_run_id);
         summary.last_state = self.last_state;
         summary.skipped_count = self.skipped_count;
+        summary.run_when = self.def.run_when;
+        summary.allowed_tools.clone_from(&self.def.allowed_tools);
         summary
     }
 
@@ -1241,6 +1263,19 @@ fn limited_of(error: &ErrorBody) -> Option<rlxd_proto::ConnectorAccountLimited> 
 
 fn refusal(code: &str, message: String) -> ErrorBody {
     ErrorBody::new(code, message).expect("a scheduler refusal has a code and a message")
+}
+
+/// `not_gate` for a change to job `id` only the gate's holder makes (#26).
+fn not_the_gate(id: &JobId) -> ErrorBody {
+    refusal(
+        codes::NOT_GATE,
+        format!(
+            "job {id}: only an app-role connection holding the gate adds to a job's \
+             allowed_tools, or changes or resumes a job that runs with no app connected \
+             (run_when: always); narrowing it (removing tools, disabling, pausing, deleting, \
+             run_when back to app_present) is open to every client"
+        ),
+    )
 }
 
 fn unknown_job(job_id: &JobId) -> ErrorBody {
