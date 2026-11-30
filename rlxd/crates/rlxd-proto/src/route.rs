@@ -3,9 +3,13 @@
 //!
 //! - `ambiguous_account`: [`AmbiguousAccount`];
 //! - `connector_account_limited`: [`ConnectorAccountLimited`];
-//! - `connector_unavailable`: [`ConnectorUnavailable`].
+//! - `connector_unavailable`: [`ConnectorUnavailable`];
+//! - `no_such_account` and `account_unknown`, for an account a routing preference chose
+//!   (#62): [`PreferredAccount`]. For a pinned account they carry no detail.
 //!
 //! Each names accounts by their rlx slot, as `connectors.list` does, and never by a home.
+//! When a routing preference chose the run's account (#62), each says which one, in
+//! `preference` ([`RoutePreference`]), and never the identity it holds.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,8 +33,15 @@ use crate::envelope::Data;
 pub struct AmbiguousAccount {
     /// The connector, by its id.
     pub connector: String,
-    /// Every account that holds it connected, by slot.
+    /// Every account that holds it connected, by slot; for preferences that disagree,
+    /// the accounts they chose.
     pub candidates: Vec<Candidate>,
+    /// The routing preference that no longer holds: its account is someone else on the
+    /// connector now than it says, or it chooses another account than the run's other
+    /// preferences (#62).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub preference: Option<RoutePreference>,
 }
 
 /// One account `ambiguous_account` lists. `identity` is always there, `null` when
@@ -59,7 +70,15 @@ impl AmbiguousAccount {
         Self {
             connector: connector.into(),
             candidates,
+            preference: None,
         }
+    }
+
+    /// This refusal, of `preference`'s choice.
+    #[must_use]
+    pub fn of_preference(mut self, preference: RoutePreference) -> Self {
+        self.preference = Some(preference);
+        self
     }
 }
 
@@ -84,6 +103,11 @@ pub struct ConnectorAccountLimited {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = drop_null, extend("format" = "date-time"))]
     pub resets_at: Option<String>,
+    /// The routing preference that chose `account`, when one did (#62): the run waits
+    /// for it, and never moves to another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub preference: Option<RoutePreference>,
 }
 
 impl ConnectorAccountLimited {
@@ -93,7 +117,15 @@ impl ConnectorAccountLimited {
             connector: connector.into(),
             account,
             resets_at,
+            preference: None,
         }
+    }
+
+    /// This refusal, of `preference`'s choice.
+    #[must_use]
+    pub fn of_preference(mut self, preference: RoutePreference) -> Self {
+        self.preference = Some(preference);
+        self
     }
 }
 
@@ -118,8 +150,12 @@ pub struct ConnectorUnavailable {
     /// The connector, by its id.
     pub connector: String,
     /// Its status on each account the run could start on once it is connected there (each
-    /// account rlx knows, for a pin), by slot.
+    /// account rlx knows, for a pin or a preference), by slot.
     pub accounts: Vec<AccountStatus>,
+    /// The routing preference that chose the account lacking it, when one did (#62).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub preference: Option<RoutePreference>,
 }
 
 impl ConnectorUnavailable {
@@ -128,6 +164,109 @@ impl ConnectorUnavailable {
         Self {
             connector: connector.into(),
             accounts,
+            preference: None,
+        }
+    }
+
+    /// This refusal, of `preference`'s choice.
+    #[must_use]
+    pub fn of_preference(mut self, preference: RoutePreference) -> Self {
+        self.preference = Some(preference);
+        self
+    }
+}
+
+/// Which routing preference (#62) chose a run's account: the settings key, and in it the
+/// space and the connector whose choice it was. Never the identity it holds.
+///
+/// ```json
+/// {"key": "routing.spaces", "space": "acme", "connector": "claude.ai Slack"}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct RoutePreference {
+    /// The settings key that holds it.
+    pub key: PreferenceKey,
+    /// For `routing.spaces`: the space whose choice it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(
+        transform = drop_null,
+        regex(pattern = r"^[a-z0-9][a-z0-9_-]*(\.[a-z0-9_-]+)*$"),
+        length(min = 1, max = 64)
+    )]
+    pub space: Option<String>,
+    /// The connector whose choice it is: absent for a space's `account`, which is the
+    /// choice for every connector the space names none for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null, length(min = 1, max = 256))]
+    pub connector: Option<String>,
+}
+
+impl RoutePreference {
+    /// `routing.connectors`' choice for `connector`.
+    pub fn connector(connector: impl Into<String>) -> Self {
+        Self {
+            key: PreferenceKey::Connectors,
+            space: None,
+            connector: Some(connector.into()),
+        }
+    }
+
+    /// `routing.spaces`' choice in `space`: for `connector`, or the space's `account`
+    /// with `None`.
+    pub fn space(space: impl Into<String>, connector: Option<String>) -> Self {
+        Self {
+            key: PreferenceKey::Spaces,
+            space: Some(space.into()),
+            connector,
+        }
+    }
+}
+
+/// The settings key a routing preference is in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum PreferenceKey {
+    /// `routing.connectors`.
+    #[serde(rename = "routing.connectors")]
+    Connectors,
+    /// `routing.spaces`.
+    #[serde(rename = "routing.spaces")]
+    Spaces,
+}
+
+impl PreferenceKey {
+    /// The key's name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Connectors => crate::routing::keys::CONNECTORS,
+            Self::Spaces => crate::routing::keys::SPACES,
+        }
+    }
+}
+
+/// `no_such_account`'s and `account_unknown`'s detail when a routing preference chose
+/// the account (#62): rlx knows no such account, or not both of its homes.
+///
+/// ```json
+/// {"account": 4, "preference": {"key": "routing.connectors", "connector": "claude.ai Slack"}}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(title = "PreferredAccount")]
+#[non_exhaustive]
+pub struct PreferredAccount {
+    /// The account it chose, by slot.
+    #[schemars(range(min = 1))]
+    pub account: u32,
+    /// The preference.
+    pub preference: RoutePreference,
+}
+
+impl PreferredAccount {
+    /// `account`, as `preference` chose it.
+    pub fn new(account: u32, preference: RoutePreference) -> Self {
+        Self {
+            account,
+            preference,
         }
     }
 }
@@ -202,6 +341,12 @@ impl From<ConnectorAccountLimited> for crate::envelope::Detail {
 
 impl From<ConnectorUnavailable> for crate::envelope::Detail {
     fn from(detail: ConnectorUnavailable) -> Self {
+        Self::Object(object(&detail))
+    }
+}
+
+impl From<PreferredAccount> for crate::envelope::Detail {
+    fn from(detail: PreferredAccount) -> Self {
         Self::Object(object(&detail))
     }
 }

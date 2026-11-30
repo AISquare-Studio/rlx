@@ -198,6 +198,10 @@ fn a_run_event_list_holds_each_type_to_its_data() {
         event("run.started", 2, json!({"cwd": "/s", "model": "m", "tools": [],
             "mcp_servers": [{"name": "claude.ai Slack", "status": "connected"}],
             "claude_version": "2.1.314", "resumed": false})),
+        // A run a routing preference put on its account (#62).
+        event("run.started", 2, json!({"cwd": "/s", "model": "m", "tools": [],
+            "mcp_servers": [], "claude_version": "2.1.314", "resumed": false,
+            "account": {"slot": 2, "by": "preference"}})),
         event("run.text", 3, json!({"text": "hi", "partial": false})),
         event("run.tool_result", 4, json!({"call_id": "toolu_1", "tool": "t",
             "is_error": false, "content": [{"type": "text", "text": "x"}], "truncated": false})),

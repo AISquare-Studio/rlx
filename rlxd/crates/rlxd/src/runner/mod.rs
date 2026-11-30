@@ -2073,7 +2073,7 @@ impl Runner {
             // run's lock held: a pinned or routed run's own (#15), else its home's.
             let ran = match account.by {
                 RouteBy::Default => self.connectors.slot_of_home(home.as_deref()),
-                RouteBy::Pinned | RouteBy::Connectors => account.slot,
+                RouteBy::Pinned | RouteBy::Connectors | RouteBy::Preference => account.slot,
             };
             if ran != Some(slot) {
                 continue;
@@ -2322,7 +2322,7 @@ impl Runner {
                 run.inner().account = RunAccount::new(slot, RouteBy::Default);
                 return Ok(None);
             }
-            RouteBy::Pinned | RouteBy::Connectors => account.slot,
+            RouteBy::Pinned | RouteBy::Connectors | RouteBy::Preference => account.slot,
         };
         let Some(slot) = slot else {
             return Err("the run's account was never recorded: it runs nowhere".to_owned());

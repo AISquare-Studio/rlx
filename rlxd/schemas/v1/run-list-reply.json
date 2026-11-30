@@ -30,7 +30,12 @@
           "const": "connectors"
         },
         {
-          "description": "Neither was given: the run is on the app's environment, as every run was before\nrouting.",
+          "description": "A routing preference in the settings store chose it (#62): `routing.connectors`'\nor `routing.spaces`' choice for the run's space or connectors.",
+          "type": "string",
+          "const": "preference"
+        },
+        {
+          "description": "None of these: the run is on the app's environment, as every run was before\nrouting.",
           "type": "string",
           "const": "default"
         }

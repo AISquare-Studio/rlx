@@ -130,6 +130,177 @@
           }
         }
       }
+    },
+    {
+      "if": {
+        "properties": {
+          "key": {
+            "const": "routing.connectors"
+          }
+        },
+        "required": [
+          "key"
+        ]
+      },
+      "then": {
+        "properties": {
+          "value": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "account": {
+                  "type": "integer",
+                  "maximum": 4294967295,
+                  "minimum": 1
+                },
+                "identity": {
+                  "type": "object",
+                  "properties": {
+                    "email": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "user": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "workspace": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  },
+                  "additionalProperties": false,
+                  "minProperties": 1
+                }
+              },
+              "additionalProperties": false,
+              "anyOf": [
+                {
+                  "required": [
+                    "account"
+                  ]
+                },
+                {
+                  "required": [
+                    "identity"
+                  ]
+                }
+              ]
+            },
+            "propertyNames": {
+              "maxLength": 256,
+              "minLength": 1,
+              "not": {
+                "pattern": "[\\x00-\\x1f\\x7f-\\x9f]"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "key": {
+            "const": "routing.spaces"
+          }
+        },
+        "required": [
+          "key"
+        ]
+      },
+      "then": {
+        "properties": {
+          "value": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "account": {
+                  "type": "integer",
+                  "maximum": 4294967295,
+                  "minimum": 1
+                },
+                "connectors": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "properties": {
+                      "account": {
+                        "type": "integer",
+                        "maximum": 4294967295,
+                        "minimum": 1
+                      },
+                      "identity": {
+                        "type": "object",
+                        "properties": {
+                          "email": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "user": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "workspace": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        },
+                        "additionalProperties": false,
+                        "minProperties": 1
+                      }
+                    },
+                    "additionalProperties": false,
+                    "anyOf": [
+                      {
+                        "required": [
+                          "account"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "identity"
+                        ]
+                      }
+                    ]
+                  },
+                  "propertyNames": {
+                    "maxLength": 256,
+                    "minLength": 1,
+                    "not": {
+                      "pattern": "[\\x00-\\x1f\\x7f-\\x9f]"
+                    }
+                  }
+                }
+              },
+              "additionalProperties": false,
+              "anyOf": [
+                {
+                  "required": [
+                    "account"
+                  ]
+                },
+                {
+                  "properties": {
+                    "connectors": {
+                      "minProperties": 1
+                    }
+                  },
+                  "required": [
+                    "connectors"
+                  ]
+                }
+              ]
+            },
+            "propertyNames": {
+              "maxLength": 64,
+              "pattern": "^[a-z0-9][a-z0-9_-]*(\\.[a-z0-9_-]+)*$"
+            }
+          }
+        }
+      }
     }
   ],
   "required": [
