@@ -138,6 +138,9 @@ rlx doctor                           # is everything wired? (and how to fix anyt
 ## Requirements
 
 - macOS, Linux, or Windows through WSL2.
+- On Linux, rlx's app pairs with rlxd on the same machine on Linux 5.3 or later only;
+  on an older kernel (RHEL 8's 4.18, say), connect over SSH instead. The command line
+  and the TUI work on any kernel.
 - Python 3.11+ if you install by hand (the one-liner brings its own 3.13).
 - [Claude Code](https://claude.com/claude-code) or
   [Codex](https://learn.chatgpt.com/docs/codex/cli) (0.164.0 or newer, tested

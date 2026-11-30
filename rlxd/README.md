@@ -166,8 +166,8 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
     - **Linux kernels.** 6.5 and later pin the peer with `SO_PEERPIDFD`; 5.3 to 6.4 with
       `pidfd_open` at accept, a weaker pin, logged at start. **Below 5.3 local pairing is
       refused**: "local pairing needs Linux 5.3 or later; connect over SSH instead". The
-      command line, the TUI and SSH need no pin and work there; a run's hooks are bound
-      by their pid and its start time, a weaker pin.
+      command line and the TUI, also over SSH, need no pin and work there; a run's hooks
+      are bound by their pid and its start time, a weaker pin.
 
     **On every OS this is best-effort against code running as the same user, and the
     credential is the real boundary.** On macOS,
