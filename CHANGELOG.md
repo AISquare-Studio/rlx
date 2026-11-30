@@ -182,6 +182,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **In the app, the persona Import dialog's refusal when no import engine can run, Welcome's
   agent step and the explainability Reset now say "preset" and where in rlx to act,** never
   a command, a pip extra or a binding; the CLI's wording is unchanged.
+- **A CI test bed URL that carries a user name or password is now refused before any network
+  call,** so they never reach a DNS lookup or anything else, and are never shown. Give the
+  test bed its token as `AISQUARE_CI_KEY`.
 - **A Codex agent spawned with Claude Code flags now starts.** `--effort` reaches Codex as
   its reasoning effort, `--model` and `--add-dir` pass as they are, and any flag Codex has
   no equivalent for is refused before its window opens, with the setting it came from and
