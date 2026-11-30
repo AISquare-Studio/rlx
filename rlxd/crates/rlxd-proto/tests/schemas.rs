@@ -2293,6 +2293,8 @@ fn env_documents_and_the_env_type_agree() {
         // Claude Code's selectors (hub #4527).
         json!({"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_MODEL": "claude-test",
                "AWS_REGION": "eu-west-1", "GOOGLE_APPLICATION_CREDENTIALS": "/x/c.json"}),
+        // env.get's reply, with the secrets set (#52).
+        json!({"PATH": "/bin", "secrets": {"ANTHROPIC_API_KEY": "set"}}),
     ] {
         assert_eq!(agrees::<EnvValues>("env.json", &doc), doc);
     }
@@ -2312,7 +2314,7 @@ fn env_documents_and_the_env_type_agree() {
     assert_eq!(methods::ENV_SET, "env.set");
     assert_eq!(methods::ENV_GET, "env.get");
     assert_eq!(codes::BAD_ENV_KEY, "bad_env_key");
-    assert_eq!(codes::SECRET_NOT_STORED, "secret_not_stored");
+    assert_eq!(codes::SECRET_UNAVAILABLE, "secret_unavailable");
     assert_eq!(codes::CLAUDE_NOT_FOUND, "claude_not_found");
     assert_eq!(codes::CLAUDE_NOT_RUNNABLE, "claude_not_runnable");
     let selectors = [

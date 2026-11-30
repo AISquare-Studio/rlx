@@ -219,7 +219,9 @@ mod space;
 mod status;
 mod subscribe;
 
-pub use brain::{BRAIN_PROTOCOL, BRAIN_PROTOCOLS, BrainInput, BrainOutput, codes as brain_codes};
+pub use brain::{
+    BRAIN_PROTOCOL, BRAIN_PROTOCOLS, BrainInput, BrainOutput, brain_methods, codes as brain_codes,
+};
 pub use check::Invalid;
 pub use connector::{
     AccountConnectors, Connector, ConnectorChanged, ConnectorId, ConnectorIdentity,
@@ -230,7 +232,10 @@ pub use connector::{
     check_id as check_connector_id, connector_types,
 };
 pub use daemon::{DaemonRecord, kinds as daemon_kinds};
-pub use env::{EnvChange, EnvRefusal, EnvValues, MAX_VALUE as ENV_MAX_VALUE, keys as env_keys};
+pub use env::{
+    EnvChange, EnvRefusal, EnvRequest, EnvValues, MAX_VALUE as ENV_MAX_VALUE, SecretSet,
+    keys as env_keys,
+};
 pub use envelope::{Data, Detail, Envelope, ErrorBody, Outcome, codes};
 pub use event::{Event, RunScope, topics, types as event_types};
 pub use gate::{GatePairData, GateRoute};

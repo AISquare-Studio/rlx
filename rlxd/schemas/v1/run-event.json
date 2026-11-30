@@ -685,6 +685,11 @@
           "description": "A `connectors.call` was denied (5.3).",
           "type": "string",
           "const": "denied"
+        },
+        {
+          "description": "One of Claude Code's provider secrets the app set could not be had (#52): the brain\nis down, the credential store locked, or the secret gone. Claude Code never started.",
+          "type": "string",
+          "const": "secret_unavailable"
         }
       ]
     },

@@ -161,6 +161,14 @@ a watch job's fallback run is), each plays `watch-call`.
 | `mcp-direct-slow-ask` | Asks `can_use_tool` only 3 s after the call |
 | `mcp-direct-orphan` | Leaves a process in a process group of its own holding its stderr for a minute (`lingering_pid` in the log), then writes an `assistant` line |
 
+Started as `<fake-claude> brain --stdio`, it plays rlx's brain instead (brain protocol 2,
+`crates/fake-claude/src/brain.rs`), for the checks of Claude Code's secrets (#52): `ping`,
+and `secret.set`, `secret.delete` and `secret.get`, kept in the JSON file
+`RLXD_TEST_SECRET_STORE` names, which a check puts outside the home (the system store's
+stand-in). Beside it, `store.locked` fails every secret call `secret_unavailable`, as a
+locked Keychain does, and `store.down` makes it exit before its hello. Its calls are logged
+in `store.calls` by method and names, never a value.
+
 Each writes `$RLX_HOME/fake-claude.log.json` (rlxd sets `RLX_HOME` for every child; else `$AISQUARE_HOME`) in the handoff's shape: see the crate's
 documentation for each field. Like Claude Code, every scenario exits 1 for
 `-p --output-format stream-json` without `--verbose`, waits for its first stream-json user

@@ -184,7 +184,7 @@ fn a_brain_of_another_release_is_named_not_misread() {
         message.contains("protocol 99") && message.contains("9.9.9"),
         "{message}"
     );
-    assert_eq!(brain["error"]["detail"]["rlxd"], serde_json::json!([1]));
+    assert_eq!(brain["error"]["detail"]["rlxd"], serde_json::json!([2]));
     let ping = home.rlxd(&["call", "hook.ping"]);
     assert_eq!(ping.error_code(), "brain_incompatible", "{ping:?}");
 }

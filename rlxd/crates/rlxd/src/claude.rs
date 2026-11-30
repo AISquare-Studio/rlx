@@ -30,6 +30,7 @@ use rlxd_proto::{Claude, EnvValues};
 
 use crate::clock;
 use crate::env::Env;
+use crate::secrets::Secrets;
 use serde_json::Value;
 use tokio::process::Command;
 
@@ -153,7 +154,9 @@ pub struct Probe {
 
 /// What a probe runs with: the app's values, and the `claude` they resolved to and where
 /// it was looked for (`Env::snapshot`).
-type Probed = (EnvValues, (Resolved, Source));
+/// What an answer is for: the app's values and the `claude` they resolve to, and the
+/// names of Claude Code's secrets the app set (#52), which change what `auth status` says.
+type Probed = (EnvValues, (Resolved, Source), Vec<String>);
 
 #[derive(Default)]
 struct ProbeState {
@@ -183,8 +186,13 @@ impl Probe {
     /// `claude` (rlxd's start, an env change that changed them), always, and that answer
     /// is dropped. For the same, only when none is running and the answer is older than
     /// [`FRESH`], which is kept meanwhile. Needs the runtime.
-    pub fn start(self: &Arc<Self>, env: &Env) {
-        let now = env.snapshot();
+    pub fn start(self: &Arc<Self>, env: &Env, secrets: &Arc<Secrets>) {
+        let (values, resolved) = env.snapshot();
+        let names = secrets
+            .reported()
+            .map(|set| set.into_keys().collect())
+            .unwrap_or_default();
+        let now: Probed = (values, resolved, names);
         let generation = {
             let mut state = self.state();
             if state.probed.as_ref() == Some(&now) {
@@ -201,9 +209,23 @@ impl Probe {
             state.running = Some(state.generation);
             state.generation
         };
-        let (values, (resolved, source)) = now;
+        let (values, (resolved, source), _) = now;
+        let secrets = Arc::clone(secrets);
         self.run(generation, async move {
-            probe_at(&resolved, source, &values).await
+            // Claude Code's secrets (#52): none had, no probe, and `error` says why.
+            match secrets.for_child().await {
+                Ok(secrets) => probe_at(&resolved, source, &values, &secrets).await,
+                Err(unavailable) => {
+                    let mut claude = Claude::default();
+                    claude.path_source = Some(source.name().to_owned());
+                    if let Some(program) = resolved.program() {
+                        claude.installed = true;
+                        claude.path = Some(program.display().to_string());
+                    }
+                    claude.error = Some(format!("not probed: {}", unavailable.message));
+                    claude
+                }
+            }
         });
     }
 
@@ -236,8 +258,8 @@ impl Probe {
     /// The answer for `status`: the last probe's, a running one's when it ends within
     /// [`WAIT`], else, before any has ended, what the resolution alone says, with no
     /// `as_of`. Starts a probe when the answer is stale, or for other values.
-    pub async fn answer(self: &Arc<Self>, env: &Env) -> Claude {
-        self.start(env);
+    pub async fn answer(self: &Arc<Self>, env: &Env, secrets: &Arc<Secrets>) -> Claude {
+        self.start(env, secrets);
         let running = self.state().running;
         if let Some(generation) = running {
             let mut done = self.done.subscribe();
@@ -296,8 +318,13 @@ impl Drop for Ending {
 /// starting, not answering in time, being ended by a signal, and for `--version` exiting
 /// other than 0 or printing no version; `auth status` exits 1 when signed out, so its
 /// exit code is not read, only its JSON.
-pub async fn probe_at(resolved: &Resolved, source: Source, env: &EnvValues) -> Claude {
-    probe_within(resolved, source, env, TIMEOUT).await
+pub async fn probe_at(
+    resolved: &Resolved,
+    source: Source,
+    env: &EnvValues,
+    secrets: &[(OsString, OsString)],
+) -> Claude {
+    probe_within(resolved, source, env, secrets, TIMEOUT).await
 }
 
 /// [`probe_at`], each command given `timeout`.
@@ -305,6 +332,7 @@ async fn probe_within(
     resolved: &Resolved,
     source: Source,
     env: &EnvValues,
+    secrets: &[(OsString, OsString)],
     timeout: Duration,
 ) -> Claude {
     let mut claude = Claude::default();
@@ -315,8 +343,14 @@ async fn probe_within(
     claude.installed = true;
     claude.path = Some(program.display().to_string());
     let (version, auth) = tokio::join!(
-        output(program, &["--version"], env, timeout),
-        output(program, &["auth", "status", "--json"], env, timeout),
+        output(program, &["--version"], env, secrets, timeout),
+        output(
+            program,
+            &["auth", "status", "--json"],
+            env,
+            secrets,
+            timeout
+        ),
     );
     let mut errors = Vec::new();
     match version {
@@ -402,14 +436,21 @@ async fn output(
     program: &Path,
     args: &[&str],
     env: &EnvValues,
+    secrets: &[(OsString, OsString)],
     timeout: Duration,
 ) -> Result<(std::process::ExitStatus, String), String> {
     let mut command = Command::new(program);
     command
         .args(args)
-        // Nothing of rlxd's own but the allowlist, then the app's values (hub #4436).
+        // Nothing of rlxd's own but the allowlist, then the app's values (hub #4436), then
+        // Claude Code's secrets (#52).
         .env_clear()
-        .envs(crate::child_env::vars(crate::runner::run_env(env), &[]))
+        .envs(crate::child_env::vars(
+            crate::runner::run_env(env)
+                .into_iter()
+                .chain(secrets.iter().cloned()),
+            &[],
+        ))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -671,7 +712,7 @@ esac"#,
         let mut env = EnvValues::default();
         env.claude_config_dir = Some("cc-test".to_owned());
         let resolved = Resolved::Found(program.clone());
-        let claude = probe_within(&resolved, Source::App, &env, TIMEOUT).await;
+        let claude = probe_within(&resolved, Source::App, &env, &[], TIMEOUT).await;
         assert!(claude.installed && claude.signed_in, "{claude:?}");
         assert_eq!(claude.version.as_deref(), Some("2.1.332"));
         assert_eq!(claude.account.as_deref(), Some("probe+cc-test@example.com"));
@@ -691,6 +732,7 @@ esac"#,
             &resolved,
             Source::Rlxd,
             &EnvValues::default(),
+            &[],
             Duration::from_millis(300),
         )
         .await;
@@ -709,7 +751,8 @@ esac"#,
 
         let program = script("not-json", "echo 'secret-looking text'");
         let resolved = Resolved::Found(program.clone());
-        let claude = probe_within(&resolved, Source::Rlxd, &EnvValues::default(), TIMEOUT).await;
+        let claude =
+            probe_within(&resolved, Source::Rlxd, &EnvValues::default(), &[], TIMEOUT).await;
         assert!(!claude.signed_in);
         let error = claude.error.unwrap();
         assert!(error.contains("printed no JSON object"), "{error}");
@@ -730,7 +773,8 @@ esac"#,
 esac"#,
         );
         let resolved = Resolved::Found(program.clone());
-        let claude = probe_within(&resolved, Source::Rlxd, &EnvValues::default(), TIMEOUT).await;
+        let claude =
+            probe_within(&resolved, Source::Rlxd, &EnvValues::default(), &[], TIMEOUT).await;
         assert!(claude.installed && claude.signed_in, "{claude:?}");
         assert_eq!(claude.version, None, "{claude:?}");
         let error = claude.error.unwrap();
@@ -745,7 +789,8 @@ esac"#,
 esac"#,
         );
         let resolved = Resolved::Found(program.clone());
-        let claude = probe_within(&resolved, Source::Rlxd, &EnvValues::default(), TIMEOUT).await;
+        let claude =
+            probe_within(&resolved, Source::Rlxd, &EnvValues::default(), &[], TIMEOUT).await;
         assert!(claude.installed && !claude.signed_in, "{claude:?}");
         assert_eq!(claude.version.as_deref(), Some("2.1.332"), "{claude:?}");
         let error = claude.error.unwrap();
@@ -780,7 +825,7 @@ esac"#
             );
             let resolved = Resolved::Found(program.clone());
             let claude =
-                probe_within(&resolved, Source::Rlxd, &EnvValues::default(), TIMEOUT).await;
+                probe_within(&resolved, Source::Rlxd, &EnvValues::default(), &[], TIMEOUT).await;
             assert!(claude.installed && !claude.signed_in, "{claude:?}");
             assert_eq!(
                 (claude.version, claude.error.as_deref()),
@@ -792,7 +837,7 @@ esac"#
 
     #[tokio::test]
     async fn not_installed_is_installed_false_and_nothing_else_but_where_it_looked() {
-        let claude = probe_at(&Resolved::NotFound, Source::App, &EnvValues::default()).await;
+        let claude = probe_at(&Resolved::NotFound, Source::App, &EnvValues::default(), &[]).await;
         assert!(!claude.installed && !claude.signed_in);
         assert_eq!(
             (claude.version, claude.path, claude.error),

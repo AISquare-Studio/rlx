@@ -13,14 +13,14 @@ JSON lines over the brain's stdin (rlxd's frames) and stdout (the brain's). Ever
 one JSON object on one line, ASCII only, with a ``type``. The shapes are rlxd-proto's
 (``rlxd/schemas/v1/brain-input.json`` and ``brain-output.json``):
 
-1. rlxd says ``{"type": "hello", "protocol": 1, "rlxd_version": "…", "env_allowlist":
+1. rlxd says ``{"type": "hello", "protocol": 2, "rlxd_version": "…", "env_allowlist":
    […]}`` first.
-2. The brain answers ``{"type": "hello", "protocol": 1, "pid": …, "rlx_version": "…"}``,
+2. The brain answers ``{"type": "hello", "protocol": 2, "pid": …, "rlx_version": "…"}``,
    or, when rlxd's ``env_allowlist`` is not this brain's (:data:`ENV_NAMES`: rlxd-hook
    would send other variables than the brain sets), ``{"type": "refused", "code":
    "env_allowlist_differs", …}``, or, for a ``protocol`` it does not speak,
    ``{"type": "refused", "code": "incompatible_protocol", "message": "…", "supported":
-   [1]}`` and exits. rlxd refuses
+   [2]}`` and exits. Protocol 2 is 1 with the secret methods below (#52). rlxd refuses
    a brain whose ``protocol`` it does not speak the same way. So an rlx and an rlxd of
    different releases fail loudly, with a named error in rlxd's ``status``, and never
    misread each other's frames.
@@ -45,6 +45,22 @@ meant for it or write into its replies: a stray print lands in rlxd's log of the
 What the process writes to stdout before that (as it imports and starts) reaches rlxd
 before the hello: rlxd logs a line that is not JSON and passes over it, and takes any
 JSON line that is not a hello of its protocol for a brain of another release.
+
+Secrets (task #52)
+------------------
+
+Claude Code's provider keys, which the app sets through rlxd's ``env.set``, live in the
+system's credential store (:mod:`aisquare.core.secret_store`), never in a file. rlxd hands
+each value straight to the brain and keeps none:
+
+- ``secret.set {name, value}`` keeps it; ``secret.delete {name}`` forgets it;
+- ``secret.get {names}`` → ``{"values": {name: value}}`` at a Claude Code's start, a name
+  the store does not hold left out.
+
+With no store (no Secret Service, a locked Keychain, no Credential Manager) each fails
+``secret_unavailable``, saying why: there is no plaintext fallback (hub #4593). No value is
+ever in a log, an error or any reply but ``secret.get``'s. These methods stay Python until
+a later release decides otherwise.
 
 Accounts (task #14)
 -------------------
@@ -208,7 +224,7 @@ from typing import IO, Any
 
 #: The brain protocols this brain speaks. rlxd's own list is rlxd-proto's
 #: ``BRAIN_PROTOCOLS``; they must share one, or rlxd reports ``brain_incompatible``.
-PROTOCOLS: tuple[int, ...] = (1,)
+PROTOCOLS: tuple[int, ...] = (2,)
 
 #: The longest frame the brain reads: 16 MiB. A hook's payload is at most rlxd's own
 #: frame limit (1 MiB), base64 and all.
@@ -940,12 +956,75 @@ def _usage(params: Mapping[str, Any]) -> Result:
     return {"accounts": rows}
 
 
+def _secret_name(params: Mapping[str, Any], method: str) -> str:
+    name = params.get("name")
+    if not isinstance(name, str) or not name:
+        raise BrainError("invalid_params", f"{method} takes a name, a string")
+    return name
+
+
+def _unavailable(name: str, exc: Exception) -> BrainError:
+    """``secret_unavailable`` for ``name``: the store's reason, never a value. Any other
+    error is named by its type alone, as its message could hold what it was given."""
+    from aisquare.core import secret_store
+
+    if isinstance(exc, secret_store.SecretStoreError):
+        return BrainError("secret_unavailable", f"{name}: {exc.reason}")
+    return BrainError("secret_unavailable", f"{name}: the store failed ({type(exc).__name__})")
+
+
+def _secret_set(params: Mapping[str, Any]) -> Result:
+    """``secret.set {name, value}``: keeps ``value`` as ``name`` in the system's credential
+    store (#52). ``{}``."""
+    from aisquare.core import secret_store
+
+    name = _secret_name(params, "secret.set")
+    value = params.get("value")
+    if not isinstance(value, str) or not value:
+        raise BrainError("invalid_params", "secret.set takes a value, a string")
+    try:
+        secret_store.put(name, value)
+    except Exception as exc:  # never past here with what it was given
+        raise _unavailable(name, exc) from None
+    return {}
+
+
+def _secret_delete(params: Mapping[str, Any]) -> Result:
+    """``secret.delete {name}``: forgets ``name``; one never kept is fine. ``{}``."""
+    from aisquare.core import secret_store
+
+    name = _secret_name(params, "secret.delete")
+    try:
+        secret_store.delete(name)
+    except Exception as exc:  # never past here with what it was given
+        raise _unavailable(name, exc) from None
+    return {}
+
+
+def _secret_get(params: Mapping[str, Any]) -> Result:
+    """``secret.get {names}``: ``{"values": {name: value}}``, each of ``names`` the store
+    holds; one it does not hold is left out, for rlxd to name."""
+    from aisquare.core import secret_store
+
+    names = params.get("names")
+    if not isinstance(names, list) or not all(isinstance(n, str) and n for n in names):
+        raise BrainError("invalid_params", "secret.get takes names, a list of strings")
+    try:
+        values = secret_store.get(names)
+    except Exception as exc:  # never past here with what it was given
+        raise _unavailable(", ".join(names), exc) from None
+    return {"values": values}
+
+
 #: The methods, by name.
 METHODS: dict[str, Method] = {
     "ping": _ping,
     "hook": _hook,
     "accounts": _accounts,
     "usage": _usage,
+    "secret.set": _secret_set,
+    "secret.delete": _secret_delete,
+    "secret.get": _secret_get,
 }
 
 

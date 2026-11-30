@@ -5,18 +5,21 @@
 //! settings, so only the gate holder sets them. So do Claude Code's selectors
 //! ([`keys::SELECTORS`], hub #4527): its provider, endpoint, regions and models, none a
 //! secret. A child gets nothing of rlxd's own environment but an allowlist, so these come
-//! only from here. Claude Code's secrets ([`keys::SECRETS`]) are refused,
-//! `secret_not_stored`, until rlxd keeps them in the system's credential store (#52).
+//! only from here. Claude Code's provider secrets ([`keys::SECRETS`]) are set here too,
+//! but never kept with the values: rlxd hands each straight to the brain, which keeps it
+//! in the system's credential store (#52), and `env.get` says only that it is set. A
+//! subscription login's token is refused, always (`subscription_login`).
 //!
 //! - `env.set {<key>: <value>, …}` → [`EnvValues`], every value now: only on an app-role
 //!   connection that holds the gate, else `not_gate`. A key it doesn't name keeps its
 //!   value, and an empty value removes the key.
-//! - `env.get` → [`EnvValues`]: open to every client.
+//! - `env.get` → [`EnvValues`], with the secrets set ([`EnvValues::secrets`]): every
+//!   client but `remote`, which gets `role_not_allowed`.
 //! - `hello {…, env}`: as `env.set`, in the hello that takes the app role; any other
 //!   hello with `env` is refused with `not_gate`.
 //!
-//! Any key but [`keys::ALL`] is refused with `bad_env_key`, and a secret with
-//! `secret_not_stored`, and so is the whole request: nothing changes
+//! Any key but [`keys::ALL`] and the secrets is refused with `bad_env_key`, and a login's
+//! token with `subscription_login`, and so is the whole request: nothing changes
 //! ([`EnvValues::from_object`]). A value is a string of at most
 //! [`MAX_VALUE`] bytes with no NUL, kept as it was sent: a relative path stays relative.
 
@@ -157,11 +160,11 @@ pub mod keys {
     /// A claude.ai subscription login's refresh token.
     pub const CLAUDE_CODE_OAUTH_REFRESH_TOKEN: &str = "CLAUDE_CODE_OAUTH_REFRESH_TOKEN";
 
-    /// What kind of secret a name is, which says how `env.set` refuses it.
+    /// What kind of secret a name is, which says what `env.set` does with it.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum SecretKind {
-        /// A provider's key or token: `secret_not_stored` until rlxd keeps secrets in the
-        /// system's credential store (#52), which then stores it.
+        /// A provider's key or token: kept in the system's credential store, through the
+        /// brain (#52), and given to each Claude Code rlxd starts.
         Provider,
         /// A claude.ai subscription login: always refused, `subscription_login`, as it
         /// would override every run's own account (its `CLAUDE_CONFIG_DIR`), so every run
@@ -383,16 +386,58 @@ pub struct EnvValues {
     )]
     #[schemars(transform = drop_null, length(max = 65536), regex(pattern = r"^[^\x00]*$"))]
     pub google_application_credentials: Option<String>,
+    /// `env.get`'s and `env.set`'s reply alone (#52): each of Claude Code's provider secrets
+    /// the app set, as `"set"`, never its value, which only the system's credential store
+    /// keeps. Absent when none is. Never in `env.set`'s params (`bad_env_key`) nor in
+    /// `env.json`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub secrets: Option<BTreeMap<String, SecretSet>>,
+}
+
+/// A secret `env.get` reports: set. One not set is absent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum SecretSet {
+    /// The app set it, and the credential store keeps it.
+    #[serde(rename = "set")]
+    Set,
 }
 
 impl<'de> Deserialize<'de> for EnvValues {
     /// An object of strings only, read as a map: an array or a `null` is refused, as the
     /// schema refuses them, then every key and value checked.
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut read = BTreeMap::<String, String>::deserialize(deserializer)?;
+        let mut read = BTreeMap::<String, Value>::deserialize(deserializer)?;
+        // A reply's secrets: provider secrets' names, each "set".
+        let secrets = match read.remove(SECRETS_FIELD) {
+            None => None,
+            Some(field) => {
+                let set: BTreeMap<String, SecretSet> =
+                    serde_json::from_value(field).map_err(serde::de::Error::custom)?;
+                if let Some(name) = set
+                    .keys()
+                    .find(|name| keys::secret(name) != Some(keys::SecretKind::Provider))
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "{name:?} is not one of Claude Code's provider secrets"
+                    )));
+                }
+                Some(set)
+            }
+        };
         if let Some(key) = read.keys().find(|key| !keys::ALL.contains(&key.as_str())) {
             return Err(serde::de::Error::custom(EnvRefusal::BadKey(key.clone())));
         }
+        let mut read: BTreeMap<String, String> = read
+            .into_iter()
+            .map(|(key, value)| match value {
+                Value::String(text) => Ok((key, text)),
+                _ => Err(serde::de::Error::custom(EnvRefusal::BadValue {
+                    key,
+                    why: "is not a string".to_owned(),
+                })),
+            })
+            .collect::<Result<_, _>>()?;
         let values = Self {
             path: read.remove(keys::PATH),
             claude_config_dir: read.remove(keys::CLAUDE_CONFIG_DIR),
@@ -417,6 +462,7 @@ impl<'de> Deserialize<'de> for EnvValues {
             cloud_ml_region: read.remove(keys::CLOUD_ML_REGION),
             anthropic_vertex_project_id: read.remove(keys::ANTHROPIC_VERTEX_PROJECT_ID),
             google_application_credentials: read.remove(keys::GOOGLE_APPLICATION_CREDENTIALS),
+            secrets,
         };
         values.check().map_err(serde::de::Error::custom)?;
         Ok(values)
@@ -428,10 +474,6 @@ impl<'de> Deserialize<'de> for EnvValues {
 pub enum EnvRefusal {
     /// A key that is not one of [`keys::ALL`]: `bad_env_key`.
     BadKey(String),
-    /// One of Claude Code's provider secrets ([`keys::SECRETS`]), which rlxd keeps nowhere
-    /// until its credential store (#52): `secret_not_stored`. Only the key is named, never
-    /// the value.
-    Secret(String),
     /// A claude.ai subscription login's token ([`keys::SecretKind::Login`]):
     /// `subscription_login`, always. Only the key is named, never the value.
     Login(String),
@@ -454,11 +496,6 @@ impl std::fmt::Display for EnvRefusal {
                 keys::ALL.join(", ")
             ),
             Self::BadValue { key, why } => write!(f, "{key}'s value {why}"),
-            Self::Secret(key) => write!(
-                f,
-                "{key} is one of Claude Code's secrets, which rlxd keeps nowhere yet, so it is \
-                 not set through env.set: nothing changed"
-            ),
             Self::Login(key) => write!(
                 f,
                 "{key} is a claude.ai subscription login, which would override every run's own \
@@ -490,24 +527,85 @@ pub fn redacted(env: &BTreeMap<String, String>) -> BTreeMap<&str, &str> {
 /// A change to the values: each key given to set, or with `None` to remove.
 pub type EnvChange = BTreeMap<String, Option<String>>;
 
+/// The field of a reply that names the secrets set.
+const SECRETS_FIELD: &str = "secrets";
+
+/// What an `env.set`, or an app `hello`'s `env`, asks (#52): the change to the values, kept
+/// in `env.json`, and each of Claude Code's provider secrets to keep (a value) or forget
+/// (`None`), by its name as the one table spells it, for the system's credential store.
+#[derive(Clone, PartialEq, Eq, Default)]
+pub struct EnvRequest {
+    /// The values' change.
+    pub change: EnvChange,
+    /// The secrets' change.
+    pub secrets: BTreeMap<String, Option<String>>,
+}
+
+/// Shows the change and the secrets' names, never a secret's value.
+impl std::fmt::Debug for EnvRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let secrets: BTreeMap<&str, &str> = self
+            .secrets
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str(),
+                    if value.is_some() { "<set>" } else { "<forget>" },
+                )
+            })
+            .collect();
+        f.debug_struct("EnvRequest")
+            .field("change", &self.change)
+            .field("secrets", &secrets)
+            .finish()
+    }
+}
+
 impl EnvValues {
-    /// The change `object` asks for: `env.set`'s params or `hello`'s `env`, every key and
-    /// value checked first, so a refusal changes nothing. An empty string removes its key.
-    pub fn from_object(object: &Data) -> Result<EnvChange, EnvRefusal> {
-        // The one place a secret is refused (hub #4527, #4647), before any value is read,
-        // from the one table: #52's credential store replaces the provider ones' refusal.
-        for key in object.keys() {
-            match keys::secret(key) {
-                Some(keys::SecretKind::Provider) => return Err(EnvRefusal::Secret(key.clone())),
-                Some(keys::SecretKind::Login) => return Err(EnvRefusal::Login(key.clone())),
-                None => {}
+    /// What `object` asks: `env.set`'s params or `hello`'s `env`, every key and value
+    /// checked first, so a refusal changes nothing. An empty string removes its key. A
+    /// provider secret (the one table, [`keys::SECRETS`], whatever the name's case) goes to
+    /// [`EnvRequest::secrets`], never to the values: a value keeps it, `null` or an empty
+    /// string forgets it (#52). A subscription login's token is refused, always.
+    pub fn from_object(object: &Data) -> Result<EnvRequest, EnvRefusal> {
+        let mut request = EnvRequest::default();
+        // The secrets first, from the one table (hub #4527, #4647), each value checked
+        // before anything else is read.
+        for (key, value) in object {
+            let Some(kind) = keys::secret(key) else {
+                continue;
+            };
+            if kind == keys::SecretKind::Login {
+                return Err(EnvRefusal::Login(key.clone()));
             }
+            let name = keys::SECRETS
+                .iter()
+                .find(|(secret, _)| secret.eq_ignore_ascii_case(key))
+                .map(|(secret, _)| (*secret).to_owned())
+                .expect("a name the table holds");
+            let value = match value {
+                Value::Null => None,
+                Value::String(text) if text.is_empty() => None,
+                Value::String(text) => {
+                    check_secret(&name, text)?;
+                    Some(text.clone())
+                }
+                _ => {
+                    return Err(EnvRefusal::BadValue {
+                        key: name,
+                        why: "is not a string".to_owned(),
+                    });
+                }
+            };
+            request.secrets.insert(name, value);
         }
-        if let Some(key) = object.keys().find(|key| !keys::ALL.contains(&key.as_str())) {
+        if let Some(key) = object
+            .keys()
+            .find(|key| keys::secret(key).is_none() && !keys::ALL.contains(&key.as_str()))
+        {
             return Err(EnvRefusal::BadKey(key.clone()));
         }
-        let mut change = EnvChange::new();
-        for (key, value) in object {
+        for (key, value) in object.iter().filter(|(key, _)| keys::secret(key).is_none()) {
             let Value::String(text) = value else {
                 return Err(EnvRefusal::BadValue {
                     key: key.clone(),
@@ -515,13 +613,15 @@ impl EnvValues {
                 });
             };
             check_value(key, text)?;
-            change.insert(key.clone(), (!text.is_empty()).then(|| text.clone()));
+            request
+                .change
+                .insert(key.clone(), (!text.is_empty()).then(|| text.clone()));
         }
-        Ok(change)
+        Ok(request)
     }
 
     /// [`EnvValues::from_object`], for `hello`'s `env`.
-    pub fn from_map(map: &BTreeMap<String, String>) -> Result<EnvChange, EnvRefusal> {
+    pub fn from_map(map: &BTreeMap<String, String>) -> Result<EnvRequest, EnvRefusal> {
         let object: Data = map
             .iter()
             .map(|(key, value)| (key.clone(), Value::String(value.clone())))
@@ -647,6 +747,22 @@ impl EnvValues {
     }
 }
 
+/// A secret's value: printable ASCII, as every credential store keeps it, at most
+/// [`MAX_VALUE`] bytes. What is wrong is said, never the value.
+fn check_secret(name: &str, value: &str) -> Result<(), EnvRefusal> {
+    let why = if value.len() > MAX_VALUE {
+        format!("is {} bytes, more than {MAX_VALUE}", value.len())
+    } else if !value.bytes().all(|b| (b' '..=b'~').contains(&b)) {
+        "is not printable ASCII".to_owned()
+    } else {
+        return Ok(());
+    };
+    Err(EnvRefusal::BadValue {
+        key: name.to_owned(),
+        why,
+    })
+}
+
 /// A value: at most [`MAX_VALUE`] bytes, and no NUL.
 fn check_value(key: &str, value: &str) -> Result<(), EnvRefusal> {
     let why = if value.len() > MAX_VALUE {
@@ -699,29 +815,64 @@ mod tests {
     }
 
     #[test]
-    fn a_secret_is_refused_first_naming_only_its_key_and_selectors_are_set() {
+    fn a_provider_secret_goes_to_the_store_a_login_is_refused_and_selectors_are_set() {
         for (secret, kind) in keys::SECRETS {
             for name in [secret.to_string(), secret.to_lowercase()] {
-                let refused = EnvValues::from_object(&object(
-                    json!({"PATH": "/bin", "bogus": "1", name.clone(): "sk-value-7d1e"}),
+                let asked = EnvValues::from_object(&object(
+                    json!({"PATH": "/bin", name.clone(): "sk-value-7d1e"}),
                 ));
-                let expected = match kind {
-                    keys::SecretKind::Provider => EnvRefusal::Secret(name.clone()),
-                    keys::SecretKind::Login => EnvRefusal::Login(name.clone()),
-                };
-                assert_eq!(refused, Err(expected));
-                let said = refused.unwrap_err().to_string();
-                assert!(
-                    said.contains(&name) && !said.contains("sk-value-7d1e"),
-                    "{said}"
-                );
-                assert_eq!(
-                    said.contains("rlx accounts add"),
-                    *kind == keys::SecretKind::Login,
-                    "{said}"
-                );
+                match kind {
+                    keys::SecretKind::Provider => {
+                        let asked = asked.unwrap();
+                        // By the table's own spelling, apart from the values.
+                        assert_eq!(
+                            asked.secrets,
+                            BTreeMap::from([(
+                                (*secret).to_owned(),
+                                Some("sk-value-7d1e".to_owned())
+                            )])
+                        );
+                        assert_eq!(
+                            asked.change,
+                            BTreeMap::from([("PATH".to_owned(), Some("/bin".to_owned()))])
+                        );
+                        assert!(!format!("{asked:?}").contains("sk-value-7d1e"));
+                    }
+                    keys::SecretKind::Login => {
+                        assert_eq!(asked, Err(EnvRefusal::Login(name.clone())));
+                        let said = asked.unwrap_err().to_string();
+                        assert!(said.contains(&name) && !said.contains("sk-value-7d1e"));
+                        assert!(said.contains("rlx accounts add"), "{said}");
+                    }
+                }
             }
         }
+        // null, or an empty string, forgets one.
+        for gone in [json!(null), json!("")] {
+            let asked = EnvValues::from_object(&object(json!({"ANTHROPIC_API_KEY": gone})));
+            assert_eq!(
+                asked.unwrap().secrets,
+                BTreeMap::from([("ANTHROPIC_API_KEY".to_owned(), None)])
+            );
+        }
+        // A value no credential store keeps is refused, naming no value.
+        for (bad, why) in [
+            (json!("caf\u{e9}"), "printable ASCII"),
+            (json!("a\nb"), "printable ASCII"),
+            (json!(7), "is not a string"),
+            (json!("x".repeat(MAX_VALUE + 1)), "more than"),
+        ] {
+            let refused = EnvValues::from_object(&object(json!({"ANTHROPIC_API_KEY": bad})));
+            let Err(EnvRefusal::BadValue { key, why: said }) = refused else {
+                panic!("{refused:?}")
+            };
+            assert_eq!(key, "ANTHROPIC_API_KEY");
+            assert!(said.contains(why), "{said}");
+        }
+        // A bad key beside a secret refuses the whole request.
+        let refused =
+            EnvValues::from_object(&object(json!({"ANTHROPIC_API_KEY": "k", "bogus": "1"})));
+        assert_eq!(refused, Err(EnvRefusal::BadKey("bogus".to_owned())));
         assert!(
             keys::SECRETS
                 .iter()
@@ -731,18 +882,51 @@ mod tests {
             json!({"ANTHROPIC_MODEL": "m", "AWS_REGION": "eu-west-1", "CLAUDE_CODE_USE_VERTEX": ""}),
         ))
         .unwrap();
-        let values = EnvValues::default().with(&change);
+        let values = EnvValues::default().with(&change.change);
         assert_eq!(
             values.pairs(),
             [("ANTHROPIC_MODEL", "m"), ("AWS_REGION", "eu-west-1")]
         );
         for selector in keys::SELECTORS {
             let set = EnvValues::from_object(&object(json!({*selector: "v"}))).unwrap();
-            let values = EnvValues::default().with(&set);
+            let values = EnvValues::default().with(&set.change);
             assert_eq!(values.pairs(), [(*selector, "v")], "{selector}");
             let read: EnvValues = serde_json::from_value(json!({*selector: "v"})).unwrap();
             assert_eq!(read, values, "{selector} read back from env.json");
         }
+    }
+
+    #[test]
+    fn a_reply_names_the_secrets_set_never_a_value() {
+        let mut values = EnvValues::default().with(&BTreeMap::from([(
+            "PATH".to_owned(),
+            Some("/bin".to_owned()),
+        )]));
+        values.secrets = Some(BTreeMap::from([(
+            "ANTHROPIC_API_KEY".to_owned(),
+            SecretSet::Set,
+        )]));
+        let printed = serde_json::to_value(&values).unwrap();
+        assert_eq!(
+            printed,
+            json!({"PATH": "/bin", "secrets": {"ANTHROPIC_API_KEY": "set"}})
+        );
+        let read: EnvValues = serde_json::from_value(printed).unwrap();
+        assert_eq!(read, values);
+        for wrong in [
+            json!({"secrets": {"ANTHROPIC_API_KEY": "sk-x"}}),
+            json!({"secrets": {"PATH": "set"}}),
+            json!({"secrets": {"CLAUDE_CODE_OAUTH_TOKEN": "set"}}),
+        ] {
+            assert!(
+                serde_json::from_value::<EnvValues>(wrong.clone()).is_err(),
+                "{wrong}"
+            );
+        }
+        // env.set never takes it.
+        let refused =
+            EnvValues::from_object(&object(json!({"secrets": {"ANTHROPIC_API_KEY": "set"}})));
+        assert_eq!(refused, Err(EnvRefusal::BadKey("secrets".to_owned())));
     }
 
     #[test]
@@ -767,10 +951,14 @@ mod tests {
     fn a_change_sets_keeps_and_removes() {
         let values = EnvValues::default().with(
             &EnvValues::from_object(&object(json!({"PATH": "/bin", "CLAUDE_CONFIG_DIR": "cc"})))
-                .unwrap(),
+                .unwrap()
+                .change,
         );
-        let values = values
-            .with(&EnvValues::from_object(&object(json!({"CLAUDE_CONFIG_DIR": ""}))).unwrap());
+        let values = values.with(
+            &EnvValues::from_object(&object(json!({"CLAUDE_CONFIG_DIR": ""})))
+                .unwrap()
+                .change,
+        );
         assert_eq!(values.path.as_deref(), Some("/bin"), "kept: not named");
         assert_eq!(values.claude_config_dir, None, "removed: empty");
         assert_eq!(

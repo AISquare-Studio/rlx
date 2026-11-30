@@ -51,6 +51,8 @@
 //!   `CLAUDE_CODE_USE_BEDROCK`, those that are set.
 //! - `env_names` is the name of every variable the start has, sorted, and never a value:
 //!   what reaches rlxd's children (hub #4436).
+//! - `env_digests` holds each of Claude Code's secrets the start has, by a digest of its
+//!   value ([`digest`]), never the value (#52).
 //! - Times are milliseconds since the first start in this home, one clock across every
 //!   start: its origin is kept in `$RLX_HOME/fake-claude.clock`.
 //! - `stdin_eof_at` is when stdin closed while the scenario still ran: an early close. A
@@ -78,6 +80,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+pub mod brain;
 pub mod hook;
 mod log;
 pub mod scenarios;
@@ -112,6 +115,8 @@ pub fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        // rlx's brain, for the checks of Claude Code's secrets (#52).
+        ["brain", "--stdio"] => return brain::play(),
         ["--version"] => return scenarios::probe::version(&name),
         ["auth", "status", "--json"] => return scenarios::probe::auth_status(&name),
         // `--` ends the options, as rlxd passes it.
@@ -683,6 +688,47 @@ fn env_names() -> Vec<Value> {
         .collect();
     names.sort();
     names.into_iter().map(Value::String).collect()
+}
+
+/// Claude Code's secrets whose values the log records as a digest, never as they are
+/// (#52): rlxd-proto's one table.
+const SECRETS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
+    "ANTHROPIC_AWS_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+];
+
+/// Each secret this start has, and its value's [`digest`]: a check can tell the value
+/// that came, and the log holds no value.
+fn env_digests() -> serde_json::Map<String, Value> {
+    SECRETS
+        .iter()
+        .filter_map(|name| {
+            let value = std::env::var_os(name)?;
+            Some((
+                (*name).to_owned(),
+                Value::String(digest(value.as_encoded_bytes())),
+            ))
+        })
+        .collect()
+}
+
+/// `bytes`' FNV-1a, 64 bits, as hex: a fixture's mark of a value, not a cipher.
+pub fn digest(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("fnv1a64:{hash:016x}")
 }
 
 /// The variables the log records, those that are set.

@@ -71,6 +71,7 @@ pub mod registry;
 mod route;
 mod runner;
 pub(crate) mod scheduler;
+mod secrets;
 mod serve;
 mod server;
 mod settings;

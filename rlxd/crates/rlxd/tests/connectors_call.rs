@@ -294,6 +294,55 @@ fn with_no_app_the_call_is_denied_unreachable_with_a_ledger_entry() {
     assert_eq!(start["control_answers"][0]["response"]["behavior"], "deny");
 }
 
+/// #52: a `connectors.call`'s Claude Code gets the provider secrets the app set, which
+/// rlxd has from the brain at its start: fake-claude's `brain --stdio`, its store outside
+/// the home. The log records the value by a digest, never as it is.
+#[test]
+fn a_calls_claude_code_gets_the_secrets_the_app_set() {
+    const VALUE: &str = "sk-ant-api03-call-canary-41be";
+    let store = TestHome::new();
+    let file = store.root().join("store.json").display().to_string();
+    let root = TestHome::new();
+    let brain = link(root.root(), "fake-brain");
+    let home = common::runs::home_with_scenario_file_in(
+        root.with_rlx(brain),
+        "mcp-direct",
+        &[ON, ("RLXD_TEST_SECRET_STORE", file.as_str())],
+    );
+    common::eventually("the pairing call is gone", || home.app_clients() == 0);
+    let set = home.rlxd(&[
+        "call",
+        "--as-app",
+        "env.set",
+        &json!({ "ANTHROPIC_API_KEY": VALUE }).to_string(),
+    ]);
+    assert_eq!(set.code(), Some(0), "{set:?}");
+    let _app = App::open(&home);
+    let since = seq(&home);
+    let r = run_id();
+    let reply = call_in_background(&home, &accept_params(&r));
+    let events = wait_until(&home, since, "the call reaches the app", |e| {
+        !of(e, &r, Some("run.tool_call")).is_empty()
+    });
+    let call_id = one(&events, &r, "run.tool_call")["data"]["call_id"].clone();
+    assert_eq!(decide(&home, &r, &call_id, "allow").code(), Some(0));
+    let run = finish(reply);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    let start = the_start(&home);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in VALUE.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    assert_eq!(
+        start["env_digests"],
+        json!({"ANTHROPIC_API_KEY": format!("fnv1a64:{hash:016x}")}),
+        "{start:#}"
+    );
+    assert!(!fixture_log(&home).to_string().contains(VALUE));
+    assert!(!home.log().contains(VALUE));
+}
+
 #[test]
 fn through_the_gate_an_allow_gives_the_content_with_no_model_turn() {
     let home = home("mcp-direct", &[common::runs::CANARY]);
