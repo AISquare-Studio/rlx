@@ -1658,19 +1658,32 @@ def network_guard_pth() -> Path:
     return Path(sysconfig.get_paths()["purelib"]) / rlx_network_guard.PTH_NAME
 
 
-def run_owns_the_venv(environ: Mapping[str, str] | None = None) -> bool:
-    """Whether this run owns the interpreter's ``site-packages`` and may put the ``.pth`` there:
-    on GitHub's runners, whose interpreter exists for this job alone (``GITHUB_ACTIONS``), or in
-    the venv :data:`OWN_VENV_VAR` names by its prefix, one a scratch run made. Never the
-    project's shared ``.venv``, which a developer's own commands run from (#3690)."""
+def run_owns_the_venv(
+    environ: Mapping[str, str] | None = None, prefix: str | os.PathLike[str] | None = None
+) -> bool:
+    """Whether this run owns the interpreter's ``site-packages`` (``prefix``, ``sys.prefix`` by
+    default) and may put the ``.pth`` there. Never the project's own ``.venv``, which a
+    developer's commands run from (#3690), whatever the environment says. Otherwise: a runner
+    GitHub hosts, whose interpreter exists for this job alone (``GITHUB_ACTIONS`` with
+    ``RUNNER_ENVIRONMENT=github-hosted``, and not ``act``, which sets both on a developer's
+    machine), or the venv :data:`OWN_VENV_VAR` names by its prefix, one a scratch run made
+    (reviewer #5290, minor 4)."""
     environ = os.environ if environ is None else environ
-    if environ.get("GITHUB_ACTIONS") == "true":
+    here = Path(sys.prefix if prefix is None else prefix)
+    with contextlib.suppress(OSError):
+        if here.resolve() == (SRC.parent / ".venv").resolve():
+            return False
+    if (
+        environ.get("GITHUB_ACTIONS") == "true"
+        and environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+        and not environ.get("ACT")
+    ):
         return True
     named = environ.get(OWN_VENV_VAR)
     if not named:
         return False
     with contextlib.suppress(OSError):
-        return Path(named).resolve() == Path(sys.prefix).resolve()
+        return Path(named).resolve() == here.resolve()
     return False
 
 

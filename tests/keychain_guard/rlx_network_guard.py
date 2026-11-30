@@ -126,10 +126,23 @@ def install() -> None:
     removed)."""
     if getattr(sys, INSTALLED_MARK, False):
         return
-    sys.addaudithook(_hook)
-    for name in WRAPPED:
-        setattr(socket.socket, name, _wrapped(name, getattr(socket.socket, name)))
     setattr(sys, INSTALLED_MARK, True)
+    sys.addaudithook(_hook)
+    wrap_methods(socket.socket)
+
+
+def wrap_methods(cls: type) -> list[str]:
+    """Wrap each of :data:`WRAPPED` that ``cls`` has, and say which: Windows' sockets have no
+    ``sendmsg`` (reviewer #5290: wrapping it raised at conftest's import, and no Windows test
+    ran)."""
+    wrapped: list[str] = []
+    for name in WRAPPED:
+        real = getattr(cls, name, None)
+        if real is None or hasattr(real, "__wrapped__"):
+            continue
+        setattr(cls, name, _wrapped(name, real))
+        wrapped.append(name)
+    return wrapped
 
 
 def installed() -> bool:
@@ -304,4 +317,5 @@ __all__ = [
     "pth_line",
     "read_log",
     "refusal",
+    "wrap_methods",
 ]

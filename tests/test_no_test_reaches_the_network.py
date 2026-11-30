@@ -112,12 +112,83 @@ def test_the_guard_is_in_force_for_every_test() -> None:
         assert not pth.exists(), "never in a venv the run does not own (#3690)"
 
 
-def test_the_venv_is_the_runs_on_ci_or_where_named_by_its_prefix(tmp_path: Path) -> None:
-    assert run_owns_the_venv({"GITHUB_ACTIONS": "true"})
-    assert run_owns_the_venv({"RLX_TESTS_OWN_VENV": sys.prefix})
-    assert not run_owns_the_venv({"RLX_TESTS_OWN_VENV": str(tmp_path)}), "another venv's prefix"
-    assert not run_owns_the_venv({"CI": "true"}), "only GitHub's runner is known to be its own"
-    assert not run_owns_the_venv({})
+def test_the_venv_is_the_runs_on_a_github_runner_or_where_named_never_the_projects(
+    tmp_path: Path,
+) -> None:
+    """A runner GitHub hosts, or a scratch venv named by its prefix; never the project's own
+    ``.venv``, whatever the environment says (reviewer #5290, minor 4)."""
+    scratch, project = tmp_path / "scratch-venv", ROOT / ".venv"
+    hosted = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted"}
+    assert run_owns_the_venv(hosted, prefix=scratch)
+    assert not run_owns_the_venv({"GITHUB_ACTIONS": "true"}, prefix=scratch), "exported alone"
+    assert not run_owns_the_venv({**hosted, "ACT": "true"}, prefix=scratch), "act, locally"
+    assert not run_owns_the_venv({**hosted, "RUNNER_ENVIRONMENT": "self-hosted"}, prefix=scratch), (
+        "a self-hosted runner's interpreter outlives the job"
+    )
+    assert run_owns_the_venv({"RLX_TESTS_OWN_VENV": str(scratch)}, prefix=scratch)
+    assert not run_owns_the_venv({"RLX_TESTS_OWN_VENV": str(tmp_path)}, prefix=scratch)
+    assert not run_owns_the_venv({"RLX_TESTS_OWN_VENV": str(project)}, prefix=project)
+    assert not run_owns_the_venv(hosted, prefix=project), "never the project's own .venv"
+    assert not run_owns_the_venv({"CI": "true"}, prefix=scratch)
+    assert not run_owns_the_venv({}, prefix=scratch)
+
+
+def test_a_socket_class_without_a_method_is_wrapped_for_the_ones_it_has(own_log: Path) -> None:
+    """Windows' sockets have no ``sendmsg``: the wrappers go on what exists, and installing
+    raises nothing (reviewer #5290, major 1, which stopped every Windows test at import)."""
+
+    class NoSendmsg:
+        def connect(self, address: object) -> str:
+            return "connected"
+
+        def sendto(self, data: bytes, address: object) -> int:
+            return len(data)
+
+    assert guard.wrap_methods(NoSendmsg) == ["connect", "sendto"]
+    assert not hasattr(NoSendmsg, "sendmsg") and not hasattr(NoSendmsg, "connect_ex")
+    assert guard.wrap_methods(NoSendmsg) == [], "never twice"
+    assert NoSendmsg().connect(("127.0.0.1", 9)) == "connected"
+    with pytest.raises(guard.NetworkRefused):
+        NoSendmsg().connect((STAND_IN_NAME, 9))
+    assert _tried(own_log) == [("socket.connect", STAND_IN_NAME, 9, "before the call")]
+
+
+def test_a_child_keeps_the_keychain_guard_when_the_network_guard_cannot_install(
+    tmp_path: Path,
+) -> None:
+    """``sitecustomize`` installs the Keychain guard first, and the network guard apart from
+    it: a bootstrap that fails says so on stderr and stops nothing (reviewer #5290, major 1).
+    Shown with a stand-in directory whose network bootstrap raises."""
+    import shutil
+
+    from tests.conftest import KEYCHAIN_GUARD_DIR
+
+    stand_in = tmp_path / "guard-dir"
+    shutil.copytree(KEYCHAIN_GUARD_DIR, stand_in, ignore=shutil.ignore_patterns("__pycache__"))
+    (stand_in / "network_guard_boot.py").write_text("raise RuntimeError('no sendmsg here')\n")
+    code = (
+        "import sys\n"
+        "print('keychain' if 'rlx_keychain_guard' in sys.modules else 'no keychain guard')\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(stand_in), guard.BOOT_VAR: "0"}
+    run = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=60
+    )
+    assert run.stdout.strip() == "keychain", run.stdout + run.stderr
+    assert "the network guard did not install" in run.stderr, run.stderr
+
+
+def test_no_sample_matches_a_pattern_pytest_collects_by_default() -> None:
+    """The samples run only when named (an explicit path is collected whatever its name): one
+    called ``*_test.py`` was collected by every full run, and its reach failed the session
+    (reviewer #5290, major 2)."""
+    samples = sorted((ROOT / "tests" / "network_guard_samples").glob("*.py"))
+    assert {path.name for path in samples} >= {
+        "sample_swallows_a_refusal.py",
+        "sample_reaches_outside_any_window.py",
+    }
+    for path in samples:
+        assert not (path.name.startswith("test_") or path.name.endswith("_test.py")), path.name
 
 
 # --- what is refused, in this process -----------------------------------------------------------
@@ -150,7 +221,10 @@ SENDS: dict[str, tuple[int, Callable[[socket.socket], object]]] = {
     "connect_ex": (socket.SOCK_STREAM, lambda s: s.connect_ex((STAND_IN_NAME, 9))),
     "sendto": (socket.SOCK_DGRAM, lambda s: s.sendto(b"x", (STAND_IN_NAME, 9))),
     "sendto-flags": (socket.SOCK_DGRAM, lambda s: s.sendto(b"x", 0, (STAND_IN_NAME, 9))),
-    "sendmsg": (socket.SOCK_DGRAM, lambda s: s.sendmsg([b"x"], [], 0, (STAND_IN_NAME, 9))),
+    "sendmsg": (  # through getattr: Windows' sockets have no sendmsg (nor its stubs)
+        socket.SOCK_DGRAM,
+        lambda s: getattr(s, "sendmsg")([b"x"], [], 0, (STAND_IN_NAME, 9)),  # noqa: B009
+    ),
 }
 """Each way a raw socket is handed a NAME, and the kind of socket it takes."""
 
@@ -283,7 +357,7 @@ def test_a_swallowed_refusal_fails_the_test_that_made_it() -> None:
 def test_a_refusal_outside_every_tests_window_fails_the_session() -> None:
     """A module fixture reached before its test's window opened: the session's end fails on it
     (reviewer #5256, minor 5)."""
-    run = _session("sample_reaches_outside_a_test")
+    run = _session("sample_reaches_outside_any_window")
     said = run.stdout + run.stderr
     assert run.returncode != 0, said
     assert "the network was reached outside every test's window: socket.connect 192.0.2.1:9" in said
