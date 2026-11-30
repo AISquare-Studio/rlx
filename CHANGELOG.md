@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **The app's runs no longer write Claude Code's own memory, unless the space allows it.**
+  rlxd starts each run with Claude Code's auto-memory off (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`),
+  so a space's runs leave nothing in Claude Code's memory folder, its memory store or its
+  memory sync. A space keeps it only when the app turns on *Let Claude Code keep its own
+  memory* for it (off by default). rlx's own memory, `rlx remember` and `rlx context`, is
+  the continuity across runs, which rlx can show and erase. Your interactive Claude Code,
+  the TUI's and the fleet's agents are unchanged: they keep their memory.
+
 ## [0.10.1] - 2026-11-18
 
 ### Added

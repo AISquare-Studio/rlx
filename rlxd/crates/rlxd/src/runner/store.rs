@@ -126,6 +126,11 @@ pub struct BinaryStart {
     /// The version its `system/init` named: absent until one came, or when it named none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
+    /// Whether it kept Claude Code's memory, and how rlxd turned it off (#68):
+    /// `off: CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, or `on` when its space keeps it. Absent in
+    /// a record from before: unknown, taken as on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
 }
 
 /// A run's process, as the sweep finds it again.

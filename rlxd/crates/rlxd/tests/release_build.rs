@@ -98,6 +98,8 @@ fn check_7_a_release_build_has_no_debug_methods() {
         "RLXD_TEST_USAGE",
         // A pairing request's shorter wait (#23, #4975): a release build waits 120 s.
         "RLXD_TEST_PAIR_WAIT_MS",
+        // #68's test-only proof rows for the memory switch: a release build has none.
+        "RLXD_TEST_MEMORY_PROVEN",
     ] {
         let found = bytes
             .windows(needle.len())

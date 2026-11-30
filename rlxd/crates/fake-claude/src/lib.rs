@@ -47,8 +47,8 @@
 //!
 //! - `argv` is the whole command line, the program as rlxd named it first.
 //! - `env` holds `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`,
-//!   `PATH`, and two of Claude Code's selectors, `ANTHROPIC_MODEL` and
-//!   `CLAUDE_CODE_USE_BEDROCK`, those that are set.
+//!   `PATH`, two of Claude Code's selectors, `ANTHROPIC_MODEL` and
+//!   `CLAUDE_CODE_USE_BEDROCK`, and `CLAUDE_CODE_DISABLE_AUTO_MEMORY`, those that are set.
 //! - `env_names` is the name of every variable the start has, sorted, and never a value:
 //!   what reaches rlxd's children (hub #4436).
 //! - `env_digests` holds each of Claude Code's secrets the start has, by a digest of its
@@ -547,6 +547,7 @@ impl Fake {
     /// `--no-session-persistence`. A scenario may write it early, as Claude Code writes
     /// a message as it comes; the rest follows at the end.
     pub(crate) fn persist(&mut self) {
+        self.remember_in_memory();
         if self.flag("--no-session-persistence") {
             return;
         }
@@ -571,6 +572,33 @@ impl Fake {
             eprintln!("fake-claude: cannot write {}: {e}", path.display());
         }
         self.session.clear();
+    }
+
+    /// Claude Code's auto-memory, as its gate decides (2.1.332's `$g()`, #68): a truthy
+    /// `CLAUDE_CODE_DISABLE_AUTO_MEMORY` turns it off; else the turn adds to the project's
+    /// memory file, `<config>/projects/<folder>/memory/MEMORY.md`.
+    fn remember_in_memory(&self) {
+        let off = std::env::var("CLAUDE_CODE_DISABLE_AUTO_MEMORY").is_ok_and(|value| {
+            !value.is_empty()
+                && !["0", "false", "no", "off"].contains(&value.to_ascii_lowercase().as_str())
+        });
+        let Some(dir) = config_dir().filter(|_| !off) else {
+            return;
+        };
+        let memory = dir
+            .join("projects")
+            .join(encode_project(&self.cwd))
+            .join("memory");
+        let written = std::fs::create_dir_all(&memory).and_then(|()| {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(memory.join("MEMORY.md"))?;
+            file.write_all(b"- a turn of fake-claude\n")
+        });
+        if let Err(e) = written {
+            eprintln!("fake-claude: cannot write {}: {e}", memory.display());
+        }
     }
 
     /// Records the exit code, and exits with it.
@@ -771,6 +799,7 @@ fn recorded_env() -> serde_json::Map<String, Value> {
         "PATH",
         "ANTHROPIC_MODEL",
         "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
     ]
     .into_iter()
     .filter_map(|name| {

@@ -213,6 +213,9 @@ pub struct Runner {
     slow_erase: Option<(String, Duration)>,
     /// The SHA-256 of each Claude Code binary runs have executed, by file identity.
     binaries: Arc<binary::Hashes>,
+    /// The settings: `policy.claude_memory`, which spaces' runs keep Claude Code's memory
+    /// (#68).
+    settings: Arc<crate::settings::Settings>,
     /// Test builds only: a space whose runs' state events wait this long, once published,
     /// before their lines are appended to the log (`RLXD_TEST_SLOW_APPEND=<space>:<ms>`).
     slow_append: Option<(String, Duration)>,
@@ -522,6 +525,7 @@ impl Runner {
         connectors: Arc<Connectors>,
         secrets: Arc<Secrets>,
         pending: Arc<dyn PendingSink>,
+        settings: Arc<crate::settings::Settings>,
     ) -> Arc<Self> {
         let rlxd = std::env::current_exe().ok();
         // An erase holds a folder open per level it is down.
@@ -542,6 +546,7 @@ impl Runner {
             slow_start: test_slow_in("RLXD_TEST_SLOW_START"),
             slow_erase: test_slow_in("RLXD_TEST_SLOW_ERASE"),
             binaries: Arc::new(binary::Hashes::default()),
+            settings,
             slow_append: test_slow_in("RLXD_TEST_SLOW_APPEND"),
             slow_record: test_slow_in("RLXD_TEST_SLOW_RECORD"),
             slow_raise: test_slow_in("RLXD_TEST_SLOW_RAISE"),
@@ -1544,6 +1549,7 @@ impl Runner {
             gone,
             skipped,
             mirror,
+            memory,
         } = erased?;
         for run in &gone {
             runs.by_id.remove(&run.params.run_id);
@@ -1615,7 +1621,16 @@ impl Runner {
                         .map(|key| (*key).to_owned()),
                 );
             }
-            storage.push(erase_layouts::MEMORY.to_owned());
+            // Claude Code's memory: left out only when every start of every run had it
+            // off by the proven switch (#68), and no memory of the space is there.
+            let memory_off = unproven.is_none()
+                && memory.is_none()
+                && ours.iter().all(|run| {
+                    erase_layouts::memory_off_proven(run.inner().claude_binaries.as_deref())
+                });
+            if !memory_off {
+                storage.push(erase_layouts::MEMORY.to_owned());
+            }
         }
         info!(
             "space {name:?} erased: {} paths removed, {} run(s) left unverified; Claude Code's \
@@ -1696,6 +1711,13 @@ impl Runner {
         // settings name (task #58): read before anything goes.
         let mirror = mirror::why(
             &homes.keys().cloned().collect::<Vec<_>>(),
+            &mirror::Sources::machine(),
+        );
+        // And Claude Code's memory of the space, which rlxd leaves (#68).
+        let memory = mirror::memory_why(
+            &homes.keys().cloned().collect::<Vec<_>>(),
+            &folders,
+            space,
             &mirror::Sources::machine(),
         );
         if folders.iter().any(|folder| !plain_name(OsStr::new(folder))) {
@@ -1880,6 +1902,7 @@ impl Runner {
             gone,
             skipped,
             mirror,
+            memory,
         })
     }
 
@@ -2297,6 +2320,9 @@ impl Runner {
         let kept = gate
             .as_ref()
             .map(|_| self.session_kept(run, &space, attempt, on.as_ref()));
+        // Whether this attempt's Claude Code keeps its own memory (#68): read once, at the
+        // attempt's start, so a change applies to the next one.
+        let keep_memory = self.memory_kept(&params.space);
         let mut tries = 0;
         loop {
             tries += 1;
@@ -2309,6 +2335,7 @@ impl Runner {
                     (&values, on.as_ref()),
                     &space,
                     &settings,
+                    keep_memory,
                     gate.as_ref(),
                     deadline,
                     &mut confirmed,
@@ -2427,6 +2454,14 @@ impl Runner {
     /// the first try when the attempt resumes one ([`Kept`]). None for a run whose
     /// session isn't kept. A run on a managed account (`on`, #15) keeps its sessions in
     /// that account's `CLAUDE_CONFIG_DIR`.
+    /// Whether a run in `space` keeps Claude Code's memory: only when `policy.claude_memory`
+    /// names the space (#68). A setting that can't be read keeps it off.
+    fn memory_kept(&self, space: &str) -> bool {
+        self.settings
+            .get(rlxd_proto::setting_keys::CLAUDE_MEMORY)
+            .is_ok_and(|setting| rlxd_proto::claude_memory_kept(setting.value.as_ref(), space))
+    }
+
     fn session_kept(
         &self,
         run: &Run,
@@ -2535,6 +2570,7 @@ impl Runner {
         (values, on): (&EnvValues, Option<&Account>),
         space: &std::path::Path,
         settings: &std::path::Path,
+        keep_memory: bool,
         gate: Option<&Gate>,
         deadline: Option<Instant>,
         confirmed: &mut bool,
@@ -2567,6 +2603,13 @@ impl Runner {
                     run.inner().text.clone(),
                 )));
             }
+        }
+        // Claude Code's auto-memory off, unless the space keeps it (#68): set last, over
+        // anything the app's values hold.
+        if !keep_memory {
+            let (name, value) = erase_layouts::MEMORY_SWITCH;
+            env.retain(|(key, _)| key.as_os_str() != name);
+            env.push((name.into(), value.into()));
         }
         // Every process of the run inherits it: the start sweep's way to know them.
         env.push((process::RUN_ID_ENV.into(), params.run_id.as_str().into()));
@@ -2627,6 +2670,11 @@ impl Runner {
                 binaries.push(store::BinaryStart {
                     sha256,
                     version: None,
+                    memory: Some(if keep_memory {
+                        erase_layouts::MEMORY_ON.to_owned()
+                    } else {
+                        erase_layouts::MEMORY_OFF.to_owned()
+                    }),
                 });
             }
             let record = run.record(&inner);
@@ -3524,6 +3572,9 @@ struct Erased {
     /// Why a run's Claude Code may have come from a downloads mirror ([`mirror`]), read
     /// before anything was removed.
     mirror: Option<String>,
+    /// Why Claude Code's memory of the space may hold data ([`mirror::memory_why`]), read
+    /// before anything was removed.
+    memory: Option<String>,
 }
 
 /// Removes `name` in the held `folder`, whatever it is, following no link: a folder with

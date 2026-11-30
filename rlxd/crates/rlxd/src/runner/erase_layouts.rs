@@ -194,8 +194,10 @@ pub const STORAGE_UNVERIFIED: &[&str] =
 /// since a user's own project memory may share that folder. 2.1.332 also ships a memory
 /// store with a team and a user memory sync that pulls from and pushes to a server
 /// (darwin-arm64's chunk-a43z2hyg.js: `v5MemoryBase`, "multi-store-sync"). Auto-memory is on
-/// unless `autoMemoryEnabled` turns it off, and rlxd turns nothing off, so no run's memory
-/// can be ruled out.
+/// unless turned off. rlxd turns it off for its runs ([`MEMORY_SWITCH`], #68) unless the
+/// space keeps it, and leaves `memory` out only when every start of every run had it off
+/// on a build whose row proves the switch ([`memory_off_proven`]) and no memory of the
+/// space is there; otherwise no run's memory can be ruled out.
 pub const MEMORY: &str = "memory";
 
 /// One of a session's files or folders that `space.erase` may take, keyed on its session
@@ -345,6 +347,17 @@ pub const ROWS: &[Row] = &[
     },
 ];
 
+/// How rlxd turns Claude Code's auto-memory off for a run (#68): this variable in its
+/// environment, set last. The evidence proves, per build, that it gates every auto-memory
+/// write ([`NoBackend::memory_switch`]).
+pub const MEMORY_SWITCH: (&str, &str) = ("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1");
+
+/// What a start records when rlxd turned its memory off ([`MEMORY_SWITCH`]).
+pub const MEMORY_OFF: &str = "off: CLAUDE_CODE_DISABLE_AUTO_MEMORY=1";
+
+/// What a start records when its space keeps Claude Code's memory (`policy.claude_memory`).
+pub const MEMORY_ON: &str = "on";
+
 /// Every platform Claude Code publishes a build for, as its npm packages and the native
 /// installer name it: what [`family`] and [`NO_BACKEND`] name, which the tests pin.
 #[allow(dead_code)]
@@ -373,6 +386,9 @@ pub struct NoBackend {
     /// The SHA-256 of the binary in it, which the native installer's manifest names too:
     /// the native build is this same file.
     pub binary_sha256: &'static str,
+    /// The switch the evidence proved turns every auto-memory write off in this build
+    /// (#68, M1-M4): [`MEMORY_SWITCH`]'s name, or `None` where it is not proven.
+    pub memory_switch: Option<&'static str>,
     /// The macOS app bundle's archive and the binary in it, each read: `None` where no
     /// bundle is published.
     pub app_bundle: Option<(&'static str, &'static str)>,
@@ -386,6 +402,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "02a686b84bbd96a6fd33263770e784aa5a959c6287e669e298667f23e75a96ba",
         binary_sha256: "677a2ea7bf576cedd20e191d973914ed8a41796f53a63b1923381ddc4d5b5e7d",
+        memory_switch: None,
         app_bundle: Some((
             "2d8d81d68faeee59165d30c2e266885f6a05ed17d9314e2ede6901d46fab64da",
             "3d9385bf4a937910236a38682bc37681d7ec0ce7c0b7a32e6db6164a8b268d9c",
@@ -396,6 +413,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "073a6d16915bd46cfb88c9f6f3a2b9fd55b7a791a0f087cfa8fd4f730cbf7782",
         binary_sha256: "ee9c8577a528aa8efa478bf552b17efa40bb58aa4981d2913c13d383a4d409a4",
+        memory_switch: None,
         app_bundle: Some((
             "37553552f8e1495a18faec8e4b2984ea1111aec0519462ab3f8a29605c3b7963",
             "837ea516f0cac2991dd1167ca44fb5732063536b60a45368c029bb9670dab6b7",
@@ -406,6 +424,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "15d4176d3186db97836842e2c903c4a8d614246d8cb19b7bef2e5a2a4ed86e16",
         binary_sha256: "1f53587e92dee8e089fa349188a4cda64fa34ace6e7b0ca2ee278ddaa3cc2ebd",
+        memory_switch: None,
         app_bundle: Some((
             "604ca06d6a5bb0b844644ec45230cb0f111e0add43070cb3b960254524b9c31a",
             "26e356c64d52581ffbabee34f9df8ef2d62afd9dfb1ac53f45758e87ec9937a0",
@@ -416,6 +435,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "2fc9458395d7136871e81274d668b543c188b911bcaa05002c6915a378676f0c",
         binary_sha256: "af6f1f5510ae98d56a155bf8f007aa9d5b44efccc9c10c8e10ef35039e95a940",
+        memory_switch: None,
         app_bundle: Some((
             "ef9da45c0f87263ebac1313e017afc02e6278167ca2d09fcea63884b733d9cde",
             "5a719fcbb984eb3cc636a8d522b91dddc1b285deae2adc12eca9916457bf1460",
@@ -426,6 +446,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "c2a561c2f090d2875d5b7bfac7c65c9050db3416559e7f8b40979b3ca615d5a3",
         binary_sha256: "abc9feeeca8091d51b623291e044cf0528c2f6b74e0c1d6ef671d52c73f7cd3c",
+        memory_switch: None,
         app_bundle: Some((
             "ddbdf2b334e13d8bcd8f7957cbeaa6ebaa5be64e4859e63f9e362bbfee23d4e8",
             "f309b01144b4a1c59b3deee5c033809725c3007686dd4ae254b64a49aa5a5f10",
@@ -436,6 +457,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "222a0feda4dde2ee3079c4d9b6f432872f385c11deb4e1f387c2e4ed5cd72a4a",
         binary_sha256: "f4e04d8726ee1343999679ad745eca2f6d263c2941f132b1fdca4283ee6d5f02",
+        memory_switch: None,
         app_bundle: Some((
             "f6694539ba77354bb19bc9bf26dbebbb50ae1388dfc27b90e6ec795cad1b76cc",
             "b1c791c4c8c848a47213163f32c761207e04c80b6c730a549c8aa5f4c3f386c6",
@@ -446,6 +468,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "906bde9402dfe0d2a38e931f582b7c831addef31b02b4dfa5bf05047075f4768",
         binary_sha256: "a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450",
+        memory_switch: None,
         app_bundle: Some((
             "605c046b1336f2f2735b1a586dc0ec0bb5723aa1b8dca8bb1ac3801a2fe1f3f8",
             "b6edc138b007f72f9265a67d45ba229c77d0efa17e3c3ead7af23a843936091a",
@@ -456,6 +479,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "ac5c3908e0b91048911310fe82d4113789b44919decbd84847fd730fc4266b7a",
         binary_sha256: "b513d15117cbf1bb05095dab41963fd394ff40de1fa99dcc6d7d1033bf292e9b",
+        memory_switch: None,
         app_bundle: Some((
             "3bcc655bd03ba12a4426f0565162d5912b2a814700a04aed7456d12500d3d705",
             "97aabc3b5e9965e0d77daa1956712100d14d160776f7d2047243f9a6ea5ec0b8",
@@ -466,6 +490,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "e4913b878ee31ae62891bd3a8fc6631fef8919681ede0fcedef4e0153b0b6ddc",
         binary_sha256: "5432918d904a9b6afef7bb79d20df24d76052eabc1f41bceb84091d21f8889a7",
+        memory_switch: None,
         app_bundle: Some((
             "a5f13aba4b80632e135ba16cdc4447e09e6bda8b50ef161e56425e1814ddcd6a",
             "80460a3a79d255a11591b03caa57ba1566ff4d4ad796b8dafd1702f230dca205",
@@ -476,6 +501,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "364586b74fe0107fcb06167ea2773a5073789fd75f22bfd3df775114528f109f",
         binary_sha256: "d68f8e14d65a1784391775cc1aadaf0f217ae5155813a9f91526e846018a25c4",
+        memory_switch: None,
         app_bundle: Some((
             "67b9e2580ee4409ed0cd96a0abc025ad780957dde929673d77d8df14bc13cc46",
             "3820e9d4d0cb16d2ff6f0710f644317fc1d7dee5bf5bee31e9b62d6e07f04d4a",
@@ -486,6 +512,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "d3b37ca7dba8d01ba3ca8603a9bacd2e875fc61e548dd5faab05d7be102b6fbe",
         binary_sha256: "4f91ea2cc07280b01768fc581fdb9209420e040aed1765120ff8a01daa7c0a74",
+        memory_switch: None,
         app_bundle: Some((
             "6c80e65135b6ebab602ce18be3f2a2c28902bbb02bb6e1222c539800727c6675",
             "75d10815ccd780327a9e42e804eda7bf591696e762a184ce2a42192566866da5",
@@ -496,6 +523,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "f78d277c43b474777afa25b9ec193f56526d873a3d34804d471dc4ef3bf3dee2",
         binary_sha256: "b02d5345916f2c8ec78ef05084c8904c40445d8c46ab1a9518b6c29f92e1b54c",
+        memory_switch: None,
         app_bundle: Some((
             "01a935c91f393edf73f6e279cfae9af368d2ad12c2e04b073f1fde4dd11d42a3",
             "c56e8e21ac44099d8ba41cb70530d115cf4f00cdf5dc2c5bddb34e3ddadb6457",
@@ -506,6 +534,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "7f498c560491eb4a4f7b60b44e7598ad0226761bf163c3d7b113e59d064668ac",
         binary_sha256: "84590fefe6338be9087f5814b61f9a54c5f21524163a4c127cb5a808e31009f2",
+        memory_switch: None,
         app_bundle: Some((
             "485fdac4332e02d74388bf7824d4bcc82207e7ded75c151869324ab0ab5d8ba8",
             "25fc2449e6a110a26e4bfa43a056ff5e7d4847d5cb6500a8c7b11bf93a130234",
@@ -516,6 +545,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "1616dfc240c2445f568cabb875a80e49e967f6feb303a41de022129434d96f30",
         binary_sha256: "af9760c59f947044e2a0d5072343de563f31efb68bd18ccee4f43c5240570de7",
+        memory_switch: None,
         app_bundle: Some((
             "75357a81506001c34829251a40912ed73c33b8bb05e6822c6cd217c436c0257e",
             "7f69f2b88b060cf0baa406f9f353b6bb033ed1ea8fe3c73aa287470ff998d13d",
@@ -526,6 +556,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "bda994b80919b5df9588b81c98b8f8a08aa4ca6ba605efda74679ed8571e8136",
         binary_sha256: "e214ad76dcc0e846b03be28ed1c2734aacd4e27acb527cb7f8a9e2bed644e837",
+        memory_switch: None,
         app_bundle: Some((
             "c4434d650cb33999939847a668017baf105911f3345d7e63df3dbd22de596ca2",
             "3b18c0188336273cde9733380a3ef36b7d64456f7f94d9f136a16769625c5565",
@@ -536,6 +567,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "acf630622c93c5c2fffba532d540fa88f8f8ec04dbb0e60fc8639f28aa6ab1d3",
         binary_sha256: "bd8e26290f93353590b831600a7ced02d625018fbaa2a82d8817368d3e2d2f82",
+        memory_switch: None,
         app_bundle: Some((
             "657e649501ff044ed1e8d9f4f321dd1c20e3be6949d8472eba3db29cdf5b9a8d",
             "4cfa3197f48aa8b1e4d1eea65e4fa947c98d6062543b09879017f682b873518b",
@@ -546,6 +578,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "c32373eba8c96c7671f0595eee9503a77fdabd4136aa87d9c389da86214e66ef",
         binary_sha256: "76d48205c926c8a6978cfc2171b631bcd01e20bbadd085638bb2ec57bea91c5b",
+        memory_switch: None,
         app_bundle: Some((
             "12b8ad19c8e569093a03dc4ff3de9d93efee384810c05f7e79f2b3b6b2c56aba",
             "0b73478d897d2a204e69275d9ec8eb8d6f36da346f98d0efc3991747563c0915",
@@ -556,6 +589,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "abb83465cbcdd42fc3c84ff12bf775adab08c3f1fe0fa692c096e3297d360b93",
         binary_sha256: "1fe75c05df7be824af1ed80ff9ccdf2be991f3a2212b97e05fc9a3bff2f39ef9",
+        memory_switch: None,
         app_bundle: Some((
             "d69384a537eef9bc463326f6a2cab8d6d82debbe9f2b3f8e8ffdb11e670334c1",
             "ddaba06ce752a630ab8a305a81ff078b3788be0abae8f8e31347c0689eed8a0a",
@@ -566,6 +600,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "df0047f7602ca25c4ad59e9ad885e818e39fa691daa8852229f8f79a7cc3afcf",
         binary_sha256: "e85547190ef8cd983033ba61b17194045a6fea00035da349efeabed86badacc9",
+        memory_switch: None,
         app_bundle: Some((
             "c141a31688d6f65741f837ff72ee5e50e55d414b3a2953802b1b1929d8684a07",
             "0310b0d1cb5d05de2af609ff033518000be6b0f01ffdf40103f2664a1f2ce566",
@@ -576,6 +611,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "967284caafb22908320f1e1e95de76699f20846af3359df3d215d5bb7d0adaa3",
         binary_sha256: "bf40a5555c01e6afe6c028fbe0782f93580f4f0835fd5d13022e039ec76507e1",
+        memory_switch: None,
         app_bundle: Some((
             "5cca01867d63d5ddd68c1d5e3c24e26b936fa523801e4ebf48de19ae0c6e013e",
             "88443fc3d6f333bb325c6041234660596db3bb233cd701d805420d65de363a9c",
@@ -586,6 +622,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "705b53d7138e476686708921e321b4603a7973823362bd079b0400e54756df39",
         binary_sha256: "8c1729568b19cdadedd0a978bf692f9f279ef554c8a333c4e132b94fd8725550",
+        memory_switch: None,
         app_bundle: Some((
             "b02863af557379fdc924d8daf2e740f5892316620015563c07545a459b5316a3",
             "5667c6ac24ca879f114f3fa6a5be25764b6721017d7e12b797df3f0ad534388d",
@@ -596,6 +633,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "ea36a30eefe805fa05fcb6b8d84865ce6fd1d47b6aa8d9d019cd5ba829c28b33",
         binary_sha256: "681ae87ba919ea16761d522ca25afa4639914bda6d5cf89a6ac4898406856db1",
+        memory_switch: None,
         app_bundle: Some((
             "ec1b97edc24ed9bbd8de4103800f4fdd537ca875baf9edadb40f54f0b30067c3",
             "011cb1a919a150b1b4d339ac4d5e77e1d32222c53a28e041d6c884da59a61fde",
@@ -606,6 +644,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "b8c91d706567b670e4f2b6112199c5db3125ca237ac214e6143e7094bd0cb33b",
         binary_sha256: "f7c5093b9dd6560d08af28bc27b123fb55091deae3180ac39df199522da86815",
+        memory_switch: None,
         app_bundle: Some((
             "4262a1273231dc7d7ada7914750fa9b5c724548cff6b2ae4a8d49ce55ac2456f",
             "85f06ea3639ee5eaa55e766712c235f11c58e1e02e2a74cd08db8ab2c8efe943",
@@ -616,6 +655,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "f874e5f5ca6189b2a611ab25ecb9b15d7e527f1dc006787f81b71c699d0c83a8",
         binary_sha256: "bbed99bb8a39bb3f94389c5c99d3d02cb75f3f983b5d1bc40b1b0d1efca84713",
+        memory_switch: None,
         app_bundle: Some((
             "e206fbf8b125309a3b93d67ca06752dbd895c10114c37cedffb24ac7f1401161",
             "a6bef8a2f560a641321532fdbcb1097c57c5b274e874ccaef07c471f3a7fa905",
@@ -626,6 +666,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "17154cb399700e76b7bbc74af4948b75a7c716843773a5a5eb4b502366c7fbbf",
         binary_sha256: "4874591dc39bff1188921b82cbeb8a44e3a33b0f92c888b3d43639b9344101f7",
+        memory_switch: None,
         app_bundle: Some((
             "5cdc5c10ac5c5038e87da4cf2511b1ca38b1697cd6298b653f1ae43de57e25d4",
             "b76a8345f6c00c407c2de237d7c1dc920d95390fcfb94e614a4a71e455686691",
@@ -636,6 +677,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "f58a0289ddbab84947990033e1b27c55a8001b134c49b7e27a661c0bdeb1fb32",
         binary_sha256: "b5248771cfdcdb2907f7382b748590c976439daffb4bb1f32f2888fc12a06eba",
+        memory_switch: None,
         app_bundle: Some((
             "5864df22ce05cb199764549973927a0a69c2d44a35e0adf349323a1d674d4aef",
             "ff730798a23dad7d6ad493e30aba53d6c76934dda6521d8c4c581dc600fe9b31",
@@ -646,6 +688,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-arm64",
         package_sha256: "5595da3b4ae283732a85a8588c5f8c6bc50ad39d0dd3de678c4d6307dd9a079d",
         binary_sha256: "5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f",
+        memory_switch: None,
         app_bundle: Some((
             "06a778666111d240be4c669fed0708b6a8f2f510b2f3f31da9b674ce5076a2b7",
             "2ab5fbc13d151104ec3ebb53ad2b862b4dd75443b5ba0ec6248288c39be4d603",
@@ -656,6 +699,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "darwin-x64",
         package_sha256: "c4ca1282b0d7bf9cc550268e37fa5d4c2bd19e39c61715cc7466eb5c41d5015a",
         binary_sha256: "3ceb285194091d45b150561ac5d58ab5a58cddcdc6d086f883039a652c037cfa",
+        memory_switch: None,
         app_bundle: Some((
             "0cea28a126c9adb8aa85aa2ba041f0b182624c40cc6f0c8d65d5940b9b8e8232",
             "b220a0221844f8c5d9387908a4794e70cad58fc334f1467ec3e62db15be6be28",
@@ -666,6 +710,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "linux-x64",
         package_sha256: "1c89f2f1e0bee93742cff8de9181fc07c702ce0651f1492bb3b97487d3a84af1",
         binary_sha256: "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026",
+        memory_switch: None,
         app_bundle: None,
     },
     NoBackend {
@@ -673,6 +718,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "linux-arm64",
         package_sha256: "171a15f1192f411094f606a6602d11617e20d69984733ded2a79e85d9f5cc236",
         binary_sha256: "50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0",
+        memory_switch: None,
         app_bundle: None,
     },
     NoBackend {
@@ -680,6 +726,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "linux-x64-musl",
         package_sha256: "58665225171bf037406decce027e97242741136c58b53411da8de3647ab47eb3",
         binary_sha256: "81f466623d672aed9504ad29b8bb2f240b24f3cc05c255054649250720a1900f",
+        memory_switch: None,
         app_bundle: None,
     },
     NoBackend {
@@ -687,6 +734,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "linux-arm64-musl",
         package_sha256: "dfab66c0dd4e017e9edf69aa2a84aadcb21fc22df9af2b1c802caa7ec5e7222a",
         binary_sha256: "122dd3751257a9e769d8c08b19d16e45f3e86c43a09e18d7182fc01c81143246",
+        memory_switch: None,
         app_bundle: None,
     },
     NoBackend {
@@ -694,6 +742,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "win32-x64",
         package_sha256: "69362d15b1d9817a1b346b65be57e901ce581a1119a2cf1cf9ca448b62ed1f66",
         binary_sha256: "e6652f9170a07df45f1db3e0520f1df0f7b385181ff74f70f49398a67b5fd320",
+        memory_switch: None,
         app_bundle: None,
     },
     NoBackend {
@@ -701,6 +750,7 @@ pub const NO_BACKEND: &[NoBackend] = &[
         platform: "win32-arm64",
         package_sha256: "570f78856f4c3dc5479ef1259c0028c808496901004b7f6d70872902b9be185a",
         binary_sha256: "3e5f5a60279364592f2be7b35a7812f8474e5c8ac809203ceb0a4b12bcd02f32",
+        memory_switch: None,
         app_bundle: None,
     },
 ];
@@ -740,7 +790,7 @@ pub fn binary_proven_on(version: &str, sha256: &str, family: &[&str]) -> bool {
             && family.contains(&row.platform)
             && (row.binary_sha256 == sha256
                 || row.app_bundle.is_some_and(|(_, binary)| binary == sha256))
-    }) || test_proven(version, sha256)
+    }) || test_rows("RLXD_TEST_PROVEN_BINARIES", version, sha256)
 }
 
 /// Whether every Claude Code process a run started ran a build [`binary_proven_on`] this
@@ -757,11 +807,12 @@ pub fn binaries_proven(starts: Option<&[super::store::BinaryStart]>) -> bool {
     })
 }
 
-/// Test builds only: `RLXD_TEST_PROVEN_BINARIES=<version>=<sha256>[,…]` adds rows for a
-/// fixture's binary, as if the evidence had read it. A release build has none.
+/// Test builds only: `<name>=<version>=<sha256>[,…]` adds rows for a fixture's binary, as
+/// if the evidence had read it: `RLXD_TEST_PROVEN_BINARIES` for the storage backend,
+/// `RLXD_TEST_MEMORY_PROVEN` for the memory switch. A release build has none.
 #[cfg(feature = "debug-methods")]
-fn test_proven(version: &str, sha256: &str) -> bool {
-    std::env::var("RLXD_TEST_PROVEN_BINARIES").is_ok_and(|rows| {
+fn test_rows(name: &str, version: &str, sha256: &str) -> bool {
+    std::env::var(name).is_ok_and(|rows| {
         rows.split(',')
             .filter_map(|row| row.split_once('='))
             .any(|(v, s)| v == version && s == sha256)
@@ -769,8 +820,36 @@ fn test_proven(version: &str, sha256: &str) -> bool {
 }
 
 #[cfg(not(feature = "debug-methods"))]
-fn test_proven(_version: &str, _sha256: &str) -> bool {
+fn test_rows(_name: &str, _version: &str, _sha256: &str) -> bool {
     false
+}
+
+/// Whether the binary whose SHA-256 is `sha256`, a start of Claude Code `version` ran, is
+/// a build in which [`MEMORY_SWITCH`] is proven to turn every auto-memory write off
+/// (#68), on one of `family`'s platforms.
+pub fn memory_proven_on(version: &str, sha256: &str, family: &[&str]) -> bool {
+    NO_BACKEND.iter().any(|row| {
+        row.version == version
+            && family.contains(&row.platform)
+            && row.memory_switch == Some(MEMORY_SWITCH.0)
+            && (row.binary_sha256 == sha256
+                || row.app_bundle.is_some_and(|(_, binary)| binary == sha256))
+    }) || test_rows("RLXD_TEST_MEMORY_PROVEN", version, sha256)
+}
+
+/// Whether every Claude Code process a run started had its memory off by
+/// [`MEMORY_SWITCH`], in a build [`memory_proven_on`] this machine's [`family`]. `false`
+/// for a record from before (`None`), or a start that kept it on.
+pub fn memory_off_proven(starts: Option<&[super::store::BinaryStart]>) -> bool {
+    starts.is_some_and(|starts| {
+        starts.iter().all(|start| {
+            start.memory.as_deref() == Some(MEMORY_OFF)
+                && match (&start.version, &start.sha256) {
+                    (Some(version), Some(sha256)) => memory_proven_on(version, sha256, family()),
+                    _ => false,
+                }
+        })
+    })
 }
 
 /// [`backend_absent`] for the platforms `family`.
@@ -924,6 +1003,7 @@ mod tests {
             |sha256: Option<&str>, version: Option<&str>| super::super::store::BinaryStart {
                 sha256: sha256.map(str::to_owned),
                 version: version.map(str::to_owned),
+                ..Default::default()
             };
         assert!(!binaries_proven(None), "a record from before");
         assert!(binaries_proven(Some(&[])), "no Claude Code started");

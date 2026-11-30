@@ -655,7 +655,8 @@ fn the_binary_each_start_ran_is_recorded_and_only_a_build_the_evidence_read_prov
     let record = record_of(&home, &r);
     assert_eq!(
         record["claude_binaries"],
-        json!([{"sha256": common::runs::fake_claude_sha256(), "version": "2.1.332"}]),
+        json!([{"sha256": common::runs::fake_claude_sha256(), "version": "2.1.332",
+                "memory": "off: CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"}]),
         "{record:#}"
     );
     let erased = call(&home, "space.erase", &json!({"name": "default"}));

@@ -156,7 +156,7 @@ pub fn why(homes: &[PathBuf], sources: &Sources) -> Option<String> {
         }
     }
     if sources.registry {
-        return registry::why();
+        return registry::why(&NAMES);
     }
     None
 }
@@ -174,9 +174,16 @@ fn forms(text: &str) -> [Vec<u8>; 3] {
 /// What `bytes` say: which of [`NAMES`] they name, or that they hold an escape that could
 /// spell one another way (a JSON `\u`, an XML `&#` or `<![CDATA[`), so can't be read as
 /// bytes.
+#[cfg(test)]
 fn names_one(bytes: &[u8]) -> Option<&'static str> {
-    if let Some(name) = NAMES
-        .into_iter()
+    names_in(bytes, &NAMES)
+}
+
+/// [`names_one`] for the names `names`.
+fn names_in<'a>(bytes: &[u8], names: &[&'a str]) -> Option<&'a str> {
+    if let Some(name) = names
+        .iter()
+        .copied()
         .find(|name| forms(name).iter().any(|form| contains(bytes, form)))
     {
         return Some(name);
@@ -195,11 +202,76 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 
 /// What the file at `path` says: `None` when it is absent or names none of [`NAMES`].
 fn file_says(path: &Path) -> Option<String> {
+    file_names(path, &NAMES)
+}
+
+/// What the file at `path` says of `names`: `None` when it is absent or names none.
+fn file_names(path: &Path, names: &[&str]) -> Option<String> {
     match std::fs::read(path) {
-        Ok(bytes) => names_one(&bytes).map(|name| format!("{} names {name}", path.display())),
+        Ok(bytes) => names_in(&bytes, names).map(|name| format!("{} names {name}", path.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => Some(format!("{} could not be read: {e}", path.display())),
     }
+}
+
+/// The key that moves Claude Code's auto-memory out of the project's folder.
+const MEMORY_DIRECTORY: &str = "autoMemoryDirectory";
+
+/// Why Claude Code's memory of the space may hold the runs' data, which rlxd neither
+/// erases nor can rule out (#68, the manager's rulings on it): the space's memory folder,
+/// `projects/<folder>/memory/`, in any run's config directory `homes`, for any of its
+/// project folder names `folders`; or an `autoMemoryDirectory` named, which rlxd does not
+/// follow, in a run's user settings (`<config>/settings.json`), the space's local settings
+/// (`<space>/.claude/settings.local.json`, which Claude Code reads for it; the checked-in
+/// project settings it ignores) or this machine's managed sources; or one of them that
+/// can't be read. `None` when none says so.
+pub fn memory_why(
+    homes: &[PathBuf],
+    folders: &[String],
+    space: &Path,
+    sources: &Sources,
+) -> Option<String> {
+    for home in homes {
+        for folder in folders {
+            let memory = home.join("projects").join(folder).join("memory");
+            match std::fs::symlink_metadata(&memory) {
+                Ok(_) => return Some(format!("{} is there", memory.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Some(format!("{} could not be read: {e}", memory.display())),
+            }
+        }
+    }
+    let names = [MEMORY_DIRECTORY];
+    let files = homes
+        .iter()
+        .map(|home| home.join("settings.json"))
+        .chain(std::iter::once(
+            space.join(".claude").join("settings.local.json"),
+        ))
+        .chain(sources.files.iter().cloned());
+    for file in files {
+        if let Some(why) = file_names(&file, &names) {
+            return Some(why);
+        }
+    }
+    for dir in &sources.dirs {
+        if let Some(why) = each_file(dir, |path| file_names(path, &names)) {
+            return Some(why);
+        }
+    }
+    for dir in &sources.per_user {
+        if let Some(why) = each_file(dir, |path| {
+            path.is_dir()
+                .then(|| file_names(&path.join(PLIST), &names))
+                .flatten()
+        }) {
+            return Some(why);
+        }
+    }
+    if sources.registry {
+        return registry::why(&names);
+    }
+    None
 }
 
 /// The first thing `look` says of an entry of the folder `dir`: `None` when the folder is
@@ -237,8 +309,8 @@ mod registry {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    /// What the `Settings` value of each policy key says.
-    pub fn why() -> Option<String> {
+    /// What the `Settings` value of each policy key says of `names`.
+    pub fn why(names: &[&str]) -> Option<String> {
         for (root, name) in [
             (HKEY_LOCAL_MACHINE, r"HKLM\SOFTWARE\Policies\ClaudeCode"),
             (HKEY_CURRENT_USER, r"HKCU\SOFTWARE\Policies\ClaudeCode"),
@@ -246,7 +318,7 @@ mod registry {
             match read(root) {
                 Ok(None) => {}
                 Ok(Some(bytes)) => {
-                    if let Some(key) = super::names_one(&bytes) {
+                    if let Some(key) = super::names_in(&bytes, names) {
                         return Some(format!("{name}'s Settings names {key}"));
                     }
                 }
@@ -311,7 +383,7 @@ mod registry {
 
 #[cfg(not(windows))]
 mod registry {
-    pub fn why() -> Option<String> {
+    pub fn why(_names: &[&str]) -> Option<String> {
         None
     }
 }

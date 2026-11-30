@@ -191,7 +191,7 @@ App settings live in the rlx home, so every device that connects sees the same v
 token reads every one. Device-local state stays on the device: SSH profiles, the window's
 size and position, per-device notifications, caches.
 
-- **The keys.** rlxd knows four, each with a shape:
+- **The keys.** rlxd knows these, each with a shape:
   - `theme`, a name of 1 to 64 characters;
   - `layout`, an object;
   - `agent_sign_off`, a string of at most 512 characters;
@@ -206,6 +206,9 @@ size and position, per-device notifications, caches.
     - `routing.spaces`: `{"<space>": {account?, connectors?}}`, a space's name as
       `space.json` takes it, with `account` or a `connectors` like `routing.connectors`'
       value, or both.
+  - `policy.claude_memory` (#68): `{spaces: {"<space>": "on"}}`, the spaces whose runs keep
+    Claude Code's own memory; every other space's runs get it off. Protected, as every
+    `policy.` key is. A writer may send no other field; a reader ignores one.
 
   Any other dotted key, `<namespace>.<name>`, holds any JSON value but `null`. Another
   key without a dot, or under `routing.`, gets `unknown_setting`.

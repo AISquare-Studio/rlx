@@ -296,9 +296,9 @@ pub use settings::{
     MAX_DEPTH as MAX_SETTING_DEPTH, MAX_KEY as MAX_SETTING_KEY, Setting, SettingsChanged,
     SettingsDeleteParams, SettingsGetParams, SettingsList, SettingsListParams, SettingsSetParams,
     check_key as check_setting_key, check_value as check_setting_value,
-    check_value_to_write as check_setting_value_to_write, is_known as setting_is_known,
-    is_protected as setting_is_protected, keys as setting_keys, send_safety_lowers,
-    send_safety_modes,
+    check_value_to_write as check_setting_value_to_write, claude_memory_kept,
+    is_known as setting_is_known, is_protected as setting_is_protected, keys as setting_keys,
+    send_safety_lowers, send_safety_modes,
 };
 pub use space::{
     DEFAULT_SPACE, EraseExtra, EraseSkipped, MAX_SPACE_NAME, SPACE_NAME_PATTERN, SpaceEnsureData,

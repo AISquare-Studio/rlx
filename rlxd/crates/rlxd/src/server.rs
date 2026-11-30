@@ -248,6 +248,7 @@ impl Daemon {
             Arc::clone(&connectors),
             Arc::clone(&secrets),
             pending,
+            Arc::clone(&settings),
         );
         let gate = Arc::new(gate);
         gate.publish_on(Arc::clone(&bus));
