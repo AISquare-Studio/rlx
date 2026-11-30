@@ -224,7 +224,7 @@ def standby(
 ) -> None:
     """Wait on your person: watch's routine lines stop waking you (managers only).
 
-    Until your person's next prompt, --off, or a task going back into flight on your board.
+    Until your person's next prompt or --off: tasks in flight on your board do not end it.
     Results, questions, task moves, notes to you, failures, limits and dialogs still wake you.
     """
     if as_session is None:
@@ -255,8 +255,8 @@ def standby(
     else:
         stdout_console().print(
             f"✓ {who} on standby: watch's routine lines no longer wake you, until your person's "
-            "next prompt, --off, or work back in flight. Results, questions, task moves, notes "
-            "to you, failures, limits and dialogs still do.",
+            "next prompt or --off, with work in flight or not. Results, questions, task moves, "
+            "notes to you, failures, limits and dialogs still do.",
             markup=False,
         )
 

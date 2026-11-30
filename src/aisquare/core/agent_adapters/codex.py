@@ -16,6 +16,7 @@ from types import MappingProxyType
 from typing import Any
 
 from aisquare.core import harness
+from aisquare.core import program as prog
 from aisquare.core.agent_adapters import codex_config
 from aisquare.core.agent_adapters.codex_shared import SHARE_PARTS
 from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_NAME, DEVTOOLS_PACKAGE, CodexMcp
@@ -146,6 +147,31 @@ FOREIGN_FLAGS: Mapping[str, str] = MappingProxyType(
         "--max-turns": _PRINT_MODE,
         "--no-session-persistence": _PRINT_MODE,
         "--bare": _PRINT_MODE,
+    }
+)
+#: Where the app chooses what Codex's permissions are: the role's Sandbox and Approval rows.
+IN_THE_ROLES = "choose the role's sandbox and approval in Settings ▸ App settings ▸ Roles"
+#: Each reason of :data:`FOREIGN_FLAGS` as the app and the phone say it (R13; validator #5592,
+#: gap 3): the flag the person typed is named, Codex's own flags and its settings' keys never
+#: are, and the permission flags say where in rlx the sandbox and approval are chosen.
+APP_REASONS: Mapping[str, str] = MappingProxyType(
+    {
+        _NO_TOOL_LISTS: f"Codex has no tool lists; its sandbox and approval decide what its "
+        f"tools may do: {IN_THE_ROLES}",
+        FOREIGN_FLAGS["--permission-mode"]: "Codex has a sandbox and an approval policy "
+        f"instead: {IN_THE_ROLES}",
+        FOREIGN_FLAGS["--dangerously-skip-permissions"]: "Codex's nearest, a full-access sandbox "
+        f"that never asks, drops its sandbox too: {IN_THE_ROLES}",
+        _BROWSER: "Codex has a browser of its own, not Chrome",
+        _SESSIONS: "Codex resumes and forks its own way, which rlx's Restart and Fork do for it",
+        _SYSTEM_PROMPT: "a system prompt replaces Codex's instructions, rlx's persona among "
+        "them, rather than adding to them",
+        _MCP_SERVERS: "Codex's MCP servers are set in Codex's own settings",
+        _SETTINGS: "Codex's settings are its own config and profiles",
+        _REMOTE_CONTROL: _REMOTE_CONTROL,
+        FOREIGN_FLAGS["--name"]: FOREIGN_FLAGS["--name"],
+        FOREIGN_FLAGS["--verbose"]: FOREIGN_FLAGS["--verbose"],
+        _PRINT_MODE: "Codex answers without a window only in a way a fleet window never runs",
     }
 )
 #: The short spellings Claude Code and Codex share, each Claude Code's switch and the value that
@@ -1495,37 +1521,52 @@ class CodexAdapter:
         ``--effort``
         :meth:`native_args` cannot make Codex's (no level, or no level name); an ``--add-dir``
         with no folder, and unless ``may_prompt`` a word after its folder, which Codex would
-        read as its prompt. Every other option is Codex's to refuse."""
+        read as its prompt. Every other option is Codex's to refuse.
+
+        In the app and on the phone (``prog.shell_advice``), a Claude Code flag's refusal names
+        the flag given and why in :data:`APP_REASONS`' words: no flag of Codex's, no key of a
+        setting (R13; validator #5592, gap 3). At a shell, byte for byte what it was."""
         head = _before_separator(args)
         for at, arg in enumerate(head):
             name, inline, folder = arg.partition("=")
             if arg in SHARED_SHORT:
                 given = head[at + 1] if at + 1 < len(head) else None
                 if arg == "-c" and (given is None or not is_config_assignment(given)):
-                    return (
+                    return prog.shell_advice(
                         "-c without key=value is Claude Code's --continue, which Codex has no "
-                        f"equivalent for: {FOREIGN_FLAGS['--continue']}"
+                        f"equivalent for: {FOREIGN_FLAGS['--continue']}",
+                        app="-c with no setting after it is Claude Code's continue, which Codex "
+                        f"has no equivalent for: {APP_REASONS[FOREIGN_FLAGS['--continue']]}",
                     )
                 if arg == "-p" and (given is None or not _PROFILE_NAME.fullmatch(given)):
-                    return (
+                    return prog.shell_advice(
                         "-p without a profile name is Claude Code's --print, which Codex has no "
                         f"equivalent for: {FOREIGN_FLAGS['--print']}; Codex's is "
-                        "--profile <name>"
+                        "--profile <name>",
+                        app="-p with no profile name is Claude Code's print mode, which Codex "
+                        f"has no equivalent for: {APP_REASONS[FOREIGN_FLAGS['--print']]}",
                     )
                 if (
                     arg == "-p"
                     and home is not None
                     and not (home / f"{given}.config.toml").is_file()
                 ):
-                    return (
+                    return prog.shell_advice(
                         f"-p {given} names no Codex profile (no {given}.config.toml in its Codex "
                         "home), so it is Claude Code's --print, which Codex has no equivalent "
-                        f"for: {FOREIGN_FLAGS['--print']}; Codex's is --profile <name>"
+                        f"for: {FOREIGN_FLAGS['--print']}; Codex's is --profile <name>",
+                        app=f"-p {given} names no profile in its Codex home, so it is Claude "
+                        "Code's print mode, which Codex has no equivalent for: "
+                        f"{APP_REASONS[FOREIGN_FLAGS['--print']]}",
                     )
                 continue
             if name in FOREIGN_FLAGS:
                 why = FOREIGN_FLAGS[name]
-                return f"{name} is a Claude Code flag Codex has no equivalent for: {why}"
+                return prog.shell_advice(
+                    f"{name} is a Claude Code flag Codex has no equivalent for: {why}",
+                    app=f"{name} is a Claude Code flag Codex has no equivalent for: "
+                    f"{APP_REASONS[why]}",
+                )
             if name == EFFORT_FLAG:
                 given = folder if inline else head[at + 1] if at + 1 < len(head) else ""
                 try:

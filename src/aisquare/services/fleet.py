@@ -6017,9 +6017,22 @@ def spawn(
             positional=selected.adapter.capabilities.positional_prompt, setting=config.first_prompt
         )
         prompt_in_argv = prompt_way == "argv" and bool(prompt or (task_id is not None and kickoff))
+        # Each named by its setting at a shell; in the app and on the phone, as the app names
+        # it, never a config path (R13; validator #5592, gap 3).
         launch_lists = (
-            (f"team.profiles.{role}.args", list(bound), False),
-            (f"fleet.roles.{role}.agent_args.{selected.adapter.id}", list(role_args), False),
+            (
+                prog.shell_advice(f"team.profiles.{role}.args", app=f"the {role} preset's args"),
+                list(bound),
+                False,
+            ),
+            (
+                prog.shell_advice(
+                    f"fleet.roles.{role}.agent_args.{selected.adapter.id}",
+                    app=f"the {role} role's own {selected.adapter.label} args",
+                ),
+                list(role_args),
+                False,
+            ),
             ("the spawn's own arguments", list(extra), not prompt_in_argv),
         )
         _refuse_what_the_agent_would_not_start_on(selected.adapter, launch_lists)
