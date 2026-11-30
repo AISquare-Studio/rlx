@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import tracemalloc
 import uuid
 from collections.abc import Iterator
@@ -688,13 +689,26 @@ def test_a_rollouts_head_and_tail_are_read_and_the_middle_is_not(tmp_path: Path)
     assert "middle prompt" not in found
 
 
+LISTINGS = 3
+"""How many listings the busy-home test counts, once the first has read each rollout."""
+
+HANG_S = 30.0
+"""Seconds of the wall clock :data:`LISTINGS` listings may take before the busy-home test calls
+it a hang: a backstop, never the measure. Its 1.5 s bound failed at 1.60 s and 1.62 s on shared
+runners (#81); what the test means, no rollout read again, it counts."""
+
+
 def test_a_busy_home_does_not_thrash_the_cache_of_a_row_waiting_for_days(
     spawned: Spawned, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """More than 256 rollouts of other folders begun since a long-lived unsent row (a shared
     home with other agents at work): the cache of what a rollout gave held 256 and lost the
     row's own to them, so every listing opened all of them again (270 ms at 1,100, tester on
-    #17). Which folder a rollout began in never changes: it is read once."""
+    #17). Which folder a rollout began in never changes: it is read once.
+
+    Counted, not timed (#81): each listing after the first asks about every rollout begun
+    since the row (the row's own and the 1,100 others) and opens none of them. A cache that
+    loses them opens them again, and fails here by count on any runner."""
     for index in range(1_100):
         _rollout(spawned.home, spawned.cwd / f"other-{index}", [f"theirs {index}"])
     mine = spawned.rollout(["something the human typed instead"])
@@ -704,21 +718,30 @@ def test_a_busy_home_does_not_thrash_the_cache_of_a_row_waiting_for_days(
     assert spawned.listed().state == "attention"  # the first listing reads each first line
 
     opened: list[str] = []
+    asked: list[int] = []
     real_open = Path.open
+    real_prompts_of = codex_prompts._prompts_of
 
     def counting(self: Path, *args: Any, **kwargs: Any) -> Any:
         if self.name.startswith("rollout-"):
             opened.append(self.name)
         return real_open(self, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", counting)
-    started = os.times()[4]
-    for _ in range(3):
-        assert spawned.listed().state == "attention"
-    elapsed = os.times()[4] - started
+    def asking(path: Path, folder: str) -> tuple[str, ...]:
+        asked[-1] += 1
+        return real_prompts_of(path, folder)
 
+    monkeypatch.setattr(Path, "open", counting)
+    monkeypatch.setattr(codex_prompts, "_prompts_of", asking)
+    started = time.monotonic()
+    for _ in range(LISTINGS):
+        asked.append(0)
+        assert spawned.listed().state == "attention"
+    elapsed = time.monotonic() - started
+
+    assert asked == [1_101] * LISTINGS, ("each listing asks about every rollout begun since", asked)
     assert opened == [], ("a rollout was opened again", len(opened), mine.name)
-    assert elapsed < budget(1.5), f"three listings took {elapsed:.2f} s"
+    assert elapsed < budget(HANG_S), f"{LISTINGS} listings took {elapsed:.2f} s: a hang"
 
 
 def test_the_folder_a_rollout_began_in_is_read_once_and_a_file_not_yet_written_is_not_kept(
