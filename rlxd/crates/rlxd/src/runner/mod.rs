@@ -211,6 +211,10 @@ pub struct Runner {
     /// Test builds only: a space whose erases take this long before they remove anything
     /// (`RLXD_TEST_SLOW_ERASE=<space>:<ms>`).
     slow_erase: Option<(String, Duration)>,
+    /// Test builds only: holds a start in this space after its binary is hashed and
+    /// before it is spawned (`RLXD_TEST_HOLD_SPAWN=<space>:<ms>`), the window the
+    /// post-spawn identity check guards (#5867).
+    hold_spawn: Option<(String, Duration)>,
     /// The SHA-256 of each Claude Code binary runs have executed, by file identity.
     binaries: Arc<binary::Hashes>,
     /// The settings: `policy.claude_memory`, which spaces' runs keep Claude Code's memory
@@ -545,6 +549,7 @@ impl Runner {
             slow_persist: test_slow_in("RLXD_TEST_SLOW_PERSIST"),
             slow_start: test_slow_in("RLXD_TEST_SLOW_START"),
             slow_erase: test_slow_in("RLXD_TEST_SLOW_ERASE"),
+            hold_spawn: test_slow_in("RLXD_TEST_HOLD_SPAWN"),
             binaries: Arc::new(binary::Hashes::default()),
             settings,
             slow_append: test_slow_in("RLXD_TEST_SLOW_APPEND"),
@@ -2633,6 +2638,13 @@ impl Runner {
                 .ok()
                 .flatten()
         };
+        if let Some((held, delay)) = &self.hold_spawn
+            && held == &params.space
+        {
+            // A test swaps the binary now, once it sees the mark.
+            let _ = std::fs::write(self.home.rlxd_dir().join("test-spawn-held"), b"");
+            tokio::time::sleep(*delay).await;
+        }
         let launch = Launch {
             program: program.to_owned(),
             args: argv::args(params, attempt, settings),

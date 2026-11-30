@@ -21,10 +21,10 @@ pub fn link(root: &Path, scenario: &str) -> PathBuf {
         scenario.to_owned()
     };
     let path = dir.join(name);
-    let binary = super::fake_claude_binary();
-    if std::fs::hard_link(&binary, &path).is_err() {
-        std::fs::copy(&binary, &path).unwrap();
-    }
+    // A copy, not a hard link: a link to the one fake-claude every home shares would move
+    // its change time each time another home links it, and rlxd's binary identity (#58)
+    // would see a changed file.
+    std::fs::copy(super::fake_claude_binary(), &path).unwrap();
     dir.join(scenario)
 }
 
@@ -134,16 +134,19 @@ pub fn home_in(home: TestHome, scenario: &str, envs: &[(&str, &str)]) -> TestHom
 /// The SHA-256 of fake-claude's binary, which every [`link`] is (a hard link or a copy):
 /// what rlxd records as the binary a test's run executed (task #58).
 pub fn fake_claude_sha256() -> String {
-    use sha2::{Digest, Sha256};
     static SHA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    SHA.get_or_init(|| {
-        let bytes = std::fs::read(super::fake_claude_binary()).unwrap();
-        Sha256::digest(&bytes)
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
-    })
-    .clone()
+    SHA.get_or_init(|| sha256_of(&super::fake_claude_binary()))
+        .clone()
+}
+
+/// The SHA-256 of the file at `path`, lowercase hex.
+pub fn sha256_of(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).unwrap();
+    Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// `RLXD_TEST_PROVEN_BINARIES` naming fake-claude's binary as a build of each of

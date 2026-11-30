@@ -98,6 +98,12 @@ fn check_7_a_release_build_has_no_debug_methods() {
         "RLXD_TEST_USAGE",
         // A pairing request's shorter wait (#23, #4975): a release build waits 120 s.
         "RLXD_TEST_PAIR_WAIT_MS",
+        // space.erase's test-only proof rows, managed root and spawn hold (#58): a release
+        // build proves a binary by the evidence alone and reads the machine's settings.
+        "RLXD_TEST_PROVEN_BINARIES",
+        "RLXD_TEST_MANAGED_ROOT",
+        "RLXD_TEST_HOLD_SPAWN",
+        "RLXD_TEST_SLOW_START",
         // #68's test-only proof rows for the memory switch: a release build has none.
         "RLXD_TEST_MEMORY_PROVEN",
     ] {
