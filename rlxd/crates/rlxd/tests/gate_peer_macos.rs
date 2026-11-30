@@ -1210,3 +1210,219 @@ fn the_pinned_app_never_confirms_its_own_pin_request_as_its_other_device() {
         .collect();
     assert_eq!(names, ["default"], "zed was never minted: {devices}");
 }
+
+/// Set in the exec helper: `hold:<credential>` holds the gate as that device, then execs
+/// the file at its own path keeping the connection; `after:<fd>` is the new image (#5657).
+const HELPER_HOLD: &str = "RLXD_GATE_HELPER_EXEC_HOLD";
+
+/// Not a test of its own: the helper of the test below, run from the install path.
+#[test]
+fn helper_holds_the_gate_execs_and_confirms_through_it() {
+    use std::io::{BufRead, Write};
+    use std::os::fd::FromRawFd;
+    let Ok(mode) = std::env::var(HELPER_HOLD) else {
+        return;
+    };
+    let home = Home::from_env().unwrap();
+    let say = |what: &str, reply: &serde_json::Value| println!("\n{HELPER_SAID}{what} {reply}");
+    if let Some(credential) = mode.strip_prefix("hold:") {
+        // The pinned image: holds the gate, and keeps that connection across its exec.
+        let (app, hello) = Raw::open(&home, "app", Some(credential));
+        say("hello", &hello);
+        let fd = app.writer.as_raw_fd();
+        // SAFETY: clears FD_CLOEXEC on a descriptor this process owns.
+        assert_eq!(unsafe { libc::fcntl(fd, libc::F_SETFD, 0) }, 0);
+        say("held", &serde_json::json!({ "fd": fd }));
+        let mut go = String::new();
+        std::io::stdin().read_line(&mut go).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        std::mem::forget(app);
+        let error = Command::new(exe)
+            .args([
+                "--exact",
+                "helper_holds_the_gate_execs_and_confirms_through_it",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(HELPER_HOLD, format!("after:{fd}"))
+            .exec();
+        panic!("exec: {error}");
+    }
+    // The new image, other code at the install path, the same process: asks for another
+    // device, then confirms it on the connection it inherited, as the held device.
+    let fd: RawFd = mode.strip_prefix("after:").unwrap().parse().unwrap();
+    let (mut asker, _) = Raw::open(&home, "cli", None);
+    let pending = asker.ask("gate.pair", serde_json::json!({"device": "zed"}));
+    say("pending", &pending);
+    // SAFETY: the descriptor inherited across the exec, owned by nothing else here.
+    let held = unsafe { UnixStream::from_raw_fd(fd) };
+    let answer = serde_json::json!({"id": 100, "method": "gate.pair_answer", "params": {
+        "request_id": pending["data"]["request_id"], "approve": true}});
+    (&held).write_all(format!("{answer}\n").as_bytes()).unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(&held).read_line(&mut line).unwrap();
+    say("answer", &serde_json::from_str(line.trim()).unwrap());
+    say(
+        "waited",
+        &asker.ask("gate.pair_wait", serde_json::json!({})),
+    );
+}
+
+#[test]
+fn a_process_that_execs_other_code_never_confirms_its_request_through_its_held_device() {
+    // The tester's m1 (#5657): (a)'s wiring, end to end. The pinned app holds the gate
+    // as "default" and execs another code at its install path, keeping that connection;
+    // the new image's request is pinned to other code, so (b) can't fire, and its confirm
+    // as "default" is refused for the asking process alone.
+    let home = unsigned_home().with_env("RLXD_TEST_PAIR_WAIT_MS", "3000");
+    let app = bundle_exe(&home);
+    home.start();
+    let credential = pair_helper(&home, &app);
+    let pinned = cdhash_of(&app);
+    let mut helper = home
+        .command_of(
+            &app,
+            &[
+                "--exact",
+                "helper_holds_the_gate_execs_and_confirms_through_it",
+                "--nocapture",
+                "--test-threads=1",
+            ],
+        )
+        .env(HELPER_HOLD, format!("hold:{credential}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let out = helper.stdout.take().unwrap();
+    let (lines, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufRead::lines(std::io::BufReader::new(out)).map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next = |what: &str| loop {
+        let line = said
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|e| panic!("the helper said no {what}: {e}"));
+        if let Some(reply) = line
+            .split_once(HELPER_SAID)
+            .and_then(|(_, said)| said.strip_prefix(what))
+        {
+            break serde_json::from_str::<serde_json::Value>(reply.trim()).unwrap();
+        }
+    };
+    assert_eq!(next("hello ")["ok"], true);
+    next("held ");
+    // Other code at the install path: a copy re-signed with another identifier.
+    let fresh = app.with_file_name("rlxapp.new");
+    install_copy(&std::env::current_exe().unwrap(), &fresh);
+    let resigned = Command::new("codesign")
+        .args([
+            "--force",
+            "--sign",
+            "-",
+            "--identifier",
+            "studio.aisquare.other",
+        ])
+        .arg(&fresh)
+        .status()
+        .unwrap();
+    assert!(resigned.success());
+    std::fs::rename(&fresh, &app).unwrap();
+    assert_ne!(cdhash_of(&app), pinned);
+    std::io::Write::write_all(helper.stdin.as_mut().unwrap(), b"go\n").unwrap();
+    let pending = next("pending ");
+    let answer = next("answer ");
+    let waited = next("waited ");
+    let _ = helper.wait();
+    assert_eq!(pending["data"]["status"], "pending", "{pending}");
+    assert_ne!(
+        pending["data"]["pin"]["short"],
+        serde_json::json!(&pinned[..12]),
+        "pinned to other code than default's, so (b) can't fire"
+    );
+    assert_eq!(
+        answer["error"]["detail"]["reason"], "self_confirm",
+        "{answer}"
+    );
+    assert_eq!(waited["error"]["detail"]["reason"], "expired", "{waited}");
+    let devices = home.rlxd(&["gate", "devices"]).data();
+    assert_eq!(devices["devices"].as_array().unwrap().len(), 1, "{devices}");
+}
+
+#[test]
+fn a_ctrl_c_at_the_code_prompt_puts_the_echo_back() {
+    // The tester's nit (#5657): `rlxd gate approve` turns the echo off for the code; a
+    // SIGINT at the prompt must not leave the terminal that way.
+    use std::io::BufRead;
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::process::ExitStatusExt;
+    let home = unsigned_home().with_env("RLXD_TEST_PAIR_WAIT_MS", "3000");
+    let app = install_app(&home);
+    home.start();
+    let pairing = home.start_pairing(&app, &["call", "gate.pair"]);
+    let (request_id, _) = pairing.pending.clone().expect("it waits for a confirm");
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: openpty fills both descriptors, which the Files below then own.
+    let made = unsafe {
+        libc::openpty(
+            &mut master,
+            &mut slave,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(made, 0, "openpty: {}", std::io::Error::last_os_error());
+    // SAFETY: both are open, and owned by nothing else.
+    let (_master, slave) = unsafe {
+        (
+            std::fs::File::from_raw_fd(master),
+            std::fs::File::from_raw_fd(slave),
+        )
+    };
+    let probe = slave.try_clone().unwrap();
+    let echoing = || {
+        // SAFETY: tcgetattr fills the termios before it is read.
+        let mut settings: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: `probe` is the terminal's slave, open.
+        assert_eq!(
+            unsafe { libc::tcgetattr(probe.as_raw_fd(), &mut settings) },
+            0
+        );
+        settings.c_lflag & libc::ECHO != 0
+    };
+    assert!(echoing(), "a terminal echoes to begin with");
+    let mut command = home.command(&["gate", "approve", &request_id]);
+    command
+        .stdin(Stdio::from(slave))
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    let mut child = common::launch(&mut command).unwrap();
+    drop(command);
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    let mut said = String::new();
+    while !said.contains("Type the code rlx's app shows:") {
+        let mut chunk = Vec::new();
+        let read = stderr.read_until(b' ', &mut chunk).unwrap();
+        assert!(read > 0, "it never asked for the code: {said}");
+        said.push_str(&String::from_utf8_lossy(&chunk));
+    }
+    assert!(!echoing(), "the echo is off at the prompt");
+    // A Ctrl-C at the prompt.
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    // SAFETY: a signal to the child this test started.
+    assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
+    let status = child.wait().unwrap();
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGINT),
+        "it ends by the signal: {status:?}"
+    );
+    assert!(echoing(), "the echo is back on after the Ctrl-C");
+    let _ = pairing.finish();
+}

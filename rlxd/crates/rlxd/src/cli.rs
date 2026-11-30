@@ -532,12 +532,58 @@ fn hidden_line(prompt: &str) -> io::Result<String> {
     Ok(line)
 }
 
-/// The terminal on stdin with its echo off, until dropped.
+/// The terminal on stdin with its echo off, until dropped, or until a signal ends the
+/// process at the prompt: a Ctrl-C there (SIGINT; SIGQUIT, SIGTERM and SIGHUP too) puts
+/// the echo back before the process ends as the signal says (#5657). On Windows a console
+/// control handler (Ctrl-C, Ctrl-Break, the window closing) does the same before the
+/// default handler ends the process.
 struct Quiet {
     #[cfg(unix)]
     was: libc::termios,
+    #[cfg(unix)]
+    handlers: Vec<(libc::c_int, libc::sighandler_t)>,
     #[cfg(windows)]
     was: u32,
+}
+
+/// The terminal's settings before the echo went off, for the signal handler: set once,
+/// before the handler is installed, and only read there (no lock, no allocation).
+#[cfg(unix)]
+static ECHOING: std::sync::OnceLock<libc::termios> = std::sync::OnceLock::new();
+
+/// The signals that end a process at the prompt.
+#[cfg(unix)]
+const ENDING: [libc::c_int; 4] = [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP];
+
+/// A signal at the prompt: the echo back on, then the signal's own default action.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+extern "C" fn echo_back_and_end(signal: libc::c_int) {
+    if let Some(was) = ECHOING.get() {
+        // SAFETY: tcsetattr is async-signal-safe, and `was` is stdin's own settings.
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, was) };
+    }
+    // SAFETY: signal and raise are async-signal-safe: the default action, then the signal.
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
+}
+
+/// The console's mode before the echo went off, for the control handler.
+#[cfg(windows)]
+static ECHOING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A Ctrl-C, Ctrl-Break or close at the prompt: the echo back on, then the next handler
+/// (the default one ends the process).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+unsafe extern "system" fn echo_back(_event: u32) -> windows_sys::core::BOOL {
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode};
+    let was = ECHOING.load(std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: restores the mode read from this process's own standard input.
+    unsafe { SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), was) };
+    0
 }
 
 impl Quiet {
@@ -553,13 +599,22 @@ impl Quiet {
         if unsafe { libc::tcgetattr(fd, &mut was) } != 0 {
             return Err(io::Error::last_os_error());
         }
+        let _ = ECHOING.set(was);
+        let handler = echo_back_and_end as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        // SAFETY: installs a handler that does async-signal-safe calls alone; the previous
+        // ones are put back on drop.
+        let handlers = ENDING
+            .iter()
+            .map(|&signal| (signal, unsafe { libc::signal(signal, handler) }))
+            .collect();
         let mut quiet = was;
         quiet.c_lflag &= !libc::ECHO;
+        let guard = Self { was, handlers };
         // SAFETY: `quiet` is the terminal's own settings, echo cleared.
         if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) } != 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { was })
+        Ok(guard)
     }
 
     /// Turns the echo off.
@@ -567,39 +622,54 @@ impl Quiet {
     #[allow(unsafe_code)]
     fn on() -> io::Result<Self> {
         use windows_sys::Win32::System::Console::{
-            ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+            ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE,
+            SetConsoleCtrlHandler, SetConsoleMode,
         };
-        // SAFETY: plain calls on this process's standard input handle.
+        // SAFETY: plain calls on this process's standard input handle, and a control
+        // handler that only restores its mode, removed on drop.
         unsafe {
             let input = GetStdHandle(STD_INPUT_HANDLE);
             let mut was = 0;
-            if GetConsoleMode(input, &mut was) == 0
-                || SetConsoleMode(input, was & !ENABLE_ECHO_INPUT) == 0
-            {
+            if GetConsoleMode(input, &mut was) == 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(Self { was })
+            ECHOING.store(was, std::sync::atomic::Ordering::SeqCst);
+            SetConsoleCtrlHandler(Some(echo_back), 1);
+            let guard = Self { was };
+            if SetConsoleMode(input, was & !ENABLE_ECHO_INPUT) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(guard)
         }
     }
 }
 
 impl Drop for Quiet {
-    /// Turns the echo back on, as it was.
+    /// Turns the echo back on, as it was, and takes the signal handling back.
     #[allow(unsafe_code)]
     fn drop(&mut self) {
         #[cfg(unix)]
         {
             use std::os::fd::AsRawFd;
-            // SAFETY: restores the settings read from this same stdin.
-            unsafe { libc::tcsetattr(io::stdin().as_raw_fd(), libc::TCSANOW, &self.was) };
+            // SAFETY: restores the settings read from this same stdin, then the handlers
+            // that were there before.
+            unsafe {
+                libc::tcsetattr(io::stdin().as_raw_fd(), libc::TCSANOW, &self.was);
+                for &(signal, previous) in &self.handlers {
+                    libc::signal(signal, previous);
+                }
+            }
         }
         #[cfg(windows)]
         {
             use windows_sys::Win32::System::Console::{
-                GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+                GetStdHandle, STD_INPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode,
             };
-            // SAFETY: restores the mode read from this same handle.
-            unsafe { SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), self.was) };
+            // SAFETY: restores the mode read from this same handle, and removes the handler.
+            unsafe {
+                SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), self.was);
+                SetConsoleCtrlHandler(Some(echo_back), 0);
+            }
         }
     }
 }

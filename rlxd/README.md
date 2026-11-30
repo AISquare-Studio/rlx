@@ -186,7 +186,10 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
       and signing the real fix. The pin stops a replaced binary, not code injected into
       the genuine one, which keeps its hash: `DYLD_INSERT_LIBRARIES` (the macOS app has
       no hardened runtime), `LD_PRELOAD`, a DLL planted in `%LOCALAPPDATA%\rlx`, or a
-      same-user FUSE serving the AppImage. A device paired before pins pairs again once;
+      same-user FUSE serving the AppImage. Nor does it follow a held connection: the pin is
+      checked at hello, so a hold outlives its process's exec into other code (which
+      still never confirms its own request). The code prompt's echo comes back on a
+      Ctrl-C too. A device paired before pins pairs again once;
       a build with a signer set refuses unsigned peers outright
       (`signature_required`), with no pin.
     - **Linux kernels.** 6.5 and later pin the peer with `SO_PEERPIDFD`; 5.3 to 6.4 with
