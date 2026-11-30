@@ -2291,3 +2291,155 @@ fn a_newer_rlxds_routing_key_is_kept_unused_blocks_no_run_and_is_logged_by_name(
     let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(file["settings"]["routing.later"]["value"], later);
 }
+
+/// Stops rlxd, writes `value` as `key`'s entry in its settings file, as a hand edit or a
+/// downgrade would, and starts it again: an entry rlxd can't read it sets aside.
+fn plant_setting(home: &TestHome, key: &str, value: &Value) {
+    home.stop();
+    let path = settings_file(home);
+    let mut file: Value = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).unwrap(),
+        Err(_) => json!({"schema_version": 1, "last_version": 0, "settings": {}}),
+    };
+    file["settings"][key] =
+        json!({"version": 50, "value": value, "updated_at": "2026-11-30T12:00:00.000Z"});
+    std::fs::write(&path, file.to_string()).unwrap();
+    home.start_dev();
+}
+
+/// Asserts `params` is refused as `key` set aside makes it: as a read error is, naming
+/// the key, and nothing starts.
+fn refused_as_set_aside(home: &TestHome, params: &Value, key: &str) {
+    let error = refusal(home, params);
+    assert_eq!(error["code"], "internal", "{error}");
+    assert_eq!(
+        error["hint"],
+        format!(
+            "settings.set {key} again, or settings.delete it; until then, pin the run's account"
+        ),
+        "{error}"
+    );
+}
+
+/// A run naming no connector, in `space`.
+fn plain_run(space: &str) -> Value {
+    json!({"kind": "task", "prompt": "digest", "mount": {"kind": "no_tools"}, "space": space})
+}
+
+/// Starts `params`, which must start and end done: its `run.started` account.
+fn account_of_run(home: &TestHome, params: &Value) -> Value {
+    let since = seq(home);
+    let id = run_id();
+    let run = start(home, params, &id);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    ended(home, &id, "done");
+    started(home, since, &id)[0]["data"]["account"].clone()
+}
+
+#[test]
+fn a_failed_set_or_delete_of_a_routing_key_set_aside_leaves_it_refusing() {
+    // The tester's X9 (#5537, N2): only a set or a delete that succeeds settles a key set
+    // aside. Each one refused leaves the Slack run refused, never on slot 1.
+    let (home, _accounts) = routing_home(Some("connected"), Some("needs-auth"), None);
+    plant_setting(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"account": 2}, "claude.ai quuxmail": {"account": "two"}}),
+    );
+    let slack = task(&[SLACK], None);
+    refused_as_set_aside(&home, &slack, BY_SLACKS_CHOICE);
+    let good = json!({SLACK: {"account": 2}});
+    let huge: serde_json::Map<String, Value> = (0..4000)
+        .map(|n| (format!("claude.ai c{n:04}"), json!({"account": 1})))
+        .collect();
+    let key = BY_SLACKS_CHOICE;
+    let attempts = [
+        (
+            vec!["call", "settings.set"],
+            json!({"key": key, "value": good, "expected_version": 7}),
+            "conflict",
+        ),
+        (
+            vec!["call", "settings.delete"],
+            json!({"key": key, "expected_version": 7}),
+            "conflict",
+        ),
+        (
+            vec!["call", "settings.set"],
+            json!({"key": key, "value": huge}),
+            "invalid_params",
+        ),
+        (
+            vec!["call", "settings.set"],
+            json!({"key": key, "value": {SLACK: {"account": 0}}}),
+            "invalid_params",
+        ),
+        (
+            vec!["call", "--role", "remote", "settings.set"],
+            json!({"key": key, "value": good}),
+            "role_not_allowed",
+        ),
+        (
+            vec!["call", "--role", "remote", "settings.delete"],
+            json!({"key": key}),
+            "role_not_allowed",
+        ),
+    ];
+    for (call, params, code) in attempts {
+        let params = params.to_string();
+        let mut args = call.clone();
+        args.push(&params);
+        let failed = home.rlxd(&args);
+        assert_eq!(failed.code(), Some(1), "{call:?}: {failed:?}");
+        assert_eq!(failed.error_code(), code, "{call:?}: {failed:?}");
+        refused_as_set_aside(&home, &slack, key);
+    }
+    // A delete that succeeds, at the version a key never served is at, settles it: with no
+    // choice, the strict rule sends the run to slot 1, Slack's sole holder.
+    let deleted = home.rlxd(&[
+        "call",
+        "settings.delete",
+        &json!({"key": key, "expected_version": 0}).to_string(),
+    ]);
+    assert_eq!(deleted.code(), Some(0), "{deleted:?}");
+    assert_eq!(
+        account_of_run(&home, &slack),
+        json!({"slot": 1, "by": "connectors"})
+    );
+}
+
+#[test]
+fn a_routing_connectors_set_aside_refuses_every_connector_run_whatever_its_value_names() {
+    // The tester's X10 (#5537, N3): rlxd can't tell what a value it couldn't read chose,
+    // so one naming only another connector, or a string, still refuses the Slack run,
+    // which would otherwise start on slot 1, the sole holder. A run naming no connector
+    // isn't routing.connectors' to decide, and starts.
+    for value in [
+        json!({"claude.ai quuxmail": {"account": "two"}}),
+        json!("claude.ai Slack: account 2"),
+    ] {
+        let (home, _accounts) = routing_home(Some("connected"), Some("needs-auth"), None);
+        plant_setting(&home, BY_SLACKS_CHOICE, &value);
+        refused_as_set_aside(&home, &task(&[SLACK], None), BY_SLACKS_CHOICE);
+        assert_eq!(
+            account_of_run(&home, &plain_run("default"))["by"],
+            "default",
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_routing_spaces_set_aside_that_is_not_an_object_refuses_every_unpinned_run() {
+    // The tester's X11 (#5537, N4): no space can be told apart in what rlxd couldn't read
+    // as an object, so every unpinned run is refused, one naming no connector in default
+    // included. A pin starts.
+    let (home, _accounts) = routing_home(Some("connected"), Some("needs-auth"), None);
+    plant_setting(&home, "routing.spaces", &json!(["acme", 2]));
+    refused_as_set_aside(&home, &plain_run("default"), "routing.spaces");
+    refused_as_set_aside(&home, &task(&[SLACK], None), "routing.spaces");
+    assert_eq!(
+        account_of_run(&home, &task(&[SLACK], Some(1))),
+        json!({"slot": 1, "by": "pinned"})
+    );
+}
