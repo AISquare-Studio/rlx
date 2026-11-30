@@ -679,8 +679,9 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   `projects/<encoded space dir>/<run_id>.jsonl`, the space dir encoded as Claude Code
   does, under the one home that run recorded in `run.json` (contract #4276): the
   `CLAUDE_CONFIG_DIR` its latest attempt ran on, a pinned or routed run's account's (the
-  plain account's `~/.claude`), or, with none recorded, rlxd's own (its
-  `CLAUDE_CONFIG_DIR`, else `~/.claude`). A relative one is taken in the space, as Claude
+  plain account's `~/.claude`), or, with none recorded, Claude Code's default
+  `~/.claude`: rlxd's own `CLAUDE_CONFIG_DIR` reaches no run (#48), so a run the app gave no
+  `CLAUDE_CONFIG_DIR` (`env.set`) took the default. A relative one is taken in the space, as Claude
   Code took it. No other home and no other project folder is touched, and a home that
   is gone has nothing of the run's to remove. What is joined below the home is one plain
   name each, never `..`.
