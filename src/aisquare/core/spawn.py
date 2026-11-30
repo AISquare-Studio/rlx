@@ -353,6 +353,12 @@ SEAMS: dict[str, Seam] = {
         "`/usr/bin/security find-generic-password` on macOS — reads the login Claude Code keeps "
         "in an account's Keychain item, for its usage; a string, no model",
     ),
+    "aisquare/core/secret_store.py::_run": Seam(
+        EXCLUDED,
+        "the system's credential store (#52): `/usr/bin/security` on macOS, `secret-tool` on "
+        "Linux, keeping or reading a provider key the brain was handed; the value on stdin, "
+        "never argv; a string, no model",
+    ),
     "aisquare/core/agents.py::hook_binary_version": Seam(
         EXCLUDED,
         "`<the aisquare a hook names> --version`, a string — doctor asking another "

@@ -6,5 +6,5 @@
 read -r hello
 sleep 300 </dev/null >/dev/null 2>&1 &
 echo $! > "${RLX_HOME:-$AISQUARE_HOME}/fake-brain-child.pid"
-printf '%s\n' "{\"type\":\"hello\",\"protocol\":1,\"pid\":$$,\"rlx_version\":\"0.0.0\"}"
+printf '%s\n' "{\"type\":\"hello\",\"protocol\":2,\"pid\":$$,\"rlx_version\":\"0.0.0\"}"
 cat > /dev/null

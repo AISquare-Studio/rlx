@@ -1197,6 +1197,9 @@ pub enum FailReason {
     Connectors,
     /// A `connectors.call` was denied (5.3).
     Denied,
+    /// One of Claude Code's provider secrets the app set could not be had (#52): the brain
+    /// is down, the credential store locked, or the secret gone. Claude Code never started.
+    SecretUnavailable,
 }
 
 impl FailReason {
@@ -1210,6 +1213,7 @@ impl FailReason {
             Self::EngineRestarted => "engine_restarted",
             Self::Connectors => "connectors",
             Self::Denied => "denied",
+            Self::SecretUnavailable => "secret_unavailable",
         }
     }
 }

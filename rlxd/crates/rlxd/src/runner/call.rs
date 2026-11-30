@@ -479,6 +479,17 @@ impl Runner {
             Some(account) => account_env(&values, account),
             None => (run_env(&values), Vec::new()),
         };
+        // Claude Code's secrets the app set (#52): none had, no start.
+        match self.secrets.for_child().await {
+            Ok(secrets) => env.extend(secrets),
+            Err(unavailable) => {
+                return End::Failed(RunFailedData::new(
+                    FailReason::SecretUnavailable,
+                    unavailable.message,
+                    String::new(),
+                ));
+            }
+        }
         env.push((process::RUN_ID_ENV.into(), params.run_id.as_str().into()));
         {
             // No hook key: no hook decides anything of this run.
@@ -1191,8 +1202,14 @@ fn reply(
                 .as_str()
                 .unwrap_or("the call's run did not end done")
                 .to_owned();
+            // A secret it could not have (#52) is its own code: Claude Code never started.
+            let code = if reason == FailReason::SecretUnavailable.as_str() {
+                codes::SECRET_UNAVAILABLE
+            } else {
+                codes::CALL_FAILED
+            };
             Err(with_detail(
-                refusal(codes::CALL_FAILED, message),
+                refusal(code, message),
                 json!({"run_id": run_id, "reason": reason}),
             ))
         }
