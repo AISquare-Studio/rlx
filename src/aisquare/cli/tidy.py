@@ -109,7 +109,8 @@ def tidy(
 ) -> None:
     """Free the disk rlx's ended agents and sessions left: their trees, temp files and build
     output. Nothing a live or paused agent uses, no tracked change, and no commit found nowhere
-    else is ever removed."""
+    else is ever removed. A worktree that goes takes its git-ignored files with it; a clone is
+    never deleted."""
     plan = tidy_service.plan()
     console = stdout_console()
     if not tidy_service.DELETES and not get_state().json_output:
