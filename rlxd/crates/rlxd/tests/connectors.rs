@@ -410,6 +410,28 @@ fn never_route_2_fails_connectors_pending_after_three_tries() {
 }
 
 #[test]
+fn a_missed_tries_version_is_the_runs_and_each_start_is_settled() {
+    // Task #58 (#5816, blocking 1): every try's init names its version to the record, the
+    // missed ones too, so space.erase knows each Claude Code the run started.
+    let home = home_with("connectors-never@2_1_331", &route(false));
+    let (id, events) = gated_start(&home, &widget(), 60).wait();
+    assert_failed_naming_slack(&events, &id, "pending");
+    let record: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            home.root()
+                .join("rlxd")
+                .join("runs")
+                .join(&id)
+                .join("run.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["claude_versions"], json!(["2.1.331"]), "{record:#}");
+    assert_eq!(record["unversioned_starts"], 0, "{record:#}");
+}
+
+#[test]
 fn never_route_1_fails_connectors_pending_after_three_tries() {
     never(true);
 }

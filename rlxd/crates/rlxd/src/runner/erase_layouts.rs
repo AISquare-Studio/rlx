@@ -141,14 +141,27 @@
 //! storage backend, "v5" or hover rest in any section from 2.1.318 to 2.1.332.
 //!
 //! **At erase time** ([`backend_absent`]): the versions are the run's own, from each
-//! attempt's `system/init` (never the installed one, never `PATH`), and the platforms are
-//! this rlxd's [`family`]: every platform a Claude Code on this machine may be (Rosetta,
-//! musl, x64 on Windows on Arm). Every (version, platform) of it must be in [`NO_BACKEND`];
-//! otherwise `space.erase` names [`STORAGE_UNVERIFIED`] and is not complete.
+//! process's `system/init`, a missed try's too (never the installed one, never `PATH`), and
+//! the platforms are this rlxd's [`family`]: every platform a Claude Code on this machine
+//! may be (Rosetta, musl, x64 on Windows on Arm). Every (version, platform) of it must be
+//! in [`NO_BACKEND`]. Otherwise `space.erase` names [`STORAGE_UNVERIFIED`] and is not
+//! complete; and so it does when any of these holds (the manager's rulings on #5816):
+//!
+//! - a run started a Claude Code whose init never named a version (its record's
+//!   `unversioned_starts`, counted durably once the process is spawned; a record from
+//!   before can't tell, and counts as such). That run's files beyond its transcript stay
+//!   too, and it is named in `skipped_unverified`;
+//! - a run record rlxd could not read is in the home: its space can't be told;
+//! - a downloads mirror may have served Claude Code ([`super::mirror`]): the run's
+//!   server-managed settings or this machine's managed settings name `downloadsMirrorUrl`
+//!   or a policy helper, or can't be read.
+//!
+//! [`MEMORY`] is named whenever the space had a run: Claude Code's memory is not proven
+//! empty, and rlxd leaves it.
 //!
 //! **What this does not cover**, and so leaves to the flag: a version or platform not read
 //! (before 2.1.318, after the latest read, and outside the darwin family before 2.1.332);
-//! a build from an organization's FedStart mirror; and a backend built generically (a
+//! a mirror setting removed after an install from it; and a backend built generically (a
 //! `Proxy` answering any method), which V1-V3 show no source of in the read builds. Each
 //! module's Bun bytecode is compiled from the source read here, and every name above in
 //! the graph outside a module's source (the bytecode) is counted with it.
@@ -163,6 +176,18 @@
 /// session-env's (`it.userConfigDir("session-env", …)`).
 pub const STORAGE_UNVERIFIED: &[&str] =
     &["transcript", "fileHistory", "task", "log", "userConfigDir"];
+
+/// Claude Code's memory, which `space.erase` names in `storage_backend_unverified` whenever
+/// the space had a run, so never claims a full erase then (the manager's ruling on #5816).
+/// Its auto-memory is `projects/<folder>/memory/` beside the space's transcripts unless
+/// `autoMemoryDirectory` moves it ("When unset, defaults to
+/// ~/.claude/projects/<sanitized-cwd>/memory/", 2.1.332's settings schema); rlxd leaves it,
+/// since a user's own project memory may share that folder. 2.1.332 also ships a memory
+/// store with a team and a user memory sync that pulls from and pushes to a server
+/// (darwin-arm64's chunk-a43z2hyg.js: `v5MemoryBase`, "multi-store-sync"). Auto-memory is on
+/// unless `autoMemoryEnabled` turns it off, and rlxd turns nothing off, so no run's memory
+/// can be ruled out.
+pub const MEMORY: &str = "memory";
 
 /// One of a session's files or folders that `space.erase` may take, keyed on its session
 /// id.
@@ -811,6 +836,10 @@ mod tests {
             !backend_absent_on(&versions(&["2.1.332 "]), DARWIN),
             "exact only"
         );
+        for prefix in ["2.1.3", "2.1.33", "2.1"] {
+            assert!(!backend_absent_on(&versions(&[prefix]), DARWIN), "{prefix}");
+            assert!(evidenced(&versions(&[prefix])).is_none(), "{prefix}");
+        }
     }
 
     #[test]

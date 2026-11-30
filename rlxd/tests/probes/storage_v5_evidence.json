@@ -29,6 +29,28 @@
       "sha256": "3d9385bf4a937910236a38682bc37681d7ec0ce7c0b7a32e6db6164a8b268d9c"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "dca07d69c641d2ded1e709ded511514aee89fe288475c823c5dd25316b4bdd6e",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "cec5b2c0ba5fef166ef49c35c38fd132ad41129af3add2afebd60b79b0dd6a71",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "3d9385bf4a937910236a38682bc37681d7ec0ce7c0b7a32e6db6164a8b268d9c",
+      "size": 319598464
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -89,6 +111,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "837ea516f0cac2991dd1167ca44fb5732063536b60a45368c029bb9670dab6b7"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "856a89829390a86a6c9a36d62e90b3f42226ae4327345ecd49eb32ccb9135767",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "cec5b2c0ba5fef166ef49c35c38fd132ad41129af3add2afebd60b79b0dd6a71",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "837ea516f0cac2991dd1167ca44fb5732063536b60a45368c029bb9670dab6b7",
+      "size": 334272544
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -153,6 +197,28 @@
       "sha256": "26e356c64d52581ffbabee34f9df8ef2d62afd9dfb1ac53f45758e87ec9937a0"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "02d08f456965395f553102c281780a5cfa32dcbae54124deb7f419e5ad8f1ef0",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "4984bafe52934b19af45e5b4351b74f03d49f07b5bbf1703b5afdc7c0cff612d",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "26e356c64d52581ffbabee34f9df8ef2d62afd9dfb1ac53f45758e87ec9937a0",
+      "size": 321995200
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -213,6 +279,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "5a719fcbb984eb3cc636a8d522b91dddc1b285deae2adc12eca9916457bf1460"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "0b5599faa65a8bb5897066f93eea85a29042bc2dba7c8455202742b04dadb438",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "4984bafe52934b19af45e5b4351b74f03d49f07b5bbf1703b5afdc7c0cff612d",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "5a719fcbb984eb3cc636a8d522b91dddc1b285deae2adc12eca9916457bf1460",
+      "size": 336699808
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -277,6 +365,28 @@
       "sha256": "f309b01144b4a1c59b3deee5c033809725c3007686dd4ae254b64a49aa5a5f10"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "8c36d4067b2847210e69ae6fd3563391e620cc9c598e354170525aa440e9d955",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "33e83ba48ea50ce8c2d22dad59dfcf3bde046793c988eee69c85b5b8528409ee",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "f309b01144b4a1c59b3deee5c033809725c3007686dd4ae254b64a49aa5a5f10",
+      "size": 323686048
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -337,6 +447,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "b1c791c4c8c848a47213163f32c761207e04c80b6c730a549c8aa5f4c3f386c6"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "17a44d88f83ef8eddad4dba42bceba91212049f9958bfcbb4dc2aa2f2120213b",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "33e83ba48ea50ce8c2d22dad59dfcf3bde046793c988eee69c85b5b8528409ee",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "b1c791c4c8c848a47213163f32c761207e04c80b6c730a549c8aa5f4c3f386c6",
+      "size": 338384032
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -401,6 +533,28 @@
       "sha256": "b6edc138b007f72f9265a67d45ba229c77d0efa17e3c3ead7af23a843936091a"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "e45827faa4ca93e4df0f8d2a47be9edfed9e6c0662eb57e541acfe7448c4a7bb",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "c56157636cee3a2b400e879239eb82f313694e4faf1e7bf0966dca7af4e4e792",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "b6edc138b007f72f9265a67d45ba229c77d0efa17e3c3ead7af23a843936091a",
+      "size": 323702464
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -461,6 +615,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "97aabc3b5e9965e0d77daa1956712100d14d160776f7d2047243f9a6ea5ec0b8"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "e1e5959cf652601a0f0ebcfb420cf20056bd78d38b14b639a5d07bee995e5576",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "c56157636cee3a2b400e879239eb82f313694e4faf1e7bf0966dca7af4e4e792",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "97aabc3b5e9965e0d77daa1956712100d14d160776f7d2047243f9a6ea5ec0b8",
+      "size": 338400544
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -525,6 +701,28 @@
       "sha256": "80460a3a79d255a11591b03caa57ba1566ff4d4ad796b8dafd1702f230dca205"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "98b1abdce43fee0d3420a143bb6e5402203a2bb64cc094e4534094bc4502c931",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "171b165352dc8de68b12fd87ab25baf93564733244f2372e8a7df17ae2e69bf1",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "80460a3a79d255a11591b03caa57ba1566ff4d4ad796b8dafd1702f230dca205",
+      "size": 344369984
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -585,6 +783,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "3820e9d4d0cb16d2ff6f0710f644317fc1d7dee5bf5bee31e9b62d6e07f04d4a"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "c8c5dfc1eea534f2f46094d86c6457b419e51bbaaf0086312adfaedad50108f5",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "171b165352dc8de68b12fd87ab25baf93564733244f2372e8a7df17ae2e69bf1",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "3820e9d4d0cb16d2ff6f0710f644317fc1d7dee5bf5bee31e9b62d6e07f04d4a",
+      "size": 359091296
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -649,6 +869,28 @@
       "sha256": "75d10815ccd780327a9e42e804eda7bf591696e762a184ce2a42192566866da5"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "703a79bdf927b4982363a2a55de0c4f126b7df51f08a1c6b1fff4d7f3f4367f3",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "999853b1988ac2194d8661022f35276155961efcf47fbd60a350f12e8a619df3",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "75d10815ccd780327a9e42e804eda7bf591696e762a184ce2a42192566866da5",
+      "size": 348014368
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -709,6 +951,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "c56e8e21ac44099d8ba41cb70530d115cf4f00cdf5dc2c5bddb34e3ddadb6457"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "ed16ee7389a166e5a1cba5468886faa48f9a68f1f84956e0458fd983427adaec",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "999853b1988ac2194d8661022f35276155961efcf47fbd60a350f12e8a619df3",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "c56e8e21ac44099d8ba41cb70530d115cf4f00cdf5dc2c5bddb34e3ddadb6457",
+      "size": 362756992
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -773,6 +1037,28 @@
       "sha256": "25fc2449e6a110a26e4bfa43a056ff5e7d4847d5cb6500a8c7b11bf93a130234"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "616bd76b9657a55c3679b21de9f0d24220cabb0f5b82c217a83f66853aa3159c",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "f62f7520e43b279d48152c13e4c872605c513d02d2473c03ce18f550cfedf413",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "25fc2449e6a110a26e4bfa43a056ff5e7d4847d5cb6500a8c7b11bf93a130234",
+      "size": 347406976
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -833,6 +1119,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "7f69f2b88b060cf0baa406f9f353b6bb033ed1ea8fe3c73aa287470ff998d13d"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "f545415bb337e60e4158d0eaf03aeffd0862834eb92e6bac232313dca01a6d38",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "f62f7520e43b279d48152c13e4c872605c513d02d2473c03ce18f550cfedf413",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "7f69f2b88b060cf0baa406f9f353b6bb033ed1ea8fe3c73aa287470ff998d13d",
+      "size": 362162560
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -897,6 +1205,28 @@
       "sha256": "3b18c0188336273cde9733380a3ef36b7d64456f7f94d9f136a16769625c5565"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "0cb94453de8e0f9abf447dc533b93424304fe41b08b55a581a64f8cddca37216",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "0f37b6ea284e9ec2f85d3fddb4e518e1abf484096f58aaa63013caa14a56e896",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "3b18c0188336273cde9733380a3ef36b7d64456f7f94d9f136a16769625c5565",
+      "size": 353037664
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -957,6 +1287,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "4cfa3197f48aa8b1e4d1eea65e4fa947c98d6062543b09879017f682b873518b"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "f4e143292edf5ab1ad79f4abb41b163d949640f91d5a0110d92156f0f5e4830e",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "0f37b6ea284e9ec2f85d3fddb4e518e1abf484096f58aaa63013caa14a56e896",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "4cfa3197f48aa8b1e4d1eea65e4fa947c98d6062543b09879017f682b873518b",
+      "size": 367809664
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -1021,6 +1373,28 @@
       "sha256": "0b73478d897d2a204e69275d9ec8eb8d6f36da346f98d0efc3991747563c0915"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "08237ac6b4e9e0989987a3e5c24d6002d08fa207ffe56ee7b8c87fe4e3ee7ff7",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "d7c9783c92be8a18c1d20359e84fc3f5a2606acefdc74d00ed7641d1a4580f3c",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "0b73478d897d2a204e69275d9ec8eb8d6f36da346f98d0efc3991747563c0915",
+      "size": 354515104
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -1081,6 +1455,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "ddaba06ce752a630ab8a305a81ff078b3788be0abae8f8e31347c0689eed8a0a"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "8d14e6f61b68bf144c8c9cacb9b91a47fa322af82a8e7110fb58d57542bc6edc",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "d7c9783c92be8a18c1d20359e84fc3f5a2606acefdc74d00ed7641d1a4580f3c",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "ddaba06ce752a630ab8a305a81ff078b3788be0abae8f8e31347c0689eed8a0a",
+      "size": 369295744
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -1145,6 +1541,28 @@
       "sha256": "0310b0d1cb5d05de2af609ff033518000be6b0f01ffdf40103f2664a1f2ce566"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "ca901e7ed068e7c2c3583aa000a195aca425a1bb233a41dadca97040c1d08ecf",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "0ab177ee147fbceb4d7a8c3a176e26fc5cb7b763deb03ee872f4e1652f8ba912",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "0310b0d1cb5d05de2af609ff033518000be6b0f01ffdf40103f2664a1f2ce566",
+      "size": 354630016
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -1205,6 +1623,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "88443fc3d6f333bb325c6041234660596db3bb233cd701d805420d65de363a9c"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "43d36dabf2c3102c2bf185fa1864b1185b3442571fa5829745045c73e60d07ff",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "0ab177ee147fbceb4d7a8c3a176e26fc5cb7b763deb03ee872f4e1652f8ba912",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "88443fc3d6f333bb325c6041234660596db3bb233cd701d805420d65de363a9c",
+      "size": 369411328
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -1269,6 +1709,28 @@
       "sha256": "5667c6ac24ca879f114f3fa6a5be25764b6721017d7e12b797df3f0ad534388d"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "dedcdf9de8258f83e61f90b33d01ffbdfa0733f6a3df653b883b1fbb6b9734a0",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "f939dd44d9299bd46d5cf5d085cd32f3322382d85b83a6e3770a7483fa16cb00",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "5667c6ac24ca879f114f3fa6a5be25764b6721017d7e12b797df3f0ad534388d",
+      "size": 360277120
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -1329,6 +1791,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "011cb1a919a150b1b4d339ac4d5e77e1d32222c53a28e041d6c884da59a61fde"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "3f8b5404ffc5f9b6e3d3f19fe5e68cfe54255f44f434c2ab154ab04c11266f73",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "f939dd44d9299bd46d5cf5d085cd32f3322382d85b83a6e3770a7483fa16cb00",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "011cb1a919a150b1b4d339ac4d5e77e1d32222c53a28e041d6c884da59a61fde",
+      "size": 375107968
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -1393,6 +1877,28 @@
       "sha256": "85f06ea3639ee5eaa55e766712c235f11c58e1e02e2a74cd08db8ab2c8efe943"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "9ef017cdaeca58e03ca4cf5e8ec6af1d7d889f645d242c3a35cd67f8c9ba4d42",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "a7a4efe6e1108f474e37f26be502fe7e9d27575b0bc1c7ef3f575904cf99293e",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "85f06ea3639ee5eaa55e766712c235f11c58e1e02e2a74cd08db8ab2c8efe943",
+      "size": 363855808
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -1453,6 +1959,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "a6bef8a2f560a641321532fdbcb1097c57c5b274e874ccaef07c471f3a7fa905"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "6c08f826c23f1bfcb7f9c5b19eabc109a6d8f86de648c841a734ddf2a860049f",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "a7a4efe6e1108f474e37f26be502fe7e9d27575b0bc1c7ef3f575904cf99293e",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "a6bef8a2f560a641321532fdbcb1097c57c5b274e874ccaef07c471f3a7fa905",
+      "size": 378707584
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -1517,6 +2045,28 @@
       "sha256": "b76a8345f6c00c407c2de237d7c1dc920d95390fcfb94e614a4a71e455686691"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "a48c2cf7ee22c57d98914d72d2cadc056c7c3e0498ce33e84cefa8ef2588a922",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "39860485dd114c89929bc33953c9e9866969e2da495380bc4ef400626fbc71bf",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "b76a8345f6c00c407c2de237d7c1dc920d95390fcfb94e614a4a71e455686691",
+      "size": 381464176
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -1577,6 +2127,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "ff730798a23dad7d6ad493e30aba53d6c76934dda6521d8c4c581dc600fe9b31"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "5d241cd9090b5d95e804f644555e9577764e5a430aac7fbde7f41f67bec0f7b4",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "39860485dd114c89929bc33953c9e9866969e2da495380bc4ef400626fbc71bf",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "ff730798a23dad7d6ad493e30aba53d6c76934dda6521d8c4c581dc600fe9b31",
+      "size": 396717152
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"
@@ -1641,6 +2213,28 @@
       "sha256": "2ab5fbc13d151104ec3ebb53ad2b862b4dd75443b5ba0ec6248288c39be4d603"
      }
     ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "5f394e3d018a8f6aead1f92c595f5065d5970a472b7680e75745110e3b0ec98b",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "9329d77d76e0b0f184c07ecf79d0d1d4511fa1056b2e4cda211e2441dc7bd0b1",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "2ab5fbc13d151104ec3ebb53ad2b862b4dd75443b5ba0ec6248288c39be4d603",
+      "size": 383795280
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
+     }
+    ],
     "kind": "read"
    },
    "native": {
@@ -1701,6 +2295,28 @@
       "name": "claude.app/Contents/MacOS/claude",
       "ok": true,
       "sha256": "b220a0221844f8c5d9387908a4794e70cad58fc334f1467ec3e62db15be6be28"
+     }
+    ],
+    "entries": [
+     {
+      "name": "claude.app/Contents/CodeResources",
+      "sha256": "8788cc897fdda4669e35c86128f63b6821eaebd3991914b0cf7fe26736967bda",
+      "size": 1653
+     },
+     {
+      "name": "claude.app/Contents/Info.plist",
+      "sha256": "9329d77d76e0b0f184c07ecf79d0d1d4511fa1056b2e4cda211e2441dc7bd0b1",
+      "size": 1141
+     },
+     {
+      "name": "claude.app/Contents/MacOS/claude",
+      "sha256": "b220a0221844f8c5d9387908a4794e70cad58fc334f1467ec3e62db15be6be28",
+      "size": 397278064
+     },
+     {
+      "name": "claude.app/Contents/_CodeSignature/CodeResources",
+      "sha256": "6686de10a28a2fe11b36cbb86dcbacc827cfc4ea116b4dabf1845e5aee629e9b",
+      "size": 2200
      }
     ],
     "kind": "read"

@@ -22,9 +22,34 @@ use serde_json::{Value, json};
 /// An evidenced version, as fake-claude's name claims it.
 const EVIDENCED: &str = "persist@2_1_332";
 
-/// The storage-v5 keys a reply names while it may not be complete.
+/// What a reply names when Claude Code's storage backend is not proven for a run: its
+/// storage-v5 keys, and its memory.
 fn storage() -> Value {
-    json!(["transcript", "fileHistory", "task", "log", "userConfigDir"])
+    json!([
+        "transcript",
+        "fileHistory",
+        "task",
+        "log",
+        "userConfigDir",
+        "memory"
+    ])
+}
+
+/// A space whose runs are all proven to build no storage backend (task #58): only Claude
+/// Code's memory, which rlxd leaves, may remain (#5816).
+fn memory_only() -> Value {
+    json!({"complete": false, "storage_backend_unverified": ["memory"]})
+}
+
+/// The record of run `id`.
+fn record_of(home: &TestHome, id: &str) -> Value {
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(id)
+        .join("run.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
 fn call(home: &TestHome, method: &str, params: &Value) -> Value {
@@ -406,7 +431,7 @@ fn a_space_whose_runs_ran_only_versions_that_build_no_storage_backend_is_a_compl
     for path in session_paths(&home, &space, &r) {
         assert!(!path.exists(), "{} stays", path.display());
     }
-    assert_eq!(erased["extra"], json!({"complete": true}), "{erased:#}");
+    assert_eq!(erased["extra"], memory_only(), "{erased:#}");
     // A space no run ever ran in leaves nothing of Claude Code's: complete.
     call(&home, "space.ensure", &json!({"name": "empty"}));
     let erased = call(&home, "space.erase", &json!({"name": "empty"}));
@@ -437,7 +462,7 @@ fn the_erase_never_claims_to_be_complete_while_claude_codes_storage_is_unverifie
     let extra = &erased["extra"];
     assert!(extra.get("skipped_unverified").is_none(), "{erased:#}");
     if cfg!(target_os = "macos") {
-        assert_eq!(extra, &json!({"complete": true}), "{erased:#}");
+        assert_eq!(extra, &memory_only(), "{erased:#}");
     } else {
         assert_eq!(extra["storage_backend_unverified"], storage(), "{erased:#}");
         assert_eq!(extra["complete"], false, "never a full erase: {erased:#}");
@@ -456,6 +481,166 @@ fn the_erase_never_claims_to_be_complete_while_claude_codes_storage_is_unverifie
         "{erased:#}"
     );
     assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
+}
+
+#[test]
+fn an_attempt_that_started_claude_code_and_named_no_version_keeps_all_but_its_transcript() {
+    // The tester's repro (#5816, blocking 1): a resumed attempt whose Claude Code exits
+    // before its init. The run recorded 2.1.332 from its first attempt alone, but its
+    // second started a Claude Code whose version no one knows.
+    let home = common::runs::home_with_scenario_file_in(TestHome::new(), EVIDENCED, &[]);
+    std::fs::write(home.root().join("scenario"), "persist").unwrap();
+    point_app_at(&home, &config(&home));
+    let (r, space) = finished_run(&home);
+    let kept = plant_session(&home, &space, &r);
+    std::fs::write(home.root().join("scenario"), "tester-no-such-scenario").unwrap();
+    let events = common::runs::resumed(&home, &r, "go on", 60);
+    assert!(
+        events.iter().any(|e| e["type"] == "run.failed"),
+        "{events:#?}"
+    );
+    let record = record_of(&home, &r);
+    assert_eq!(record["claude_versions"], json!(["2.1.332"]), "{record:#}");
+    assert_eq!(record["unversioned_starts"], 1, "{record:#}");
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for file in &kept {
+        assert!(file.exists(), "{} was taken: {erased:#}", file.display());
+    }
+    assert_eq!(
+        erased["extra"]["skipped_unverified"],
+        json!([{"run_id": r, "claude_versions": ["2.1.332"]}]),
+        "{erased:#}"
+    );
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
+}
+
+#[test]
+fn a_record_from_before_the_start_count_keeps_the_flag() {
+    // A record without unversioned_starts can't tell whether a start named no version: its
+    // recorded versions still say which files go, but the storage backend is not proven.
+    let home = erase_home(EVIDENCED);
+    let (r, space) = finished_run(&home);
+    plant_session(&home, &space, &r);
+    home.stop();
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(&r)
+        .join("run.json");
+    let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(record["unversioned_starts"], 0, "{record:#}");
+    record.as_object_mut().unwrap().remove("unversioned_starts");
+    std::fs::write(&path, record.to_string()).unwrap();
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for path in session_paths(&home, &space, &r) {
+        assert!(!path.exists(), "{} stays: {erased:#}", path.display());
+    }
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+}
+
+#[test]
+fn a_downloads_mirror_in_the_runs_settings_or_the_machines_keeps_the_flag() {
+    // The manager's ruling on #5816 (blocking 2): a FedStart mirror's builds were never
+    // read, so a run whose Claude Code may have come from one is not proven.
+    let mirror = r#"{"downloadsMirrorUrl": "https://claude.fedstart.com/claude-downloads"}"#;
+    // Server-managed settings, as Claude Code keeps them in the run's config directory.
+    let home = erase_home(EVIDENCED);
+    finished_run(&home);
+    std::fs::write(config(&home).join("remote-settings.json"), mirror).unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    // The machine's managed settings (a test home's own, never this machine's), here a
+    // policy helper, whose output rlxd can't see.
+    let home = erase_home(EVIDENCED);
+    finished_run(&home);
+    let managed = home.root().join("managed");
+    std::fs::create_dir_all(managed.join("managed-settings.d")).unwrap();
+    std::fs::write(
+        managed.join("managed-settings.d").join("20-helper.json"),
+        r#"{"policyHelpers": [{"command": "/usr/local/bin/policy"}]}"#,
+    )
+    .unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    // Settings that name neither leave it proven.
+    std::fs::write(
+        managed.join("managed-settings.d").join("20-helper.json"),
+        r#"{"model": "x"}"#,
+    )
+    .unwrap();
+    finished_run(&home);
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(erased["extra"], memory_only(), "{erased:#}");
+}
+
+#[test]
+fn one_unproven_run_keeps_the_flag_for_a_space_that_also_holds_a_proven_one() {
+    // #5816, minor 2 (R12): every run of the space must be proven, not any one.
+    let home = erase_home(EVIDENCED);
+    let (proven, space) = finished_run(&home);
+    let (unproven, _) = finished_run(&home);
+    plant_session(&home, &space, &proven);
+    home.stop();
+    record_versions(&home, &unproven, json!(["2.1.314"]));
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for path in session_paths(&home, &space, &proven) {
+        assert!(!path.exists(), "{} stays: {erased:#}", path.display());
+    }
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
+}
+
+#[test]
+fn a_run_record_rlxd_could_not_read_keeps_the_flag() {
+    // #5816, minor 7: a record rlxd did not load may be one of the space's runs.
+    let home = erase_home(EVIDENCED);
+    finished_run(&home);
+    let unread = home.root().join("rlxd").join("runs").join("r_unreadable");
+    std::fs::create_dir_all(&unread).unwrap();
+    std::fs::write(unread.join("run.json"), "{ not json").unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    // Even a space with no run of its own may be that record's.
+    call(&home, "space.ensure", &json!({"name": "empty"}));
+    let erased = call(&home, "space.erase", &json!({"name": "empty"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
 }
 
 #[test]

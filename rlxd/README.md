@@ -820,11 +820,20 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   by each attempt's own `system/init` record (never the installed version), on every
   platform a Claude Code on this machine may be (both darwin builds on a Mac, glibc and
   musl on Linux, x64 and arm64 on Windows), the reply's `extra.storage_backend_unverified`
-  names those keys (`transcript`, `fileHistory`, `task`, `log`, `userConfigDir`) and
-  `extra.complete` is `false`: `space.erase` never claims a full erase while anything may
-  remain (the hub's ruling (b), #4875). A client says what was removed, and that some
-  data may remain in Claude Code's storage, never a bare "Erased"; only `complete: true`
-  is a full erase.
+  names those keys (`transcript`, `fileHistory`, `task`, `log`, `userConfigDir`). It names
+  them too when a run started a Claude Code whose init named no version (`run.json`'s
+  `unversioned_starts`; that run keeps its files beyond the transcript), when a run record
+  could not be read, and when a downloads mirror may have served Claude Code: the run's
+  server-managed settings (`remote-settings.json` in its config directory) or this
+  machine's managed settings (`managed-settings.json`, `managed-settings.d`, the MDM plist
+  or policy registry keys) name `downloadsMirrorUrl` or a policy helper, or can't be read.
+  **Claude Code's memory** (its auto-memory, `projects/<folder>/memory/` unless moved, and
+  its memory sync) is not erased, since a user's own project memory may share it, and is
+  named as `memory` whenever the space had a run. So `extra.complete` is `false` for any
+  space that had a run: `space.erase` never claims a full erase while anything may remain
+  (the hub's ruling (b), #4875; the manager's on #5816). A client says what was removed,
+  and that some data may remain in Claude Code's storage or memory, never a bare
+  "Erased"; only `complete: true` is a full erase.
   It refuses `runs_live` while a run in the space is queued, running, being started or
   being resumed, and `link_refused` (`detail.paths`) when a link, a junction or a mount
   point is below a root on the way: `spaces/`, the space itself, a run's home's

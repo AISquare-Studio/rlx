@@ -834,6 +834,11 @@ fn erasing_the_space_takes_an_absent_runs_candidate_and_its_session_files_alike(
     for file in &session {
         assert!(!file.exists(), "{} stays: {data:#}", file.display());
     }
-    // 2.1.332 builds no storage-v5 backend on any platform (task #58): nothing remains.
-    assert_eq!(data["extra"], json!({"complete": true}), "{data:#}");
+    // 2.1.332 builds no storage-v5 backend on any platform (task #58); Claude Code's memory
+    // may still hold the run's data (#5816).
+    assert_eq!(
+        data["extra"],
+        json!({"complete": false, "storage_backend_unverified": ["memory"]}),
+        "{data:#}"
+    );
 }

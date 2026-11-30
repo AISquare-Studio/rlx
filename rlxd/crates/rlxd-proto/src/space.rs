@@ -159,9 +159,11 @@ impl SpaceEnsureData {
 /// verified (`extra.storage_backend_unverified`). rlxd has read, for some Claude Code
 /// versions on some platforms, that every build of them makes no such backend, so their
 /// data is all in the files above. Unless every run of the space ran only such versions,
-/// by each attempt's own record, on this machine's platforms, `extra.complete` is `false`,
-/// and a client never shows a bare "Erased": it says what was removed, and that some data
-/// may remain in Claude Code's storage.
+/// by each attempt's own record, on this machine's platforms, those keys are named. And
+/// Claude Code's memory, which rlxd leaves since a user's own project memory may share its
+/// folder, is named (`memory`) whenever the space had a run. So `extra.complete` is `false`
+/// for any space that had a run, and a client never shows a bare "Erased": it says what was
+/// removed, and that some data may remain in Claude Code's storage or its memory.
 ///
 /// ```json
 /// {"removed": ["/Users/u/.aisquare/spaces/default",
@@ -171,7 +173,7 @@ impl SpaceEnsureData {
 ///            "skipped_unverified": [{"run_id": "<another run_id>",
 ///                                    "claude_versions": ["2.1.299"]}],
 ///            "storage_backend_unverified": ["transcript", "fileHistory", "task", "log",
-///                                           "userConfigDir"]}}
+///                                           "userConfigDir", "memory"]}}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(title = "SpaceEraseData")]
@@ -220,8 +222,7 @@ impl SpaceEraseData {
 ///
 /// ```json
 /// {"complete": false,
-///  "storage_backend_unverified": ["transcript", "fileHistory", "task", "log",
-///                                 "userConfigDir"]}
+///  "storage_backend_unverified": ["memory"]}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[schemars(title = "EraseExtra", transform = extra_rules)]
@@ -237,9 +238,10 @@ pub struct EraseExtra {
     pub skipped_unverified: Vec<EraseSkipped>,
     /// The keys of Claude Code's own storage backend that may still hold the runs' data,
     /// whose place on disk rlxd has not verified, so did not erase: Claude Code's names
-    /// for them, such as `fileHistory`, `task` and `log`. Set unless every run of the space
-    /// ran only Claude Code versions rlxd has read to make no storage backend on this
-    /// machine's platforms.
+    /// for them (`transcript`, `fileHistory`, `task`, `log`, `userConfigDir`) unless every
+    /// run of the space ran only Claude Code versions rlxd has read to make no storage
+    /// backend on this machine's platforms, and `memory`, Claude Code's memory, whenever the
+    /// space had a run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(inner(length(min = 1)))]
     pub storage_backend_unverified: Vec<String>,

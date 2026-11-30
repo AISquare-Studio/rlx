@@ -101,6 +101,14 @@ pub struct Record {
     /// or when no init came.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claude_versions: Vec<String>,
+    /// How many of the Claude Code processes its attempts started have not named a version
+    /// in a `system/init` yet: one that ended before its init, or whose init named none
+    /// (task #58, the hub's third condition). A start counts once the process is spawned,
+    /// and its init's version, a missed try's too, settles it. `space.erase` vouches for
+    /// nothing beyond the transcript of a run that has any. Absent in a record from before:
+    /// unknown, taken as some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unversioned_starts: Option<u32>,
 }
 
 /// A run's process, as the sweep finds it again.

@@ -25,9 +25,11 @@ or not fetched leaves it "unverified", never "absent".
     rlxd/tests/probes/erase_evidence.py <workdir> <out.json> [--platform P ...] VERSION ...
     rlxd/tests/probes/erase_evidence.py --self-test
     rlxd/tests/probes/erase_evidence.py --summary <out.json> storage_v5_evidence.json
+    rlxd/tests/probes/erase_evidence.py --merge <out.json> storage_v5_evidence.json
 
 --summary writes what is checked in beside this script: each pair's verdict, the SHA-256 of
 every build read and of its embedded module graph, and the chunk each check found it in.
+--merge adds <out.json>'s pairs to it, keeping the rest: how a newer version is added.
 
 Pairs already in <out.json> are kept and not read again, so it adds one more (version,
 platform) at a time. Each download is deleted as soon as it is read.
@@ -655,6 +657,21 @@ def app_bundle(version, platform, manifests, folder):
     tar = os.path.join(folder, "claude.app.tar")
     unzstd(archive, tar)
     os.remove(archive)
+    try:
+        read = bundle_contents(tar)
+    finally:
+        os.remove(tar)
+    out.update(read)
+    return out
+
+
+MACHO = (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xfe\xed\xfa\xcf")
+
+
+def bundle_contents(tar):
+    """A claude.app tar's every entry: each file's name, size and SHA-256; its one Mach-O
+    read as a binary is; every other file, expanded, naming none of TERMS."""
+    out = {"binaries": [], "entries": []}
     why = []
     with tarfile.open(tar) as tf:
         for m in tf.getmembers():
@@ -662,14 +679,22 @@ def app_bundle(version, platform, manifests, folder):
                 why.append("an entry outside claude.app: %r" % m.name)
             if not (m.isfile() or m.isdir()):
                 why.append("an entry that is neither a file nor a folder: %r" % m.name)
-            if m.isfile():
-                head = tf.extractfile(m).read(4)
-                if head in (b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xfe\xed\xfa\xcf"):
-                    read = analyse(tf.extractfile(m).read())
-                    read["name"] = m.name
-                    out["binaries"].append(read)
-                    why += ["%s: %s" % (m.name, w) for w in read["why"]]
-    os.remove(tar)
+            if not m.isfile():
+                continue
+            body = tf.extractfile(m).read()
+            out["entries"].append({"name": m.name, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()})
+            if body[:4] in MACHO:
+                read = analyse(body)
+                read["name"] = m.name
+                out["binaries"].append(read)
+                why += ["%s: %s" % (m.name, w) for w in read["why"]]
+                continue
+            try:
+                named = [t.decode() for t in TERMS for text in expand(body) if t in text]
+            except (RuntimeError, subprocess.CalledProcessError) as e:
+                named = ["(unreadable: %s)" % e]
+            if named:
+                why.append("%s names %s" % (m.name, sorted(set(named))))
     if len(out["binaries"]) != 1:
         why.append("%d executables in the bundle, not 1" % len(out["binaries"]))
     out.update({"ok": not why, "why": why})
@@ -861,7 +886,48 @@ def self_test():
     assert native("0", "darwin-x64", "b" * 64, manifests, ".")["kind"] == "not_published"
     differs = native("0", "linux-x64", "b" * 64, manifests, ".")
     assert differs["ok"] is False and differs["kind"] == "differs", differs
-    print("self-test: ok, %d broken builds all unverified" % len(breaks))
+    # A compressed module (zstd) is read as what it holds: one naming a backend's method is
+    # never absent, and the frame really is read.
+    # Enough skewed text that zstd codes its literals, so the name is not in the frame's
+    # bytes as written: only reading the frame finds it.
+    import random
+    rng = random.Random(58)
+    filler = "".join(rng.choices("etaoinshrdlucmfwypvbgkjqxz", weights=[12, 9, 8, 8, 7, 7, 6, 6, 6, 4, 4, 3, 3] + [2] * 5 + [1] * 8, k=3000))
+    text = (filler[:1500] + " x.statMeta=()=>1; " + filler[1500:]).encode()
+    frame = subprocess.run(["zstd", "-q", "-c"], input=text, capture_output=True, check=True).stdout
+    assert frame[:4] == ZSTD_MAGIC and b"statMeta" not in frame, "the fixture shows the name as written"
+    assert any(b"statMeta" in t for t in expand(frame)), "a zstd module was not read"
+    assert not analyse(fake_binary(good, {"lib.min.js": frame}))["ok"], "a zstd module naming it was taken as absent"
+    benign = subprocess.run(["zstd", "-q", "-c"], input=b"// a library", capture_output=True, check=True).stdout
+    assert analyse(fake_binary(good, {"lib.min.js": benign}))["ok"]
+    # A bundle: every entry listed with its hash; one naming a backend's method, never absent.
+    import io, tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        def bundle(extra):
+            path = os.path.join(tmp, "claude.app.tar")
+            with tarfile.open(path, "w") as tf:
+                for name, body in [("claude.app/Contents/MacOS/claude", b"\xcf\xfa\xed\xfe" + fake_binary(good)),
+                                   ("claude.app/Contents/Info.plist", b"<plist/>")] + extra:
+                    info = tarfile.TarInfo(name)
+                    info.size = len(body)
+                    tf.addfile(info, io.BytesIO(body))
+            return bundle_contents(path)
+        clean = bundle([])
+        assert clean["ok"], clean["why"]
+        assert [e["name"] for e in clean["entries"]] == ["claude.app/Contents/MacOS/claude", "claude.app/Contents/Info.plist"]
+        assert all(len(e["sha256"]) == 64 and e["size"] > 0 for e in clean["entries"])
+        assert not bundle([("claude.app/Contents/Resources/store.js", b"x={statMeta(){}}")])["ok"], "a bundle file naming it"
+    # Merging keeps every row read before and adds or replaces the new pairs.
+    checked_in = {"wrappers": {"2.1.332": {"ok": True}}, "pairs": [
+        {"version": "2.1.332", "platform": "darwin-arm64", "verdict": "absent"},
+        {"version": "2.1.318", "platform": "darwin-x64", "verdict": "absent"}]}
+    document = {"wrappers": {"2.1.333": {"ok": True, "tgz_sha256": "c"}}, "pairs": [
+        {"version": "2.1.333", "platform": "darwin-arm64", "verdict": "unverified", "why": ["x"]}]}
+    merged = merge(checked_in, document)
+    assert [(p["version"], p["platform"]) for p in merged["pairs"]] == [
+        ("2.1.318", "darwin-x64"), ("2.1.332", "darwin-arm64"), ("2.1.333", "darwin-arm64")], merged
+    assert sorted(merged["wrappers"]) == ["2.1.332", "2.1.333"]
+    print("self-test: ok, %d broken builds all unverified, and a compressed module, a bundle and a merge" % len(breaks))
 
 
 def chunks(read):
@@ -893,6 +959,8 @@ def summary(document):
         out["app_bundle"] = {k: bundle.get(k) for k in ("kind", "archive_sha256") if bundle.get(k)}
         if bundle.get("binaries"):
             out["app_bundle"]["binaries"] = [dict(binary(b), name=b.get("name")) for b in bundle["binaries"]]
+        if bundle.get("entries"):
+            out["app_bundle"]["entries"] = bundle["entries"]
         pairs.append(out)
     return {
         "about": "rlxd/tests/probes/erase_evidence.py --summary: per (Claude Code version, platform), "
@@ -903,9 +971,32 @@ def summary(document):
     }
 
 
+def merge(checked_in, document):
+    """`checked_in`, a summary, with `document`'s pairs and wrappers added: a pair read again
+    replaces its row; every other row stays."""
+    new = summary(document)
+    pairs = {(p["version"], p["platform"]): p for p in checked_in.get("pairs", [])}
+    pairs.update({(p["version"], p["platform"]): p for p in new["pairs"]})
+    wrappers = dict(checked_in.get("wrappers", {}))
+    wrappers.update(new["wrappers"])
+    order = list(PLATFORMS)
+    return dict(new, wrappers=dict(sorted(wrappers.items())), pairs=[
+        pairs[k] for k in sorted(pairs, key=lambda k: (tuple(int(n) for n in k[0].split(".")), order.index(k[1])))
+    ])
+
+
 def main():
     if sys.argv[1:] == ["--self-test"]:
         self_test()
+        return
+    if sys.argv[1:2] == ["--merge"] and len(sys.argv) == 4:
+        with open(sys.argv[2]) as f:
+            document = json.load(f)
+        with open(sys.argv[3]) as f:
+            checked_in = json.load(f)
+        with open(sys.argv[3], "w") as f:
+            json.dump(merge(checked_in, document), f, indent=1, sort_keys=True)
+            f.write("\n")
         return
     if sys.argv[1:2] == ["--summary"] and len(sys.argv) == 4:
         with open(sys.argv[2]) as f:

@@ -76,10 +76,10 @@ bytes and never runs one. It needs `npm`, `zstd` and Python 3, and makes plain G
 public files only: npm's registry and `https://downloads.claude.ai/claude-code-releases`.
 
 ```sh
-rlxd/tests/probes/erase_evidence.py --self-test     # offline: 17 broken builds, none absent
+rlxd/tests/probes/erase_evidence.py --self-test     # offline: every broken build unverified
 rlxd/tests/probes/erase_evidence.py "$work" evidence.json \
     --platform darwin-arm64 --platform darwin-x64 2.1.333
-rlxd/tests/probes/erase_evidence.py --summary evidence.json rlxd/tests/probes/storage_v5_evidence.json
+rlxd/tests/probes/erase_evidence.py --merge evidence.json rlxd/tests/probes/storage_v5_evidence.json
 ```
 
 For each (version, platform) it reads every build Claude Code publishes, each deleted as
@@ -92,7 +92,8 @@ soon as it is read:
   install nothing else; otherwise its `claude.zst` is fetched, checked against both
   manifests and read like the npm one;
 - on darwin, the `claude.app.tar.zst` bundle the updater may install instead, checked
-  against `manifest.zst.json`, whose one binary is read like the npm one;
+  against `manifest.zst.json`: its one binary is read like the npm one, and each of its
+  other files is listed (name, size, SHA-256) and scanned for the names V4 looks for;
 - once per version, the npm wrapper `@anthropic-ai/claude-code` (V0): it names no URL, and
   links or runs the platform package's binary.
 
@@ -110,26 +111,36 @@ SHA-256 names. `erase_layouts.rs`'s module doc quotes each for 2.1.332.
 
 A pair is `absent` only when every check holds on every build; anything not found, not
 matching or not fetched leaves it `unverified`, with the reasons. `--summary` writes what
-is checked in: each pair's verdict, every build's SHA-256 and its module graph's, and the
-chunk each check found.
+is checked in: each pair's verdict, every build's SHA-256 and its module graph's, the
+chunk each check found, and each bundle's files. `--merge` adds a run's pairs to the
+checked-in file and keeps every row already there. `--self-test` builds broken binaries
+(each check missing in turn, a zstd-compressed module, a bundle file, a merge) and needs
+`zstd`; it prints how many broken builds it tried, every one of them unverified.
 
 **Adding a newer Claude Code version**, such as 2.1.333, which stays "some data may
 remain" in `space.erase` until it is read:
 
-1. Run it for the platforms to cover, one or more `--platform` at a time, into the same
-   `evidence.json` (pairs already there are kept, not read again). For a Mac, both
-   `darwin-arm64` and `darwin-x64`; for Linux, the arch's glibc and musl pair; for
+1. Run it for the platforms to cover, one or more `--platform` at a time, into a work
+   `evidence.json` of its own (a pair already there is kept, not read again). For a Mac,
+   both `darwin-arm64` and `darwin-x64`; for Linux, the arch's glibc and musl pair; for
    Windows, `win32-x64` and `win32-arm64`: `space.erase` needs every platform of this
    machine's family.
 2. Read the file layout and each `unverified` reason. A new version may move code: when a
    pattern no longer finds its function, read the new code and change the pattern only if
    the code still does the same thing, never to make a check pass.
-3. Add the version's file layout row to `ROWS` if it is new, with its chunks in the doc's
-   table, and each `absent` pair to `NO_BACKEND`, with its hashes from the summary.
-4. Write the summary over `storage_v5_evidence.json`, and update the version list that
-   `the_pairs_read_are_every_platform_of_2_1_332_and_darwin_from_2_1_318` pins; `cargo
-   test -p rlxd erase_layouts` checks every row against the file.
+3. `--merge evidence.json rlxd/tests/probes/storage_v5_evidence.json` adds the new pairs
+   to the checked-in file, keeping the 34 read before.
+4. Add the version's file layout row to `ROWS` if it is new, with its chunks in the doc's
+   table, and each `absent` pair to `NO_BACKEND`, with its hashes from the file; then add
+   the pairs to the list that
+   `the_pairs_read_are_every_platform_of_2_1_332_and_darwin_from_2_1_318` pins. `cargo
+   test -p rlxd erase_layouts` checks every row against the file, and that the file names
+   no other pair absent.
 
 A version without a row is never guessed at: `space.erase` erases only its transcript,
 and names the run in `skipped_unverified`. A version without its pairs in `NO_BACKEND`
-keeps `storage_backend_unverified`, and the erase is not complete.
+keeps `storage_backend_unverified`, and the erase is not complete. So does a run that
+started a Claude Code whose init named no version, a run record rlxd could not read, and
+a downloads mirror named in the run's server-managed settings or this machine's managed
+settings (`crates/rlxd/src/runner/mirror.rs`). Claude Code's memory (`memory`) is named
+whenever the space had a run.

@@ -355,6 +355,9 @@ impl TestHome {
             .envs(self.envs.iter().map(|(k, v)| (k, v)))
             .env("PATH", self.rlxd_path(&path))
             .env("AISQUARE_HOME", &self.root)
+            // Claude Code's managed settings, for space.erase's downloads-mirror check
+            // (task #58): the test home's, never this machine's.
+            .env("RLXD_TEST_MANAGED_ROOT", self.root.join("managed"))
             .env_remove("RLX_HOME")
             .env(
                 "RLXD_CLAUDE_BIN",
