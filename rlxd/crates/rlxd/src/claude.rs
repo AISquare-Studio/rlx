@@ -407,7 +407,9 @@ async fn output(
     let mut command = Command::new(program);
     command
         .args(args)
-        .envs(env.pairs())
+        // Nothing of rlxd's own but the allowlist, then the app's values (hub #4436).
+        .env_clear()
+        .envs(crate::child_env::vars(crate::runner::run_env(env), &[]))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

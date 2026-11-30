@@ -11,8 +11,11 @@
 //!   roles that see it: everyone, but for a connector sign-in's ([`Host::spawn_sign_in`],
 //!   `connectors.login`'s), whose screen holds the sign-in URL with its OAuth state, and
 //!   which only `app`, `cli` and `tui` see ([`Audience::LOCAL`], hub #4416). A PTY is
-//!   listed only for the roles that see it ([`Host::list`]), and its `pty.output` and
-//!   `pty.exited` go to them alone ([`Bus::publish_to`]).
+//!   listed only for the roles that see it ([`Host::list`]).
+//! - **No PTY's events reach `remote`** in 0.10.3 (hub #4574): every PTY's `pty.output`
+//!   and `pty.exited` go to `app`, `cli` and `tui` alone ([`EVENTS`], [`Bus::publish_to`]),
+//!   as `remote` may call `pty.list` and no other PTY method. The fleet's panes it will
+//!   read with 1.8, through a dedicated gated verb.
 //! - **Keys are tmux's** (`keys`): a name is read as `send-keys` reads it, and sent as
 //!   tmux sends it, honouring the program's modes; a name tmux doesn't know is typed.
 //! - **Writes queue**, in order, behind the program's own replies to its queries: a
@@ -24,7 +27,6 @@
 //! - **Limits:** [`MAX_PTYS`] PTYs a home, the exited ones included ([`max_ptys`]), and
 //!   [`SCROLLBACK`] lines of history each.
 
-pub mod env;
 pub mod keys;
 #[cfg(unix)]
 mod unix;
@@ -35,6 +37,7 @@ pub use keys::paste;
 #[cfg(windows)]
 pub use windows::shim;
 
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
@@ -56,6 +59,12 @@ use crate::vt::Terminal;
 
 /// The most PTYs a home holds, live and exited.
 pub const MAX_PTYS: usize = 64;
+
+/// Who reads every PTY's events, `pty.output` and `pty.exited`, whoever sees the PTY:
+/// `app`, `cli` and `tui`, never `remote` (hub #4574). A PTY's screen is whatever its
+/// program prints, so in 0.10.3 `remote` reads none, as it calls no `pty.screen` or
+/// `pty.subscribe`.
+pub const EVENTS: Audience = Audience::LOCAL;
 
 /// The most PTYs this rlxd's home holds: [`MAX_PTYS`]. A test build takes a smaller
 /// `RLXD_TEST_MAX_PTYS` (1 to [`MAX_PTYS`]), so the check of the cap needs no 64
@@ -202,7 +211,7 @@ struct Pty {
     exited: AtomicBool,
     /// rlxd is ending the PTY: the reader takes no more of its output.
     ending: AtomicBool,
-    /// Who sees it: its events' audience.
+    /// Who sees it: who has it in `pty.list` and may call it. Its events are [`EVENTS`]'s.
     audience: Audience,
     /// The Job Object that holds the PTY's processes.
     #[cfg(windows)]
@@ -214,9 +223,9 @@ impl Pty {
         self.state.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// Publishes its event of `type`, for its audience.
+    /// Publishes its event of `type`, for [`EVENTS`], whoever sees the PTY.
     fn publish(&self, bus: &Bus, r#type: &str, data: rlxd_proto::Data) -> Result<u64, String> {
-        bus.publish_to(self.audience, topics::PTY, r#type, data)
+        bus.publish_to(EVENTS, topics::PTY, r#type, data)
             .map_err(|e| e.to_string())
     }
 
@@ -381,19 +390,23 @@ impl Host {
             command
         };
         command.cwd(&cwd);
-        // rlxd's own environment, less what the fleet's tmux server would take out of a
-        // window's (env.rs), then the terminal, then what the caller asked for.
+        // Nothing of rlxd's own but the allowlist (`crate::child_env`, hub #4436), then the
+        // terminal, then what the caller asked for: a value set, `null` taken away.
+        let asked = params.env.iter().flatten();
+        let terminal = [("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]
+            .map(|(name, value)| (OsString::from(name), OsString::from(value)));
+        let added = terminal.into_iter().chain(
+            asked
+                .clone()
+                .filter_map(|(name, value)| Some((name.into(), value.as_ref()?.into()))),
+        );
+        let unset: Vec<OsString> = asked
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.into())
+            .collect();
         command.env_clear();
-        for (name, value) in env::inherited(std::env::vars_os()) {
+        for (name, value) in crate::child_env::vars(added, &unset) {
             command.env(name, value);
-        }
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
-        for (name, value) in params.env.iter().flatten() {
-            match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
-            }
         }
         let size = PtySize {
             rows: params.rows,

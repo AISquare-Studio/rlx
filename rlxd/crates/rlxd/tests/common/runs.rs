@@ -86,7 +86,11 @@ pub fn resumed(home: &TestHome, id: &str, reply: &str, seconds: u64) -> Vec<Valu
 /// Run `id`'s session file, where Claude Code keeps it under the home's
 /// `CLAUDE_CONFIG_DIR`: `None` when there is none.
 pub fn session_file(home: &TestHome, id: &str) -> Option<PathBuf> {
-    let projects = home.root().join("claude-config").join("projects");
+    let projects = home
+        .root()
+        .join("user-home")
+        .join(".claude")
+        .join("projects");
     let found: Vec<PathBuf> = std::fs::read_dir(projects)
         .into_iter()
         .flatten()
@@ -98,15 +102,14 @@ pub fn session_file(home: &TestHome, id: &str) -> Option<PathBuf> {
 }
 
 /// Plays `scenario` in `home`, as [`home_with`] says.
-fn home_in(home: TestHome, scenario: &str, envs: &[(&str, &str)]) -> TestHome {
+pub fn home_in(home: TestHome, scenario: &str, envs: &[(&str, &str)]) -> TestHome {
     let claude = link(home.root(), scenario);
-    let config = home.root().join("claude-config");
+    let config = home.root().join("user-home").join(".claude");
     std::fs::create_dir_all(&config).unwrap();
     let user = home.root().join("user-home");
     std::fs::create_dir_all(&user).unwrap();
     let mut home = home
         .with_claude(claude)
-        .with_env("CLAUDE_CONFIG_DIR", config.to_str().unwrap())
         .with_env("HOME", user.to_str().unwrap())
         .with_env("USERPROFILE", user.to_str().unwrap());
     for (name, value) in envs {
@@ -197,4 +200,37 @@ pub fn fixture_log(home: &TestHome) -> Value {
     let path = home.root().join("fake-claude.log.json");
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap()
+}
+
+/// #4118's canary (hub #4436): a session's secret, as a Claude Code session would leave
+/// in the environment it starts rlxd from. rlxd must pass it to no child.
+pub const CANARY: (&str, &str) = ("CLAUDE_CODE_MESSAGING_TOKEN", "canary-7c41d09e5b");
+
+/// That no start in `home`'s fixture log had [`CANARY`] (by its `env_names`), that its
+/// value is in neither that log nor rlxd's, and that rlxd's log names it as left out.
+/// The number of starts checked, which a caller may want above 0.
+pub fn assert_canary_reached_no_start(home: &TestHome) -> usize {
+    let (name, value) = CANARY;
+    let log = fixture_log(home);
+    let starts = log["starts"].as_array().cloned().unwrap_or_default();
+    for start in &starts {
+        let names = start["env_names"]
+            .as_array()
+            .unwrap_or_else(|| panic!("a start with no env_names: {start:#}"));
+        assert!(
+            !names.iter().any(|each| each == name),
+            "{name} reached {}",
+            start["argv"]
+        );
+        assert!(names.iter().any(|each| each == "RLX_HOME"), "{start:#}");
+    }
+    assert!(!log.to_string().contains(value), "{log:#}");
+    let rlxd = home.log();
+    assert!(!rlxd.contains(value), "the canary's value in rlxd's log");
+    assert!(
+        rlxd.lines()
+            .any(|line| line.contains("child environment:") && line.contains(name)),
+        "rlxd's log names {name} as left out"
+    );
+    starts.len()
 }

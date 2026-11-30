@@ -17,6 +17,9 @@
 //!   [`SettingsSetParams`], [`SettingsDeleteParams`], [`SettingsListParams`],
 //!   [`Setting`], [`SettingsList`] and [`SettingsChanged`], app settings every device
 //!   shares;
+//! - the gate topic and audit (5.1): [`GateEvent`] and each type's data
+//!   ([`GatePairRequested`], [`GatePaired`], [`GateUnpaired`], …), and `gate.audit`'s
+//!   [`GateAuditParams`] and [`GateAuditData`];
 //! - the PTY host (1.4): [`PtySpawnParams`], [`PtyWriteParams`], [`PtyResizeParams`],
 //!   [`PtyScreenParams`], [`PtySubscribeParams`], [`PtyKillParams`], and the replies
 //!   [`PtyRef`], [`PtyScreen`] and [`PtyList`]; the `pty` topic's [`PtyOutput`] and
@@ -111,7 +114,9 @@
 //!   `gate.pair` mints for one named device, once, for a peer that passes the identity
 //!   check. The first pairing is trust on first use. Re-pairing a device needs its
 //!   current credential and replaces it; a new device, once one is paired, needs an
-//!   approval from a paired device (`gate.pair_answer`) or the user on the host.
+//!   approval from a paired device's app (`gate.pair_answer`). The user on the host
+//!   approves only while no device is paired: the first device, and the first after
+//!   `rlxd gate unpair --all`.
 //! - **the peer's identity**, where the OS allows it, for a device paired locally.
 //!
 //! A `role: app` hello without a valid credential, or from a peer that fails the
@@ -123,8 +128,12 @@
 //! first `rlxd call --as-app` pairs, keeps the credential in
 //! `$AISQUARE_HOME/test-gate-credential`, and later calls present it.
 //!
-//! This crate carries the field, the method names ([`methods`]) and the codes. Minting,
-//! checking and refusing are the daemon's.
+//! Every pairing, answer and unpairing is kept in the gate's audit and published on the
+//! `gate` topic, which only an app-role connection holding the gate reads
+//! ([`GateEvent`], [`GateAuditRecord`], [`gate_types`]).
+//!
+//! This crate carries the field, the method names ([`methods`]), the codes and the gate
+//! topic's types. Minting, checking and refusing are the daemon's.
 //!
 //! # Two sequences
 //!
@@ -233,7 +242,13 @@ pub use daemon::{DaemonRecord, kinds as daemon_kinds};
 pub use env::{EnvChange, EnvRefusal, EnvValues, MAX_VALUE as ENV_MAX_VALUE, keys as env_keys};
 pub use envelope::{Data, Detail, Envelope, ErrorBody, Outcome, codes};
 pub use event::{Event, RunScope, topics, types as event_types};
-pub use gate::{GatePairData, GateRoute};
+pub use gate::{
+    DEFAULT_AUDIT_LIMIT as GATE_DEFAULT_AUDIT_LIMIT, GateAuditData, GateAuditParams,
+    GateAuditRecord, GateEvent, GatePairAnswered, GatePairData, GatePairEnded, GatePairRequested,
+    GatePairUndone, GatePaired, GatePeer, GateRoute, GateUnpaired,
+    MAX_AUDIT_LIMIT as GATE_MAX_AUDIT_LIMIT, MAX_DEVICE as GATE_MAX_DEVICE,
+    approvers as gate_approvers, types as gate_types,
+};
 pub use hello::{HelloData, HelloParams, Role};
 pub use here::{Auth, HereData, InstalledRlx, InstalledRlxd};
 pub use hook::{
@@ -244,7 +259,8 @@ pub use hook::{
 pub use job::{
     CatchUp, ClockAdvanceParams, ClockSetParams, FireCause, JobEvent, JobFiredData, JobId,
     JobListData, JobListParams, JobPutParams, JobRef, JobRunNowData, JobSkippedData, JobSummary,
-    JobType, JobWatchResultData, RunTemplate, Schedule, SkipReason, job_types,
+    JobType, JobWatchResultData, MAX_ALLOWED_TOOL, MAX_ALLOWED_TOOLS, RunTemplate, RunWhen,
+    Schedule, SkipReason, job_types,
 };
 pub use marker::{False, True, V1};
 pub use pty::{
@@ -261,14 +277,14 @@ pub use route::{
     RouteStatus,
 };
 pub use run::{
-    CallState, ConnectorStatus, DEFAULT_DEADLINE_MS, DecidedBy, Decision, FailReason, HintFrom,
-    McpServer, Mount, NeedsYouClearedData, NeedsYouRaisedData, NeedsYouReason, NeedsYouSource,
-    NeedsYouWhen, PinnedCall, RouteBy, RunAccount, RunCall, RunCancelData, RunDecideData,
-    RunDecideParams, RunDoneData, RunEvent, RunEventsData, RunEventsParams, RunFailedData,
-    RunGetData, RunId, RunKind, RunListData, RunListParams, RunNeedsYouData, RunQueuedData,
-    RunRateLimitedData, RunRef, RunResumeData, RunResumeParams, RunStartParams, RunStartedData,
-    RunState, RunSummary, RunTextData, RunToolCallData, RunToolDecidedData, RunToolResultData,
-    Usage, run_types,
+    CallCandidate, CallState, ConnectorStatus, DEFAULT_DEADLINE_MS, DecidedBy, Decision,
+    FailReason, HintFrom, McpServer, Mount, NeedsYouClearedData, NeedsYouRaisedData,
+    NeedsYouReason, NeedsYouSource, NeedsYouWhen, PinnedCall, RouteBy, RunAccount, RunCall,
+    RunCancelData, RunDecideData, RunDecideParams, RunDoneData, RunEvent, RunEventsData,
+    RunEventsParams, RunFailedData, RunGetData, RunId, RunKind, RunListData, RunListParams,
+    RunNeedsYouData, RunQueuedData, RunRateLimitedData, RunRef, RunResumeData, RunResumeParams,
+    RunStartParams, RunStartedData, RunState, RunSummary, RunTextData, RunToolCallData,
+    RunToolDecidedData, RunToolResultData, Usage, run_types,
 };
 pub use settings::{
     MAX_DEPTH as MAX_SETTING_DEPTH, MAX_KEY as MAX_SETTING_KEY, Setting, SettingsChanged,
@@ -278,8 +294,8 @@ pub use settings::{
     keys as setting_keys, send_safety_lowers, send_safety_modes,
 };
 pub use space::{
-    DEFAULT_SPACE, MAX_SPACE_NAME, SPACE_NAME_PATTERN, SpaceEnsureData, SpaceEraseData,
-    SpaceParams, check_name as check_space_name,
+    DEFAULT_SPACE, EraseExtra, EraseSkipped, MAX_SPACE_NAME, SPACE_NAME_PATTERN, SpaceEnsureData,
+    SpaceEraseData, SpaceParams, check_name as check_space_name,
 };
 pub use status::{Brain, Claude, Clients, Jobs, Paths, Runs, StatusData};
 pub use subscribe::{SubscribeData, SubscribeParams};

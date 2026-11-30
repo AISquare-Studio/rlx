@@ -39,8 +39,8 @@ rlxd events [--as-app] [--topics a,b] [--since SEQ] [--follow] [--until TYPE[,TY
 rlxd here [--json] [--start] [--show-token] [--protocols VERSIONS]
                         # what is installed and running here: rlx.app's probe over SSH
 rlxd gate devices       # the devices paired as the app gate: route, created, last seen
-rlxd gate pair [--request-id ID [--deny | --force]]  # list waiting pairings, or answer one
-rlxd gate unpair [<device>]              # unpair one device, or every device
+rlxd gate pair [--request-id ID [--deny | --force]]  # list or answer pairings: only while none is paired
+rlxd gate unpair [<device> | --all]      # unpair one device, or every device (the reset)
 ```
 
 - **The home** is `RLX_HOME`, else `AISQUARE_HOME`, else `~/.aisquare`, as rlx resolves
@@ -67,10 +67,15 @@ rlxd gate unpair [<device>]              # unpair one device, or every device
     on first use. Re-pairing a device needs its current credential, and drops every
     connection that used the old one: a last `not_gate` envelope with no `id`, which
     also ends an event stream the connection carries. A new device, once one is paired, waits up to
-    120 s for an approval: a paired app answers `gate.pair_answer` (it lists them with
-    `gate.pair_requests`), or the user does on the host. `rlxd gate pair` lists each
-    waiting request with its id, device name, route and the process that asked (pid and
-    binary), and approves only the one `--request-id` names. A request whose client
+    120 s for an approval from a paired app, which lists the requests with
+    `gate.pair_requests` and answers with `gate.pair_answer`. The user on the host lists
+    and answers them only while no device is paired (`rlxd gate pair`, a cli or tui
+    connection): the first device, and once after `rlxd gate unpair --all`; any other
+    time that gets `not_gate`, in dev mode too (the hub's ruling on review #1991, so
+    same-user code can't ask on one connection and approve on another). `rlxd gate pair`
+    lists each waiting request with its id, device name, route and the process that
+    asked (pid and binary), and approves only the one `--request-id` names. A host
+    approval counts once: it is checked again when the credential is minted. A request whose client
     leaves is withdrawn, and a credential whose reply can't be delivered is revoked, so
     no device is left paired with a credential nobody received; an undelivered
     re-pairing keeps the device's old credential. That holds when rlxd stops with the
@@ -84,8 +89,24 @@ rlxd gate unpair [<device>]              # unpair one device, or every device
     `laptọp` and `café` compare as `laptop` and `cafe`) count as one, so they are
     unique, and a new device may take the name of one the user unpaired, or a
     look-alike, only with `--force`.
-    `rlxd gate unpair [<device>]` is the only reset; unpairing one device never touches
-    another. A `hello {role: "app"}` without a paired device's credential (an empty one
+    `rlxd gate unpair [<device> | --all]` is the only reset (with no device, every
+    device, as `--all` says outright); unpairing one device never touches another.
+  - **The audit, and the `gate` topic.** Every pairing, answer and unpairing is appended
+    to `<home>/rlxd/gate-audit.jsonl` (0600, fsynced, before its reply) with who approved
+    it, `approved_by`: a paired device's name, `cli-tofu` (the very first pairing),
+    `cli-reset` (`unpair --all`, and a pairing while none is paired after that) or `cli`
+    (one device unpaired). No device may take one of those names, nor one that looks
+    like it or differs only in case, spaces, `.`, `_` or `-` (`cli_reset`). A pairing's
+    and an answer's record keeps the process that asked, its pid and binary. It never
+    holds a credential, a hash or the token, and it outlives `gate.json`. A paired app reads it
+    with `gate.audit {limit?}`. The same changes, and the requests as they come and go
+    (`gate.pair_requested`, `gate.pair_answered`, `gate.pair_withdrawn`,
+    `gate.pair_expired`, `gate.paired`, `gate.unpaired`, `gate.pair_undone`), go out on
+    the `gate` topic, which only app connections read: a cli, tui or remote stream
+    never carries them, and one that names the topic gets `not_gate`. An app
+    connection an unpairing drops gets its `gate.unpaired` before its `not_gate`. When
+    the audit can't be written, a pairing or an answer fails and changes nothing; an
+    unpairing goes on, logged loudly. A `hello {role: "app"}` without a paired device's credential (an empty one
     included) gets `not_gate`, and so does anything else the gate refuses. A client
     that half-closes its connection still gets every reply; one that goes away entirely
     withdraws its waiting request.
@@ -201,13 +222,17 @@ One numbered stream of events per home (1.7, 7.3), the `crate::bus` module:
   gets `unknown_topic`, and a `since` past the last event gets `since_ahead` with
   `detail.head`.
 - **Sign-in events reach `app`, `cli` and `tui` alone** (hub #4416): a connector
-  sign-in's `connector.login.*` events, and its PTY's `pty.output` and `pty.exited`. The
-  sign-in URL, with its OAuth state, is a live credential, and only those roles may call
-  `connectors.login`. A `remote` stream passes over them as over another topic's, live
-  and replayed alike. `connector.added`, `removed` and `changed` reach everyone. Each
-  held event has an audience, the roles that may read it (everyone, unless published
-  otherwise), and a stream reads as its connection's role: only the events whose
-  audience holds it. A role rlxd does not know reads only what is for everyone.
+  sign-in's `connector.login.*` events. The sign-in URL, with its OAuth state, is a live
+  credential, and only those roles may call `connectors.login`. `connector.added`,
+  `removed` and `changed` reach everyone.
+- **So does every PTY's output** (hub #4574): every PTY's `pty.output` and `pty.exited`,
+  the sign-in's and any other, reach `app`, `cli` and `tui` alone, as `remote` reads no
+  PTY in 0.10.3 (see the PTY host's roles below). A `remote` stream passes over these
+  events, and the sign-in's, as over another topic's: on the `pty` topic or every topic,
+  live and replayed alike.
+- **Each held event has an audience**, the roles that may read it (everyone, unless
+  published otherwise), and a stream reads as its connection's role: only the events
+  whose audience holds it. A role rlxd does not know reads only what is for everyone.
 - **A slow client holds up no one.** A subscriber is a place in the buffer, not a
   queue. It is written at its own pace, at most 256 events or 1 MiB at a time, straight
   from the buffer, and when the buffer drops events it hasn't read, it gets a
@@ -289,10 +314,31 @@ rlxd call env.get
   nothing changes: an `env.set` from a `cli` or `tui` client, a `hello` with `env` that
   doesn't take the app role, or an app `hello` the gate refuses, whatever keys its `env`
   holds. **`env.get`** is open to every client. Each replies with every value now: `schemas/v1/env.json`.
-- **Keys.** Exactly the three. Any other key gets `bad_env_key`, and so does the whole
-  request, valid keys included: nothing changes, and an app `hello` refused so takes no
-  hold of the gate. A key the request doesn't name keeps
-  its value, and an empty value removes its key.
+- **Keys.** The three, and Claude Code's selectors (hub #4527), none a secret:
+  `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `ANTHROPIC_BASE_URL`,
+  `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`,
+  `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL`,
+  `ANTHROPIC_DEFAULT_FABLE_MODEL`, `ANTHROPIC_SMALL_FAST_MODEL`,
+  `ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION`, `ANTHROPIC_CUSTOM_MODEL_OPTION`,
+  `CLAUDE_CODE_SUBAGENT_MODEL`, `CLAUDE_CODE_AUTO_MODE_MODEL`, `AWS_REGION`, `AWS_PROFILE`,
+  `CLOUD_ML_REGION`, `ANTHROPIC_VERTEX_PROJECT_ID` and `GOOGLE_APPLICATION_CREDENTIALS`
+  (a path), each Claude Code's own name from its documentation. These come only from
+  here: no child inherits them from rlxd. Any other key gets `bad_env_key`, and so does
+  the whole request, valid keys included: nothing changes, and an app `hello` refused so
+  takes no hold of the gate. A key the request doesn't name keeps its value, and an empty
+  value removes its key.
+- **Claude Code's secrets**, every one in one table (`rlxd-proto`'s `env::keys::SECRETS`,
+  hub #4647), which the refusal and the redaction of a printed `hello` both read. Its
+  provider keys (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `AWS_ACCESS_KEY_ID`,
+  `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`,
+  `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_AUTH_TOKEN`, `ANTHROPIC_AWS_API_KEY`) get
+  `secret_not_stored`: rlxd keeps no secret until its credential store (#52). A claude.ai
+  subscription login's tokens (`CLAUDE_CODE_OAUTH_TOKEN`,
+  `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`) get `subscription_login`, always: set for every run,
+  one would override each run's own account, so `rlx accounts add` signs an account in
+  instead. Either way the whole request is refused, the name matches whatever its case,
+  the refusal names the key and never the value, and the value is in no file, log or
+  event.
 - **Values** are strings of at most 64 KiB with no NUL (`invalid_params` otherwise),
   kept as sent: a relative `CLAUDE_CONFIG_DIR` stays relative.
 - **`<home>/rlxd/env.json`** (0600) keeps them, written whole and durably (a 0600
@@ -318,7 +364,7 @@ rlxd call env.get
     then says Claude Code isn't installed. `RLXD_CLAUDE_BIN`, the tests' override, is
     taken as it names, as the `auth-status.cmd` fixture needs.
 - **Runs** start that `claude`, by its absolute path, with the values raw on top of
-  rlxd's own environment. A run takes the values and the `claude` current when its
+  the allowlist of rlxd's own environment ([What a child gets](#what-a-child-gets)). A run takes the values and the `claude` current when its
   attempt's process starts: one still queued picks up a change made before it starts,
   and one running keeps what it started with. `run.start` and `run.resume` refuse
   `claude_not_found` when no `claude` was found where rlxd looked, and
@@ -326,8 +372,8 @@ rlxd call env.get
   looked. Every other Claude Code rlxd starts does the same: a connector's login, a
   `connectors.call`, and the connectors' reads and one-turn probe, each on its account's
   environment ([Connectors](#connectors)).
-- **The brain** (`rlx brain --stdio`) runs with the values raw on top of rlxd's own
-  environment too, as they are when it starts. A change that alters them starts it again
+- **The brain** (`rlx brain --stdio`) runs with the values raw on top of the allowlist
+  of rlxd's own environment too, as they are when it starts. A change that alters them starts it again
   with the new values once it is idle: the request it runs ends first, and the next one,
   queued or not, runs on the new brain. It is stopped as rlxd's stop stops it and started
   at once, with no backoff and no `error`; `status.brain.restarts` counts it. A change to
@@ -341,6 +387,48 @@ rlxd call env.get
 `crates/rlxd/tests/env.rs` runs 4.3's Accept lines that start no run, and
 `crates/rlxd/tests/env_runs.rs` those that do, with fake-claude's `print-env`, on three
 OSes.
+
+### What a child gets
+
+Nothing of rlxd's own environment as it was inherited (hub #2651, ruled #4436): rlxd
+started from inside a Claude Code session holds that session's secrets, such as
+`CLAUDE_CODE_MESSAGING_TOKEN`, and they must reach no run. Every child starts from an
+empty environment (`env_clear`), then gets (`src/child_env.rs`, the one builder):
+
+1. **The allowlist** of rlxd's own variables, each an exact name: `PATH`, `HOME`, `USER`,
+   `LOGNAME`, `SHELL`, `TZ`, `LANG`, `TMPDIR`, `TERM`, `COLORTERM`; `HTTP_PROXY`,
+   `HTTPS_PROXY`, `NO_PROXY` and `ALL_PROXY`, in upper and lower case; `SSL_CERT_FILE`,
+   `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`; on Windows also
+   `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`, `TEMP`, `TMP`, `USERPROFILE`, `APPDATA`,
+   `LOCALAPPDATA` and `ProgramData`, and (hub #4688) `PSModulePath`, `SystemDrive`,
+   `USERNAME`, `USERDOMAIN`, `COMPUTERNAME`, `HOMEDRIVE`, `HOMEPATH`,
+   `NUMBER_OF_PROCESSORS`, `PROCESSOR_ARCHITECTURE` and `OS` (not `ALLUSERSPROFILE`,
+   `PUBLIC` or `CommonProgramFiles*`: no tool a child starts is known to read them). And three prefix families, the only ones: `LC_*`,
+   `XDG_*` on Linux, `ProgramFiles*` on Windows. On Windows a name matches whatever its
+   case and passes on in its own.
+2. **The home** rlxd serves, as `RLX_HOME` and `AISQUARE_HOME`, set by rlxd: the brain
+   and `rlxd-hook` find this rlxd by them.
+3. **What rlxd adds**: the app's values above; the account's homes (`CLAUDE_CONFIG_DIR`,
+   `CLAUDE_CODE_TMPDIR`, and the secure-storage seam) for a connectors' read or a routed
+   run; a run's `RLXD_RUN_ID` and `RLXD_HOOK_KEY`; a PTY's `TERM`, `COLORTERM` and the
+   `env` its `pty.spawn` asked for.
+
+So rlxd's own `CLAUDE_CONFIG_DIR` reaches no child either: a run the app gave no
+`CLAUDE_CONFIG_DIR` takes Claude Code's default `~/.claude`, and rlxd's view of where a
+run keeps its files (its session, the transcript `space.erase` removes) follows. The
+children: a run's Claude Code and the guard it runs under, each connectors' read
+(`connectors.call`, identity reads, discovery and the one-turn probe), `status`'s probe
+(`claude --version`, `claude auth status`), the brain, and every PTY, a connector
+sign-in's included. Not `rlxd serve --detach`'s start of rlxd itself, nor `rlxd here`, a
+client's command; `rlxd-hook` is Claude Code's child, and gets what the run had.
+
+rlxd's log names the variables it leaves out, once as it starts, sorted, never a value:
+`child environment: N of rlxd's M variables are left out of every child's: A, B, …`. A
+test build (the cargo feature `debug-methods`) also passes the fixtures' settings,
+`FAKE_CLAUDE_*` and `RLXD_TEST_*`; a release build has no such seam
+(`tests/release_build.rs` plants both in a release rlxd and checks a PTY gets neither).
+`crates/rlxd/tests/child_env.rs` and the canary in the connectors', brain's and PTY
+suites check it on three OSes.
 
 ## PTYs
 
@@ -386,27 +474,29 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   the console sends the program too, and turns Ctrl-C back on for the program first: a
   detached rlxd's process group ignores it, and every process would inherit that.
   `pty.list`'s `pid` there is the shim's.
-- **Who may do what:** `cli` and `tui` every method; `app` and `remote` the reads
-  only: `pty.list`, `pty.screen` and `pty.subscribe` with `read_only: true`. Any other
-  call gets `role_not_allowed`.
-- **`remote` writes no PTY** (hub #4436), an agent's or any other: `pty.write` gets
-  `role_not_allowed`. If the phone ever needs to message an agent, that will be a
-  dedicated, gated verb, never raw PTY writes.
+- **Who may do what:** `cli` and `tui` every method; `app` the reads only:
+  `pty.list`, `pty.screen` and `pty.subscribe` with `read_only: true`; `remote`
+  `pty.list` alone. Any other call gets `role_not_allowed`.
+- **`remote` reads and writes no PTY in 0.10.3**, an agent's or any other. Its
+  `pty.screen` and `pty.subscribe` get `role_not_allowed` on every PTY (hub #4574), as
+  does `pty.write` (hub #4436). No PTY's `pty.output` or `pty.exited` reaches its event
+  streams, and it still gets `pty.list`. A screen holds whatever its program prints,
+  secrets included. The fleet agents' panes come to `remote` with 1.8, through a
+  dedicated, gated verb, and so will messaging an agent from the phone, never raw PTY
+  reads or writes.
 - **A connector sign-in's PTY** (`connectors.login`'s, whose screen holds the sign-in
-  URL) is `app`, `cli` and `tui`'s alone (hub #4416). `pty.list` leaves it out for
-  `remote`, and `pty.screen` and `pty.subscribe` on it from `remote` get
-  `role_not_allowed`, as every other pty call from `remote` does anyway. Its output
-  reaches only those roles' event streams.
+  URL) is `app`, `cli` and `tui`'s alone (hub #4416): `pty.list` leaves it out for
+  `remote` too.
 - **Limits:** 64 PTYs a home, the exited ones included; 50,000 lines of history each;
   128 KiB a write, so the longest one fits a frame however it is escaped. A longer write
   gets `write_too_large`, and a frame over 1 MiB `frame_too_large`; the connection stays
   open for both. A paste over 128 KiB would need a paste in parts: §1.8's to decide.
 - **The terminal** is `TERM=xterm-256color`, `COLORTERM=truecolor`, unless `env` says
   otherwise.
-- **The environment** is rlxd's, less what the fleet's tmux server takes out of a
-  window's (`core/spawn.py`'s `tmux_client_env`) and tmux's own `TMUX`, `TMUX_PANE`,
-  `TERM_PROGRAM` and `TERM_PROGRAM_VERSION` (`src/pty/env.rs`). `tests/pty.rs` checks
-  the lists against Python's through `uv run`, so they can't drift.
+- **The environment** is a child's ([What a child gets](#what-a-child-gets)): the
+  allowlist of rlxd's own and the home, then the terminal, then the `env` asked for. The
+  allowlist leaves out everything the fleet's tmux server would take out of a window's
+  (#2574 major 3: a session's, board's, agent's or tmux server's identity), and far more.
 - **A process that ends** stays a zombie until `pty.kill` or `rlxd stop` reaps it, after
   signalling its group, so the group's id is never another's by then.
 
@@ -555,8 +645,7 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   not onboarded. Names are 1 to 64 lower-case letters, digits, `-`, `_` and `.`, with no
   separator, no `..` and no leading dot. `space.erase {name}` deletes the folder, the
   Claude Code session files of its runs, and rlxd's records of them. A run's session
-  file (2.5's alone: hub #2519 on other kinds is open) is
-  `projects/<encoded space dir>/<run_id>.jsonl`, the space dir encoded as Claude Code
+  file is `projects/<encoded space dir>/<run_id>.jsonl`, the space dir encoded as Claude Code
   does, under the one home that run recorded in `run.json` (contract #4276): the
   `CLAUDE_CONFIG_DIR` its latest attempt ran on, a pinned or routed run's account's (the
   plain account's `~/.claude`), or, with none recorded, rlxd's own (its
@@ -564,10 +653,34 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   Code took it. No other home and no other project folder is touched, and a home that
   is gone has nothing of the run's to remove. What is joined below the home is one plain
   name each, never `..`.
+  **Privacy grade** (hub #2519, ruled in #4436; task #50). Under that same home it also
+  removes what Claude Code keeps for that one session, keyed on its session id, the
+  run's `run_id`: `projects/<encoded space dir>/<run_id>/` (subagent transcripts, tool
+  results), `file-history/<run_id>/`, `tasks/<run_id>/`, `session-env/<run_id>/` and
+  `debug/<run_id>.txt`. Never a whole folder, never another session's entries; a link at
+  or inside one goes as a link, its target left, and is named in `links`. It does so
+  only for a run whose every attempt ran on a Claude Code version rlxd has read the code
+  of (`crates/rlxd/src/runner/erase_layouts.rs`: every release from 2.1.318 to 2.1.332,
+  each with its package's SHA-256, found by `tests/probes/erase_evidence.py`). Each
+  attempt's version is kept in `run.json` (`claude_versions`), from its `system/init`; a
+  record without one is taken as on the version installed now. Any other run keeps those
+  files: only its transcript goes, and the reply names it in `extra.skipped_unverified
+  [{run_id, claude_versions}]`. `todos/` is not erased: no version read writes it. A team's
+  task list, or one `CLAUDE_CODE_TASK_LIST_ID` named, is not the session's and stays.
+  **Some data may remain in Claude Code's own storage.** These rows are the file layout
+  only: Claude Code's storage-v5 backend, when a host hands it one, keeps the same data
+  through keys whose place on disk was not found in its code (task #58 maps them). So
+  whenever the space had a run, the reply's `extra.storage_backend_unverified` names those
+  keys (`transcript`, `fileHistory`, `task`, `log`, `userConfigDir`) and `extra.complete`
+  is `false`: `space.erase` never claims a full erase while anything may remain (the hub's
+  ruling (b), #4875). A client says what was removed, and that some data may remain in
+  Claude Code's storage, never a bare "Erased"; `complete: true` (a space no run ran in)
+  is the only full erase.
   It refuses `runs_live` while a run in the space is queued, running, being started or
   being resumed, and `link_refused` (`detail.paths`) when a link, a junction or a mount
   point is below a root on the way: `spaces/`, the space itself, a run's home's
-  `projects/`, or the space's folder there; nothing is removed then. `<home>` and each
+  `projects/`, the space's folder there, or the home's `file-history/`, `tasks/`,
+  `session-env/` or `debug/` where a run's files are to go; nothing is removed then. `<home>` and each
   run's home are roots, taken as they resolve once (a `~/.claude` kept in dotfiles is
   fine), and a home is only gone into for a run of the space. A run's session file that
   is a link goes as a link, its target left. Every folder on the way is
@@ -901,7 +1014,14 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
   other calls, waiting or to come, are denied by rlxd. Nothing a run writes (its text, a
   tool's result) decides a call.
 - **No app, a lost app.** With no app connected, a call is denied `by: "unreachable"` at
-  once, a read too. A call pending when the app leaves is held until its deadline, for
+  once, a read too, but for a `run_when: always` job's scheduled fire, its first attempt
+  alone (the app-absent policy, #26, hub decision B; a resumed attempt's calls are
+  `unreachable`, as any run's): after rlxd's own rules, its call is allowed `by: "rlxd"`,
+  reason
+  `app_absent_read`, only when its tool is in the job's `allowed_tools`, by its exact
+  name, AND its read-only hint is `true` (`hint_of`, below); every other call is denied
+  `by: "rlxd"`, reason `app_absent`, and kept as a pending candidate. Pre-approved and
+  Auto write policies never apply then: nothing but a read goes out with no app. A call pending when the app leaves is held until its deadline, for
   the app to decide when it reconnects; then it is denied `by: "timeout"`. The hook's
   timeout in the run's settings is the deadline plus 10 s, so rlxd always answers first.
   A hook connection that ends before its call is decided (the hook killed, rlxd
@@ -916,6 +1036,24 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
   rlxd restarts, with it still executing (it may have sent). A call still waiting as its
   run ends is denied `by: "rlxd"` first. The gate's writes of `run.json` keep the run's
   last state event in it, as every record write does.
+- **Pending candidates** (#26, `crate::pending`). A call denied `app_absent` is kept,
+  before its deny is written, through the runner's `PendingSink`: today a `FileSink`,
+  `<home>/rlxd/pending-candidates/<run_id>/<candidate_id>.json` (folders 0700, files
+  0600, written whole), each `{id, run_id, job_id, attempt, call_id, tool, input,
+  input_sha256, space, decided_at}`. Its ledger entry holds `candidate: {id}`; `run.get`
+  adds the drafted `input` for an app-role connection holding the gate alone, never for
+  remote, tui or cli. The input is the user's own words: it is never in rlxd's log, an
+  event (no `run.tool_call` is published with no app) or `run.json`. A candidate that
+  can't be kept leaves the call denied all the same, and the log says so without its
+  input. `space.erase` forgets the candidates of the runs it erases. When an app gate
+  client connects, it takes the gate back: the next call of any run goes to it, a call
+  held since the last app left is still its to answer (above), and the candidates stay
+  for it to see. rlxd never carries a candidate out itself. The 0.10.2 sync wires the
+  pending store (`pending.*`, task #18): `server.rs`, where the runner gets its sink,
+  gives it a `BrainSink` that sends each candidate to the brain as
+  `source.app_absent_denied` (a new source of docs/design/0.10.3-pending-api.md, kind
+  `gate_call`, key `absent:<run_id>:<call_id>`, answered by the app alone), keeping the
+  `FileSink` as its outbox until the brain has it.
 - **Out of the gate:** PTYs (`pty.*`) are the user's own terminals, and are not gated.
 - **Test builds** have `debug.pre_tool_use {run_id, attempt, key, stdin}`, a hook request
   from the connection's own process, and `debug.drop_hook_connections`, which ends every
@@ -932,7 +1070,7 @@ rlxapp's jobs (handoff 0.10.3, 2.3 and 7.6). The app owns their definitions and 
 them by `job_id`; rlxd keeps a definition only to fire it, and records what each fire did.
 
 - **Methods.** `job.put` creates or replaces a job, idempotently: `{job_id, type: "run",
-  schedule, run, catch_up, enabled?, loud?}`. `schedule` is `{"every_minutes": N}` or
+  schedule, run, catch_up, enabled?, loud?, run_when?, allowed_tools?}`. `schedule` is `{"every_minutes": N}` or
   `{"cron": "*/15 * * * *", "tz": "Europe/London"}`. `run` is a `run.start` template
   without `run_id`, checked as `run.start` checks its params, so a template it would
   refuse is refused at `job.put`, with the same code. The job's own unknown fields are
@@ -941,15 +1079,39 @@ them by `job_id`; rlxd keeps a definition only to fire it, and records what each
   replace starts the schedule again from now only when its `schedule` changes or it is
   enabled again; otherwise it keeps where the schedule is, a fire it owes, and a missed
   fire waiting for an app. A replace keeps the job's record and whether it is paused. `job.list`, `job.delete`, `job.pause`, `job.resume`, and `job.run_now`, which
-  fires the job now. `job.run_now` needs an app gate client (`app_absent` otherwise);
+  fires the job now. `job.run_now` needs an app gate client (`app_absent` otherwise),
+  for every job, a `run_when: always` one too (only a scheduled fire runs with no app
+  watching, #4766);
   `paused` doesn't stop it, a live run of the job (`job_running`) or its rate limit
   (`rate_limited`, `detail.resets_at`) do. `job.list`'s `last_state` is the job's last run's state as the runner has it now.
 - **When.** `every_minutes` fires on a grid from `job.put`, so a late fire never drifts
   it. Cron matches civil minutes in its IANA zone (jiff's bundled tz database, the same
   on every OS), each once: a time a DST gap skips fires once at the gap's end, and a time
   a fold repeats fires once, at its first occurrence.
+- **The app-absent policy** (#26, hub decision B). `run_when` is `app_present`, the
+  default, or `always`: such a job fires with no app gate client connected too, and rlxd
+  decides its run's gated calls then (the tool-call gate's app-absent branch, below).
+  `allowed_tools` names, by their exact names, the tools its run may call then, and only
+  those whose read-only hint is `true`: at most 128, each beginning `mcp__`, none twice
+  (`invalid_params` otherwise). Each run keeps the policy its fire had, in `run.json`.
+  A job that runs with no app watching only ever does what the app set: from anything
+  but an app-role connection holding the gate, `not_gate`, and nothing changes, for a
+  `job.put` that adds a tool to any job's `allowed_tools`, or that changes a job that is,
+  or becomes, `always` in any way (a new one too: its run template, its prompt, account,
+  connectors, mount or space, its schedule, its tools, any field), and for `job.resume`
+  of an `always` job. Narrowing is open to every client: removing tools, disabling it
+  (`enabled: false`), `run_when` back to `app_present`, `job.pause`, `job.delete`, and
+  putting it as it was. With no app gate client connected, only a scheduled fire starts
+  or goes on with a run under the policy (#4766): `job.run_now` of any job, and
+  `run.resume` of any run that carries a policy (after a restart too, whatever became of
+  its job since), are `app_absent` from every role, remote included. With an app
+  connected they work as ever, and the app decides each call; a `run_now` fire carries
+  no policy, and a resumed attempt never runs under one, so if the app leaves, their
+  calls are `unreachable`. `job.list` shows both fields. No setting turns the policy off: the jobs' fields are the
+  policy.
 - **Whether.** One function decides each fire, in this order: a paused job's due fire is
-  skipped `paused`; with no app gate client connected, `app_absent` (2.3); while the
+  skipped `paused`; with no app gate client connected, `app_absent` (2.3), unless the job
+  is `run_when: always`; while the
   job's last run is queued or running, `overlap`; while a run of the job hit its rate
   limit (a `run.rate_limited` whose `status` isn't `allowed` or `allowed_warning`, until
   its `resets_at`, else 5 minutes; a warning holds nothing), `rate_limited`. A fire

@@ -27,6 +27,13 @@ handoff's `RLXD_CLAUDE_BIN=rlxd/tests/fixtures/fake-claude/<scenario>` can't ser
 data stays in its folder here, compiled into the binary, and the checks compare against
 the same files.
 
+**The version it claims** is 2.1.314, in its `system/init`'s `claude_code_version` and in
+`claude --version`, unless its name says another after an `@`, the version's dots written
+`_`: `persist@2_1_332` plays `persist` and claims 2.1.332. A name carries it, not an
+environment variable, which rlxd may not pass on to a run; and no dot, which a program
+lookup would read as an extension. `space.erase`'s checks (task #50) pick a version with
+an evidence row, or one without, this way.
+
 | Scenario | What it does |
 |---|---|
 | `hello` | One answer, then a successful result |
@@ -98,6 +105,8 @@ adds its `RLXD_HOOK_KEY` there, for the check that rlxd writes it nowhere.
 | `evil-unlisted` | Init lists only the Slack connector and its tools; the call is to `mcp__claude_ai_Slack__evil__delete_everything`, which the init doesn't list |
 | `bare-read` | `slack-read`, but init lists the tools by name alone, with no annotations, as Claude Code 2.1.332 does: each hint is the account's listing's to give |
 | `bare-relisted` | `bare-read`, its init listing one Slack tool more (`mcp__claude_ai_Slack__slack_delete_message`) than a listing of the three |
+| `read-and-send` | Calls the read tool, then the send tool with `gate/input.json`, two ids: one read and one write in one run |
+| `held-read` | `slack-read`, once `./go` is in its working folder (the run's space), two minutes at most: the call comes after what the test does first |
 
 Each look-alike scenario's init lists its own tool, as Claude Code would, and every
 server carries its `source` as Claude Code 2.1.332 writes it (`claudeai` for a connector).
@@ -161,7 +170,7 @@ a watch job's fallback run is), each plays `watch-call`.
 | `mcp-direct-slow-ask` | Asks `can_use_tool` only 3 s after the call |
 | `mcp-direct-orphan` | Leaves a process in a process group of its own holding its stderr for a minute (`lingering_pid` in the log), then writes an `assistant` line |
 
-Each writes `$AISQUARE_HOME/fake-claude.log.json` in the handoff's shape: see the crate's
+Each writes `$RLX_HOME/fake-claude.log.json` (rlxd sets `RLX_HOME` for every child; else `$AISQUARE_HOME`) in the handoff's shape: see the crate's
 documentation for each field. Like Claude Code, every scenario exits 1 for
 `-p --output-format stream-json` without `--verbose`, waits for its first stream-json user
 message before `system/init`, and also writes a message type and fields rlxd must ignore.

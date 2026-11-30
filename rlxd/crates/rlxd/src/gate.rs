@@ -12,36 +12,56 @@
 //!   current credential, and replaces it: every connection that used the old one is
 //!   dropped. Anything else gets `not_gate` and changes nothing.
 //! - **A new device, once one is paired,** needs an approval: its `gate.pair` waits up to
-//!   [`PAIR_WAIT`] for a paired device's app (`gate.pair_answer`) or the user on the host
-//!   (`rlxd gate pair --request-id`) to approve it. A denial or no answer gets `not_gate`.
-//!   A request whose client leaves is withdrawn, and a new device may take the name of
-//!   one the user unpaired only when its approver says `force`.
-//! - **Unpairing** is the user's, in a terminal (`rlxd gate unpair [<device>]`). It
-//!   removes one device, or every device, and drops their connections. Unpairing one
+//!   [`PAIR_WAIT`] for a paired device's app to approve it (`gate.pair_answer`). A denial
+//!   or no answer gets `not_gate`. A request whose client leaves is withdrawn, and a new
+//!   device may take the name of one the user unpaired only when its approver says
+//!   `force`.
+//! - **Unpairing** is the user's, in a terminal (`rlxd gate unpair [<device> | --all]`).
+//!   It removes one device, or every device, and drops their connections. Unpairing one
 //!   never touches another. With none left, `gate.json` is gone and the next `gate.pair`
 //!   is a first pairing again.
 //! - **Dev mode** relaxes only the peer identity check; every rule here still holds.
 //!
-//! **Who approves a new device, and what that proves.** A paired device's app, or a
-//! command-line or TUI client on the host: the user running `rlxd gate pair`. Any process
-//! of the user's can do what the user's terminal does, so the approval alone does not
-//! keep same-user code out. What does is the requester's own peer check, which still
-//! applies: on macOS only the signed app can be approved. On Linux and Windows, where
-//! that check is best-effort, same-user code could ask and approve. The hub's open
-//! question q1 is the same ground for SSH pairing, which is not built here.
+//! **Who approves a new device** (the hub's ruling of 2026-11-29, on review #1991). Only a
+//! paired device's app, once any device is paired. The user on the host (a command-line
+//! or TUI client: `rlxd gate pair --request-id`) approves only while no device is paired:
+//! the first device, and the first after `rlxd gate unpair --all`. Any other time, its
+//! answer, and its listing of the requests, get `not_gate`. Dev mode changes none of
+//! this. Any process of the user's can do what the user's terminal does, so a host
+//! approval, while it was allowed at any time, let same-user code ask on one connection
+//! and approve on another, minting itself a credential wherever the peer check is
+//! best-effort or relaxed. Now that takes a paired app, or an empty gate, which the
+//! paired apps are told of ([`approvers::CLI_RESET`]). The host's approval counts once:
+//! it is checked again when the credential is minted, so two approvals after a reset
+//! can't both mint, and a device's approval is void once that device is unpaired or
+//! re-paired.
+//!
+//! **What the paired apps are told, and what is kept.** Every pairing, answer and
+//! unpairing is appended to the gate's audit ([`crate::gate_audit`]) before its reply,
+//! with who approved it, and published on the `gate` topic, which only app connections
+//! read: so every paired app sees it, the ones an unpairing drops included (each gets the
+//! event before it is dropped). The requests come and go on that topic too. When the
+//! audit can't be written, a pairing or an answer fails and changes nothing; an
+//! unpairing goes on, logged loudly, since the user's reset must never be blocked.
 
 use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, SystemTime};
 
+use rlxd_proto::{
+    Data, GatePairAnswered, GatePairEnded, GatePairRequested, GatePairUndone, GatePaired, GatePeer,
+    GateUnpaired, gate_approvers as approvers, gate_types, topics,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, watch};
 
+use crate::bus::{Audience, Bus};
+use crate::gate_audit::Audit;
 use crate::log::warning;
 use crate::{clock, files, token};
 
@@ -50,6 +70,20 @@ pub const DEFAULT_DEVICE: &str = "default";
 
 /// How long a new device's `gate.pair` waits for an approval.
 pub const PAIR_WAIT: Duration = Duration::from_secs(120);
+
+/// How long a new device's `gate.pair` waits for an approval: [`PAIR_WAIT`], or in a test
+/// build (the `debug-methods` feature) `RLXD_TEST_PAIR_WAIT_MS`, so a test sees a request
+/// expire. A release build holds no such name (`tests/release_build.rs`).
+pub fn pair_wait() -> Duration {
+    #[cfg(feature = "debug-methods")]
+    if let Some(ms) = std::env::var("RLXD_TEST_PAIR_WAIT_MS")
+        .ok()
+        .and_then(|ms| ms.trim().parse::<u64>().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    PAIR_WAIT
+}
 
 /// The longest device name, in characters.
 const DEVICE_MAX: usize = 64;
@@ -94,6 +128,10 @@ struct Stored {
 pub struct Gate {
     path: PathBuf,
     dev_mode: bool,
+    /// Every pairing, answer and unpairing, kept on disk.
+    audit: Audit,
+    /// Where the `gate` topic's events go, once rlxd serves: none with rlxd stopped.
+    bus: OnceLock<Arc<Bus>>,
     state: Mutex<State>,
 }
 
@@ -109,6 +147,9 @@ struct State {
     next: u64,
     /// A `last_seen` changed since gate.json was written.
     unsaved: bool,
+    /// The audit holds a record: this home has paired a device before, so a pairing
+    /// while none is paired is after a reset.
+    audited: bool,
 }
 
 /// An app connection holding the gate.
@@ -129,12 +170,28 @@ struct Pending {
     answer: oneshot::Sender<Answer>,
 }
 
+/// Who answers a pairing request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Approver {
+    /// A paired device's app: the device, and the SHA-256 of the credential its
+    /// connection presented, so its approval is void once that credential is gone.
+    Device {
+        /// The device's name.
+        device: String,
+        /// Its credential's SHA-256, then.
+        sha256: String,
+    },
+    /// The user on the host, a command-line or TUI client: only while no device is
+    /// paired.
+    Host,
+}
+
 /// How a pairing request was answered, and by whom.
 #[derive(Debug)]
 pub enum Answer {
-    /// Approved: `gate.pair_answer` logged by whom.
-    Approved,
-    /// Denied likewise.
+    /// Approved by this approver, whose approval is checked again at the mint.
+    Approved(Approver),
+    /// Denied, by the `approved_by` named.
     Denied(String),
 }
 
@@ -181,11 +238,16 @@ pub enum Refused {
 /// Why `gate.pair_answer` answered nothing.
 #[derive(Debug)]
 pub enum AnswerError {
+    /// The approver may not answer: the user on the host while a device is paired, or a
+    /// device no longer paired.
+    NotGate(String),
     /// No request of that id waits.
     NoRequest,
     /// Approving it would give a revoked device's name to a new device, and the
     /// approver did not say `force`.
     Revoked(String),
+    /// The audit could not record the answer, so it was not given.
+    Failed(String),
 }
 
 /// What `gate.unpair` could not do.
@@ -216,15 +278,29 @@ impl Gate {
         for device in devices.iter().filter(|d| d.route == Route::Ssh) {
             warning!("gate: {}", ssh_refused(&device.device));
         }
-        Ok(Self {
+        Ok(Self::with(path, dev_mode, devices, revoked))
+    }
+
+    fn with(path: &Path, dev_mode: bool, devices: Vec<Device>, revoked: Vec<String>) -> Self {
+        let audit = Audit::beside(path);
+        let audited = audit.has_records();
+        Self {
             path: path.to_path_buf(),
             dev_mode,
+            audit,
+            bus: OnceLock::new(),
             state: Mutex::new(State {
                 devices,
                 revoked,
+                audited,
                 ..State::default()
             }),
-        })
+        }
+    }
+
+    /// Publishes the `gate` topic's events on `bus` from now on.
+    pub fn publish_on(&self, bus: Arc<Bus>) {
+        let _ = self.bus.set(bus);
     }
 
     /// Whether rlxd runs in gate dev mode: never in a build without the `gate-dev-mode`
@@ -289,11 +365,23 @@ impl Gate {
 
     /// `gate.pair`, for a caller whose peer already passed the identity check (or in dev
     /// mode). `caller` is the caller's own hold, if its connection holds the gate.
+    #[cfg(test)]
     pub fn pair(
         &self,
         device: Option<&str>,
         credential: Option<&str>,
         caller: Option<u64>,
+    ) -> Result<Paired, Refused> {
+        self.pair_as(device, credential, caller, GatePeer::default())
+    }
+
+    /// [`Gate::pair`], from the process `peer`, which the audit keeps with the pairing.
+    pub fn pair_as(
+        &self,
+        device: Option<&str>,
+        credential: Option<&str>,
+        caller: Option<u64>,
+        peer: GatePeer,
     ) -> Result<Paired, Refused> {
         let mut state = self.state();
         if let Some(credential) = credential {
@@ -320,9 +408,17 @@ impl Gate {
             let old = std::mem::replace(&mut devices[index].sha256, sha256);
             let old_created = std::mem::replace(&mut devices[index].created, clock::now());
             let sha256 = devices[index].sha256.clone();
-            self.save(&devices, &state.revoked)
-                .map_err(|e| Refused::Failed(format!("cannot write gate.json: {e}")))?;
             let route = devices[index].route;
+            // A device that presents its current credential approves its own re-pairing.
+            let event = GatePaired::new(&paired, route.name(), &paired, true)
+                .map_err(|e| Refused::Failed(e.to_string()))?
+                .with_peer(peer);
+            self.record(&mut state, gate_types::PAIRED, &event)
+                .map_err(Refused::Failed)?;
+            if let Err(e) = self.save(&devices, &state.revoked) {
+                self.record_undone(&mut state, &paired, true);
+                return Err(Refused::Failed(format!("cannot write gate.json: {e}")));
+            }
             state.devices = devices;
             let drop_caller = caller.is_some_and(|id| {
                 state
@@ -330,6 +426,8 @@ impl Gate {
                     .get(&id)
                     .is_some_and(|holder| holder.sha256 == old)
             });
+            // Told before they are dropped, so the old credential's connections see it too.
+            self.publish(gate_types::PAIRED, &event);
             let dropped = kick(&mut state, |holder| holder.sha256 == old, caller);
             if drop_caller {
                 state.holders.remove(&caller.unwrap_or_default());
@@ -357,22 +455,68 @@ impl Gate {
         if !state.devices.is_empty() {
             return Err(Refused::NeedsApproval(device.to_owned()));
         }
-        self.add(&mut state, device, Route::Local)
+        // Trust on first use: the user on the host's, as the audit names it.
+        let approved_by = state.host().to_owned();
+        self.add(&mut state, device, Route::Local, approved_by, None, peer)
     }
 
-    /// Pairs `device`, a new device whose request was just approved, unless a device of
-    /// that name was paired meanwhile.
-    pub fn pair_approved(&self, device: &str) -> Result<Paired, Refused> {
+    /// Pairs `device`, a new device whose request `request_id` `approver` just approved,
+    /// unless that approval no longer holds: a device of that name was paired meanwhile,
+    /// the user on the host approved but a device has paired since (the host's approval
+    /// counts once, while none is paired), or the approving device was unpaired or
+    /// re-paired since.
+    #[cfg(test)]
+    pub fn pair_approved(
+        &self,
+        device: &str,
+        approver: &Approver,
+        request_id: &str,
+    ) -> Result<Paired, Refused> {
+        self.pair_approved_as(device, approver, request_id, GatePeer::default())
+    }
+
+    /// [`Gate::pair_approved`], for the process `peer` that asked, which the audit keeps.
+    pub fn pair_approved_as(
+        &self,
+        device: &str,
+        approver: &Approver,
+        request_id: &str,
+        peer: GatePeer,
+    ) -> Result<Paired, Refused> {
         let mut state = self.state();
         if state.devices.iter().any(|d| same_name(&d.device, device)) {
             return Err(Refused::NotGate(format!(
                 "a device named like {device:?} was paired by another request meanwhile"
             )));
         }
-        self.add(&mut state, device, Route::Local)
+        let approved_by = state
+            .approved_by(approver)
+            .map_err(|why| Refused::NotGate(format!("its approval no longer holds: {why}")))?;
+        self.add(
+            &mut state,
+            device,
+            Route::Local,
+            approved_by,
+            Some(request_id.to_owned()),
+            peer,
+        )
     }
 
-    fn add(&self, state: &mut State, device: &str, route: Route) -> Result<Paired, Refused> {
+    /// Pairs the new `device`, approved by `approved_by` (for request `request_id`), from
+    /// the process `peer`. The audit records it first: if it can't, nothing is paired.
+    fn add(
+        &self,
+        state: &mut State,
+        device: &str,
+        route: Route,
+        approved_by: String,
+        request_id: Option<String>,
+        peer: GatePeer,
+    ) -> Result<Paired, Refused> {
+        let event = GatePaired::new(device, route.name(), approved_by, false)
+            .and_then(|event| event.with_request(request_id))
+            .map_err(|e| Refused::Failed(e.to_string()))?
+            .with_peer(peer);
         let (credential, sha256) = mint().map_err(Refused::Failed)?;
         let mut devices = state.devices.clone();
         devices.push(Device {
@@ -389,10 +533,15 @@ impl Gate {
             .filter(|name| !same_name(name, device))
             .cloned()
             .collect();
-        self.save(&devices, &revoked)
-            .map_err(|e| Refused::Failed(format!("cannot write gate.json: {e}")))?;
+        self.record(state, gate_types::PAIRED, &event)
+            .map_err(Refused::Failed)?;
+        if let Err(e) = self.save(&devices, &revoked) {
+            self.record_undone(state, device, false);
+            return Err(Refused::Failed(format!("cannot write gate.json: {e}")));
+        }
         state.devices = devices;
         state.revoked = revoked;
+        self.publish(gate_types::PAIRED, &event);
         Ok(Paired {
             credential,
             device: device.to_owned(),
@@ -441,10 +590,13 @@ impl Gate {
         match self.save(&devices, &state.revoked) {
             Ok(()) => {
                 state.devices = devices;
-                kick(&mut state, |holder| holder.sha256 == sha256, None);
                 warning!(
                     "gate: device {device:?}'s new credential never reached its client, so {undo}"
                 );
+                if let Some(event) = self.record_undone(&mut state, device, replaced.is_some()) {
+                    self.publish(gate_types::PAIR_UNDONE, &event);
+                }
+                kick(&mut state, |holder| holder.sha256 == sha256, None);
             }
             Err(e) => warning!(
                 "gate: device {device:?}'s new credential never reached its client, and \
@@ -480,24 +632,79 @@ impl Gate {
             .collect::<String>();
         let (answer, answered) = oneshot::channel();
         let now = SystemTime::now();
-        state.pending.push(Pending {
+        let pending = Pending {
             request_id: request_id.clone(),
             device: device.to_owned(),
             peer_pid,
             peer_image,
             requested_at: clock::format(now),
-            expires_at: clock::format(now + PAIR_WAIT),
+            expires_at: clock::format(now + pair_wait()),
             answer,
+        };
+        let revoked = state.revoked.iter().any(|r| same_name(r, device));
+        let event = GatePeer::new(pending.peer_pid, pending.peer_image.clone()).and_then(|peer| {
+            GatePairRequested::new(
+                &pending.request_id,
+                &pending.device,
+                Route::Local.name(),
+                peer,
+                revoked,
+                &pending.requested_at,
+                &pending.expires_at,
+            )
         });
+        state.pending.push(pending);
+        match event {
+            Ok(event) => self.publish(gate_types::PAIR_REQUESTED, &event),
+            Err(e) => warning!("gate: pairing request {request_id} is not published: {e}"),
+        }
         Ok(Request {
             request_id,
             answer: answered,
         })
     }
 
-    /// Drops a request that is no longer waited on.
+    /// Drops a request that is no longer waited on: its client left, or rlxd stops.
     pub fn withdraw(&self, request_id: &str) {
-        self.state().pending.retain(|p| p.request_id != request_id);
+        self.end(request_id, gate_types::PAIR_WITHDRAWN);
+    }
+
+    /// Drops a request no answer came for in time.
+    pub fn expire(&self, request_id: &str) {
+        self.end(request_id, gate_types::PAIR_EXPIRED);
+    }
+
+    /// Drops request `request_id`, if it still waits, and says so with `type`.
+    fn end(&self, request_id: &str, r#type: &str) {
+        let mut state = self.state();
+        let Some(index) = state
+            .pending
+            .iter()
+            .position(|p| p.request_id == request_id)
+        else {
+            return;
+        };
+        let pending = state.pending.remove(index);
+        match GatePairEnded::new(&pending.request_id, &pending.device) {
+            Ok(event) => self.publish(r#type, &event),
+            Err(e) => warning!("gate: {type} of request {request_id} is not published: {e}"),
+        }
+    }
+
+    /// Whether the user on the host may answer pairing requests now: only while no device
+    /// is paired.
+    pub fn host_may_answer(&self) -> bool {
+        self.state().devices.is_empty()
+    }
+
+    /// `hold`'s connection as an approver: its device, while it still holds the gate.
+    pub fn approver_of(&self, hold: &Hold) -> Option<Approver> {
+        let state = self.state();
+        let holder = state.holders.get(&hold.id)?;
+        Some(Approver::Device {
+            device: holder.device.clone(),
+            sha256: holder.sha256.clone(),
+        })
     }
 
     /// The requests waiting for an answer: each one's id, device name, route, the peer
@@ -521,16 +728,21 @@ impl Gate {
             .collect()
     }
 
-    /// Answers the waiting request `request_id`. Approving one for a name the user
-    /// revoked needs `force`. Returns its device.
+    /// Answers the waiting request `request_id`, as `approver`, who must still be one
+    /// who may: the user on the host only while no device is paired, a device only while
+    /// its credential is the one it answered with. Approving a request for a name the
+    /// user revoked needs `force`. The audit records the answer first: if it can't,
+    /// nothing is answered. Returns the request's device and who answered, as the audit
+    /// names them.
     pub fn answer(
         &self,
         request_id: &str,
         approve: bool,
         force: bool,
-        by: &str,
-    ) -> Result<String, AnswerError> {
+        approver: &Approver,
+    ) -> Result<(String, String), AnswerError> {
         let mut state = self.state();
+        let approved_by = state.approved_by(approver).map_err(AnswerError::NotGate)?;
         let index = state
             .pending
             .iter()
@@ -540,15 +752,27 @@ impl Gate {
         if approve && !force && state.revoked.iter().any(|r| same_name(r, device)) {
             return Err(AnswerError::Revoked(device.clone()));
         }
+        // The process that asked, as it asked: the audit keeps it with the answer.
+        let asker = GatePeer::new(
+            state.pending[index].peer_pid,
+            state.pending[index].peer_image.clone(),
+        )
+        .unwrap_or_default();
+        let event = GatePairAnswered::new(request_id, device, approve, &approved_by)
+            .map_err(|e| AnswerError::Failed(e.to_string()))?
+            .with_peer(asker);
+        self.record(&mut state, gate_types::PAIR_ANSWERED, &event)
+            .map_err(AnswerError::Failed)?;
         let pending = state.pending.remove(index);
         let answer = if approve {
-            Answer::Approved
+            Answer::Approved(approver.clone())
         } else {
-            Answer::Denied(by.to_owned())
+            Answer::Denied(approved_by.clone())
         };
         // A requester that gave up has dropped its receiver: nothing to tell.
         let _ = pending.answer.send(answer);
-        Ok(pending.device)
+        self.publish(gate_types::PAIR_ANSWERED, &event);
+        Ok((pending.device, approved_by))
     }
 
     /// The paired devices, each with its open app connections.
@@ -606,11 +830,94 @@ impl Gate {
             .map_err(|e| UnpairError::Failed(format!("cannot write gate.json: {e}")))?;
         state.devices = kept;
         state.revoked = revoked;
-        let dropped = match device {
-            Some(name) => kick(&mut state, |holder| holder.device == name, None),
-            None => kick(&mut state, |_| true, None),
+        let dropping = |holder: &Holder| device.is_none_or(|name| holder.device == name);
+        let count = state.holders.values().filter(|h| dropping(h)).count();
+        // Every device (the reset) is the user's, after which the next pairing is
+        // `cli-reset`'s; one device, by name, is the user's too.
+        let approved_by = if device.is_none() {
+            approvers::CLI_RESET
+        } else {
+            approvers::CLI
         };
+        // Unpairing nothing in a home that never paired changes nothing, and is not
+        // recorded: its first pairing stays the trust on first use it is.
+        let never_paired = names.is_empty() && !state.audited;
+        match GateUnpaired::new(names.clone(), device.is_none(), approved_by, count as u64) {
+            Ok(_) if never_paired => {}
+            Ok(event) => {
+                // The user's unpairing goes on whatever the audit says, logged loudly.
+                if let Err(e) = self.record(&mut state, gate_types::UNPAIRED, &event) {
+                    warning!(
+                        "gate: the audit did not record this unpairing ({e}); the devices are \
+                         unpaired all the same"
+                    );
+                }
+                // Told before they are dropped: the dropped connections see it too.
+                self.publish(gate_types::UNPAIRED, &event);
+            }
+            Err(e) => warning!("gate: the unpairing of {names:?} is not recorded: {e}"),
+        }
+        let dropped = kick(&mut state, dropping, None);
         Ok((names, dropped))
+    }
+
+    /// The gate's latest `limit` audit records, oldest first, and how many lines could
+    /// not be read.
+    pub fn audit(&self, limit: usize) -> io::Result<(Vec<rlxd_proto::GateAuditRecord>, u64)> {
+        self.audit.latest(limit)
+    }
+
+    /// Appends `event`, a `type` the audit keeps, to the audit. Called with the state
+    /// held, so records go in the order their changes did.
+    fn record<T: Serialize>(
+        &self,
+        state: &mut State,
+        r#type: &str,
+        event: &T,
+    ) -> Result<(), String> {
+        let data = data_of(event).map_err(|e| format!("cannot write the gate's audit: {e}"))?;
+        self.audit
+            .append(r#type, data)
+            .map_err(|e| format!("cannot write the gate's audit: {e}"))?;
+        state.audited = true;
+        Ok(())
+    }
+
+    /// Records that `device`'s pairing was undone, as best it can: a warning when it
+    /// can't. The event, to publish.
+    fn record_undone(
+        &self,
+        state: &mut State,
+        device: &str,
+        re_paired: bool,
+    ) -> Option<GatePairUndone> {
+        let recorded = GatePairUndone::new(device, re_paired)
+            .map_err(|e| e.to_string())
+            .and_then(|event| {
+                self.record(state, gate_types::PAIR_UNDONE, &event)?;
+                Ok(event)
+            });
+        match recorded {
+            Ok(event) => Some(event),
+            Err(e) => {
+                warning!("gate: undoing device {device:?}'s pairing is not recorded: {e}");
+                None
+            }
+        }
+    }
+
+    /// Publishes `event` on the `gate` topic, for app connections only, when rlxd serves.
+    fn publish<T: Serialize>(&self, r#type: &str, event: &T) {
+        let Some(bus) = self.bus.get() else {
+            return;
+        };
+        let published = data_of(event).map_err(|e| e.to_string()).and_then(|data| {
+            bus.publish_to(Audience::APP, topics::GATE, r#type, data)
+                .map_err(|e| e.to_string())
+        });
+        if let Err(e) = published {
+            warning!("gate: {type} is not published: {e}");
+        }
     }
 
     /// Writes when each device was last seen, if that changed: when rlxd stops.
@@ -699,6 +1006,39 @@ fn kick(state: &mut State, drop: impl Fn(&Holder) -> bool, keep: Option<u64>) ->
 }
 
 impl State {
+    /// The user on the host, as the audit names them while no device is paired: after a
+    /// reset, once this home has paired before, else trusting the first use.
+    fn host(&self) -> &'static str {
+        if self.audited {
+            approvers::CLI_RESET
+        } else {
+            approvers::CLI_TOFU
+        }
+    }
+
+    /// Who `approver` is, as the audit names them, if they may approve now: the user on
+    /// the host only while no device is paired, a device only while the credential it
+    /// answered with is still its own. Else why not.
+    fn approved_by(&self, approver: &Approver) -> Result<String, String> {
+        match approver {
+            Approver::Host if self.devices.is_empty() => Ok(self.host().to_owned()),
+            Approver::Host => Err(
+                "a device is paired, so only a paired device's app approves a new one; the \
+                 user on the host approves only while no device is paired"
+                    .to_owned(),
+            ),
+            Approver::Device { device, sha256 } => {
+                if self.devices.iter().any(|d| &d.sha256 == sha256) {
+                    Ok(device.clone())
+                } else {
+                    Err(format!(
+                        "device {device:?} approved it, and has been unpaired or re-paired since"
+                    ))
+                }
+            }
+        }
+    }
+
     /// Sends the app connections' count on, when it changed.
     fn recount(&mut self) {
         let now = u32::try_from(self.holders.len()).unwrap_or(u32::MAX);
@@ -731,6 +1071,16 @@ fn hash(credential: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// `event` as an event's data.
+fn data_of<T: Serialize>(event: &T) -> Result<Data, serde_json::Error> {
+    match serde_json::to_value(event)? {
+        Value::Object(data) => Ok(data),
+        other => Err(serde::ser::Error::custom(format!(
+            "{other} is not a JSON object"
+        ))),
+    }
 }
 
 /// The devices and revoked names gate.json at `path` holds: none when it is missing.
@@ -804,7 +1154,27 @@ pub fn device_name(raw: &str) -> Result<String, String> {
     if !name.is_single_script() {
         return Err("a device name is written in one script".to_owned());
     }
+    let lower = name.to_lowercase();
+    let folded = fold_separators(&lower);
+    if let Some(reserved) = approvers::ALL.iter().find(|r| {
+        same_name(r, name) || same_name(r, &lower) || same_name(&fold_separators(r), &folded)
+    }) {
+        return Err(format!(
+            "the device name {name:?} is taken: the gate's audit names the user on the host \
+             {reserved:?}, so no device may be named like it"
+        ));
+    }
     Ok(name.to_owned())
+}
+
+/// `name` with each run of spaces, `.`, `_` and `-` as one `-`, and none at either end: so
+/// `cli_reset`, `cli  reset` and `cli.reset` all read as `cli-reset`, for the names the
+/// audit keeps for the user on the host (#4975).
+fn fold_separators(name: &str) -> String {
+    name.split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '-'))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 /// Whether a device name may have `c`: a space, or a letter, a digit, `.`, `_` or `-`
@@ -851,22 +1221,16 @@ fn look_alike(paired: &str, asked: &str) -> String {
 pub fn unpair_offline(path: &Path, device: Option<&str>) -> Result<Vec<String>, UnpairError> {
     let (devices, revoked) = match (read(path), device) {
         (Ok(read), _) => read,
-        // A broken file can still be removed whole.
+        // A broken file can still be removed whole, and the audit records it.
         (Err(_), None) => {
             files::remove(path).map_err(|e| UnpairError::Failed(e.to_string()))?;
-            return Ok(Vec::new());
+            return Gate::with(path, false, Vec::new(), Vec::new())
+                .unpair(None)
+                .map(|(names, _)| names);
         }
         (Err(e), Some(_)) => return Err(UnpairError::Failed(e)),
     };
-    let gate = Gate {
-        path: path.to_path_buf(),
-        dev_mode: false,
-        state: Mutex::new(State {
-            devices,
-            revoked,
-            ..State::default()
-        }),
-    };
+    let gate = Gate::with(path, false, devices, revoked);
     gate.unpair(device).map(|(names, _)| names)
 }
 
@@ -908,6 +1272,281 @@ mod tests {
         Fixture { gate, dir }
     }
 
+    /// The app of the device whose credential is `credential`, as an approver.
+    fn approver(gate: &Arc<Gate>, credential: &str) -> Approver {
+        let hold = gate.attach(credential).unwrap();
+        gate.approver_of(&hold).unwrap()
+    }
+
+    /// The new `device`, its request approved by the app of the device whose credential
+    /// is `by`.
+    fn approved(gate: &Arc<Gate>, by: &str, device: &str) -> Paired {
+        let request = gate.request(device, Some(1), None).unwrap();
+        let approver = approver(gate, by);
+        gate.answer(&request.request_id, true, false, &approver)
+            .unwrap();
+        gate.pair_approved(device, &approver, &request.request_id)
+            .unwrap()
+    }
+
+    /// The audit's records, as `(type, data)`.
+    fn audited(gate: &Gate) -> Vec<(String, Value)> {
+        let (records, unreadable) = gate.audit(1000).unwrap();
+        assert_eq!(unreadable, 0);
+        records
+            .into_iter()
+            .map(|r| (r.r#type, Value::Object(r.data)))
+            .collect()
+    }
+
+    #[test]
+    fn the_host_answers_only_while_no_device_is_paired_and_its_approval_counts_once() {
+        // Review #1991, major 2, at the gate: the hub's ruling of 2026-11-29.
+        let gate = gate("host");
+        let a = gate.pair(None, None, None).unwrap();
+        let b = gate.request("b", Some(1), None).unwrap();
+        let c = gate.request("c", Some(1), None).unwrap();
+        assert!(!gate.host_may_answer());
+        assert!(matches!(
+            gate.answer(&b.request_id, true, false, &Approver::Host),
+            Err(AnswerError::NotGate(_))
+        ));
+        assert_eq!(gate.requests().len(), 2, "nothing answered");
+        assert_eq!(gate.devices().len(), 1, "nothing paired");
+        // A reset: no device is paired, so the host answers, both requests.
+        gate.unpair(None).unwrap();
+        assert!(gate.host_may_answer());
+        let (_, by) = gate
+            .answer(&b.request_id, true, false, &Approver::Host)
+            .unwrap();
+        assert_eq!(by, approvers::CLI_RESET);
+        gate.answer(&c.request_id, true, false, &Approver::Host)
+            .unwrap();
+        let paired = gate
+            .pair_approved("b", &Approver::Host, &b.request_id)
+            .unwrap();
+        assert_eq!(paired.device, "b");
+        // Once: c's approval no longer holds, now that b is paired.
+        assert!(matches!(
+            gate.pair_approved("c", &Approver::Host, &c.request_id),
+            Err(Refused::NotGate(_))
+        ));
+        let d = gate.request("d", Some(1), None).unwrap();
+        assert!(matches!(
+            gate.answer(&d.request_id, true, false, &Approver::Host),
+            Err(AnswerError::NotGate(_))
+        ));
+        assert!(gate.attach(&a.credential).is_none(), "a was reset");
+        let names: Vec<Value> = gate.devices().iter().map(|d| d["device"].clone()).collect();
+        assert_eq!(names, ["b"]);
+    }
+
+    #[test]
+    fn a_devices_approval_is_void_once_it_is_unpaired_or_re_paired() {
+        let gate = gate("void");
+        let a = gate.pair(None, None, None).unwrap();
+        let other = approved(&gate, &a.credential, "other");
+        let by_a = approver(&gate, &a.credential);
+        let x = gate.request("x", Some(1), None).unwrap();
+        gate.answer(&x.request_id, true, false, &by_a).unwrap();
+        gate.unpair(Some(DEFAULT_DEVICE)).unwrap();
+        assert!(matches!(
+            gate.pair_approved("x", &by_a, &x.request_id),
+            Err(Refused::NotGate(_))
+        ));
+        let by_other = approver(&gate, &other.credential);
+        gate.pair(None, Some(&other.credential), None).unwrap();
+        let y = gate.request("y", Some(1), None).unwrap();
+        assert!(
+            matches!(
+                gate.answer(&y.request_id, true, false, &by_other),
+                Err(AnswerError::NotGate(_))
+            ),
+            "its credential was replaced"
+        );
+        assert_eq!(gate.devices().len(), 1);
+    }
+
+    #[test]
+    fn the_audit_names_who_approved_each_change_and_holds_no_credential() {
+        let gate = gate("audit");
+        let a = gate.pair(None, None, None).unwrap();
+        let b = approved(&gate, &a.credential, "b");
+        let again = gate.pair(Some("b"), Some(&b.credential), None).unwrap();
+        let denied = gate.request("c", Some(1), None).unwrap();
+        gate.answer(
+            &denied.request_id,
+            false,
+            false,
+            &approver(&gate, &a.credential),
+        )
+        .unwrap();
+        gate.unpair(Some("b")).unwrap();
+        gate.unpair(None).unwrap();
+        let first_after = gate.pair(Some("z"), None, None).unwrap();
+        let records = audited(&gate);
+        let summary: Vec<(&str, &Value)> = records
+            .iter()
+            .map(|(t, d)| (t.as_str(), &d["approved_by"]))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                (gate_types::PAIRED, &json!("cli-tofu")),
+                (gate_types::PAIR_ANSWERED, &json!("default")),
+                (gate_types::PAIRED, &json!("default")),
+                (gate_types::PAIRED, &json!("b")),
+                (gate_types::PAIR_ANSWERED, &json!("default")),
+                (gate_types::UNPAIRED, &json!("cli")),
+                (gate_types::UNPAIRED, &json!("cli-reset")),
+                (gate_types::PAIRED, &json!("cli-reset")),
+            ]
+        );
+        assert_eq!(records[3].1["re_paired"], true);
+        assert_eq!(records[4].1["approved"], false);
+        assert_eq!(records[6].1["all"], true);
+        assert_eq!(records[6].1["devices"], json!(["default"]));
+        let text = fs::read_to_string(gate.audit.path_for_tests()).unwrap();
+        for credential in [&a, &b, &again, &first_after] {
+            assert!(!text.contains(&credential.credential));
+            assert!(!text.contains(&credential.sha256));
+        }
+        // It outlives the devices, and a restart.
+        let reloaded = Gate::load(&gate.path, false).unwrap();
+        assert_eq!(audited(&reloaded).len(), records.len());
+        assert!(reloaded.state().audited);
+    }
+
+    #[test]
+    fn an_audit_that_cannot_be_written_fails_a_pairing_and_an_answer_but_not_an_unpairing() {
+        let gate = gate("unwritable");
+        // A folder where the audit's file goes: every append fails.
+        fs::create_dir(gate.dir.join(crate::gate_audit::FILE)).unwrap();
+        assert!(matches!(
+            gate.pair(None, None, None),
+            Err(Refused::Failed(_))
+        ));
+        assert!(!gate.path.exists(), "nothing paired");
+        fs::remove_dir(gate.dir.join(crate::gate_audit::FILE)).unwrap();
+        let a = gate.pair(None, None, None).unwrap();
+        let request = gate.request("b", Some(1), None).unwrap();
+        let by = approver(&gate, &a.credential);
+        fs::remove_file(gate.dir.join(crate::gate_audit::FILE)).unwrap();
+        fs::create_dir(gate.dir.join(crate::gate_audit::FILE)).unwrap();
+        assert!(matches!(
+            gate.answer(&request.request_id, true, false, &by),
+            Err(AnswerError::Failed(_))
+        ));
+        assert_eq!(gate.requests().len(), 1, "it still waits");
+        assert!(matches!(
+            gate.pair(None, Some(&a.credential), None),
+            Err(Refused::Failed(_))
+        ));
+        assert!(gate.device_of(&a.credential).is_some(), "not re-paired");
+        let (names, _) = gate.unpair(None).unwrap();
+        assert_eq!(names, [DEFAULT_DEVICE]);
+        assert!(!gate.path.exists(), "the reset goes through");
+    }
+
+    #[test]
+    fn every_change_is_on_the_gate_topic_for_app_readers_only() {
+        let gate = gate("topic");
+        let bus =
+            Arc::new(Bus::open_at(gate.dir.join("seq"), crate::bus::Limits::DEFAULT).unwrap());
+        gate.publish_on(Arc::clone(&bus));
+        let a = gate.pair(None, None, None).unwrap();
+        let answered = gate.request("b", Some(9), Some("/x/rlx".into())).unwrap();
+        let by = approver(&gate, &a.credential);
+        gate.answer(&answered.request_id, true, false, &by).unwrap();
+        gate.pair_approved("b", &by, &answered.request_id).unwrap();
+        let left = gate.request("c", Some(9), None).unwrap();
+        gate.withdraw(&left.request_id);
+        gate.withdraw(&left.request_id);
+        let late = gate.request("d", Some(9), None).unwrap();
+        gate.expire(&late.request_id);
+        gate.unpair(None).unwrap();
+        let read = |reader: Audience| -> Vec<Value> {
+            let mut cursor = bus
+                .cursor(crate::bus::Topics::ALL, Some(0), false, reader)
+                .unwrap();
+            bus.read(&mut cursor, 100, usize::MAX)
+                .iter()
+                .map(|line| serde_json::from_slice(line).unwrap())
+                .collect()
+        };
+        let events = read(Audience::reader(rlxd_proto::Role::App));
+        let types: Vec<&str> = events.iter().map(|e| e["type"].as_str().unwrap()).collect();
+        assert_eq!(
+            types,
+            [
+                gate_types::PAIRED,
+                gate_types::PAIR_REQUESTED,
+                gate_types::PAIR_ANSWERED,
+                gate_types::PAIRED,
+                gate_types::PAIR_REQUESTED,
+                gate_types::PAIR_WITHDRAWN,
+                gate_types::PAIR_REQUESTED,
+                gate_types::PAIR_EXPIRED,
+                gate_types::UNPAIRED,
+            ]
+        );
+        assert!(events.iter().all(|e| e["topic"] == topics::GATE));
+        assert_eq!(
+            events[1]["data"]["peer"],
+            json!({"pid": 9, "image": "/x/rlx"})
+        );
+        assert_eq!(events[3]["data"]["approved_by"], "default");
+        assert_eq!(events[3]["data"]["request_id"], json!(answered.request_id));
+        for role in [
+            rlxd_proto::Role::Cli,
+            rlxd_proto::Role::Tui,
+            rlxd_proto::Role::Remote,
+        ] {
+            assert!(read(Audience::reader(role)).is_empty(), "{role:?}");
+        }
+        assert!(
+            read(Audience::EVERYONE).is_empty(),
+            "a reader of every role"
+        );
+    }
+
+    #[test]
+    fn unpairing_nothing_in_a_home_that_never_paired_records_nothing() {
+        let gate = gate("never");
+        gate.unpair(None).unwrap();
+        assert!(audited(&gate).is_empty());
+        gate.pair(None, None, None).unwrap();
+        assert_eq!(audited(&gate)[0].1["approved_by"], approvers::CLI_TOFU);
+        gate.unpair(None).unwrap();
+        gate.unpair(None).unwrap();
+        let records = audited(&gate);
+        assert_eq!(records.len(), 3, "once paired, every reset is recorded");
+        assert_eq!(records[2].1["devices"], json!([]));
+    }
+
+    #[test]
+    fn no_device_takes_the_name_the_audit_gives_the_host() {
+        for name in [
+            "cli-tofu",
+            "CLI-Reset",
+            "cli",
+            "CLI",
+            "CLI-TOFU",
+            "cli-tоfu",
+            "cli_reset",
+            "cli  reset",
+            "cli.tofu",
+            "cli reset",
+            "Cli_Tofu",
+            "cli-_reset",
+        ] {
+            assert!(device_name(name).is_err(), "{name:?}");
+        }
+        for name in ["cli box", "clireset", "cli-reset-2", "my cli"] {
+            assert!(device_name(name).is_ok(), "{name:?}");
+        }
+    }
+
     #[test]
     fn the_first_pairing_is_trust_on_first_use_and_a_second_is_not_gate() {
         let gate = gate("first");
@@ -935,10 +1574,7 @@ mod tests {
     fn re_pairing_replaces_the_credential_and_drops_its_connections_only() {
         let gate = gate("repair");
         let a = gate.pair(None, None, None).unwrap();
-        let request = gate.request("b", Some(1), None).unwrap();
-        gate.answer(&request.request_id, true, false, "test")
-            .unwrap();
-        let b = gate.pair_approved("b").unwrap();
+        let b = approved(&gate, &a.credential, "b");
         let hold_a = gate.attach(&a.credential).unwrap();
         let hold_b = gate.attach(&b.credential).unwrap();
         assert_eq!(gate.app_connections(), 2);
@@ -975,10 +1611,7 @@ mod tests {
     fn unpairing_one_device_leaves_the_other_and_the_last_removes_the_file() {
         let gate = gate("unpair");
         let a = gate.pair(None, None, None).unwrap();
-        let request = gate.request("b", Some(1), None).unwrap();
-        gate.answer(&request.request_id, true, false, "test")
-            .unwrap();
-        let b = gate.pair_approved("b").unwrap();
+        let b = approved(&gate, &a.credential, "b");
         let hold_a = gate.attach(&a.credential).unwrap();
         let hold_b = gate.attach(&b.credential).unwrap();
         let (names, dropped) = gate.unpair(Some("b")).unwrap();
@@ -1008,7 +1641,7 @@ mod tests {
     #[test]
     fn requests_wait_one_per_device_and_a_few_at_once() {
         let gate = gate("pending");
-        gate.pair(None, None, None).unwrap();
+        let a = gate.pair(None, None, None).unwrap();
         let first = gate.request("a", Some(1), None).unwrap();
         assert!(matches!(
             gate.request("a", Some(2), None),
@@ -1024,7 +1657,7 @@ mod tests {
         gate.withdraw(&first.request_id);
         assert!(gate.request("one more", Some(4), None).is_ok());
         assert!(matches!(
-            gate.answer("no such id", true, false, "test"),
+            gate.answer("no such id", true, false, &approver(&gate, &a.credential)),
             Err(AnswerError::NoRequest)
         ));
     }
@@ -1033,21 +1666,20 @@ mod tests {
     fn a_revoked_name_needs_force_while_other_devices_stay_paired() {
         let gate = gate("revoked");
         let a = gate.pair(None, None, None).unwrap();
-        let request = gate.request("laptop", None, None).unwrap();
-        gate.answer(&request.request_id, true, false, "test")
-            .unwrap();
-        gate.pair_approved("laptop").unwrap();
+        approved(&gate, &a.credential, "laptop");
         gate.unpair(Some("laptop")).unwrap();
         let again = gate.request("laptop", Some(7), Some("/x".into())).unwrap();
         assert_eq!(gate.requests()[0]["revoked"], true);
         assert_eq!(gate.requests()[0]["peer"]["pid"], 7);
+        let by = approver(&gate, &a.credential);
         assert!(matches!(
-            gate.answer(&again.request_id, true, false, "test"),
+            gate.answer(&again.request_id, true, false, &by),
             Err(AnswerError::Revoked(_))
         ));
         assert_eq!(gate.requests().len(), 1, "it still waits");
-        gate.answer(&again.request_id, true, true, "test").unwrap();
-        gate.pair_approved("laptop").unwrap();
+        gate.answer(&again.request_id, true, true, &by).unwrap();
+        gate.pair_approved("laptop", &by, &again.request_id)
+            .unwrap();
         let reloaded = Gate::load(&gate.path, false).unwrap();
         assert!(
             reloaded.state().revoked.is_empty(),
@@ -1088,10 +1720,7 @@ mod tests {
     fn an_undelivered_new_device_is_unpaired() {
         let gate = gate("undelivered-new");
         let a = gate.pair(None, None, None).unwrap();
-        let request = gate.request("b", None, None).unwrap();
-        gate.answer(&request.request_id, true, false, "test")
-            .unwrap();
-        let b = gate.pair_approved("b").unwrap();
+        let b = approved(&gate, &a.credential, "b");
         gate.undo_undelivered(&b.device, &a.sha256, None);
         assert_eq!(
             gate.devices().len(),

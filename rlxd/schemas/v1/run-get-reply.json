@@ -96,6 +96,22 @@
     "calls"
   ],
   "$defs": {
+    "CallCandidate": {
+      "description": "A pending candidate in a run's ledger: a call rlxd denied `app_absent` while no app\ngate client was connected (#26).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Its id: `cand_` and 26 lowercase hex digits.",
+          "type": "string"
+        },
+        "input": {
+          "description": "The call's input as the model drafted it: the user's own content. In `run.get`'s\nreply to an app-role connection alone; never to any other role, and never in\n`run.json`, an event or rlxd's log."
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
     "CallState": {
       "description": "A gated call's ledger state (5.1).",
       "oneOf": [
@@ -378,6 +394,25 @@
           "if": {
             "properties": {
               "topic": {
+                "const": "gate"
+              }
+            },
+            "required": [
+              "topic"
+            ]
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "pattern": "^gate\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "topic": {
                 "const": "install"
               }
             },
@@ -551,6 +586,10 @@
         "call_id": {
           "description": "Claude Code's `tool_use_id`.",
           "type": "string"
+        },
+        "candidate": {
+          "description": "The pending candidate a call denied `app_absent` became (#26): what it would have\ndone, for the user to approve later.",
+          "$ref": "#/$defs/CallCandidate"
         },
         "decision": {
           "description": "`allow`, `deny` or `draft`.",

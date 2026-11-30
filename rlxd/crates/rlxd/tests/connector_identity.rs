@@ -230,7 +230,7 @@ fn with_an_app_each_account_gains_its_identity_from_one_read_call_on_its_own_hom
     let (home, managed) = identity_home(
         &fixture("Tidewater Works", "Zoltan", true),
         &fixture("Kestrel Works", "Quinn", true),
-        &[],
+        &[common::runs::CANARY],
     );
     let _app = App::open(&home);
     let (data, asked) = refresh_deciding(&home, "allow");
@@ -310,6 +310,8 @@ fn with_an_app_each_account_gains_its_identity_from_one_read_call_on_its_own_hom
         fixture_row(&again, 1)["identity"],
         fixture_row(&data, 1)["identity"]
     );
+    // #48: #4118's canary in rlxd's environment reached none of its starts.
+    assert!(common::runs::assert_canary_reached_no_start(&home) > 0);
 }
 
 #[test]

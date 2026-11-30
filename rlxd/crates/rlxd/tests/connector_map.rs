@@ -98,12 +98,14 @@ fn map_home_in(
     let listed = root.root().join("accounts.json");
     std::fs::write(&listed, accounts.listed(true).to_string()).unwrap();
     let listed = listed.to_str().unwrap().to_owned();
-    // rlxd itself, and so its runs, on the plain account: no CLAUDE_CONFIG_DIR (its HOME
-    // is the test's own).
+    // rlxd's runs on the plain account: rlxd's own CLAUDE_CONFIG_DIR, a folder that is
+    // no account's, reaches none of them (#48).
+    let own = root.root().join("rlxd-own-config");
+    let own = own.to_str().unwrap().to_owned();
     let mut all = vec![
         ("RLXD_TEST_ACCOUNTS", listed.as_str()),
         ("RLXD_TEST_CONNECTOR_MAP_MS", "off"),
-        ("CLAUDE_CONFIG_DIR", ""),
+        ("CLAUDE_CONFIG_DIR", own.as_str()),
     ];
     if no_turn {
         all.push(("RLXD_TEST_CONNECTORS_NO_TURN", "1"));
@@ -180,7 +182,7 @@ fn starts(home: &TestHome) -> Vec<Value> {
 
 #[test]
 fn a_refresh_lists_every_accounts_connectors_with_no_turn() {
-    let (home, accounts) = map_home(true, &[]);
+    let (home, accounts) = map_home(true, &[common::runs::CANARY]);
     let capabilities = home.status()["capabilities"].clone();
     assert!(
         capabilities
@@ -245,6 +247,8 @@ fn a_refresh_lists_every_accounts_connectors_with_no_turn() {
             assert!(["initialize", "mcp_status"].contains(&subtype), "{start:#}");
         }
     }
+    // #48: #4118's canary in rlxd's environment reached none of its starts.
+    assert!(common::runs::assert_canary_reached_no_start(&home) > 0);
 }
 
 #[test]
@@ -467,7 +471,13 @@ fn the_background_reads_an_account_read_too_long_ago() {
 
 #[test]
 fn without_the_route_nothing_is_read_unasked_and_a_turn_reads_one_account() {
-    let (home, accounts) = map_home(false, &[("RLXD_TEST_CONNECTOR_MAP_MS", "200,1000")]);
+    let (home, accounts) = map_home(
+        false,
+        &[
+            ("RLXD_TEST_CONNECTOR_MAP_MS", "200,1000"),
+            common::runs::CANARY,
+        ],
+    );
     let refused = home.rlxd(&["call", "connectors.list", r#"{"refresh":true}"#]);
     assert_eq!(refused.error_code(), "no_route", "{refused:?}");
     std::thread::sleep(Duration::from_millis(1000));
@@ -493,6 +503,8 @@ fn without_the_route_nothing_is_read_unasked_and_a_turn_reads_one_account() {
     assert_eq!(data["model_turns"], 1, "{data:#}");
     assert_eq!(row(&data, 1)["from"], "init", "{data:#}");
     assert_eq!(saved(&home)["1"]["login"], MARK_1);
+    // #48: #4118's canary in rlxd's environment reached none of its starts.
+    assert!(common::runs::assert_canary_reached_no_start(&home) > 0);
 }
 
 #[test]
@@ -684,27 +696,24 @@ fn a_read_folder_holding_settings_rlxd_did_not_write_is_not_read() {
 
 #[test]
 fn under_a_managed_slots_home_runs_file_there_with_the_route_off() {
-    // rlxd itself runs on slot 2's two variables, and reads nothing with no turn.
+    // rlxd's runs on slot 2's home, as the app's env.set puts them (rlxd's own
+    // CLAUDE_CONFIG_DIR reaches no run: #48), and nothing read with no turn.
     let root = TestHome::new();
     let accounts = Accounts::of(root.root());
     std::fs::create_dir_all(&accounts.managed).unwrap();
     std::fs::create_dir_all(&accounts.managed_tmp).unwrap();
     let listed = root.root().join("accounts.json");
     std::fs::write(&listed, accounts.listed(true).to_string()).unwrap();
-    let (listed, dir, tmp) = (
+    let (listed, dir) = (
         listed.to_str().unwrap().to_owned(),
         accounts.managed.to_str().unwrap().to_owned(),
-        accounts.managed_tmp.to_str().unwrap().to_owned(),
     );
     let home = home_with_scenario_file_in(
         root,
         "init-connectors",
-        &[
-            ("RLXD_TEST_ACCOUNTS", listed.as_str()),
-            ("CLAUDE_CONFIG_DIR", dir.as_str()),
-            ("CLAUDE_CODE_TMPDIR", tmp.as_str()),
-        ],
+        &[("RLXD_TEST_ACCOUNTS", listed.as_str())],
     );
+    app_sets(&home, &json!({ "CLAUDE_CONFIG_DIR": dir }));
     let id = run_id();
     start(
         &home,
@@ -740,12 +749,13 @@ fn under_a_home_that_is_no_account_a_runs_init_is_filed_nowhere() {
     let listed = root.root().join("accounts.json");
     std::fs::write(&listed, accounts.listed(true).to_string()).unwrap();
     let listed = listed.to_str().unwrap().to_owned();
-    // home_in's own CLAUDE_CONFIG_DIR, a folder that is neither slot.
     let home = home_with_scenario_file_in(
         root,
         "init-connectors",
         &[("RLXD_TEST_ACCOUNTS", listed.as_str())],
     );
+    // The app's CLAUDE_CONFIG_DIR, a folder that is neither slot.
+    app_sets(&home, &json!({ "CLAUDE_CONFIG_DIR": nowhere(&home) }));
     let since = seq(&home);
     let id = run_id();
     start(
@@ -833,7 +843,6 @@ fn once_the_brain_has_listed_slot_1_alone_an_unknown_homes_init_never_flips_it()
     let listed = root.root().join("accounts.json");
     std::fs::write(&listed, json!([{"slot": 1, "login": MARK_1}]).to_string()).unwrap();
     let listed = listed.to_str().unwrap().to_owned();
-    // rlxd under home_in's CLAUDE_CONFIG_DIR: a home that is no account's.
     let mut home = home_with_scenario_file_in(
         root,
         "mcp-accounts",
@@ -843,6 +852,9 @@ fn once_the_brain_has_listed_slot_1_alone_an_unknown_homes_init_never_flips_it()
             ("RLXD_TEST_CONNECTORS_NO_TURN", "1"),
         ],
     );
+    // rlxd's runs under the app's CLAUDE_CONFIG_DIR: a home that is no account's (kept in
+    // env.json across the restart below).
+    app_sets(&home, &json!({ "CLAUDE_CONFIG_DIR": nowhere(&home) }));
     let read = list(&home, &json!({"refresh": true}));
     assert_eq!(
         row(&read, 1)["connectors"][0]["status"],
@@ -1045,6 +1057,13 @@ fn widget() -> Value {
 }
 
 /// `env.set` from the app, which must succeed.
+/// A Claude Code config folder in `home` that is no account's.
+fn nowhere(home: &TestHome) -> String {
+    let dir = home.root().join("no-accounts-home");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir.to_str().unwrap().to_owned()
+}
+
 fn app_sets(home: &TestHome, change: &Value) {
     let run = home.rlxd(&["call", "--as-app", "env.set", &change.to_string()]);
     assert_eq!(run.code(), Some(0), "{run:?}");

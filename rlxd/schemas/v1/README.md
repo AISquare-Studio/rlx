@@ -53,6 +53,9 @@ bound both validators agree on.
 | `setting.json` | One setting, `settings.get`'s and `settings.set`'s reply: `{key, version, value?, updated_at?, by_device?}`. Version 0, with nothing else, is a key never set |
 | `settings-list-reply.json` | `settings.list`'s reply: `{settings: [setting]}`, in key order |
 | `settings-changed.json` | `settings.changed`'s and `settings.deleted`'s data, on the `settings` topic: `{key, version, by_device?}` |
+| `gate-event.json` | One event of the `gate` topic (5.1, the hub's ruling of 2026-11-29), which only an app-role connection holding the gate reads: `event.json`, plus `gate.pair_requested {request_id, device, route, peer{pid?, image?}, revoked, requested_at, expires_at}`, `gate.pair_answered {request_id, device, approved, approved_by}`, `gate.pair_withdrawn` and `gate.pair_expired {request_id, device}`, `gate.paired {device, route, approved_by, re_paired, request_id?}`, `gate.unpaired {devices, all, approved_by, dropped}` and `gate.pair_undone {device, re_paired}`. `approved_by` is a paired device's name, or `cli-tofu`, `cli-reset` or `cli` |
+| `gate-audit.json` | `gate.audit`'s params: `{limit?}`, 1 to 1000, 100 when absent |
+| `gate-audit-reply.json` | `gate.audit`'s reply: `{records: [{time, type, data}], unreadable}`, the latest records of `<home>/rlxd/gate-audit.jsonl`, oldest first. Each is a `gate.paired`, `gate.pair_answered`, `gate.unpaired` or `gate.pair_undone`, with that type's data |
 | `settings-delete.json` | `settings.delete`'s params: `{key, expected_version?}`. The reply is the setting at version 0 |
 | `pty-spawn.json` | `pty.spawn`'s params (1.4): `{argv, cols, rows, cwd?, env?, label?}`. `env` sets a variable, or removes it with `null`. Sizes are 1 to 1000 cells |
 | `pty-ref.json` | One PTY, `{pty_id}`: the reply of `pty.spawn`, `pty.write`, `pty.resize` and `pty.kill`. A `pty_id` is 128 random bits, as 32 lowercase hex digits |
@@ -85,7 +88,7 @@ bound both validators agree on.
 | `job-event.json` | One event of the `job` topic: `event.json`, plus `job.put`, `job.deleted`, `job.paused` and `job.resumed` `{job_id}`, `job.fired {job_id, run_id, scheduled_for, fired_at, cause, loud}` and `job.skipped {job_id, scheduled_for, reason, code?, connector?, account?, resets_at?}`, `code` for `reason: "start_failed"`, the other three for `reason: "connector_account_limited"` (task #15) |
 | `space.json` | `space.ensure`'s and `space.erase`'s params: `{name}`, 1 to 64 lower-case letters, digits, `-`, `_` and `.`, starting with a letter or digit, no `..`, no `.` at the end, not a Windows device name |
 | `space-ensure-reply.json` | `space.ensure`'s reply: `{name, path}`, the space's folder, absolute and resolved |
-| `space-erase-reply.json` | `space.erase`'s reply: `{removed: [path], links?: [path]}`, `links` being links inside the space removed as links. Every link is listed, under the space's resolved path. Refused whole: `runs_live` (`detail.run_ids`), `erase_in_progress`, `link_refused` (`detail.paths`), and `erase_incomplete` (`detail {removed, failed}`) when some paths stayed |
+| `space-erase-reply.json` | `space.erase`'s reply: `{removed: [path], links?: [path], extra: {complete, skipped_unverified?: [{run_id, claude_versions}], storage_backend_unverified?: [key]}}`, `links` being links inside the space removed as links. Every link is listed, under the space's resolved path. `extra.complete` is `false` exactly when a list is set (the schema and the type both hold it): some data may remain in Claude Code's own storage (task #50, the hub's ruling (b)), so a client never shows a bare "Erased". Refused whole: `runs_live` (`detail.run_ids`), `erase_in_progress`, `link_refused` (`detail.paths`), and `erase_incomplete` (`detail {removed, failed}`) when some paths stayed |
 | `connectors.json` | `connectors.list`'s reply (5.3, 7.7): `{connectors: [{id, source, status, tools: [{name, read_only_hint}], checked_at?, identity}], as_of, from, model_turns, accounts: [{account, label, connectors, as_of, from, error}]}`. `accounts` is each Claude Code account rlx knows, by its slot (1 is the plain account), or `account`'s alone; the top-level `connectors`, `as_of` and `from` are the plain account's. `source` is the kind, `claude.ai` or `mcp` (local); `status` is `connected`, `needs-auth`, `pending` or `failed`; `read_only_hint` is always there, `true`, `false` or `null`; `checked_at` is when the status was last read; `identity` is `null` until rlxd has read one (`{workspace?, user?, email?}`: on an explicit refresh, with `connectors.call` and an app connected, by one read call the app decides); `as_of` is `null` before any read; `from` is `init` (a run's or a one-turn probe's) or `listing` (with `connectors.no_turn`); an account's `error` is why its latest refresh failed (`settle_timeout`, `no_route`, `account_unknown`, `untrusted_settings`, `probe_failed`, `claude_not_found`), its connectors then the ones read before; `model_turns` is 0, or 1 for a one-turn refresh |
 | `connectors-call.json` | `connectors.call`'s params (5.3): `{run_id, connector, tool, input}`. `run_id` is a new lower-case UUID; `connector` is a connector's id (1 to 256 bytes, no control character); `tool` is an MCP tool's name (`mcp__…`, at most 512 bytes) of that connector; `input` is an object. Without the capability `connectors.call` it is `no_route`; refused for `remote` (`role_not_allowed`) |
 | `connectors-call-reply.json` | `connectors.call`'s reply: `{run_id, decision, content?, is_error?, model_turns}`. `decision` is `allow`; `content` is the tool's result content as Claude Code gave it, up to 1 MiB (a longer one is cut, as `run.tool_result`'s is); `model_turns` is always 0. A deny is the error `denied` (`detail: {run_id, call_id, by, reason}`); a Claude Code without `mcp_call_check_permissions_v1` is `no_route`; any other end of the call's run is `call_failed` (`detail: {run_id, reason}`, its `run.failed` reason); settings rlxd did not write in the call's working folder are `untrusted_settings` (`detail: {run_id, path}`), with no call made |
@@ -267,15 +270,19 @@ every connection's `pty.list`.
   has it after a flood of output.
 - **Who may do what.**
 
-  | Role | `pty.list`, `pty.screen`, `pty.subscribe {read_only: true}` | `pty.write` | `pty.spawn`, `pty.resize`, `pty.kill`, `pty.subscribe {read_only: false}` |
-  |---|---|---|---|
-  | `cli`, `tui` | yes | yes | yes |
-  | `remote` | yes | yes | no |
-  | `app` | yes | no | no |
+  | Role | `pty.list` | `pty.screen`, `pty.subscribe {read_only: true}` | `pty.write` | `pty.spawn`, `pty.resize`, `pty.kill`, `pty.subscribe {read_only: false}` |
+  |---|---|---|---|---|
+  | `cli`, `tui` | yes | yes | yes | yes |
+  | `app` | yes | yes | no | no |
+  | `remote` | yes | no | no | no |
 
-  Any other call gets `role_not_allowed`, with `detail.role` and `detail.method`. A
-  connection subscribed to a PTY read-only gets `read_only` for its `pty.write` to it.
-  `pty.spawn` never waits on the app gate, and a PTY keeps working with the app quit.
+  `remote` reads and writes no PTY in 0.10.3 (hub #4574, #4436), and no PTY's
+  `pty.output` or `pty.exited` reaches its event streams; `pty.list` leaves a connector
+  sign-in's PTY out for it. The fleet agents' panes come to `remote` with 1.8, through a
+  dedicated, gated verb. Any other call gets `role_not_allowed`, with `detail.role` and
+  `detail.method`. A connection subscribed to a PTY read-only gets `read_only` for its
+  `pty.write` to it. `pty.spawn` never waits on the app gate, and a PTY keeps working
+  with the app quit.
 - **Limits.** A home holds at most 64 PTYs, the exited ones included, else
   `too_many_ptys`. Each keeps at most 50,000 lines of history. A `pty.write` carries at
   most 128 KiB: an eighth of a frame, so even one of control characters, six bytes of

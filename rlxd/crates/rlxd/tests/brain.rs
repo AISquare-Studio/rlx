@@ -11,6 +11,7 @@ mod common;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::runs::CANARY;
 use common::{TestHome, alive, assert_valid, eventually, fake_brain, kill_hard, real_rlx};
 use rlxd_client::Home;
 use rlxd_proto::daemon_kinds;
@@ -378,20 +379,27 @@ fn set_env(home: &TestHome, change: &str) {
 /// `env.set` that changes it starts the brain again with the new values once it is idle:
 /// a request it runs ends first, answered by the brain it started on. One that changes
 /// nothing leaves it running, and env.json's values reach the brain of the next rlxd.
+/// Nothing of rlxd's own environment reaches it but the allowlist (#48, hub #4436): not
+/// rlxd's own `CLAUDE_CONFIG_DIR`, nor #4118's canary.
 #[test]
 fn an_env_set_reaches_the_brain_once_no_request_runs() {
     let home = TestHome::new();
-    let own = home.root().join("claude-config").display().to_string();
+    let own = home.root().join("rlxd-own-config").display().to_string();
     let home = std::sync::Arc::new(
         home.with_env("CLAUDE_CONFIG_DIR", &own)
+            .with_env(CANARY.0, CANARY.1)
             .with_rlx(fake_brain("print-env")),
     );
     home.start_dev();
     let first = ping(&home);
     assert_eq!(
-        first["CLAUDE_CONFIG_DIR"],
-        own.as_str(),
-        "rlxd's own, as the app set none: {first}"
+        first["CLAUDE_CONFIG_DIR"], "",
+        "never rlxd's own, and the app set none: {first}"
+    );
+    assert_eq!(first["token"], "", "the canary reached the brain: {first}");
+    assert!(
+        !home.log().contains(CANARY.1),
+        "the canary's value in rlxd's log"
     );
 
     // The app's environment changes while the brain runs a request.
@@ -412,8 +420,7 @@ fn an_env_set_reaches_the_brain_once_no_request_runs() {
     let ran = running.join().unwrap();
     assert_eq!(ran["pid"], first["pid"], "{ran}");
     assert_eq!(
-        ran["CLAUDE_CONFIG_DIR"],
-        own.as_str(),
+        ran["CLAUDE_CONFIG_DIR"], "",
         "the values it started with: {ran}"
     );
 

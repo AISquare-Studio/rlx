@@ -650,7 +650,8 @@ impl Connectors {
     /// `bus`. A login starts the `claude` `env` resolved to, with its values, as do the
     /// connectors' reads, on each account's environment.
     pub fn new(home: Home, bus: Arc<Bus>, env: Arc<Env>) -> Arc<Self> {
-        let own_dir = std::env::var_os("CLAUDE_CONFIG_DIR")
+        // rlxd's own, as a child gets it (none, as the allowlist is ruled): `child_env`.
+        let own_dir = crate::child_env::kept("CLAUDE_CONFIG_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from);
         Self::with_own_dir(home, bus, env, own_dir.as_deref())

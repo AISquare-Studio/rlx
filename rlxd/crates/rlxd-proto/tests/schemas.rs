@@ -1082,16 +1082,31 @@ fn the_gate_credential_is_carried_here_and_checked_by_rlxd() {
         both_refuse::<HelloParams>("hello.json", with(&app, "gate_credential", bad));
     }
 
-    // Neither secret shows in a logged hello.
+    // Neither secret shows in a logged hello, nor a Claude Code secret's value in its env
+    // (hub #4647: the one table's redaction), whatever the name's case.
+    let env = BTreeMap::from([
+        ("ANTHROPIC_API_KEY".to_owned(), "sk-env-secret".to_owned()),
+        (
+            "claude_code_oauth_token".to_owned(),
+            "oat-env-secret".to_owned(),
+        ),
+        ("PATH".to_owned(), "/bin".to_owned()),
+    ]);
     let hello = HelloParams::new("tok-secret", "rlxapp", "0.1.0", Role::App)
         .unwrap()
         .with_gate_credential("gc-secret")
-        .unwrap();
+        .unwrap()
+        .with_env(env);
     let shown = format!("{hello:?}");
     assert!(
         !shown.contains("gc-secret") && !shown.contains("tok-secret"),
         "{shown}"
     );
+    assert!(
+        !shown.contains("sk-env-secret") && !shown.contains("oat-env-secret"),
+        "{shown}"
+    );
+    assert!(shown.contains("/bin"), "{shown}");
     assert!(
         shown.contains("<redacted>") && shown.contains("rlxapp"),
         "{shown}"
@@ -2275,11 +2290,17 @@ fn env_documents_and_the_env_type_agree() {
         json!({"PATH": "/bin", "CLAUDE_CONFIG_DIR": "cc-test",
                "CLAUDE_SECURESTORAGE_CONFIG_DIR": "/Users/u/.claude-store"}),
         json!({"PATH": "x".repeat(rlxd_proto::ENV_MAX_VALUE)}),
+        // Claude Code's selectors (hub #4527).
+        json!({"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_MODEL": "claude-test",
+               "AWS_REGION": "eu-west-1", "GOOGLE_APPLICATION_CREDENTIALS": "/x/c.json"}),
     ] {
         assert_eq!(agrees::<EnvValues>("env.json", &doc), doc);
     }
     for wrong in [
         json!({"HOME": "x"}),
+        // Claude Code's secrets are never in env.json (hub #4527).
+        json!({"ANTHROPIC_API_KEY": "sk-x"}),
+        json!({"AWS_SECRET_ACCESS_KEY": "x"}),
         json!({"PATH": 1}),
         json!({"PATH": null}),
         json!({"PATH": "a\u{0}b"}),
@@ -2291,16 +2312,59 @@ fn env_documents_and_the_env_type_agree() {
     assert_eq!(methods::ENV_SET, "env.set");
     assert_eq!(methods::ENV_GET, "env.get");
     assert_eq!(codes::BAD_ENV_KEY, "bad_env_key");
+    assert_eq!(codes::SECRET_NOT_STORED, "secret_not_stored");
     assert_eq!(codes::CLAUDE_NOT_FOUND, "claude_not_found");
     assert_eq!(codes::CLAUDE_NOT_RUNNABLE, "claude_not_runnable");
+    let selectors = [
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_MODEL",
+        "ANTHROPIC_DEFAULT_MODEL",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL",
+        "ANTHROPIC_SMALL_FAST_MODEL",
+        "ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION",
+        "ANTHROPIC_CUSTOM_MODEL_OPTION",
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+        "CLAUDE_CODE_AUTO_MODE_MODEL",
+        "AWS_REGION",
+        "AWS_PROFILE",
+        "CLOUD_ML_REGION",
+        "ANTHROPIC_VERTEX_PROJECT_ID",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    ];
+    assert_eq!(env_keys::SELECTORS, selectors);
+    let mut all = vec![
+        "PATH",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+    ];
+    all.extend(selectors);
+    assert_eq!(env_keys::ALL, all);
+    let secrets: Vec<(&str, bool)> = env_keys::SECRETS
+        .iter()
+        .map(|(name, kind)| (*name, *kind == env_keys::SecretKind::Login))
+        .collect();
     assert_eq!(
-        env_keys::ALL,
+        secrets,
         [
-            "PATH",
-            "CLAUDE_CONFIG_DIR",
-            "CLAUDE_SECURESTORAGE_CONFIG_DIR"
+            ("ANTHROPIC_API_KEY", false),
+            ("ANTHROPIC_AUTH_TOKEN", false),
+            ("AWS_ACCESS_KEY_ID", false),
+            ("AWS_SECRET_ACCESS_KEY", false),
+            ("AWS_SESSION_TOKEN", false),
+            ("AWS_BEARER_TOKEN_BEDROCK", false),
+            ("ANTHROPIC_FOUNDRY_API_KEY", false),
+            ("ANTHROPIC_FOUNDRY_AUTH_TOKEN", false),
+            ("ANTHROPIC_AWS_API_KEY", false),
+            ("CLAUDE_CODE_OAUTH_TOKEN", true),
+            ("CLAUDE_CODE_OAUTH_REFRESH_TOKEN", true),
         ]
     );
+    assert_eq!(codes::SUBSCRIPTION_LOGIN, "subscription_login");
 }
 
 // --- the brain protocol (1.6) -----------------------------------------------------------------
@@ -3033,4 +3097,140 @@ fn status_declares_every_field_of_7_4_with_its_type() {
             "{always} is not required: {required:?}"
         );
     }
+}
+
+// --- the gate topic and audit (5.1, the hub's ruling of 2026-11-29) --------------------------
+
+/// A `gate` topic event of `type` with `data`.
+fn gate_event(r#type: &str, data: Value) -> Value {
+    json!({"schema_version": 1, "seq": 7, "time": TIME, "topic": topics::GATE,
+           "type": r#type, "data": data})
+}
+
+/// A `type` event with `data` validates as an event and as a gate event, and `data`
+/// parses as `T`, which prints data that does too and parses back to the same `T`.
+fn gate_agrees<T>(r#type: &str, data: &Value)
+where
+    T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let event = gate_event(r#type, data.clone());
+    agrees::<Event>("event.json", &event);
+    assert_valid("gate-event.json", &event);
+    let parsed: T = serde_json::from_value(data.clone())
+        .unwrap_or_else(|e| panic!("{data} does not parse as {type}'s data: {e}"));
+    let printed = serde_json::to_value(&parsed).unwrap();
+    assert_valid("gate-event.json", &gate_event(r#type, printed.clone()));
+    assert_eq!(serde_json::from_value::<T>(printed).unwrap(), parsed);
+}
+
+/// Both gate-event.json and `T` refuse `data` as a `type` event's.
+fn gate_both_refuse<T: DeserializeOwned + std::fmt::Debug>(r#type: &str, data: Value) {
+    let event = gate_event(r#type, data.clone());
+    assert!(
+        !validator("gate-event.json").is_valid(&event),
+        "gate-event.json accepts {event}"
+    );
+    if let Ok(parsed) = serde_json::from_value::<T>(data) {
+        panic!("{type}'s data parses: {parsed:?}");
+    }
+}
+
+#[test]
+fn the_gate_topics_events_and_audit_agree_with_their_types() {
+    use rlxd_proto::{
+        GateAuditData, GateAuditParams, GatePairAnswered, GatePairEnded, GatePairRequested,
+        GatePairUndone, GatePaired, GateUnpaired, gate_approvers, gate_types,
+    };
+    assert!(topics::ALL.contains(&topics::GATE));
+    assert_eq!(methods::GATE_AUDIT, "gate.audit");
+    assert_eq!(gate_approvers::ALL, ["cli-tofu", "cli-reset", "cli"]);
+    let id = "0123456789abcdef";
+    let requested = json!({"request_id": id, "device": "phone", "route": "local",
+        "peer": {"pid": 42, "image": "/x/rlx"}, "revoked": false,
+        "requested_at": TIME, "expires_at": TIME});
+    let answered =
+        json!({"request_id": id, "device": "phone", "approved": true, "approved_by": "laptop"});
+    let ended = json!({"request_id": id, "device": "phone"});
+    let paired = json!({"device": "phone", "route": "local", "approved_by": "cli-tofu",
+        "re_paired": false, "request_id": id});
+    let unpaired =
+        json!({"devices": ["phone"], "all": true, "approved_by": "cli-reset", "dropped": 2});
+    let undone = json!({"device": "phone", "re_paired": true});
+
+    gate_agrees::<GatePairRequested>(gate_types::PAIR_REQUESTED, &requested);
+    gate_agrees::<GatePairRequested>(
+        gate_types::PAIR_REQUESTED,
+        &with(&requested, "peer", json!({})),
+    );
+    gate_agrees::<GatePairAnswered>(gate_types::PAIR_ANSWERED, &answered);
+    gate_agrees::<GatePairEnded>(gate_types::PAIR_WITHDRAWN, &ended);
+    gate_agrees::<GatePairEnded>(gate_types::PAIR_EXPIRED, &ended);
+    gate_agrees::<GatePaired>(gate_types::PAIRED, &paired);
+    gate_agrees::<GatePaired>(gate_types::PAIRED, &without(&paired, "request_id"));
+    // The process that asked, kept with a pairing and an answer (#4975).
+    let peer = json!({"pid": 42, "image": "/x/rlx"});
+    gate_agrees::<GatePaired>(gate_types::PAIRED, &with(&paired, "peer", peer.clone()));
+    gate_agrees::<GatePairAnswered>(gate_types::PAIR_ANSWERED, &with(&answered, "peer", peer));
+    gate_both_refuse::<GatePaired>(gate_types::PAIRED, with(&paired, "peer", json!({"pid": 0})));
+    gate_both_refuse::<GatePairAnswered>(
+        gate_types::PAIR_ANSWERED,
+        with(&answered, "peer", Value::Null),
+    );
+    gate_agrees::<GateUnpaired>(gate_types::UNPAIRED, &unpaired);
+    gate_agrees::<GatePairUndone>(gate_types::PAIR_UNDONE, &undone);
+
+    gate_both_refuse::<GatePairRequested>(
+        gate_types::PAIR_REQUESTED,
+        with(&requested, "request_id", json!("short")),
+    );
+    gate_both_refuse::<GatePairRequested>(
+        gate_types::PAIR_REQUESTED,
+        with(&requested, "peer", json!({"pid": 0})),
+    );
+    gate_both_refuse::<GatePairAnswered>(
+        gate_types::PAIR_ANSWERED,
+        without(&answered, "approved_by"),
+    );
+    gate_both_refuse::<GatePairEnded>(gate_types::PAIR_EXPIRED, without(&ended, "device"));
+    gate_both_refuse::<GatePaired>(gate_types::PAIRED, with(&paired, "route", json!("wifi")));
+    gate_both_refuse::<GatePaired>(gate_types::PAIRED, with(&paired, "request_id", Value::Null));
+    gate_both_refuse::<GatePaired>(
+        gate_types::PAIRED,
+        with(&paired, "device", json!("x".repeat(65))),
+    );
+    gate_both_refuse::<GateUnpaired>(
+        gate_types::UNPAIRED,
+        with(&unpaired, "devices", json!([""])),
+    );
+    gate_both_refuse::<GatePairUndone>(gate_types::PAIR_UNDONE, without(&undone, "re_paired"));
+    // The gate topic's types start with it, as every topic's must.
+    both_refuse::<Event>("event.json", gate_event("daemon.started", json!({})));
+
+    // The audit: records of the audited types, each with that type's data.
+    let record = json!({"time": TIME, "type": gate_types::PAIRED, "data": paired});
+    agrees::<GateAuditData>(
+        "gate-audit-reply.json",
+        &json!({"records": [record], "unreadable": 0}),
+    );
+    agrees::<GateAuditData>(
+        "gate-audit-reply.json",
+        &json!({"records": [], "unreadable": 3}),
+    );
+    for record in [
+        json!({"time": TIME, "type": gate_types::PAIR_REQUESTED, "data": requested}),
+        json!({"time": TIME, "type": gate_types::PAIRED, "data": answered}),
+        json!({"time": "yesterday", "type": gate_types::PAIRED, "data": paired}),
+        json!({"type": gate_types::PAIRED, "data": paired}),
+    ] {
+        both_refuse::<GateAuditData>(
+            "gate-audit-reply.json",
+            json!({"records": [record], "unreadable": 0}),
+        );
+    }
+    agrees::<GateAuditParams>("gate-audit.json", &json!({}));
+    agrees::<GateAuditParams>("gate-audit.json", &json!({"limit": 1000}));
+    for limit in [0, 1001] {
+        both_refuse::<GateAuditParams>("gate-audit.json", json!({"limit": limit}));
+    }
+    both_refuse::<GateAuditParams>("gate-audit.json", json!({"limit": null}));
 }

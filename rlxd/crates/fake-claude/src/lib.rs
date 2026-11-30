@@ -35,7 +35,7 @@
 //!
 //! # The fixture log
 //!
-//! Each start adds an entry to `$AISQUARE_HOME/fake-claude.log.json`, in the handoff's
+//! Each start adds an entry to `$RLX_HOME/fake-claude.log.json`, in the handoff's
 //! shape, and keeps it current as it goes:
 //!
 //! ```json
@@ -46,10 +46,13 @@
 //! ```
 //!
 //! - `argv` is the whole command line, the program as rlxd named it first.
-//! - `env` holds `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`
-//!   and `PATH`, those that are set.
+//! - `env` holds `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR`,
+//!   `PATH`, and two of Claude Code's selectors, `ANTHROPIC_MODEL` and
+//!   `CLAUDE_CODE_USE_BEDROCK`, those that are set.
+//! - `env_names` is the name of every variable the start has, sorted, and never a value:
+//!   what reaches rlxd's children (hub #4436).
 //! - Times are milliseconds since the first start in this home, one clock across every
-//!   start: its origin is kept in `$AISQUARE_HOME/fake-claude.clock`.
+//!   start: its origin is kept in `$RLX_HOME/fake-claude.clock`.
 //! - `stdin_eof_at` is when stdin closed while the scenario still ran: an early close. A
 //!   close after the scenario wrote its `result`, which is how a run ends, is not one.
 //! - `delivered` is whether the scenario got to write its `result`; a start that was
@@ -86,8 +89,19 @@ pub use log::Log;
 /// binary's name.
 pub const SCENARIO_FILE_ENV: &str = "FAKE_CLAUDE_SCENARIO_FILE";
 
-/// The Claude Code version every scenario claims.
+/// The Claude Code version every scenario claims, unless its name says another.
 pub const VERSION: &str = "2.1.314";
+
+/// The version this run claims: [`VERSION`], or the one its binary's name gives after an
+/// `@`, its dots written `_` (`persist@2_1_332` claims 2.1.332, and has no extension a
+/// program lookup would read), so a test can pick a version with no environment
+/// variable, which rlxd may not pass on to a run.
+static CLAIMED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The Claude Code version this run claims, in `system/init` and `--version`.
+pub fn claimed_version() -> &'static str {
+    CLAIMED.get().map_or(VERSION, String::as_str)
+}
 
 /// The model every scenario claims.
 pub const MODEL: &str = "claude-sonnet-4-5-20250929";
@@ -151,10 +165,17 @@ pub fn main() -> ExitCode {
 /// without its extension, or `--scenario=<name>` for the plain binary.
 fn scenario_of(argv: &[String]) -> (String, Vec<String>) {
     let program = argv.first().map(PathBuf::from).unwrap_or_default();
-    let stem = program
+    let mut stem = program
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // `<scenario>@<version>`, the version's dots written `_`: the scenario, claiming it.
+    if let Some((scenario, claimed)) = stem.clone().split_once('@')
+        && !claimed.is_empty()
+    {
+        let _ = CLAIMED.set(claimed.replace('_', "."));
+        stem = scenario.to_owned();
+    }
     let args = argv.get(1..).unwrap_or_default().to_vec();
     if let Some(name) = std::env::var_os(SCENARIO_FILE_ENV)
         .and_then(|path| std::fs::read_to_string(path).ok())
@@ -263,7 +284,7 @@ impl Fake {
         &self.session_id
     }
 
-    /// The fixture log, when `AISQUARE_HOME` names a home.
+    /// The fixture log, when `RLX_HOME` (else `AISQUARE_HOME`) names a home.
     pub fn log(&self) -> Option<&Log> {
         self.log.as_ref()
     }
@@ -370,7 +391,7 @@ impl Fake {
             "type": "system", "subtype": "init", "cwd": self.cwd,
             "session_id": self.session_id, "tools": tools, "mcp_servers": mcp_servers,
             "model": MODEL, "permissionMode": self.value("--permission-mode").unwrap_or("default"),
-            "slash_commands": [], "apiKeySource": "none", "claude_code_version": VERSION,
+            "slash_commands": [], "apiKeySource": "none", "claude_code_version": claimed_version(),
             "output_style": "default", "agents": [], "skills": [], "plugins": [],
             "uuid": uuid(), "fake_strict_mcp_config": strict,
         });
@@ -672,6 +693,16 @@ fn printable(argv: &[String]) -> Vec<Value> {
     argv.iter().map(|arg| Value::String(arg.clone())).collect()
 }
 
+/// The name of every variable this start has, sorted: never a value. A check of what
+/// reaches rlxd's children (hub #4436) reads it.
+fn env_names() -> Vec<Value> {
+    let mut names: Vec<String> = std::env::vars_os()
+        .map(|(name, _)| name.to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names.into_iter().map(Value::String).collect()
+}
+
 /// The variables the log records, those that are set.
 fn recorded_env() -> serde_json::Map<String, Value> {
     [
@@ -679,6 +710,8 @@ fn recorded_env() -> serde_json::Map<String, Value> {
         "CLAUDE_CODE_TMPDIR",
         "CLAUDE_SECURESTORAGE_CONFIG_DIR",
         "PATH",
+        "ANTHROPIC_MODEL",
+        "CLAUDE_CODE_USE_BEDROCK",
     ]
     .into_iter()
     .filter_map(|name| {

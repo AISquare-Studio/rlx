@@ -415,9 +415,21 @@ pub mod codes {
     /// every run's gate hook runs by (never a name looked up on `PATH`). The message says
     /// why.
     pub const HOOK_NOT_FOUND: &str = "hook_not_found";
-    /// `env.set` or `hello`'s `env` named a key that is not `PATH`, `CLAUDE_CONFIG_DIR` or
-    /// `CLAUDE_SECURESTORAGE_CONFIG_DIR` (4.3). Nothing changed.
+    /// `env.set` or `hello`'s `env` named a key that is not `PATH`, `CLAUDE_CONFIG_DIR`,
+    /// `CLAUDE_SECURESTORAGE_CONFIG_DIR` or one of Claude Code's selectors (4.3, hub #4527).
+    /// Nothing changed.
     pub const BAD_ENV_KEY: &str = "bad_env_key";
+    /// `env.set` or `hello`'s `env` named one of Claude Code's provider secrets (the one
+    /// table, `env::keys::SECRETS`: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, the AWS,
+    /// Bedrock, Microsoft Foundry and Claude Platform on AWS keys), which rlxd keeps nowhere
+    /// until its credential store (#52). Nothing changed, and the value is in no file, log
+    /// or event.
+    pub const SECRET_NOT_STORED: &str = "secret_not_stored";
+    /// `env.set` or `hello`'s `env` named a claude.ai subscription login's token
+    /// (`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`): never set there, as it
+    /// would override every run's own account (hub #4647). `rlx accounts add` signs an
+    /// account in. Nothing changed, and the value is in no file, log or event.
+    pub const SUBSCRIPTION_LOGIN: &str = "subscription_login";
     /// `connectors.list {refresh: true}`: rlxd has no route to Claude Code's connectors
     /// that makes no model turn yet. `allow_turn: true` lets it take one. And
     /// `connectors.call`: no route to one call with no model turn (no capability
