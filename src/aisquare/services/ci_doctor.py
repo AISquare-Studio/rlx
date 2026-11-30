@@ -56,18 +56,30 @@ def checks() -> list[DoctorCheck]:
             )
         ]
     base = ci_client.endpoint()
-    if not base and ci_client.carries_userinfo(raw):
+    if not base and ci_client.url_problem(raw) == ci_client.CREDENTIALS:
         # Never shown, never sent: not the URL, nor any part of it (#82, reviewer #5246).
         ci_descriptor.scrub_refusals()
         return [
             _warn(
                 name,
                 "enabled, but the test bed's URL can't be used: it holds a user name or "
-                "password, or can't be read — every prompt records not_configured",
+                "password — every prompt records not_configured",
                 "Give the URL alone and the token on its own: export AISQUARE_CI_URL=https://… "
                 "and export AISQUARE_CI_KEY=…",
                 ui_fix="Give the test bed's URL without a user name or password, and its token "
                 "as AISQUARE_CI_KEY",
+            )
+        ]
+    if not base and ci_client.url_problem(raw) == ci_client.UNREADABLE:
+        # Worded by its cause (round 4): nothing here was found to be a password.
+        ci_descriptor.scrub_refusals()
+        return [
+            _warn(
+                name,
+                "enabled, but the test bed's URL can't be read as http(s)://host[:port]/… — "
+                "every prompt records not_configured",
+                "Give it as http(s)://host[:port]/…: export AISQUARE_CI_URL=https://…",
+                ui_fix="Give the test bed's URL as http(s)://host[:port]/…",
             )
         ]
     if not base:

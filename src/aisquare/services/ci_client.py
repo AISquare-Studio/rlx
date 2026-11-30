@@ -134,11 +134,15 @@ def endpoint() -> str:
     return "" if url_problem(url) else url
 
 
-URL_REFUSED = (
-    "the test bed's URL can't be used: it holds a user name or password, or can't be read "
-    f"(its token is {KEY_ENV_VAR})"
+CREDENTIALS_REFUSED = (
+    f"the test bed's URL can't be used: it holds a user name or password (its token is "
+    f"{KEY_ENV_VAR})"
 )
-"""Why a URL :func:`url_problem` refuses is not asked: never what it holds."""
+"""Why a URL with an ``@`` in it is not asked: never what it holds."""
+
+UNREADABLE_REFUSED = "the test bed's URL can't be used: it can't be read as http(s)://host[:port]/…"
+"""Why a URL that cannot be read is not asked (round 4 of #82: worded by its cause, so a
+``ci_bed`` or a ``:08080`` is never said to hold a password): never what it holds."""
 
 CREDENTIALS = "credentials"
 UNREADABLE = "unreadable"
@@ -147,8 +151,13 @@ NO_SCHEME = "scheme"
 _MOST_DECODINGS = 8
 """How many times a URL is decoded before it counts as one that never settles: unreadable."""
 
-_HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
-"""A host name or an IPv4 address, as ``urlsplit`` lowercases it: nothing else is a host."""
+_HOST = re.compile(r"[a-z0-9_](?:[a-z0-9_.-]*[a-z0-9_])?")
+"""A host name or an IPv4 address, as ``urlsplit`` lowercases it: nothing else is a host. An
+``_`` too, as docker-compose names a service ``ci_bed`` (round 4 of #82)."""
+
+_BLANK = re.compile(r"[\x00-\x20\x7f]")
+"""A space or a control character, which http.client refuses in a URL with an ``InvalidURL``
+quoting the whole path (round 4 of #82, reviewer #5360)."""
 
 
 def _settled(text: str) -> str | None:
@@ -180,6 +189,10 @@ def url_problem(url: str) -> str:
         return UNREADABLE
     if "@" in settled:
         return CREDENTIALS
+    if _BLANK.search(url) or _BLANK.search(unicodedata.normalize("NFKC", url)):
+        # As written and as NFKC folds it, which is what urllib hands http.client. One
+        # percent-encoded in the path (%20) urllib sends on encoded, never quoting it.
+        return UNREADABLE
     if not url.lower().startswith(("http://", "https://")):
         return NO_SCHEME
     try:
@@ -202,6 +215,15 @@ def _ipv6(host: str) -> bool:
     return True
 
 
+def refusal(url: str) -> str:
+    """What a refused URL is said to be, by its cause (:func:`url_problem`); ``""`` for one that
+    is not refused for what it holds. Never anything of the URL."""
+    problem = url_problem(url)
+    if problem == CREDENTIALS:
+        return CREDENTIALS_REFUSED
+    return UNREADABLE_REFUSED if problem == UNREADABLE else ""
+
+
 def carries_userinfo(url: str) -> bool:
     """Whether ``url`` is refused for what it may hold (:func:`url_problem`): an ``@``, or a URL
     that cannot be read as ``http(s)://host[:port]``. Says nothing of what it is."""
@@ -216,7 +238,9 @@ def host_port(url: str) -> str:
         return ""
     parts = urlsplit(url)
     host = parts.hostname or ""
-    port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    port = (
+        parts.port if parts.port is not None else (443 if parts.scheme.lower() == "https" else 80)
+    )
     return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
 
 
@@ -370,7 +394,7 @@ def exchange(
             body="",
             elapsed_ms=0,
             reason=ClientReason.not_configured,
-            detail=URL_REFUSED,
+            detail=refusal(url),
         )
     # The opener is built once per process before the clock (on 3.12+ HTTPSHandler builds a
     # ~3 ms default context of its own). The verified context is the exchange thread's own,

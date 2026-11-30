@@ -270,7 +270,7 @@ def test_a_url_with_a_user_and_password_is_refused_and_never_looked_up(
     assert looked_up == [], "no name resolution at all, the password in it or not"
     assert ci_client.endpoint() == "", "refused, as not configured"
     assert direct.reason == "not_configured" and direct.status is None
-    assert direct.detail == ci_client.URL_REFUSED
+    assert direct.detail == ci_client.CREDENTIALS_REFUSED
     said = [direct.detail, *(text for row in rows for text in (row.detail, row.fix, row.ui_fix))]
     assert not [text for text in said if text and ("s3cr3t" in text or "user:" in text)], said
 
@@ -284,8 +284,8 @@ def test_the_test_bed_row_says_why_the_url_is_refused_in_the_app_s_words_and_the
 
     assert row.name == "ci test bed" and row.status is CheckStatus.warn
     assert row.detail == (
-        "enabled, but the test bed's URL can't be used: it holds a user name or password, or "
-        "can't be read — every prompt records not_configured"
+        "enabled, but the test bed's URL can't be used: it holds a user name or password — "
+        "every prompt records not_configured"
     ), "never the URL, nor any part of it (round 2, reviewer #5246)"
     assert row.fix == (
         "Give the URL alone and the token on its own: export AISQUARE_CI_URL=https://… and "

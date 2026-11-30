@@ -133,7 +133,8 @@ def test_a_url_holding_a_user_name_or_password_is_never_looked_up_nor_said(
 
     assert looked_up == [], "no name resolution at all"
     assert gate.reason is ClientReason.not_configured
-    assert direct.reason is ClientReason.not_configured and direct.detail == ci_client.URL_REFUSED
+    assert direct.reason is ClientReason.not_configured
+    assert direct.detail == ci_client.refusal(url) != ""
     said = [
         gate.detail,
         json.dumps(recall, ensure_ascii=False),
@@ -192,8 +193,17 @@ def test_the_cli_s_doctor_and_the_hooks_never_say_it(
         "http://127.0.0.1:8080",
         "HTTPS://ci.example",
         "http://[::1]:8080/v1",
+        "http://ci_bed:8080/v1",
+        "https://ci.example/a%20b",
     ],
-    ids=["plain", "loopback-with-a-port", "upper-case-scheme", "ipv6"],
+    ids=[
+        "plain",
+        "loopback-with-a-port",
+        "upper-case-scheme",
+        "ipv6",
+        "a-compose-service",
+        "an-encoded-space-in-the-path",
+    ],
 )
 def test_a_url_with_no_user_or_password_is_used_as_it_was(
     url: str, monkeypatch: pytest.MonkeyPatch
@@ -358,6 +368,112 @@ def test_an_at_anywhere_in_any_spelling_is_refused_and_nothing_says_the_url(
         assert _files_saying(paths.aisquare_home(), part) == []
 
 
+# --- round 4 (reviewer #5360): a blank in the path, refusals by cause, the two checks pinned --
+
+BLANKS = {
+    "a-newline": "\n",
+    "a-carriage-return": "\r",
+    "a-tab": "\t",
+    "a-space": " ",
+    "a-delete": "\x7f",
+    "an-ideographic-space": "\u3000",
+}
+"""A space or a control character in a URL's path, which http.client refused with an
+``InvalidURL`` quoting the whole path into the gate, the recall, the refusal file and the
+rows; the ideographic space (U+3000) is a space once NFKC folds it."""
+
+
+@pytest.mark.parametrize("blank", list(BLANKS.values()), ids=list(BLANKS))
+def test_a_blank_in_the_path_is_refused_as_unreadable_and_nothing_quotes_the_path(
+    blank: str,
+    monkeypatch: pytest.MonkeyPatch,
+    looked_up: list[tuple[Any, ...]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    url = f"https://ci.example/t/QzKj7Wv{blank}x"
+    _switched_on(monkeypatch, url)
+
+    assert ci_client.url_problem(url) == ci_client.UNREADABLE
+    gate = ci_augment.gate()
+    recall = ci_recall.collective_intelligence_recall("why", wire_session_id(SESSION))
+    rows = ci_doctor.checks()
+    direct = ci_client.exchange(url, method="GET", deadline_ms=2_000)
+
+    assert looked_up == []
+    assert direct.detail == ci_client.UNREADABLE_REFUSED
+    said = [
+        gate.detail,
+        json.dumps(recall, ensure_ascii=False),
+        direct.detail,
+        *(text or "" for row in rows for text in (row.detail, row.fix, row.ui_fix)),
+        caplog.text,
+    ]
+    assert [text for text in said if any(part in text for part in FRAGMENTS)] == []
+    for part in FRAGMENTS:
+        assert _files_saying(paths.aisquare_home(), part) == []
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://host.example./v1",
+        "http://h\u00e9te.example/v1",
+        "http://127.0.0.1:08080",
+        "http://127.0.0.1:/x",
+        "http://ci.example/a b",
+    ],
+    ids=["a-trailing-dot", "a-unicode-host", "a-padded-port", "an-empty-port", "a-blank"],
+)
+def test_a_url_that_cannot_be_read_is_never_said_to_hold_a_password(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reviewer #5360's NIT 2: refused with the credentials wording though it held none."""
+    _switched_on(monkeypatch, url)
+    [row] = ci_doctor.checks()
+    assert ci_client.refusal(url) == (
+        "the test bed's URL can't be used: it can't be read as http(s)://host[:port]/…"
+    ), "what the transport, the gate and the recall say: never a password"
+    assert row.detail == (
+        "enabled, but the test bed's URL can't be read as http(s)://host[:port]/… — every "
+        "prompt records not_configured"
+    )
+    assert row.ui_fix == "Give the test bed's URL as http(s)://host[:port]/…"
+    assert "password" not in row.detail + (row.fix or "") + (row.ui_fix or "")
+
+
+def test_a_nul_in_the_path_is_refused_by_the_transport_without_a_word_of_it() -> None:
+    """A NUL no environment variable can hold; the transport refuses one all the same."""
+    url = "https://ci.example/t/QzKj7Wv\x00x"
+    direct = ci_client.exchange(url, method="GET", deadline_ms=2_000)
+    assert ci_client.url_problem(url) == ci_client.UNREADABLE
+    assert direct.reason is ClientReason.not_configured
+    assert direct.detail == ci_client.UNREADABLE_REFUSED
+
+
+def test_the_percent_check_alone_refuses_a_zone_id_in_the_host() -> None:
+    """Reviewer #5360's NIT 3: a build without the '%' check passed every test. An IPv6 zone id
+    written raw (``%eth0``) is a host Python's ipaddress takes and an authority urlsplit keeps
+    exactly: the '%' check alone refuses it."""
+    assert ci_client.url_problem("http://[fe80::1%eth0]:8080/") == ci_client.UNREADABLE
+
+
+@pytest.mark.parametrize(
+    "url", ["http://127.0.0.1:/x", "http://127.0.0.1:08080"], ids=["empty-port", "padded-port"]
+)
+def test_the_exact_host_and_port_check_alone_refuses_an_empty_or_padded_port(url: str) -> None:
+    """Reviewer #5360's NIT 3: a build without the exact host[:port] comparison passed every
+    test; urlsplit reads both of these as a host and a port (none, and 8080)."""
+    assert ci_client.url_problem(url) == ci_client.UNREADABLE
+
+
+def test_host_port_names_a_zero_port_as_it_is() -> None:
+    """Reviewer #5360's NIT 3: ``:0`` was shown as ``:80``, the default it is not."""
+    assert ci_client.host_port("http://127.0.0.1:0/") == "127.0.0.1:0"
+    assert ci_client.host_port("http://127.0.0.1/") == "127.0.0.1:80"
+    assert ci_client.host_port("https://ci_bed/") == "ci_bed:443"
+
+
 # --- the refusal cache an earlier build wrote (MINOR 2) ------------------------------------------
 
 
@@ -484,8 +600,8 @@ def test_the_url_row_says_a_user_name_or_password(monkeypatch: pytest.MonkeyPatc
     _switched_on(monkeypatch, "http://QzKj7Wv@127.0.0.1:1")
     [row] = ci_doctor.checks()
     assert row.detail == (
-        "enabled, but the test bed's URL can't be used: it holds a user name or password, or "
-        "can't be read — every prompt records not_configured"
+        "enabled, but the test bed's URL can't be used: it holds a user name or password — "
+        "every prompt records not_configured"
     )
     assert row.ui_fix == (
         "Give the test bed's URL without a user name or password, and its token as AISQUARE_CI_KEY"
