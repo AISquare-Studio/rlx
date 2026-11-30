@@ -63,6 +63,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from aisquare.core import program as prog
 from aisquare.core.atomic import write_replacing
 from aisquare.core.paths import remote_push_path
 from aisquare.services.remote_server import RequestError, _iso_seconds, remote_install_hint
@@ -980,7 +981,9 @@ def _push_in_background(
             with _push_in_flight_lock:
                 _push_in_flight.discard(threading.current_thread())
 
-    thread = threading.Thread(target=push_now_thread, name="asq-remote-push-now", daemon=True)
+    thread = threading.Thread(
+        target=prog.phone_lane(push_now_thread), name="asq-remote-push-now", daemon=True
+    )
     with _push_in_flight_lock:  # its last step waits for this lock: it is in the set by then
         try:
             thread.start()
@@ -1153,8 +1156,8 @@ class RemotePushSender:
 
     def push_begin(self) -> None:
         """Start the thread."""
-        self._thread = threading.Thread(
-            target=self.push_sender_loop, name="asq-remote-push", daemon=True
+        self._thread = threading.Thread(  # what it pushes is a phone's (prog.phone_lane)
+            target=prog.phone_lane(self.push_sender_loop), name="asq-remote-push", daemon=True
         )
         self._thread.start()
 

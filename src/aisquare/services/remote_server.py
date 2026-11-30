@@ -4918,6 +4918,18 @@ CRASHED = "the machine hit an error answering that"
 words the page uses for a crash."""
 
 
+def _machine_said(exc: BaseException) -> str:
+    """What the machine's log says of ``exc``, a failure met answering a phone: built at a shell
+    (``prog.at_a_shell``), as the CLI says it, never in the phone's words the request is built
+    in (``prog.for_the_phone``), which drop a recovery's command (reviewer #4996). A store that
+    cannot be opened is the CLI's sentence for it, its file and its recovery
+    (``damaged_store_message``); any other failure says what it was raised with."""
+    from aisquare.core.store import StoreUnopenable, damaged_store_message
+
+    with prog.at_a_shell():
+        return damaged_store_message(exc) if isinstance(exc, StoreUnopenable) else str(exc)
+
+
 def _error_body(error: str, message: str) -> dict[str, object]:
     """``{error, message}``, the one shape of every refusal (SPEC §0.5).
 
@@ -6126,7 +6138,7 @@ def build_remote_app(
             except LookupError as exc:
                 status, payload = 404, _error_body("not_found", str(exc))
             except Exception as exc:
-                log.warning("remote: write %s failed: %s", name, exc)
+                log.warning("remote: write %s failed: %s", name, _machine_said(exc))
                 status, payload = 400, _error_body("write_failed", str(exc))
             return JSONResponse(payload, status_code=status)
 

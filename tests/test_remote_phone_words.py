@@ -28,7 +28,9 @@ import inspect
 import logging
 import socket
 import sys
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import ModuleType
@@ -264,6 +266,259 @@ def test_the_cli_s_own_lines_keep_their_commands(
     _says_no_command(remote_push.PUSH_MISSING)
 
 
+# --- the lanes the lifespan starts: threads of their own (reviewer #4996, round 2) -----------
+
+
+def _until(check: Callable[[], bool], seconds: float = 20.0) -> None:
+    deadline = time.monotonic() + seconds
+    while not check():
+        assert time.monotonic() < deadline, "it never happened"
+        time.sleep(0.01)
+
+
+@pytest.fixture
+def at_the_trust_question(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """coder-1 of project alpha, its pane at Claude Code's folder-trust question, as
+    ``tests/test_remote_needs.py``'s hub case sets it up: the needs scan reads it from the
+    real fleet listing (``fleet.trust_prompt_detail``, whose way out is ``shell_advice``'s
+    ``accounts trust`` at a shell). Alpha's root."""
+    from datetime import UTC, datetime, timedelta
+
+    from aisquare.core.store import store_session
+    from aisquare.models import FleetAgent, TeamSession
+    from aisquare.services import fleet as fleet_service
+    from tests.test_remote_needs import FakeTmux, _rooted
+
+    now = datetime.now(UTC)
+    hub = _rooted(tmp_path / "hub")
+    monkeypatch.setenv("AISQUARE_TEAM_HUB", str(hub.root))
+    with store_session() as store:
+        alpha = store.onboard_project(_rooted(tmp_path / "alpha"))
+        store.ensure_project(hub)
+        store.upsert_session(
+            TeamSession(
+                id="ses_coder-1", project_id=hub.id, role="coder", label="coder-1",
+                started_at=now - timedelta(hours=1), last_seen_at=now - timedelta(hours=1),
+                state="waiting",
+            )
+        )  # fmt: skip
+        store.upsert_fleet_agent(
+            FleetAgent(
+                id="agt_coder-1", project_id=alpha.id, label="coder-1", role="coder",
+                pane_id="%2", session_id="ses_coder-1", cwd=alpha.root,
+                created_at=now - timedelta(minutes=1),
+            )
+        )  # fmt: skip
+    tmux = FakeTmux()
+    fixture = Path(__file__).parent / "fixtures" / "claude_code" / "trust_prompt_2.1.299.txt"
+    tmux.screen = fixture.read_text(encoding="utf-8").splitlines()
+    monkeypatch.setattr(fleet_service, "server_for", lambda socket, config=None: tmux)
+    return alpha.root
+
+
+def _trust_card(items: list[Any]) -> Any:
+    cards = [item for item in items if "waiting for folder trust" in item.reason]
+    assert len(cards) == 1, items
+    return cards[0]
+
+
+def test_the_trust_card_the_service_s_watcher_scans_names_no_command(
+    at_the_trust_question: Path, runtime: Runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The acceptance of round 2: the lifespan on, the service's way (no app up), the needs
+    watcher's own thread (``asq-remote-needs``) scans for a page that is open, and the card of
+    an agent at the folder-trust question says how in the phone's words. Its thread started
+    with a context of its own, so at e08550f0 it said "approve it once, or `rlx accounts
+    trust …`" (reviewer #4996)."""
+    from aisquare.services import fleet as fleet_service
+    from aisquare.services import remote_needs
+
+    monkeypatch.setattr(remote_needs, "NEEDS_SCAN_SECONDS", 0.05)
+    app = build_app(runtime, sources=remote_server.live_sources(), dist_dir=tmp_path)
+    with make_client(app) as client:  # the lifespan: the watcher and the push sender start
+        assert unlock(client, runtime).status_code == 200
+        (device,) = runtime.device_ids()
+        app.kit.kit_socket_opened(device, lambda code: None)  # a page hears the scans
+        watcher = app.kit.lane_state["needs"]
+        assert watcher.needs_watching(), "the lifespan's thread scans"
+        _until(lambda: any("folder trust" in i.reason for i in watcher.needs_items_now()))
+        card = _trust_card(watcher.needs_items_now())
+        frames = dict(remote_needs.needs_ws_frames(app.kit))
+    assert program.in_app() is False, "the service's process: no app up"
+    for said in (card.excerpt, card.detail["text"], json_text(frames["needs_you"])):
+        _says_no_command(said)
+    with program.for_the_phone():
+        assert card.detail["text"] == fleet_service.trust_prompt_detail(at_the_trust_question)
+    assert card.detail["text"].endswith("approve it once in the agent's pane")
+    shell = fleet_service.trust_prompt_detail(at_the_trust_question)
+    assert PHONE_GUARD.search(shell), f"the guard catches what the card said before: {shell}"
+
+
+def json_text(payload: object) -> str:
+    import json
+
+    return json.dumps(payload, ensure_ascii=False)
+
+
+def test_the_scan_after_a_quick_answer_builds_its_cards_for_the_phone(
+    at_the_trust_question: Path, runtime: Runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rescan a quick answer arms runs on a ``threading.Timer`` of its own, which no
+    request's context reaches either."""
+    from aisquare.services import remote_needs
+
+    monkeypatch.setattr(remote_needs, "NEEDS_RESCAN_AFTER_ANSWER", 0.01)
+    app = build_app(runtime, sources=remote_server.live_sources(), dist_dir=tmp_path)
+    watcher = remote_needs.RemoteNeedsWatcher(app.kit, sources=remote_needs.live_needs_sources)
+    told = watcher._scans_told
+    watcher.needs_rescan_soon()
+    _until(lambda: watcher._scans_told > told)
+    said = _trust_card(watcher.needs_items_now()).detail["text"]
+    _says_no_command(said)
+    assert said.endswith("approve it once in the agent's pane"), said
+
+
+def test_the_push_sender_s_thread_builds_for_the_phone(
+    runtime: Runtime, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The sender's thread (``asq-remote-push``), which the lifespan starts, works for the
+    phone: what it pushes is the phone's."""
+    seen: list[bool] = []
+
+    def run_due(self: remote_push.RemotePushSender) -> float:
+        seen.append(program.in_app())
+        return 60.0
+
+    monkeypatch.setattr(remote_push.RemotePushSender, "push_run_due", run_due)
+    app = build_app(runtime, sources=remote_server.live_sources(), dist_dir=tmp_path)
+    with make_client(app):
+        _until(lambda: bool(seen))
+    assert seen[0] is True and program.in_app() is False
+
+
+THREADS: dict[str, str] = {
+    "remote_server.py::_Server.__init__": (
+        "uvicorn's: every request and socket it serves is answered inside the gate's scope"
+    ),
+    "remote_server.py::stop_remote_server": (
+        "lets the home go once a stopped server winds down: says nothing to a phone"
+    ),
+    "remote_server.py::_schedule_flush": "writes the phones' last-seen to remote.json",
+}
+"""The threads of the Remote's modules that are not a phone's lane, and why."""
+
+
+def _threads() -> Iterator[tuple[str, bool]]:
+    """``(module::qualname, wrapped)`` for each ``threading.Thread`` and ``Timer`` the Remote's
+    modules start: ``wrapped`` when what it runs is ``prog.phone_lane(...)``."""
+    for path in REMOTE_MODULES:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        yield from _thread_sites(tree, path.name, [])
+
+
+def _thread_sites(node: ast.AST, module: str, scope: list[str]) -> Iterator[tuple[str, bool]]:
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+        scope = [*scope, node.name]
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr in ("Thread", "Timer")
+        and getattr(node.func.value, "id", None) == "threading"
+    ):
+        runs = [kw.value for kw in node.keywords if kw.arg in ("target", "function")]
+        if node.func.attr == "Timer" and len(node.args) > 1:
+            runs.append(node.args[1])
+        wrapped = bool(runs) and all(
+            isinstance(run, ast.Call) and _callee(run) == "phone_lane" for run in runs
+        )
+        yield f"{module}::{'.'.join(scope)}", wrapped
+    for child in ast.iter_child_nodes(node):
+        yield from _thread_sites(child, module, scope)
+
+
+def test_every_thread_the_remote_starts_works_for_the_phone_or_is_named() -> None:
+    """Widening the sweep to every module that builds a phone's cards, read the other way: a
+    card is made of shared services' text (the fleet's trust detail, a store's refusal), which
+    says the shell's or rlx's way by the context it is built in. So every place the Remote
+    builds outside a request, each thread it starts, runs inside ``prog.for_the_phone``
+    (``prog.phone_lane``), or is named here with why it says nothing to a phone. The gate
+    covers every request and socket, and the threads they hand work to carry its context."""
+    sites = list(_threads())
+    unwrapped = sorted({where for where, wrapped in sites if not wrapped})
+    assert unwrapped == sorted(THREADS)
+    lanes = sorted({where for where, wrapped in sites if wrapped})
+    assert lanes == [
+        "remote_needs.py::RemoteNeedsWatcher.needs_rescan_soon",
+        "remote_needs.py::RemoteNeedsWatcher.start_watching",
+        "remote_push.py::RemotePushSender.push_begin",
+        "remote_push.py::_push_in_background",
+    ]
+
+
+def test_phone_lane_runs_its_target_for_the_phone_and_leaves_the_thread_as_it_was() -> None:
+    said: list[str] = []
+    lane = program.phone_lane(lambda: said.append(_advice()))
+    thread = threading.Thread(target=lane)
+    thread.start()
+    thread.join(10)
+    plain = threading.Thread(target=lambda: said.append(_advice()))
+    plain.start()
+    plain.join(10)
+    assert said == [ASQ, SHELL]
+
+
+# --- the machine's log lines, met answering a phone (reviewer #4996, round 2) ------------------
+
+
+def test_a_request_s_needs_scan_logs_a_damaged_store_with_its_recovery(
+    runtime: Runtime, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A page's ``GET api/needs`` scans for the request (inside the gate's scope) and meets a
+    store that cannot be opened: the phone is refused in its words, and the machine's log says
+    the CLI's sentence, its file and its recovery command (``damaged_store_message`` built at
+    a shell). At e08550f0 the log line lost the recovery (322 characters to 121)."""
+    from aisquare.core.paths import db_path
+    from aisquare.core.store import damaged_store_recovery
+    from aisquare.services import remote_needs
+
+    db_path().parent.mkdir(parents=True, exist_ok=True)
+    db_path().write_bytes(b"this is not a database\n" * 256)
+    client = make_client(
+        build_app(runtime, sources=remote_server.live_sources(), dist_dir=tmp_path)
+    )
+    unlock(client, runtime)
+    caplog.set_level(logging.WARNING, logger=remote_needs.__name__)
+    client.get(f"{base(runtime)}/api/needs")
+    said = [r.getMessage() for r in caplog.records if "cannot be opened" in r.getMessage()]
+    assert len(said) == 1, [r.getMessage() for r in caplog.records]
+    assert str(db_path()) in said[0] and damaged_store_recovery() in said[0], said[0]
+    assert PHONE_GUARD.search(said[0]), "the machine's log keeps its command"
+
+
+def test_a_write_that_fails_on_a_damaged_store_logs_its_recovery(
+    runtime: Runtime, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A write's own failure, logged by the write route inside the gate's scope: the store's
+    sentence with its recovery, at a shell (``remote_server._machine_said``)."""
+    from aisquare.core.paths import db_path
+    from aisquare.core.store import StoreUnopenable, damaged_store_message, store_recovery
+
+    def broken(body: dict[str, Any]) -> tuple[dict[str, object], str]:
+        raise StoreUnopenable("file is not a database")
+
+    writes = remote_server.Writes({name: broken for name in remote_server.write_endpoint_names()})
+    client = make_client(build_app(runtime, writes=writes, dist_dir=tmp_path))
+    unlock(client, runtime)
+    runtime.set_allow_write(True)
+    caplog.set_level(logging.WARNING, logger=remote_server.__name__)
+    refused = client.post(f"{base(runtime)}/api/note", json={"text": "hi"})
+    assert refused.json() == {"error": "write_failed", "message": "file is not a database"}
+    said = [r.getMessage() for r in caplog.records if r.getMessage().startswith("remote: write")]
+    exc = StoreUnopenable("file is not a database")
+    assert said == [f"remote: write note failed: {damaged_store_message(exc)}"]
+    assert str(db_path()) in said[0] and store_recovery(exc) in said[0], said[0]
+
+
 # --- the sweep: every sentence of the Remote's own ---------------------------------------------
 
 
@@ -311,9 +566,10 @@ SINKS = frozenset(
         "push_security_alert",
         "push_system_message",
         "JSONResponse",
+        "send_frame",
     }
 )
-"""What sends a phone a sentence: a refusal, a response's body, a push."""
+"""What sends a phone a sentence: a refusal, a response's body, a push, a socket's frame."""
 
 SAMPLES: dict[str, list[tuple[Any, ...]]] = {
     "no_such_agent": [("ghost-7", "api")],

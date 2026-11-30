@@ -23,8 +23,9 @@ import os
 import shutil
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import ParamSpec, TypeVar
 
 from aisquare.core.shell_line import command_line
 
@@ -129,6 +130,26 @@ def for_the_phone() -> Iterator[None]:
         _phone.reset(token)
 
 
+_P = ParamSpec("_P")
+_R = TypeVar("_R")
+
+
+def phone_lane(target: Callable[_P, _R]) -> Callable[_P, _R]:
+    """``target``, run inside :func:`for_the_phone`: what a thread of the Remote's runs, which
+    builds a phone's cards and pushes outside any request (the needs watcher's scans, its
+    rescan after a quick answer, the push sender). A thread starts with a context of its own,
+    so the gate's never reaches it (reviewer #4996: the folder-trust card of the rlx service
+    named `accounts trust`). The lines it logs build their own text at a shell
+    (:func:`at_a_shell`)."""
+
+    @functools.wraps(target)
+    def answered(*args: _P.args, **kwargs: _P.kwargs) -> _R:
+        with for_the_phone():
+            return target(*args, **kwargs)
+
+    return answered
+
+
 @contextlib.contextmanager
 def at_a_shell() -> Iterator[None]:
     """What this thread builds inside keeps its shell advice, though asq is up: the doctor's
@@ -182,6 +203,7 @@ __all__ = [
     "in_app",
     "leave_app",
     "ours_on_path",
+    "phone_lane",
     "shell_advice",
     "word",
     "words",

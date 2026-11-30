@@ -56,6 +56,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from aisquare.core import program as prog
 from aisquare.core.agent_adapters.types import screen_of
 from aisquare.models import (
     CLOSED_STATUSES,
@@ -3195,7 +3196,9 @@ def _needs_failed(what: str, exc: Exception, failing: MutableSet[_K] | None, key
     The first of a streak is a warning, with its traceback; a store that cannot be opened
     is told instead in the sentence the CLI prints for it (``damaged_store_message``),
     which names the file and how to recover, since ``open_store``'s own exception carries
-    only SQLite's words ("file is not a database"). The rest are debug lines.
+    only SQLite's words ("file is not a database"). The rest are debug lines. Built at a
+    shell (``prog.at_a_shell``): a scan runs for a phone (``prog.for_the_phone``), whose
+    words drop the recovery's command, and the log is the machine's (reviewer #4996).
     """
     from aisquare.core.store import StoreUnopenable, damaged_store_message
 
@@ -3205,7 +3208,9 @@ def _needs_failed(what: str, exc: Exception, failing: MutableSet[_K] | None, key
     if failing is not None:
         failing.add(key)
     if isinstance(exc, StoreUnopenable):
-        log.warning("remote: %s failed: %s", what, damaged_store_message(exc))
+        with prog.at_a_shell():  # the machine's log, with its recovery, whoever scanned
+            said = damaged_store_message(exc)
+        log.warning("remote: %s failed: %s", what, said)
     else:
         log.warning("remote: %s failed", what, exc_info=exc)
 
@@ -4279,8 +4284,8 @@ class RemoteNeedsWatcher:
     def start_watching(self) -> None:
         """Start the daemon thread ``asq-remote-needs``; its first scan runs at once."""
         if self._thread is None:
-            self._thread = threading.Thread(
-                target=self._needs_loop, name="asq-remote-needs", daemon=True
+            self._thread = threading.Thread(  # its cards are a phone's (prog.phone_lane)
+                target=prog.phone_lane(self._needs_loop), name="asq-remote-needs", daemon=True
             )
             self._thread.start()
 
@@ -4554,7 +4559,9 @@ class RemoteNeedsWatcher:
                 return
             if self._rescan is not None:
                 self._rescan.cancel()
-            self._rescan = threading.Timer(NEEDS_RESCAN_AFTER_ANSWER, self._needs_rescan)
+            self._rescan = threading.Timer(
+                NEEDS_RESCAN_AFTER_ANSWER, prog.phone_lane(self._needs_rescan)
+            )
             self._rescan.daemon = True
             self._rescan.start()
 
