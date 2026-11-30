@@ -527,11 +527,11 @@ jobs:
               || fail "$name: status through the forward names another rlxd: $(jq -c .data.paths "$name-status.json")"
             jq -c '.data | {pid, clients, paths}' "$name-status.json"
 
-            # The gate holds through the forward. rlxd runs outside gate dev mode, and the
-            # connection's peer is sshd, not rlx's signed app, so the unsigned test client
-            # can neither pair nor be the gate.
-            for args in "--as-app --gate-credential-file $forwards/$name.credential status" \
-              "--role app --gate-credential made-up status" gate.pair; do
+            # The gate holds through the forward: rlxd runs outside gate dev mode (a build
+            # without it has no test client at all, --as-app included: release_build
+            # checks), and the connection's peer is sshd, so a made-up credential and
+            # gate.pair each get not_gate.
+            for args in "--role app --gate-credential made-up status" gate.pair; do
               code=0
               # shellcheck disable=SC2086 # $args is words
               RLX_HOME="$client_home" "$rlxd" call --socket "$local_sock" \
