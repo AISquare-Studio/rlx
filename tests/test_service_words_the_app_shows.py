@@ -134,6 +134,10 @@ KNOWN_LIMITS = (
     "the statements after `if in_app(): return …` read as the app's, not the shell's: a "
     "sentence there is flagged, never missed",
     "a short option (`-a`, `-P`) is caught only inside a shell line SHELL_LINE knows",
+    "a doctor fix counts as naming a command when any branch of it does; ui_way decides on "
+    "the text it is given, so a branch naming none would be shown as it is (none today)",
+    "SHELL_LINE may take made-up prose for a command ('rlx -based', 'a cp of'); a misfire "
+    "only routes a fix to a button or the manager (none in src today)",
 )
 """Where the sweep cannot read a sentence the app may show: named, as the manager asked on #79
 (round 2), rather than left for a reader to find."""
@@ -1422,8 +1426,8 @@ def test_the_self_invocation_row_names_no_module_run_in_the_app(
         "first on sys.path); rlx's own re-invocations pass -P and are fine"
     )
     assert app == (
-        f"aisquare.py in {tmp_path} shadows rlx's own package for a Python module run started "
-        "in this folder; rlx's own runs are not affected"
+        f"aisquare.py in {tmp_path} shadows rlx's package for a Python module run started in "
+        "this folder; rlx's own runs are not affected"
     )
 
 

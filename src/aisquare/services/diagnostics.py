@@ -4386,8 +4386,8 @@ def _check_self_invocation(cwd: Path | None = None) -> DoctorCheck:
             "shadows `python -m aisquare` run from here (the cwd goes first on sys.path); "
             "rlx's own re-invocations pass -P and are fine",
             # The module run and its flag are the shell's (#79, reviewer #5120).
-            "shadows rlx's own package for a Python module run started in this folder; rlx's "
-            "own runs are not affected",
+            "shadows rlx's package for a Python module run started in this folder; rlx's own "
+            "runs are not affected",
         ),
         "By hand, use the `aisquare`/`asq` script or `python -P -m aisquare`; hooks written by "
         "an earlier rlx use the bare module form — re-run "
