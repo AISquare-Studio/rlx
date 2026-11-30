@@ -1359,9 +1359,15 @@ impl Daemon {
             }
         }
         let caller = session.app.as_ref().map(Hold::id);
-        let result = self
-            .gate
-            .pair(device.as_deref(), params.gate_credential.as_deref(), caller);
+        // The process asking, as the peer check saw it: the audit keeps it with the pairing.
+        let asker =
+            rlxd_proto::GatePeer::new(session.peer.pid(), session.peer.image()).unwrap_or_default();
+        let result = self.gate.pair_as(
+            device.as_deref(),
+            params.gate_credential.as_deref(),
+            caller,
+            asker.clone(),
+        );
         let paired = match result {
             Ok(paired) => paired,
             Err(Refused::NeedsApproval(device)) => {
@@ -1376,7 +1382,10 @@ impl Daemon {
                 {
                     return refuse(format!("after the approval, {message}"));
                 }
-                match self.gate.pair_approved(&device, &approver, &request_id) {
+                match self
+                    .gate
+                    .pair_approved_as(&device, &approver, &request_id, asker)
+                {
                     Ok(paired) => paired,
                     Err(Refused::NotGate(message) | Refused::Failed(message)) => {
                         return refuse(message);
@@ -1439,10 +1448,10 @@ impl Daemon {
         warning!(
             "gate: device {device:?} ({peer}) asks to pair as request {id}; rlx's app on a \
              paired device approves it within {} s",
-            gate::PAIR_WAIT.as_secs()
+            gate::pair_wait().as_secs()
         );
         let answered = tokio::select! {
-            answered = tokio::time::timeout(gate::PAIR_WAIT, request.answer) => Some(answered),
+            answered = tokio::time::timeout(gate::pair_wait(), request.answer) => Some(answered),
             () = self.stopped() => None,
         };
         match answered {
@@ -1457,7 +1466,7 @@ impl Daemon {
                 Err(format!(
                     "pairing device {device:?} needs an approval from rlx's app on a paired \
                      device, within {} s, and none came",
-                    gate::PAIR_WAIT.as_secs()
+                    gate::pair_wait().as_secs()
                 ))
             }
         }

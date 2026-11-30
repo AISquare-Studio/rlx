@@ -3167,6 +3167,15 @@ fn the_gate_topics_events_and_audit_agree_with_their_types() {
     gate_agrees::<GatePairEnded>(gate_types::PAIR_EXPIRED, &ended);
     gate_agrees::<GatePaired>(gate_types::PAIRED, &paired);
     gate_agrees::<GatePaired>(gate_types::PAIRED, &without(&paired, "request_id"));
+    // The process that asked, kept with a pairing and an answer (#4975).
+    let peer = json!({"pid": 42, "image": "/x/rlx"});
+    gate_agrees::<GatePaired>(gate_types::PAIRED, &with(&paired, "peer", peer.clone()));
+    gate_agrees::<GatePairAnswered>(gate_types::PAIR_ANSWERED, &with(&answered, "peer", peer));
+    gate_both_refuse::<GatePaired>(gate_types::PAIRED, with(&paired, "peer", json!({"pid": 0})));
+    gate_both_refuse::<GatePairAnswered>(
+        gate_types::PAIR_ANSWERED,
+        with(&answered, "peer", Value::Null),
+    );
     gate_agrees::<GateUnpaired>(gate_types::UNPAIRED, &unpaired);
     gate_agrees::<GatePairUndone>(gate_types::PAIR_UNDONE, &undone);
 

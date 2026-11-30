@@ -140,6 +140,27 @@ impl Stream {
     }
 }
 
+/// One request on `connection` and its reply envelope, within 15 s: a stream rlxd should
+/// have refused but opened instead fails the test, rather than hang it (the tester's
+/// naming-gate mutant, #4973).
+fn request_within(connection: Connection, method: &str, params: Map<String, Value>) -> Value {
+    let (sender, reply) = mpsc::channel();
+    let method = method.to_owned();
+    std::thread::spawn(move || {
+        let mut connection = connection;
+        let got = connection
+            .request(&method, params)
+            .map(|reply| reply.line)
+            .map_err(|e| format!("{e:?}"));
+        let _ = sender.send(got);
+    });
+    let line = reply
+        .recv_timeout(Duration::from_secs(15))
+        .expect("no reply within 15 s: rlxd opened what it should have refused")
+        .unwrap_or_else(|e| panic!("the request failed: {e}"));
+    serde_json::from_str(&line).unwrap()
+}
+
 /// Every event rlxd holds, replayed for `role`: none of another's.
 fn replay(home: &TestHome, role: Role, credential: Option<&str>) -> Vec<Value> {
     let mut connection = connect(home, role, credential).unwrap();
@@ -450,13 +471,19 @@ fn a_paired_app_sees_a_request_approves_it_and_every_paired_app_is_told() {
             .iter()
             .find(|e| e["type"] == "gate.pair_answered")
             .expect("the answer");
+        // Each names the process that asked, as the request did (#4975).
+        let mut answered = answered["data"].clone();
+        assert_eq!(answered["peer"], request["data"]["peer"], "{answered}");
+        answered.as_object_mut().unwrap().remove("peer");
         assert_eq!(
-            answered["data"],
+            answered,
             json!({"request_id": id, "device": "c", "approved": true, "approved_by": "a"})
         );
-        let paired = events.last().unwrap();
+        let mut paired = events.last().unwrap()["data"].clone();
+        assert_eq!(paired["peer"], request["data"]["peer"], "{paired}");
+        paired.as_object_mut().unwrap().remove("peer");
         assert_eq!(
-            paired["data"],
+            paired,
             json!({"device": "c", "route": "local", "approved_by": "a", "re_paired": false,
                    "request_id": id})
         );
@@ -544,6 +571,25 @@ fn the_audit_survives_a_restart_is_private_and_holds_no_credential_or_token() {
         ]
     );
     assert_eq!(records[3]["data"]["re_paired"], true);
+    // Each pairing and answer keeps the process that asked (#4466, #4975): its pid and
+    // binary, never its credential.
+    for (index, what) in [
+        (0, "a's first pairing"),
+        (1, "b's answer"),
+        (2, "b's pairing"),
+    ] {
+        let peer = &records[index]["data"]["peer"];
+        assert!(
+            peer["pid"].as_u64().is_some_and(|pid| pid > 0),
+            "{what}: {records:#?}"
+        );
+        assert!(
+            peer["image"]
+                .as_str()
+                .is_some_and(|image| image.contains("rlxd")),
+            "{what}: {records:#?}"
+        );
+    }
     assert_eq!(records[3]["data"]["approved_by"], "a", "a re-paired itself");
     assert_eq!(records[4]["data"]["approved_by"], "cli");
 
@@ -586,10 +632,10 @@ fn a_cli_tui_or_remote_subscriber_never_sees_the_gate_topic() {
     let home = TestHome::new();
     home.start_dev();
     for role in [Role::Cli, Role::Tui, Role::Remote] {
-        let mut connection = connect(&home, role, None).unwrap();
-        let params = object(json!({"topics": ["gate"], "since": 0}));
-        let reply = connection.request("events.subscribe", params).unwrap();
-        let envelope: Value = serde_json::from_str(&reply.line).unwrap();
+        let connection = connect(&home, role, None).unwrap();
+        // Not following, so a stream opened by mistake ends; and within a timeout.
+        let params = object(json!({"topics": ["gate"], "since": 0, "follow": false}));
+        let envelope = request_within(connection, "events.subscribe", params);
         assert_eq!(
             envelope["error"]["code"], "not_gate",
             "{role:?}: {envelope}"
@@ -639,4 +685,69 @@ fn a_cli_tui_or_remote_subscriber_never_sees_the_gate_topic() {
     let events = replay(&home, Role::App, Some(&a));
     // The first pairing too, before the app's stream opened.
     assert_eq!(gate_events(&events).len(), 5, "{events:?}");
+}
+
+#[test]
+fn remote_never_lists_or_answers_pairing_requests_even_while_the_gate_is_empty() {
+    // The hub's rule: the user on the host answers while no device is paired, and only the
+    // host; a remote client never (M07, #4975).
+    let home = TestHome::new();
+    home.start_dev();
+    let a = pair(&home, "a");
+    let mut waiting = pair_in_background(&home, "b");
+    let id = until_requested(&home, &a, "b");
+    let run = home.rlxd(&["gate", "unpair", "--all"]);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    let answer = json!({"request_id": id, "approve": true}).to_string();
+    for args in [
+        &["call", "--role", "remote", "gate.pair_requests"][..],
+        &["call", "--role", "remote", "gate.pair_answer", &answer],
+    ] {
+        let run = home.rlxd(args);
+        assert_eq!(run.code(), Some(1), "{args:?}: {run:?}");
+        assert_eq!(run.error_code(), "not_gate", "{args:?}");
+    }
+    // The request still waits, as the host, which may now, lists it.
+    let run = home.rlxd(&["call", "--role", "tui", "gate.pair_requests"]);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    let listed = run.data();
+    let waiting_ids: Vec<&str> = listed["requests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["request_id"].as_str().unwrap())
+        .collect();
+    assert!(waiting_ids.contains(&id.as_str()), "{run:?}");
+    assert!(device_names(&home).is_empty(), "nothing was paired");
+    waiting.kill().unwrap();
+    let _ = waiting.wait();
+}
+
+#[test]
+fn an_unanswered_request_expires_and_every_paired_app_is_told() {
+    // M27 (#4975): a test build's RLXD_TEST_PAIR_WAIT_MS stands for the 120 s wait.
+    let home = TestHome::new().with_env("RLXD_TEST_PAIR_WAIT_MS", "1500");
+    home.start_dev();
+    let a = pair(&home, "a");
+    let on_a = Stream::open(&home, Role::App, Some(&a), Some(&["gate"]));
+    let asking = pair_in_background(&home, "late");
+    let requested = on_a.until("gate.pair_requested").pop().unwrap();
+    let expired = on_a.until("gate.pair_expired").pop().unwrap();
+    assert_valid("gate-event.json", &expired);
+    assert_eq!(
+        expired["data"]["request_id"],
+        requested["data"]["request_id"]
+    );
+    assert_eq!(expired["data"]["device"], "late");
+    let (code, envelope) = finish(asking);
+    assert_eq!(code, Some(1), "{envelope}");
+    assert_eq!(envelope["error"]["code"], "not_gate", "{envelope}");
+    assert!(
+        envelope["error"]["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("none came")),
+        "{envelope}"
+    );
+    assert!(requests_as(&home, &a).is_empty(), "it waits no more");
+    assert_eq!(device_names(&home), ["a"]);
 }

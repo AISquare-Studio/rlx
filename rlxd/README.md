@@ -95,8 +95,10 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
     to `<home>/rlxd/gate-audit.jsonl` (0600, fsynced, before its reply) with who approved
     it, `approved_by`: a paired device's name, `cli-tofu` (the very first pairing),
     `cli-reset` (`unpair --all`, and a pairing while none is paired after that) or `cli`
-    (one device unpaired). No device may take one of those names. It never holds a
-    credential, a hash or the token, and it outlives `gate.json`. A paired app reads it
+    (one device unpaired). No device may take one of those names, nor one that looks
+    like it or differs only in case, spaces, `.`, `_` or `-` (`cli_reset`). A pairing's
+    and an answer's record keeps the process that asked, its pid and binary. It never
+    holds a credential, a hash or the token, and it outlives `gate.json`. A paired app reads it
     with `gate.audit {limit?}`. The same changes, and the requests as they come and go
     (`gate.pair_requested`, `gate.pair_answered`, `gate.pair_withdrawn`,
     `gate.pair_expired`, `gate.paired`, `gate.unpaired`, `gate.pair_undone`), go out on

@@ -177,6 +177,11 @@ impl GatePeer {
         Ok(peer)
     }
 
+    /// This peer, when anything of it is known.
+    pub fn known(self) -> Option<Self> {
+        (self.pid.is_some() || self.image.is_some()).then_some(self)
+    }
+
     /// Whether this peer keeps every rule of its schema.
     pub fn validate(&self) -> Result<(), Invalid> {
         if let Some(pid) = self.pid {
@@ -278,7 +283,8 @@ impl GatePairRequested {
 ///
 /// ```json
 /// {"request_id": "3f9a0c1d2e4b5a69", "device": "Sam's phone", "approved": true,
-///  "approved_by": "Sam MacBook"}
+///  "approved_by": "Sam MacBook",
+///  "peer": {"pid": 4242, "image": "/Applications/rlx.app/Contents/MacOS/rlx"}}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[schemars(title = "GatePairAnswered")]
@@ -295,6 +301,10 @@ pub struct GatePairAnswered {
     /// Who answered: a paired device's name, or `cli-tofu` or `cli-reset`.
     #[schemars(length(min = 1, max = 64))]
     pub approved_by: String,
+    /// The process that asked, as the peer check saw it, when the OS gave anything of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub peer: Option<GatePeer>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -304,6 +314,12 @@ struct UncheckedAnswered {
     device: String,
     approved: bool,
     approved_by: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    peer: Option<GatePeer>,
 }
 
 impl GatePairAnswered {
@@ -319,16 +335,28 @@ impl GatePairAnswered {
             device: device.into(),
             approved,
             approved_by: approved_by.into(),
+            peer: None,
         };
         answered.validate()?;
         Ok(answered)
+    }
+
+    /// This answer, naming the process that asked, when anything of it is known.
+    #[must_use]
+    pub fn with_peer(mut self, peer: GatePeer) -> Self {
+        self.peer = peer.known();
+        self
     }
 
     /// Whether this answer keeps every rule of its schema.
     pub fn validate(&self) -> Result<(), Invalid> {
         check_request_id("request_id", &self.request_id)?;
         check_device("device", &self.device)?;
-        check_device("approved_by", &self.approved_by)
+        check_device("approved_by", &self.approved_by)?;
+        if let Some(peer) = &self.peer {
+            peer.validate().map_err(|e| e.within("peer"))?;
+        }
+        Ok(())
     }
 }
 
@@ -384,7 +412,8 @@ impl GatePairEnded {
 ///
 /// ```json
 /// {"device": "Sam's phone", "route": "local", "approved_by": "Sam MacBook",
-///  "re_paired": false, "request_id": "3f9a0c1d2e4b5a69"}
+///  "re_paired": false, "request_id": "3f9a0c1d2e4b5a69",
+///  "peer": {"pid": 4242, "image": "/Applications/rlx.app/Contents/MacOS/rlx"}}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[schemars(title = "GatePaired")]
@@ -405,6 +434,11 @@ pub struct GatePaired {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = drop_null, regex(pattern = "^[0-9a-f]{16}$"))]
     pub request_id: Option<String>,
+    /// The process that paired, as the peer check saw it, when the OS gave anything of it:
+    /// its pid and binary, never its credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub peer: Option<GatePeer>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -420,6 +454,12 @@ struct UncheckedPaired {
         deserialize_with = "present"
     )]
     request_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    peer: Option<GatePeer>,
 }
 
 impl GatePaired {
@@ -437,9 +477,17 @@ impl GatePaired {
             approved_by: approved_by.into(),
             re_paired,
             request_id: None,
+            peer: None,
         };
         paired.validate()?;
         Ok(paired)
+    }
+
+    /// This pairing, naming the process that paired, when anything of it is known.
+    #[must_use]
+    pub fn with_peer(mut self, peer: GatePeer) -> Self {
+        self.peer = peer.known();
+        self
     }
 
     /// This pairing, of the request `request_id`.
@@ -456,6 +504,9 @@ impl GatePaired {
         check_device("approved_by", &self.approved_by)?;
         if let Some(request_id) = &self.request_id {
             check_request_id("request_id", request_id)?;
+        }
+        if let Some(peer) = &self.peer {
+            peer.validate().map_err(|e| e.within("peer"))?;
         }
         Ok(())
     }

@@ -71,6 +71,20 @@ pub const DEFAULT_DEVICE: &str = "default";
 /// How long a new device's `gate.pair` waits for an approval.
 pub const PAIR_WAIT: Duration = Duration::from_secs(120);
 
+/// How long a new device's `gate.pair` waits for an approval: [`PAIR_WAIT`], or in a test
+/// build (the `debug-methods` feature) `RLXD_TEST_PAIR_WAIT_MS`, so a test sees a request
+/// expire. A release build holds no such name (`tests/release_build.rs`).
+pub fn pair_wait() -> Duration {
+    #[cfg(feature = "debug-methods")]
+    if let Some(ms) = std::env::var("RLXD_TEST_PAIR_WAIT_MS")
+        .ok()
+        .and_then(|ms| ms.trim().parse::<u64>().ok())
+    {
+        return Duration::from_millis(ms);
+    }
+    PAIR_WAIT
+}
+
 /// The longest device name, in characters.
 const DEVICE_MAX: usize = 64;
 
@@ -351,11 +365,23 @@ impl Gate {
 
     /// `gate.pair`, for a caller whose peer already passed the identity check (or in dev
     /// mode). `caller` is the caller's own hold, if its connection holds the gate.
+    #[cfg(test)]
     pub fn pair(
         &self,
         device: Option<&str>,
         credential: Option<&str>,
         caller: Option<u64>,
+    ) -> Result<Paired, Refused> {
+        self.pair_as(device, credential, caller, GatePeer::default())
+    }
+
+    /// [`Gate::pair`], from the process `peer`, which the audit keeps with the pairing.
+    pub fn pair_as(
+        &self,
+        device: Option<&str>,
+        credential: Option<&str>,
+        caller: Option<u64>,
+        peer: GatePeer,
     ) -> Result<Paired, Refused> {
         let mut state = self.state();
         if let Some(credential) = credential {
@@ -385,7 +411,8 @@ impl Gate {
             let route = devices[index].route;
             // A device that presents its current credential approves its own re-pairing.
             let event = GatePaired::new(&paired, route.name(), &paired, true)
-                .map_err(|e| Refused::Failed(e.to_string()))?;
+                .map_err(|e| Refused::Failed(e.to_string()))?
+                .with_peer(peer);
             self.record(&mut state, gate_types::PAIRED, &event)
                 .map_err(Refused::Failed)?;
             if let Err(e) = self.save(&devices, &state.revoked) {
@@ -430,7 +457,7 @@ impl Gate {
         }
         // Trust on first use: the user on the host's, as the audit names it.
         let approved_by = state.host().to_owned();
-        self.add(&mut state, device, Route::Local, approved_by, None)
+        self.add(&mut state, device, Route::Local, approved_by, None, peer)
     }
 
     /// Pairs `device`, a new device whose request `request_id` `approver` just approved,
@@ -438,11 +465,23 @@ impl Gate {
     /// the user on the host approved but a device has paired since (the host's approval
     /// counts once, while none is paired), or the approving device was unpaired or
     /// re-paired since.
+    #[cfg(test)]
     pub fn pair_approved(
         &self,
         device: &str,
         approver: &Approver,
         request_id: &str,
+    ) -> Result<Paired, Refused> {
+        self.pair_approved_as(device, approver, request_id, GatePeer::default())
+    }
+
+    /// [`Gate::pair_approved`], for the process `peer` that asked, which the audit keeps.
+    pub fn pair_approved_as(
+        &self,
+        device: &str,
+        approver: &Approver,
+        request_id: &str,
+        peer: GatePeer,
     ) -> Result<Paired, Refused> {
         let mut state = self.state();
         if state.devices.iter().any(|d| same_name(&d.device, device)) {
@@ -459,11 +498,12 @@ impl Gate {
             Route::Local,
             approved_by,
             Some(request_id.to_owned()),
+            peer,
         )
     }
 
-    /// Pairs the new `device`, approved by `approved_by` (for request `request_id`). The
-    /// audit records it first: if it can't, nothing is paired.
+    /// Pairs the new `device`, approved by `approved_by` (for request `request_id`), from
+    /// the process `peer`. The audit records it first: if it can't, nothing is paired.
     fn add(
         &self,
         state: &mut State,
@@ -471,10 +511,12 @@ impl Gate {
         route: Route,
         approved_by: String,
         request_id: Option<String>,
+        peer: GatePeer,
     ) -> Result<Paired, Refused> {
         let event = GatePaired::new(device, route.name(), approved_by, false)
             .and_then(|event| event.with_request(request_id))
-            .map_err(|e| Refused::Failed(e.to_string()))?;
+            .map_err(|e| Refused::Failed(e.to_string()))?
+            .with_peer(peer);
         let (credential, sha256) = mint().map_err(Refused::Failed)?;
         let mut devices = state.devices.clone();
         devices.push(Device {
@@ -596,7 +638,7 @@ impl Gate {
             peer_pid,
             peer_image,
             requested_at: clock::format(now),
-            expires_at: clock::format(now + PAIR_WAIT),
+            expires_at: clock::format(now + pair_wait()),
             answer,
         };
         let revoked = state.revoked.iter().any(|r| same_name(r, device));
@@ -710,8 +752,15 @@ impl Gate {
         if approve && !force && state.revoked.iter().any(|r| same_name(r, device)) {
             return Err(AnswerError::Revoked(device.clone()));
         }
+        // The process that asked, as it asked: the audit keeps it with the answer.
+        let asker = GatePeer::new(
+            state.pending[index].peer_pid,
+            state.pending[index].peer_image.clone(),
+        )
+        .unwrap_or_default();
         let event = GatePairAnswered::new(request_id, device, approve, &approved_by)
-            .map_err(|e| AnswerError::Failed(e.to_string()))?;
+            .map_err(|e| AnswerError::Failed(e.to_string()))?
+            .with_peer(asker);
         self.record(&mut state, gate_types::PAIR_ANSWERED, &event)
             .map_err(AnswerError::Failed)?;
         let pending = state.pending.remove(index);
@@ -1106,16 +1155,26 @@ pub fn device_name(raw: &str) -> Result<String, String> {
         return Err("a device name is written in one script".to_owned());
     }
     let lower = name.to_lowercase();
-    if let Some(reserved) = approvers::ALL
-        .iter()
-        .find(|r| same_name(r, name) || same_name(r, &lower))
-    {
+    let folded = fold_separators(&lower);
+    if let Some(reserved) = approvers::ALL.iter().find(|r| {
+        same_name(r, name) || same_name(r, &lower) || same_name(&fold_separators(r), &folded)
+    }) {
         return Err(format!(
             "the device name {name:?} is taken: the gate's audit names the user on the host \
              {reserved:?}, so no device may be named like it"
         ));
     }
     Ok(name.to_owned())
+}
+
+/// `name` with each run of spaces, `.`, `_` and `-` as one `-`, and none at either end: so
+/// `cli_reset`, `cli  reset` and `cli.reset` all read as `cli-reset`, for the names the
+/// audit keeps for the user on the host (#4975).
+fn fold_separators(name: &str) -> String {
+    name.split(|c: char| c.is_whitespace() || matches!(c, '.' | '_' | '-'))
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
 }
 
 /// Whether a device name may have `c`: a space, or a letter, a digit, `.`, `_` or `-`
@@ -1474,10 +1533,18 @@ mod tests {
             "CLI",
             "CLI-TOFU",
             "cli-tоfu",
+            "cli_reset",
+            "cli  reset",
+            "cli.tofu",
+            "cli reset",
+            "Cli_Tofu",
+            "cli-_reset",
         ] {
             assert!(device_name(name).is_err(), "{name:?}");
         }
-        assert!(device_name("cli box").is_ok());
+        for name in ["cli box", "clireset", "cli-reset-2", "my cli"] {
+            assert!(device_name(name).is_ok(), "{name:?}");
+        }
     }
 
     #[test]

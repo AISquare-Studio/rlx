@@ -511,7 +511,7 @@
     },
     "GatePairAnswered": {
       "title": "GatePairAnswered",
-      "description": "`gate.pair_answered`'s data: request `request_id` was approved or denied, by\n`approved_by`, the device whose app answered, or the user on the host (one of the\n`approvers`) while no device was paired. An approved device still has to pass the peer\ncheck again before it gets its credential, which `gate.paired` then says.\n\n```json\n{\"request_id\": \"3f9a0c1d2e4b5a69\", \"device\": \"Sam's phone\", \"approved\": true,\n \"approved_by\": \"Sam MacBook\"}\n```",
+      "description": "`gate.pair_answered`'s data: request `request_id` was approved or denied, by\n`approved_by`, the device whose app answered, or the user on the host (one of the\n`approvers`) while no device was paired. An approved device still has to pass the peer\ncheck again before it gets its credential, which `gate.paired` then says.\n\n```json\n{\"request_id\": \"3f9a0c1d2e4b5a69\", \"device\": \"Sam's phone\", \"approved\": true,\n \"approved_by\": \"Sam MacBook\",\n \"peer\": {\"pid\": 4242, \"image\": \"/Applications/rlx.app/Contents/MacOS/rlx\"}}\n```",
       "type": "object",
       "properties": {
         "approved": {
@@ -529,6 +529,10 @@
           "type": "string",
           "maxLength": 64,
           "minLength": 1
+        },
+        "peer": {
+          "description": "The process that asked, as the peer check saw it, when the OS gave anything of it.",
+          "$ref": "#/$defs/GatePeer"
         },
         "request_id": {
           "description": "The request.",
@@ -638,7 +642,7 @@
     },
     "GatePaired": {
       "title": "GatePaired",
-      "description": "`gate.paired`'s data: `device` got a new credential, approved by `approved_by`. For a\nnew device, that is the paired device whose app approved it (its request is\n`request_id`), or, while no device was paired, the user on the host: `cli-tofu` the\nfirst time, `cli-reset` after an unpair left none. A device that re-paired itself,\nwith its current credential, is its own approver (`re_paired`), and its old\ncredential's connections were dropped.\n\n```json\n{\"device\": \"Sam's phone\", \"route\": \"local\", \"approved_by\": \"Sam MacBook\",\n \"re_paired\": false, \"request_id\": \"3f9a0c1d2e4b5a69\"}\n```",
+      "description": "`gate.paired`'s data: `device` got a new credential, approved by `approved_by`. For a\nnew device, that is the paired device whose app approved it (its request is\n`request_id`), or, while no device was paired, the user on the host: `cli-tofu` the\nfirst time, `cli-reset` after an unpair left none. A device that re-paired itself,\nwith its current credential, is its own approver (`re_paired`), and its old\ncredential's connections were dropped.\n\n```json\n{\"device\": \"Sam's phone\", \"route\": \"local\", \"approved_by\": \"Sam MacBook\",\n \"re_paired\": false, \"request_id\": \"3f9a0c1d2e4b5a69\",\n \"peer\": {\"pid\": 4242, \"image\": \"/Applications/rlx.app/Contents/MacOS/rlx\"}}\n```",
       "type": "object",
       "properties": {
         "approved_by": {
@@ -652,6 +656,10 @@
           "type": "string",
           "maxLength": 64,
           "minLength": 1
+        },
+        "peer": {
+          "description": "The process that paired, as the peer check saw it, when the OS gave anything of it:\nits pid and binary, never its credential.",
+          "$ref": "#/$defs/GatePeer"
         },
         "re_paired": {
           "description": "Whether the device replaced its own credential.",

@@ -96,6 +96,8 @@ fn check_7_a_release_build_has_no_debug_methods() {
         "mcp__claude_ai_Fixture__whoami",
         // The route's usage fixture (task #15): a release build asks the brain.
         "RLXD_TEST_USAGE",
+        // A pairing request's shorter wait (#23, #4975): a release build waits 120 s.
+        "RLXD_TEST_PAIR_WAIT_MS",
     ] {
         let found = bytes
             .windows(needle.len())
