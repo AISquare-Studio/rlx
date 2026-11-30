@@ -92,9 +92,12 @@ const ROWS: &[Row] = &[
     },
     Row {
         id: "R2",
-        call: "`gate.pair`",
+        call: "`gate.pair`, `gate.pair_wait`",
         tag: "independent",
-        methods: &[method("gate.pair", None, "gate-pair-reply.json")],
+        methods: &[
+            method("gate.pair", None, "gate-pair-reply.json"),
+            method("gate.pair_wait", None, "gate-pair-reply.json"),
+        ],
     },
     Row {
         id: "R3",
@@ -747,6 +750,35 @@ fn r2_gate_pair() {
     );
     assert_eq!(again["device"], DEVICE);
     assert_ne!(again["gate_credential"], paired["gate_credential"]);
+}
+
+#[test]
+fn r2_gate_pair_wait() {
+    // A pairing that needs a confirm (a new device once one is paired: 5.1's two steps,
+    // #57 part 3) replies `pending` at once, and the same connection collects it with
+    // gate.pair_wait once a paired app confirms it.
+    let home = home("hello", &[]);
+    let (app, _) = App::pair(&home);
+    let (mut asking, _) = hello_with(&home, &hello_params(&home, Role::Cli));
+    let pending = call(&mut asking, "gate.pair", json!({"device": "second"}));
+    assert_eq!(pending["status"], "pending", "{pending:#}");
+    assert_eq!(pending["confirm"], json!(["device"]), "{pending:#}");
+    let request_id = pending["request_id"].clone();
+    let answer = json!({"request_id": request_id, "approve": true});
+    let answered = app
+        .connect(&home)
+        .request("gate.pair_answer", object(answer))
+        .unwrap();
+    let answered: Value = serde_json::from_str(&answered.line).unwrap();
+    assert_eq!(answered["ok"], true, "{answered}");
+    let paired = call(
+        &mut asking,
+        "gate.pair_wait",
+        json!({"request_id": request_id}),
+    );
+    assert_eq!(paired["status"], "paired", "{paired:#}");
+    assert_eq!(paired["device"], "second");
+    assert!(paired["gate_credential"].is_string(), "{paired:#}");
 }
 
 #[test]

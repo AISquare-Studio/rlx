@@ -138,7 +138,7 @@ ROWS: tuple[Row, ...] = (
     Row("P10", (SERVE, STATUS, STOP), "process", "independent"),
     Row("P11", (AUTOSTART,), "process", "needs 0.10.2: #588, #601, #602 (board task 19)"),
     Row("R1", ("hello",), "socket", "independent"),
-    Row("R2", ("gate.pair",), "socket", "independent"),
+    Row("R2", ("gate.pair", "gate.pair_wait"), "socket", "independent"),
     Row("R3", ("status",), "socket", "independent"),
     Row("R4", ("events.subscribe",), "socket", "independent (fleet and board topics: 3.3)"),
     Row("R5", ("space.ensure", "space.erase"), "socket", "independent"),
