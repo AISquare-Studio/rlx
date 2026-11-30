@@ -257,6 +257,15 @@ fn ended(home: &TestHome, id: &str, state: &str) {
     });
 }
 
+/// What rlxd logged while `act` ran: what its log grew by (the whole log, should it have
+/// been rotated meanwhile).
+fn logged_during(home: &TestHome, act: impl FnOnce()) -> String {
+    let before = home.log().len();
+    act();
+    let log = home.log();
+    log.get(before..).unwrap_or(&log).to_owned()
+}
+
 /// The `run.started` events of run `id` from `since`, each valid.
 fn started(home: &TestHome, since: u64, id: &str) -> Vec<Value> {
     let events = home
@@ -970,11 +979,32 @@ fn the_real_brains_usage_routes_and_refuses_a_limited_sole_holder() {
     }
     read_map(&home);
     std::fs::write(home.root().join("scenario"), "init-connectors").unwrap();
+    // Warm the brain first (#59). The first `usage` in a new home makes rlx's store there
+    // (`context.db`): 0.3 s on CI's Windows runner, against 6 ms warm. Under this suite's
+    // load that can pass the 2 s rlxd gives it, which ends that brain
+    // (`brain_unresponsive`); the one rlxd starts again finds the store made. So routed
+    // runs start until one's usage comes from the brain in time, and the runs below are
+    // answered warm.
+    let warmed = (0..5).any(|_| {
+        let id = run_id();
+        let during = logged_during(&home, || {
+            assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+            ended(&home, &id, "done");
+        });
+        !during.contains("route: no usage")
+    });
+    assert!(
+        warmed,
+        "the brain never answered usage in time: {}",
+        home.log()
+    );
     // The brain's usage says slot 2 has room: the run goes there.
     let id = run_id();
-    assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
-    ended(&home, &id, "done");
-    assert!(!home.log().contains("route: no usage"), "{}", home.log());
+    let during = logged_during(&home, || {
+        assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+        ended(&home, &id, "done");
+    });
+    assert!(!during.contains("route: no usage"), "{during}");
     // A weekly limit rlx remembers for slot 2 (as a refused turn's hook would): refused.
     // In rlx's own store for this home (AISQUARE_HOME), as the brain reads it; uv as
     // real_rlx finds rlx, nothing of the agent the tests run under passed on.

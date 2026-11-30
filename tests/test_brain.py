@@ -46,7 +46,7 @@ def _check(frames: list[dict[str, Any]], schema: str) -> None:
 
 HELLO = {
     "type": "hello",
-    "protocol": 1,
+    "protocol": 2,
     "rlxd_version": "0.10.3",
     "env_allowlist": list(brain.ENV_NAMES),
 }
@@ -78,7 +78,7 @@ def test_the_brain_says_hello_then_accepts_each_request_before_it_answers() -> N
     assert status == 0, "its stdin's end is rlxd's: the brain exits"
     assert said[0] == {
         "type": "hello",
-        "protocol": 1,
+        "protocol": 2,
         "pid": os.getpid(),
         "rlx_version": __version__,
     }
@@ -137,7 +137,7 @@ def test_a_failed_request_is_answered_and_the_brain_goes_on() -> None:
     assert replies[4] == {"type": "reply", "id": 4, "ok": True, "result": {"pid": os.getpid()}}
 
 
-@pytest.mark.parametrize("protocol", [0, 2, 99, "1", True, None])
+@pytest.mark.parametrize("protocol", [0, 1, 3, 99, "2", True, None])
 def test_a_protocol_the_brain_does_not_speak_is_refused_by_name(protocol: object) -> None:
     hello = {**HELLO, "protocol": protocol, "rlxd_version": "9.9.9"}
     status, said = _talk(json.dumps(hello).encode() + b"\n" + b"\n")
@@ -145,7 +145,7 @@ def test_a_protocol_the_brain_does_not_speak_is_refused_by_name(protocol: object
     assert len(said) == 1
     assert said[0]["type"] == "refused"
     assert said[0]["code"] == "incompatible_protocol"
-    assert said[0]["supported"] == [1]
+    assert said[0]["supported"] == [2]
     assert __version__ in said[0]["message"]
 
 

@@ -153,8 +153,26 @@ def fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Daemons]:
         time.sleep(0.05)
 
 
+def _nulls(value: Any, where: str = "") -> list[str]:
+    """Where ``value`` holds a ``null``: 7.2 leaves out what there is none of instead."""
+    if value is None:
+        return [where or "(root)"]
+    if isinstance(value, dict):
+        return [found for key, item in value.items() for found in _nulls(item, f"{where}/{key}")]
+    if isinstance(value, list):
+        return [found for n, item in enumerate(value) for found in _nulls(item, f"{where}/{n}")]
+    return []
+
+
+def _said(lines: list[str]) -> list[dict[str, Any]]:
+    """The events in ``lines``, each checked to hold no ``null`` (7.2)."""
+    events = [json.loads(line) for line in lines if line.strip()]
+    assert [(e["type"], _nulls(e)) for e in events if _nulls(e)] == [], "a null in an event"
+    return events
+
+
 def _events(out: io.StringIO) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in out.getvalue().splitlines()]
+    return _said(out.getvalue().splitlines())
 
 
 def _steps(events: list[dict[str, Any]]) -> list[tuple[str, str]]:
@@ -237,8 +255,16 @@ def _census(**values: Any) -> upgrade_daemons.Census:
 
 def test_windows_refuses_a_running_daemon_unless_it_is_restarted() -> None:
     found = _census()
-    refused = upgrade_daemons.refusal(found, Options(), windows=True)
+    command = "uv tool install --force 'aisquare-cli[serve]>=2.0.0'"
+    refused = upgrade_daemons.refusal(found, Options(), windows=True, command=command)
     assert refused is not None and refused.code == "daemon_running"
+    # What works on Windows: the command by hand once rlx and its daemons have exited.
+    # --restart-daemons can't help there, as rlx can't replace its own files (#681).
+    assert "--restart-daemons" not in refused.message, refused.message
+    assert "`rlxd stop`" in refused.message and "quit rlx" in refused.message
+    assert refused.message.endswith(f"then run this after rlx and its daemons exit: {command}"), (
+        refused.message
+    )
     assert upgrade_daemons.refusal(found, Options(restart_daemons=True), windows=True) is None
     # macOS and Linux only warn: mixed releases until the daemons restart.
     assert upgrade_daemons.refusal(found, Options(), windows=False) is None
@@ -472,6 +498,19 @@ def test_without_restart_daemons_nothing_stops_and_rlxds_binaries_are_still_swap
 # --- events and the package ------------------------------------------------------------------
 
 
+def test_upgrade_error_leaves_out_a_detail_there_is_none_of() -> None:
+    """7.2: ``detail`` is optional, and absent rather than ``null`` (#681, finding 3)."""
+    out = io.StringIO()
+    events = Events(json_lines=True, out=out, err=io.StringIO())
+    events.error(Refused("interrupted", "the upgrade was ended"))
+    events.error(Refused("runs_in_flight", "1 rlxd run is in flight", "r1"))
+    events.error(Refused("internal", "the upgrade stopped", ""))
+    first, second, third = _events(out)
+    assert first["data"] == {"code": "interrupted", "message": "the upgrade was ended"}
+    assert second["data"]["detail"] == "r1"
+    assert third["data"]["detail"] == ""  # an empty detail is one, and is said
+
+
 def test_each_event_is_a_7_3_envelope_with_a_local_seq() -> None:
     out = io.StringIO()
     events = Events(json_lines=True, out=out)
@@ -599,21 +638,45 @@ def test_on_windows_a_running_daemon_refuses_a_plain_upgrade(
 ) -> None:
     """4.2's Windows Accept line. rlx can't replace itself there (its route refuses), so the
     refusal names the daemons too, with the command to run by hand, and never advises
-    --restart-daemons, which could not help (review M6)."""
+    --restart-daemons, which could not help (review M6). Every Windows path says the same:
+    the install's own command (uv tool install --force), run after rlx and its daemons exit.
+    Once #568 makes install.ps1 a native installer, they name its one-liner instead."""
     fake.start()
     _on_windows(tool, monkeypatch)
+
+    def says_what_works(message: str) -> None:
+        assert "uv tool install --force" in message, message
+        assert "after rlx and its daemons exit" in message, message
+        assert "--restart-daemons" not in message, message
+
     result = CliRunner().invoke(app, ["upgrade", "--yes", "--json-lines"])
     assert result.exit_code == 1, result.output
-    last = json.loads(result.stdout.splitlines()[-1])
+    last = _lines(result)[-1]
     assert last["type"] == "upgrade.error" and last["data"]["code"] == "daemon_running"
-    assert "uv tool install" in last["data"]["message"]
-    assert "--restart-daemons" not in last["data"]["message"]
+    says_what_works(last["data"]["message"])
     restarted = CliRunner().invoke(app, ["upgrade", "--yes", "--restart-daemons", "--json-lines"])
-    last = json.loads(restarted.stdout.splitlines()[-1])
+    last = _lines(restarted)[-1]
     assert last["data"]["code"] == "upgrade_unsupported_route"
+    says_what_works(last["data"]["message"])
     plain = CliRunner().invoke(app, ["--json", "upgrade", "--yes"])
     assert plain.exit_code == 1
-    assert json.loads(plain.stdout)["error"] == "daemon_running"
+    refused = json.loads(plain.stdout)
+    assert refused["error"] == "daemon_running"
+    assert refused["hint"].startswith("uv tool install --force"), refused
+    # The plain CLI's message, which `fail` gives a person on stderr.
+    told = CliRunner().invoke(app, ["upgrade", "--yes"])
+    assert told.exit_code == 1, told.output
+    says_what_works(told.stderr)
+
+
+def test_json_lines_refusing_with_no_detail_prints_none(tool: Path) -> None:
+    """A refusal with nothing more to say, a --version that is none: its ``upgrade.error``
+    has no ``detail``, where it had ``"detail": null``."""
+    result = _upgrade("--version", "not a version")
+    assert result.exit_code == 1, result.output
+    last = _lines(result)[-1]
+    assert last["type"] == "upgrade.error" and last["data"]["code"] == "invalid_version", last
+    assert "detail" not in last["data"], last
 
 
 def test_json_lines_needs_yes() -> None:
@@ -625,7 +688,7 @@ def test_json_lines_needs_yes() -> None:
 
 
 def _lines(result: Any) -> list[dict[str, Any]]:
-    return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    return _said(result.stdout.splitlines())
 
 
 def _upgrade(*flags: str) -> Any:

@@ -244,7 +244,7 @@ mod tests {
         let Value::Object(object) = value else {
             panic!("an object")
         };
-        EnvValues::from_object(&object).unwrap()
+        EnvValues::from_object(&object).unwrap().change
     }
 
     #[test]

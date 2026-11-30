@@ -54,6 +54,7 @@ use crate::bus::{Audience, Bus};
 use crate::env::Env;
 use crate::log::{info, warning};
 use crate::pty::Host;
+use crate::secrets::Unavailable;
 use crate::{clock, durable};
 
 /// The cache's file, under `<home>/rlxd/`.
@@ -1461,7 +1462,12 @@ impl Connectors {
     /// `connectors.login {id}`: starts `claude mcp login <id>` in a PTY of `host`, and
     /// watches it on a thread of its own. A login of `id` already running is the same
     /// login.
-    pub fn login(self: &Arc<Self>, host: &Arc<Host>, id: &str) -> ConnectorsLoginData {
+    pub fn login(
+        self: &Arc<Self>,
+        host: &Arc<Host>,
+        id: &str,
+        secrets: Result<Vec<(OsString, OsString)>, Unavailable>,
+    ) -> ConnectorsLoginData {
         let mut logins = self.logins.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(login_id) = logins.get(id) {
             return ConnectorsLoginData::new(login_id.clone());
@@ -1479,7 +1485,7 @@ impl Connectors {
                 let (connectors, id, watched) =
                     (Arc::clone(&connectors), id.clone(), watched.clone());
                 move || {
-                    connectors.watch_login(&host, &id, &watched);
+                    connectors.watch_login(&host, &id, &watched, secrets);
                     connectors
                         .logins
                         .lock()
@@ -1513,8 +1519,26 @@ impl Connectors {
         );
     }
 
-    /// Runs and watches one login to its end.
-    fn watch_login(&self, host: &Host, id: &str, login_id: &str) {
+    /// Runs and watches one login to its end, its Claude Code given `secrets` (#52), or
+    /// ended `secret_unavailable` before it starts when they could not be had.
+    fn watch_login(
+        &self,
+        host: &Host,
+        id: &str,
+        login_id: &str,
+        secrets: Result<Vec<(OsString, OsString)>, Unavailable>,
+    ) {
+        let secrets = match secrets {
+            Ok(secrets) => secrets,
+            Err(unavailable) => {
+                self.login_failed(
+                    login_id,
+                    LoginErrorCode::SecretUnavailable,
+                    &unavailable.message,
+                );
+                return;
+            }
+        };
         // The `claude` the app's environment resolved to, read with the values it goes
         // with, and refused as a run's start is (4.3).
         let (values, resolved) = self.env.snapshot();
@@ -1541,10 +1565,11 @@ impl Connectors {
         ];
         let spawned = PtySpawnParams::new(argv, LOGIN_COLS, 50)
             .map(|params| {
-                // Claude Code's environment, as a run's (run_env): rlxd's own, which the
-                // PTY inherits, and the app's (4.3), raw.
+                // Claude Code's environment, as a run's (run_env): the allowlist of rlxd's
+                // own, which the PTY gets, the app's (4.3), raw, and the secrets (#52).
                 crate::runner::run_env(&values)
                     .into_iter()
+                    .chain(secrets)
                     .filter_map(|(name, value)| {
                         Some((name.into_string().ok()?, value.into_string().ok()?))
                     })

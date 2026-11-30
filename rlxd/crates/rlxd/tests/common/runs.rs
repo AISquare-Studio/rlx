@@ -28,6 +28,16 @@ pub fn link(root: &Path, scenario: &str) -> PathBuf {
     dir.join(scenario)
 }
 
+/// fake-claude [`link`]ed as `fake-brain`, by its whole file name (`.exe` on Windows):
+/// the `rlx` a home's rlxd runs as its brain ([`TestHome::with_rlx`]), whose
+/// `brain --stdio` keeps the secrets the app set. `RLXD_RLX_BIN` must name a file as it
+/// is, so a name without its suffix names no program on Windows.
+pub fn fake_brain_rlx(root: &Path) -> PathBuf {
+    let mut path = link(root, "fake-brain").into_os_string();
+    path.push(std::env::consts::EXE_SUFFIX);
+    PathBuf::from(path)
+}
+
 /// A home whose rlxd runs fake-claude `scenario`, with `envs` set too, in gate dev mode,
 /// with the test client paired as the app. `HOME`, `USERPROFILE` and `CLAUDE_CONFIG_DIR`
 /// are folders of the home's own, so nothing reads or writes a real `~/.claude`.
@@ -102,7 +112,7 @@ pub fn session_file(home: &TestHome, id: &str) -> Option<PathBuf> {
 }
 
 /// Plays `scenario` in `home`, as [`home_with`] says.
-fn home_in(home: TestHome, scenario: &str, envs: &[(&str, &str)]) -> TestHome {
+pub fn home_in(home: TestHome, scenario: &str, envs: &[(&str, &str)]) -> TestHome {
     let claude = link(home.root(), scenario);
     let config = home.root().join("user-home").join(".claude");
     std::fs::create_dir_all(&config).unwrap();

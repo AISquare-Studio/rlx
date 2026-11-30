@@ -551,6 +551,25 @@
           "if": {
             "properties": {
               "topic": {
+                "const": "gate"
+              }
+            },
+            "required": [
+              "topic"
+            ]
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "pattern": "^gate\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "topic": {
                 "const": "install"
               }
             },
@@ -685,6 +704,11 @@
           "description": "A `connectors.call` was denied (5.3).",
           "type": "string",
           "const": "denied"
+        },
+        {
+          "description": "One of Claude Code's provider secrets the app set could not be had (#52): the brain\nis down, the credential store locked, or the secret gone. Claude Code never started.",
+          "type": "string",
+          "const": "secret_unavailable"
         }
       ]
     },

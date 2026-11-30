@@ -60,6 +60,27 @@ impl fmt::Display for Unread {
     }
 }
 
+/// What a line that is no frame of this protocol was, for the log and `status`, never what
+/// it carries once the brain has said hello (`greeted`): from then on any line could be a
+/// reply, cut short or not, and a `secret.get` reply carries values (#52), so only its
+/// length is said. Before the hello, a line that is not JSON, a stray print as the brain
+/// starts, is shown, as no reply is ever one; a JSON line, never.
+pub fn unread_of(line: &[u8], greeted: bool) -> Unread {
+    let json = serde_json::from_slice::<serde_json::Value>(line).is_ok();
+    let said = if json || greeted {
+        format!(
+            "a {}line of {} bytes, which is not a frame of this protocol",
+            if json { "JSON " } else { "" },
+            line.len()
+        )
+    } else {
+        let text = String::from_utf8_lossy(line);
+        let shown: String = text.trim_end().chars().take(200).collect();
+        format!("{shown:?}, which is not a frame of this protocol")
+    };
+    Unread { said, json }
+}
+
 /// A running brain.
 pub struct Process {
     /// Its process id.
@@ -163,6 +184,8 @@ impl Exit {
 async fn read_frames(stdout: impl AsyncRead + Unpin, frames: mpsc::Sender<Frame>) {
     let mut reader = BufReader::new(stdout);
     let mut line = Vec::new();
+    // Once the brain has said hello, any line could be a reply, cut short or not.
+    let mut greeted = false;
     loop {
         line.clear();
         match (&mut reader)
@@ -179,15 +202,11 @@ async fn read_frames(stdout: impl AsyncRead + Unpin, frames: mpsc::Sender<Frame>
                 json: true,
             })
         } else {
-            serde_json::from_slice::<BrainOutput>(&line).map_err(|e| {
-                let text = String::from_utf8_lossy(&line);
-                let shown: String = text.trim_end().chars().take(200).collect();
-                Unread {
-                    said: format!("{shown:?}, which is not a frame of this protocol ({e})"),
-                    json: serde_json::from_slice::<serde_json::Value>(&line).is_ok(),
-                }
-            })
+            serde_json::from_slice::<BrainOutput>(&line).map_err(|_| unread_of(&line, greeted))
         };
+        if matches!(frame, Ok(BrainOutput::Hello { .. })) {
+            greeted = true;
+        }
         let too_long = line.len() > MAX_LINE;
         if frames.send(frame).await.is_err() || too_long {
             return;

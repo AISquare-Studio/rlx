@@ -24,9 +24,13 @@ import sys
 import sysconfig
 import textwrap
 import threading
+import time
 from collections.abc import Iterator
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -120,12 +124,25 @@ def _program(name: str) -> str:
     return found
 
 
-def _payload(event: str, cwd: Path, transcript: Path | None = None) -> bytes:
-    """``event``'s JSON, with a ``transcript_path`` as Claude Code sends every hook one."""
+def _payload(
+    event: str, cwd: Path, transcript: Path | None = None, *, limit: str | None = None
+) -> bytes:
+    """``event``'s JSON, with a ``transcript_path`` as Claude Code sends every hook one, and
+    a stop-failure's notice ``limit`` in place of the one :data:`PAYLOADS` names."""
     payload: dict[str, Any] = {"session_id": "t1", "cwd": str(cwd), **PAYLOADS[event]}
     if transcript is not None:
         payload["transcript_path"] = str(transcript)
+    if limit is not None and event == "stop-failure":
+        payload["last_assistant_message"] = limit
     return json.dumps(payload).encode()
+
+
+def _limit_message(resets: datetime, zone: ZoneInfo | None = None) -> str:
+    """Claude Code's session-limit notice naming the minute of ``resets``: in UTC, which it
+    names, or in ``zone`` and naming none, as a notice in the hook's own zone does."""
+    local = resets.astimezone(zone or UTC)
+    clock = f"{local.hour % 12 or 12}:{local.minute:02d}{'am' if local.hour < 12 else 'pm'}"
+    return f"You've hit your session limit · resets {clock}" + ("" if zone else " (UTC)")
 
 
 def _transcript_lines(project: Path) -> str:
@@ -443,7 +460,7 @@ class Brain:
         self.next_id = 0
         hello = {
             "type": "hello",
-            "protocol": 1,
+            "protocol": 2,
             "rlxd_version": "test",
             "env_allowlist": list(brain.ENV_NAMES),
         }
@@ -489,6 +506,13 @@ def parity(tmp_path: Path, template: tuple[Path, Path]) -> Iterator[dict[str, An
     template_home, project = template
     environments = _environments(tmp_path)
     base = dict(os.environ)
+    # The reset the stop-failure names: half an hour from now. Under an hour, `format_reset`
+    # says the distance alone (`in 29m`), which `_SPAN` masks, and the two passes, about a
+    # minute, cannot straddle it. A fixed `12:30am` was straddled in ci.yml run 46328923838
+    # at 00:30 UTC: the fresh pass read it as tonight's, the brain after it as tomorrow's
+    # (#60). Hours ahead would still straddle a zone's midnight: past an hour the line names
+    # the reset's clock time, and its weekday when that is another local day than now's.
+    limit = _limit_message(datetime.now(UTC) + timedelta(minutes=30))
     fresh: dict[str, Any] = {}
     for name, extra in environments.items():
         home = _copy(template_home, tmp_path / f"fresh-{name}")
@@ -497,7 +521,7 @@ def parity(tmp_path: Path, template: tuple[Path, Path]) -> Iterator[dict[str, An
         for event in PAYLOADS:
             done = subprocess.run(
                 [_program("aisquare"), "hook", event],
-                input=_payload(event, project, _transcript_of(name, home)),
+                input=_payload(event, project, _transcript_of(name, home), limit=limit),
                 env=env,
                 cwd=project,
                 capture_output=True,
@@ -523,7 +547,7 @@ def parity(tmp_path: Path, template: tuple[Path, Path]) -> Iterator[dict[str, An
             env = _hook_env(base, home, extra)
             printed = {}
             for event in PAYLOADS:
-                stdin = _payload(event, project, _transcript_of(name, home))
+                stdin = _payload(event, project, _transcript_of(name, home), limit=limit)
                 result = running.hook(event, stdin, project, env)
                 printed[event] = (
                     result["exit_code"],
@@ -602,6 +626,183 @@ def test_every_event_prints_the_same_bytes_and_writes_the_same_rows_both_ways(
     assert f_rows["usage_session"][0]["account_slot"] == 1
     # A transcript in a managed slot's folder is that slot's.
     assert parity["fresh"]["e"][1]["usage_session"][0]["account_slot"] == 2
+
+
+#: The variable naming the clock file of the processes a test starts (:data:`_CLOCK_SITE`).
+CLOCK_FILE = "TEST_BRAIN_CLOCK"
+
+#: A clock for the processes a test starts: a ``sitecustomize`` on their ``PYTHONPATH``, which
+#: Python imports as it starts, before any of rlx. It makes ``datetime.datetime`` a subclass
+#: whose ``now`` (and ``utcnow``, ``today``) is the moment in the file :data:`CLOCK_FILE`
+#: names, read at every call, so writing the file (:func:`_set_clock`) moves the clock of a
+#: process already running: the brain. The moment runs on from when it was written, so
+#: nothing that waits on the clock waits forever. Every datetime is an instance of the
+#: subclass, as freezegun's are, so ``isinstance`` holds for those rlx is handed. rlx has no
+#: clock of its own to set: the test reaches the processes only through Python's start-up.
+_CLOCK_SITE = textwrap.dedent(
+    f"""
+    import datetime as _datetime
+    import os as _os
+    import time as _time
+
+    _FILE = _os.environ.get("{CLOCK_FILE}")
+    if _FILE:
+        _REAL = _datetime.datetime
+
+        def _utc_now():
+            for _ in range(500):
+                try:
+                    with open(_FILE, encoding="utf-8") as handle:
+                        said = handle.read()
+                except OSError:
+                    said = ""
+                if said.endswith("\\n"):  # whole: not read mid-write
+                    moment, written = said.split()
+                    elapsed = _time.time() - float(written)
+                    return _REAL.fromisoformat(moment) + _datetime.timedelta(seconds=elapsed)
+                _time.sleep(0.01)
+            raise RuntimeError("no clock in " + _FILE)
+
+        class _AnyDatetime(type):
+            def __instancecheck__(cls, value):
+                return isinstance(value, _REAL)
+
+            def __subclasscheck__(cls, other):
+                return issubclass(other, _REAL)
+
+        class datetime(_REAL, metaclass=_AnyDatetime):
+            @classmethod
+            def now(cls, tz=None):
+                moment = _utc_now()
+                if tz is None:
+                    return moment.astimezone().replace(tzinfo=None)
+                return moment.astimezone(tz)
+
+            @classmethod
+            def utcnow(cls):
+                return _utc_now().replace(tzinfo=None)
+
+            @classmethod
+            def today(cls):
+                return cls.now()
+
+        datetime.__module__ = "datetime"
+        _datetime.datetime = datetime
+    """
+)
+
+
+def _clocked(tmp_path: Path) -> tuple[dict[str, str], Path]:
+    """The variables that put :data:`_CLOCK_SITE` in the processes a test starts, and the
+    clock file they read (:func:`_set_clock` writes it)."""
+    site = tmp_path / "clock-site"
+    site.mkdir()
+    (site / "sitecustomize.py").write_text(_CLOCK_SITE, encoding="utf-8")
+    clock = tmp_path / "clock"
+    path = os.pathsep.join(part for part in (str(site), os.environ.get("PYTHONPATH")) if part)
+    return {"PYTHONPATH": path, CLOCK_FILE: str(clock)}, clock
+
+
+def _set_clock(clock: Path, moment: datetime) -> None:
+    """Moves the clock of every process :func:`_clocked` started to ``moment``, from now."""
+    clock.write_text(f"{moment.isoformat()} {time.time()!r}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("read_minute", "resets_after"),
+    [
+        (38, timedelta(days=1, minutes=30)),  # eight minutes past 00:30: tomorrow's
+        (33, timedelta(minutes=30)),  # three: tonight's, within RESET_PASSED_GRACE
+    ],
+)
+def test_a_limit_read_after_its_reset_resolves_alike_in_a_fresh_hook_and_an_older_brain(
+    tmp_path: Path, template: tuple[Path, Path], read_minute: int, resets_after: timedelta
+) -> None:
+    """#60: the parity fixture straddled a notice's ``resets 12:30am`` at 00:30 UTC (ci.yml
+    run 46328923838), and the brain's reset was a day after the fresh hook's. The clock of
+    every process here is set (:data:`_CLOCK_SITE`): tomorrow 00:20 UTC as the brain starts
+    and as each home's session starts, then 00:``read_minute`` as the limit is read, both
+    ways. The brain started before the reset, and has read a limit before it in a home of
+    its own, so nothing it kept from then may decide the reset it reads now: the rows and
+    the printing are a fresh hook's, and the mark is the reset ``resets_after`` midnight.
+    The notice names UTC in environment a, and no zone in b (New York's 7:30pm, while the
+    brain's own zone is Kolkata), so the hook's own zone is read, not the brain's."""
+    template_home, project = template
+    clock_env, clock = _clocked(tmp_path)
+    # Tomorrow's first hour, after anything the template wrote, whatever the real clock says.
+    night = (datetime.now(UTC) + timedelta(days=1)).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    started, read = night + timedelta(minutes=20), night + timedelta(minutes=read_minute)
+    reset = night + timedelta(minutes=30)
+    environments = {name: _environments(tmp_path)[name] for name in ("a", "b")}
+    limits = {"a": _limit_message(reset), "b": _limit_message(reset, ZoneInfo("America/New_York"))}
+    base = {**os.environ, **clock_env}
+
+    homes = {name: _copy(template_home, tmp_path / f"fresh-{name}") for name in environments}
+    fresh: dict[str, list[tuple[int, bytes, bytes]]] = {name: [] for name in environments}
+    for moment, event in ((started, "session-start"), (read, "stop-failure")):
+        _set_clock(clock, moment)
+        for name, extra in environments.items():
+            home = homes[name]
+            done = subprocess.run(
+                [_program("aisquare"), "hook", event],
+                input=_payload(event, project, _transcript_of(name, home), limit=limits[name]),
+                env=_hook_env(base, home, extra),
+                cwd=project,
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )
+            fresh[name].append(
+                (done.returncode, _normal(done.stdout, home), _normal(done.stderr, home))
+            )
+
+    _set_clock(clock, started)
+    rlxd_dir = tmp_path / "rlxd-cwd"
+    rlxd_dir.mkdir()
+    brain_env = {**base, **BRAIN_ONLY, "CLAUDE_CONFIG_DIR": str(tmp_path / "cc-rlxd")}
+    running = Brain(brain_env, rlxd_dir, tmp_path / "env-reads.txt")
+    brain_homes = {name: _copy(template_home, tmp_path / f"brain-{name}") for name in environments}
+    through_brain: dict[str, list[tuple[int, bytes, bytes]]] = {name: [] for name in environments}
+    try:
+        early = _copy(template_home, tmp_path / "brain-early")
+        for event in ("session-start", "stop-failure"):
+            stdin = _payload(event, project, _transcript_of("a", early), limit=limits["a"])
+            said = running.hook(event, stdin, project, _hook_env(base, early, environments["a"]))
+            assert said["exit_code"] == 0, base64.b64decode(said["stderr_b64"])
+        for moment, event in ((started, "session-start"), (read, "stop-failure")):
+            _set_clock(clock, moment)
+            for name, extra in environments.items():
+                home = brain_homes[name]
+                stdin = _payload(event, project, _transcript_of(name, home), limit=limits[name])
+                result = running.hook(event, stdin, project, _hook_env(base, home, extra))
+                through_brain[name].append(
+                    (
+                        result["exit_code"],
+                        _normal(base64.b64decode(result["stdout_b64"]), home),
+                        _normal(base64.b64decode(result["stderr_b64"]), home),
+                    )
+                )
+    finally:
+        assert running.close() == 0
+
+    for name in environments:
+        assert through_brain[name] == fresh[name], name
+        brain_rows, fresh_rows = _rows(brain_homes[name]), _rows(homes[name])
+        differs = _differences(brain_rows, fresh_rows)
+        assert not differs, f"{name}: the brain's rows are not a fresh process's:\n" + "\n".join(
+            differs
+        )
+        assert brain_rows == fresh_rows, name
+        for home in (homes[name], brain_homes[name]):
+            with closing(sqlite3.connect(home / "context.db")) as db:
+                marks = db.execute(
+                    "SELECT limit_resets_at FROM team_session WHERE state = 'limited'"
+                ).fetchall()
+            assert [datetime.fromisoformat(until) for (until,) in marks] == [
+                night + resets_after
+            ], (name, home.name)
 
 
 def test_rows_that_differ_are_named_by_table_row_and_column() -> None:

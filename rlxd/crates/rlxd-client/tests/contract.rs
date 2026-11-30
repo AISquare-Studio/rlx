@@ -524,9 +524,9 @@ fn end_seq(method: &str, line: &str) -> u64 {
     ok_data(schemas_of(method), line)["seq"].as_u64().unwrap()
 }
 
-/// The event types v1 names besides the `run`, `needs_you` and `job` ones, which
-/// run-event.json and job-event.json name ([`event_types`]), each with the schema of its
-/// `data`. 7.3 names the daemon's too, whose `data` no v1 schema describes yet.
+/// The event types v1 names besides the `run`, `needs_you`, `job` and `gate` ones, which
+/// run-event.json, job-event.json and gate-event.json name ([`event_types`]), each with
+/// the schema of its `data`. 7.3 names the daemon's too, whose `data` no v1 schema describes yet.
 const OTHER_EVENT_TYPES: &[(&str, Option<&str>)] = &[
     ("daemon.started", None),
     ("daemon.stopping", None),
@@ -568,13 +568,13 @@ enum Check {
 }
 
 /// Every event type v1 names, the closed set an event's `type` must be in: those whose
-/// fields run-event.json and job-event.json hold, read from the files, and
-/// [`OTHER_EVENT_TYPES`].
+/// fields run-event.json, job-event.json and gate-event.json hold, read from the files,
+/// and [`OTHER_EVENT_TYPES`].
 fn event_types() -> &'static BTreeMap<String, Check> {
     static TYPES: OnceLock<BTreeMap<String, Check>> = OnceLock::new();
     TYPES.get_or_init(|| {
         let mut types = BTreeMap::new();
-        for schema in ["run-event.json", "job-event.json"] {
+        for schema in ["run-event.json", "job-event.json", "gate-event.json"] {
             let path = common::workspace().join("schemas").join("v1").join(schema);
             let text = std::fs::read_to_string(&path).unwrap();
             let mut named = BTreeSet::new();
@@ -627,7 +627,7 @@ fn assert_event(line: &str) -> Value {
         Some(Check::Envelope) => {}
         None => panic!(
             "{type} is no event type v1 names (run-event.json, job-event.json, \
-             OTHER_EVENT_TYPES): {line}"
+             gate-event.json, OTHER_EVENT_TYPES): {line}"
         ),
     }
     event

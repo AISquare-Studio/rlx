@@ -1479,6 +1479,18 @@ _WINDOW_NAMES = {"5-hour": "session"}
 ``5-hour`` is the ``five_hour`` window 2.1.311 called ``session`` (Claude Code's own
 classifier reads both as ``session``). The weekly, Opus, Sonnet and Fable names are
 2.1.311's in 2.1.312."""
+RESET_PASSED_GRACE = timedelta(minutes=5)
+"""How long after a notice's clock-time reset the notice still names THAT reset, already
+passed, rather than the same time tomorrow (or, with a weekday, next week).
+
+A notice names its reset to the minute (``resets 12:30am``) and reaches rlx a little after
+Claude Code shows it: the ``StopFailure`` hook, or a transcript read at the next hook. Read
+seconds after 00:30, ``12:30am`` resolved to 00:30 TOMORROW, and the agent was parked
+``limited`` for a day its account no longer had (#60, found by a parity test that ran in CI
+across 00:30 UTC). Within this grace the reset is the one just passed: the limit has lifted,
+so nothing waits for it. Past the grace, it is the next one, as before. The grace spans
+midnight: ``11:58pm`` read at 00:01 is the 23:58 three minutes ago. A dated reset
+(``Nov 1 at 2:09am``) is the nearest such date already, so the grace does not apply to it."""
 
 
 @dataclass(frozen=True)
@@ -1518,8 +1530,9 @@ def parse_limit_notice(text: str | None, *, now: datetime | None = None) -> Limi
     5:36am (America/Toronto)``, and that reads as ``session`` too. The time is a clock
     time in the zone named in parentheses, or the local zone when none is; it
     is resolved to the next such moment at or after ``now``, on the named
-    weekday when there is one. A reset more than a day out is a date, as 2.1.311
-    and 2.1.312 render a weekly or a model's limit (``resets Nov 1 at 2:09am``):
+    weekday when there is one. A reset that passed within :data:`RESET_PASSED_GRACE`
+    is that one, already lifted, not tomorrow's. A reset more than a day out is a
+    date, as 2.1.311 and 2.1.312 render a weekly or a model's limit (``resets Nov 1 at 2:09am``):
     that day, in the year it names or the nearest. A ``rate_limit`` that is not a usage limit —
     ``Request rejected (429)`` from an API key, the server's own throttle —
     does not match, and the caller treats it as a limit with no reset time.
@@ -1586,12 +1599,18 @@ def _resolve_reset(when: str, zone_name: str | None, now: datetime) -> datetime 
         # `resets Mon 12:00am`: the next Monday at that time — today if it is
         # Monday and the time is still ahead, else up to a week out.
         wanted = _WEEKDAYS.index(day.lower()[:3])
-        ahead = (wanted - candidate.weekday()) % 7
-        candidate += timedelta(days=ahead)
-        if candidate < local_now:
-            candidate += timedelta(days=7)
-    elif candidate < local_now:
-        candidate += timedelta(days=1)
+        candidate += timedelta(days=(wanted - candidate.weekday()) % 7)
+        step = timedelta(days=7)
+    else:
+        step = timedelta(days=1)
+    # The first such moment at or after `now` less RESET_PASSED_GRACE: a reset that passed
+    # a moment ago is that one, not tomorrow's or next week's (#60). The search starts one
+    # step back, so the grace spans midnight. Compared in UTC, as elapsed time: two aware
+    # datetimes that share one tzinfo compare by their wall clocks.
+    earliest = local_now.astimezone(UTC) - RESET_PASSED_GRACE
+    candidate -= step
+    while candidate.astimezone(UTC) < earliest:
+        candidate += step
     return candidate.astimezone(UTC)
 
 
