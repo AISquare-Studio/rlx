@@ -6,8 +6,9 @@ sent made-up tokens to ``api.anthropic.com``'s usage API in every run since f2d3
 #5112). The guard (``tests/keychain_guard/rlx_network_guard.py``, installed by
 ``tests/conftest.py``'s ``network_guard`` and ``no_real_network``) refuses every host but this
 machine in the pytest process, in every Python child that inherits the suite's environment, and
-in a ``python -E`` or ``-I`` child through the suite's ``.pth``. It fails the test that tried,
-naming it and the host. The native suites and the opt-in e2e are let through (``NETWORK_FILES``).
+in a run-owned venv in a ``python -E`` or ``-I`` child through the suite's ``.pth``. It fails the
+test that tried, naming it and the host, and the session for a refusal outside every test's
+window. The files that may reach the network are listed by name (``NETWORK_FILES``).
 
 Every probe aims at a stand-in no packet can reach: TEST-NET-1 (``192.0.2.1``, RFC 5737) and the
 ``.invalid`` top-level domain (RFC 2606). A broken guard would try those, and nothing real. Each
@@ -18,18 +19,28 @@ fails the test, stays clean.
 from __future__ import annotations
 
 import os
+import re
 import socket
+import ssl
 import subprocess
 import sys
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
-from tests.conftest import NETWORK_GUARD_BOOT, network_allowed, network_guard_pth
+from tests.conftest import (
+    NETWORK_FILES,
+    NETWORK_GUARD_BOOT,
+    network_allowed,
+    network_guard_pth,
+    run_owns_the_venv,
+)
 from tests.keychain_guard import rlx_network_guard as guard
 
+ROOT = Path(__file__).resolve().parents[1]
 STAND_IN = ("192.0.2.1", 9)
 """TEST-NET-1's first address, on the discard port: no route anywhere leads to it."""
 STAND_IN_NAME = "rlx-tests-network-guard.invalid"
@@ -48,11 +59,17 @@ PROBE = (
 )
 """A child's attempt on the stand-in: ``NetworkRefused`` when the guard is in it."""
 
-UNGUARDED = (
+GUARDED = (
     "import sys\n"
     "print('guarded' if getattr(sys, '_rlx_tests_network_guard', False) else 'unguarded')\n"
 )
 """Whether a child has the guard, asked without a socket."""
+
+PTH_ONLY = pytest.mark.skipif(
+    not run_owns_the_venv(),
+    reason="the .pth goes only into a venv the run owns (CI, or RLX_TESTS_OWN_VENV), never the "
+    "shared .venv (#3690); a -E or -I child is guarded there alone",
+)
 
 
 @pytest.fixture
@@ -63,25 +80,53 @@ def own_log(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return log
 
 
-def _tried(log: Path) -> list[tuple[str, str, object]]:
+def _tried(log: Path) -> list[tuple[str, str, object, str]]:
     entries, _ = guard.read_log(log)
-    return [(entry["event"], entry["host"], entry["port"]) for entry in entries]
+    return [(e["event"], e["host"], e["port"], e["where"]) for e in entries]
+
+
+def _child(flags: list[str], code: str, env: dict[str, str] | None = None) -> str:
+    run = subprocess.run(
+        [sys.executable, *flags, "-c", code], capture_output=True, text=True, env=env, timeout=60
+    )
+    return run.stdout.strip() or run.stderr.strip()
+
+
+# --- in force ----------------------------------------------------------------------------------
 
 
 def test_the_guard_is_in_force_for_every_test() -> None:
-    """The hook is in this process, the run's log and bootstrap are named for its children,
-    the ``.pth`` that reaches a ``-E`` child is in place, and this file is no exception."""
+    """The hook and the wrappers are in this process, the run's log and switch are set for its
+    children, and this file is no exception. The ``.pth`` is in place where the run owns the
+    venv, and nowhere else."""
     assert guard.installed()
+    assert all(getattr(socket.socket, name).__name__ == name for name in guard.WRAPPED)
+    assert all(hasattr(getattr(socket.socket, name), "__wrapped__") for name in guard.WRAPPED)
     assert os.environ.get(guard.LOG_VAR), "the run's log, for every child"
-    assert os.environ.get(guard.BOOT_VAR) == NETWORK_GUARD_BOOT
+    assert os.environ.get(guard.BOOT_VAR) == "1", "a switch, never a path"
     assert not guard.is_open(), "this file reaches no network"
-    assert network_guard_pth().read_text(encoding="utf-8") == guard.PTH_LINE
+    pth = network_guard_pth()
+    if run_owns_the_venv():
+        assert pth.read_text(encoding="utf-8") == guard.pth_line(NETWORK_GUARD_BOOT)
+    else:
+        assert not pth.exists(), "never in a venv the run does not own (#3690)"
+
+
+def test_the_venv_is_the_runs_on_ci_or_where_named_by_its_prefix(tmp_path: Path) -> None:
+    assert run_owns_the_venv({"GITHUB_ACTIONS": "true"})
+    assert run_owns_the_venv({"RLX_TESTS_OWN_VENV": sys.prefix})
+    assert not run_owns_the_venv({"RLX_TESTS_OWN_VENV": str(tmp_path)}), "another venv's prefix"
+    assert not run_owns_the_venv({"CI": "true"}), "only GitHub's runner is known to be its own"
+    assert not run_owns_the_venv({})
+
+
+# --- what is refused, in this process -----------------------------------------------------------
 
 
 def test_a_connection_off_this_machine_is_refused_and_named(own_log: Path) -> None:
     with pytest.raises(guard.NetworkRefused, match=r"192\.0\.2\.1:9"):
         socket.create_connection(STAND_IN, timeout=1)
-    assert _tried(own_log) == [("socket.connect", "192.0.2.1", 9)]
+    assert _tried(own_log) == [("socket.connect", "192.0.2.1", 9, "audit")]
     [entry] = guard.read_log(own_log)[0]
     assert entry["test"].startswith(
         "tests/test_no_test_reaches_the_network.py::"
@@ -95,16 +140,48 @@ def test_a_name_looked_up_off_this_machine_is_refused(own_log: Path) -> None:
         socket.getaddrinfo(STAND_IN_NAME, 443)
     with pytest.raises(guard.NetworkRefused):
         socket.gethostbyname(STAND_IN_NAME)
-    assert [event for event, _, _ in _tried(own_log)] == [
-        "socket.getaddrinfo",
-        "socket.gethostbyname",
-    ]
-    assert {host for _, host, _ in _tried(own_log)} == {STAND_IN_NAME}
+    with pytest.raises(guard.NetworkRefused):
+        socket.gethostbyname_ex(STAND_IN_NAME)
+    assert {host for _, host, _, _ in _tried(own_log)} == {STAND_IN_NAME}
 
 
-def test_a_refusal_the_product_swallows_still_fails_its_test(own_log: Path) -> None:
+SENDS: dict[str, tuple[int, Callable[[socket.socket], object]]] = {
+    "connect": (socket.SOCK_STREAM, lambda s: s.connect((STAND_IN_NAME, 9))),
+    "connect_ex": (socket.SOCK_STREAM, lambda s: s.connect_ex((STAND_IN_NAME, 9))),
+    "sendto": (socket.SOCK_DGRAM, lambda s: s.sendto(b"x", (STAND_IN_NAME, 9))),
+    "sendto-flags": (socket.SOCK_DGRAM, lambda s: s.sendto(b"x", 0, (STAND_IN_NAME, 9))),
+    "sendmsg": (socket.SOCK_DGRAM, lambda s: s.sendmsg([b"x"], [], 0, (STAND_IN_NAME, 9))),
+}
+"""Each way a raw socket is handed a NAME, and the kind of socket it takes."""
+
+
+@pytest.mark.parametrize("way", sorted(SENDS))
+def test_a_name_given_to_a_socket_is_refused_before_the_call_resolves_it(
+    own_log: Path, way: str
+) -> None:
+    """A raw socket given a NAME resolves it in C, a DNS query, before any audit event: the
+    wrapped method refuses it first (reviewer #5256, minor 1)."""
+    kind, send = SENDS[way]
+    if way == "sendmsg" and not hasattr(socket.socket, "sendmsg"):
+        pytest.skip("this platform's sockets have no sendmsg")
+    with socket.socket(socket.AF_INET, kind) as sock, pytest.raises(guard.NetworkRefused):
+        send(sock)
+    event = "socket.sendto" if way.startswith("sendto") else f"socket.{way}"
+    assert _tried(own_log) == [(event, STAND_IN_NAME, 9, "before the call")]
+
+
+def test_a_tls_socket_given_a_name_is_refused_before_the_call(own_log: Path) -> None:
+    context = ssl.create_default_context()
+    wrapped = context.wrap_socket(socket.socket(), server_hostname=STAND_IN_NAME)
+    with wrapped, pytest.raises(guard.NetworkRefused):
+        wrapped.connect((STAND_IN_NAME, 443))
+    assert _tried(own_log) == [("socket.connect", STAND_IN_NAME, 443, "before the call")]
+
+
+def test_a_refusal_the_product_swallows_is_still_logged(own_log: Path) -> None:
     """urllib turns the refusal into a ``URLError``, which the product may catch: the line in
-    the log is what fails the test (conftest's ``no_real_network`` reads the run's)."""
+    the log is what fails the test (:func:`test_a_swallowed_refusal_fails_the_test_that_made_it`
+    runs one)."""
     with pytest.raises(urllib.error.URLError):
         urllib.request.urlopen(f"http://{STAND_IN[0]}:{STAND_IN[1]}/", timeout=1)
     entries, _ = guard.read_log(own_log)
@@ -121,55 +198,117 @@ def test_this_machine_is_let_through(own_log: Path) -> None:
         for host in ("127.0.0.1", "localhost"):
             with socket.create_connection((host, port), timeout=5):
                 pass
+    if socket.has_ipv6:
+        with socket.create_server(("::1", 0), family=socket.AF_INET6) as server:
+            socket.create_connection(("::1", server.getsockname()[1]), timeout=5).close()
     assert socket.getaddrinfo("localhost", None)
     assert _tried(own_log) == []
 
 
-@pytest.mark.parametrize("flags", [[], ["-E"], ["-I"], ["-E", "-P"]], ids=str)
-def test_a_child_is_refused_however_it_is_started(own_log: Path, flags: list[str]) -> None:
-    """Through ``sitecustomize`` on ``PYTHONPATH``, or, for a ``-E`` or ``-I`` child, which
-    skips ``PYTHONPATH`` (every ``aisquare`` child ``core.selfcli`` starts is ``-E -P``), the
-    ``.pth``. The child logs to this test's log, named by the test it ran under."""
-    child = subprocess.run(
-        [sys.executable, *flags, "-c", PROBE], capture_output=True, text=True, timeout=60
-    )
-    assert child.stdout.strip() == "NetworkRefused", child.stdout + child.stderr
+# --- children ------------------------------------------------------------------------------------
+
+
+def test_a_child_on_pythonpath_is_refused_through_sitecustomize(own_log: Path) -> None:
+    """With the ``.pth``'s switch off, a child gets the guard from the Keychain guard's
+    ``sitecustomize`` alone: the route a Python child of another interpreter takes (tester
+    #5258, mutant G6)."""
+    env = {**os.environ, guard.BOOT_VAR: "0"}
+    assert _child([], PROBE, env) == "NetworkRefused"
     entries, _ = guard.read_log(own_log)
     assert [(e["event"], e["host"], e["port"]) for e in entries] == [
         ("socket.connect", "192.0.2.1", 9)
     ]
-    assert entries[0]["pid"] != os.getpid() and "test_a_child_is_refused" in entries[0]["test"]
+    assert entries[0]["pid"] != os.getpid() and "test_a_child_on_pythonpath" in entries[0]["test"]
 
 
-def test_the_pth_does_nothing_where_no_test_run_names_it(own_log: Path) -> None:
-    """Every other Python of the venv starts as it did: with no bootstrap named, a ``-E``
-    child has no guard. Asked without a socket."""
-    env = {k: v for k, v in os.environ.items() if k != guard.BOOT_VAR}
-    child = subprocess.run(
-        [sys.executable, "-E", "-c", UNGUARDED], capture_output=True, text=True, env=env, timeout=60
-    )
-    assert child.stdout.strip() == "unguarded", child.stdout + child.stderr
-    named = subprocess.run(
-        [sys.executable, "-E", "-c", UNGUARDED], capture_output=True, text=True, timeout=60
-    )
-    assert named.stdout.strip() == "guarded", named.stdout + named.stderr
+@PTH_ONLY
+@pytest.mark.parametrize("flags", [["-E"], ["-I"], ["-E", "-P"]], ids=str)
+def test_a_child_that_skips_pythonpath_is_refused_through_the_pth(
+    own_log: Path, flags: list[str]
+) -> None:
+    """``-E`` and ``-I`` skip ``PYTHONPATH`` (every ``aisquare`` child ``core.selfcli`` starts is
+    ``-E -P``): the ``.pth`` guards them, in a venv the run owns."""
+    assert _child(flags, PROBE) == "NetworkRefused"
+    entries, _ = guard.read_log(own_log)
+    assert [(e["event"], e["host"]) for e in entries] == [("socket.connect", "192.0.2.1")]
 
 
-def test_the_network_opens_for_the_native_suites_and_the_e2e_alone(
+def test_the_pth_runs_its_own_file_alone_and_only_when_switched_on(tmp_path: Path) -> None:
+    """The line runs the bootstrap at its literal path while the switch is ``1``. A variable
+    naming another file runs nothing (reviewer #5256, minor 2): checked by the line itself, and
+    in a ``-E`` child, where the run owns the venv and the ``.pth`` is in place."""
+    line = guard.pth_line(NETWORK_GUARD_BOOT)
+    assert line.startswith("import os; ") and line.endswith("\n") and line.count("\n") == 1
+    assert repr(NETWORK_GUARD_BOOT) in line and "== '1'" in line
+    elsewhere = tmp_path / "elsewhere.py"
+    mark = tmp_path / "ran"
+    elsewhere.write_text(f"open({str(mark)!r}, 'w').close()\n", encoding="utf-8")
+    env = {**os.environ, guard.BOOT_VAR: str(elsewhere)}
+    assert _child(["-E"], GUARDED, env) == "unguarded"
+    assert not mark.exists(), "the .pth ran a file the environment named"
+    off = {k: v for k, v in os.environ.items() if k != guard.BOOT_VAR}
+    assert _child(["-E"], GUARDED, off) == "unguarded"
+    if run_owns_the_venv():
+        assert _child(["-E"], GUARDED) == "guarded"
+
+
+# --- the run's own failures ----------------------------------------------------------------------
+
+
+def _session(sample: str) -> subprocess.CompletedProcess[str]:
+    """A pytest of this suite on one of ``tests/network_guard_samples``, which the suite never
+    collects itself (``sample_*``)."""
+    return subprocess.run(
+        [
+            sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q",
+            f"tests/network_guard_samples/{sample}.py",
+        ],
+        cwd=ROOT, capture_output=True, text=True, timeout=300, check=False,
+    )  # fmt: skip
+
+
+def test_a_swallowed_refusal_fails_the_test_that_made_it() -> None:
+    """The #5112 shape: a product that catches the refusal (``URLError``) and lets the test
+    pass. ``no_real_network`` reads the log at teardown and fails the test anyway, naming it and
+    the host (tester #5258, mutant G5)."""
+    run = _session("sample_swallows_a_refusal")
+    said = run.stdout + run.stderr
+    assert run.returncode != 0, said
+    assert (
+        "sample_swallows_a_refusal.py::test_swallows_a_refusal reached for the network: "
+        "socket.connect 192.0.2.1:9"
+    ) in said, said
+
+
+def test_a_refusal_outside_every_tests_window_fails_the_session() -> None:
+    """A module fixture reached before its test's window opened: the session's end fails on it
+    (reviewer #5256, minor 5)."""
+    run = _session("sample_reaches_outside_a_test")
+    said = run.stdout + run.stderr
+    assert run.returncode != 0, said
+    assert "the network was reached outside every test's window: socket.connect 192.0.2.1:9" in said
+    assert "test_uses_a_module_fixture_that_reached (setup)" in said, said
+
+
+# --- who may reach the network --------------------------------------------------------------------
+
+
+def test_the_network_opens_for_the_listed_files_alone(
     own_log: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """By file name, as ``real_home`` is (#54): the native suites, which drive the real Claude
-    Code and Codex, and the opt-in real-account e2e. Lifted, the hook lets the stand-in by;
-    judged without a socket (``refusal``), so nothing is sent either way."""
-    for name in (
-        "test_claude_native.py",
-        "test_claude_native_fleet.py",
-        "test_codex_native.py",
-        "test_codex_native_fleet_captain.py",
-        "test_cross_account_e2e.py",
-    ):
+    """By exact file name, as ``real_home`` is (#54): the native suites, which drive the real
+    Claude Code and Codex, and the opt-in real-account e2e. A new native file is let in on
+    purpose, never by a prefix (reviewer #5256, minor 4). Lifted, the hook lets the stand-in
+    by; judged without a socket, so nothing is sent either way."""
+    assert all((ROOT / "tests" / name).is_file() for name in NETWORK_FILES), NETWORK_FILES
+    for name in NETWORK_FILES:
         assert network_allowed(name), name
-    for name in ("test_usage_aware_accounts.py", "test_no_test_reaches_the_network.py"):
+    for name in (
+        "test_claude_native_new.py",
+        "test_codex_native2.py",
+        "test_usage_aware_accounts.py",
+        "test_no_test_reaches_the_network.py",
+    ):
         assert not network_allowed(name), name
     event, args = "socket.connect", (None, STAND_IN)
     with pytest.raises(guard.NetworkRefused):
@@ -179,17 +318,58 @@ def test_the_network_opens_for_the_native_suites_and_the_e2e_alone(
     assert len(_tried(own_log)) == 1
 
 
+OPENERS = frozenset(
+    {
+        "tests/conftest.py",
+        "tests/test_no_test_reaches_the_network.py",
+        "tests/keychain_guard/rlx_network_guard.py",
+        "tests/keychain_guard/network_guard_boot.py",
+        "tests/keychain_guard/sitecustomize.py",
+    }
+)
+"""The files that may name the guard's switches or reach into the guard at all."""
+_OPENING = re.compile(r"RLX_TESTS_NETWORK|rlx_network_guard|network_guard_boot")
+"""The switches by name, and the guard's module, which patching ``is_open`` has to import."""
+
+
+def test_nothing_but_conftest_and_the_guards_own_files_can_lift_it() -> None:
+    """Any test could ``setenv`` the open switch or patch ``is_open`` and reach the network
+    unnamed (reviewer #5256, minor 4): only conftest, which decides by :data:`NETWORK_FILES`, and
+    the guard's own files name them, across the whole tree."""
+    naming = sorted(
+        path.relative_to(ROOT).as_posix()
+        for base in ("src", "tests")
+        for path in (ROOT / base).rglob("*.py")
+        if _OPENING.search(path.read_text(encoding="utf-8", errors="replace"))
+    )
+    assert sorted(set(naming) - OPENERS) == []
+    assert "tests/conftest.py" in naming
+
+
+def test_what_the_guard_cannot_see_is_named() -> None:
+    """Windows' asyncio proactor, ``python -S``, a scrubbed environment, a child that is not
+    Python, a venv the run does not own (reviewer #5256, minor 3 and FYI)."""
+    said = " ".join(guard.KNOWN_LIMITS)
+    for limit in ("proactor", "python -S", "scrubbed", "not Python", "does not own the venv"):
+        assert limit in said, limit
+
+
+# --- what is judged ------------------------------------------------------------------------------
+
+
 @pytest.mark.parametrize(
     ("event", "args", "reached"),
     [
         ("socket.connect", (None, "/tmp/rlx.sock"), None),
         ("socket.connect", (None, ("127.0.0.1", 80)), None),
+        ("socket.connect", (None, ("127.8.9.10", 80)), None),
         ("socket.connect", (None, ("::1", 80, 0, 0)), None),
         ("socket.connect", (None, ("::ffff:127.0.0.1", 80, 0, 0)), None),
-        ("socket.connect", (None, ("0.0.0.0", 80)), None),
         ("socket.connect", (None, ("localhost", 80)), None),
-        ("socket.connect", (None, ("app.localhost", 80)), None),
+        ("socket.connect", (None, ("0.0.0.0", 80)), ("0.0.0.0", 80)),
+        ("socket.connect", (None, ("app.localhost", 80)), ("app.localhost", 80)),
         ("socket.connect", (None, ("192.0.2.1", 9)), ("192.0.2.1", 9)),
+        ("socket.connect", (None, ("::ffff:192.0.2.1", 9, 0, 0)), ("::ffff:192.0.2.1", 9)),
         ("socket.connect", (None, ("10.0.0.1", 443)), ("10.0.0.1", 443)),
         ("socket.connect", (None, ("2001:db8::1", 443, 0, 0)), ("2001:db8::1", 443)),
         ("socket.connect", (None, (STAND_IN_NAME, 443)), (STAND_IN_NAME, 443)),
@@ -211,5 +391,25 @@ def test_the_network_opens_for_the_native_suites_and_the_e2e_alone(
     ids=lambda value: str(value)[:40],
 )
 def test_each_way_out_is_judged(event: str, args: tuple[object, ...], reached: object) -> None:
-    """``refusal`` alone: it starts nothing and sends nothing."""
+    """``refusal`` alone: it starts nothing and sends nothing. Only a literal loopback address
+    and the plain name ``localhost`` are this machine (reviewer #5256, minor 1)."""
     assert guard.refusal(event, args) == reached
+
+
+@pytest.mark.parametrize(
+    ("address", "refused"),
+    [
+        ((STAND_IN_NAME, 9), (STAND_IN_NAME, 9)),
+        ((STAND_IN_NAME.encode(), 9), (STAND_IN_NAME, 9)),
+        (("app.localhost", 9), ("app.localhost", 9)),
+        (("localhost", 9), None),
+        (("192.0.2.1", 9), None),
+        (("[2001:db8::1]", 9), None),
+        ("/tmp/rlx.sock", None),
+        (None, None),
+    ],
+    ids=str,
+)
+def test_a_name_is_what_a_wrapped_method_refuses(address: object, refused: object) -> None:
+    """``named`` alone: an IP literal goes to the C call, whose audit event judges it."""
+    assert guard.named(address) == refused

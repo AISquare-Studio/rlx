@@ -576,16 +576,29 @@ USER_HOME_VARS = ("HOME", "USERPROFILE") if os.name == "nt" else ("HOME",)
 NATIVE_SUITES = ("test_claude_native", "test_codex_native")
 #: The one test file that may ask for :func:`real_home`: the opt-in real-account e2e.
 REAL_HOME_FILES = frozenset({"test_cross_account_e2e.py"})
-#: The test files whose tests, and their children, may reach the network (#80): the opt-in
-#: real-account e2e, beside the native suites (:data:`NATIVE_SUITES`), which drive the real
-#: Claude Code and Codex. Every other test reaches no host but this machine
-#: (:func:`no_real_network`).
-NETWORK_FILES = REAL_HOME_FILES
+#: The test files whose tests, and their children, may reach the network (#80), each by its
+#: exact name: the native suites, which drive the real Claude Code and Codex, and the opt-in
+#: real-account e2e. A new file is added here on purpose, never let in by a prefix (reviewer
+#: #5256, minor 4). Every other test reaches no host but this machine (:func:`no_real_network`).
+NETWORK_FILES = frozenset(
+    {
+        "test_claude_native.py",
+        "test_claude_native_accounts.py",
+        "test_claude_native_fleet.py",
+        "test_claude_native_transcript.py",
+        "test_codex_native.py",
+        "test_codex_native_295_296.py",
+        "test_codex_native_fleet_captain.py",
+        "test_codex_native_sharing.py",
+        "test_codex_native_spawn_args.py",
+        *REAL_HOME_FILES,
+    }
+)
 
 
 def network_allowed(file_name: str) -> bool:
     """Whether the tests of ``file_name`` may reach the network (:data:`NETWORK_FILES`)."""
-    return file_name.startswith(NATIVE_SUITES) or file_name in NETWORK_FILES
+    return file_name in NETWORK_FILES
 
 
 def _may_ask(request: pytest.FixtureRequest, fixture: str, allowed: bool) -> None:
@@ -1634,24 +1647,56 @@ def keychain_guard(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 
 rlx_network_guard.install()  # in this process from its first test on (#80)
 
+#: Names the venv a scratch run made for itself, by its prefix (``sys.prefix``): the suite's
+#: ``.pth`` may go in there, as on CI (:func:`run_owns_the_venv`).
+OWN_VENV_VAR = "RLX_TESTS_OWN_VENV"
+
 
 def network_guard_pth() -> Path:
-    """Where the suite's ``.pth`` is: this interpreter's ``site-packages``, which every child
+    """Where the suite's ``.pth`` goes: this interpreter's ``site-packages``, which every child
     started with ``sys.executable`` reads, under ``-E`` and ``-I`` too."""
     return Path(sysconfig.get_paths()["purelib"]) / rlx_network_guard.PTH_NAME
 
 
-def _write_network_guard_pth() -> None:
-    """Put the ``.pth`` in place, once: it runs the guard's bootstrap only where the
-    environment names it (:data:`rlx_network_guard.BOOT_VAR`), so every other Python of the
-    venv starts as it did. Written whole or not at all, as runs in parallel may each write it."""
-    pth = network_guard_pth()
+def run_owns_the_venv(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether this run owns the interpreter's ``site-packages`` and may put the ``.pth`` there:
+    on GitHub's runners, whose interpreter exists for this job alone (``GITHUB_ACTIONS``), or in
+    the venv :data:`OWN_VENV_VAR` names by its prefix, one a scratch run made. Never the
+    project's shared ``.venv``, which a developer's own commands run from (#3690)."""
+    environ = os.environ if environ is None else environ
+    if environ.get("GITHUB_ACTIONS") == "true":
+        return True
+    named = environ.get(OWN_VENV_VAR)
+    if not named:
+        return False
     with contextlib.suppress(OSError):
-        if pth.read_text(encoding="utf-8") == rlx_network_guard.PTH_LINE:
+        return Path(named).resolve() == Path(sys.prefix).resolve()
+    return False
+
+
+def _place_network_guard_pth() -> None:
+    """Put the ``.pth`` in a run-owned venv, whole, once (runs in parallel may each write it); in
+    any other, take away one an older run left. It runs the bootstrap at its literal path
+    (:data:`NETWORK_GUARD_BOOT`), and only while :data:`rlx_network_guard.BOOT_VAR` is ``1``."""
+    pth = network_guard_pth()
+    if not run_owns_the_venv():
+        with contextlib.suppress(FileNotFoundError):
+            pth.unlink()
+        return
+    line = rlx_network_guard.pth_line(NETWORK_GUARD_BOOT)
+    with contextlib.suppress(OSError):
+        if pth.read_text(encoding="utf-8") == line:
             return
     temporary = pth.with_name(f".{pth.name}.{os.getpid()}")
-    temporary.write_text(rlx_network_guard.PTH_LINE, encoding="utf-8")
+    temporary.write_text(line, encoding="utf-8")
     os.replace(temporary, pth)
+
+
+#: How far this process has read the network guard's log: every line after it was written
+#: outside a test's window until a test (:func:`no_real_network`) or the session's end reads it.
+_NETWORK_READ_TO = [0]
+#: What was refused outside every test's window, for the session's end to fail on.
+_NETWORK_OUTSIDE: list[dict[str, Any]] = []
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -1661,26 +1706,35 @@ def network_guard(tmp_path_factory: pytest.TempPathFactory, keychain_guard: Path
 
     ``test_with_the_registry_unreadable_a_limit_still_reaches_the_worker_that_says_why`` sent
     made-up tokens to ``api.anthropic.com``'s usage API in every run since f2d33811 (tester
-    #5112). The hook is in this process; the Keychain guard's ``sitecustomize``, first on
-    ``PYTHONPATH`` (:func:`keychain_guard`), puts it in every child; and a ``python -E`` child,
-    which skips ``PYTHONPATH``, gets it from the ``.pth`` (:func:`network_guard_pth`). Each
-    refusal is a line in the returned log, which :func:`no_real_network` reads after each test.
+    #5112). The guard is in this process; the Keychain guard's ``sitecustomize``, first on
+    ``PYTHONPATH`` (:func:`keychain_guard`), puts it in every child; and in a run-owned venv
+    (:func:`run_owns_the_venv`) a ``python -E`` child, which skips ``PYTHONPATH``, gets it from
+    the ``.pth``. Each refusal is a line in the returned log: :func:`no_real_network` reads a
+    test's own, and the session's end fails on any outside every test's window (a session or
+    module fixture's, or a child that outlived its test; reviewer #5256, minor 5).
     """
     log = tmp_path_factory.mktemp("network-guard", numbered=False) / "refusals.jsonl"
     log.touch()
     rlx_network_guard.install()
-    _write_network_guard_pth()
+    _place_network_guard_pth()
     names = (rlx_network_guard.LOG_VAR, rlx_network_guard.BOOT_VAR, rlx_network_guard.OPEN_VAR)
     before = {name: os.environ.get(name) for name in names}
     os.environ[rlx_network_guard.LOG_VAR] = str(log)
-    os.environ[rlx_network_guard.BOOT_VAR] = NETWORK_GUARD_BOOT
+    os.environ[rlx_network_guard.BOOT_VAR] = "1"
     os.environ.pop(rlx_network_guard.OPEN_VAR, None)
+    _NETWORK_READ_TO[0] = 0
     yield log
+    late, _NETWORK_READ_TO[0] = rlx_network_guard.read_log(log, _NETWORK_READ_TO[0])
+    _NETWORK_OUTSIDE.extend(late)
     for name, value in before.items():
         if value is None:
             os.environ.pop(name, None)
         else:
             os.environ[name] = value
+    if _NETWORK_OUTSIDE:
+        refused = list(_NETWORK_OUTSIDE)
+        _NETWORK_OUTSIDE.clear()
+        pytest.fail(rlx_network_guard.outside(refused), pytrace=False)
 
 
 @pytest.fixture(autouse=True)
@@ -1688,15 +1742,17 @@ def no_real_network(
     monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, network_guard: Path
 ) -> Iterator[None]:
     """Reach no host but this machine, here or in a child (:func:`network_guard`): a test that
-    tries fails at teardown, named, with each host it tried. A test of the native suites or the
-    e2e (:func:`network_allowed`) is let through, and its children with it."""
+    tries fails at teardown, named, with each host it tried. A test of :data:`NETWORK_FILES` is
+    let through, and its children with it. What was refused since the last test's window ended
+    is kept for the session's end, which fails on it."""
     if network_allowed(request.node.path.name):
         monkeypatch.setenv(rlx_network_guard.OPEN_VAR, "1")
     else:
         monkeypatch.delenv(rlx_network_guard.OPEN_VAR, raising=False)
-    start = network_guard.stat().st_size
+    between, start = rlx_network_guard.read_log(network_guard, _NETWORK_READ_TO[0])
+    _NETWORK_OUTSIDE.extend(between)
     yield
-    refusals, _ = rlx_network_guard.read_log(network_guard, start)
+    refusals, _NETWORK_READ_TO[0] = rlx_network_guard.read_log(network_guard, start)
     if refusals:
         pytest.fail(rlx_network_guard.failure(request.node.nodeid, refusals), pytrace=False)
 
