@@ -298,8 +298,8 @@ def test_the_test_bed_row_says_why_the_url_is_refused_in_the_app_s_words_and_the
 
 @pytest.mark.parametrize(
     "url",
-    ["https://ci.example/base", "https://ci.example/a@b", "http://127.0.0.1:8080"],
-    ids=["plain", "an-@-in-the-path", "loopback-with-a-port"],
+    ["https://ci.example/base", "http://127.0.0.1:8080"],
+    ids=["plain", "loopback-with-a-port"],
 )
 def test_a_url_with_no_user_or_password_is_used_as_it_was(
     url: str, monkeypatch: pytest.MonkeyPatch
@@ -311,10 +311,15 @@ def test_a_url_with_no_user_or_password_is_used_as_it_was(
 
 @pytest.mark.parametrize(
     "url",
-    ["http://user:s3cr3t@127.0.0.1:1", "https://user@ci.example", "https://:s3cr3t@ci.example"],
-    ids=["user-and-password", "a-user", "a-password"],
+    [
+        "http://user:s3cr3t@127.0.0.1:1",
+        "https://user@ci.example",
+        "https://:s3cr3t@ci.example",
+        "https://ci.example/a@b",
+    ],
+    ids=["user-and-password", "a-user", "a-password", "an-@-in-the-path"],
 )
-def test_any_user_or_password_in_the_authority_is_refused(
+def test_any_at_in_the_url_is_refused_a_user_a_password_or_one_in_the_path(
     url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(ci_client.URL_ENV_VAR, url)
@@ -362,16 +367,6 @@ def test_the_checks_still_answer_when_the_url_is_garbage(
             for c in ci_doctor.checks()
         ), url
         assert any(c.name == "python" for c in diagnostics.doctor()), "the rest of doctor answers"
-
-
-def test_the_display_url_keeps_scheme_host_and_path_and_drops_credentials() -> None:
-    assert (
-        ci_doctor._display_url("https://user:pw@ci.example:9443/base")
-        == "https://ci.example:9443/base"
-    ), "the route actually probed is /base/ready, so /base must show"
-    assert ci_doctor._display_url("https://ci.example/") == "https://ci.example"
-    assert ci_doctor._display_url("example.com") == "example.com"
-    assert "pw" not in ci_doctor._display_url("user:pw@example.com")
 
 
 def test_a_transport_failure_that_mentions_expiry_does_not_get_the_fresh_run_fix(

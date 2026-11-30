@@ -57,6 +57,13 @@ FORMS = {
     "a-password-alone": "http://:QzKj7Wv@127.0.0.1:1",
     "no-scheme": "user:QzKj7Wv@127.0.0.1:1",
     "unreadable": "http://[QzKj7Wv",
+    # Tester #5322 on round 2 (A12, A13, A19), each of which round 2 let through:
+    "a-slash-before-the-password": "http://user:/QzKj7Wv@127.0.0.1:1",
+    "encoded-twice": "http://user%253AQzKj7Wv%2540127.0.0.1:1",
+    "a-slash-in-the-user": "http://us/QzKj7Wv@127.0.0.1:1",
+    # Reviewer #5325 on round 2 (MINOR 2): a '/' before the user, which the RFC reads as a path.
+    "a-slash-before-the-user": "http://dom/user:QzKj7Wv@127.0.0.1:1",
+    "a-third-slash": "http:///user:QzKj7Wv@127.0.0.1:1",
 }
 """Every spelling of a user name or password the round-2 review found or implies."""
 
@@ -182,12 +189,11 @@ def test_the_cli_s_doctor_and_the_hooks_never_say_it(
     "url",
     [
         "https://ci.example/base",
-        "https://ci.example/a@b",
         "http://127.0.0.1:8080",
         "HTTPS://ci.example",
         "http://[::1]:8080/v1",
     ],
-    ids=["plain", "an-at-in-the-path", "loopback-with-a-port", "upper-case-scheme", "ipv6"],
+    ids=["plain", "loopback-with-a-port", "upper-case-scheme", "ipv6"],
 )
 def test_a_url_with_no_user_or_password_is_used_as_it_was(
     url: str, monkeypatch: pytest.MonkeyPatch
@@ -196,14 +202,160 @@ def test_a_url_with_no_user_or_password_is_used_as_it_was(
     assert ci_client.url_problem(url) == "" and ci_client.endpoint() == url
 
 
-def test_a_url_with_no_scheme_and_no_user_is_named_as_before(
+def test_a_url_with_no_scheme_is_refused_without_being_shown(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The one refusal that still shows the URL: it holds nothing to hide."""
-    _switched_on(monkeypatch, "ci.example/base")
+    """Round 3 (manager on tester #5322): no row shows the test bed's URL, a refused one least
+    of all; the scheme row says 'the test bed's URL'."""
+    _switched_on(monkeypatch, "ci.example/PathQzKj")
     [row] = ci_doctor.checks()
-    assert ci_client.url_problem("ci.example/base") == ci_client.NO_SCHEME
-    assert row.detail.startswith("enabled, but ci.example/base is not a usable URL"), row.detail
+    assert ci_client.url_problem("ci.example/PathQzKj") == ci_client.NO_SCHEME
+    assert row.detail == (
+        "enabled, but the test bed's URL is not a usable URL — it needs an http(s):// scheme; "
+        "every prompt records not_configured"
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http:/QzKj7Wv", "http:/user:QzKj7Wv", "QzKj7Wv.example/x", "ftp://QzKj7Wv.example"],
+    ids=["one-slash", "one-slash-and-a-colon", "no-scheme", "another-scheme"],
+)
+def test_the_scheme_row_never_prints_a_url_that_did_not_pass(
+    url: str, monkeypatch: pytest.MonkeyPatch, looked_up: list[tuple[Any, ...]]
+) -> None:
+    """Reviewer #5325's MINOR 2: the scheme row printed ``http:/…`` whole through
+    ``_display_url``. A URL that did not pass is never shown, whatever its shape."""
+    _switched_on(monkeypatch, url)
+    rows = ci_doctor.checks()
+    assert ci_client.endpoint() == "" and looked_up == []
+    said = [text or "" for row in rows for text in (row.detail, row.fix, row.ui_fix)]
+    assert [text for text in said if SECRET in text] == [], said
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://QzKj7Wv\uff20127.0.0.1:1", "http://QzKj7Wv%EF%BC%A0127.0.0.1:1"],
+    ids=["fullwidth-at", "fullwidth-at-encoded"],
+)
+def test_a_fullwidth_at_is_an_at_once_folded(url: str) -> None:
+    """Reviewer #5325's NIT 3: nothing pinned the NFKC fold (a no-NFKC build passed every
+    test). U+FF20, as it is or percent-encoded, is an '@' to urllib once it folds the host
+    (its check raised an error naming it): refused as one, and by nothing else but the fold."""
+    assert "@" not in url and "%40" not in url
+    assert ci_client.url_problem(url) == ci_client.CREDENTIALS
+
+
+def test_a_url_that_passes_is_shown_and_kept_as_its_host_and_port_alone(
+    monkeypatch: pytest.MonkeyPatch, looked_up: list[tuple[Any, ...]]
+) -> None:
+    """Round 3: the rows and the refusal cache name a passed URL by its ``host:port``, never
+    its path (which a base URL may carry) nor anything else of it."""
+    url = "http://127.0.0.1:9/PathQzKj"  # nothing listens: the probes are refused at once
+    _switched_on(monkeypatch, url)
+    monkeypatch.setattr(socket, "getaddrinfo", _loopback_only(looked_up))
+
+    rows = ci_doctor.checks()
+    ci_augment.gate()  # writes the refusal the dead endpoint earns
+
+    assert ci_client.host_port(url) == "127.0.0.1:9"
+    assert rows[0].detail.startswith("enabled for 127.0.0.1:9, run "), rows[0].detail
+    said = [text or "" for row in rows for text in (row.detail, row.fix, row.ui_fix)]
+    assert [text for text in said if "PathQzKj" in text] == []
+    assert _files_saying(paths.aisquare_home(), "PathQzKj") == []
+    refused = json.loads(
+        paths.ci_descriptor_path(RUN).with_suffix(".refused.json").read_text(encoding="utf-8")
+    )
+    assert refused["endpoint"] == "127.0.0.1:9"
+
+
+def _loopback_only(asked: list[tuple[Any, ...]]) -> Any:
+    """A resolver that answers loopback addresses alone and refuses, recording, every name."""
+    real = socket.getaddrinfo
+
+    def resolve(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if host in ("127.0.0.1", "::1"):
+            return real(host, *args, **kwargs)
+        asked.append((host, *args))
+        raise socket.gaierror(socket.EAI_NONAME, "not looked up in this test")
+
+    return resolve
+
+
+def test_this_build_keeps_no_refusal_for_a_url_it_refused() -> None:
+    now = datetime.now(tz=UTC)
+    ci_descriptor._write_refusal(RUN, "http 401", now, "http://us/QzKj7Wv@127.0.0.1:1")
+    assert not paths.ci_descriptor_path(RUN).with_suffix(".refused.json").exists()
+
+
+# --- the '@' at every place, in every spelling (round 3) -----------------------------------------
+
+AT_SPELLINGS = {
+    "plain": "@",
+    "encoded": "%40",
+    "encoded-twice": "%2540",
+    "encoded-three-times": "%252540",
+    "fullwidth": "\uff20",
+    "fullwidth-encoded": "%EF%BC%A0",
+    "fullwidth-encoded-twice": "%25EF%25BC%25A0",
+}
+"""Each way to write an ``@`` that a client may read as one: as it is, percent-encoded once,
+twice and three times, and the fullwidth commercial at (U+FF20, which NFKC folds into one),
+as it is and encoded."""
+
+AT_PLACES = {
+    "after-a-user": "http://QzKj7Wv{at}127.0.0.1:1",
+    "in-the-user": "http://us{at}QzKj7Wv{at}127.0.0.1:1",
+    "after-a-password": "http://user:QzKj7Wv{at}127.0.0.1:1",
+    "in-the-password": "http://user:QzKj{at}7Wv{at}127.0.0.1:1",
+    "after-an-empty-port": "http://user:/QzKj7Wv{at}127.0.0.1:1",
+    "after-a-slash-in-the-user": "http://us/QzKj7Wv{at}127.0.0.1:1",
+    "in-the-path": "http://127.0.0.1:1/QzKj7Wv{at}x",
+    "in-the-query": "http://127.0.0.1:1/x?QzKj7Wv{at}y",
+    "in-the-fragment": "http://127.0.0.1:1/x#QzKj7Wv{at}y",
+}
+"""Each place an ``@`` can stand (manager on tester #5322): every one written in the spelling
+the case names, so no plain ``@`` beside it gives the case away."""
+
+SWEPT_URLS = {
+    f"{place}/{spelling}": template.replace("{at}", at)
+    for place, template in AT_PLACES.items()
+    for spelling, at in AT_SPELLINGS.items()
+}
+
+
+@pytest.mark.parametrize("url", list(SWEPT_URLS.values()), ids=list(SWEPT_URLS))
+def test_an_at_anywhere_in_any_spelling_is_refused_and_nothing_says_the_url(
+    url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    looked_up: list[tuple[Any, ...]],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A test bed's URL never needs an ``@``: one anywhere, however written, refuses it before
+    any name is asked of the resolver, and no output, cache or store says the URL's secret."""
+    caplog.set_level(logging.DEBUG)
+    _switched_on(monkeypatch, url)
+
+    assert ci_client.url_problem(url) == ci_client.CREDENTIALS
+    assert ci_client.endpoint() == "" and ci_client.host_port(url) == ""
+    gate = ci_augment.gate()
+    recall = ci_recall.collective_intelligence_recall("why", wire_session_id(SESSION))
+    rows = ci_doctor.checks()
+    direct = ci_client.exchange(url, method="GET", deadline_ms=2_000)
+
+    assert looked_up == [], "no name resolution at all"
+    assert gate.reason is ClientReason.not_configured
+    assert direct.reason is ClientReason.not_configured
+    said = [
+        gate.detail,
+        json.dumps(recall, ensure_ascii=False),
+        direct.detail,
+        *(text or "" for row in rows for text in (row.detail, row.fix, row.ui_fix)),
+        caplog.text,
+    ]
+    assert [text for text in said if any(part in text for part in FRAGMENTS)] == []
+    for part in FRAGMENTS:
+        assert _files_saying(paths.aisquare_home(), part) == []
 
 
 # --- the refusal cache an earlier build wrote (MINOR 2) ------------------------------------------
@@ -229,6 +381,18 @@ def old_refusal() -> Iterator[Path]:
     yield path
 
 
+def _refusal(run: str, endpoint: str) -> Path:
+    path = paths.ci_descriptor_path(run).with_suffix(".refused.json")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {"detail": "http 401", "until": "2099-01-01T00:00:00+00:00", "endpoint": endpoint}
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
 @pytest.mark.parametrize("by", ["the hooks' gate", "the doctor"])
 def test_a_refusal_cache_that_kept_the_url_whole_is_deleted_when_the_url_is_refused(
     by: str,
@@ -238,18 +402,10 @@ def test_a_refusal_cache_that_kept_the_url_whole_is_deleted_when_the_url_is_refu
 ) -> None:
     """Reviewer #5246, MINOR 2: reproduced with rc's build, then this one's, in one home: the
     file kept ``"endpoint": "http://user:s3cr3t@…"``. The first refusal of such a URL deletes
-    it; a refusal against a clean URL stays."""
-    clean = paths.ci_descriptor_path("run_other").with_suffix(".refused.json")
-    clean.write_text(
-        json.dumps(
-            {
-                "detail": "http 401",
-                "until": "2099-01-01T00:00:00+00:00",
-                "endpoint": "https://ci.example",
-            }
-        ),
-        encoding="utf-8",
-    )
+    it, and every refusal that kept a URL rather than a ``host:port`` (round 3: a path may
+    hold a secret too); one this build wrote stays."""
+    kept = _refusal("run_other", "ci.example:443")
+    whole = _refusal("run_whole", "https://ci.example/PathQzKj")
     _switched_on(monkeypatch, "http://user:QzKj7Wv@127.0.0.1:1")
 
     if by == "the doctor":
@@ -257,9 +413,10 @@ def test_a_refusal_cache_that_kept_the_url_whole_is_deleted_when_the_url_is_refu
     else:
         ci_augment.gate()
 
-    assert not old_refusal.exists()
-    assert clean.exists(), "a refusal with no user or password in it is kept"
-    assert _files_saying(paths.aisquare_home(), SECRET) == []
+    assert not old_refusal.exists() and not whole.exists()
+    assert kept.exists(), "a refusal that names a host:port alone is kept"
+    for part in (*FRAGMENTS, "PathQzKj"):
+        assert _files_saying(paths.aisquare_home(), part) == []
     assert looked_up == []
 
 
@@ -271,7 +428,9 @@ def test_a_refusal_with_a_password_in_its_endpoint_is_deleted_on_read(old_refusa
 
 
 def test_scrub_refusals_says_how_many_went(old_refusal: Path) -> None:
-    assert ci_descriptor.scrub_refusals() == 1
+    _refusal("run_whole", "https://ci.example/base")
+    _refusal("run_kept", "[::1]:8080")
+    assert ci_descriptor.scrub_refusals() == 2
     assert ci_descriptor.scrub_refusals() == 0
 
 

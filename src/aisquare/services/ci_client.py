@@ -41,8 +41,10 @@ the base install must stay unchanged and this path has to work without the
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import re
 import threading
 import time
 import unicodedata
@@ -142,41 +144,90 @@ CREDENTIALS = "credentials"
 UNREADABLE = "unreadable"
 NO_SCHEME = "scheme"
 
+_MOST_DECODINGS = 8
+"""How many times a URL is decoded before it counts as one that never settles: unreadable."""
+
+_HOST = re.compile(r"[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?")
+"""A host name or an IPv4 address, as ``urlsplit`` lowercases it: nothing else is a host."""
+
+
+def _settled(text: str) -> str | None:
+    """``text`` NFKC-folded and percent-decoded again and again until neither changes it; ``None``
+    when it never settles. A client decodes what it is handed once more than whoever checked it
+    (round 3 of #82: a twice-encoded ``%2540`` was one ``@`` to urllib)."""
+    for _ in range(_MOST_DECODINGS):
+        folded = unicodedata.normalize("NFKC", unquote(unicodedata.normalize("NFKC", text)))
+        if folded == text:
+            return text
+        text = folded
+    return None
+
 
 def url_problem(url: str) -> str:
-    """Why ``url`` cannot be the test bed's endpoint, or ``""``: :data:`CREDENTIALS` (a user
-    name or password in it), :data:`UNREADABLE` (a URL a client would read otherwise, or not
-    at all), :data:`NO_SCHEME` (not ``http(s)://``). Never what the URL holds.
+    """Why ``url`` cannot be the test bed's endpoint, or ``""``: :data:`CREDENTIALS` (an ``@``
+    in it anywhere), :data:`UNREADABLE` (anything but ``http(s)://host[:port]/…``, as read),
+    :data:`NO_SCHEME` (not ``http(s)://``). Never what the URL holds.
 
-    Read as a client would read it, every spelling folded first (reviewer #5246 on #82):
-    NFKC (a fullwidth commercial at, U+FF20, is an ``@`` to urllib, whose check of it raised an
-    error quoting the whole password), and percent-decoding (``user%3As3cr3t%40host``, which urllib
-    unquoted into the host it looked up). Then the authority, up to the first ``/``, ``?``
-    or ``#`` as urllib splits it, holds no ``@``; its port is a number (a ``/``, ``?`` or
-    ``#`` inside a password cut it short at ``user:s3c``, an error quoting it); and a URL
-    with a port has no ``@`` after it (a password of digits before the ``/``)."""
-    folded = unicodedata.normalize("NFKC", unquote(unicodedata.normalize("NFKC", url)))
-    after = folded.split("://", 1)[1] if "://" in folded else folded.lstrip("/")
-    cut = min((at for at in (after.find(mark) for mark in "/?#") if at >= 0), default=len(after))
-    authority, rest = after[:cut], after[cut:]
-    if "@" in authority:
+    The robust rule of round 3 (manager on tester #5322), after two rounds of special cases a
+    shape got past each time (a ``/`` before the password, so an empty port; a twice-encoded
+    ``@``; ``us/secret@host``): a test bed's URL never needs an ``@``, so one ANYWHERE, scheme
+    to end, once the URL is decoded until it stops changing (:func:`_settled`: NFKC and
+    percent-decoding, as often as it takes), refuses it. Then its authority is exactly a host
+    (a name, an IPv4 or a bracketed IPv6 address) and an optional numeric port: no ``%``, no
+    user, no empty port, no character a host cannot hold."""
+    settled = _settled(url)
+    if settled is None:
+        return UNREADABLE
+    if "@" in settled:
         return CREDENTIALS
+    if not url.lower().startswith(("http://", "https://")):
+        return NO_SCHEME
     try:
         parts = urlsplit(url)
-        port = parts.port  # a ValueError for 'user:s3c' of 'user:s3c/ret@host'
+        port = parts.port
+        host = parts.hostname or ""
     except ValueError:
         return UNREADABLE
-    if port is not None and "@" in rest:
-        return CREDENTIALS
-    if not url.lower().startswith(("http://", "https://")) or not parts.hostname:
-        return NO_SCHEME
-    return ""
+    if "%" in parts.netloc or not (_HOST.fullmatch(host) or _ipv6(host)):
+        return UNREADABLE
+    exact = (f"[{host}]" if ":" in host else host) + ("" if port is None else f":{port}")
+    return "" if parts.netloc.lower() == exact else UNREADABLE
+
+
+def _ipv6(host: str) -> bool:
+    try:
+        ipaddress.IPv6Address(host)
+    except ValueError:
+        return False
+    return True
 
 
 def carries_userinfo(url: str) -> bool:
-    """Whether ``url`` is refused for what it may hold (:func:`url_problem`): a user name or
-    password, or a URL that cannot be read. Says nothing of what it is."""
+    """Whether ``url`` is refused for what it may hold (:func:`url_problem`): an ``@``, or a URL
+    that cannot be read as ``http(s)://host[:port]``. Says nothing of what it is."""
     return url_problem(url) in (CREDENTIALS, UNREADABLE)
+
+
+def host_port(url: str) -> str:
+    """``host:port`` of a URL :func:`url_problem` passes, its default port named; ``""`` for any
+    other. All of the test bed's URL that rlx ever shows or keeps (round 3 of #82): never the
+    URL itself, nor any part of one it refused."""
+    if url_problem(url):
+        return ""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def is_host_port(text: str) -> bool:
+    """Whether ``text`` is a ``host:port`` as :func:`host_port` writes it, and nothing more."""
+    host, colon, port = text.rpartition(":")
+    if not colon or not port.isdigit():
+        return False
+    if host.startswith("[") and host.endswith("]"):
+        return _ipv6(host[1:-1])
+    return bool(_HOST.fullmatch(host))
 
 
 def api_key() -> str:

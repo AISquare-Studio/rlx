@@ -226,20 +226,22 @@ def _refusal_path(run: str) -> Path:
 
 
 def _refusal_scope(base: str) -> str:
-    """Which endpoint a refusal was recorded against.
+    """Which endpoint a refusal was recorded against: its ``host:port``
+    (``ci_client.host_port``), never the URL itself (round 3 of #82), and ``""`` for a URL
+    that did not pass ``ci_client.url_problem``, whose refusal is never kept.
 
-    Keyed on the run alone, a 401 from one server kept answering for the next:
-    repointing ``AISQUARE_CI_URL`` did not invalidate it. Stored beside the
-    detail and compared on read, so a refusal only ever silences the endpoint
+    Keyed on the run alone, a 401 from one server kept answering for the
+    next: repointing ``AISQUARE_CI_URL`` did not invalidate it. Stored beside the
+    detail and compared on read, so a refusal only ever silences the server
     that produced it.
     """
-    return base.rstrip("/")
+    return ci_client.host_port(base)
 
 
 def _read_refusal(run: str, now: datetime, base: str) -> str | None:
-    """The detail of a recent refusal against ``base``, or ``None``. One an earlier build
-    wrote with a URL that held a user name or password is deleted unread
-    (:func:`scrub_refusals`)."""
+    """The detail of a recent refusal against ``base``, or ``None``. One whose endpoint is not
+    a ``host:port`` (an earlier build's, which kept the URL whole, password and all) is
+    deleted unread (:func:`scrub_refusals`)."""
     try:
         raw = json.loads(_refusal_path(run).read_text(encoding="utf-8"))
         until = datetime.fromisoformat(raw["until"])
@@ -247,7 +249,7 @@ def _read_refusal(run: str, now: datetime, base: str) -> str | None:
         scope = raw.get("endpoint")
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if isinstance(scope, str) and ci_client.carries_userinfo(scope):
+    if not (isinstance(scope, str) and ci_client.is_host_port(scope)):
         with contextlib.suppress(OSError):
             _refusal_path(run).unlink()
         return None
@@ -259,11 +261,11 @@ def _read_refusal(run: str, now: datetime, base: str) -> str | None:
 
 
 def _write_refusal(run: str, detail: str, now: datetime, base: str) -> None:
+    scope = _refusal_scope(base)
+    if not scope:  # a URL that did not pass is never kept, nor any part of it
+        return
     until = (now + timedelta(seconds=REFUSAL_TTL_SECONDS)).isoformat()
-    _replace(
-        _refusal_path(run),
-        json.dumps({"detail": detail, "until": until, "endpoint": _refusal_scope(base)}),
-    )
+    _replace(_refusal_path(run), json.dumps({"detail": detail, "until": until, "endpoint": scope}))
 
 
 def _replace(target: Path, body: str) -> None:
@@ -277,10 +279,9 @@ def _replace(target: Path, body: str) -> None:
 
 
 def scrub_refusals() -> int:
-    """Delete every cached refusal whose endpoint held a user name or password, or cannot be
-    read (``ci_client.url_problem``), and say how many. A build before #82 sent such a URL,
-    and its refusal file kept the URL whole, password and all, beside a detail that may quote
-    it; a refusal no URL can be read from is not kept either. Never raises."""
+    """Delete every cached refusal whose endpoint is not a ``host:port`` and say how many: a
+    build before round 3 of #82 kept the URL whole there, a password in it and all, beside a
+    detail that may quote it. Never raises."""
     gone = 0
     with contextlib.suppress(OSError):
         for path in paths.ci_cache_dir().glob("descriptor-*.refused.json"):
@@ -288,7 +289,7 @@ def scrub_refusals() -> int:
                 scope = json.loads(path.read_text(encoding="utf-8")).get("endpoint")
             except (OSError, ValueError, AttributeError):
                 continue
-            if isinstance(scope, str) and ci_client.carries_userinfo(scope):
+            if not (isinstance(scope, str) and ci_client.is_host_port(scope)):
                 with contextlib.suppress(OSError):
                     path.unlink()
                     gone += 1

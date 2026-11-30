@@ -13,9 +13,6 @@ and the ``ci_recall`` tool are as they were.
 
 from __future__ import annotations
 
-import re
-from urllib.parse import urlsplit
-
 from aisquare.models import CheckStatus, DoctorCheck
 from aisquare.services import ci_client, ci_descriptor, ci_override
 from aisquare.services.ci_contract import DeliveryDescriptor
@@ -77,13 +74,13 @@ def checks() -> list[DoctorCheck]:
         return [
             _warn(
                 name,
-                f"enabled, but {_display_url(raw)} is not a usable URL — it needs an "
+                "enabled, but the test bed's URL is not a usable URL — it needs an "
                 "http(s):// scheme; every prompt records not_configured",
                 "Give it a scheme: export AISQUARE_CI_URL=https://…",
                 ui_fix="Give the test bed's URL (AISQUARE_CI_URL) its http(s):// scheme",
             )
         ]
-    shown = _display_url(base)
+    shown = ci_client.host_port(base)  # never the URL itself (round 3 of #82)
     key = ci_client.api_key()
     raw_run = ci_client.raw_run_id()
     run = ci_client.run_id()
@@ -270,19 +267,3 @@ def _check_ci_override(descriptor: DeliveryDescriptor | None) -> DoctorCheck | N
             f"Unset {ci_override.ENV_VAR} once the server publishes real delivery modes",
         )
     return _warn("ci delivery override", ruling.detail, f"Fix or unset {ci_override.ENV_VAR}")
-
-
-def _display_url(url: str) -> str:
-    """A URL as ``doctor`` may print it: scheme, host and path, never ``user:secret@``.
-
-    ``doctor`` output is the most pasteable artefact there is, and a credential
-    in the URL would leak by being ordinary. The path stays, so a base URL with
-    one prints the route that was actually probed.
-    """
-    try:
-        parts = urlsplit(url if "://" in url else f"//{url}", scheme="")
-    except ValueError:
-        return re.sub(r"[^@/]*@", "", url)
-    host = parts.netloc.rsplit("@", 1)[-1]
-    path = parts.path.rstrip("/")
-    return f"{parts.scheme}://{host}{path}" if parts.scheme else f"{host}{path}"
