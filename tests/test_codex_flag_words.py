@@ -14,8 +14,9 @@ phone, and the CLI's is byte for byte what it was.
 
 from __future__ import annotations
 
+import ast
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -24,6 +25,7 @@ from textual.pilot import Pilot
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import codex, get_adapter
+from aisquare.core.agent_adapters.types import PermissionIntent
 from aisquare.core.config import FleetRoleSettings, RoleLaunchProfile, load_config, save_config
 from aisquare.models import ProjectInfo
 from aisquare.services import fleet as fleet_service
@@ -142,8 +144,10 @@ def test_every_reason_has_the_app_s_words_and_the_permission_ones_say_where() ->
     assert set(codex.APP_REASONS) == set(codex.FOREIGN_FLAGS.values())
     for flag in ("--permission-mode", "--dangerously-skip-permissions", "--allowedTools"):
         said = codex.APP_REASONS[codex.FOREIGN_FLAGS[flag]]
-        assert said.endswith("in Settings ▸ App settings ▸ Roles"), said
+        assert said.endswith(f"in {codex.ROLES_IN_SETTINGS}"), said
     assert codex.IN_THE_ROLES.startswith("choose the role's sandbox and approval")
+    # Where the rows are: Agent settings' Advanced, folded by default (tester #5654, nit 1).
+    assert codex.ROLES_IN_SETTINGS == "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
 
 
 def test_the_phone_is_told_the_app_s_words() -> None:
@@ -198,7 +202,7 @@ def test_the_spawn_dialog_says_a_codex_preset_s_claude_code_flag_in_rlx_s_words(
         "the coder preset's args: --dangerously-skip-permissions is a Claude Code flag Codex "
         "has no equivalent for: Codex's nearest, a full-access sandbox that never asks, drops "
         "its sandbox too: choose the role's sandbox and approval in Settings ▸ App settings ▸ "
-        "Roles"
+        "Agent settings ▸ Advanced ▸ Roles"
     )
     assert said is not None
     _app_says_no_codex_word(said, "--dangerously-skip-permissions")
@@ -250,3 +254,252 @@ def test_the_app_s_words_sent_as_the_shell_s_fail_the_check(
     monkeypatch.setattr(prog, "shell_advice", lambda text, app="": text)
     with pytest.raises(AssertionError, match="approval_policy"):
         _app_says_no_codex_word(_both(["--permission-mode"])[1] or "", "--permission-mode")
+
+
+# --- round 2: Codex's permission refusals and the notes a spawn or restart toasts ----------------
+# (manager #5646 and #5655 on #86; tester #5654)
+
+
+def _codex_refusal(build: Callable[[], object]) -> tuple[str, str]:
+    """What ``build`` refuses with at a shell, then in the app."""
+
+    def said() -> str:
+        with pytest.raises(ValueError) as refused:
+            build()
+        return str(refused.value)
+
+    shell = said()
+    prog.enter_app()
+    try:
+        app = said()
+    finally:
+        prog.leave_app()
+    return shell, app
+
+
+PERMISSION_REFUSALS: dict[str, tuple[Callable[[], object], str]] = {
+    "approve-for-me-beside-a-sandbox": (
+        lambda: CODEX.fleet_args(
+            "coder", "coder-1", None, sandbox="read-only", approve_for_me=True
+        ),
+        "Codex --approve-for-me reviews approvals in the workspace-write sandbox and cannot run "
+        "with --sandbox read-only; set fleet.roles.coder.approve_for_me = false to use it",
+    ),
+    "approve-for-me-beside-an-approval": (
+        lambda: CODEX.fleet_args("coder", "coder-1", None, approval="never", approve_for_me=True),
+        "Codex --approve-for-me reviews approvals in the workspace-write sandbox and cannot run "
+        "with --ask-for-approval never; set fleet.roles.coder.approve_for_me = false to use it",
+    ),
+    "approve-for-me-beside-its-own-args": (
+        lambda: CODEX.fleet_args(
+            "coder", "coder-1", None, approve_for_me=True, native=["--sandbox", "read-only"]
+        ),
+        "Codex --approve-for-me reviews approvals in the workspace-write sandbox and cannot run "
+        "with --sandbox read-only; set fleet.roles.coder.approve_for_me = false to use it",
+    ),
+    "a-sandbox-and-a-permission-mode": (
+        lambda: CODEX.fleet_args("coder", "coder-1", "plan", sandbox="read-only"),
+        "Use --sandbox for Codex, without --permission-mode",
+    ),
+    "a-claude-code-permission-mode": (
+        lambda: CODEX.fleet_args("coder", "coder-1", "auto"),
+        "Codex permission mode must be read-only, workspace-write, or danger-full-access; Claude "
+        "permission modes cannot be reused",
+    ),
+    "an-approval-codex-lacks": (
+        lambda: CODEX.fleet_args("coder", "coder-1", None, approval="untrusted"),
+        "Codex approval policy must be on-request or never, not 'untrusted'",
+    ),
+    "full-auto": (
+        lambda: CODEX.permission_args(PermissionIntent.parse("full:auto"), "coder"),
+        "Codex reviews approvals automatically only in the workspace-write sandbox; use full:ask "
+        "or full:never",
+    ),
+}
+"""Every refusal of Codex's permission combinations (``fleet_args``, ``_permission_flags``),
+each with what the CLI says, byte for byte as at rc 3d5adfc8."""
+
+
+@pytest.mark.parametrize("name", sorted(PERMISSION_REFUSALS))
+def test_a_codex_permission_refusal_says_where_in_rlx_in_the_app_and_the_cli_s_whole(
+    name: str,
+) -> None:
+    build, shell_said = PERMISSION_REFUSALS[name]
+    shell, app = _codex_refusal(build)
+    assert shell == shell_said
+    _app_says_no_codex_word(app, "<none typed>")
+    assert codex.ROLES_IN_SETTINGS in app or app == (
+        "Codex takes a sandbox, not a Claude Code permission mode: choose the sandbox alone"
+    ), app
+    with prog.for_the_phone():
+        assert _codex_refusal_on_the_phone(build) == app
+
+
+def _codex_refusal_on_the_phone(build: Callable[[], object]) -> str:
+    with pytest.raises(ValueError) as refused:
+        build()
+    return str(refused.value)
+
+
+def test_the_approve_for_me_refusal_names_what_was_chosen_in_the_app() -> None:
+    app = _codex_refusal(PERMISSION_REFUSALS["approve-for-me-beside-a-sandbox"][0])[1]
+    assert app == (
+        "Codex's approve for me reviews approvals only in the workspace-write sandbox, so it "
+        "cannot run with the read-only sandbox: turn approve for me off for coder, or choose "
+        f"another sandbox and approval, in {codex.ROLES_IN_SETTINGS}"
+    )
+    own = _codex_refusal(PERMISSION_REFUSALS["approve-for-me-beside-its-own-args"][0])[1]
+    assert "the sandbox or approval its own args give" in own
+
+
+def test_app_settings_launch_line_says_a_refused_role_in_rlx_s_words() -> None:
+    """App settings' line under each role says the refusal a spawn would meet
+    (``app_settings.launch_line``): in the app, where in rlx, never Codex's flag or the key."""
+    from aisquare.cli.ui.views.app_settings import launch_line
+
+    settings = FleetRoleSettings(sandbox="read-only", approve_for_me=True)
+    prog.enter_app()
+    try:
+        line = launch_line("coder", "codex", settings).plain
+    finally:
+        prog.leave_app()
+    assert "refused at spawn" in line and codex.ROLES_IN_SETTINGS in line, line
+    _app_says_no_codex_word(line.split("refused at spawn — ", 1)[1], "<none typed>")
+
+
+def test_a_role_s_permission_codex_cannot_read_names_the_role_not_its_key_in_the_app() -> None:
+    settings = FleetRoleSettings(permission="bogus")
+    shell = _fleet_refusal(
+        lambda: fleet_service._permission_intent("coder", settings, None, native_given=False)
+    )
+    prog.enter_app()
+    try:
+        app = _fleet_refusal(
+            lambda: fleet_service._permission_intent("coder", settings, None, native_given=False)
+        )
+    finally:
+        prog.leave_app()
+    assert shell.startswith("fleet.roles.coder.permission: ")
+    assert app == "the coder role's permission: " + shell.split(": ", 1)[1]
+
+
+def _fleet_refusal(build: Callable[[], object]) -> str:
+    with pytest.raises(FleetError) as refused:
+        build()
+    return str(refused.value)
+
+
+def test_the_legacy_extra_args_note_a_codex_spawn_toasts_says_the_preset_in_the_app(
+    tmux: FakeTmux,  # noqa: F811
+    codex_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+) -> None:
+    """Tester #5654's nit: the note every spawn and restart of a Codex role with legacy
+    extra_args toasts (app.py's spawn_finished, on_agent_restarted) named the config path in the
+    app. There it says where in rlx; the CLI's note is byte for byte."""
+    config = load_config()
+    config.fleet.roles["coder"] = FleetRoleSettings(worktree=False, extra_args=["--verbose"])
+    save_config(config)
+
+    shell = fleet_service.spawn(project, "coder", agent="codex").notes
+    prog.enter_app()
+    try:
+        app = fleet_service.spawn(project, "coder", agent="codex", label="coder-2").notes
+    finally:
+        prog.leave_app()
+
+    assert (
+        "Legacy fleet extra_args apply only to Claude Code; use "
+        "fleet.roles.coder.agent_args.codex for native arguments"
+    ) in shell
+    legacy = [toasted for toasted in app if "legacy extra args" in toasted]
+    assert legacy == [
+        "the coder role's legacy extra args apply only to Claude Code; give Codex its own args in "
+        "the coder preset, in Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Presets"
+    ]
+    for toasted in app:
+        _app_says_no_codex_word(toasted, "<none typed>")
+
+
+NOTE_SOURCES = (
+    "services/fleet.py",
+    "services/claude_accounts.py",
+    "services/agent_launch.py",
+    "services/handoff.py",
+    "core/agent_adapters/codex.py",
+    "core/agent_adapters/claude_code.py",
+)
+"""Where a spawn's, a restart's or a switch's notes are written, which the app toasts one by one
+(``SpawnReceipt.notes``, ``RestartReceipt.notes``): the fleet's own, the account ladder's, the
+launch's, the hand-off's and each agent's."""
+
+NOTE_LISTS = frozenset({"notes", "failures"})
+"""The names a receipt's notes are gathered under before it is made."""
+
+CONFIG_KEY = re.compile(
+    r"\b(?:fleet|team|accounts|agents|ui|updates|projects|remote|experimental)\.[a-z_]+"
+    r"|\b[a-z][a-z_]+ = [\"'\w]"
+    r"|\[(?:fleet|accounts|team|ui|agents)\b[^\]]*\]"
+)
+"""A setting as the config file writes it: a dotted key, ``key = value``, a ``[table]``."""
+
+
+def _app_text(node: ast.AST) -> str:
+    """What the app shows of an expression that builds a note: a literal, an f-string's
+    literal parts, a ``+``'s two sides, and of a ``shell_advice`` its ``app=`` alone."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(
+            part.value if isinstance(part, ast.Constant) and isinstance(part.value, str) else "{}"
+            for part in node.values
+        )
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return _app_text(node.left) + _app_text(node.right)
+    if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "shell_advice":
+        app = next((kw.value for kw in node.keywords if kw.arg == "app"), None)
+        return "" if app is None else _app_text(app)
+    return "{}"
+
+
+def _notes_naming_a_setting(source: str, where: str) -> list[str]:
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+            continue
+        listed = node.func.value
+        name = getattr(listed, "id", None) or getattr(listed, "attr", None)
+        if node.func.attr not in ("append", "extend", "insert") or name not in NOTE_LISTS:
+            continue
+        for arg in node.args:
+            said = _app_text(arg)
+            if (hit := CONFIG_KEY.search(said)) is not None:
+                found.append(f"{where}:{node.lineno}: {hit.group(0)!r} in {said[:90]!r}")
+    return found
+
+
+def test_no_note_a_spawn_or_restart_toasts_in_the_app_names_a_setting_s_key() -> None:
+    """Manager #5655: every note the app toasts at a spawn or restart, read as the app shows it
+    (a ``shell_advice``'s ``app=``), names no setting as the config file writes it. Found three:
+    the legacy extra_args note, the manager's ``board_context`` and the accounts' ``prefer =
+    reset-soonest``. Flags and commands are #79's sweep's (test_service_words_the_app_shows)."""
+    src = Path(codex.__file__).resolve().parents[2]
+    found = [
+        hit
+        for rel in NOTE_SOURCES
+        for hit in _notes_naming_a_setting((src / rel).read_text(encoding="utf-8"), rel)
+    ]
+    assert found == []
+
+
+def test_the_notes_sweep_catches_what_it_is_for() -> None:
+    """The mutant: each of the three notes as it was at rc 3d5adfc8 is caught; its app side,
+    as it is now, is not."""
+    before = (
+        'notes.append(f"Legacy fleet extra_args apply only to Claude Code; use '
+        'fleet.roles.{role}.agent_args.{agent} for native arguments")\n'
+        'notes.append(f"fleet.roles.manager.board_context = {x!r} is ignored: a manager reads")\n'
+        'notes.append(f"headroom: {s} under the line (prefer = reset-soonest)")\n'
+        'notes.append(prog.shell_advice("fleet.roles.x = 1", app="the role\'s preset"))\n'
+    )
+    assert [line.split(":")[1] for line in _notes_naming_a_setting(before, "x")] == ["1", "2", "3"]

@@ -149,8 +149,11 @@ FOREIGN_FLAGS: Mapping[str, str] = MappingProxyType(
         "--bare": _PRINT_MODE,
     }
 )
+#: Where the app keeps a role's permission, sandbox, approval and approve for me: Agent
+#: settings' Advanced, folded by default (tester #5654, nit 1).
+ROLES_IN_SETTINGS = "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
 #: Where the app chooses what Codex's permissions are: the role's Sandbox and Approval rows.
-IN_THE_ROLES = "choose the role's sandbox and approval in Settings ▸ App settings ▸ Roles"
+IN_THE_ROLES = f"choose the role's sandbox and approval in {ROLES_IN_SETTINGS}"
 #: Each reason of :data:`FOREIGN_FLAGS` as the app and the phone say it (R13; validator #5592,
 #: gap 3): the flag the person typed is named, Codex's own flags and its settings' keys never
 #: are, and the permission flags say where in rlx the sandbox and approval are chosen.
@@ -1465,9 +1468,17 @@ class CodexAdapter:
         answer (``approvals_reviewer="user"``). What the ``native`` arguments already
         choose is not given a second time.
         """
-        # Native modes are deliberately distinct from Claude's approval vocabulary.
+        # Native modes are deliberately distinct from Claude's approval vocabulary. In the app
+        # and on the phone, each refusal says where in rlx to choose, never a flag or a key
+        # (R13; manager #5646 on #86).
         if sandbox is not None and permission_mode is not None:
-            raise ValueError("Use --sandbox for Codex, without --permission-mode")
+            raise ValueError(
+                prog.shell_advice(
+                    "Use --sandbox for Codex, without --permission-mode",
+                    app="Codex takes a sandbox, not a Claude Code permission mode: choose the "
+                    "sandbox alone",
+                )
+            )
         sandbox = sandbox if sandbox is not None else permission_mode
         if sandbox is not None and sandbox not in {
             "",
@@ -1476,12 +1487,17 @@ class CodexAdapter:
             "danger-full-access",
         }:
             raise ValueError(
-                "Codex permission mode must be read-only, workspace-write, or "
-                "danger-full-access; Claude permission modes cannot be reused"
+                prog.shell_advice(
+                    "Codex permission mode must be read-only, workspace-write, or "
+                    "danger-full-access; Claude permission modes cannot be reused",
+                    app="Codex's sandbox is read-only, workspace-write or danger-full-access, "
+                    f"never a Claude Code permission mode: {IN_THE_ROLES}",
+                )
             )
         if approval is not None and approval not in APPROVAL_POLICIES:
             raise ValueError(
                 f"Codex approval policy must be {' or '.join(APPROVAL_POLICIES)}, not {approval!r}"
+                + prog.shell_advice("", app=f": {IN_THE_ROLES}")
             )
         if approve_for_me is None and sandbox is None and approval is None:
             return list(self.permission_args(PermissionIntent.for_role(role), role, native).args)
@@ -1496,10 +1512,22 @@ class CodexAdapter:
                 else native_sandbox or native_approval
             )
             if clash is not None:
+                chosen = (
+                    f"the {sandbox} sandbox"
+                    if sandbox not in (None, "", "workspace-write")
+                    else f"approval {approval}"
+                    if approval is not None
+                    else "the sandbox or approval its own args give"
+                )
                 raise ValueError(
-                    f"Codex --approve-for-me reviews approvals in the workspace-write sandbox "
-                    f"and cannot run with {clash}; set fleet.roles.{role}.approve_for_me = "
-                    "false to use it"
+                    prog.shell_advice(
+                        f"Codex --approve-for-me reviews approvals in the workspace-write sandbox "
+                        f"and cannot run with {clash}; set fleet.roles.{role}.approve_for_me = "
+                        "false to use it",
+                        app="Codex's approve for me reviews approvals only in the workspace-write "
+                        f"sandbox, so it cannot run with {chosen}: turn approve for me off for "
+                        f"{role}, or choose another sandbox and approval, in {ROLES_IN_SETTINGS}",
+                    )
                 )
             return ["--approve-for-me", *self._sandbox("workspace", native)]
         if sandbox is None:
@@ -1622,7 +1650,11 @@ class CodexAdapter:
         if intent.approvals == "auto" and intent.write == "full":
             raise ValueError(
                 "Codex reviews approvals automatically only in the workspace-write sandbox; "
-                "use full:ask or full:never"
+                + prog.shell_advice(
+                    "use full:ask or full:never",
+                    app=f"choose full:ask or full:never as the role's permission in "
+                    f"{ROLES_IN_SETTINGS}",
+                )
             )
         native_sandbox, native_approval = _native_approvals(native)
         sandbox = self._sandbox(intent.write, native)

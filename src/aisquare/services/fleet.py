@@ -5897,9 +5897,14 @@ def spawn(
     chosen_persona = _chosen_persona(project, role, persona, role_config, notes)
     reads = _board_context(role, board_context, spec, role_config)
     if reads != role_config.board_context and role == MANAGER_LABEL and board_context is None:
+        # A note the app toasts: its setting's key at a shell only (manager #5655 on #86).
         notes.append(
-            f"fleet.roles.manager.board_context = {role_config.board_context!r} is ignored: "
-            "a manager reads the whole board"
+            prog.shell_advice(
+                f"fleet.roles.manager.board_context = {role_config.board_context!r} is ignored: "
+                "a manager reads the whole board",
+                app=f"the manager's board context ({role_config.board_context}) is ignored: a "
+                "manager reads the whole board",
+            )
         )
     # A server that exited at the socket path left its rows live, and the server this spawn
     # starts there would hold them for good: they read lost from now on, in every project,
@@ -6088,9 +6093,16 @@ def spawn(
         and role_config.extra_args != built_in_extra_args(role)
         and not selected.adapter.capabilities.legacy_fleet_args
     ):
+        # Toasted in the app at every spawn and restart (tester #5654 on #86): there, where in
+        # rlx to give the agent its own args, never the config path.
         notes.append(
-            f"Legacy fleet extra_args apply only to Claude Code; use "
-            f"fleet.roles.{role}.agent_args.{selected.adapter.id} for native arguments"
+            prog.shell_advice(
+                f"Legacy fleet extra_args apply only to Claude Code; use "
+                f"fleet.roles.{role}.agent_args.{selected.adapter.id} for native arguments",
+                app=f"the {role} role's legacy extra args apply only to Claude Code; give "
+                f"{selected.adapter.label} its own args in the {role} preset, in Settings ▸ App "
+                "settings ▸ Agent settings ▸ Advanced ▸ Presets",
+            )
         )
     # Nothing up to the codename below writes the project's registration: every
     # refusal that needs no window is given first (#139). A spawn refused for its
@@ -7187,7 +7199,10 @@ def _permission_intent(
     try:
         return PermissionIntent.parse(role_config.permission)
     except ValueError as exc:
-        raise FleetError(f"fleet.roles.{role}.permission: {exc}") from exc
+        raise FleetError(
+            prog.shell_advice(f"fleet.roles.{role}.permission", app=f"the {role} role's permission")
+            + f": {exc}"
+        ) from exc
 
 
 def _chosen_persona(
