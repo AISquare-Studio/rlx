@@ -2317,6 +2317,9 @@ ROLES_IN_SETTINGS = "Settings ▸ App settings ▸ Agent settings ▸ Advanced �
 mode; a sandboxed agent's sandbox, approval and approve for me) and its persona: Agent settings'
 Advanced, folded by default. A refusal of them says it there, never a key (R13; #86)."""
 
+PRESETS_IN_SETTINGS = "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Presets"
+"""Where the app keeps a role's preset: its binary, environment and args (#86)."""
+
 
 class BadEffortError(ValueError):
     """An explicit reasoning level is invalid for the selected agent."""

@@ -83,6 +83,7 @@ from aisquare.core.agent_adapters import (
 )
 from aisquare.core.agent_adapters.native_models import configured as configured_models
 from aisquare.core.agent_adapters.types import (
+    PRESETS_IN_SETTINGS,
     ROLES_IN_SETTINGS,
     AgentAdapter,
     AgentScreen,
@@ -6027,14 +6028,19 @@ def spawn(
         # it, never a config path (R13; validator #5592, gap 3).
         launch_lists = (
             (
-                prog.shell_advice(f"team.profiles.{role}.args", app=f"the {role} preset's args"),
+                prog.shell_advice(
+                    f"team.profiles.{role}.args",
+                    app=f"the {role} preset's args (in {PRESETS_IN_SETTINGS})",
+                ),
                 list(bound),
                 False,
             ),
             (
+                # No field in the app holds them (reviewer #5748, tester #5654): said plainly.
                 prog.shell_advice(
                     f"fleet.roles.{role}.agent_args.{selected.adapter.id}",
-                    app=f"the {role} role's own {selected.adapter.label} args",
+                    app=f"the {role} role's own {selected.adapter.label} args, which are set "
+                    "outside the app",
                 ),
                 list(role_args),
                 False,
@@ -6101,8 +6107,8 @@ def spawn(
                 f"Legacy fleet extra_args apply only to Claude Code; use "
                 f"fleet.roles.{role}.agent_args.{selected.adapter.id} for native arguments",
                 app=f"the {role} role's legacy extra args apply only to Claude Code; give "
-                f"{selected.adapter.label} its own args in the {role} preset, in Settings ▸ App "
-                "settings ▸ Agent settings ▸ Advanced ▸ Presets",
+                f"{selected.adapter.label} its own args in the {role} preset, in "
+                f"{PRESETS_IN_SETTINGS}",
             )
         )
     # Nothing up to the codename below writes the project's registration: every

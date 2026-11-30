@@ -1478,8 +1478,10 @@ class CodexAdapter:
                 prog.shell_advice(
                     "Use --sandbox for Codex, without --permission-mode",
                     app=f"this agent was started with a permission of its own ({permission_mode}),"
-                    f" and its role now has a sandbox{role_sandbox}: Codex takes one of them, so "
-                    f"choose the role's sandbox in {ROLES_IN_SETTINGS}",
+                    f" and its role now has a sandbox{role_sandbox}, which Codex cannot take "
+                    "together: to restart it as it was, set the role's sandbox back to Role "
+                    f"default in {ROLES_IN_SETTINGS}; to run it on the role's sandbox, stop it and "
+                    "spawn it again",
                 )
             )
         sandbox = sandbox if sandbox is not None else permission_mode

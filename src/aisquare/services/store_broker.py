@@ -2209,12 +2209,13 @@ def _remedy(inside: Path, writes: SandboxWrites) -> str:
     # _refuse_an_install_the_sandbox_writes), rlx's installer, never an install command, a
     # flag or a setting's key (R13; manager #5704 on #86). The agent reads the shell's.
     installer = "with rlx's installer"
+    connect = "Connect, on Welcome's agent step"  # the place in rlx, said twice
     if root is not None and root in real.temporary:
         return prog.shell_advice(
             f"install rlx outside {root}, which every such sandbox may write "
             f"{elsewhere}, connect the agent's hooks with that install, then launch again",
             app=f"reinstall rlx outside {root}, which every such sandbox may write, {installer}, "
-            "connect the agent's hooks with that install, then launch again",
+            f"connect the agent's hooks with that install ({connect}), then launch again",
         )
     if root is not None and root != real.workspace:
         return prog.shell_advice(
@@ -2241,7 +2242,7 @@ def _remedy(inside: Path, writes: SandboxWrites) -> str:
                 f"hooks with that install (its own `{prog.word()} agents connect codex`), "
                 "then launch again",
                 app=f"reinstall rlx outside {which} {installer}, connect the agent's hooks with "
-                "that install, then launch again",
+                f"that install ({connect}), then launch again",
             )
     return prog.shell_advice(
         f"launch the agent from its project's directory, not {workspace}, whose tree holds "

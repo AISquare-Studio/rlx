@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import ast
 import contextlib
+import importlib
 import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 from textual.pilot import Pilot
@@ -26,7 +28,11 @@ from textual.pilot import Pilot
 from aisquare.cli.ui.spawn import SpawnDialog
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import codex, get_adapter
-from aisquare.core.agent_adapters.types import ROLES_IN_SETTINGS, PermissionIntent
+from aisquare.core.agent_adapters.types import (
+    PRESETS_IN_SETTINGS,
+    ROLES_IN_SETTINGS,
+    PermissionIntent,
+)
 from aisquare.core.config import (
     AccountsSettings,
     FleetRoleSettings,
@@ -211,8 +217,9 @@ def test_the_spawn_dialog_says_a_codex_preset_s_claude_code_flag_in_rlx_s_words(
         fleet_service.spawn(project, "coder", agent="codex")
 
     assert said == (
-        "the coder preset's args: --dangerously-skip-permissions is a Claude Code flag Codex "
-        "has no equivalent for: Codex's nearest, a full-access sandbox that never asks, drops "
+        "the coder preset's args (in Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ "
+        "Presets): --dangerously-skip-permissions is a Claude Code flag Codex has no equivalent "
+        "for: Codex's nearest, a full-access sandbox that never asks, drops "
         "its sandbox too: choose the role's sandbox and approval in Settings ▸ App settings ▸ "
         "Agent settings ▸ Advanced ▸ Roles"
     )
@@ -240,7 +247,10 @@ def test_the_role_s_own_codex_args_are_named_as_the_app_names_them(
         fleet_service.spawn(project, "coder", agent="codex")
 
     said = str(in_the_app.value)
-    assert said.startswith("the coder role's own Codex args: --permission-mode is a Claude ")
+    assert said.startswith(
+        "the coder role's own Codex args, which are set outside the app: --permission-mode is a "
+        "Claude "
+    )
     _app_says_no_codex_word(said, "--permission-mode")
     assert str(at_a_shell.value) == (
         "fleet.roles.coder.agent_args.codex: --permission-mode is a Claude Code flag Codex has "
@@ -340,9 +350,7 @@ def test_a_codex_permission_refusal_says_where_in_rlx_in_the_app_and_the_cli_s_w
     shell, app = _codex_refusal(build)
     assert shell == shell_said
     _app_says_no_codex_word(app, "<none typed>")
-    assert ROLES_IN_SETTINGS in app or app == (
-        "Codex takes a sandbox, not a Claude Code permission mode: choose the sandbox alone"
-    ), app
+    assert ROLES_IN_SETTINGS in app, app
     with prog.for_the_phone():
         assert _codex_refusal_on_the_phone(build) == app
 
@@ -444,6 +452,8 @@ NOTE_SOURCES = (
     "services/handoff.py",
     "core/agent_adapters/codex.py",
     "core/agent_adapters/claude_code.py",
+    "core/agent_adapters/types.py",
+    "core/agent_adapters/native_models.py",
 )
 """Where a spawn's, a restart's or a switch's notes are written, which the app toasts one by one
 (``SpawnReceipt.notes``, ``RestartReceipt.notes``): the fleet's own, the account ladder's, the
@@ -500,22 +510,123 @@ NOT_A_RECEIPT_S = {
 where they go instead."""
 
 
-def _notes_naming_a_setting(source: str, where: str) -> list[str]:
-    found = []
-    for node in ast.walk(ast.parse(source)):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+def _note_texts(
+    node: ast.AST, module: ModuleType | None, helpers: dict[str, ast.FunctionDef]
+) -> list[str] | None:
+    """What a note's expression can say, as the app shows it, or ``None`` where the sweep
+    cannot read it: a literal, an f-string, a ``+``, a ``shell_advice``'s ``app=``; both sides of
+    a conditional; a generator's element; a module's text constant; and what a helper of the
+    same module returns. The rest are :data:`READ_ELSEWHERE`'s."""
+    if isinstance(node, ast.Constant | ast.JoinedStr | ast.BinOp) or (
+        isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "shell_advice"
+    ):
+        return [_app_text(node)]
+    if isinstance(node, ast.IfExp):
+        body, orelse = (_note_texts(part, module, helpers) for part in (node.body, node.orelse))
+        return None if body is None or orelse is None else body + orelse
+    if isinstance(node, ast.GeneratorExp | ast.ListComp):
+        return _note_texts(node.elt, module, helpers)
+    if isinstance(node, ast.Name) and isinstance(getattr(module, node.id, None), str):
+        return [str(getattr(module, node.id))]
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in helpers:
+        returned = [
+            inner.value
+            for inner in ast.walk(helpers[node.func.id])
+            if isinstance(inner, ast.Return) and inner.value is not None
+        ]
+        said = [_note_texts(value, module, helpers) for value in returned]
+        return None if not said or None in said else [t for each in said for t in each or ()]
+    return None
+
+
+def _note_calls(tree: ast.AST) -> Iterator[tuple[str, ast.Call]]:
+    """Each call that adds to a receipt's notes (:data:`NOTE_LISTS`), with its function."""
+    for function in ast.walk(tree):
+        if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
             continue
-        listed = node.func.value
-        name = getattr(listed, "id", None) or getattr(listed, "attr", None)
-        if node.func.attr not in ("append", "extend", "insert") or name not in NOTE_LISTS:
-            continue
-        for arg in node.args:
-            said = _app_text(arg)
-            if said in NOT_A_RECEIPT_S:
+        for node in ast.walk(function):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
                 continue
-            if (hit := CONFIG_KEY.search(said)) is not None:
-                found.append(f"{where}:{node.lineno}: {hit.group(0)!r} in {said[:90]!r}")
-    return found
+            listed = node.func.value
+            name = getattr(listed, "id", None) or getattr(listed, "attr", None)
+            if node.func.attr in ("append", "extend", "insert") and name in NOTE_LISTS:
+                yield function.name, node
+
+
+def _notes_read(
+    source: str, where: str, module: ModuleType | None = None
+) -> tuple[list[str], set[str]]:
+    """The notes of ``source`` that name a setting, and the ones it cannot read
+    (``<where>::<function>::<expression>``)."""
+    tree = ast.parse(source)
+    helpers = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    found: list[str] = []
+    unread: set[str] = set()
+    for function, call in _note_calls(tree):
+        for arg in call.args:
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, int):
+                continue  # insert's index
+            texts = _note_texts(arg, module, helpers)
+            if texts is None:
+                unread.add(f"{where}::{function}::{ast.unparse(arg)}")
+                continue
+            for said in texts:
+                if said in NOT_A_RECEIPT_S:
+                    continue
+                if (hit := CONFIG_KEY.search(said)) is not None:
+                    found.append(f"{where}:{call.lineno}: {hit.group(0)!r} in {said[:90]!r}")
+    return found, unread
+
+
+def _notes_naming_a_setting(source: str, where: str) -> list[str]:
+    return _notes_read(source, where)[0]
+
+
+READ_ELSEWHERE: dict[str, str] = {
+    "services/claude_accounts.py::_retarget_bindings::note": (
+        "a binding's retarget note, built from its account's labels above it"
+    ),
+    'services/claude_accounts.py::_share_parts_into::SharedNote(f"{name} now shares the '
+    "{plain}'s {part.name}{kept}\")": "a NamedTuple of an f-string: an account's own words",
+    "services/claude_accounts.py::choose_for_handover::decision.notes": (
+        "headroom_decision's notes, swept in this module"
+    ),
+    "services/claude_accounts.py::choose::more": "a rung's notes, made by this module's helpers",
+    "services/claude_accounts.py::choose::note": "a rung's note, made by this module's helpers",
+    "services/claude_accounts.py::choose::registry_note": (
+        "why the registry could not be read: an OS error's text"
+    ),
+    "services/fleet.py::_respawn::receipt.notes": "the replacement's spawn receipt: these sweeps",
+    "services/fleet.py::_respawn::seam": "a seam's note, made by fleet's own helpers above it",
+    "services/fleet.py::_typed_prompt::told.late('the agent', then=' at its prompt, unsent')": (
+        "delivery's late-receipt sentence, no setting in it"
+    ),
+    "services/fleet.py::permission_flags::granted.notes": (
+        "the adapter's permission notes (permission_args), swept in the adapters"
+    ),
+    "services/fleet.py::permission_flags::stepped_down(adapter.capabilities, adapter.label, "
+    "built_in)[1]": "types.stepped_down: '<agent> has no reviewer of its own: …', swept there",
+    "services/fleet.py::restart::left": "the hand-over mark taken back: _unmark_handing_over's",
+    "services/fleet.py::restart::more": "a replay's own notes, made by fleet's helpers",
+    "services/fleet.py::restart::notes[-1]": "a note already in the list, said again",
+    "services/fleet.py::spawn::_admit_or_make_room(config)": (
+        "the admission's notes (_admit_by_load, _admit_by_burst), swept in this module"
+    ),
+    "services/fleet.py::spawn::_overruled_picks(role, selected.adapter, arguments, extra, "
+    "models.picked)": "native_models' sentences for picks the agent's args overrule",
+    "services/fleet.py::spawn::model_resolution.notes if model_resolution else []": (
+        "native_models' resolution notes, swept there"
+    ),
+    "services/fleet.py::spawn::skipped": "the accounts skipped, by label, with why (choose's)",
+    "services/fleet.py::spawn::warning": "a model's warning, native_models' (swept there)",
+    "services/fleet.py::switch::choice.notes": "choose's notes: claude_accounts, swept here",
+    "services/fleet.py::switch::left": "the hand-over mark taken back: _unmark_handing_over's",
+    "services/fleet.py::switch::more": "a replay's own notes, made by fleet's helpers",
+    "services/fleet.py::switch::receipt.failures": "the replacement's spawn failures: these sweeps",
+}
+"""Every note the sweep cannot read where it is added (a variable, another module's helper, an
+attribute), with where its words are made: a new one fails the sweep until it is listed here
+with its reason (reviewer #5748, finding 3)."""
 
 
 def test_no_note_a_spawn_or_restart_toasts_in_the_app_names_a_setting_s_key() -> None:
@@ -524,30 +635,36 @@ def test_no_note_a_spawn_or_restart_toasts_in_the_app_names_a_setting_s_key() ->
     the legacy extra_args note, the manager's ``board_context`` and the accounts' ``prefer =
     reset-soonest``. Flags and commands are #79's sweep's (test_service_words_the_app_shows)."""
     src = Path(codex.__file__).resolve().parents[2]
-    found = [
-        hit
-        for rel in NOTE_SOURCES
-        for hit in _notes_naming_a_setting((src / rel).read_text(encoding="utf-8"), rel)
-    ]
+    found: list[str] = []
+    unread: set[str] = set()
+    for rel in NOTE_SOURCES:
+        module = importlib.import_module("aisquare." + rel.removesuffix(".py").replace("/", "."))
+        hits, left = _notes_read((src / rel).read_text(encoding="utf-8"), rel, module)
+        found += hits
+        unread |= left
     assert found == []
+    assert sorted(unread) == sorted(READ_ELSEWHERE), "list a new one, with where it is made"
 
 
 def test_the_notes_sweep_catches_what_it_is_for() -> None:
     """The mutant: each of the three notes as it was at rc 3d5adfc8 is caught; its app side,
     as it is now, is not."""
     before = (
-        'notes.append(f"Legacy fleet extra_args apply only to Claude Code; use '
+        "def spawn():\n"
+        '    notes.append(f"Legacy fleet extra_args apply only to Claude Code; use '
         'fleet.roles.{role}.agent_args.{agent} for native arguments")\n'
-        'notes.append(f"fleet.roles.manager.board_context = {x!r} is ignored: a manager reads")\n'
-        'notes.append(f"headroom: {s} under the line (prefer = reset-soonest)")\n'
-        'notes.append(prog.shell_advice("fleet.roles.x = 1", app="the role\'s preset"))\n'
-        'notes.append(f"admitted: {p} runs {n} of the {f} agents a project always gets '
+        '    notes.append(f"fleet.roles.manager.board_context = {x!r} is ignored: a manager")\n'
+        '    notes.append(f"headroom: {s} under the line (prefer = reset-soonest)")\n'
+        '    notes.append(prog.shell_advice("fleet.roles.x = 1", app="the role\'s preset"))\n'
+        '    notes.append(f"admitted: {p} runs {n} of the {f} agents a project always gets '
         '(busy_floor)")\n'
-        'notes.append(f"the {f} agents a project always gets"'
+        '    notes.append(f"the {f} agents a project always gets"'
         ' + prog.shell_advice(" (busy_floor)"))\n'
+        "    notes.append(a_variable)\n"
     )
     caught = [line.split(":")[1] for line in _notes_naming_a_setting(before, "x")]
-    assert caught == ["1", "2", "3", "5"], "the bare busy_floor too; its app side alone, not"
+    assert caught == ["2", "3", "4", "6"], "the bare busy_floor too; its app side alone, not"
+    assert _notes_read(before, "x")[1] == {"x::spawn::a_variable"}, "a variable: listed, or fails"
     assert {"busy_floor", "switch_at", "extra_args", "agent_args"} <= SETTING_NAMES
 
 
@@ -610,14 +727,80 @@ def test_a_restart_replaying_codex_s_own_mode_beside_a_role_sandbox_says_where_i
 
     assert "Use --sandbox for Codex, without --permission-mode" in str(at_a_shell.value)
     said = str(refused.value)
-    assert said.endswith(
-        f"this agent was started with a permission of its own ({mode}), and its role now has a "
-        "sandbox (workspace-write): Codex takes one of them, so choose the role's sandbox in "
-        "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
-    ), said
+    assert said.endswith(RESTART_ADVICE.format(mode=mode)), said
     assert "Claude Code" not in said
     _app_says_no_codex_word(said, "<none typed>")
     assert len(tmux.spawned) == spawned, "refused before anything was stopped or started"
+
+
+RESTART_ADVICE = (
+    "this agent was started with a permission of its own ({mode}), and its role now has a "
+    "sandbox (workspace-write), which Codex cannot take together: to restart it as it was, set "
+    "the role's sandbox back to Role default in Settings ▸ App settings ▸ Agent settings ▸ "
+    "Advanced ▸ Roles; to run it on the role's sandbox, stop it and spawn it again"
+)
+"""What the app and the phone say of a Restart that replays Codex's own mode beside the role's
+sandbox: both ways out it names work (reviewer #5748, finding 1)."""
+
+
+@pytest.mark.parametrize("mode", ["read-only", "danger-full-access"])
+def test_following_the_restart_refusal_s_advice_unblocks_it_either_way(
+    tmux: FakeTmux,  # noqa: F811
+    codex_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    mode: str,
+) -> None:
+    """Reviewer #5748: the refusal said to choose the role's sandbox, and any sandbox was still
+    refused beside the replayed mode. Each way out it names now works, in the app: the role's
+    sandbox back to Role default (App settings saves it as none) restarts the agent as it was;
+    a stop and a new spawn runs it on the role's sandbox."""
+    config = load_config()
+    config.fleet.roles["coder"] = FleetRoleSettings(worktree=False)
+    save_config(config)
+    agent = fleet_service.spawn(project, "coder", agent="codex", permission_mode=mode).agent
+    on_a_sandbox = FleetRoleSettings(worktree=False, sandbox="workspace-write")
+    config.fleet.roles["coder"] = on_a_sandbox
+    save_config(config)
+    prog.enter_app()
+    try:
+        with pytest.raises(FleetError) as refused:
+            fleet_service.restart(project, agent.label)
+        assert str(refused.value).endswith(RESTART_ADVICE.format(mode=mode))
+
+        config.fleet.roles["coder"] = FleetRoleSettings(worktree=False, sandbox=None)
+        save_config(config)  # Role default
+        restarted = fleet_service.restart(project, agent.label)
+        assert restarted.started.label == agent.label, "restarted as it was"
+
+        config.fleet.roles["coder"] = on_a_sandbox
+        save_config(config)
+        fleet_service.stop(project, agent.label)
+        again = fleet_service.spawn(project, "coder", agent="codex", label=agent.label).agent
+        # Spawned on the role's sandbox, it has no mode of its own: its Restart replays none.
+        again_restarted = fleet_service.restart(project, again.label)
+    finally:
+        prog.leave_app()
+    assert again.label == agent.label and again_restarted.started.label == agent.label
+
+
+def test_every_claude_code_flag_in_a_preset_says_where_the_presets_are(
+    tmux: FakeTmux,  # noqa: F811
+    codex_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+) -> None:
+    """Reviewer #5748, finding 2: 25 of the 32 refusals named the preset and not where it is."""
+    for flag in sorted(codex.FOREIGN_FLAGS):
+        _codex_preset([flag])
+        prog.enter_app()
+        try:
+            with pytest.raises(FleetError) as refused:
+                fleet_service.spawn(project, "coder", agent="codex")
+        finally:
+            prog.leave_app()
+        assert str(refused.value).startswith(
+            f"the coder preset's args (in {PRESETS_IN_SETTINGS}): {flag} is a Claude Code flag"
+        ), refused.value
+    assert tmux.spawned == []
 
 
 def test_an_install_the_sandbox_may_write_is_refused_in_rlx_s_words_in_the_app(
@@ -652,6 +835,8 @@ def test_an_install_the_sandbox_may_write_is_refused_in_rlx_s_words_in_the_app(
             assert _launch_refusal(argv, cwd) == app, name
         assert "(`uv tool install aisquare-cli`, or `pipx install aisquare-cli`)" in shell, name
         assert "rlx's installer" in app, (name, app)
+        if "connect the agent's hooks" in app:  # where in rlx (reviewer #5748, nit 4)
+            assert "(Connect, on Welcome's agent step)" in app, (name, app)
         for said in ("`", "install aisquare-cli", "--add-dir", "writable_roots", "agents connect"):
             assert said not in app, (name, said, app)
         assert PHONE_GUARD.search(app) is None, (name, app)
