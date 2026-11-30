@@ -126,10 +126,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   no command, whichever process serves it (the rlx app, `rlx remote serve` or the rlx
   service), the refusals it relays included; its writes-off note and its device-limit and
   unsaved-revoke messages say where in rlx to act; the Start manager toast names the manager
-  as the Spawn dialog does; presets are called presets throughout the app, the Spawn
-  dialog's account notes, the Doctor and Settings ▸ Accounts included; the Spawn dialog and
-  the board name accounts by email; and the board's help says a click on a task opens its
-  reader.
+  as the Spawn dialog does; presets are called presets in the Spawn dialog and its account
+  notes, App settings, Settings ▸ Accounts and the Doctor; the Spawn dialog and the board
+  name accounts by email; and the board's help says a click on a task opens its reader.
 - **The installer and the WSL installer name the command you will actually type,** rlx's
   Update says up front when another program's rlx is in the way, and copies made inside tmux
   no longer stay on its paste-buffer list.
