@@ -9,16 +9,25 @@ process and read "— `rlx fleet switch --project prj_… coder-1` moves it to t
 the most headroom" off ``GET api/board``. The limited card on the feed said it too.
 
 Now the server sends each of rlx's own lines in the phone's words
-(``remote_server.remote_board_text``), and the stored text, ``board --json`` and asq's board
-are what they were.
+(``remote_server.remote_board_text``), and the stored text and ``board --json`` are what they
+were.
+
+Round 2 (tester #5639, manager #5641): a hand-over that failed stores why ``fleet.switch``
+refused, in the shell's words, and some of those name a command in plain prose (the captain
+off: "turn it on with rlx config set experimental.captain true, or
+AISQUARE_EXPERIMENTAL_CAPTAIN=1"; an account: "see: rlx accounts"). Cutting code spans left
+those, and broke other sentences. Each refusal that can be stored is said in rlx's words now,
+whole (``services.board_words``), in asq too, and a net shows a line that still names a command
+as its first clause and its reset. :func:`_refusals` builds them with the real builders.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import shutil
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -29,13 +38,16 @@ from typer.testing import CliRunner
 
 from aisquare.cli import watch
 from aisquare.cli.app import app as cli
+from aisquare.cli.ui.views import doctor as doctor_view
 from aisquare.core import claude_accounts as claude_accounts_core
-from aisquare.core import program
+from aisquare.core import experimental, program
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamSession
+from aisquare.services import board_words, hooks, remote_needs, remote_server
+from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
-from aisquare.services import remote_needs, remote_server
+from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
 from aisquare.services import watch as watch_service
 from tests.remote_kit_helpers import PASSWORD
@@ -115,10 +127,127 @@ def _stored_lines(project: ProjectInfo) -> dict[str, tuple[str, str]]:
     }
 
 
-def _store(project: ProjectInfo) -> dict[str, tuple[str, str]]:
-    """Every line of :func:`_stored_lines` on the project's board through ``team._emit``, and
-    a forced stop and auto-stop's through ``fleet._emit_exit``, under coder-1's session; what
-    was stored."""
+RESET_SAID = "; its own limit resets in 2h"
+"""How a failed hand-over's line ends (``hooks._own_reset``)."""
+
+
+def _row_of(project: ProjectInfo, label: str = "coder-1") -> FleetAgent:
+    return FleetAgent(
+        id=f"agt_{label}",
+        project_id=project.id,
+        label=label,
+        role="coder",
+        pane_id="%1",
+        session_id="ses_1",
+        cwd=project.root,
+        created_at=datetime.now(UTC),
+        exit_status=0,
+    )
+
+
+def _refusal(build: Callable[[], object]) -> str:
+    """The sentence ``build`` refuses with: what it raises, or the error it returns."""
+    try:
+        made = build()
+    except Exception as exc:  # each builder's own: FleetError, NoSuchAccount, WrongAgent…
+        return str(exc)
+    assert isinstance(made, str | Exception), made
+    return str(made)
+
+
+def _refusals(project: ProjectInfo, monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[str, str]]:
+    """Every refusal a failed hand-over can store (``hooks``: "<label>: not switched —
+    <refusal>; its own limit resets …"), each made by its real builder, as the shell says it and
+    as the app does: ``{name: (shell, app)}``. ``fleet.switch``'s own refusals before it stops
+    the agent (the captain off, a replay the captain's board refuses, a hand-over already moving
+    it, a paused row in both of ``_paused_by_the_owner``'s forms, an unknown role, a row
+    replaced meanwhile) and the accounts' a hand-over meets choosing where to go
+    (``claude_accounts.choose``: a project's default gone, a binding's account gone, another
+    agent's account, one number two accounts share, a slot removed, a slot never there)."""
+    row = _row_of(project)
+    captain = row.model_copy(update={"role": fleet_service.CAPTAIN_ROLE, "label": "captain"})
+    first = claude_accounts_core.create_account()
+    gone = claude_accounts_core.create_account()
+    accounts_service.set_default(str(gone.slot), project=project)
+    shutil.rmtree(gone.config_dir)
+    other = first.model_copy(update={"agent": "codex"})
+
+    builds: dict[str, Callable[[], object]] = {
+        "captain_off": lambda: fleet_service._refuse_the_captain_while_off(captain),
+        "captain_replay": lambda: fleet_service._refuse_a_replay_spawn_refuses(
+            project, row, "captain"
+        ),
+        "in_hand_over": lambda: fleet_service._in_hand_over(project, "switch", "coder-1"),
+        "paused_by_the_owner": lambda: fleet_service._paused_by_the_owner(project, "coder-1"),
+        "paused_task_closed": lambda: fleet_service._paused_by_the_owner(
+            project, "coder-1", closes="task is done"
+        ),
+        "unknown_role": lambda: fleet_service._require_role("ghost"),
+        "replaced": lambda: fleet_service._replaced(project, "coder-1", row, "agt_old"),
+        "default_gone": lambda: accounts_service.choose(role="tester", project=project),
+        "binding_gone": lambda: accounts_service.choose(role="coder", project=project),
+        "wrong_agent": lambda: accounts_service.choose(str(first.slot), agent="codex"),
+        "two_in_one_number": lambda: accounts_service._two_in_one_number("1", [first, other]),
+        "vanished": lambda: accounts_service._vanished(None),
+        "no_such_slot": lambda: accounts_service.resolve("9"),
+    }
+    settings_service.bind_role("coder", account="9")
+    made: dict[str, tuple[str, str]] = {}
+    with monkeypatch.context() as patched:  # the captain's conditions, for its builders alone
+        patched.setattr(experimental, "captain_enabled", lambda: False)
+        patched.setattr(experimental, "captain_role", lambda role: role == "captain")
+        patched.setattr(fleet_service, "is_the_captains_row", lambda agent: True)
+        patched.setattr(fleet_service, "_fixed_label", lambda role, label: None)
+        for name, build in builds.items():
+            with program.at_a_shell():
+                shell = _refusal(build)
+            with program.for_the_phone():
+                app = _refusal(build)
+            made[name] = (shell, app)
+    return made
+
+
+def _refusal_lines(refusals: dict[str, tuple[str, str]]) -> dict[str, tuple[str, str]]:
+    """Each refusal as the hand-over's worker stores it: a ``handover_failed`` line."""
+    return {
+        name: ("handover_failed", f"coder-1: not switched — {shell}{RESET_SAID}")
+        for name, (shell, _) in refusals.items()
+    }
+
+
+ENV_SET = re.compile(r"\b[A-Z][A-Z0-9_]*=\S")
+"""A variable set for a command: ``AISQUARE_EXPERIMENTAL_CAPTAIN=1``."""
+
+BROKEN = re.compile(
+    r"\bsee[;:,]|\bsee$|\(or\b|one of[,;]|\(\s*\)|(?:—|;|,|:) ?[;,]|\s[,;:]|[—;:,(]\s*$"
+)
+"""What a sentence cut in the wrong place leaves (tester #5639): "— see; its own limit",
+"ask the owner (or Resume agents… in rlx) brings it back", "expected one of, or 'agent'"."""
+
+
+def _says_it_in_rlx(said: str, where: str) -> None:
+    """A person's line: no command, flag or variable to set, and a whole sentence."""
+    for pattern in (PHONE_GUARD, ENV_SET, BROKEN):
+        found = pattern.search(said)
+        assert found is None, f"{where}: {found.group(0)!r} in {said!r}"
+    assert "`" not in said, f"{where}: {said!r}"
+
+
+def _in_asq(kind: str, text: str) -> str:
+    event = TeamEvent(id="e", project_id="p", kind=kind, text=text, created_at=datetime.now(UTC))
+    program.enter_app()
+    try:
+        return watch.shown_text(event)
+    finally:
+        program.leave_app()
+
+
+def _store(
+    project: ProjectInfo, extra: dict[str, tuple[str, str]] | None = None
+) -> dict[str, tuple[str, str]]:
+    """Every line of :func:`_stored_lines`, and ``extra``, on the project's board through
+    ``team._emit``, and a forced stop and auto-stop's through ``fleet._emit_exit``, under
+    coder-1's session; what was stored."""
     lines = _stored_lines(project)
     row = FleetAgent(
         id="agt_1",
@@ -148,11 +277,14 @@ def _store(project: ProjectInfo) -> dict[str, tuple[str, str]]:
         fleet_service._emit_exit(store, row, actor="user", force=True)
         fleet_service._emit_exit(store, row, actor="auto-stop", reason="finished")
         forced, auto = sorted(store.recent_events(board.id, limit=2), key=lambda e: e.seq)
+        for kind, text in (extra or {}).values():
+            team_service._emit(store, board.id, kind, text, session_id="ses_1")
     assert forced.kind == auto.kind == "agent_exited"
     return {
         **lines,
         "forced_stop": ("agent_exited", forced.text),
         "auto_stop": ("agent_exited", auto.text),
+        **(extra or {}),
     }
 
 
@@ -225,15 +357,18 @@ def _served(project: ProjectInfo, monkeypatch: pytest.MonkeyPatch) -> Iterator[d
 def test_the_board_a_phone_reads_and_is_streamed_names_no_command_whichever_process_serves(
     way: str,  # noqa: F811 - the fixture
     board_home: ProjectInfo,
+    fake_home: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The validator's gap 1, from a real server: a limited line stored through
-    ``team._limited_text`` and ``_emit``, as the hook stores it, and one line of every kind rlx
-    stores with a command, a flag or a setting in it. ``GET api/board`` and the live frame
-    name none, and the limited line still says when it resets. The service's process has no
-    app up; asq's does."""
+    ``team._limited_text`` and ``_emit``, as the hook stores it, one line of every kind rlx
+    stores with a command, a flag or a setting in it, and every refusal a failed hand-over
+    stores (:func:`_refusals`, round 2). ``GET api/board`` and the live frame name none, each
+    line a whole sentence, and the limited line still says when it resets. The service's
+    process has no app up; asq's does."""
+    refusals = _refusals(board_home, monkeypatch)
     with program.at_a_shell():  # as the hook's process and a shell's `fleet stop` write them
-        stored = _store(board_home)
+        stored = _store(board_home, _refusal_lines(refusals))
     asides = {"handing_over": '(`on_limit = "switch"`)', "forced_stop": "(--force)"}
     for name, (_, text) in stored.items():
         said = asides[name] in text if name in asides else PHONE_GUARD.search(text)
@@ -245,7 +380,13 @@ def test_the_board_a_phone_reads_and_is_streamed_names_no_command_whichever_proc
     _board_names_no_command(read, stored)
     _board_names_no_command(frame, stored)
     assert _texts(frame) == _texts(read), "the frame says what the read said"
+    for seq, text in _texts(read).items():
+        _says_it_in_rlx(text, f"api/board #{seq}")
     sent = set(_texts(read).values())
+    assert (
+        "coder-1: not switched — the captain is experimental; turn it on in Settings ▸ App "
+        "settings ▸ Experimental; its own limit resets in 2h"
+    ) in sent, "the tester's leak (#5639), said where in rlx"
     assert "coder-1 paused — its claims, worktree and session are kept" in sent
     assert "watch: 1 new (1 permission)" in sent
     assert "coder-1 exited (0) — stopped by user (forced)" in sent, "as the app's own stop says"
@@ -275,23 +416,75 @@ def test_the_stored_text_and_the_cli_s_board_keep_every_command(board_home: Proj
     assert "(--force)" in stored["forced_stop"][1], "a shell's forced stop, as it says it"
 
 
-@pytest.mark.parametrize("name", ["limited", "handing_over", "before_limit", "paused", "watch"])
-def test_asq_s_board_shows_what_it_always_did(name: str, board_home: ProjectInfo) -> None:
-    """asq's board (``watch.shown_text``) is untouched: the phone's words are the phone's. Where
-    asq cut the command, the phone says the same; past it, the phone cuts what asq keeps."""
-    kind, stored = _stored_lines(board_home)[name]
+SAID_AS_THE_APP_SAYS = frozenset(
+    {"captain_off", "captain_replay", "in_hand_over", "unknown_role", "replaced"}
+)
+"""The refusals whose builders say them in the app's words themselves (``prog.shell_advice``'s
+``app=``): a stored one reads in asq and on the phone exactly as the builder says it there."""
+
+IN_THE_OWNERS_WORDS = {
+    "paused_by_the_owner": "coder-1 is paused, and only the owner ends a pause — ask the owner: "
+    "their Resume agents… in rlx brings it back; nothing was changed",
+    "paused_task_closed": "coder-1 is paused, and only the owner ends a pause — ask the owner: "
+    "their Resume agents… in rlx ends its pause, as its task is done; nothing was changed",
+}
+"""``_paused_by_the_owner`` answers agents and keeps the owner's command (test_shell_advice's
+ALLOWED); a person reads the owner's Resume, theirs still."""
+
+
+def test_each_refusal_a_hand_over_stores_is_said_in_rlx_s_words_whole_in_asq_and_on_the_phone(
+    board_home: ProjectInfo, fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Manager #5641 (4): every refusal a failed hand-over can store, made by its builder at a
+    shell, reads in asq (``watch.shown_text``) and on the phone (``remote_board_text``) with no
+    command, flag or variable to set, as one whole sentence: where in rlx to act, the role list
+    kept, the owner's Resume theirs, the Accounts page for an account. At a shell, whole."""
+    refusals = _refusals(board_home, monkeypatch)
+    assert set(refusals) == SAID_AS_THE_APP_SAYS | set(IN_THE_OWNERS_WORDS) | {
+        "default_gone",
+        "binding_gone",
+        "wrong_agent",
+        "two_in_one_number",
+        "vanished",
+        "no_such_slot",
+    }
+    for name, (kind, stored) in _refusal_lines(refusals).items():
+        app = refusals[name][1]
+        assert PHONE_GUARD.search(stored) or ENV_SET.search(stored), f"the premise: {name}"
+        asq = _in_asq(kind, stored)
+        phone = remote_server.remote_board_text(kind, stored)
+        _says_it_in_rlx(asq, f"asq {name}")
+        assert phone == asq, name
+        event = TeamEvent(id="e", project_id="p", kind=kind, text=stored, created_at=NOW)
+        assert watch.shown_text(event) == stored, f"{name}: the shell's, whole"
+        if name in SAID_AS_THE_APP_SAYS:  # the hand-over in one word: not `hook hand-over`
+            said = f"coder-1: not switched — {app}{RESET_SAID}".replace("hand-over", "handover")
+            assert asq == said, name
+        elif name in IN_THE_OWNERS_WORDS:
+            assert asq == f"coder-1: not switched — {IN_THE_OWNERS_WORDS[name]}{RESET_SAID}"
+        else:
+            assert asq.startswith(f"coder-1: not switched — {app}"), (name, asq)
+            assert board_words.ACCOUNTS_PAGE in asq and asq.endswith(RESET_SAID), (name, asq)
+    unknown = refusals["unknown_role"][1]
+    assert "expected one of: manager, coder" in unknown and "one with a preset, or" in unknown
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["limited", "handing_over", "before_limit", "cool_down", "paused", "watch", "forced_stop"],
+)
+def test_asq_says_rlx_s_own_lines_as_the_phone_does_and_the_shell_whole(
+    name: str, board_home: ProjectInfo
+) -> None:
+    """asq's board and the phone say rlx's own lines alike (``board_words.said_in_rlx``); a
+    shell's board shows the stored line whole."""
+    with program.at_a_shell():
+        kind, stored = _store(board_home)[name]
     event = TeamEvent(id="e", project_id="p", kind=kind, text=stored, created_at=datetime.now(UTC))
-    program.enter_app()
-    try:
-        shown = watch.shown_text(event)
-    finally:
-        program.leave_app()
-    phone = remote_server.remote_board_text(kind, stored)
-    if kind in watch.STORED_TAILS:
-        assert shown == phone != stored
-    else:
-        assert shown == stored != phone
-    assert PHONE_GUARD.search(phone) is None and "`" not in phone
+    asq = _in_asq(kind, stored)
+    assert asq == remote_server.remote_board_text(kind, stored) != stored
+    _says_it_in_rlx(asq, name)
+    assert watch.shown_text(event) == stored
 
 
 def test_the_limited_card_on_the_feed_names_no_command() -> None:
@@ -333,10 +526,59 @@ def test_the_phone_s_rule_knows_every_kind_rlx_writes_a_command_into() -> None:
     imported at load: each one asq's board cuts a command from, both kinds of usage-limit line
     and the before-limit warning are rlx's own lines to the phone, and every kind given phone
     words is one."""
-    machine = remote_server.REMOTE_BOARD_MACHINE_KINDS
+    machine = board_words.MACHINE_KINDS
     assert set(watch.STORED_TAILS) <= machine
     assert team_service.LIMITED_KINDS | {team_service.BEFORE_LIMIT_KIND} <= machine
-    assert set(remote_server.REMOTE_BOARD_WORDS) <= machine
     assert remote_server.remote_board_text("note", "`rlx fleet ls` --json") == (
         "`rlx fleet ls` --json"
     ), "an agent's note is its own, whole"
+    assert _in_asq("note", "`rlx fleet ls` --json") == "`rlx fleet ls` --json"
+    # The net's words are the Doctor's, which tests/test_asq_names_no_command.py holds to the CLI.
+    assert board_words.PROGRAMS == doctor_view.PROGRAMS
+    assert board_words.RLX_COMMANDS == doctor_view.RLX_COMMANDS
+
+
+def _a_line_no_rule_knows() -> str:
+    """A failed hand-over's line holding a refusal no rule of ``board_words.IN_RLX`` knows:
+    ``hooks.fresh_replacement_refusal``'s (a switch by hand of a replacement the hand-over just
+    started), at a shell: "… `--force` moves it again"."""
+    row = _row_of(ProjectInfo(id="prj_x", root=Path("work"))).model_copy(
+        update={"spawned_by": hooks.HANDOVER_SPAWNER, "created_at": NOW - timedelta(minutes=3)}
+    )
+    with program.at_a_shell():
+        refusal = hooks.fresh_replacement_refusal(row, now=NOW)
+    assert refusal is not None and "`--force`" in refusal, refusal
+    return f"coder-1: not switched — {refusal}{RESET_SAID}"
+
+
+def test_the_net_shows_a_line_that_still_names_a_command_as_its_first_clause_and_reset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Manager #5641 (1): whatever no rule says in rlx's words never shows its command: the
+    line's first clause and its reset. The mutant: without the net, the check fails."""
+    stored = _a_line_no_rule_knows()
+    phone = remote_server.remote_board_text("handover_failed", stored)
+    assert phone == _in_asq("handover_failed", stored) == f"coder-1: not switched{RESET_SAID}"
+    _says_it_in_rlx(phone, "phone")
+    for named in ("`rlx fleet ls`", "rlx config set x true", "AISQUARE_X=1 to start", "--yes"):
+        cut = board_words.said_in_rlx("handover_failed", f"coder-1: not switched — {named}")
+        assert cut == "coder-1: not switched", (named, cut)
+
+    monkeypatch.setattr(board_words, "_net", lambda text: text)
+    with pytest.raises(AssertionError, match="--force"):
+        _says_it_in_rlx(remote_server.remote_board_text("handover_failed", stored), "phone")
+
+
+def test_without_rlx_s_words_the_net_still_hides_each_command_but_says_less(
+    board_home: ProjectInfo, fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second mutant: with no rule of rlx's words (``IN_RLX`` empty), the net alone keeps
+    every refusal's command off the phone, and says only that it was not switched: the rules
+    are what say where in rlx to act."""
+    lines = _refusal_lines(_refusals(board_home, monkeypatch))
+    monkeypatch.setattr(board_words, "IN_RLX", ())
+    for name, (kind, stored) in lines.items():
+        said = remote_server.remote_board_text(kind, stored)
+        assert PHONE_GUARD.search(said) is None and ENV_SET.search(said) is None, (name, said)
+    captain = remote_server.remote_board_text(*lines["captain_off"])
+    assert captain == f"coder-1: not switched{RESET_SAID}"

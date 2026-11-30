@@ -43,6 +43,12 @@ from aisquare.core.config import load_config, save_config
 CAPTAIN_ENV = "AISQUARE_EXPERIMENTAL_CAPTAIN"
 REMOTE_ENV = "AISQUARE_EXPERIMENTAL_REMOTE"
 
+CAPTAIN_OFF_IN_RLX = (
+    "the captain is experimental; turn it on in Settings ▸ App settings ▸ Experimental"
+)
+""":func:`captain_off` as a person reads it in the app and on the phone (R13): where in rlx,
+never the command or the variable. :func:`captain_off` stays the agents' and the shell's."""
+
 
 def captain_off() -> str:
     """The one line every refusal says: the CLI's, the lean server entry's, the ui receiver's

@@ -15900,7 +15900,10 @@ def _refuse_the_captain_while_off(agent: FleetAgent) -> None:
         and not experimental.captain_enabled()
         and is_the_captains_row(agent)
     ):
-        raise FleetError(experimental.captain_off())
+        # The app's and the phone's say where in rlx; the shell's, and an agent's, the command.
+        raise FleetError(
+            prog.shell_advice(experimental.captain_off(), app=experimental.CAPTAIN_OFF_IN_RLX)
+        )
 
 
 def is_the_captains_row(agent: FleetAgent) -> bool:

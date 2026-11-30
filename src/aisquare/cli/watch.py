@@ -172,11 +172,16 @@ A.3)."""
 
 def shown_text(event: TeamEvent) -> str:
     """``event``'s text as this board shows it: in asq, and ``board -w``, without the command
-    its kind's line names (:data:`STORED_TAILS`); whole at a shell."""
+    its kind's line names (:data:`STORED_TAILS`), and rlx's own lines in rlx's words
+    (``board_words.said_in_rlx``: a refusal a failed hand-over stored says where in rlx to act,
+    never a command, #85 round 2); whole at a shell."""
+    from aisquare.services import board_words
+
     tail = STORED_TAILS.get(event.kind)
-    if tail is None:
+    if tail is None and event.kind not in board_words.MACHINE_KINDS:
         return event.text
-    return prog.shell_advice(event.text, app=tail.sub("", event.text))
+    cut = event.text if tail is None else tail.sub("", event.text)
+    return prog.shell_advice(event.text, app=board_words.said_in_rlx(event.kind, cut))
 
 
 def feed_line(
