@@ -139,19 +139,27 @@ pub mod methods {
     pub const GATE_PAIR: &str = "gate.pair";
     /// The pairing requests waiting for a paired device or the user to answer them: no
     /// params in, `{requests: [{request_id, device, route, peer: {pid, image}, revoked,
-    /// requested_at, expires_at}]}` out.
+    /// requested_at, expires_at}]}` out. For whoever may answer them
+    /// ([`GATE_PAIR_ANSWER`]); anyone else gets `not_gate`.
     pub const GATE_PAIR_REQUESTS: &str = "gate.pair_requests";
     /// Answers a waiting pairing request: `{request_id, approve, force?}` in,
-    /// `{request_id, device, approved}` out. Approving a request for a revoked device's
-    /// name needs `force`. Only a paired app, or a command-line client on the host
-    /// (`rlxd gate pair`), may answer.
+    /// `{request_id, device, approved, approved_by}` out. Approving a request for a
+    /// revoked device's name needs `force`. Once a device is paired, only a paired app may
+    /// answer; a command-line or TUI client on the host (`rlxd gate pair`) may only while
+    /// no device is paired. Anyone else gets `not_gate`.
     pub const GATE_PAIR_ANSWER: &str = "gate.pair_answer";
     /// The paired devices: no params in, `{devices: [{device, route, created, last_seen,
     /// connections}]}` out.
     pub const GATE_DEVICES: &str = "gate.devices";
-    /// Unpairs one device, or every device: `{device?}` in, `{unpaired, dropped}` out.
-    /// The user runs it (`rlxd gate unpair`); it is not part of the app contract.
+    /// Unpairs one device, or every device: `{device?, all?}` in, `{unpaired, dropped}`
+    /// out. Without `device` it unpairs every device, as `all: true` says outright. The
+    /// user runs it (`rlxd gate unpair [<device> | --all]`); it is not part of the app
+    /// contract.
     pub const GATE_UNPAIR: &str = "gate.unpair";
+    /// The gate's latest audit records: [`GateAuditParams`](crate::GateAuditParams) in,
+    /// [`GateAuditData`](crate::GateAuditData) out. Only an app-role connection holding
+    /// the gate may read it; anyone else gets `not_gate`.
+    pub const GATE_AUDIT: &str = "gate.audit";
     /// Opens the event stream (7.3): [`SubscribeParams`](crate::SubscribeParams) in, then
     /// event frames, then the reply `{seq}`, which ends the stream.
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";

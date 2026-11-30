@@ -51,6 +51,8 @@
 //!   `CLAUDE_CODE_USE_BEDROCK`, those that are set.
 //! - `env_names` is the name of every variable the start has, sorted, and never a value:
 //!   what reaches rlxd's children (hub #4436).
+//! - `env_digests` holds each of Claude Code's secrets the start has, by a digest of its
+//!   value ([`digest`]), never the value (#52).
 //! - Times are milliseconds since the first start in this home, one clock across every
 //!   start: its origin is kept in `$RLX_HOME/fake-claude.clock`.
 //! - `stdin_eof_at` is when stdin closed while the scenario still ran: an early close. A
@@ -78,6 +80,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
 
+pub mod brain;
 pub mod hook;
 mod log;
 pub mod scenarios;
@@ -89,8 +92,19 @@ pub use log::Log;
 /// binary's name.
 pub const SCENARIO_FILE_ENV: &str = "FAKE_CLAUDE_SCENARIO_FILE";
 
-/// The Claude Code version every scenario claims.
+/// The Claude Code version every scenario claims, unless its name says another.
 pub const VERSION: &str = "2.1.314";
+
+/// The version this run claims: [`VERSION`], or the one its binary's name gives after an
+/// `@`, its dots written `_` (`persist@2_1_332` claims 2.1.332, and has no extension a
+/// program lookup would read), so a test can pick a version with no environment
+/// variable, which rlxd may not pass on to a run.
+static CLAIMED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The Claude Code version this run claims, in `system/init` and `--version`.
+pub fn claimed_version() -> &'static str {
+    CLAIMED.get().map_or(VERSION, String::as_str)
+}
 
 /// The model every scenario claims.
 pub const MODEL: &str = "claude-sonnet-4-5-20250929";
@@ -112,6 +126,8 @@ pub fn main() -> ExitCode {
         .collect::<Vec<_>>()
         .as_slice()
     {
+        // rlx's brain, for the checks of Claude Code's secrets (#52).
+        ["brain", "--stdio"] => return brain::play(),
         ["--version"] => return scenarios::probe::version(&name),
         ["auth", "status", "--json"] => return scenarios::probe::auth_status(&name),
         // `--` ends the options, as rlxd passes it.
@@ -154,10 +170,17 @@ pub fn main() -> ExitCode {
 /// without its extension, or `--scenario=<name>` for the plain binary.
 fn scenario_of(argv: &[String]) -> (String, Vec<String>) {
     let program = argv.first().map(PathBuf::from).unwrap_or_default();
-    let stem = program
+    let mut stem = program
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // `<scenario>@<version>`, the version's dots written `_`: the scenario, claiming it.
+    if let Some((scenario, claimed)) = stem.clone().split_once('@')
+        && !claimed.is_empty()
+    {
+        let _ = CLAIMED.set(claimed.replace('_', "."));
+        stem = scenario.to_owned();
+    }
     let args = argv.get(1..).unwrap_or_default().to_vec();
     if let Some(name) = std::env::var_os(SCENARIO_FILE_ENV)
         .and_then(|path| std::fs::read_to_string(path).ok())
@@ -373,7 +396,7 @@ impl Fake {
             "type": "system", "subtype": "init", "cwd": self.cwd,
             "session_id": self.session_id, "tools": tools, "mcp_servers": mcp_servers,
             "model": MODEL, "permissionMode": self.value("--permission-mode").unwrap_or("default"),
-            "slash_commands": [], "apiKeySource": "none", "claude_code_version": VERSION,
+            "slash_commands": [], "apiKeySource": "none", "claude_code_version": claimed_version(),
             "output_style": "default", "agents": [], "skills": [], "plugins": [],
             "uuid": uuid(), "fake_strict_mcp_config": strict,
         });
@@ -683,6 +706,47 @@ fn env_names() -> Vec<Value> {
         .collect();
     names.sort();
     names.into_iter().map(Value::String).collect()
+}
+
+/// Claude Code's secrets whose values the log records as a digest, never as they are
+/// (#52): rlxd-proto's one table.
+const SECRETS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "AWS_ACCESS_KEY_ID",
+    "AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
+    "ANTHROPIC_AWS_API_KEY",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_REFRESH_TOKEN",
+];
+
+/// Each secret this start has, and its value's [`digest`]: a check can tell the value
+/// that came, and the log holds no value.
+fn env_digests() -> serde_json::Map<String, Value> {
+    SECRETS
+        .iter()
+        .filter_map(|name| {
+            let value = std::env::var_os(name)?;
+            Some((
+                (*name).to_owned(),
+                Value::String(digest(value.as_encoded_bytes())),
+            ))
+        })
+        .collect()
+}
+
+/// `bytes`' FNV-1a, 64 bits, as hex: a fixture's mark of a value, not a cipher.
+pub fn digest(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("fnv1a64:{hash:016x}")
 }
 
 /// The variables the log records, those that are set.

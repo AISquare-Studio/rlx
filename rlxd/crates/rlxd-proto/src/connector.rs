@@ -769,6 +769,9 @@ pub enum LoginErrorCode {
     Failed,
     /// It took longer than rlxd waits.
     TimedOut,
+    /// One of Claude Code's provider secrets the app set could not be had (#52): the login
+    /// never started.
+    SecretUnavailable,
 }
 
 /// `connector.login.error`: `{login_id, code, message}`.

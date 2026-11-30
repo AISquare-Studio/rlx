@@ -419,12 +419,13 @@ pub mod codes {
     /// `CLAUDE_SECURESTORAGE_CONFIG_DIR` or one of Claude Code's selectors (4.3, hub #4527).
     /// Nothing changed.
     pub const BAD_ENV_KEY: &str = "bad_env_key";
-    /// `env.set` or `hello`'s `env` named one of Claude Code's provider secrets (the one
-    /// table, `env::keys::SECRETS`: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, the AWS,
-    /// Bedrock, Microsoft Foundry and Claude Platform on AWS keys), which rlxd keeps nowhere
-    /// until its credential store (#52). Nothing changed, and the value is in no file, log
-    /// or event.
-    pub const SECRET_NOT_STORED: &str = "secret_not_stored";
+    /// One of Claude Code's provider secrets could not be kept or had (#52): the brain is
+    /// down, the system's credential store is locked or missing, or a secret the app set is
+    /// no longer there. `env.set` changed nothing; a run fails with this reason, and a
+    /// connectors' read, a `connectors.call` or a login with this code, before Claude Code
+    /// starts: it never runs without the secret. The message names the secret, never its
+    /// value. There is no plaintext fallback.
+    pub const SECRET_UNAVAILABLE: &str = "secret_unavailable";
     /// `env.set` or `hello`'s `env` named a claude.ai subscription login's token
     /// (`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`): never set there, as it
     /// would override every run's own account (hub #4647). `rlx accounts add` signs an

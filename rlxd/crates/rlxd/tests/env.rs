@@ -125,11 +125,13 @@ fn every_file_under(dir: &Path) -> Vec<(PathBuf, String)> {
     found
 }
 
-/// Hub #4527: Claude Code's secrets are refused, `secret_not_stored`, by `env.set` and by
-/// `hello`'s `env`, alone or beside a key the app may set, and nothing changes. The value
-/// is in no file of the home, no line of rlxd's log and no event.
+/// #52: with no brain to keep it (this home has no rlx), a provider secret given to
+/// `env.set` or `hello`'s `env`, alone or beside a key the app may set, is refused
+/// `secret_unavailable`, and nothing changes: there is no plaintext fallback (hub #4593).
+/// The value is in no file of the home, no line of rlxd's log and no event.
+/// (tests/secrets.rs keeps one through a brain.)
 #[test]
-fn claude_codes_secrets_are_refused_and_their_value_is_in_no_file_log_or_event() {
+fn with_no_brain_a_secret_is_refused_and_its_value_is_in_no_file_log_or_event() {
     let home = TestHome::new();
     home.start_dev();
     app_sets(&home, r#"{"CLAUDE_CONFIG_DIR":"kept"}"#);
@@ -153,7 +155,7 @@ fn claude_codes_secrets_are_refused_and_their_value_is_in_no_file_log_or_event()
         ] {
             let run = home.rlxd(&["call", "--as-app", "env.set", &params.to_string()]);
             assert_eq!(run.code(), Some(1), "{params}: {run:?}");
-            assert_eq!(run.error_code(), "secret_not_stored", "{params}");
+            assert_eq!(run.error_code(), "secret_unavailable", "{params}");
             assert_valid("envelope.json", &run.json());
             let message = run.json()["error"]["message"].as_str().unwrap().to_owned();
             assert!(message.contains(secret), "{message}");
@@ -161,7 +163,7 @@ fn claude_codes_secrets_are_refused_and_their_value_is_in_no_file_log_or_event()
         }
         let hello = serde_json::json!({ secret: value }).to_string();
         let run = home.rlxd(&["call", "--as-app", "--env", &hello, "status"]);
-        assert_eq!(run.error_code(), "secret_not_stored", "hello: {run:?}");
+        assert_eq!(run.error_code(), "secret_unavailable", "hello: {run:?}");
     }
     assert_eq!(env_get(&home), before);
     assert_eq!(env_file(&home), file, "the file byte for byte");
