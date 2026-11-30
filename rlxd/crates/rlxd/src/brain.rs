@@ -1053,6 +1053,25 @@ fn kind_of(frame: &BrainOutput) -> String {
 mod tests {
     use super::*;
 
+    /// #52 (#4991's b, RM8): a line that is no frame never shows what it carries once the
+    /// brain has said hello (a reply cut short could hold a value), nor, ever, a JSON one.
+    /// (No reply comes before the hello: rlxd asks nothing until then.)
+    #[test]
+    fn a_line_that_is_no_frame_is_said_by_its_length() {
+        let cut = br#"{"type":"reply","id":3,"ok":true,"result":{"values":{"ANTHROPIC_API_KEY":"sk-ant-api03-cut"#;
+        let json = br#"{"values":{"ANTHROPIC_API_KEY":"sk-ant-api03-json"}}"#;
+        for (line, greeted) in [(&cut[..], true), (&json[..], true), (&json[..], false)] {
+            let said = process::unread_of(line, greeted).said;
+            assert!(!said.contains("sk-ant"), "{said}");
+            assert!(said.contains(&line.len().to_string()), "{said}");
+        }
+        // Before the hello, a stray print that is not JSON is shown, for the log.
+        let stray = process::unread_of(b"DeprecationWarning: something\n", false).said;
+        assert!(stray.contains("DeprecationWarning"), "{stray}");
+        let after = process::unread_of(b"DeprecationWarning: something\n", true).said;
+        assert!(!after.contains("DeprecationWarning"), "{after}");
+    }
+
     /// #52 (#4969's N7): a frame is named by its kind and request, never what it carries:
     /// a `secret.get` reply's values are never printed.
     #[test]

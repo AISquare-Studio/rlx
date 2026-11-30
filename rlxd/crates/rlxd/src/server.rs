@@ -783,6 +783,10 @@ impl Daemon {
         }
         let request = EnvValues::from_object(&params).map_err(env_refused)?;
         drop(params);
+        // The reply names the secrets set: when which are set cannot be known (the record
+        // unreadable, the brain down), the call is refused whole, before anything changes,
+        // never a failure replied for a change that took (#4991's c).
+        self.secrets.reported().await.map_err(|u| u.error())?;
         let who = format!("{} {}", role_name(session.role), session.client);
         self.env_apply(request, &who).await?;
         printed(&self.env_now().await?)
@@ -2468,28 +2472,38 @@ fn params_of<T: serde::de::DeserializeOwned>(method: &str, params: Params) -> Re
     })
 }
 
-/// `error`, a parse error, as a log or a reply may say it: each quoted span (serde writes
-/// a value it was given as `string "…"`) shown as `"…"`, so no value, a secret among them
-/// (#52), is ever repeated. What kind of error, and where, is kept.
+/// `error`, a parse error, as a log or a reply may say it: each quoted span shown as `"…"`
+/// and each backticked one as `` `…` `` (serde writes a value it was given as `string "…"`,
+/// and a name it did not expect as `` unknown variant `…` ``), so no value, a secret among
+/// them (#52), is ever repeated. What kind of error, and where, is kept.
 fn without_values(error: &dyn std::fmt::Display) -> String {
     let text = error.to_string();
     let mut shown = String::with_capacity(text.len());
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
-        if c != '"' {
-            shown.push(c);
-            continue;
-        }
-        shown.push_str("\"…\"");
-        // To the closing quote, past any escaped one.
-        while let Some(inner) = chars.next() {
-            match inner {
-                '\\' => {
-                    chars.next();
+        match c {
+            '"' => {
+                shown.push_str("\"…\"");
+                // To the closing quote, past any escaped one.
+                while let Some(inner) = chars.next() {
+                    match inner {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => break,
+                        _ => {}
+                    }
                 }
-                '"' => break,
-                _ => {}
             }
+            '`' => {
+                shown.push_str("`…`");
+                for inner in chars.by_ref() {
+                    if inner == '`' {
+                        break;
+                    }
+                }
+            }
+            _ => shown.push(c),
         }
     }
     shown
@@ -2888,5 +2902,18 @@ mod tests {
             without_values(&r#"a "q\"uoted" b and "two""#),
             r#"a "…" b and "…""#
         );
+        // serde's backticks too: `unknown variant `sk-…``.
+        let error = serde_json::from_value::<HelloParams>(json!({
+            "token": "t", "client": "c", "client_version": "1",
+            "role": "sk-ant-api03-role-canary-77"
+        }))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("sk-ant-api03-role-canary-77"),
+            "{error}"
+        );
+        let shown = without_values(&error);
+        assert!(!shown.contains("sk-ant"), "{shown}");
+        assert!(shown.contains("unknown variant `…`"), "{shown}");
     }
 }

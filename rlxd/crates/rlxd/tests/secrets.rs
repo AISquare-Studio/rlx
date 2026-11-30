@@ -411,6 +411,12 @@ fn the_record_of_names_fails_closed_when_it_cannot_be_written_or_read() {
     homes.home.start_dev();
     let get = homes.home.rlxd(&["call", "env.get"]);
     assert_eq!(get.error_code(), "secret_unavailable", "{get:?}");
+    // A values-only env.set then is refused whole, before it changes anything (#4991's c).
+    let refused = homes.set(&json!({"ANTHROPIC_MODEL": "claude-test"}));
+    assert_eq!(refused.error_code(), "secret_unavailable", "{refused:?}");
+    let env_json = std::fs::read_to_string(homes.home.root().join("rlxd").join("env.json"))
+        .unwrap_or_default();
+    assert!(!env_json.contains("ANTHROPIC_MODEL"), "applied: {env_json}");
     let (events, start) = homes.run();
     let (end, data) = last_type(&events);
     assert_eq!(end, "run.failed", "{events:#?}");
@@ -542,4 +548,30 @@ fn an_ordinary_pty_never_gets_a_secret() {
     };
     eventually("the program says what it got", || screen().contains("K="));
     assert!(screen().contains("K=unset"), "{}", screen());
+}
+
+/// #4991 (RM5): a secret removed from the store whose record cannot be written fails the
+/// env.set (`internal`), and the record still names it: every start then fails
+/// `secret_unavailable`, never runs as if it were never set.
+#[test]
+fn a_remove_whose_record_cannot_be_written_fails_and_starts_fail_closed() {
+    let homes = Homes::new("hello", true);
+    assert_eq!(
+        homes.set(&json!({"ANTHROPIC_API_KEY": VALUE})).code(),
+        Some(0)
+    );
+    std::fs::remove_file(record(&homes)).unwrap();
+    std::fs::create_dir_all(record(&homes)).unwrap();
+    let refused = homes.set(&json!({"ANTHROPIC_API_KEY": null}));
+    assert_eq!(refused.error_code(), "internal", "{refused:?}");
+    assert_eq!(homes.stored(), json!({}), "the store let it go");
+    assert_eq!(
+        homes.env_get()["secrets"],
+        json!({"ANTHROPIC_API_KEY": "set"})
+    );
+    let (events, start) = homes.run();
+    let (end, data) = last_type(&events);
+    assert_eq!(end, "run.failed", "{events:#?}");
+    assert_eq!(data["reason"], "secret_unavailable", "{data:#}");
+    assert!(start.is_none(), "{start:?}");
 }
