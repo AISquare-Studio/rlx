@@ -457,7 +457,12 @@ def test_every_thread_the_remote_starts_works_for_the_phone_or_is_named() -> Non
 
 def test_phone_lane_runs_its_target_for_the_phone_and_leaves_the_thread_as_it_was() -> None:
     said: list[str] = []
-    lane = program.phone_lane(lambda: said.append(_advice()))
+
+    def target() -> None:
+        said.append(_advice())
+
+    lane = program.phone_lane(target)
+    assert inspect.unwrap(lane) is target, "a thread's function is matched by what it runs"
     thread = threading.Thread(target=lane)
     thread.start()
     thread.join(10)
