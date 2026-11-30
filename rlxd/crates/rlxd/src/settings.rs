@@ -46,6 +46,8 @@
 //!   until then routes no unpinned run the key could decide (`route.rs`): it can't tell
 //!   what the key chose. A routing key this rlxd doesn't know, a newer rlxd's, is kept
 //!   and unused, blocks no run, and is logged as a warning at start, by its name alone.
+//!   A whole file set aside (below) that may have held a routing choice, its bytes naming
+//!   `routing.` or unread, takes both routing keys as set aside, their values unknown.
 //! - **A file rlxd can't read**, or that is not one of these documents at all, is moved
 //!   to such a file whole, logged as an error, and rlxd starts with no settings: clients
 //!   see every key at version 0 and apply their defaults, `send_safety_mode`'s `draft`,
@@ -211,7 +213,10 @@ impl Settings {
         let (store, frozen) = match fs::read(&path) {
             Ok(text) => load(&path, &text, limits),
             Err(e) if e.kind() == io::ErrorKind::NotFound => (Store::default(), None),
-            Err(e) => (Store::default(), set_aside_whole(&path, &e.to_string())),
+            Err(e) => {
+                let frozen = set_aside_whole(&path, &e.to_string());
+                (emptied(None), frozen)
+            }
         };
         Self {
             path,
@@ -533,9 +538,13 @@ fn load(path: &Path, text: &[u8], limits: Limits) -> (Store, Option<String>) {
         Ok(file) if file.schema_version == 1 => file,
         Ok(file) => {
             let why = format!("schema_version {} is not 1", file.schema_version);
-            return (Store::default(), set_aside_whole(path, &why));
+            let frozen = set_aside_whole(path, &why);
+            return (emptied(Some(text)), frozen);
         }
-        Err(e) => return (Store::default(), set_aside_whole(path, &e.to_string())),
+        Err(e) => {
+            let frozen = set_aside_whole(path, &e.to_string());
+            return (emptied(Some(text)), frozen);
+        }
     };
     let mut store = Store {
         last_version: file.last_version,
@@ -663,6 +672,31 @@ fn read_entry(key: &str, raw: &RawValue) -> Result<Option<Entry>, String> {
     check_setting_value("value", key, &entry.value).map_err(|e| e.to_string())?;
     entry.setting(key).map_err(|e| e.to_string())?;
     Ok(Some(entry))
+}
+
+/// The store rlxd starts with when the whole file is set aside: no settings; but when the
+/// file may have held a routing choice, its bytes naming `routing.` or unread, both routing
+/// keys set aside, their values unknown. Routing then fails closed (`route.rs`) until a set
+/// or a delete of each, rather than run as if no choice was ever made. A file that names
+/// no routing key, such as one with a corrupt theme, blocks nothing (the manager, #707).
+/// Logged by the keys' names alone.
+fn emptied(text: Option<&[u8]>) -> Store {
+    let prefix = routing::keys::PREFIX.as_bytes();
+    let may_hold = text.is_none_or(|text| text.windows(prefix.len()).any(|at| at == prefix));
+    let mut store = Store::default();
+    if may_hold {
+        store.aside = routing::keys::ALL
+            .iter()
+            .map(|key| ((*key).to_owned(), None))
+            .collect();
+        warning!(
+            "settings: the file set aside may have held routing choices, so {} are taken as \
+             set aside: rlxd routes no unpinned run they could decide until each is set or \
+             deleted",
+            routing::keys::ALL.join(" and ")
+        );
+    }
+    store
 }
 
 /// Moves the whole file aside, when rlxd can't read it or it is not a settings document at
@@ -1248,6 +1282,40 @@ mod tests {
         for name in &aside {
             assert!(!name.contains(':'), "a name Windows takes: {name}");
         }
+    }
+
+    #[test]
+    fn a_whole_file_set_aside_that_named_routing_takes_both_routing_keys_as_set_aside() {
+        // The manager on #707 (the tester's MINOR B): a routing choice the file may have
+        // held fails closed; a file naming none blocks nothing.
+        let both = |settings: &Settings| {
+            routing::keys::ALL
+                .iter()
+                .map(|key| settings.set_aside(key))
+                .collect::<Vec<_>>()
+        };
+        let unknown = Some(SetAside { value: None });
+        for text in [
+            r#"{"schema_version":1,"settings":{"routing.connectors":{"version":3,"value":{"#,
+            r#"{"schema_version":2,"settings":{"routing.later":{}}}"#,
+        ] {
+            let dir = Dir::new();
+            fs::write(dir.file(), text).unwrap();
+            let settings = dir.settings();
+            assert_eq!(
+                both(&settings),
+                [unknown.clone(), unknown.clone()],
+                "{text}"
+            );
+            assert_eq!(dir.unreadable().len(), 1);
+        }
+        for text in [r#"{"schema_version":1,"settings":{"theme":"#, "{not json"] {
+            let dir = Dir::new();
+            fs::write(dir.file(), text).unwrap();
+            assert_eq!(both(&dir.settings()), [None, None], "{text}");
+        }
+        assert_eq!(emptied(None).aside.len(), 2, "unread: it may have held one");
+        assert!(emptied(Some(b"{}")).aside.is_empty());
     }
 
     #[test]

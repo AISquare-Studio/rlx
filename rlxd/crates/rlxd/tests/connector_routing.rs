@@ -2443,3 +2443,62 @@ fn a_routing_spaces_set_aside_that_is_not_an_object_refuses_every_unpinned_run()
         json!({"slot": 1, "by": "pinned"})
     );
 }
+
+#[test]
+fn a_whole_settings_file_set_aside_that_held_a_routing_choice_fails_closed() {
+    // The tester's X12 (#5537 MINOR B; the manager's rule): a settings file rlxd can't
+    // read is set aside whole, and rlxd starts with no settings. Had it routed on as if no
+    // choice was ever made, the Slack run would start on slot 1, the sole holder. A file
+    // whose bytes name `routing.` takes both routing keys as set aside, their values
+    // unknown, until each is set or deleted.
+    let (home, _accounts) = routing_home(Some("connected"), Some("needs-auth"), None);
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    home.stop();
+    let path = settings_file(&home);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, &text[..text.len() - 4]).unwrap();
+    let restart = logged_during(&home, || {
+        home.start_dev();
+    });
+    assert!(
+        restart.contains("routing.connectors and routing.spaces are taken as set aside"),
+        "{restart}"
+    );
+    let before = fixture_log(&home)["starts"].as_array().unwrap().len();
+    let slack = task(&[SLACK], None);
+    refused_as_set_aside(&home, &slack, BY_SLACKS_CHOICE);
+    assert_eq!(
+        fixture_log(&home)["starts"].as_array().unwrap().len(),
+        before,
+        "nothing started on slot 1"
+    );
+    // A delete of routing.connectors settles it. routing.spaces, taken as set aside too
+    // with its value unknown, refuses every unpinned run until it is settled as well.
+    let delete = |key: &str| {
+        let deleted = home.rlxd(&[
+            "call",
+            "settings.delete",
+            &json!({ "key": key }).to_string(),
+        ]);
+        assert_eq!(deleted.code(), Some(0), "{deleted:?}");
+    };
+    delete(BY_SLACKS_CHOICE);
+    refused_as_set_aside(&home, &slack, "routing.spaces");
+    delete("routing.spaces");
+    assert_eq!(
+        account_of_run(&home, &slack),
+        json!({"slot": 1, "by": "connectors"})
+    );
+    // A corrupt file that names no routing key blocks nothing: a user who never saved a
+    // choice isn't held up by a broken theme.
+    home.stop();
+    std::fs::write(&path, r#"{"schema_version":1,"settings":{"theme":"#).unwrap();
+    let restart = logged_during(&home, || {
+        home.start_dev();
+    });
+    assert!(!restart.contains("taken as set aside"), "{restart}");
+    assert_eq!(
+        account_of_run(&home, &slack),
+        json!({"slot": 1, "by": "connectors"})
+    );
+}

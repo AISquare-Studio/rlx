@@ -643,7 +643,10 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
     the hint "settings.set <key> again, or settings.delete it; until then, pin the run's
     account"). For `routing.connectors` that is any run naming a connector. For
     `routing.spaces` it is a run of a space the key named, or any run when what it held
-    isn't an object. A pinned run still starts.
+    isn't an object. A pinned run still starts. A whole settings file set aside at start
+    whose bytes name `routing.`, or that couldn't be read at all, may have held a choice,
+    so both routing keys are taken as set aside, their values unknown; one that names no
+    routing key blocks nothing.
 
     rlxd's log names the run, its slot and the preference's key and settings version,
     never its value. A value set aside is logged by its key and the kind of problem
