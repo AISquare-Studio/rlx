@@ -43,12 +43,13 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.cli.ui.persona_dialogs import WRITES, ImportPersonaScreen
+from aisquare.core import harness
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.config import load_config, save_config
 from aisquare.core.personas import PersonaError
+from aisquare.services import agent_launch, first_run, persona_import
 from aisquare.services import explainability_ops as ops
-from aisquare.services import first_run, persona_import
 from aisquare.services import personas as personas_service
 from tests.test_service_words_the_app_shows import FLAG, SHELL_LINE
 from tests.test_ui_personas import Host, drive, press, settle, shown
@@ -263,8 +264,8 @@ def unreadable_preset(monkeypatch: pytest.MonkeyPatch) -> None:
     def refuse(*_args: object, **_kwargs: object) -> NoReturn:
         raise ValueError(UNREADABLE)
 
-    monkeypatch.setattr(first_run.harness, "resolve_binary", refuse)
-    monkeypatch.setattr(first_run.agent_launch, "resolve", refuse)
+    monkeypatch.setattr(harness, "resolve_binary", refuse)
+    monkeypatch.setattr(agent_launch, "resolve", refuse)
 
 
 def _both(read: Callable[[], str | None]) -> tuple[str, str]:
@@ -369,3 +370,24 @@ def test_the_app_s_reset_says_to_unset_the_key_in_the_preset_and_a_shell_names_t
     assert load_config().team.profiles["coder"].env_files == {
         "ANTHROPIC_CUSTOM_HEADERS": str(holder)
     }
+
+
+@pytest.mark.parametrize("source", ["config", "env", "env:global", "default"])
+def test_welcome_names_where_a_missing_agent_was_chosen_in_the_app_s_words(source: str) -> None:
+    """Reviewer #5342 on #83: step 2 said "(set by: config)", "(set by: env)" or "(set by:
+    env:global)" for an agent the fleet starts that is not on PATH. It now takes #701's words
+    for where a role's binary came from (``fleet._CHOSEN_IN_APP``): the role's preset, the
+    environment rlx runs in, or the default."""
+    from aisquare.cli.ui.views import welcome
+    from aisquare.services import fleet as fleet_service
+
+    missing = first_run.ClaudeState(wanted="/opt/demo/agent", source=source)
+
+    said = welcome.claude_text(missing, platform="darwin").plain
+
+    assert said.startswith(
+        f"✗ The fleet starts /opt/demo/agent ({fleet_service._CHOSEN_IN_APP[source]}), "
+        "and it is not on your PATH."
+    )
+    assert "set by" not in said and f": {source}" not in said
+    assert BIND_WORDS.search(said) is None
