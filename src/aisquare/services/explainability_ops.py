@@ -3129,9 +3129,16 @@ def reset_routing(
                 [variable] = source.variables
                 held = source.path.read_text(encoding="utf-8").rstrip("\r\n")
                 if _cleaned({variable: held}, ours).get(variable, held) is not None:
+                    # The app's Reset says where it unsets the file: the preset's Unset key
+                    # in App settings; a shell names the binding's field (#83).
                     raise OSError(
                         f"{source.path} holds more than ours — remove our lines from it "
-                        f"yourself, or the binding's env_files.{variable}"
+                        "yourself, or "
+                        + prog.shell_advice(
+                            f"the binding's env_files.{variable}",
+                            app=f"unset {variable} in {source.role}'s preset in "
+                            "Settings ▸ App settings",
+                        )
                     )
                 config.team.profiles[source.role].env_files.pop(variable, None)
             elif source.kind == "tmux":

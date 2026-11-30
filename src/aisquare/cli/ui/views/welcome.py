@@ -92,6 +92,7 @@ from aisquare.core.agent_adapters.types import staged_label
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import diagnostics, first_run, onboarding
+from aisquare.services import fleet as fleet_service
 from aisquare.services.first_run import (
     Candidate,
     Candidates,
@@ -289,7 +290,9 @@ def _install_text(text: Text, claude: ClaudeState, platform: str) -> None:
     """How to install the agent step 2 wants — every agent's way, when none is here."""
     text.append("✗ ", style="red")
     if not claude.native:
-        text.append(f"The fleet starts {claude.wanted} (set by: {claude.source}), ")
+        # Where the binary came from, in the app's words (#701's): no "config", no binding (#83).
+        chosen = fleet_service._CHOSEN_IN_APP.get(claude.source, f"set by: {claude.source}")
+        text.append(f"The fleet starts {claude.wanted} ({chosen}), ")
         text.append("and it is not on your PATH.")
         return
     if none_installed(claude):
