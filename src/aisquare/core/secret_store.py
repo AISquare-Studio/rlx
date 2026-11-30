@@ -23,6 +23,16 @@ store is the platform's own, and only it:
 - **Windows**: Credential Manager, through ``CredWriteW``, ``CredReadW`` and
   ``CredDeleteW`` (ctypes, advapi32), the target ``rlx.claude-code/<name>``.
 
+**A long value** is kept as several items, ``name``, ``name.1``, ``name.2`` and so on, each
+as long as one item may be: so a 4 KB ``AWS_SESSION_TOKEN`` is kept without a command line
+on every platform. On macOS that is what fits one line of ``security -i``, which reads at
+most 4095 characters of a line (Apple's securitytool, ``security.c``: ``MAX_LINE_LEN
+4096``), and Claude Code keeps its own lines to 4,032, as does this; a value goes as hex,
+two characters a byte. ``-w`` with no value would prompt instead, but through ``getpass``,
+which reads the terminal, never stdin, and keeps at most 128 characters (``_PASSWORD_LEN``),
+so it cannot take one. On Windows a credential's blob is at most 2,560 bytes
+(``CRED_MAX_CREDENTIAL_BLOB_SIZE``). The Secret Service has no such limit.
+
 There is NO plaintext fallback, ever (hub #4593): with no store (no ``secret-tool``, no
 Secret Service, a locked Keychain, Credential Manager unavailable) each call raises
 :class:`SecretStoreError`, saying why, and nothing is written anywhere. No message, log or
@@ -36,7 +46,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Protocol
 
 #: The service every item is kept under.
@@ -57,6 +67,13 @@ _NAME = re.compile(r"[A-Z][A-Z0-9_]{0,99}")
 #: The longest value: rlxd's own limit for a value (64 KiB).
 MAX_VALUE = 65_536
 
+#: The longest line given ``security -i``: Claude Code's own limit, under the 4095 characters
+#: securitytool reads of one (``MAX_LINE_LEN``), as rc/0.10.2's ``core.claude_accounts`` keeps.
+KEYCHAIN_LINE_LIMIT = 4032
+
+#: The most bytes of one Windows credential's blob.
+CRED_MAX_CREDENTIAL_BLOB_SIZE = 5 * 512
+
 #: ``security``'s exit code for an item it does not hold (errSecItemNotFound).
 _SECURITY_NOT_FOUND = 44
 
@@ -70,9 +87,13 @@ class SecretStoreError(Exception):
 
 
 class _Backend(Protocol):
-    def put(self, name: str, value: str) -> None: ...
-    def get(self, name: str) -> str | None: ...
-    def delete(self, name: str) -> None: ...
+    """One item at a time, by its account: :func:`put` and :func:`get` piece a long value
+    together from several."""
+
+    def most(self, account: str) -> int | None: ...
+    def put(self, account: str, value: str) -> None: ...
+    def get(self, account: str) -> str | None: ...
+    def delete(self, account: str) -> None: ...
 
 
 def _check_name(name: str) -> None:
@@ -114,8 +135,19 @@ def _run(argv: list[str], stdin: bytes | None) -> tuple[int, bytes, bool]:
 class _Keychain:
     """macOS's login Keychain, through ``security``: a thin layer (see the module)."""
 
+    def most(self, account: str) -> int | None:
+        """The most characters one item holds: what fits Claude Code's line, as hex, with
+        room for any piece's account (``name.<n>``) on it."""
+        return (KEYCHAIN_LINE_LIMIT - len(self._line(f"{account}.99999", ""))) // 2
+
+    @staticmethod
+    def _line(account: str, hex_value: str) -> str:
+        return f'add-generic-password -U -a "{account}" -s "{SERVICE}" -X "{hex_value}"\n'
+
     def put(self, name: str, value: str) -> None:
-        line = f"add-generic-password -U -a {name} -s {SERVICE} -X {value.encode().hex()}\n"
+        line = self._line(name, value.encode().hex())
+        if len(line) > KEYCHAIN_LINE_LIMIT:
+            raise SecretStoreError(f"{name} is too long for one Keychain item")
         code, _, _ = _run([SECURITY_TOOL, "-i"], line.encode("ascii"))
         # `security -i` goes on past a command that failed: read it back.
         if code != 0 or self.get(name) != value:
@@ -145,6 +177,11 @@ class _Keychain:
 
 class _SecretService:
     """The Secret Service on Linux, through ``secret-tool``."""
+
+    def most(self, account: str) -> int | None:
+        """No limit: the value goes on ``secret-tool``'s stdin, whole."""
+        del account
+        return None
 
     def _tool(self) -> str:
         found = shutil.which(SECRET_TOOL)
@@ -195,6 +232,11 @@ class _CredentialManager:
 
     def __init__(self) -> None:
         self._api = _windows_api()
+
+    def most(self, account: str) -> int | None:
+        """``CRED_MAX_CREDENTIAL_BLOB_SIZE``: a credential's blob is at most 2,560 bytes."""
+        del account
+        return CRED_MAX_CREDENTIAL_BLOB_SIZE
 
     def put(self, name: str, value: str) -> None:
         error = self._api.write(f"{SERVICE}/{name}", value.encode("ascii"))
@@ -321,32 +363,63 @@ def _backend() -> _Backend:
     raise SecretStoreError(f"rlx knows no credential store on {sys.platform}")
 
 
+def _piece(name: str, index: int) -> str:
+    """The account of ``name``'s piece ``index``: ``name`` itself first."""
+    return name if index == 0 else f"{name}.{index}"
+
+
+def _pieces_after(backend: _Backend, name: str, first: int) -> Iterator[int]:
+    """Each piece of ``name`` the store holds from ``first`` on, in order, until one it lacks."""
+    index = first
+    while backend.get(_piece(name, index)) is not None:
+        yield index
+        index += 1
+
+
 def put(name: str, value: str) -> None:
-    """Keeps ``value`` as ``name``, in place of any value it had."""
+    """Keeps ``value`` as ``name``, in place of any value it had: in pieces, each as long as
+    one item of the store may be, and no piece of an older, longer value left."""
     _check_name(name)
     _check_value(name, value)
-    _backend().put(name, value)
+    backend = _backend()
+    most = backend.most(name) or len(value)
+    pieces = [value[at : at + most] for at in range(0, len(value), most)]
+    # The later pieces first, so a reader never pieces the new start to an old end.
+    for index in reversed(range(len(pieces))):
+        backend.put(_piece(name, index), pieces[index])
+    for index in list(_pieces_after(backend, name, len(pieces))):
+        backend.delete(_piece(name, index))
 
 
 def get(names: Iterable[str]) -> dict[str, str]:
-    """Each of ``names`` the store holds, and its value: a name it does not hold is absent.
-    Raises :class:`SecretStoreError` when the store cannot be read."""
+    """Each of ``names`` the store holds, and its value, its pieces put together: a name it
+    does not hold is absent. Raises :class:`SecretStoreError` when the store cannot be read."""
     wanted = list(names)
     for name in wanted:
         _check_name(name)
     backend = _backend()
     found: dict[str, str] = {}
     for name in wanted:
-        value = backend.get(name)
-        if value is not None:
-            found[name] = value
+        first = backend.get(name)
+        if first is None:
+            continue
+        parts = [first]
+        index = 1
+        while (part := backend.get(_piece(name, index))) is not None:
+            parts.append(part)
+            index += 1
+        found[name] = "".join(parts)
     return found
 
 
 def delete(name: str) -> None:
-    """Forgets ``name``: one it did not hold is fine."""
+    """Forgets ``name``, every piece of it: one it did not hold is fine."""
     _check_name(name)
-    _backend().delete(name)
+    backend = _backend()
+    later = list(_pieces_after(backend, name, 1))
+    backend.delete(name)
+    for index in later:
+        backend.delete(_piece(name, index))
 
 
 def has(name: str) -> bool:

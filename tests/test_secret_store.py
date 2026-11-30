@@ -26,12 +26,13 @@ VALUE = "sk-ant-api03-secret-canary-0a1b2c"
 
 posix_only = pytest.mark.skipif(sys.platform == "win32", reason="the fakes are POSIX scripts")
 
-# The fake `security`: `-i` reads `add-generic-password -U -a NAME -s SERVICE -X HEX` lines
-# from stdin; `find-generic-password -a NAME -s SERVICE -w` prints the item; and
-# `delete-generic-password -a NAME -s SERVICE` deletes it. Exit 44 for an item it lacks, as
-# the real one does; 36 for every call when the store is locked.
-FAKE_SECURITY = r"""#!/usr/bin/env python3
-import json, os, sys
+# The fake `security`: `-i` reads `add-generic-password -U -a "NAME" -s "SERVICE" -X "HEX"`
+# lines from stdin, at most 4095 characters each, as securitytool's MAX_LINE_LEN keeps (a
+# longer one is cut, and so fails); `find-generic-password -a NAME -s SERVICE -w` prints the
+# item; `delete-generic-password -a NAME -s SERVICE` deletes it. Exit 44 for an item it lacks,
+# as the real one does; 36 for every call when the store is locked.
+FAKE_SECURITY = r"""
+import json, os, shlex, sys
 store = os.environ["FAKE_STORE"]
 items = json.load(open(store)) if os.path.exists(store) else {}
 with open(os.environ["FAKE_ARGV_LOG"], "a") as log:
@@ -43,7 +44,9 @@ def opt(args, flag):
 args = sys.argv[1:]
 if args == ["-i"]:
     for line in sys.stdin.read().splitlines():
-        words = line.split()
+        if len(line) > 4095:
+            sys.exit(1)
+        words = shlex.split(line)
         if words and words[0] == "add-generic-password":
             key = opt(words, "-s") + "/" + opt(words, "-a")
             items[key] = bytes.fromhex(opt(words, "-X")).decode()
@@ -64,7 +67,7 @@ elif args[0] == "delete-generic-password":
 # The fake `secret-tool`: `store`, `lookup` and `clear`, by `service` and `account`, the
 # secret on stdin. Exit 1, silently, for an item it lacks; with no service running, exit 1
 # and say so on stderr, as the real one does.
-FAKE_SECRET_TOOL = r"""#!/usr/bin/env python3
+FAKE_SECRET_TOOL = r"""
 import json, os, sys
 store = os.environ["FAKE_STORE"]
 items = json.load(open(store)) if os.path.exists(store) else {}
@@ -92,7 +95,8 @@ elif args[0] == "clear":
 
 
 class FakeCredentialManager:
-    """advapi32's three calls, over a dict; every call fails ``error`` when it is set."""
+    """advapi32's three calls, over a dict; every call fails ``error`` when it is set, and a
+    blob over CRED_MAX_CREDENTIAL_BLOB_SIZE (2,560 bytes) fails ERROR_INVALID_PARAMETER."""
 
     def __init__(self) -> None:
         self.items: dict[str, bytes] = {}
@@ -103,6 +107,8 @@ class FakeCredentialManager:
         self.targets.append(target)
         if self.error:
             return self.error
+        if len(blob) > 2560:
+            return 87
         self.items[target] = blob
         return 0
 
@@ -122,7 +128,8 @@ class FakeCredentialManager:
 
 
 def _script(path: Path, text: str) -> Path:
-    path.write_text(text)
+    """``text``, a Python script run by this interpreter (never one found on ``PATH``)."""
+    path.write_text(f"#!{sys.executable}\n{text.lstrip()}")
     path.chmod(0o755)
     return path
 
@@ -237,6 +244,46 @@ def test_windows_keeps_a_value_in_credential_manager_and_says_why_it_cannot(
     with pytest.raises(secret_store.SecretStoreError, match="error 1312") as raised:
         secret_store.put("ANTHROPIC_API_KEY", VALUE)
     assert VALUE not in str(raised.value)
+    assert fake.items == {}
+
+
+#: An AWS session token as long as STS gives: 4 KB, longer than one Keychain line or one
+#: Windows credential holds.
+LONG = "FQoGZXIvYXdzE" + "A1b2C3d4" * 510 + "end"
+
+
+@posix_only
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_a_4_kb_value_round_trips_in_pieces_and_leaves_none_behind(
+    backend: str, fake_tools: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use(backend, monkeypatch)
+    assert len(LONG) >= 4096
+    secret_store.put("AWS_SESSION_TOKEN", LONG)
+    assert secret_store.get(["AWS_SESSION_TOKEN"]) == {"AWS_SESSION_TOKEN": LONG}
+    stored = json.loads((fake_tools / "store.json").read_text())
+    if backend == "keychain":
+        assert len(stored) > 1, "more than one Keychain line's worth: in pieces"
+    # A shorter value in its place: no piece of the longer one is left.
+    secret_store.put("AWS_SESSION_TOKEN", "short")
+    assert secret_store.get(["AWS_SESSION_TOKEN"]) == {"AWS_SESSION_TOKEN": "short"}
+    assert len(json.loads((fake_tools / "store.json").read_text())) == 1
+    secret_store.put("AWS_SESSION_TOKEN", LONG)
+    secret_store.delete("AWS_SESSION_TOKEN")
+    assert json.loads((fake_tools / "store.json").read_text()) == {}
+    argv = (fake_tools / "argv.log").read_text()
+    assert LONG[:200] not in argv and LONG.encode().hex()[:200] not in argv
+
+
+def test_a_4_kb_value_round_trips_in_credential_manager(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeCredentialManager()
+    monkeypatch.setattr(secret_store, "_windows_api", lambda: fake)
+    monkeypatch.setattr(secret_store, "_backend", secret_store._CredentialManager)
+    secret_store.put("AWS_SESSION_TOKEN", LONG)
+    assert all(len(blob) <= 2560 for blob in fake.items.values())
+    assert len(fake.items) == 2
+    assert secret_store.get(["AWS_SESSION_TOKEN"]) == {"AWS_SESSION_TOKEN": LONG}
+    secret_store.delete("AWS_SESSION_TOKEN")
     assert fake.items == {}
 
 
