@@ -1,11 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SettingsChanged",
-  "description": "`settings.changed`'s and `settings.deleted`'s data, on the `settings` topic: a setting\nwas set, at `version`, or deleted, from `version`, and who did it. Read a new value\nwith `settings.get`.\n\n```json\n{\"key\": \"theme\", \"version\": 4, \"by_role\": \"app\", \"by_client\": \"rlxapp\",\n \"by_device\": \"Sam MacBook\"}\n```\n\nrlxd names the role and client of every change, and a `routing.*` key's change always\nhas them, so the app can show who changed it and offer to revert. Both are what the\nconnection's `hello` said: any client with the token may say `cli`, `tui` or `remote`\nand any client name. Only `app`, with `by_device`, is proven, by the gate.",
+  "description": "`settings.changed`'s and `settings.deleted`'s data, on the `settings` topic: a setting\nwas set, at `version`, or deleted, from `version`, and who did it. Read a new value\nwith `settings.get`.\n\n```json\n{\"key\": \"theme\", \"version\": 4, \"by_role\": \"app\", \"by_client\": \"rlxapp\",\n \"by_device\": \"Sam MacBook\"}\n```\n\nrlxd names the role and client of every change, and a `routing.*` key's change always\nhas them, so the app can show who changed it and offer to revert. `by_role` is what\nrlxd vouches for: the role it served the connection as and judged the change by. For\n`app` the gate proves it, with `by_device`; `cli`, `tui` and `remote` are a token\nholder's choice at `hello`, and rlxd vouches for the role held, not the program.\n`by_client` is the name the client gave in its `hello`: self-declared, not\nauthenticated, so show it as a label, never as proof.",
   "type": "object",
   "properties": {
     "by_client": {
-      "description": "That connection's client, as its `hello` named it, such as `rlxd-cli`. Always\nwith `by_role`.",
+      "description": "The name that connection's client gave in its `hello`, such as `rlxd-cli`:\nself-declared, a label and not proof. Always with `by_role`.",
       "type": "string",
       "minLength": 1
     },
@@ -15,7 +15,7 @@
       "minLength": 1
     },
     "by_role": {
-      "description": "The role of the connection that set or deleted it. Always with `by_client`.",
+      "description": "The role rlxd served the connection that set or deleted it as, and judged the\nchange by. Always with `by_client`.",
       "$ref": "#/$defs/Role"
     },
     "key": {

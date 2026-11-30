@@ -280,10 +280,16 @@ token reads every one.
   lowers send safety for any connector is logged as a warning. It needs no confirm in
   rlxd yet; that is with the hub.
 - **Events:** each change, once on disk, is `settings.changed` or `settings.deleted
-  {key, version, by_role, by_client, by_device?}` on the `settings` topic: the role and
-  `hello` client of the connection that made it, and the device for an app that holds
-  the gate. Only the device is proven; any client with the token may say any other role
-  but `app` and any client name. A `routing.*` key's event always has them.
+  {key, version, by_role, by_client, by_device?}` on the `settings` topic, naming who
+  made it; a `routing.*` key's event always has `by_role` and `by_client`.
+  - `by_role` is what rlxd vouches for: the role it served the connection as and judged
+    the change by. For `app` the gate proves it, and `by_device` names the paired device.
+    `cli`, `tui` and `remote` are a token holder's choice at `hello`: rlxd vouches for
+    the role held, not for the program.
+  - `by_client` is the name the client gave in its `hello`: self-declared and not
+    authenticated. Show it as a label, never as proof.
+  - Who made a change comes from its connection alone; a `by_*` field in the params is
+    ignored.
 - **Limits:**
   - a value is at most 64 KiB of JSON and 32 arrays or objects deep;
   - a home holds at most 512 settings and 8 MiB of keys and values, so

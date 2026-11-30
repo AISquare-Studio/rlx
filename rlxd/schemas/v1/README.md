@@ -245,8 +245,10 @@ size and position, per-device notifications, caches.
     home's count, so a write made from its version before the delete gets `conflict`.
 - **Events.** Every change, once on disk, is a `settings.changed {key, version,
   by_role, by_client, by_device?}`, or a `settings.deleted` with the version deleted, on
-  the `settings` topic. `by_role` and `by_client` are what the changing connection's
-  `hello` said; `by_device`, for an app that holds the gate, is the one proven. One key's events come in version order. Read the new value with `settings.get`.
+  the `settings` topic. One key's events come in version order. Read the new value with
+  `settings.get`. rlxd vouches for `by_role`, the role it served the changing connection
+  as, and for `by_device`, an app's paired device. `by_client` is the name the client
+  gave in its `hello`: self-declared, a label and not proof.
 
 ## PTYs
 

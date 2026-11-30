@@ -333,9 +333,12 @@ struct UncheckedSettingsList {
 /// ```
 ///
 /// rlxd names the role and client of every change, and a `routing.*` key's change always
-/// has them, so the app can show who changed it and offer to revert. Both are what the
-/// connection's `hello` said: any client with the token may say `cli`, `tui` or `remote`
-/// and any client name. Only `app`, with `by_device`, is proven, by the gate.
+/// has them, so the app can show who changed it and offer to revert. `by_role` is what
+/// rlxd vouches for: the role it served the connection as and judged the change by. For
+/// `app` the gate proves it, with `by_device`; `cli`, `tui` and `remote` are a token
+/// holder's choice at `hello`, and rlxd vouches for the role held, not the program.
+/// `by_client` is the name the client gave in its `hello`: self-declared, not
+/// authenticated, so show it as a label, never as proof.
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[schemars(title = "SettingsChanged", transform = changed_rules)]
 #[non_exhaustive]
@@ -349,12 +352,13 @@ pub struct SettingsChanged {
     /// Its version now, from 1; for `settings.deleted`, the version it was deleted at.
     #[schemars(range(min = 1))]
     pub version: u64,
-    /// The role of the connection that set or deleted it. Always with `by_client`.
+    /// The role rlxd served the connection that set or deleted it as, and judged the
+    /// change by. Always with `by_client`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = drop_null)]
     pub by_role: Option<Role>,
-    /// That connection's client, as its `hello` named it, such as `rlxd-cli`. Always
-    /// with `by_role`.
+    /// The name that connection's client gave in its `hello`, such as `rlxd-cli`:
+    /// self-declared, a label and not proof. Always with `by_role`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = drop_null, length(min = 1))]
     pub by_client: Option<String>,
