@@ -15,21 +15,32 @@ was traced to where it is shown (coder #5346):
   command, as does a proxy's remediation; ``apply_fixes`` and ``install_sdk`` are
   ``explainability doctor --fix``'s alone. ``tests/test_service_words_the_app_shows.py``
   sweeps the module and holds each, with why.
+
+Two of ``services/explainability.py``'s sentences, which the phone and the app show (the
+manager's decisions on #84, #5415 and #5462): the phone's explainability card and asq's Ship
+action say where the extra goes, never the install line, which the shell's are byte for byte.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from aisquare.cli.app import app as cli_app
 from aisquare.cli.ui.views.doctor import names_a_command, render_checks, ui_way
+from aisquare.cli.ui.views.explainability import ship_spool
+from aisquare.core import outbox
 from aisquare.core import program as prog
 from aisquare.core.config import ExplainabilityTarget, load_config, save_config
 from aisquare.models import CheckStatus, DoctorCheck
 from aisquare.services import diagnostics, remote_server
+from aisquare.services import explainability as explainability_service
 from aisquare.services import explainability_ops as ops
 from tests.remote_kit_helpers import make_client
 from tests.test_explainability_routing import FakeServer, _profile
@@ -37,6 +48,21 @@ from tests.test_remote_explainability import PASSWORD, fleet_home, runtime  # no
 from tests.test_service_words_the_app_shows import SAID
 
 GATEWAY = "https://stg-gateway.example"
+
+
+@pytest.fixture(autouse=True)
+def probed(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """No test here asks a real port: the proxy's row of ``ops.checks()`` probes its
+    ``/health`` (``127.0.0.1:9090`` by default), here a refusal (tester #5440; the manager's
+    #5462). What was asked is kept, for a test to see the probe was this one."""
+    asked: list[str] = []
+
+    def refused(url: str) -> explainability_service.ProxyProbe:
+        asked.append(url)
+        return explainability_service.ProxyProbe(False, "connection refused")
+
+    monkeypatch.setattr(ops, "probe_proxy", refused)
+    return asked
 
 
 @pytest.fixture
@@ -169,7 +195,7 @@ def test_a_missing_sdk_names_no_install_line_in_the_app_or_on_the_phone(
 
 
 def test_the_phone_s_lane_verdict_names_no_flag_or_command(
-    monkeypatch: pytest.MonkeyPatch, fake_home: Path
+    monkeypatch: pytest.MonkeyPatch, fake_home: Path, probed: list[str]
 ) -> None:
     """The phone's card says the details of the rows that fail (``_lane_verdict``), worked out
     where the Remote's gate answers the phone (``for_the_phone``), as the service's process
@@ -177,18 +203,9 @@ def test_the_phone_s_lane_verdict_names_no_flag_or_command(
     does not answer (stubbed: no port is probed, reviewer #5417): the rows that fail say what
     is wrong, never a flag or a command, and the key's row says where rlx runs, where the
     CLI's doctor says this shell."""
-    from aisquare.services import explainability as explainability_service
-
     _configure(enabled=True, key=False, monkeypatch=monkeypatch)
     presence = ops.SdkPresence(False, "/usr/local/bin/explainability", "1.2.0", False)
     monkeypatch.setattr(ops, "sdk_presence", lambda: presence)
-    probed: list[str] = []
-
-    def refused(url: str) -> Any:
-        probed.append(url)
-        return explainability_service.ProxyProbe(False, "connection refused")
-
-    monkeypatch.setattr(ops, "probe_proxy", refused)
     monkeypatch.setattr(remote_server, "_doctor_cache", None)
 
     with prog.for_the_phone():
@@ -258,8 +275,6 @@ def test_the_phone_s_card_names_no_install_command_from_a_server_started_the_ser
     The card is only ever a phone's (the Remote's own sentences ask no process, which
     tests/test_remote_phone_words.py holds), so it says so however it is asked; the CLI's
     hint, install_hint, is byte for byte what it was."""
-    from aisquare.services import explainability as explainability_service
-
     monkeypatch.setattr(ops, "sdk_presence", lambda: ops.SdkPresence(False, None, None, False))
     monkeypatch.setattr(ops, "checks", lambda *a, **k: [])
     monkeypatch.setattr(remote_server, "_doctor_cache", None)
@@ -283,3 +298,50 @@ def test_the_phone_s_card_names_no_install_command_from_a_server_started_the_ser
         explainability_service.INSTALL_HINT
         == 'pip install --upgrade "aisquare-cli[explainability]"'
     )
+
+
+# --- asq's Ship action (the manager's decision on #84, #5462) ------------------------------------
+
+
+@pytest.mark.parametrize("editable", [False, True], ids=["installed", "editable"])
+def test_the_app_s_ship_action_names_no_install_line_and_the_cli_s_is_byte_for_byte(
+    editable: bool, monkeypatch: pytest.MonkeyPatch, fake_home: Path
+) -> None:
+    """asq's Ship button shows ``ship_once``'s reason as is (``ship_spool``, in a thread worker
+    of the app's). With shipping set up and the extra missing that reason said the shell's
+    install line, ``pip install --upgrade "aisquare-cli[explainability]"`` (or the editable
+    checkout's ``pip uninstall`` recovery), on a person's page. asq says where the extra goes;
+    ``explainability ship`` says, and ``--json`` carries, the text it always did."""
+    config = load_config()
+    config.explainability.ship = True
+    config.explainability.target = "stg"
+    config.explainability.targets["stg"] = ExplainabilityTarget(gateway_url=GATEWAY)
+    save_config(config)
+    monkeypatch.setenv("EXPLAINABILITY_API_KEY", "wk-test")
+    monkeypatch.setattr(explainability_service, "sdk_available", lambda: False)
+    monkeypatch.setattr(explainability_service, "running_editable", lambda: editable)
+    buffered = [Path("one.json"), Path("two.json")]
+    monkeypatch.setattr(outbox, "pending", lambda limit=None: buffered)
+    said = "explainability extra not installed, 2 buffered — "
+    hint = explainability_service.install_hint(editable=editable)
+
+    printed = CliRunner().invoke(cli_app, ["explainability", "ship"], catch_exceptions=False)
+    carried = CliRunner().invoke(
+        cli_app, ["--json", "explainability", "ship"], catch_exceptions=False
+    )
+    prog.enter_app()
+    try:
+        with ThreadPoolExecutor(1) as worker:
+            notice = worker.submit(ship_spool).result()
+    finally:
+        prog.leave_app()
+
+    assert printed.exit_code == 0, printed.output
+    assert printed.output == f"{said}{hint}\n"
+    assert json.loads(carried.output)["reason"] == f"{said}{hint}", carried.output
+    assert notice.message == f"{said}{explainability_service.INSTALL_WORDS}", notice
+    assert notice.severity == "warning"
+    _says_nothing_of_the_shell(notice.message)
+    assert "pip" not in notice.message
+    assert not names_a_command(notice.message)
+    assert "pip " in hint, "the premise: the shell's names its pip line"

@@ -663,6 +663,51 @@ def _mentions(tree: ast.AST, names: set[str], unread: set[int]) -> Iterator[str]
     yield from visit(tree, "<module>")
 
 
+def _imports() -> dict[str, set[str]]:
+    """What each module of the package imports of it, as paths under ``src/aisquare``: an
+    ``import``, a ``from … import`` (absolute or relative; a submodule by its name too), a
+    module's dotted name as a string (``importlib``), each with the packages whose
+    ``__init__`` its import runs on the way. Anywhere in the module, a function's body too."""
+    named: dict[str, str] = {}
+    for path in sorted(SRC.rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        parts = ["aisquare", *rel.removesuffix(".py").split("/")]
+        named[".".join(parts[:-1] if parts[-1] == "__init__" else parts)] = rel
+
+    def runs(dotted: str) -> set[str]:
+        parts = dotted.split(".")
+        return {named[d] for i in range(1, len(parts) + 1) if (d := ".".join(parts[:i])) in named}
+
+    graph: dict[str, set[str]] = {}
+    for dotted, rel in named.items():
+        package = dotted.split(".") if rel.endswith("__init__.py") else dotted.split(".")[:-1]
+        found: set[str] = set()
+        for node in ast.walk(ast.parse((SRC / rel).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                found |= {m for alias in node.names for m in runs(alias.name)}
+            elif isinstance(node, ast.ImportFrom):
+                base = package[: len(package) - node.level + 1] if node.level else []
+                module = ".".join([*base, *([node.module] if node.module else [])])
+                found |= runs(module)
+                found |= {m for alias in node.names for m in runs(f"{module}.{alias.name}")}
+            elif isinstance(node, ast.Constant) and node.value in named:
+                found |= runs(node.value)
+        graph[rel] = found - {rel}
+    return graph
+
+
+def _reached(graph: dict[str, set[str]], starts: list[str]) -> dict[str, str]:
+    """Each module ``starts`` import, directly or through others, to the one that imports it."""
+    reached: dict[str, str] = {}
+    todo = list(starts)
+    while todo:
+        here = todo.pop()
+        for there in graph[here] - reached.keys() - set(starts):
+            reached[there] = here
+            todo.append(there)
+    return reached
+
+
 def test_what_only_the_cli_says_is_out_of_the_app_s_reach() -> None:
     """A ``cli`` allowance is proven by every mention of its function anywhere in the package:
     an import of it (under any alias), a reference to it (called, or handed on uncalled), or
@@ -670,7 +715,11 @@ def test_what_only_the_cli_says_is_out_of_the_app_s_reach() -> None:
     ``cli/ui``), or inside another ``cli`` function of its own module (reviewer #5417: a proof
     by ``ops.``-qualified calls let a from-import elsewhere through). The by-name call graph
     the shell advice guard reads cannot prove it: it joins asq's Doctor to the CLI's
-    ``explainability doctor`` through the one name ``doctor``."""
+    ``explainability doctor`` through the one name ``doctor``.
+
+    And no module of the app's (``cli/ui``) or the services' (the phone's server among them)
+    imports a CLI module that mentions one, directly or through others (reviewer #5460): asq
+    imports some of ``cli/`` (``views/agent.py``, ``cli/fleet.py``)."""
     cli = {
         (where.split("::")[0], where.split("::")[1].split(".")[-1])
         for (where, _), why in ALLOWED.items()
@@ -698,6 +747,13 @@ def test_what_only_the_cli_says_is_out_of_the_app_s_reach() -> None:
         if rel not in cli_modules and not (rel in homes and around in names)
     )
     assert outside == []
+    graph = _imports()
+    starts = sorted(rel for rel in graph if rel.startswith(("cli/ui/", "services/")))
+    reached = _reached(graph, starts)
+    assert "cli/fleet.py" in _reached(graph, ["cli/ui/views/agent.py"]), "the premise: it sees"
+    assert reached.keys() > {"core/program.py", "cli/fleet.py", "cli/watch.py", "cli/common.py"}
+    imported = sorted(f"{rel} (by {reached[rel]})" for rel in cli_modules & reached.keys())
+    assert imported == []
 
 
 def test_a_flag_only_sentence_is_one_the_app_never_reaches() -> None:

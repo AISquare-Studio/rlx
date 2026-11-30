@@ -1121,8 +1121,9 @@ SDK_MODULE = "aisquare.explainability"
 INSTALL_HINT = 'pip install --upgrade "aisquare-cli[explainability]"'
 
 INSTALL_WORDS = "the machine needs rlx's explainability extra"
-"""What the Remote's phone card says in :data:`INSTALL_HINT`'s place (R13; #84): where the
-extra goes, with no command. The shell's hint is :func:`install_hint`'s, unchanged."""
+"""What the Remote's phone card, and asq's Ship action (:func:`ship_once`), say in
+:data:`INSTALL_HINT`'s place (R13; #84): where the extra goes, with no command. The shell's hint
+is :func:`install_hint`'s, unchanged."""
 
 #: ...and what to say instead on an EDITABLE install, where that command does
 #: not merge the two packages, it SHADOWS ours: the SDK's real `aisquare/`
@@ -1725,9 +1726,13 @@ def ship_once(limit: int = 500) -> ShipReport:
         return ShipReport(reason=f"no workspace key — {where}", blocked=True)
     if not sdk_available():
         pending = len(outbox.pending())
+        # asq's Ship action shows this reason as is (views/explainability.py's ship_spool): the
+        # app names no install line (R13; the manager on #84, #5462), `explainability ship` the
+        # same text as ever.
         return ShipReport(
             deferred=pending,
-            reason=f"explainability extra not installed, {pending} buffered — {install_hint()}",
+            reason=f"explainability extra not installed, {pending} buffered — "
+            + prog.shell_advice(install_hint(), INSTALL_WORDS),
             blocked=True,
         )
 
