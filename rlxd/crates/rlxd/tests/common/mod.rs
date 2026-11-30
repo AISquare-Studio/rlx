@@ -690,6 +690,18 @@ pub fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// [`eventually`], whose failure says `seen()` too, asked at the deadline: what the test
+/// sees then, so a failure in CI says why without a rerun.
+pub fn eventually_or(what: &str, mut done: impl FnMut() -> bool, seen: impl FnOnce() -> String) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        if Instant::now() >= deadline {
+            panic!("never: {what}\n{}", seen());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// `rlxd/`, the workspace, without `..` in the path: cmd.exe runs a batch file named
 /// by such a path badly.
 pub fn workspace() -> PathBuf {
