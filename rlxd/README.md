@@ -379,6 +379,18 @@ plaintext fallback, ever (hub #4593): with no store, or a locked one, the `env.s
 
 - **What rlxd keeps** is the names set, in `<home>/rlxd/secrets-set.json` (0600). `env.get`
   answers from it, with no trip to the brain: `"secrets": {"ANTHROPIC_API_KEY": "set"}`.
+  It fails closed (#4969): a secret kept is recorded first, so a record that cannot be
+  written fails the `env.set` (`internal`) and nothing is kept; a secret removed leaves the
+  record only once the store has let it go. A record that cannot be read (not JSON, a
+  folder) never reads as "none set": rlxd asks the brain which of the table's names it
+  holds, and writes the record again; with no brain to say, `env.get` and every Claude Code
+  start fail `secret_unavailable`.
+- **A long value**, such as a 4 KB `AWS_SESSION_TOKEN`, is kept as several items
+  (`NAME`, `NAME.1`, …), each as long as the store allows without a command line: on
+  macOS one `security -i` line of at most 4,032 characters as hex (securitytool reads at
+  most 4095; `-w` with no value prompts through `getpass`, which reads the terminal and keeps
+  128 characters, so it cannot take one), on Windows a 2,560-byte credential blob. The
+  Secret Service takes it whole.
 - **At each Claude Code's start**, a run's attempt, a `connectors.call`, an identity read,
   discovery, the one-turn probe, a connector's login and `status`'s probe, rlxd asks the
   brain for those names (`secret.get`, one request) and puts the values in that child's
@@ -388,9 +400,13 @@ plaintext fallback, ever (hub #4593): with no store, or a locked one, the `env.s
   or a login `secret_unavailable`, and `status.claude.error` says why. With no secret set,
   no brain is asked. An ordinary PTY, and the brain itself, never get one.
 - **In memory**, rlxd holds a value as a `Secret`, which prints nowhere and is zeroed when
-  dropped. What it cannot zero: the JSON line that carries a value to or from the brain,
-  the copies the OS and `std::process` make of a child's environment, and the child's own
-  memory. The brain is Python, which cannot zero a `str`.
+  dropped. What it cannot zero: the client's frame as rlxd read it, its parsed params (and
+  `hello`'s `env` map), `EnvRequest`'s copy, the JSON line that carries a value to or from
+  the brain and serde's buffers, the copies the OS and `std::process` make of a child's
+  environment, and the child's own memory. The brain is Python, which cannot zero a `str`.
+- **Never printed.** A parse error is logged and replied with every quoted value blanked
+  (`invalid type: string "…"`), and a brain frame is named by its kind and request alone,
+  never what it carries.
 - **Roles.** Only the app, holding the gate, sets one; `remote` may neither set
   (`role_not_allowed`) nor read which are set (`env.get` refused).
 - **The macOS layer** is thin on purpose: at the 0.10.2 sync it moves onto
