@@ -114,6 +114,72 @@ RLX_COMMANDS = (
 this to): reading them off the CLI would load all of it here."""
 
 
+COMMAND_PAIRS: tuple[str, ...] = (
+    "accounts add", "accounts alias", "accounts default", "accounts disable", "accounts enable",
+    "accounts list", "accounts move", "accounts order", "accounts remove", "accounts run",
+    "accounts sessions", "accounts settings", "accounts share", "accounts statusline",
+    "accounts trust", "accounts usage", "agents connect", "agents disconnect", "agents list",
+    "agents refresh-hooks", "agents scan", "agents status", "agents use", "auth status",
+    "auth token", "brief check", "brief create", "brief evidence", "brief finding", "brief link",
+    "brief list", "brief show", "brief update", "captain actions", "captain attention",
+    "captain bt", "captain chat", "captain log", "captain next", "captain resolve", "captain say",
+    "captain serve", "captain since", "captain snooze", "captain uav", "captain voice",
+    "captain wololo", "capture pause", "capture resume", "capture start", "capture status",
+    "capture stop", "code find", "code index", "code refs", "code similar", "config get",
+    "config list", "config redaction", "config reset", "config set", "connectors add",
+    "connectors list", "connectors remove", "connectors status", "context add", "context edit",
+    "context export", "context import", "context list", "context preview", "context promote",
+    "context remove", "context search", "context show", "ctx add", "ctx edit", "ctx export",
+    "ctx import", "ctx list", "ctx preview", "ctx promote", "ctx remove", "ctx search", "ctx show",
+    "enforce disable", "enforce enable", "enforce status", "explainability disable",
+    "explainability doctor", "explainability enable", "explainability env",
+    "explainability post-root", "explainability register", "explainability reset",
+    "explainability ship", "explainability status", "explainability studios", "explainability use",
+    "explainability workspaces", "fleet adopt", "fleet attach", "fleet capacity", "fleet gate",
+    "fleet ls", "fleet manager-policy", "fleet pause", "fleet reap", "fleet relabel",
+    "fleet rename", "fleet restart", "fleet resume", "fleet shutdown", "fleet spawn",
+    "fleet status", "fleet stop", "fleet switch", "fleet tell", "fleet top", "gate enroll",
+    "gate lock", "gate status", "gate unlock", "group add", "group cap", "group create",
+    "group delete", "group list", "group move", "group parent", "group remove", "group rename",
+    "group route", "hook auto-stop", "hook before-limit", "hook codex", "hook compact-check",
+    "hook event", "hook hand-over", "hook notification", "hook session-end", "hook session-start",
+    "hook stop", "hook stop-failure", "hook user-prompt-submit", "key clear", "key set",
+    "key show", "metrics backfill", "metrics ledger", "metrics list", "metrics ping",
+    "metrics ship", "metrics show", "metrics stats", "metrics tokens", "persona attach",
+    "persona edit", "persona export", "persona import", "persona list", "persona new",
+    "persona rm", "persona show", "persona validate", "policy list", "project forget",
+    "project fresh", "project info", "project link", "project list", "project move",
+    "project onboard", "project pin", "project prune", "project rename", "project reset",
+    "project switch", "project unpin", "remote allow-write", "remote install-page", "remote needs",
+    "remote regenerate-password", "remote revoke", "remote serve", "remote status", "reports list",
+    "reports prune", "reports seal", "reports show", "reports stats", "service install",
+    "service refresh", "service restart", "service run", "service start", "service status",
+    "service stop", "service sweep", "service tray", "service uninstall", "share off", "share on",
+    "share preview", "share reset-id", "share status", "task add", "task block", "task claim",
+    "task done", "task drop", "task list", "task next", "task release", "task reopen",
+    "task review", "task show", "team bind", "team focus", "team harness", "team log", "team on",
+    "team prune", "team read-env-file", "team role", "team show", "team signal", "team signals",
+    "team spawn", "team standby", "team status", "team verify", "watch show", "workspace forget",
+    "workspace fresh", "workspace info", "workspace link", "workspace list", "workspace move",
+    "workspace onboard", "workspace pin", "workspace prune", "workspace rename", "workspace reset",
+    "workspace switch", "workspace unpin",
+)  # fmt: skip
+"""Every command path of rlx's CLI, by its last two words (a sub-group's commands by its own
+name). ``fleet resume`` is a command with no program word before it, said in prose ("wait for
+fleet resume"), which the net catches as the phone's guard does (tester #5672). A pair counts
+only when both words make a real path, so English that shares a word does not. A test holds
+this to the CLI (``tests/test_remote_board_words.py``)."""
+
+HYPHENATED_COMMANDS = (
+    "allow-write", "auto-stop", "before-limit", "compact-check", "hand-over", "install-page",
+    "manager-policy", "move-home", "post-root", "read-env-file", "refresh-hooks",
+    "regenerate-password", "reset-id", "session-end", "session-start", "stop-failure",
+    "user-prompt-submit",
+)  # fmt: skip
+"""Every hyphenated name in rlx's CLI (``regenerate-password``, ``read-env-file``): a word no
+prose has, a command wherever it stands. A test holds this to the CLI."""
+
+
 def _either(words: tuple[str, ...]) -> str:
     return "|".join(sorted(map(re.escape, words), key=lambda word: (-len(word), word)))
 
@@ -122,10 +188,13 @@ NAMES_A_COMMAND = re.compile(
     r"`"
     r"|(?<![\w-])--[a-z]"
     rf"|\b(?:{_either(PROGRAMS)}) (?:{_either(RLX_COMMANDS)})\b"
+    rf"|\b(?:{_either(COMMAND_PAIRS)})\b"
+    rf"|(?<![\w-])(?:{_either(HYPHENATED_COMMANDS)})(?![\w-])"
     r"|\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+="
 )
 """What the net looks for in a line after :data:`IN_RLX`: a code span, a long flag, one of
-rlx's commands, a variable set for a command (``AISQUARE_EXPERIMENTAL_CAPTAIN=1``)."""
+rlx's commands with or without its program word (a path's last two words, a hyphenated name),
+a variable set for a command (``AISQUARE_EXPERIMENTAL_CAPTAIN=1``): PHONE_GUARD's parts."""
 
 _CLAUSES = (" — ", "; ")
 """What a line of rlx's is made of: its first clause, then the rest, each after one of these."""

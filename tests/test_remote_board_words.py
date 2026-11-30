@@ -51,7 +51,7 @@ from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
 from aisquare.services import watch as watch_service
 from tests.remote_kit_helpers import PASSWORD
-from tests.test_asq_names_no_command import PHONE_GUARD
+from tests.test_asq_names_no_command import PHONE_GUARD, _command_paths
 from tests.test_remote_needs import NOW, _classify, _one, _row, _session, _status, _tail
 from tests.test_remote_needs import _event as _needs_event
 from tests.test_remote_phone_words import _free_port, way  # noqa: F401 - the fixture
@@ -582,3 +582,110 @@ def test_without_rlx_s_words_the_net_still_hides_each_command_but_says_less(
         assert PHONE_GUARD.search(said) is None and ENV_SET.search(said) is None, (name, said)
     captain = remote_server.remote_board_text(*lines["captain_off"])
     assert captain == f"coder-1: not switched{RESET_SAID}"
+
+
+# --- round 3: the net knows a command with no program word (tester #5672, manager #5674) ------
+
+
+def test_the_net_s_command_lists_are_the_cli_s() -> None:
+    """Every command path's last two words and every hyphenated name, as PHONE_GUARD reads them
+    off the real CLI (``_command_paths``): a command the CLI gains is in the net too."""
+    paths = _command_paths(cli)
+    pairs = {" ".join(path[-2:]) for path in paths if len(path) > 1}
+    assert set(board_words.COMMAND_PAIRS) == pairs
+    assert len(board_words.COMMAND_PAIRS) == len(set(board_words.COMMAND_PAIRS))
+    assert set(board_words.HYPHENATED_COMMANDS) == {
+        word for path in paths for word in path if "-" in word
+    }
+
+
+THE_TESTERS = {
+    "a bare pair": (
+        "handover_failed",
+        "coder-1: not switched — cannot switch 'coder-1': its claims are held — wait for fleet "
+        f"resume to bring it back first{RESET_SAID}",
+        f"coder-1: not switched{RESET_SAID}",
+    ),
+    "a hyphenated name": (
+        "handover_failed",
+        "coder-1: not switched — cannot switch 'coder-1': the remote link is stale — "
+        f"regenerate-password makes a new one{RESET_SAID}",
+        f"coder-1: not switched{RESET_SAID}",
+    ),
+    "a pair and a path": (
+        "handover_failed",
+        f"coder-1: not switched — run accounts trust /work first{RESET_SAID}",
+        f"coder-1: not switched{RESET_SAID}",
+    ),
+    "a limited line's bare switch": (
+        "limited",
+        "coder-1 hit its session limit · resets in 8h — fleet switch coder-1 moves it",
+        "coder-1 hit its session limit · resets in 8h",
+    ),
+}
+"""Tester #5672's four lines, each naming a command with no program word, and what the net
+shows of each: its first clause and its reset."""
+
+
+@pytest.mark.parametrize("case", sorted(THE_TESTERS))
+def test_the_net_catches_a_command_with_no_program_word(case: str) -> None:
+    kind, stored, shown = THE_TESTERS[case]
+    assert PHONE_GUARD.search(stored), "the premise: the phone's guard reads a command"
+    phone = remote_server.remote_board_text(kind, stored)
+    assert phone == _in_asq(kind, stored) == shown
+    _says_it_in_rlx(phone, case)
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "coder-1: not switched — the fleet is full; its own limit resets in 2h",
+        "coder-1: not switched — every account is over the line; its own limit resets in 2h",
+        "coder-1: not switched — the remote link is stale; its own limit resets in 2h",
+        "coder-1: not switched — its task is done, so nothing resumes it; its own limit resets",
+        "coder-1: not switched — a team of three holds the project; its own limit resets in 2h",
+    ],
+)
+def test_english_that_shares_a_command_s_word_is_left_whole(said: str) -> None:
+    """Manager #5674: a pair counts only when both words make a real command path."""
+    assert board_words.said_in_rlx("handover_failed", said) == said
+
+
+def _without(*parts: str) -> re.Pattern[str]:
+    """The net as round 2 had it, plus the named ``parts`` of round 3's (``pairs``,
+    ``hyphenated``)."""
+    either = board_words._either
+    pattern = (
+        r"`|(?<![\w-])--[a-z]"
+        rf"|\b(?:{either(board_words.PROGRAMS)}) (?:{either(board_words.RLX_COMMANDS)})\b"
+        r"|\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+="
+    )
+    if "pairs" in parts:
+        pattern += rf"|\b(?:{either(board_words.COMMAND_PAIRS)})\b"
+    if "hyphenated" in parts:
+        pattern += rf"|(?<![\w-])(?:{either(board_words.HYPHENATED_COMMANDS)})(?![\w-])"
+    return re.compile(pattern)
+
+
+@pytest.mark.parametrize(
+    ("kept", "missed"),
+    [
+        ((), sorted(THE_TESTERS)),
+        (("hyphenated",), ["a bare pair", "a limited line's bare switch", "a pair and a path"]),
+        (("pairs",), ["a hyphenated name"]),
+    ],
+    ids=["round-2-net", "no-pairs", "no-hyphenated"],
+)
+def test_a_net_without_a_part_lets_the_tester_s_lines_through(
+    kept: tuple[str, ...], missed: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mutants: the net as round 2 had it lets all four through, as tester #5672 showed;
+    without the pairs, the three bare pairs; without the hyphenated names, the fourth."""
+    monkeypatch.setattr(board_words, "NAMES_A_COMMAND", _without(*kept))
+    leaked = []
+    for case, (kind, stored, _) in sorted(THE_TESTERS.items()):
+        try:
+            _says_it_in_rlx(remote_server.remote_board_text(kind, stored), case)
+        except AssertionError:
+            leaked.append(case)
+    assert leaked == missed
