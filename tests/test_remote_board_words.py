@@ -42,7 +42,7 @@ from aisquare.cli.ui.views import doctor as doctor_view
 from aisquare.core import claude_accounts as claude_accounts_core
 from aisquare.core import experimental, program
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamSession
+from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamSession, TeamTask, WorkBrief
 from aisquare.services import auto_mode, board_words, hooks, remote_needs, remote_server
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
@@ -711,23 +711,29 @@ def test_a_net_without_a_part_lets_the_tester_s_lines_through(
 
 
 def _emitted_kinds() -> tuple[dict[str, set[str]], set[str]]:
-    """Every kind rlx's code writes on a board, by where: each ``team._emit`` and each
-    ``_finish_task`` and ``add_note`` that names its kind (a literal, a module's constant, either
-    of a conditional), read from the source; and the places that pass a kind given to them."""
+    """Every kind rlx's code writes on a board, by where, read from the source: each
+    ``team._emit``, ``_finish_task`` and ``add_note`` that names its kind, each event built
+    (``TeamEvent(kind=…)``, a brief's ``_Write(kind, …)``, the store's own
+    ``TeamEvent.model_validate({"kind": …})`` for a brief's task transitions); a kind read as a
+    literal, a module's constant, either side of a conditional, or what the function assigns
+    the name. And the places that pass on a kind given to them (``<file>::<call>``)."""
     import ast
     import importlib
 
     src = Path(board_words.__file__).resolve().parents[1]
-    callers = {"_emit": 2, "_finish_task": 2, "add_note": None}
+    callers = {"_emit": 2, "_finish_task": 2, "add_note": None, "TeamEvent": None, "_Write": 0}
     kinds: dict[str, set[str]] = {}
     passed: set[str] = set()
 
-    def resolve(node: ast.AST, module: object) -> set[str] | None:
+    def resolve(node: ast.AST, module: object, local: dict[str, list[ast.AST]]) -> set[str] | None:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return {node.value}
         if isinstance(node, ast.IfExp):
-            body, orelse = resolve(node.body, module), resolve(node.orelse, module)
+            body, orelse = resolve(node.body, module, local), resolve(node.orelse, module, local)
             return None if body is None or orelse is None else body | orelse
+        if isinstance(node, ast.Name) and node.id in local:
+            each = [resolve(value, module, {}) for value in local[node.id]]
+            return None if None in each else set().union(*(one or set() for one in each))
         named = (
             getattr(module, node.id, None)
             if isinstance(node, ast.Name)
@@ -741,27 +747,102 @@ def _emitted_kinds() -> tuple[dict[str, set[str]], set[str]]:
         rel = path.relative_to(src).as_posix()
         if rel == "cli/persona.py":  # its _emit prints JSON: no board's
             continue
-        calls = [
-            node
-            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
-            if isinstance(node, ast.Call)
-            and (getattr(node.func, "attr", None) or getattr(node.func, "id", None)) in callers
-        ]
-        if not calls:
-            continue
-        module = importlib.import_module("aisquare." + rel.removesuffix(".py").replace("/", "."))
-        for call in calls:
-            name = getattr(call.func, "attr", None) or getattr(call.func, "id", None)
-            at = callers[str(name)]
-            node = next((kw.value for kw in call.keywords if kw.arg == "kind"), None)
-            if node is None and at is not None and len(call.args) > at:
-                node = call.args[at]
-            got = {"note"} if node is None else resolve(node, module)
-            if got is None:
-                passed.add(f"{rel}::{name}")
-            for kind in got or ():
-                kinds.setdefault(kind, set()).add(rel)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        module = None
+        for function in ast.walk(tree):
+            if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            if rel == "core/store.py" and function.name == "_row_to_event":
+                continue  # reads a stored row back: writes nothing
+            local: dict[str, list[ast.AST]] = {}
+            for node in ast.walk(function):
+                if isinstance(node, ast.Assign):
+                    for target in node.targets:
+                        if isinstance(target, ast.Name):
+                            local.setdefault(target.id, []).append(node.value)
+            for node in ast.walk(function):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
+                found: ast.AST | None = None
+                if name in callers:
+                    found = next((kw.value for kw in node.keywords if kw.arg == "kind"), None)
+                    at = callers[str(name)]
+                    if found is None and at is not None and len(node.args) > at:
+                        found = node.args[at]
+                    if found is None and name != "add_note":
+                        continue
+                elif (
+                    name == "model_validate"
+                    and isinstance(node.func, ast.Attribute)
+                    and getattr(node.func.value, "id", None) == "TeamEvent"
+                ):
+                    given = node.args[0] if node.args else None
+                    if not isinstance(given, ast.Dict):
+                        continue
+                    found = next(
+                        (
+                            v
+                            for k, v in zip(given.keys, given.values, strict=True)
+                            if isinstance(k, ast.Constant) and k.value == "kind"
+                        ),
+                        None,
+                    )
+                    if found is None:
+                        continue
+                else:
+                    continue
+                if module is None:
+                    module = importlib.import_module(
+                        "aisquare." + rel.removesuffix(".py").replace("/", ".")
+                    )
+                got = {"note"} if found is None else resolve(found, module, local)
+                if got is None:
+                    passed.add(f"{rel}::{name}")
+                for kind in got or ():
+                    kinds.setdefault(kind, set()).add(rel)
     return kinds, passed
+
+
+def _callers_of(name: str) -> set[str]:
+    """Every function of rlx's code that calls ``name`` (``<file>::<function>``)."""
+    import ast
+
+    src = Path(board_words.__file__).resolve().parents[1]
+    found: set[str] = set()
+    for path in sorted(src.rglob("*.py")):
+        rel = path.relative_to(src).as_posix()
+        for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef) and any(
+                isinstance(node, ast.Call) and getattr(node.func, "attr", None) == name
+                for node in ast.walk(function)
+            ):
+                found.add(f"{rel}::{function.name}")
+    return found
+
+
+def _writing_sql() -> set[str]:
+    """Every function of rlx's code whose SQL inserts a board event."""
+    import ast
+
+    src = Path(board_words.__file__).resolve().parents[1]
+    found: set[str] = set()
+    for path in sorted(src.rglob("*.py")):
+        rel = path.relative_to(src).as_posix()
+        for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
+                continue
+            body = function.body
+            documented = body[0].value if body and isinstance(body[0], ast.Expr) else None
+            if any(
+                isinstance(node, ast.Constant)
+                and node is not documented
+                and isinstance(node.value, str)
+                and "INSERT INTO team_event" in node.value
+                for node in ast.walk(function)
+            ):
+                found.add(f"{rel}::{function.name}")
+    return found
 
 
 PASSED_ON = {
@@ -770,6 +851,8 @@ PASSED_ON = {
     "services/mcp_server.py::add_note": "the agents' MCP note tool, NOTE_KINDS",
     "services/remote_server.py::add_note": "the phone's note, NOTE_KINDS",
     "services/team.py::_emit": "add_note's and _finish_task's own kind, read at their callers",
+    "services/team.py::TeamEvent": "_emit's own kind, read at its callers",
+    "services/briefs.py::TeamEvent": "a _Write's kind, read at each _Write(…)",
 }
 """The places that write a kind given to them, and what can be given (``team.NOTE_KINDS``)."""
 
@@ -782,6 +865,18 @@ def test_every_kind_rlx_writes_is_said_one_way_or_named_an_author_s() -> None:
     until it is said one way."""
     kinds, passed = _emitted_kinds()
     assert passed == set(PASSED_ON), sorted(passed)
+    # Nothing writes a board event but what is read above (reviewer #5763): the store's own
+    # writers are called by the functions read, and its SQL is in them alone.
+    assert _callers_of("add_team_event") == {"services/team.py::_emit"}
+    assert _callers_of("_insert_event") == {"core/store.py::add_brief", "core/store.py::save_brief"}
+    assert _writing_sql() == {
+        "core/store.py::add_signal_events",
+        "core/store.py::_insert_event",
+        "core/store.py::add_team_event",
+    }
+    assert {"signal", "brief_created", "brief_evidence", "task_reopened", "task_blocked"} <= set(
+        kinds
+    ), "the store's own writers' kinds, read"
     written = set(kinds) | team_service.NOTE_KINDS
     sets = (
         board_words.MACHINE_KINDS,
@@ -818,12 +913,11 @@ def test_the_reviewer_s_three_kinds_say_rlx_s_part_in_rlx_s_words(board_home: Pr
     blocked = remote_server.remote_board_text(*stored["auto_mode_blocked"])
     assert blocked.endswith(
         " · choose a permission other than auto for its role in Settings ▸ App settings ▸ Agent "
-        "settings ▸ Advanced ▸ Roles, then stop it and spawn it again (a Restart keeps its mode), "
-        "or run it untraced"
-    )
+        "settings ▸ Advanced ▸ Roles, then stop it and spawn it again (a Restart keeps its mode)"
+    ), "nothing in the app runs it untraced (reviewer #5763, nit 3)"
     plain = auto_mode._blocked_text("coder-1", 4, step=None)
     assert remote_server.remote_board_text("auto_mode_blocked", plain).endswith(
-        " · restart it in a permission mode other than auto (acceptEdits), or untraced"
+        " · restart it in a permission mode other than auto (acceptEdits)"
     )
     assert remote_server.remote_board_text(*stored["released_at_shutdown"]) == (
         "wire the doctor's row (the fleet was shut down)"
@@ -892,16 +986,17 @@ def test_the_net_knows_the_doctor_s_third_party_commands_word_for_word() -> None
             f"coder-1: not switched{RESET_SAID}",
         ),
         (f"run `rlx doctor`{RESET_SAID}", RESET_SAID.removeprefix("; ")),
-        ("run `rlx doctor` first", ""),
+        ("run `rlx doctor` first", "…"),
+        ("coder-1: `rlx doctor`", "coder-1"),
     ],
-    ids=["in-brackets", "after-a-comma", "the-whole-first-clause", "no-reset"],
+    ids=["in-brackets", "after-a-comma", "the-whole-first-clause", "no-reset", "a-label"],
 )
 def test_a_command_in_the_first_clause_leaves_a_whole_sentence(stored: str, shown: str) -> None:
-    """Reviewer #5721, nit 3: never '(see;' or a line that opens with '; '."""
+    """Reviewer #5721, nit 3: never '(see;' or a line that opens with '; '; and reviewer #5763,
+    nit 4: never an empty line, its label when it has one."""
     said = board_words.said_in_rlx("handover_failed", stored)
-    assert said == shown
-    if said:
-        _says_it_in_rlx(said, stored)
+    assert said == shown and said
+    _says_it_in_rlx(said, stored)
 
 
 @pytest.mark.parametrize(
@@ -941,3 +1036,81 @@ def test_a_shell_s_board_works_out_none_of_it(monkeypatch: pytest.MonkeyPatch) -
     assert watch.shown_text(event) == "x" and asked == []
     _in_asq("handover_failed", "x")
     assert asked == ["handover_failed"]
+
+
+# --- round 5 (reviewer #5763, manager #5764) -----------------------------------------------------
+
+
+def _brief(number: int = 3) -> WorkBrief:
+    return WorkBrief.model_validate(
+        {
+            "id": "brf_1",
+            "project_id": "p",
+            "number": number,
+            "title": "the brief",
+            "requirements": [{"id": "R1", "text": "it says why"}],
+            "created_at": NOW,
+            "updated_at": NOW,
+        }
+    )
+
+
+def test_a_brief_correction_s_reopen_says_rlx_s_part_in_rlx_s_words_and_the_title_whole() -> None:
+    """Reviewer #5763, finding 1: a brief's correction reopens each linked task in review or
+    done as task_reopened '<title> — B3 r2: corrected R1; read `asq brief show B3`' (briefs.py,
+    _reopen_text), shown whole. rlx's part is cut, as the app has no page that reads a brief;
+    the title, an author's, stays whole, a command in it too. At a shell, whole."""
+    from aisquare.services import briefs
+
+    task = TeamTask.model_validate(
+        {
+            "id": "tsk_1",
+            "project_id": "p",
+            "key": "make-rlx-doctor-say-why",
+            "title": "make `rlx doctor` say why",
+            "created_at": NOW,
+            "updated_at": NOW,
+        }
+    )
+    brief = _brief()
+    stored = briefs._reopen_text(task, brief, f"corrected R1; read `asq brief show {brief.label}`")
+    assert stored.endswith("corrected R1; read `asq brief show B3`"), "the premise: briefs.py's"
+    for kind in ("task_reopened", "task_blocked"):
+        phone = remote_server.remote_board_text(kind, stored)
+        assert phone == _in_asq(kind, stored) == "make `rlx doctor` say why — B3 r2: corrected R1"
+        event = TeamEvent(id="e", project_id="p", kind=kind, text=stored, created_at=NOW)
+        assert watch.shown_text(event) == stored
+    failed = briefs._reopen_text(task, brief, "R1 r1 failed: `pytest -k x` still fails")
+    assert board_words.said_in_rlx("task_reopened", failed) == failed, "the author's reason, whole"
+
+
+def test_a_reason_s_rules_touch_rlx_s_part_alone() -> None:
+    """Reviewer #5763, nit 2: rlx's words for a released task touched its title ('the hand-over
+    worker' became 'the handover worker'). Only rlx's part, at the line's end, is said."""
+    titled = "fix the hand-over worker's `--force` (fleet shutdown)"
+    assert board_words.said_in_rlx("task_released", titled) == (
+        "fix the hand-over worker's `--force` (the fleet was shut down)"
+    )
+    reason = "fix the hand-over worker — tester: still says (fleet shutdown) in it"
+    assert board_words.said_in_rlx("task_reopened", reason) == reason
+
+
+def test_the_cli_s_remote_off_is_byte_for_byte_and_the_app_s_says_settings(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reviewer #5763, nit 5: round 4's '▸' changed the CLI's own `rlx remote` refusal."""
+    shell = experimental.remote_off()
+    program.enter_app()
+    try:
+        app = experimental.remote_off()
+    finally:
+        program.leave_app()
+    assert shell == (
+        "Remote is experimental and off; turn it on in Settings > App settings > Experimental, "
+        f"or with {program.word()} config set experimental.remote true, or "
+        f"{experimental.REMOTE_ENV}=1"
+    )
+    assert (
+        app
+        == "Remote is experimental and off; turn it on in Settings ▸ App settings ▸ Experimental"
+    )
