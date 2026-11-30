@@ -83,11 +83,14 @@ SWEPT = (
     "services/fleet.py",
     "services/claude_accounts.py",
     "services/agent_launch.py",
+    "services/persona_import.py",
+    "services/first_run.py",
 )
 """The services whose sentences the app shows most (the contract of #79): the Doctor's rows,
 the fleet's refusals, notes and events (the Spawn dialog, Restart, Switch, Stop, the board),
 the accounts' notes and refusals, and the agent's launch (its refusals and its model notes,
-which a spawn hands the Spawn dialog: the manager's decision on #79)."""
+which a spawn hands the Spawn dialog: the manager's decision on #79). Then the persona Import
+dialog's refusals and Welcome's agent step (#83: tester #5278 and reviewer #5292 on #26)."""
 
 FLAG = re.compile(r"(?<![\w-])--[a-z][\w-]*")
 """A long option, as a person types it at a shell: ``--bin``, ``--board-context``."""
@@ -192,6 +195,10 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("services/fleet.py::_handoff_prompt", "--oneline"): "agent: a hand-over's first prompt",
     ("services/fleet.py::_codename_changed", "--project"): (
         "agent: the board note of a rename, for the agents whose commands take --project"
+    ),
+    ("services/first_run.py::connect_fix", "--config-dir"): (
+        "data: an argument of the command Welcome's Connect runs (FixCommand.argv), never "
+        "shown; its shown source is the command before it"
     ),
 }
 """``(path::qualname, what)`` → why a sentence there says it where the app may show it. Kinds:

@@ -446,7 +446,8 @@ def test_an_override_that_is_missing_is_named_not_claude() -> None:
         return card(page, "claude-status")
 
     text = hosted(Machine(claude=[stand_in]), go)
-    assert "/opt/demo/agent" in text and "env:global" in text
+    assert "/opt/demo/agent" in text and "set in the environment rlx runs in" in text
+    assert "set by:" not in text and "env:global" not in text  # the app's words (#83)
     assert accounts_core.INSTALL_COMMAND not in text
 
 
