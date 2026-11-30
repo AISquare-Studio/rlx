@@ -1225,7 +1225,12 @@ impl Daemon {
             }
             methods::SPACE_ERASE => {
                 let params = params_of::<SpaceParams>(method, params)?;
-                printed(&off_worker(|| self.runner.erase(&params.name))?)
+                // The Claude Code installed now: what a run that recorded no version is
+                // taken as on, to choose its session files' layout (task #50).
+                let probed = self.claude.answer(&self.env).await.version;
+                printed(&off_worker(|| {
+                    self.runner.erase(&params.name, probed.as_deref())
+                })?)
             }
             _ => {
                 let params = params_of::<SpaceParams>(method, params)?;

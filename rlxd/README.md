@@ -618,8 +618,7 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   not onboarded. Names are 1 to 64 lower-case letters, digits, `-`, `_` and `.`, with no
   separator, no `..` and no leading dot. `space.erase {name}` deletes the folder, the
   Claude Code session files of its runs, and rlxd's records of them. A run's session
-  file (2.5's alone: hub #2519 on other kinds is open) is
-  `projects/<encoded space dir>/<run_id>.jsonl`, the space dir encoded as Claude Code
+  file is `projects/<encoded space dir>/<run_id>.jsonl`, the space dir encoded as Claude Code
   does, under the one home that run recorded in `run.json` (contract #4276): the
   `CLAUDE_CONFIG_DIR` its latest attempt ran on, a pinned or routed run's account's (the
   plain account's `~/.claude`), or, with none recorded, rlxd's own (its
@@ -627,10 +626,34 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   Code took it. No other home and no other project folder is touched, and a home that
   is gone has nothing of the run's to remove. What is joined below the home is one plain
   name each, never `..`.
+  **Privacy grade** (hub #2519, ruled in #4436; task #50). Under that same home it also
+  removes what Claude Code keeps for that one session, keyed on its session id, the
+  run's `run_id`: `projects/<encoded space dir>/<run_id>/` (subagent transcripts, tool
+  results), `file-history/<run_id>/`, `tasks/<run_id>/`, `session-env/<run_id>/` and
+  `debug/<run_id>.txt`. Never a whole folder, never another session's entries; a link at
+  or inside one goes as a link, its target left, and is named in `links`. It does so
+  only for a run whose every attempt ran on a Claude Code version rlxd has read the code
+  of (`crates/rlxd/src/runner/erase_layouts.rs`: every release from 2.1.318 to 2.1.332,
+  each with its package's SHA-256, found by `tests/probes/erase_evidence.py`). Each
+  attempt's version is kept in `run.json` (`claude_versions`), from its `system/init`; a
+  record without one is taken as on the version installed now. Any other run keeps those
+  files: only its transcript goes, and the reply names it in `extra.skipped_unverified
+  [{run_id, claude_versions}]`. `todos/` is not erased: no version read writes it. A team's
+  task list, or one `CLAUDE_CODE_TASK_LIST_ID` named, is not the session's and stays.
+  **Some data may remain in Claude Code's own storage.** These rows are the file layout
+  only: Claude Code's storage-v5 backend, when a host hands it one, keeps the same data
+  through keys whose place on disk was not found in its code (task #58 maps them). So
+  whenever the space had a run, the reply's `extra.storage_backend_unverified` names those
+  keys (`transcript`, `fileHistory`, `task`, `log`, `userConfigDir`) and `extra.complete`
+  is `false`: `space.erase` never claims a full erase while anything may remain (the hub's
+  ruling (b), #4875). A client says what was removed, and that some data may remain in
+  Claude Code's storage, never a bare "Erased"; `complete: true` (a space no run ran in)
+  is the only full erase.
   It refuses `runs_live` while a run in the space is queued, running, being started or
   being resumed, and `link_refused` (`detail.paths`) when a link, a junction or a mount
   point is below a root on the way: `spaces/`, the space itself, a run's home's
-  `projects/`, or the space's folder there; nothing is removed then. `<home>` and each
+  `projects/`, the space's folder there, or the home's `file-history/`, `tasks/`,
+  `session-env/` or `debug/` where a run's files are to go; nothing is removed then. `<home>` and each
   run's home are roots, taken as they resolve once (a `~/.claude` kept in dotfiles is
   fine), and a home is only gone into for a run of the space. A run's session file that
   is a link goes as a link, its target left. Every folder on the way is

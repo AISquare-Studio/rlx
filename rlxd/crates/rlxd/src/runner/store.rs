@@ -95,6 +95,12 @@ pub struct Record {
     /// decides its gated calls by while no app is connected, every attempt alike.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_absent: Option<super::AbsentPolicy>,
+    /// The Claude Code versions its attempts ran on, as each attempt's `system/init` named
+    /// them, each once, in the order they came: which of Claude Code's session files
+    /// `space.erase` may take (task #50, `erase_layouts`). Empty in a record from before,
+    /// or when no init came.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claude_versions: Vec<String>,
 }
 
 /// A run's process, as the sweep finds it again.
