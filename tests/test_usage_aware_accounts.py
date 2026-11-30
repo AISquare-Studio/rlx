@@ -321,6 +321,52 @@ def test_a_reset_with_no_zone_named_is_resolved_in_the_local_rules_across_a_dst_
     assert named is not None and named.resets_at == monday_midnight_est
 
 
+#: Monday 2026-11-30, 00:30 UTC: the reset ``resets 12:30am (UTC)`` names, read that night.
+_RESET = datetime(2026, 11, 30, 0, 30, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("text", "read_at", "resets_utc"),
+    [
+        # #60's rule: a clock-time reset that passed within five minutes is that one.
+        ("resets 12:30am (UTC)", _RESET + timedelta(seconds=1), _RESET),
+        ("resets 12:30am (UTC)", _RESET + timedelta(minutes=4, seconds=59), _RESET),
+        ("resets 12:30am (UTC)", _RESET + timedelta(minutes=5, seconds=1), _RESET + timedelta(1)),
+        ("resets 12:30am (UTC)", _RESET - timedelta(seconds=1), _RESET),  # still ahead
+        # Across midnight: 23:58 three minutes ago is the day before's; six minutes, tonight's.
+        (
+            "resets 11:58pm (UTC)",
+            _RESET.replace(minute=1),
+            datetime(2026, 11, 29, 23, 58, tzinfo=UTC),
+        ),
+        (
+            "resets 11:58pm (UTC)",
+            _RESET.replace(minute=4),
+            datetime(2026, 11, 30, 23, 58, tzinfo=UTC),
+        ),
+        # A weekday's: this Monday's just passed, not next week's.
+        ("resets Mon 12:00am (UTC)", _RESET.replace(minute=3), _RESET.replace(minute=0)),
+        ("resets Mon 12:00am (UTC)", _RESET.replace(minute=6), datetime(2026, 12, 7, tzinfo=UTC)),
+        # In the zone the notice names: 00:32 in Toronto is 05:32 UTC.
+        (
+            "resets 12:30am (America/Toronto)",
+            _RESET + timedelta(hours=5, minutes=2),
+            _RESET + timedelta(hours=5),
+        ),
+    ],
+)
+def test_a_clock_time_reset_that_just_passed_is_that_one_not_the_next(
+    text: str, read_at: datetime, resets_utc: datetime
+) -> None:
+    """#60: ``resets 12:30am`` read seconds after 00:30 resolved to 00:30 TOMORROW, so the agent
+    was parked ``limited`` for a day its account no longer had. Within
+    ``RESET_PASSED_GRACE`` (five minutes) the reset is the one that just passed: the limit
+    has lifted. Past the grace, the next one, as before."""
+    assert timedelta(minutes=5) == core.RESET_PASSED_GRACE
+    notice = core.parse_limit_notice(f"You've hit your session limit · {text}", now=read_at)
+    assert notice is not None and notice.resets_at == resets_utc
+
+
 def test_a_429_that_is_not_a_usage_limit_and_an_unreadable_time_degrade_gracefully() -> None:
     assert core.parse_limit_notice(API_KEY_429, now=SUNDAY) is None  # not a plan limit
     assert core.parse_limit_notice(None, now=SUNDAY) is None

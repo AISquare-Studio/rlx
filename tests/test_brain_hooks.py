@@ -712,6 +712,7 @@ def _set_clock(clock: Path, moment: datetime) -> None:
     ("read_minute", "resets_after"),
     [
         (38, timedelta(days=1, minutes=30)),  # eight minutes past 00:30: tomorrow's
+        (33, timedelta(minutes=30)),  # three: tonight's, within RESET_PASSED_GRACE
     ],
 )
 def test_a_limit_read_after_its_reset_resolves_alike_in_a_fresh_hook_and_an_older_brain(
