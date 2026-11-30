@@ -555,7 +555,12 @@ def test_a_child_started_in_a_checkout_inside_a_guarded_dir_is_let_through(
     if kept:
         assert entries == []
     else:
-        assert [guard._norm(entry["path"]) for entry in listed] == [guard._norm(str(checkout))]
+        # The guard's directory is copied inside the guarded home here, so the network guard's
+        # bootstrap, which sitecustomize runs after this guard is in (#80), is refused there
+        # too: its reads alone, by their exact path, beside the one listing this pin is about.
+        paths = [guard._norm(entry["path"]) for entry in listed]
+        boot = guard._norm(str(copy / "network_guard_boot.py"))
+        assert [path for path in paths if path != boot] == [guard._norm(str(checkout))], paths
 
 
 def test_the_native_suites_are_the_files_their_runners_run() -> None:
