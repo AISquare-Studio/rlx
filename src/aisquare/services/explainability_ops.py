@@ -1611,7 +1611,8 @@ def _check_switch(
             "tracing is off"
             + prog.detail_advice(" (turn it on with: aisquare explainability enable)"),
         )
-    suffix = "" if live else " (add --live for the gateway round-trip)"
+    # The flag is the shell's: the phone's lane verdict and the app say none (R13, #84).
+    suffix = "" if live else prog.detail_advice(" (add --live for the gateway round-trip)")
     return _ok(
         "explainability",
         f"tracing on, target '{target.name}' via {target.gateway_source}{suffix}",
@@ -1663,7 +1664,7 @@ def _check_sdk(*, on: bool, live: bool, deployable: bool) -> DoctorCheck:
             "rlx cannot ship its own insights as spans"
         )
         if not on:
-            return _ok(name, f"{detail} ({_install_remedy('install')})")
+            return _ok(name, detail + prog.detail_advice(f" ({_install_remedy('install')})"))
         return _warn(name, detail, _install_remedy("Install it"))
     if deployable and not presence.importable:
         # `present` is an OR — importable or a console script on PATH — but the
@@ -1685,14 +1686,17 @@ def _check_sdk(*, on: bool, live: bool, deployable: bool) -> DoctorCheck:
             f"reachable only as a console script ({presence.script}) and cannot "
             "be imported here — the proxy "
             "lane still traces model traffic, but the client lane is OFF: "
-            "rlx cannot ship its own insights as spans, and 'init "
-            "--explainability' will decline to turn shipping on",
+            "rlx cannot ship its own insights as spans, and "
+            + prog.detail_advice(
+                "'init --explainability' will decline to turn shipping on",
+                "rlx will decline to turn shipping on",
+            ),
             _install_remedy("Install the SDK into the same environment as aisquare"),
         )
     where = "console script" if presence.script else "importable"
     detail = f"SDK {presence.version or 'present'} ({where})"
     if not live:
-        detail += " — its own checks run under --live"
+        detail += prog.detail_advice(" — its own checks run under --live")
     return _ok(name, detail)
 
 
@@ -1737,6 +1741,9 @@ def _check_config(target: ResolvedTarget, *, on: bool) -> DoctorCheck:
                 "point the target at another variable: aisquare explainability enable "
                 f"--target {target.name} --key-env <VAR>"
             )
+        # Where the variable is not set: this shell, as the CLI's doctor runs; where rlx runs,
+        # as the phone's lane verdict (a failing row) and the app say it (#84, reviewer #5417).
+        here = prog.detail_advice("in this shell", "where rlx runs")
         if target.api_key_env == KEY_ENV_VAR and key_path().is_file():
             # The key file is there and reads as no key. Its writer was told to export
             # the variable "the CLI never stores" (review of the #203 final-review
@@ -1745,7 +1752,7 @@ def _check_config(target: ResolvedTarget, *, on: bool) -> DoctorCheck:
             return degrade(
                 name,
                 f"target '{target.name}' -> {target.gateway_url} ({target.gateway_source}), "
-                f"but ${target.api_key_env} is not set in this shell and {key_path()} holds no "
+                f"but ${target.api_key_env} is not set {here} and {key_path()} holds no "
                 "key (blank, not UTF-8, or unreadable)",
                 f"Write the workspace key into {key_path()} again, as UTF-8 text this user can "
                 f"read (PowerShell 5.1's `>` writes UTF-16), export it as "
@@ -1754,7 +1761,7 @@ def _check_config(target: ResolvedTarget, *, on: bool) -> DoctorCheck:
         return degrade(
             name,
             f"target '{target.name}' -> {target.gateway_url} ({target.gateway_source}), "
-            f"but ${target.api_key_env} is not set in this shell",
+            f"but ${target.api_key_env} is not set {here}",
             f"Export the workspace key as ${target.api_key_env} (rlx reads it from "
             f"the environment and never stores it), or {other}",
         )

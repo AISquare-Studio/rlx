@@ -85,6 +85,7 @@ SWEPT = (
     "services/agent_launch.py",
     "services/persona_import.py",
     "services/first_run.py",
+    "services/explainability_ops.py",
 )
 """The services whose sentences the app shows most (the contract of #79): the Doctor's rows,
 the fleet's refusals, notes and events (the Spawn dialog, Restart, Switch, Stop, the board),
@@ -109,7 +110,7 @@ ADVICE = frozenset({"shell_advice", "detail_advice"})
 ADDS = frozenset({"append", "extend", "insert"})
 """A list's own methods that add to it: what they add is what it says."""
 
-FIXES = {"_warn": 2, "_fail": 2, "DoctorCheck": None}
+FIXES = {"_warn": 2, "_fail": 2, "DoctorCheck": None, "degrade": 2}
 """The doctor's row builders, and where each takes its ``fix`` besides ``fix=``. asq's Doctor
 shows a row's ``ui_fix`` in its place; else ``ui_way`` turns a fix that names a command into a
 button or the manager; and a fix that names none it shows AS IT IS (reviewer #5120): app text."""
@@ -200,11 +201,59 @@ ALLOWED: dict[tuple[str, str], str] = {
         "data: an argument of the command Welcome's Connect runs (FixCommand.argv), never "
         "shown; its shown source is the command before it"
     ),
+    # services/explainability_ops.py (#84): every sentence below is the shell's or data. The
+    # phone's lane verdict shows only failing rows' details (remote_server._lane_verdict),
+    # whose flags go through detail_advice; the routing row and a proxy's remediation name a
+    # command, so asq shows ui_way, or nothing, in their place.
+    ("services/explainability_ops.py::deployment_fix", "--target"): (
+        "data: returns the command the config row's fix and a proxy's remediation give; asq "
+        "shows a remediation only when it names no command (views/explainability.py)"
+    ),
+    ("services/explainability_ops.py::probe_ingest", "--live"): (
+        "data: the probe span's source attribute, sent to the gateway, never shown"
+    ),
+    ("services/explainability_ops.py::<module>", "--proxy-url"): (
+        "data: _PROXY_FIX and _PROXY_DESTINATION_FIX, the CLI doctor's proxy row's fix and a "
+        "proxy's remediation, which asq's Explainability page shows only when it names no "
+        "command, and these name one"
+    ),
+    ("services/explainability_ops.py::apply_fixes", "--reinit"): (
+        "cli: `explainability doctor --fix`'s own steps, printed at a shell"
+    ),
+    ("services/explainability_ops.py::apply_fixes", "--yes"): (
+        "cli: `explainability doctor --fix`'s own steps, printed at a shell"
+    ),
+    ("services/explainability_ops.py::apply_fixes", "--target"): (
+        "cli: `explainability doctor --fix`'s own steps, printed at a shell"
+    ),
+    ("services/explainability_ops.py::apply_fixes", "--fix"): (
+        "cli: `explainability doctor --fix`'s own steps, printed at a shell"
+    ),
+    ("services/explainability_ops.py::install_sdk", "pip install"): (
+        "cli: the SDK's install, run and said at a shell"
+    ),
+    ("services/explainability_ops.py::routing_sources", "bind"): (
+        "data: a binding source's fix, said by `explainability reset` at a shell; the "
+        "Anthropic-routing row gives the reset command instead (tests/"
+        "test_explainability_ops_words.py)"
+    ),
+    ("services/explainability_ops.py::routing_sources", "--unset"): (
+        "data: a binding source's fix, said by `explainability reset` at a shell; the "
+        "Anthropic-routing row gives the reset command instead (tests/"
+        "test_explainability_ops_words.py)"
+    ),
+    ("services/explainability_ops.py::routing_sources", "binding"): (
+        "data: a binding source's fix, said by `explainability reset` at a shell; the "
+        "Anthropic-routing row gives the reset command instead (tests/"
+        "test_explainability_ops_words.py)"
+    ),
 }
 """``(path::qualname, what)`` → why a sentence there says it where the app may show it. Kinds:
 ``agent`` (text an agent reads, and acts on), ``data`` (a value, never said as it is),
 ``flag-only`` (said only when the CLI's flag of that name was given, a keyword the app never
-passes: :func:`test_a_flag_only_sentence_is_one_the_app_never_reaches`)."""
+passes: :func:`test_a_flag_only_sentence_is_one_the_app_never_reaches`), ``cli`` (said only
+where the CLI runs it, every call in the CLI's own modules:
+:func:`test_what_only_the_cli_says_is_out_of_the_app_s_reach`)."""
 
 
 # --- the sweep --------------------------------------------------------------------------------
@@ -590,8 +639,121 @@ def test_every_allowance_is_still_needed() -> None:
 
 
 def test_every_allowance_names_its_kind() -> None:
-    kinds = ("agent:", "data:", "flag-only:")
+    kinds = ("agent:", "data:", "flag-only:", "cli:")
     assert [key for key, why in ALLOWED.items() if not why.startswith(kinds)] == []
+
+
+def _mentions(tree: ast.AST, names: set[str], unread: set[int]) -> Iterator[str]:
+    """The function around each mention of ``names`` in ``tree``: a name or an attribute, an
+    import's alias, or the name as a string (not a docstring)."""
+
+    def visit(node: ast.AST, around: str) -> Iterator[str]:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            around = node.name
+        if (
+            (isinstance(node, ast.Name) and node.id in names)
+            or (isinstance(node, ast.Attribute) and node.attr in names)
+            or (isinstance(node, ast.alias) and node.name.rsplit(".", 1)[-1] in names)
+            or (isinstance(node, ast.Constant) and node.value in names and id(node) not in unread)
+        ):
+            yield around
+        for child in ast.iter_child_nodes(node):
+            yield from visit(child, around)
+
+    yield from visit(tree, "<module>")
+
+
+def _imports() -> dict[str, set[str]]:
+    """What each module of the package imports of it, as paths under ``src/aisquare``: an
+    ``import``, a ``from … import`` (absolute or relative; a submodule by its name too), a
+    module's dotted name as a string (``importlib``), each with the packages whose
+    ``__init__`` its import runs on the way. Anywhere in the module, a function's body too."""
+    named: dict[str, str] = {}
+    for path in sorted(SRC.rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        parts = ["aisquare", *rel.removesuffix(".py").split("/")]
+        named[".".join(parts[:-1] if parts[-1] == "__init__" else parts)] = rel
+
+    def runs(dotted: str) -> set[str]:
+        parts = dotted.split(".")
+        return {named[d] for i in range(1, len(parts) + 1) if (d := ".".join(parts[:i])) in named}
+
+    graph: dict[str, set[str]] = {}
+    for dotted, rel in named.items():
+        package = dotted.split(".") if rel.endswith("__init__.py") else dotted.split(".")[:-1]
+        found: set[str] = set()
+        for node in ast.walk(ast.parse((SRC / rel).read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                found |= {m for alias in node.names for m in runs(alias.name)}
+            elif isinstance(node, ast.ImportFrom):
+                base = package[: len(package) - node.level + 1] if node.level else []
+                module = ".".join([*base, *([node.module] if node.module else [])])
+                found |= runs(module)
+                found |= {m for alias in node.names for m in runs(f"{module}.{alias.name}")}
+            elif isinstance(node, ast.Constant) and node.value in named:
+                found |= runs(node.value)
+        graph[rel] = found - {rel}
+    return graph
+
+
+def _reached(graph: dict[str, set[str]], starts: list[str]) -> dict[str, str]:
+    """Each module ``starts`` import, directly or through others, to the one that imports it."""
+    reached: dict[str, str] = {}
+    todo = list(starts)
+    while todo:
+        here = todo.pop()
+        for there in graph[here] - reached.keys() - set(starts):
+            reached[there] = here
+            todo.append(there)
+    return reached
+
+
+def test_what_only_the_cli_says_is_out_of_the_app_s_reach() -> None:
+    """A ``cli`` allowance is proven by every mention of its function anywhere in the package:
+    an import of it (under any alias), a reference to it (called, or handed on uncalled), or
+    its name as a string (``getattr``). Each is in the CLI's own modules (``cli/``, never
+    ``cli/ui``), or inside another ``cli`` function of its own module (reviewer #5417: a proof
+    by ``ops.``-qualified calls let a from-import elsewhere through). The by-name call graph
+    the shell advice guard reads cannot prove it: it joins asq's Doctor to the CLI's
+    ``explainability doctor`` through the one name ``doctor``.
+
+    And no module of the app's (``cli/ui``) or the services' (the phone's server among them)
+    imports a CLI module that mentions one, directly or through others (reviewer #5460): asq
+    imports some of ``cli/`` (``views/agent.py``, ``cli/fleet.py``)."""
+    cli = {
+        (where.split("::")[0], where.split("::")[1].split(".")[-1])
+        for (where, _), why in ALLOWED.items()
+        if why.startswith("cli:")
+    }
+    assert cli == {
+        ("services/explainability_ops.py", "apply_fixes"),
+        ("services/explainability_ops.py", "install_sdk"),
+    }
+    names = {name for _, name in cli}
+    homes = {home for home, _ in cli}
+    mentions: list[tuple[str, str]] = []
+    for path in sorted(SRC.rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        unread = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}  # docstrings
+        mentions += [(rel, around) for around in _mentions(tree, names, unread)]
+    cli_modules = {
+        rel for rel, _ in mentions if rel.startswith("cli/") and not rel.startswith("cli/ui/")
+    }
+    assert "cli/explainability.py" in cli_modules, "the premise: the CLI is what calls them"
+    outside = sorted(
+        f"{rel}::{around}"
+        for rel, around in mentions
+        if rel not in cli_modules and not (rel in homes and around in names)
+    )
+    assert outside == []
+    graph = _imports()
+    starts = sorted(rel for rel in graph if rel.startswith(("cli/ui/", "services/")))
+    reached = _reached(graph, starts)
+    assert "cli/fleet.py" in _reached(graph, ["cli/ui/views/agent.py"]), "the premise: it sees"
+    assert reached.keys() > {"core/program.py", "cli/fleet.py", "cli/watch.py", "cli/common.py"}
+    imported = sorted(f"{rel} (by {reached[rel]})" for rel in cli_modules & reached.keys())
+    assert imported == []
 
 
 def test_a_flag_only_sentence_is_one_the_app_never_reaches() -> None:
