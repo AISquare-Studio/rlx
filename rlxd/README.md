@@ -40,7 +40,7 @@ rlxd events [--as-app] [--topics a,b] [--since SEQ] [--follow] [--until TYPE[,TY
 rlxd here [--json] [--start] [--show-token] [--protocols VERSIONS]
                         # what is installed and running here: rlx.app's probe over SSH
 rlxd gate devices       # the devices paired as the app gate: route, created, last seen
-rlxd gate pair [--request-id ID [--deny | --force]]  # list or answer pairings: only while none is paired
+rlxd gate pair [--request-id ID [--deny | --force]]  # list or answer pairings: any while none is paired, then pin requests (with the code)
 rlxd gate requests      # the pairing requests this host may answer
 rlxd gate approve <id> [--force]  # confirm one; an unsigned app's at a terminal, with its code
 rlxd gate deny <id>     # deny one
@@ -176,11 +176,19 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
       paired device or with `rlxd gate approve <id>` at a terminal, typing the code the
       app shows (8 characters, single use, three tries, never logged). `gate.pair` then
       replies `status: "pending"`, and `gate.pair_wait` on the same connection collects
-      the credential; `rlxd call gate.pair` does both, saying the code on stderr. A
-      same-user process that makes the request itself can type its own code through a
-      pty: the paired-device confirm is the stronger path, and signing the real fix. A
-      device paired before pins pairs again once; a build with a signer set refuses
-      unsigned peers outright (`signature_required`), with no pin.
+      the credential; `rlxd call gate.pair` does both, saying the code on stderr. No
+      device confirms the pinned code itself: its own device, the asking process, or a
+      device pinned to the same code (every local unsigned app on one host is) gets
+      `self_confirm`, so on one host the host's code confirms a pin request, or a device
+      not pinned to that code. A same-user process that makes the request itself can
+      send rlxd its own code over the socket, with no terminal (the terminal check is
+      the `rlxd gate approve` verb's): the paired-device confirm is the stronger path,
+      and signing the real fix. The pin stops a replaced binary, not code injected into
+      the genuine one, which keeps its hash: `DYLD_INSERT_LIBRARIES` (the macOS app has
+      no hardened runtime), `LD_PRELOAD`, a DLL planted in `%LOCALAPPDATA%\rlx`, or a
+      same-user FUSE serving the AppImage. A device paired before pins pairs again once;
+      a build with a signer set refuses unsigned peers outright
+      (`signature_required`), with no pin.
     - **Linux kernels.** 6.5 and later pin the peer with `SO_PEERPIDFD`; 5.3 to 6.4 with
       `pidfd_open` at accept, a weaker pin, logged at start. **Below 5.3 local pairing is
       refused**: "local pairing needs Linux 5.3 or later; connect over SSH instead". The

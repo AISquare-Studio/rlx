@@ -10,12 +10,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **An unsigned rlx.app installed where you can write it is pinned to its program.** On the
   Mac's `/Applications`, the Windows per-user install and a Linux AppImage, rlxd records the
-  hash of the app's program when it pairs, and only that program holds the gate. It shows
-  as "unsigned (weaker)". After an update of the app it asks to pair again, and you confirm
-  it on another paired device, or in a terminal with `rlxd gate approve` and the code the
-  app shows: the app never confirms itself. An app paired by an earlier build of this
-  release has no pin, and pairs again once. A signed rlx.app, and one installed where only
-  root or an administrator writes, are never pinned.
+  hash of the app's program when it pairs, and only a program with that hash holds the
+  gate. It shows as "unsigned (weaker)". After an update of the app it asks to pair again,
+  and you confirm it in a terminal with `rlxd gate approve` and the code the app shows, or
+  on a paired device that isn't the same app: the app never confirms itself. It is the
+  weaker guarantee: a program of yours that asks to pair can send its own code to rlxd,
+  and code injected into the genuine app (a library loaded into it, a DLL planted beside
+  it) keeps its hash. An app paired by an earlier build of this release has no pin, and
+  pairs again once. A signed rlx.app, and one installed where only root or an
+  administrator writes, are never pinned.
 
 ## [0.10.1] - 2026-11-18
 
