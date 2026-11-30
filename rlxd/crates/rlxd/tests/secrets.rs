@@ -12,7 +12,7 @@ mod common;
 
 use std::path::PathBuf;
 
-use common::runs::{fixture_log, gated_start, home_with_scenario_file_in, link, seq};
+use common::runs::{fake_brain_rlx, fixture_log, gated_start, home_with_scenario_file_in, seq};
 use common::{TestHome, assert_valid, eventually, kill_hard};
 use serde_json::{Value, json};
 
@@ -46,7 +46,7 @@ impl Homes {
     fn with(scenario: &str, store: bool, more: &[(&str, &str)]) -> Self {
         let store_dir = TestHome::new();
         let root = TestHome::new();
-        let brain = link(root.root(), "fake-brain");
+        let brain = fake_brain_rlx(root.root());
         let root = root.with_rlx(brain);
         let file = store_dir.root().join("store.json").display().to_string();
         let mut envs = vec![("RLXD_TEST_CONNECTOR_MAP_MS", "off")];

@@ -17,7 +17,7 @@ use std::process::Child;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::runs::{fixture_log, home_with, link, run_id, seq};
+use common::runs::{fake_brain_rlx, fixture_log, home_with, link, run_id, seq};
 use common::{TestHome, assert_valid, finish};
 use serde_json::{Value, json};
 
@@ -303,7 +303,7 @@ fn a_calls_claude_code_gets_the_secrets_the_app_set() {
     let store = TestHome::new();
     let file = store.root().join("store.json").display().to_string();
     let root = TestHome::new();
-    let brain = link(root.root(), "fake-brain");
+    let brain = fake_brain_rlx(root.root());
     let home = common::runs::home_with_scenario_file_in(
         root.with_rlx(brain),
         "mcp-direct",
@@ -350,7 +350,7 @@ fn a_call_whose_secret_cannot_be_had_never_starts() {
     let store = TestHome::new();
     let file = store.root().join("store.json");
     let root = TestHome::new();
-    let brain = link(root.root(), "fake-brain");
+    let brain = fake_brain_rlx(root.root());
     let file_text = file.display().to_string();
     let home = common::runs::home_with_scenario_file_in(
         root.with_rlx(brain),

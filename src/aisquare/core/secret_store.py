@@ -393,7 +393,7 @@ def _bound(backend: _Backend, name: str) -> int:
     return -(-MAX_VALUE // _size(backend, name)) + 1
 
 
-def _clear(backend: _Backend, name: str) -> None:
+def _clear_pieces(backend: _Backend, name: str) -> None:
     """Deletes every piece ``name`` can have, across the whole bound, gaps or not."""
     for index in range(_bound(backend, name)):
         backend.delete(_piece(name, index))
@@ -418,7 +418,7 @@ def put(name: str, value: str) -> None:
         # Should the clearing fail too, what is left fails its first piece's digest on any
         # read: never a wrong value.
         with contextlib.suppress(SecretStoreError):
-            _clear(backend, name)
+            _clear_pieces(backend, name)
         raise
     for index in range(len(pieces), _bound(backend, name)):
         backend.delete(_piece(name, index))
@@ -462,7 +462,7 @@ def get(names: Iterable[str]) -> dict[str, str]:
 def delete(name: str) -> None:
     """Forgets ``name``, every piece it can have, gaps or not: one it did not hold is fine."""
     _check_name(name)
-    _clear(_backend(), name)
+    _clear_pieces(_backend(), name)
 
 
 def has(name: str) -> bool:
