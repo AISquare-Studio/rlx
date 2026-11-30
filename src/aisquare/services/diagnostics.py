@@ -967,14 +967,21 @@ def _check_database() -> DoctorCheck:
         lacks = f"context.db opens{counted} but lacks part of this build's schema: {shown}"
         database = paths.db_path()
         keep = install_route.command_line(["cp", str(database), f"{database}.bak"])
-        return _fail(
-            "database",
-            "; ".join([lacks, *costs]),
+        why = (
             "The open that just ran adds back the tables and columns this build knows "
             "another line can skip, and these are not among them: another build or a "
             "hand edit changed the store in a way this build does not know. The history "
-            f"in it is intact, so do not move it aside: keep a copy ({keep}) and report "
-            f"this line, with the output of `{prog.word()} --version`, at {_ISSUES_URL}",
+            "in it is intact, so do not move it aside: "
+        )
+        return _fail(
+            "database",
+            "; ".join([lacks, *costs]),
+            f"{why}keep a copy ({keep}) and report this line, with the output of "
+            f"`{prog.word()} --version`, at {_ISSUES_URL}",
+            # The app's Doctor shows a fix naming no command as it is: this one's copy and
+            # version are the shell's (#79, reviewer #5120).
+            ui_fix=f"{why}keep a copy of {database}, and report this row, with the version of "
+            f"rlx you run, at {_ISSUES_URL}",
         )
     marker = paths.truncation_marker_path()
     if marker.exists():
@@ -2083,8 +2090,9 @@ def _check_captured_projects() -> list[DoctorCheck]:
     return [
         _ok(
             "projects",
-            f"{len(captured)} captured {noun} hidden from the sidebar and `project list` (a "
-            "hooked session ran there; nothing added it on purpose)"
+            f"{len(captured)} captured {noun} hidden from the sidebar"
+            + prog.detail_advice(" and `project list`")
+            + " (a hooked session ran there; nothing added it on purpose)"
             + prog.detail_advice(
                 f" — see them: {prog.word()} project list --all; drop the stale ones: "
                 f"{prog.word()} project prune --captured-only"
@@ -4373,8 +4381,14 @@ def _check_self_invocation(cwd: Path | None = None) -> DoctorCheck:
         return _ok("self-invocation", "no ./aisquare package or aisquare.py shadows rlx here")
     return _warn(
         "self-invocation",
-        f"{shadow.relative_to(root)} in {root} shadows `python -m aisquare` run from here "
-        "(the cwd goes first on sys.path); rlx's own re-invocations pass -P and are fine",
+        f"{shadow.relative_to(root)} in {root} "
+        + prog.detail_advice(
+            "shadows `python -m aisquare` run from here (the cwd goes first on sys.path); "
+            "rlx's own re-invocations pass -P and are fine",
+            # The module run and its flag are the shell's (#79, reviewer #5120).
+            "shadows rlx's own package for a Python module run started in this folder; rlx's "
+            "own runs are not affected",
+        ),
         "By hand, use the `aisquare`/`asq` script or `python -P -m aisquare`; hooks written by "
         "an earlier rlx use the bare module form — re-run "
         f"`{prog.word()} agents connect <agent>`",

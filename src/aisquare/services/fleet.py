@@ -2021,8 +2021,9 @@ def relabel_refusal(agent: FleetAgent) -> str | None:
         )
     if _paused_row(agent):
         return (
-            f"{agent.label} is paused — only a running agent is renamed; `fleet resume` "
-            "brings it back under this label, and it can be renamed then"
+            f"{agent.label} is paused — only a running agent is renamed; "
+            + prog.shell_advice("`fleet resume` brings it back", app="Resume brings it back")
+            + " under this label, and it can be renamed then"
         )
     if agent.ended_at is not None:
         return f"{agent.label} has ended — only a running agent is renamed"
@@ -6891,8 +6892,11 @@ def spawn(
             _kill_unrecorded(srv, window.pane_id)
             raise FleetError(
                 f"its launch record could not say where its window is ({unplaced}) — its tmux "
-                "window was killed rather than left where no `fleet tell` or `fleet stop` "
-                "could reach it"
+                "window was killed rather than left where "
+                + prog.shell_advice(
+                    "no `fleet tell` or `fleet stop` could reach it",
+                    app="rlx could not reach it to tell or stop it",
+                )
             )
         if window.session_id is not None:
             # The project's sessions, beside its records: what its later spawns join and
@@ -7035,8 +7039,9 @@ def spawn(
         acked = delivery.await_ack(stored.id, ack_wait, sleep=_sleep, monotonic=_monotonic)
     if acked is False and typed == "yes" and way == "argv" and ack_wait > 0:
         typing.append(
-            "no turn has started on its first message yet — `fleet ls` says `attention` if it "
-            f"is still waiting in {config.prompt_ack_seconds:.0f} s"
+            "no turn has started on its first message yet — "
+            + prog.shell_advice("`fleet ls` says `attention`", app="its row says attention")
+            + f" if it is still waiting in {config.prompt_ack_seconds:.0f} s"
         )
     return SpawnReceipt(
         agent=stored,
@@ -16152,8 +16157,10 @@ def _unrecorded_refusal(why: str) -> str:
     """Why a spawn whose launch record could not be written starts nothing."""
     return (
         f"its launch record could not be written ({why}) — no agent is started without one: "
-        "it holds what a restart or a switch runs, and the pane `fleet tell` types into "
-        "and `fleet stop` kills"
+        "it holds what a restart or a switch runs, and the pane "
+        + prog.shell_advice(
+            "`fleet tell` types into and `fleet stop` kills", app="rlx tells and stops"
+        )
     )
 
 
@@ -19535,9 +19542,15 @@ def _rename_window(agent: FleetAgent, notes: list[str]) -> None:
     except TmuxError as exc:
         by = f"-L {pane.address.name}" if pane.address.path is None else f"-S {pane.address.path}"
         notes.append(
-            f"the label is {label}, but tmux could not rename its window ({exc}) — "
-            f"`tmux {by} rename-window -t {pane.pane_id} {label}` does "
-            "that. `fleet ls`, `tell`, `stop` and `reap` are unaffected — they address panes by id"
+            f"the label is {label}, but tmux could not rename its window ({exc})"
+            # The app's rename toast names no tmux line and no command (#79, reviewer #5120).
+            + prog.shell_advice(
+                f" — `tmux {by} rename-window -t {pane.pane_id} {label}` does "
+                "that. `fleet ls`, `tell`, `stop` and `reap` are unaffected — they address "
+                "panes by id",
+                app=" — rlx still reaches the agent by its pane, so telling it, stopping it and "
+                "the fleet's list are unaffected",
+            )
         )
 
 

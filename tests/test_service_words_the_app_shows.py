@@ -11,12 +11,16 @@ None read a bare flag, or *binding*, in a sentence a service composes for the ap
 row's detail, a FleetError the Spawn dialog or a fleet action shows, a spawn's notes, an
 account's refusal, a board event.
 
-The sweep here reads every sentence of :data:`SWEPT` that says one of #71's
-:data:`BIND_WORDS` or names a flag (:data:`FLAG`). Each is the shell's (the first argument of
-``shell_advice`` or ``detail_advice``, the ``else`` of an ``in_app()`` test, a doctor row's
-``fix``, which the app replaces with ``ui_way``, or a variable only those read), or
-:data:`ALLOWED`, with why; the app's own side (their ``app=``, an ``in_app()`` test's body)
-says neither, ever.
+The sweep here reads every sentence of :data:`SWEPT` as the app would show it (a name, a
+list built up, a join, the app's side of an advice or an ``in_app()`` test, read into it) for
+one of #71's :data:`BIND_WORDS`, a flag (:data:`FLAG`) or any shell line (:data:`SHELL_LINE`).
+Each is the shell's (the first argument of ``shell_advice`` or ``detail_advice``, the shell's
+side of an ``in_app()`` test, a doctor fix the app never shows, or a variable or private
+function only those read), or explained (:func:`_explained`, :data:`ALLOWED`); the app's own
+side (an advice's ``app=``, a row's ``ui_fix``, an ``in_app()`` test's app side) says none of
+them, ever. A doctor fix is APP text unless its row has a ``ui_fix`` or the fix names a command
+(round 2, reviewer #5120: ``ui_way`` shows any other fix as it is). Where the sweep cannot
+read, :data:`KNOWN_LIMITS` says so.
 
 Each sentence fixed is tested both ways below: where the app shows it (``program.enter_app()``,
 or ``program.IN_APP_ENV`` for the ``doctor --json`` asq runs) and at a shell, where it is byte
@@ -39,7 +43,8 @@ from textual.pilot import Pilot
 from textual.widgets import Input
 
 from aisquare.cli.ui.spawn import SpawnDialog
-from aisquare.cli.ui.views.doctor import render_checks
+from aisquare.cli.ui.views import doctor as doctor_view
+from aisquare.cli.ui.views.doctor import render_checks, ui_way
 from aisquare.core import harness
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import get_adapter, register, unregister
@@ -58,11 +63,13 @@ from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     FakeTmux,
     _board_events,
     claude_on_path,
+    clock,
     plain_project,
     project,
     repo,
     tmux,
 )
+from tests.test_shell_advice import ALLOWED as SPELT_ALLOWED
 from tests.test_ui_spawn import BIND_WORDS, Host, drive, note, settle
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "aisquare"
@@ -82,14 +89,51 @@ which a spawn hands the Spawn dialog: the manager's decision on #79)."""
 FLAG = re.compile(r"(?<![\w-])--[a-z][\w-]*")
 """A long option, as a person types it at a shell: ``--bin``, ``--board-context``."""
 
+SHELL_LINE = doctor_view.COMMAND
+"""Any line a person would type at a shell: one of rlx's commands, ``<program> --flag``, a
+backticked command, a tmux line, ``python -m``, ``cp`` (``views.doctor.COMMAND``, widened in
+round 2 of #79, reviewer #5120)."""
+
+SAID = (BIND_WORDS, FLAG, SHELL_LINE)
+"""What no sentence the app shows says."""
+
 ADVICE = frozenset({"shell_advice", "detail_advice"})
-_ADDS = frozenset({"append", "extend", "insert"})
-"""A list's own methods that add to it: what they add is what it says."""
 """``core.program``'s two: the first argument is the shell's, the second (``app=``) the app's."""
 
+ADDS = frozenset({"append", "extend", "insert"})
+"""A list's own methods that add to it: what they add is what it says."""
+
 FIXES = {"_warn": 2, "_fail": 2, "DoctorCheck": None}
-"""The doctor's row builders, and where each takes its ``fix`` besides ``fix=``: the shell's,
-which asq's Doctor shows only as ``ui_way`` (its ``ui_fix``, a button, the manager)."""
+"""The doctor's row builders, and where each takes its ``fix`` besides ``fix=``. asq's Doctor
+shows a row's ``ui_fix`` in its place; else ``ui_way`` turns a fix that names a command into a
+button or the manager; and a fix that names none it shows AS IT IS (reviewer #5120): app text."""
+
+SPELLERS = {
+    "word": "rlx",
+    "fleet_command": "rlx fleet X",
+    "onboard_command": "rlx project onboard X",
+    "forget_command": "rlx project forget X",
+    "config_dir_command": "rlx agents X",
+    "trust_command": "rlx accounts trust X",
+    "claude_plugin_command": "claude plugin X",
+}
+"""The calls that spell a command, as the sweep reads what they return."""
+
+MOST_NAMES = 3
+"""How deep the sweep reads a name in a sentence back to what it is set to."""
+
+KNOWN_LIMITS = (
+    "a sentence built in another module, or by a function another module calls or that is "
+    "handed on by reference, reads as a placeholder there (its own sentences are swept where "
+    "they are written, when that is one of SWEPT)",
+    "a name set by unpacking, an attribute, a subscript or a loop reads as a placeholder",
+    "a name is read back MOST_NAMES deep, no further",
+    "the statements after `if in_app(): return …` read as the app's, not the shell's: a "
+    "sentence there is flagged, never missed",
+    "a short option (`-a`, `-P`) is caught only inside a shell line SHELL_LINE knows",
+)
+"""Where the sweep cannot read a sentence the app may show: named, as the manager asked on #79
+(round 2), rather than left for a reader to find."""
 
 ALLOWED: dict[tuple[str, str], str] = {
     ("services/claude_accounts.py::<module>", "--refresh"): (
@@ -115,6 +159,10 @@ ALLOWED: dict[tuple[str, str], str] = {
         "data: the row's key, 'role bindings', which the app names presets "
         "(views.doctor.shown_name)"
     ),
+    ("services/diagnostics.py::_account_default_checks", "bindings"): (
+        "data: the row's key, '<agent>-account-bindings', which the app names "
+        "'<agent>-account-presets' (views.doctor.shown_name)"
+    ),
     ("services/fleet.py::_fleet_branches", "--format"): "data: git's own argv",
     ("services/fleet.py::spawn", "binds"): (
         "data: a session identity's note, said ('no board join') only for an agent that "
@@ -139,13 +187,19 @@ ALLOWED: dict[tuple[str, str], str] = {
         "agent: the board note of a rename, for the agents whose commands take --project"
     ),
 }
-"""``(path::qualname, word)`` → why a sentence there says it where the app may show it. Kinds:
+"""``(path::qualname, what)`` → why a sentence there says it where the app may show it. Kinds:
 ``agent`` (text an agent reads, and acts on), ``data`` (a value, never said as it is),
 ``flag-only`` (said only when the CLI's flag of that name was given, a keyword the app never
 passes: :func:`test_a_flag_only_sentence_is_one_the_app_never_reaches`)."""
 
 
 # --- the sweep --------------------------------------------------------------------------------
+
+Side = str
+"""``app``: the app's own words; ``shown``: words the app may show; ``fix``: a doctor fix the
+app shows as it is; ``shell``: a shell's alone."""
+
+Scope = ast.FunctionDef | ast.AsyncFunctionDef | ast.Module
 
 
 def _callee(call: ast.Call) -> str | None:
@@ -165,22 +219,289 @@ def _argument(call: ast.Call, index: int | None, name: str) -> ast.expr | None:
     return next((kw.value for kw in call.keywords if kw.arg == name), None)
 
 
-def _asks_in_app(test: ast.expr, flags: set[str]) -> bool:
-    """``prog.in_app()``, or a name set from it (``app = prog.in_app()``)."""
-    if isinstance(test, ast.Name):
-        return test.id in flags
-    return any(isinstance(n, ast.Call) and _callee(n) == "in_app" for n in ast.walk(test))
+def _when(test: ast.expr, flags: set[str]) -> tuple[Side | None, Side | None]:
+    """``(the side a test's body is on, the side its else is on)``, each ``None`` when the test
+    does not say: ``in_app()`` (or a name set from it) is ``(app, shell)``; ``not`` swaps;
+    ``a and b`` says its body when either does, ``a or b`` its else."""
+    if (isinstance(test, ast.Call) and _callee(test) == "in_app") or (
+        isinstance(test, ast.Name) and test.id in flags
+    ):
+        return "app", "shell"
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        body, orelse = _when(test.operand, flags)
+        return orelse, body
+    if isinstance(test, ast.BoolOp):
+        sides = [_when(value, flags) for value in test.values]
+        if isinstance(test.op, ast.And):
+            return next((body for body, _ in sides if body), None), None
+        return None, next((orelse for _, orelse in sides if orelse), None)
+    return None, None
 
 
-def _spread(sides: tuple[set[int], set[int]], values: set[int], reads: list[int]) -> bool:
-    """``values`` (nodes' ids) join the side every one of ``reads`` is on, if they all are on
-    one; whether any joined."""
-    for side in sides:
-        if reads and all(read in side for read in reads):
-            new = values - side
-            side |= new
-            return bool(new)
-    return False
+class _Module:
+    """One module, read for what each of its sentences says and where the app may show it."""
+
+    def __init__(self, source: str, rel: str) -> None:
+        self.rel = rel
+        self.tree = ast.parse(source)
+        self.parent: dict[int, ast.AST] = {}
+        self.scope: dict[int, Scope] = {}
+        self.functions: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+        self._walk(self.tree, self.tree)
+        self.defined = {function.name: function for function in self.functions}
+        self.values = {id(scope): self._values(scope) for scope in [self.tree, *self.functions]}
+        self.flags = {
+            target.id
+            for node in ast.walk(self.tree)
+            if isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Call)
+            and _callee(node.value) == "in_app"
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        }
+        self.sides: dict[Side, set[int]] = {"shell": set(), "app": set(), "fix": set()}
+        self.unread: set[int] = set()
+        self._mark()
+        self._follow()
+
+    def _walk(self, node: ast.AST, scope: Scope) -> None:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            self.functions.append(node)
+            scope = node
+        self.scope[id(node)] = scope
+        for child in ast.iter_child_nodes(node):
+            self.parent[id(child)] = node
+            self._walk(child, scope)
+
+    def _values(self, scope: Scope) -> dict[str, list[ast.expr]]:
+        """What each name is set to in ``scope``: assigned, added to, or appended to; at a
+        module's top level, its own statements only."""
+        values: dict[str, list[ast.expr]] = defaultdict(list)
+        nodes = scope.body if isinstance(scope, ast.Module) else list(ast.walk(scope))
+        for node in nodes:
+            if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign) and node.value:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        values[target.id].append(node.value)
+            elif (
+                isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Call)
+                and _callee(node.value) in ADDS
+                and isinstance(node.value.func, ast.Attribute)
+                and isinstance(node.value.func.value, ast.Name)
+            ):
+                values[node.value.func.value.id] += node.value.args
+        return values
+
+    def _set_to(self, name: str, at: ast.AST) -> list[ast.expr]:
+        scope = self.scope.get(id(at), self.tree)
+        return self.values[id(scope)].get(name) or self.values[id(self.tree)].get(name, [])
+
+    def text(self, node: ast.AST, depth: int = 0, *, helpers: bool = False) -> str:
+        """What ``node`` says where the app shows it: an ``in_app()`` test's or an advice's app
+        side, a name's values (each, joined), a command's spelling, and (``helpers``) what a
+        function of this module returns; ``X`` for the unknown."""
+
+        def said(inner: ast.AST, deeper: int = depth) -> str:
+            return self.text(inner, deeper, helpers=helpers)
+
+        if isinstance(node, ast.Constant):
+            return node.value if isinstance(node.value, str) else "X"
+        if isinstance(node, ast.JoinedStr):
+            return "".join(said(value) for value in node.values)
+        if isinstance(node, ast.FormattedValue):
+            return said(node.value)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return said(node.left) + said(node.right)
+        if isinstance(node, ast.IfExp):
+            body, orelse = _when(node.test, self.flags)
+            if body == "app" or orelse == "shell":
+                return said(node.body)
+            if orelse == "app" or body == "shell":
+                return said(node.orelse)
+            return f"{said(node.body)} | {said(node.orelse)}"
+        if isinstance(node, ast.Call):
+            return self._call(node, depth, helpers)
+        if isinstance(node, ast.Name) and depth < MOST_NAMES:
+            set_to = self._set_to(node.id, node)
+            return " | ".join(said(value, depth + 1) for value in set_to) or "X"
+        if isinstance(node, ast.List | ast.Tuple | ast.Set):
+            return " ".join(said(element) for element in node.elts)
+        if isinstance(node, ast.GeneratorExp | ast.ListComp | ast.SetComp):
+            return said(node.elt)
+        return "X"
+
+    def _call(self, call: ast.Call, depth: int, helpers: bool) -> str:
+        def said(inner: ast.AST, deeper: int = depth) -> str:
+            return self.text(inner, deeper, helpers=helpers)
+
+        callee = _callee(call)
+        if callee in ADVICE:
+            shown = _argument(call, 1, "app")
+            return "" if shown is None else said(shown)
+        if callee in SPELLERS:
+            return SPELLERS[callee]
+        if callee in ("command_line", "words", "line") and call.args:
+            line = said(call.args[0])
+            return f"rlx {line}" if callee == "words" else line
+        if callee in ("fromkeys", "sorted", "list", "tuple", "set", "reversed") and call.args:
+            return said(call.args[0])  # the same items, in an order, once each
+        if (
+            callee == "join"
+            and isinstance(call.func, ast.Attribute)
+            and isinstance(call.func.value, ast.Constant)
+            and isinstance(call.func.value.value, str)
+            and call.args
+        ):
+            glue, joined = call.func.value.value, call.args[0]
+            if isinstance(joined, ast.List | ast.Tuple):
+                return glue.join(said(element) for element in joined.elts)
+            return said(joined)
+        if callee == "format" and isinstance(call.func, ast.Attribute):
+            return said(call.func.value)
+        own = self.defined.get(callee or "") if isinstance(call.func, ast.Name) else None
+        if helpers and own is not None and depth < MOST_NAMES:
+            returned = [n.value for n in ast.walk(own) if isinstance(n, ast.Return) and n.value]
+            return " | ".join(said(value, depth + 1) for value in returned) or "X"
+        return "X"
+
+    def _mark(self) -> None:
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+                self.unread.add(id(node.value))  # a docstring
+            elif isinstance(node, ast.Compare):
+                self.unread |= _ids(node)  # a value compared against: `source == "role binding"`
+            elif isinstance(node, ast.Subscript) and getattr(node.value, "id", None) == "Literal":
+                self.unread |= _ids(node.slice)  # a type's values
+            elif isinstance(node, ast.Call):
+                self._mark_call(node)
+            elif isinstance(node, ast.IfExp | ast.If):
+                body, orelse = _when(node.test, self.flags)
+                for side, parts in ((body, node.body), (orelse, node.orelse)):
+                    if side is not None:
+                        for part in parts if isinstance(parts, list) else [parts]:
+                            self.sides[side] |= _ids(part)
+
+    def _mark_call(self, call: ast.Call) -> None:
+        callee = _callee(call)
+        if callee == "compile":
+            self.unread |= _ids(call)
+        elif callee in ADVICE:
+            self.sides["shell"] |= _ids(_argument(call, 0, "text"))
+            self.sides["app"] |= _ids(_argument(call, 1, "app"))
+        elif callee in FIXES:
+            fix = _argument(call, FIXES[callee], "fix")
+            own = _argument(call, None, "ui_fix")
+            if own is not None:  # the app shows the row's own ui_fix in the fix's place
+                self.sides["app"] |= _ids(own)
+                self.sides["shell"] |= _ids(fix)
+            elif fix is not None:
+                # ui_way turns a fix that names a command into a button or the manager; one
+                # that names none, the app shows as it is.
+                named = SHELL_LINE.search(self.text(fix, helpers=True)) is not None
+                self.sides["shell" if named else "fix"] |= _ids(fix)
+
+    def _follow(self) -> None:
+        """A name read on one side alone is that side's, and so is what it is set to (its
+        reads in what it is set to aside: ``fix = "…" + fix``, and a read that only tests it:
+        ``if parts``, ``len(parts)``, ``parts.append``). A private function every use of which
+        is a call on one side returns that side's sentences. To a fixpoint."""
+        tested: set[int] = set()
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.If | ast.IfExp | ast.While):
+                tested |= _ids(node.test)
+            elif isinstance(node, ast.Compare) or (
+                isinstance(node, ast.Call) and _callee(node) == "len"
+            ):
+                tested |= _ids(node)
+            elif isinstance(node, ast.Call) and _callee(node) in ADDS:
+                assert isinstance(node.func, ast.Attribute)
+                tested.add(id(node.func.value))
+        flows: list[tuple[set[int], list[int]]] = []
+        for scope in [self.tree, *self.functions]:
+            reads: dict[str, list[int]] = defaultdict(list)
+            for node in ast.walk(scope):
+                if (
+                    isinstance(node, ast.Name)
+                    and isinstance(node.ctx, ast.Load)
+                    and id(node) not in tested
+                ):
+                    reads[node.id].append(id(node))
+            for name, set_to in self.values[id(scope)].items():
+                own = set().union(*(_ids(value) for value in set_to))
+                flows.append((own, [read for read in reads[name] if read not in own]))
+        uses: dict[str, list[ast.Name]] = defaultdict(list)
+        for node in ast.walk(self.tree):
+            if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+                uses[node.id].append(node)
+        for function in self.functions:
+            named = uses.get(function.name, [])
+            calls = [self.parent[id(use)] for use in named]
+            if (
+                not named
+                or not _private_here(function.name, self.rel)
+                or any(
+                    not isinstance(call, ast.Call) or call.func is not use
+                    for call, use in zip(calls, named, strict=True)
+                )
+            ):
+                continue  # public, used elsewhere, or handed on by reference: not followed
+            returned = [n.value for n in ast.walk(function) if isinstance(n, ast.Return)]
+            flows.append(
+                (set().union(*(_ids(value) for value in returned)), [id(c) for c in calls])
+            )
+        changed = True
+        while changed:
+            changed = False
+            for carried, read_at in flows:
+                for side in self.sides.values():
+                    if read_at and all(read in side for read in read_at):
+                        new = carried - side
+                        side |= new
+                        changed |= bool(new)
+                        break
+
+    def side(self, node: ast.AST) -> Side | None:
+        """The side ``node`` is on: the app's own, a fix shown as it is, shown, or ``None`` for
+        a shell's alone or what nobody reads."""
+        if id(node) in self.unread:
+            return None
+        for side in ("app", "shell", "fix"):
+            if id(node) in self.sides[side]:
+                return None if side == "shell" else side
+        return "shown"
+
+    def sentences(self) -> Iterator[tuple[ast.AST, str]]:
+        """Each sentence: a string, f-string or ``+`` of them that no larger one holds, with
+        the qualname around it."""
+        joined = (ast.JoinedStr, ast.FormattedValue)
+
+        def holds(node: ast.AST) -> bool:
+            return isinstance(node, joined) or (
+                isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
+            )
+
+        for node in ast.walk(self.tree):
+            if not (
+                (isinstance(node, ast.Constant) and isinstance(node.value, str))
+                or isinstance(node, ast.JoinedStr)
+                or (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add))
+            ):
+                continue
+            up = self.parent.get(id(node))
+            if up is not None and holds(up):
+                continue
+            yield node, self._qualname(node)
+
+    def _qualname(self, node: ast.AST) -> str:
+        names: list[str] = []
+        at: ast.AST | None = node
+        while at is not None:
+            if isinstance(at, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+                names.append(at.name)
+            at = self.parent.get(id(at))
+        return ".".join(reversed(names)) or "<module>"
 
 
 @functools.cache
@@ -195,169 +516,62 @@ def _named_in() -> dict[str, frozenset[str]]:
 
 
 def _private_here(name: str, rel: str) -> bool:
-    """Whether ``name`` is a private function no other module of the package names: its every
-    call is in ``rel``, which can be read for the side each is on."""
+    """Whether ``name`` is a private function no other module of the package names."""
     return name.startswith("_") and not any(
         name in names for where, names in _named_in().items() if where != rel
     )
 
 
-def _follow_names(tree: ast.Module, rel: str, sides: tuple[set[int], set[int]]) -> None:
-    """A variable read only on one side is that side's, and so is what it is set to: ``fix =
-    "…"`` then ``_warn(…, fix)``; ``flag = f" --agent {a}"`` then ``shell_advice(f"…{flag}")``
-    (its reads in what it is set to aside: ``fix = "…" + fix``). Per function, a module's
-    constants at its top level. And what a private function returns is the side its every
-    call is on (``_exited_ways``, called inside ``shell_advice``). To a fixpoint."""
-    functions = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
-    scopes: list[tuple[list[ast.stmt], ast.AST]] = [(tree.body, tree)]
-    scopes += [([f], f) for f in functions]
-    calls: dict[str, list[int]] = defaultdict(list)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            calls[node.func.id].append(id(node))
-    # A read that only tests a value shows none of its text: `if parts`, `len(parts) > 3`.
-    tested: set[int] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.If | ast.IfExp | ast.While):
-            tested |= _ids(node.test)
-        elif isinstance(node, ast.Compare) or (
-            isinstance(node, ast.Call) and _callee(node) == "len"
-        ):
-            tested |= _ids(node)
-    for node in ast.walk(tree):  # a list built up: `parts.append(f"…")`; its receiver
-        if isinstance(node, ast.Call) and _callee(node) in _ADDS:
-            assert isinstance(node.func, ast.Attribute)
-            tested.add(id(node.func.value))
-    flows: list[tuple[set[int], list[int]]] = []
-    for statements, readers in scopes:
-        values: dict[str, list[ast.expr]] = defaultdict(list)
-        for statement in statements:
-            for node in [statement] if readers is tree else ast.walk(statement):
-                if (
-                    isinstance(node, ast.Expr)
-                    and isinstance(node.value, ast.Call)
-                    and _callee(node.value) in _ADDS
-                    and isinstance(node.value.func, ast.Attribute)
-                    and isinstance(node.value.func.value, ast.Name)
-                ):
-                    values[node.value.func.value.id] += node.value.args
-                if isinstance(node, ast.Assign | ast.AugAssign | ast.AnnAssign):
-                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                    for target in targets:
-                        if isinstance(target, ast.Name) and node.value is not None:
-                            values[target.id].append(node.value)
-        reads: dict[str, list[int]] = defaultdict(list)
-        for node in ast.walk(readers):
-            if (
-                isinstance(node, ast.Name)
-                and isinstance(node.ctx, ast.Load)
-                and id(node) not in tested
-            ):
-                reads[node.id].append(id(node))
-        for name, set_to in values.items():
-            own = set().union(*(_ids(value) for value in set_to))
-            flows.append((own, [read for read in reads[name] if read not in own]))
-    for function in functions:
-        if function.name in calls and _private_here(function.name, rel):
-            returned = [n.value for n in ast.walk(function) if isinstance(n, ast.Return)]
-            flows.append((set().union(*(_ids(value) for value in returned)), calls[function.name]))
-    changed = True
-    while changed:
-        changed = False
-        for values_of, read_at in flows:
-            changed |= _spread(sides, values_of, read_at)
-
-
-def _sides(tree: ast.Module, rel: str) -> tuple[set[int], set[int], set[int]]:
-    """``(the shell's, the app's, what nobody reads)`` of ``tree``, as its nodes' ids."""
-    shell: set[int] = set()
-    app: set[int] = set()
-    unread: set[int] = set()
-    flags = {
-        target.id
-        for node in ast.walk(tree)
-        if isinstance(node, ast.Assign)
-        and isinstance(node.value, ast.Call)
-        and _callee(node.value) == "in_app"
-        for target in node.targets
-        if isinstance(target, ast.Name)
-    }
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
-            unread.add(id(node.value))  # a docstring
-        elif isinstance(node, ast.Compare):
-            unread |= _ids(node)  # a value compared against: `source == "role binding"`
-        elif isinstance(node, ast.Subscript) and getattr(node.value, "id", None) == "Literal":
-            unread |= _ids(node.slice)  # a type's values
-        elif isinstance(node, ast.Call):
-            callee = _callee(node)
-            if callee == "compile":
-                unread |= _ids(node)
-            elif callee in ADVICE:
-                shell |= _ids(_argument(node, 0, "text"))
-                app |= _ids(_argument(node, 1, "app"))
-            elif callee in FIXES:
-                shell |= _ids(_argument(node, FIXES[callee], "fix"))
-        elif isinstance(node, ast.IfExp | ast.If) and _asks_in_app(node.test, flags):
-            for part in node.body if isinstance(node.body, list) else [node.body]:
-                app |= _ids(part)
-            for part in node.orelse if isinstance(node.orelse, list) else [node.orelse]:
-                shell |= _ids(part)
-    _follow_names(tree, rel, (shell, app))
-    return shell, app, unread
-
-
-def _literals(tree: ast.Module) -> Iterator[tuple[ast.Constant, str, str]]:
-    """Every string literal of ``tree``, f-strings' parts too: the node, its text, and the
-    qualname around it."""
-
-    def visit(node: ast.AST, scope: list[str]) -> Iterator[tuple[ast.Constant, str, str]]:
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            scope = [*scope, node.name]
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            yield node, node.value, ".".join(scope) or "<module>"
-        for child in ast.iter_child_nodes(node):
-            yield from visit(child, scope)
-
-    yield from visit(tree, [])
-
-
-def _said_in(source: str, rel: str) -> Iterator[tuple[str, str, int, str]]:
-    """``(path::qualname, word, line, side)`` for each bind word or flag a sentence of
-    ``source`` says where the app may show it: ``app`` on the app's own side, else ``shown``.
-    A sentence has a space in it: never an id, a key or a flag passed as argv alone."""
-    tree = ast.parse(source)
-    shell, app, unread = _sides(tree, rel)
-    for node, text, scope in _literals(tree):
-        if id(node) in unread or not re.search(r"\s", text):
+def _said_in(source: str, rel: str) -> Iterator[tuple[str, str, int, Side]]:
+    """``(path::qualname, what, line, side)`` for each bind word, flag or shell line a sentence
+    of ``source`` says where the app may show it. A sentence with no space is an id, a key or
+    an argument alone, never said."""
+    module = _Module(source, rel)
+    for node, qualname in module.sentences():
+        side = module.side(node)
+        if side is None:
             continue
-        if id(node) in app:
-            side = "app"
-        elif id(node) in shell:
+        said = module.text(node)
+        if not re.search(r"\s", said):
             continue
-        else:
-            side = "shown"
-        for match in (*BIND_WORDS.finditer(text), *FLAG.finditer(text)):
-            yield f"{rel}::{scope}", match.group(0).lower(), node.lineno, side
+        for pattern in SAID:
+            for match in pattern.finditer(said):
+                yield f"{rel}::{qualname}", match.group(0).lower(), getattr(node, "lineno", 0), side
 
 
-def _said() -> list[tuple[str, str, int, str]]:
-    return [found for rel in SWEPT for found in _said_in((SRC / rel).read_text("utf-8"), rel)]
+@functools.cache
+def _said() -> tuple[tuple[str, str, int, Side], ...]:
+    return tuple(found for rel in SWEPT for found in _said_in((SRC / rel).read_text("utf-8"), rel))
 
 
-def test_no_service_sentence_the_app_shows_says_binding_or_names_a_flag() -> None:
-    """The app's side never; another sentence only where :data:`ALLOWED` says why."""
+def _explained(where: str, word: str, side: Side) -> bool:
+    """Whether a sentence the app may show says ``word`` for a reason: :data:`ALLOWED`'s; or a
+    shell line where the R13 guard (``tests/test_shell_advice.py``) allows its function's spelt
+    commands, with why (an agent's text, data, a command only the CLI runs). Never on the app's
+    side, and never in a fix the app shows as it is."""
+    if side == "app":
+        return False
+    if (where, word) in ALLOWED:
+        return True
+    return side == "shown" and SHELL_LINE.match(word) is not None and where in SPELT_ALLOWED
+
+
+def test_no_service_sentence_the_app_shows_says_binding_a_flag_or_a_shell_line() -> None:
+    """The app's side never; a fix the app shows as it is, or another sentence, only where
+    :func:`_explained` says why."""
     unsaid = sorted(
-        f"{where}:{line}: {word} ({side})"
-        for where, word, line, side in _said()
-        if side == "app" or (where, word) not in ALLOWED
+        {
+            f"{where}:{line}: {word!r} ({side})"
+            for where, word, line, side in _said()
+            if not _explained(where, word, side)
+        }
     )
     assert unsaid == []
 
 
 def test_every_allowance_is_still_needed() -> None:
     """No stale entry: one that outlives its sentence lets a new one there through unseen."""
-    needed = {(where, word) for where, word, _, side in _said() if side == "shown"}
+    needed = {(where, word) for where, word, _, side in _said() if side != "app"}
     assert sorted(set(ALLOWED) - needed) == []
 
 
@@ -367,17 +581,19 @@ def test_every_allowance_names_its_kind() -> None:
 
 
 def test_a_flag_only_sentence_is_one_the_app_never_reaches() -> None:
-    """A ``flag-only`` sentence is said only when the CLI's flag of that name was given: the
-    app passes no keyword of that name (``--board-context`` is ``board_context=``) anywhere."""
+    """A ``flag-only`` sentence is said only when the CLI's flag of that name was given: neither
+    the app nor the phone's server (``services/remote_*``) passes a keyword of that name
+    (``--board-context`` is ``board_context=``) anywhere."""
     keywords = {
         word.lstrip("-").replace("-", "_")
         for (_, word), why in ALLOWED.items()
         if why.startswith("flag-only:")
     }
     assert keywords == {"board_context", "forget"}
+    callers = [*sorted(UI.rglob("*.py")), *sorted((SRC / "services").glob("remote_*.py"))]
     passed = {
-        (path.relative_to(UI).as_posix(), kw.arg)
-        for path in sorted(UI.rglob("*.py"))
+        (path.relative_to(SRC).as_posix(), kw.arg)
+        for path in callers
         for node in ast.walk(ast.parse(path.read_text("utf-8")))
         if isinstance(node, ast.Call)
         for kw in node.keywords
@@ -401,10 +617,23 @@ def both(role):
 def by_test(role):
     app = prog.in_app()
     return "the role's preset" if app else "the role's binding, --bin"
+def by_not(role):
+    return "the role's binding" if not prog.in_app() else "the role's preset, --bin"
+def by_and(role, x):
+    return "in app, --bin" if prog.in_app() and x else "either, --all"
 def a_row():
     fix = "run it with --all"
     fix += "; or unbind it"
     return _warn("role bindings", "the detail says --chrome", fix)
+def a_named_fix():
+    fix = f"keep a copy, report `{prog.word()} --version`"
+    return _fail("store", "the detail", fix)
+def a_copy_fix():
+    return _fail("store", "the detail", f"keep a copy ({line(['cp', 'a', 'b'])}) and wait")
+def a_plain_fix(path):
+    return _fail("store", "the detail", f"keep a copy of {path} and pass --keep")
+def an_own_fix():
+    return _warn("x", "the detail", "copy it --by-hand", ui_fix="it bound --nothing")
 def compared(source):
     if source == "role binding":
         return ""
@@ -428,27 +657,52 @@ def public_helper():
     return "pass --force"
 def caller():
     return prog.shell_advice(public_helper())
+def _by_reference():
+    return "pass --late"
+def handed_on():
+    prog.shell_advice(_by_reference())
+    return sorted(items, key=_by_reference)
+def bare_flags(n):
+    flag = "--bin"
+    raise FleetError(f"pass {flag}" + " or " + "--agent" + " ".join(["", "--model"]))
+def a_line(pane):
+    raise FleetError(f"rename it: `tmux -S {pane} rename-window`, or `fleet ls`")
 """
 
 
-def test_the_sweep_reads_each_side_and_what_a_variable_carries_to_it() -> None:
-    """Each side as its call or test says; a variable, a list built up, and what a private
-    function returns, as far as what reads them; never a public function, which another module
-    may call where the app shows it; a value only tested, as no text."""
-    found = sorted(
+def test_the_sweep_reads_each_side_what_a_name_carries_and_each_shell_line() -> None:
+    """Each side as its call or test says (``not``, ``and`` too); a doctor fix as the app shows
+    it (its own ``ui_fix``, a button for one naming a command, else as it is); a name, a list
+    built up and what a private function returns, as far as what reads them; never a public
+    function, or one handed on by reference; a bare flag joined into a sentence; a shell line."""
+    found = {
         (where.split("::")[1], word, side)
         for where, word, _, side in _said_in(SWEEP_SAMPLE, "sample.py")
-    )
-    assert found == [
+    }
+    assert found == {
+        ("_by_reference", "--late", "shown"),  # handed on by reference: not followed
         ("_said_anywhere", "--bin", "shown"),  # returned to a FleetError
-        ("a_row", "--chrome", "shown"),  # a row's detail; its fix is the shell's
+        ("a_line", "`fleet ls`", "shown"),
+        ("a_line", "tmux -s", "shown"),
+        ("a_plain_fix", "--keep", "fix"),  # a fix naming no command: shown as it is
+        ("a_row", "--all", "fix"),
+        ("a_row", "unbind", "fix"),
+        ("a_row", "--chrome", "shown"),  # its detail
         ("a_row", "bindings", "shown"),  # its name, which the Doctor shows
+        ("an_own_fix", "bound", "app"),  # the row's own ui_fix is the app's
+        ("an_own_fix", "--nothing", "app"),
+        ("bare_flags", "--agent", "shown"),
+        ("bare_flags", "--bin", "shown"),
+        ("bare_flags", "--model", "shown"),
         ("both", "binding", "shown"),  # a variable the app's side reads too
+        ("by_and", "--all", "shown"),  # `in_app() and x` may be false in the app too
+        ("by_and", "--bin", "app"),
+        ("by_not", "--bin", "app"),  # `not in_app()`: the else is the app's
         ("public_helper", "--force", "shown"),  # public: called from anywhere
         ("refuse", "--bin", "shown"),
         ("refuse", "binding", "shown"),
         ("said", "bound", "app"),
-    ]
+    }, "a_named_fix and a_copy_fix name a command (`rlx --version`, `cp a b`): ui_way's"
 
 
 # --- the Doctor's rows, both ways ---------------------------------------------------------------
@@ -570,17 +824,23 @@ def test_the_database_row_says_a_launch_record_in_the_app_and_a_binding_at_a_she
     assert not BIND_WORDS.search(app), app
 
 
-def test_the_app_s_doctor_says_no_binding_and_names_no_flag(
+def test_the_app_s_doctor_says_no_binding_no_flag_and_no_shell_line(
     in_the_app_s_doctor: Callable[[bool], None],
 ) -> None:
-    """Every row of this home's report as the app shows it (``render_checks``: each detail as
-    it is, and what rlx has in place of a fix)."""
+    """Every row of this home's report as the app shows it: each detail as it is, and what rlx
+    has in place of a fix (``ui_way``: its ui_fix, a button, the manager, or a fix naming no
+    command as it is). A row's name is its key (``asq instances``, the shell advice guard's
+    data allowance; a preset's, ``shown_name``'s)."""
     in_the_app_s_doctor(True)
-    shown = render_checks(diagnostics.doctor()).plain
-    assert shown.strip(), "the doctor ran"
-    assert [
-        line for line in shown.splitlines() if BIND_WORDS.search(line) or FLAG.search(line)
-    ] == []
+    rows = diagnostics.doctor()
+    assert rows, "the doctor ran"
+    shown = [
+        f"{row.name}: {text}"
+        for row in rows
+        for text in (row.detail, ui_way(row, {}) or "")
+        if any(pattern.search(text) for pattern in SAID)
+    ]
+    assert shown == []
 
 
 def test_each_usage_fix_names_no_flag_in_the_app_and_keeps_the_shell_s() -> None:
@@ -1067,3 +1327,243 @@ def test_a_native_effort_over_the_dialog_s_effort_names_no_flag_in_the_app() -> 
     assert "Native effort 'high' takes precedence over --effort 'low'." in shell, shell
     assert "Native effort 'high' takes precedence over Effort 'low'." in app, app
     assert not [note for note in app if FLAG.search(note)], app
+
+
+# --- round 2 (reviewer #5120): a fix shown as it is, any shell line, the rename toast ----------
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "keep a copy (cp /x/rlx.db /x/rlx.db.bak)",
+        "with the output of `aisquare --version`",
+        "or `rlx -h`",
+        "`fleet ls`, `tell` and `stop` are unaffected",
+        "hidden from `project list --all`",
+        "`tmux -S /tmp/s rename-window -t %1 x` does that",
+        "with no agent running: tmux -L asq kill-server",
+        "shadows `python -m aisquare` run from here",
+        "use `python3 -P -m aisquare`",
+    ],
+)
+def test_the_doctor_s_command_pattern_knows_any_shell_line(line: str) -> None:
+    """``names_a_command`` knew ``<program> <command>`` and a few installers: a fix naming a
+    copy or ``rlx --version`` was shown in the app as it is (reviewer #5120)."""
+    assert doctor_view.names_a_command(line), line
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "rlx's own runs are not affected",
+        "the tmux server is not running",
+        "tmux list-panes could not be reached",
+        "copy it by hand",
+        "add `gate = false` under [captain]",
+        "the python package of the same name",
+        "rlx — Delegate. Relax.",
+        "a well-known rlx-made folder",
+    ],
+)
+def test_the_doctor_s_command_pattern_leaves_plain_words_alone(words: str) -> None:
+    assert not doctor_view.names_a_command(words), words
+
+
+def test_the_database_row_s_fix_is_rlx_s_own_words_in_the_app_and_the_copy_at_a_shell(
+    monkeypatch: pytest.MonkeyPatch, in_the_app_s_doctor: Callable[[bool], None]
+) -> None:
+    """Reviewer #5120, live: the database row's fix named ``cp …/rlx.db …bak`` and ``aisquare
+    --version`` in the app, as ``ui_way`` showed a fix naming no command it knew as it is.
+    The row has its own ui_fix now; the shell's fix is byte for byte, and names a command."""
+    from aisquare.core import paths
+    from aisquare.core.store import SqliteStore
+    from aisquare.services import install_route
+
+    open_store().close()
+    monkeypatch.setattr(SqliteStore, "missing_schema", lambda self: ["index ix_probe"])
+    database = paths.db_path()
+    keep = install_route.command_line(["cp", str(database), f"{database}.bak"])
+    issues = "https://github.com/AISquare-Studio/rlx/issues"
+
+    shell = diagnostics._check_database()
+    in_the_app_s_doctor(True)
+    app = diagnostics._check_database()
+
+    assert shell.fix is not None and shell.fix.endswith(
+        "The history in it is intact, so do not move it aside: keep a copy "
+        f"({keep}) and report this line, with the output of `{prog.word()} --version`, at "
+        f"{issues}"
+    ), shell.fix
+    assert doctor_view.names_a_command(shell.fix), "never shown as it is"
+    assert app.fix == shell.fix, "the manager is handed the shell's fix whole"
+    way = ui_way(app, {})
+    assert way == app.ui_fix
+    assert way is not None and way.endswith(
+        f"keep a copy of {database}, and report this row, with the version of rlx you run, at "
+        f"{issues}"
+    ), way
+    assert not doctor_view.names_a_command(way) and not FLAG.search(way), way
+
+
+def test_the_self_invocation_row_names_no_module_run_in_the_app(
+    tmp_path: Path, in_the_app_s_doctor: Callable[[bool], None]
+) -> None:
+    (tmp_path / "aisquare.py").write_text("", encoding="utf-8")
+
+    shell = diagnostics._check_self_invocation(tmp_path).detail
+    in_the_app_s_doctor(True)
+    app = diagnostics._check_self_invocation(tmp_path).detail
+
+    assert shell == (
+        f"aisquare.py in {tmp_path} shadows `python -m aisquare` run from here (the cwd goes "
+        "first on sys.path); rlx's own re-invocations pass -P and are fine"
+    )
+    assert app == (
+        f"aisquare.py in {tmp_path} shadows rlx's own package for a Python module run started "
+        "in this folder; rlx's own runs are not affected"
+    )
+
+
+def _both_said(make: Callable[[], str | None]) -> tuple[str | None, str | None]:
+    """``(at a shell, in the app)``: what ``make`` returns, as each says it."""
+    shell = make()
+    prog.enter_app()
+    try:
+        return shell, make()
+    finally:
+        prog.leave_app()
+
+
+def test_a_rename_tmux_refused_names_no_tmux_line_and_no_command_in_the_app(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reviewer #5120: the rename toast (``relabel``'s note, app.py's toast) named ``tmux -S …
+    rename-window -t …`` and ``fleet ls``, ``tell``, ``stop`` and ``reap``."""
+    from aisquare.core.tmux import TmuxError
+    from tests.test_fleet_service import _coder
+
+    coder = _coder(project, label="coder-1")
+
+    def refusing(pane_id: str, name: str) -> None:
+        raise TmuxError("no server running on /tmp/tmux-1000/asq")
+
+    monkeypatch.setattr(tmux, "rename_window", refusing)
+    [shell] = fleet_service.relabel(project, "coder-1", "login fix").notes
+    prog.enter_app()
+    try:
+        [app] = fleet_service.relabel(project, "login-fix", "auth work").notes
+    finally:
+        prog.leave_app()
+
+    told = "but tmux could not rename its window (no server running on /tmp/tmux-1000/asq)"
+    assert shell.startswith(f"the label is login-fix, {told} — `tmux -"), shell
+    assert shell.endswith(
+        f" rename-window -t {coder.pane_id} login-fix` does that. `fleet ls`, `tell`, `stop` "
+        "and `reap` are unaffected — they address panes by id"
+    ), shell
+    assert app == (
+        f"the label is auth-work, {told} — rlx still reaches the agent by its pane, so telling "
+        "it, stopping it and the fleet's list are unaffected"
+    )
+
+
+def test_a_paused_agent_s_rename_refusal_says_resume_in_the_app(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+) -> None:
+    """The agent view's rename (``relabel_refusal``) of a paused agent said `fleet resume`."""
+    from datetime import UTC, datetime
+
+    from tests.test_fleet_service import _coder
+
+    now = datetime.now(UTC)
+    paused = _coder(project, label="coder-1").model_copy(update={"ended_at": now, "paused_at": now})
+
+    shell, app = _both_said(lambda: fleet_service.relabel_refusal(paused))
+
+    said = "coder-1 is paused — only a running agent is renamed; "
+    tail = " brings it back under this label, and it can be renamed then"
+    assert shell == f"{said}`fleet resume`{tail}"
+    assert app == f"{said}Resume{tail}"
+
+
+def test_a_window_whose_place_cannot_be_recorded_names_no_command_in_the_app(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from aisquare.core import launch_seal
+
+    monkeypatch.setattr(launch_seal, "placed", lambda agent_id, window: "disk full")
+
+    shell, app = _both(lambda: fleet_service.spawn(project, "coder", worktree=False))
+
+    said = (
+        "its launch record could not say where its window is (disk full) — its tmux window was "
+        "killed rather than left where "
+    )
+    assert shell == f"{said}no `fleet tell` or `fleet stop` could reach it"
+    assert app == f"{said}rlx could not reach it to tell or stop it"
+
+
+def test_a_launch_record_that_cannot_be_written_names_no_command_in_the_app() -> None:
+    shell, app = _both_said(lambda: fleet_service._unrecorded_refusal("disk full"))
+    said = (
+        "its launch record could not be written (disk full) — no agent is started without "
+        "one: it holds what a restart or a switch runs, and the pane "
+    )
+    assert shell == f"{said}`fleet tell` types into and `fleet stop` kills"
+    assert app == f"{said}rlx tells and stops"
+
+
+def test_a_first_message_not_yet_taken_names_no_listing_in_the_app(
+    tmux: FakeTmux,  # noqa: F811
+    clock: Any,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+) -> None:
+    """The spawn's note when no turn starts on its first message in its wait (a spawn's toast
+    in the app) said "`fleet ls` says `attention`"."""
+
+    def note_of(label: str) -> str:
+        receipt = fleet_service.spawn(
+            project, "coder", worktree=False, prompt="go", ack_wait=45.0, label=label
+        )
+        [said] = [n for n in receipt.notes if n.startswith("no turn has started")]
+        return said
+
+    shell, app = _both_said(lambda: note_of("coder-shell" if not prog.in_app() else "coder-app"))
+
+    assert shell == (
+        "no turn has started on its first message yet — `fleet ls` says `attention` if it is "
+        "still waiting in 45 s"
+    )
+    assert app == (
+        "no turn has started on its first message yet — its row says attention if it is still "
+        "waiting in 45 s"
+    )
+
+
+def test_the_captured_projects_row_names_no_listing_in_the_app(
+    tmp_path: Path, project_capture: None, in_the_app_s_doctor: Callable[[bool], None]
+) -> None:
+    """The projects row (capture on) said "hidden from the sidebar and `project list`"."""
+    from aisquare.core.store import store_session
+
+    with store_session() as store:
+        store.ensure_project(ProjectInfo(id="prj_one", root=tmp_path / "one"))
+        store.ensure_project(ProjectInfo(id="prj_two", root=tmp_path / "two"))
+
+    [shell] = diagnostics._check_captured_projects()
+    in_the_app_s_doctor(True)
+    [app] = diagnostics._check_captured_projects()
+
+    said = "2 captured directories hidden from the sidebar"
+    why = " (a hooked session ran there; nothing added it on purpose)"
+    assert shell.detail.startswith(f"{said} and `project list`{why} — see them: "), shell.detail
+    assert app.detail == f"{said}{why}", app.detail

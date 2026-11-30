@@ -113,8 +113,14 @@ def _either(words: Iterable[str]) -> str:
 
 COMMAND = re.compile(
     rf"\b(?:{_either(PROGRAMS)}) (?:{_either(RLX_COMMANDS)})\b"
+    # Any other shell line (#79, reviewer #5120): a program and a flag (`rlx --version`), one
+    # of rlx's commands named alone in backticks (`fleet ls`), any tmux line, a module run
+    # (`python -m aisquare`), a copy (`cp … …bak`).
+    rf"|\b(?:{_either(PROGRAMS)}) --?[a-zA-Z]"
+    rf"|`(?:{_either(RLX_COMMANDS)})(?: [^`]*)?`"
+    r"|\btmux -[A-Za-z]\b|\bpython3? -[A-Za-z]\b|\bcp \S"
     r"|`--[a-z][\w-]*"
-    r"|\btmux -[LS]\b|\bnpm install\b|\bpip install\b|\bbrew install\b|\buv tool\b"
+    r"|\bnpm install\b|\bpip install\b|\bbrew install\b|\buv tool\b"
     r"|curl -fsSL|\bpipx (?:install|inject|upgrade)\b"
     # Linux's package managers, as install_hint names them there and on WSL, and gh's sign-in
     # (review of #503, m1: asq's Doctor passed these through as plain words).

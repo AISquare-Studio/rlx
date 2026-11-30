@@ -160,6 +160,13 @@ ALLOWED: dict[str, str] = {
         "agent: an action's refusal, read by the captain agent"
     ),
     "services/captain/actions.py::_wololo": "agent: typed to the agent the captain reassigned",
+    "services/captain/gate.py::TotpVerifier.available": (
+        "agent: why the owner gate cannot verify: the captain's tool refusal its agent reads, "
+        "and `gate status` at a shell"
+    ),
+    "services/captain/voice.py::_whisper_decode": (
+        "cli: the voice model's download line, said where the captain's voice runs"
+    ),
     "services/captain/actions.py::run_stdio": (
         "cli: the MCP server's own command line, as it names itself"
     ),
@@ -253,6 +260,10 @@ ALLOWED: dict[str, str] = {
     "services/fleet.py::_fork_prompt": "agent: the fork's first prompt",
     "services/fleet.py::_forkable": "data: names the command the fork ran",
     "services/fleet.py::_handoff_prompt": "agent: the replacement's first prompt",
+    "services/fleet.py::switch": (
+        "agent: why the replacement was started (`fleet switch`), in the brief or hand-off "
+        "prompt its agent reads"
+    ),
     "services/fleet.py::_launch_record": (
         "agent: the way out its board note names (_say_refused); its refusal wraps it"
     ),
@@ -300,6 +311,9 @@ ALLOWED: dict[str, str] = {
     "services/lifecycle.py::UninstallPlan.package_command": "data: returns the command line",
     "services/lifecycle.py::UpgradePlan.command": "data: returns the command line",
     "services/lifecycle.py::UpgradePlan.config_warning": (
+        "cli: the upgrade plan's warning, printed at a shell"
+    ),
+    "services/lifecycle.py::UpgradePlan.env_files_warning": (
         "cli: the upgrade plan's warning, printed at a shell"
     ),
     "services/lifecycle.py::UpgradePlan.tools_warning": (
