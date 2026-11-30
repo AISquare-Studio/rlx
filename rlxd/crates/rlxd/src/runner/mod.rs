@@ -72,6 +72,7 @@ use crate::claude::{self, Resolved};
 use crate::connectors::{Account, Connectors, RanOn};
 use crate::env::Env;
 use crate::log::{info, warning};
+use crate::pending::PendingSink;
 use crate::secrets::Secrets;
 use crate::{clock, spaces};
 
@@ -117,6 +118,27 @@ pub struct JobTag {
     pub job_id: String,
     pub loud: bool,
     pub watch: bool,
+    /// A `run_when: always` job's app-absent policy, as the job held it at the fire (#26).
+    pub absent: Option<AbsentPolicy>,
+}
+
+/// A `run_when: always` job's policy (#26, hub decision B): while no app gate client is
+/// connected, rlxd allows its run's gated call only when the tool is one of
+/// `allowed_tools`, by its exact name, AND its read-only hint is `true` ([`gate::hint_of`]);
+/// it denies every other one `app_absent`, into a pending candidate. The run keeps the
+/// policy its fire had, in `run.json` too, so a resume decides the same way.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AbsentPolicy {
+    pub allowed_tools: std::collections::BTreeSet<String>,
+}
+
+impl AbsentPolicy {
+    /// The policy that allows reads of `tools`.
+    pub fn new(tools: impl IntoIterator<Item = String>) -> Self {
+        Self {
+            allowed_tools: tools.into_iter().collect(),
+        }
+    }
 }
 
 /// What a run a scheduler job fired did that the scheduler acts on.
@@ -228,6 +250,8 @@ pub struct Runner {
     fail_ledger: Option<String>,
     /// Where notes on runs scheduler jobs fired go ([`Runner::notes`]).
     notes: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<RunNote>>,
+    /// Where a call denied `app_absent` is kept, as a pending candidate (#26).
+    pending: Arc<dyn PendingSink>,
 }
 
 #[derive(Default)]
@@ -259,6 +283,8 @@ struct Run {
     /// Whether a watch job fired the run: then its pinned call's result goes to the
     /// scheduler as `job.watch_result`. Not kept across a restart, which ends the run.
     watch_job: bool,
+    /// The app-absent policy of the `run_when: always` job that fired it (#26).
+    absent: Option<AbsentPolicy>,
     /// A `connectors.call` run's own facts ([`call`]): its attempt is one call on a
     /// control channel, and it is never resumed.
     call: Option<call::CallRun>,
@@ -481,6 +507,7 @@ impl Runner {
         env: Arc<Env>,
         connectors: Arc<Connectors>,
         secrets: Arc<Secrets>,
+        pending: Arc<dyn PendingSink>,
     ) -> Arc<Self> {
         let rlxd = std::env::current_exe().ok();
         // An erase holds a folder open per level it is down.
@@ -517,6 +544,7 @@ impl Runner {
             test_hook: test_hook(rlxd.as_deref()),
             fail_ledger: test_space("RLXD_TEST_FAIL_LEDGER"),
             notes: std::sync::OnceLock::new(),
+            pending,
         });
         runner.load();
         let told = Arc::downgrade(&runner);
@@ -643,6 +671,7 @@ impl Runner {
                 job_id: record.job_id.clone(),
                 loud: record.loud,
                 watch_job: false,
+                absent: record.app_absent.clone(),
                 call: record.connectors_call.then(call::CallRun::ended),
                 client: record.client.clone(),
                 dir,
@@ -813,22 +842,16 @@ impl Runner {
         account: RunAccount,
     ) -> Result<RunRef, ErrorBody> {
         check_start(&params)?;
-        let (job_id, loud, watch_job) = match job {
-            Some(job) => (Some(job.job_id), Some(job.loud), job.watch),
-            None => (None, None, false),
-        };
-        self.start_checked(params, client, job_id, loud, watch_job, None, account)
+        let job = Started::of(job);
+        self.start_checked(params, client, job, None, account)
     }
 
     /// [`Runner::start`], its params checked; `call` for a `connectors.call` run.
-    #[allow(clippy::too_many_arguments)]
     fn start_checked(
         self: &Arc<Self>,
         params: RunStartParams,
         client: &str,
-        job_id: Option<String>,
-        loud: Option<bool>,
-        watch_job: bool,
+        job: Started,
         call: Option<call::CallRun>,
         account: RunAccount,
     ) -> Result<RunRef, ErrorBody> {
@@ -881,9 +904,10 @@ impl Runner {
         }
         let started_at = clock::now();
         let run = Arc::new(Run {
-            job_id,
-            loud,
-            watch_job,
+            job_id: job.job_id,
+            loud: job.loud,
+            watch_job: job.watch,
+            absent: job.absent,
             call,
             client: client.to_owned(),
             dir,
@@ -1079,6 +1103,19 @@ impl Runner {
             ));
         }
         let run = self.find(&params.run_id)?;
+        // Only a scheduled fire starts or goes on with a run under an app-absent policy
+        // (#26, #4766): with no app, its resume is no one's, whatever the role.
+        if run.absent.is_some() && !self.app_present() {
+            return Err(refusal(
+                codes::APP_ABSENT,
+                format!(
+                    "run {} is a run_when: always job's: with no app gate client connected, \
+                     only the job's scheduled fires run; resume it once an app is connected, \
+                     which then decides each of its calls",
+                    params.run_id
+                ),
+            ));
+        }
         self.claude_to_run()?;
         let id = params.run_id;
         {
@@ -1284,8 +1321,26 @@ impl Runner {
     }
 
     /// `run.get`: one run, from what rlxd holds of it, which its record and log on disk
-    /// hold too, so it survives a restart.
-    pub fn get(&self, id: &RunId) -> Result<RunGetData, ErrorBody> {
+    /// hold too, so it survives a restart. For an app-role reader holding the gate
+    /// (`app`), each pending candidate in the ledger carries its drafted input (#26), read
+    /// from the sink with the run's lock let go; any other reader gets its id alone.
+    pub fn get_for(&self, id: &RunId, app: bool) -> Result<RunGetData, ErrorBody> {
+        let mut data = self.get_data(id)?;
+        if app {
+            for call in &mut data.calls {
+                if let Some(candidate) = call.candidate.take() {
+                    let input = self.pending.input_of(id.as_str(), &candidate.id);
+                    call.candidate = Some(match input {
+                        Some(input) => candidate.with_input(input),
+                        None => candidate,
+                    });
+                }
+            }
+        }
+        Ok(data)
+    }
+
+    fn get_data(&self, id: &RunId) -> Result<RunGetData, ErrorBody> {
         let run = self.find(id)?;
         let inner = run.inner();
         let mut data = RunGetData::new(
@@ -1441,6 +1496,12 @@ impl Runner {
             runs.by_id.remove(&run.params.run_id);
         }
         drop(runs);
+        // Their pending candidates hold the user's drafts: they go with the runs.
+        blocking(|| {
+            for run in &gone {
+                self.pending.forget_run(run.params.run_id.as_str());
+            }
+        });
         for run in &gone {
             let mut inner = run.inner();
             self.clear_needs_you(&mut inner);
@@ -2979,6 +3040,42 @@ impl Run {
             home: inner.home.clone(),
             account: Some(inner.account),
             connectors_call: self.call.is_some(),
+            app_absent: self.absent.clone(),
+        }
+    }
+}
+
+/// The app-absent policy that decides a call of attempt `attempt` of a run fired with
+/// `policy` (#26, #4766): the scheduled fire's own attempt alone, the first. A resumed
+/// attempt never runs under it, though an app was there to resume it and has left since:
+/// its calls with no app are unreachable, as any run's.
+pub(crate) fn absent_for(policy: Option<&AbsentPolicy>, attempt: u64) -> Option<&AbsentPolicy> {
+    policy.filter(|_| attempt == 1)
+}
+
+/// What a start takes of the job that fired it, if one did.
+pub(crate) struct Started {
+    job_id: Option<String>,
+    loud: Option<bool>,
+    watch: bool,
+    absent: Option<AbsentPolicy>,
+}
+
+impl Started {
+    fn of(job: Option<JobTag>) -> Self {
+        match job {
+            Some(job) => Self {
+                job_id: Some(job.job_id),
+                loud: Some(job.loud),
+                watch: job.watch,
+                absent: job.absent,
+            },
+            None => Self {
+                job_id: None,
+                loud: None,
+                watch: false,
+                absent: None,
+            },
         }
     }
 }
@@ -3499,6 +3596,16 @@ fn blocking<T>(work: impl FnOnce() -> T) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_scheduled_fires_own_attempt_runs_under_its_absent_policy() {
+        let policy = AbsentPolicy::new(["mcp__s__t".to_owned()]);
+        assert_eq!(absent_for(Some(&policy), 1), Some(&policy));
+        for resumed in [2, 3, 17] {
+            assert_eq!(absent_for(Some(&policy), resumed), None, "{resumed}");
+        }
+        assert_eq!(absent_for(None, 1), None);
+    }
 
     #[test]
     fn only_one_plain_name_is_joined_below_a_home() {

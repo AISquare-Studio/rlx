@@ -249,7 +249,8 @@ pub use hook::{
 pub use job::{
     CatchUp, ClockAdvanceParams, ClockSetParams, FireCause, JobEvent, JobFiredData, JobId,
     JobListData, JobListParams, JobPutParams, JobRef, JobRunNowData, JobSkippedData, JobSummary,
-    JobType, JobWatchResultData, RunTemplate, Schedule, SkipReason, job_types,
+    JobType, JobWatchResultData, MAX_ALLOWED_TOOL, MAX_ALLOWED_TOOLS, RunTemplate, RunWhen,
+    Schedule, SkipReason, job_types,
 };
 pub use marker::{False, True, V1};
 pub use pty::{
@@ -266,14 +267,14 @@ pub use route::{
     RouteStatus,
 };
 pub use run::{
-    CallState, ConnectorStatus, DEFAULT_DEADLINE_MS, DecidedBy, Decision, FailReason, HintFrom,
-    McpServer, Mount, NeedsYouClearedData, NeedsYouRaisedData, NeedsYouReason, NeedsYouSource,
-    NeedsYouWhen, PinnedCall, RouteBy, RunAccount, RunCall, RunCancelData, RunDecideData,
-    RunDecideParams, RunDoneData, RunEvent, RunEventsData, RunEventsParams, RunFailedData,
-    RunGetData, RunId, RunKind, RunListData, RunListParams, RunNeedsYouData, RunQueuedData,
-    RunRateLimitedData, RunRef, RunResumeData, RunResumeParams, RunStartParams, RunStartedData,
-    RunState, RunSummary, RunTextData, RunToolCallData, RunToolDecidedData, RunToolResultData,
-    Usage, run_types,
+    CallCandidate, CallState, ConnectorStatus, DEFAULT_DEADLINE_MS, DecidedBy, Decision,
+    FailReason, HintFrom, McpServer, Mount, NeedsYouClearedData, NeedsYouRaisedData,
+    NeedsYouReason, NeedsYouSource, NeedsYouWhen, PinnedCall, RouteBy, RunAccount, RunCall,
+    RunCancelData, RunDecideData, RunDecideParams, RunDoneData, RunEvent, RunEventsData,
+    RunEventsParams, RunFailedData, RunGetData, RunId, RunKind, RunListData, RunListParams,
+    RunNeedsYouData, RunQueuedData, RunRateLimitedData, RunRef, RunResumeData, RunResumeParams,
+    RunStartParams, RunStartedData, RunState, RunSummary, RunTextData, RunToolCallData,
+    RunToolDecidedData, RunToolResultData, Usage, run_types,
 };
 pub use settings::{
     MAX_DEPTH as MAX_SETTING_DEPTH, MAX_KEY as MAX_SETTING_KEY, Setting, SettingsChanged,

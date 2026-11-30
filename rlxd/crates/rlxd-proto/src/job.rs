@@ -146,6 +146,40 @@ impl CatchUp {
     }
 }
 
+/// When a job fires, as the app gate's presence goes (#26, the app-absent policy).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RunWhen {
+    /// Only while an app gate client is connected: with none, a fire is skipped
+    /// `app_absent` (2.3).
+    #[default]
+    AppPresent,
+    /// Also while none is: rlxd then decides the run's gated calls itself, allowing only a
+    /// read of a tool in the job's `allowed_tools` and denying every other call
+    /// `app_absent` into a pending candidate.
+    Always,
+}
+
+impl RunWhen {
+    /// Its name on the wire.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AppPresent => "app_present",
+            Self::Always => "always",
+        }
+    }
+
+    fn is_app_present(&self) -> bool {
+        *self == Self::AppPresent
+    }
+}
+
+/// The most tools a job's `allowed_tools` names.
+pub const MAX_ALLOWED_TOOLS: usize = 128;
+
+/// The longest name in a job's `allowed_tools`.
+pub const MAX_ALLOWED_TOOL: usize = 256;
+
 /// A `run` job's template: `run.start`'s params (run-start.json) without `run_id`, which
 /// rlxd picks for each fire. `job.put` checks it as `run.start` checks its params.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -211,8 +245,13 @@ impl JsonSchema for RunTemplate {
 ///
 /// rlxd refuses, by error code: `kind_mount_mismatch` and `pinned_call_required` for a
 /// template `run.start` would refuse; `invalid_params` for anything else, an unknown
-/// field, a cron expression it can't read, a time zone it doesn't know, or a watch job's
-/// tool that isn't its connector's included.
+/// field, a cron expression it can't read, a time zone it doesn't know, a watch job's
+/// tool that isn't its connector's included, or an `allowed_tools` that isn't distinct
+/// `mcp__` tool names; `not_gate` from anything but an app-role connection holding the
+/// gate for a put that adds a tool to `allowed_tools`, or changes a job that is, or
+/// becomes, `run_when: always` in any way but narrowing it (#26,
+/// [`JobPutParams::needs_the_gate`]): a job that runs with no app watching only ever does
+/// what the app set.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "JobPutParams")]
@@ -252,6 +291,15 @@ pub struct JobPutParams {
     /// `run.done` and `run.needs_you`. Absent: `false`.
     #[serde(default)]
     pub loud: bool,
+    /// When it fires: `app_present` (absent: the default) or `always` (#26).
+    #[serde(default, skip_serializing_if = "RunWhen::is_app_present")]
+    pub run_when: RunWhen,
+    /// The tools, by their exact names, that a `run_when: always` job's run may call with
+    /// no app connected, and then only those whose connector marks them read-only. Absent:
+    /// none. At most 128, each 1 to 256 characters and beginning `mcp__`, none twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 128), inner(length(min = 1, max = 256)))]
+    pub allowed_tools: Vec<String>,
 }
 
 fn yes() -> bool {
@@ -272,6 +320,8 @@ impl JobPutParams {
             catch_up,
             enabled: true,
             loud: false,
+            run_when: RunWhen::AppPresent,
+            allowed_tools: Vec::new(),
         }
     }
 
@@ -296,6 +346,8 @@ impl JobPutParams {
             catch_up,
             enabled: true,
             loud: false,
+            run_when: RunWhen::AppPresent,
+            allowed_tools: Vec::new(),
         }
     }
 
@@ -337,7 +389,72 @@ impl JobPutParams {
             check::at_least("schedule.every_minutes", u64::from(every_minutes), 1)?;
             check::at_most("schedule.every_minutes", u64::from(every_minutes), 44_640)?;
         }
+        let count = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        check::at_most(
+            "allowed_tools",
+            count(self.allowed_tools.len()),
+            count(MAX_ALLOWED_TOOLS),
+        )?;
+        let mut seen = std::collections::BTreeSet::new();
+        for tool in &self.allowed_tools {
+            let field = "allowed_tools";
+            if tool.len() > MAX_ALLOWED_TOOL || !tool.starts_with("mcp__") || tool.len() <= 5 {
+                return Err(Invalid::new(
+                    field,
+                    format!(
+                        "{tool:?} is not a connector tool's exact name: mcp__<server>__<tool>, \
+                         at most {MAX_ALLOWED_TOOL} characters"
+                    ),
+                ));
+            }
+            if tool.chars().any(char::is_whitespace) {
+                return Err(Invalid::new(field, format!("{tool:?} holds whitespace")));
+            }
+            if !seen.insert(tool.as_str()) {
+                return Err(Invalid::new(field, format!("{tool:?} is named twice")));
+            }
+        }
         Ok(())
+    }
+
+    /// Whether this definition, replacing `before` (`None`: a new job), is a put only an
+    /// app-role connection holding the gate makes (#26): a job that runs with no app
+    /// watching must only ever do what the app set.
+    /// - Any tool added to `allowed_tools`, whatever `run_when` is.
+    /// - Any put of a job that is, or becomes, `run_when: always` (a new one too): its
+    ///   run template, schedule, `allowed_tools` or any other field, but a put that only
+    ///   narrows it: removes tools from `allowed_tools`, or disables it (`enabled: false`),
+    ///   and changes nothing else. The same definition again changes nothing, so it needs
+    ///   no gate either.
+    ///
+    /// Going back to `run_when: app_present` narrows it, as do `job.pause` and
+    /// `job.delete`, so those are open to every role.
+    pub fn needs_the_gate(&self, before: Option<&Self>) -> bool {
+        let had: std::collections::BTreeSet<&str> = before
+            .map(|b| b.allowed_tools.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+        if self
+            .allowed_tools
+            .iter()
+            .any(|tool| !had.contains(tool.as_str()))
+        {
+            return true;
+        }
+        if self.run_when != RunWhen::Always {
+            return false;
+        }
+        let Some(before) = before.filter(|b| b.run_when == RunWhen::Always) else {
+            // A new always job, or one becoming always.
+            return true;
+        };
+        // What's left once the narrowing is taken back (tools removed, disabled) must be
+        // the job as it was.
+        let mut same = self.clone();
+        same.allowed_tools.clone_from(&before.allowed_tools);
+        if before.enabled && !same.enabled {
+            same.enabled = true;
+        }
+        same != *before
     }
 }
 
@@ -393,6 +510,12 @@ pub struct JobSummary {
     pub last_state: Option<RunState>,
     /// How many of its due fires were skipped.
     pub skipped_count: u64,
+    /// When it fires: as `job.put` gave it (absent: `app_present`).
+    #[serde(default, skip_serializing_if = "RunWhen::is_app_present")]
+    pub run_when: RunWhen,
+    /// As `job.put` gave it (absent: none).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
 }
 
 impl JobSummary {
@@ -411,6 +534,8 @@ impl JobSummary {
             last_run_id: None,
             last_state: None,
             skipped_count: 0,
+            run_when: RunWhen::AppPresent,
+            allowed_tools: Vec::new(),
         }
     }
 }
@@ -709,6 +834,137 @@ mod tests {
     }
 
     #[test]
+    fn a_put_reads_the_app_absent_policy_and_leaves_it_out_when_default() {
+        let put: JobPutParams = serde_json::from_value(json!({
+            "job_id": "brief", "type": "run", "schedule": {"every_minutes": 60},
+            "run": {"kind": "task", "prompt": "hi", "mount": {"kind": "no_tools"}},
+            "catch_up": "skip", "run_when": "always",
+            "allowed_tools": ["mcp__claude_ai_Slack__slack_search_public"]}))
+        .unwrap();
+        assert_eq!(put.run_when, RunWhen::Always);
+        assert_eq!(put.allowed_tools.len(), 1);
+        let plain = JobPutParams::run(
+            JobId::new("t").unwrap(),
+            Schedule::Every { every_minutes: 1 },
+            Data::new(),
+            CatchUp::Skip,
+        );
+        let printed = serde_json::to_value(&plain).unwrap();
+        assert!(printed.get("run_when").is_none() && printed.get("allowed_tools").is_none());
+        assert!(
+            serde_json::from_value::<RunWhen>(json!("sometimes")).is_err(),
+            "only the two"
+        );
+    }
+
+    #[test]
+    fn only_the_gate_changes_an_always_job_but_any_client_narrows_it() {
+        let base = JobPutParams::run(
+            JobId::new("t").unwrap(),
+            Schedule::Every { every_minutes: 1 },
+            Data::new(),
+            CatchUp::Skip,
+        );
+        let tools = |names: &[&str]| names.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+        let (a, b) = ("mcp__claude_ai_Slack__a", "mcp__claude_ai_Slack__b");
+        let always = JobPutParams {
+            run_when: RunWhen::Always,
+            ..base.clone()
+        };
+        let always_ab = JobPutParams {
+            allowed_tools: tools(&[a, b]),
+            ..always.clone()
+        };
+        let present_a = JobPutParams {
+            allowed_tools: tools(&[a]),
+            ..base.clone()
+        };
+        // New jobs: an app_present one with no tools is anyone's.
+        assert!(!base.needs_the_gate(None));
+        assert!(always.needs_the_gate(None));
+        assert!(present_a.needs_the_gate(None));
+        // Becoming always, or a tool added, whatever run_when is.
+        assert!(always.needs_the_gate(Some(&base)));
+        assert!(always_ab.needs_the_gate(Some(&always)));
+        assert!(present_a.needs_the_gate(Some(&base)));
+        // Any other change to an always job: its template, schedule, loud, catch_up.
+        let mut prompt = Data::new();
+        prompt.insert("prompt".to_owned(), json!("something else"));
+        for changed in [
+            JobPutParams {
+                run: Some(RunTemplate(prompt)),
+                ..always_ab.clone()
+            },
+            JobPutParams {
+                schedule: Schedule::Every { every_minutes: 2 },
+                ..always_ab.clone()
+            },
+            JobPutParams {
+                loud: true,
+                ..always_ab.clone()
+            },
+            JobPutParams {
+                catch_up: CatchUp::Once,
+                ..always_ab.clone()
+            },
+        ] {
+            assert!(changed.needs_the_gate(Some(&always_ab)), "{changed:?}");
+        }
+        // Narrowing alone: tools removed, disabled, back to app_present; or no change.
+        let fewer = JobPutParams {
+            allowed_tools: tools(&[b]),
+            ..always_ab.clone()
+        };
+        let disabled = JobPutParams {
+            enabled: false,
+            ..always_ab.clone()
+        };
+        let back = JobPutParams {
+            run_when: RunWhen::AppPresent,
+            run: Some(RunTemplate(Data::new())),
+            ..always_ab.clone()
+        };
+        for narrower in [&always_ab, &fewer, &disabled, &back] {
+            assert!(!narrower.needs_the_gate(Some(&always_ab)), "{narrower:?}");
+        }
+        // Narrowing and a change at once is a change; enabling again is not narrowing.
+        let fewer_and_slower = JobPutParams {
+            schedule: Schedule::Every { every_minutes: 9 },
+            ..fewer.clone()
+        };
+        assert!(fewer_and_slower.needs_the_gate(Some(&always_ab)));
+        assert!(always_ab.needs_the_gate(Some(&disabled)));
+    }
+
+    #[test]
+    fn allowed_tools_are_distinct_connector_tool_names() {
+        let job = |names: Vec<String>| JobPutParams {
+            allowed_tools: names,
+            ..JobPutParams::run(
+                JobId::new("t").unwrap(),
+                Schedule::Every { every_minutes: 1 },
+                Data::new(),
+                CatchUp::Skip,
+            )
+        };
+        let one = "mcp__claude_ai_Slack__slack_search_public".to_owned();
+        assert!(job(vec![one.clone()]).validate().is_ok());
+        for bad in [
+            vec!["Bash".to_owned()],
+            vec!["mcp__".to_owned()],
+            vec![String::new()],
+            vec!["mcp__a b".to_owned()],
+            vec![format!("mcp__{}", "x".repeat(MAX_ALLOWED_TOOL))],
+            vec![one.clone(), one.clone()],
+            (0..=MAX_ALLOWED_TOOLS)
+                .map(|n| format!("mcp__s__t{n}"))
+                .collect(),
+        ] {
+            assert!(job(bad.clone()).validate().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn a_put_reads_both_schedules_and_refuses_unknown_fields() {
         let every: JobPutParams = serde_json::from_value(json!({
             "job_id": "t1", "type": "run", "schedule": {"every_minutes": 1},
@@ -726,7 +982,7 @@ mod tests {
         assert!(
             serde_json::from_value::<JobPutParams>(json!({
                 "job_id": "t3", "type": "run", "schedule": {"every_minutes": 1},
-                "run": {}, "catch_up": "skip", "run_when": "always"}))
+                "run": {}, "catch_up": "skip", "runs_when": "always"}))
             .is_err(),
             "an unknown field"
         );

@@ -1005,7 +1005,14 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
   other calls, waiting or to come, are denied by rlxd. Nothing a run writes (its text, a
   tool's result) decides a call.
 - **No app, a lost app.** With no app connected, a call is denied `by: "unreachable"` at
-  once, a read too. A call pending when the app leaves is held until its deadline, for
+  once, a read too, but for a `run_when: always` job's scheduled fire, its first attempt
+  alone (the app-absent policy, #26, hub decision B; a resumed attempt's calls are
+  `unreachable`, as any run's): after rlxd's own rules, its call is allowed `by: "rlxd"`,
+  reason
+  `app_absent_read`, only when its tool is in the job's `allowed_tools`, by its exact
+  name, AND its read-only hint is `true` (`hint_of`, below); every other call is denied
+  `by: "rlxd"`, reason `app_absent`, and kept as a pending candidate. Pre-approved and
+  Auto write policies never apply then: nothing but a read goes out with no app. A call pending when the app leaves is held until its deadline, for
   the app to decide when it reconnects; then it is denied `by: "timeout"`. The hook's
   timeout in the run's settings is the deadline plus 10 s, so rlxd always answers first.
   A hook connection that ends before its call is decided (the hook killed, rlxd
@@ -1020,6 +1027,24 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
   rlxd restarts, with it still executing (it may have sent). A call still waiting as its
   run ends is denied `by: "rlxd"` first. The gate's writes of `run.json` keep the run's
   last state event in it, as every record write does.
+- **Pending candidates** (#26, `crate::pending`). A call denied `app_absent` is kept,
+  before its deny is written, through the runner's `PendingSink`: today a `FileSink`,
+  `<home>/rlxd/pending-candidates/<run_id>/<candidate_id>.json` (folders 0700, files
+  0600, written whole), each `{id, run_id, job_id, attempt, call_id, tool, input,
+  input_sha256, space, decided_at}`. Its ledger entry holds `candidate: {id}`; `run.get`
+  adds the drafted `input` for an app-role connection holding the gate alone, never for
+  remote, tui or cli. The input is the user's own words: it is never in rlxd's log, an
+  event (no `run.tool_call` is published with no app) or `run.json`. A candidate that
+  can't be kept leaves the call denied all the same, and the log says so without its
+  input. `space.erase` forgets the candidates of the runs it erases. When an app gate
+  client connects, it takes the gate back: the next call of any run goes to it, a call
+  held since the last app left is still its to answer (above), and the candidates stay
+  for it to see. rlxd never carries a candidate out itself. The 0.10.2 sync wires the
+  pending store (`pending.*`, task #18): `server.rs`, where the runner gets its sink,
+  gives it a `BrainSink` that sends each candidate to the brain as
+  `source.app_absent_denied` (a new source of docs/design/0.10.3-pending-api.md, kind
+  `gate_call`, key `absent:<run_id>:<call_id>`, answered by the app alone), keeping the
+  `FileSink` as its outbox until the brain has it.
 - **Out of the gate:** PTYs (`pty.*`) are the user's own terminals, and are not gated.
 - **Test builds** have `debug.pre_tool_use {run_id, attempt, key, stdin}`, a hook request
   from the connection's own process, and `debug.drop_hook_connections`, which ends every
@@ -1036,7 +1061,7 @@ rlxapp's jobs (handoff 0.10.3, 2.3 and 7.6). The app owns their definitions and 
 them by `job_id`; rlxd keeps a definition only to fire it, and records what each fire did.
 
 - **Methods.** `job.put` creates or replaces a job, idempotently: `{job_id, type: "run",
-  schedule, run, catch_up, enabled?, loud?}`. `schedule` is `{"every_minutes": N}` or
+  schedule, run, catch_up, enabled?, loud?, run_when?, allowed_tools?}`. `schedule` is `{"every_minutes": N}` or
   `{"cron": "*/15 * * * *", "tz": "Europe/London"}`. `run` is a `run.start` template
   without `run_id`, checked as `run.start` checks its params, so a template it would
   refuse is refused at `job.put`, with the same code. The job's own unknown fields are
@@ -1045,15 +1070,39 @@ them by `job_id`; rlxd keeps a definition only to fire it, and records what each
   replace starts the schedule again from now only when its `schedule` changes or it is
   enabled again; otherwise it keeps where the schedule is, a fire it owes, and a missed
   fire waiting for an app. A replace keeps the job's record and whether it is paused. `job.list`, `job.delete`, `job.pause`, `job.resume`, and `job.run_now`, which
-  fires the job now. `job.run_now` needs an app gate client (`app_absent` otherwise);
+  fires the job now. `job.run_now` needs an app gate client (`app_absent` otherwise),
+  for every job, a `run_when: always` one too (only a scheduled fire runs with no app
+  watching, #4766);
   `paused` doesn't stop it, a live run of the job (`job_running`) or its rate limit
   (`rate_limited`, `detail.resets_at`) do. `job.list`'s `last_state` is the job's last run's state as the runner has it now.
 - **When.** `every_minutes` fires on a grid from `job.put`, so a late fire never drifts
   it. Cron matches civil minutes in its IANA zone (jiff's bundled tz database, the same
   on every OS), each once: a time a DST gap skips fires once at the gap's end, and a time
   a fold repeats fires once, at its first occurrence.
+- **The app-absent policy** (#26, hub decision B). `run_when` is `app_present`, the
+  default, or `always`: such a job fires with no app gate client connected too, and rlxd
+  decides its run's gated calls then (the tool-call gate's app-absent branch, below).
+  `allowed_tools` names, by their exact names, the tools its run may call then, and only
+  those whose read-only hint is `true`: at most 128, each beginning `mcp__`, none twice
+  (`invalid_params` otherwise). Each run keeps the policy its fire had, in `run.json`.
+  A job that runs with no app watching only ever does what the app set: from anything
+  but an app-role connection holding the gate, `not_gate`, and nothing changes, for a
+  `job.put` that adds a tool to any job's `allowed_tools`, or that changes a job that is,
+  or becomes, `always` in any way (a new one too: its run template, its prompt, account,
+  connectors, mount or space, its schedule, its tools, any field), and for `job.resume`
+  of an `always` job. Narrowing is open to every client: removing tools, disabling it
+  (`enabled: false`), `run_when` back to `app_present`, `job.pause`, `job.delete`, and
+  putting it as it was. With no app gate client connected, only a scheduled fire starts
+  or goes on with a run under the policy (#4766): `job.run_now` of any job, and
+  `run.resume` of any run that carries a policy (after a restart too, whatever became of
+  its job since), are `app_absent` from every role, remote included. With an app
+  connected they work as ever, and the app decides each call; a `run_now` fire carries
+  no policy, and a resumed attempt never runs under one, so if the app leaves, their
+  calls are `unreachable`. `job.list` shows both fields. No setting turns the policy off: the jobs' fields are the
+  policy.
 - **Whether.** One function decides each fire, in this order: a paused job's due fire is
-  skipped `paused`; with no app gate client connected, `app_absent` (2.3); while the
+  skipped `paused`; with no app gate client connected, `app_absent` (2.3), unless the job
+  is `run_when: always`; while the
   job's last run is queued or running, `overlap`; while a run of the job hit its rate
   limit (a `run.rate_limited` whose `status` isn't `allowed` or `allowed_warning`, until
   its `resets_at`, else 5 minutes; a warning holds nothing), `rate_limited`. A fire

@@ -1628,6 +1628,43 @@ pub struct RunCall {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = drop_null)]
     pub hint_from: Option<HintFrom>,
+    /// The pending candidate a call denied `app_absent` became (#26): what it would have
+    /// done, for the user to approve later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub candidate: Option<CallCandidate>,
+}
+
+/// A pending candidate in a run's ledger: a call rlxd denied `app_absent` while no app
+/// gate client was connected (#26).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[non_exhaustive]
+pub struct CallCandidate {
+    /// Its id: `cand_` and 26 lowercase hex digits.
+    pub id: String,
+    /// The call's input as the model drafted it: the user's own content. In `run.get`'s
+    /// reply to an app-role connection alone; never to any other role, and never in
+    /// `run.json`, an event or rlxd's log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub input: Option<Value>,
+}
+
+impl CallCandidate {
+    /// Candidate `id`, its input withheld.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            input: None,
+        }
+    }
+
+    /// With its `input`, for an app-role reader.
+    #[must_use]
+    pub fn with_input(mut self, input: Value) -> Self {
+        self.input = Some(input);
+        self
+    }
 }
 
 /// Where the gate took a tool's read-only hint from (5.1's kind rule, hub #2718).
@@ -1679,7 +1716,15 @@ impl RunCall {
             state,
             read_only_hint: None,
             hint_from: None,
+            candidate: None,
         }
+    }
+
+    /// With the pending candidate `id` it became, when it did.
+    #[must_use]
+    pub fn with_candidate(mut self, id: Option<String>) -> Self {
+        self.candidate = id.map(CallCandidate::new);
+        self
     }
 
     /// With the read-only hint the gate took, `read_only_hint`, and where it took it from.
