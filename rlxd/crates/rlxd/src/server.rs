@@ -69,7 +69,7 @@ use crate::env::Env;
 use crate::gate::{self, AnswerError, Approver, Gate, Hold, Refused, Route, UnpairError};
 use crate::listener::Hangup;
 use crate::log::{info, warning};
-use crate::peer::Peer;
+use crate::peer::{self, Peer, Trust, Verified};
 use crate::pty::{self, Host};
 use crate::route::Router;
 use crate::runner::{Replay, Runner};
@@ -465,8 +465,8 @@ impl Daemon {
                 let error = error(codes::NOT_GATE, message).with_hint(NOT_GATE_HINT);
                 Err(Envelope::err(error).with_optional_id(id))
             };
-            let credential = match self.vet_app(&hello, &peer).await {
-                Ok(credential) => credential,
+            let (credential, trust) = match self.vet_app(&hello, &peer).await {
+                Ok(vetted) => vetted,
                 Err(message) => return not_gate(&message),
             };
             if let Some(env) = &hello.env {
@@ -478,7 +478,7 @@ impl Daemon {
                     }
                 }
             }
-            match self.gate.attach(credential) {
+            match self.gate.attach_as(credential, trust) {
                 Some(hold) => (Some(hold), None),
                 None => return not_gate("the gate_credential was replaced or unpaired meanwhile"),
             }
@@ -522,12 +522,13 @@ impl Daemon {
     /// Whether a `hello {role: "app"}` may hold the gate: a paired device's credential,
     /// a peer of rlxd's user, and for a device paired locally, a peer that passes the
     /// identity check (outside dev mode). Its credential, to take the gate with
-    /// (`Gate::attach`), or why not.
+    /// (`Gate::attach_as`), and what the check rested on, computed afresh at every hello:
+    /// when it differs from the pairing's, it is logged, and the hello's holds. Or why not.
     async fn vet_app<'a>(
         &self,
         hello: &'a HelloParams,
         peer: &Arc<Peer>,
-    ) -> Result<&'a str, String> {
+    ) -> Result<(&'a str, Trust), String> {
         let Some(credential) = hello.gate_credential.as_deref() else {
             return Err("role app needs a gate_credential, which gate.pair mints".to_owned());
         };
@@ -539,21 +540,37 @@ impl Daemon {
             );
         };
         peer.same_user()?;
-        match route {
+        let trust = match route {
             // A device paired over SSH would be admitted on its credential alone, its peer
             // being sshd. SSH pairing isn't built (hub q1), so rlxd never minted one, and
-            // such an entry in gate.json was written by something else: fail closed.
+            // such an entry in gate.json was written by something else: fail closed. It is
+            // refused before any peer check, so it needs no pin (Linux below 5.3 too).
             Route::Ssh => return Err(gate::ssh_refused(&device)),
-            Route::Local if self.gate.dev_mode() => warning!(
-                "gate dev mode: hello role app from device {device:?} ({peer}) let in \
-                 without the peer identity check"
-            ),
-            Route::Local => {
-                let how = verify(peer).await?;
-                info!("gate: device {device:?}: {how}");
+            Route::Local if self.gate.dev_mode() => {
+                warning!(
+                    "gate dev mode: hello role app from device {device:?} ({peer}) let in \
+                     without the peer identity check"
+                );
+                Trust::Dev
             }
+            Route::Local => {
+                let verified = verify(peer).await?;
+                info!("gate: device {device:?}: {}", verified.how);
+                verified.trust
+            }
+        };
+        if let Some(paired) = self.gate.trust_of(credential)
+            && paired != trust
+        {
+            warning!(
+                "gate: device {device:?} paired as {}, and its hello now passes as {}: {} \
+                 holds",
+                paired.name(),
+                trust.name(),
+                trust.name()
+            );
         }
-        Ok(credential)
+        Ok((credential, trust))
     }
 
     /// What one request frame after `hello` gets. On a connection that carries a stream
@@ -1071,8 +1088,12 @@ impl Daemon {
         status.seq = self.bus.head();
         status.clients = *self.clients();
         status.clients.app = self.gate.app_connections();
+        status.gate_trust = peer::build_trust();
+        status.gate_holder_trust = self.gate.holder_trust();
         if self.gate.dev_mode() {
             StatusData::GATE_DEV_MODE.clone_into(&mut status.gate);
+        } else if status.gate_trust == rlxd_proto::GateBuildTrust::Unsigned {
+            StatusData::GATE_UNSIGNED_APP.clone_into(&mut status.gate);
         }
         status.dev_features = crate::dev_features();
         status.claude = self.claude().await;
@@ -1429,17 +1450,21 @@ impl Daemon {
         if let Err(message) = session.peer.same_user() {
             return refuse(message);
         }
-        if self.gate.dev_mode() {
+        let mut trust = if self.gate.dev_mode() {
             warning!(
                 "gate dev mode: gate.pair from {} without the peer identity check",
                 session.peer
             );
+            Trust::Dev
         } else {
             match verify(&session.peer).await {
-                Ok(how) => info!("gate.pair: {how}"),
+                Ok(verified) => {
+                    info!("gate.pair: {}", verified.how);
+                    verified.trust
+                }
                 Err(message) => return refuse(message),
             }
-        }
+        };
         let caller = session.app.as_ref().map(Hold::id);
         // The process asking, as the peer check saw it: the audit keeps it with the pairing.
         let asker =
@@ -1449,6 +1474,7 @@ impl Daemon {
             params.gate_credential.as_deref(),
             caller,
             asker.clone(),
+            trust,
         );
         let paired = match result {
             Ok(paired) => paired,
@@ -1458,15 +1484,17 @@ impl Daemon {
                     Ok(approved) => approved,
                     Err(message) => return refuse(message),
                 };
-                // The wait can be long: check the peer again before minting.
-                if !self.gate.dev_mode()
-                    && let Err(message) = verify(&session.peer).await
-                {
-                    return refuse(format!("after the approval, {message}"));
+                // The wait can be long: check the peer again before minting, and pair at
+                // the level it passes at now.
+                if !self.gate.dev_mode() {
+                    match verify(&session.peer).await {
+                        Ok(verified) => trust = verified.trust,
+                        Err(message) => return refuse(format!("after the approval, {message}")),
+                    }
                 }
                 match self
                     .gate
-                    .pair_approved_as(&device, &approver, &request_id, asker)
+                    .pair_approved_as(&device, &approver, &request_id, asker, trust)
                 {
                     Ok(paired) => paired,
                     Err(Refused::NotGate(message) | Refused::Failed(message)) => {
@@ -1493,12 +1521,18 @@ impl Daemon {
             );
         } else {
             info!(
-                "gate: device {:?} paired, route {}",
+                "gate: device {:?} paired, route {}, trust {}",
                 paired.device,
-                paired.route.name()
+                paired.route.name(),
+                paired.trust.name()
             );
         }
-        let data = GatePairData::new(paired.credential, paired.device.clone(), paired.route);
+        let data = GatePairData::new(
+            paired.credential,
+            paired.device.clone(),
+            paired.route,
+            paired.trust,
+        );
         let minted = Minted {
             device: paired.device,
             sha256: paired.sha256,
@@ -1725,7 +1759,7 @@ fn cli_only(session: &Session, method: &str) -> Result<(), ErrorBody> {
 }
 
 /// Checks `peer`'s identity off the async runtime.
-async fn verify(peer: &Arc<Peer>) -> Result<String, String> {
+async fn verify(peer: &Arc<Peer>) -> Result<Verified, String> {
     let peer = Arc::clone(peer);
     tokio::task::spawn_blocking(move || peer.verify_identity())
         .await

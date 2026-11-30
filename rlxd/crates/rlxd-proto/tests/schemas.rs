@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use rlxd_proto::{
     Auth, BRAIN_PROTOCOL, BRAIN_PROTOCOLS, BrainInput, BrainOutput, DaemonRecord, Data, Detail,
-    EnvValues, Envelope, ErrorBody, Event, GatePairData, GateRoute, HOOK_ENV_NAMES,
+    EnvValues, Envelope, ErrorBody, Event, GatePairData, GateRoute, GateTrust, HOOK_ENV_NAMES,
     HOOK_ENV_VALUE_MOST, HOOK_EVENTS, HelloData, HelloParams, HereData, HookEventData, HookParams,
     HookReply, InstalledRlx, InstalledRlxd, Invalid, PRE_TOOL_USE, PROTOCOL_VERSION,
     PROTOCOL_VERSIONS, Paths, PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList, PtyOutput,
@@ -394,11 +394,17 @@ fn the_handshake_validates_and_prints_back_as_itself() {
 
 #[test]
 fn gate_pairs_reply_is_the_type_rlxd_prints() {
-    let paired = GatePairData::new("0f".repeat(32), "my Mac", GateRoute::Local);
+    let paired = GatePairData::new(
+        "0f".repeat(32),
+        "my Mac",
+        GateRoute::Local,
+        GateTrust::UnsignedUser,
+    );
     let printed = serde_json::to_value(&paired).unwrap();
     assert_eq!(
         printed,
-        json!({"gate_credential": "0f".repeat(32), "device": "my Mac", "route": "local"})
+        json!({"gate_credential": "0f".repeat(32), "device": "my Mac", "route": "local",
+               "trust": "unsigned_user"})
     );
     assert_eq!(
         agrees::<GatePairData>("gate-pair-reply.json", &printed),
@@ -1360,6 +1366,18 @@ fn a_status_validates_and_prints_back_as_itself() {
     assert_eq!(agrees::<StatusData>("status-reply.json", &windows), windows);
     let dev = with(&status, "dev_features", json!(["gate-dev-mode"]));
     assert_eq!(agrees::<StatusData>("status-reply.json", &dev), dev);
+    // #57: the build's trust is always there; the holder's only while an app holds the gate.
+    let none_holds = without(&status, "gate_holder_trust");
+    assert_eq!(
+        agrees::<StatusData>("status-reply.json", &none_holds),
+        none_holds
+    );
+    let signed = with(&status, "gate_trust", json!("signed"));
+    assert_eq!(agrees::<StatusData>("status-reply.json", &signed), signed);
+    both_refuse::<StatusData>(
+        "status-reply.json",
+        with(&status, "gate_trust", json!("dev")),
+    );
     let mut brain = status.clone();
     brain["brain"]["pid"] = json!(77);
     assert_eq!(agrees::<StatusData>("status-reply.json", &brain), brain);
@@ -1444,6 +1462,7 @@ fn a_status_refuses_its_wrong_shapes() {
         "seq",
         "clients",
         "gate",
+        "gate_trust",
         "brain",
         "claude",
         "runs",
@@ -3020,7 +3039,11 @@ fn types_of(schema: &Value) -> Vec<String> {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect(),
-        _ => Vec::new(),
+        // An enum whose values each say what they mean: a `oneOf` of typed constants.
+        _ => schema["oneOf"]
+            .as_array()
+            .map(|branches| branches.iter().flat_map(types_of).collect())
+            .unwrap_or_default(),
     }
 }
 
@@ -3067,7 +3090,8 @@ fn status_declares_every_field_of_7_4_with_its_type() {
     // Handoff 0.10.3 §7.4's status, as written there ("…" for what varies).
     let doc = json!({"version": "…", "pid": 0, "platform": "…", "protocol_version": 1,
         "capabilities": ["…"], "seq": 0, "clients": {"app": 0, "tui": 0, "remote": 0, "cli": 1},
-        "gate": "signed app only", "brain": {"pid": 0, "restarts": 0, "handled": 0},
+        "gate": "unsigned app at its install path", "gate_trust": "unsigned",
+        "brain": {"pid": 0, "restarts": 0, "handled": 0},
         "claude": {"installed": true, "version": "…", "signed_in": true,
                    "auth_method": "claude.ai", "account": "…", "plan": "…"},
         "runs": {"live": 0, "queued": 0}, "jobs": {"count": 0}});
@@ -3089,6 +3113,7 @@ fn status_declares_every_field_of_7_4_with_its_type() {
         "seq",
         "clients",
         "gate",
+        "gate_trust",
         "brain",
         "claude",
         "runs",
@@ -3154,7 +3179,7 @@ fn the_gate_topics_events_and_audit_agree_with_their_types() {
         json!({"request_id": id, "device": "phone", "approved": true, "approved_by": "laptop"});
     let ended = json!({"request_id": id, "device": "phone"});
     let paired = json!({"device": "phone", "route": "local", "approved_by": "cli-tofu",
-        "re_paired": false, "request_id": id});
+        "re_paired": false, "trust": "unsigned_user", "request_id": id});
     let unpaired =
         json!({"devices": ["phone"], "all": true, "approved_by": "cli-reset", "dropped": 2});
     let undone = json!({"device": "phone", "re_paired": true});
@@ -3195,6 +3220,12 @@ fn the_gate_topics_events_and_audit_agree_with_their_types() {
     );
     gate_both_refuse::<GatePairEnded>(gate_types::PAIR_EXPIRED, without(&ended, "device"));
     gate_both_refuse::<GatePaired>(gate_types::PAIRED, with(&paired, "route", json!("wifi")));
+    // #57: every pairing says what it rests on, as one of the four levels.
+    gate_both_refuse::<GatePaired>(gate_types::PAIRED, without(&paired, "trust"));
+    gate_both_refuse::<GatePaired>(gate_types::PAIRED, with(&paired, "trust", json!("trusted")));
+    for level in ["signed", "unsigned_protected", "unsigned_user", "dev"] {
+        gate_agrees::<GatePaired>(gate_types::PAIRED, &with(&paired, "trust", json!(level)));
+    }
     gate_both_refuse::<GatePaired>(gate_types::PAIRED, with(&paired, "request_id", Value::Null));
     gate_both_refuse::<GatePaired>(
         gate_types::PAIRED,

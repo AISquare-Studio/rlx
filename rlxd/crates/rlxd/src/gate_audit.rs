@@ -122,7 +122,14 @@ mod tests {
     use super::*;
 
     fn paired(device: &str) -> Data {
-        let paired = GatePaired::new(device, "local", gate_approvers::CLI_TOFU, false).unwrap();
+        let paired = GatePaired::new(
+            device,
+            "local",
+            gate_approvers::CLI_TOFU,
+            false,
+            rlxd_proto::GateTrust::UnsignedUser,
+        )
+        .unwrap();
         match serde_json::to_value(paired).unwrap() {
             Value::Object(data) => data,
             _ => unreachable!(),

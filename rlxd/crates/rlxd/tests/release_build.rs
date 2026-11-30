@@ -12,9 +12,14 @@
 //! - no scheduler test clock: no `debug.clock_advance` or `debug.clock_set`, and
 //!   `RLXD_TEST_CLOCK` is not read, so its jobs run on the system's clock;
 //! - no fixtures' settings through to a child (#48): `RLXD_TEST_*` and `FAKE_CLAUDE_*`
-//!   reach a test build's children alone, never a release build's.
+//!   reach a test build's children alone, never a release build's;
+//! - an unsigned rlx.app at its measured path pairs with a release build that was given no
+//!   signer (#57), as an unsigned user install, and a build given a signer at build time
+//!   refuses it.
 
 mod common;
+
+use std::path::Path;
 
 use common::{TestHome, eventually, release_rlxd};
 
@@ -261,8 +266,8 @@ fn a_release_build_has_no_gate_dev_mode() {
     assert_eq!(run.code(), Some(2), "{run:?}");
     assert_eq!(release.rlxd(&["call", "status"]).code(), Some(3));
 
-    // The config's key is ignored: the gate takes signed apps only, so this unsigned
-    // client can't make even the first pairing.
+    // The config's key is ignored: the gate takes rlx's app at its install path only, so
+    // this client, rlxd itself, can't make even the first pairing.
     std::fs::create_dir_all(release.root().join("rlxd")).unwrap();
     std::fs::write(
         release.root().join("rlxd").join("config.toml"),
@@ -271,7 +276,11 @@ fn a_release_build_has_no_gate_dev_mode() {
     .unwrap();
     release.start();
     let status = release.status();
-    assert_eq!(status["gate"], "signed app only", "{status}");
+    assert_eq!(
+        status["gate"], "unsigned app at its install path",
+        "{status}"
+    );
+    assert_eq!(status["gate_trust"], "unsigned", "{status}");
     assert!(status.get("dev_features").is_none(), "{status}");
     assert!(release.log().contains("ignoring gate.dev_mode"));
     let run = release.rlxd(&["call", "gate.pair"]);
@@ -310,6 +319,11 @@ fn a_release_build_has_no_gate_dev_mode() {
         &b"gate-dev-mode"[..],
         &b"test-gate-credential"[..],
         &b"--as-app"[..],
+        // Nor the gate peer's test overrides (#57).
+        &b"RLXD_TEST_GATE_REQUIREMENT"[..],
+        &b"RLXD_TEST_GATE_INSTALL"[..],
+        &b"RLXD_TEST_FORCE_PIN"[..],
+        &b"RLXD_TEST_NO_CSOPS"[..],
     ] {
         assert_eq!(
             bytes.windows(needle.len()).filter(|w| *w == needle).count(),
@@ -415,4 +429,194 @@ fn a_release_build_passes_no_fixtures_settings_to_a_child() {
     let text = fixture_settings_a_pty_gets(&test);
     assert!(text.contains("R=set"), "{text}");
     assert!(text.contains("F=set"), "{text}");
+}
+
+/// Copies `binary` to `to` as rlx's app's executable: made 0755, and each folder made for
+/// it 0755, so no umask leaves them writable to others. An x86_64 macOS build, which the
+/// linker doesn't sign, is signed ad hoc as rlx's app ships.
+fn install_app(binary: &Path, to: &Path) {
+    let folder = to.parent().unwrap();
+    std::fs::create_dir_all(folder).unwrap();
+    common::copy_executable(binary, to);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |path: &Path| std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755));
+        mode(to).unwrap();
+        // Its folder, and in a bundle each folder up to `rlx.app`.
+        let bundle = folder.ancestors().find(|dir| dir.ends_with("rlx.app"));
+        for dir in folder.ancestors() {
+            if bundle.is_none() && dir != folder {
+                break;
+            }
+            mode(dir).unwrap();
+            if Some(dir) == bundle {
+                break;
+            }
+        }
+    }
+    if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        let signed = std::process::Command::new("codesign")
+            .args(["--force", "--sign", "-", "--identifier", "rlxapp"])
+            .arg(to)
+            .status()
+            .unwrap();
+        assert!(signed.success());
+    }
+}
+
+/// `app`'s first pairing with `home`'s rlxd, which must pass as an unsigned user install,
+/// and its hello as the app with the credential.
+fn pairs_as_a_user_install(home: &TestHome, app: &Path) {
+    let status = home.status();
+    assert_eq!(
+        status["gate"], "unsigned app at its install path",
+        "{status}"
+    );
+    assert_eq!(status["gate_trust"], "unsigned", "{status}");
+    let run = home.run_of(app, &["call", "gate.pair"]);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    assert_eq!(run.data()["trust"], "unsigned_user", "{run:?}");
+    let credential = run.data()["gate_credential"].as_str().unwrap().to_owned();
+    let hello = [
+        "call",
+        "--role",
+        "app",
+        "--gate-credential",
+        &credential,
+        "status",
+    ];
+    let run = home.run_of(app, &hello);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    assert_eq!(run.data()["gate_holder_trust"], "unsigned_user", "{run:?}");
+    assert_eq!(
+        home.rlxd(&hello).error_code(),
+        "not_gate",
+        "rlxd's own client"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_release_build_pairs_an_unsigned_app_at_its_per_user_install() {
+    // The NSIS installer's %LOCALAPPDATA%\rlx\rlxapp.exe, %LOCALAPPDATA% being the
+    // release rlxd's own: here, a folder in the test's home.
+    let binary = release_rlxd();
+    let home = TestHome::new().with_binary(binary.clone());
+    let local = home.root().join("LocalAppData");
+    let app = local.join("rlx").join("rlxapp.exe");
+    install_app(&binary, &app);
+    let home = home.with_env("LOCALAPPDATA", &local.display().to_string());
+    home.start();
+    pairs_as_a_user_install(&home, &app);
+    // With %LOCALAPPDATA% unset, the install can't be resolved, and nothing passes.
+    let unset = TestHome::new()
+        .with_binary(binary)
+        .with_env("LOCALAPPDATA", "");
+    unset.start();
+    let run = unset.run_of(&app, &["call", "gate.pair"]);
+    assert_eq!(run.error_code(), "not_gate", "{run:?}");
+    assert!(
+        unset
+            .log()
+            .contains("names an environment variable that is unset")
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_release_build_pairs_an_unsigned_appimage_by_its_name() {
+    // The AppImage runs usr/bin/rlxapp from its mount; with no package installed, Linux's
+    // weaker guarantee: the uid and the binary's name.
+    if Path::new("/usr/bin/rlxapp").exists() {
+        eprintln!("skipped: rlx's app is installed from a package here, so no AppImage passes");
+        return;
+    }
+    let binary = release_rlxd();
+    let home = TestHome::new().with_binary(binary.clone());
+    let app = home
+        .root()
+        .join("mount")
+        .join("usr")
+        .join("bin")
+        .join("rlxapp");
+    install_app(&binary, &app);
+    home.start();
+    pairs_as_a_user_install(&home, &app);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_release_build_pairs_an_unsigned_app_in_applications() {
+    // /Applications/rlx.app, the only macOS install. Only in CI, and only when there is
+    // none: the owner's /Applications is never touched, and only what this test makes is
+    // removed, a panic included.
+    let bundle = Path::new("/Applications/rlx.app");
+    if std::env::var_os("CI").is_none() {
+        eprintln!("skipped: it installs /Applications/rlx.app, so it runs in CI only");
+        return;
+    }
+    if bundle.exists() {
+        eprintln!("skipped: /Applications/rlx.app exists, and this test removes only its own");
+        return;
+    }
+    struct Made<'a>(&'a Path);
+    impl Drop for Made<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(self.0);
+        }
+    }
+    std::fs::create_dir(bundle).unwrap();
+    let _made = Made(bundle);
+    let app = bundle.join("Contents").join("MacOS").join("rlxapp");
+    let binary = release_rlxd();
+    install_app(&binary, &app);
+    let home = TestHome::new().with_binary(binary);
+    home.start();
+    pairs_as_a_user_install(&home, &app);
+}
+
+#[cfg(any(target_os = "macos", windows))]
+#[test]
+fn a_build_given_a_signer_refuses_an_unsigned_app() {
+    // A signer set at build time (test values) requires the signature: an unsigned app
+    // passes no more, wherever it is, and nothing falls back to unsigned.
+    let envs: &[(&str, &str)] = if cfg!(windows) {
+        &[
+            ("RLXD_WINDOWS_SIGNER_SUBJECT", "CN=rlxd signer-set test"),
+            ("RLXD_WINDOWS_SIGNER_ISSUER", "CN=rlxd signer-set test"),
+        ]
+    } else {
+        &[("RLXD_MACOS_TEAM_ID", "RLXDTEST01")]
+    };
+    let signed = common::signer_set_rlxd(envs);
+    let home = TestHome::new().with_binary(signed.clone());
+    let local = home.root().join("LocalAppData");
+    let app = if cfg!(windows) {
+        local.join("rlx").join("rlxapp.exe")
+    } else {
+        home.root()
+            .join("Applications")
+            .join("rlx.app")
+            .join("Contents")
+            .join("MacOS")
+            .join("rlxapp")
+    };
+    install_app(&signed, &app);
+    let home = home.with_env("LOCALAPPDATA", &local.display().to_string());
+    home.start();
+    let status = home.status();
+    assert_eq!(status["gate"], "signed app only", "{status}");
+    assert_eq!(status["gate_trust"], "signed", "{status}");
+    let run = home.run_of(&app, &["call", "gate.pair"]);
+    assert_eq!(run.error_code(), "not_gate", "{run:?}");
+    let log = home.log();
+    let why = if cfg!(windows) {
+        "signature does not verify"
+    } else {
+        "does not satisfy the gate's requirement"
+    };
+    assert!(log.contains(why), "{log}");
+    assert!(!home.gate_json().exists(), "nothing was paired");
 }

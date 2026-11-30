@@ -144,6 +144,12 @@ fn append(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+/// Logs an entry at level `debug`: detail for whoever reads the log after the fact, such
+/// as a second signal a check records but doesn't act on.
+macro_rules! debug {
+    ($($arg:tt)*) => { $crate::log::write("debug", format_args!($($arg)*)) };
+}
+
 /// Logs an entry at level `info`.
 macro_rules! info {
     ($($arg:tt)*) => { $crate::log::write("info", format_args!($($arg)*)) };
@@ -159,6 +165,8 @@ macro_rules! error {
     ($($arg:tt)*) => { $crate::log::write("error", format_args!($($arg)*)) };
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub(crate) use debug;
 pub(crate) use {error, info, warning};
 
 #[cfg(test)]

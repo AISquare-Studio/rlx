@@ -932,10 +932,16 @@ pub fn test_binaries() -> &'static TestBinaries {
 /// `cargo build --locked args…` in the workspace, which must succeed: each executable it
 /// made, by its target's name.
 fn cargo_build(args: &[&str]) -> Vec<(String, PathBuf)> {
+    cargo_build_with(args, &[])
+}
+
+/// [`cargo_build`], with `envs` set for cargo and the compiler.
+fn cargo_build_with(args: &[&str], envs: &[(&str, &str)]) -> Vec<(String, PathBuf)> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
         .args(["build", "--locked"])
         .args(args)
+        .envs(envs.iter().copied())
         .arg("--message-format=json-render-diagnostics")
         .current_dir(workspace())
         .stdin(Stdio::null())
@@ -1019,6 +1025,32 @@ pub fn release_build() -> &'static ReleaseBuild {
             binaries: built.into_iter().map(|(name, _)| name).collect(),
         }
     })
+}
+
+/// A release build of rlxd made with `envs`, the build-time values rlx's app's signer is
+/// given in (#57: `RLXD_MACOS_TEAM_ID`, `RLXD_WINDOWS_SIGNER_SUBJECT` and `_ISSUER`), in
+/// a target folder of its own (`<target>/signer-set`), so the shared one's release build
+/// isn't rebuilt each time the values change.
+pub fn signer_set_rlxd(envs: &[(&str, &str)]) -> PathBuf {
+    let target = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| workspace().join("target"), PathBuf::from)
+        .join("signer-set");
+    let target = target.display().to_string();
+    let built = cargo_build_with(
+        &[
+            "--release",
+            "--package",
+            "rlxd",
+            "--bins",
+            "--target-dir",
+            &target,
+        ],
+        envs,
+    );
+    built
+        .into_iter()
+        .find_map(|(name, executable)| (name == "rlxd").then_some(executable))
+        .expect("cargo names the rlxd executable it built")
 }
 
 /// The rlxd of [`release_build`].

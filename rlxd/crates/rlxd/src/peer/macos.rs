@@ -1,5 +1,8 @@
-//! macOS: the peer's audit token, checked by Security.framework against the compiled-in
-//! code requirement, plus the hardened runtime and no injection entitlements.
+//! macOS: the peer's audit token. Signed, it is checked by Security.framework against the
+//! requirement, plus the hardened runtime and no injection entitlements. Unsigned (#57),
+//! it must run the code of the file at the table's path now, by the kernel's
+//! code-directory hash, and that bundle must be owned by root or the user with nobody else
+//! able to write it (`peer`'s doc says what that rests on).
 //!
 //! `LOCAL_PEERTOKEN` names the last process to act on the client's end of the socket, not
 //! the one that connected. So same-user code can connect, then let a signed, hardened
@@ -9,13 +12,16 @@
 //! such code would lend a binary its socket without the binary's help.
 #![allow(unsafe_code)]
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{CString, c_char, c_int, c_void};
 use std::fmt;
 use std::mem;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd, RawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 use std::ptr;
 
-use super::{Expected, MACOS_REFUSED_ENTITLEMENTS};
+use super::{Expected, MACOS_REFUSED_ENTITLEMENTS, Trust, Verified, walk};
 
 type CFTypeRef = *const c_void;
 type CFIndex = isize;
@@ -31,6 +37,18 @@ const DEFAULT_FLAGS: SecCSFlags = 0;
 /// `kSecCSSigningInformation | kSecCSRequirementInformation`: the signature's flags and
 /// the entitlements.
 const SIGNING_AND_REQUIREMENTS: SecCSFlags = (1 << 1) | (1 << 2);
+/// `kSecCSSigningInformation`: the signature's code-directory hash among it.
+const SIGNING: SecCSFlags = 1 << 1;
+/// `kSecCSSigningInformation | kSecCSDynamicInformation`: for a running guest, its main
+/// executable as the kernel knows it.
+const SIGNING_AND_DYNAMIC: SecCSFlags = (1 << 1) | (1 << 3);
+/// `csops`'s `CS_OPS_STATUS` and `CS_OPS_CDHASH` (`<sys/codesign.h>`).
+const CS_OPS_STATUS: u32 = 0;
+const CS_OPS_CDHASH: u32 = 5;
+/// `CS_VALID`: the running code is still valid, no page of it changed since it was mapped.
+const CS_VALID: u32 = 0x0000_0001;
+/// A code-directory hash's length, SHA-1 or the first 20 bytes of SHA-256.
+const CDHASH_LEN: usize = 20;
 /// `kSecCodeSignatureRuntime`: the code runs with the hardened runtime.
 const RUNTIME: u64 = 0x0001_0000;
 /// `errSecSuccess`.
@@ -90,13 +108,74 @@ unsafe extern "C" {
         length: CFIndex,
         is_directory: u8,
     ) -> CFTypeRef;
+    fn CFURLGetTypeID() -> usize;
+    fn CFURLGetFileSystemRepresentation(
+        url: CFTypeRef,
+        resolve_against_base: u8,
+        buffer: *mut u8,
+        length: CFIndex,
+    ) -> u8;
+    fn CFDataGetTypeID() -> usize;
+    fn CFDataGetLength(data: CFTypeRef) -> CFIndex;
+    fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
 }
+
+/// `csops_audittoken`: libSystem exports it, though no public SDK header declares it, and
+/// Apple's own tools and Santa read a process's code with it. It answers for the process
+/// the token names, its pid version checked by the kernel. Looked up when first needed
+/// ([`csops`]), never linked, so a macOS without it still loads rlxd.
+type Csops = unsafe extern "C" fn(
+    pid: libc::pid_t,
+    ops: u32,
+    useraddr: *mut c_void,
+    usersize: libc::size_t,
+    token: *mut AuditToken,
+) -> c_int;
+
+/// What the unsigned check says on a macOS without [`Csops`].
+const NO_CSOPS: &str = "this macOS lacks csops_audittoken; unsigned pairing unavailable";
+
+/// The `Csops` named `name` in the processes' loaded images, or `None`.
+fn resolve(name: &std::ffi::CStr) -> Option<Csops> {
+    // SAFETY: `name` is NUL-terminated; RTLD_DEFAULT searches every loaded image.
+    let found = unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) };
+    // SAFETY: a non-null `csops_audittoken` has `Csops`'s signature (`<sys/codesign.h>`).
+    (!found.is_null()).then(|| unsafe { mem::transmute::<*mut c_void, Csops>(found) })
+}
+
+/// libSystem's `csops_audittoken`, looked up once; `None` where this macOS has none, or a
+/// test build is told so (`RLXD_TEST_NO_CSOPS`).
+fn csops() -> Option<Csops> {
+    #[cfg(feature = "gate-test-requirement")]
+    if super::test_override(super::TEST_NO_CSOPS).is_some() {
+        return None;
+    }
+    static CSOPS: std::sync::OnceLock<Option<Csops>> = std::sync::OnceLock::new();
+    *CSOPS.get_or_init(|| resolve(c"csops_audittoken"))
+}
+
+// libSystem's ACL calls, linked into every program.
+unsafe extern "C" {
+    fn acl_get_link_np(path: *const c_char, kind: c_int) -> *mut c_void;
+    fn acl_get_entry(acl: *mut c_void, entry_id: c_int, entry: *mut *mut c_void) -> c_int;
+    fn acl_get_tag_type(entry: *mut c_void, tag: *mut c_int) -> c_int;
+    fn acl_free(object: *mut c_void) -> c_int;
+}
+
+/// `ACL_TYPE_EXTENDED`, `ACL_FIRST_ENTRY`, `ACL_NEXT_ENTRY` and `ACL_EXTENDED_ALLOW`
+/// (`<sys/acl.h>`).
+const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
+const ACL_FIRST_ENTRY: c_int = 0;
+const ACL_NEXT_ENTRY: c_int = -1;
+const ACL_EXTENDED_ALLOW: c_int = 1;
 
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
     static kSecGuestAttributeAudit: CFTypeRef;
     static kSecCodeInfoFlags: CFTypeRef;
     static kSecCodeInfoEntitlementsDict: CFTypeRef;
+    static kSecCodeInfoUnique: CFTypeRef;
+    static kSecCodeInfoMainExecutable: CFTypeRef;
     fn SecCodeCopyGuestWithAttributes(
         host: CFTypeRef,
         attributes: CFTypeRef,
@@ -294,7 +373,7 @@ impl Peer {
         }
     }
 
-    pub fn verify_identity(&self, expected: &Expected) -> Result<String, String> {
+    pub fn verify_identity(&self, expected: &Expected) -> Result<Verified, String> {
         let token = self.pinned_token()?;
         let pid = token[PID];
         let socket = self
@@ -308,9 +387,13 @@ impl Peer {
                  app"
             ));
         }
-        let requirement = requirement(&expected.requirement)?;
         let guest = guest_of(&token)
             .map_err(|e| format!("LOCAL_PEERTOKEN of pid {pid}: no code for it: {e}"))?;
+        let Some(requirement) = expected.requirement.as_deref() else {
+            return unsigned(&token, &guest, expected)
+                .map_err(|e| format!("LOCAL_PEERTOKEN of pid {pid}: {e}"));
+        };
+        let requirement = self::requirement(requirement)?;
         // SAFETY: both are live objects of the types the call takes.
         let status = unsafe { SecCodeCheckValidity(guest.0, DEFAULT_FLAGS, requirement.0) };
         if status != OK {
@@ -320,12 +403,232 @@ impl Peer {
                 message(status)
             ));
         }
-        hardened(&guest).map_err(|e| format!("LOCAL_PEERTOKEN of pid {pid}: {e}"))?;
-        Ok(format!(
-            "LOCAL_PEERTOKEN audit token of pid {pid}: signed to the gate's requirement, \
-             hardened runtime, no injection entitlements"
-        ))
+        signing_checks(&guest, true).map_err(|e| format!("LOCAL_PEERTOKEN of pid {pid}: {e}"))?;
+        Ok(Verified {
+            trust: Trust::Signed,
+            how: format!(
+                "LOCAL_PEERTOKEN audit token of pid {pid}: signed to the gate's requirement, \
+                 hardened runtime, no injection entitlements"
+            ),
+        })
     }
+}
+
+/// The unsigned check (#57) of the process `token` names, whose code is `guest`: it runs
+/// the code of a table install's executable as that file is now, and the install passes
+/// its walk. The signing identifier and the Info.plist are never read as proof.
+fn unsigned(token: &AuditToken, guest: &Owned, expected: &Expected) -> Result<Verified, String> {
+    let main = main_executable(guest)?;
+    let running = kernel_cdhash(csops(), token)?;
+    // A second signal, recorded and not required: Security's own validation of the running
+    // code against its file, which a linker-signed bundle may or may not pass.
+    // SAFETY: `guest` is a live SecCode; a null requirement asks validity alone.
+    let validity = unsafe { SecCodeCheckValidity(guest.0, DEFAULT_FLAGS, ptr::null()) };
+    crate::log::debug!(
+        "gate: pid {}: SecCodeCheckValidity(guest, no requirement): {} (a second signal, \
+         not required)",
+        token[PID],
+        if validity == OK {
+            "valid".to_owned()
+        } else {
+            message(validity)
+        }
+    );
+    let main_file = std::fs::metadata(&main)
+        .map_err(|e| format!("its executable, {}, can't be read: {e}", main.display()))?;
+    for install in &expected.installs {
+        let Ok(exe) = &install.exe else {
+            continue;
+        };
+        let Ok(file) = std::fs::metadata(exe) else {
+            continue;
+        };
+        if (file.dev(), file.ino()) != (main_file.dev(), main_file.ino()) {
+            continue;
+        }
+        let on_disk = static_cdhash(exe)
+            .map_err(|e| format!("{} can't be read as code: {e}", exe.display()))?;
+        if on_disk != running {
+            return Err(format!(
+                "it doesn't run the code at {} now: that file was replaced or changed since \
+                 it started",
+                exe.display()
+            ));
+        }
+        let walk_from = install.walk_from.as_ref().map_err(Clone::clone)?;
+        walk::walk(exe, walk_from, install.class)?;
+        signing_checks(guest, false)?;
+        let trust = install.class.trust();
+        return Ok(Verified {
+            trust,
+            how: format!(
+                "LOCAL_PEERTOKEN audit token of pid {}: unsigned ({}), runs {} as that file is \
+                 now (code-directory hash), the install owned by root or the user with \
+                 nobody else able to write it, no injection entitlements",
+                token[PID],
+                trust.name(),
+                exe.display()
+            ),
+        });
+    }
+    Err(format!(
+        "it runs {}, which is not rlx's app at {}",
+        main.display(),
+        expected.install_names()
+    ))
+}
+
+/// The code-directory hash of the code the process `token` names runs, as the kernel keeps
+/// it, read with `csops` ([`csops`]), after checking that code is still valid.
+fn kernel_cdhash(csops: Option<Csops>, token: &AuditToken) -> Result<Vec<u8>, String> {
+    let csops_audittoken = csops.ok_or(NO_CSOPS)?;
+    let pid = libc::pid_t::try_from(token[PID]).map_err(|_| "its pid is out of range")?;
+    let mut copy = *token;
+    let mut status = 0u32;
+    // SAFETY: `status` is a live u32 of the size given; `copy` is an audit token.
+    let read = unsafe {
+        csops_audittoken(
+            pid,
+            CS_OPS_STATUS,
+            (&raw mut status).cast(),
+            mem::size_of::<u32>(),
+            &mut copy,
+        )
+    };
+    if read != 0 {
+        return Err(format!(
+            "the kernel won't say whether its code is valid: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if status & CS_VALID == 0 {
+        return Err("its running code is no longer valid".to_owned());
+    }
+    let mut hash = [0u8; CDHASH_LEN];
+    // SAFETY: `hash` holds CDHASH_LEN bytes, as the call is told.
+    let read = unsafe {
+        csops_audittoken(
+            pid,
+            CS_OPS_CDHASH,
+            hash.as_mut_ptr().cast(),
+            CDHASH_LEN,
+            &mut copy,
+        )
+    };
+    if read != 0 {
+        return Err(format!(
+            "the kernel has no code-directory hash for its code (no signature, not even the \
+             linker's): {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    Ok(hash.to_vec())
+}
+
+/// The running `guest`'s main executable, as the kernel knows it.
+fn main_executable(guest: &Owned) -> Result<PathBuf, String> {
+    let mut information: CFTypeRef = ptr::null();
+    // SAFETY: `guest` is a live SecCode; `information` receives a dictionary we then own.
+    let status =
+        unsafe { SecCodeCopySigningInformation(guest.0, SIGNING_AND_DYNAMIC, &mut information) };
+    if status != OK {
+        return Err(format!(
+            "its signing information is unreadable: {}",
+            message(status)
+        ));
+    }
+    let information = Owned::new(information).ok_or("no signing information")?;
+    // SAFETY: the key is Security.framework's constant; the value is borrowed from
+    // `information`, which outlives it here.
+    let url = unsafe { CFDictionaryGetValue(information.0, kSecCodeInfoMainExecutable) };
+    // SAFETY: `url` is checked to be a CFURL before it is read.
+    if url.is_null() || unsafe { CFGetTypeID(url) != CFURLGetTypeID() } {
+        return Err("its main executable is unknown".to_owned());
+    }
+    let mut buffer = vec![0u8; libc::PATH_MAX as usize + 1];
+    // SAFETY: `buffer` holds as many bytes as the call is told.
+    let read = unsafe {
+        CFURLGetFileSystemRepresentation(url, 1, buffer.as_mut_ptr(), buffer.len() as CFIndex)
+    };
+    if read == 0 {
+        return Err("its main executable's path is unreadable".to_owned());
+    }
+    let end = buffer.iter().position(|&b| b == 0).unwrap_or(buffer.len());
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buffer[..end])))
+}
+
+/// The code-directory hash of the code in the file at `path`, as it is now. No validity is
+/// asked for: the linker's ad-hoc signature fails `codesign --verify --strict`.
+fn static_cdhash(path: &Path) -> Result<Vec<u8>, String> {
+    let bytes = path.as_os_str().as_bytes();
+    // SAFETY: `bytes` is valid for its length; the URL is released by `Owned`.
+    let url = Owned::new(unsafe {
+        CFURLCreateFromFileSystemRepresentation(
+            ptr::null(),
+            bytes.as_ptr(),
+            bytes.len() as CFIndex,
+            0,
+        )
+    })
+    .ok_or("no URL for the path")?;
+    let mut code: CFTypeRef = ptr::null();
+    // SAFETY: `url` is a live CFURL, and `code` receives an object we then own.
+    let status = unsafe { SecStaticCodeCreateWithPath(url.0, DEFAULT_FLAGS, &mut code) };
+    if status != OK {
+        return Err(message(status));
+    }
+    let code = Owned::new(code).ok_or("no code object")?;
+    let mut information: CFTypeRef = ptr::null();
+    // SAFETY: `code` is a live SecStaticCode; `information` receives a dictionary we own.
+    let status = unsafe { SecCodeCopySigningInformation(code.0, SIGNING, &mut information) };
+    if status != OK {
+        return Err(message(status));
+    }
+    let information = Owned::new(information).ok_or("no signing information")?;
+    // SAFETY: as for the main executable.
+    let unique = unsafe { CFDictionaryGetValue(information.0, kSecCodeInfoUnique) };
+    // SAFETY: `unique` is checked to be a CFData before it is read.
+    if unique.is_null() || unsafe { CFGetTypeID(unique) != CFDataGetTypeID() } {
+        return Err("it has no code signature, not even the linker's".to_owned());
+    }
+    // SAFETY: `unique` is a live CFData; its bytes are valid for its length while it lives.
+    let hash = unsafe {
+        let length = usize::try_from(CFDataGetLength(unique)).unwrap_or(0);
+        std::slice::from_raw_parts(CFDataGetBytePtr(unique), length).to_vec()
+    };
+    Ok(hash.into_iter().take(CDHASH_LEN).collect())
+}
+
+/// Whether an extended ACL entry on `path` (not following a link) allows anything: an
+/// install's walk refuses it, so nobody is let in past its mode bits.
+pub(super) fn acl_allows(path: &Path) -> Result<bool, String> {
+    let name = CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| format!("{} holds a NUL", path.display()))?;
+    // SAFETY: `name` is NUL-terminated; the ACL we get is freed below.
+    let acl = unsafe { acl_get_link_np(name.as_ptr(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        let error = std::io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOENT) => Ok(false),
+            _ => Err(format!("{}'s ACL can't be read: {error}", path.display())),
+        };
+    }
+    let mut allows = false;
+    let mut entry: *mut c_void = ptr::null_mut();
+    let mut which = ACL_FIRST_ENTRY;
+    // SAFETY: `acl` is live until freed below; each entry is valid while it is.
+    while unsafe { acl_get_entry(acl, which, &mut entry) } == 0 {
+        which = ACL_NEXT_ENTRY;
+        let mut tag: c_int = 0;
+        // SAFETY: `entry` is the live entry just read.
+        if unsafe { acl_get_tag_type(entry, &mut tag) } != 0 || tag == ACL_EXTENDED_ALLOW {
+            allows = true;
+            break;
+        }
+    }
+    // SAFETY: `acl` came from acl_get_link_np and is freed once.
+    unsafe { acl_free(acl) };
+    Ok(allows)
 }
 
 impl fmt::Display for Peer {
@@ -489,9 +792,10 @@ fn guest_of(token: &AuditToken) -> Result<Owned, String> {
     Owned::new(guest).ok_or_else(|| "no code object".to_owned())
 }
 
-/// Whether `code` runs with the hardened runtime and holds none of the refused
-/// entitlements.
-fn hardened(code: &Owned) -> Result<(), String> {
+/// Whether `code` holds none of the refused entitlements and, when `runtime`, runs with the
+/// hardened runtime. Unsigned, the runtime isn't asked for: the linker's ad-hoc signature
+/// rlx's app ships with has none (`0x20002`, adhoc and linker-signed).
+fn signing_checks(code: &Owned, runtime: bool) -> Result<(), String> {
     let mut information: CFTypeRef = ptr::null();
     // SAFETY: `code` is a live SecCode; `information` receives a dictionary we then own.
     let status = unsafe {
@@ -515,7 +819,7 @@ fn hardened(code: &Owned) -> Result<(), String> {
     if !read {
         return Err("its signature's flags are unreadable".to_owned());
     }
-    if (value as u64) & RUNTIME == 0 {
+    if runtime && (value as u64) & RUNTIME == 0 {
         return Err("it does not run with the hardened runtime".to_owned());
     }
     // SAFETY: as for the flags.
@@ -571,15 +875,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_compiled_in_requirement_compiles() {
-        requirement(super::super::MACOS_REQUIREMENT).unwrap();
+    fn a_signed_builds_requirement_compiles() {
+        requirement(&super::super::macos_requirement("ABCDE12345")).unwrap();
         assert!(requirement("not a requirement (").is_err());
     }
 
     #[test]
-    fn this_test_binary_does_not_satisfy_the_compiled_in_requirement() {
+    fn this_test_binary_does_not_satisfy_a_signed_builds_requirement() {
         let me = std::env::current_exe().unwrap();
-        assert!(static_code_satisfies(&me, super::super::MACOS_REQUIREMENT).is_err());
+        let requirement = super::super::macos_requirement("ABCDE12345");
+        assert!(static_code_satisfies(&me, &requirement).is_err());
+    }
+
+    #[test]
+    fn this_test_binarys_running_code_is_its_file_by_the_kernels_hash() {
+        if cfg!(target_arch = "x86_64") {
+            // The linker signs arm64 code only: an x86_64 test binary has no hash at all.
+            return;
+        }
+        let me = std::env::current_exe().unwrap();
+        let mut token: AuditToken = [0; 8];
+        // A connected pair's peer token names this very process.
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        token.copy_from_slice(&peer_token(a.as_raw_fd()).unwrap());
+        assert_eq!(token[PID], std::process::id());
+        let running = kernel_cdhash(csops(), &token).expect("cargo's linker signs the test binary");
+        assert_eq!(running.len(), CDHASH_LEN);
+        assert_eq!(static_cdhash(&me).unwrap(), running);
+        let guest = guest_of(&token).unwrap();
+        let main = main_executable(&guest).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(main).unwrap(),
+            std::fs::canonicalize(&me).unwrap()
+        );
+    }
+
+    #[test]
+    fn without_csops_audittoken_the_unsigned_check_refuses_saying_why() {
+        assert!(csops().is_some(), "this macOS has it");
+        assert!(resolve(c"rlxd_no_such_symbol").is_none());
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let token = peer_token(a.as_raw_fd()).unwrap();
+        assert_eq!(kernel_cdhash(None, &token), Err(NO_CSOPS.to_owned()));
+    }
+
+    #[test]
+    fn a_file_without_an_acl_allows_nothing_past_its_mode() {
+        let me = std::env::current_exe().unwrap();
+        assert_eq!(acl_allows(&me), Ok(false));
     }
 
     #[test]

@@ -61,9 +61,62 @@ impl GateRoute {
     }
 }
 
-/// `gate.pair`'s reply: `{gate_credential, device, route}`, the credential just minted for
-/// `device`. It is shown this once: present it as `hello`'s `gate_credential`, and as
-/// `gate.pair`'s to pair the device again.
+/// What a gate peer's identity check rests on (5.1; #57): the guarantee behind a pairing,
+/// or behind an app connection's `hello`, from the strongest to the weakest.
+///
+/// rlx's app ships unsigned until it has an Apple Team ID and a Windows code-signing
+/// certificate. Each is a build-time value of rlxd's: once set, the signature is required
+/// and no peer passes unsigned.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum GateTrust {
+    /// Built without gate dev mode's check: a test build in gate dev mode, which runs no
+    /// identity check. Never in a release build.
+    Dev,
+    /// Unsigned, installed where the user can write: the Windows per-user install, macOS's
+    /// `/Applications/rlx.app`, the Linux AppImage. The check rests on the user id and the
+    /// credential, at the app's path: a process of the same user that replaces the app's
+    /// binary is not kept out.
+    UnsignedUser,
+    /// Unsigned, installed where only root or the administrators can write: the Windows
+    /// per-machine install, the Linux `.deb` and `.rpm`. A process of the same user can't
+    /// replace the binary.
+    UnsignedProtected,
+    /// Signed by rlx's app's publisher, as this rlxd was built to require.
+    Signed,
+}
+
+/// Which build rlxd is (#57; `status`'s `gate_trust`): whether it was built with rlx's
+/// app's signer, whose signature every gate peer then needs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateBuildTrust {
+    /// Built with rlx's app's signer: an Apple Team ID on macOS, a Windows publisher on
+    /// Windows. A gate peer must be signed by it.
+    Signed,
+    /// Built without one, as while rlx's app ships unsigned: a gate peer passes on its
+    /// install's path and permissions plus its credential ([`GateTrust`]'s unsigned
+    /// levels). Linux builds are always this.
+    Unsigned,
+}
+
+impl GateTrust {
+    /// The level as the wire writes it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dev => "dev",
+            Self::UnsignedUser => "unsigned_user",
+            Self::UnsignedProtected => "unsigned_protected",
+            Self::Signed => "signed",
+        }
+    }
+}
+
+/// `gate.pair`'s reply: `{gate_credential, device, route, trust}`, the credential just
+/// minted for `device`. It is shown this once: present it as `hello`'s `gate_credential`,
+/// and as `gate.pair`'s to pair the device again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(title = "GatePairData")]
 #[non_exhaustive]
@@ -76,19 +129,24 @@ pub struct GatePairData {
     pub device: String,
     /// How the device paired: over the socket, always `local`.
     pub route: GateRoute,
+    /// What the peer check that let it pair rests on.
+    pub trust: GateTrust,
 }
 
 impl GatePairData {
-    /// `gate_credential`, minted for `device`, which paired by `route`.
+    /// `gate_credential`, minted for `device`, which paired by `route`, its peer passing
+    /// as `trust`.
     pub fn new(
         gate_credential: impl Into<String>,
         device: impl Into<String>,
         route: GateRoute,
+        trust: GateTrust,
     ) -> Self {
         Self {
             gate_credential: gate_credential.into(),
             device: device.into(),
             route,
+            trust,
         }
     }
 }
@@ -408,12 +466,13 @@ impl GatePairEnded {
 /// `request_id`), or, while no device was paired, the user on the host: `cli-tofu` the
 /// first time, `cli-reset` after an unpair left none. A device that re-paired itself,
 /// with its current credential, is its own approver (`re_paired`), and its old
-/// credential's connections were dropped.
+/// credential's connections were dropped. `trust` is what the peer check that let it pair
+/// rests on ([`GateTrust`]).
 ///
 /// ```json
 /// {"device": "Sam's phone", "route": "local", "approved_by": "Sam MacBook",
-///  "re_paired": false, "request_id": "3f9a0c1d2e4b5a69",
-///  "peer": {"pid": 4242, "image": "/Applications/rlx.app/Contents/MacOS/rlx"}}
+///  "re_paired": false, "trust": "unsigned_user", "request_id": "3f9a0c1d2e4b5a69",
+///  "peer": {"pid": 4242, "image": "/Applications/rlx.app/Contents/MacOS/rlxapp"}}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[schemars(title = "GatePaired")]
@@ -430,6 +489,8 @@ pub struct GatePaired {
     pub approved_by: String,
     /// Whether the device replaced its own credential.
     pub re_paired: bool,
+    /// What the peer check that let it pair rests on.
+    pub trust: GateTrust,
     /// The request a paired app or the user approved, for a new device that asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = drop_null, regex(pattern = "^[0-9a-f]{16}$"))]
@@ -448,6 +509,7 @@ struct UncheckedPaired {
     route: String,
     approved_by: String,
     re_paired: bool,
+    trust: GateTrust,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -463,19 +525,21 @@ struct UncheckedPaired {
 }
 
 impl GatePaired {
-    /// `device`, paired over `route`, approved by `approved_by`; `re_paired` when it
-    /// replaced its own credential.
+    /// `device`, paired over `route`, approved by `approved_by`, its peer passing as
+    /// `trust`; `re_paired` when it replaced its own credential.
     pub fn new(
         device: impl Into<String>,
         route: impl Into<String>,
         approved_by: impl Into<String>,
         re_paired: bool,
+        trust: GateTrust,
     ) -> Result<Self, Invalid> {
         let paired = Self {
             device: device.into(),
             route: route.into(),
             approved_by: approved_by.into(),
             re_paired,
+            trust,
             request_id: None,
             peer: None,
         };
@@ -959,16 +1023,17 @@ mod tests {
             requested
         );
         assert!(GatePairEnded::new("0123", "phone").is_err(), "a short id");
-        assert!(GatePaired::new("phone", "wifi", "x", false).is_err());
-        assert!(GatePaired::new("", "local", "x", false).is_err());
-        assert!(GatePaired::new("x".repeat(65), "local", "x", false).is_err());
+        let trust = GateTrust::UnsignedUser;
+        assert!(GatePaired::new("phone", "wifi", "x", false, trust).is_err());
+        assert!(GatePaired::new("", "local", "x", false, trust).is_err());
+        assert!(GatePaired::new("x".repeat(65), "local", "x", false, trust).is_err());
         assert!(GatePeer::new(Some(0), None).is_err());
         let unpaired = GateUnpaired::new(vec!["a".into()], false, approvers::CLI, 1).unwrap();
         let text = serde_json::to_string(&unpaired).unwrap();
         assert!(serde_json::from_str::<GateUnpaired>(&text).is_ok());
         assert!(
             serde_json::from_str::<GatePaired>(
-                r#"{"device":"a","route":"local","approved_by":"b","re_paired":false,"request_id":null}"#
+                r#"{"device":"a","route":"local","approved_by":"b","re_paired":false,"trust":"signed","request_id":null}"#
             )
             .is_err(),
             "null is not absent"
@@ -977,7 +1042,14 @@ mod tests {
 
     #[test]
     fn an_audit_record_holds_an_audited_type_and_that_types_data() {
-        let paired = GatePaired::new("phone", "local", approvers::CLI_TOFU, false).unwrap();
+        let paired = GatePaired::new(
+            "phone",
+            "local",
+            approvers::CLI_TOFU,
+            false,
+            GateTrust::UnsignedProtected,
+        )
+        .unwrap();
         let record = GateAuditRecord::new(
             "2026-11-29T12:00:00.000Z",
             types::PAIRED,

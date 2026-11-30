@@ -335,8 +335,10 @@ fn a_signed_helper_at_the_expected_path_passes_and_still_needs_the_credential() 
     signer.sign(&helper);
     let home = home_expecting(signer, &helper);
     home.start();
+    assert_eq!(home.status()["gate_trust"], "signed");
     let run = home.run_of(&helper, &["call", "gate.pair"]);
     assert_eq!(run.code(), Some(0), "{run:?}");
+    assert_eq!(run.data()["trust"], "signed", "{run:?}");
     let credential = run.data()["gate_credential"].as_str().unwrap().to_owned();
     let app = [
         "call",
@@ -585,4 +587,113 @@ fn helper_hands_its_pipe_to_its_parent() {
         std::io::Error::last_os_error()
     );
     println!("\nPIPE {}", duplicate as usize);
+}
+
+// Unsigned (#57): a build with no Windows signer, as rlx's app ships today. The install is
+// a copy of rlxd at `<home>\LocalAppData\rlx\rlxapp.exe`, as the NSIS installer puts
+// rlxapp.exe in `%LOCALAPPDATA%\rlx` (`RLXD_TEST_GATE_INSTALL`; no
+// `RLXD_TEST_GATE_REQUIREMENT`, so no signer). The test's temporary folder, like a
+// profile's, lets only the user, SYSTEM and Administrators write.
+
+/// A fresh home whose rlxd, outside dev mode and with no signer, takes a copy of rlxd in
+/// it as a `class` install: the home, and that copy.
+fn unsigned_install(class: &str) -> (TestHome, PathBuf) {
+    let home = TestHome::new();
+    let top = home.root().join("LocalAppData").join("rlx");
+    let exe = copy(Path::new(env!("CARGO_BIN_EXE_rlxd")), &top, "rlxapp.exe");
+    let install = format!("{class}|{}|{}", exe.display(), top.display());
+    (home.with_env("RLXD_TEST_GATE_INSTALL", &install), exe)
+}
+
+/// `exe`'s first pairing, refused: its reason.
+fn refused_pairing(home: &TestHome, exe: &Path) -> String {
+    let run = home.run_of(exe, &["call", "gate.pair"]);
+    assert_eq!(run.code(), Some(1), "{run:?}");
+    assert_eq!(run.error_code(), "not_gate", "{run:?}");
+    run.json()["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// Lets Everyone (S-1-1-0) write `path`, with `icacls`.
+fn everyone_may_write(path: &Path) {
+    let granted = Command::new("icacls")
+        .arg(path)
+        .args(["/grant", "*S-1-1-0:(W)"])
+        .stdout(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(granted.success(), "icacls {}", path.display());
+}
+
+#[test]
+fn an_unsigned_app_at_a_user_install_pairs_as_one_and_still_needs_the_credential() {
+    let (home, exe) = unsigned_install("user");
+    home.start();
+    let status = home.status();
+    assert_eq!(
+        status["gate"], "unsigned app at its install path",
+        "{status}"
+    );
+    assert_eq!(status["gate_trust"], "unsigned", "{status}");
+    let run = home.run_of(&exe, &["call", "gate.pair"]);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    assert_eq!(run.data()["trust"], "unsigned_user", "{run:?}");
+    let credential = run.data()["gate_credential"].as_str().unwrap().to_owned();
+    let app = [
+        "call",
+        "--role",
+        "app",
+        "--gate-credential",
+        &credential,
+        "status",
+    ];
+    let run = home.run_of(&exe, &app);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    assert_eq!(run.data()["gate_holder_trust"], "unsigned_user", "{run:?}");
+    // Another binary, with the credential, is refused; so is the app without one.
+    assert_eq!(home.rlxd(&app).error_code(), "not_gate");
+    let without = home.run_of(&exe, &["call", "--role", "app", "status"]);
+    assert_eq!(without.error_code(), "not_gate", "{without:?}");
+    let devices = home.rlxd(&["gate", "devices"]);
+    assert_eq!(
+        devices.data()["devices"][0]["trust"],
+        "unsigned_user",
+        "{devices:?}"
+    );
+}
+
+#[test]
+fn an_install_others_may_write_is_refused_and_says_who() {
+    for target in ["exe", "folder"] {
+        let (home, exe) = unsigned_install("user");
+        let path = if target == "exe" {
+            exe.clone()
+        } else {
+            exe.parent().unwrap().to_path_buf()
+        };
+        everyone_may_write(&path);
+        home.start();
+        let why = refused_pairing(&home, &exe);
+        assert!(why.contains("lets S-1-1-0 write it"), "{target}: {why}");
+    }
+}
+
+#[test]
+fn a_protected_install_the_user_may_write_is_refused_not_taken_as_a_user_install() {
+    let (home, exe) = unsigned_install("protected");
+    home.start();
+    let why = refused_pairing(&home, &exe);
+    assert!(why.contains("which a protected install may not"), "{why}");
+}
+
+#[test]
+fn a_missing_install_refuses_a_copy_anywhere_else() {
+    let (home, exe) = unsigned_install("user");
+    let elsewhere = copy(&exe, &home.root().join("Downloads"), "rlxapp.exe");
+    std::fs::remove_file(&exe).unwrap();
+    home.start();
+    let why = refused_pairing(&home, &elsewhere);
+    assert!(why.contains("which is not rlx's app at"), "{why}");
 }

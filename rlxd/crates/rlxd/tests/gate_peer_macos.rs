@@ -350,3 +350,350 @@ fn helper_connects_hands_on_and_execs() {
     let error = Command::new(exec).args(["call", "--raw"]).exec();
     panic!("exec: {error}");
 }
+
+// Unsigned (#57): a build with no Apple Team ID, as rlx's app ships today. Its install is
+// the table's, `/Applications/rlx.app/Contents/MacOS/rlxapp`, which the test points at a
+// bundle in its home (`RLXD_TEST_GATE_INSTALL`); no `RLXD_TEST_GATE_REQUIREMENT`, so no
+// signer. The app is a copy of a cargo-built binary, which the linker signed ad hoc: the
+// shipped app's signature (flags 0x20002, identifier not the bundle id, Info.plist not
+// bound).
+
+/// The bundle the unsigned tests install, in `home`.
+fn bundle(home: &TestHome) -> PathBuf {
+    home.root().join("Applications").join("rlx.app")
+}
+
+/// The bundle's executable, the table's.
+fn bundle_exe(home: &TestHome) -> PathBuf {
+    bundle(home).join("Contents").join("MacOS").join("rlxapp")
+}
+
+/// A fresh home whose rlxd, outside dev mode and with no signer, takes the bundle as the
+/// app's only install.
+fn unsigned_home() -> TestHome {
+    let home = TestHome::new();
+    let install = format!(
+        "user|{}|{}",
+        bundle_exe(&home).display(),
+        bundle(&home).display()
+    );
+    home.with_env("RLXD_TEST_GATE_INSTALL", &install)
+}
+
+/// Copies `binary` to `to`, mode 0755, its folders 0755, with the linker's signature; an
+/// x86_64 build, which the linker doesn't sign, is signed ad hoc as it would ship.
+fn install_copy(binary: &Path, to: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = to.parent().unwrap();
+    std::fs::create_dir_all(folder).unwrap();
+    let _ = std::fs::remove_file(to);
+    std::fs::copy(binary, to).unwrap();
+    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if cfg!(target_arch = "x86_64") {
+        let signed = Command::new("codesign")
+            .args(["--force", "--sign", "-", "--identifier", "rlxapp"])
+            .arg(to)
+            .status()
+            .unwrap();
+        assert!(signed.success());
+    }
+}
+
+/// Installs the app, a copy of `rlxd` whose `rlxd call` is the client, in the bundle, with
+/// an Info.plist as the shipped bundle's.
+fn install_app(home: &TestHome) -> PathBuf {
+    let exe = bundle_exe(home);
+    install_copy(Path::new(env!("CARGO_BIN_EXE_rlxd")), &exe);
+    std::fs::write(
+        bundle(home).join("Contents").join("Info.plist"),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\
+         <key>CFBundleIdentifier</key><string>studio.aisquare.rlx</string>\
+         <key>CFBundleExecutable</key><string>rlxapp</string></dict></plist>\n",
+    )
+    .unwrap();
+    exe
+}
+
+/// The first pairing `app` makes, which must pass: its reply.
+fn pair_unsigned(home: &TestHome, app: &Path) -> serde_json::Value {
+    let run = call(home, app, &["gate.pair"]);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    run.data()
+}
+
+/// `app`'s first pairing, refused: the log's reason.
+fn refused_pairing(home: &TestHome, app: &Path) -> String {
+    let run = call(home, app, &["gate.pair"]);
+    assert_eq!(run.code(), Some(1), "{run:?}");
+    assert_eq!(run.error_code(), "not_gate", "{run:?}");
+    assert!(!home.gate_json().exists(), "nothing was paired");
+    run.json()["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn an_unsigned_app_at_its_install_pairs_as_a_user_install_and_still_needs_the_credential() {
+    let home = unsigned_home();
+    let app = install_app(&home);
+    home.start();
+    let status = home.status();
+    assert_eq!(
+        status["gate"], "unsigned app at its install path",
+        "{status}"
+    );
+    assert_eq!(status["gate_trust"], "unsigned", "{status}");
+    let paired = pair_unsigned(&home, &app);
+    assert_eq!(paired["trust"], "unsigned_user", "{paired}");
+    let credential = paired["gate_credential"].as_str().unwrap();
+    let run = call(
+        &home,
+        &app,
+        &["--role", "app", "--gate-credential", credential, "status"],
+    );
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    assert_eq!(run.data()["gate_holder_trust"], "unsigned_user", "{run:?}");
+    let without = call(&home, &app, &["--role", "app", "status"]);
+    assert_eq!(
+        without.error_code(),
+        "not_gate",
+        "the credential is still needed"
+    );
+    // The pairing's level is in the audit, and in the device listing.
+    let audit = std::fs::read_to_string(home.root().join("rlxd").join("gate-audit.jsonl")).unwrap();
+    let record: serde_json::Value = serde_json::from_str(audit.lines().last().unwrap()).unwrap();
+    assert_eq!(record["data"]["trust"], "unsigned_user", "{record}");
+    let devices = home.rlxd(&["gate", "devices"]);
+    assert_eq!(
+        devices.data()["devices"][0]["trust"],
+        "unsigned_user",
+        "{devices:?}"
+    );
+    let log = home.log();
+    assert!(
+        log.contains("unsigned (unsigned_user)") && log.contains("code-directory hash"),
+        "{log}"
+    );
+    assert!(
+        log.contains("debug gate: pid ")
+            && log.contains("SecCodeCheckValidity(guest, no requirement)"),
+        "the second signal is recorded: {log}"
+    );
+}
+
+#[test]
+fn the_same_app_anywhere_else_is_refused() {
+    let home = unsigned_home();
+    install_app(&home);
+    let elsewhere = home.root().join("Downloads").join("rlx.app").join("rlxapp");
+    install_copy(Path::new(env!("CARGO_BIN_EXE_rlxd")), &elsewhere);
+    home.start();
+    let why = refused_pairing(&home, &elsewhere);
+    assert!(why.contains("which is not rlx's app at"), "{why}");
+}
+
+#[test]
+fn a_missing_install_refuses_every_peer() {
+    let home = unsigned_home();
+    let app = install_app(&home);
+    let elsewhere = home.root().join("elsewhere").join("rlxapp");
+    install_copy(&app, &elsewhere);
+    std::fs::remove_file(&app).unwrap();
+    home.start();
+    let why = refused_pairing(&home, &elsewhere);
+    assert!(why.contains("not rlx's app"), "{why}");
+}
+
+#[test]
+fn a_bundle_anyone_else_may_write_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    for (what, writable) in [
+        ("a group-writable folder", "Contents"),
+        ("an other-writable executable", "Contents/MacOS/rlxapp"),
+    ] {
+        let home = unsigned_home();
+        let app = install_app(&home);
+        let path = bundle(&home).join(writable);
+        let mode = if writable.ends_with("rlxapp") {
+            0o757
+        } else {
+            0o775
+        };
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        home.start();
+        let why = refused_pairing(&home, &app);
+        assert!(
+            why.contains("is writable by its group or by others"),
+            "{what}: {why}"
+        );
+    }
+    // An ACL entry that lets everyone write, though the mode lets nobody.
+    let home = unsigned_home();
+    let app = install_app(&home);
+    let acl = Command::new("/bin/chmod")
+        .args(["+a", "everyone allow write"])
+        .arg(&app)
+        .status()
+        .unwrap();
+    assert!(acl.success());
+    home.start();
+    let why = refused_pairing(&home, &app);
+    assert!(why.contains("access-control entry"), "{why}");
+}
+
+#[test]
+fn an_unsigned_app_with_an_injection_entitlement_is_refused() {
+    let home = unsigned_home();
+    let signed = helper(
+        &helpers(&home),
+        "debuggable",
+        &Signing {
+            identifier: "rlxapp",
+            runtime: false,
+            entitlements: &["com.apple.security.get-task-allow"],
+            identity: None,
+        },
+    );
+    install_copy(&signed, &bundle_exe(&home));
+    home.start();
+    let why = refused_pairing(&home, &bundle_exe(&home));
+    assert!(
+        why.contains("holds the entitlement com.apple.security.get-task-allow"),
+        "{why}"
+    );
+}
+
+#[test]
+fn on_a_macos_without_csops_audittoken_unsigned_pairing_is_refused_saying_why() {
+    // csops_audittoken is looked up at run time; where it is missing, nothing passes
+    // unsigned, and the refusal says why. RLXD_TEST_NO_CSOPS stands in for that macOS.
+    let home = unsigned_home().with_env("RLXD_TEST_NO_CSOPS", "1");
+    let app = install_app(&home);
+    home.start();
+    let why = refused_pairing(&home, &app);
+    assert!(
+        why.contains("this macOS lacks csops_audittoken; unsigned pairing unavailable"),
+        "{why}"
+    );
+}
+
+#[test]
+fn with_a_signer_set_an_unsigned_app_at_its_install_is_refused() {
+    // A set signer means the signature is required: nothing falls back to unsigned.
+    let home = unsigned_home().with_env("RLXD_TEST_GATE_REQUIREMENT", &test_requirement());
+    let app = install_app(&home);
+    home.start();
+    let status = home.status();
+    assert_eq!(status["gate"], "signed app only", "{status}");
+    assert_eq!(status["gate_trust"], "signed", "{status}");
+    let why = refused_pairing(&home, &app);
+    assert!(
+        why.contains("does not satisfy the gate's requirement"),
+        "{why}"
+    );
+}
+
+/// Set in the helper process: say `hello` as the app with this credential once a line
+/// comes on stdin.
+const HELPER_WAIT: &str = "RLXD_GATE_HELPER_WAIT";
+/// What the helper prints, each on a line of its own, before what it says: libtest prints
+/// the test's name on the line its output starts on.
+const HELPER_CONNECTED: &str = "RLXD_GATE_HELPER connected";
+const HELPER_REPLY: &str = "RLXD_GATE_HELPER reply ";
+
+#[test]
+fn an_app_whose_file_was_replaced_after_it_started_is_refused() {
+    // The binding: the process must run the code of the file at the install path NOW.
+    // The helper, a copy of this test binary at the install path, connects, and waits;
+    // the file there is then replaced, and its hello must fail. Its control, with the
+    // file left alone, passes.
+    let home = unsigned_home();
+    let app = install_app(&home);
+    home.start();
+    let credential = pair_unsigned(&home, &app)["gate_credential"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let me = std::env::current_exe().unwrap();
+    let hello = |replace: bool| {
+        install_copy(&me, &app);
+        let mut helper = home
+            .command_of(
+                &app,
+                &[
+                    "--exact",
+                    "helper_connects_waits_and_says_hello",
+                    "--nocapture",
+                    "--test-threads=1",
+                ],
+            )
+            .env(HELPER_WAIT, &credential)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // The helper's lines, read on a thread of their own so a helper that says nothing
+        // fails the test rather than hang it.
+        let out = helper.stdout.take().unwrap();
+        let (lines, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in std::io::BufRead::lines(std::io::BufReader::new(out)).map_while(Result::ok)
+            {
+                if lines.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        let next = |marker: &str| loop {
+            let line = said
+                .recv_timeout(Duration::from_secs(60))
+                .unwrap_or_else(|e| panic!("the helper said no {marker:?}: {e}"));
+            if let Some(at) = line.find(marker) {
+                break line[at + marker.len()..].to_owned();
+            }
+        };
+        next(HELPER_CONNECTED);
+        if replace {
+            let other = app.with_extension("new");
+            install_copy(Path::new(env!("CARGO_BIN_EXE_rlxd")), &other);
+            std::fs::rename(&other, &app).unwrap();
+        }
+        std::io::Write::write_all(helper.stdin.as_mut().unwrap(), b"go\n").unwrap();
+        let reply = next(HELPER_REPLY);
+        let _ = helper.kill();
+        let _ = helper.wait();
+        serde_json::from_str::<serde_json::Value>(&reply).unwrap()
+    };
+    let control = hello(false);
+    assert!(
+        control.get("error").is_none(),
+        "the control passes: {control}"
+    );
+    let replaced = hello(true);
+    assert_eq!(replaced["error"]["code"], "not_gate", "{replaced}");
+    let log = home.log();
+    assert!(
+        log.contains("doesn't run the code at") && log.contains("replaced or changed"),
+        "{log}"
+    );
+}
+
+/// Not a test of its own: the helper of the test above, in a process of its own, run
+/// from the install path. It connects, says so, waits for a line on stdin, then says
+/// `hello` as the app and prints the reply.
+#[test]
+fn helper_connects_waits_and_says_hello() {
+    let Ok(credential) = std::env::var(HELPER_WAIT) else {
+        return;
+    };
+    let home = Home::from_env().unwrap();
+    let stream = UnixStream::connect(home.socket()).unwrap();
+    println!("\n{HELPER_CONNECTED}");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line).unwrap();
+    let token = std::fs::read_to_string(home.token()).unwrap();
+    let reply = raw_hello(&stream, token.trim(), &credential);
+    println!("\n{HELPER_REPLY}{reply}");
+}

@@ -6,7 +6,9 @@
   "capabilities": [],
   "seq": 0,
   "clients": {"app": 0, "tui": 1, "remote": 0, "cli": 1},
-  "gate": "signed app only",
+  "gate": "unsigned app at its install path",
+  "gate_trust": "unsigned",
+  "gate_holder_trust": "unsigned_user",
   "brain": {"restarts": 0, "handled": 0, "queued": 0},
   "claude": {
     "installed": true,

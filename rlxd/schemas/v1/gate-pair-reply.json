@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "GatePairData",
-  "description": "`gate.pair`'s reply: `{gate_credential, device, route}`, the credential just minted for\n`device`. It is shown this once: present it as `hello`'s `gate_credential`, and as\n`gate.pair`'s to pair the device again.",
+  "description": "`gate.pair`'s reply: `{gate_credential, device, route, trust}`, the credential just\nminted for `device`. It is shown this once: present it as `hello`'s `gate_credential`,\nand as `gate.pair`'s to pair the device again.",
   "type": "object",
   "properties": {
     "device": {
@@ -18,12 +18,17 @@
     "route": {
       "description": "How the device paired: over the socket, always `local`.",
       "$ref": "#/$defs/GateRoute"
+    },
+    "trust": {
+      "description": "What the peer check that let it pair rests on.",
+      "$ref": "#/$defs/GateTrust"
     }
   },
   "required": [
     "gate_credential",
     "device",
-    "route"
+    "route",
+    "trust"
   ],
   "$defs": {
     "GateRoute": {
@@ -38,6 +43,31 @@
           "description": "Inside an authenticated SSH session, as the host's user. Its connections' peer is\nsshd, so the credential alone would admit them. SSH pairing isn't built yet, so\nsuch a device is refused.",
           "type": "string",
           "const": "ssh"
+        }
+      ]
+    },
+    "GateTrust": {
+      "description": "What a gate peer's identity check rests on (5.1; #57): the guarantee behind a pairing,\nor behind an app connection's `hello`, from the strongest to the weakest.\n\nrlx's app ships unsigned until it has an Apple Team ID and a Windows code-signing\ncertificate. Each is a build-time value of rlxd's: once set, the signature is required\nand no peer passes unsigned.",
+      "oneOf": [
+        {
+          "description": "Built without gate dev mode's check: a test build in gate dev mode, which runs no\nidentity check. Never in a release build.",
+          "type": "string",
+          "const": "dev"
+        },
+        {
+          "description": "Unsigned, installed where the user can write: the Windows per-user install, macOS's\n`/Applications/rlx.app`, the Linux AppImage. The check rests on the user id and the\ncredential, at the app's path: a process of the same user that replaces the app's\nbinary is not kept out.",
+          "type": "string",
+          "const": "unsigned_user"
+        },
+        {
+          "description": "Unsigned, installed where only root or the administrators can write: the Windows\nper-machine install, the Linux `.deb` and `.rpm`. A process of the same user can't\nreplace the binary.",
+          "type": "string",
+          "const": "unsigned_protected"
+        },
+        {
+          "description": "Signed by rlx's app's publisher, as this rlxd was built to require.",
+          "type": "string",
+          "const": "signed"
         }
       ]
     }
