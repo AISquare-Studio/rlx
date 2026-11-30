@@ -324,6 +324,11 @@ fn a_release_build_has_no_gate_dev_mode() {
         &b"RLXD_TEST_GATE_INSTALL"[..],
         &b"RLXD_TEST_FORCE_PIN"[..],
         &b"RLXD_TEST_NO_CSOPS"[..],
+        // Nor the signer's build-time variables: `option_env!` reads them at build only,
+        // and a name here would be a run-time read (#57).
+        &b"RLXD_MACOS_TEAM_ID"[..],
+        &b"RLXD_WINDOWS_SIGNER_SUBJECT"[..],
+        &b"RLXD_WINDOWS_SIGNER_ISSUER"[..],
     ] {
         assert_eq!(
             bytes.windows(needle.len()).filter(|w| *w == needle).count(),
@@ -429,6 +434,24 @@ fn a_release_build_passes_no_fixtures_settings_to_a_child() {
     let text = fixture_settings_a_pty_gets(&test);
     assert!(text.contains("R=set"), "{text}");
     assert!(text.contains("F=set"), "{text}");
+}
+
+#[test]
+fn a_signer_named_in_rlxds_environment_changes_nothing() {
+    // The signer is a build-time value (#57): a release rlxd whose environment names one at
+    // run time is the unsigned build it was built as, and says so.
+    let release = TestHome::new()
+        .with_binary(release_rlxd())
+        .with_env("RLXD_MACOS_TEAM_ID", "RLXDTEST01")
+        .with_env("RLXD_WINDOWS_SIGNER_SUBJECT", "CN=rlxd signer-set test")
+        .with_env("RLXD_WINDOWS_SIGNER_ISSUER", "CN=rlxd signer-set test");
+    release.start();
+    let status = release.status();
+    assert_eq!(status["gate_trust"], "unsigned", "{status}");
+    assert_eq!(
+        status["gate"], "unsigned app at its install path",
+        "{status}"
+    );
 }
 
 /// Copies `binary` to `to` as rlx's app's executable: made 0755, and each folder made for

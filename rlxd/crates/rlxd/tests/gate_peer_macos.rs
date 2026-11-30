@@ -509,6 +509,7 @@ fn a_missing_install_refuses_every_peer() {
 fn a_bundle_anyone_else_may_write_is_refused() {
     use std::os::unix::fs::PermissionsExt;
     for (what, writable) in [
+        ("a group-writable bundle, the walk's top", ""),
         ("a group-writable folder", "Contents"),
         ("an other-writable executable", "Contents/MacOS/rlxapp"),
     ] {
@@ -615,56 +616,14 @@ fn an_app_whose_file_was_replaced_after_it_started_is_refused() {
         .as_str()
         .unwrap()
         .to_owned();
-    let me = std::env::current_exe().unwrap();
     let hello = |replace: bool| {
-        install_copy(&me, &app);
-        let mut helper = home
-            .command_of(
-                &app,
-                &[
-                    "--exact",
-                    "helper_connects_waits_and_says_hello",
-                    "--nocapture",
-                    "--test-threads=1",
-                ],
-            )
-            .env(HELPER_WAIT, &credential)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        // The helper's lines, read on a thread of their own so a helper that says nothing
-        // fails the test rather than hang it.
-        let out = helper.stdout.take().unwrap();
-        let (lines, said) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in std::io::BufRead::lines(std::io::BufReader::new(out)).map_while(Result::ok)
-            {
-                if lines.send(line).is_err() {
-                    break;
-                }
+        helper_says_hello(&home, &app, &credential, false, || {
+            if replace {
+                let other = app.with_extension("new");
+                install_copy(Path::new(env!("CARGO_BIN_EXE_rlxd")), &other);
+                std::fs::rename(&other, &app).unwrap();
             }
-        });
-        let next = |marker: &str| loop {
-            let line = said
-                .recv_timeout(Duration::from_secs(60))
-                .unwrap_or_else(|e| panic!("the helper said no {marker:?}: {e}"));
-            if let Some(at) = line.find(marker) {
-                break line[at + marker.len()..].to_owned();
-            }
-        };
-        next(HELPER_CONNECTED);
-        if replace {
-            let other = app.with_extension("new");
-            install_copy(Path::new(env!("CARGO_BIN_EXE_rlxd")), &other);
-            std::fs::rename(&other, &app).unwrap();
-        }
-        std::io::Write::write_all(helper.stdin.as_mut().unwrap(), b"go\n").unwrap();
-        let reply = next(HELPER_REPLY);
-        let _ = helper.kill();
-        let _ = helper.wait();
-        serde_json::from_str::<serde_json::Value>(&reply).unwrap()
+        })
     };
     let control = hello(false);
     assert!(
@@ -680,9 +639,92 @@ fn an_app_whose_file_was_replaced_after_it_started_is_refused() {
     );
 }
 
-/// Not a test of its own: the helper of the test above, in a process of its own, run
+/// Set in the helper process: before its `hello`, hold the connection on its standard
+/// input, as code lending the app its connection would.
+const HELPER_ON_STDIN: &str = "RLXD_GATE_HELPER_ON_STDIN";
+
+/// Runs a copy of this test binary, installed at `app`, as the helper below: it connects,
+/// then `meanwhile` runs, then it says `hello` as the app with `credential` (holding the
+/// connection on its stdin first, when `on_stdin`). The reply.
+fn helper_says_hello(
+    home: &TestHome,
+    app: &Path,
+    credential: &str,
+    on_stdin: bool,
+    meanwhile: impl FnOnce(),
+) -> serde_json::Value {
+    install_copy(&std::env::current_exe().unwrap(), app);
+    let mut command = home.command_of(
+        app,
+        &[
+            "--exact",
+            "helper_connects_waits_and_says_hello",
+            "--nocapture",
+            "--test-threads=1",
+        ],
+    );
+    command.env(HELPER_WAIT, credential);
+    if on_stdin {
+        command.env(HELPER_ON_STDIN, "1");
+    }
+    let mut helper = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // The helper's lines, read on a thread of their own so a helper that says nothing fails
+    // the test rather than hang it.
+    let out = helper.stdout.take().unwrap();
+    let (lines, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufRead::lines(std::io::BufReader::new(out)).map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next = |marker: &str| loop {
+        let line = said
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|e| panic!("the helper said no {marker:?}: {e}"));
+        if let Some(at) = line.find(marker) {
+            break line[at + marker.len()..].to_owned();
+        }
+    };
+    next(HELPER_CONNECTED);
+    meanwhile();
+    std::io::Write::write_all(helper.stdin.as_mut().unwrap(), b"go\n").unwrap();
+    let reply = next(HELPER_REPLY);
+    let _ = helper.kill();
+    let _ = helper.wait();
+    serde_json::from_str(&reply).unwrap()
+}
+
+#[test]
+fn an_app_holding_its_connection_on_a_standard_stream_is_refused() {
+    // 5.1: rlxd refuses the cheap case of a borrowed connection, a peer holding it on its
+    // fd 0 to 2, even when that peer is the app at its install path.
+    let home = unsigned_home();
+    let app = install_app(&home);
+    home.start();
+    let credential = pair_unsigned(&home, &app)["gate_credential"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let reply = helper_says_hello(&home, &app, &credential, true, || {});
+    assert_eq!(reply["error"]["code"], "not_gate", "{reply}");
+    let log = home.log();
+    assert!(
+        log.contains("it holds this connection on its fd 0, a standard stream"),
+        "{log}"
+    );
+}
+
+/// Not a test of its own: the helper of the tests above, in a process of its own, run
 /// from the install path. It connects, says so, waits for a line on stdin, then says
-/// `hello` as the app and prints the reply.
+/// `hello` as the app and prints the reply. With `HELPER_ON_STDIN`, the connection is
+/// its stdin by then.
 #[test]
 fn helper_connects_waits_and_says_hello() {
     let Ok(credential) = std::env::var(HELPER_WAIT) else {
@@ -693,6 +735,10 @@ fn helper_connects_waits_and_says_hello() {
     println!("\n{HELPER_CONNECTED}");
     let mut line = String::new();
     std::io::stdin().read_line(&mut line).unwrap();
+    if std::env::var_os(HELPER_ON_STDIN).is_some() {
+        // SAFETY: duplicates a descriptor this process owns onto its standard input.
+        assert_eq!(unsafe { libc::dup2(stream.as_raw_fd(), 0) }, 0);
+    }
     let token = std::fs::read_to_string(home.token()).unwrap();
     let reply = raw_hello(&stream, token.trim(), &credential);
     println!("\n{HELPER_REPLY}{reply}");

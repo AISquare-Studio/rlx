@@ -910,6 +910,50 @@ mod tests {
         );
     }
 
+    /// A stand-in for `csops_audittoken` whose answer is that the code is no longer valid:
+    /// its status lacks `CS_VALID`.
+    unsafe extern "C" fn no_longer_valid(
+        _pid: libc::pid_t,
+        ops: u32,
+        out: *mut c_void,
+        _size: libc::size_t,
+        _token: *mut AuditToken,
+    ) -> c_int {
+        if ops == CS_OPS_STATUS {
+            // SAFETY: `kernel_cdhash` hands a u32 for the status.
+            unsafe { out.cast::<u32>().write(0x0000_0002) };
+        }
+        0
+    }
+
+    /// One whose code is valid but has no hash, as an unsigned x86_64 build's.
+    unsafe extern "C" fn no_hash(
+        _pid: libc::pid_t,
+        ops: u32,
+        out: *mut c_void,
+        _size: libc::size_t,
+        _token: *mut AuditToken,
+    ) -> c_int {
+        if ops != CS_OPS_STATUS {
+            return -1;
+        }
+        // SAFETY: as above.
+        unsafe { out.cast::<u32>().write(CS_VALID) };
+        0
+    }
+
+    #[test]
+    fn code_the_kernel_no_longer_holds_valid_or_has_no_hash_for_is_refused() {
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        let token = peer_token(a.as_raw_fd()).unwrap();
+        assert_eq!(
+            kernel_cdhash(Some(no_longer_valid as Csops), &token),
+            Err("its running code is no longer valid".to_owned())
+        );
+        let none = kernel_cdhash(Some(no_hash as Csops), &token).unwrap_err();
+        assert!(none.contains("no code-directory hash"), "{none}");
+    }
+
     #[test]
     fn without_csops_audittoken_the_unsigned_check_refuses_saying_why() {
         assert!(csops().is_some(), "this macOS has it");

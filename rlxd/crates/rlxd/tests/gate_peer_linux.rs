@@ -415,6 +415,8 @@ fn below_linux_5_3_local_pairing_is_refused_saying_why_and_the_cli_and_tui_still
     );
     let (_, tui) = connect(home.root(), Role::Tui, None);
     assert_eq!(tui["ok"], true, "a tui client needs no pin: {tui}");
+    let (_, remote) = connect(home.root(), Role::Remote, None);
+    assert_eq!(remote["ok"], true, "a remote client needs no pin: {remote}");
     let log = home.log();
     assert!(
         log.contains("Linux below 5.3, which has no pidfd_open"),
@@ -443,4 +445,117 @@ fn between_linux_5_3_and_6_4_the_pin_is_pidfd_open_at_accept_a_weaker_pin() {
         std::process::id()
     );
     assert!(log.contains(&pinned), "{log}");
+}
+
+#[test]
+fn a_package_path_that_cant_be_read_refuses_rather_than_fall_back_to_the_appimage() {
+    // Only ENOENT says a package isn't there. Here lstat says ENOTDIR (the path runs
+    // through a file), and a helper named as the AppImage's binary must not pass on its
+    // name for a package rlxd can't see.
+    let home = TestHome::new();
+    let dir = home.root().join("helpers");
+    std::fs::create_dir_all(&dir).unwrap();
+    let app = dir.join("rlxapp");
+    common::copy_executable(Path::new(env!("CARGO_BIN_EXE_rlxd")), &app);
+    let file = home.root().join("not-a-folder");
+    std::fs::write(&file, b"").unwrap();
+    let install = format!("protected|{}|/", file.join("rlxapp").display());
+    let home = home.with_env("RLXD_TEST_GATE_INSTALL", &install);
+    home.start();
+    let run = home.run_of(&app, &["call", "gate.pair"]);
+    assert_eq!(run.error_code(), "not_gate", "{run:?}");
+    let message = run.json()["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    assert!(message.contains("can't be told"), "{message}");
+    assert!(!home.gate_json().exists(), "nothing was paired");
+}
+
+/// fake-claude's first call, as hook_gate's tests make it.
+const CALL_ID: &str = "toolu_01FakeGateCall000000000001";
+
+#[test]
+fn below_linux_5_3_a_runs_hook_is_still_bound_to_its_run_through_its_pid_and_start_time() {
+    // The hub's ruling 1: the command line keeps working below 5.3, and a run's hook is a
+    // command-line connection. Its binding to the run (5.1) holds it by pid and start
+    // time (Pin::PidStart), so the run's tool call reaches the app and the app's allow
+    // runs it. The app is the test client in gate dev mode, which needs no pin.
+    let hook = common::rlxd_hook();
+    assert!(hook.is_file(), "{}", hook.display());
+    let home = TestHome::new();
+    let fakes = home.root().join("bin").join("fake-claude");
+    std::fs::create_dir_all(&fakes).unwrap();
+    common::copy_executable(
+        Path::new(env!("CARGO_BIN_EXE_fake-claude")),
+        &fakes.join("gate"),
+    );
+    let user = home.root().join("user-home");
+    std::fs::create_dir_all(user.join(".claude")).unwrap();
+    let home = home
+        .with_claude(fakes.join("gate"))
+        .with_env("HOME", user.to_str().unwrap())
+        .with_env("USERPROFILE", user.to_str().unwrap())
+        .with_env("RLXD_TEST_FORCE_PIN", "old-kernel");
+    home.start_dev();
+    assert_eq!(home.rlxd(&["call", "--as-app", "status"]).code(), Some(0));
+    common::eventually("the pairing call is gone", || home.app_clients() == 0);
+    let mut app = home.spawn(&[
+        "events",
+        "--as-app",
+        "--topics",
+        "daemon",
+        "--follow",
+        "--timeout",
+        "300",
+    ]);
+    common::eventually("the app is connected", || home.app_clients() > 0);
+    let since = home.status()["seq"].as_u64().unwrap();
+    let run_id = common::runs::run_id();
+    let task = json!({"kind": "task", "prompt": "slack-send", "space": "default",
+        "mount": {"kind": "connectors", "connectors": ["claude.ai Slack"]}, "run_id": run_id});
+    let started = home.rlxd(&["call", "run.start", &task.to_string()]);
+    assert_eq!(started.code(), Some(0), "{started:?}");
+    let events = |kind: &str| {
+        let run = home.rlxd(&["events", "--topics", "run", "--since", &since.to_string()]);
+        run.lines()
+            .into_iter()
+            .filter(|e| e["data"]["run_id"] == run_id.as_str() && e["type"] == kind)
+            .count()
+    };
+    // A run takes longer than `eventually`'s ten seconds: up to a minute, as hook_gate's.
+    let within_a_minute = |what: &str, done: &dyn Fn() -> bool| {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        while !done() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "never: {what}\n{}",
+                home.log()
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    within_a_minute("the run's hook reaches the app", &|| {
+        events("run.tool_call") >= 1
+    });
+    let decide = json!({"run_id": run_id, "call_id": CALL_ID, "decision": "allow",
+        "reason": "go ahead"});
+    let decided = home.rlxd(&["call", "--as-app", "run.decide", &decide.to_string()]);
+    assert_eq!(decided.code(), Some(0), "{decided:?}");
+    within_a_minute("the run ends", &|| {
+        events("run.done") + events("run.failed") >= 1
+    });
+    assert_eq!(
+        events("run.done"),
+        1,
+        "the allowed call ran and the run finished"
+    );
+    let _ = app.kill();
+    let _ = app.wait();
+    let log = home.log();
+    assert!(log.contains("Linux below 5.3"), "{log}");
+    assert!(
+        !log.contains("the process that asked is not inside the run"),
+        "the hook was bound to its run: {log}"
+    );
 }

@@ -145,7 +145,9 @@ fn append(path: &Path) -> io::Result<File> {
 }
 
 /// Logs an entry at level `debug`: detail for whoever reads the log after the fact, such
-/// as a second signal a check records but doesn't act on.
+/// as a second signal a check records but doesn't act on. Only macOS's peer check writes
+/// one so far.
+#[cfg_attr(not(target_os = "macos"), allow(unused_macros))]
 macro_rules! debug {
     ($($arg:tt)*) => { $crate::log::write("debug", format_args!($($arg)*)) };
 }

@@ -95,10 +95,15 @@ mod tests {
         fs::set_permissions(&contents, fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(&exe, fs::Permissions::from_mode(0o757)).unwrap();
         let file = walk(&exe, &bundle, Class::User);
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        // The walk's top too: the bundle itself.
+        fs::set_permissions(&bundle, fs::Permissions::from_mode(0o775)).unwrap();
+        let top = walk(&exe, &bundle, Class::User);
         let _ = fs::remove_dir_all(bundle.parent().unwrap());
         let folder = folder.unwrap_err();
         assert!(folder.contains("Contents is writable"), "{folder}");
         assert!(file.unwrap_err().contains("rlxapp is writable"));
+        assert!(top.unwrap_err().contains("rlx.app is writable"));
     }
 
     #[test]

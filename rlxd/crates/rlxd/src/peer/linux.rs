@@ -257,15 +257,26 @@ impl Peer {
         // that connected.
         alive(pidfd.as_raw_fd())
             .map_err(|e| format!("{how}: pid {pid} is no longer the peer that connected: {e}"))?;
-        let installed: Vec<_> = expected
-            .installs
-            .iter()
-            .filter_map(|install| {
-                let path = install.exe.as_ref().ok()?;
-                fs::symlink_metadata(path).ok()?;
-                Some((install, path))
-            })
-            .collect();
+        // Which packaged installs are there. Only ENOENT means one isn't: any other answer
+        // (EACCES, ENOTDIR, an I/O error) about a protected install refuses, rather than
+        // let the AppImage's name-only check stand in for a package it can't see.
+        let mut installed = Vec::new();
+        for install in &expected.installs {
+            let path = install
+                .exe
+                .as_ref()
+                .map_err(|why| format!("{how}: {why}"))?;
+            match fs::symlink_metadata(path) {
+                Ok(_) => installed.push((install, path)),
+                Err(e) if e.raw_os_error() == Some(libc::ENOENT) => {}
+                Err(e) => {
+                    return Err(format!(
+                        "{how}: whether rlx's app is installed at {} can't be told: {e}",
+                        path.display()
+                    ));
+                }
+            }
+        }
         if installed.is_empty() {
             // No package: an AppImage, which has no fixed path.
             if exe
@@ -343,7 +354,7 @@ pub(super) fn acl_allows(path: &Path) -> Result<bool, String> {
     };
     // A 4-byte version, then 8-byte entries: the tag, the permissions, the id.
     let entries = value.get(4..length).unwrap_or_default();
-    Ok(entries.chunks_exact(8).any(|entry| {
+    Ok(entries.as_chunks::<8>().0.iter().any(|entry| {
         let tag = u16::from_le_bytes([entry[0], entry[1]]);
         let permissions = u16::from_le_bytes([entry[2], entry[3]]);
         (tag == ACL_USER || tag == ACL_GROUP) && permissions & WRITE != 0

@@ -697,3 +697,65 @@ fn a_missing_install_refuses_a_copy_anywhere_else() {
     let why = refused_pairing(&home, &elsewhere);
     assert!(why.contains("which is not rlx's app at"), "{why}");
 }
+
+#[test]
+fn an_unsigned_app_at_a_protected_install_pairs_as_one_when_an_administrator_makes_it() {
+    // The MSI's %ProgramFiles%\rlx, end to end: owned by Administrators, written by SYSTEM
+    // and Administrators only, read and run by Users, nothing inherited. Making that needs
+    // an administrator, as CI's runner is; elsewhere it is skipped, with a note, unless
+    // RLXD_GATE_PEER_REQUIRED says it must run.
+    let (home, exe) = unsigned_install("protected");
+    let top = exe.parent().unwrap().to_path_buf();
+    let icacls = |path: &Path, args: &[&str]| {
+        Command::new("icacls")
+            .arg(path)
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let administrators = "*S-1-5-32-544";
+    let made = icacls(&top, &["/setowner", administrators])
+        && icacls(&exe, &["/setowner", administrators])
+        && icacls(
+            &top,
+            &[
+                "/inheritance:r",
+                "/grant:r",
+                "*S-1-5-18:(OI)(CI)F",
+                "*S-1-5-32-544:(OI)(CI)F",
+                "*S-1-5-32-545:(OI)(CI)RX",
+            ],
+        )
+        && icacls(&exe, &["/reset"]);
+    if !made {
+        assert!(
+            std::env::var_os("RLXD_GATE_PEER_REQUIRED").is_none(),
+            "an administrator is required here, to make an install only administrators write"
+        );
+        eprintln!("skipped: only an administrator can make an install only administrators write");
+        return;
+    }
+    home.start();
+    let run = home.run_of(&exe, &["call", "gate.pair"]);
+    assert_eq!(run.code(), Some(0), "{run:?}\n{}", home.log());
+    assert_eq!(run.data()["trust"], "unsigned_protected", "{run:?}");
+    let credential = run.data()["gate_credential"].as_str().unwrap().to_owned();
+    let app = [
+        "call",
+        "--role",
+        "app",
+        "--gate-credential",
+        &credential,
+        "status",
+    ];
+    let run = home.run_of(&exe, &app);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    assert_eq!(
+        run.data()["gate_holder_trust"],
+        "unsigned_protected",
+        "{run:?}"
+    );
+    assert_eq!(home.rlxd(&app).error_code(), "not_gate", "another binary");
+}
