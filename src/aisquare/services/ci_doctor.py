@@ -57,6 +57,20 @@ def checks() -> list[DoctorCheck]:
             )
         ]
     base = ci_client.endpoint()
+    if not base and ci_client.carries_userinfo(raw):
+        # Never shown, never sent: the URL is printed without them (#82).
+        return [
+            DoctorCheck(
+                name=name,
+                status=CheckStatus.warn,
+                detail=f"enabled, but {_display_url(raw)} has a user and password in it, "
+                "which rlx never sends — every prompt records not_configured",
+                fix="Drop them from the URL and give the token on its own: export "
+                "AISQUARE_CI_URL=https://… and export AISQUARE_CI_KEY=…",
+                ui_fix="Remove the user and password from the test bed's URL, and give rlx "
+                "its token as AISQUARE_CI_KEY instead",
+            )
+        ]
     if not base:
         return [
             _warn(

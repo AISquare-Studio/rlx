@@ -49,6 +49,7 @@ import urllib.error
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from aisquare.core import tls
@@ -116,9 +117,34 @@ def endpoint() -> str:
     request constructor, past every reason the ladder knows — and a hook that
     raises loses its whole output, saved context included. It is now simply
     "not configured", and ``doctor`` names the missing scheme.
+
+    Nor one carrying a user or password (``https://user:secret@host``, #82):
+    urllib took ``user:secret@host`` for the host name and looked it up, so the
+    credential went to the machine's resolver in a DNS query before the request
+    failed. The test bed authenticates with its bearer token alone
+    (:func:`api_key`); there is no Basic auth to hand them to, so the URL is
+    refused, never taken apart, and ``doctor`` says why without them.
     """
     url = raw_endpoint().rstrip("/")
-    return url if url.lower().startswith(("http://", "https://")) else ""
+    if not url.lower().startswith(("http://", "https://")) or carries_userinfo(url):
+        return ""
+    return url
+
+
+USERINFO_REFUSED = (
+    "the URL carries a user or password, which the test bed never sends (its token is "
+    f"{KEY_ENV_VAR})"
+)
+"""Why a URL with a user or password is not asked: never what they are."""
+
+
+def carries_userinfo(url: str) -> bool:
+    """Whether ``url``'s authority holds a ``user[:password]@`` part. Says nothing of what it
+    is; a URL urllib cannot split counts when it has an ``@`` at all, as it is never sent."""
+    try:
+        return "@" in urlsplit(url).netloc
+    except ValueError:
+        return "@" in url
 
 
 def api_key() -> str:
@@ -253,6 +279,14 @@ def exchange(
     hook has already waited too long, and counting it would hide exactly the
     latency being measured.
     """
+    if carries_userinfo(url):  # never to urllib, which looks the whole authority up (#82)
+        return Exchange(
+            status=None,
+            body="",
+            elapsed_ms=0,
+            reason=ClientReason.not_configured,
+            detail=USERINFO_REFUSED,
+        )
     # The opener is built once per process before the clock (on 3.12+ HTTPSHandler builds a
     # ~3 ms default context of its own). The verified context is the exchange thread's own,
     # built at its first https request: one per thread, as truststore holds a context's lock

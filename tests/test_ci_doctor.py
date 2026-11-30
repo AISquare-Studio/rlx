@@ -228,6 +228,100 @@ def test_credentials_in_the_url_never_reach_the_output(monkeypatch: pytest.Monke
         assert "s3cr3t" not in (check.fix or "")
 
 
+SECRET_URL = "http://user:s3cr3t@127.0.0.1:1"
+"""A test bed URL with a user and password in it (#82)."""
+
+
+@pytest.fixture
+def looked_up(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Every name resolution from here on: recorded, and refused, never sent to a resolver."""
+    import socket
+
+    asked: list[tuple[Any, ...]] = []
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        asked.append(args)
+        raise socket.gaierror(socket.EAI_NONAME, "not looked up in this test")
+
+    monkeypatch.setattr(socket, "getaddrinfo", refuse)
+    return asked
+
+
+def _secret_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ci_client.ENABLED_ENV_VAR, "1")
+    monkeypatch.setenv(ci_client.URL_ENV_VAR, SECRET_URL)
+    monkeypatch.setenv(ci_client.KEY_ENV_VAR, "k")
+    monkeypatch.setenv(ci_client.RUN_ENV_VAR, RUN)
+
+
+def test_a_url_with_a_user_and_password_is_refused_and_never_looked_up(
+    monkeypatch: pytest.MonkeyPatch, looked_up: list[tuple[Any, ...]]
+) -> None:
+    """#82, found by #80's network guard: urllib took ``user:s3cr3t@127.0.0.1`` for the host
+    and asked the resolver for it, the credential in the DNS query. The test bed's auth is
+    its bearer token (``AISQUARE_CI_KEY``) with no Basic auth, so the URL is refused: not
+    configured, as a scheme-less one is. No name is looked up, by the doctor or by a request
+    straight to the transport, and nothing said carries the password."""
+    _secret_url(monkeypatch)
+
+    rows = ci_doctor.checks()
+    direct = ci_client.exchange(f"{SECRET_URL}/ready", method="GET", deadline_ms=2_000)
+
+    assert looked_up == [], "no name resolution at all, the password in it or not"
+    assert ci_client.endpoint() == "", "refused, as not configured"
+    assert direct.reason == "not_configured" and direct.status is None
+    assert direct.detail == ci_client.USERINFO_REFUSED
+    said = [direct.detail, *(text for row in rows for text in (row.detail, row.fix, row.ui_fix))]
+    assert not [text for text in said if text and ("s3cr3t" in text or "user:" in text)], said
+
+
+def test_the_test_bed_row_says_why_the_url_is_refused_in_the_app_s_words_and_the_shell_s(
+    monkeypatch: pytest.MonkeyPatch, looked_up: list[tuple[Any, ...]]
+) -> None:
+    _secret_url(monkeypatch)
+
+    [row] = ci_doctor.checks()
+
+    assert row.name == "ci test bed" and row.status is CheckStatus.warn
+    assert row.detail == (
+        "enabled, but http://127.0.0.1:1 has a user and password in it, which rlx never "
+        "sends — every prompt records not_configured"
+    )
+    assert row.fix == (
+        "Drop them from the URL and give the token on its own: export "
+        "AISQUARE_CI_URL=https://… and export AISQUARE_CI_KEY=…"
+    )
+    assert row.ui_fix == (
+        "Remove the user and password from the test bed's URL, and give rlx its token as "
+        "AISQUARE_CI_KEY instead"
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["https://ci.example/base", "https://ci.example/a@b", "http://127.0.0.1:8080"],
+    ids=["plain", "an-@-in-the-path", "loopback-with-a-port"],
+)
+def test_a_url_with_no_user_or_password_is_used_as_it_was(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ci_client.URL_ENV_VAR, url)
+    assert not ci_client.carries_userinfo(url)
+    assert ci_client.endpoint() == url
+
+
+@pytest.mark.parametrize(
+    "url",
+    ["http://user:s3cr3t@127.0.0.1:1", "https://user@ci.example", "https://:s3cr3t@ci.example"],
+    ids=["user-and-password", "a-user", "a-password"],
+)
+def test_any_user_or_password_in_the_authority_is_refused(
+    url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(ci_client.URL_ENV_VAR, url)
+    assert ci_client.carries_userinfo(url) and ci_client.endpoint() == ""
+
+
 def test_a_black_hole_endpoint_cannot_hang_the_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     """Deterministic: a fake transport that sleeps well past the probe bound,
     recording the timeout it was handed. The bound is the transport's wall
