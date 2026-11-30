@@ -184,12 +184,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `aisquare log`.**
 - **The app's Doctor, Spawn dialog, Restart and Stop now say "preset" and point to where in
   rlx to act,** never a command-line flag; the CLI's wording is unchanged.
-- **In the app, the persona Import dialog's refusal when no import engine can run, Welcome's
-  agent step and the explainability Reset now say "preset" and where in rlx to act,** never
-  a command, a pip extra or a binding; the CLI's wording is unchanged.
+- **In the app, the persona Import dialog's refusal when no import engine can run now says
+  "preset" and where in rlx to act,** and Welcome's agent step says "preset"; neither names
+  a command, a pip extra or a binding, and the CLI's wording is unchanged.
 - **A CI test bed URL that carries a user name or password is now refused before any network
-  call,** so they never reach a DNS lookup or anything else, and are never shown. Give the
-  test bed its token as `AISQUARE_CI_KEY`.
+  call,** so they never reach a DNS lookup or anything else, and are never shown. So is a
+  URL with an `@` anywhere in it, its path included, and one that can't be read as
+  `http(s)://host[:port]/…` (a space or a control character, or a host ending in a dot); rlx
+  treats a refused URL as no test bed configured. Give the test bed its token as
+  `AISQUARE_CI_KEY`.
 - **A Codex agent spawned with Claude Code flags now starts.** `--effort` reaches Codex as
   its reasoning effort, `--model` and `--add-dir` pass as they are, and any flag Codex has
   no equivalent for is refused before its window opens, with the setting it came from and
@@ -212,7 +215,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   packet, in the pytest process and in each Python child that keeps the suite's environment,
   and fails the test that tried, even when the code swallows the error. The Keychain guard
   still installs first. A `python -E` or `-I` child is guarded only in a venv the run owns
-  (CI's, or a scratch one), never the project's `.venv`.
+  (CI's, or a scratch one), never the project's `.venv`. What the guard cannot see is listed
+  in its `KNOWN_LIMITS` (`tests/keychain_guard/rlx_network_guard.py`).
 
 ## [0.10.1] - 2026-11-18
 
