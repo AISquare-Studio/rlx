@@ -124,12 +124,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   "Add a project".
 - **rlx's own words replace leftover command-line and internal names:** the phone page names
   no command, whichever process serves it (the rlx app, `rlx remote serve` or the rlx
-  service): its writes-off note, the refusals it relays, and its device-limit and
+  service), the refusals it relays included; its writes-off note and its device-limit and
   unsaved-revoke messages say where in rlx to act; the Start manager toast names the manager
-  as the Spawn dialog does; presets are called presets in the Spawn dialog, its account
-  notes, App settings, Settings ▸ Accounts and the Doctor's preset rows; the Spawn dialog
-  and the board name accounts by email; and the board's help says a click on a task opens
-  its reader.
+  as the Spawn dialog does; presets are called presets throughout the app, the Spawn
+  dialog's account notes, the Doctor and Settings ▸ Accounts included; the Spawn dialog and
+  the board name accounts by email; and the board's help says a click on a task opens its
+  reader.
 - **The installer and the WSL installer name the command you will actually type,** rlx's
   Update says up front when another program's rlx is in the way, and copies made inside tmux
   no longer stay on its paste-buffer list.
@@ -166,8 +166,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **rlx no longer types into Claude Code's session-rating survey** when an effort row sits
   between it and the input box (Claude Code 2.1.318 and later).
 - **On Windows, rlx's hooks no longer fail on a session's start or a prompt with characters
-  outside the system code page,** so a session there starts with its rlx context; there,
-  commands piped to a file or another program no longer fail on their first ✓.
+  outside the system code page,** so a session there starts with its rlx context; commands
+  piped to a file or another program no longer fail on their first ✓.
 - **On Windows, answering yes to quit another rlx no longer fails with "has not quit within
   15 s"** when that rlx's registry record could not be deleted as it quit.
 - **A notification redrawn just as it was being dismissed no longer crashes rlx.**
@@ -178,6 +178,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   otherwise a shorter `[fleet] tmux_socket`), instead of saying the fleet is available.
 - **When attaching a persona can't be confirmed, the rlx app no longer tells you to run
   `aisquare log`.**
+- **The app's Doctor, Spawn dialog, Restart and Stop now say "preset" and point to where in
+  rlx to act,** never a command-line flag; the CLI's wording is unchanged.
 - **A Codex agent spawned with Claude Code flags now starts.** `--effort` reaches Codex as
   its reasoning effort, `--model` and `--add-dir` pass as they are, and any flag Codex has
   no equivalent for is refused before its window opens, with the setting it came from and
