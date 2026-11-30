@@ -481,7 +481,7 @@ fn pin_request(home: &Home, request_id: &str) -> Option<Data> {
 /// app shows it. Refused when stdin is no terminal: a script can't answer blindly (the
 /// hub's #5572).
 fn ask_code(request: &Data) -> Result<String, ExitCode> {
-    use std::io::{BufRead, IsTerminal, Write};
+    use std::io::IsTerminal;
     if !io::stdin().is_terminal() {
         let message = "confirming an unsigned app's pairing takes the code it shows, typed at a \
                        terminal, and stdin is not one";
@@ -506,19 +506,102 @@ fn ask_code(request: &Data) -> Result<String, ExitCode> {
     } else {
         ""
     };
-    eprint!(
+    let prompt = format!(
         "Pairing request {}: device {:?}, {}{pin}{again}.\nType the code rlx's app shows: ",
         field("request_id"),
         field("device"),
         field("label"),
     );
-    let _ = io::stderr().flush();
-    let mut code = String::new();
-    io::stdin()
-        .lock()
-        .read_line(&mut code)
+    let code = hidden_line(&prompt)
         .map_err(|e| out::fail(codes::INTERNAL, &format!("cannot read the code: {e}"), None))?;
     Ok(code.trim().to_owned())
+}
+
+/// A line typed at the terminal on stdin after `prompt`, with its echo off while it is
+/// typed, as a password prompt reads (#5632 M3): the code never shows on the screen. The
+/// echo goes off before the prompt shows, so nothing typed after it is echoed.
+fn hidden_line(prompt: &str) -> io::Result<String> {
+    use std::io::{BufRead, Write};
+    let _quiet = Quiet::on()?;
+    eprint!("{prompt}");
+    let _ = io::stderr().flush();
+    let mut line = String::new();
+    io::stdin().lock().read_line(&mut line)?;
+    // The Enter the user typed wasn't echoed either.
+    eprintln!();
+    Ok(line)
+}
+
+/// The terminal on stdin with its echo off, until dropped.
+struct Quiet {
+    #[cfg(unix)]
+    was: libc::termios,
+    #[cfg(windows)]
+    was: u32,
+}
+
+impl Quiet {
+    /// Turns the echo off.
+    #[cfg(unix)]
+    #[allow(unsafe_code)]
+    fn on() -> io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        let fd = io::stdin().as_raw_fd();
+        // SAFETY: tcgetattr fills `was` before it is read.
+        let mut was: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: `fd` is stdin, and `was` a termios to fill.
+        if unsafe { libc::tcgetattr(fd, &mut was) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut quiet = was;
+        quiet.c_lflag &= !libc::ECHO;
+        // SAFETY: `quiet` is the terminal's own settings, echo cleared.
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self { was })
+    }
+
+    /// Turns the echo off.
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    fn on() -> io::Result<Self> {
+        use windows_sys::Win32::System::Console::{
+            ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+        };
+        // SAFETY: plain calls on this process's standard input handle.
+        unsafe {
+            let input = GetStdHandle(STD_INPUT_HANDLE);
+            let mut was = 0;
+            if GetConsoleMode(input, &mut was) == 0
+                || SetConsoleMode(input, was & !ENABLE_ECHO_INPUT) == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(Self { was })
+        }
+    }
+}
+
+impl Drop for Quiet {
+    /// Turns the echo back on, as it was.
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: restores the settings read from this same stdin.
+            unsafe { libc::tcsetattr(io::stdin().as_raw_fd(), libc::TCSANOW, &self.was) };
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Console::{
+                GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode,
+            };
+            // SAFETY: restores the mode read from this same handle.
+            unsafe { SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), self.was) };
+        }
+    }
 }
 
 /// `rlxd gate unpair [<device> | --all]`: unpairs through rlxd, which drops the device's

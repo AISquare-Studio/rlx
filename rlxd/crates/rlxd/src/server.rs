@@ -1923,6 +1923,7 @@ impl Daemon {
                 &approver,
                 params.code.as_deref(),
                 Some(session.id),
+                session.peer.pid(),
             )
             .map_err(|e| match e {
                 AnswerError::NotGate(message) => {

@@ -492,7 +492,6 @@ impl Gate {
     /// `gate.pair`, for a caller whose peer already passed the identity check (or in dev
     /// mode). `caller` is the caller's own hold, if its connection holds the gate.
     #[cfg(test)]
-    #[cfg(test)]
     pub fn pair(
         &self,
         device: Option<&str>,
@@ -1102,13 +1101,18 @@ impl Gate {
         force: bool,
         approver: &Approver,
     ) -> Result<(String, String), AnswerError> {
-        self.answer_as(request_id, approve, force, approver, None, None)
+        self.answer_as(request_id, approve, force, approver, None, None, None)
     }
 
-    /// [`Gate::answer`], from connection `connection`, with the `code` the user on the
-    /// host typed (#57 part 3). The request's own device and connection never answer it.
-    /// The user on the host answers a pin request only with its code: a wrong one costs a
-    /// try, and the last ends the request.
+    /// [`Gate::answer`], from connection `connection` of the process `peer_pid`, with the
+    /// `code` the user on the host typed (#57 part 3). The request's own device and
+    /// connection never answer it. Nor does the pinned code itself: a paired device's
+    /// answer to a pin request is refused when it comes from the asking process, or when
+    /// that device's pin is the request's (on one host, every local unsigned_user app runs
+    /// the same code, so a pin request is confirmed by the host's code, or by a device not
+    /// pinned to it: signed, protected, or later SSH). The user on the host answers a pin
+    /// request only with its code: a wrong one costs a try, and the last ends the request.
+    #[allow(clippy::too_many_arguments)]
     pub fn answer_as(
         &self,
         request_id: &str,
@@ -1117,6 +1121,7 @@ impl Gate {
         approver: &Approver,
         code: Option<&str>,
         connection: Option<u64>,
+        peer_pid: Option<u32>,
     ) -> Result<(String, String), AnswerError> {
         let mut state = self.state();
         let index = state
@@ -1130,6 +1135,23 @@ impl Gate {
         );
         if own_device || connection == Some(state.pending[index].requester) {
             return Err(AnswerError::SelfConfirm);
+        }
+        if let Approver::Device { sha256, .. } = approver
+            && state.pending[index].pins()
+        {
+            let pending = &state.pending[index];
+            // (a) The asking process, as another of its devices.
+            let same_process = peer_pid.is_some() && peer_pid == pending.peer_pid;
+            // (b) The pinned code confirming itself: the approving device runs it too.
+            let same_code = state
+                .devices
+                .iter()
+                .find(|d| &d.sha256 == sha256)
+                .and_then(|d| d.pin.as_ref())
+                .is_some_and(|pin| pending.pin.as_ref().is_some_and(|code| pin.matches(code)));
+            if same_process || same_code {
+                return Err(AnswerError::SelfConfirm);
+            }
         }
         let approver = match approver {
             Approver::Host if state.pending[index].pins() => {
@@ -2323,6 +2345,7 @@ mod tests {
             &Approver::Host,
             Some(&request.code),
             Some(42),
+            None,
         )
         .unwrap();
         gate.pair_approved_as(
@@ -2386,8 +2409,9 @@ mod tests {
             "never the code"
         );
         let id = &request.request_id;
-        let answer =
-            |given: Option<&str>| gate.answer_as(id, true, false, &Approver::Host, given, Some(42));
+        let answer = |given: Option<&str>| {
+            gate.answer_as(id, true, false, &Approver::Host, given, Some(42), None)
+        };
         assert!(matches!(answer(None), Err(AnswerError::CodeRequired)));
         assert!(matches!(
             answer(Some("0000-0000")),
@@ -2458,6 +2482,7 @@ mod tests {
                 &Approver::Host,
                 Some("ZZZZ-ZZZZ"),
                 Some(42),
+                None,
             )
         };
         assert!(matches!(wrong(), Err(AnswerError::WrongCode(2))));
@@ -2473,7 +2498,8 @@ mod tests {
                 false,
                 &Approver::Host,
                 Some(&request.code),
-                Some(42)
+                Some(42),
+                None
             ),
             Err(AnswerError::NoRequest)
         ));
@@ -2528,7 +2554,7 @@ mod tests {
         let own = approver(&gate, &rotated.credential);
         let id = &request.request_id;
         assert!(matches!(
-            gate.answer_as(id, true, false, &own, None, Some(43)),
+            gate.answer_as(id, true, false, &own, None, Some(43), None),
             Err(AnswerError::SelfConfirm)
         ));
         assert!(matches!(
@@ -2538,7 +2564,8 @@ mod tests {
                 false,
                 &Approver::Host,
                 Some(&request.code),
-                Some(41)
+                Some(41),
+                None
             ),
             Err(AnswerError::SelfConfirm)
         ));
@@ -2549,6 +2576,7 @@ mod tests {
             &Approver::Host,
             Some(&request.code),
             Some(42),
+            None,
         )
         .unwrap();
         let again = gate
@@ -2601,13 +2629,22 @@ mod tests {
                 false,
                 &Approver::Host,
                 None,
-                Some(42)
+                Some(42),
+                None
             ),
             Err(AnswerError::CodeRequired)
         ));
         let by_phone = approver(&gate, &phone.credential);
         let (_, by) = gate
-            .answer_as(&request.request_id, true, false, &by_phone, None, Some(43))
+            .answer_as(
+                &request.request_id,
+                true,
+                false,
+                &by_phone,
+                None,
+                Some(43),
+                None,
+            )
             .unwrap();
         assert_eq!(by, "phone");
     }
@@ -2658,7 +2695,7 @@ mod tests {
             )
             .unwrap();
         let by = approver(&gate, &protected.credential);
-        gate.answer_as(&request.request_id, true, false, &by, None, Some(43))
+        gate.answer_as(&request.request_id, true, false, &by, None, Some(43), None)
             .unwrap();
         let tablet = gate
             .pair_approved_as(
@@ -2688,6 +2725,131 @@ mod tests {
                 false
             ),
             Err(Refused::NotGate(_))
+        ));
+    }
+
+    #[test]
+    fn the_pinned_code_never_confirms_itself_through_another_device_or_process() {
+        // The tester's B1 (#5632): a paired device's confirm of a pin request is refused
+        // when (a) it comes from the asking process, or (b) that device's pin is the
+        // request's: the code being pinned confirming itself.
+        let gate = gate("pin-self");
+        let a = code(0xa1);
+        let laptop = pinned_by_host(&gate, "laptop", &a, false);
+        // A protected device, which laptop approved: no pin.
+        let phone = approved(&gate, &laptop.credential, "phone");
+        let (by_laptop, by_phone) = (
+            approver(&gate, &laptop.credential),
+            approver(&gate, &phone.credential),
+        );
+        // `zed`, asked by pid 7 running the same code as laptop.
+        let request = gate
+            .request_as(
+                "zed",
+                Some(7),
+                None,
+                Trust::UnsignedUser,
+                Some(&a),
+                false,
+                41,
+            )
+            .unwrap();
+        let id = &request.request_id;
+        // (b) Laptop runs the pinned code: from another process, still itself.
+        assert!(matches!(
+            gate.answer_as(id, true, false, &by_laptop, None, Some(43), Some(8)),
+            Err(AnswerError::SelfConfirm)
+        ));
+        // (a) The asking process, as an unpinned device of its own.
+        assert!(matches!(
+            gate.answer_as(id, true, false, &by_phone, None, Some(44), Some(7)),
+            Err(AnswerError::SelfConfirm)
+        ));
+        // A device not pinned to it, from another process, confirms it.
+        let (_, by) = gate
+            .answer_as(id, true, false, &by_phone, None, Some(44), Some(9))
+            .unwrap();
+        assert_eq!(by, "phone");
+        // A device pinned to other code confirms a pin request too: it isn't the code
+        // being pinned.
+        let b = code(0xb2);
+        let other = gate
+            .request_as(
+                "yak",
+                Some(10),
+                None,
+                Trust::UnsignedUser,
+                Some(&b),
+                false,
+                45,
+            )
+            .unwrap();
+        let (_, by) = gate
+            .answer_as(
+                &other.request_id,
+                true,
+                false,
+                &by_laptop,
+                None,
+                Some(46),
+                Some(11),
+            )
+            .unwrap();
+        assert_eq!(by, "laptop");
+    }
+
+    #[test]
+    fn every_request_has_a_code_of_its_own() {
+        // The tester's M12b (#5632): no constant code survives.
+        let codes: std::collections::BTreeSet<String> =
+            (0..500).map(|_| pairing_code().unwrap()).collect();
+        assert_eq!(codes.len(), 500, "500 codes, none twice");
+        for code in &codes {
+            let (left, right) = code.split_once('-').unwrap();
+            assert!(left.len() == 4 && right.len() == 4, "{code}");
+            assert!(
+                code.chars()
+                    .filter(|c| *c != '-')
+                    .all(|c| "0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(c)),
+                "{code}"
+            );
+        }
+        let gate = gate("pin-codes");
+        let first = gate
+            .request_as(
+                "a",
+                Some(1),
+                None,
+                Trust::UnsignedUser,
+                Some(&code(1)),
+                false,
+                41,
+            )
+            .unwrap();
+        let second = gate
+            .request_as(
+                "b",
+                Some(2),
+                None,
+                Trust::UnsignedUser,
+                Some(&code(2)),
+                false,
+                42,
+            )
+            .unwrap();
+        assert_ne!(first.code, second.code);
+        // One request's code never confirms another.
+        assert!(matches!(
+            gate.answer_as(
+                &second.request_id,
+                true,
+                false,
+                &Approver::Host,
+                Some(&first.code),
+                Some(43),
+                None
+            ),
+            Err(AnswerError::WrongCode(2))
         ));
     }
 }

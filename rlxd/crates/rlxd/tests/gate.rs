@@ -1268,3 +1268,47 @@ fn a_re_pairing_reply_stuck_when_rlxd_stops_leaves_the_old_credential_paired() {
     assert!(App::connect(&home, &c1).is_ok(), "the old credential works");
     drop(reader);
 }
+
+/// A `cli` connection of this process, held open after its `hello`.
+fn cli_connection(home: &TestHome) -> Connection {
+    let mut connection = Connection::open(&Home::at(home.root())).unwrap();
+    let hello = HelloParams::new(home.token(), "gate-test", "0", Role::Cli).unwrap();
+    assert!(connection.hello(&hello).unwrap().is_ok());
+    connection
+}
+
+/// One request on `connection`, and its reply envelope.
+fn ask_on(connection: &mut Connection, method: &str, params: Value) -> Value {
+    let Value::Object(params) = params else {
+        panic!("params must be an object")
+    };
+    let reply = connection.request(method, params).unwrap();
+    serde_json::from_str(&reply.line).unwrap()
+}
+
+#[test]
+fn only_the_connection_that_asked_collects_its_pairing() {
+    // #57 part 3 (the security review's M2): gate.pair_wait from any other connection, by
+    // the request's id or with none, is not_the_requester, and the request still
+    // completes for the connection that asked.
+    let home = TestHome::new();
+    home.start_dev();
+    let first = pair_test_client(&home);
+    let mut asking = cli_connection(&home);
+    let pending = ask_on(&mut asking, "gate.pair", json!({"device": "tablet"}));
+    assert_eq!(pending["data"]["status"], "pending", "{pending}");
+    let request = json!({"request_id": pending["data"]["request_id"]});
+    let mut other = cli_connection(&home);
+    for params in [request.clone(), json!({})] {
+        let reply = ask_on(&mut other, "gate.pair_wait", params);
+        assert_eq!(reply["error"]["code"], "not_gate", "{reply}");
+        let detail = &reply["error"]["detail"];
+        assert_eq!(detail["reason"], "not_the_requester", "{reply}");
+        assert_valid("not-gate.json", detail);
+    }
+    let run = answer_as(&home, &first, &request, true, false);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    let paired = ask_on(&mut asking, "gate.pair_wait", json!({}));
+    assert_eq!(paired["data"]["status"], "paired", "{paired}");
+    assert_eq!(paired["data"]["device"], "tablet");
+}

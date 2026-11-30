@@ -847,11 +847,12 @@ fn cdhash_of(path: &Path) -> String {
         .to_lowercase()
 }
 
-/// `rlxd args…` in `home` with a terminal on its stdin, `line` typed at it: as the user
-/// runs `rlxd gate approve`, which reads the code from a terminal alone.
-fn at_a_terminal(home: &TestHome, args: &[&str], line: &str) -> common::Run {
-    use std::io::Write;
-    use std::os::fd::FromRawFd;
+/// `rlxd args…` in `home` with a terminal on its stdin, `line` typed at it once it asks
+/// (its stderr says `asked`): as the user runs `rlxd gate approve`, which reads the code
+/// from a terminal alone. Its run, and what the terminal echoed back (#5632 M3: nothing).
+fn at_a_terminal(home: &TestHome, args: &[&str], asked: &str, line: &str) -> (common::Run, String) {
+    use std::io::{BufRead, Read, Write};
+    use std::os::fd::{AsRawFd, FromRawFd};
     let (mut master, mut slave) = (0, 0);
     // SAFETY: openpty fills both descriptors, which the Files below then own.
     let made = unsafe {
@@ -876,10 +877,49 @@ fn at_a_terminal(home: &TestHome, args: &[&str], line: &str) -> common::Run {
         .stdin(Stdio::from(slave))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = common::launch(&mut command).unwrap();
+    let mut child = common::launch(&mut command).unwrap();
     drop(command);
+    let stdout = child.stdout.take().unwrap();
+    let mut stderr = std::io::BufReader::new(child.stderr.take().unwrap());
+    // Type only once it asks, so its echo is off by then, as a person types.
+    let mut said = String::new();
+    while !said.contains(asked) {
+        let mut chunk = Vec::new();
+        let read = stderr.read_until(b' ', &mut chunk).unwrap();
+        assert!(read > 0, "it never asked {asked:?}: {said}");
+        said.push_str(&String::from_utf8_lossy(&chunk));
+    }
     (&master).write_all(format!("{line}\n").as_bytes()).unwrap();
-    common::finish(child)
+    // A terminal echoes what is typed as it arrives: read what it sent back now, while
+    // the child still holds the terminal open, for up to half a second. (After the last
+    // slave closes, macOS drops what the master held.)
+    // SAFETY: a plain flag change on a descriptor this test owns.
+    unsafe {
+        let flags = libc::fcntl(master.as_raw_fd(), libc::F_GETFL);
+        libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
+    }
+    let mut echoed = Vec::new();
+    let until = std::time::Instant::now() + Duration::from_millis(500);
+    while std::time::Instant::now() < until {
+        let mut chunk = [0u8; 256];
+        match (&master).read(&mut chunk) {
+            Ok(read) if read > 0 => echoed.extend_from_slice(&chunk[..read]),
+            _ => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    let mut rest = String::new();
+    stderr.read_to_string(&mut rest).unwrap();
+    let mut out = String::new();
+    std::io::BufReader::new(stdout)
+        .read_to_string(&mut out)
+        .unwrap();
+    let status = child.wait().unwrap();
+    let run = common::Run {
+        status,
+        stdout: out,
+        stderr: said + &rest,
+    };
+    (run, String::from_utf8_lossy(&echoed).into_owned())
 }
 
 #[test]
@@ -896,8 +936,15 @@ fn an_unsigned_user_app_is_pinned_and_a_changed_one_pairs_again_only_by_a_confir
     no_terminal.stdin(Stdio::null());
     let refused = common::run(no_terminal, None);
     assert_eq!(refused.error_code(), "not_gate", "{refused:?}");
-    let approved = at_a_terminal(&home, &["gate", "approve", &request_id], &code);
+    let (approved, echoed) = at_a_terminal(
+        &home,
+        &["gate", "approve", &request_id],
+        "Type the code rlx's app shows:",
+        &code,
+    );
     assert_eq!(approved.code(), Some(0), "{approved:?}");
+    // Typed with the terminal's echo off (#5632 M3): the code never showed on it.
+    assert!(!echoed.contains(&code), "the code was echoed: {echoed:?}");
     assert_eq!(approved.data()["approved_by"], "cli-code", "{approved:?}");
     assert!(
         approved.stderr.contains("unsigned (weaker), pin cdhash "),
@@ -991,4 +1038,175 @@ fn an_unsigned_user_app_is_pinned_and_a_changed_one_pairs_again_only_by_a_confir
     assert!(gate_json.contains(&changed_full), "{gate_json}");
     // Nor the code: the app said it once, on its own stderr.
     assert!(!log.contains(&code) && !audit.contains(&code));
+}
+
+// --- #57 part 3: never the asking app's own confirm (the security review, #5632) --------
+
+/// Set in the helper: which of its own requests it confirms itself, `connection` (from
+/// the requesting connection, with its own code) or `device:<credential>` (as the paired
+/// device the credential is, from another connection of the same process).
+const HELPER_SELF: &str = "RLXD_GATE_HELPER_SELF";
+/// What the self-confirming helper prints: `<what> <reply>`.
+const HELPER_SAID: &str = "RLXD_GATE_HELPER said ";
+
+/// A raw connection of this process, after a `hello` as `role`: its hello's reply too.
+struct Raw {
+    writer: UnixStream,
+    reader: std::io::BufReader<UnixStream>,
+    id: u64,
+}
+
+impl Raw {
+    fn open(home: &Home, role: &str, credential: Option<&str>) -> (Self, serde_json::Value) {
+        let stream = UnixStream::connect(home.socket()).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(90)))
+            .unwrap();
+        let mut raw = Self {
+            writer: stream.try_clone().unwrap(),
+            reader: std::io::BufReader::new(stream),
+            id: 0,
+        };
+        let token = std::fs::read_to_string(home.token()).unwrap();
+        let mut hello = serde_json::json!({"token": token.trim(), "protocol_version": 1,
+            "client": "gate-peer-test", "client_version": "0", "role": role,
+            "capabilities": []});
+        if let Some(credential) = credential {
+            hello["gate_credential"] = serde_json::json!(credential);
+        }
+        let reply = raw.ask("hello", hello);
+        (raw, reply)
+    }
+
+    fn ask(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        use std::io::{BufRead, Write};
+        self.id += 1;
+        let request = serde_json::json!({"id": self.id, "method": method, "params": params});
+        self.writer
+            .write_all(format!("{request}\n").as_bytes())
+            .unwrap();
+        let mut line = String::new();
+        self.reader.read_line(&mut line).unwrap();
+        serde_json::from_str(line.trim()).unwrap_or_else(|e| panic!("{e}: {line:?}"))
+    }
+}
+
+/// Not a test of its own: the helper of the two tests below, run from the install path.
+#[test]
+fn helper_confirms_its_own_request() {
+    let Ok(mode) = std::env::var(HELPER_SELF) else {
+        return;
+    };
+    let home = Home::from_env().unwrap();
+    let say = |what: &str, reply: &serde_json::Value| println!("\n{HELPER_SAID}{what} {reply}");
+    if let Some(credential) = mode.strip_prefix("device:") {
+        // Connection 1 holds the gate as the paired device; connection 2, the same
+        // process, asks for another device, which connection 1 then confirms.
+        let (mut app, hello) = Raw::open(&home, "app", Some(credential));
+        say("hello", &hello);
+        let (mut asker, _) = Raw::open(&home, "cli", None);
+        let pending = asker.ask("gate.pair", serde_json::json!({"device": "zed"}));
+        say("pending", &pending);
+        let answer = serde_json::json!({"request_id": pending["data"]["request_id"],
+            "approve": true});
+        say("answer", &app.ask("gate.pair_answer", answer));
+        say(
+            "waited",
+            &asker.ask("gate.pair_wait", serde_json::json!({})),
+        );
+    } else {
+        // The requesting connection confirms itself, with the code it was given.
+        let (mut asker, _) = Raw::open(&home, "cli", None);
+        let pending = asker.ask("gate.pair", serde_json::json!({}));
+        say("pending", &pending);
+        let answer = serde_json::json!({"request_id": pending["data"]["request_id"],
+            "approve": true, "code": pending["data"]["code"]});
+        say("answer", &asker.ask("gate.pair_answer", answer));
+        say(
+            "waited",
+            &asker.ask("gate.pair_wait", serde_json::json!({})),
+        );
+    }
+}
+
+/// Runs the self-confirming helper, a copy of this test binary at `app`, in `mode`: what
+/// it said, by what.
+fn self_confirming(
+    home: &TestHome,
+    app: &Path,
+    mode: &str,
+) -> std::collections::BTreeMap<String, serde_json::Value> {
+    install_copy(&std::env::current_exe().unwrap(), app);
+    let out = home
+        .command_of(
+            app,
+            &[
+                "--exact",
+                "helper_confirms_its_own_request",
+                "--nocapture",
+                "--test-threads=1",
+            ],
+        )
+        .env(HELPER_SELF, mode)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    out.lines()
+        .filter_map(|line| line.split_once(HELPER_SAID).map(|(_, said)| said))
+        .map(|said| {
+            let (what, reply) = said.split_once(' ').unwrap();
+            (what.to_owned(), serde_json::from_str(reply).unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn the_requesting_connection_never_confirms_its_own_request() {
+    // The tester's M04: the server passes the answering connection to the gate.
+    let home = unsigned_home().with_env("RLXD_TEST_PAIR_WAIT_MS", "3000");
+    let app = bundle_exe(&home);
+    home.start();
+    let said = self_confirming(&home, &app, "connection");
+    assert_eq!(said["pending"]["data"]["status"], "pending", "{said:?}");
+    assert_eq!(said["answer"]["error"]["code"], "not_gate", "{said:?}");
+    assert_eq!(
+        said["answer"]["error"]["detail"]["reason"], "self_confirm",
+        "{said:?}"
+    );
+    assert_eq!(
+        said["waited"]["error"]["detail"]["reason"], "expired",
+        "{said:?}"
+    );
+    assert!(!home.gate_json().exists(), "nothing was paired");
+}
+
+#[test]
+fn the_pinned_app_never_confirms_its_own_pin_request_as_its_other_device() {
+    // The tester's B1 (#5632): the helper, paired as "default" and pinned to its own
+    // code, asks for "zed" on one connection and confirms it, as "default", on another.
+    let home = unsigned_home().with_env("RLXD_TEST_PAIR_WAIT_MS", "3000");
+    let app = bundle_exe(&home);
+    home.start();
+    let credential = pair_helper(&home, &app);
+    let said = self_confirming(&home, &app, &format!("device:{credential}"));
+    assert_eq!(said["hello"]["ok"], true, "{said:?}");
+    assert_eq!(said["pending"]["data"]["status"], "pending", "{said:?}");
+    assert_eq!(said["answer"]["error"]["code"], "not_gate", "{said:?}");
+    assert_eq!(
+        said["answer"]["error"]["detail"]["reason"], "self_confirm",
+        "{said:?}"
+    );
+    assert_eq!(
+        said["waited"]["error"]["detail"]["reason"], "expired",
+        "{said:?}"
+    );
+    let devices = home.rlxd(&["gate", "devices"]).data();
+    let names: Vec<&str> = devices["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| d["device"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["default"], "zed was never minted: {devices}");
 }
