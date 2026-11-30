@@ -126,6 +126,9 @@ COMMAND = re.compile(
     # (review of #503, m1: asq's Doctor passed these through as plain words).
     r"|\b(?:apt|apt-get|dnf|yum|zypper) install\b|\bpacman -S\b|\bgh auth login\b"
     r"|\bclaude mcp add\b"
+    # A shell's variable set for the commands after it (#82, reviewer #5246: `export
+    # AISQUARE_CI_URL=…` in the CI test bed's fixes).
+    r"|\bexport [A-Za-z_][A-Za-z0-9_]*="
 )
 """What a command to type looks like in text asq would show (R13): ours, a package manager's,
 tmux's, gh's, a backticked flag. ``tests/test_asq_names_no_command.py`` sweeps asq's strings
