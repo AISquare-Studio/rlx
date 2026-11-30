@@ -583,6 +583,13 @@ impl EnvValues {
                 .find(|(secret, _)| secret.eq_ignore_ascii_case(key))
                 .map(|(secret, _)| (*secret).to_owned())
                 .expect("a name the table holds");
+            // One secret named twice, in two cases: which is meant is not guessed.
+            if request.secrets.contains_key(&name) {
+                return Err(EnvRefusal::BadValue {
+                    key: name,
+                    why: "is given more than once, in different cases".to_owned(),
+                });
+            }
             let value = match value {
                 Value::Null => None,
                 Value::String(text) if text.is_empty() => None,
@@ -869,6 +876,15 @@ mod tests {
             assert_eq!(key, "ANTHROPIC_API_KEY");
             assert!(said.contains(why), "{said}");
         }
+        // One secret named twice, in two cases, is refused, never one picked.
+        let twice = EnvValues::from_object(&object(
+            json!({"ANTHROPIC_API_KEY": "a", "anthropic_api_key": "b"}),
+        ));
+        let Err(EnvRefusal::BadValue { key, why }) = twice else {
+            panic!("{twice:?}")
+        };
+        assert_eq!(key, "ANTHROPIC_API_KEY");
+        assert!(why.contains("more than once"), "{why}");
         // A bad key beside a secret refuses the whole request.
         let refused =
             EnvValues::from_object(&object(json!({"ANTHROPIC_API_KEY": "k", "bogus": "1"})));

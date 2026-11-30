@@ -573,7 +573,8 @@ async fn greet(brain: &mut Process, stopping: &mut watch::Receiver<bool>) -> Res
             "the brain refused this rlxd {VERSION}: {message}"
         ))),
         Ok(Some(Ok(other))) => Err(incompatible(&format!(
-            "it answered the hello with {other:?}"
+            "it answered the hello with {}",
+            kind_of(&other)
         ))),
         Ok(Some(Err(unread))) => Err(incompatible(&format!(
             "it answered the hello with {unread}: is it of another release than this \
@@ -694,7 +695,7 @@ async fn serve(
                 }
                 let what = match frame {
                     None => "its stdout closed".to_owned(),
-                    Some(Ok(frame)) => format!("it said {frame:?} unasked"),
+                    Some(Ok(frame)) => format!("it said {} unasked", kind_of(&frame)),
                     Some(Err(unread)) => format!("it said {unread}"),
                 };
                 end(brain).await;
@@ -772,7 +773,8 @@ async fn run_job(
         frame = timeout_at(ack_by, brain.frames.recv()) => match frame {
             Ok(Some(Ok(BrainOutput::Accepted { id: said }))) if said == id => Ok(()),
             Ok(Some(Ok(frame))) => Err(unresponsive(&format!(
-                "it answered request {id} with {frame:?}, not accepted"
+                "it answered request {id} with {}, not accepted",
+                kind_of(&frame)
             ))),
             Ok(Some(Err(unread))) => Err(unresponsive(&format!("it said {unread}"))),
             Ok(None) => {
@@ -823,7 +825,10 @@ async fn run_job(
             job.answer(reply_of(ok, result, error));
             return Ok(());
         }
-        Ok(Some(Ok(frame))) => unresponsive(&format!("it answered request {id} with {frame:?}")),
+        Ok(Some(Ok(frame))) => unresponsive(&format!(
+            "it answered request {id} with {}",
+            kind_of(&frame)
+        )),
         Ok(Some(Err(unread))) => unresponsive(&format!("it said {unread}")),
         Ok(None) => {
             let said = end_of(&mut exit).await;
@@ -1032,9 +1037,35 @@ fn incompatible(message: &str) -> Ended {
     }
 }
 
+/// What a frame the brain wrote was, for the log and `status`: its kind and its request,
+/// never what it carries. A `secret.get` reply carries values (#52), so no frame's content
+/// is ever printed.
+fn kind_of(frame: &BrainOutput) -> String {
+    let printed = serde_json::to_value(frame).unwrap_or_default();
+    let kind = printed["type"].as_str().unwrap_or("frame").to_owned();
+    match printed.get("id") {
+        Some(id) => format!("a {kind} frame (request {id})"),
+        None => format!("a {kind} frame"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #52 (#4969's N7): a frame is named by its kind and request, never what it carries:
+    /// a `secret.get` reply's values are never printed.
+    #[test]
+    fn a_frame_is_named_without_what_it_carries() {
+        let reply: BrainOutput = serde_json::from_value(serde_json::json!({
+            "type": "reply", "id": 7, "ok": true,
+            "result": {"values": {"ANTHROPIC_API_KEY": "sk-ant-api03-frame-canary"}}
+        }))
+        .unwrap();
+        let shown = kind_of(&reply);
+        assert_eq!(shown, "a reply frame (request 7)");
+        assert!(!shown.contains("sk-ant"));
+    }
 
     fn frame(value: serde_json::Value) -> process::Frame {
         Ok(serde_json::from_value(value).unwrap())

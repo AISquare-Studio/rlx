@@ -343,6 +343,43 @@ fn a_calls_claude_code_gets_the_secrets_the_app_set() {
     assert!(!home.log().contains(VALUE));
 }
 
+/// #4969 (N1): a `connectors.call` whose secret cannot be had (the store locked) fails
+/// `secret_unavailable`, and its Claude Code never starts.
+#[test]
+fn a_call_whose_secret_cannot_be_had_never_starts() {
+    let store = TestHome::new();
+    let file = store.root().join("store.json");
+    let root = TestHome::new();
+    let brain = link(root.root(), "fake-brain");
+    let file_text = file.display().to_string();
+    let home = common::runs::home_with_scenario_file_in(
+        root.with_rlx(brain),
+        "mcp-direct",
+        &[ON, ("RLXD_TEST_SECRET_STORE", file_text.as_str())],
+    );
+    common::eventually("the pairing call is gone", || home.app_clients() == 0);
+    let set = home.rlxd(&[
+        "call",
+        "--as-app",
+        "env.set",
+        r#"{"ANTHROPIC_API_KEY":"sk-ant-api03-locked-canary"}"#,
+    ]);
+    assert_eq!(set.code(), Some(0), "{set:?}");
+    std::fs::write(file.with_extension("locked"), "").unwrap();
+    let _app = App::open(&home);
+    let r = run_id();
+    let run = call(&home, &accept_params(&r));
+    assert_eq!(run.error_code(), "secret_unavailable", "{run:?}");
+    assert_eq!(
+        run.json()["error"]["detail"]["reason"],
+        "secret_unavailable"
+    );
+    assert!(
+        !home.root().join("fake-claude.log.json").exists(),
+        "Claude Code started without its secret"
+    );
+}
+
 #[test]
 fn through_the_gate_an_allow_gives_the_content_with_no_model_turn() {
     let home = home("mcp-direct", &[common::runs::CANARY]);

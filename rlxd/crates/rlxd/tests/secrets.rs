@@ -39,6 +39,11 @@ struct Homes {
 
 impl Homes {
     fn new(scenario: &str, store: bool) -> Self {
+        Self::with(scenario, store, &[])
+    }
+
+    /// [`Homes::new`], with `more` set on rlxd too.
+    fn with(scenario: &str, store: bool, more: &[(&str, &str)]) -> Self {
         let store_dir = TestHome::new();
         let root = TestHome::new();
         let brain = link(root.root(), "fake-brain");
@@ -48,6 +53,7 @@ impl Homes {
         if store {
             envs.push(("RLXD_TEST_SECRET_STORE", file.as_str()));
         }
+        envs.extend_from_slice(more);
         let home = home_with_scenario_file_in(root, scenario, &envs);
         Self {
             home,
@@ -347,4 +353,193 @@ fn a_remote_client_may_neither_set_nor_read_the_secrets() {
         json!({"ANTHROPIC_API_KEY": VALUE}),
         "unchanged"
     );
+}
+
+/// The record of names, in the home.
+fn record(homes: &Homes) -> PathBuf {
+    homes.home.root().join("rlxd").join("secrets-set.json")
+}
+
+/// #4969 (B2): the record of which secrets are set fails closed. One that cannot be
+/// written fails `env.set`, and nothing is kept; one that cannot be read never reads as
+/// "none set": the brain says which are, or every start and `env.get` fails.
+#[test]
+fn the_record_of_names_fails_closed_when_it_cannot_be_written_or_read() {
+    let homes = Homes::new("hello", true);
+    // Cannot be written (a folder in its place): env.set fails, and the store has nothing.
+    std::fs::create_dir_all(record(&homes)).unwrap();
+    let refused = homes.set(&json!({"ANTHROPIC_API_KEY": VALUE}));
+    assert_eq!(refused.error_code(), "internal", "{refused:?}");
+    assert!(!format!("{refused:?}").contains(VALUE));
+    assert!(
+        !format!("{refused:?}").contains("\"set\""),
+        "never said set: {refused:?}"
+    );
+    assert_eq!(
+        homes.stored(),
+        json!({}),
+        "nothing kept that the record misses"
+    );
+    std::fs::remove_dir(record(&homes)).unwrap();
+    assert_eq!(
+        homes.set(&json!({"ANTHROPIC_API_KEY": VALUE})).code(),
+        Some(0)
+    );
+
+    // Cannot be read: the brain says which are set, and the record is written again.
+    homes.home.stop();
+    std::fs::write(record(&homes), "not a record").unwrap();
+    homes.home.start_dev();
+    assert_eq!(
+        homes.env_get()["secrets"],
+        json!({"ANTHROPIC_API_KEY": "set"})
+    );
+    let (events, start) = homes.run();
+    assert_eq!(last_type(&events).0, "run.done", "{events:#?}");
+    assert_eq!(
+        start.unwrap()["env_digests"]["ANTHROPIC_API_KEY"],
+        digest(VALUE)
+    );
+    let rewritten = std::fs::read_to_string(record(&homes)).unwrap();
+    assert!(rewritten.contains("ANTHROPIC_API_KEY"), "{rewritten}");
+
+    // A folder again, and no brain: nothing reads as "none set".
+    homes.home.stop();
+    std::fs::remove_file(record(&homes)).unwrap();
+    std::fs::create_dir_all(record(&homes)).unwrap();
+    std::fs::write(homes.flag("down"), "").unwrap();
+    homes.home.start_dev();
+    let get = homes.home.rlxd(&["call", "env.get"]);
+    assert_eq!(get.error_code(), "secret_unavailable", "{get:?}");
+    let (events, start) = homes.run();
+    let (end, data) = last_type(&events);
+    assert_eq!(end, "run.failed", "{events:#?}");
+    assert_eq!(data["reason"], "secret_unavailable", "{data:#}");
+    assert!(
+        start.is_none(),
+        "a run started without knowing its secrets: {start:?}"
+    );
+}
+
+/// #4969 (N1): `status`'s probe, a connector's login and a connectors' read never start
+/// Claude Code without a secret the app set: each fails `secret_unavailable`.
+#[test]
+fn the_probe_a_login_and_a_read_never_start_without_their_secret() {
+    let accounts = TestHome::new();
+    let listed = accounts.root().join("accounts.json");
+    std::fs::write(&listed, json!([{"slot": 1, "login": "mark-1"}]).to_string()).unwrap();
+    let listed = listed.display().to_string();
+    let homes = Homes::with(
+        "hello",
+        true,
+        &[
+            ("RLXD_TEST_ACCOUNTS", listed.as_str()),
+            ("RLXD_TEST_CONNECTORS_NO_TURN", "1"),
+        ],
+    );
+    assert_eq!(
+        homes.set(&json!({"ANTHROPIC_API_KEY": VALUE})).code(),
+        Some(0)
+    );
+    std::fs::write(homes.flag("locked"), "").unwrap();
+    let starts = homes.starts().len();
+    // status's probe, after a restart: not probed, and says why.
+    homes.home.stop();
+    homes.home.start_dev();
+    eventually("the probe says why it did not run", || {
+        homes.home.status()["claude"]["error"]
+            .as_str()
+            .is_some_and(|error| {
+                error.contains("not probed") && error.contains("ANTHROPIC_API_KEY")
+            })
+    });
+    // A connector's login.
+    std::fs::write(homes.home.root().join("scenario"), "mcp-login").unwrap();
+    let since = seq(&homes.home);
+    let login = homes
+        .home
+        .rlxd(&["call", "connectors.login", r#"{"id":"claude.ai Slack"}"#]);
+    assert_eq!(login.code(), Some(0), "{login:?}");
+    let ended = homes.home.rlxd(&[
+        "events",
+        "--topics",
+        "connector",
+        "--since",
+        &since.to_string(),
+        "--until",
+        "connector.login.done,connector.login.error",
+        "--timeout",
+        "30",
+    ]);
+    let error = ended
+        .lines()
+        .into_iter()
+        .find(|e| e["type"] == "connector.login.error")
+        .unwrap_or_else(|| panic!("{ended:?}"));
+    assert_eq!(error["data"]["code"], "secret_unavailable", "{error}");
+    // A connectors' read (discovery, no turn).
+    std::fs::write(homes.home.root().join("scenario"), "mcp-accounts").unwrap();
+    let read = homes
+        .home
+        .rlxd(&["call", "connectors.list", r#"{"refresh":true,"account":1}"#]);
+    assert_eq!(read.error_code(), "secret_unavailable", "{read:?}");
+    assert_eq!(homes.starts().len(), starts, "no Claude Code started");
+}
+
+/// #4969 (N1): a brain of protocol 1, which has no secret methods, is refused by name.
+#[test]
+fn a_brain_of_protocol_1_is_refused_and_keeps_no_secret() {
+    let homes = Homes::new("hello", true);
+    std::fs::write(homes.flag("protocol1"), "").unwrap();
+    let pid = homes.home.status()["brain"]["pid"].as_u64().unwrap();
+    kill_hard(pid);
+    eventually("the protocol-1 brain is refused", || {
+        homes.home.status()["brain"]["error"]["code"] == "brain_incompatible"
+    });
+    let brain = homes.home.status()["brain"].clone();
+    assert_eq!(brain["error"]["detail"]["rlxd"], json!([2]), "{brain}");
+    let refused = homes.set(&json!({"ANTHROPIC_API_KEY": VALUE}));
+    assert_eq!(refused.error_code(), "secret_unavailable", "{refused:?}");
+    assert_eq!(homes.stored(), json!({}));
+}
+
+/// #4969 (N1): an ordinary PTY never gets a secret the app set: only Claude Code does.
+#[test]
+fn an_ordinary_pty_never_gets_a_secret() {
+    let homes = Homes::new("hello", true);
+    assert_eq!(
+        homes.set(&json!({"ANTHROPIC_API_KEY": VALUE})).code(),
+        Some(0)
+    );
+    let argv = if cfg!(windows) {
+        json!([
+            "cmd",
+            "/c",
+            "if defined ANTHROPIC_API_KEY (echo K=set) else (echo K=unset)"
+        ])
+    } else {
+        json!([
+            "sh",
+            "-c",
+            "if [ -n \"${ANTHROPIC_API_KEY+x}\" ]; then echo K=set; else echo K=unset; fi"
+        ])
+    };
+    let spawned = homes.home.rlxd(&[
+        "call",
+        "pty.spawn",
+        &json!({"argv": argv, "cols": 80, "rows": 24}).to_string(),
+    ]);
+    assert_eq!(spawned.code(), Some(0), "{spawned:?}");
+    let id = spawned.data()["pty_id"].as_str().unwrap().to_owned();
+    let screen = || {
+        homes
+            .home
+            .rlxd(&["call", "pty.screen", &json!({ "pty_id": id }).to_string()])
+            .data()["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned()
+    };
+    eventually("the program says what it got", || screen().contains("K="));
+    assert!(screen().contains("K=unset"), "{}", screen());
 }

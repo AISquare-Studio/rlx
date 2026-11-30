@@ -188,10 +188,7 @@ impl Probe {
     /// [`FRESH`], which is kept meanwhile. Needs the runtime.
     pub fn start(self: &Arc<Self>, env: &Env, secrets: &Arc<Secrets>) {
         let (values, resolved) = env.snapshot();
-        let names = secrets
-            .reported()
-            .map(|set| set.into_keys().collect())
-            .unwrap_or_default();
+        let names = secrets.known_now();
         let now: Probed = (values, resolved, names);
         let generation = {
             let mut state = self.state();

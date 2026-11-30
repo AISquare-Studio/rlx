@@ -179,13 +179,22 @@ async fn read_frames(stdout: impl AsyncRead + Unpin, frames: mpsc::Sender<Frame>
                 json: true,
             })
         } else {
-            serde_json::from_slice::<BrainOutput>(&line).map_err(|e| {
-                let text = String::from_utf8_lossy(&line);
-                let shown: String = text.trim_end().chars().take(200).collect();
-                Unread {
-                    said: format!("{shown:?}, which is not a frame of this protocol ({e})"),
-                    json: serde_json::from_slice::<serde_json::Value>(&line).is_ok(),
-                }
+            serde_json::from_slice::<BrainOutput>(&line).map_err(|_| {
+                let json = serde_json::from_slice::<serde_json::Value>(&line).is_ok();
+                // A JSON line could be a reply that carries a secret (#52): its size alone.
+                // A stray line that is not JSON (a print before the hello) is shown, as no
+                // reply is ever one.
+                let said = if json {
+                    format!(
+                        "a JSON line of {} bytes, which is not a frame of this protocol",
+                        line.len()
+                    )
+                } else {
+                    let text = String::from_utf8_lossy(&line);
+                    let shown: String = text.trim_end().chars().take(200).collect();
+                    format!("{shown:?}, which is not a frame of this protocol")
+                };
+                Unread { said, json }
             })
         };
         let too_long = line.len() > MAX_LINE;

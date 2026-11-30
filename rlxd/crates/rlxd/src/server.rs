@@ -391,7 +391,15 @@ impl Daemon {
         let id = request_id(&value);
         let request = match Request::deserialize(value) {
             Ok(request) => request,
-            Err(e) => return refuse(id, format!("the first frame must be a hello request: {e}")),
+            Err(e) => {
+                return refuse(
+                    id,
+                    format!(
+                        "the first frame must be a hello request: {}",
+                        without_values(&e)
+                    ),
+                );
+            }
         };
         if request.method != methods::HELLO {
             let message = format!("the first frame must be hello, not {}", request.method);
@@ -415,7 +423,12 @@ impl Daemon {
         }
         let hello = match HelloParams::deserialize(Value::Object(params)) {
             Ok(hello) => hello,
-            Err(e) => return refuse(id, format!("hello's params are not valid: {e}")),
+            Err(e) => {
+                return refuse(
+                    id,
+                    format!("hello's params are not valid: {}", without_values(&e)),
+                );
+            }
         };
         if !token::matches(&self.token, &hello.token) {
             info!("hello refused: a wrong token, from {}", hello.client);
@@ -550,7 +563,7 @@ impl Daemon {
         let request = match Request::deserialize(value) {
             Ok(request) => request,
             Err(e) => {
-                let message = format!("the frame is not a request: {e}");
+                let message = format!("the frame is not a request: {}", without_values(&e));
                 return Answer::Reply(reply_err(id, codes::INVALID_REQUEST, message));
             }
         };
@@ -628,7 +641,7 @@ impl Daemon {
             methods::SETTINGS_SET => self.settings_set(session, request.params),
             methods::SETTINGS_LIST => self.settings_list(request.params),
             methods::SETTINGS_DELETE => self.settings_delete(session, request.params),
-            methods::ENV_GET => self.env_get(session),
+            methods::ENV_GET => self.env_get(session).await,
             methods::ENV_SET => self.env_set(session, request.params).await,
             methods::PTY_SUBSCRIBE if streaming => Err(error(
                 codes::INVALID_REQUEST,
@@ -772,7 +785,7 @@ impl Daemon {
         drop(params);
         let who = format!("{} {}", role_name(session.role), session.client);
         self.env_apply(request, &who).await?;
-        printed(&self.env_now())
+        printed(&self.env_now().await?)
     }
 
     /// What an `env.set`, or an app `hello`'s `env`, asks, from `who`: Claude Code's
@@ -800,16 +813,17 @@ impl Daemon {
     }
 
     /// The app's values now, with the names of the secrets it set: `env.get`'s and
-    /// `env.set`'s reply.
-    fn env_now(&self) -> EnvValues {
+    /// `env.set`'s reply. `secret_unavailable` when which are set is not known (the record
+    /// unreadable, and the brain down): never a reply that says none is.
+    async fn env_now(&self) -> Result<EnvValues, ErrorBody> {
         let mut values = self.env.values();
-        values.secrets = self.secrets.reported();
-        values
+        values.secrets = self.secrets.reported().await.map_err(|u| u.error())?;
+        Ok(values)
     }
 
     /// `env.get`: every client but `remote` (#52, the contract's Q3), which never reads
     /// which secrets are set.
-    fn env_get(&self, session: &Session) -> Result<Data, ErrorBody> {
+    async fn env_get(&self, session: &Session) -> Result<Data, ErrorBody> {
         if session.role == Role::Remote {
             return Err(role_refused(
                 session.role,
@@ -817,7 +831,7 @@ impl Daemon {
                 "app, cli and tui may read the app's environment; remote may not.",
             ));
         }
-        printed(&self.env_now())
+        printed(&self.env_now().await?)
     }
 
     /// `settings.list {prefix?}`.
@@ -2449,9 +2463,36 @@ fn params_of<T: serde::de::DeserializeOwned>(method: &str, params: Params) -> Re
     serde_json::from_value(Value::Object(params)).map_err(|e| {
         error(
             codes::INVALID_PARAMS,
-            &format!("{method}'s params are not valid: {e}"),
+            &format!("{method}'s params are not valid: {}", without_values(&e)),
         )
     })
+}
+
+/// `error`, a parse error, as a log or a reply may say it: each quoted span (serde writes
+/// a value it was given as `string "…"`) shown as `"…"`, so no value, a secret among them
+/// (#52), is ever repeated. What kind of error, and where, is kept.
+fn without_values(error: &dyn std::fmt::Display) -> String {
+    let text = error.to_string();
+    let mut shown = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            shown.push(c);
+            continue;
+        }
+        shown.push_str("\"…\"");
+        // To the closing quote, past any escaped one.
+        while let Some(inner) = chars.next() {
+            match inner {
+                '\\' => {
+                    chars.next();
+                }
+                '"' => break,
+                _ => {}
+            }
+        }
+    }
+    shown
 }
 
 /// `value`, printed as a reply's `data`.
@@ -2825,5 +2866,27 @@ mod tests {
             "the credential the client holds is paired again"
         );
         assert!(reloaded.device_of(&again.credential).is_none());
+    }
+
+    /// #52 (#4969's N2): a parse error is logged and replied with no value it was given:
+    /// serde's `invalid type: string "sk-…"` keeps its kind and loses the value.
+    #[test]
+    fn a_parse_error_is_said_without_the_values_it_was_given() {
+        let error = serde_json::from_value::<HelloParams>(json!({
+            "token": "t", "client": "c", "client_version": "1", "role": "app",
+            "env": "sk-ant-api03-hello-canary-91ab"
+        }))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("sk-ant-api03-hello-canary-91ab"),
+            "{error}"
+        );
+        let shown = without_values(&error);
+        assert!(!shown.contains("sk-ant"), "{shown}");
+        assert!(shown.contains("invalid type"), "{shown}");
+        assert_eq!(
+            without_values(&r#"a "q\"uoted" b and "two""#),
+            r#"a "…" b and "…""#
+        );
     }
 }

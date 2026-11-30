@@ -13,6 +13,8 @@
 //!   secret service.
 //! - A file of the same name with the extension `.down` there: it exits at once, before
 //!   its hello, as a brain that cannot start does, so rlxd has no brain.
+//! - The extension `.protocol1` there: its hello says brain protocol 1, as an rlx of an
+//!   older release would.
 //! - Anything else: `unknown_method`.
 
 use std::collections::BTreeMap;
@@ -43,9 +45,14 @@ pub fn play() -> ExitCode {
     if lines.next().is_none() {
         return ExitCode::SUCCESS;
     }
+    let old = std::env::var_os(STORE_ENV)
+        .map(PathBuf::from)
+        .is_some_and(|store| store.with_extension("protocol1").exists());
+    let protocol = if old { 1 } else { 2 };
     say(
         &mut out,
-        json!({"type": "hello", "protocol": 2, "pid": std::process::id(), "rlx_version": "0.0.0"}),
+        json!({"type": "hello", "protocol": protocol, "pid": std::process::id(),
+            "rlx_version": "0.0.0"}),
     );
     for line in lines {
         let Ok(line) = line else { break };
