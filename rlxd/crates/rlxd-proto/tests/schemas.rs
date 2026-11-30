@@ -1948,12 +1948,24 @@ fn settings_documents_validate_and_print_back_as_themselves() {
         list
     );
     agrees::<SettingsList>("settings-list-reply.json", &json!({"settings": []}));
-    let changed = json!({"key": "theme", "version": 4, "by_device": "Sam's MacBook"});
+    let changed = json!({"key": "theme", "version": 4, "by_role": "app", "by_client": "rlxapp",
+        "by_device": "Sam's MacBook"});
     assert_eq!(
         agrees::<SettingsChanged>("settings-changed.json", &changed),
         changed
     );
+    let cli = json!({"key": "routing.connectors", "version": 4, "by_role": "cli",
+        "by_client": "rlxd-cli"});
+    assert_eq!(
+        agrees::<SettingsChanged>("settings-changed.json", &cli),
+        cli
+    );
     agrees::<SettingsChanged>("settings-changed.json", &without(&changed, "by_device"));
+    // Only a routing.* key's change must name who.
+    agrees::<SettingsChanged>(
+        "settings-changed.json",
+        &json!({"key": "theme", "version": 4}),
+    );
     // What a client does not know is ignored.
     agrees::<Setting>("setting.json", &with(&set_one, "later", json!(1)));
     agrees::<SettingsChanged>("settings-changed.json", &with(&changed, "later", json!(1)));
@@ -2056,10 +2068,23 @@ fn settings_documents_refuse_their_wrong_shapes() {
         "settings-list-reply.json",
         json!({"settings": [without(&set_one, "value")]}),
     );
+    let cli = json!({"key": "routing.connectors", "version": 1, "by_role": "cli",
+        "by_client": "rlxd-cli"});
     for wrong in [
         json!({"key": "theme", "version": 0}),
         json!({"key": "theme", "version": 1, "by_device": ""}),
         json!({"key": "Theme", "version": 1}),
+        // A routing.* change without who made it.
+        without(&without(&cli, "by_role"), "by_client"),
+        json!({"key": "routing.spaces", "version": 1, "by_device": "d"}),
+        // by_role and by_client come together.
+        without(&cli, "by_role"),
+        without(&cli, "by_client"),
+        without(&with(&cli, "key", json!("theme")), "by_client"),
+        with(&cli, "by_client", json!("")),
+        with(&cli, "by_client", json!(null)),
+        with(&cli, "by_role", json!("root")),
+        with(&cli, "by_role", json!(null)),
     ] {
         both_refuse::<SettingsChanged>("settings-changed.json", wrong);
     }
@@ -2101,11 +2126,11 @@ fn settings_builders_print_what_their_schemas_accept() {
         &serde_json::to_value(&listed).unwrap(),
     );
 
-    let changed = SettingsChanged::new("theme", 3, None).unwrap();
+    let changed = SettingsChanged::new("theme", 3, Role::Cli, "rlxd-cli", None).unwrap();
     let data = changed.to_data().unwrap();
     assert_eq!(
         Value::Object(data.clone()),
-        json!({"key": "theme", "version": 3})
+        json!({"key": "theme", "version": 3, "by_role": "cli", "by_client": "rlxd-cli"})
     );
     let event = Event::new(
         9,
@@ -2116,7 +2141,26 @@ fn settings_builders_print_what_their_schemas_accept() {
     )
     .unwrap();
     agrees::<Event>("event.json", &serde_json::to_value(&event).unwrap());
-    assert_eq!(refused(SettingsChanged::new("theme", 0, None)), "version");
+    assert_eq!(
+        refused(SettingsChanged::new(
+            "theme",
+            0,
+            Role::Cli,
+            "rlxd-cli",
+            None
+        )),
+        "version"
+    );
+    assert_eq!(
+        refused(SettingsChanged::new(
+            "routing.spaces",
+            1,
+            Role::Tui,
+            "",
+            None
+        )),
+        "by_client"
+    );
     // The settings topic's types start with it, as every topic's must.
     let wrong = json!({"schema_version": 1, "seq": 1, "time": TIME, "topic": "settings",
         "type": "daemon.started", "data": {}});

@@ -2639,6 +2639,8 @@ fn writer<'a>(session: &'a Session, who: &'a str) -> settings::Writer<'a> {
     settings::Writer {
         app: hold.is_some(),
         device: hold.map(Hold::device),
+        role: session.role,
+        client: &session.client,
         who,
     }
 }
