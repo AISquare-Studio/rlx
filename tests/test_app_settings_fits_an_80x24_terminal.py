@@ -26,6 +26,7 @@ from textual.pilot import Pilot
 from textual.widget import Widget
 from textual.widgets import Button, Collapsible, Static, TabbedContent
 
+from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AppSettingsSelected
 from aisquare.cli.ui.views.app_settings import (
     AGENT_ADVANCED,
@@ -170,29 +171,32 @@ TABS = {
 
 def test_at_80x24_every_row_of_every_tab_ends_inside_the_tab_folded_and_unfolded() -> None:
     """Each part of each tab, with its folds closed as it opens and then all opened, is
-    scrolled to and is inside the tab's body, left to right: every child of a row
-    (a ``Horizontal`` or a ``Vertical``) and every ``Static`` (``Label`` included). No select
-    arrow, field, switch or line of text is cut off at the edge (#44, m4). Rows were
-    ``Horizontal``s alone, and Remote's write hint, a ``Static`` in a ``Vertical`` row, ran
-    to column 151 (final delta review, m3).
+    inside the tab's body, left to right: every child of a row (a ``Horizontal`` or a
+    ``Vertical``) and every ``Static`` (``Label`` included). No select arrow, field, switch
+    or line of text is cut off at the edge (#44, m4). Rows were ``Horizontal``s alone, and
+    Remote's write hint, a ``Static`` in a ``Vertical`` row, ran to column 151 (final delta
+    review, m3).
 
-    Each body is paged through a screenful at a time, and every part on screen at a stop is
-    read there: how far left and right a part reaches does not change as the body scrolls
-    up or down. It scrolled to each of its 540 parts in turn and settled after each, and a
-    settle asks every node of a screen of up to 742 twice: 550 settles, 830,000 callbacks,
+    Every part is read at one settle per tab and fold: a part's ``region`` is where layout
+    put it, on screen or scrolled out of view (Textual 8.2.8's ``Compositor.find_widget``
+    falls back to the full map), and how far left and right it reaches is the same scrolled
+    or not. That premise is asserted below, on the Captain box's line at the end of the
+    unfolded Agent tab, so a Textual whose off-screen widgets have no region fails here, not
+    vacuously. The test scrolled to each of its 540 parts and settled after each: 550
+    settles of a screen of up to 742 nodes, each asking every node twice, 830,000 callbacks,
     48 s on a fast Mac and 135 s on CI's runners, past the 5:00 per-test timeout on the
-    py3.12 leg's coverage run, which took the worker down with it (#78). Paged, it reads the
-    same 540 parts at the same columns (compared on rc 341d8fdd), in 18 settles and 3 s."""
+    py3.12 leg's coverage run, which took the worker down with it (#78)."""
 
-    missed: dict[str, list[str]] = {}
-    read: dict[str, int] = {}
-
-    async def go(pilot: Pilot[None]) -> tuple[dict[str, int], list[str]]:
+    async def go(
+        pilot: Pilot[None],
+    ) -> tuple[dict[str, int], list[str], dict[str, tuple[int, int]], dict[str, object]]:
         app = fleet_app(pilot)
         app.post_message(AppSettingsSelected())
         await settle(app)
         rows: dict[str, int] = {}
         cut: list[str] = []
+        read: dict[str, tuple[int, int]] = {}
+        premise: dict[str, object] = {}
         for tab, body_id in TABS.items():
             app.query_one("#app-settings-tabs", TabbedContent).active = tab
             await settle(app)
@@ -202,47 +206,63 @@ def test_at_80x24_every_row_of_every_tab_ends_inside_the_tab_folded_and_unfolded
                     for fold in body.query(Collapsible):
                         fold.collapsed = False
                     await settle(app)
+                state = f"{tab} {'folded' if folded else 'unfolded'}"
                 shown = [row for row in body.query(Horizontal) if _shown(row, body)] + [
                     row for row in body.query(Vertical) if _shown(row, body)
                 ]
-                rows[f"{tab} {'folded' if folded else 'unfolded'}"] = len(shown)
+                rows[state] = len(shown)
                 parts: dict[int, Widget] = {}
                 for row in shown:
                     parts.update({id(part): part for part in row.children})
                 parts.update({id(text): text for text in body.query(Static) if _shown(text, body)})
-                unread = {key: part for key, part in parts.items() if _shown(part, body)}
-                body.scroll_to(x=0, y=0, animate=False)
-                await settle(app)
-                while True:
-                    port = body.scrollable_content_region
-                    for key, part in list(unread.items()):
-                        if part.region.area == 0:
-                            continue  # not on screen at this stop
-                        del unread[key]
-                        if part.region.x < port.x or part.region.right > port.right:
-                            name = part.id or f"{type(part).__name__} in {part.parent}"
-                            cut.append(
-                                f"{tab}: {name} spans {part.region.x}..{part.region.right},"
-                                f" the tab {port.x}..{port.right}"
-                            )
-                    if not unread or body.scroll_y >= body.max_scroll_y:
-                        break
-                    body.scroll_to(y=body.scroll_y + port.height, animate=False)
-                    await settle(app)
-                # Every part with a size was on screen at some stop, so none went unread.
-                missed[f"{tab} {'folded' if folded else 'unfolded'}"] = [
-                    part.id or type(part).__name__ for part in unread.values() if part.size.area
-                ]
-                read[tab] = read.get(tab, 0) + len(parts) - len(unread)
-        return rows, cut
+                # Every part layout gave a size (``outer_size``, which is not read off the
+                # region), and every one has a region to read.
+                sized = [p for p in parts.values() if _shown(p, body) and p.outer_size.area]
+                regioned = [p for p in sized if p.region.area]
+                read[state] = (len(regioned), len(sized))
+                port = body.scrollable_content_region
+                for part in regioned:
+                    if part.region.x < port.x or part.region.right > port.right:
+                        name = part.id or f"{type(part).__name__} in {part.parent}"
+                        cut.append(
+                            f"{tab}: {name} spans {part.region.x}..{part.region.right},"
+                            f" the tab {port.x}..{port.right}"
+                        )
+                if tab == AGENT_TAB and not folded:
+                    premise.update(await _off_screen_then_scrolled_to(app, body))
+        return rows, cut, read, premise
 
-    rows, cut = drive(go, size=(80, 24))
+    rows, cut, read, premise = drive(go, size=(80, 24))
     assert cut == []
-    assert all(not names for names in missed.values()), missed
-    assert all(read.get(tab, 0) > 0 for tab in TABS), read
+    # Every part with a size was read, in every tab and fold, and there were some.
+    assert all(regioned == sized > 0 for regioned, sized in read.values()), read
+    assert premise["off screen"] is True, premise
+    assert premise["scrolled to"] is True, premise
+    assert premise["columns off screen"] == premise["columns on screen"], premise
     # Measured, not vacuous: the folds hide most rows, and opened they are all there.
     assert rows[f"{AGENT_TAB} unfolded"] > rows[f"{AGENT_TAB} folded"] >= 3, rows
     assert rows[f"{PREFERENCES_TAB} folded"] >= 1 and rows[f"{REMOTE_TAB} unfolded"] >= 1, rows
+
+
+async def _off_screen_then_scrolled_to(app: FleetApp, body: Widget) -> dict[str, object]:
+    """The premise of the test above, on the Captain box's line, the last part of the
+    unfolded Agent tab: at the top of the tab it is below the screen and still has its
+    region, and scrolled to, it is on screen at the same columns."""
+    line = app.query_one("#captain-toggle-about")
+    body.scroll_to(x=0, y=0, animate=False)
+    await settle(app)
+    port = body.scrollable_content_region
+    off = line.region
+    seen: dict[str, object] = {
+        "off screen": off.area > 0 and off.y >= port.bottom,
+        "columns off screen": (off.x, off.right),
+    }
+    line.scroll_visible(animate=False, top=True)
+    await settle(app)
+    on = line.region
+    seen["scrolled to"] = port.contains_region(on)
+    seen["columns on screen"] = (on.x, on.right)
+    return seen
 
 
 def test_at_80x24_reset_all_and_a_binding_s_clear_armed_stay_whole_in_the_view(
