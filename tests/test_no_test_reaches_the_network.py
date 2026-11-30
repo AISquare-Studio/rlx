@@ -100,8 +100,12 @@ def test_the_guard_is_in_force_for_every_test() -> None:
     children, and this file is no exception. The ``.pth`` is in place where the run owns the
     venv, and nowhere else."""
     assert guard.installed()
-    assert all(getattr(socket.socket, name).__name__ == name for name in guard.WRAPPED)
-    assert all(hasattr(getattr(socket.socket, name), "__wrapped__") for name in guard.WRAPPED)
+    # Only the methods the platform's socket has: Windows' has no sendmsg (reviewer #5381).
+    present = [name for name in guard.WRAPPED if hasattr(socket.socket, name)]
+    expected = set(guard.WRAPPED) - ({"sendmsg"} if sys.platform == "win32" else set())
+    assert set(present) == expected, present
+    assert all(getattr(socket.socket, name).__name__ == name for name in present)
+    assert all(hasattr(getattr(socket.socket, name), "__wrapped__") for name in present)
     assert os.environ.get(guard.LOG_VAR), "the run's log, for every child"
     assert os.environ.get(guard.BOOT_VAR) == "1", "a switch, never a path"
     assert not guard.is_open(), "this file reaches no network"
@@ -402,8 +406,9 @@ OPENERS = frozenset(
     }
 )
 """The files that may name the guard's switches or reach into the guard at all."""
-_OPENING = re.compile(r"RLX_TESTS_NETWORK|rlx_network_guard|network_guard_boot")
-"""The switches by name, and the guard's module, which patching ``is_open`` has to import."""
+_OPENING = re.compile(r"RLX_TESTS_NETWORK|rlx_network_guard")
+"""The switches by name, and the guard's module, which patching ``is_open`` has to import. The
+bootstrap's file name lifts nothing (the Keychain guard's pin names it as a path)."""
 
 
 def test_nothing_but_conftest_and_the_guards_own_files_can_lift_it() -> None:
