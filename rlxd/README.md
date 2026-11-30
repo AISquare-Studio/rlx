@@ -390,7 +390,11 @@ plaintext fallback, ever (hub #4593): with no store, or a locked one, the `env.s
   macOS one `security -i` line of at most 4,032 characters as hex (securitytool reads at
   most 4095; `-w` with no value prompts through `getpass`, which reads the terminal and keeps
   128 characters, so it cannot take one), on Windows a 2,560-byte credential blob. The
-  Secret Service takes it whole.
+  Secret Service takes it whole. The first piece, written last, says how many pieces
+  there are, the value's length and a digest of it: a piece gone, or not the pieces it
+  was kept as, fails the read (`secret_unavailable`), never a truncated secret. A delete,
+  and a put's cleanup, clear every piece a value can have, gaps or not, and a put that
+  fails leaves none.
 - **At each Claude Code's start**, a run's attempt, a `connectors.call`, an identity read,
   discovery, the one-turn probe, a connector's login and `status`'s probe, rlxd asks the
   brain for those names (`secret.get`, one request) and puts the values in that child's
@@ -404,9 +408,13 @@ plaintext fallback, ever (hub #4593): with no store, or a locked one, the `env.s
   `hello`'s `env` map), `EnvRequest`'s copy, the JSON line that carries a value to or from
   the brain and serde's buffers, the copies the OS and `std::process` make of a child's
   environment, and the child's own memory. The brain is Python, which cannot zero a `str`.
-- **Never printed.** A parse error is logged and replied with every quoted value blanked
-  (`invalid type: string "…"`), and a brain frame is named by its kind and request alone,
-  never what it carries.
+- **Never printed.** A parse error is logged and replied with every quoted or backticked
+  value blanked (`invalid type: string "…"`, `` unknown variant `…` ``), and a brain frame
+  is named by its kind and request alone. After the brain's hello, a line that is no frame
+  is said by its length alone (a reply cut short could hold a value).
+- **`env.set` replies what took effect**: when which secrets are set cannot be known (the
+  record unreadable, the brain down), it is refused whole, `secret_unavailable`, before
+  anything changes.
 - **Roles.** Only the app, holding the gate, sets one; `remote` may neither set
   (`role_not_allowed`) nor read which are set (`env.get` refused).
 - **The macOS layer** is thin on purpose: at the 0.10.2 sync it moves onto
