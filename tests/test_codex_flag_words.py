@@ -21,6 +21,7 @@ import re
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import ModuleType
+from typing import NamedTuple, cast
 
 import pytest
 from textual.pilot import Pilot
@@ -41,21 +42,30 @@ from aisquare.core.config import (
     load_config,
     save_config,
 )
-from aisquare.models import ProjectInfo
+from aisquare.models import ProjectInfo, TeamTask
 from aisquare.services import fleet as fleet_service
+from aisquare.services import personas as personas_service
 from aisquare.services import store_broker
 from aisquare.services.fleet import FleetError
 from tests.test_asq_names_no_command import PHONE_GUARD
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
+from tests.test_codex_fleet_parity import (  # noqa: F401 - fixture, by name
+    THREAD_ONE,
+    THREAD_TWO,
+    Codex,
+    _rollout,
+    codex_agent,
+)
 from tests.test_fleet_auto_admission import Machine, machine  # noqa: F401 - fixture, by name
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     FakeTmux,
     claude_on_path,
+    clock,
     project,
     repo,
     tmux,
 )
-from tests.test_service_words_the_app_shows import FLAG, SHELL_LINE
+from tests.test_service_words_the_app_shows import FLAG, SHELL_LINE, SWEPT
 from tests.test_store_broker import _installed_at, beyond_tmp  # noqa: F401 - fixture, by name
 from tests.test_ui_spawn import BIND_WORDS, Host, drive, note, settle
 
@@ -351,8 +361,12 @@ def test_a_codex_permission_refusal_says_where_in_rlx_in_the_app_and_the_cli_s_w
     assert shell == shell_said
     _app_says_no_codex_word(app, "<none typed>")
     assert ROLES_IN_SETTINGS in app, app
+    # The phone has no Spawn: where the app says to spawn it again, the phone says where
+    # (manager #5876, nit 4).
+    phone = app.replace(" spawn it again (", " spawn it again on the machine (")
+    assert (phone != app) == (name == "a-sandbox-and-a-permission-mode")
     with prog.for_the_phone():
-        assert _codex_refusal_on_the_phone(build) == app
+        assert _codex_refusal_on_the_phone(build) == phone
 
 
 def _codex_refusal_on_the_phone(build: Callable[[], object]) -> str:
@@ -450,6 +464,8 @@ NOTE_SOURCES = (
     "services/claude_accounts.py",
     "services/agent_launch.py",
     "services/handoff.py",
+    "services/personas.py",
+    "services/delivery.py",
     "core/agent_adapters/codex.py",
     "core/agent_adapters/claude_code.py",
     "core/agent_adapters/types.py",
@@ -457,10 +473,24 @@ NOTE_SOURCES = (
 )
 """Where a spawn's, a restart's or a switch's notes are written, which the app toasts one by one
 (``SpawnReceipt.notes``, ``RestartReceipt.notes``): the fleet's own, the account ladder's, the
-launch's, the hand-off's and each agent's."""
+launch's, the hand-off's, each agent's, a resumed thread's (``personas.resume_seam_note``,
+reviewer #5774) and a typed prompt's (``delivery``, whose words a spawn's ``done`` gathers).
+A function of another module a note is made by is read where it is called."""
 
 NOTE_LISTS = frozenset({"notes", "failures"})
-"""The names a receipt's notes are gathered under before it is made."""
+"""The names a receipt's notes are gathered under before it is made, and its fields. A list
+spliced into one is one too, and so is the parameter one is handed to (:class:`_Sweep`)."""
+
+ADDS = frozenset({"append", "extend", "insert"})
+"""A list's own methods that add to it."""
+
+READS_ONLY = frozenset(
+    {"len", "list", "tuple", "sorted", "set", "fromkeys", "bool", "any", "all", "join", "dict"}
+)
+"""What a note list is handed to that reads it and adds nothing."""
+
+NOTE_TYPES = frozenset({"SharedNote"})
+"""A note's own type, a ``str`` made of its one text (``claude_accounts.SharedNote``)."""
 
 SETTING_NAMES = frozenset(
     name
@@ -480,24 +510,12 @@ CONFIG_KEY = re.compile(
 """A setting as the config file writes it: a dotted key, ``key = value``, a ``[table]``, or a
 setting's own name alone."""
 
+NAMED = (CONFIG_KEY, FLAG, SHELL_LINE)
+"""What no note the app or the phone shows names: a setting's key, a flag (``--fresh``:
+reviewer #5774, finding 1), or a line to type at a shell (#79's ``SHELL_LINE``)."""
 
-def _app_text(node: ast.AST) -> str:
-    """What the app shows of an expression that builds a note: a literal, an f-string's
-    literal parts, a ``+``'s two sides, and of a ``shell_advice`` its ``app=`` alone."""
-    if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
-    if isinstance(node, ast.JoinedStr):
-        return "".join(
-            part.value if isinstance(part, ast.Constant) and isinstance(part.value, str) else "{}"
-            for part in node.values
-        )
-    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        return _app_text(node.left) + _app_text(node.right)
-    if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "shell_advice":
-        app = next((kw.value for kw in node.keywords if kw.arg == "app"), None)
-        return "" if app is None else _app_text(app)
-    return "{}"
-
+DEEPEST = 6
+"""How many bindings and calls deep the sweep reads a note."""
 
 NOT_A_RECEIPT_S = {
     "skill_listing withheld: --settings already given": (
@@ -509,146 +527,737 @@ NOT_A_RECEIPT_S = {
 """Notes written in :data:`NOTE_SOURCES` that never reach a spawn's or restart's receipt, with
 where they go instead."""
 
+Function = ast.FunctionDef | ast.AsyncFunctionDef
+_NOTHING = ast.Module(body=[], type_ignores=[])
+SRC = Path(codex.__file__).resolve().parents[2]
 
-def _note_texts(
-    node: ast.AST, module: ModuleType | None, helpers: dict[str, ast.FunctionDef]
-) -> list[str] | None:
-    """What a note's expression can say, as the app shows it, or ``None`` where the sweep
-    cannot read it: a literal, an f-string, a ``+``, a ``shell_advice``'s ``app=``; both sides of
-    a conditional; a generator's element; a module's text constant; and what a helper of the
-    same module returns. The rest are :data:`READ_ELSEWHERE`'s."""
-    if isinstance(node, ast.Constant | ast.JoinedStr | ast.BinOp) or (
-        isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "shell_advice"
-    ):
-        return [_app_text(node)]
-    if isinstance(node, ast.IfExp):
-        body, orelse = (_note_texts(part, module, helpers) for part in (node.body, node.orelse))
-        return None if body is None or orelse is None else body + orelse
-    if isinstance(node, ast.GeneratorExp | ast.ListComp):
-        return _note_texts(node.elt, module, helpers)
-    if isinstance(node, ast.Name) and isinstance(getattr(module, node.id, None), str):
-        return [str(getattr(module, node.id))]
-    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in helpers:
-        returned = [
-            inner.value
-            for inner in ast.walk(helpers[node.func.id])
-            if isinstance(inner, ast.Return) and inner.value is not None
+
+def _callee(call: ast.Call) -> str | None:
+    func = call.func
+    return func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+
+
+def _advice(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and _callee(node) == "shell_advice"
+
+
+def _shown(node: ast.AST) -> list[str]:
+    """What the app and the phone show of an expression that builds a note: a literal, an
+    f-string's literal parts, a ``+``'s two sides, and of a ``shell_advice`` its ``app=`` and its
+    ``phone=``, never the shell's."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, ast.JoinedStr):
+        return [
+            "".join(
+                part.value
+                if isinstance(part, ast.Constant) and isinstance(part.value, str)
+                else "{}"
+                for part in node.values
+            )
         ]
-        said = [_note_texts(value, module, helpers) for value in returned]
-        return None if not said or None in said else [t for each in said for t in each or ()]
-    return None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return [left + right for left in _shown(node.left) for right in _shown(node.right)]
+    if isinstance(node, ast.Call) and _advice(node):
+        sides = [*node.args[1:2], *(kw.value for kw in node.keywords if kw.arg in ("app", "phone"))]
+        return [said for side in sides for said in _shown(side)] or [""]
+    return ["{}"]
 
 
-def _note_calls(tree: ast.AST) -> Iterator[tuple[str, ast.Call]]:
-    """Each call that adds to a receipt's notes (:data:`NOTE_LISTS`), with its function."""
-    for function in ast.walk(tree):
-        if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
-            continue
-        for node in ast.walk(function):
-            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+def _own(function: ast.AST) -> Iterator[ast.AST]:
+    """``function``'s nodes, not its nested functions'."""
+    for child in ast.iter_child_nodes(function):
+        if not isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            yield child
+            yield from _own(child)
+
+
+def _functions(tree: ast.AST) -> list[Function]:
+    return [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef)]
+
+
+def _params(function: Function) -> tuple[list[str], list[str]]:
+    """``function``'s positional parameters and its keyword-only ones."""
+    arguments = function.args
+    return [a.arg for a in arguments.posonlyargs + arguments.args], [
+        a.arg for a in arguments.kwonlyargs
+    ]
+
+
+def _list_name(node: ast.AST | None) -> str | None:
+    """The name a list is known by: ``notes``, ``self.notes``, ``receipt.notes``."""
+    return getattr(node, "id", None) or getattr(node, "attr", None)
+
+
+def _splices(node: ast.AST) -> Iterator[str]:
+    """The names of the lists ``node`` adds whole: ``[*notes, *moved]``, ``installed``,
+    ``dict.fromkeys(installed)``."""
+    if isinstance(node, ast.Name):
+        yield node.id
+    elif isinstance(node, ast.List | ast.Tuple):
+        for element in node.elts:
+            if isinstance(element, ast.Starred):
+                yield from _splices(element.value)
+    elif isinstance(node, ast.Call) and _callee(node) in READS_ONLY and node.args:
+        yield from _splices(node.args[0])
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        yield from _splices(node.left)
+        yield from _splices(node.right)
+    elif isinstance(node, ast.IfExp):
+        yield from _splices(node.body)
+        yield from _splices(node.orelse)
+
+
+def _wholly_spliced(node: ast.AST, own: set[str]) -> bool:
+    """Whether ``node`` adds only note lists, whole: ``moved``, ``dict.fromkeys(installed)``,
+    ``[*notes, *typing]``, ``typing if … else []``."""
+    if isinstance(node, ast.Name):
+        return node.id in own
+    if isinstance(node, ast.Call) and _callee(node) in READS_ONLY and node.args:
+        return _wholly_spliced(node.args[0], own)
+    if isinstance(node, ast.List | ast.Tuple):
+        return all(isinstance(e, ast.Starred) and _wholly_spliced(e.value, own) for e in node.elts)
+    if isinstance(node, ast.IfExp):
+        return _wholly_spliced(node.body, own) and _wholly_spliced(node.orelse, own)
+    return False
+
+
+def _bound(target: ast.AST, value: ast.AST, name: str) -> list[tuple[ast.AST, int | None]]:
+    """What a binding gives ``name`` among its targets: the element of a tuple bound to a tuple,
+    else the value, with the place ``name`` takes in the tuple it returns."""
+    if isinstance(target, ast.Name):
+        return [(value, None)] if target.id == name else []
+    if not isinstance(target, ast.Tuple | ast.List):
+        return []
+    if isinstance(value, ast.Tuple | ast.List) and len(value.elts) == len(target.elts):
+        return [
+            pair
+            for t, v in zip(target.elts, value.elts, strict=True)
+            for pair in _bound(t, v, name)
+        ]
+    return [
+        (value, at) for at, t in enumerate(target.elts) if isinstance(t, ast.Name) and t.id == name
+    ]
+
+
+def _bindings(scope: ast.AST, name: str) -> list[tuple[ast.AST, int | None]] | None:
+    """Everything ``name`` is bound to in ``scope``, or ``None`` where one cannot be read (a
+    loop's or a ``with``'s, a parameter)."""
+    found: list[tuple[ast.AST, int | None]] = []
+    for node in _own(scope):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                found += _bound(target, node.value, name)
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            found += _bound(node.target, node.value, name)
+        elif isinstance(node, ast.NamedExpr) and node.target.id == name:
+            found.append((node.value, None))
+        elif isinstance(node, ast.For | ast.withitem):
+            looped = node.optional_vars if isinstance(node, ast.withitem) else node.target
+            if looped is not None and any(
+                isinstance(n, ast.Name) and n.id == name for n in ast.walk(looped)
+            ):
+                return None
+    return found or None
+
+
+def _element(value: ast.AST, at: int | None) -> ast.AST:
+    """``value``, or its element ``at`` where a name takes that place in the tuple it returns
+    (``receipt, resumed, more = _respawn(…)``: ``_respawn(…)[2]``)."""
+    if at is None:
+        return value
+    return ast.copy_location(
+        ast.Subscript(value=cast(ast.expr, value), slice=ast.Constant(at), ctx=ast.Load()), value
+    )
+
+
+def _items(name: str | None, value: ast.AST, own: set[str]) -> Iterator[tuple[str, ast.AST]]:
+    """The notes ``value`` adds, each to be read, by ``name`` or as it is written: a list's
+    items one by one, less the note lists spliced whole."""
+    if _wholly_spliced(value, own):
+        return
+    if isinstance(value, ast.List | ast.Tuple):
+        for element in value.elts:
+            yield from _items(
+                name, element.value if isinstance(element, ast.Starred) else element, own
+            )
+        return
+    yield name or ast.unparse(value), value
+
+
+class _Sweep:
+    """The notes of ``sources`` (``{where: source}``; :data:`NOTE_SOURCES`), followed as the
+    receipts gather them: each function's note lists (:data:`NOTE_LISTS`, every list spliced into
+    one, every parameter one is handed to, to a fixpoint), each note read as the app and the
+    phone show it, through what it is bound to and the functions it is made by, of any module."""
+
+    def __init__(self, sources: dict[str, str]) -> None:
+        self.trees: dict[str, ast.Module | None] = {
+            where: ast.parse(source) for where, source in sources.items()
+        }
+        self.swept = list(sources)
+        self.where: dict[int, str] = {}
+        self.functions: list[Function] = []
+        for where in self.swept:
+            for function in _functions(self.trees[where] or _NOTHING):
+                self.where[id(function)] = where
+                self.functions.append(function)
+        self.named: dict[str, list[Function]] = {}
+        for function in self.functions:
+            self.named.setdefault(function.name, []).append(function)
+        self.classes = {
+            node.name
+            for where in self.swept
+            for node in ast.walk(self.trees[where] or _NOTHING)
+            if isinstance(node, ast.ClassDef)
+        }
+        self.lists = {id(function): set(NOTE_LISTS) for function in self.functions}
+        self.leaks: set[str] = set()
+        self._follow()
+
+    # --- the note lists ---------------------------------------------------------------------
+
+    def _follow(self) -> None:
+        calls = {id(f): [n for n in _own(f) if isinstance(n, ast.Call)] for f in self.functions}
+        changed = True
+        while changed:
+            changed = False
+            for function in self.functions:
+                own = self.lists[id(function)]
+                found: set[str] = set()
+                for call in calls[id(function)]:
+                    for keyword in call.keywords:
+                        if keyword.arg in NOTE_LISTS:
+                            found |= set(_splices(keyword.value))
+                    listed = call.func.value if isinstance(call.func, ast.Attribute) else None
+                    if _callee(call) == "extend" and _list_name(listed) in own and call.args:
+                        found |= set(_splices(call.args[0]))
+                    changed |= self._hand_on(function, call, own)
+                for node in _own(function):
+                    if (
+                        isinstance(node, ast.AugAssign)
+                        and isinstance(node.op, ast.Add)
+                        and _list_name(node.target) in own
+                    ):
+                        found |= set(_splices(node.value))
+                if found - own:
+                    own |= found
+                    changed = True
+
+    def _hand_on(self, function: Function, call: ast.Call, own: set[str]) -> bool:
+        """A note list handed to a function of the sources is that function's parameter's; one
+        handed to a function outside them is a leak, which fails the sweep until it is listed."""
+        callee = _callee(call) or ""
+        if callee in ADDS or callee in READS_ONLY or callee in self.classes:
+            return False
+        handed = [
+            (at, arg.id)
+            for at, arg in enumerate(call.args)
+            if isinstance(arg, ast.Name) and arg.id in own
+        ]
+        given = [
+            (kw.arg, kw.value.id)
+            for kw in call.keywords
+            if isinstance(kw.value, ast.Name)
+            and kw.value.id in own
+            and kw.arg is not None
+            and kw.arg not in NOTE_LISTS
+        ]
+        if not handed and not given:
+            return False
+        targets = self.named.get(callee, [])
+        if not targets:
+            listed = ", ".join(name for _, name in [*handed, *given])
+            self.leaks.add(f"{self.where[id(function)]}::{function.name}::{callee}({listed})")
+            return False
+        changed = False
+        for target in targets:
+            positional, keyword_only = _params(target)
+            if isinstance(call.func, ast.Attribute) and positional[:1] in (["self"], ["cls"]):
+                positional = positional[1:]
+            names = [positional[at] for at, _ in handed if at < len(positional)]
+            names += [name for name, _ in given if name in positional + keyword_only]
+            for name in names:
+                if name not in self.lists[id(target)]:
+                    self.lists[id(target)].add(name)
+                    changed = True
+        return changed
+
+    def adds(self, function: Function) -> Iterator[tuple[str, ast.AST]]:
+        """What ``function`` adds to its note lists, each with the name the sweep gives it: an
+        ``append``'s, ``extend``'s or ``insert``'s note, a ``+=``'s, a receipt's ``notes=`` and
+        ``failures=`` items, and what a note list is bound to (``notes = [f"accounts: {n}" …]``;
+        ``receipt, resumed, more = _respawn(…)``, by its name, ``more``). Less the note lists
+        spliced whole, whose own adds are read where they are made."""
+        own = self.lists.get(id(function), set(NOTE_LISTS))
+        for node in _own(function):
+            added: list[tuple[str | None, ast.AST]] = []
+            if isinstance(node, ast.Call):
+                listed = node.func.value if isinstance(node.func, ast.Attribute) else None
+                if _callee(node) in ADDS and _list_name(listed) in own and node.args:
+                    added.append((None, node.args[-1]))
+                added += [(None, kw.value) for kw in node.keywords if kw.arg in NOTE_LISTS]
+            elif (
+                isinstance(node, ast.AugAssign)
+                and isinstance(node.op, ast.Add)
+                and _list_name(node.target) in own
+            ):
+                added.append((None, node.value))
+            elif isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    for name in sorted(own):
+                        added += [
+                            (name, _element(value, at))
+                            for value, at in _bound(target, node.value, name)
+                        ]
+            for called, value in added:
+                yield from _items(called, value, own)
+
+    # --- reading a note ---------------------------------------------------------------------
+
+    def tree(self, where: str) -> ast.Module | None:
+        if where not in self.trees:
+            path = SRC / where
+            self.trees[where] = (
+                ast.parse(path.read_text(encoding="utf-8")) if path.is_file() else None
+            )
+        return self.trees[where]
+
+    def module(self, where: str) -> ModuleType | None:
+        try:
+            return importlib.import_module(
+                "aisquare." + where.removesuffix(".py").replace("/", ".")
+            )
+        except ImportError:
+            return None
+
+    def imported(self, where: str, name: str) -> tuple[str, str | None] | None:
+        """Where ``name`` comes from in ``where``: ``(module, None)`` for a module imported as it,
+        ``(module, function)`` for a function imported by name."""
+        tree = self.tree(where)
+        for node in tree.body if tree is not None else ():
+            if not isinstance(node, ast.ImportFrom) or not (node.module or "").startswith(
+                "aisquare"
+            ):
                 continue
-            listed = node.func.value
-            name = getattr(listed, "id", None) or getattr(listed, "attr", None)
-            if node.func.attr in ("append", "extend", "insert") and name in NOTE_LISTS:
-                yield function.name, node
-
-
-def _notes_read(
-    source: str, where: str, module: ModuleType | None = None
-) -> tuple[list[str], set[str]]:
-    """The notes of ``source`` that name a setting, and the ones it cannot read
-    (``<where>::<function>::<expression>``)."""
-    tree = ast.parse(source)
-    helpers = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-    found: list[str] = []
-    unread: set[str] = set()
-    for function, call in _note_calls(tree):
-        for arg in call.args:
-            if isinstance(arg, ast.Constant) and isinstance(arg.value, int):
-                continue  # insert's index
-            texts = _note_texts(arg, module, helpers)
-            if texts is None:
-                unread.add(f"{where}::{function}::{ast.unparse(arg)}")
-                continue
-            for said in texts:
-                if said in NOT_A_RECEIPT_S:
+            for alias in node.names:
+                if (alias.asname or alias.name) != name:
                     continue
-                if (hit := CONFIG_KEY.search(said)) is not None:
-                    found.append(f"{where}:{call.lineno}: {hit.group(0)!r} in {said[:90]!r}")
-    return found, unread
+                base = (node.module or "").removeprefix("aisquare").strip(".").replace(".", "/")
+                as_module = f"{base}/{alias.name}.py".lstrip("/")
+                if (SRC / as_module).is_file():
+                    return as_module, None
+                return f"{base}.py", alias.name
+        return None
+
+    def defined(self, where: str, qualname: str) -> Function | None:
+        """The function ``qualname`` (``Class.method`` too) of ``where``."""
+        tree = self.tree(where)
+        body: list[ast.stmt] = list(tree.body) if tree is not None else []
+        found: ast.AST | None = None
+        for part in qualname.split("."):
+            found = next(
+                (
+                    n
+                    for n in body
+                    if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+                    and n.name == part
+                ),
+                None,
+            )
+            if found is None:
+                return None
+            body = list(getattr(found, "body", []))
+        return found if isinstance(found, ast.FunctionDef | ast.AsyncFunctionDef) else None
+
+    def resolve(self, where: str, call: ast.Call) -> tuple[str, Function] | None:
+        """The function ``call`` makes its note by: one of ``where``'s own, one imported by name,
+        or one of a module imported as it (``personas_service.resume_seam_note``)."""
+        func = call.func
+        if isinstance(func, ast.Name):
+            own = self.defined(where, func.id)
+            if own is not None:
+                return where, own
+            source = self.imported(where, func.id)
+            if source is not None and source[1] is not None:
+                found = self.defined(source[0], source[1])
+                return (source[0], found) if found is not None else None
+        if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
+            source = self.imported(where, func.value.id)
+            if source is not None and source[1] is None:
+                found = self.defined(source[0], func.attr)
+                return (source[0], found) if found is not None else None
+        return None
+
+    def text(
+        self, node: ast.AST, where: str, scope: ast.AST | None, depth: int = 0
+    ) -> list[str] | None:
+        """What a note's expression can say, as the app and the phone show it, or ``None`` where
+        the sweep cannot read it: a literal, an f-string, a ``+``, a ``shell_advice``'s ``app=``
+        and ``phone=``; both sides of a conditional; a generator's element; a list's or a tuple's
+        elements; ``None``, which says nothing; a module's text constant; a note's own type; what
+        a name is bound to; and what a function returns, of this module or another. A note list
+        is read where it is added to. The rest are :data:`READ_ELSEWHERE`'s."""
+        if depth > DEEPEST:
+            return None
+        if isinstance(node, ast.Constant) and node.value is None:
+            return []
+        if isinstance(node, ast.Constant | ast.JoinedStr | ast.BinOp) or _advice(node):
+            return _shown(node)
+        if isinstance(node, ast.IfExp):
+            body, orelse = (self.text(p, where, scope, depth) for p in (node.body, node.orelse))
+            return None if body is None or orelse is None else body + orelse
+        if isinstance(node, ast.GeneratorExp | ast.ListComp):
+            return self.text(node.elt, where, node, depth)
+        if isinstance(node, ast.List | ast.Tuple):
+            own = self.lists.get(id(scope), set())
+            said = [
+                self.text(e.value if isinstance(e, ast.Starred) else e, where, scope, depth)
+                for e in node.elts
+                if not (isinstance(e, ast.Starred) and _wholly_spliced(e.value, own))
+            ]
+            return None if None in said else [text for each in said for text in each or ()]
+        if isinstance(node, ast.Name):
+            return self._named(node.id, where, scope, depth)
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Name)
+            and node.value.id in self.lists.get(id(scope), set())
+        ):
+            return []  # an item of a note list (``notes[-1]``): read where it is added
+        if isinstance(node, ast.Subscript) and isinstance(node.slice, ast.Constant):
+            at = node.slice.value
+            if isinstance(node.value, ast.Call) and isinstance(at, int):
+                return self._made(node.value, where, depth, at)
+            return None
+        if isinstance(node, ast.Call):
+            if _callee(node) in NOTE_TYPES and len(node.args) == 1:
+                return self.text(node.args[0], where, scope, depth)
+            return self._made(node, where, depth, None)
+        return None
+
+    def _named(self, name: str, where: str, scope: ast.AST | None, depth: int) -> list[str] | None:
+        constant = getattr(self.module(where), name, None)
+        if isinstance(constant, str):
+            return [constant]
+        if scope is None:
+            return None
+        if name in self.lists.get(id(scope), set()):
+            return []  # a note list: read where it is added to
+        bound = _bindings(scope, name)
+        if bound is None:
+            return None
+        said: list[str] = []
+        for value, at in bound:
+            texts = self.text(_element(value, at), where, scope, depth + 1)
+            if texts is None:
+                return None
+            said += texts
+        return said
+
+    def _made(self, call: ast.AST, where: str, depth: int, at: int | None) -> list[str] | None:
+        found = self.resolve(where, call) if isinstance(call, ast.Call) else None
+        if found is None:
+            return None
+        return self.returned(*found, at, depth + 1)
+
+    def returned(
+        self, where: str, function: Function, at: int | None = None, depth: int = 0
+    ) -> list[str] | None:
+        """What ``function`` of ``where`` returns, read as a note: element ``at`` where it
+        returns a tuple; ``None`` where any of it cannot be read. Its note list is read where
+        it is added to."""
+        own = self.lists.get(id(function), set())
+        said: list[str] = []
+        for node in _own(function):
+            if not isinstance(node, ast.Return) or node.value is None:
+                continue
+            value: ast.AST = node.value
+            if at is not None and isinstance(value, ast.Tuple):
+                value = value.elts[at]
+            elif at is not None and not (isinstance(value, ast.Constant) and value.value is None):
+                return None
+            if _wholly_spliced(value, own):
+                continue
+            texts = self.text(value, where, function, depth)
+            if texts is None:
+                return None
+            said += texts
+        return said
+
+    def named_in(self, texts: list[str], where: str, line: int) -> list[str]:
+        """Each of ``texts`` that names a setting, a flag or a command (:data:`NAMED`)."""
+        return [
+            f"{where}:{line}: {hit.group(0)!r} in {said[:90]!r}"
+            for said in texts
+            if said not in NOT_A_RECEIPT_S
+            for pattern in NAMED
+            if (hit := pattern.search(said)) is not None
+        ]
+
+    def read(self) -> tuple[list[str], set[str]]:
+        """The notes that name a setting, a flag or a command as the app or the phone shows them,
+        and the ones the sweep cannot read (``<where>::<function>::<expression>``), with every
+        note list handed outside the sources."""
+        found: list[str] = []
+        unread = set(self.leaks)
+        for function in self.functions:
+            where = self.where[id(function)]
+            for name, added in self.adds(function):
+                texts = self.text(added, where, function)
+                if texts is None:
+                    unread.add(f"{where}::{function.name}::{name}")
+                else:
+                    found += self.named_in(texts, where, getattr(added, "lineno", 0))
+        return found, unread
 
 
-def _notes_naming_a_setting(source: str, where: str) -> list[str]:
-    return _notes_read(source, where)[0]
+def _the_sources() -> _Sweep:
+    return _Sweep({rel: (SRC / rel).read_text(encoding="utf-8") for rel in NOTE_SOURCES})
 
 
-READ_ELSEWHERE: dict[str, str] = {
-    "services/claude_accounts.py::_retarget_bindings::note": (
-        "a binding's retarget note, built from its account's labels above it"
-    ),
-    'services/claude_accounts.py::_share_parts_into::SharedNote(f"{name} now shares the '
-    "{plain}'s {part.name}{kept}\")": "a NamedTuple of an f-string: an account's own words",
-    "services/claude_accounts.py::choose_for_handover::decision.notes": (
-        "headroom_decision's notes, swept in this module"
-    ),
-    "services/claude_accounts.py::choose::more": "a rung's notes, made by this module's helpers",
-    "services/claude_accounts.py::choose::note": "a rung's note, made by this module's helpers",
-    "services/claude_accounts.py::choose::registry_note": (
-        "why the registry could not be read: an OS error's text"
-    ),
-    "services/fleet.py::_respawn::receipt.notes": "the replacement's spawn receipt: these sweeps",
-    "services/fleet.py::_respawn::seam": "a seam's note, made by fleet's own helpers above it",
-    "services/fleet.py::_typed_prompt::told.late('the agent', then=' at its prompt, unsent')": (
-        "delivery's late-receipt sentence, no setting in it"
-    ),
-    "services/fleet.py::permission_flags::granted.notes": (
-        "the adapter's permission notes (permission_args), swept in the adapters"
-    ),
-    "services/fleet.py::permission_flags::stepped_down(adapter.capabilities, adapter.label, "
-    "built_in)[1]": "types.stepped_down: '<agent> has no reviewer of its own: …', swept there",
-    "services/fleet.py::restart::left": "the hand-over mark taken back: _unmark_handing_over's",
-    "services/fleet.py::restart::more": "a replay's own notes, made by fleet's helpers",
-    "services/fleet.py::restart::notes[-1]": "a note already in the list, said again",
-    "services/fleet.py::spawn::_admit_or_make_room(config)": (
-        "the admission's notes (_admit_by_load, _admit_by_burst), swept in this module"
-    ),
-    "services/fleet.py::spawn::_overruled_picks(role, selected.adapter, arguments, extra, "
-    "models.picked)": "native_models' sentences for picks the agent's args overrule",
-    "services/fleet.py::spawn::model_resolution.notes if model_resolution else []": (
-        "native_models' resolution notes, swept there"
-    ),
-    "services/fleet.py::spawn::skipped": "the accounts skipped, by label, with why (choose's)",
-    "services/fleet.py::spawn::warning": "a model's warning, native_models' (swept there)",
-    "services/fleet.py::switch::choice.notes": "choose's notes: claude_accounts, swept here",
-    "services/fleet.py::switch::left": "the hand-over mark taken back: _unmark_handing_over's",
-    "services/fleet.py::switch::more": "a replay's own notes, made by fleet's helpers",
-    "services/fleet.py::switch::receipt.failures": "the replacement's spawn failures: these sweeps",
+class Made(NamedTuple):
+    """Where a note the sweep cannot read where it is added is made (reviewer #5774, finding 2;
+    manager #5876): ``by``, each function its words pass through, outermost first, with how the
+    sweep reads it (:data:`HOW`), and ``why``."""
+
+    by: tuple[tuple[str, str], ...]
+    why: str
+
+
+HOW = {
+    "gathers": "adds the note to a note list of its own, which the sweep reads",
+    "returns": "returns the note as text, which the sweep reads",
+    "via": "hands on what the next one makes",
+    "#79": "is in a module #79's sweep reads (test_service_words_the_app_shows.SWEPT)",
+    "printed": "is called by nothing in NOTE_SOURCES: what it says is printed, never a receipt's",
+    "bare": "returns its type made of one value and no notes: it says none",
 }
-"""Every note the sweep cannot read where it is added (a variable, another module's helper, an
-attribute), with where its words are made: a new one fails the sweep until it is listed here
-with its reason (reviewer #5748, finding 3)."""
+
+_FLEET, _ACCOUNTS, _LAUNCH = (
+    "services/fleet.py",
+    "services/claude_accounts.py",
+    "services/agent_launch.py",
+)
+_CODEX, _CLAUDE = "core/agent_adapters/codex.py", "core/agent_adapters/claude_code.py"
+_SPAWNED = ((f"{_FLEET}::spawn", "gathers"),)
+_RESPAWNED = ((f"{_FLEET}::_respawn", "via"), *_SPAWNED)
+_HEADROOM = ((f"{_ACCOUNTS}::headroom_decision", "gathers"),)
+_HANDED_OVER = (
+    (f"{_FLEET}::_handover_target", "via"),
+    (f"{_ACCOUNTS}::choose_for_handover", "via"),
+    *_HEADROOM,
+)
+_PRINTED = ((f"{_LAUNCH}::compose", "printed"),)
+
+READ_ELSEWHERE: dict[str, Made] = {
+    f"{_LAUNCH}::compose::layer.notes": Made(
+        _PRINTED,
+        "the agent's settings layer's notes, which `launch` prints in the agent's own window and "
+        "`team spawn` at a shell (cli/launch.py, cli/team.py)",
+    ),
+    f"{_LAUNCH}::compose::part.notes": Made(_PRINTED, "a launch slot's notes, printed the same"),
+    f"{_LAUNCH}::model_for::notes": Made(
+        ((f"{_CODEX}::CodexAdapter.resolve_model", "gathers"),),
+        "the agent's model resolution's notes (Codex's: its effort)",
+    ),
+    f"{_ACCOUNTS}::agent_pick::notes": Made(_HEADROOM, "the headroom ladder's notes"),
+    f"{_ACCOUNTS}::choose::more": Made(_HEADROOM, "the headroom ladder's notes"),
+    f"{_ACCOUNTS}::choose_any::notes": Made(
+        ((f"{_ACCOUNTS}::headroom_choice", "via"), *_HEADROOM), "the headroom ladder's notes"
+    ),
+    f"{_ACCOUNTS}::choose_for_handover::decision.notes": Made(
+        _HEADROOM, "the headroom ladder's notes"
+    ),
+    f"{_FLEET}::_handover_target::notes": Made(
+        ((f"{_FLEET}::_handover_target.among", "via"), *_HANDED_OVER[1:]),
+        "the hand-over's account notes, the ladder's",
+    ),
+    f"{_FLEET}::_respawn::receipt.notes": Made(_SPAWNED, "the replacement's spawn receipt"),
+    f"{_FLEET}::_typed_prompt::told.late('the agent', then=' at its prompt, unsent')": Made(
+        (("services/delivery.py::PaneWrite.late", "returns"),),
+        "a typed prompt's late-receipt sentence",
+    ),
+    f"{_FLEET}::hand_off::list(receipt.failures)": Made(_SPAWNED, "the fork's spawn receipt"),
+    f"{_FLEET}::hand_off::list(restarted.notes)": Made(
+        ((f"{_FLEET}::restart", "gathers"),), "the take-over's restart receipt"
+    ),
+    f"{_FLEET}::hand_off::receipt.notes": Made(_SPAWNED, "the fork's spawn receipt"),
+    f"{_FLEET}::permission_flags::granted.notes": Made(
+        (
+            (f"{_CODEX}::CodexAdapter.permission_args", "bare"),
+            (f"{_CLAUDE}::ClaudeCodeAdapter.permission_args", "bare"),
+        ),
+        "each adapter's permission notes: none yet (``types.stepped_down``'s is the fleet's own)",
+    ),
+    f"{_FLEET}::restart::receipt.failures": Made(_RESPAWNED, "the replacement's spawn receipt"),
+    f"{_FLEET}::spawn::model_resolution.notes if model_resolution else []": Made(
+        ((f"{_LAUNCH}::launch_model_for", "via"), (f"{_LAUNCH}::model_for", "gathers")),
+        "the launch's model resolution's notes",
+    ),
+    f"{_FLEET}::switch::choice.notes": Made(_HANDED_OVER, "the hand-over's account notes"),
+    f"{_FLEET}::switch::receipt.failures": Made(_RESPAWNED, "the replacement's spawn receipt"),
+    "services/personas.py::_import_with_llm::drafted.notes": Made(
+        (("services/persona_import.py::draft", "#79"),),
+        "a persona draft's notes, which the Import dialog shows, not a receipt",
+    ),
+}
+"""Every note the sweep cannot read where it is added (an attribute of what a function returned,
+a method of an object, a loop's item), with the functions that make it: a new one fails the
+sweep until it is listed, and each entry is held to the code (:func:`_made_wrong`)."""
 
 
-def test_no_note_a_spawn_or_restart_toasts_in_the_app_names_a_setting_s_key() -> None:
-    """Manager #5655: every note the app toasts at a spawn or restart, read as the app shows it
-    (a ``shell_advice``'s ``app=``), names no setting as the config file writes it. Found three:
-    the legacy extra_args note, the manager's ``board_context`` and the accounts' ``prefer =
-    reset-soonest``. Flags and commands are #79's sweep's (test_service_words_the_app_shows)."""
-    src = Path(codex.__file__).resolve().parents[2]
-    found: list[str] = []
-    unread: set[str] = set()
-    for rel in NOTE_SOURCES:
-        module = importlib.import_module("aisquare." + rel.removesuffix(".py").replace("/", "."))
-        hits, left = _notes_read((src / rel).read_text(encoding="utf-8"), rel, module)
-        found += hits
-        unread |= left
-    assert found == []
-    assert sorted(unread) == sorted(READ_ELSEWHERE), "list a new one, with where it is made"
+def _named(where: str, sweep: _Sweep, name: str) -> Function | None:
+    """``where``'s function ``name``, at any depth (a method, a nested function)."""
+    tree = sweep.tree(where)
+    return next((f for f in _functions(tree) if f.name == name), None) if tree else None
+
+
+def _heads(node: ast.AST, scope: ast.AST, depth: int = 0) -> set[str]:
+    """The functions ``node``'s value comes from in ``scope``: what it calls, and what the names
+    it reads are bound to."""
+    if depth > DEEPEST:
+        return set()
+    if isinstance(node, ast.Call):
+        found = {_callee(node) or ""}
+        if isinstance(node.func, ast.Attribute):
+            found |= _heads(node.func.value, scope, depth)
+        if _callee(node) in READS_ONLY and node.args:
+            found |= _heads(node.args[0], scope, depth)
+        return found
+    if isinstance(node, ast.Attribute | ast.Subscript | ast.Starred):
+        return _heads(node.value, scope, depth)
+    if isinstance(node, ast.IfExp):
+        return _heads(node.body, scope, depth) | _heads(node.orelse, scope, depth)
+    if isinstance(node, ast.List | ast.Tuple):
+        return set().union(*(_heads(element, scope, depth) for element in node.elts))
+    if isinstance(node, ast.Name):
+        bound = _bindings(scope, node.id) or []
+        return set().union(*(_heads(value, scope, depth + 1) for value, _ in bound))
+    return set()
+
+
+def _made_wrong(sweep: _Sweep, key: str, made: Made) -> list[str]:
+    """How ``made`` fails to say where ``key``'s note is made: a builder that does not exist,
+    one the note does not come from (neither the note's expression nor the builder before it
+    calls it), or one whose words the sweep does not read as ``made`` says it does."""
+    where, adding, expression = key.split("::", 2)
+    scope = _named(where, sweep, adding)
+    if scope is None:
+        return [f"{key}: no function {adding} in {where}"]
+    reached = _heads(ast.parse(expression, mode="eval").body, scope)
+    wrong: list[str] = []
+    before: list[Function] = []
+    for builder, how in made.by:
+        module, qualname = builder.split("::")
+        function = sweep.defined(module, qualname)
+        if function is None or how not in HOW:
+            wrong.append(f"{key}: {builder} ({how}) is no function of {module}")
+            continue
+        made_by = {_callee(n) for f in before for n in ast.walk(f) if isinstance(n, ast.Call)}
+        if function.name not in reached | made_by and function is not scope:
+            wrong.append(f"{key}: the note does not come from {builder}")
+        if how == "gathers" and (module not in sweep.swept or not list(sweep.adds(function))):
+            wrong.append(f"{key}: {builder} gathers no note the sweep reads")
+        if how == "returns":
+            said = sweep.returned(module, function)
+            if said is None:
+                wrong.append(f"{key}: what {builder} returns cannot be read")
+            else:
+                wrong += sweep.named_in(said, module, function.lineno)
+        if how == "bare" and any(
+            not isinstance(n.value, ast.Call)
+            or len(n.value.args) != 1
+            or any(kw.arg == "notes" for kw in n.value.keywords)
+            for n in _own(function)
+            if isinstance(n, ast.Return) and n.value is not None
+        ):
+            wrong.append(f"{key}: {builder} returns more than its one value")
+        if how == "#79" and module not in SWEPT:
+            wrong.append(f"{key}: {builder} is in no module #79's sweep reads")
+        if how == "printed":
+            callers = [
+                where
+                for where in sweep.swept
+                for n in ast.walk(sweep.tree(where) or _NOTHING)
+                if isinstance(n, ast.Call) and _callee(n) == function.name
+            ]
+            if callers:
+                wrong.append(f"{key}: {builder} is called in {sorted(set(callers))}")
+        before.append(function)
+    if made.by and made.by[-1][1] == "via":
+        wrong.append(f"{key}: the last of its builders hands on nothing")
+    return wrong
+
+
+def test_no_note_a_spawn_or_restart_toasts_names_a_setting_a_flag_or_a_command() -> None:
+    """Manager #5655: every note the app toasts at a spawn, a restart or a switch, read as the app
+    and the phone show it (a ``shell_advice``'s ``app=`` and ``phone=``), names no setting as the
+    config file writes it. Found three: the legacy extra_args note, the manager's
+    ``board_context`` and the accounts' ``prefer = reset-soonest``.
+
+    Reviewer #5774: nor a flag or a line to type. A Codex Restart's seam note told the app
+    "restart it with --fresh": ``personas.resume_seam_note``, which the sweep did not read. It
+    reads now what a note is bound to and the function of any module it is made by, and every
+    list a receipt splices in (``typing``, ``moved``, ``done``, ``installed``), wherever a
+    helper adds to it."""
+    found, unread = _the_sources().read()
+    assert found == [], "\n".join(found)
+    assert sorted(unread) == sorted(READ_ELSEWHERE), "list a new one, with what makes it"
+
+
+def test_every_note_read_elsewhere_names_the_functions_that_make_it() -> None:
+    """Reviewer #5774, finding 2: the table's reasons were not checked, and four named the wrong
+    source (the seam's, auto mode's warning, the hooks' skipped accounts, the overruled picks';
+    the sweep reads all four where they are made now). Each entry names the functions that make
+    its note (manager #5876), and each is held to the code: it exists, the note comes from it,
+    and the sweep reads its words as the entry says."""
+    sweep = _the_sources()
+    wrong = [said for key, made in READ_ELSEWHERE.items() for said in _made_wrong(sweep, key, made)]
+    assert wrong == [], "\n".join(wrong)
+    assert {how for made in READ_ELSEWHERE.values() for _, how in made.by} <= set(HOW)
+
+
+def test_a_wrong_maker_in_the_table_fails() -> None:
+    """The mutants: an entry naming a function its note does not come from, one naming none, one
+    whose last maker hands on nothing; and a maker whose words name a flag (the seam note's app
+    side as it was at 7f15b7fd)."""
+    sweep = _the_sources()
+    key = f"{_FLEET}::switch::choice.notes"
+    assert f"{key}: the note does not come from {_FLEET}::_respawn" in _made_wrong(
+        sweep, key, Made(_RESPAWNED, "")
+    )
+    assert _made_wrong(sweep, key, Made(((f"{_FLEET}::no_such_maker", "gathers"),), "")) == [
+        f"{key}: {_FLEET}::no_such_maker (gathers) is no function of {_FLEET}"
+    ]
+    assert f"{key}: the last of its builders hands on nothing" in _made_wrong(
+        sweep, key, Made(_HANDED_OVER[:1], "")
+    )
+    seam = Made((("services/personas.py::resume_seam_note", "returns"),), "")
+    assert _made_wrong(sweep, f"{_FLEET}::_respawn::seam", seam) == []
+    then = _Sweep({**_sources(), "services/personas.py": _seam_as_at_round_4()})
+    assert any("'--fresh'" in said for said in _made_wrong(then, f"{_FLEET}::_respawn::seam", seam))
+
+
+def _sources() -> dict[str, str]:
+    return {rel: (SRC / rel).read_text(encoding="utf-8") for rel in NOTE_SOURCES}
+
+
+def _seam_as_at_round_4() -> str:
+    """personas.py with the seam note's app side as it was at 7f15b7fd: the shell's flag."""
+    now = _sources()["services/personas.py"]
+    app = 'app=". To drop it, stop it and spawn it again (that starts a new conversation)",'
+    assert now.count(app) == 1, "the seam note's app side, as this round wrote it"
+    return now.replace(app, 'app=" — restart it with --fresh to drop it",')
 
 
 def test_the_notes_sweep_catches_what_it_is_for() -> None:
-    """The mutant: each of the three notes as it was at rc 3d5adfc8 is caught; its app side,
-    as it is now, is not."""
+    """The mutants: each of the three notes as it was at rc 3d5adfc8 is caught, and its app
+    side, as it is now, is not. A note added to a list a receipt splices in, or to one handed
+    to a helper under another name, is read where it is added, which the sweep of round 4 never
+    did (``notes``/``failures`` alone). And the seam note as personas.py had it at 7f15b7fd
+    (reviewer #5774, finding 1) is caught where fleet adds it."""
     before = (
         "def spawn():\n"
         '    notes.append(f"Legacy fleet extra_args apply only to Claude Code; use '
@@ -662,10 +1271,29 @@ def test_the_notes_sweep_catches_what_it_is_for() -> None:
         ' + prog.shell_advice(" (busy_floor)"))\n'
         "    notes.append(a_variable)\n"
     )
-    caught = [line.split(":")[1] for line in _notes_naming_a_setting(before, "x")]
-    assert caught == ["2", "3", "4", "6"], "the bare busy_floor too; its app side alone, not"
-    assert _notes_read(before, "x")[1] == {"x::spawn::a_variable"}, "a variable: listed, or fails"
+    found, unread = _Sweep({"x": before}).read()
+    assert [line.split(":")[1] for line in found] == ["2", "3", "4", "6"], found
+    assert unread == {"x::spawn::a_variable"}, "a variable: listed, or fails"
     assert {"busy_floor", "switch_at", "extra_args", "agent_args"} <= SETTING_NAMES
+
+    spliced = (
+        "def spawn(notes):\n"
+        "    typing = []\n"
+        '    typing.append("no turn has started yet: restart it with --fresh")\n'
+        "    _type(typing)\n"
+        "    return SpawnReceipt(notes=[*notes, *typing])\n"
+        "def _type(lines):\n"
+        '    lines.append("typed it; fleet.roles.coder.prompt_ack_seconds says how long")\n'
+    )
+    found, unread = _Sweep({"x": spliced}).read()
+    assert len(found) == 2, found
+    assert found[0].startswith("x:3: '--fresh' in "), "added to the list a receipt splices in"
+    assert found[1].startswith("x:7: 'fleet.roles' in "), "added by a helper, as its lines"
+    assert unread == set()
+
+    found, _ = _Sweep({**_sources(), "services/personas.py": _seam_as_at_round_4()}).read()
+    assert len(found) == 1 and "'--fresh' in 'no persona: {} resumes the thread" in found[0], found
+    assert found[0].startswith(f"{_FLEET}:"), "caught where fleet adds it to a restart's notes"
 
 
 # --- round 3 (manager #5704 on tester #5701) -----------------------------------------------------
@@ -727,7 +1355,8 @@ def test_a_restart_replaying_codex_s_own_mode_beside_a_role_sandbox_says_where_i
 
     assert "Use --sandbox for Codex, without --permission-mode" in str(at_a_shell.value)
     said = str(refused.value)
-    assert said.endswith(RESTART_ADVICE.format(mode=mode)), said
+    on_the_machine = " on the machine" if where == "phone" else ""
+    assert said.endswith(RESTART_ADVICE.format(mode=mode, machine=on_the_machine)), said
     assert "Claude Code" not in said
     _app_says_no_codex_word(said, "<none typed>")
     assert len(tmux.spawned) == spawned, "refused before anything was stopped or started"
@@ -737,10 +1366,13 @@ RESTART_ADVICE = (
     "this agent was started with a permission of its own ({mode}), and its role now has a "
     "sandbox (workspace-write), which Codex cannot take together: to restart it as it was, set "
     "the role's sandbox back to Role default in Settings ▸ App settings ▸ Agent settings ▸ "
-    "Advanced ▸ Roles; to run it on the role's sandbox, stop it and spawn it again"
+    "Advanced ▸ Roles, which changes it for every agent of the role; to run it on the role's "
+    "sandbox, stop it and spawn it again{machine} (that starts a new conversation)"
 )
 """What the app and the phone say of a Restart that replays Codex's own mode beside the role's
-sandbox: both ways out it names work (reviewer #5748, finding 1)."""
+sandbox: both ways out it names work (reviewer #5748, finding 1), what each costs (Role default
+is the whole role's; a new spawn is a new conversation), and on the phone, which has no Spawn,
+where (``machine``: " on the machine"; manager #5876, nit 4)."""
 
 
 @pytest.mark.parametrize("mode", ["read-only", "danger-full-access"])
@@ -765,7 +1397,7 @@ def test_following_the_restart_refusal_s_advice_unblocks_it_either_way(
     try:
         with pytest.raises(FleetError) as refused:
             fleet_service.restart(project, agent.label)
-        assert str(refused.value).endswith(RESTART_ADVICE.format(mode=mode))
+        assert str(refused.value).endswith(RESTART_ADVICE.format(mode=mode, machine=""))
 
         config.fleet.roles["coder"] = FleetRoleSettings(worktree=False, sandbox=None)
         save_config(config)  # Role default
@@ -847,3 +1479,122 @@ def _launch_refusal(argv: list[str], cwd: Path) -> str:
     with pytest.raises(store_broker.LaunchRefused) as refused:
         store_broker.refuse_inside(argv, cwd, CODEX)
     return str(refused.value)
+
+
+# --- round 5 (manager #5876 on reviewer #5774) ---------------------------------------------------
+
+SEAM = "Codex resumes the thread with the system prompt it began with"
+"""The seam note's middle (``personas.resume_seam_note``; tests/test_a_codex_restart_says_its_
+thread_keeps_its_first_persona.py)."""
+
+SEAM_DROPPED = {
+    "shell": f"no persona: {SEAM}, so its system seam keeps skeptic — restart it with --fresh to "
+    "drop it",
+    "app": f"no persona: {SEAM}, so its system seam keeps skeptic. To drop it, stop it and spawn "
+    "it again (that starts a new conversation)",
+    "phone": f"no persona: {SEAM}, so its system seam keeps skeptic. To drop it, restart it with "
+    "Fresh ticked (that starts a new conversation)",
+}
+"""What a resumed Codex thread begun as skeptic, its persona dropped since, says of its seam: at a
+shell the flag, byte for byte; in asq, whose Restart has no fresh, a stop and a new spawn; on the
+phone, whose Restart has Fresh, that (reviewer #5774, finding 1; manager #5876)."""
+
+
+def _seam_said(notes: list[str]) -> list[str]:
+    return [note for note in notes if SEAM in note]
+
+
+def test_the_seam_note_says_each_one_s_own_way_to_a_new_conversation() -> None:
+    """The builder, three ways: the CLI's is byte for byte; asq's and the phone's name no flag."""
+    shell = personas_service.resume_seam_note("codex", None, "skeptic")
+    prog.enter_app()
+    try:
+        app = personas_service.resume_seam_note("codex", None, "skeptic")
+    finally:
+        prog.leave_app()
+    with prog.for_the_phone():
+        phone = personas_service.resume_seam_note("codex", None, "skeptic")
+    assert {"shell": shell, "app": app, "phone": phone} == SEAM_DROPPED
+    for said in (app, phone):
+        _app_says_no_codex_word(str(said), "<none typed>")
+    assert personas_service.resume_seam_note("claude", None, "skeptic") is None
+
+
+def test_a_codex_restart_s_seam_note_in_the_app_and_on_the_phone_and_following_it(
+    codex_agent: tuple[Codex, TeamTask],  # noqa: F811
+) -> None:
+    """Reviewer #5774, finding 1, by real restarts: a thread begun as skeptic and resumed with no
+    persona says its seam keeps skeptic at every resume. The CLI's says ``--fresh``; a Restart in
+    asq says to stop it and spawn it again, and the phone's to tick Fresh. Following the phone's
+    advice starts a new conversation, whose next resume says nothing of a seam."""
+    codex, _ = codex_agent
+    _rollout(codex, THREAD_ONE)
+    codex.start(THREAD_ONE)
+    fleet_service.attach_persona(codex.project, codex.agent.label, "skeptic")
+    began = fleet_service.restart(codex.project, codex.agent.label, fresh=True)
+    codex.agent = began.started
+    codex.become()
+    _rollout(codex, THREAD_TWO)
+    codex.start(THREAD_TWO)
+
+    dropped = fleet_service.restart(codex.project, codex.agent.label, persona="")
+    said = {"shell": _seam_said(dropped.notes)}
+    last = dropped
+    for where in ("app", "phone"):
+        codex.agent = last.started
+        codex.become()
+        codex.start(THREAD_TWO, source="resume")
+        if where == "app":
+            prog.enter_app()
+        try:
+            with prog.for_the_phone() if where == "phone" else contextlib.nullcontext():
+                last = fleet_service.restart(codex.project, codex.agent.label)
+        finally:
+            prog.leave_app()
+        assert last.resumed is True
+        said[where] = _seam_said(last.notes)
+    assert said == {where: [note] for where, note in SEAM_DROPPED.items()}
+
+    codex.agent = last.started
+    codex.become()
+    codex.start(THREAD_TWO, source="resume")
+    with prog.for_the_phone():
+        fresh = fleet_service.restart(codex.project, codex.agent.label, fresh=True)
+    assert fresh.resumed is False and _seam_said(fresh.notes) == []
+    codex.agent = fresh.started
+    codex.become()
+    _rollout(codex, THREAD_ONE)
+    codex.start(THREAD_ONE)
+    after = fleet_service.restart(codex.project, codex.agent.label)
+    assert after.resumed is True and _seam_said(after.notes) == [], "a new conversation: no seam"
+
+
+def test_a_role_s_blank_sandbox_is_role_default_at_a_restart_as_app_settings_shows_it(
+    tmux: FakeTmux,  # noqa: F811
+    codex_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+) -> None:
+    """Reviewer #5774, nit 3: a role's ``sandbox = ""`` set by hand shows as Role default in App
+    settings, which saves it as none, and a Restart replaying the agent's own mode was refused
+    beside it, with advice to set Role default. "" is unset at a spawn and a restart too, and so
+    is an approval of "" (App settings' Native default), which a spawn refused outright."""
+    from aisquare.cli.ui.views.app_settings import launch_line
+
+    config = load_config()
+    config.fleet.roles["coder"] = FleetRoleSettings(worktree=False)
+    save_config(config)
+    agent = fleet_service.spawn(project, "coder", agent="codex", permission_mode="read-only").agent
+    blank = FleetRoleSettings(worktree=False, sandbox="", approval_policy="")
+    config.fleet.roles["coder"] = blank
+    save_config(config)
+
+    restarted = fleet_service.restart(project, agent.label)
+    assert restarted.started.label == agent.label, "restarted as it was, at a shell"
+    unset = FleetRoleSettings(worktree=False)
+    assert launch_line("coder", "codex", blank).plain == launch_line("coder", "codex", unset).plain
+    for mode in (None, "read-only"):
+        flags = [
+            fleet_service.permission_flags(CODEX, "coder", "coder-1", each, permission_mode=mode)
+            for each in (blank, unset)
+        ]
+        assert flags[0] == flags[1], f"{mode}: Role default's flags"

@@ -164,15 +164,19 @@ def at_a_shell() -> Iterator[None]:
         _here.shell = before
 
 
-def shell_advice(text: str, app: str = "") -> str:
+def shell_advice(text: str, app: str = "", phone: str | None = None) -> str:
     """``text``, a clause of a shared message that tells a person a command to type, for a
     shell; in asq, and on the phone page (:func:`for_the_phone`), ``app`` instead: nothing by
-    default, or the way in asq.
+    default, or the way in asq. ``phone``, where given, is the phone page's own way, where it
+    differs from asq's: a control only one of them has (the phone's Restart has Fresh, asq's
+    has none; asq has Spawn, the phone none).
 
     The CLI's text is byte-for-byte what it was, and asq gets the sentence without its tail:
     nothing travels in the text to be cut out later. A message for an agent never goes
     through here: an agent acts on the commands, wherever it is shown."""
-    return app if in_app() else text
+    if not in_app():
+        return text
+    return phone if phone is not None and _phone.get() else app
 
 
 def detail_advice(text: str, app: str = "") -> str:

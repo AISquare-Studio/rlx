@@ -1473,15 +1473,21 @@ class CodexAdapter:
             # Where the app or the phone meets it, a Restart replayed the mode the agent was
             # started with (``LaunchSpec.permission_mode``), and its role has a sandbox since:
             # the Spawn dialog never passes a mode for Codex (tester #5701).
+            # A Restart, Fresh or not, replays that mode; the phone has no Spawn (manager #5876,
+            # nit 4).
             role_sandbox = f" ({sandbox})" if sandbox else ""
+            together = (
+                f"this agent was started with a permission of its own ({permission_mode}), and "
+                f"its role now has a sandbox{role_sandbox}, which Codex cannot take together: to "
+                "restart it as it was, set the role's sandbox back to Role default in "
+                f"{ROLES_IN_SETTINGS}, which changes it for every agent of the role; to run it "
+                "on the role's sandbox, stop it and spawn it again"
+            )
             raise ValueError(
                 prog.shell_advice(
                     "Use --sandbox for Codex, without --permission-mode",
-                    app=f"this agent was started with a permission of its own ({permission_mode}),"
-                    f" and its role now has a sandbox{role_sandbox}, which Codex cannot take "
-                    "together: to restart it as it was, set the role's sandbox back to Role "
-                    f"default in {ROLES_IN_SETTINGS}; to run it on the role's sandbox, stop it and "
-                    "spawn it again",
+                    app=f"{together} (that starts a new conversation)",
+                    phone=f"{together} on the machine (that starts a new conversation)",
                 )
             )
         sandbox = sandbox if sandbox is not None else permission_mode

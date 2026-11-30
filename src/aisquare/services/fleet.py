@@ -7134,11 +7134,16 @@ def permission_flags(
     # takes only an explicit one, in its own (a replay's "" is "none recorded": its default).
     native_mode = mode if adapter.capabilities.legacy_fleet_args else (permission_mode or None)
     sandboxed = adapter.capabilities.sandbox_permissions
-    chosen_sandbox = sandbox if sandbox is not None else role_config.sandbox if sandboxed else None
+    # A role's "" is unset, as App settings shows it ("Role default", "Native default") and
+    # saves it (none): one set by hand in the file read as a sandbox of its own, which a
+    # Restart's replayed mode clashed with (reviewer #5774, nit 3).
+    chosen_sandbox = (
+        sandbox if sandbox is not None else (role_config.sandbox or None) if sandboxed else None
+    )
     chosen_approval = (
         approval_policy
         if approval_policy is not None
-        else role_config.approval_policy
+        else (role_config.approval_policy or None)
         if sandboxed
         else None
     )

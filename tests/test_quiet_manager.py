@@ -45,6 +45,7 @@ from aisquare.services import team as team_service
 from aisquare.services import watch as watch_service
 from aisquare.services.watch import WatchItem
 from tests.projects import add_project
+from tests.rendered import plain
 
 FIXTURE = Path(__file__).parent / "fixtures" / "r12_replay_2026-11-16.json"
 MANAGER = "mgr-r12-0000-0000-0000-000000000001"
@@ -422,19 +423,23 @@ def test_standby_is_a_managers_alone(runner: CliRunner, board: str) -> None:
 def test_team_standby_says_work_in_flight_does_not_end_it(runner: CliRunner, board: str) -> None:
     """Validator #5592, gap 6: the help and the receipt said the standby ends with "work back in
     flight", which #551 took away (``team.standby_of``: an explicit one holds through it). They
-    say what it does now: until the person's next prompt or --off."""
+    say what it does now: until the person's next prompt or --off.
+
+    Read as plain text (``tests.rendered.plain``): on GitHub Actions typer forces a terminal, so
+    the help came styled, an escape inside ``--off`` and between the words a line wraps at
+    (ci.yml at 7f15b7fd)."""
     _task(runner, "doing")
     helped = runner.invoke(app, ["team", "standby", "--help"])
     said = runner.invoke(app, ["team", "standby", "--as", MANAGER[:8]])
     assert helped.exit_code == 0 and said.exit_code == 0, said.output
-    shown = " ".join(helped.output.split())
+    shown, receipt = plain(helped.output), plain(said.output)
     assert "Until your person's next prompt or --off: tasks in flight on your board do not end" in (
         shown
     ), shown
-    assert "until your person's next prompt or --off, with work in flight or not." in " ".join(
-        said.output.split()
-    ), said.output
-    for told in (shown, said.output):
+    assert "until your person's next prompt or --off, with work in flight or not." in receipt, (
+        receipt
+    )
+    for told in (shown, receipt):
         assert "back into flight" not in told and "back in flight" not in told
     assert _standby() is not None, "and it holds, with the task in flight"
 
