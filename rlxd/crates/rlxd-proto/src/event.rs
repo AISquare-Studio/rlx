@@ -197,11 +197,12 @@ pub mod types {
     /// later in a stream, whatever its topics. The gap's own `seq` is `to`, so the
     /// stream's seqs still increase and resuming from it skips nothing more.
     pub const DAEMON_GAP: &str = "daemon.gap";
-    /// `{key, version, by_device?}` ([`SettingsChanged`](crate::SettingsChanged)): a
-    /// setting was set. Read its value with `settings.get`.
+    /// `{key, version, by_role, by_client, by_device?}`
+    /// ([`SettingsChanged`](crate::SettingsChanged)): a setting was set, and by whom. Read
+    /// its value with `settings.get`.
     pub const SETTINGS_CHANGED: &str = "settings.changed";
-    /// `{key, version, by_device?}`: a setting was deleted, from `version`; it is back to
-    /// never set, and its default applies.
+    /// `{key, version, by_role, by_client, by_device?}`: a setting was deleted, from
+    /// `version`, and by whom; it is back to never set, and its default applies.
     pub const SETTINGS_DELETED: &str = "settings.deleted";
     /// `{pty_id, bytes_b64}` ([`PtyOutput`](crate::PtyOutput)): a PTY's process wrote
     /// these bytes. rlxd keeps less of this output than of other events, apart from them.

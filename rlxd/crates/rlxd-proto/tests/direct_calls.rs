@@ -189,10 +189,19 @@ fn serialize_called_by_path_does_not_print_an_invalid_value() {
     assert!(printed(&delete).is_ok());
     delete.key.clear();
     assert!(printed(&delete).is_err());
-    let mut changed = SettingsChanged::new("theme", 1, None).unwrap();
+    let mut changed = SettingsChanged::new("theme", 1, Role::Cli, "rlxd-cli", None).unwrap();
     assert!(printed(&changed).is_ok());
     changed.version = 0;
     assert!(printed(&changed).is_err());
+    let mut routed =
+        SettingsChanged::new("routing.connectors", 1, Role::Cli, "rlxd-cli", None).unwrap();
+    assert!(printed(&routed).is_ok());
+    routed.by_client = None;
+    assert!(printed(&routed).is_err(), "by_role alone");
+    routed.by_role = None;
+    assert!(printed(&routed).is_err(), "a routing.* change names who");
+    routed.key = "theme".to_owned();
+    assert!(printed(&routed).is_ok(), "another key's may not");
 
     let mut hello = BrainInput::hello("0.10.3").unwrap();
     assert!(printed(&hello).is_ok());

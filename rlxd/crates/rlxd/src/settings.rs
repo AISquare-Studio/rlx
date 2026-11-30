@@ -62,7 +62,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use rlxd_client::Home;
 use rlxd_proto::{
-    Setting, SettingsChanged, SettingsDeleteParams, SettingsList, SettingsSetParams,
+    Role, Setting, SettingsChanged, SettingsDeleteParams, SettingsList, SettingsSetParams,
     check_setting_key, check_setting_value, event_types, routing, send_safety_lowers,
     setting_is_known, setting_is_protected, setting_keys, topics,
 };
@@ -182,6 +182,10 @@ pub struct Writer<'a> {
     pub app: bool,
     /// The paired device, for an app-role connection.
     pub device: Option<&'a str>,
+    /// The connection's role, for the events' `by_role`.
+    pub role: Role,
+    /// The connection's client, as its `hello` named it, for the events' `by_client`.
+    pub client: &'a str,
     /// The connection's role and client, for the log, such as `cli rlxd-cli`.
     pub who: &'a str,
 }
@@ -325,7 +329,7 @@ impl Settings {
             event_types::SETTINGS_CHANGED,
             key,
             entry.version,
-            entry.by_device.as_deref(),
+            writer,
         );
         drop(store);
         entry
@@ -377,8 +381,7 @@ impl Settings {
             by(writer)
         );
         store.replaced(key, "delete");
-        let by_device = writer.device.filter(|_| writer.app);
-        publish(bus, event_types::SETTINGS_DELETED, key, version, by_device);
+        publish(bus, event_types::SETTINGS_DELETED, key, version, writer);
         Ok(unset)
     }
 
@@ -479,10 +482,11 @@ fn by(writer: Writer<'_>) -> String {
     }
 }
 
-/// Publishes `kind {key, version, by_device?}`, logging a failure: the change itself is on
-/// disk already.
-fn publish(bus: &Bus, kind: &str, key: &str, version: u64, by_device: Option<&str>) {
-    let data = SettingsChanged::new(key, version, by_device.map(str::to_owned))
+/// Publishes `kind {key, version, by_role, by_client, by_device?}`, from `writer`,
+/// logging a failure: the change itself is on disk already.
+fn publish(bus: &Bus, kind: &str, key: &str, version: u64, writer: Writer<'_>) {
+    let by_device = writer.device.filter(|_| writer.app).map(str::to_owned);
+    let data = SettingsChanged::new(key, version, writer.role, writer.client, by_device)
         .and_then(|changed| changed.to_data())
         .map_err(|e| e.to_string());
     let published = data.and_then(|data| {
@@ -880,13 +884,17 @@ mod tests {
     const CLI: Writer<'static> = Writer {
         app: false,
         device: None,
-        who: "cli test",
+        role: Role::Cli,
+        client: "rlxd-cli",
+        who: "cli rlxd-cli",
     };
 
     const APP: Writer<'static> = Writer {
         app: true,
         device: Some("Sam MacBook"),
-        who: "app test",
+        role: Role::App,
+        client: "rlxapp",
+        who: "app rlxapp",
     };
 
     fn set(key: &str, value: Value) -> SettingsSetParams {
@@ -936,10 +944,42 @@ mod tests {
         let events = events(&bus);
         assert_eq!(events.len(), 2);
         assert_eq!(events[0]["type"], "settings.changed");
-        assert_eq!(events[0]["data"], json!({"key": "theme", "version": 1}));
+        assert_eq!(
+            events[0]["data"],
+            json!({"key": "theme", "version": 1, "by_role": "cli", "by_client": "rlxd-cli"})
+        );
         assert_eq!(
             events[1]["data"],
-            json!({"key": "theme", "version": 2, "by_device": "Sam MacBook"})
+            json!({"key": "theme", "version": 2, "by_role": "app", "by_client": "rlxapp",
+                   "by_device": "Sam MacBook"})
+        );
+    }
+
+    #[test]
+    fn every_change_names_its_role_and_client_and_a_device_only_while_it_holds_the_gate() {
+        let dir = Dir::new();
+        let bus = dir.bus();
+        let settings = dir.settings();
+        let tui = Writer {
+            role: Role::Tui,
+            client: "rlx-tui",
+            who: "tui rlx-tui",
+            ..CLI
+        };
+        // An app connection whose device was unpaired since its hello.
+        let kicked = Writer { app: false, ..APP };
+        let key = "routing.connectors";
+        settings.set(set(key, json!({})), tui, &bus).unwrap();
+        settings.set(set(key, json!({})), kicked, &bus).unwrap();
+        settings.delete(delete(key), CLI, &bus).unwrap();
+        let data: Vec<Value> = events(&bus).iter().map(|e| e["data"].clone()).collect();
+        assert_eq!(
+            data,
+            [
+                json!({"key": key, "version": 1, "by_role": "tui", "by_client": "rlx-tui"}),
+                json!({"key": key, "version": 2, "by_role": "app", "by_client": "rlxapp"}),
+                json!({"key": key, "version": 2, "by_role": "cli", "by_client": "rlxd-cli"}),
+            ]
         );
     }
 
@@ -1042,7 +1082,8 @@ mod tests {
         assert_eq!(events[2]["type"], "settings.deleted");
         assert_eq!(
             events[2]["data"],
-            json!({"key": "rlxapp.a", "version": 2, "by_device": "Sam MacBook"})
+            json!({"key": "rlxapp.a", "version": 2, "by_role": "app", "by_client": "rlxapp",
+                   "by_device": "Sam MacBook"})
         );
         assert_eq!(
             Settings::open_at(dir.file(), few)

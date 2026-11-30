@@ -109,7 +109,10 @@ fn check_1_a_set_reaches_a_second_subscribed_client_within_1_s_and_get_returns_i
     assert_valid("event.json", &event);
     assert_valid("settings-changed.json", &event["data"]);
     assert_eq!(event["type"], "settings.changed");
-    assert_eq!(event["data"], json!({"key": "theme", "version": 1}));
+    assert_eq!(
+        event["data"],
+        json!({"key": "theme", "version": 1, "by_role": "cli", "by_client": "rlxd-cli"})
+    );
 
     let got = get(&home, "theme");
     assert_eq!(got["value"], "rlx_light");
@@ -185,7 +188,8 @@ fn check_3_only_an_app_role_connection_sets_send_safety_mode_and_its_change_is_l
         .lines();
     assert_eq!(
         events[0]["data"],
-        json!({"key": "send_safety_mode", "version": 1, "by_device": "Sam MacBook"}),
+        json!({"key": "send_safety_mode", "version": 1, "by_role": "app",
+               "by_client": "rlxd-cli", "by_device": "Sam MacBook"}),
         "the event names the device"
     );
     let log = log(&home);
@@ -220,6 +224,105 @@ fn check_3_only_an_app_role_connection_sets_send_safety_mode_and_its_change_is_l
     assert!(
         theme.data().get("by_device").is_none(),
         "a cli is no device"
+    );
+}
+
+/// `settings` events after `since`, each checked against its schema.
+fn settings_events(home: &TestHome, since: &str) -> Vec<Value> {
+    let events = home
+        .rlxd(&["events", "--topics", "settings", "--since", since])
+        .lines();
+    for event in &events {
+        assert_valid("settings-changed.json", &event["data"]);
+    }
+    events
+}
+
+#[test]
+fn each_change_names_who_made_it_which_params_cannot_say_and_remote_changes_no_routing() {
+    let home = paired_home("Sam MacBook");
+    let since = home.status()["seq"].as_u64().unwrap().to_string();
+    let connectors = json!({"claude.ai Slack": {"account": 2}});
+    // What a client says of itself in the params is no part of a set: who it is comes from
+    // its connection.
+    let claims = json!({"by_role": "app", "by_client": "rlxapp", "by_device": "Sam MacBook"});
+    let mut cli = json!({"key": "routing.connectors", "value": connectors});
+    for (field, claim) in claims.as_object().unwrap() {
+        cli[field] = claim.clone();
+    }
+    let run = set(&home, false, cli);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    let spaces = json!({"key": "routing.spaces", "value": {"acme": {"account": 1}}});
+    let tui = home.rlxd(&["call", "--role", "tui", "settings.set", &spaces.to_string()]);
+    assert_eq!(tui.code(), Some(0), "{tui:?}");
+    let app = set(
+        &home,
+        true,
+        json!({"key": "routing.connectors", "value": {}}),
+    );
+    assert_eq!(app.code(), Some(0), "{app:?}");
+    let version = get(&home, "routing.connectors")["version"].clone();
+
+    // Remote reads routing.* but never changes it, whatever its params claim, and a refusal
+    // publishes nothing.
+    let remote = |method: &str, params: &Value| {
+        let run = home.rlxd(&["call", "--role", "remote", method, &params.to_string()]);
+        assert_eq!(run.code(), Some(1), "{method}: {run:?}");
+        assert_eq!(run.error_code(), "role_not_allowed", "{method}: {run:?}");
+    };
+    let mut claimed = json!({"key": "routing.connectors", "value": connectors});
+    claimed["by_role"] = json!("cli");
+    remote("settings.set", &claimed);
+    remote("settings.set", &spaces);
+    remote("settings.delete", &json!({"key": "routing.connectors"}));
+    remote(
+        "settings.delete",
+        &json!({"key": "routing.spaces", "by_role": "cli"}),
+    );
+    assert_eq!(get(&home, "routing.connectors")["version"], version);
+    assert_eq!(get(&home, "routing.connectors")["value"], json!({}));
+    assert_eq!(get(&home, "routing.spaces")["version"], 2);
+    // It names itself on what it may change.
+    let theme = json!({"key": "theme", "value": "rlx"}).to_string();
+    let remote_theme = home.rlxd(&["call", "--role", "remote", "settings.set", &theme]);
+    assert_eq!(remote_theme.code(), Some(0), "{remote_theme:?}");
+    let deleted = home.rlxd(&[
+        "call",
+        "settings.delete",
+        &json!({"key": "routing.spaces"}).to_string(),
+    ]);
+    assert_eq!(deleted.code(), Some(0), "{deleted:?}");
+    // A client named by its own hello.
+    let mut params = serde_json::Map::new();
+    params.insert("key".to_owned(), json!("theme"));
+    let reply = connect(&home).request("settings.delete", params).unwrap();
+    assert!(reply.error().is_none(), "{}", reply.line);
+
+    let events: Vec<Value> = settings_events(&home, &since)
+        .iter()
+        .map(|e| json!({"type": e["type"], "data": e["data"]}))
+        .collect();
+    let changed = |key: &str, version: u64, role: &str| {
+        json!({"type": "settings.changed",
+               "data": {"key": key, "version": version, "by_role": role, "by_client": "rlxd-cli"}})
+    };
+    let mut by_app = changed("routing.connectors", 3, "app");
+    by_app["data"]["by_device"] = json!("Sam MacBook");
+    assert_eq!(
+        events,
+        [
+            changed("routing.connectors", 1, "cli"),
+            changed("routing.spaces", 2, "tui"),
+            by_app,
+            changed("theme", 4, "remote"),
+            json!({"type": "settings.deleted",
+                   "data": {"key": "routing.spaces", "version": 2, "by_role": "cli",
+                            "by_client": "rlxd-cli"}}),
+            json!({"type": "settings.deleted",
+                   "data": {"key": "theme", "version": 4, "by_role": "cli",
+                            "by_client": "settings-test"}}),
+        ],
+        "one event per change that was made, each naming who made it"
     );
 }
 
@@ -662,7 +765,8 @@ fn check_6_policy_keys_are_protected_and_delete_follows_the_same_rules() {
     assert_eq!(deleted.len(), 2, "{events:?}");
     assert_eq!(
         deleted[0]["data"],
-        json!({"key": "policy.app_absent", "version": 1, "by_device": "Sam MacBook"})
+        json!({"key": "policy.app_absent", "version": 1, "by_role": "app",
+               "by_client": "rlxd-cli", "by_device": "Sam MacBook"})
     );
     assert_valid("settings-changed.json", &deleted[1]["data"]);
     let unknown = delete(false, r#"{"key":"nope"}"#);

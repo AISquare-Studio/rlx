@@ -31,9 +31,9 @@ use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::{Value, json};
 
-use crate::Data;
 use crate::check::{self, Invalid, drop_null, present};
 use crate::routing;
+use crate::{Data, Role};
 
 /// The keys rlxd knows. A key without a `.` that is not one of these gets the error
 /// `unknown_setting`; a later rlxd may know more.
@@ -324,13 +324,23 @@ struct UncheckedSettingsList {
 }
 
 /// `settings.changed`'s and `settings.deleted`'s data, on the `settings` topic: a setting
-/// was set, at `version`, or deleted, from `version`. Read a new value with `settings.get`.
+/// was set, at `version`, or deleted, from `version`, and who did it. Read a new value
+/// with `settings.get`.
 ///
 /// ```json
-/// {"key": "theme", "version": 4, "by_device": "Sam MacBook"}
+/// {"key": "theme", "version": 4, "by_role": "app", "by_client": "rlxapp",
+///  "by_device": "Sam MacBook"}
 /// ```
+///
+/// rlxd names the role and client of every change, and a `routing.*` key's change always
+/// has them, so the app can show who changed it and offer to revert. `by_role` is what
+/// rlxd vouches for: the role it served the connection as and judged the change by. For
+/// `app` the gate proves it, with `by_device`; `cli`, `tui` and `remote` are a token
+/// holder's choice at `hello`, and rlxd vouches for the role held, not the program.
+/// `by_client` is the name the client gave in its `hello`: self-declared, not
+/// authenticated, so show it as a label, never as proof.
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
-#[schemars(title = "SettingsChanged")]
+#[schemars(title = "SettingsChanged", transform = changed_rules)]
 #[non_exhaustive]
 pub struct SettingsChanged {
     /// The setting's key.
@@ -342,6 +352,16 @@ pub struct SettingsChanged {
     /// Its version now, from 1; for `settings.deleted`, the version it was deleted at.
     #[schemars(range(min = 1))]
     pub version: u64,
+    /// The role rlxd served the connection that set or deleted it as, and judged the
+    /// change by. Always with `by_client`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub by_role: Option<Role>,
+    /// The name that connection's client gave in its `hello`, such as `rlxd-cli`:
+    /// self-declared, a label and not proof. Always with `by_role`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null, length(min = 1))]
+    pub by_client: Option<String>,
     /// The paired device that set or deleted it, when an app-role connection did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = drop_null, length(min = 1))]
@@ -353,6 +373,18 @@ pub struct SettingsChanged {
 struct UncheckedChanged {
     key: String,
     version: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    by_role: Option<Role>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    by_client: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -701,15 +733,20 @@ impl SettingsList {
 }
 
 impl SettingsChanged {
-    /// `key` changed to `version`, by `by_device` when an app-role connection set it.
+    /// `key` changed to `version`, by a `by_role` connection whose `hello` named it
+    /// `by_client`, and by `by_device` when an app-role connection holding the gate did.
     pub fn new(
         key: impl Into<String>,
         version: u64,
+        by_role: Role,
+        by_client: impl Into<String>,
         by_device: Option<String>,
     ) -> Result<Self, Invalid> {
         let changed = Self {
             key: key.into(),
             version,
+            by_role: Some(by_role),
+            by_client: Some(by_client.into()),
             by_device,
         };
         changed.validate()?;
@@ -729,6 +766,18 @@ impl SettingsChanged {
     pub fn validate(&self) -> Result<(), Invalid> {
         check_key("key", &self.key)?;
         check::at_least("version", self.version, 1)?;
+        match (&self.by_role, &self.by_client) {
+            (Some(_), Some(client)) => check::non_empty("by_client", client)?,
+            (None, None) if self.key.starts_with(routing::keys::PREFIX) => {
+                return Err(Invalid::new(
+                    "by_role",
+                    "is required for a routing.* key, with by_client",
+                ));
+            }
+            (None, None) => {}
+            (Some(_), None) => return Err(Invalid::new("by_client", "is required with by_role")),
+            (None, Some(_)) => return Err(Invalid::new("by_role", "is required with by_client")),
+        }
         if let Some(device) = &self.by_device {
             check::non_empty("by_device", device)?;
         }
@@ -807,6 +856,24 @@ fn setting_rules(schema: &mut Schema) {
         "else": {"required": ["value", "updated_at"]},
     }));
     schema.insert("allOf".to_owned(), Value::Array(rules));
+}
+
+/// The schema half of a change's rules: `by_role` and `by_client` come together, and a
+/// `routing.*` key's change has them.
+fn changed_rules(schema: &mut Schema) {
+    schema.insert(
+        "dependentRequired".to_owned(),
+        json!({"by_role": ["by_client"], "by_client": ["by_role"]}),
+    );
+    // The prefix is a key segment and its `.`, so only the `.` needs escaping.
+    let routing = format!("^{}\\.", routing::keys::PREFIX.trim_end_matches('.'));
+    schema.insert(
+        "allOf".to_owned(),
+        json!([{
+            "if": {"properties": {"key": {"pattern": routing}}, "required": ["key"]},
+            "then": {"required": ["by_role", "by_client"]},
+        }]),
+    );
 }
 
 macro_rules! checked_serde {
