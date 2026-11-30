@@ -44,7 +44,8 @@
 //!   alone, never a connector id or a space name, which stay in the file it goes to.
 //!   rlxd remembers it ([`Settings::set_aside`]) until a set or a delete of that key, and
 //!   until then routes no unpinned run the key could decide (`route.rs`): it can't tell
-//!   what the key chose.
+//!   what the key chose. A routing key this rlxd doesn't know, a newer rlxd's, is kept
+//!   and unused, blocks no run, and is logged as a warning at start, by its name alone.
 //! - **A file rlxd can't read**, or that is not one of these documents at all, is moved
 //!   to such a file whole, logged as an error, and rlxd starts with no settings: clients
 //!   see every key at version 0 and apply their defaults, `send_safety_mode`'s `draft`,
@@ -541,6 +542,7 @@ fn load(path: &Path, text: &[u8], limits: Limits) -> (Store, Option<String>) {
         ..Store::default()
     };
     let mut aside: BTreeMap<String, Aside> = BTreeMap::new();
+    let mut newer_routing: Vec<String> = Vec::new();
     let mut total = 0;
     for (key, raw) in file.settings {
         if let Ok(of) = serde_json::from_str::<VersionOf>(raw.get()) {
@@ -548,6 +550,9 @@ fn load(path: &Path, text: &[u8], limits: Limits) -> (Store, Option<String>) {
         }
         match read_entry(&key, &raw) {
             Ok(None) => {
+                if key.starts_with(routing::keys::PREFIX) {
+                    newer_routing.push(key.clone());
+                }
                 store.kept.insert(key, raw);
             }
             Ok(Some(entry)) => {
@@ -573,6 +578,15 @@ fn load(path: &Path, text: &[u8], limits: Limits) -> (Store, Option<String>) {
                 aside.insert(key, Aside { raw, why, logged });
             }
         }
+    }
+    if !newer_routing.is_empty() {
+        // Its name alone: never its value. It blocks no run (the manager, #707): this rlxd
+        // can't know what it means, nor set it.
+        warning!(
+            "settings: routing keys this rlxd doesn't know, a newer rlxd's, are kept as they \
+             are and unused, so they route no run: {}",
+            newer_routing.join(", ")
+        );
     }
     if aside.is_empty() {
         return (store, None);

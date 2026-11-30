@@ -293,7 +293,8 @@ token reads every one.
     rest are kept. If that file can't be written, the key stays as it was, unserved. A
     routing key set aside refuses the runs it could decide until it is set or deleted
     again (under **Its account**).
-  - A key a newer rlxd wrote is kept as it is, and not served.
+  - A key a newer rlxd wrote is kept as it is, and not served. One under `routing.` is
+    logged as a warning at start, by its name alone, and blocks no run.
   - A file rlxd can't read, or one that isn't a settings document at all, is moved to
     such a file whole and logged as an error, and rlxd starts with no settings. If it
     can't be moved either, rlxd refuses every change until a restart, so it never

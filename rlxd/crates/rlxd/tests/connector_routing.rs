@@ -2251,3 +2251,43 @@ fn a_routing_key_set_aside_at_start_refuses_the_runs_it_could_decide_until_set_o
     );
     assert!(!home.log().contains("quuxmail"), "never logged");
 }
+
+#[test]
+fn a_newer_rlxds_routing_key_is_kept_unused_blocks_no_run_and_is_logged_by_name() {
+    // The manager on #707: a routing key this rlxd doesn't know, a newer rlxd's, is not set
+    // aside, so it fails nothing closed (this rlxd can't know what it means, nor set it),
+    // but rlxd warns of it at start, naming the key alone.
+    let (home, accounts) = routing_home(Some("connected"), Some("connected"), None);
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    home.stop();
+    let path = settings_file(&home);
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let later = json!({"zebracorp": {"account": 1}});
+    file["settings"]["routing.later"] =
+        json!({"version": 90, "value": later, "updated_at": "2026-11-30T12:00:00.000Z"});
+    std::fs::write(&path, file.to_string()).unwrap();
+    let restart = logged_during(&home, || {
+        home.start_dev();
+    });
+    assert!(
+        restart.contains(
+            "routing keys this rlxd doesn't know, a newer rlxd's, are kept as they are and \
+             unused, so they route no run: routing.later"
+        ),
+        "{restart}"
+    );
+    assert!(!restart.contains("zebracorp"), "{restart}");
+    // The Slack run goes by the choice this rlxd knows.
+    let since = seq(&home);
+    let id = run_id();
+    assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+    ended(&home, &id, "done");
+    assert_eq!(
+        started(&home, since, &id)[0]["data"]["account"],
+        json!({"slot": 2, "by": "preference"})
+    );
+    on_slot_2(&starts_of(&home, &id)[0], &accounts);
+    // And the key stays in the file as it was, for the newer rlxd.
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(file["settings"]["routing.later"]["value"], later);
+}
