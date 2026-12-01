@@ -17,7 +17,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -1106,15 +1106,12 @@ fn home_with_the_apps_claude(first: &str) -> (TestHome, PathBuf) {
     assert_eq!(started.code(), Some(0), "{started:?}");
     let bin = home.root().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let fake = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
     let claude = bin.join(if cfg!(windows) {
         "claude.exe"
     } else {
         "claude"
     });
-    if std::fs::hard_link(fake, &claude).is_err() {
-        std::fs::copy(fake, &claude).unwrap();
-    }
+    common::place_fake_claude(&claude);
     (home, claude)
 }
 

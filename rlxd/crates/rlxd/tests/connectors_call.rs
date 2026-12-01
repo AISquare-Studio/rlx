@@ -1269,10 +1269,7 @@ fn a_call_starts_the_apps_claude_with_its_environment() {
     } else {
         "claude"
     });
-    let fake = std::path::Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(fake, &claude).is_err() {
-        std::fs::copy(fake, &claude).unwrap();
-    }
+    common::place_fake_claude(&claude);
     let config = home.root().join("cc-app");
     std::fs::create_dir_all(&config).unwrap();
     let mut dirs = vec![bin.clone()];
