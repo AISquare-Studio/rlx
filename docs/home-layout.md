@@ -68,6 +68,28 @@ The first of these that applies:
 When both variables are set, `RLX_HOME` wins. rlx hands the home to every agent it starts, by
 both names.
 
+## A named home shares the plain logins (a known limit in 0.10.2)
+
+A home that `RLX_HOME` or `AISQUARE_HOME` names, anywhere other than `~/.rlx` or `~/.aisquare`, is
+a **named home**. It has its own store, its own settings and its own added accounts
+(`accounts/claude/<slot>/`, `accounts/codex/<slot>/`). It does not have plain logins of its own:
+
+- The plain Claude Code account is `~/.claude`, and the plain Codex account is `~/.codex`,
+  whichever home rlx runs on. Only `CLAUDE_CONFIG_DIR` or `CODEX_HOME` points them elsewhere.
+- So in a named home, *Log in* on the plain account (the Accounts page) and *Sign in* (Welcome)
+  sign Claude Code or Codex in for the whole computer. The login is shared with your other rlx
+  homes, and with every plain `claude` or `codex` you start. Both buttons say so there.
+- To give a named home logins of its own, set `CLAUDE_CONFIG_DIR` and `CODEX_HOME` to folders of
+  its own before you start rlx. Or add accounts to it (`rlx accounts add`, or + Add Claude
+  account on the Accounts page) and use those.
+
+A named home never connects another home's folder. Since 0.10.2, the Doctor, Welcome and the
+Accounts page leave a Claude Code or Codex folder alone when it belongs to another home: the
+default home lists it as connected, or its rlx hooks run another install of rlx and this home
+never connected it. The Doctor says whose it is and offers to add an account instead. To connect
+it anyway, run `rlx agents connect <agent> --config-dir <folder> --take-over`. The folder's rlx
+hooks then run this install in every session started there, including the other home's.
+
 ## How a home is laid out
 
 The variable says **where** the home is. The folder says **how** it is laid out:
