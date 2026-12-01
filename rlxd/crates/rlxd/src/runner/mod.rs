@@ -87,6 +87,7 @@ mod gate;
 pub(crate) mod guard;
 pub(crate) mod jcs;
 mod mirror;
+mod observe;
 mod probe;
 mod process;
 mod remove;
@@ -221,6 +222,9 @@ pub struct Runner {
     slow_init: Option<(String, Duration)>,
     /// The SHA-256 of each Claude Code binary runs have executed, by file identity.
     binaries: Arc<binary::Hashes>,
+    /// The settings: `policy.claude_memory`, which spaces' runs keep Claude Code's memory
+    /// (#68).
+    settings: Arc<crate::settings::Settings>,
     /// Test builds only: a space whose runs' state events wait this long, once published,
     /// before their lines are appended to the log (`RLXD_TEST_SLOW_APPEND=<space>:<ms>`).
     slow_append: Option<(String, Duration)>,
@@ -543,6 +547,7 @@ impl Runner {
         connectors: Arc<Connectors>,
         secrets: Arc<Secrets>,
         pending: Arc<dyn PendingSink>,
+        settings: Arc<crate::settings::Settings>,
     ) -> Arc<Self> {
         let rlxd = std::env::current_exe().ok();
         // An erase holds a folder open per level it is down.
@@ -565,6 +570,7 @@ impl Runner {
             hold_spawn: test_slow_in("RLXD_TEST_HOLD_SPAWN"),
             slow_init: test_slow_in("RLXD_TEST_SLOW_INIT"),
             binaries: Arc::new(binary::Hashes::default()),
+            settings,
             slow_append: test_slow_in("RLXD_TEST_SLOW_APPEND"),
             slow_record: test_slow_in("RLXD_TEST_SLOW_RECORD"),
             slow_raise: test_slow_in("RLXD_TEST_SLOW_RAISE"),
@@ -1569,6 +1575,7 @@ impl Runner {
             gone,
             skipped,
             mirror,
+            memory,
         } = erased?;
         for run in &gone {
             runs.by_id.remove(&run.params.run_id);
@@ -1640,7 +1647,16 @@ impl Runner {
                         .map(|key| (*key).to_owned()),
                 );
             }
-            storage.push(erase_layouts::MEMORY.to_owned());
+            // Claude Code's memory: left out only when every start of every run had it
+            // off by the proven switch (#68), and no memory of the space is there.
+            let memory_off = unproven.is_none()
+                && memory.is_none()
+                && ours.iter().all(|run| {
+                    erase_layouts::memory_off_proven(run.inner().claude_binaries.as_deref())
+                });
+            if !memory_off {
+                storage.push(erase_layouts::MEMORY.to_owned());
+            }
         }
         info!(
             "space {name:?} erased: {} paths removed, {} run(s) left unverified; Claude Code's \
@@ -1721,6 +1737,13 @@ impl Runner {
         // settings name (task #58): read before anything goes.
         let mirror = mirror::why(
             &homes.keys().cloned().collect::<Vec<_>>(),
+            &mirror::Sources::machine(),
+        );
+        // And Claude Code's memory of the space, which rlxd leaves (#68).
+        let memory = mirror::memory_why(
+            &homes.keys().cloned().collect::<Vec<_>>(),
+            &folders,
+            space,
             &mirror::Sources::machine(),
         );
         if folders.iter().any(|folder| !plain_name(OsStr::new(folder))) {
@@ -1905,6 +1928,7 @@ impl Runner {
             gone,
             skipped,
             mirror,
+            memory,
         })
     }
 
@@ -2292,6 +2316,9 @@ impl Runner {
             Ok(program) => program,
             Err(refused) => return failed(refused.message),
         };
+        // Whether this attempt's Claude Code keeps its own memory (#68): read once, at the
+        // attempt's start, so a change applies to the next one.
+        let keep_memory = self.memory_kept(&params.space);
         let prepared = blocking(|| -> std::io::Result<(PathBuf, PathBuf)> {
             let space = spaces::ensure(&self.home, &params.space)?;
             let hook = self
@@ -2301,6 +2328,13 @@ impl Runner {
             let settings = match &self.test_hook {
                 Some((rlxd, via)) => argv::settings_via(params, attempt, rlxd, Some(via)),
                 None => argv::settings(params, attempt, hook),
+            };
+            // And in its settings' env too (the tester's B1 on #718): applied after the
+            // space's project settings and the legacy .claude.json env.
+            let settings = if keep_memory {
+                settings
+            } else {
+                argv::with_memory_off(settings)
             };
             let settings = run.dir.write_settings(attempt, &settings)?;
             Ok((space, settings))
@@ -2334,6 +2368,7 @@ impl Runner {
                     (&values, on.as_ref()),
                     &space,
                     &settings,
+                    keep_memory,
                     gate.as_ref(),
                     deadline,
                     &mut confirmed,
@@ -2452,6 +2487,14 @@ impl Runner {
     /// the first try when the attempt resumes one ([`Kept`]). None for a run whose
     /// session isn't kept. A run on a managed account (`on`, #15) keeps its sessions in
     /// that account's `CLAUDE_CONFIG_DIR`.
+    /// Whether a run in `space` keeps Claude Code's memory: only when `policy.claude_memory`
+    /// names the space (#68). A setting that can't be read keeps it off.
+    fn memory_kept(&self, space: &str) -> bool {
+        self.settings
+            .get(rlxd_proto::setting_keys::CLAUDE_MEMORY)
+            .is_ok_and(|setting| rlxd_proto::claude_memory_kept(setting.value.as_ref(), space))
+    }
+
     fn session_kept(
         &self,
         run: &Run,
@@ -2560,6 +2603,7 @@ impl Runner {
         (values, on): (&EnvValues, Option<&Account>),
         space: &std::path::Path,
         settings: &std::path::Path,
+        keep_memory: bool,
         gate: Option<&Gate>,
         deadline: Option<Instant>,
         confirmed: &mut bool,
@@ -2593,6 +2637,11 @@ impl Runner {
                 )));
             }
         }
+        // Claude Code's auto-memory off, unless the space keeps it (#68): set last, over
+        // anything the app's values hold.
+        if !keep_memory {
+            memory_off(&mut env);
+        }
         // Every process of the run inherits it: the start sweep's way to know them.
         env.push((process::RUN_ID_ENV.into(), params.run_id.as_str().into()));
         // The attempt's hook key: its hooks inherit it, and the gate wants it back (5.1).
@@ -2616,6 +2665,38 @@ impl Runner {
                 .ok()
                 .flatten()
         };
+        // Claude Code's memory of the space before it starts (#68, the hub's per-run
+        // observation): in this start's own config directory, read off the runtime.
+        // And the space's project folder, and the space's other runs rlxd saw end.
+        let home = run.inner().home.clone();
+        let place = memory_place(home.as_deref(), space);
+        let quiet: Vec<String> = self
+            .runs()
+            .by_id
+            .values()
+            .filter(|other| {
+                other.params.space == params.space
+                    && other.params.run_id != params.run_id
+                    && !other.state.borrow().is_live()
+            })
+            .map(|other| other.params.run_id.to_string())
+            .collect();
+        let since = std::time::SystemTime::now();
+        let seen_before = match place.clone() {
+            Some(place) => {
+                let own = params.run_id.to_string();
+                tokio::task::spawn_blocking(move || {
+                    (
+                        observe::memory(&place, &mirror::Sources::machine()),
+                        observe::list(&place, &own),
+                    )
+                })
+                .await
+                .ok()
+            }
+            None => None,
+        };
+        let (memory_before, listed_before) = seen_before.unzip();
         if let Some((held, delay)) = &self.hold_spawn
             && held == &params.space
         {
@@ -2640,6 +2721,8 @@ impl Runner {
             }
         };
         let tree = Arc::new(tree);
+        // This start's entry in the record, for what is seen once it ended.
+        let mut observed = None;
         {
             let mut inner = run.inner();
             inner.process = Some(store::Process {
@@ -2660,7 +2743,16 @@ impl Runner {
                 binaries.push(store::BinaryStart {
                     sha256,
                     version: None,
+                    memory: Some(if keep_memory {
+                        erase_layouts::MEMORY_ON.to_owned()
+                    } else {
+                        erase_layouts::MEMORY_OFF.to_owned()
+                    }),
+                    memory_before,
+                    memory_after: None,
+                    other_session: None,
                 });
+                observed = Some(binaries.len() - 1);
             }
             let record = run.record(&inner);
             if let Err(e) = blocking(|| run.dir.write_record(&record)) {
@@ -2670,112 +2762,171 @@ impl Runner {
                 tree.kill();
             }
         }
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            tree.kill();
-            return failed("Claude Code's stdio was not piped".to_owned());
-        };
-        let stderr = tokio::spawn(tail(stderr));
-        let streamed = self
-            .stream(
-                run,
-                attempt,
-                stdin,
-                BufReader::new(stdout),
-                &tree,
-                gate,
-                deadline,
-                confirmed,
-                match on {
-                    Some(account) => RanOn::Account(account.slot),
-                    None => RanOn::Home(values.claude_config_dir.as_deref()),
-                },
-            )
-            .await;
-        // Its init comes no more: a gate still waiting for it judges now (#70).
-        run.try_ended();
-        let end = match streamed {
-            Streamed::Result(outcome, mut stdin) => {
-                // Claude Code reads stdin for another turn: closing it ends it. Whatever
-                // is left of the tree goes with it (the guard), or is killed after the
-                // grace.
-                let _ = stdin.shutdown().await;
-                drop(stdin);
-                if tree.reap(&mut child, Some(EXIT_GRACE)).await.is_none() {
-                    tree.kill();
-                    tree.reap(&mut child, None).await;
-                }
-                outcome_of(run, outcome)
-            }
-            Streamed::Missed {
-                connectors,
-                stop,
-                init,
-            } => {
+        // Every way it ends comes out here, its process reaped (#68).
+        let tried = 'ran: {
+            let (Some(stdin), Some(stdout), Some(stderr)) =
+                (child.stdin.take(), child.stdout.take(), child.stderr.take())
+            else {
                 tree.kill();
                 tree.reap(&mut child, None).await;
-                let mut inner = run.inner();
-                inner.tree = None;
-                inner.process = None;
-                drop(inner);
-                return Tried::Missed {
+                break 'ran failed("Claude Code's stdio was not piped".to_owned());
+            };
+            let stderr = tokio::spawn(tail(stderr));
+            let streamed = self
+                .stream(
+                    run,
+                    attempt,
+                    stdin,
+                    BufReader::new(stdout),
+                    &tree,
+                    gate,
+                    deadline,
+                    confirmed,
+                    match on {
+                        Some(account) => RanOn::Account(account.slot),
+                        None => RanOn::Home(values.claude_config_dir.as_deref()),
+                    },
+                )
+                .await;
+            // Its init comes no more: a gate still waiting for it judges now (#70).
+            run.try_ended();
+            let end = match streamed {
+                Streamed::Result(outcome, mut stdin) => {
+                    // Claude Code reads stdin for another turn: closing it ends it. Whatever
+                    // is left of the tree goes with it (the guard), or is killed after the
+                    // grace.
+                    let _ = stdin.shutdown().await;
+                    drop(stdin);
+                    if tree.reap(&mut child, Some(EXIT_GRACE)).await.is_none() {
+                        tree.kill();
+                        tree.reap(&mut child, None).await;
+                    }
+                    outcome_of(run, outcome)
+                }
+                Streamed::Missed {
                     connectors,
                     stop,
                     init,
-                };
-            }
-            Streamed::Ended(reason) => {
-                tree.kill();
-                tree.reap(&mut child, None).await;
-                ended_early(run, reason)
-            }
-            Streamed::Broken(message) => {
-                tree.kill();
-                tree.reap(&mut child, None).await;
-                return failed(message);
-            }
-            Streamed::Eof => {
-                let mut status = tree.reap(&mut child, Some(EXIT_GRACE)).await;
-                if status.is_none() {
+                } => {
                     tree.kill();
-                    status = tree.reap(&mut child, None).await;
+                    tree.reap(&mut child, None).await;
+                    let mut inner = run.inner();
+                    inner.tree = None;
+                    inner.process = None;
+                    drop(inner);
+                    break 'ran Tried::Missed {
+                        connectors,
+                        stop,
+                        init,
+                    };
                 }
-                let ending = run.inner().ending;
-                if let Some(reason) = ending {
-                    return Tried::End(ended_early(run, reason));
+                Streamed::Ended(reason) => {
+                    tree.kill();
+                    tree.reap(&mut child, None).await;
+                    ended_early(run, reason)
                 }
-                let said = stderr.await.unwrap_or_default();
-                let how = how_it_ended(status, &tree);
-                let mut message = format!("Claude Code {how} before its result");
-                if !said.trim().is_empty() {
-                    message.push_str(": ");
-                    message.push_str(said.trim());
+                Streamed::Broken(message) => {
+                    tree.kill();
+                    tree.reap(&mut child, None).await;
+                    break 'ran failed(message);
                 }
-                return failed(message);
-            }
+                Streamed::Eof => {
+                    let mut status = tree.reap(&mut child, Some(EXIT_GRACE)).await;
+                    if status.is_none() {
+                        tree.kill();
+                        status = tree.reap(&mut child, None).await;
+                    }
+                    let ending = run.inner().ending;
+                    if let Some(reason) = ending {
+                        break 'ran Tried::End(ended_early(run, reason));
+                    }
+                    let said = stderr.await.unwrap_or_default();
+                    let how = how_it_ended(status, &tree);
+                    let mut message = format!("Claude Code {how} before its result");
+                    if !said.trim().is_empty() {
+                        message.push_str(": ");
+                        message.push_str(said.trim());
+                    }
+                    break 'ran failed(message);
+                }
+            };
+            let (ending, stopped) = {
+                let mut inner = run.inner();
+                (inner.ending, inner.stopped.take())
+            };
+            Tried::End(match ending {
+                // rlxd ended the run as its result came: rlxd's reason stands.
+                Some(reason) if !matches!(&end, End::Failed(f) if f.reason == reason) => {
+                    ended_early(run, reason)
+                }
+                // The app ended the run as it denied a call: the user is wanted (5.1).
+                None if stopped.is_some() => {
+                    let call_id = stopped.unwrap_or_default();
+                    let session = params.persists().then(|| params.run_id.to_string());
+                    let mut done = RunDoneData::new(session, "", rlxd_proto::Usage::default());
+                    done.loud = run.loud;
+                    let mut needs = RunNeedsYouData::denied(call_id);
+                    needs.loud = run.loud;
+                    End::NeedsYou(needs, done)
+                }
+                _ => end,
+            })
         };
-        let (ending, stopped) = {
-            let mut inner = run.inner();
-            (inner.ending, inner.stopped.take())
+        let before = Before {
+            place,
+            since,
+            listed: listed_before,
+            quiet,
         };
-        Tried::End(match ending {
-            // rlxd ended the run as its result came: rlxd's reason stands.
-            Some(reason) if !matches!(&end, End::Failed(f) if f.reason == reason) => {
-                ended_early(run, reason)
-            }
-            // The app ended the run as it denied a call: the user is wanted (5.1).
-            None if stopped.is_some() => {
-                let call_id = stopped.unwrap_or_default();
-                let session = params.persists().then(|| params.run_id.to_string());
-                let mut done = RunDoneData::new(session, "", rlxd_proto::Usage::default());
-                done.loud = run.loud;
-                let mut needs = RunNeedsYouData::denied(call_id);
-                needs.loud = run.loud;
-                End::NeedsYou(needs, done)
-            }
-            _ => end,
+        Self::observe_after(run, before, observed).await;
+        tried
+    }
+
+    /// Claude Code's memory of the space once a start ended, and whether another Claude
+    /// Code may have written in the space's project folder while it ran (#68, the hub's
+    /// per-run observation; [`observe`]): read off the runtime, kept in the start's entry
+    /// of the record (`at`), and written. Nothing when the start had no place to read.
+    async fn observe_after(run: &Arc<Run>, before: Before, at: Option<usize>) {
+        let (Some(place), Some(at)) = (before.place, at) else {
+            return;
+        };
+        let own = run.params.run_id.to_string();
+        let since = before
+            .since
+            .checked_sub(observe::SLACK)
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let read = tokio::task::spawn_blocking(move || {
+            let after = observe::list(&place, &own);
+            let other = match &before.listed {
+                Some(listed) => observe::other_session(listed, &after, since, &before.quiet),
+                None => Some("the space's project folder was not listed before".to_owned()),
+            };
+            (observe::memory(&place, &mirror::Sources::machine()), other)
         })
+        .await;
+        let Ok((after, other)) = read else {
+            return;
+        };
+        if let Some(why) = &other {
+            info!(
+                "run {}: another Claude Code may have written in its space's project folder: \
+                 {why}",
+                run.params.run_id
+            );
+        }
+        let mut inner = run.inner();
+        if let Some(start) = inner
+            .claude_binaries
+            .as_mut()
+            .and_then(|starts| starts.get_mut(at))
+        {
+            start.memory_after = Some(after);
+            start.other_session = Some(other.is_some());
+        }
+        let record = run.record(&inner);
+        if let Err(e) = blocking(|| run.dir.write_record(&record)) {
+            warning!("run {}: its record was not written: {e}", run.params.run_id);
+        }
     }
 
     /// Sends the prompt, then reads the stream until its `result`, its end, or the
@@ -3591,6 +3742,9 @@ struct Erased {
     /// Why a run's Claude Code may have come from a downloads mirror ([`mirror`]), read
     /// before anything was removed.
     mirror: Option<String>,
+    /// Why Claude Code's memory of the space may hold data ([`mirror::memory_why`]), read
+    /// before anything was removed.
+    memory: Option<String>,
 }
 
 /// Removes `name` in the held `folder`, whatever it is, following no link: a folder with
@@ -3643,6 +3797,43 @@ fn transcript_home(recorded: Option<&str>, space: &std::path::Path) -> Option<Pa
         Some(home) => Some(home),
         None => own_config_dir(),
     }
+}
+
+/// Claude Code's auto-memory off in a start's environment `env` (#68): the switch set last,
+/// over any value it held.
+fn memory_off(env: &mut Vec<(OsString, OsString)>) {
+    let (name, value) = erase_layouts::MEMORY_SWITCH;
+    env.retain(|(key, _)| key.as_os_str() != name);
+    env.push((name.into(), value.into()));
+}
+
+/// What a start saw before its spawn, for [`Runner::observe_after`] (#68): where its
+/// memory of the space is, when it was first read, the project folder's listing then, and
+/// the space's other runs rlxd had seen end.
+struct Before {
+    place: Option<observe::Place>,
+    since: std::time::SystemTime,
+    listed: Option<observe::Listing>,
+    quiet: Vec<String>,
+}
+
+/// Where a start's Claude Code keeps its memory of the space `space` (#68): the config
+/// directory its transcript goes to ([`transcript_home`], of the home the attempt
+/// `recorded`), and the space's project folder names there, resolved and as given, as
+/// `space.erase` takes them.
+fn memory_place(recorded: Option<&str>, space: &std::path::Path) -> Option<observe::Place> {
+    let resolved = spaces::resolved(space).unwrap_or_else(|_| space.to_path_buf());
+    let config = transcript_home(recorded, &resolved)?;
+    let mut folders = vec![project_folder(&resolved)];
+    let given = project_folder(space);
+    if !folders.contains(&given) {
+        folders.push(given);
+    }
+    Some(observe::Place {
+        config,
+        folders,
+        space: space.to_path_buf(),
+    })
 }
 
 /// Whether `name` is one plain name: no separator, and not `.` or `..`.

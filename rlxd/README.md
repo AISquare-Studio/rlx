@@ -267,7 +267,9 @@ token reads every one.
   a delete and a re-create.
 - **The keys:** `theme`, `layout`, `agent_sign_off`, `send_safety_mode`, the routing
   preferences `routing.connectors` and `routing.spaces` (task #62, under **Its account**
-  below), and any other dotted key, `<namespace>.<name>`, for later needs. `routing.` is
+  below), `policy.claude_memory` (`{spaces: {<space>: "on"}}`, the spaces whose runs keep
+  Claude Code's own memory, #68), and any other dotted key, `<namespace>.<name>`, for
+  later needs. `routing.` is
   rlxd's: any other key under it is `unknown_setting`. Their shapes are in
   `schemas/v1/README.md`.
 - **Protected keys:** `send_safety_mode` and every key under `policy.`. Only an app-role
@@ -833,9 +835,34 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   machine's managed settings (`managed-settings.json`, `managed-settings.d`, the MDM plist
   or policy registry keys) name `downloadsMirrorUrl` or a policy helper, or can't be read.
   **Claude Code's memory** (its auto-memory, `projects/<folder>/memory/` unless moved, and
-  its memory sync) is not erased, since a user's own project memory may share it, and is
-  named as `memory` whenever the space had a run. So `extra.complete` is `false` for any
-  space that had a run: `space.erase` never claims a full erase while anything may remain
+  its memory sync) is not erased, since a user's own project memory may share it. rlxd
+  turns it off for each run it starts (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, #68), in its
+  environment and in its `--settings` env, which Claude Code applies after the space's
+  project settings and the legacy `.claude.json` env, unless the protected key
+  `policy.claude_memory` (`{spaces: {<space>: "on"}}`, gate-only) names the run's space;
+  `connectors.call`, a connectors read and the one-turn probe always get it. Each start
+  records `memory` (`off: …` or `on`) in `run.json`'s `claude_binaries`, with the space's
+  memory as rlxd read it before the spawn and once the process ended (`memory_before`,
+  `memory_after`: `absent` or `listed` with a digest of every entry; else `over_cap` past
+  256 entries or 32 MiB hashed, `unreadable`, `settings` when a source may turn memory on
+  or move it, or `git` when the space is in a git work tree, none of which vouches for
+  anything) and whether another Claude Code wrote below the space's project folder
+  meanwhile (`other_session`). A settings source counts when the `env` of the legacy
+  global config (`.claude.json`, or `.config.json`, which Claude Code takes first when
+  it isn't empty) names a memory variable, or the space's `.claude/settings.json` or
+  `settings.local.json`, the server-managed settings or this machine's managed ones
+  (the Windows policy registry included, in any case) mention memory or a policy helper,
+  or the user settings name `autoMemoryDirectory`. In a git work tree,
+  Claude Code keys its memory on the repository's root, which rlxd does not compute yet,
+  so such a space never erases complete. `memory` is named whenever the space had a run,
+  unless every start of every run had it off on a build the evidence proves the switch
+  for (`NoBackend.memory_switch`, every pair read), read the same before and after,
+  vouching, with no other session, and at erase time no memory folder, git work tree or
+  settings source says otherwise; a `connectors.call` start, whose version rlxd never
+  reads, proves nothing. Account-level recall stays as the account sets it: an app run may
+  read account-level memory when the account's recall is on (a read, out of #68's scope).
+  Otherwise `extra.complete` is `false`: `space.erase` never claims a full erase while
+  anything may remain
   (the hub's ruling (b), #4875; the manager's on #5816). A client says what was removed,
   and that some data may remain in Claude Code's storage or memory, never a bare
   "Erased"; only `complete: true` is a full erase.

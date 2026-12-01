@@ -135,6 +135,40 @@
       "if": {
         "properties": {
           "key": {
+            "const": "policy.claude_memory"
+          }
+        },
+        "required": [
+          "key"
+        ]
+      },
+      "then": {
+        "properties": {
+          "value": {
+            "type": "object",
+            "properties": {
+              "spaces": {
+                "type": "object",
+                "additionalProperties": {
+                  "const": "on"
+                },
+                "propertyNames": {
+                  "minLength": 1
+                }
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "spaces"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "key": {
             "const": "routing.connectors"
           }
         },

@@ -1,5 +1,5 @@
 {
- "about": "rlxd/tests/probes/erase_evidence.py --summary: per (Claude Code version, platform), whether every published build was read and builds no storage-v5 backend (task #58). crates/rlxd/src/runner/erase_layouts.rs's NO_BACKEND holds the absent pairs.",
+ "about": "rlxd/tests/probes/erase_evidence.py --summary: per (Claude Code version, platform), whether every published build was read and builds no storage-v5 backend (task #58). crates/rlxd/src/runner/erase_layouts.rs's NO_BACKEND holds the absent pairs. Each pair's \"memory\" (--memory, #68) is whether CLAUDE_CODE_DISABLE_AUTO_MEMORY is proven, by the static standard, to turn Claude Code's auto-memory off in its npm binary; NO_BACKEND's memory_switch holds the proven ones. A pair read again loses it until --memory reads it.",
  "pairs": [
   {
    "app_bundle": {
@@ -52,6 +52,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-9x7xhvaz.js",
+     "E2": "chunk-fx3z0wwe.js",
+     "E3": null,
+     "M1": "chunk-axsjfnwn.js",
+     "M3": "chunk-jdx05wr3.js",
+     "M4": null,
+     "S1": "chunk-w64mkcdc.js",
+     "S2": "chunk-jdx05wr3.js",
+     "S3": "chunk-0x9x817t.js",
+     "S4": "chunk-0x9x817t.js",
+     "S5": "chunk-0x9x817t.js",
+     "S6": "chunk-0x9x817t.js",
+     "S7": "chunk-w64mkcdc.js",
+     "S8": "chunk-8tygf99x.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "677a2ea7bf576cedd20e191d973914ed8a41796f53a63b1923381ddc4d5b5e7d",
@@ -137,6 +158,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-ek1aqxm4.js",
+     "E2": "chunk-wysxs6hw.js",
+     "E3": null,
+     "M1": "chunk-1qc8254y.js",
+     "M3": "chunk-h38gp9ne.js",
+     "M4": null,
+     "S1": "chunk-ej1nqbbv.js",
+     "S2": "chunk-h38gp9ne.js",
+     "S3": "chunk-wh30cn6b.js",
+     "S4": "chunk-wh30cn6b.js",
+     "S5": "chunk-wh30cn6b.js",
+     "S6": "chunk-wh30cn6b.js",
+     "S7": "chunk-ej1nqbbv.js",
+     "S8": "chunk-4e0df63g.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "ee9c8577a528aa8efa478bf552b17efa40bb58aa4981d2913c13d383a4d409a4",
     "kind": "same_file"
@@ -220,6 +262,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-54mt0b3d.js",
+     "E2": "chunk-4055x813.js",
+     "E3": null,
+     "M1": "chunk-d9t0b6zk.js",
+     "M3": "chunk-72bvnq63.js",
+     "M4": null,
+     "S1": "chunk-4ezm3dmp.js",
+     "S2": "chunk-72bvnq63.js",
+     "S3": "chunk-24jdhyyr.js",
+     "S4": "chunk-24jdhyyr.js",
+     "S5": "chunk-24jdhyyr.js",
+     "S6": "chunk-24jdhyyr.js",
+     "S7": "chunk-4ezm3dmp.js",
+     "S8": "chunk-teg9gpxh.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "1f53587e92dee8e089fa349188a4cda64fa34ace6e7b0ca2ee278ddaa3cc2ebd",
@@ -305,6 +368,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-bwtg971y.js",
+     "E2": "chunk-m932v73s.js",
+     "E3": null,
+     "M1": "chunk-82jtv7a2.js",
+     "M3": "chunk-z7y8m86c.js",
+     "M4": null,
+     "S1": "chunk-384r2k5p.js",
+     "S2": "chunk-z7y8m86c.js",
+     "S3": "chunk-f7a4yjp6.js",
+     "S4": "chunk-f7a4yjp6.js",
+     "S5": "chunk-f7a4yjp6.js",
+     "S6": "chunk-f7a4yjp6.js",
+     "S7": "chunk-384r2k5p.js",
+     "S8": "chunk-hgp518wg.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "af6f1f5510ae98d56a155bf8f007aa9d5b44efccc9c10c8e10ef35039e95a940",
     "kind": "same_file"
@@ -388,6 +472,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-m403hyt2.js",
+     "E2": "chunk-1wt71qnm.js",
+     "E3": null,
+     "M1": "chunk-qfakytpa.js",
+     "M3": "chunk-fz79vc49.js",
+     "M4": null,
+     "S1": "chunk-gqmkdc51.js",
+     "S2": "chunk-fz79vc49.js",
+     "S3": "chunk-ne1755n5.js",
+     "S4": "chunk-ne1755n5.js",
+     "S5": "chunk-ne1755n5.js",
+     "S6": "chunk-ne1755n5.js",
+     "S7": "chunk-gqmkdc51.js",
+     "S8": "chunk-50d0eqsq.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "abc9feeeca8091d51b623291e044cf0528c2f6b74e0c1d6ef671d52c73f7cd3c",
@@ -473,6 +578,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-k86vapjb.js",
+     "E2": "chunk-9n2wf7e2.js",
+     "E3": null,
+     "M1": "chunk-d0gs4fkv.js",
+     "M3": "chunk-e1waj78w.js",
+     "M4": null,
+     "S1": "chunk-8ec1m7ph.js",
+     "S2": "chunk-e1waj78w.js",
+     "S3": "chunk-wfwkkvp6.js",
+     "S4": "chunk-wfwkkvp6.js",
+     "S5": "chunk-wfwkkvp6.js",
+     "S6": "chunk-wfwkkvp6.js",
+     "S7": "chunk-8ec1m7ph.js",
+     "S8": "chunk-p6z56jt1.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "f4e04d8726ee1343999679ad745eca2f6d263c2941f132b1fdca4283ee6d5f02",
     "kind": "same_file"
@@ -556,6 +682,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-cr45xy86.js",
+     "E2": "chunk-rbk5qwtg.js",
+     "E3": null,
+     "M1": "chunk-yqezv9gr.js",
+     "M3": "chunk-80j7ffdw.js",
+     "M4": null,
+     "S1": "chunk-t5vyx4jc.js",
+     "S2": "chunk-80j7ffdw.js",
+     "S3": "chunk-9r1hbf9p.js",
+     "S4": "chunk-9r1hbf9p.js",
+     "S5": "chunk-9r1hbf9p.js",
+     "S6": "chunk-9r1hbf9p.js",
+     "S7": "chunk-t5vyx4jc.js",
+     "S8": "chunk-yfsne8xx.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450",
@@ -641,6 +788,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-6paaz7md.js",
+     "E2": "chunk-x7xw0xbg.js",
+     "E3": null,
+     "M1": "chunk-vsd73xfh.js",
+     "M3": "chunk-4tp7p56x.js",
+     "M4": null,
+     "S1": "chunk-af8r843a.js",
+     "S2": "chunk-4tp7p56x.js",
+     "S3": "chunk-q6ts55sr.js",
+     "S4": "chunk-q6ts55sr.js",
+     "S5": "chunk-q6ts55sr.js",
+     "S6": "chunk-q6ts55sr.js",
+     "S7": "chunk-af8r843a.js",
+     "S8": "chunk-prxdtjxr.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "b513d15117cbf1bb05095dab41963fd394ff40de1fa99dcc6d7d1033bf292e9b",
     "kind": "same_file"
@@ -724,6 +892,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-jhw62zmp.js",
+     "E2": "chunk-fbz1k663.js",
+     "E3": null,
+     "M1": "chunk-x4fdscgs.js",
+     "M3": "chunk-5rkp51vy.js",
+     "M4": null,
+     "S1": "chunk-ny35jjxw.js",
+     "S2": "chunk-5rkp51vy.js",
+     "S3": "chunk-2x9ma4k7.js",
+     "S4": "chunk-2x9ma4k7.js",
+     "S5": "chunk-2x9ma4k7.js",
+     "S6": "chunk-2x9ma4k7.js",
+     "S7": "chunk-ny35jjxw.js",
+     "S8": "chunk-rrzqg8gf.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "5432918d904a9b6afef7bb79d20df24d76052eabc1f41bceb84091d21f8889a7",
@@ -809,6 +998,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-q8z2e1c0.js",
+     "E2": "chunk-n6va5q9m.js",
+     "E3": null,
+     "M1": "chunk-n44gr60n.js",
+     "M3": "chunk-kfk3zze2.js",
+     "M4": null,
+     "S1": "chunk-j1wyjy97.js",
+     "S2": "chunk-kfk3zze2.js",
+     "S3": "chunk-9866pjq8.js",
+     "S4": "chunk-9866pjq8.js",
+     "S5": "chunk-9866pjq8.js",
+     "S6": "chunk-9866pjq8.js",
+     "S7": "chunk-j1wyjy97.js",
+     "S8": "chunk-facckbsz.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "d68f8e14d65a1784391775cc1aadaf0f217ae5155813a9f91526e846018a25c4",
     "kind": "same_file"
@@ -892,6 +1102,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-vj9ts1sa.js",
+     "E2": "chunk-wbk1rpv1.js",
+     "E3": null,
+     "M1": "chunk-qm81hcrw.js",
+     "M3": "chunk-m79z83q2.js",
+     "M4": null,
+     "S1": "chunk-04et5agx.js",
+     "S2": "chunk-m79z83q2.js",
+     "S3": "chunk-dpv6xykh.js",
+     "S4": "chunk-dpv6xykh.js",
+     "S5": "chunk-dpv6xykh.js",
+     "S6": "chunk-dpv6xykh.js",
+     "S7": "chunk-04et5agx.js",
+     "S8": "chunk-3zz8jp6f.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "4f91ea2cc07280b01768fc581fdb9209420e040aed1765120ff8a01daa7c0a74",
@@ -977,6 +1208,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-qv90j1j8.js",
+     "E2": "chunk-d0hycykp.js",
+     "E3": null,
+     "M1": "chunk-035mfzb0.js",
+     "M3": "chunk-40mqytvz.js",
+     "M4": null,
+     "S1": "chunk-h09gh4v4.js",
+     "S2": "chunk-40mqytvz.js",
+     "S3": "chunk-wmn0vgx0.js",
+     "S4": "chunk-wmn0vgx0.js",
+     "S5": "chunk-wmn0vgx0.js",
+     "S6": "chunk-wmn0vgx0.js",
+     "S7": "chunk-h09gh4v4.js",
+     "S8": "chunk-1gjesbr4.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "b02d5345916f2c8ec78ef05084c8904c40445d8c46ab1a9518b6c29f92e1b54c",
     "kind": "same_file"
@@ -1060,6 +1312,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-vdcyef6s.js",
+     "E2": "chunk-97kv5dxm.js",
+     "E3": null,
+     "M1": "chunk-e44qnbvj.js",
+     "M3": "chunk-br0g57fn.js",
+     "M4": null,
+     "S1": "chunk-cq3w4egf.js",
+     "S2": "chunk-br0g57fn.js",
+     "S3": "chunk-wqb2b4v0.js",
+     "S4": "chunk-wqb2b4v0.js",
+     "S5": "chunk-wqb2b4v0.js",
+     "S6": "chunk-wqb2b4v0.js",
+     "S7": "chunk-cq3w4egf.js",
+     "S8": "chunk-f8gdwv1b.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "84590fefe6338be9087f5814b61f9a54c5f21524163a4c127cb5a808e31009f2",
@@ -1145,6 +1418,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-dqf1j5rk.js",
+     "E2": "chunk-sxxxfp1m.js",
+     "E3": null,
+     "M1": "chunk-zv9b3tte.js",
+     "M3": "chunk-ygy7g5dr.js",
+     "M4": null,
+     "S1": "chunk-exwx4nzz.js",
+     "S2": "chunk-ygy7g5dr.js",
+     "S3": "chunk-c3aa9y8c.js",
+     "S4": "chunk-c3aa9y8c.js",
+     "S5": "chunk-c3aa9y8c.js",
+     "S6": "chunk-c3aa9y8c.js",
+     "S7": "chunk-exwx4nzz.js",
+     "S8": "chunk-hntrke1k.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "af9760c59f947044e2a0d5072343de563f31efb68bd18ccee4f43c5240570de7",
     "kind": "same_file"
@@ -1228,6 +1522,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-taj2mjv8.js",
+     "E2": "chunk-q2jas6cb.js",
+     "E3": null,
+     "M1": "chunk-d73xe1mr.js",
+     "M3": "chunk-rfa29qme.js",
+     "M4": null,
+     "S1": "chunk-2e8vamz8.js",
+     "S2": "chunk-rfa29qme.js",
+     "S3": "chunk-4h798pp0.js",
+     "S4": "chunk-4h798pp0.js",
+     "S5": "chunk-4h798pp0.js",
+     "S6": "chunk-4h798pp0.js",
+     "S7": "chunk-2e8vamz8.js",
+     "S8": "chunk-vm2hmyb0.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "e214ad76dcc0e846b03be28ed1c2734aacd4e27acb527cb7f8a9e2bed644e837",
@@ -1313,6 +1628,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-zm2nrd71.js",
+     "E2": "chunk-g2n5eqp5.js",
+     "E3": null,
+     "M1": "chunk-8a9qznz1.js",
+     "M3": "chunk-xh3whha8.js",
+     "M4": null,
+     "S1": "chunk-4k6tm6yx.js",
+     "S2": "chunk-xh3whha8.js",
+     "S3": "chunk-tmqhc5ny.js",
+     "S4": "chunk-tmqhc5ny.js",
+     "S5": "chunk-tmqhc5ny.js",
+     "S6": "chunk-tmqhc5ny.js",
+     "S7": "chunk-4k6tm6yx.js",
+     "S8": "chunk-37q1dgtf.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "bd8e26290f93353590b831600a7ced02d625018fbaa2a82d8817368d3e2d2f82",
     "kind": "same_file"
@@ -1396,6 +1732,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-t9t34d4g.js",
+     "E2": "chunk-271f7twe.js",
+     "E3": null,
+     "M1": "chunk-asj6f58y.js",
+     "M3": "chunk-9s0gdfgm.js",
+     "M4": null,
+     "S1": "chunk-jvme5rqc.js",
+     "S2": "chunk-9s0gdfgm.js",
+     "S3": "chunk-m14bt1pz.js",
+     "S4": "chunk-m14bt1pz.js",
+     "S5": "chunk-m14bt1pz.js",
+     "S6": "chunk-m14bt1pz.js",
+     "S7": "chunk-jvme5rqc.js",
+     "S8": "chunk-nzaprxh0.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "76d48205c926c8a6978cfc2171b631bcd01e20bbadd085638bb2ec57bea91c5b",
@@ -1481,6 +1838,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-0a5zwbtg.js",
+     "E2": "chunk-htxbq8cw.js",
+     "E3": null,
+     "M1": "chunk-fskbffz6.js",
+     "M3": "chunk-zm9gavq0.js",
+     "M4": null,
+     "S1": "chunk-3h1yxqm0.js",
+     "S2": "chunk-zm9gavq0.js",
+     "S3": "chunk-3ykcq5s1.js",
+     "S4": "chunk-3ykcq5s1.js",
+     "S5": "chunk-3ykcq5s1.js",
+     "S6": "chunk-3ykcq5s1.js",
+     "S7": "chunk-3h1yxqm0.js",
+     "S8": "chunk-kbwyn39p.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "1fe75c05df7be824af1ed80ff9ccdf2be991f3a2212b97e05fc9a3bff2f39ef9",
     "kind": "same_file"
@@ -1564,6 +1942,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-tjre0aph.js",
+     "E2": "chunk-yhz0x035.js",
+     "E3": null,
+     "M1": "chunk-xethrx83.js",
+     "M3": "chunk-7f14h2w2.js",
+     "M4": null,
+     "S1": "chunk-wchmynj9.js",
+     "S2": "chunk-7f14h2w2.js",
+     "S3": "chunk-56bhcxay.js",
+     "S4": "chunk-56bhcxay.js",
+     "S5": "chunk-56bhcxay.js",
+     "S6": "chunk-56bhcxay.js",
+     "S7": "chunk-wchmynj9.js",
+     "S8": "chunk-vgjj1h3p.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "e85547190ef8cd983033ba61b17194045a6fea00035da349efeabed86badacc9",
@@ -1649,6 +2048,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-1nyexex4.js",
+     "E2": "chunk-85ynf2t2.js",
+     "E3": null,
+     "M1": "chunk-269v4xsa.js",
+     "M3": "chunk-9m2xn770.js",
+     "M4": null,
+     "S1": "chunk-hh9qt6hy.js",
+     "S2": "chunk-9m2xn770.js",
+     "S3": "chunk-yahpjg75.js",
+     "S4": "chunk-yahpjg75.js",
+     "S5": "chunk-yahpjg75.js",
+     "S6": "chunk-yahpjg75.js",
+     "S7": "chunk-hh9qt6hy.js",
+     "S8": "chunk-fkrtbace.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "bf40a5555c01e6afe6c028fbe0782f93580f4f0835fd5d13022e039ec76507e1",
     "kind": "same_file"
@@ -1732,6 +2152,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-tsby2qjm.js",
+     "E2": "chunk-jngxzq9c.js",
+     "E3": null,
+     "M1": "chunk-aq3ms068.js",
+     "M3": "chunk-2gn6xd4c.js",
+     "M4": null,
+     "S1": "chunk-32gs4rex.js",
+     "S2": "chunk-2gn6xd4c.js",
+     "S3": "chunk-hg1yqkjk.js",
+     "S4": "chunk-hg1yqkjk.js",
+     "S5": "chunk-hg1yqkjk.js",
+     "S6": "chunk-hg1yqkjk.js",
+     "S7": "chunk-32gs4rex.js",
+     "S8": "chunk-w6bhe9vn.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "8c1729568b19cdadedd0a978bf692f9f279ef554c8a333c4e132b94fd8725550",
@@ -1817,6 +2258,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-8qn9p5w8.js",
+     "E2": "chunk-zt1hfyem.js",
+     "E3": null,
+     "M1": "chunk-whxb9vzp.js",
+     "M3": "chunk-n02kcxyr.js",
+     "M4": null,
+     "S1": "chunk-6w10fj0p.js",
+     "S2": "chunk-n02kcxyr.js",
+     "S3": "chunk-y77cy2et.js",
+     "S4": "chunk-y77cy2et.js",
+     "S5": "chunk-y77cy2et.js",
+     "S6": "chunk-y77cy2et.js",
+     "S7": "chunk-6w10fj0p.js",
+     "S8": "chunk-0qvs21d8.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "681ae87ba919ea16761d522ca25afa4639914bda6d5cf89a6ac4898406856db1",
     "kind": "same_file"
@@ -1900,6 +2362,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-5e3gtsn9.js",
+     "E2": "chunk-xzvhvaa2.js",
+     "E3": null,
+     "M1": "chunk-865at33z.js",
+     "M3": "chunk-ar6xc1fx.js",
+     "M4": null,
+     "S1": "chunk-p1ewvgeh.js",
+     "S2": "chunk-ar6xc1fx.js",
+     "S3": "chunk-bzyb60p0.js",
+     "S4": "chunk-bzyb60p0.js",
+     "S5": "chunk-bzyb60p0.js",
+     "S6": "chunk-bzyb60p0.js",
+     "S7": "chunk-p1ewvgeh.js",
+     "S8": "chunk-7kf5v011.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "f7c5093b9dd6560d08af28bc27b123fb55091deae3180ac39df199522da86815",
@@ -1985,6 +2468,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-3gq73yve.js",
+     "E2": "chunk-edyxdmyy.js",
+     "E3": null,
+     "M1": "chunk-8ds55zfr.js",
+     "M3": "chunk-dh76xj3x.js",
+     "M4": null,
+     "S1": "chunk-8eb4g7r6.js",
+     "S2": "chunk-dh76xj3x.js",
+     "S3": "chunk-zdrfrx1f.js",
+     "S4": "chunk-zdrfrx1f.js",
+     "S5": "chunk-zdrfrx1f.js",
+     "S6": "chunk-zdrfrx1f.js",
+     "S7": "chunk-8eb4g7r6.js",
+     "S8": "chunk-d5dv1fqg.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "bbed99bb8a39bb3f94389c5c99d3d02cb75f3f983b5d1bc40b1b0d1efca84713",
     "kind": "same_file"
@@ -2068,6 +2572,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-8bkgbash.js",
+     "E2": "chunk-jverftyh.js",
+     "E3": null,
+     "M1": "chunk-88gve612.js",
+     "M3": "chunk-eren59ef.js",
+     "M4": null,
+     "S1": "chunk-wqe1nae9.js",
+     "S2": "chunk-eren59ef.js",
+     "S3": "chunk-dkgv0tv2.js",
+     "S4": "chunk-dkgv0tv2.js",
+     "S5": "chunk-dkgv0tv2.js",
+     "S6": "chunk-dkgv0tv2.js",
+     "S7": "chunk-wqe1nae9.js",
+     "S8": "chunk-ks08r6t8.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "4874591dc39bff1188921b82cbeb8a44e3a33b0f92c888b3d43639b9344101f7",
@@ -2153,6 +2678,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-gpte307c.js",
+     "E2": "chunk-g26zkp8x.js",
+     "E3": null,
+     "M1": "chunk-njnp8dmm.js",
+     "M3": "chunk-sb9fmj4p.js",
+     "M4": null,
+     "S1": "chunk-xqt6wkyw.js",
+     "S2": "chunk-sb9fmj4p.js",
+     "S3": "chunk-0jgsmacg.js",
+     "S4": "chunk-0jgsmacg.js",
+     "S5": "chunk-0jgsmacg.js",
+     "S6": "chunk-0jgsmacg.js",
+     "S7": "chunk-xqt6wkyw.js",
+     "S8": "chunk-egrsabr5.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "b5248771cfdcdb2907f7382b748590c976439daffb4bb1f32f2888fc12a06eba",
     "kind": "same_file"
@@ -2236,6 +2782,27 @@
      }
     ],
     "kind": "read"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-scg7n2rz.js",
+     "E2": "chunk-0m2ek6rp.js",
+     "E3": null,
+     "M1": "chunk-0sar3p2s.js",
+     "M3": "chunk-770p4m4d.js",
+     "M4": null,
+     "S1": "chunk-9aesj5mt.js",
+     "S2": "chunk-770p4m4d.js",
+     "S3": "chunk-yc52gktf.js",
+     "S4": "chunk-yc52gktf.js",
+     "S5": "chunk-yc52gktf.js",
+     "S6": "chunk-yc52gktf.js",
+     "S7": "chunk-9aesj5mt.js",
+     "S8": "chunk-vc4hmg5m.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f",
@@ -2321,6 +2888,27 @@
     ],
     "kind": "read"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-eyz2cjr9.js",
+     "E2": "chunk-21qgbzmw.js",
+     "E3": null,
+     "M1": "chunk-rmnksx6n.js",
+     "M3": "chunk-jnexe4r5.js",
+     "M4": null,
+     "S1": "chunk-j5wtz2rd.js",
+     "S2": "chunk-jnexe4r5.js",
+     "S3": "chunk-k7k82j23.js",
+     "S4": "chunk-k7k82j23.js",
+     "S5": "chunk-k7k82j23.js",
+     "S6": "chunk-k7k82j23.js",
+     "S7": "chunk-j5wtz2rd.js",
+     "S8": "chunk-6j4f6jr1.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "3ceb285194091d45b150561ac5d58ab5a58cddcdc6d086f883039a652c037cfa",
     "kind": "same_file"
@@ -2356,6 +2944,27 @@
   {
    "app_bundle": {
     "kind": "not_published"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-nwbcrmjr.js",
+     "E2": "chunk-6zzz3cvg.js",
+     "E3": null,
+     "M1": "chunk-x3jrq6sz.js",
+     "M3": "chunk-x9206mdv.js",
+     "M4": null,
+     "S1": "chunk-n9ck2kq9.js",
+     "S2": "chunk-x9206mdv.js",
+     "S3": "chunk-dj2ncm8s.js",
+     "S4": "chunk-dj2ncm8s.js",
+     "S5": "chunk-dj2ncm8s.js",
+     "S6": "chunk-dj2ncm8s.js",
+     "S7": "chunk-n9ck2kq9.js",
+     "S8": "chunk-ytza2ek6.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0",
@@ -2393,6 +3002,27 @@
    "app_bundle": {
     "kind": "not_published"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-76amxf34.js",
+     "E2": "chunk-m2h021p9.js",
+     "E3": null,
+     "M1": "chunk-avx7q60m.js",
+     "M3": "chunk-x6z6dqrn.js",
+     "M4": null,
+     "S1": "chunk-sjk8h89t.js",
+     "S2": "chunk-x6z6dqrn.js",
+     "S3": "chunk-5gcb4q7d.js",
+     "S4": "chunk-5gcb4q7d.js",
+     "S5": "chunk-5gcb4q7d.js",
+     "S6": "chunk-5gcb4q7d.js",
+     "S7": "chunk-sjk8h89t.js",
+     "S8": "chunk-yzgr6hz8.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "122dd3751257a9e769d8c08b19d16e45f3e86c43a09e18d7182fc01c81143246",
     "kind": "same_file"
@@ -2428,6 +3058,27 @@
   {
    "app_bundle": {
     "kind": "not_published"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-ha1ca2x9.js",
+     "E2": "chunk-h1d9cca0.js",
+     "E3": null,
+     "M1": "chunk-6bm6jz2w.js",
+     "M3": "chunk-54ejehjd.js",
+     "M4": null,
+     "S1": "chunk-757mw3zq.js",
+     "S2": "chunk-54ejehjd.js",
+     "S3": "chunk-bqhgd24a.js",
+     "S4": "chunk-bqhgd24a.js",
+     "S5": "chunk-bqhgd24a.js",
+     "S6": "chunk-bqhgd24a.js",
+     "S7": "chunk-757mw3zq.js",
+     "S8": "chunk-s64ymqms.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026",
@@ -2465,6 +3116,27 @@
    "app_bundle": {
     "kind": "not_published"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-4y1n735d.js",
+     "E2": "chunk-h1d9cca0.js",
+     "E3": null,
+     "M1": "chunk-0ezptw5n.js",
+     "M3": "chunk-36yq6qmt.js",
+     "M4": null,
+     "S1": "chunk-fag1yraz.js",
+     "S2": "chunk-36yq6qmt.js",
+     "S3": "chunk-9z4c76c8.js",
+     "S4": "chunk-9z4c76c8.js",
+     "S5": "chunk-9z4c76c8.js",
+     "S6": "chunk-9z4c76c8.js",
+     "S7": "chunk-fag1yraz.js",
+     "S8": "chunk-e174x1b5.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "81f466623d672aed9504ad29b8bb2f240b24f3cc05c255054649250720a1900f",
     "kind": "same_file"
@@ -2501,6 +3173,27 @@
    "app_bundle": {
     "kind": "not_published"
    },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-a76jtzy6.js",
+     "E2": "chunk-vzcrr6yr.js",
+     "E3": null,
+     "M1": "chunk-224z5tvz.js",
+     "M3": "chunk-kfzyr131.js",
+     "M4": null,
+     "S1": "chunk-ykavhmqm.js",
+     "S2": "chunk-kfzyr131.js",
+     "S3": "chunk-62tqsqzd.js",
+     "S4": "chunk-62tqsqzd.js",
+     "S5": "chunk-62tqsqzd.js",
+     "S6": "chunk-62tqsqzd.js",
+     "S7": "chunk-ykavhmqm.js",
+     "S8": "chunk-9gyxd5bf.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
+   },
    "native": {
     "checksum": "3e5f5a60279364592f2be7b35a7812f8474e5c8ac809203ceb0a4b12bcd02f32",
     "kind": "same_file"
@@ -2536,6 +3229,27 @@
   {
    "app_bundle": {
     "kind": "not_published"
+   },
+   "memory": {
+    "chunks": {
+     "E1": "chunk-zca7sxbn.js",
+     "E2": "chunk-jd269k0z.js",
+     "E3": null,
+     "M1": "chunk-fsawyn72.js",
+     "M3": "chunk-20bnvbyc.js",
+     "M4": null,
+     "S1": "chunk-x9z8xenx.js",
+     "S2": "chunk-20bnvbyc.js",
+     "S3": "chunk-r0jfrrxn.js",
+     "S4": "chunk-r0jfrrxn.js",
+     "S5": "chunk-r0jfrrxn.js",
+     "S6": "chunk-r0jfrrxn.js",
+     "S7": "chunk-x9z8xenx.js",
+     "S8": "chunk-96jp3xm0.js"
+    },
+    "switch": "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "verdict": "proven",
+    "why": []
    },
    "native": {
     "checksum": "e6652f9170a07df45f1db3e0520f1df0f7b385181ff74f70f49398a67b5fd320",

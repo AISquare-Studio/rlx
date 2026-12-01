@@ -653,9 +653,21 @@ fn the_binary_each_start_ran_is_recorded_and_only_a_build_the_evidence_read_prov
     let home = erase_home(EVIDENCED);
     let (r, _) = finished_run(&home);
     let record = record_of(&home, &r);
+    let starts = record["claude_binaries"].as_array().unwrap();
+    assert_eq!(starts.len(), 1, "{record:#}");
     assert_eq!(
-        record["claude_binaries"],
-        json!([{"sha256": common::runs::fake_claude_sha256(), "version": "2.1.332"}]),
+        starts[0]["sha256"],
+        common::runs::fake_claude_sha256(),
+        "{record:#}"
+    );
+    assert_eq!(starts[0]["version"], "2.1.332", "{record:#}");
+    assert_eq!(
+        starts[0]["memory"],
+        "off: CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"
+    );
+    // And its memory as rlxd read it before and after (#68).
+    assert_eq!(
+        starts[0]["memory_before"], starts[0]["memory_after"],
         "{record:#}"
     );
     let erased = call(&home, "space.erase", &json!({"name": "default"}));

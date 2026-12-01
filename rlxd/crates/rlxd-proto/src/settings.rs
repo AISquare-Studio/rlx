@@ -51,8 +51,15 @@ pub mod keys {
     /// may send no field rlxd doesn't know; a reader ignores one, which a later rlxd may
     /// add. It is protected, and every change is logged.
     pub const SEND_SAFETY_MODE: &str = "send_safety_mode";
+    /// Which spaces let Claude Code keep its own memory (#68, the hub's ruling of
+    /// 2026-11-30): `{spaces: {<space>: "on"}}`. rlxd turns Claude Code's auto-memory off
+    /// for every run it starts in a space this does not name, so a space's runs leave no
+    /// memory of Claude Code's and `space.erase` can say it is complete. Protected, as
+    /// every key under `policy.` is: it changes what a later run, and so a send, can learn
+    /// from an earlier one. A writer may send no field rlxd doesn't know.
+    pub const CLAUDE_MEMORY: &str = "policy.claude_memory";
 
-    /// Every key above.
+    /// Every key above but the policies, whose namespace is any key's.
     pub const KNOWN: &[&str] = &[THEME, LAYOUT, AGENT_SIGN_OFF, SEND_SAFETY_MODE];
 
     /// The protected namespace: every key under it, such as `policy.app_absent`, only an
@@ -482,9 +489,41 @@ fn check_shape(field: &str, key: &str, value: &Value, strict: bool) -> Result<()
                     ),
                 )
             }),
+        keys::CLAUDE_MEMORY => check_claude_memory(value, strict).or_else(|()| {
+            wrong(
+                "{spaces}: an object from space names to \"on\", the spaces whose runs keep \
+                 Claude Code's memory",
+            )
+        }),
         _ if value.is_null() => wrong("any JSON value but null"),
         _ => Ok(()),
     }
+}
+
+/// Whether `value` is `policy.claude_memory`'s `{spaces: {<space>: "on"}}`; with
+/// `strict`, with no field rlxd doesn't know.
+fn check_claude_memory(value: &Value, strict: bool) -> Result<(), ()> {
+    let object = value.as_object().ok_or(())?;
+    if strict && object.keys().any(|key| key != "spaces") {
+        return Err(());
+    }
+    let spaces = object.get("spaces").and_then(Value::as_object).ok_or(())?;
+    if spaces
+        .iter()
+        .all(|(space, on)| !space.is_empty() && on == "on")
+    {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
+/// Whether `policy.claude_memory`'s `value` lets the space `space`'s runs keep Claude
+/// Code's memory. Anything else, or a value of another shape, is no.
+pub fn claude_memory_kept(value: Option<&Value>, space: &str) -> bool {
+    value.is_some_and(|value| {
+        check_claude_memory(value, false).is_ok() && value["spaces"][space] == "on"
+    })
 }
 
 /// Whether `value` is a send-safety policy; with `strict`, one with no field rlxd doesn't
@@ -820,6 +859,7 @@ fn value_shapes(strict: bool) -> Vec<Value> {
             json!({"type": "string", "maxLength": 512}),
         ),
         (keys::SEND_SAFETY_MODE, send_safety),
+        (keys::CLAUDE_MEMORY, claude_memory_schema(strict)),
     ];
     let routing = routing::keys::ALL
         .iter()
@@ -834,6 +874,25 @@ fn value_shapes(strict: bool) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// `policy.claude_memory`'s shape; with `strict`, a writer's.
+fn claude_memory_schema(strict: bool) -> Value {
+    let mut schema = json!({
+        "type": "object",
+        "properties": {
+            "spaces": {
+                "type": "object",
+                "propertyNames": {"minLength": 1},
+                "additionalProperties": {"const": "on"},
+            },
+        },
+        "required": ["spaces"],
+    });
+    if strict {
+        schema["additionalProperties"] = json!(false);
+    }
+    schema
 }
 
 /// The schema half of `settings.set`'s rules: a known key's value has its shape, a

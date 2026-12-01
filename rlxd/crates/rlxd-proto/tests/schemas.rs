@@ -3517,3 +3517,35 @@ fn the_gate_topics_events_and_audit_agree_with_their_types() {
     }
     both_refuse::<GateAuditParams>("gate-audit.json", json!({"limit": null}));
 }
+
+#[test]
+fn policy_claude_memory_names_the_spaces_that_keep_claude_codes_memory() {
+    let key = "policy.claude_memory";
+    for value in [
+        json!({"spaces": {}}),
+        json!({"spaces": {"default": "on", "acme-research": "on"}}),
+    ] {
+        agrees::<SettingsSetParams>("settings-set.json", &json!({"key": key, "value": value}));
+    }
+    for wrong in [
+        json!({"spaces": {"default": "yes"}}),
+        json!({"spaces": {"default": true}}),
+        json!({"spaces": {"": "on"}}),
+        json!({"spaces": ["default"]}),
+        json!({}),
+        json!({"spaces": {"default": "on"}, "later": 1}),
+        json!("on"),
+    ] {
+        both_refuse::<SettingsSetParams>("settings-set.json", json!({"key": key, "value": wrong}));
+    }
+    // A reader takes a field it doesn't know, which a later rlxd may add; the space alone
+    // that it names with "on" keeps its memory.
+    let later = json!({"spaces": {"kept": "on"}, "later": 1});
+    assert!(rlxd_proto::claude_memory_kept(Some(&later), "kept"));
+    assert!(!rlxd_proto::claude_memory_kept(Some(&later), "other"));
+    assert!(!rlxd_proto::claude_memory_kept(None, "kept"));
+    assert!(!rlxd_proto::claude_memory_kept(
+        Some(&json!({"spaces": {"kept": "yes"}})),
+        "kept"
+    ));
+}
