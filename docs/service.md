@@ -113,8 +113,11 @@ Claude Code logins answers only inside your login session, and the usage reads n
 
 The login item runs this install's `rlx` (the one uv put in `~/.local/bin`) as
 `rlx service run --at-login`, with the PATH of the shell that installed it, and the variable that
-names the home when one does; nothing else. From a checkout or a development virtual
-environment, `rlx service install` refuses: a login item should not run that code.
+names the home when one does. A named home's item also keeps where that shell's rlx runs: its
+tmux server (`TMUX_TMPDIR`) and its accounts (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`,
+`CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CODEX_HOME`), each only when set. Nothing else. From a
+checkout or a development virtual environment, `rlx service install` refuses: a login item
+should not run that code.
 
 `rlx service start`, and `rlx upgrade`'s restart, start the service through launchd or systemd
 when its login item is set up, so the service that runs is the one they keep alive (on macOS, a
@@ -199,7 +202,8 @@ in rlx's blue. Its menu:
 
 - **Open rlx** opens rlx in a terminal. On macOS that's the app your Mac opens `.command`
   files with (Terminal, unless you changed it), or the app you pick in settings. On Linux it's
-  `xdg-terminal-exec`, then `$TERMINAL`, then the first common terminal it finds.
+  `xdg-terminal-exec`, then `$TERMINAL`, then the first common terminal it finds. It opens on
+  the service's own home, tmux server and accounts.
 - **Restart rlx** restarts the service.
 - **Quit rlx…** stops the service, after asking. Your agents keep running in tmux. The question
   names them, and says what they lose while the service is stopped: hand-overs at their limits,
