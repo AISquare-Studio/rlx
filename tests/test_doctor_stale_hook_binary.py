@@ -35,7 +35,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import agents
+from aisquare.core import agents, paths
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.version import __version__
 from aisquare.models import CheckStatus
@@ -131,6 +131,14 @@ def _this_install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
 def _connect(config_dir: Path) -> None:
     """Record ``config_dir`` as connected in this (temp) AISQUARE_HOME."""
     agents.set_connected("claude-code", True, config_dir)
+
+
+def _in_the_default_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Run as the default home, ``~/.rlx`` under the test's own HOME. The suite's home is a
+    named one, where hooks running another install in a directory it never connected are
+    another home's, and no Connect is offered (RB2, ``tests/test_named_home_connect.py``);
+    the default home grades and connects what it finds, as #84 made it."""
+    monkeypatch.setenv(paths.HOME_ENV_VAR, str(Path.home() / paths.HOME_NAME))
 
 
 # --- the binary the hooks name -----------------------------------------------------------
@@ -421,6 +429,7 @@ def test_a_sibling_dir_on_disk_is_discovered_and_labelled(
 def test_a_stale_sibling_on_disk_gets_its_own_fix_line(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_agent_home: Path
 ) -> None:
+    _in_the_default_home(monkeypatch)
     _this_install(monkeypatch, tmp_path)
     _real_probe(monkeypatch)
     old = _fake_aisquare(tmp_path / "old" / "aisquare", prints=f"rlx {OLD}")
@@ -450,6 +459,7 @@ def test_the_readme_account_naming_is_discovered_too(
 def test_claude_config_dir_is_discovered_even_when_never_connected(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, isolated_agent_home: Path
 ) -> None:
+    _in_the_default_home(monkeypatch)
     _this_install(monkeypatch, tmp_path)
     _real_probe(monkeypatch)
     old = _fake_aisquare(tmp_path / "old" / "aisquare", prints=f"rlx {OLD}")

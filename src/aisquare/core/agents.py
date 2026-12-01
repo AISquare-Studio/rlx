@@ -2637,6 +2637,71 @@ def found_on_disk(config_dir: Path) -> bool:
     return any(_dir_key(p) == key for p in named) and _holds_aisquare(config_dir)
 
 
+@dataclass(frozen=True)
+class OtherHome:
+    """A config dir that is another rlx home's, as a named home sees it (:func:`other_home`).
+    Hooks name a program, never a home: a session started there runs the program they name
+    against the home its own environment names, the default one for a plain ``claude``. So
+    a Connect from here would run this install in that home's sessions (#87's RB2)."""
+
+    config_dir: Path
+    home: Path | None = None
+    """The default home, where its ``agents.json`` lists the directory as connected."""
+    program: Path | None = None
+    """The program its hooks run, where that is another install that still starts."""
+
+    @property
+    def whose(self) -> str:
+        """Whose it is, as every surface names it: the default home, where it lists the
+        directory, else the other install its hooks run."""
+        if self.home is not None:
+            return f"another rlx home (the one at {self.home})"
+        return f"another rlx install ({self.program})"
+
+
+def other_home(name: str, config_dir: Path | None = None) -> OtherHome | None:
+    """Whose ``name``'s config dir is (``None``: the one sessions from this shell read), when
+    this home is a named one and the directory, which holds rlx's hooks and is not under this
+    home, is another's (RB2): the default home lists it as connected (its ``agents.json``),
+    or this home never connected it and its hooks run another install of rlx that still
+    starts. ``None`` otherwise, and always in the default home, which grades and connects
+    what it finds as it always has (#84). A directory this home connected, or one whose hooks
+    run this install or a program that is gone, stays this home's to repair, as upgrade's
+    refresh reads it (``services.lifecycle.refresh_sites``).
+
+    Every surface that offers or runs Connect asks this (``services.agents.access`` and
+    ``connect``, ``services.onboarding.fix_commands``, Welcome, the Accounts page's sign-in):
+    a named home's Doctor offered a one-click Connect on the live ``~/.claude`` (#87's RB2).
+    Reads only."""
+    if not paths.this_home_is_named():
+        return None
+    spec = _spec(name, config_dir)
+    if spec is None or not spec.connectable:
+        return None
+    directory = _hook_dir(spec)
+    key = _dir_key(directory)
+    own = _dir_key(paths.aisquare_home())
+    if key == own or own in key.parents:
+        return None  # an account home, which only this home makes
+    binaries = [b for c in hook_commands(name, config_dir) if (b := hook_binary(c)) is not None]
+    if not binaries:
+        return None  # connected nowhere: Connect is this home's to offer
+    default = paths.default_home()
+    if key in {_dir_key(p) for p in connected_dirs(name, _registry_at(default))}:
+        return OtherHome(directory, home=default)
+    if key in {_dir_key(p) for p in connected_dirs(name)}:
+        return None
+    program = next(
+        (b.program for b in binaries if _starts(b.program) and not _same_install(b)), None
+    )
+    return None if program is None else OtherHome(directory, program=program)
+
+
+def _registry_at(home: Path) -> dict[str, Any]:
+    """The agent registry of the home at ``home``, or ``{}`` (:func:`_registry`)."""
+    return read_json(paths.agents_registry_path(home))
+
+
 def _dir_key(path: Path) -> Path:
     """One identity for the several spellings of a directory (``~``, symlinks).
 

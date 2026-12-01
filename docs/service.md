@@ -113,11 +113,20 @@ Claude Code logins answers only inside your login session, and the usage reads n
 
 The login item runs this install's `rlx` (the one uv put in `~/.local/bin`) as
 `rlx service run --at-login`, with the PATH of the shell that installed it, and the variable that
-names the home when one does. A named home's item also keeps where that shell's rlx runs: its
+names the home when one does. A named home's item also keeps where that home's rlx runs: its
 tmux server (`TMUX_TMPDIR`) and its accounts (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`,
 `CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CODEX_HOME`), each only when set. Nothing else. From a
 checkout or a development virtual environment, `rlx service install` refuses: a login item
 should not run that code.
+
+Those places are the home's, not the last shell's. `rlx service install` (and App settings' *Start
+rlx at login*) records the ones the shell it runs in sets. A later refresh (`rlx service start`,
+`rlx upgrade`, `rlx init`) keeps what the item holds when its shell sets none of it, and takes the
+shell's when it sets some, a set at a time: the tmux folder on its own, and each account as a whole
+(Claude Code's config folder with its `CLAUDE_CODE_TMPDIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR`;
+Codex's home), so a new account never keeps the old one's Keychain folder. To change them, run
+`rlx service start` from a shell that sets the new ones; to clear one, run `rlx service install`
+from a shell that does not set it, which says what the item no longer sets.
 
 `rlx service start`, and `rlx upgrade`'s restart, start the service through launchd or systemd
 when its login item is set up, so the service that runs is the one they keep alive (on macOS, a
@@ -157,7 +166,12 @@ While `config.toml` cannot be read, `rlx init`, the installers, `rlx service ins
 `uninstall` and the switch leave the login item as it is (they add none, refresh none and take
 none away) and say why; `rlx uninstall` and a move back to a release before the service still
 take it away, as that release could not. `rlx uninstall` takes every
-home's login item away too, and so does `rlx upgrade` to a release before the service (0.10.1
+home's login item away too (run for a home `RLX_HOME` or `AISQUARE_HOME` names, only that home's,
+with the hooks in the directories that home connected or holds, and the program stays, as other
+homes may run it; `rlx uninstall --all` takes every home's, and says each item it takes and
+where it looks for hooks: another home's account slots, and directories only that home
+connected, are not looked at), and so does
+`rlx upgrade` to a release before the service (0.10.1
 and earlier), which has no command for them to run and none to take them away: a choice of on
 whose item was in place and on is forgotten with it, so a later release sets it up again; a choice
 of off, or of on whose item you removed or turned off in the OS, is kept. If that upgrade's
@@ -201,8 +215,10 @@ While the service runs, rlx's backslash `\` sits in the macOS menu bar, or in th
 in rlx's blue. Its menu:
 
 - **Open rlx** opens rlx in your terminal app, or the one you pick in settings. It opens on the
-  service's own home, tmux server and accounts. Unless you pick one, rlx finds yours as you
-  click, with no network and no questions:
+  service's own home, and on the tmux server and accounts the service was given (a named home's
+  login item keeps them); where it was given none, as the default home's service at login, your
+  shell's own decide them. Unless you pick a terminal, rlx finds yours as you click, with no
+  network and no questions:
   - macOS: the terminal you last opened rlx in. Otherwise the first one installed of Ghostty,
     iTerm2, WezTerm, kitty, Alacritty and Warp, then Terminal.
   - Linux: `$TERMINAL`, then `xdg-terminal-exec`, then Debian's `x-terminal-emulator`, then

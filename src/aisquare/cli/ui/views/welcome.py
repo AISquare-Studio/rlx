@@ -87,10 +87,12 @@ from aisquare.cli.ui.sidebar import AccountsSelected, AgentSelected, short_path
 from aisquare.cli.ui.theme import MARK_STYLE, MarkStatic
 from aisquare.cli.ui.ticks import while_running
 from aisquare.cli.ui.views.onboard import render_verdict
+from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.agent_adapters import adapters, get_adapter, stage_mark_of
 from aisquare.core.agent_adapters.types import staged_label
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import diagnostics, first_run, onboarding
 from aisquare.services import fleet as fleet_service
 from aisquare.services.first_run import (
@@ -325,10 +327,14 @@ def _install_text(text: Text, claude: ClaudeState, platform: str) -> None:
     text.append("\nThis page notices it within a few seconds.", style="dim")
 
 
-def _sign_in_opens(agent: str) -> str:
-    """What step 2's *Sign in* opens for ``agent``: its own sign-in, open on the Accounts page
-    (Codex's ``codex login --device-auth``; Claude Code's login, in its pane: Q7)."""
-    return f"Sign in opens {get_adapter(agent).label}'s sign-in on the Accounts page"
+def _sign_in_opens(claude: ClaudeState) -> str:
+    """What step 2's *Sign in* opens for its agent: its own sign-in, open on the Accounts page
+    (Codex's ``codex login --device-auth``; Claude Code's login, in its pane: Q7). On the
+    plain login, a named home says it is the whole computer's (``shared_login_note``, #90)."""
+    plain = claude.account_slot in (None, accounts_core.kind(claude.agent).plain_slot)
+    account = accounts_core.default_account(agent=claude.agent) if plain else None
+    shared = accounts_service.shared_login_note(account) if account is not None else ""
+    return f"Sign in opens {get_adapter(claude.agent).label}'s sign-in on the Accounts page{shared}"
 
 
 def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
@@ -347,9 +353,7 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
     elif claude.signed_in is False:
         text.append("\n· ", style="yellow")
         text.append(f"not signed in{who} — ")
-        text.append(
-            f"{_sign_in_opens(claude.agent)}; {name} also asks when it first starts", style="dim"
-        )
+        text.append(f"{_sign_in_opens(claude)}; {name} also asks when it first starts", style="dim")
     # In full, as this platform spells it, like the binary above and a hooks-off file: a
     # short_path under the user's folder read ~/AppData/... on Windows, which neither cmd
     # nor Explorer takes.
@@ -372,6 +376,8 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
         text.append(
             "Connect cannot change that. Remove it; this page notices within a few seconds."
         )
+    elif claude.other_home:
+        _other_home_text(text, claude)
     elif claude.refused is not None:
         text.append("\n✗ ", style="red")
         text.append(f"rlx's hooks cannot be written: {claude.refused} — ")
@@ -383,6 +389,16 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
     if claude.problem:
         text.append(f"\n{claude.problem}", style="dim")
     return text
+
+
+def _other_home_text(text: Text, claude: ClaudeState) -> None:
+    """Step 2's line for a config dir another rlx home's hooks are in (RB2): whose, as the
+    doctor says it, and this home's own way to an account; no Connect is offered."""
+    text.append("\n✗ ", style="red")
+    text.append(f"{claude.refused}.")
+    said = "; or ".join(claude.refused_remedies)
+    if said:
+        text.append(f" {said[:1].upper()}{said[1:]}.")
 
 
 def choice_text(claude: ClaudeState | None) -> Text:
@@ -432,7 +448,7 @@ def claude_text(claude: ClaudeState | None, *, platform: str) -> Text:
         text.append("\n· ", style="yellow")
         text.append("not signed in — ")
         text.append(
-            f"{_sign_in_opens(claude.agent)}; {name} also asks when it first starts",
+            f"{_sign_in_opens(claude)}; {name} also asks when it first starts",
             style="dim",
         )
     if claude.connected:
@@ -444,6 +460,8 @@ def claude_text(claude: ClaudeState | None, *, platform: str) -> Text:
         text.append(
             "Connect cannot change that. Remove it; this page notices within a few seconds."
         )
+    elif claude.other_home:
+        _other_home_text(text, claude)
     elif claude.refused is not None:
         text.append("\n✗ ", style="red")
         text.append(f"rlx's hooks cannot be written: {claude.refused} — ")

@@ -5930,14 +5930,38 @@ def sign_in_landed(account: ClaudeAccount, *, since: str | None = None) -> Claud
     return identity
 
 
+def shared_login_note(account: ClaudeAccount) -> str:
+    """What a sign-in on ``account`` adds to its words in a named home, when it is the plain
+    login no variable points elsewhere (``~/.claude``, ``~/.codex``): that it signs the agent
+    in for the whole computer, shared with the other homes. ``""`` otherwise: a managed
+    account is the home's own, and the default home's plain login is the computer's anyway.
+    A 0.10.2 known limit (the hub's ruling on #90; docs/home-layout.md); no command (R13)."""
+    if account.managed or not paths.this_home_is_named():
+        return ""
+    machine = core.launched_home(account.agent, {})  # its default folder, no variable set
+    if agent_core.dir_identity(account.config_dir) != agent_core.dir_identity(machine):
+        return ""
+    return (
+        f" — this signs {core.agent_label(account.agent)} in for this whole computer, shared "
+        "with your other rlx homes"
+    )
+
+
 def complete_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus:
     """Wire the newly signed-in directory like any other: aisquare's hooks into its settings.
 
     ``agents connect <agent> --config-dir <slot>``'s own call, for the slot's agent, in
-    the config dir it reads there (``core.agent_config_dir``).
+    the config dir it reads there (``core.agent_config_dir``). Not where another rlx home's
+    hooks are (``agent_core.other_home``: a named home's plain account, ``~/.claude``, RB2):
+    the login is this one's, the hooks that home's, and they are left as they are.
     """
+    home = core.agent_config_dir(account)
+    other = agent_core.other_home(account.agent, home)
+    if other is not None:
+        said = agents_service.other_home_said(other)
+        return describe(account).model_copy(update={"detail": f"Signed in; {said}"})
     try:
-        agents_service.connect(account.agent, core.agent_config_dir(account))
+        agents_service.connect(account.agent, home)
     except (ValueError, OSError) as exc:
         # Login has already landed. Keep the account and report the partial
         # success through both the terminal and the Accounts page.

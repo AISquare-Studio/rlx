@@ -260,8 +260,9 @@ def command_script(
     on the default home's tmux server and took ``~/.claude`` for its account (RB1 of 0.10.2).
 
     When any of ``carry`` is set, the rest are unset, so the profile cannot add one the service
-    runs without. When none is (the default home's service, as a person's shell starts it),
-    nothing is said of them, and the file is as it was before them.
+    runs without. When none is set, nothing is said of them, and the terminal's profile decides
+    them, as before them: so for the default home's service at login, whose item carries PATH
+    alone, and for any service started from a shell that sets none of them, named home or not.
 
     ``path``: the app runs the file as its own command (``open -na <app> --args``, #94), with no
     login shell first, so with launchd's ``PATH``, where rlx finds no tmux. The file then sets

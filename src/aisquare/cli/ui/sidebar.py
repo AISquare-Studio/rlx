@@ -57,9 +57,7 @@ from textual.message import Message
 from textual.theme import Theme
 from textual.widget import Widget
 from textual.widgets import Input, Static
-from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui import adopt_picker
 from aisquare.cli.ui.groups import (
     DragState,
     DropGroup,
@@ -935,18 +933,11 @@ class Activatable(Static):
         return None
 
 
-# The + menu's *Adopt a conversation…* is the Accounts page's flow (``adopt_picker.AdoptFlow``),
-# its workers by their names: the shell knows them, the list as a read a hand-over waits out
-# (``app._waited_reads``) and the adoption, a fleet spawn, as a writer a quit refuses beside
-# (``app._writing_workers``).
-ADOPT_LIST_WORKER = adopt_picker.ADOPT_LIST_WORKER
-ADOPT_WORKER = adopt_picker.ADOPT_WORKER
-
-
 class AddButton(Activatable):
-    """The ``+`` beside Fleet: its menu (M6), *Add a project…* (onboard one, as the ``+`` did on
-    its own) or *Adopt a conversation…* (``adopt_picker.AdoptFlow``, the Accounts page's
-    button's, which stays). The app's ``+`` key still onboards at once."""
+    """The ``+`` beside Fleet: the folder picker onboarding uses (``views.onboard``), at once,
+    as the app's ``+`` key opens it. *Adopt a conversation…* is not offered here (the owner's
+    sandbox feedback F on 0.10.2): it stays on the Accounts page, on Settings ▸ tmux and in
+    ``fleet adopt``."""
 
     DEFAULT_CSS = """
     AddButton { width: 3; text-style: bold; color: $accent; }
@@ -956,45 +947,9 @@ class AddButton(Activatable):
         super().__init__(Text(" + "), id="add-project")
         # The arrows highlight it like any row; once onboarding opens, no row is.
         self.selection_key = "add"
-        self._adopt = adopt_picker.AdoptFlow(
-            self, self._report_adoption_step, adopted=self._read_the_adopted_row
-        )
-        """*Adopt a conversation…*: the Accounts page's flow, said in toasts."""
 
     def message(self) -> Message:
         return AddProject()
-
-    def activate(self) -> None:
-        """A click on the ``+``, or Enter on it: its menu, under it."""
-        self.app.push_screen(adopt_picker.AddMenu(self.region), self._chosen)
-
-    def _chosen(self, choice: str | None) -> None:
-        if choice == adopt_picker.ADD_A_PROJECT:
-            super().activate()  # AddProject, from this row, as the + posted it before
-        elif choice == adopt_picker.ADOPT_A_CONVERSATION:
-            self._adopt.begin_adoption()
-
-    def _report_adoption_step(self, text: str, tone: str) -> None:
-        error = tone == "error"
-        self.notify(
-            text,
-            severity="error" if error else "information",
-            timeout=8 if error else 6,
-            markup=False,
-        )
-
-    def _read_the_adopted_row(self, receipt: fleet_service.SpawnReceipt) -> None:
-        """The frame read again, so the adopted agent's row shows on its project's card."""
-        refresh = getattr(self.app, "refresh_data", None)
-        if callable(refresh):
-            refresh()
-
-    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
-        if event.state in (
-            WorkerState.SUCCESS,
-            WorkerState.ERROR,
-        ) and self._adopt.adoption_answered(event.worker, event.state):
-            event.stop()
 
 
 ACTIVE_ONLY_EMPTY = "No active projects — press l to show all."
