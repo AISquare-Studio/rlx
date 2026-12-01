@@ -1424,7 +1424,7 @@ def test_rlx_uninstall_refuses_on_an_os_error_taking_the_item_away(
 ) -> None:
     """Whatever ``OSError`` gets out of taking the item away is the refusal the CLI says."""
 
-    def forget() -> service_login.Taken:
+    def forget(*, every: bool = True) -> service_login.Taken:
         raise PermissionError(13, "Permission denied")
 
     monkeypatch.setattr(service_host, "stop_service", lambda **_: True)

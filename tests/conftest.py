@@ -1315,6 +1315,25 @@ def tray_seams() -> None:
     (``no_real_tray``)."""
 
 
+@pytest.fixture(autouse=True)
+def machine_wide_uninstall(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``rlx uninstall`` in every test is the default home's, machine-wide, as it was before RB3
+    of 0.10.2: each test runs in a home ``AISQUARE_HOME`` names, whose uninstall would
+    otherwise keep to its own items (``lifecycle._named_home_run``). A test of that asks for
+    :func:`named_uninstall`."""
+    if "named_uninstall" in request.fixturenames:
+        return
+    from aisquare.services import lifecycle
+
+    monkeypatch.setattr(lifecycle, "_named_home_run", lambda: False)
+
+
+@pytest.fixture
+def named_uninstall() -> None:
+    """This test's ``rlx uninstall`` is its named home's, kept to that home's own items unless
+    ``--all`` (``machine_wide_uninstall``)."""
+
+
 @pytest.fixture
 def real_service(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
     """Real ``rlx service run`` processes for this test: each one it starts is listed, and one

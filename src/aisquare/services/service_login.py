@@ -178,6 +178,12 @@ def login_how() -> How:
     raise NotHere(NOT_HERE)
 
 
+def named_home() -> Path | None:
+    """The home a variable names; ``None`` for the default home, as :func:`_named_home` reads
+    it. ``rlx uninstall`` without ``--all`` keeps to a named home's own items (RB3 of 0.10.2)."""
+    return _named_home()
+
+
 def _named_home() -> Path | None:
     """The home a variable names (``paths.named_home``); ``None`` for the default home, and
     for a variable that names the default home's own path, as the captain's windows are given
@@ -659,11 +665,14 @@ class NotAllTaken(LoginError):
         self.taken = taken
 
 
-def forget_at_login() -> Taken:
+def forget_at_login(*, every: bool = True) -> Taken:
     """``rlx uninstall``'s step, and a move to a release with no service (``rlx upgrade``):
     EVERY home's login item taken away, as the install they all run goes or loses its service
     (or the OS would start a program that is gone, or a command that release does not have,
     at every login, and that release has no way to take one away; tester of #33, round 2, m1).
+    Not ``every``: this home's alone, for a named home's ``rlx uninstall`` without ``--all``,
+    which leaves the program and every other home as they are (RB3 of 0.10.2, the owner's
+    ruling).
 
     This home's ON choice is forgotten only when its item was there and on, so a later install
     is on by default again: one whose item was removed or turned off in the OS stays, or the
@@ -677,7 +686,7 @@ def forget_at_login() -> Taken:
         return Taken(None)  # nothing can be in place here
     choice = read_choice()
     was_on = at_login_state().on
-    items, stayed = _take_every_item_away(how)
+    items, stayed = _take_every_item_away(how, every=every)
     forgot = False
     if choice is True and was_on:
         # A config.toml it cannot write: the uninstall goes on without it.
@@ -745,6 +754,65 @@ def _written_back(item: TakenItem) -> bool:
     return True
 
 
+def items_in_place(*, every: bool) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+    """The login items :func:`forget_at_login` would take away, and those it would leave,
+    each a file in place: this home's and, with ``every``, every other home's; without it the
+    others are left. For the uninstall's plan and its question, which name each one (RB3 of
+    0.10.2). Reads only; none where no item can be (native Windows, no systemd)."""
+    try:
+        how = login_how()
+    except LoginError:
+        return (), ()
+    mine = item_path(how)
+    own = (mine,) if mine.is_file() else ()
+    others = tuple(path for path, _name in _every_item(how) if path != mine)
+    return (own + others, ()) if every else (own, others)
+
+
+def homes_named_by_items() -> tuple[Path, ...]:
+    """The home each login item in place names (``RLX_HOME``, then ``AISQUARE_HOME``, as
+    :func:`service_env` wrote it): the named homes rlx can find without running in them. The
+    default home's item names none. The uninstall's plan reads them, to keep a config dir
+    another home connected too (RB3 of 0.10.2). Reads only."""
+    try:
+        how = login_how()
+    except LoginError:
+        return ()
+    found: list[Path] = []
+    for item, _name in _every_item(how):
+        env = _item_env(how, item)
+        named = env.get(paths.RLX_HOME_ENV) or env.get(paths.HOME_ENV_VAR)
+        if named:
+            found.append(paths.expand_user(Path(named)))
+    return tuple(found)
+
+
+def _item_env(how: How, item: Path) -> dict[str, str]:
+    """The variables ``item`` gives the service: a plist's ``EnvironmentVariables``, a unit's
+    ``Environment=`` lines read back as :func:`_systemd_word` wrote them; ``{}`` for one that
+    cannot be read."""
+    try:
+        body = item.read_bytes()
+    except OSError:
+        return {}
+    if how == "launchd":
+        try:
+            env = plistlib.loads(body).get("EnvironmentVariables")
+        except Exception:  # not a plist: it names nothing
+            return {}
+        return {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else {}
+    found: dict[str, str] = {}
+    for line in body.decode(errors="replace").splitlines():
+        if not line.startswith("Environment="):
+            continue
+        word = line.removeprefix("Environment=")
+        if len(word) > 1 and word[0] == word[-1] == '"':
+            word = re.sub(r"\\(.)", r"\1", word[1:-1])  # one pass: as written, back
+        name, _, value = word.replace("%%", "%").partition("=")
+        found[name] = value
+    return found
+
+
 def _every_item(how: How) -> list[tuple[Path, str]]:
     """Every home's rlx login item in place, with the label (unit) it is loaded by: the
     default home's and each named one's (``.<8 hex>``, ``rlx-<8 hex>.service``)."""
@@ -780,13 +848,15 @@ def _live(how: How, name: str) -> bool:
     return reply.ok and reply.said.strip().splitlines()[-1:] == ["enabled"]
 
 
-def _take_every_item_away(how: How) -> tuple[list[TakenItem], list[str]]:
-    """This home's item (booted out whether its file is there or not), then every other home's
-    (:func:`_every_item`), each as it was before; and why each file that stayed did. One that
-    stays stops none of the rest from going (tester of #33, round 4, NIT)."""
+def _take_every_item_away(how: How, *, every: bool) -> tuple[list[TakenItem], list[str]]:
+    """This home's item (booted out whether its file is there or not), then with ``every``
+    every other home's (:func:`_every_item`), each as it was before; and why each file that
+    stayed did. One that stays stops none of the rest from going (tester of #33, round 4,
+    NIT)."""
     mine = item_path(how)
     candidates = [(mine, label() if how == "launchd" else unit_name())]
-    candidates += [(path, name) for path, name in _every_item(how) if path != mine]
+    if every:
+        candidates += [(path, name) for path, name in _every_item(how) if path != mine]
     taken = [
         TakenItem(path, _bytes_or_none(path), name, _live(how, name))
         for path, name in candidates
@@ -1037,10 +1107,13 @@ __all__ = [
     "entry_point",
     "forget_at_login",
     "home_tag",
+    "homes_named_by_items",
     "item_path",
+    "items_in_place",
     "label",
     "lingering",
     "login_how",
+    "named_home",
     "place_env",
     "plist_bytes",
     "put_back",
