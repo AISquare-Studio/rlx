@@ -27,7 +27,7 @@ from textual.widgets._select import SelectCurrent
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AppSettingsSelected
-from aisquare.cli.ui.views.app_settings import PREFERENCES_TAB
+from aisquare.cli.ui.views.app_settings import DISPLAY_TAB, PREFERENCES_TAB
 from aisquare.cli.ui.views.settings_tray import (
     DEFAULT_TERMINAL,
     DETECTED_LINE,
@@ -887,6 +887,39 @@ def test_settings_shows_no_line_when_nothing_is_detected(
         return line.display, str(select.query_one(SelectCurrent).label)
 
     assert drive(go, size=(100, 40)) == (False, DEFAULT_TERMINAL)
+
+
+def test_a_later_read_that_finds_nothing_clears_the_line(
+    monkeypatch: pytest.MonkeyPatch, no_real_tmux: None
+) -> None:
+    """Tester's R3 (#6335): the page reads again each time it is shown, and a read that finds
+    nothing (the app removed while rlx runs) takes the earlier ``Detected:`` line away."""
+    found: list[Found | None] = [Found("Ghostty", "installed")]
+    reads: list[int] = []
+
+    def detected(**_: Any) -> Found | None:
+        reads.append(1)
+        return found[0]
+
+    monkeypatch.setattr(terminal_app, "detect", detected)
+
+    async def go(pilot: Pilot[None]) -> list[tuple[bool, str, int]]:
+        app = fleet_app(pilot)
+        toggle = await _to_the_tray(app)
+        line = toggle.query_one(f"#{DETECTED_LINE}", Static)
+        tabs = app.query_one("#app-settings-tabs", TabbedContent)
+        seen = [(line.display, str(line.render()), len(reads))]
+        found[0] = None
+        tabs.active = DISPLAY_TAB
+        await settle(app)
+        tabs.active = PREFERENCES_TAB  # shown again: read again
+        await settle(app)
+        seen.append((line.display, str(line.render()), len(reads)))
+        return seen
+
+    first, again = drive(go, size=(100, 40))
+    assert first == (True, "Detected: Ghostty", 1)
+    assert again == (False, "", 2), "read again, found nothing: no line, and no old name"
 
 
 @pytest.mark.parametrize("size", [(80, 24), (130, 40)], ids=["80x24", "130x40"])
