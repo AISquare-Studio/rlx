@@ -546,16 +546,68 @@ def test_after_a_bare_refresh_the_service_launchd_starts_lands_on_the_home(
     assert _missing(_launchd(on_disk, seen), SANDBOX) == []
 
 
-def test_a_refresh_from_a_shell_that_sets_another_value_takes_it(
-    named: Path, monkeypatch: pytest.MonkeyPatch
+CLAUDE_GROUP = ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_TMPDIR", "CLAUDE_SECURESTORAGE_CONFIG_DIR")
+
+
+def _per_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mutant: each place kept or taken on its own (round 1's merge)."""
+    monkeypatch.setattr(
+        service_login, "_place_groups", lambda: [(name,) for name in spawn.place_env_vars()]
+    )
+
+
+A_NEW_ACCOUNT = (
+    {"CLAUDE_CONFIG_DIR": "/Users/u/rlx try/claude-2"},
+    {
+        **{k: v for k, v in SANDBOX.items() if k not in CLAUDE_GROUP},
+        "CLAUDE_CONFIG_DIR": "/Users/u/rlx try/claude-2",
+    },
+)
+"""A new account: Claude Code's whole set is the shell's, and the old account's Keychain and
+scratch folders go with the old config folder; tmux and Codex are kept."""
+A_NEW_TMUX_FOLDER = (
+    {"TMUX_TMPDIR": "/Users/u/rlx try/tmux-2"},
+    {**SANDBOX, "TMUX_TMPDIR": "/Users/u/rlx try/tmux-2"},
+)
+"""A new tmux folder alone: every account is kept whole."""
+
+
+@pytest.mark.parametrize(
+    ("case", "mutant"),
+    [(A_NEW_ACCOUNT, None), (A_NEW_ACCOUNT, "per-variable"), (A_NEW_TMUX_FOLDER, None)],
+    ids=["a-new-claude-account", "a-new-claude-account-per-variable", "a-new-tmux-folder"],
+)
+def test_a_refresh_takes_the_shells_places_a_set_at_a_time(
+    case: tuple[dict[str, str], dict[str, str]],
+    mutant: str | None,
+    named: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The reviewer's MINOR on #96: a shell that names a new Claude Code account alone kept
+    the old account's CLAUDE_SECURESTORAGE_CONFIG_DIR beside it, and the service at login keyed
+    the old folder's Keychain item. A merge per variable (round 1's) is caught."""
+    sets, wanted = case
     service_login.register_at_login()
     _bare_shell(monkeypatch)
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/Users/u/rlx try/claude-2")
+    for name, value in sets.items():
+        monkeypatch.setenv(name, value)
+    if mutant is not None:
+        _per_variable(monkeypatch)
 
     assert service_login.refresh_the_item() is True
 
-    assert _item_places("launchd") == {**SANDBOX, "CLAUDE_CONFIG_DIR": "/Users/u/rlx try/claude-2"}
+    found = _item_places("launchd")
+    assert (found == wanted) is (mutant is None), found
+
+
+def test_every_place_the_item_carries_is_in_one_group() -> None:
+    """What ``place_env`` can give the item (every place but a launch's copies and rlx's pin)
+    falls in exactly one of the groups a refresh keeps or takes whole."""
+    every = {name: f"/elsewhere/{name.lower()}" for name in PLACE}
+    carried = set(service_login.place_env(every))
+    grouped = [name for group in service_login._place_groups() for name in group]
+    assert sorted(grouped) == sorted(set(grouped)), "a place in two groups"
+    assert set(grouped) == carried, (sorted(grouped), sorted(carried))
 
 
 def test_an_install_records_this_shells_places_and_says_which_it_no_longer_sets(
@@ -573,7 +625,7 @@ def test_an_install_records_this_shells_places_and_says_which_it_no_longer_sets(
         name: value for name, value in SANDBOX.items() if name not in ("CODEX_HOME", "TMUX_TMPDIR")
     }
     assert (
-        "the login item no longer sets TMUX_TMPDIR, CODEX_HOME, which this shell does not set"
+        "the login item no longer sets TMUX_TMPDIR, CODEX_HOME: this rlx was started without them"
         in done.notes
     ), done.notes
 

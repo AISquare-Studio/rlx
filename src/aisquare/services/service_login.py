@@ -405,11 +405,34 @@ def item_body(how: How, *, kept: Mapping[str, str] | None = None) -> bytes:
 
 
 def _with_kept_places(env: Mapping[str, str], kept: Mapping[str, str]) -> dict[str, str]:
-    """``env`` with each place of ``kept`` it does not set, in the catalog's order."""
+    """``env`` with the places of ``kept`` kept or taken a group at a time
+    (:func:`_place_groups`): a group the shell sets any of is the shell's, whole; one it sets
+    none of is the item's, whole. In the catalog's order."""
     names = spawn.place_env_vars()
     rest = {name: value for name, value in env.items() if name not in names}
-    places = {name: env.get(name) or kept.get(name) for name in names}
-    return {**rest, **{name: value for name, value in places.items() if value}}
+    chosen: dict[str, str] = {}
+    for group in _place_groups():
+        source = env if any(env.get(name) for name in group) else kept
+        chosen.update({name: source[name] for name in group if source.get(name)})
+    return {**rest, **{name: chosen[name] for name in names if name in chosen}}
+
+
+def _place_groups() -> list[tuple[str, ...]]:
+    """The places a refresh keeps or takes whole: the tmux folder on its own, and each agent's
+    account (its accounts' ``home_env`` and ``extra_env``), Claude Code's with the folder its
+    Keychain item is keyed on (``core.claude_accounts.SECURE_STORAGE_VAR``, which goes with its
+    config folder). A shell that names a new account folder alone kept the old one's Keychain
+    folder beside it, and the service read the old login (the reviewer's MINOR on #96)."""
+    from aisquare.core import claude_accounts as core
+
+    groups: list[tuple[str, ...]] = [(spawn.TMUX_DIR_ENV,)]
+    for agent in core.account_agents():
+        accounts = core.kind(agent)
+        group = (accounts.home_env, *accounts.extra_env)
+        if core.CONFIG_DIR_VAR in group:
+            group = (*group, core.SECURE_STORAGE_VAR)
+        groups.append(group)
+    return groups
 
 
 def _places_in(how: How, body: bytes) -> dict[str, str]:
@@ -587,10 +610,12 @@ def register_at_login(*, linger: bool = False) -> Registered:
     dropped = _places_dropped(how, body)
     notes = _add_launch_agent(body) if how == "launchd" else _add_user_unit(body)
     if dropped:
-        # An install records this shell's places (a refresh keeps them): said, as one this
-        # shell does not set is gone from the item (RB1b).
+        # An install records the places this rlx runs with (a refresh keeps them): said, as
+        # one it runs without is gone from the item (RB1b). In words App settings can show.
+        them = "it" if len(dropped) == 1 else "them"
         notes.append(
-            f"the login item no longer sets {', '.join(dropped)}, which this shell does not set"
+            f"the login item no longer sets {', '.join(dropped)}: this rlx was started "
+            f"without {them}"
         )
     if how == "systemd" and linger:
         notes.append(turn_lingering_on())

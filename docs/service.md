@@ -121,10 +121,12 @@ should not run that code.
 
 Those places are the home's, not the last shell's. `rlx service install` (and App settings' *Start
 rlx at login*) records the ones the shell it runs in sets. A later refresh (`rlx service start`,
-`rlx upgrade`, `rlx init`) keeps each one the item holds when its shell sets none, and takes a
-new value from a shell that sets one. To change one, run `rlx service start` from a shell that
-sets the new value; to clear one, run `rlx service install` from a shell that does not set it,
-which says what the item no longer sets.
+`rlx upgrade`, `rlx init`) keeps what the item holds when its shell sets none of it, and takes the
+shell's when it sets some, a set at a time: the tmux folder on its own, and each account as a whole
+(Claude Code's config folder with its `CLAUDE_CODE_TMPDIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR`;
+Codex's home), so a new account never keeps the old one's Keychain folder. To change them, run
+`rlx service start` from a shell that sets the new ones; to clear one, run `rlx service install`
+from a shell that does not set it, which says what the item no longer sets.
 
 `rlx service start`, and `rlx upgrade`'s restart, start the service through launchd or systemd
 when its login item is set up, so the service that runs is the one they keep alive (on macOS, a
