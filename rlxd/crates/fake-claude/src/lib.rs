@@ -576,13 +576,15 @@ impl Fake {
 
     /// Claude Code's auto-memory, as its gate decides (2.1.332's `$g()`, #68): a truthy
     /// `CLAUDE_CODE_DISABLE_AUTO_MEMORY` turns it off; else the turn adds to the project's
-    /// memory file, `<config>/projects/<folder>/memory/MEMORY.md`.
+    /// memory file, `<config>/projects/<folder>/memory/MEMORY.md`. With
+    /// `FAKE_CLAUDE_WRITE_MEMORY_ANYWAY` set, a writer the gate misses: it adds all the same.
     fn remember_in_memory(&self) {
         let off = std::env::var("CLAUDE_CODE_DISABLE_AUTO_MEMORY").is_ok_and(|value| {
             !value.is_empty()
                 && !["0", "false", "no", "off"].contains(&value.to_ascii_lowercase().as_str())
         });
-        let Some(dir) = config_dir().filter(|_| !off) else {
+        let anyway = std::env::var_os("FAKE_CLAUDE_WRITE_MEMORY_ANYWAY").is_some();
+        let Some(dir) = config_dir().filter(|_| !off || anyway) else {
             return;
         };
         let memory = dir

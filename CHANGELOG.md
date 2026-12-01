@@ -15,6 +15,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   memory* for it (off by default). rlx's own memory, `rlx remember` and `rlx context`, is
   the continuity across runs, which rlx can show and erase. Your interactive Claude Code,
   the TUI's and the fleet's agents are unchanged: they keep their memory.
+- **Erasing a space can now be complete when Claude Code's memory is vouched for.** rlxd
+  reads the space's Claude Code memory before each run starts and after it ends. When every
+  run had memory off on a Claude Code version checked for it (2.1.318 to 2.1.332 on macOS,
+  2.1.332 everywhere), the memory read the same each time, nothing else wrote beside it,
+  and no memory folder is left, the erase says it is complete rather than that some data may
+  remain.
 
 ## [0.10.1] - 2026-11-18
 

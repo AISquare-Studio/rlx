@@ -839,11 +839,16 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   turns it off for each run it starts (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, #68) unless
   the protected key `policy.claude_memory` (`{spaces: {<space>: "on"}}`, gate-only)
   names the run's space, and each start records `memory` (`off: …` or `on`) in
-  `run.json`'s `claude_binaries`. `memory` is named whenever the space had a run, unless
-  every start of every run had it off on a build the evidence proves the switch for
-  (`NoBackend.memory_switch`; none yet) and no memory folder or `autoMemoryDirectory`
-  remains. So `extra.complete` is `false` for any
-  space that had a run: `space.erase` never claims a full erase while anything may remain
+  `run.json`'s `claude_binaries`, with the space's memory as rlxd read it before the spawn
+  and once the process ended (`memory_before`, `memory_after`: `absent` or `listed` with a
+  digest of every entry, else `over_cap` past 256 entries or 32 MiB hashed, `unreadable`
+  or `redirected` by an `autoMemoryDirectory`) and whether another Claude Code wrote in the
+  space's project folder meanwhile (`other_session`). `memory` is named whenever the space
+  had a run, unless every start of every run had it off on a build the evidence proves
+  the switch for (`NoBackend.memory_switch`, every pair read), read the same before and
+  after, vouching, with no other session, and no memory folder or `autoMemoryDirectory`
+  remains. Otherwise `extra.complete` is `false`: `space.erase` never claims a full erase
+  while anything may remain
   (the hub's ruling (b), #4875; the manager's on #5816). A client says what was removed,
   and that some data may remain in Claude Code's storage or memory, never a bare
   "Erased"; only `complete: true` is a full erase.

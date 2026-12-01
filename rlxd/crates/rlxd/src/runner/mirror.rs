@@ -241,6 +241,20 @@ pub fn memory_why(
             }
         }
     }
+    memory_directory_why(homes, space, sources)
+}
+
+/// Why Claude Code's memory of the space may be somewhere rlxd does not look: an
+/// `autoMemoryDirectory` named in the config directories `homes`' user settings, the
+/// space's local settings or this machine's managed sources, or one of them that can't be
+/// read ([`memory_why`]'s second half; a run's own observation's too, #68).
+pub fn memory_directory_why(homes: &[PathBuf], space: &Path, sources: &Sources) -> Option<String> {
+    if let Some(path) = &sources.unreadable {
+        return Some(format!(
+            "Claude Code may read managed settings through {}, which rlxd does not run",
+            path.display()
+        ));
+    }
     let names = [MEMORY_DIRECTORY];
     let files = homes
         .iter()

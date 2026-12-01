@@ -117,6 +117,19 @@ checked-in file and keeps every row already there. `--self-test` builds broken b
 (each check missing in turn, a zstd-compressed module, a bundle file, a merge) and needs
 `zstd`; it prints how many broken builds it tried, every one of them unverified.
 
+`--memory "$work" rlxd/tests/probes/storage_v5_evidence.json [VERSION=PLATFORM …]`
+(task #68, the hub's static standard of 2026-11-30) reads each pair's npm binary again,
+every pair of the file by default, and writes its `memory` verdict back as it goes. It is
+`proven` only when the binary is the one the file holds (its SHA-256), every check holds,
+and the native build is the same file and each bundle binary the same module graph: M1,
+Claude Code's memory gate reads `CLAUDE_CODE_DISABLE_AUTO_MEMORY` before any setting and
+nothing else forces it on; M3, the hosted memory path is off unless
+`CLAUDE_CODE_POST_TURN_MEMORY`, which rlxd never passes; and S1-S8, each gated subsystem's
+check, located by a string of its own (the memory prompt, extractMemories, the recall
+selector, the memory files loaded at start, the unsaved sync, agent memory, the team
+memory store and auto-dream). M4, the telemetry naming the switch, is supporting. The
+self-test breaks each in turn, and none is proven then.
+
 **Adding a newer Claude Code version**, such as 2.1.333, which stays "some data may
 remain" in `space.erase` until it is read:
 
@@ -129,9 +142,14 @@ remain" in `space.erase` until it is read:
    pattern no longer finds its function, read the new code and change the pattern only if
    the code still does the same thing, never to make a check pass.
 3. `--merge evidence.json rlxd/tests/probes/storage_v5_evidence.json` adds the new pairs
-   to the checked-in file, keeping the 34 read before.
+   to the checked-in file, keeping the 34 read before. Then
+   `--memory "$work" rlxd/tests/probes/storage_v5_evidence.json 2.1.333=darwin-arm64 …`
+   gives each new pair its `memory` verdict (a pair read again loses its verdict until
+   then).
 4. Add the version's file layout row to `ROWS` if it is new, with its chunks in the doc's
-   table, and each `absent` pair to `NO_BACKEND`, with its hashes from the file; then add
+   table, and each `absent` pair to `NO_BACKEND`, with its hashes from the file and
+   `memory_switch: Some("CLAUDE_CODE_DISABLE_AUTO_MEMORY")` where its `memory` is
+   `proven` (else `None`); then add
    the pairs to the list that
    `the_pairs_read_are_every_platform_of_2_1_332_and_darwin_from_2_1_318` pins. `cargo
    test -p rlxd erase_layouts` checks every row against the file, and that the file names
@@ -146,4 +164,6 @@ started a Claude Code whose init named no version, a run record rlxd could not r
 a downloads mirror named in the run's server-managed settings (`remote-settings.json`,
 and an organization's `state/hybrid-settings*.json`) or this machine's managed settings
 (`crates/rlxd/src/runner/mirror.rs`). Claude Code's memory (`memory`) is named
-whenever the space had a run.
+whenever the space had a run, unless every start had it off on a pair `proven` for the
+switch and rlxd saw the space's memory unchanged by each start
+(`crates/rlxd/src/runner/observe.rs`).

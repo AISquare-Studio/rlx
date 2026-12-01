@@ -521,6 +521,180 @@ def updater(src):
     return {"ok": False, "chunk": None, "why": "the updater's base, manifests or checksum checks were not found"}
 
 
+# --- Claude Code's auto-memory switch (#68) ----------------------------------------------
+#
+# The hub's static standard (2026-11-30): M1, the gate's order; M3, no other path writes
+# memory unless a variable rlxd never passes is set; and each enumerated gated subsystem's
+# anchored check located. A pair is proven for the switch only when every one holds. The
+# per-run observation rlxd makes (runner::observe) is the dynamic half.
+
+SWITCH = b"CLAUDE_CODE_DISABLE_AUTO_MEMORY"
+HOSTED = b"CLAUDE_CODE_POST_TURN_MEMORY"
+
+
+def span_at(body, start):
+    """The end of the function whose `function NAME(` starts at `start`: its parameter
+    list's parentheses, then its body's braces, matched."""
+    i = body.index(b"(", start) + 1
+    depth = 1
+    while depth and i < len(body):
+        depth += {40: 1, 41: -1}.get(body[i], 0)
+        i += 1
+    if body[i:i + 1] != b"{":
+        return None
+    depth = 0
+    for j in range(i, len(body)):
+        if body[j] == 123:
+            depth += 1
+        elif body[j] == 125:
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return None
+
+
+def functions_with(src, chunk, needle):
+    """(name, start, end) of the innermost function in `chunk` holding each occurrence of
+    `needle`: the nearest `function` before it whose braces close after it."""
+    body = src.bodies[chunk]
+    starts = list(re.finditer(rb"(?<![\w$.])function ([\w$]+)\(", body))
+    found = []
+    for occurrence in re.finditer(re.escape(needle), body):
+        at = occurrence.start()
+        for m in reversed([m for m in starts if m.start() < at]):
+            end = span_at(body, m.start())
+            if end is not None and end > at:
+                found.append((m.group(1), m.start(), end))
+                break
+    return found
+
+
+def memory_checks(src):
+    """M1, M3, the gated subsystems and M4, for one binary's modules."""
+    out = {}
+
+    def check(key, ok, chunk=None, why=None):
+        out[key] = {"ok": bool(ok), "chunk": chunk, "why": None if ok else why}
+
+    # M1: the gate reads the switch before any setting or policy, and nothing else says
+    # forced_on; the enabled check is off when the gate is; the memory gate is that check.
+    gate_shape = (
+        rb"function (" + NAME + rb")\(\)\{(?:if\(" + NAME + rb'\(\)\)return"off";)*let ([a-z])=process\.env\.'
+        + SWITCH + rb';if\(' + NAME + rb'\(\2\)\)return"off";if\(' + NAME + rb'\(\2\)\)return"forced_on";return '
+        + NAME + rb'\(\)\?"off":"unset"\}'
+    )
+    gates = [(c, m) for c, b in src.bodies.items() for m in re.finditer(gate_shape, b)]
+    forced = sum(b.count(b'return"forced_on"') for b in src.bodies.values())
+    if len(gates) != 1 or forced != 1:
+        for key in ("M1", "M3", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"):
+            check(key, False, why="the memory gate was not found exactly once, or another says forced_on")
+        return out
+    home, g = gates[0][0], gates[0][1].group(1)
+    g_aliases = dict(src.aliases(home, g))
+    enabled = [
+        (c, m) for c, b in src.bodies.items()
+        for alias in [g_aliases.get(c)] if alias
+        for m in re.finditer(
+            rb"function (" + NAME + rb")\(\)\{switch\(" + re.escape(alias)
+            + rb'\(\)\)\{case"off":return!1;case"forced_on":return!0;case"unset":break\}', b)
+    ]
+    master = []
+    if len(enabled) == 1:
+        e_chunk, e = enabled[0][0], enabled[0][1].group(1)
+        e_aliases = dict(src.aliases(e_chunk, e))
+        master = [
+            (c, m) for c, b in src.bodies.items()
+            for alias in [e_aliases.get(c)] if alias
+            for m in re.finditer(
+                rb"function (" + NAME + rb")\(\)\{if\(" + NAME + rb"\(\)\)return!1;return "
+                + re.escape(alias) + rb"\(\)\}", b)
+        ]
+    check("M1", len(enabled) == 1 and len(master) == 1, home,
+          "the enabled check or the memory gate over it was not found exactly once")
+    if out["M1"]["ok"] is False:
+        for key in ("M3", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"):
+            check(key, False, why="M1 does not hold")
+        return out
+    m_chunk, m_name = master[0][0], master[0][1].group(1)
+    gate_of = dict(src.aliases(m_chunk, m_name))
+
+    def gated(chunk, needle, shape):
+        """The function holding `needle` checks the memory gate as `shape` (GATE its alias)."""
+        alias = gate_of.get(chunk)
+        if not alias:
+            return False
+        pattern = shape.replace(b"@NAME@", NAME).replace(b"@GATE@", re.escape(alias))
+        return any(
+            re.search(pattern, src.bodies[chunk][start:end], re.S) is not None
+            for _, start, end in functions_with(src, chunk, needle)
+        )
+
+    def anywhere(needle, shape):
+        hits = [c for c, b in src.bodies.items() if needle in b and gated(c, needle, shape)]
+        return hits[0] if hits else None
+
+    # M3: the hosted memory server's path is on only with a variable rlxd never passes,
+    # and it is the one way extractMemories writes with the gate off.
+    hosted = [(c, m) for c, b in src.bodies.items()
+              for m in re.finditer(rb"function (" + NAME + rb")\(\)\{if\(!" + NAME + rb"\." + HOSTED + rb"\)return null;", b)]
+    extract = None
+    if len(hosted) == 1:
+        h_chunk, h = hosted[0][0], hosted[0][1].group(1)
+        h_aliases = dict(src.aliases(h_chunk, h))
+        for c, b in src.bodies.items():
+            alias = h_aliases.get(c)
+            if alias and b"[extractMemories] skipping" in b and gated(
+                c, b"[extractMemories] skipping",
+                rb"@NAME@=" + re.escape(alias) + rb"\(\),(@NAME@)=@NAME@!==null.{0,4000}?if\(!\1&&!@GATE@\(\)\)"):
+                extract = c
+    check("M3", extract is not None, extract,
+          "the hosted memory path is not gated on " + HOSTED.decode() + " alone, or extractMemories' gate was not found")
+    # The gated subsystems, each anchored by a string of its own.
+    s = {
+        "S1": ("the memory prompt", anywhere(b"memory_load_prompt", rb"@GATE@\(\)&&!@NAME@\(\)")),
+        "S2": ("extractMemories' local path", extract),
+        "S3": ("the memory recall selector", anywhere(b"memory_recall_select", rb"@GATE@\(\)&&@NAME@\(\)")),
+        "S4": ("the memory files loaded at start", anywhere(b"memory_files_started", rb"if\(@GATE@\(\)&&!@NAME@\(\)\)")),
+        "S5": ("the unsaved memory sync", anywhere(b"sync_unsaved", rb"@GATE@\(\)")),
+    }
+    # Agent memory: an agent's memory is added only with the gate on.
+    agents = [c for c, b in src.bodies.items() if gate_of.get(c)
+              and re.search(rb"(?<![\w$.])" + re.escape(gate_of[c]) + rb"\(\)&&" + NAME + rb"\.memory", b)]
+    s["S6"] = ("agent memory", agents[0] if agents else None)
+    # The team and user memory store: on only with the gate.
+    store = None
+    for c, b in src.bodies.items():
+        alias = gate_of.get(c)
+        if not alias:
+            continue
+        for m in re.finditer(rb"function " + NAME + rb"\(\)\{if\(!" + re.escape(alias) + rb"\(\)\)return!1;return (" + NAME + rb")\(\)\}", b):
+            inner = m.group(1)
+            span = src.function_span(c, inner)
+            if span and b"hasTeamStore" in b[span[0]:span[1]]:
+                store = c
+    s["S7"] = ("the team memory store", store)
+    # Auto-dream: its module's run check is off with the gate.
+    dream = None
+    for c, b in src.bodies.items():
+        alias = gate_of.get(c)
+        if alias and b.count(b"auto_dream") >= 3 and re.search(
+                rb"function " + NAME + rb"\(\)\{(?:if\([^;{}]{0,40}\)return!1;)*if\(!" + re.escape(alias) + rb"\(\)\)return!1;", b):
+            dream = c
+    s["S8"] = ("auto-dream", dream)
+    for key, (what, chunk) in s.items():
+        check(key, chunk is not None, chunk, what + "'s gate check was not located")
+    # M4 (supporting): the disabled telemetry names the switch.
+    check("M4", any(b'"tengu_memdir_disabled"' in b and b"disabled_by_env_var" in b for b in src.bodies.values()),
+          None, "the telemetry is missing")
+    out["M4"]["supporting"] = True
+    return out
+
+
+def memory_ok(checks):
+    keys = ("M1", "M3", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8")
+    return all((checks.get(k) or {}).get("ok") for k in keys)
+
+
 def analyse(data):
     """Every check on one binary."""
     out = {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
@@ -927,7 +1101,67 @@ def self_test():
     assert [(p["version"], p["platform"]) for p in merged["pairs"]] == [
         ("2.1.318", "darwin-x64"), ("2.1.332", "darwin-arm64"), ("2.1.333", "darwin-arm64")], merged
     assert sorted(merged["wrappers"]) == ["2.1.332", "2.1.333"]
-    print("self-test: ok, %d broken builds all unverified, and a compressed module, a bundle and a merge" % len(breaks))
+    # The memory switch (#68): a build with the gate and each subsystem's check; then each
+    # broken in turn, never proven.
+    gate = (
+        b'function $g(){if(ms())return"off";let e=process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY;'
+        b'if(He(e))return"off";if(mi(e))return"forced_on";return Wg()?"off":"unset"}'
+        b'function GCe(){switch($g()){case"off":return!1;case"forced_on":return!0;case"unset":break}return OI()}'
+        b"function iS(){if(ASe())return!1;return GCe()}"
+        b'function nYt(){if(!s.CLAUDE_CODE_POST_TURN_MEMORY)return null;return kI("hosted")}'
+        b'function FJi(){return x.hasTeamStore()}function wTe(){if(!iS())return!1;return FJi()}'
+        b"export{iS,nYt};"
+    )
+    users = (
+        b'import{iS,nYt}from"/$bunfs/root/chunk-mem.js";'
+        b'function Kt(u){let G=nYt(),O=G!==null;if(!O&&!iS())return;t("[extractMemories] skipping (mcp)")}'
+        b'function MDo(){let h=iS()&&!JTe();l("memory_load_prompt")}'
+        b'function kMi(){let y=iS()&&BBe();l("memory_recall_select")}'
+        b'function qQr(){if(iS()&&!JTe()){q("memory_files_started")}}'
+        b'function VVi(){let h=iS()?1:0;l("sync_unsaved")}'
+        b"function wXn(g){if(iS()&&g.memory)return 1}"
+        b'function we(){if(No()!==null)return!1;if(!iS())return!1;return 1}var d=["auto_dream","auto_dream","auto_dream"];'
+        b'l("tengu_memdir_disabled",{disabled_by_env_var:1});'
+    )
+    memory_good = {"chunk-mem.js": gate, "chunk-memusers.js": users}
+
+    def memory_of(chunks):
+        data = fake_binary(chunks)
+        return memory_checks(Source(data, modules(data)))
+
+    checks = memory_of(memory_good)
+    assert memory_ok(checks), {k: v for k, v in checks.items() if not v["ok"]}
+    memory_breaks = {
+        "M1 another variable": ("chunk-mem.js", b"CLAUDE_CODE_DISABLE_AUTO_MEMORY", b"CLAUDE_CODE_SOMETHING_ELSE"),
+        "M1 a setting first": ("chunk-mem.js", b'function $g(){if(ms())return"off";', b'function $g(){if(st())return"forced_on";'),
+        "M1 the enabled check ignores it": ("chunk-mem.js", b'case"off":return!1;', b'case"off":return!0;'),
+        "M3 the hosted path open": ("chunk-mem.js", b"if(!s.CLAUDE_CODE_POST_TURN_MEMORY)return null;", b""),
+        "S1 the prompt ungated": ("chunk-memusers.js", b"let h=iS()&&!JTe();l(\"memory_load_prompt\")", b"let h=!JTe();l(\"memory_load_prompt\")"),
+        "S2 extraction ungated": ("chunk-memusers.js", b"if(!O&&!iS())return;", b"if(!O)return;"),
+        "S3 recall ungated": ("chunk-memusers.js", b"let y=iS()&&BBe();", b"let y=BBe();"),
+        "S4 start-up load ungated": ("chunk-memusers.js", b"if(iS()&&!JTe()){q(", b"if(!JTe()){q("),
+        "S5 unsaved sync ungated": ("chunk-memusers.js", b"let h=iS()?1:0;l(\"sync_unsaved\")", b"let h=1;l(\"sync_unsaved\")"),
+        "S6 agent memory ungated": ("chunk-memusers.js", b"if(iS()&&g.memory)", b"if(g.memory)"),
+        "S7 the store ungated": ("chunk-mem.js", b"function wTe(){if(!iS())return!1;return FJi()}", b"function wTe(){return FJi()}"),
+        "S8 auto-dream ungated": ("chunk-memusers.js", b"if(!iS())return!1;return 1}", b"return 1}"),
+    }
+    for label, (chunk, old, new) in memory_breaks.items():
+        assert old in memory_good[chunk], label
+        broken = dict(memory_good)
+        broken[chunk] = memory_good[chunk].replace(old, new)
+        assert not memory_ok(memory_of(broken)), "%s was taken as proven" % label
+    # The verdict: the npm binary the evidence holds, every check, and one module graph.
+    pair = {"npm": {"sha256": "a" * 64, "graph_sha256": "g"}, "native": {"kind": "same_file"},
+            "app_bundle": {"kind": "read", "binaries": [{"graph_sha256": "g"}]}}
+    read = {"sha256": "a" * 64, "memory": checks}
+    assert memory_verdict(pair, read)["verdict"] == "proven"
+    assert memory_verdict(pair, dict(read, sha256="b" * 64))["verdict"] == "unverified", "another binary"
+    other_graph = dict(pair, app_bundle={"kind": "read", "binaries": [{"graph_sha256": "h"}]})
+    assert memory_verdict(other_graph, read)["verdict"] == "unverified", "another bundle graph"
+    assert memory_verdict(dict(pair, native={"kind": "read"}), read)["verdict"] == "unverified"
+    assert memory_verdict(pair, {"sha256": "a" * 64, "memory": {}})["verdict"] == "unverified", "no checks"
+    print("self-test: ok, %d broken builds all unverified, %d broken memory gates never proven, and a "
+          "compressed module, a bundle and a merge" % (len(breaks), len(memory_breaks)))
 
 
 def chunks(read):
@@ -941,6 +1175,56 @@ def chunks(read):
 def binary(read):
     return {"ok": read.get("ok"), "sha256": read.get("sha256"), "graph_sha256": read.get("graph_sha256"),
             "modules": read.get("modules"), "chunks": chunks(read)}
+
+
+def memory_verdict(pair, read):
+    """The memory switch's verdict for a checked-in `pair`, from `read`, its npm binary's
+    analysis: proven only when that binary is the evidence's (the same SHA-256), every
+    memory check holds, and each other build carries the same module graph."""
+    why = []
+    npm = pair.get("npm") or {}
+    if read.get("sha256") != npm.get("sha256"):
+        why.append("the npm binary read is not the one the evidence holds")
+    checks = read.get("memory") or {}
+    why += ["%s: %s" % (k, v.get("why")) for k, v in sorted(checks.items())
+            if not v.get("ok") and not v.get("supporting")]
+    if not checks:
+        why.append("no memory checks ran")
+    if (pair.get("native") or {}).get("kind") != "same_file":
+        why.append("the native build is not the npm file")
+    bundle = pair.get("app_bundle") or {}
+    if bundle.get("kind") == "read" and not all(
+            b.get("graph_sha256") == npm.get("graph_sha256") for b in bundle.get("binaries") or [{}]):
+        why.append("the app bundle's module graph is not the npm binary's")
+    return {
+        "verdict": "unverified" if why else "proven",
+        "switch": SWITCH.decode() if not why else None,
+        "why": why,
+        "chunks": {k: v.get("chunk") for k, v in sorted(checks.items())},
+    }
+
+
+def memory_read(version, platform, work):
+    """The npm binary of the pair, read for the memory checks alone (the manager's Q4)."""
+    folder = os.path.join(work, "memory-%s-%s" % (version, platform))
+    shutil.rmtree(folder, ignore_errors=True)
+    os.makedirs(folder)
+    try:
+        tgz = npm_pack("@anthropic-ai/claude-code-%s@%s" % (platform, version), folder)
+        with tarfile.open(tgz) as tf:
+            names = [m.name for m in tf.getmembers()]
+            member = next((n for n in ("package/claude", "package/claude.exe") if n in names), None)
+            data = tf.extractfile(member).read() if member else b""
+        if not data:
+            return {"sha256": None, "memory": {}}
+        read = {"sha256": hashlib.sha256(data).hexdigest()}
+        try:
+            read["memory"] = memory_checks(Source(data, modules(data)))
+        except ValueError as e:
+            read["memory"] = {"M1": {"ok": False, "why": "no Bun module graph: %s" % e}}
+        return read
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 def summary(document):
@@ -965,7 +1249,10 @@ def summary(document):
     return {
         "about": "rlxd/tests/probes/erase_evidence.py --summary: per (Claude Code version, platform), "
         "whether every published build was read and builds no storage-v5 backend (task #58). "
-        "crates/rlxd/src/runner/erase_layouts.rs's NO_BACKEND holds the absent pairs.",
+        "crates/rlxd/src/runner/erase_layouts.rs's NO_BACKEND holds the absent pairs. Each pair's "
+        "\"memory\" (--memory, #68) is whether CLAUDE_CODE_DISABLE_AUTO_MEMORY is proven, by the "
+        "static standard, to turn Claude Code's auto-memory off in its npm binary; NO_BACKEND's "
+        "memory_switch holds the proven ones. A pair read again loses it until --memory reads it.",
         "wrappers": {v: {"ok": w.get("ok"), "tgz_sha256": w.get("tgz_sha256")} for v, w in sorted(document["wrappers"].items())},
         "pairs": pairs,
     }
@@ -988,6 +1275,25 @@ def merge(checked_in, document):
 def main():
     if sys.argv[1:] == ["--self-test"]:
         self_test()
+        return
+    if sys.argv[1:2] == ["--memory"] and len(sys.argv) >= 4:
+        # --memory <work> <storage_v5_evidence.json> [VERSION=PLATFORM ...]: each pair (all
+        # of the file's by default) gets its "memory" verdict, written back as it goes.
+        work, path, wanted = sys.argv[2], sys.argv[3], sys.argv[4:]
+        with open(path) as f:
+            checked_in = json.load(f)
+        for pair in checked_in["pairs"]:
+            key = "%s=%s" % (pair["version"], pair["platform"])
+            if wanted and key not in wanted:
+                continue
+            try:
+                pair["memory"] = memory_verdict(pair, memory_read(pair["version"], pair["platform"], work))
+            except Exception as e:  # one pair failing names itself, the rest go on
+                pair["memory"] = {"verdict": "unverified", "switch": None, "why": [repr(e)], "chunks": {}}
+            with open(path, "w") as f:
+                json.dump(checked_in, f, indent=1, sort_keys=True)
+                f.write("\n")
+            print(key, pair["memory"]["verdict"], pair["memory"]["why"][:3], flush=True)
         return
     if sys.argv[1:2] == ["--merge"] and len(sys.argv) == 4:
         with open(sys.argv[2]) as f:

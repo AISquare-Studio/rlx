@@ -6,18 +6,28 @@
 //! the space is there.
 //!
 //! fake-claude plays Claude Code's gated write: a turn adds to
-//! `<config>/projects/<folder>/memory/MEMORY.md` unless the switch is set.
+//! `<config>/projects/<folder>/memory/MEMORY.md` unless the switch is set
+//! (`FAKE_CLAUDE_WRITE_MEMORY_ANYWAY`: a writer the gate misses).
+//!
+//! And the hub's per-run observation: each start's memory folder, read before its spawn and
+//! once it ended, must vouch for it and read the same, with no other Claude Code writing in
+//! the space's project folder meanwhile.
 
 mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::runs::{fixture_log, gated_start, home_with, proven_fake};
+use common::runs::{fixture_log, gated_start, home_with, proven_fake, run_id, start};
 use common::{TestHome, assert_valid};
 use serde_json::{Value, json};
 
 /// A version fake-claude claims, which the test-only rows below prove.
 const SCENARIO: &str = "persist@2_1_332";
+
+/// `erase`'s reply when only Claude Code's memory is not vouched for.
+fn memory_named() -> Value {
+    json!({"complete": false, "storage_backend_unverified": ["memory"]})
+}
 
 fn call(home: &TestHome, method: &str, params: &Value) -> Value {
     let run = home.rlxd(&["call", method, &params.to_string()]);
@@ -33,11 +43,17 @@ fn config(home: &TestHome) -> PathBuf {
 /// build for the storage backend and, with `memory_proven`, for the memory switch too
 /// (test-only rows).
 fn home(memory_proven: bool) -> TestHome {
+    home_and(memory_proven, &[])
+}
+
+/// [`home`], and fake-claude's or rlxd's test variables `more`.
+fn home_and(memory_proven: bool, more: &[(&str, &str)]) -> TestHome {
     let backend = proven_fake(&["2.1.332"]);
     let mut envs = vec![("RLXD_TEST_PROVEN_BINARIES", backend.as_str())];
     if memory_proven {
         envs.push(("RLXD_TEST_MEMORY_PROVEN", backend.as_str()));
     }
+    envs.extend_from_slice(more);
     let home = home_with(SCENARIO, &envs);
     std::fs::create_dir_all(config(&home)).unwrap();
     let change = json!({"CLAUDE_CONFIG_DIR": config(&home)});
@@ -128,7 +144,13 @@ fn a_space_that_keeps_claude_codes_memory_gets_no_switch_and_erase_names_it() {
         "{log:#}"
     );
     assert!(memory.join("MEMORY.md").exists(), "the fake's memory");
-    assert_eq!(record_of(&home, &r)["claude_binaries"][0]["memory"], "on");
+    let record = record_of(&home, &r);
+    let start = &record["claude_binaries"][0];
+    assert_eq!(start["memory"], "on");
+    // Its readings: none before, its own after.
+    assert_eq!(start["memory_before"]["state"], "absent", "{record:#}");
+    assert_eq!(start["memory_after"]["state"], "listed", "{record:#}");
+    assert_eq!(start["memory_after"]["entries"], 1, "{record:#}");
     let erased = call(&home, "space.erase", &json!({"name": "kept"}));
     assert_valid("space-erase-reply.json", &erased);
     assert_eq!(
@@ -267,4 +289,159 @@ fn only_a_paired_app_sets_policy_claude_memory_and_only_its_shape() {
     let run = home.rlxd(&["call", "--as-app", "settings.set", &params]);
     assert_eq!(run.code(), Some(0), "{run:?}");
     assert!(run.data()["by_device"].is_string(), "{run:?}");
+}
+
+/// The space `space`'s memory folder in `home`'s config, for `space.ensure`'s path.
+fn memory_of(home: &TestHome, space: &str) -> PathBuf {
+    let path = call(home, "space.ensure", &json!({"name": space}))["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    memory_folder(&config(home), &path)
+}
+
+#[test]
+fn an_off_run_reads_the_spaces_memory_the_same_before_and_after() {
+    let home = home(true);
+    let (first, memory) = run_in(&home, "default");
+    let record = record_of(&home, &first);
+    let start = &record["claude_binaries"][0];
+    assert_eq!(start["memory_before"]["state"], "absent", "{record:#}");
+    assert_eq!(start["memory_before"], start["memory_after"], "{record:#}");
+    assert_eq!(start["other_session"], false, "{record:#}");
+    // Memory already there, which the run leaves as it is: listed, and the same. The first
+    // run's transcript, written just before, is a run rlxd saw end: no other session.
+    std::fs::create_dir_all(memory.join("topics")).unwrap();
+    std::fs::write(memory.join("MEMORY.md"), "mine").unwrap();
+    std::fs::write(memory.join("topics").join("a.md"), "a").unwrap();
+    let (second, _) = run_in(&home, "default");
+    let record = record_of(&home, &second);
+    let start = &record["claude_binaries"][0];
+    assert_eq!(start["memory_before"]["state"], "listed", "{record:#}");
+    assert_eq!(start["memory_before"]["entries"], 3, "{record:#}");
+    assert_eq!(start["memory_before"]["bytes"], 5, "{record:#}");
+    assert_eq!(start["memory_before"], start["memory_after"], "{record:#}");
+    assert_eq!(start["other_session"], false, "{record:#}");
+    // The user's memory goes, by the user: the erase is complete.
+    std::fs::remove_dir_all(&memory).unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(erased["extra"], json!({"complete": true}), "{erased:#}");
+}
+
+#[test]
+fn a_write_the_switch_misses_is_seen_and_keeps_memory_named() {
+    // A build whose gate misses a writer, on a row that says it doesn't: the readings
+    // catch it, and the folder gone by erase time changes nothing.
+    let home = home_and(true, &[("FAKE_CLAUDE_WRITE_MEMORY_ANYWAY", "1")]);
+    let (r, memory) = run_in(&home, "default");
+    assert!(
+        memory.join("MEMORY.md").exists(),
+        "the writer the gate missed"
+    );
+    let record = record_of(&home, &r);
+    let start = &record["claude_binaries"][0];
+    assert_eq!(start["memory"], OFF, "{record:#}");
+    assert_eq!(start["memory_before"]["state"], "absent", "{record:#}");
+    assert_eq!(start["memory_after"]["state"], "listed", "{record:#}");
+    std::fs::remove_dir_all(&memory).unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(erased["extra"], memory_named(), "{erased:#}");
+}
+
+#[test]
+fn another_session_writing_in_the_project_folder_while_a_start_ran_keeps_memory_named() {
+    let home = home_and(true, &[("RLXD_TEST_HOLD_SPAWN", "default:3000")]);
+    let memory = memory_of(&home, "default");
+    let r = run_id();
+    let params = json!({"kind": "task", "prompt": "hi", "mount": {"kind": "no_tools"},
+        "space": "default", "persist_session": true});
+    start(&home, &params, &r);
+    let mark = home.root().join("rlxd").join("test-spawn-held");
+    common::eventually_or("the start is held", || mark.exists(), || home.log());
+    // An interactive Claude Code in the space, say, writes its transcript.
+    let project = memory.parent().unwrap();
+    std::fs::create_dir_all(project).unwrap();
+    std::fs::write(project.join("another-session.jsonl"), "{}\n").unwrap();
+    let ended = || {
+        let got = home.rlxd(&["call", "run.get", &json!({"run_id": r}).to_string()]);
+        ["done", "failed"].contains(&got.data()["state"].as_str().unwrap_or_default())
+    };
+    common::eventually_or("the run ends", ended, || home.log());
+    let record = record_of(&home, &r);
+    let start = &record["claude_binaries"][0];
+    assert_eq!(start["memory_before"], start["memory_after"], "{record:#}");
+    assert_eq!(start["other_session"], true, "{record:#}");
+    std::fs::remove_file(project.join("another-session.jsonl")).unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(erased["extra"], memory_named(), "{erased:#}");
+}
+
+#[test]
+fn a_memory_folder_over_the_cap_vouches_for_nothing() {
+    let home = home(true);
+    let memory = memory_of(&home, "default");
+    std::fs::create_dir_all(&memory).unwrap();
+    for n in 0..=256 {
+        std::fs::write(memory.join(format!("{n}.md")), "").unwrap();
+    }
+    let (r, _) = run_in(&home, "default");
+    let record = record_of(&home, &r);
+    let start = &record["claude_binaries"][0];
+    assert_eq!(start["memory_before"]["state"], "over_cap", "{record:#}");
+    assert_eq!(start["memory_before"], start["memory_after"], "{record:#}");
+    std::fs::remove_dir_all(&memory).unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(erased["extra"], memory_named(), "{erased:#}");
+}
+
+#[test]
+fn a_start_rlxd_never_saw_end_keeps_memory_named() {
+    // rlxd is killed while Claude Code is slow to start: the start has its reading
+    // before, durably, and none after.
+    let home = home_and(true, &[("FAKE_CLAUDE_INIT_DELAY_MS", "60000")]);
+    memory_of(&home, "default");
+    let r = run_id();
+    let params = json!({"kind": "task", "prompt": "hi", "mount": {"kind": "no_tools"},
+        "space": "default", "persist_session": true});
+    start(&home, &params, &r);
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(&r)
+        .join("run.json");
+    let read = || {
+        std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    };
+    common::eventually_or(
+        "the start's reading before is kept",
+        || read().is_some_and(|record| record["claude_binaries"][0]["memory_before"].is_object()),
+        || format!("{:#?}\n{}", read(), home.log()),
+    );
+    let pid = home.status()["pid"].as_u64().unwrap();
+    common::kill_hard(pid);
+    common::eventually("rlxd is gone", || {
+        home.rlxd(&["call", "status"]).code() == Some(3)
+    });
+    home.start_dev();
+    let state = || {
+        let got = home.rlxd(&["call", "run.get", &json!({"run_id": r}).to_string()]);
+        got.data()["state"].as_str().unwrap_or_default().to_owned()
+    };
+    common::eventually_or(
+        "the run is no longer live",
+        || !["queued", "running"].contains(&state().as_str()),
+        || format!("state {:?}\n{}", state(), home.log()),
+    );
+    let record = record_of(&home, &r);
+    let start = &record["claude_binaries"][0];
+    assert!(start["memory_before"].is_object(), "{record:#}");
+    assert!(start.get("memory_after").is_none(), "{record:#}");
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    let named = erased["extra"]["storage_backend_unverified"]
+        .as_array()
+        .unwrap();
+    assert!(named.contains(&json!("memory")), "{erased:#}");
 }

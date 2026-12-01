@@ -131,6 +131,51 @@ pub struct BinaryStart {
     /// a record from before: unknown, taken as on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
+    /// Claude Code's memory of the space as rlxd read it before the spawn
+    /// ([`super::observe::memory`], #68): absent when it couldn't be read then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_before: Option<MemorySeen>,
+    /// And once the process ended, on every way it ends: absent when rlxd never saw it
+    /// end (it stopped first), which vouches for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_after: Option<MemorySeen>,
+    /// Whether another Claude Code may have written in the space's project folder while
+    /// it ran ([`super::observe::other_session`]): set once it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_session: Option<bool>,
+}
+
+/// One reading of Claude Code's memory of a space ([`super::observe::memory`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemorySeen {
+    /// `absent` or `listed`, which vouch for what was there; else why nothing is vouched
+    /// for: `over_cap`, `unreadable` or `redirected`.
+    pub state: String,
+    /// The entries listed, and the bytes of their files hashed.
+    #[serde(default)]
+    pub entries: u64,
+    #[serde(default)]
+    pub bytes: u64,
+    /// The SHA-256 over each memory folder's path and, by name, each entry's kind, size
+    /// and SHA-256 (a link's target): `absent` and `listed` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    /// Why nothing is vouched for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+impl MemorySeen {
+    /// A reading that vouches for nothing: `state`, for `why`.
+    pub fn not(state: &str, why: String) -> Self {
+        Self {
+            state: state.to_owned(),
+            entries: 0,
+            bytes: 0,
+            digest: None,
+            why: Some(why),
+        }
+    }
 }
 
 /// A run's process, as the sweep finds it again.
