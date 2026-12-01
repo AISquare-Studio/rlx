@@ -1540,6 +1540,7 @@ class AccountRow(Vertical, can_focus=True):
         login.tooltip = f"log in again: {_sign_in_opens(account.agent)}"
         if not needed and core.kind(account.agent).network_usage:
             login.tooltip += " — a rate limit is not cleared by it"
+        login.tooltip += accounts_service.shared_login_note(account)  # a named home's (#90)
         self._offer(login, needed or offers_login_again(self.status, self.usage))
         self.query_one(f"#account-up-{self.key}", Button).disabled = self.first
         self.query_one(f"#account-down-{self.key}", Button).disabled = self.last
@@ -1623,7 +1624,7 @@ class AccountsView(SavesAsYouGo, Vertical):
     ) -> None:
         super().__init__(id=id)
         self._adopt = adopt_picker.AdoptFlow(self, self._notice)
-        """*Adopt a conversation…*: the + menu's flow, said on this page's notice line."""
+        """*Adopt a conversation…*: its flow, said on this page's notice line."""
         self.escape_key = escape_key or fleet_service.settings().escape_key
         self._server = server
         self._read_session = session_reader
@@ -2886,8 +2887,8 @@ class AccountsView(SavesAsYouGo, Vertical):
 
     @on(Button.Pressed, "#sessions-adopt")
     def _adopt_pressed(self, event: Button.Pressed) -> None:
-        """``fleet adopt --list`` as a picker, then the adoption: the + menu's flow, the
-        page's notice line saying each step (``adopt_picker.AdoptFlow``)."""
+        """``fleet adopt --list`` as a picker, then the adoption, the page's notice line
+        saying each step (``adopt_picker.AdoptFlow``)."""
         event.stop()
         self._adopt.begin_adoption()
 

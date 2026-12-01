@@ -672,7 +672,12 @@ def _hook_sites(agent: AgentInfo) -> str:
         if dirs
     ]
     clauses.extend(
-        f"cannot be written in {site.config_dir}: {site.refused}"
+        # Another rlx home's (RB2): the refusal names the directory and whose it is.
+        (
+            site.refused
+            if site.other_home
+            else f"cannot be written in {site.config_dir}: {site.refused}"
+        )
         + (f" — {'; or '.join(site.remedies)}" if site.remedies else "")
         for site in down
         if site.refused is not None

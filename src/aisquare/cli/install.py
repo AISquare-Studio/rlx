@@ -13,6 +13,7 @@ import json
 import sys
 import traceback
 from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -939,9 +940,25 @@ def _uninstall_plan_json(plan: lifecycle_service.UninstallPlan) -> dict[str, Any
             "route": plan.route.kind,
             "command": plan.package_command,
             "argv": list(plan.package_argv),
-            "runs": plan.package_reason is None and not plan.blocked,
-            "reason": plan.package_reason or (_blocked_reason(plan) if plan.blocked else None),
+            "runs": plan.removes_package,
+            "reason": _package_left(plan),
         },
+        "scope": {
+            "machine_wide": plan.machine_wide,
+            "home": None if plan.only_home is None else str(plan.only_home),
+        },
+        "login_items": [str(item) for item in plan.login_items],
+        "login_items_kept": [str(item) for item in plan.login_items_kept],
+        "hooks_kept": [
+            {
+                "config_dir": str(site.config_dir),
+                "agent": site.agent,
+                "programs": list(site.programs),
+                "reason": site.reason,
+            }
+            for site in plan.hooks_kept
+        ],
+        "shared_unseen": [str(directory) for directory in plan.shared_unseen],
         "home": {
             "path": str(plan.home),
             "exists": plan.home_exists,
@@ -988,9 +1005,26 @@ def _blocked_keeps(plan: lifecycle_service.UninstallPlan) -> str:
     )
 
 
+def _kept_for_the_other_homes(plan: lifecycle_service.UninstallPlan) -> str:
+    """Why a run kept to one home leaves the program (``UninstallPlan.only_home``)."""
+    return (
+        f"this run removes only what is {plan.only_home}'s own, the home RLX_HOME or "
+        f"AISQUARE_HOME names: the program stays, as other homes may run it (--all removes it)"
+    )
+
+
+def _package_left(plan: lifecycle_service.UninstallPlan) -> str | None:
+    """Why the plan leaves the package; ``None`` when it removes it."""
+    if not plan.machine_wide:
+        return _kept_for_the_other_homes(plan)
+    return plan.package_reason or (_blocked_reason(plan) if plan.blocked else None)
+
+
 def _package_kept(report: lifecycle_service.UninstallReport) -> str | None:
     """Why the run leaves the package, in the plan's words; ``None`` when it removes it."""
     plan = report.plan
+    if not plan.machine_wide:
+        return _kept_for_the_other_homes(plan)
     if plan.package_reason is not None:
         return plan.package_reason
     if plan.blocked:
@@ -1022,7 +1056,22 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
     if get_state().json_output:
         _echo_json({"dry_run": True, **_uninstall_plan_json(plan)})
         return
-    _say(f"{prog.word()} uninstall would:")
+    if plan.machine_wide:
+        _say(f"{prog.word()} uninstall would:")
+    else:
+        _say(
+            f"{prog.word()} uninstall would, for {plan.only_home} alone (the home RLX_HOME or "
+            "AISQUARE_HOME names; --all removes rlx from every home):"
+        )
+    if plan.login_items:
+        one = len(plan.login_items) == 1
+        whose = "its" if not plan.machine_wide else "the"
+        _say(
+            f"  take away {whose} login item{'' if one else 's'}, which "
+            f"start{'s' if one else ''} rlx at login:"
+        )
+        for item in plan.login_items:
+            _say(f"    {item}")
     if plan.hooks:
         _say("  remove rlx's hooks from:")
         for site in plan.hooks:
@@ -1030,6 +1079,8 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
             _say(f"    {_place(site.config_dir, site.agent)}{runs}")
     elif not plan.unreadable:
         _say("  find no rlx hooks in any Claude Code directory or Codex home")
+    if plan.machine_wide:
+        _say(f"  · {lifecycle_service.hooks_looked_for()}")
     blocking = plan.blocking
     for site in plan.unreadable:
         where = _place(site.config_dir, site.agent)
@@ -1050,6 +1101,8 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
     if plan.blocked:
         # What the run does: a site it cannot clean fails it, and it keeps both.
         _say(f"  then stop: {_blocked_keeps(plan)}, as {_blocked_reason(plan)}")
+    elif not plan.machine_wide:
+        pass  # the program is the other homes' too: said under "keep"
     elif plan.package_reason is None:
         _say(f"  then remove the package: {plan.package_command}")
     else:
@@ -1082,6 +1135,16 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
         _say("  there (through uvx once the package is gone) — remove it with:")
         _say(f"    {plugin.remove}")
     _say(f"  {lifecycle_service.stays_installed(plan)}")
+    if not plan.machine_wide:
+        _say("  for the other homes (--all removes these too):")
+        for item in plan.login_items_kept:
+            _say(f"    the login item {item}")
+        for site in plan.hooks_kept:
+            why = f" ({site.reason})" if site.reason else ""
+            _say(f"    rlx's hooks in {_place(site.config_dir, site.agent)}{why}")
+        _say(f"    the program, which other homes may run (removed with: {plan.package_command})")
+        for directory in plan.shared_unseen:
+            _say(f"⚠ {_unseen(directory)}")
     if plan.fleet_error is not None:
         _say(f"⚠ the fleet's agents could not be counted ({plan.fleet_error}); make sure none run")
     elif plan.unlistened:
@@ -1167,6 +1230,8 @@ def _emit_uninstall_report(report: lifecycle_service.UninstallReport) -> None:
             f"✗ the package was NOT removed, so `{prog.word()} uninstall` can be run again once "
             "the problems above are fixed"
         )
+    elif not plan.machine_wide:
+        _say(f"· kept the program and the other homes' login items and hooks: {_left_out(plan)}")
     elif plan.package_reason is not None:
         _say(f"to finish, remove the package: {plan.package_command}")
     else:
@@ -1183,18 +1248,23 @@ def _uninstall_question(plan: lifecycle_service.UninstallPlan) -> str | None:
     """
     blocked = len(plan.blocking)
     steps: list[str] = []
+    if plan.login_items:
+        # Each named: from the default home, or with --all, every home's (RB3 of 0.10.2).
+        one = len(plan.login_items) == 1
+        named = _listed([str(item) for item in plan.login_items])
+        steps.append(f"take away the login item{'' if one else 's'} {named}")
     if plan.hooks:
-        count = len(plan.hooks)
-        steps.append(f"remove rlx's hooks from {count} director{'ies' if count != 1 else 'y'}")
+        steps.append(f"remove rlx's hooks from {_listed([str(s.config_dir) for s in plan.hooks])}")
     if plan.purges:
         steps.append(f"DELETE {plan.home}")
     if plan.deletes_answers:
         steps.extend(f"DELETE {answers}" for answers in plan.plugin_answers)
-    if plan.package_reason is None and not plan.blocked:
+    if plan.removes_package:
         steps.append("remove the package")
     if not steps:
         return None
-    text = steps[0] if len(steps) == 1 else ", ".join(steps[:-1]) + " and " + steps[-1]
+    # Steps apart with "; ", as a step's own list of names is apart with commas.
+    text = steps[0] if len(steps) == 1 else "; ".join(steps[:-1]) + "; then " + steps[-1]
     if blocked:
         text += (
             f" ({_blocked_keeps(plan)}: the hooks in {blocked} other "
@@ -1206,7 +1276,41 @@ def _uninstall_question(plan: lifecycle_service.UninstallPlan) -> str | None:
             f" (the aisquare plugin stays enabled in {count} "
             f"director{'ies' if count != 1 else 'y'} and keeps running rlx)"
         )
+    if plan.machine_wide:
+        text += f" ({lifecycle_service.hooks_looked_for()})"
+    else:
+        text += f", for {plan.only_home} alone ({_left_out(plan)})"
+    if plan.shared_unseen:
+        text += f" (⚠ {_unseen(*plan.shared_unseen)})"
     return text[0].upper() + text[1:] + "?"
+
+
+def _unseen(*directories: Path) -> str:
+    """The warning for config dirs a run kept to one home unhooks outside it, which a home rlx
+    cannot find may have connected too (``UninstallPlan.shared_unseen``)."""
+    named = _listed([str(directory) for directory in directories])
+    return (
+        f"a home rlx cannot find that also connected {named} loses rlx's hooks there: it "
+        "looked in the default home and every home with a login item, and none did"
+    )
+
+
+def _listed(names: Sequence[str]) -> str:
+    """``a``, ``a and b``, ``a, b and c``."""
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _left_out(plan: lifecycle_service.UninstallPlan) -> str:
+    """What a run kept to one home leaves for the others, counted, and how to remove it."""
+    parts = ["the program (other homes may run it)"]
+    if plan.login_items_kept:
+        count = len(plan.login_items_kept)
+        parts.append(f"{count} other login item{'s' if count != 1 else ''}")
+    if plan.hooks_kept:
+        count = len(plan.hooks_kept)
+        parts.append(f"rlx's hooks in {count} other director{'ies' if count != 1 else 'y'}")
+    stay = "stays: --all removes it too" if len(parts) == 1 else "stay: --all removes them too"
+    return f"{_listed(parts)} {stay}"
 
 
 def uninstall(
@@ -1234,13 +1338,31 @@ def uninstall(
             help="Open rlx again if nothing was removed (rlx's Uninstall button).",
         ),
     ] = False,
+    every: Annotated[
+        bool,
+        typer.Option(
+            "--all",
+            help="From a home RLX_HOME or AISQUARE_HOME names: remove rlx as the default "
+            "home's uninstall does, not only that home's own: every home's login item; rlx's "
+            "hooks in each coding agent's own folders (its ~/ folders and the one its variable "
+            "names), in the folders this home connected and in its account slots; and the "
+            "package. Another home's account slots, and folders only that home connected, are "
+            "not looked at.",
+        ),
+    ] = False,
 ) -> None:
-    """Remove rlx: its Claude Code and Codex hooks, then the package. Keeps ~/.rlx.
+    """Remove rlx: its login items, its Claude Code and Codex hooks, then the package. Keeps
+    ~/.rlx.
 
-    Takes rlx's hooks out of every Claude Code directory it finds (the ones
-    this machine connected, $CLAUDE_CONFIG_DIR, ~/.claude* and the account
-    slots) and every Codex home ($CODEX_HOME, ~/.codex*, the connected ones and
-    the Codex account homes), leaving every other hook as it was. MCP servers
+    Takes away every home's login item, and rlx's hooks out of every Claude Code
+    directory it finds (the ones this home connected, $CLAUDE_CONFIG_DIR, ~/.claude*
+    and this home's account slots) and every Codex home ($CODEX_HOME, ~/.codex*, the
+    ones this home connected and its Codex account homes), leaving every other hook as
+    it was; another home's account slots, and directories only that home connected,
+    are not looked at. Run for a home RLX_HOME or AISQUARE_HOME names, it takes away
+    only that home's login item and the hooks in the directories that home connected
+    or holds, and keeps the package, which other homes may run; --all removes rlx as
+    the default home's uninstall does from there too. MCP servers
     and plugins that run rlx are named with the `claude` or `codex` command
     that removes each; their files are never rewritten. Refuses while fleet
     agents are running. ~/.rlx is kept unless --purge, which waits until an
@@ -1251,7 +1373,7 @@ def uninstall(
     run unless --yes.
     """
     json_output = get_state().json_output
-    plan = lifecycle_service.uninstall_plan(purge=purge)
+    plan = lifecycle_service.uninstall_plan(purge=purge, every=every)
     refusal = plan.refusal
     if dry_run or not yes:
         _emit_uninstall_plan(plan)
@@ -1282,7 +1404,10 @@ def uninstall(
                 )
                 _reopen(reopen)  # a refusal said in full, nothing removed: asq comes back
                 raise typer.Exit(1)
-            _say(f"nothing for rlx to remove here — remove the package: {plan.package_command}")
+            if not plan.machine_wide:
+                _say(f"nothing of {plan.only_home}'s own for rlx to remove: {_left_out(plan)}")
+            else:
+                _say(f"nothing for rlx to remove here — remove the package: {plan.package_command}")
             _reopen(reopen)
             return
         if not typer.confirm(question, default=False):

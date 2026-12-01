@@ -54,6 +54,7 @@ def _refusals_named(agents: list[AgentInfo]) -> list[AgentInfo]:
                 if (refusal := access(agent.name, site.config_dir).connect) is not None:
                     site.refused = refusal.why
                     site.remedies = remedies(agent.name, site.config_dir, refusal)
+                    site.other_home = refusal.other_home is not None
     return agents
 
 
@@ -211,6 +212,57 @@ class AgentFileUnreadableError(agent_core.AgentSettingsError):
         self.path = path
 
 
+class OtherHomeError(ValueError):
+    """`agents connect` will not point another rlx home's config dir at this one unasked
+    (``agent_core.other_home``, RB2): connected only with ``take_over``, the CLI's
+    ``--take-over``. A ``ValueError``, so ``init --agent`` reports it in its notes. The
+    message names the other home, and what this home's own way is."""
+
+    def __init__(self, name: str, other: agent_core.OtherHome) -> None:
+        self.other = other
+        self.path = other.config_dir
+        own = add_own_account(name)
+        super().__init__(
+            f"{other_home_said(other)}. {own[:1].upper()}{own[1:]}"
+            + prog.shell_advice(
+                "; or, to point its hooks at this install anyway, run: "
+                + prog.words(
+                    "agents", "connect", name, "--config-dir", str(other.config_dir), "--take-over"
+                )
+            )
+        )
+
+
+def other_home_said(other: agent_core.OtherHome) -> str:
+    """What every surface says of a config dir that is another rlx home's: whose, and that
+    this home leaves it alone (no shell command in it: asq says it too)."""
+    return (
+        f"{other.config_dir} belongs to {other.whose}, whose hooks are in it, so this home "
+        "leaves it alone"
+    )
+
+
+def add_own_account(name: str, *, app: bool = False) -> str:
+    """This home's own way to give ``name`` an account, as a clause: the command at a shell,
+    the Accounts page's button in asq (R13), or that alone with ``app`` (a doctor row's
+    ``ui_fix``, which is built at a shell)."""
+    from aisquare.core import claude_accounts as accounts_core  # lazy, as its other readers
+
+    adapter = get_adapter(name)
+    in_app = (
+        f"add an account of this home's own with + Add {accounts_core.agent_noun(name)} "
+        "account on the Accounts page"
+    )
+    if app:
+        return in_app
+    # No --agent for the agent whose slots predate the others (``AgentAccounts.legacy_slots``).
+    legacy = adapter.accounts is None or adapter.accounts.legacy_slots
+    flag = () if legacy else ("--agent", name)
+    return prog.shell_advice(
+        f"add an account of this home's own: {prog.words('accounts', 'add', *flag)}", app=in_app
+    )
+
+
 def _read_agent_file(path: Path) -> str | None:
     """The text of one of the agent's own files, or ``None`` when there is none.
 
@@ -347,6 +399,9 @@ class Refusal:
     repairable: bool = True
     """False for a file standing where a directory must be (``CLAUDE_CONFIG_DIR`` naming
     ``~/.claude.json``, Claude Code's own state file), which a repair would destroy."""
+    other_home: agent_core.OtherHome | None = None
+    """Set where the directory is another rlx home's (``agent_core.other_home``): nothing
+    to repair, and connect leaves it alone unless told to take it over (RB2)."""
 
 
 @dataclass(frozen=True)
@@ -423,6 +478,9 @@ def remedies(name: str, directory: Path, refusal: Refusal, *, also: str | None =
     starting it to know, or context hooks short of the timeout); it remedies that
     diagnosis, so the surfaces that never make it never print it.
     """
+    if refusal.other_home is not None:
+        # This home's own way, never a Connect: the take-over is the CLI's, asked for there.
+        return [add_own_account(name)]
     spec = agent_core.spec(name, directory)
     found: list[str] = []
     if refusal.repairable:
@@ -501,6 +559,14 @@ def _connect_refusal(name: str, config_dir: Path | None) -> Refusal | None:
         # directory, and a traceback here cost them their whole output (review of #257).
         path = Path(os.fsdecode(exc.filename)) if exc.filename else spec.home
         return _refused(spec, f"can't read {path}: {exc.strerror or exc}", path, here)
+    # Last, where connect asks it first: it reads the hooks, which only a settings file that
+    # passed the checks above holds, so either order gives one answer, and Welcome's tick
+    # reads that file no more often for it. Another home's directory is never offered.
+    other = agent_core.other_home(name, config_dir)
+    if other is not None:
+        return Refusal(
+            other.config_dir, other_home_said(other), "", here, repairable=False, other_home=other
+        )
     return None
 
 
@@ -712,7 +778,9 @@ def _check_found(name: str, config_dir: Path | None) -> None:
     raise AgentNotInstalledError(f"{name} is not installed on this machine")
 
 
-def connect(name: str, config_dir: Path | None = None) -> AgentConnection:
+def connect(
+    name: str, config_dir: Path | None = None, *, take_over: bool = False
+) -> AgentConnection:
     """Install aisquare's hooks into the agent and ingest its existing context.
 
     Installs SessionStart/UserPromptSubmit hooks (so the agent auto-injects
@@ -727,10 +795,18 @@ def connect(name: str, config_dir: Path | None = None) -> AgentConnection:
     still gets the hooks, so they run once that key goes, and the result names it
     (``hooks_off``): until then Claude Code runs none of them, and "connected"
     there was not true (review of #257).
+
+    A config dir another rlx home's hooks are in (``agent_core.other_home``: only ever seen
+    from a named home) raises :class:`OtherHomeError` before anything is read or written,
+    unless ``take_over`` says to point it at this home anyway (RB2).
     """
     spec = agent_core.spec(name, config_dir)
     if spec is None:
         raise KeyError(name)
+    if spec.connectable and not take_over:
+        other = agent_core.other_home(name, config_dir)
+        if other is not None:
+            raise OtherHomeError(name, other)
     if not spec.connectable:
         # Before anything is read or written: no context ingested, nothing in
         # agents.json, no ~/.rlx created for a connection that installs nothing.
