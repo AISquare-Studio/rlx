@@ -5930,6 +5930,23 @@ def sign_in_landed(account: ClaudeAccount, *, since: str | None = None) -> Claud
     return identity
 
 
+def shared_login_note(account: ClaudeAccount) -> str:
+    """What a sign-in on ``account`` adds to its words in a named home, when it is the plain
+    login no variable points elsewhere (``~/.claude``, ``~/.codex``): that it signs the agent
+    in for the whole computer, shared with the other homes. ``""`` otherwise: a managed
+    account is the home's own, and the default home's plain login is the computer's anyway.
+    A 0.10.2 known limit (the hub's ruling on #90; docs/home-layout.md); no command (R13)."""
+    if account.managed or not paths.this_home_is_named():
+        return ""
+    machine = core.launched_home(account.agent, {})  # its default folder, no variable set
+    if agent_core.dir_identity(account.config_dir) != agent_core.dir_identity(machine):
+        return ""
+    return (
+        f" — this signs {core.agent_label(account.agent)} in for this whole computer, shared "
+        "with your other rlx homes"
+    )
+
+
 def complete_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus:
     """Wire the newly signed-in directory like any other: aisquare's hooks into its settings.
 

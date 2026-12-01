@@ -460,3 +460,53 @@ def test_a_named_home_still_connects_a_dir_connected_nowhere(
     assert _connects(fixes) == [("agents", "connect", CLAUDE, "--config-dir", str(claude))]
     assert result.exit_code == 0, result.output
     assert os.path.isfile(claude / "settings.json")
+
+
+# --- the plain logins a named home shares (the hub's ruling on #90: a 0.10.2 known limit) ------
+
+SHARED = " — this signs {} in for this whole computer, shared with your other rlx homes"
+
+
+def test_a_sign_in_on_a_named_homes_plain_login_says_it_is_the_whole_computers(
+    isolated_agent_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only on the plain login no variable points elsewhere, only in a named home; and in
+    rlx's words (R13)."""
+    note = accounts_service.shared_login_note
+    plain, codex = accounts_core.default_account(), accounts_core.default_account(agent=CODEX)
+    managed = plain.model_copy(update={"slot": 2, "managed": True})
+
+    assert note(plain) == SHARED.format("Claude Code")
+    assert note(codex) == SHARED.format("Codex")
+    assert note(managed) == ""
+    assert not names_a_command(note(plain))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(isolated_agent_home / "own-claude"))
+    assert note(accounts_core.default_account()) == "", "a variable points it elsewhere"
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    monkeypatch.setenv(paths.HOME_ENV_VAR, str(Path.home() / paths.HOME_NAME))
+    assert note(plain) == "", "the default home's plain login is the computer's anyway"
+
+
+def test_welcomes_sign_in_says_it_on_the_plain_login_only() -> None:
+    """Step 2's *Sign in*, for Claude Code (the plain login) and for Codex: on its plain
+    login (slot 0) it says so, on an added account's it does not."""
+
+    def said(agent: str = CLAUDE, account_slot: int | None = None) -> str:
+        state = first_run.ClaudeState(
+            wanted="x",
+            source="default",
+            binary="/opt/x",
+            signed_in=False,
+            agent=agent,
+            account_slot=account_slot,
+        )
+        return welcome.claude_text(state, platform=sys.platform).plain
+
+    claude = said()
+    codex_plain = said(agent=CODEX, account_slot=accounts_core.kind(CODEX).plain_slot)
+    codex_added = said(agent=CODEX, account_slot=2)
+
+    assert SHARED.format("Claude Code") in claude, claude
+    assert SHARED.format("Codex") in codex_plain, codex_plain
+    assert "whole computer" not in codex_added, codex_added
+    assert not names_a_command(claude) and not names_a_command(codex_plain)
