@@ -3,7 +3,10 @@
 - N1: the Clone log said git's stderr verbatim, so an ssh that could not start showed rlx's own
   ssh command, its flags and its ``Key=value`` options (``ssh -o BatchMode=yes …: /usr/bin/ssh:
   Operation not permitted``). In the app such a line is said in rlx's words now; git's own
-  detail that names nothing is kept; at a shell every line stays whole.
+  detail that names nothing is kept; at a shell every line stays whole. Round 2 (the tester's
+  m1 on #733): what git quotes (a path, a repository's name) is read as a name, so a
+  repository or a folder called ``your.coolRepo``, ``j.smithJr``, ``Work -X`` or ``a=b`` is
+  shown whole; and a line is never cut to its level word alone (``fatal``, ``git``).
 - N2: App settings ▸ Start at login could toast "the login item no longer sets TMUX_TMPDIR,
   CLAUDE_CONFIG_DIR: …". In the app it names what the item no longer keeps (its tmux folder,
   its Claude Code folder, …); at a shell the variables stay. No real launchctl runs.
@@ -30,10 +33,12 @@ from aisquare.cli.ui.views.doctor import names_a_command
 from aisquare.core import agents as agent_core
 from aisquare.core import program as prog
 from aisquare.core import spawn
+from aisquare.core.spawn import git_env
 from aisquare.models import CheckStatus
 from aisquare.services import agents as agents_service
 from aisquare.services import diagnostics, first_run, git_clone, service_login
 from aisquare.services.git_clone import Attempt, CloneOutcome, Cloning, clone_env
+from tests.test_git_clone import with_config
 from tests.test_named_home_connect import (  # noqa: F401 — fixtures, by name
     CLAUDE,
     _hooks_run,
@@ -56,8 +61,8 @@ needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not i
 
 def _app_safe(line: str) -> bool:
     """Whether ``line`` is fit for the app: no command (the Doctor's net, which sweeps asq's
-    strings), and no flag, key or ``Key=value`` (the clone's own, ``_NAMES_A_SETTING``)."""
-    return not names_a_command(line) and git_clone._NAMES_A_SETTING.search(line) is None
+    strings), and no flag, key or ``Key=value`` outside git's quoted names (the clone's own)."""
+    return not names_a_command(line) and not git_clone._names_something(line)
 
 
 def _clone(
@@ -115,6 +120,18 @@ def _stand_in_ssh(tmp_path: Path, says: str) -> str:
         # A setting's key, and nothing but a command: what names nothing is kept, or git said more.
         ("error: invalid key: core.sshCommand", "error: invalid key"),
         ("ssh -o BatchMode=yes", git_clone.GIT_SAID_MORE),
+        # A bad core.sshCommand in git's config, quoted: never cut to git's level word alone.
+        (
+            "fatal: bad config variable 'core.sshCommand' in file '/home/me/.gitconfig' at line 3",
+            git_clone.GIT_SAID_MORE,
+        ),
+        # The tester's n1 on #733: a quoted command, a quoted flag, a host-key fix.
+        (
+            "git: 'credential-manager' is not a git command. See 'git --help'.",
+            git_clone.GIT_SAID_MORE,
+        ),
+        ('plink: unknown option "-o"', git_clone.GIT_SAID_MORE),
+        ("  ssh-keygen -f '/home/me/.ssh/known_hosts' -R 'github.com'", git_clone.GIT_SAID_MORE),
     ],
 )
 def test_a_line_that_names_a_command_is_said_in_rlx_words(line: str, said: str) -> None:
@@ -135,6 +152,20 @@ def test_a_line_that_names_a_command_is_said_in_rlx_words(line: str, said: str) 
         "fatal: Could not read from remote repository.",
         "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
         "Cloning into '/home/me/code/my-repo'...",
+        "remote: Please see https://github.com/settings/tokens?type=beta for more information.",
+        "ssh: Could not resolve hostname url.example.com: nodename nor servname provided",
+        # The tester's m1 on #733: repositories and folders whose names look like a key, a
+        # flag or a Key=value, quoted as git quotes them, and not (a file git could not write).
+        "Cloning into '/home/me/octo/your.coolRepo'...",
+        "fatal: '/srv/bare/octo/your.coolRepo.git' does not appear to be a git repository",
+        "Cloning into '/home/me/my.coolRepo'...",
+        "Cloning into '/Users/j.smithJr/code/hello'...",
+        "Cloning into '/home/me/Work -X files/hello'...",
+        "Cloning into '/home/me/notes a=b and more/hello'...",
+        "fatal: destination path '/tmp/r.dxUc/hello' already exists and is not an empty directory.",
+        "error: unable to create file your.coolRepo.md: File name too long",
+        "error: unable to create file Work -X/a.txt: Permission denied",
+        "error: unable to create file a=b/notes.txt: Permission denied",
     ],
 )
 def test_gits_own_words_that_name_nothing_are_kept_whole(line: str) -> None:
@@ -185,6 +216,51 @@ def test_a_refused_host_and_a_missing_repository_say_gits_own_words_in_the_app(
     assert in_the_app == at_a_shell
     assert outcome.exhausted and [way for way, _ in outcome.failures] == ["SSH", "HTTPS"]
     assert all(last in in_the_app for _, last in outcome.failures), outcome.failures
+
+
+@needs_git
+def test_folders_and_repositories_named_like_a_setting_are_shown_whole_in_the_app(
+    tmp_path: Path,
+) -> None:
+    """Real git, with a missing ``your.coolRepo`` cloned into folders named ``j.smithJr``,
+    ``Work -X files`` and ``a=b`` (the tester's m1 on #733): every line git says names them,
+    and the app says each as git does."""
+    parent = tmp_path / "j.smithJr" / "Work -X files" / "a=b"
+    parent.mkdir(parents=True)
+    tried = [
+        Attempt("SSH", str(tmp_path / "octo" / "your.coolRepo.git")),
+        Attempt("HTTPS", str(tmp_path / "octo" / "my.coolRepo.git")),
+    ]
+
+    _shell, at_a_shell = _clone(parent / "your.coolRepo", tried, clone_env(), app=False)
+    outcome, in_the_app = _clone(parent / "your.coolRepo", tried, clone_env(), app=True)
+
+    assert in_the_app == at_a_shell
+    assert git_clone.GIT_SAID_MORE not in in_the_app
+    assert any("your.coolRepo" in line for line in in_the_app if line.startswith("fatal")), (
+        in_the_app
+    )
+    assert outcome.exhausted and all(len(last) > len("fatal: ") for _, last in outcome.failures)
+
+
+@needs_git
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX's sh says why; Windows' git differs")
+def test_a_core_ssh_command_that_names_no_program_is_said_in_rlx_words(tmp_path: Path) -> None:
+    """git's ``core.sshCommand`` names a program that is not there: rlx keeps the person's ssh
+    command (``own_ssh_command``), and the shell that runs it for git cannot."""
+    configured = with_config(git_env(), ("core.sshCommand", "nossh-rlx-test"))
+    command = git_clone.own_ssh_command(tmp_path, configured)
+    env = clone_env(ssh_command=command)
+    tried = [Attempt("SSH", "git@example.invalid:octo/hello.git")]
+
+    _shell, at_a_shell = _clone(tmp_path / "hello", tried, env, app=False)
+    _app, in_the_app = _clone(tmp_path / "hello", tried, env, app=True)
+
+    assert command == "nossh-rlx-test"
+    assert any("BatchMode=yes" in line for line in at_a_shell), at_a_shell
+    assert [line for line in in_the_app if not _app_safe(line)] == [], in_the_app
+    started = [line for line in in_the_app if line.startswith("SSH could not start")]
+    assert started and "nossh-rlx-test" in started[0], in_the_app
 
 
 # --- N2: the Start-at-login note --------------------------------------------------------------

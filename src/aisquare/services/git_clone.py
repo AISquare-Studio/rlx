@@ -83,19 +83,60 @@ _ADVICE = re.compile(r"""^hint:|['"`]git [a-z]""")
 """A line of git's that tells the person what to run (``retry with 'git restore …'``): kept out
 of the log, as the app names no command (R13)."""
 
+_SECTIONS = (
+    "branch", "core", "credential", "fetch", "gc", "gpg", "http", "include", "includeIf", "init",
+    "lfs", "pack", "protocol", "pull", "push", "receive", "remote", "safe", "ssh", "submodule",
+    "transfer", "uploadpack", "url", "user",
+)  # fmt: skip
+"""git's config sections a setting's key starts with (``git help config``)."""
+
+_SETTING_KEY = (
+    rf"(?:{'|'.join(_SECTIONS)})\.(?:[^\s'.]+\.)*"
+    r"(?:[a-z]+[A-Z][A-Za-z]*|helper|name|email|url|proxy|editor)"
+)
+"""A setting's key: one of :data:`_SECTIONS`, a dot, any subsection, and a key that is
+camel-cased (``core.sshCommand``, ``url.<base>.insteadOf``) or one of the few common lower-case
+ones (``credential.helper``, ``remote.origin.url``). A host (``url.example.com``) is not one."""
+
 _NAMES_A_SETTING = re.compile(
     rf"{NAMES_A_COMMAND.pattern}"
-    r"|(?<![\w/.~-])-[A-Za-z]\b"  # a short flag: ssh's -o, -i
-    r"|\b[A-Za-z][\w.-]*=\S"  # a key set to a value: BatchMode=yes, KEY=value
-    r"|\b[a-z]+\.[a-z]+[A-Z][A-Za-z]*\b"  # a git setting's key: core.sshCommand
+    r"|(?:(?<=[\s\"(])|^)--?[A-Za-z][\w-]*(?=[\s\",;)]|$)"  # a flag on its own: ssh's -o
+    r"|(?:(?<=\s)|^)[A-Za-z][\w.-]*=[^\s/'\"]*(?=[\s,;:)]|$)"  # Key=value: BatchMode=yes
+    rf"|(?<![\w./-]){_SETTING_KEY}(?![\w/-])"  # a setting's key: core.sshCommand
 )
 """What a line of git's (or of the ssh it starts) must not name where the app shows it (R13):
 a command (the train's net, ``board_words.NAMES_A_COMMAND``), a flag, a key set to a value, a
 setting's key. The ssh command rlx gives git names all of them: ``ssh -o BatchMode=yes …``,
-which the shell that starts it puts first in a line saying why it could not (N1 of #6402)."""
+which the shell that starts it puts first in a line saying why it could not (N1 of #6402).
+
+Read by :func:`_names_something` with git's quoted paths and names blanked out, and a flag or a
+``Key=value`` only standing alone, so a repository or a folder named ``your.coolRepo``,
+``j.smithJr``, ``Work -X`` or ``a=b`` names nothing (the tester's m1 on #733)."""
+
+_QUOTED = re.compile(r"'([^']*)'")
+"""What git quotes: a path, a repository's name or URL, a setting's key, a command to run."""
+
+_QUOTED_COMMAND = re.compile(r"(?:ssh-keygen|ssh-add|plink|glab|git|ssh|gh) ")
+"""A quoted command of the programs a clone meets (``See 'git --help'``): it still counts."""
 
 _SHELL_PLACE = re.compile(r"(?:line )?\d+")
 """Where the shell that runs ssh for git says its error was (``line 1``, dash's ``1``)."""
+
+
+def _kept_if_it_names(quoted: re.Match[str]) -> str:
+    """A quoted span of git's, as :func:`_names_something` reads it: a setting's key or a
+    command stays; a path or a name, whatever its letters, is blanked."""
+    inside = quoted.group(1)
+    if re.fullmatch(_SETTING_KEY, inside) or _QUOTED_COMMAND.match(inside):
+        return quoted.group(0)
+    return "''"
+
+
+def _names_something(text: str) -> bool:
+    """Whether ``text`` names a command, a flag, a key or a ``Key=value``
+    (:data:`_NAMES_A_SETTING`), read outside git's quoted paths and names."""
+    return _NAMES_A_SETTING.search(_QUOTED.sub(_kept_if_it_names, text)) is not None
+
 
 _FAILED = re.compile(r"^(fatal|error):")
 
@@ -103,31 +144,34 @@ _SCP = re.compile(r"(?P<user>[A-Za-z0-9_.-]+)@(?P<host>[^:/\s]+):(?P<path>[^\s]+
 """git's short SSH form, ``git@github.com:owner/repo.git``."""
 
 
-GIT_SAID_MORE = "(more from git here names a command or a setting, which rlx leaves out)"
-"""The app's line for one of git's that is nothing but a command or a setting (R13)."""
+GIT_SAID_MORE = "(a line here names a command or a setting, which rlx leaves out)"
+"""The app's line for one of git's, or its ssh's, that is nothing but a command or a setting, or
+nothing but one with a word before it (``fatal``, ``git``) (R13)."""
 
 
 def said_in_the_app(line: str, ssh_command: str = "") -> str:
     """git's ``line`` as the app's clone log says it (R13, N1 of #6402): whole when it names no
-    command, flag or key (:data:`_NAMES_A_SETTING`), else in rlx's words.
+    command, flag or key (:func:`_names_something`), else in rlx's words.
 
     A line that holds ``ssh_command`` (the ``GIT_SSH_COMMAND`` rlx gave git) is the shell that
     runs it saying why it could not: "SSH could not start", then the shell's reason after the
     command (``/usr/bin/ssh: Operation not permitted``, ``nossh: not found``). Any other keeps
-    the parts of it (between ``": "``) that name nothing, or says git said more."""
-    if _NAMES_A_SETTING.search(line) is None:
+    the parts of it (between ``": "``) that name nothing, when one of them says something (a
+    phrase, not a lone ``fatal`` or ``git``); else :data:`GIT_SAID_MORE`."""
+    if not _names_something(line):
         return line
     parts = line.split(": ")
-    named = {at for at, part in enumerate(parts) if _NAMES_A_SETTING.search(part)}
+    named = {at for at, part in enumerate(parts) if _names_something(part)}
     if ssh_command and ssh_command in line:
         after = parts[max(named, default=len(parts) - 1) + 1 :]
         why = ": ".join(part for part in after if not _SHELL_PLACE.fullmatch(part))
-        if why and _NAMES_A_SETTING.search(why) is None:
+        if why and not _names_something(why):
             return f"SSH could not start: {why}"
         return "SSH could not start"
-    plain = ": ".join(part for at, part in enumerate(parts) if at not in named)
-    if not named or not plain or _NAMES_A_SETTING.search(plain) is not None:
-        return GIT_SAID_MORE
+    kept = [part for at, part in enumerate(parts) if at not in named]
+    plain = ": ".join(kept)
+    if not named or not any(" " in part.strip() for part in kept) or _names_something(plain):
+        return GIT_SAID_MORE  # never git's level word alone (the tester's n1 on #733)
     return plain
 
 
