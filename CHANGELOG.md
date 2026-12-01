@@ -6,6 +6,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **An app run's first tool call is no longer refused as a tool the run never loaded
+  when it comes fast.** Claude Code names a run's tools as it starts, and rlx checks
+  each call against that list; a call could reach rlx before rlx had read the list, and
+  be refused for it. rlx now waits for the list, up to 2 seconds within the call's own
+  time limit, and still refuses a call whose tool isn't on it.
+
 ## [0.10.1] - 2026-11-18
 
 ### Added

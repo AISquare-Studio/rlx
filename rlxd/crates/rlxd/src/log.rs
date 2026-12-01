@@ -144,6 +144,12 @@ fn append(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+/// Logs an entry at level `debug`: what shows why something took longer, as a gate's
+/// wait for an attempt's init (#70).
+macro_rules! debug {
+    ($($arg:tt)*) => { $crate::log::write("debug", format_args!($($arg)*)) };
+}
+
 /// Logs an entry at level `info`.
 macro_rules! info {
     ($($arg:tt)*) => { $crate::log::write("info", format_args!($($arg)*)) };
@@ -159,7 +165,7 @@ macro_rules! error {
     ($($arg:tt)*) => { $crate::log::write("error", format_args!($($arg)*)) };
 }
 
-pub(crate) use {error, info, warning};
+pub(crate) use {debug, error, info, warning};
 
 #[cfg(test)]
 mod tests {

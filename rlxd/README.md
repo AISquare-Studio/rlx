@@ -1130,7 +1130,13 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
 - **A connectors run's calls are to tools its init listed.** A call reaches the app only
   when its tool's exact name is in the attempt's `system/init` tools, and the tool is
   one mounted server's; otherwise it is denied `by: "rlxd"`, a tool the init didn't list
-  with the reason `tool_not_in_init`. A connector still connecting when the init is
+  with the reason `tool_not_in_init`. A hook's call that reaches rlxd before rlxd has
+  read the attempt's `system/init` (Claude Code prints it before any call, but the hook
+  comes on its own connection) waits for it, up to 2 s, within the call's own
+  `deadline_ms`, then is judged by what was read: still nothing is `tool_not_in_init`
+  (#70). Each such wait is one `debug` line of rlxd's log, with when it started, how long
+  it took, and how it ended (`taken`, `the try ended`, `a newer try started` or
+  `capped`). A connector still connecting when the init is
   written has no tools in it, so its calls are denied: that is what 5.5's
   `needs_connectors` is for, since a run that names a connector there starts its first
   turn only once it is connected, so its tools are in the init. A tool's server is the
