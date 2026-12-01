@@ -19,7 +19,8 @@ bodies in one place (:meth:`RemoteKit.kit_json_object`).
 **Reads** are exactly what ``asq --json`` prints: the handlers call the builders
 the typer commands use (``projects_json``, ``agents_json``, ``board_json``, the
 task and entry dumps), so nobody invents a field here; the board carries its newest
-:data:`BOARD_EVENTS` events where the CLI's glance has five. Each takes ``?project=``
+:data:`BOARD_EVENTS` events where the CLI's glance has five, rlx's own lines in the phone's
+words (:func:`remote_board_text`). Each takes ``?project=``
 (default: the CURRENT project; an unknown one is a 404 shaped like an unknown
 agent), and each cached snapshot is keyed by it. Remote's own state is
 ``GET api/remote``.
@@ -3297,6 +3298,29 @@ BOARD_EVENTS = 200
 Board tab draws. ``asq board --json`` prints five, a glance in a terminal."""
 
 
+def remote_board_text(kind: str, text: str) -> str:
+    """A board line of ``kind`` as the phone shows it, on its Board tab and a card: a person's
+    page, which never names a command (R13). rlx's own lines keep a command for the agents who
+    act on them (``watch.STORED_TAILS``), and say why a hand-over failed in the shell's words;
+    ``api/board`` and the ``board`` frame sent them whole, so the Board tab drew "— `rlx fleet
+    switch --project <id> coder-1` moves it to the account with the most headroom", from the
+    rlx service and asq alike (validator #5592, gap 1), and a captain's failed hand-over "turn
+    it on with rlx config set experimental.captain true" (tester #5639).
+
+    What asq's board says of them (``watch.shown_text``): its rule, then rlx's words for them
+    (``board_words.said_in_rlx``: where in rlx to act, and a net that never shows a command).
+    The reset stays: the page tells it by the phone's clock (``RESET_SAID``). An agent's line
+    is its own, whole. The stored text and the CLI's are byte for byte what they were: this is
+    a person's alone, so it says the same whichever process asks."""
+    from aisquare.cli.watch import STORED_TAILS
+    from aisquare.services import board_words
+
+    if kind not in board_words.SAID_IN_RLX:
+        return text
+    tail = STORED_TAILS.get(kind)
+    return board_words.said_in_rlx(kind, text if tail is None else tail.sub("", text))
+
+
 def remote_board_payload(project: str | None = None, *, glance: bool = False) -> dict[str, object]:
     """``GET api/board`` and the ``board`` frame — the ONE call into ``board_data_in``.
 
@@ -3346,6 +3370,9 @@ def remote_board_payload(project: str | None = None, *, glance: bool = False) ->
     window is counted, as ``aisquare board`` leaves it out: one ``captain_action`` line per
     captain call filled the tab's 200 events and pushed every real one off it (review of
     #240, F3; the fold main 0.8.2 marked here).
+
+    Each event's text is the phone's (:func:`remote_board_text`): rlx's own lines without the
+    command they keep for the agents, which ``board --json`` prints (validator #5592, gap 1).
     """
     from aisquare.cli.team import board_json
     from aisquare.core.store import store_session
@@ -3355,7 +3382,7 @@ def remote_board_payload(project: str | None = None, *, glance: bool = False) ->
         target = _resolve_project_in(store, project)
         team_service._require_enabled()
         board = _remote_project_board(target, store)
-        read = team_service.board_data_in(
+        found, sessions, tasks, events = team_service.board_data_in(
             store,
             target.root,
             events=BOARD_EVENTS,
@@ -3363,7 +3390,11 @@ def remote_board_payload(project: str | None = None, *, glance: bool = False) ->
             glance=glance,
             exclude_kinds=team_service.CAPTAIN_AUDIT_KINDS,
         )
-    return board_json(*read)
+    shown = [
+        event.model_copy(update={"text": remote_board_text(event.kind, event.text)})
+        for event in events
+    ]
+    return board_json(found, sessions, tasks, shown)
 
 
 def live_sources() -> Sources:

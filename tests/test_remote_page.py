@@ -1472,6 +1472,31 @@ def _paused_fleet() -> dict[str, object]:
     return agents_json(ProjectInfo(id="prj_x", root=Path("work")), statuses)
 
 
+def _limited_lines() -> list[tuple[str, str]]:
+    """Three ``limited`` lines as rlx stores them (``team._limited_text``, which names the
+    ``fleet switch`` that moves the agent) and as the server sends them to the phone
+    (``remote_server.remote_board_text``), oldest first: coder-1's limit two days off, coder-2's
+    twelve minutes off, coder-1's newest. The boot harness's ``boardLimitTimes`` draws them."""
+    from datetime import UTC, datetime, timedelta
+
+    from aisquare.core.claude_accounts import LimitNotice
+    from aisquare.models import ProjectInfo
+    from aisquare.services import team as team_service
+
+    project = ProjectInfo(id="prj_x", root=Path("work"))  # the harness's project
+    now = datetime.now(UTC)
+    lines = []
+    for label, after in (
+        ("coder-1", timedelta(days=2, hours=4)),
+        ("coder-2", timedelta(minutes=12)),
+        ("coder-1", timedelta(hours=3, minutes=10)),
+    ):
+        notice = LimitNotice(window="session", resets_at=now + after)
+        stored = team_service._limited_text(label, "", notice, project=project)
+        lines.append((stored, remote_server.remote_board_text("limited", stored)))
+    return lines
+
+
 @pytest.fixture(scope="module")
 def boot_report() -> dict[str, Any]:
     return _node_report(
@@ -1479,6 +1504,7 @@ def boot_report() -> dict[str, Any]:
         env={
             "ASQ_PAUSED_FLEET": json.dumps(_paused_fleet()),
             "ASQ_UNSAVED_REVOKE": remote_server.revoke_unsaved(),
+            "ASQ_BOARD_LIMITED": json.dumps([sent for _, sent in _limited_lines()]),
         },
     )
 
@@ -2047,16 +2073,24 @@ def test_the_board_tab_leaves_out_a_limits_reset_the_machines_clock_told(
     the limit lifts this evening beside a card that says 06:10, and a distance that never
     moved. The tab cuts it from every limited line, and only from those, the same whether
     ``GET api/board`` drew the board or the frame that follows, whose sessions say no state
-    and no reset; the card and the Fleet row tell the reset by the phone's clock."""
-    switch_it = " — `aisquare fleet switch {}` moves it to the account with the most headroom"
+    and no reset; the card and the Fleet row tell the reset by the phone's clock.
+
+    The lines are the server's, and name no command (R13). The tab drew "— `rlx fleet switch
+    --project prj_x coder-1` moves it to the account with the most headroom", the stored line's
+    own, which this test pinned (validator #5592, gap 1)."""
+    from tests.test_asq_names_no_command import PHONE_GUARD
+
     report = boot_report["boardLimitTimes"]
     quoted, newest, coder_2, older = report["read"]
     assert quoted == "coder-1 said: hit its session limit · resets in 3h 10m (18:40)"
-    wait = " (or wait for the reset)"
-    assert newest == "coder-1 hit its session limit" + switch_it.format("coder-1") + wait
-    assert older.startswith("coder-1 hit its session limit" + switch_it.format("coder-1"))
-    assert coder_2.startswith("coder-2 hit its session limit" + switch_it.format("coder-2"))
+    assert newest == "coder-1 hit its session limit"
+    assert older == "coder-1 hit its session limit"
+    assert coder_2 == "coder-2 hit its session limit"
+    assert [line for line in report["read"] if PHONE_GUARD.search(line)] == []
     assert report["framed"] == ["after", *report["read"]]
+    for stored, sent in _limited_lines():
+        assert "fleet switch" in stored, "the premise: the stored line names its switch"
+        assert remote_needs._NEEDS_RESET_SAID.search(sent), "the server sends the reset"
 
 
 def test_the_page_finds_a_limits_reset_in_a_board_line_as_the_card_does() -> None:

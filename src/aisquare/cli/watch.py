@@ -172,11 +172,33 @@ A.3)."""
 
 def shown_text(event: TeamEvent) -> str:
     """``event``'s text as this board shows it: in asq, and ``board -w``, without the command
-    its kind's line names (:data:`STORED_TAILS`); whole at a shell."""
-    tail = STORED_TAILS.get(event.kind)
-    if tail is None:
+    its kind's line names (:data:`STORED_TAILS`), and rlx's own lines in rlx's words
+    (``board_words.said_in_rlx``: a refusal a failed hand-over stored says where in rlx to act,
+    never a command, #85 round 2); whole at a shell, where none of it is worked out (reviewer
+    #5721, nit 5)."""
+    if not prog.in_app():
         return event.text
-    return prog.shell_advice(event.text, app=tail.sub("", event.text))
+    from aisquare.services import board_words
+
+    tail = STORED_TAILS.get(event.kind)
+    if tail is None and event.kind not in board_words.SAID_IN_RLX:
+        return event.text
+    cut = event.text if tail is None else tail.sub("", event.text)
+    return board_words.said_in_rlx(event.kind, cut)
+
+
+def shown_why(status: str, why: str) -> str:
+    """``why``, the note that put a task in ``status`` (``team.stopped_because``: its board
+    line's text after the title), as this board shows it: in asq, rlx's part in rlx's words, as
+    that line is said (:func:`shown_text`; a brief correction's reopen without its "; read `asq
+    brief show B1`", reviewer #5889), an author's reason whole; at a shell, whole, as ``task
+    show`` prints it."""
+    if not prog.in_app():
+        return why
+    from aisquare.services import board_words
+
+    kind = team_service.STATUS_EVENT_KIND.get(status)
+    return why if kind is None else board_words.said_in_rlx(kind, why)
 
 
 def feed_line(
@@ -232,7 +254,8 @@ def _task_detail(
 ) -> Text:
     """A task in full: its title, then ``#12 · doing · tsk_… · claimed by …`` — what the
     board's table leaves out (the number and an icon are all a row shows) — then ``why``, the
-    note that put it in its status (B1 #3, :data:`STOPPED_BECAUSE`), then the rest."""
+    note that put it in its status (B1 #3, :data:`STOPPED_BECAUSE`), as this board says it
+    (:func:`shown_why`), then the rest."""
     text = Text()
     text.append(f"{task.title}\n", style="bold")
     if task.number is not None:
@@ -250,7 +273,7 @@ def _task_detail(
     if why and said is not None:
         lead, style = said
         text.append(f"\n{lead}: ", style=f"bold {style}")
-        text.append(why)
+        text.append(shown_why(task.status, why))
     if task.needs:
         waiting = set(unmet_needs(task, statuses))
         text.append("\nneeds: ")

@@ -2785,9 +2785,11 @@ def test_a_limits_reset_reaches_the_phone_as_an_instant_never_the_machines_clock
     )
     assert item.reason == "coder-1 hit its usage limit · limit resets in 3h 09m"
     assert push["body"] == item.reason
+    # Nor the `fleet switch` the stored line names for the agents (R13; validator #5592, gap 1):
+    # the card offers its own Switch.
+    assert "fleet switch" in line, "the control: the stored line names its command"
     assert item.detail == {
-        "text": "coder-1 hit its five-hour limit — `rlx fleet switch --project prj_alpha "
-        "coder-1` moves it to the account with the most headroom (or wait for the reset)",
+        "text": "coder-1 hit its five-hour limit",
         "resets_at": "2026-10-07T13:10:00+00:00",
     }
     assert item.excerpt == item.detail["text"]
