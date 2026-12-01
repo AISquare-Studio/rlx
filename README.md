@@ -30,7 +30,8 @@ curl -fsSL https://aisquare.studio/rlx/install.sh | sh
   `~/.rlx` on your machine, and rlx needs no cloud service of its own. The
   fleet needs no daemon (the agents run in a tmux server); a small rlx
   service keeps usage reads and Remote going with no rlx window open. A new
-  install on macOS, Linux or WSL starts it at login; you can turn that off.
+  install starts it at login (on macOS, and on Linux or WSL with systemd); you
+  can turn that off.
 
 ## Install
 
