@@ -78,6 +78,7 @@ fn check_7_a_release_build_has_no_debug_methods() {
         "debug.drop_hook_connections",
         "__test-hook",
         "RLXD_TEST_HOOK",
+        "RLXD_TEST_SLOW_INIT",
         "RLXD_TEST_FAIL_LEDGER",
         "RLXD_TEST_CONNECTORS_CALL",
         "RLXD_TEST_CALL_WAIT_MS",

@@ -215,6 +215,10 @@ pub struct Runner {
     /// before it is spawned (`RLXD_TEST_HOLD_SPAWN=<space>:<ms>`), the window the
     /// post-spawn identity check guards (#5867).
     hold_spawn: Option<(String, Duration)>,
+    /// A test build's slow read of a try's `system/init` in `space`: the stream waits this
+    /// long after reading the init line before taking it (`RLXD_TEST_SLOW_INIT=<space>:<ms>`),
+    /// the window in which a hook's call comes before rlxd has its listing (#70).
+    slow_init: Option<(String, Duration)>,
     /// The SHA-256 of each Claude Code binary runs have executed, by file identity.
     binaries: Arc<binary::Hashes>,
     /// Test builds only: a space whose runs' state events wait this long, once published,
@@ -315,6 +319,19 @@ struct Run {
     /// `run.cancel` answers from, the attempt it cancelled's own end, whatever a resume did
     /// since.
     ends: watch::Sender<Vec<(u64, RunState)>>,
+    /// Where its current try's `system/init` is ([`InitSeen`], #70): what the gate waits on
+    /// before it judges a hook's call by what the init listed.
+    init: watch::Sender<InitSeen>,
+}
+
+/// A run's current try and its `system/init` (#70): the try's number in this rlxd,
+/// whether rlxd has taken its init (so [`RunInner::listed`] is the init's), and whether the
+/// try has ended. A watch, so no change is missed by a gate that looks after it came.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct InitSeen {
+    pub(super) try_seq: u64,
+    pub(super) taken: bool,
+    pub(super) ended: bool,
 }
 
 /// How many attempts' ends a run keeps for `run.cancel`.
@@ -546,6 +563,7 @@ impl Runner {
             slow_start: test_slow_in("RLXD_TEST_SLOW_START"),
             slow_erase: test_slow_in("RLXD_TEST_SLOW_ERASE"),
             hold_spawn: test_slow_in("RLXD_TEST_HOLD_SPAWN"),
+            slow_init: test_slow_in("RLXD_TEST_SLOW_INIT"),
             binaries: Arc::new(binary::Hashes::default()),
             slow_append: test_slow_in("RLXD_TEST_SLOW_APPEND"),
             slow_record: test_slow_in("RLXD_TEST_SLOW_RECORD"),
@@ -761,6 +779,7 @@ impl Runner {
                 } else {
                     vec![(record.attempt, record.state)]
                 }),
+                init: watch::Sender::new(InitSeen::default()),
                 params: record.params,
             });
             if let Some(event) = lost {
@@ -981,6 +1000,7 @@ impl Runner {
                 account,
             }),
             ends: watch::Sender::new(Vec::new()),
+            init: watch::Sender::new(InitSeen::default()),
             params,
         });
         let created = blocking(|| {
@@ -2586,6 +2606,7 @@ impl Runner {
             inner.listed = gate::Listed::default();
             inner.stopped = None;
         }
+        run.try_started();
         // The binary this start runs (task #58): hashed off the runtime, once per file.
         let hashed = {
             let hashes = Arc::clone(&self.binaries);
@@ -2672,6 +2693,8 @@ impl Runner {
                 },
             )
             .await;
+        // Its init comes no more: a gate still waiting for it judges now (#70).
+        run.try_ended();
         let end = match streamed {
             Streamed::Result(outcome, mut stdin) => {
                 // Claude Code reads stdin for another turn: closing it ends it. Whatever
@@ -2933,6 +2956,15 @@ impl Runner {
                     // Nothing of a try is the run's before its connectors are confirmed.
                     (_, false, Some(_)) => continue,
                 };
+                // A test build's slow read of the init (#70): the window a hook's call may
+                // come in before rlxd has its listing.
+                if matches!(parsed, Line::Init(_))
+                    && !started
+                    && let Some((space, delay)) = &self.slow_init
+                    && space == &params.space
+                {
+                    tokio::time::sleep(*delay).await;
+                }
                 // The init to take as the truth of the connectors, once the run has it.
                 let mut seen = None;
                 let mut inner = run.inner();
@@ -2956,6 +2988,8 @@ impl Runner {
                             hints: init.hints.clone(),
                             listing: false,
                         };
+                        // A gate waiting for it judges by it now (#70).
+                        run.init_taken();
                         // Its version is the record's already ([`note_version`]).
                         let data = RunStartedData::new(init.cwd, init.model, init.claude_version)
                             .with_tools(init.tools, init.mcp_servers)
@@ -3273,6 +3307,27 @@ fn log_line(
 }
 
 impl Run {
+    /// A try of the run starts (#70): its init not taken yet.
+    fn try_started(&self) {
+        self.init.send_modify(|seen| {
+            *seen = InitSeen {
+                try_seq: seen.try_seq + 1,
+                taken: false,
+                ended: false,
+            };
+        });
+    }
+
+    /// The current try's init is taken: [`RunInner::listed`] is what it listed.
+    fn init_taken(&self) {
+        self.init.send_modify(|seen| seen.taken = true);
+    }
+
+    /// The current try has ended: no init of it comes any more.
+    fn try_ended(&self) {
+        self.init.send_modify(|seen| seen.ended = true);
+    }
+
     /// Shows `inner`, the run as it is now, in `run.list`.
     fn show(&self, inner: &RunInner) {
         self.set_view(View::of(inner));
