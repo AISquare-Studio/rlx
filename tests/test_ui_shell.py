@@ -1426,109 +1426,60 @@ def test_clicking_an_agent_opens_its_agent_view(tmp_path: Path, script: Script) 
     assert coder_selected and not manager_selected
 
 
-def test_plus_opens_its_menu_and_add_a_project_onboards(tmp_path: Path, script: Script) -> None:
-    """M6 (the UX audit): the ``+`` beside Fleet is a menu, *Add a project…* first, which onboards
-    as the ``+`` did on its own; Esc closes it with nothing done. The ``+`` key still onboards
-    at once."""
-    from aisquare.cli.ui.adopt_picker import ADD_A_PROJECT, ADOPT_A_CONVERSATION, AddMenu
+def _screen_words(app: FleetApp) -> str:
+    """Everything the screen on top draws, line by line, as plain text."""
+    return "\n".join(strip.text for strip in app.screen._compositor.render_strips())
+
+
+def test_plus_opens_the_folder_picker_at_once_with_no_menu_and_no_adopt(
+    tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's sandbox feedback F on 0.10.2: a click on the ``+`` beside Fleet, and Enter
+    on it from the sidebar, open the folder picker onboarding uses (the Onboard view's folder
+    tree) at once, as the ``+`` key does. No menu comes between (0.10.2's M6 menu put *Adopt a
+    conversation…* there), and nothing on the way offers Adopt or reads the conversations it
+    lists: it stays on the Accounts page, on Settings ▸ tmux and in ``fleet adopt``."""
+    from aisquare.cli.ui.views.onboard import OnboardView, ProjectTree
+    from aisquare.services import adopt as adopt_service
 
     seed(tmp_path, ("prj_a", "alpha", None))
+    read: list[int] = []
+
+    def recent(*args: object, **kwargs: object) -> list[object]:
+        read.append(1)
+        return []
+
+    monkeypatch.setattr(adopt_service, "recent", recent)
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
         app = await from_welcome(pilot)  # nothing open (start opens home since L1)
+        base = app.screen
         seen: dict[str, object] = {"before": app.content.current}
         await pilot.click("#add-project")
         await settle(app)
-        menu = app.screen
-        assert isinstance(menu, AddMenu)
-        options = menu.query_one(OptionList)
-        seen["entries"] = [
-            options.get_option_at_index(index).id for index in range(options.option_count)
-        ]
-        await pilot.press("escape")
+        tree = app.content.query_one(OnboardView).query_one(ProjectTree)
+        seen["click"] = (app.screen is base, app.content.current, tree.region.height > 0)
+        seen["click words"] = _screen_words(app)
+        await app.action_welcome()
         await settle(app)
-        seen["after esc"] = (isinstance(app.screen, AddMenu), app.content.current)
-        await pilot.click("#add-project")
+        await to_the_sidebar(app)
+        app.sidebar.focus()
+        app.sidebar.select("add")  # the arrows' highlight on the +
         await settle(app)
         await pilot.press("enter")
         await settle(app)
-        seen["chosen"] = app.content.current
+        seen["enter"] = (app.screen is base, app.content.current, app.sidebar.selected_key)
+        seen["enter words"] = _screen_words(app)
         return seen
 
     seen = drive(go)
     assert seen["before"] == "welcome"
-    assert seen["entries"] == [ADD_A_PROJECT, ADOPT_A_CONVERSATION]
-    assert seen["after esc"] == (False, "welcome"), "Esc: the menu closed, nothing opened"
-    assert seen["chosen"] == "onboard"
-
-
-def test_the_plus_menus_adopt_opens_the_adopt_picker_and_adopts_the_one_picked(
-    tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """M6: *Adopt a conversation…* in the ``+`` menu is the Accounts page's button's picker, read
-    off the UI thread, and the conversation picked is adopted, said in a toast."""
-    from aisquare.cli.ui.adopt_picker import ADOPT_A_CONVERSATION, AddMenu, AdoptPicker
-    from aisquare.models import AdoptableConversation
-    from aisquare.services import adopt as adopt_service
-
-    seed(tmp_path, ("prj_a", "alpha", None))
-    conversation = AdoptableConversation(
-        session_id="0a1b2c3d-4e5f-6789-abcd-ef0123456789",
-        transcript_path=str(tmp_path / "t.jsonl"),
-        slot=1,
-        account="me@example.com",
-        cwd=str(tmp_path / "alpha"),
-        project_id="prj_a",
-        last_activity=datetime.now(tz=UTC),
-        first_prompt="fix the login",
-    )
-    adopted: list[str] = []
-    monkeypatch.setattr(adopt_service, "recent", lambda *a, **k: [conversation])
-
-    def adopt(ref: str, **kwargs: object) -> fleet_service.SpawnReceipt:
-        adopted.append(ref)
-        agent = status("prj_a", "coder-1", "coder", "working").agent
-        agent = agent.model_copy(update={"session_id": ref})
-        return fleet_service.SpawnReceipt(agent=agent, asked_label=None, tmux_session="asq-alpha")
-
-    monkeypatch.setattr(adopt_service, "adopt", adopt)
-
-    async def go(pilot: Pilot[None]) -> tuple[str, list[str], int]:
-        app = fleet_app(pilot)
-        told = toast_log.record(app)
-        refreshes: list[int] = []
-        read = app.refresh_data
-
-        def counted(**kwargs: Any) -> None:
-            refreshes.append(1)
-            read(**kwargs)
-
-        app.refresh_data = counted  # type: ignore[method-assign]
-        await pilot.click("#add-project")
-        await settle(app)
-        menu = app.screen
-        assert isinstance(menu, AddMenu)
-        options = menu.query_one(OptionList)
-        options.highlighted = options.get_option_index(ADOPT_A_CONVERSATION)
-        await pilot.press("enter")
-        await settle_until(app, lambda: isinstance(app.screen, AdoptPicker))
-        picker = type(app.screen).__name__
-        app.screen.query_one(OptionList).highlighted = 0  # the one conversation listed
-        before = len(refreshes)  # the adoption may end within the press itself
-        await pilot.press("enter")
-        await settle_until(app, lambda: any(t.startswith("✓ adopted") for t in told))
-        await settle_until(app, lambda: len(refreshes) > before)
-        return picker, told, len(refreshes) - before
-
-    picker, told, read_after = drive(go)
-    assert picker == "AdoptPicker"
-    assert adopted == [conversation.session_id]
-    # What the + menu adds over the Accounts page's flow: the frame read again, so the adopted
-    # agent's row shows on its project's card (review of #563, seq 463).
-    assert read_after >= 1, "no frame was read after the adoption"
-    assert any(
-        t.startswith("✓ adopted 0a1b2c3d as coder-1: it runs in the fleet now") for t in told
-    ), told
+    assert seen["click"] == (True, "onboard", True), "a click: the folder picker, no menu over it"
+    assert seen["enter"] == (True, "onboard", None), "Enter: the same, and no row stays lit"
+    for words in (seen["click words"], seen["enter words"]):
+        assert "Add a project — type a directory, or browse:" in str(words)
+        assert "Adopt" not in str(words) and "adopt" not in str(words)
+    assert read == [], "the conversations Adopt lists were read from the +"
 
 
 def test_the_hubs_doctor_link_opens_the_doctor_page_and_runs_the_checks(

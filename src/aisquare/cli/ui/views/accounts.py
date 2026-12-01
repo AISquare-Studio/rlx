@@ -1623,7 +1623,7 @@ class AccountsView(SavesAsYouGo, Vertical):
     ) -> None:
         super().__init__(id=id)
         self._adopt = adopt_picker.AdoptFlow(self, self._notice)
-        """*Adopt a conversation…*: the + menu's flow, said on this page's notice line."""
+        """*Adopt a conversation…*: its flow, said on this page's notice line."""
         self.escape_key = escape_key or fleet_service.settings().escape_key
         self._server = server
         self._read_session = session_reader
@@ -2886,8 +2886,8 @@ class AccountsView(SavesAsYouGo, Vertical):
 
     @on(Button.Pressed, "#sessions-adopt")
     def _adopt_pressed(self, event: Button.Pressed) -> None:
-        """``fleet adopt --list`` as a picker, then the adoption: the + menu's flow, the
-        page's notice line saying each step (``adopt_picker.AdoptFlow``)."""
+        """``fleet adopt --list`` as a picker, then the adoption, the page's notice line
+        saying each step (``adopt_picker.AdoptFlow``)."""
         event.stop()
         self._adopt.begin_adoption()
 
