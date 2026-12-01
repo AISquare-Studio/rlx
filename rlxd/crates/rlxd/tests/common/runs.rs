@@ -21,10 +21,10 @@ pub fn link(root: &Path, scenario: &str) -> PathBuf {
         scenario.to_owned()
     };
     let path = dir.join(name);
-    // A copy, not a hard link: a link to the one fake-claude every home shares would move
-    // its change time each time another home links it, and rlxd's binary identity (#58)
-    // would see a changed file.
-    std::fs::copy(super::fake_claude_binary(), &path).unwrap();
+    // A copy, not a hard link (super::place_fake_claude): a link to the one fake-claude
+    // every home shares would move its change time each time another home links it, so
+    // rlxd's binary identity (#58) would see a changed file, and Gatekeeper may kill it.
+    super::place_fake_claude(&path);
     dir.join(scenario)
 }
 

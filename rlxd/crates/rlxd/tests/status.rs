@@ -21,10 +21,7 @@ fn fake(root: &Path, scenario: &str) -> PathBuf {
     } else {
         scenario.to_owned()
     };
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, dir.join(&name)).is_err() {
-        std::fs::copy(binary, dir.join(&name)).unwrap();
-    }
+    common::place_fake_claude(&dir.join(&name));
     dir.join(scenario)
 }
 

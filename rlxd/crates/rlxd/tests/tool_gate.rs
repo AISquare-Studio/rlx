@@ -39,15 +39,12 @@ const READ_SHA256: &str = "967a5a33053be05e098a0b6bb1591e1420307d3c076a560713e69
 /// Another send's: the same channel, another message.
 const OTHER_SHA256: &str = "0ddf929659dddfd2dcff23112d2a6a51710824462bd0be4e8500fa6a75229f6a";
 
-/// fake-claude, linked (or copied) to `<home>/bin/fake-claude/gate`.
+/// fake-claude, copied to `<home>/bin/fake-claude/gate` ([`common::place_fake_claude`]).
 fn link(root: &Path) -> PathBuf {
     let dir = root.join("bin").join("fake-claude");
     std::fs::create_dir_all(&dir).unwrap();
     let name = if cfg!(windows) { "gate.exe" } else { "gate" };
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, dir.join(name)).is_err() {
-        std::fs::copy(binary, dir.join(name)).unwrap();
-    }
+    common::place_fake_claude(&dir.join(name));
     dir.join("gate")
 }
 

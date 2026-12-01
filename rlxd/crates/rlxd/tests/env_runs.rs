@@ -18,13 +18,10 @@ use std::time::{Duration, Instant};
 use common::TestHome;
 use serde_json::{Value, json};
 
-/// fake-claude, placed at `path`: linked on macOS and Linux, copied on Windows.
+/// fake-claude, copied to `path` ([`common::place_fake_claude`]).
 fn place(path: &Path) -> PathBuf {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, path).is_err() {
-        std::fs::copy(binary, path).unwrap();
-    }
+    common::place_fake_claude(path);
     path.to_path_buf()
 }
 
