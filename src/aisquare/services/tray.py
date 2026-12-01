@@ -271,8 +271,9 @@ def command_script(rlx: Sequence[str], env: Mapping[str, str], carry: Sequence[s
     on the default home's tmux server and took ``~/.claude`` for its account (RB1 of 0.10.2).
 
     When any of ``carry`` is set, the rest are unset, so the profile cannot add one the service
-    runs without. When none is (the default home's service, as a person's shell starts it),
-    nothing is said of them, and the file is as it was before them."""
+    runs without. When none is set, nothing is said of them, and the terminal's profile decides
+    them, as before them: so for the default home's service at login, whose item carries PATH
+    alone, and for any service started from a shell that sets none of them, named home or not."""
     names = [name for name in carry if _VARIABLE.fullmatch(name) and name not in HOME_VARS]
     lines = ["#!/bin/sh"]
     for name in (*HOME_VARS, *names):

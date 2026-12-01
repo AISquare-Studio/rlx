@@ -458,3 +458,139 @@ def test_the_default_homes_item_is_rcs(
     for name in PLACE:
         monkeypatch.delenv(name)
     assert service_login.item_body(how) == rc
+
+
+# --- the places are the home's: a refresh from a shell without them keeps them (RB1b) ------------
+
+
+class _Running:
+    pid = 4242
+    version = "0.10.2"
+
+
+def _bare_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shell that names the home by its variable alone (the tester's m1 on #89)."""
+    for name in PLACE:
+        monkeypatch.delenv(name, raising=False)
+
+
+def _refresh_by(path: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``rlx service start``, the upgrade's ``rlx service refresh``, or ``rlx init``'s step."""
+    from typer.testing import CliRunner
+
+    from aisquare.cli.app import app
+    from aisquare.services import service_host
+
+    if path == "init":
+        service_login.register_by_default()
+        return
+    if path == "start":
+        monkeypatch.setattr(service_host, "running_service", lambda **_: _Running())
+        monkeypatch.setattr(service_host, "start_service", lambda **_: _Running())
+    ran = CliRunner().invoke(app, ["service", path])
+    assert ran.exit_code == 0, ran.output
+
+
+def _item_places(how: service_login.How) -> dict[str, str]:
+    body = service_login.item_path(how).read_bytes()
+    if how == "launchd":
+        env: dict[str, str] = plistlib.loads(body)["EnvironmentVariables"]
+        return {name: value for name, value in env.items() if name in PLACE}
+    return service_login._places_in(how, body)
+
+
+@pytest.mark.parametrize("mutant", [None, "forgets-what-it-holds"])
+@pytest.mark.parametrize("path", ["start", "refresh", "init"])
+@pytest.mark.parametrize("how", ["launchd", "systemd"])
+def test_a_refresh_from_a_shell_without_the_places_keeps_them(
+    how: service_login.How,
+    path: str,
+    mutant: str | None,
+    named: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Installed from the home's own environment, then started, upgraded (its ``service
+    refresh``) or ``init``-ed from a shell that names the home alone: the item keeps where the
+    home runs. A refresh that forgets what the item holds (rc's) is caught."""
+    if how == "systemd":
+        monkeypatch.setattr(service_login, "_platform", lambda: "linux")
+        monkeypatch.setattr(service_login, "_systemd_runs", lambda: True)
+    service_login.register_at_login()
+    assert _item_places(how) == SANDBOX, "the premise: installed with them"
+    _bare_shell(monkeypatch)
+    monkeypatch.setenv("PATH", "/opt/new/bin:/usr/bin")
+    if mutant is not None:
+        monkeypatch.setattr(service_login, "_places_in", lambda _how, _body: {})
+
+    _refresh_by(path, monkeypatch)
+
+    assert (_item_places(how) == SANDBOX) is (mutant is None), _item_places(how)
+    if how == "launchd":  # and the refresh did happen: the new PATH is the shell's
+        agent = plistlib.loads(service_login.item_path(how).read_bytes())
+        assert agent["EnvironmentVariables"]["PATH"] == "/opt/new/bin:/usr/bin"
+
+
+@POSIX_ONLY
+def test_after_a_bare_refresh_the_service_launchd_starts_lands_on_the_home(
+    named: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _recorder(service_login.entry_point())
+    service_login.register_at_login()
+    _bare_shell(monkeypatch)
+
+    assert service_login.refresh_the_item() is False, "nothing of the item changed"
+    monkeypatch.setenv("PATH", "/opt/new/bin:/usr/bin")
+    assert service_login.refresh_the_item() is True
+
+    on_disk = plistlib.loads(service_login.item_path("launchd").read_bytes())
+    assert _missing(_launchd(on_disk, seen), SANDBOX) == []
+
+
+def test_a_refresh_from_a_shell_that_sets_another_value_takes_it(
+    named: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service_login.register_at_login()
+    _bare_shell(monkeypatch)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", "/Users/u/rlx try/claude-2")
+
+    assert service_login.refresh_the_item() is True
+
+    assert _item_places("launchd") == {**SANDBOX, "CLAUDE_CONFIG_DIR": "/Users/u/rlx try/claude-2"}
+
+
+def test_an_install_records_this_shells_places_and_says_which_it_no_longer_sets(
+    named: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """How one is cleared: an explicit install records the shell it runs in, and says so (no
+    command named: App settings shows the same note)."""
+    service_login.register_at_login()
+    monkeypatch.delenv("CODEX_HOME")
+    monkeypatch.delenv("TMUX_TMPDIR")
+
+    done = service_login.register_at_login()
+
+    assert _item_places("launchd") == {
+        name: value for name, value in SANDBOX.items() if name not in ("CODEX_HOME", "TMUX_TMPDIR")
+    }
+    assert (
+        "the login item no longer sets TMUX_TMPDIR, CODEX_HOME, which this shell does not set"
+        in done.notes
+    ), done.notes
+
+
+def test_the_default_homes_refresh_keeps_nothing_but_path(
+    no_real_login_item: LoginOs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An item of the default home's that holds places (written by hand, or by another build)
+    is refreshed to PATH alone, as rc's is: the default home records none."""
+    monkeypatch.setattr(service_login, "_named_home", lambda: None)
+    monkeypatch.setenv("PATH", "/usr/bin")
+    item = service_login.item_path("launchd")
+    item.parent.mkdir(parents=True, exist_ok=True)
+    agent = plistlib.loads(service_login.item_body("launchd"))
+    agent["EnvironmentVariables"] = {"PATH": "/usr/bin", **SANDBOX}
+    item.write_bytes(plistlib.dumps(agent))
+
+    assert service_login.refresh_the_item() is True
+
+    assert plistlib.loads(item.read_bytes())["EnvironmentVariables"] == {"PATH": "/usr/bin"}
