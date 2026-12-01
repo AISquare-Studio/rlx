@@ -1,4 +1,4 @@
-//! The scheduler's Accept lines (handoff 0.10.3, 7.6), as written: real one-minute
+//! The scheduler's Accept lines (handoff 0.11.0, 7.6), as written: real one-minute
 //! schedules on the system's clock, captured with `rlxd events --follow --until …
 //! --timeout …`. Each takes one to three minutes, so they are `#[ignore]`d in the main
 //! test run, and rlxd.yml runs them in a job of their own on all three OSes:

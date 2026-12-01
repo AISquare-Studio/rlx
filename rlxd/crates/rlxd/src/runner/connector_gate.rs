@@ -1,4 +1,4 @@
-//! The connector gate (handoff 0.10.3, 5.5): a run with `needs_connectors` starts no turn
+//! The connector gate (handoff 0.11.0, 5.5): a run with `needs_connectors` starts no turn
 //! until each is `connected`, as Claude Code's `system/init` reports them.
 //!
 //! An attempt makes up to [`TRIES`] tries, each its own Claude Code, with a backoff of

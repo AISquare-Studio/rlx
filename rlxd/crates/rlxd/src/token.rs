@@ -1,4 +1,4 @@
-//! The shared client token, `<home>/rlxd/token` (handoff 0.10.3, 1.3): random, made
+//! The shared client token, `<home>/rlxd/token` (handoff 0.11.0, 1.3): random, made
 //! once, mode 0600. `hello` requires it, and anything that can read it already runs as the
 //! user.
 

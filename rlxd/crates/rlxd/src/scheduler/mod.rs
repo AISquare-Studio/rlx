@@ -1,4 +1,4 @@
-//! The scheduler (handoff 0.10.3, 2.3 and 7.6): rlxapp's jobs, which rlxd stores and
+//! The scheduler (handoff 0.11.0, 2.3 and 7.6): rlxapp's jobs, which rlxd stores and
 //! fires, keeping the record of each fire.
 //!
 //! - **Definitions are the app's.** `job.put` creates or replaces a job by `job_id`;

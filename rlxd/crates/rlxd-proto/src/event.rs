@@ -1,4 +1,4 @@
-//! The event envelope, and the run fields that run events carry (handoff 0.10.3 rev 5,
+//! The event envelope, and the run fields that run events carry (handoff 0.11.0 rev 5,
 //! 7.3 and 7.5).
 
 use schemars::{JsonSchema, Schema};
@@ -138,7 +138,7 @@ fn event_rules(schema: &mut Schema) {
     schema.insert("allOf".to_owned(), Value::Array(rules));
 }
 
-/// The topics of handoff 0.10.3's 7.3. A client must also accept topics not listed here.
+/// The topics of handoff 0.11.0's 7.3. A client must also accept topics not listed here.
 pub mod topics {
     /// The daemon itself: `daemon.started`, `daemon.stopping`, `daemon.gap`.
     pub const DAEMON: &str = "daemon";

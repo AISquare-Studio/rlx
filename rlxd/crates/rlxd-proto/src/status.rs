@@ -1,5 +1,5 @@
 //! `status`'s reply: what this rlxd is, who is connected, and whether Claude Code is
-//! installed and signed in (handoff 0.10.3 rev 6, 7.4 and 1.3).
+//! installed and signed in (handoff 0.11.0 rev 6, 7.4 and 1.3).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -10,7 +10,7 @@ use crate::{ErrorBody, PROTOCOL_VERSION};
 /// `status`'s reply data.
 ///
 /// ```json
-/// {"version": "0.10.3", "pid": 4242, "platform": "macos", "protocol_version": 1,
+/// {"version": "0.11.0", "pid": 4242, "platform": "macos", "protocol_version": 1,
 ///  "capabilities": [], "seq": 0, "clients": {"app": 0, "tui": 0, "remote": 0, "cli": 1},
 ///  "gate": "signed app only", "brain": {"pid": 4243, "restarts": 0, "handled": 12, "queued": 0},
 ///  "claude": {"installed": true, "version": "2.1.314", "signed_in": true,

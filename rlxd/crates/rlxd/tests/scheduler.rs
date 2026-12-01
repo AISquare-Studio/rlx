@@ -1,4 +1,4 @@
-//! The scheduler's rules (handoff 0.10.3, 2.3 and 7.6), fast: each rlxd runs on a test
+//! The scheduler's rules (handoff 0.11.0, 2.3 and 7.6), fast: each rlxd runs on a test
 //! clock (`RLXD_TEST_CLOCK`), which only `debug.clock_advance` and `debug.clock_set` move,
 //! and which answer once every decision due by then is made. So a minute's schedule takes
 //! a call, not a minute. The 7.6 Accept lines on real one-minute schedules are in

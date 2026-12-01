@@ -1,5 +1,5 @@
 //! Test builds only: `rlxd __test-hook pre-tool-use --run R --attempt N`, a run's
-//! PreToolUse hook as rlxd-hook's own will be (handoff 0.10.3, 5.1), until that one is
+//! PreToolUse hook as rlxd-hook's own will be (handoff 0.11.0, 5.1), until that one is
 //! wired. It reads Claude Code's hook input on stdin, sends it with the attempt's key
 //! (`RLXD_HOOK_KEY`) as `debug.pre_tool_use`, and prints the gate's answer. Whatever goes
 //! wrong, rlxd stopped or the connection dropped included, it prints a deny: it fails

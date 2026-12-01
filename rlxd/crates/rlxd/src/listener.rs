@@ -1,4 +1,4 @@
-//! Where clients connect (handoff 0.10.3, 1.3):
+//! Where clients connect (handoff 0.11.0, 1.3):
 //!
 //! - **macOS and Linux:** the Unix socket `<home>/run/rlxd.sock`, mode 0600, in a 0700
 //!   folder. When that path is too long for the OS, the short socket
@@ -14,7 +14,7 @@
 //!   the live pipe before it takes a connection. Remote clients are refused.
 //!
 //! Each connection comes with its [`Peer`](crate::peer::Peer), pinned as it is accepted,
-//! for the gate's identity check (handoff 0.10.3, 5.1).
+//! for the gate's identity check (handoff 0.11.0, 5.1).
 
 #[cfg(unix)]
 pub use unix::{Hangup, Listener};

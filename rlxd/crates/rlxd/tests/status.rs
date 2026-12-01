@@ -1,4 +1,4 @@
-//! `status` (handoff 0.10.3, 7.4): its three Accept lines, the background probe of
+//! `status` (handoff 0.11.0, 7.4): its three Accept lines, the background probe of
 //! Claude Code, and `runs` with runs in flight, on every OS. fake-claude stands in for
 //! Claude Code: the probe scenarios answer `claude --version` and `claude auth status
 //! --json` as Claude Code does, with `probe@example.com`.

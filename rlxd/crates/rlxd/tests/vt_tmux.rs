@@ -1,4 +1,4 @@
-//! rlxd's screen model against tmux itself (handoff 0.10.3, 1.4): the same bytes go to a
+//! rlxd's screen model against tmux itself (handoff 0.11.0, 1.4): the same bytes go to a
 //! tmux pane and to `rlxd::vt::Terminal`, and `capture-pane -e -p` must equal the model's
 //! capture byte for byte, the cursor too.
 //!

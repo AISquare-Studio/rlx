@@ -1,5 +1,5 @@
 //! `rlxd __run-guard --parent <pid> --status-fd <fd> -- <claude> <args…>`: what each run's
-//! Claude Code is started under on macOS and Linux (handoff 0.10.3, 2.1 and 5.1), so that
+//! Claude Code is started under on macOS and Linux (handoff 0.11.0, 2.1 and 5.1), so that
 //! every process of the run ends with it, and no process that isn't the run's is ever
 //! killed.
 //!

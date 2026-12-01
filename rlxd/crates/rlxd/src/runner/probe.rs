@@ -1,4 +1,4 @@
-//! The connectors' one-turn probe (handoff 0.10.3, 5.3): `connectors.list {refresh: true,
+//! The connectors' one-turn probe (handoff 0.11.0, 5.3): `connectors.list {refresh: true,
 //! allow_turn: true}`, while there is no route to the list without a turn.
 //!
 //! It is rlxd's own Claude Code, not a run: `run.list` doesn't show it, and no event of it

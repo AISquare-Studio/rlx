@@ -1,5 +1,5 @@
 //! fake-claude: a stand-in for Claude Code, so rlxd's runner checks run in CI on three
-//! OSes with no model turn (handoff 0.10.3, "How to read the checks").
+//! OSes with no model turn (handoff 0.11.0, "How to read the checks").
 //!
 //! # Which scenario
 //!

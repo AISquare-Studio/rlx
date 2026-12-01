@@ -1,5 +1,5 @@
 //! The checked-in schemas (`rlxd/schemas/v1/`): up to date with the types, valid draft
-//! 2020-12 schemas, and in agreement with the types (handoff 0.10.3 rev 5, 7.2, 7.3 and
+//! 2020-12 schemas, and in agreement with the types (handoff 0.11.0 rev 5, 7.2, 7.3 and
 //! 4.1). Every document either both accept or both refuse, and every builder prints
 //! what its schema accepts.
 
@@ -1716,8 +1716,8 @@ fn since_ahead_always_says_the_last_seq() {
 
 fn here_built() -> HereData {
     HereData::new(
-        InstalledRlxd::new("0.10.3", "/u/.local/bin/rlxd"),
-        InstalledRlx::found("/u/.local/bin/rlx", Some("0.10.3".to_owned())),
+        InstalledRlxd::new("0.11.0", "/u/.local/bin/rlxd"),
+        InstalledRlx::found("/u/.local/bin/rlx", Some("0.11.0".to_owned())),
         "/u/.aisquare",
         "/u/.aisquare/run/rlxd.sock",
         "macos",
@@ -1762,7 +1762,7 @@ fn the_here_builder_prints_what_its_schema_accepts() {
     assert_eq!(printed["running"], false);
     assert_eq!(printed["started"], false);
     assert_eq!(printed["supported"], true);
-    assert_eq!(printed["version"], "0.10.3");
+    assert_eq!(printed["version"], "0.11.0");
     assert_eq!(printed["protocol_versions"], json!(PROTOCOL_VERSIONS));
     assert_eq!(
         printed["rlxd"]["protocol_versions"],
@@ -1781,7 +1781,7 @@ fn the_here_builder_prints_what_its_schema_accepts() {
     let new = |rlxd: InstalledRlxd, home: &str, socket: &str, platform: &str, auth: Auth| {
         HereData::new(rlxd, InstalledRlx::missing(), home, socket, platform, auth)
     };
-    let rlxd = || InstalledRlxd::new("0.10.3", "/b/rlxd");
+    let rlxd = || InstalledRlxd::new("0.11.0", "/b/rlxd");
     let auth = || Auth::new("/h/rlxd/token");
     assert_eq!(refused(new(rlxd(), "", "/s", "linux", auth())), "home");
     assert_eq!(refused(new(rlxd(), "/h", "", "linux", auth())), "socket");
@@ -2655,7 +2655,7 @@ fn env_documents_and_the_env_type_agree() {
 #[test]
 fn brain_frames_validate_and_print_back_as_themselves() {
     for frame in [
-        json!({"type": "hello", "protocol": 1, "rlxd_version": "0.10.3",
+        json!({"type": "hello", "protocol": 1, "rlxd_version": "0.11.0",
                "env_allowlist": ["AISQUARE_ROLE", "PATH"]}),
         json!({"type": "request", "id": 7, "method": "ping", "params": {}}),
         json!({"type": "request", "id": 8, "method": "hook", "params": {"event": "stop"}}),
@@ -2663,7 +2663,7 @@ fn brain_frames_validate_and_print_back_as_themselves() {
         assert_eq!(agrees::<BrainInput>("brain-input.json", &frame), frame);
     }
     for frame in [
-        json!({"type": "hello", "protocol": 1, "pid": 4243, "rlx_version": "0.10.3"}),
+        json!({"type": "hello", "protocol": 1, "pid": 4243, "rlx_version": "0.11.0"}),
         json!({"type": "refused", "code": "incompatible_protocol", "message": "m",
                "supported": [1]}),
         json!({"type": "accepted", "id": 7}),
@@ -2727,11 +2727,11 @@ fn brain_frames_refuse_their_wrong_shapes() {
 
 #[test]
 fn the_brain_builders_print_what_the_schema_accepts() {
-    let hello = BrainInput::hello("0.10.3").unwrap();
+    let hello = BrainInput::hello("0.11.0").unwrap();
     let printed = agrees::<BrainInput>("brain-input.json", &serde_json::to_value(&hello).unwrap());
     assert_eq!(
         printed,
-        json!({"type": "hello", "protocol": BRAIN_PROTOCOL, "rlxd_version": "0.10.3",
+        json!({"type": "hello", "protocol": BRAIN_PROTOCOL, "rlxd_version": "0.11.0",
                "env_allowlist": HOOK_ENV_NAMES})
     );
     assert!(BRAIN_PROTOCOLS.contains(&BRAIN_PROTOCOL));
@@ -3345,7 +3345,7 @@ fn declares(root: &Value, schema: &Value, doc: &Value, at: &str) {
 
 #[test]
 fn status_declares_every_field_of_7_4_with_its_type() {
-    // Handoff 0.10.3 §7.4's status, as written there ("…" for what varies).
+    // Handoff 0.11.0 §7.4's status, as written there ("…" for what varies).
     let doc = json!({"version": "…", "pid": 0, "platform": "…", "protocol_version": 1,
         "capabilities": ["…"], "seq": 0, "clients": {"app": 0, "tui": 0, "remote": 0, "cli": 1},
         "gate": "signed app only", "brain": {"pid": 0, "restarts": 0, "handled": 0},

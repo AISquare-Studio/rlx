@@ -1,5 +1,5 @@
 //! The app gate: which devices are paired as the gate, and which connections hold it now
-//! (handoff 0.10.3 rev 6, 5.1 and 7.2, with the hub's per-device gate of 2026-11-25).
+//! (handoff 0.11.0 rev 6, 5.1 and 7.2, with the hub's per-device gate of 2026-11-25).
 //!
 //! - **A credential per device.** `gate.pair` mints a named device's `gate_credential`
 //!   and returns it once. rlxd keeps only its SHA-256, in `<home>/rlxd/gate.json`

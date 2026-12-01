@@ -1,4 +1,4 @@
-//! `connectors.call` (handoff 0.10.3, 5.3; spike #5, route a): one read call of a
+//! `connectors.call` (handoff 0.11.0, 5.3; spike #5, route a): one read call of a
 //! connector's tool through Claude Code's own MCP client, with no model turn.
 //!
 //! The call is a run like any other ([`Runner::start_call`]): kind `watch`, mounting the one

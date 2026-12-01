@@ -1,4 +1,4 @@
-//! The request frame (handoff 0.10.3, 7.2).
+//! The request frame (handoff 0.11.0, 7.2).
 
 use std::borrow::Cow;
 use std::fmt;

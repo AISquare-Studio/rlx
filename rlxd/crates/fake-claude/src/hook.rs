@@ -1,4 +1,4 @@
-//! The run's PreToolUse hook, run as Claude Code runs it (handoff 0.10.3, 5.1): the
+//! The run's PreToolUse hook, run as Claude Code runs it (handoff 0.11.0, 5.1): the
 //! command the run's `--settings` names, with the call as JSON on its stdin, killed after
 //! the hook's `timeout`. Its stdout's `hookSpecificOutput.permissionDecision` decides: only
 //! `allow` lets the tool run (under `--permission-mode dontAsk`, a hook that says nothing

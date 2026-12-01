@@ -1,5 +1,5 @@
 //! `hello`, the protocol handshake and the first frame on every connection (handoff
-//! 0.10.3 rev 5, 7.2, 5.1 and 4.3).
+//! 0.11.0 rev 5, 7.2, 5.1 and 4.3).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -109,7 +109,7 @@ pub enum Role {
 /// what it can do.
 ///
 /// ```json
-/// {"protocol_version": 1, "protocol_versions": [1], "rlxd_version": "0.10.3", "capabilities": []}
+/// {"protocol_version": 1, "protocol_versions": [1], "rlxd_version": "0.11.0", "capabilities": []}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
 #[schemars(title = "HelloData")]

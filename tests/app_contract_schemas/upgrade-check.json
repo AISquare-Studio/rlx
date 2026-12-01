@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "UpgradeCheck",
-  "description": "`rlx --json upgrade --check`'s bare payload (handoff 0.10.3, 7.8 and 4.2): today's fields rlxapp reads, and the three 4.2 adds. Other fields may be there too.",
+  "description": "`rlx --json upgrade --check`'s bare payload (handoff 0.11.0, 7.8 and 4.2): today's fields rlxapp reads, and the three 4.2 adds. Other fields may be there too.",
   "type": "object",
   "properties": {
     "current": {

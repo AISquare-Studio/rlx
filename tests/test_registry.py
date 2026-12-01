@@ -1,5 +1,5 @@
 """``core.registry``: the folder-of-records machinery the home's process registries share
-(0.10.3 §4.1a).
+(0.11.0 §4.1a).
 
 ``core.daemons`` is the first registry on it (``tests/test_daemons.py`` drives its rules
 through it); ``core.instances`` and ``core.launchers`` move onto it in 6.2. These pin what is

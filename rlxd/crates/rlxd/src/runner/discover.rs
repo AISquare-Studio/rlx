@@ -1,4 +1,4 @@
-//! Reading one account's connectors with no model turn (handoff 0.10.3, 5.3; spike #5's
+//! Reading one account's connectors with no model turn (handoff 0.11.0, 5.3; spike #5's
 //! `mcp_status`, P1 and P7): what `connectors.list {refresh: true}` does with the
 //! capability `connectors.no_turn`, once for each account.
 //!

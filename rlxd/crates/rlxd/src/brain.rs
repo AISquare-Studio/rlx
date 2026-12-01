@@ -1,4 +1,4 @@
-//! The resident Python brain (handoff 0.10.3, 1.6): rlxd starts one `rlx brain --stdio`
+//! The resident Python brain (handoff 0.11.0, 1.6): rlxd starts one `rlx brain --stdio`
 //! per home, keeps it running, and asks it what Python decides, so no Python process
 //! starts for each question.
 //!

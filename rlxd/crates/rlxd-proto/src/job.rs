@@ -1,4 +1,4 @@
-//! The scheduler's wire types (handoff 0.10.3, 2.3 and 7.6): `job.put`, `job.list`,
+//! The scheduler's wire types (handoff 0.11.0, 2.3 and 7.6): `job.put`, `job.list`,
 //! `job.delete`, `job.pause`, `job.resume` and `job.run_now`, and the `job` topic's events.
 //!
 //! rlxapp owns its jobs' definitions and pushes them to rlxd by `job_id`; rlxd keeps a

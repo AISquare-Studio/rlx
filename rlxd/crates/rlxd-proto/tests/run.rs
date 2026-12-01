@@ -1,4 +1,4 @@
-//! The runner's and spaces' wire types (handoff 0.10.3, 2.5 and 7.5): the types and their
+//! The runner's and spaces' wire types (handoff 0.11.0, 2.5 and 7.5): the types and their
 //! checked-in schemas accept and refuse the same documents.
 
 use std::path::Path;

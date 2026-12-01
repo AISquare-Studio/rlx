@@ -1,4 +1,4 @@
-//! `print-env`: answers with the app's environment it was started with (handoff 0.10.3,
+//! `print-env`: answers with the app's environment it was started with (handoff 0.11.0,
 //! 4.3): `CLAUDE_CONFIG_DIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR` and `PATH`, those set, as
 //! a JSON object, then succeeds. Its log entry holds them too (`env`), as every start's
 //! does, with the program rlxd named (`argv[0]`).

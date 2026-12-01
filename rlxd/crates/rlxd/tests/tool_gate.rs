@@ -1,4 +1,4 @@
-//! The tool-call gate's Accept checks (handoff 0.10.3, 5.1), through the real socket, with
+//! The tool-call gate's Accept checks (handoff 0.11.0, 5.1), through the real socket, with
 //! fake-claude standing in for Claude Code on every OS. The `[real]` checks, with a real
 //! Claude Code and connector, are the owner's to run.
 //!

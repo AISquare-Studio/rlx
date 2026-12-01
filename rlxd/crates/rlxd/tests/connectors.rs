@@ -1,4 +1,4 @@
-//! The connector checks (handoff 0.10.3, 2.4, 5.3's listing, 5.5 and 7.7), through the
+//! The connector checks (handoff 0.11.0, 2.4, 5.3's listing, 5.5 and 7.7), through the
 //! real socket, with fake-claude standing in for Claude Code on every OS.
 //!
 //! The 5.5 gate checks run in real time, as the handoff's fixtures time Slack's warming up

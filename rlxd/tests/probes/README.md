@@ -6,7 +6,7 @@ URL's query.
 
 ## `connectors_route.sh`: rlxd's connectors, phase 1
 
-For task #36 (handoff 0.10.3, 2.4, 5.3's listing, 5.5 and 7.7). It needs Claude Code
+For task #36 (handoff 0.11.0, 2.4, 5.3's listing, 5.5 and 7.7). It needs Claude Code
 signed in with a claude.ai connector connected (`CONNECTOR`, default `claude.ai Slack`),
 a built rlxd (`cargo build -p rlxd`), `jq`, and `uvx` for P7's schema check.
 

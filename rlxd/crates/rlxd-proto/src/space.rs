@@ -1,4 +1,4 @@
-//! Spaces (handoff 0.10.3, 2.5): a home for runs that is not a project folder.
+//! Spaces (handoff 0.11.0, 2.5): a home for runs that is not a project folder.
 //! `space.ensure {name}` makes `<home>/spaces/<name>/`; `space.erase {name}` deletes it,
 //! the Claude Code sessions of its runs, and rlxd's records of them.
 

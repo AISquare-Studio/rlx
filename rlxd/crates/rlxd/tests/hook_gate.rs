@@ -1,4 +1,4 @@
-//! The tool-call gate through the real `rlxd-hook pre-tool-use` (handoff 0.10.3, 5.1, and
+//! The tool-call gate through the real `rlxd-hook pre-tool-use` (handoff 0.11.0, 5.1, and
 //! 1.5's hook client), on every OS. Each run's settings name the rlxd-hook beside rlxd
 //! (`common::rlxd_hook` builds it there, and no `RLXD_TEST_HOOK` is set), which fake-claude
 //! runs as Claude Code runs a hook: detached, with the call as JSON on its stdin and the

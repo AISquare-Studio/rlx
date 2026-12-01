@@ -1,5 +1,5 @@
 //! Claude Code's stream-json, read line by line into what the runner makes of it (handoff
-//! 0.10.3, 7.5). A type or field this module does not know is ignored, since Claude Code
+//! 0.11.0, 7.5). A type or field this module does not know is ignored, since Claude Code
 //! adds them: only the facts below are read.
 
 use std::collections::HashMap;

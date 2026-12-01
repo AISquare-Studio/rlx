@@ -1,4 +1,4 @@
-//! `events.subscribe`, the request that opens the event stream (handoff 0.10.3, 7.3).
+//! `events.subscribe`, the request that opens the event stream (handoff 0.11.0, 7.3).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};

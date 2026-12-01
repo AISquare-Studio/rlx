@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "UpgradeStep",
-  "description": "`upgrade.step`'s data (handoff 0.10.3, 7.8): one step of `rlx upgrade --json-lines`. `status` takes 7.8's step statuses (its install.step list), and `detail` is optional.",
+  "description": "`upgrade.step`'s data (handoff 0.11.0, 7.8): one step of `rlx upgrade --json-lines`. `status` takes 7.8's step statuses (its install.step list), and `detail` is optional.",
   "type": "object",
   "properties": {
     "step": {

@@ -1,6 +1,6 @@
 //! rlxd's wire types, and the JSON Schemas generated from them.
 //!
-//! These are the shapes of handoff 0.10.3's app contract (rev 6):
+//! These are the shapes of handoff 0.11.0's app contract (rev 6):
 //!
 //! - [`Envelope`] (7.2): every response, from the CLI under `--json --schema-version 1`
 //!   and from the socket, where it also carries the request's `id`;
@@ -175,9 +175,9 @@
 //! constructors, match them with `..`, and give a `match` on a role a wildcard arm. A
 //! field or a role added later then breaks neither the wire nor a caller's code.
 //!
-//! # v1 is a draft until 0.10.3 ships
+//! # v1 is a draft until 0.11.0 ships
 //!
-//! Until rlx 0.10.3 is released, v1 can still change in ways the rules above would
+//! Until rlx 0.11.0 is released, v1 can still change in ways the rules above would
 //! otherwise forbid, as the handoff settles. From that release on, v1 changes only
 //! additively, under the rules above.
 //!
@@ -323,7 +323,7 @@ pub const SCHEMA_VERSION: u32 = PROTOCOL_VERSION;
 /// larger pid as no pid at all (`aisquare.core.registry.PID_MAX`).
 pub const PID_MAX: u32 = 2_147_483_647;
 
-/// rlxd's version, which is rlx's version: one number (handoff 0.10.3, 1.2).
+/// rlxd's version, which is rlx's version: one number (handoff 0.11.0, 1.2).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A document's `schema_version`, read without parsing the rest. Use it to tell a newer

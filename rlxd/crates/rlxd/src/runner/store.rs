@@ -1,4 +1,4 @@
-//! A run's durable log (handoff 0.10.3, 5.4): `<home>/rlxd/runs/<run_id>/`.
+//! A run's durable log (handoff 0.11.0, 5.4): `<home>/rlxd/runs/<run_id>/`.
 //!
 //! - **`run.json`**, the run's record: its params, state, attempt, times, last `run_seq`,
 //!   session, structured output, its process (pid and start time, for the sweep at the

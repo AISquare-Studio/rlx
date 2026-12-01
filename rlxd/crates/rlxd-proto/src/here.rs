@@ -16,11 +16,11 @@ use crate::marker::True;
 ///
 /// ```json
 /// {"installed": true, "running": true, "started": false, "supported": true,
-///  "version": "0.10.3", "protocol_versions": [1], "pid": 4242,
+///  "version": "0.11.0", "protocol_versions": [1], "pid": 4242,
 ///  "socket": "/home/u/.aisquare/run/rlxd.sock", "home": "/home/u/.aisquare",
 ///  "platform": "linux", "auth": {"token_file": "/home/u/.aisquare/rlxd/token"},
-///  "rlxd": {"version": "0.10.3", "path": "/home/u/.local/bin/rlxd", "protocol_versions": [1]},
-///  "rlx": {"installed": true, "version": "0.10.3", "path": "/home/u/.local/bin/rlx"}}
+///  "rlxd": {"version": "0.11.0", "path": "/home/u/.local/bin/rlxd", "protocol_versions": [1]},
+///  "rlx": {"installed": true, "version": "0.11.0", "path": "/home/u/.local/bin/rlx"}}
 /// ```
 ///
 /// When rlxd runs, `version`, `protocol_versions`, `pid` and `socket` are the running

@@ -1,4 +1,4 @@
-//! The resident Python brain rlxd supervises (handoff 0.10.3, 1.6): `status.brain`, its
+//! The resident Python brain rlxd supervises (handoff 0.11.0, 1.6): `status.brain`, its
 //! restart after a kill, its backoff when it keeps dying, a brain of another release, its
 //! record in the registry, and that no brain outlives rlxd's stop.
 //!

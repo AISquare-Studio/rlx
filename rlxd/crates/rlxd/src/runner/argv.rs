@@ -1,4 +1,4 @@
-//! What a run's Claude Code is started with (handoff 0.10.3, 2.1 and 5.1): its command
+//! What a run's Claude Code is started with (handoff 0.11.0, 2.1 and 5.1): its command
 //! line, and its own settings file with the gate's PreToolUse hook.
 
 use std::ffi::OsString;

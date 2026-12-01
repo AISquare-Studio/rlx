@@ -1,4 +1,4 @@
-//! In 0.10.3 `remote` reads no PTY (hub #4574), an ordinary one as well as a connector
+//! In 0.11.0 `remote` reads no PTY (hub #4574), an ordinary one as well as a connector
 //! sign-in's (`remote_sign_in.rs`). Its `pty.screen` and `pty.subscribe` get
 //! `role_not_allowed` on every PTY, and no PTY's `pty.output` or `pty.exited` reaches a
 //! `remote` event stream, on the `pty` topic or every topic, live or replayed from the

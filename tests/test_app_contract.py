@@ -1,4 +1,4 @@
-"""Handoff 0.10.3, 7.1, part P: every process row the app calls, called, and its reply
+"""Handoff 0.11.0, 7.1, part P: every process row the app calls, called, and its reply
 checked against its schema.
 
 7.1 lists every command rlxapp calls. This suite has the process rows (part P); the socket
@@ -756,7 +756,7 @@ def test_p9_rlx_ui_help_exits_0() -> None:
 
 
 def _version_of(daemon: Rlxd) -> str:
-    """The version ``rlxd --version`` says: ``rlxd 0.10.3``, or with a dev build's marker
+    """The version ``rlxd --version`` says: ``rlxd 0.11.0``, or with a dev build's marker
     after it."""
     said = daemon.run("--version")
     assert said.returncode == 0, said
@@ -893,7 +893,7 @@ def test_the_held_set_is_7_1s_needs_0_10_2_set() -> None:
         assert reason.startswith("needs 0.10.2: #"), (call, part, reason)
 
 
-HANDOFF = REPO / "docs" / "plans" / "0.10.3-handoff.md"
+HANDOFF = REPO / "docs" / "plans" / "0.11.0-handoff.md"
 BEFORE_REV_7 = "d4bf761470317b139595bb209b2f976d30af3ceafeddf5d6fc1567288e68e8d8"
 """The sha256 of the in-tree handoff's 7.1 table while it is the revision before rev 7,
 whose table differs (no ``rlx daemon install`` row, other argv and tags). #577 brings

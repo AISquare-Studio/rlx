@@ -1,4 +1,4 @@
-//! The runner (handoff 0.10.3, 2.1, 5.4 and 7.5): `run.start`, `run.cancel`, and the
+//! The runner (handoff 0.11.0, 2.1, 5.4 and 7.5): `run.start`, `run.cancel`, and the
 //! data of every run event, `run-event-list.json`.
 //!
 //! A run is one headless Claude Code task that rlxd starts, streams and keeps a durable

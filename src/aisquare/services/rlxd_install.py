@@ -1,4 +1,4 @@
-"""rlxd and rlxd-hook from the release that matches this rlx (handoff 0.10.3, 1.2).
+"""rlxd and rlxd-hook from the release that matches this rlx (handoff 0.11.0, 1.2).
 
 rlxd's version is rlx's, and it lives in uv's tool bin directory beside ``rlx``. The
 installers put it there and ``rlx upgrade`` replaces it; someone who installed with plain

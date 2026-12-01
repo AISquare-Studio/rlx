@@ -129,7 +129,7 @@ NOT_CHECKED = (
     # today's CLI, it would fail for doing its job, and this guard's usual remedy (correct
     # the document) is the wrong one for a plan. Its one fenced block today, 1.5's seed
     # step, does resolve, but the next revision's need not.
-    "docs/plans/0.10.3-handoff.md",
+    "docs/plans/0.11.0-handoff.md",
 )
 
 #: Directories the staleness sweep never enters. Everything else under the repo

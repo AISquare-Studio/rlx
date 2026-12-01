@@ -1,4 +1,4 @@
-"""``accounts list`` says each slot's Keychain as a code (handoff 0.10.3, 4.3).
+"""``accounts list`` says each slot's Keychain as a code (handoff 0.11.0, 4.3).
 
 rlxapp never reads the Keychain itself: rlx's ``/usr/bin/security`` is the only reader
 (E2), so the app needs to be told why a read failed to say the fix. Each slot of

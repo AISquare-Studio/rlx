@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "BrainOutput",
-  "description": "A frame the brain writes on its stdout.\n\n```json\n{\"type\": \"hello\", \"protocol\": 1, \"pid\": 4243, \"rlx_version\": \"0.10.3\"}\n{\"type\": \"accepted\", \"id\": 7}\n{\"type\": \"reply\", \"id\": 7, \"ok\": true, \"result\": {\"pid\": 4243}}\n{\"type\": \"reply\", \"id\": 8, \"ok\": false, \"error\": {\"code\": \"unknown_method\", \"message\": \"…\"}}\n```",
+  "description": "A frame the brain writes on its stdout.\n\n```json\n{\"type\": \"hello\", \"protocol\": 1, \"pid\": 4243, \"rlx_version\": \"0.11.0\"}\n{\"type\": \"accepted\", \"id\": 7}\n{\"type\": \"reply\", \"id\": 7, \"ok\": true, \"result\": {\"pid\": 4243}}\n{\"type\": \"reply\", \"id\": 8, \"ok\": false, \"error\": {\"code\": \"unknown_method\", \"message\": \"…\"}}\n```",
   "oneOf": [
     {
       "description": "The brain's answer to rlxd's hello: the protocol they agree on, and who it is.",

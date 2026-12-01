@@ -458,7 +458,7 @@ fn find_rlx(beside: Option<&Path>) -> InstalledRlx {
     }
 }
 
-/// What `<rlx> --version` says, `rlx 0.10.3`, as its last word. Only its first line is
+/// What `<rlx> --version` says, `rlx 0.11.0`, as its last word. Only its first line is
 /// read, and all of it within [`RLX_WAIT`], even when a process it started still holds
 /// its output open.
 fn rlx_version(rlx: &Path) -> Option<String> {

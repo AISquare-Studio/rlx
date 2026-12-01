@@ -1,4 +1,4 @@
-//! The tool-call gate (handoff 0.10.3, 5.1): it decides every tool call of every run, and
+//! The tool-call gate (handoff 0.11.0, 5.1): it decides every tool call of every run, and
 //! fails closed.
 //!
 //! - **A hook request is bound to its run.** It must name the run's live attempt, carry

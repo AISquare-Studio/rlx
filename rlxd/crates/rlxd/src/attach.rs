@@ -1,4 +1,4 @@
-//! `rlxd attach <pty_id>` (handoff 0.10.3, 1.4): a PTY in this terminal, as `tmux -L asq
+//! `rlxd attach <pty_id>` (handoff 0.11.0, 1.4): a PTY in this terminal, as `tmux -L asq
 //! attach` puts a fleet pane in it. The escape hatch.
 //!
 //! - **The screen** comes from the PTY's stream: its snapshot drawn first, then its

@@ -1,5 +1,5 @@
 //! The brain protocol: what rlxd and its resident Python brain, `rlx brain --stdio`, say
-//! to each other over the brain's stdin and stdout (handoff 0.10.3, 1.6).
+//! to each other over the brain's stdin and stdout (handoff 0.11.0, 1.6).
 //!
 //! It is internal to one rlx release: no client of rlxd's socket sees it. It is still
 //! versioned, so that an rlx and an rlxd of different releases fail loudly with a named
@@ -51,7 +51,7 @@ pub const BRAIN_PROTOCOLS: &[u32] = &[BRAIN_PROTOCOL];
 /// A frame rlxd writes on the brain's stdin.
 ///
 /// ```json
-/// {"type": "hello", "protocol": 1, "rlxd_version": "0.10.3", "env_allowlist": ["…"]}
+/// {"type": "hello", "protocol": 1, "rlxd_version": "0.11.0", "env_allowlist": ["…"]}
 /// {"type": "request", "id": 7, "method": "ping", "params": {}}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
@@ -109,7 +109,7 @@ enum UncheckedInput {
 /// A frame the brain writes on its stdout.
 ///
 /// ```json
-/// {"type": "hello", "protocol": 1, "pid": 4243, "rlx_version": "0.10.3"}
+/// {"type": "hello", "protocol": 1, "pid": 4243, "rlx_version": "0.11.0"}
 /// {"type": "accepted", "id": 7}
 /// {"type": "reply", "id": 7, "ok": true, "result": {"pid": 4243}}
 /// {"type": "reply", "id": 8, "ok": false, "error": {"code": "unknown_method", "message": "…"}}
