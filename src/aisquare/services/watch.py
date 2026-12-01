@@ -437,6 +437,14 @@ class Watcher:
             from aisquare.services import agent_tmp
 
             agent_tmp.sweep_ended()
+        # macOS's file-event service holding 2 GB or more (#92): one quiet board line a day at
+        # most, looked at every ten minutes; a look that fails costs the tick nothing.
+        with contextlib.suppress(Exception):
+            from aisquare.services import file_events
+
+            if self._due("file-events", file_events.LOOK_EVERY_S, now):
+                self.last_run["file-events"] = now
+                file_events.after_tick(now)
         if self.settings.auto_stop:
             with contextlib.suppress(Exception):  # a stop never costs the tick its news
                 from aisquare.services import autostop

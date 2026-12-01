@@ -23,6 +23,7 @@ TRAY_MODULES = (
     "aisquare.services.tray_process",
     "aisquare.services.tray_macos",
     "aisquare.services.tray_linux",
+    "aisquare.services.tray_watch",
     "aisquare.core.glyph",
     "aisquare.cli.ui.views.settings_tray",
     "AppKit",
@@ -78,4 +79,9 @@ def test_the_measurement_sees_the_tray_where_it_is_imported() -> None:
     """The control: the tray's Linux half does load the glyph and jeepney, so the test above
     is reading what it says it reads."""
     loaded = _imported_by("import aisquare.services.tray_linux")
-    assert {"aisquare.services.tray", "aisquare.core.glyph", "jeepney"} <= loaded
+    assert {
+        "aisquare.services.tray",
+        "aisquare.services.tray_watch",
+        "aisquare.core.glyph",
+        "jeepney",
+    } <= loaded

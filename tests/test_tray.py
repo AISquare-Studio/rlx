@@ -30,7 +30,7 @@ from textual.widgets import Select, Switch, TabbedContent
 from aisquare.cli.ui.sidebar import AppSettingsSelected
 from aisquare.cli.ui.views.app_settings import PREFERENCES_TAB
 from aisquare.cli.ui.views.settings_tray import TrayToggle, terminal_options
-from aisquare.core import selfcli
+from aisquare.core import paths, selfcli, terminal_app
 from aisquare.core.config import AppConfig, TraySettings, load_config, save_config
 from aisquare.services import service_host, service_tray, tray, tray_linux
 from aisquare.services.service_tray import TrayPart, why_no_tray
@@ -39,6 +39,7 @@ from aisquare.services.tray import (
     QUIT,
     QUIT_NOW,
     RESTART,
+    Look,
     Summary,
     Tray,
     TrayError,
@@ -163,8 +164,22 @@ def _which(*found: str) -> Any:
 
 
 def test_on_macos_rlx_opens_through_the_command_file() -> None:
+    """With no terminal app found (``core.terminal_app``, #94, whose own tests cover what is
+    found), ``open`` on the script: the app the Mac opens a ``.command`` with runs it."""
     script_file = Path("/h/.rlx/service/open-rlx.command")
-    assert terminal_argv("darwin", rlx=RLX, command_file=script_file) == ["open", str(script_file)]
+    nothing = terminal_app.System(
+        env={},
+        which=lambda _name: None,
+        ask=lambda _argv: None,
+        read=lambda _path: None,
+        exists=lambda _path: False,
+        realpath=str,
+        registry=dict,
+    )
+    assert terminal_argv("darwin", rlx=RLX, command_file=script_file, system=nothing) == [
+        "open",
+        str(script_file),
+    ]
     assert terminal_argv("darwin", rlx=RLX, choice="iTerm", command_file=script_file) == [
         "open",
         "-a",
@@ -271,7 +286,8 @@ def test_open_on_macos_writes_an_owner_only_script_for_this_home(
     monkeypatch.setenv("AISQUARE_HOME", str(home))
     Tray(platform="darwin", read_status=dict, terminal="Ghostty").act(OPEN)
     script_file = service_host.service_dir() / tray.COMMAND_FILE
-    assert spawned["terminal"] == [["open", "-a", "Ghostty", str(script_file)]]
+    # Ghostty asks before it runs a script it is opened with: started with it, it does not (#94).
+    assert spawned["terminal"] == [["open", "-na", "Ghostty", "--args", "-e", str(script_file)]]
     assert script_file.read_text(encoding="utf-8").endswith(f"exec {RLX[0]}\n")
     export = f"export AISQUARE_HOME={shlex.quote(str(home))}"  # quoted where a path needs it
     assert export in script_file.read_text(encoding="utf-8")
@@ -343,10 +359,10 @@ def test_the_suite_never_starts_a_real_tray_terminal_or_command() -> None:
 
 class Backend:
     def __init__(self) -> None:
-        self.ran: list[tuple[Tray, str]] = []
+        self.ran: list[tuple[Tray, Look]] = []
 
-    def run(self, shown: Tray, *, icon: str) -> int:
-        self.ran.append((shown, icon))
+    def run(self, shown: Tray) -> int:
+        self.ran.append((shown, shown.look))
         return 0
 
 
@@ -354,15 +370,18 @@ def test_the_tray_process_draws_with_what_the_service_hands_it(
     tray_seams: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``python -m aisquare.services.tray``: the settings and the service's paths on its
-    command line (it reads no config: ``TrayPart``), drawn by the OS's half."""
+    command line (it loads no config's models: ``TrayPart``), drawn by the OS's half; the
+    config it follows (#93)."""
     backend = Backend()
     monkeypatch.setattr(tray, "backend_for", lambda platform=None: backend)
     status = tmp_path / "status.json"
     status.write_text(json.dumps(_status(AGENTS)), encoding="utf-8")
-    argv = ["--icon", "mark", "--terminal", "kitty", "--status", str(status), "--folder", "/f"]
+    argv = ["--icon", "mark", "--colour", "white", "--terminal", "kitty"]
+    argv += ["--status", str(status), "--folder", "/f", "--config", "/c/config.toml"]
     assert tray.main(argv) == 0
-    ((shown, icon),) = backend.ran
-    assert (icon, shown.terminal, shown.folder) == ("mark", "kitty", Path("/f"))
+    ((shown, look),) = backend.ran
+    assert (look, shown.terminal, shown.folder) == (Look("mark", "white"), "kitty", Path("/f"))
+    assert shown.config == Path("/c/config.toml")
     assert shown.summary().agents == tuple(AGENTS), "the status file the service named"
     monkeypatch.setattr(tray, "backend_for", lambda platform=None: service_tray.EXIT_NO_HOST)
     assert tray.main([]) == service_tray.EXIT_NO_HOST
@@ -371,20 +390,22 @@ def test_the_tray_process_draws_with_what_the_service_hands_it(
 def test_rlx_service_tray_draws_it_here_with_the_settings(
     tray_seams: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The manual check's way to see it: ``rlx service tray`` reads ``[tray]`` itself."""
+    """The manual check's way to see it: ``rlx service tray`` reads ``[tray]`` itself, and
+    follows the file as the service's does (#93)."""
     from typer.testing import CliRunner
 
     from aisquare.cli.app import app
 
     config = load_config()
-    config.tray = TraySettings(icon="template", terminal="foot")
+    config.tray = TraySettings(icon="mark", colour="black", terminal="foot")
     save_config(config)
     backend = Backend()
     monkeypatch.setattr(tray, "backend_for", lambda platform=None: backend)
     result = CliRunner().invoke(app, ["service", "tray"])
     assert result.exit_code == 0, result.output
-    ((shown, icon),) = backend.ran
-    assert (icon, shown.terminal) == ("template", "foot")
+    ((shown, look),) = backend.ran
+    assert (look, shown.terminal) == (Look("mark", "black"), "foot")
+    assert shown.config == paths.config_path()
 
 
 def test_a_tray_whose_service_has_ended_shows_nothing(
@@ -397,7 +418,7 @@ def test_a_tray_whose_service_has_ended_shows_nothing(
     assert tray.main(["--service-pid", str(os.getppid() + 1)]) == 0
     assert backend.ran == [], "never drawn"
     assert tray.main(["--service-pid", str(os.getppid())]) == 0
-    ((shown, _icon),) = backend.ran
+    ((shown, _look),) = backend.ran
     assert shown.service_pid == os.getppid() and not shown.service_gone()
 
 
@@ -409,7 +430,12 @@ def test_each_os_gets_its_half_or_the_exit_that_says_why_not(
     assert tray.backend_for("win32") == service_tray.EXIT_NOT_HERE
     monkeypatch.setenv("WSL_DISTRO_NAME", "Ubuntu")
     assert tray.backend_for("linux") == service_tray.EXIT_NOT_HERE
-    # macOS without the extra: pyobjc's import fails, and the tray says so by its exit.
+    # macOS without the extra: pyobjc's import fails, and the tray says so by its exit. The
+    # package's attribute too: a test that imported the half before this one left it there,
+    # and `from aisquare.services import tray_macos` takes it before sys.modules.
+    import aisquare.services as services
+
+    monkeypatch.delattr(services, "tray_macos", raising=False)
     monkeypatch.setitem(sys.modules, "aisquare.services.tray_macos", None)
     assert tray.backend_for("darwin") == service_tray.EXIT_NO_EXTRA
 
@@ -455,7 +481,7 @@ class Spawner:
 
 
 def _part(spawner: Spawner, **kwargs: Any) -> TrayPart:
-    settings = kwargs.pop("settings", lambda: (True, "backslash", ""))
+    settings = kwargs.pop("settings", lambda: (True, "backslash", "default", ""))
     return TrayPart(
         why_not=kwargs.pop("why_not", lambda: None),
         spawn=spawner,
@@ -548,21 +574,37 @@ def test_a_crashed_tray_is_started_again_up_to_its_limit() -> None:
     assert len(spawner.children) == service_tray.TRAY_TRIES
 
 
-def test_a_change_in_app_settings_restarts_or_stops_the_tray() -> None:
-    """Within a tick (30 s): a new icon, a child that draws it; switched off, none."""
+def test_the_part_follows_the_switch_and_leaves_the_look_to_the_tray() -> None:
+    """A (#93): a new icon, colour or terminal is the tray's own to follow, at once, in place:
+    the part restarts nothing for it (a restart took up to 30 s, and moved the icon). Switched
+    off, within a tick, the tray stops; switched on again, the next tick starts one."""
     spawner = Spawner()
-    now = {"settings": (True, "backslash", "")}
+    now = {"settings": (True, "backslash", "default", "")}
     off: dict[str, str | None] = {"why": None}
     part = _part(spawner, settings=lambda: now["settings"], why_not=lambda: off["why"])
     part.tick_part()
-    now["settings"] = (True, "mark", "")
-    part.tick_part()
-    assert spawner.children[0].terminated and len(spawner.children) == 2
-    now["settings"], off["why"] = (False, "mark", ""), "off in App settings"
+    for changed in [
+        (True, "mark", "default", ""),
+        (True, "mark", "white", ""),
+        (True, "mark", "white", "kitty"),
+    ]:
+        now["settings"] = changed
+        assert part.tick_part().state == "ok"
+    assert len(spawner.children) == 1 and not spawner.children[0].terminated
+    now["settings"], off["why"] = (False, "mark", "white", "kitty"), "off in App settings"
     health = part.tick_part()
-    assert spawner.children[1].terminated
+    assert spawner.children[0].terminated
     assert (health.state, health.detail) == ("off", "off in App settings")
+    now["settings"], off["why"] = (True, "backslash", "auto", ""), None
+    assert part.tick_part().state == "ok"
     assert len(spawner.children) == 2
+    argv = spawner.argv[1]
+    assert argv[argv.index("--icon") + 1 : argv.index("--icon") + 4] == [
+        "backslash",
+        "--colour",
+        "auto",
+    ], "the new child starts with the look as the file has it"
+    assert argv[argv.index("--config") + 1] == str(paths.config_path()), "which it follows"
 
 
 def test_no_tray_wanted_starts_no_process() -> None:
@@ -858,33 +900,47 @@ def test_the_tray_switches_are_kept_as_they_change_and_ctrl_z_takes_them_back() 
         switch.toggle()
         await settle(app)
         seen: dict[str, object] = {"off": load_config().tray.enabled}
-        toggle.query_one("#tray-icon", Select).value = "template"
+        toggle.query_one("#tray-icon", Select).value = "mark"
         await settle(app)
         seen["icon"] = load_config().tray.icon
+        toggle.query_one("#tray-colour", Select).value = "white"
+        await settle(app)
+        seen["colour"] = load_config().tray.colour
         switch.focus()
+        await pilot.press("ctrl+z")
+        await settle(app)
+        seen["colour undone"] = load_config().tray.colour
         await pilot.press("ctrl+z")
         await settle(app)
         seen["undone"] = load_config().tray.icon
         toggle.reread(AppConfig())  # Reset all's re-read
         await settle(app)
-        seen["reset"] = (switch.value, toggle.query_one("#tray-icon", Select).value)
+        seen["reset"] = (
+            switch.value,
+            toggle.query_one("#tray-icon", Select).value,
+            toggle.query_one("#tray-colour", Select).value,
+        )
         seen["toasts"] = [n.message for n in app._notifications]
         return seen
 
     seen = drive(go, notifications=True, size=(100, 40))
     assert seen["off"] is False
-    assert seen["icon"] == "template"
+    assert seen["icon"] == "mark"
+    assert seen["colour"] == "white"
+    assert seen["colour undone"] == "default", "ctrl+z put the colour back"
     assert seen["undone"] == "backslash", "ctrl+z put the icon back"
-    assert seen["reset"] == (True, "backslash")
+    assert seen["reset"] == (True, "backslash", "default")
     toasts = seen["toasts"]
-    assert isinstance(toasts, list) and any("the tray's icon" in str(t) for t in toasts), toasts
+    assert isinstance(toasts, list), toasts
+    for what in ("the tray's icon", "the tray's colour"):
+        assert any(what in str(t) for t in toasts), (what, toasts)
 
 
 def test_the_part_follows_the_file(tmp_path: Path) -> None:
     config = load_config()
-    config.tray = TraySettings(enabled=False, icon="mark", terminal="foot")
+    config.tray = TraySettings(enabled=False, icon="mark", colour="white", terminal="foot")
     save_config(config)
-    assert service_tray.tray_settings() == (False, "mark", "foot")
+    assert service_tray.tray_settings() == (False, "mark", "white", "foot")
     assert why_no_tray(platform="linux", env={"DISPLAY": ":0"}) == "off in App settings"
 
 
@@ -927,7 +983,7 @@ def test_the_linux_half_shows_nothing_once_the_service_it_was_handed_is_gone(
     monkeypatch.setattr(ctypes, "CDLL", lambda *_args, **_kwargs: Libc())
     monkeypatch.setattr(tray_linux, "open_dbus_connection", no_bus)
     gone = Tray(platform="linux", service_pid=os.getppid() + 7)
-    assert tray_linux.LinuxTray().run(gone, icon="backslash") == 0
+    assert tray_linux.LinuxTray().run(gone) == 0
     assert asked == [(tray_linux.PR_SET_PDEATHSIG, signal.SIGTERM)]
 
 
@@ -937,11 +993,18 @@ def test_the_macos_half_defines_and_draws_the_menu_bar_image() -> None:
     pytest.importorskip("objc")
     from aisquare.services import tray_macos
 
-    template = tray_macos.menu_bar_image("template")
+    template = tray_macos.menu_bar_image(Look("backslash", "auto"))
     assert template.isTemplate() and tuple(template.size()) == (18.0, 18.0)
-    assert len(template.representations()) == 2, "1x and 2x"
-    mark = tray_macos.menu_bar_image("mark")
-    assert not mark.isTemplate() and mark.size().width > 18
+    reps = template.representations()
+    assert [(r.pixelsWide(), r.pixelsHigh()) for r in reps] == [(18, 18), (36, 36)], "1x, 2x"
+    for colour in ("default", "white", "black"):
+        assert not tray_macos.menu_bar_image(Look("backslash", colour)).isTemplate()
+    mark = tray_macos.menu_bar_image(Look("mark"))
+    assert not mark.isTemplate() and tuple(mark.size()) == (23.0, 18.0), "narrower: was 31"
+    assert [(r.pixelsWide(), r.pixelsHigh()) for r in mark.representations()] == [
+        (23, 18),
+        (46, 36),
+    ]
 
 
 def test_the_macos_menu_is_built_from_the_rows_with_the_quit_alert_asked_first(

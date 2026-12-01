@@ -190,7 +190,11 @@ agent's Stop ends its pause for good: its kept claims go back to the board, and
 
 
 class AddProject(Message):
-    """The + beside Fleet."""
+    """The + beside Fleet ▸ *From this computer*, or the ``+`` key: the folder picker."""
+
+
+class CloneProject(Message):
+    """The + beside Fleet ▸ *Clone from GitHub* (``views.clone``)."""
 
 
 class HomeRequested(Message):
@@ -934,10 +938,11 @@ class Activatable(Static):
 
 
 class AddButton(Activatable):
-    """The ``+`` beside Fleet: the folder picker onboarding uses (``views.onboard``), at once,
-    as the app's ``+`` key opens it. *Adopt a conversation…* is not offered here (the owner's
-    sandbox feedback F on 0.10.2): it stays on the Accounts page, on Settings ▸ tmux and in
-    ``fleet adopt``."""
+    """The ``+`` beside Fleet: its menu (``add_menu``, the owner's sandbox feedback F on
+    0.10.2), *From this computer* (the folder picker onboarding uses, ``views.onboard``, which
+    the app's ``+`` key opens at once) or *Clone from GitHub* (``views.clone``). *Adopt a
+    conversation…* is not offered here: it stays on the Accounts page, on Settings ▸ tmux and
+    in ``fleet adopt``."""
 
     DEFAULT_CSS = """
     AddButton { width: 3; text-style: bold; color: $accent; }
@@ -950,6 +955,21 @@ class AddButton(Activatable):
 
     def message(self) -> Message:
         return AddProject()
+
+    def activate(self) -> None:
+        """A click on the ``+``, or Enter on it: its menu, under it."""
+        from aisquare.cli.ui.add_menu import AddMenu
+
+        self.app.push_screen(AddMenu(self.region), self._chosen)
+
+    def _chosen(self, choice: str | None) -> None:
+        from aisquare.cli.ui.add_menu import CLONE_FROM_GITHUB, FROM_THIS_COMPUTER
+
+        if choice == FROM_THIS_COMPUTER:
+            super().activate()  # AddProject, from this row, as the + posted it on its own
+        elif choice == CLONE_FROM_GITHUB:
+            # From this row, as ``Activatable.activate`` posts: it bubbles up to the app.
+            self.post_message(CloneProject().set_sender(self))
 
 
 ACTIVE_ONLY_EMPTY = "No active projects — press l to show all."

@@ -1431,14 +1431,17 @@ def _screen_words(app: FleetApp) -> str:
     return "\n".join(strip.text for strip in app.screen._compositor.render_strips())
 
 
-def test_plus_opens_the_folder_picker_at_once_with_no_menu_and_no_adopt(
+def test_plus_opens_its_menu_and_from_this_computer_opens_the_folder_picker_with_no_adopt(
     tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The owner's sandbox feedback F on 0.10.2: a click on the ``+`` beside Fleet, and Enter
-    on it from the sidebar, open the folder picker onboarding uses (the Onboard view's folder
-    tree) at once, as the ``+`` key does. No menu comes between (0.10.2's M6 menu put *Adopt a
-    conversation…* there), and nothing on the way offers Adopt or reads the conversations it
-    lists: it stays on the Accounts page, on Settings ▸ tmux and in ``fleet adopt``."""
+    on it from the sidebar, open its menu of two ways to add a project; *From this computer*,
+    its first, opens the folder picker onboarding uses (the Onboard view's folder tree), as
+    the ``+`` key does at once. Nothing on the way offers Adopt (0.10.2's M6 menu put *Adopt a
+    conversation…* there) or reads the conversations it lists: it stays on the Accounts page,
+    on Settings ▸ tmux and in ``fleet adopt``. tests/test_ui_clone.py has the menu's other
+    entry, *Clone from GitHub*."""
+    from aisquare.cli.ui.add_menu import AddMenu
     from aisquare.cli.ui.views.onboard import OnboardView, ProjectTree
     from aisquare.services import adopt as adopt_service
 
@@ -1457,9 +1460,12 @@ def test_plus_opens_the_folder_picker_at_once_with_no_menu_and_no_adopt(
         seen: dict[str, object] = {"before": app.content.current}
         await pilot.click("#add-project")
         await settle(app)
-        tree = app.content.query_one(OnboardView).query_one(ProjectTree)
-        seen["click"] = (app.screen is base, app.content.current, tree.region.height > 0)
+        seen["click"] = isinstance(app.screen, AddMenu)
         seen["click words"] = _screen_words(app)
+        await pilot.press("enter")  # its first entry: From this computer
+        await settle(app)
+        tree = app.content.query_one(OnboardView).query_one(ProjectTree)
+        seen["chosen"] = (app.screen is base, app.content.current, tree.region.height > 0)
         await app.action_welcome()
         await settle(app)
         await to_the_sidebar(app)
@@ -1468,16 +1474,20 @@ def test_plus_opens_the_folder_picker_at_once_with_no_menu_and_no_adopt(
         await settle(app)
         await pilot.press("enter")
         await settle(app)
-        seen["enter"] = (app.screen is base, app.content.current, app.sidebar.selected_key)
+        seen["enter"] = isinstance(app.screen, AddMenu)
         seen["enter words"] = _screen_words(app)
+        await pilot.press("enter")
+        await settle(app)
+        seen["entered"] = (app.screen is base, app.content.current, app.sidebar.selected_key)
         return seen
 
     seen = drive(go)
     assert seen["before"] == "welcome"
-    assert seen["click"] == (True, "onboard", True), "a click: the folder picker, no menu over it"
-    assert seen["enter"] == (True, "onboard", None), "Enter: the same, and no row stays lit"
+    assert seen["click"] and seen["enter"], "a click and Enter both open the + menu"
+    assert seen["chosen"] == (True, "onboard", True), "From this computer: the folder picker"
+    assert seen["entered"] == (True, "onboard", None), "the same by Enter; no row stays lit"
     for words in (seen["click words"], seen["enter words"]):
-        assert "Add a project — type a directory, or browse:" in str(words)
+        assert "From this computer" in str(words) and "Clone from GitHub" in str(words)
         assert "Adopt" not in str(words) and "adopt" not in str(words)
     assert read == [], "the conversations Adopt lists were read from the +"
 

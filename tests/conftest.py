@@ -1291,7 +1291,16 @@ def no_real_tray(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
     detached ``rlx service`` command, no ``NSStatusItem`` and no session-bus item. The service
     finds the ``tray`` extra missing (so a running test service wants no tray), and each of
     the tray's spawn seams and its backend refuse. A test of the tray itself stubs what it
-    drives and asks for :func:`tray_seams` to keep the real functions."""
+    drives and asks for :func:`tray_seams` to keep the real functions. Finding the person's
+    terminal app (#94) runs none of the OS's tools either: a test gives it a fake system."""
+    from aisquare.core import terminal_app
+
+    def refuse_to_ask(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError(
+            "a test may not ask the OS for its terminal app (tests/conftest.py::no_real_tray)"
+        )
+
+    monkeypatch.setattr(terminal_app, "_ask", refuse_to_ask)
     if "tray_seams" in request.fixturenames:
         return
     from aisquare.services import service_tray, tray
@@ -1614,6 +1623,21 @@ def calm_machine(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(load, "cpu_load", lambda: load.CpuLoad(0.5, 8, None))
     monkeypatch.setattr(load, "thermal", lambda: load.Thermal(0, "test"))
+
+
+@pytest.fixture(autouse=True)
+def unread_file_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test lists this machine's processes to read macOS's file-event service (#92).
+
+    The Doctor's ``file events`` row, a busy hold's reason and the watcher's line read
+    fseventsd's size with ``ps``; here it reads as nothing, so no row, no naming, no line,
+    whatever the runner's fseventsd holds. Their own tests set a stand-in listing.
+    """
+    from aisquare.core import file_events
+    from aisquare.services import file_events as file_events_service
+
+    monkeypatch.setattr(file_events, "_ps", lambda: None)
+    monkeypatch.setattr(file_events_service, "_last_said", None)
 
 
 @pytest.fixture(autouse=True)
