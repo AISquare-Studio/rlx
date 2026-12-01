@@ -15,8 +15,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   it only when the app turns on *Let Claude Code keep its own memory* for it (off by
   default). Only settings your organization manages can still turn it back on; a memory
   setting in the space's own Claude Code settings can't, but rlxd then doesn't vouch for
-  the space's memory either, and erasing the space says some data may remain. A run may still read account-level
-  memory when your account's recall is on. rlx's own memory, `rlx remember` and
+  the space's memory either, and erasing the space says some data may remain. A run may
+  still read account-level memory when your account's recall is on. rlx's own memory, `rlx remember` and
   `rlx context`, is the continuity across runs, which rlx can show and erase. Your
   interactive Claude Code, the TUI's and the fleet's agents are unchanged: they keep their
   memory.
@@ -28,6 +28,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   complete rather than that some data may remain. A space inside a git repository is never
   complete yet: Claude Code keeps its memory under the repository's root, which rlxd
   doesn't work out.
+
+### Fixed
+
+- **An app run's first tool call is no longer refused as a tool the run never loaded
+  when it comes fast.** Claude Code names a run's tools as it starts, and rlx checks
+  each call against that list; a call could reach rlx before rlx had read the list, and
+  be refused for it. rlx now waits for the list, up to 2 seconds within the call's own
+  time limit, and still refuses a call whose tool isn't on it.
 
 ## [0.10.1] - 2026-11-18
 

@@ -24,15 +24,12 @@ const CALL_ID: &str = "toolu_01FakeGateCall000000000001";
 
 const SEND: &str = "mcp__claude_ai_Slack__send_message";
 
-/// fake-claude, linked (or copied) to `<home>/bin/fake-claude/gate`.
+/// fake-claude, copied to `<home>/bin/fake-claude/gate` ([`common::place_fake_claude`]).
 fn link(root: &Path) -> PathBuf {
     let dir = root.join("bin").join("fake-claude");
     std::fs::create_dir_all(&dir).unwrap();
     let name = if cfg!(windows) { "gate.exe" } else { "gate" };
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, dir.join(name)).is_err() {
-        std::fs::copy(binary, dir.join(name)).unwrap();
-    }
+    common::place_fake_claude(&dir.join(name));
     dir.join("gate")
 }
 

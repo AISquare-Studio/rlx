@@ -890,12 +890,21 @@ pub fn stub_claude_dir() -> &'static Path {
         } else {
             "claude"
         });
-        let binary = fake_claude_binary();
-        if std::fs::hard_link(&binary, &stub).is_err() {
-            std::fs::copy(&binary, &stub).unwrap();
-        }
+        place_fake_claude(&stub);
         dir
     })
+}
+
+/// fake-claude copied to `path`: a file of its own, never a hard link (#69). Every hard
+/// link of it is the one file the build made, so each test that links or removes one
+/// changes that file (its link count and change time) while another test's fake-claude
+/// may be starting from it; macOS's Gatekeeper, checking that start, may then reject it
+/// and kill it with SIGKILL (syspolicyd: "Terminating process due to Gatekeeper
+/// rejection"). A copy is a file no other test touches. It also keeps rlxd's binary
+/// identity, which reads the change time (#58), still for the test's own file.
+pub fn place_fake_claude(path: &Path) {
+    std::fs::copy(fake_claude_binary(), path)
+        .unwrap_or_else(|e| panic!("fake-claude copied to {}: {e}", path.display()));
 }
 
 /// The rlxd this test build runs: `CARGO_BIN_EXE_rlxd` in rlxd's own tests, else

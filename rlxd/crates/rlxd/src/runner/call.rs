@@ -501,6 +501,7 @@ impl Runner {
             inner.listed = gate::Listed::default();
             inner.stopped = None;
         }
+        run.try_started();
         let launch = process::Launch {
             program: program.clone(),
             args: argv::call_args(),
@@ -562,6 +563,7 @@ impl Runner {
         let driven = self
             .drive(run, call, &mut channel, &cwd, times, ran_on)
             .await;
+        run.try_ended();
         drop(channel);
         match &driven {
             Driven::Ran
@@ -772,6 +774,9 @@ impl Runner {
             let mut tools: Vec<String> = listed.tools.iter().cloned().collect();
             tools.sort();
             inner.listed = listed;
+            // As a run's init is (#70): its control path never waits on it, but the same
+            // signal says the same thing.
+            run.init_taken();
             let data = RunStartedData::new(cwd.display().to_string(), "", "")
                 .with_tools(tools, servers)
                 .on_account(inner.account);

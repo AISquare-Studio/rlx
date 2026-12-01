@@ -39,15 +39,12 @@ const READ_SHA256: &str = "967a5a33053be05e098a0b6bb1591e1420307d3c076a560713e69
 /// Another send's: the same channel, another message.
 const OTHER_SHA256: &str = "0ddf929659dddfd2dcff23112d2a6a51710824462bd0be4e8500fa6a75229f6a";
 
-/// fake-claude, linked (or copied) to `<home>/bin/fake-claude/gate`.
+/// fake-claude, copied to `<home>/bin/fake-claude/gate` ([`common::place_fake_claude`]).
 fn link(root: &Path) -> PathBuf {
     let dir = root.join("bin").join("fake-claude");
     std::fs::create_dir_all(&dir).unwrap();
     let name = if cfg!(windows) { "gate.exe" } else { "gate" };
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, dir.join(name)).is_err() {
-        std::fs::copy(binary, dir.join(name)).unwrap();
-    }
+    common::place_fake_claude(&dir.join(name));
     dir.join("gate")
 }
 
@@ -1488,5 +1485,143 @@ fn pty_spawn_is_outside_the_gate() {
             .iter()
             .all(|e| !e["type"].as_str().unwrap_or("").starts_with("run.tool")),
         "{events:#?}"
+    );
+}
+
+/// rlxd's log lines that say a gate waited for run `r`'s init (#70).
+fn init_waits(home: &TestHome, r: &str) -> Vec<String> {
+    home.log()
+        .lines()
+        .filter(|line| line.contains(&format!("gate: run {r}:")) && line.contains("system/init"))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn a_call_that_comes_before_rlxd_has_read_the_init_waits_for_it() {
+    // #70 (found by #68's CI): rlxd reads the try's init 1.5 s late, and the call comes
+    // first. It waits for the listing, then is the app's to decide; and rlxd's rules judge
+    // it by the listing, never as not in the init.
+    let home = home_with(&[("RLXD_TEST_SLOW_INIT", "default:1500")]);
+    let _app = App::open(&home);
+    let since = seq(&home);
+    let r = start(&home, &task("slack-send"));
+    calls_out(&home, since, &r, 1);
+    assert_eq!(decide(&home, &r, CALL_ID, "allow", "fine").code(), Some(0));
+    let events = end_of(&home, since, &r);
+    assert_eq!(end_event(&events, &r)["type"], "run.done", "{events:#?}");
+    assert_eq!(tool_runs(&home, &r), 1);
+    let at = |t: &str| {
+        events
+            .iter()
+            .position(|e| e["data"]["run_id"] == r.as_str() && e["type"] == t)
+            .unwrap()
+    };
+    assert!(at("run.started") < at("run.tool_call"), "{events:#?}");
+    let waits = init_waits(&home, &r);
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert!(
+        waits[0].contains(" debug ") && waits[0].ends_with(": taken"),
+        "{waits:?}"
+    );
+    // A pinned rule judged by the listing: the input, not "not in init".
+    let slack = json!({"kind": "connectors", "connectors": ["claude.ai Slack"]});
+    let send = json!({"kind": "send_executor", "prompt": "slack-send", "mount": slack,
+        "pinned_call": {"tool": SEND, "input_sha256": OTHER_SHA256}});
+    let reason = denied_by_rlxd(&home, &send);
+    assert!(reason.contains("pinned"), "{reason}");
+}
+
+#[test]
+fn a_call_whose_init_is_not_read_in_time_is_denied_not_in_init_after_the_cap() {
+    // Bounded, and failing closed: past INIT_WAIT (2 s) the call is judged by what was
+    // taken, which is nothing.
+    let home = home_with(&[("RLXD_TEST_SLOW_INIT", "default:4000")]);
+    let _app = App::open(&home);
+    let since = seq(&home);
+    let r = start(&home, &task("slack-send"));
+    let events = end_of(&home, since, &r);
+    assert!(
+        of(&events, &r, Some("run.tool_call")).is_empty(),
+        "{events:#?}"
+    );
+    let decisions = decided(&events, &r);
+    assert_eq!(decisions[0]["data"]["by"], "rlxd", "{events:#?}");
+    assert_eq!(
+        decisions[0]["data"]["reason"], "tool_not_in_init",
+        "{events:#?}"
+    );
+    assert_eq!(tool_runs(&home, &r), 0);
+    let waits = init_waits(&home, &r);
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    assert!(waits[0].ends_with(": capped"), "{waits:?}");
+    let waited: u64 = waits[0]
+        .split(" waited ")
+        .nth(1)
+        .and_then(|rest| rest.split(" ms").next())
+        .and_then(|ms| ms.parse().ok())
+        .unwrap();
+    assert!(
+        (1900..3000).contains(&waited),
+        "waited {waited} ms: {waits:?}"
+    );
+}
+
+/// The milliseconds of the day of rlxd's time `time`, `2026-11-25T12:00:00.000Z`.
+fn ms_of_day(time: &str) -> i64 {
+    let clock = time.split('T').nth(1).unwrap().trim_end_matches('Z');
+    let mut parts = clock.split(':');
+    let hours: i64 = parts.next().unwrap().parse().unwrap();
+    let minutes: i64 = parts.next().unwrap().parse().unwrap();
+    let seconds: f64 = parts.next().unwrap().parse().unwrap();
+    (hours * 60 + minutes) * 60_000 + (seconds * 1000.0).round() as i64
+}
+
+#[test]
+fn the_wait_for_the_init_is_part_of_the_calls_deadline_never_added_to_it() {
+    // The call's deadline runs from its coming: with the init read 1.5 s late and an app
+    // that never answers, the call times out 2.5 s after it came, not 4 s.
+    let home = home_with(&[("RLXD_TEST_SLOW_INIT", "default:1500")]);
+    let _app = App::open(&home);
+    let since = seq(&home);
+    let mut params = task("slack-send");
+    params["deadline_ms"] = json!(2500);
+    let r = start(&home, &params);
+    calls_out(&home, since, &r, 1);
+    let events = end_of(&home, since, &r);
+    assert_eq!(
+        decided(&events, &r)[0]["data"]["by"],
+        "timeout",
+        "{events:#?}"
+    );
+    let waits = init_waits(&home, &r);
+    assert_eq!(waits.len(), 1, "{waits:?}");
+    let came = waits[0]
+        .split(", from ")
+        .nth(1)
+        .and_then(|rest| rest.split(", for ").next())
+        .unwrap();
+    let decided_at = decided(&events, &r)[0]["time"].as_str().unwrap();
+    let mut took = ms_of_day(decided_at) - ms_of_day(came);
+    if took < 0 {
+        took += 86_400_000;
+    }
+    assert!(
+        (2300..3300).contains(&took),
+        "decided {took} ms after it came: {waits:?}"
+    );
+}
+
+#[test]
+fn a_no_tools_call_is_denied_at_once_with_no_wait_for_the_init() {
+    let home = home_with(&[("RLXD_TEST_SLOW_INIT", "default:4000")]);
+    let _app = App::open(&home);
+    let mut no_tools = task("slack-read");
+    no_tools["mount"] = json!({"kind": "no_tools"});
+    assert!(denied_by_rlxd(&home, &no_tools).contains("no_tools"));
+    assert!(
+        !home.log().contains("for its attempt's system/init"),
+        "{}",
+        home.log()
     );
 }
