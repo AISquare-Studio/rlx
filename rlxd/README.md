@@ -809,15 +809,36 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   files: only its transcript goes, and the reply names it in `extra.skipped_unverified
   [{run_id, claude_versions}]`. `todos/` is not erased: no version read writes it. A team's
   task list, or one `CLAUDE_CODE_TASK_LIST_ID` named, is not the session's and stays.
-  **Some data may remain in Claude Code's own storage.** These rows are the file layout
-  only: Claude Code's storage-v5 backend, when a host hands it one, keeps the same data
-  through keys whose place on disk was not found in its code (task #58 maps them). So
-  whenever the space had a run, the reply's `extra.storage_backend_unverified` names those
-  keys (`transcript`, `fileHistory`, `task`, `log`, `userConfigDir`) and `extra.complete`
-  is `false`: `space.erase` never claims a full erase while anything may remain (the hub's
-  ruling (b), #4875). A client says what was removed, and that some data may remain in
-  Claude Code's storage, never a bare "Erased"; `complete: true` (a space no run ran in)
-  is the only full erase.
+  **Some data may remain in Claude Code's own storage.** Claude Code's storage-v5
+  backend, when a session has one, keeps the same data through keys whose place on disk
+  is not known. Task #58 read every published build of some (version, platform) pairs as
+  bytes, never run (the npm platform package, the native installer's binary, and on macOS
+  the `claude.app` bundle), and found no backend in them to be built, whatever the flag,
+  env var or setting (`erase_layouts.rs`'s `NO_BACKEND`; `tests/probes/erase_evidence.py`
+  and its `storage_v5_evidence.json`): every platform of 2.1.332, and darwin-arm64 and
+  darwin-x64 of 2.1.318 to 2.1.331. Unless every run of the space ran only such versions,
+  by each attempt's own `system/init` record (never the installed version), on every
+  platform a Claude Code on this machine may be (both darwin builds on a Mac, glibc and
+  musl on Linux, x64 and arm64 on Windows), the reply's `extra.storage_backend_unverified`
+  names those keys (`transcript`, `fileHistory`, `task`, `log`, `userConfigDir`). It names
+  them too when a run's Claude Code was not a build the evidence read: rlxd records the
+  SHA-256 of the binary each start executed (`run.json`'s `claude_binaries`, hashed once
+  per file, links followed), and only one that is a read build of the version its init
+  named counts, however it was installed. And it names them when a run started a Claude
+  Code whose init named no version (`run.json`'s
+  `unversioned_starts`; that run keeps its files beyond the transcript), when a run record
+  could not be read, and when a downloads mirror may have served Claude Code: the run's
+  server-managed settings (`remote-settings.json` in its config directory, and under an
+  organization's sign-in its hybrid cache, `state/hybrid-settings*.json` there) or this
+  machine's managed settings (`managed-settings.json`, `managed-settings.d`, the MDM plist
+  or policy registry keys) name `downloadsMirrorUrl` or a policy helper, or can't be read.
+  **Claude Code's memory** (its auto-memory, `projects/<folder>/memory/` unless moved, and
+  its memory sync) is not erased, since a user's own project memory may share it, and is
+  named as `memory` whenever the space had a run. So `extra.complete` is `false` for any
+  space that had a run: `space.erase` never claims a full erase while anything may remain
+  (the hub's ruling (b), #4875; the manager's on #5816). A client says what was removed,
+  and that some data may remain in Claude Code's storage or memory, never a bare
+  "Erased"; only `complete: true` is a full erase.
   It refuses `runs_live` while a run in the space is queued, running, being started or
   being resumed, and `link_refused` (`detail.paths`) when a link, a junction or a mount
   point is below a root on the way: `spaces/`, the space itself, a run's home's

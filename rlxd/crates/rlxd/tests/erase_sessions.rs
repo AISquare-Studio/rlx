@@ -6,6 +6,10 @@
 //!
 //! fake-claude claims a version by its name (`persist@2_1_332` claims 2.1.332, which has
 //! a row; plain `persist` claims 2.1.314, which has none).
+//!
+//! Claude Code's storage-v5 backend (task #58): 2.1.332 is read on every platform and
+//! builds none, so a space whose runs were all on it is a complete erase; 2.1.318 is read
+//! for darwin alone.
 
 mod common;
 
@@ -17,6 +21,36 @@ use serde_json::{Value, json};
 
 /// An evidenced version, as fake-claude's name claims it.
 const EVIDENCED: &str = "persist@2_1_332";
+
+/// What a reply names when Claude Code's storage backend is not proven for a run: its
+/// storage-v5 keys, and its memory.
+fn storage() -> Value {
+    json!([
+        "transcript",
+        "fileHistory",
+        "task",
+        "log",
+        "userConfigDir",
+        "memory"
+    ])
+}
+
+/// A space whose runs are all proven to build no storage backend (task #58): only Claude
+/// Code's memory, which rlxd leaves, may remain (#5816).
+fn memory_only() -> Value {
+    json!({"complete": false, "storage_backend_unverified": ["memory"]})
+}
+
+/// The record of run `id`.
+fn record_of(home: &TestHome, id: &str) -> Value {
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(id)
+        .join("run.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
 
 fn call(home: &TestHome, method: &str, params: &Value) -> Value {
     let run = home.rlxd(&["call", method, &params.to_string()]);
@@ -54,6 +88,15 @@ fn point_app_at(home: &TestHome, dir: &Path) {
 /// A home playing `scenario`, whose runs run on, and record, its `claude-config`.
 fn erase_home(scenario: &str) -> TestHome {
     let home = home_with(scenario, &[]);
+    point_app_at(&home, &config(&home));
+    home
+}
+
+/// [`erase_home`], whose fake-claude binary the evidence holds as a build of 2.1.332 (a
+/// test-only row): its runs' binaries are proven, as a real 2.1.332's would be.
+fn proven_home(scenario: &str) -> TestHome {
+    let rows = common::runs::proven_fake(&["2.1.332"]);
+    let home = home_with(scenario, &[("RLXD_TEST_PROVEN_BINARIES", rows.as_str())]);
     point_app_at(&home, &config(&home));
     home
 }
@@ -240,6 +283,11 @@ fn a_version_without_a_row_erases_only_the_transcript_and_says_so() {
         json!([{"run_id": r, "claude_versions": ["2.1.314"]}]),
         "{erased:#}"
     );
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "2.1.314 was never read: {erased:#}"
+    );
     assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
 }
 
@@ -268,6 +316,14 @@ fn a_run_that_recorded_no_version_is_taken_as_on_the_installed_one() {
         erased["extra"].get("skipped_unverified").is_none(),
         "{erased:#}"
     );
+    // The hub's third condition on #58: the storage backend is judged on the version the
+    // run used, never the installed one, so a run that recorded none keeps the flag.
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
 }
 
 /// A link (a junction on Windows) at `link`, to the folder `target`.
@@ -359,12 +415,24 @@ fn a_link_on_the_way_to_a_sessions_folder_refuses_the_erase_and_removes_nothing(
     assert!(elsewhere.join(&r).join("1.json").exists());
 }
 
+/// Rewrites run `id`'s recorded Claude Code versions, with rlxd stopped.
+fn record_versions(home: &TestHome, id: &str, versions: Value) {
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(id)
+        .join("run.json");
+    let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    record["claude_versions"] = versions;
+    std::fs::write(&path, record.to_string()).unwrap();
+}
+
 #[test]
-fn the_erase_never_claims_to_be_complete_while_claude_codes_storage_is_unverified() {
-    // The hub's ruling (b) on #50 (#4875): even when every evidenced file went, Claude
-    // Code's own storage backend may still hold the runs' data, so complete is false and
-    // the keys not checked are named.
-    let home = erase_home(EVIDENCED);
+fn a_space_whose_runs_ran_only_versions_that_build_no_storage_backend_is_a_complete_erase() {
+    // Task #58: 2.1.332's every build, on every platform, makes no storage-v5 backend, so
+    // its data is all in the files the erase takes, and the erase can say it is complete.
+    let home = proven_home(EVIDENCED);
     let (r, space) = finished_run(&home);
     plant_session(&home, &space, &r);
     let erased = call(&home, "space.erase", &json!({"name": "default"}));
@@ -372,19 +440,547 @@ fn the_erase_never_claims_to_be_complete_while_claude_codes_storage_is_unverifie
     for path in session_paths(&home, &space, &r) {
         assert!(!path.exists(), "{} stays", path.display());
     }
-    let extra = &erased["extra"];
-    assert!(extra.get("skipped_unverified").is_none(), "{erased:#}");
-    assert_eq!(
-        extra["storage_backend_unverified"],
-        json!(["transcript", "fileHistory", "task", "log", "userConfigDir"]),
-        "{erased:#}"
-    );
-    assert_eq!(extra["complete"], false, "never a full erase: {erased:#}");
+    assert_eq!(erased["extra"], memory_only(), "{erased:#}");
     // A space no run ever ran in leaves nothing of Claude Code's: complete.
     call(&home, "space.ensure", &json!({"name": "empty"}));
     let erased = call(&home, "space.erase", &json!({"name": "empty"}));
     assert_valid("space-erase-reply.json", &erased);
     assert_eq!(erased["extra"], json!({"complete": true}), "{erased:#}");
+}
+
+#[test]
+fn the_erase_never_claims_to_be_complete_while_claude_codes_storage_is_unverified() {
+    // The hub's ruling (b) on #50 (#4875) and its conditions on #58: a run with one attempt
+    // on a version not read for every platform of this machine keeps the flag, whatever
+    // the files the erase took. 2.1.318 is read for darwin alone.
+    let home = proven_home(EVIDENCED);
+    let (darwin, space) = finished_run(&home);
+    plant_session(&home, &space, &darwin);
+    home.stop();
+    record_versions(&home, &darwin, json!(["2.1.318", "2.1.332"]));
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for path in session_paths(&home, &space, &darwin) {
+        assert!(
+            !path.exists(),
+            "{} stays: the file layout is read",
+            path.display()
+        );
+    }
+    let extra = &erased["extra"];
+    assert!(extra.get("skipped_unverified").is_none(), "{erased:#}");
+    if cfg!(target_os = "macos") {
+        assert_eq!(extra, &memory_only(), "{erased:#}");
+    } else {
+        assert_eq!(extra["storage_backend_unverified"], storage(), "{erased:#}");
+        assert_eq!(extra["complete"], false, "never a full erase: {erased:#}");
+    }
+
+    // One attempt on a version read nowhere keeps it everywhere.
+    let (unread, _) = finished_run(&home);
+    home.stop();
+    record_versions(&home, &unread, json!(["2.1.332", "2.1.333"]));
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
+}
+
+#[test]
+fn an_attempt_that_started_claude_code_and_named_no_version_keeps_all_but_its_transcript() {
+    // The tester's repro (#5816, blocking 1): a resumed attempt whose Claude Code exits
+    // before its init. The run recorded 2.1.332 from its first attempt alone, but its
+    // second started a Claude Code whose version no one knows.
+    let home = common::runs::home_with_scenario_file_in(TestHome::new(), EVIDENCED, &[]);
+    std::fs::write(home.root().join("scenario"), "persist").unwrap();
+    point_app_at(&home, &config(&home));
+    let (r, space) = finished_run(&home);
+    let kept = plant_session(&home, &space, &r);
+    std::fs::write(home.root().join("scenario"), "tester-no-such-scenario").unwrap();
+    let events = common::runs::resumed(&home, &r, "go on", 60);
+    assert!(
+        events.iter().any(|e| e["type"] == "run.failed"),
+        "{events:#?}"
+    );
+    let record = record_of(&home, &r);
+    assert_eq!(record["claude_versions"], json!(["2.1.332"]), "{record:#}");
+    assert_eq!(record["unversioned_starts"], 1, "{record:#}");
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for file in &kept {
+        assert!(file.exists(), "{} was taken: {erased:#}", file.display());
+    }
+    assert_eq!(
+        erased["extra"]["skipped_unverified"],
+        json!([{"run_id": r, "claude_versions": ["2.1.332"]}]),
+        "{erased:#}"
+    );
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
+}
+
+#[test]
+fn a_record_from_before_the_start_count_keeps_the_flag() {
+    // A record without unversioned_starts can't tell whether a start named no version: its
+    // recorded versions still say which files go, but the storage backend is not proven.
+    let home = proven_home(EVIDENCED);
+    let (r, space) = finished_run(&home);
+    plant_session(&home, &space, &r);
+    home.stop();
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(&r)
+        .join("run.json");
+    let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(record["unversioned_starts"], 0, "{record:#}");
+    record.as_object_mut().unwrap().remove("unversioned_starts");
+    std::fs::write(&path, record.to_string()).unwrap();
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for path in session_paths(&home, &space, &r) {
+        assert!(!path.exists(), "{} stays: {erased:#}", path.display());
+    }
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+}
+
+#[test]
+fn an_init_that_names_no_version_settles_nothing() {
+    // #5838, minor 1 (B1b): a system/init with an empty claude_version leaves its start
+    // unsettled, so the run is not proven and keeps its files.
+    let home = erase_home("persist@none");
+    let (r, space) = finished_run(&home);
+    let kept = plant_session(&home, &space, &r);
+    let record = record_of(&home, &r);
+    assert!(record.get("claude_versions").is_none(), "{record:#}");
+    assert_eq!(record["unversioned_starts"], 1, "{record:#}");
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for file in &kept {
+        assert!(file.exists(), "{} was taken: {erased:#}", file.display());
+    }
+    assert_eq!(
+        erased["extra"]["skipped_unverified"],
+        json!([{"run_id": r, "claude_versions": []}]),
+        "{erased:#}"
+    );
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+}
+
+#[test]
+fn a_start_counted_before_rlxd_is_killed_is_still_counted_after() {
+    // #5838, minor 1 (B1f): the count is durable from the spawn on. rlxd is killed while
+    // Claude Code is slow to send its init, and a new rlxd still knows the start.
+    let home = home_in(
+        TestHome::new(),
+        EVIDENCED,
+        &[("FAKE_CLAUDE_INIT_DELAY_MS", "60000")],
+    );
+    point_app_at(&home, &config(&home));
+    call(&home, "space.ensure", &json!({"name": "default"}));
+    let r = common::runs::run_id();
+    let params = json!({"kind": "task", "prompt": "hi", "mount": {"kind": "no_tools"},
+        "space": "default", "persist_session": true});
+    common::runs::start(&home, &params, &r);
+    let record_path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(&r)
+        .join("run.json");
+    let read = |path: &std::path::Path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+    };
+    common::eventually_or(
+        "the start is counted",
+        || read(&record_path).is_some_and(|record| record["unversioned_starts"] == 1),
+        || format!("{:#?}\n{}", read(&record_path), home.log()),
+    );
+    let pid = home.status()["pid"].as_u64().unwrap();
+    common::kill_hard(pid);
+    common::eventually("rlxd is gone", || {
+        home.rlxd(&["call", "status"]).code() == Some(3)
+    });
+    home.start_dev();
+    let state = || {
+        let got = home.rlxd(&["call", "run.get", &json!({"run_id": r}).to_string()]);
+        got.data()["state"].as_str().unwrap_or_default().to_owned()
+    };
+    common::eventually_or(
+        "the run is no longer live",
+        || !["queued", "running"].contains(&state().as_str()),
+        || format!("state {:?}\n{}", state(), home.log()),
+    );
+    let record = record_of(&home, &r);
+    assert_eq!(record["unversioned_starts"], 1, "{record:#}");
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
+}
+
+#[test]
+fn the_binary_each_start_ran_is_recorded_and_only_a_build_the_evidence_read_proves_it() {
+    // The manager's ruling on #5848 (the hub's condition (2)): the artifact that ran is
+    // proven by its hash, whatever installed it. fake-claude's binary is no build the
+    // evidence read, so its runs keep the flag; given a test-only row for it, they don't.
+    let home = erase_home(EVIDENCED);
+    let (r, _) = finished_run(&home);
+    let record = record_of(&home, &r);
+    assert_eq!(
+        record["claude_binaries"],
+        json!([{"sha256": common::runs::fake_claude_sha256(), "version": "2.1.332"}]),
+        "{record:#}"
+    );
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    let home = proven_home(EVIDENCED);
+    finished_run(&home);
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(erased["extra"], memory_only(), "{erased:#}");
+    // A row for another version proves nothing: the hash must be a build of the version
+    // the start's init named.
+    let rows = common::runs::proven_fake(&["2.1.331"]);
+    let home = home_with(EVIDENCED, &[("RLXD_TEST_PROVEN_BINARIES", rows.as_str())]);
+    point_app_at(&home, &config(&home));
+    finished_run(&home);
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+}
+
+/// fake-claude's file for `scenario` in `home`: what its runs execute.
+fn program_of(home: &TestHome, scenario: &str) -> PathBuf {
+    let dir = home.root().join("bin").join("fake-claude");
+    if cfg!(windows) {
+        dir.join(format!("{scenario}.exe"))
+    } else {
+        dir.join(scenario)
+    }
+}
+
+#[test]
+fn a_binary_swapped_between_its_hash_and_its_spawn_records_no_hash() {
+    // #5867, N6: the start's binary is hashed, then replaced (a copy renamed over it)
+    // before the spawn. Its identity is read again after the spawn, so no hash is kept,
+    // and the run proves nothing.
+    let rows = common::runs::proven_fake(&["2.1.332"]);
+    let home = home_with(
+        EVIDENCED,
+        &[
+            ("RLXD_TEST_PROVEN_BINARIES", rows.as_str()),
+            ("RLXD_TEST_HOLD_SPAWN", "default:3000"),
+        ],
+    );
+    point_app_at(&home, &config(&home));
+    call(&home, "space.ensure", &json!({"name": "default"}));
+    let r = common::runs::run_id();
+    let params = json!({"kind": "task", "prompt": "hi", "mount": {"kind": "no_tools"},
+        "space": "default", "persist_session": true});
+    common::runs::start(&home, &params, &r);
+    let mark = home.root().join("rlxd").join("test-spawn-held");
+    common::eventually_or(
+        "the start is held after its hash",
+        || mark.exists(),
+        || home.log(),
+    );
+    let program = program_of(&home, EVIDENCED);
+    let fresh = program.with_file_name("swapped");
+    std::fs::copy(common::fake_claude_binary(), &fresh).unwrap();
+    std::fs::rename(&fresh, &program).unwrap();
+    common::eventually_or(
+        "the run ends",
+        || {
+            let got = home.rlxd(&["call", "run.get", &json!({"run_id": r}).to_string()]);
+            ["done", "failed"].contains(&got.data()["state"].as_str().unwrap_or_default())
+        },
+        || home.log(),
+    );
+    let record = record_of(&home, &r);
+    let start = &record["claude_binaries"][0];
+    assert!(start.get("sha256").is_none(), "{record:#}");
+    assert_eq!(start["version"], "2.1.332", "{record:#}");
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+}
+
+#[test]
+fn each_start_records_its_own_binary_and_version() {
+    // #5867, N7: a run resumed on another Claude Code. Each start keeps the version its
+    // own init named, in order.
+    let rows = common::runs::proven_fake(&["2.1.332", "2.1.331"]);
+    let mut home = home_with(EVIDENCED, &[("RLXD_TEST_PROVEN_BINARIES", rows.as_str())]);
+    point_app_at(&home, &config(&home));
+    let (r, _) = finished_run(&home);
+    home.stop();
+    home.set_claude(common::runs::link(home.root(), "persist@2_1_331"));
+    home.start_dev();
+    let events = common::runs::resumed(&home, &r, "go on", 60);
+    assert!(
+        events.iter().any(|e| e["type"] == "run.done"),
+        "{events:#?}"
+    );
+    let record = record_of(&home, &r);
+    let sha = common::runs::fake_claude_sha256();
+    let starts: Vec<(Value, Value)> = record["claude_binaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|start| (start["version"].clone(), start["sha256"].clone()))
+        .collect();
+    assert_eq!(
+        starts,
+        [
+            (json!("2.1.332"), json!(sha)),
+            (json!("2.1.331"), json!(sha))
+        ],
+        "{record:#}"
+    );
+    assert_eq!(
+        record["claude_versions"],
+        json!(["2.1.332", "2.1.331"]),
+        "{record:#}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_binary_rewritten_in_place_with_its_time_put_back_is_hashed_again() {
+    // The tester's case (#5867, blocking 1), end to end: the run's claude is a wrapper,
+    // proven; it is rewritten in place, at the same size, its modification time put back.
+    // The next run records the new bytes' hash, which proves nothing.
+    use std::os::unix::fs::PermissionsExt;
+    let base = TestHome::new();
+    let target = base.root().join("bin").join("fake-claude").join(EVIDENCED);
+    let wrapper = base.root().join("claude-wrapper");
+    let body = |mark: char| format!("#!/bin/sh\n# {mark}\nexec '{}' \"$@\"\n", target.display());
+    std::fs::write(&wrapper, body('A')).unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let proven = format!("2.1.332={}", common::runs::sha256_of(&wrapper));
+    let mut home = home_in(
+        base,
+        EVIDENCED,
+        &[("RLXD_TEST_PROVEN_BINARIES", proven.as_str())],
+    );
+    home.stop();
+    home.set_claude(wrapper.clone());
+    home.start_dev();
+    point_app_at(&home, &config(&home));
+    let (first, _) = finished_run(&home);
+    assert_eq!(
+        record_of(&home, &first)["claude_binaries"][0]["sha256"],
+        common::runs::sha256_of(&wrapper)
+    );
+    let modified = std::fs::metadata(&wrapper).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    {
+        use std::io::Write;
+        let mut open = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&wrapper)
+            .unwrap();
+        open.write_all(body('B').as_bytes()).unwrap();
+        open.set_modified(modified).unwrap();
+    }
+    let (second, _) = finished_run(&home);
+    assert_eq!(
+        record_of(&home, &second)["claude_binaries"][0]["sha256"],
+        common::runs::sha256_of(&wrapper),
+        "the old bytes' hash was kept"
+    );
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+}
+
+#[test]
+fn a_record_without_its_binaries_keeps_the_flag() {
+    // A record from before the hashes, or one whose binary could not be hashed: unproven.
+    let home = proven_home(EVIDENCED);
+    let (r, _) = finished_run(&home);
+    home.stop();
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(&r)
+        .join("run.json");
+    let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    record["claude_binaries"] = json!([{"version": "2.1.332"}]);
+    std::fs::write(&path, record.to_string()).unwrap();
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "no hash: {erased:#}"
+    );
+    let home = proven_home(EVIDENCED);
+    let (r, _) = finished_run(&home);
+    home.stop();
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(&r)
+        .join("run.json");
+    let mut record: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    record.as_object_mut().unwrap().remove("claude_binaries");
+    std::fs::write(&path, record.to_string()).unwrap();
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "a record from before: {erased:#}"
+    );
+}
+
+#[test]
+fn a_downloads_mirror_in_the_runs_settings_or_the_machines_keeps_the_flag() {
+    // The manager's ruling on #5816 (blocking 2): a FedStart mirror's builds were never
+    // read, so a run whose Claude Code may have come from one is not proven.
+    let mirror = r#"{"downloadsMirrorUrl": "https://claude.fedstart.com/claude-downloads"}"#;
+    // Server-managed settings, as Claude Code keeps them in the run's config directory.
+    let home = erase_home(EVIDENCED);
+    finished_run(&home);
+    std::fs::write(config(&home).join("remote-settings.json"), mirror).unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    // An organization's hybrid settings cache, in the run's config directory too (#5838).
+    let home = erase_home(EVIDENCED);
+    finished_run(&home);
+    std::fs::create_dir_all(config(&home).join("state")).unwrap();
+    std::fs::write(
+        config(&home).join("state").join("hybrid-settings.json"),
+        mirror,
+    )
+    .unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    // The machine's managed settings (a test home's own, never this machine's), here a
+    // policy helper, whose output rlxd can't see.
+    let home = proven_home(EVIDENCED);
+    finished_run(&home);
+    let managed = home.root().join("managed");
+    std::fs::create_dir_all(managed.join("managed-settings.d")).unwrap();
+    std::fs::write(
+        managed.join("managed-settings.d").join("20-helper.json"),
+        r#"{"policyHelpers": [{"command": "/usr/local/bin/policy"}]}"#,
+    )
+    .unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    // Settings that name neither leave it proven.
+    std::fs::write(
+        managed.join("managed-settings.d").join("20-helper.json"),
+        r#"{"model": "x"}"#,
+    )
+    .unwrap();
+    finished_run(&home);
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(erased["extra"], memory_only(), "{erased:#}");
+}
+
+#[test]
+fn one_unproven_run_keeps_the_flag_for_a_space_that_also_holds_a_proven_one() {
+    // #5816, minor 2 (R12): every run of the space must be proven, not any one.
+    let home = erase_home(EVIDENCED);
+    let (proven, space) = finished_run(&home);
+    let (unproven, _) = finished_run(&home);
+    plant_session(&home, &space, &proven);
+    home.stop();
+    record_versions(&home, &unproven, json!(["2.1.314"]));
+    home.start_dev();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    for path in session_paths(&home, &space, &proven) {
+        assert!(!path.exists(), "{} stays: {erased:#}", path.display());
+    }
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    assert_eq!(erased["extra"]["complete"], false, "{erased:#}");
+}
+
+#[test]
+fn a_run_record_rlxd_could_not_read_keeps_the_flag() {
+    // #5816, minor 7: a record rlxd did not load may be one of the space's runs.
+    let home = erase_home(EVIDENCED);
+    finished_run(&home);
+    let unread = home.root().join("rlxd").join("runs").join("r_unreadable");
+    std::fs::create_dir_all(&unread).unwrap();
+    std::fs::write(unread.join("run.json"), "{ not json").unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_valid("space-erase-reply.json", &erased);
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
+    // Even a space with no run of its own may be that record's.
+    call(&home, "space.ensure", &json!({"name": "empty"}));
+    let erased = call(&home, "space.erase", &json!({"name": "empty"}));
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
 }
 
 #[test]
@@ -544,5 +1140,10 @@ fn mixed_recorded_versions_are_skipped_and_a_record_wins_over_the_probe() {
     ];
     expected.sort_by_key(|s| s["run_id"].as_str().unwrap().to_owned());
     assert_eq!(skipped, expected, "{erased:#}");
+    assert_eq!(
+        erased["extra"]["storage_backend_unverified"],
+        storage(),
+        "{erased:#}"
+    );
     assert_eq!(erased["extra"]["complete"], false);
 }

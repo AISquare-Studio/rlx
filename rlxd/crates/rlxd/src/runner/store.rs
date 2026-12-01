@@ -101,6 +101,31 @@ pub struct Record {
     /// or when no init came.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claude_versions: Vec<String>,
+    /// How many of the Claude Code processes its attempts started have not named a version
+    /// in a `system/init` yet: one that ended before its init, or whose init named none
+    /// (task #58, the hub's third condition). A start counts once the process is spawned,
+    /// and its init's version, a missed try's too, settles it. `space.erase` vouches for
+    /// nothing beyond the transcript of a run that has any. Absent in a record from before:
+    /// unknown, taken as some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unversioned_starts: Option<u32>,
+    /// Each Claude Code process its attempts started, in order: the SHA-256 of the binary
+    /// it executed and the version its init named (task #58, the hub's condition (2):
+    /// `space.erase` proves the build that ran). Absent in a record from before: unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_binaries: Option<Vec<BinaryStart>>,
+}
+
+/// One Claude Code process a run started: the binary it executed, and its version.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BinaryStart {
+    /// The SHA-256 of the file it ran, links followed: absent when that file could not be
+    /// read whole, or changed while it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The version its `system/init` named: absent until one came, or when it named none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
 }
 
 /// A run's process, as the sweep finds it again.

@@ -55,10 +55,9 @@ fn link_as(root: &Path, name: &str) -> PathBuf {
     } else {
         name.to_owned()
     };
+    // A copy of its own, as common::runs::link makes (#58's binary identity).
     let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, dir.join(&file)).is_err() {
-        std::fs::copy(binary, dir.join(&file)).unwrap();
-    }
+    std::fs::copy(binary, dir.join(&file)).unwrap();
     dir.join(name)
 }
 
@@ -790,7 +789,14 @@ fn erasing_the_space_takes_an_absent_runs_candidate_and_its_session_files_alike(
     // and, on a Claude Code version with an evidence row, the run's own session files.
     let base = TestHome::new();
     let claude = link_as(base.root(), "gate@2_1_332");
-    let home = home_on(base, claude, &[], None);
+    // fake-claude's binary as a build of 2.1.332 the evidence read (a test-only row).
+    let rows = common::runs::proven_fake(&["2.1.332"]);
+    let home = home_on(
+        base,
+        claude,
+        &[("RLXD_TEST_PROVEN_BINARIES", rows.as_str())],
+        None,
+    );
     put_as_app(&home, &job("brief", "read-and-send", true, &[READ, SEND]));
     let since = seq(&home);
     fire_due(&home);
@@ -834,9 +840,11 @@ fn erasing_the_space_takes_an_absent_runs_candidate_and_its_session_files_alike(
     for file in &session {
         assert!(!file.exists(), "{} stays: {data:#}", file.display());
     }
-    assert!(
-        data["extra"].get("skipped_unverified").is_none(),
+    // 2.1.332 builds no storage-v5 backend on any platform (task #58); Claude Code's memory
+    // may still hold the run's data (#5816).
+    assert_eq!(
+        data["extra"],
+        json!({"complete": false, "storage_backend_unverified": ["memory"]}),
         "{data:#}"
     );
-    assert_eq!(data["extra"]["complete"], false, "never a full erase");
 }
