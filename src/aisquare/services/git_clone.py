@@ -19,7 +19,8 @@ Nothing here ever waits on a prompt, and nothing loosens a check:
   tried next.
 - git runs as every git rlx runs (``core.workspace.git_argv``: no hook, no file-system
   monitor), in a session of its own with no terminal (POSIX) or a process group of its own
-  (Windows), so :meth:`Cloning.cancel` ends it and everything it started.
+  (Windows), so :meth:`Cloning.cancel` ends it and everything it started: asked first
+  (SIGTERM), then killed :data:`CANCEL_GRACE` seconds on, whatever still holds its output.
 - What git says goes to the log, but for its advice (``hint:``, and a line that quotes a git
   command to run): rlx's app names no command (R13).
 """
@@ -48,8 +49,13 @@ GITHUB = "github.com"
 PASTE_HINT = "Paste a GitHub repository: owner/repo, or its https or SSH link."
 """What the repository box asks for, and what a paste it cannot read is told."""
 
-TIP = "Tip: add an SSH key to your GitHub account, or sign in with GitHub's CLI."
-"""The one tip a clone that failed both ways shows. It names no command (R13)."""
+
+def tip(host: str = GITHUB) -> str:
+    """The one tip a clone that failed both ways shows, worded for ``host`` (GitHub, or the
+    other host a link named). It names no command (R13)."""
+    where = "GitHub" if host == GITHUB else host
+    return f"Tip: add an SSH key to your account on {where}, or sign in to {where} with its CLI."
+
 
 NO_GIT = "Git is not installed on this computer, so nothing can be cloned."
 
@@ -59,7 +65,7 @@ passphrase, a password, an unknown host's key), and a blocked port 22 given up o
 rather than minutes. Never an option that loosens host-key checking."""
 
 CANCEL_GRACE = 5.0
-"""Seconds a cancelled git has to end on its own before it is killed."""
+"""Seconds a cancelled git, and all it started, has to end on its own before it is killed."""
 
 _SEGMENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
 """An owner or a repository name: GitHub's letters, never a leading ``-`` (an option to git)
@@ -225,7 +231,7 @@ class CloneOutcome:
     left: str | None = None
     """A partial folder that could not be removed, said in words; ``None`` when none was left."""
     exhausted: bool = False
-    """Every way was tried, and git failed each: the one :data:`TIP` applies."""
+    """Every way was tried, and git failed each: the one :func:`tip` applies."""
 
     @property
     def ok(self) -> bool:
@@ -238,7 +244,10 @@ Tell = Callable[[str], None]
 class Cloning:
     """One clone of ``target`` from the first of ``tried`` that works, cancellable from
     another thread (:meth:`cancel`). ``say`` hears each step and each line git ends;
-    ``progress`` hears git's progress as it redraws it (``Receiving objects:  45% …``)."""
+    ``progress`` hears git's progress as it redraws it (``Receiving objects:  45% …``).
+
+    Neither listener can stop the clone: one that raises (the app it shows things in has
+    quit) is told nothing more, and the clone still ends its git and removes what it left."""
 
     def __init__(
         self,
@@ -251,12 +260,11 @@ class Cloning:
     ) -> None:
         self.target = target
         self.tried = list(tried)
-        self._say = say
-        self._progress = progress or (lambda _text: None)
+        self._listeners: dict[str, Tell | None] = {"say": say, "progress": progress}
         self._env = env
         self._lock = threading.Lock()
         self._process: subprocess.Popen[bytes] | None = None
-        self._killer: subprocess.Popen[bytes] | None = None
+        self._killers: list[subprocess.Popen[bytes]] = []
         self._cancelled = False
 
     @property
@@ -266,12 +274,44 @@ class Cloning:
 
     def cancel(self) -> None:
         """Stop the clone: no further attempt starts, and the running git (with all it started)
-        is asked to end; :meth:`run` then removes its partial folder and answers cancelled."""
+        is asked to end, then killed :data:`CANCEL_GRACE` seconds on if any of it still runs;
+        :meth:`run` then removes its partial folder and answers cancelled.
+
+        The kill is on a timer, not after git's output closes: a process of the clone's that
+        ignores the ask and holds that pipe open kept the read, and the clone, going for good,
+        with *Cancelling…* on screen and a quit waiting on it."""
         with self._lock:
             self._cancelled = True
             process = self._process
-        if process is not None and process.poll() is None:
-            self._end(process, kill=False)
+        if process is None:
+            return
+        if sys.platform == "win32":
+            if process.poll() is None:
+                self._end(process, kill=False)  # taskkill /F /T: a kill already
+            return
+        # Even when git itself has ended: a process it started can still hold the pipe.
+        self._end(process, kill=False)
+        killer = threading.Timer(CANCEL_GRACE, self._kill_if_running, args=(process,))
+        killer.daemon = True
+        killer.start()
+
+    def _kill_if_running(self, process: subprocess.Popen[bytes]) -> None:
+        """The cancel's kill, once its grace is over: only while ``process``'s attempt has not
+        ended (its git not yet waited for, so its process group is still its own)."""
+        with self._lock:
+            running = self._process is process
+        if running:
+            self._end(process, kill=True)
+
+    def _tell(self, which: str, text: str) -> None:
+        """The ``say`` or ``progress`` listener hears ``text``, unless it raised before."""
+        listener = self._listeners.get(which)
+        if listener is None:
+            return
+        try:
+            listener(text)
+        except Exception:  # the app it reports to has gone: the clone still cleans up
+            self._listeners[which] = None
 
     def run(self) -> CloneOutcome:
         """Each attempt in turn until one clones; never raises for git's failures."""
@@ -286,17 +326,18 @@ class Cloning:
         for attempt in self.tried:
             if self.cancelled:
                 break
+            step = f"{attempt.way}: {attempt.url}"
             if failures:
-                self._say(f"{failures[-1][0]} did not work; trying {attempt.way}: {attempt.url}")
+                self._tell("say", f"{failures[-1][0]} did not work; trying {step}")
             else:
-                self._say(f"Trying {attempt.way}: {attempt.url}")
+                self._tell("say", f"Trying {step}")
             existed = target.is_dir()
             try:
                 code, last = self._attempt(attempt.url, env)
             except FileNotFoundError:  # no git to run
                 return CloneOutcome(target, error=NO_GIT)
             if code == 0 and not self.cancelled:
-                self._say(f"Cloned into {target}")
+                self._tell("say", f"Cloned into {target}")
                 return CloneOutcome(target, way=attempt.way, failures=tuple(failures))
             left = _remove_partial(target, existed=existed)
             if self.cancelled:
@@ -334,20 +375,16 @@ class Cloning:
         if stream is not None:
             for text, redrawn in _segments(stream):
                 if redrawn:
-                    self._progress(text)
+                    self._tell("progress", text)
                 elif not _ADVICE.search(text):
                     last = text
                     failed = text if _FAILED.match(text) else failed
-                    self._say(text)
-        try:
-            code = process.wait(timeout=CANCEL_GRACE if self.cancelled else None)
-        except subprocess.TimeoutExpired:
-            self._end(process, kill=True)
-            code = process.wait()
+                    self._tell("say", text)
+        code = process.wait()  # a cancel's kill is on its own timer (:meth:`cancel`)
         with self._lock:
             self._process = None
-            killer, self._killer = self._killer, None
-        if killer is not None:
+            killers, self._killers = self._killers, []
+        for killer in killers:
             killer.wait()
         return code, failed or last
 
@@ -364,7 +401,7 @@ class Cloning:
                 process.kill()
                 return
             with self._lock:
-                self._killer = killer
+                self._killers.append(killer)
             return
         with contextlib.suppress(OSError):  # already gone
             os.killpg(process.pid, signal.SIGKILL if kill else signal.SIGTERM)

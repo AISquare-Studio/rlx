@@ -8,6 +8,10 @@ and fetched into it, as a dropped connection can: the partial folder. The SSH at
 against a stand-in ssh (:func:`stand_in_ssh`), a script that writes down its arguments and
 refuses, at a host that is never resolved; held, it is a connection that hangs, for a cancel.
 git runs as rlx runs every git (``core.workspace.git_argv``): no hook of anyone's runs.
+
+What git says differs by its version and platform (a missing repository "does not exist" on
+macOS's git, "Could not read from remote repository." on Windows' 2.56), so these tests read
+what rlx does with git's words, not the words.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -120,14 +125,17 @@ class StandInSsh:
     started: Path
     release: Path
 
-    def env(self, *, hold: bool = False) -> dict[str, str]:
-        """What the stand-in reads: where to write, and (``hold``) to wait for :attr:`release`."""
+    def env(self, *, hold: bool = False, stubborn: bool = False) -> dict[str, str]:
+        """What the stand-in reads: where to write, (``hold``) to wait for :attr:`release`, and
+        (``stubborn``) to ignore SIGTERM while it waits, holding git's stderr open."""
         names = {"RLX_TEST_SSH_ARGS": str(self.record)}
         if hold:
             names |= {
                 "RLX_TEST_SSH_STARTED": str(self.started),
                 "RLX_TEST_SSH_RELEASE": str(self.release),
             }
+        if stubborn:
+            names["RLX_TEST_SSH_STUBBORN"] = "1"
         return names
 
     def runs(self) -> list[list[str]]:
@@ -139,12 +147,20 @@ class StandInSsh:
 def stand_in_ssh(tmp_path: Path) -> StandInSsh:
     """An ssh for git to start (as ``GIT_SSH_COMMAND``'s program): it writes its arguments down,
     then refuses as ssh does (255). Held, it first makes a file and waits for another: a
-    connection that hangs. It never touches the network."""
+    connection that hangs. It never touches the network.
+
+    git first asks it ``-G`` (which kind of ssh it is), with its output thrown away; that
+    answers at once, as OpenSSH's does, so a hold is the connection itself, whose stderr is
+    git's: the pipe rlx reads."""
     script = tmp_path / "stand_in_ssh.py"
     script.write_text(
-        "import json, os, sys, time\n"
+        "import json, os, signal, sys, time\n"
+        "if os.environ.get('RLX_TEST_SSH_STUBBORN'):\n"
+        "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
         "with open(os.environ['RLX_TEST_SSH_ARGS'], 'a', encoding='utf-8') as out:\n"
         "    out.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if '-G' in sys.argv[1:]:\n"
+        "    sys.exit(0)\n"
         "started = os.environ.get('RLX_TEST_SSH_STARTED')\n"
         "if started:\n"
         "    open(started, 'w').close()\n"
@@ -197,6 +213,7 @@ def clone(
         ("ssh://git@github.com/octo/hello.git", Repo("octo", "hello")),
         ("https://ghe.example.com/team/tool.git", Repo("team", "tool", "ghe.example.com")),
         ("octo/my_repo.v2", Repo("octo", "my_repo.v2")),
+        ("git@gitlab.com:acme/widget.git", Repo("acme", "widget", "gitlab.com")),
     ],
 )
 def test_a_paste_is_read_as_its_repository(pasted: str, repo: Repo) -> None:
@@ -228,6 +245,23 @@ def test_anything_else_is_refused_in_plain_words(pasted: str) -> None:
     with pytest.raises(CloneRefused) as refused:
         parse_repo(pasted)
     assert str(refused.value) == git_clone.PASTE_HINT
+
+
+def test_the_one_tip_fits_the_host_and_names_no_command() -> None:
+    """Another host's link is cloned too (GitLab, a GitHub Enterprise host), so the tip names
+    the host the clone was from, never GitHub for another's; and no command (R13)."""
+    on_github = git_clone.tip(Repo("octo", "hello").host)
+    on_gitlab = git_clone.tip(parse_repo("git@gitlab.com:acme/widget.git").host)
+
+    assert on_github == (
+        "Tip: add an SSH key to your account on GitHub, or sign in to GitHub with its CLI."
+    )
+    assert on_gitlab == (
+        "Tip: add an SSH key to your account on gitlab.com, or sign in to gitlab.com with its CLI."
+    )
+    for said in (on_github, on_gitlab):
+        for command in ("gh ", "git ", "glab", "ssh-keygen", "ssh-add", "auth login", "`"):
+            assert command not in said, command
 
 
 def test_ssh_is_tried_first_then_https() -> None:
@@ -358,6 +392,8 @@ def test_an_ssh_attempts_partial_folder_is_removed_before_https(tmp_path: Path) 
 
 
 def test_both_ways_failing_leaves_nothing_and_says_what_git_said(tmp_path: Path) -> None:
+    """Each failure keeps git's own last ``fatal:`` line, which the log heard too: whatever
+    this git's words for a missing repository are."""
     target = tmp_path / "hello"
 
     outcome, said = clone(
@@ -369,9 +405,13 @@ def test_both_ways_failing_leaves_nothing_and_says_what_git_said(tmp_path: Path)
     assert outcome.exhausted
     assert outcome.error == "Could not clone it over SSH or HTTPS."
     assert [way for way, _ in outcome.failures] == ["SSH", "HTTPS"]
-    assert all("does not exist" in last for _, last in outcome.failures), outcome.failures
+    for _, last in outcome.failures:
+        assert last.startswith("fatal: ") and len(last) > len("fatal: "), outcome.failures
+        assert last in said, (last, said)
+    assert said.index(outcome.failures[0][1]) < said.index(
+        f"SSH did not work; trying HTTPS: {tmp_path / 'no.git'}"
+    ), "SSH's reason is its own, heard before HTTPS was tried"
     assert not target.exists(), "no partial folder is left"
-    assert any("does not exist" in line for line in said)
 
 
 def test_a_folder_the_person_made_empty_stays_empty_after_both_fail(tmp_path: Path) -> None:
@@ -436,6 +476,31 @@ def test_progress_is_heard_as_git_redraws_it(tmp_path: Path) -> None:
     assert any("objects" in text for text in progress + said), (progress, said)
 
 
+def test_a_listener_that_raises_stops_neither_the_clone_nor_its_clean_up(tmp_path: Path) -> None:
+    """The app's listeners raise once it has quit (no loop to call on, its widgets gone): the
+    clone goes on, removes SSH's partial folder, and HTTPS still clones into a clean one."""
+    ssh_side = unreadable_repo(tmp_path, "ssh-side")
+    https_side = bare_repo(tmp_path, "https-side", {"from-https.txt": "whole\n"})
+    target = tmp_path / "hello"
+    heard: list[str] = []
+
+    def gone(text: str) -> None:
+        heard.append(text)
+        raise RuntimeError("App is not running")
+
+    outcome = Cloning(
+        target,
+        [Attempt("SSH", str(ssh_side)), Attempt("HTTPS", str(https_side))],
+        say=gone,
+        progress=gone,
+        env=clone_env(),
+    ).run()
+
+    assert outcome.ok and outcome.way == "HTTPS", outcome
+    assert sorted(path.name for path in target.iterdir()) == [".git", "from-https.txt"]
+    assert heard == [f"Trying SSH: {ssh_side}"], "told once, then never again"
+
+
 def test_the_segments_split_progress_from_lines() -> None:
     import io
 
@@ -496,3 +561,87 @@ def test_a_cancel_before_the_first_attempt_starts_nothing(tmp_path: Path) -> Non
 
     assert outcome.cancelled and said == []
     assert not (tmp_path / "hello").exists()
+
+
+posix_only = pytest.mark.skipif(
+    sys.platform == "win32", reason="process groups and signals: POSIX (Windows: taskkill /F)"
+)
+
+
+def held_clone(
+    tmp_path: Path, env: Mapping[str, str]
+) -> tuple[Cloning, threading.Thread, list[CloneOutcome]]:
+    """A clone whose SSH attempt hangs on the stand-in, on a thread of its own (not started),
+    and the list its outcome goes to."""
+    https_side = bare_repo(tmp_path, "https-side", {"b.txt": "b\n"})
+    cloning = Cloning(
+        tmp_path / "hello",
+        [Attempt("SSH", "git@example.invalid:octo/hello.git"), Attempt("HTTPS", str(https_side))],
+        say=lambda _line: None,
+        env=env,
+    )
+    ended: list[CloneOutcome] = []
+    runner = threading.Thread(target=lambda: ended.append(cloning.run()), daemon=True)
+    return cloning, runner, ended
+
+
+@posix_only
+def test_a_cancel_kills_what_ignores_it_after_the_grace_whatever_holds_gits_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's NIT 1 on round 1: a process of the clone's that ignores SIGTERM (here the
+    ssh) and holds git's stderr open kept the read, so the kill, which waited for that read,
+    never came. The kill is on a timer now: the clone ends at the grace, the ssh with it."""
+    monkeypatch.setattr(git_clone, "CANCEL_GRACE", 0.3)
+    ssh = stand_in_ssh(tmp_path)
+    env = clone_env(ssh_command=ssh.command) | ssh.env(hold=True, stubborn=True)
+    cloning, runner, ended = held_clone(tmp_path, env)
+    runner.start()
+    try:
+        wait_for(ssh.started.exists, "git started the ssh, which hangs and ignores SIGTERM")
+        cloning.cancel()
+        runner.join(timeout=20)
+        ended_by_the_cancel = not runner.is_alive()
+    finally:
+        ssh.release.touch()
+        runner.join(timeout=30)
+
+    assert ended_by_the_cancel, "the cancel's kill never came: the clone ran until ssh let go"
+    (outcome,) = ended
+    assert outcome.cancelled and outcome.left is None
+    assert not (tmp_path / "hello").exists()
+
+
+def test_a_clone_killed_outright_leaves_a_folder_that_rlx_removes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's m1 on round 1: asked to end (SIGTERM), git removes its own half-made
+    folder, so a cancel that removed nothing passed. Killed outright (the grace's SIGKILL, or
+    Windows' taskkill /F) git removes nothing: rlx does."""
+    if sys.platform == "win32":  # an `if`, not a skipif: mypy's platform check reads only this
+        pytest.skip("process groups and signals: POSIX (Windows' cancel is taskkill /F)")
+
+    def kill_outright(self: Cloning, process: subprocess.Popen[bytes], *, kill: bool) -> None:
+        os.killpg(process.pid, signal.SIGKILL)
+
+    monkeypatch.setattr(Cloning, "_end", kill_outright)
+    ssh = stand_in_ssh(tmp_path)
+    env = clone_env(ssh_command=ssh.command) | ssh.env(hold=True)
+    cloning, runner, ended = held_clone(tmp_path, env)
+    target = tmp_path / "hello"
+    runner.start()
+    try:
+        wait_for(ssh.started.exists, "git started the ssh, which hangs")
+        made = (target / ".git").is_dir()
+        cloning.cancel()
+        runner.join(timeout=20)
+        ended_by_the_cancel = not runner.is_alive()
+    finally:
+        ssh.release.touch()
+        runner.join(timeout=30)
+
+    assert made, "git had made its folder before it was killed"
+    assert ended_by_the_cancel
+    (outcome,) = ended
+    assert outcome.cancelled and outcome.left is None
+    assert not target.exists(), "the folder git left, removed by rlx"

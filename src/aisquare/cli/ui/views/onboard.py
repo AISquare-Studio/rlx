@@ -131,6 +131,9 @@ class OnboardView(Vertical):
         self.running = False
         self.reloading = False
         """Whether a reload of the tree is in flight; another asked for meanwhile waits."""
+        self.waiting: list[Path] = []
+        """Folders handed to :meth:`add_folder` while an onboarding ran (a clone that finished
+        meanwhile): each is added in turn, once the one before it has ended."""
         self._reload_wanted = False
         self._reloads: AwaitComplete | None = None
 
@@ -255,13 +258,24 @@ class OnboardView(Vertical):
     def add_folder(self, path: Path) -> bool:
         """Put ``path`` in the path box and onboard it at once, as typing it and pressing the
         button does: the last step of the ``+``'s *Clone from GitHub* (``views.clone``).
-        False when it cannot start (an onboarding runs already, or the path is refused); the
-        path stays in the box, its verdict under it."""
+
+        While an onboarding runs, ``path`` waits for it to end (:attr:`waiting`; the log says
+        so) and is added then: it was dropped, and the clone sat on disk unadded with nothing
+        said. False when ``path`` is refused: :class:`OnboardFailed` says why, and the path
+        stays in the box, its verdict under it."""
+        if self.running:
+            self.waiting.append(path)
+            self._append_log(f"Next: {path}, once this one is added")
+            return True
         box = self.query_one("#onboard-path", Input)
         with box.prevent(Input.Changed):
             box.value = str(path)
         self.set_path(str(path))
-        return self.start()
+        if self.start():
+            return True
+        reason = f"not added as a project: {self.verdict.describe()}"
+        self.post_message(OnboardFailed(path, reason))
+        return False
 
     def start(self) -> bool:
         """Begin onboarding the current path; False when there is nothing valid to run."""
@@ -304,8 +318,10 @@ class OnboardView(Vertical):
         self.query_one("#onboard-run", Button).disabled = not self.verdict.ok
         if outcome.project_id is None:
             self.post_message(OnboardFailed(outcome.path, outcome.reason or "onboarding failed"))
-            return
-        doctor = self.query_one("#onboard-doctor", DoctorView)
-        doctor.show(outcome.checks, cwd=outcome.path)
-        doctor.display = True
-        self.post_message(ProjectOnboarded(outcome.project_id, outcome.path))
+        else:
+            doctor = self.query_one("#onboard-doctor", DoctorView)
+            doctor.show(outcome.checks, cwd=outcome.path)
+            doctor.display = True
+            self.post_message(ProjectOnboarded(outcome.project_id, outcome.path))
+        if self.waiting:
+            self.add_folder(self.waiting.pop(0))

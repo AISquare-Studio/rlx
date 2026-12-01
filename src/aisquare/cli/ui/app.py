@@ -3117,16 +3117,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.sidebar.select(None)
 
     async def on_clone_project(self, event: CloneProject) -> None:
-        """The ``+`` ▸ *Clone from GitHub*: its view (``views.clone``), built once and kept."""
+        """The ``+`` ▸ *Clone from GitHub*: its view (``views.clone``), built once and kept;
+        shown again, it drops the last clone's result."""
         from aisquare.cli.ui.views.clone import CloneView
 
+        kept = next(iter(self.content.query_children(CloneView)), None)
         await self._show("clone", lambda: CloneView(id="clone"))
+        if kept is not None:
+            kept.shown_again()
         self.sidebar.select(None)
 
     async def on_repo_cloned(self, event: RepoCloned) -> None:
         """A clone worked: the folder goes to the Onboard view, which adds it and opens the
         project (``on_project_onboarded``), as *From this computer* does with a folder picked
-        there. The keyboard goes with it, so the hand-on after onboarding happens too."""
+        there; after the onboarding running there, if one is (``OnboardView.add_folder``).
+        The keyboard goes with it, so the hand-on after onboarding happens too."""
         from aisquare.cli.ui.views.onboard import OnboardView
 
         await self.on_add_project(AddProject())

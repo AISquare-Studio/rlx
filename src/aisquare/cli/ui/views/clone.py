@@ -9,21 +9,27 @@ it cannot: a folder of that name already there and not empty is refused.
 
 **Clone** runs ``services.git_clone.Cloning`` on a thread worker: SSH first, then HTTPS, with
 git's progress shown as it comes and every step in the log. **Cancel** stops it; the partial
-folder is removed. A clone that failed both ways says so with one short tip. A clone that worked
-posts :class:`RepoCloned`, and the shell hands the folder to the Onboard view, which adds it and
-opens the project (``FleetApp.on_repo_cloned``).
+folder is removed. So does a quit (the view's unmount): a quit does not wait out a clone. A clone
+that failed both ways says so with one short tip. A clone that worked posts :class:`RepoCloned`,
+and the shell hands the folder to the Onboard view, which adds it and opens the project
+(``FleetApp.on_repo_cloned``), once any onboarding running there has ended.
+
+The result line is the last clone's: it goes when either box changes, or the view is shown again.
 """
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from rich.text import Text
 from textual import on, work
-from textual.app import ComposeResult
+from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
+from textual.css.query import NoMatches
 from textual.message import Message
 from textual.widgets import Button, DirectoryTree, Input, RichLog, Static
 
@@ -32,8 +38,8 @@ from aisquare.services import git_clone
 from aisquare.services.git_clone import Attempt, CloneOutcome, CloneRefused, Repo
 
 CLONE_WORKER = "clone-repo"
-"""The worker a clone runs on: it writes a folder, so a writer a quit refuses beside
-(``app._writing_workers``)."""
+"""The worker a clone runs on. It writes a folder, so Update and Uninstall refuse while it runs
+(``app._writing_workers``); a quit cancels it instead (:meth:`CloneView.on_unmount`)."""
 
 HINT = "Clone from GitHub — pick the folder to clone into, then paste the repository:"
 PICK_A_FOLDER = "Pick the folder to clone into: in the tree, or type its path."
@@ -116,7 +122,7 @@ def outcome_text(repo: Repo, outcome: CloneOutcome) -> Text:
     if outcome.exhausted:
         ways = " or ".join(way for way, _ in outcome.failures)
         said = Text(f"✗ Could not clone {repo.slug} over {ways}.\n", style="red")
-        said.append(git_clone.TIP, style="dim")
+        said.append(git_clone.tip(repo.host), style="dim")
         return said
     return Text(f"✗ {outcome.error or 'the clone did not finish'}", style="red")
 
@@ -176,6 +182,23 @@ class CloneView(Vertical):
     def on_mount(self) -> None:
         self.query_one(ProjectTree).focus()
 
+    def on_unmount(self) -> None:
+        """The view goes (the app quits): a clone still running is cancelled, its git ended
+        and its partial folder removed. Left running, it held the quit for as long as git took
+        (asyncio.run joins the thread), and one that then worked was never added."""
+        cloning = self._cloning
+        if cloning is not None:
+            cloning.cancel()
+
+    def shown_again(self) -> None:
+        """The shell shows the view again: the last clone's result goes, and the boxes are
+        judged again (the disk may have changed). Not while a clone runs: that one is still
+        being shown."""
+        if self.running:
+            return
+        self._forget_result()
+        self.judge_boxes()
+
     # ---------------------------------------------------------------- the two boxes
 
     def on_directory_tree_directory_selected(self, event: DirectoryTree.DirectorySelected) -> None:
@@ -188,6 +211,7 @@ class CloneView(Vertical):
     @on(Input.Changed, "#clone-parent, #clone-repo")
     def _typed(self, event: Input.Changed) -> None:
         event.stop()
+        self._forget_result()  # a new verdict: the last clone's result is not about it
         self.judge_boxes()
 
     @on(Input.Submitted, "#clone-parent, #clone-repo")
@@ -230,14 +254,14 @@ class CloneView(Vertical):
             tried,
             say=lambda line: app.call_from_thread(self._append_log, line),
             progress=lambda text: app.call_from_thread(self._show_progress, text),
-        )
+        )  # a listener that raises (the app has quit) is told no more: ``Cloning._tell``
         self.running = True
         self.outcome = None
         self.log_lines = []
         self._paint_running()
-        self.query_one("#clone-result", Static).update("")
+        self._forget_result()
         self.query_one("#clone-log", RichLog).clear()
-        self._clone(repo, self._cloning)
+        self._clone(app, repo, self._cloning)
         return True
 
     def cancel(self) -> None:
@@ -250,7 +274,7 @@ class CloneView(Vertical):
         self._show_progress("Cancelling…")
 
     @work(thread=True, exclusive=True, name=CLONE_WORKER, group=CLONE_WORKER, exit_on_error=False)
-    def _clone(self, repo: Repo, cloning: git_clone.Cloning) -> None:
+    def _clone(self, app: App[Any], repo: Repo, cloning: git_clone.Cloning) -> None:
         """git runs here, off the UI thread; every line goes back onto it."""
         try:
             outcome = cloning.run()
@@ -258,7 +282,10 @@ class CloneView(Vertical):
             outcome = CloneOutcome(
                 cloning.target, error=f"the clone crashed: {exc or type(exc).__name__}"
             )
-        self.app.call_from_thread(self._finish, repo, outcome)
+        # After a quit (it cancelled the clone) the app has stopped, or its view has gone:
+        # the outcome has nowhere to go.
+        with contextlib.suppress(RuntimeError, NoMatches):
+            app.call_from_thread(self._finish, repo, outcome)
 
     def _append_log(self, line: str) -> None:
         self.log_lines.append(line)
@@ -266,6 +293,9 @@ class CloneView(Vertical):
 
     def _show_progress(self, text: str) -> None:
         self.query_one("#clone-progress", Static).update(Text(text))
+
+    def _forget_result(self) -> None:
+        self.query_one("#clone-result", Static).update("")
 
     def _paint_running(self) -> None:
         for box in self.query(Input).results(Input):
@@ -283,6 +313,9 @@ class CloneView(Vertical):
         if outcome.ok:
             # Ready for the next one: the box empties (the folder picked stays), and the line
             # under it asks for a repository again rather than refuse the folder just made.
-            self.query_one("#clone-repo", Input).value = ""
+            # Quietly: the result just shown is about this clone, and stays.
+            box = self.query_one("#clone-repo", Input)
+            with box.prevent(Input.Changed):
+                box.value = ""
             self.post_message(RepoCloned(outcome.target, repo))
         self.judge_boxes()
