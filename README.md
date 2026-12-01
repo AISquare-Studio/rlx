@@ -27,8 +27,11 @@ curl -fsSL https://aisquare.studio/rlx/install.sh | sh
   conventions reach every new session, so it starts oriented, not cold.
 - **Everything is also a command**, for your scripts and for the agents.
 - **Local-first.** Your memory, boards and fleet live in a SQLite store under
-  `~/.rlx` on your machine. rlx runs no daemon (the agents run in a tmux
-  server) and needs no cloud service of its own.
+  `~/.rlx` on your machine, and rlx needs no cloud service of its own. The
+  fleet needs no daemon (the agents run in a tmux server); a small rlx
+  service keeps usage reads and Remote going with no rlx window open. A new
+  install starts it at login (on macOS, and on Linux or WSL with systemd); you
+  can turn that off.
 
 ## Install
 
