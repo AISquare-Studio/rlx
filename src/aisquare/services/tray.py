@@ -243,7 +243,13 @@ HOME_VARS = ("RLX_HOME", "AISQUARE_HOME")
 _VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def command_script(rlx: Sequence[str], env: Mapping[str, str], carry: Sequence[str] = ()) -> str:
+def command_script(
+    rlx: Sequence[str],
+    env: Mapping[str, str],
+    carry: Sequence[str] = (),
+    *,
+    path: bool = False,
+) -> str:
     """The ``.command`` file's text: the environment this service runs with, then rlx.
 
     ``open`` hands the file to the terminal app, whose window starts from the login session's
@@ -255,10 +261,15 @@ def command_script(rlx: Sequence[str], env: Mapping[str, str], carry: Sequence[s
 
     When any of ``carry`` is set, the rest are unset, so the profile cannot add one the service
     runs without. When none is (the default home's service, as a person's shell starts it),
-    nothing is said of them, and the file is as it was before them."""
+    nothing is said of them, and the file is as it was before them.
+
+    ``path``: the app runs the file as its own command (``open -na <app> --args``, #94), with no
+    login shell first, so with launchd's ``PATH``, where rlx finds no tmux. The file then sets
+    the service's ``PATH``, where rlx does. Run by a login shell (Terminal, iTerm2, Warp), the
+    window's ``PATH`` is the person's own, and the file says none."""
     names = [name for name in carry if _VARIABLE.fullmatch(name) and name not in HOME_VARS]
     lines = ["#!/bin/sh"]
-    for name in (*HOME_VARS, *names):
+    for name in (*HOME_VARS, *names, *(("PATH",) if path else ())):
         value = env.get(name)
         if value:
             lines.append(f"export {name}={shlex.quote(value)}")
@@ -385,9 +396,13 @@ class Tray:
 
                 folder = service_host.service_dir()
             script = folder / COMMAND_FILE
-            script.write_text(command_script(rlx, os.environ, self.carry), encoding="utf-8")
-            script.chmod(0o700)
         argv = terminal_argv(self.platform, rlx=rlx, choice=self.terminal, command_file=script)
+        if script is not None:
+            # Started with the script as its command (`open -na <app> --args …`), the app runs
+            # no login shell first: the script carries the service's PATH (#94, round 2).
+            text = command_script(rlx, os.environ, self.carry, path="--args" in argv)
+            script.write_text(text, encoding="utf-8")
+            script.chmod(0o700)
         _spawn_terminal(argv)
 
 

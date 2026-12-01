@@ -207,6 +207,11 @@ in rlx's blue. Its menu:
     iTerm2, WezTerm, kitty, Alacritty and Warp, then Terminal.
   - Linux: `$TERMINAL`, then `xdg-terminal-exec`, then Debian's `x-terminal-emulator`, then
     your desktop's default terminal (KDE's or GNOME's), then the first common terminal it finds.
+
+  On macOS, Ghostty, kitty and Alacritty open rlx in a new copy of the app on each click, found
+  or picked, rather than in a window of the one already open: opened the usual way, Ghostty and
+  kitty ask before they run rlx, and Alacritty doesn't run it at all. WezTerm opens a window in
+  the WezTerm already open, or starts it. Ghostty's copy quits when you quit rlx.
 - **Restart rlx** restarts the service.
 - **Quit rlx…** stops the service, after asking. Your agents keep running in tmux. The question
   names them, and says what they lose while the service is stopped: hand-overs at their limits,

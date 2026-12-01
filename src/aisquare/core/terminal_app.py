@@ -111,9 +111,9 @@ MAC_APP_FOLDERS = (
 
 
 def mac_app(name: str) -> MacApp | None:
-    """The app ``name`` names, as Settings or ``open -a`` say it (``iTerm2`` or ``iTerm``);
-    ``None`` for any other."""
-    wanted = name.strip().removesuffix(".app").casefold()
+    """The app ``name`` names, as Settings or ``open -a`` say it (``iTerm2`` or ``iTerm``), or
+    by its bundle's path (``/Applications/Ghostty.app``); ``None`` for any other."""
+    wanted = PurePosixPath(name.strip()).name.removesuffix(".app").casefold()
     for app in MAC_APPS:
         if wanted in (app.name.casefold(), app.app.casefold()):
             return app
@@ -143,9 +143,11 @@ def mac_open_argv(choice: str, script: Path) -> list[str]:
     ``.command`` file, a new instance started with it for one that does not, and ``open -a``
     for any app rlx does not know."""
     app = mac_app(choice)
+    named = choice.strip()
+    target = named if app is None or "/" in named else app.app  # a bundle's path, as given
     if app is None or app.script_args is None:
-        return ["open", "-a", app.app if app else choice, str(script)]
-    return ["open", "-na", app.app, "--args", *app.script_args, str(script)]
+        return ["open", "-a", target, str(script)]
+    return ["open", "-na", target, "--args", *app.script_args, str(script)]
 
 
 # --- Linux ---------------------------------------------------------------------------------------
@@ -164,6 +166,11 @@ LINUX_TERMINALS: tuple[tuple[str, tuple[str, ...]], ...] = (
 """The terminals Linux falls back on, in order, once nothing names the person's own, each with
 what goes before the command it runs. One named on its own (a choice, ``$TERMINAL``, GNOME's
 or KDE's) is run that way; any other is given ``-e``."""
+
+XDG_TERMINAL_EXEC = "xdg-terminal-exec"
+"""The proposed XDG default-terminal launcher: it starts the person's preferred terminal."""
+XDG_PRINT_ID = "--print-id"
+"""Its option that names that terminal and starts none (Vladimir-csp's, v0.13.0 on)."""
 
 GNOME_TERMINAL_SCHEMA = "org.gnome.desktop.default-applications.terminal"
 """GNOME's default terminal: its ``exec`` key names the program, ``exec-arg`` what goes
@@ -287,15 +294,37 @@ def detect(platform: str = sys.platform, system: System | None = None) -> Found 
     return _on_linux(here)
 
 
-def described(found: Found | None) -> str | None:
-    """What Settings shows for ``found``: ``Detected: <app>``, ``None`` for nothing found."""
-    return None if found is None else f"Detected: {found.name}"
+def described(found: Found | None, system: System | None = None) -> str | None:
+    """What Settings shows for ``found``: ``Detected: <app>``, ``None`` for nothing found. For
+    ``xdg-terminal-exec``, the app it would start, where it can say (:func:`_xdg_terminal`)."""
+    if found is None:
+        return None
+    name = found.name
+    if found.source == XDG_TERMINAL_EXEC:
+        name = _xdg_terminal(System.here() if system is None else system) or name
+    return f"Detected: {name}"
+
+
+def _xdg_terminal(system: System) -> str | None:
+    """The terminal ``xdg-terminal-exec`` would start, named by its own ``--print-id`` (its
+    desktop entry: ``org.gnome.Ptyxis.desktop`` is Ptyxis). Asked only of a program whose text
+    names that option (v0.13.0 on): an older one takes the option for a command to run, in a
+    terminal it opens. Only Settings asks: Open rlx runs ``xdg-terminal-exec`` itself."""
+    program = system.which(XDG_TERMINAL_EXEC)
+    text = system.read(program) if program else None
+    if not program or not text or XDG_PRINT_ID not in text:
+        return None
+    said = (system.ask([program, XDG_PRINT_ID]) or "").strip().splitlines()
+    entry = said[0].strip().split(":", 1)[0].removesuffix(".desktop") if said else ""
+    return entry.rsplit(".", 1)[-1] or None
 
 
 def _remembered(system: System) -> dict[str, str]:
-    if system.memory is None:
-        return {}
-    text = system.read(system.memory)
+    return _memory_in(system.read(system.memory) if system.memory else None)
+
+
+def _memory_in(text: str | None) -> dict[str, str]:
+    """What :func:`remember` kept, from its file's text: nothing for an odd one."""
     try:
         data = json.loads(text) if text else {}
     except ValueError:
@@ -337,8 +366,8 @@ def _on_linux(system: System) -> Found | None:
         if words:
             name = PurePosixPath(words[0]).name
             return Found(name, "$TERMINAL", lead=tuple(linux_lead(words)))
-    if system.which("xdg-terminal-exec"):
-        return Found("xdg-terminal-exec", "xdg-terminal-exec", lead=("xdg-terminal-exec",))
+    if system.which(XDG_TERMINAL_EXEC):
+        return Found(XDG_TERMINAL_EXEC, XDG_TERMINAL_EXEC, lead=(XDG_TERMINAL_EXEC,))
     emulator = system.which("x-terminal-emulator")
     if emulator:
         real = PurePosixPath(system.realpath(emulator)).name.removesuffix(".wrapper")
@@ -459,19 +488,25 @@ def remember(
 ) -> None:
     """asq opened in a terminal: keep what names it for the tray, which the service starts
     with no terminal's variables (macOS: the app; Linux: ``$TERMINAL``). A shell that names no
-    terminal rlx knows (an editor's) leaves the last one kept. Best effort: a home that cannot
-    be written loses only this."""
+    terminal rlx knows (an editor's) leaves the last one kept. So does one behind tmux or
+    screen, once one is kept: its variables are those of whichever terminal started the
+    multiplexer, maybe not the one attached now (``core.terminal.multiplexed``). Best effort:
+    a home that cannot be written loses only this."""
+    from aisquare.core.terminal import multiplexed
+
     source = os.environ if env is None else env
+    target = memory_path() if memory is None else memory
     if platform == "darwin":
         app = mac_app_in(source)
         if app is None:
+            return
+        if multiplexed(source) and _memory_in(_read(str(target))).get("bundle"):
             return
         kept = {"bundle": app.bundle}
     elif platform.startswith("linux"):
         kept = {"TERMINAL": source.get("TERMINAL", "")}
     else:
         return
-    target = memory_path() if memory is None else memory
     with contextlib.suppress(OSError):
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_name(f".{target.name}.{os.getpid()}")

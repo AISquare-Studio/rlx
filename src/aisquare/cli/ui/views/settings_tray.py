@@ -28,6 +28,7 @@ from textual.widgets import Label, Select, Static, Switch
 from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.save_model import page_of
+from aisquare.core import terminal_app
 from aisquare.core.config import AppConfig, TraySettings, load_config, save_config
 from aisquare.core.version import PRODUCT_NAME
 
@@ -75,10 +76,20 @@ def terminal_options(
     """The *Open rlx in* choices: the person's own first, as ``detected`` says it, then the
     common ones, and the one the file names when it is none of those (kept, not dropped)."""
     names = MAC_TERMINALS if platform == "darwin" else LINUX_TERMINALS
-    options = [(detected or DEFAULT_TERMINAL, ""), *((name, name) for name in names)]
+    options = [
+        (detected or DEFAULT_TERMINAL, ""),
+        *((_label(name, platform), name) for name in names),
+    ]
     if current and current not in names:
         options.append((current, current))
     return options
+
+
+def _label(name: str, platform: str) -> str:
+    """A Mac app by the name it goes by, as ``Detected:`` says it: iTerm2, whose bundle (what
+    ``open -a`` takes, and the file keeps) is ``iTerm``."""
+    app = terminal_app.mac_app(name) if platform == "darwin" else None
+    return app.name if app is not None else name
 
 
 class TrayToggle(Vertical):
@@ -230,10 +241,9 @@ class TrayToggle(Vertical):
 def detected_terminal() -> str | None:
     """``Detected: <app>`` for the person's terminal app (``core.terminal_app``), ``None`` when
     nothing names one or the read failed: then the choice says *Your default terminal*."""
-    from aisquare.core import terminal_app
-
     try:
-        return terminal_app.described(terminal_app.detect())
+        system = terminal_app.System.here()
+        return terminal_app.described(terminal_app.detect(system=system), system)
     except Exception:  # an odd machine is a choice that names no app, never a broken page
         _log.warning("could not find the person's terminal app", exc_info=True)
         return None

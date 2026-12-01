@@ -10,6 +10,10 @@ and the tray's spawn seams are recorded.
 from __future__ import annotations
 
 import json
+import os
+import shlex
+import subprocess
+import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -225,6 +229,19 @@ def test_asq_remembers_the_app_it_opened_in_and_an_editor_leaves_it(tmp_path: Pa
     assert [path.name for path in memory.parent.iterdir()] == ["terminal.json"], "no temp left"
 
 
+def test_behind_tmux_asq_keeps_the_app_it_remembered_outside(tmp_path: Path) -> None:
+    """Behind tmux the app's variables are those of whichever terminal started the server,
+    which may not be the one attached now: they fill an empty memory, and change no other."""
+    memory = tmp_path / "terminal.json"
+    in_tmux = {"TERM_PROGRAM": "tmux", "TMUX": "/t/default,1,0"}
+    remember({**in_tmux, "__CFBundleIdentifier": "net.kovidgoyal.kitty"}, "darwin", memory)
+    assert json.loads(memory.read_text(encoding="utf-8")) == {"bundle": "net.kovidgoyal.kitty"}
+    remember({**in_tmux, "__CFBundleIdentifier": "com.googlecode.iterm2"}, "darwin", memory)
+    assert json.loads(memory.read_text(encoding="utf-8")) == {"bundle": "net.kovidgoyal.kitty"}
+    remember({"TERM_PROGRAM": "iTerm.app"}, "darwin", memory)
+    assert json.loads(memory.read_text(encoding="utf-8")) == {"bundle": "com.googlecode.iterm2"}
+
+
 def test_what_asq_remembered_is_what_the_tray_finds(tmp_path: Path) -> None:
     memory = tmp_path / "terminal.json"
     remember({"__CFBundleIdentifier": "org.alacritty"}, "darwin", memory)
@@ -307,6 +324,38 @@ def test_on_macos_each_app_runs_rlx_with_no_question(name: str, argv: list[str])
     assert mac_open_argv(name.lower(), SCRIPT) == argv, "as a hand-edited config.toml says it"
 
 
+def test_on_macos_an_app_chosen_by_its_bundles_path_is_run_as_that_app_is() -> None:
+    """A hand-edited config.toml may name the bundle itself: it is the app all the same."""
+    ghostty = "/Applications/Ghostty.app"
+    assert mac_open_argv(ghostty, SCRIPT) == [
+        "open",
+        "-na",
+        ghostty,
+        "--args",
+        "-e",
+        str(SCRIPT),
+    ]
+    iterm = f"{HOME}/Applications/iTerm.app/"
+    assert mac_open_argv(iterm, SCRIPT) == ["open", "-a", iterm, str(SCRIPT)]
+
+
+def test_settings_names_iterm2_as_detected_does_and_keeps_its_bundle_name() -> None:
+    from aisquare.cli.ui.views.settings_tray import terminal_options
+
+    options = terminal_options("", "darwin")
+    assert ("iTerm2", "iTerm") in options
+    assert [label for label, _value in options[1:]] == [
+        "Terminal",
+        "iTerm2",
+        "Ghostty",
+        "WezTerm",
+        "kitty",
+        "Alacritty",
+        "Warp",
+    ]
+    assert ("kitty", "kitty") in terminal_options("", "linux")
+
+
 def test_on_macos_the_tray_opens_rlx_in_the_detected_app() -> None:
     system = fake(
         files={**apps("Ghostty", "iTerm", "Terminal"), **remembered("com.googlecode.iterm2")}
@@ -365,6 +414,39 @@ def test_on_linux_the_terminal_asq_last_saw_stands_in_for_the_services_none() ->
     assert found is not None and found.lead == ("alacritty", "-e")
     found = detect("linux", fake(env={"TERMINAL": "foot"}, files=files))
     assert found is not None and found.lead == ("foot",), "the service's own wins"
+
+
+XDG = "/usr/bin/xdg-terminal-exec"
+XDG_NEW = "#!/bin/sh\n# xdg-terminal-exec 0.13.0\n  --print-id) print_id=1 ;;\n"
+XDG_OLD = '#!/bin/sh\n# xdg-terminal-exec 0.12.4\nexec_terminal "$@"\n'
+
+
+@pytest.mark.parametrize(
+    ("program", "answer", "shown", "runs"),
+    [
+        (XDG_NEW, "org.gnome.Ptyxis.desktop\n", "Detected: Ptyxis", True),
+        (XDG_NEW, "foot.desktop:server\n", "Detected: foot", True),
+        (XDG_NEW, None, "Detected: xdg-terminal-exec", True),
+        (XDG_OLD, "kitty.desktop\n", "Detected: xdg-terminal-exec", False),
+    ],
+    ids=["desktop-id", "with-an-action", "says-nothing", "too-old-to-ask"],
+)
+def test_settings_names_the_app_xdg_terminal_exec_would_start(
+    program: str, answer: str | None, shown: str, runs: bool
+) -> None:
+    """Asked with ``--print-id`` only where the program has that option: an older one would
+    take it for a command, and open a terminal to run it."""
+    asked: list[list[str]] = []
+    system = fake(
+        programs={"xdg-terminal-exec": XDG},
+        files={XDG: program},
+        answers={} if answer is None else {(XDG, "--print-id"): answer},
+        asked=asked,
+    )
+    found = detect("linux", system)
+    assert asked == [], "Open rlx runs it, and asks it nothing"
+    assert terminal_app.described(found, system) == shown
+    assert asked == ([[XDG, "--print-id"]] if runs else [])
 
 
 def test_on_linux_xdg_terminal_exec_then_x_terminal_emulator() -> None:
@@ -638,6 +720,60 @@ def test_open_rlx_in_the_app_named_never_looks(
     assert calls == []
 
 
+def _stand_ins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """The service's PATH holds a tmux of its own; rlx is a stand-in that writes where its
+    ``tmux`` is found (or ``none``). The tmux, and where rlx wrote."""
+    bin_dir = tmp_path / "service bin"
+    bin_dir.mkdir()
+    tmux = bin_dir / "tmux"
+    tmux.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    tmux.chmod(0o755)
+    found = tmp_path / "found"
+    rlx = tmp_path / "rlx"
+    out = shlex.quote(str(found))
+    rlx.write_text(f"#!/bin/sh\ncommand -v tmux > {out} || echo none > {out}\n", encoding="utf-8")
+    rlx.chmod(0o700)
+    monkeypatch.setenv("PATH", os.pathsep.join([str(bin_dir), "/usr/bin", "/bin"]))
+    monkeypatch.setattr(selfcli, "argv_for", lambda args: [str(rlx), *args])
+    (tmp_path / "service").mkdir()
+    return tmux, found
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a .command is run by /bin/sh, on a Mac")
+@pytest.mark.parametrize("app", ["Ghostty", "WezTerm", "kitty", "Alacritty"])
+def test_an_app_started_with_the_script_runs_rlx_where_it_finds_tmux(
+    app: str, spawned: list[list[str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Round 2, M1: the app runs the script as its own command, with no login shell first, so
+    with launchd's bare environment. The stand-in app does just that, and rlx still finds the
+    service's tmux: the script carries the service's PATH."""
+    tmux, found = _stand_ins(tmp_path, monkeypatch)
+    item = Tray(platform="darwin", read_status=dict, terminal=app, folder=tmp_path / "service")
+    item.act(OPEN)
+    assert item.error is None, item.error
+    (argv,) = spawned
+    assert argv[:3] == ["open", "-na", app]
+    script = argv[-1]
+    done = subprocess.run([script], env={}, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert found.read_text(encoding="utf-8").strip() == str(tmux)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a .command is run by /bin/sh, on a Mac")
+def test_a_script_a_login_shell_runs_keeps_the_persons_path(
+    spawned: list[list[str]], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Terminal (``open -a``) types the script into a login shell, whose PATH is the person's
+    own: the script says none, as RB1 left it."""
+    _tmux, _found = _stand_ins(tmp_path, monkeypatch)
+    Tray(platform="darwin", read_status=dict, terminal="Terminal", folder=tmp_path / "service").act(
+        OPEN
+    )
+    (argv,) = spawned
+    assert argv[:3] == ["open", "-a", "Terminal"]
+    assert "PATH" not in Path(argv[-1]).read_text(encoding="utf-8")
+
+
 def test_the_suite_asks_the_os_nothing() -> None:
     """``tests/conftest.py::no_real_tray``: the one command seam refuses."""
     with pytest.raises(RuntimeError, match="no_real_tray"):
@@ -661,13 +797,13 @@ def test_a_real_machine_is_read_with_the_os_own_tools(monkeypatch: pytest.Monkey
 def test_settings_says_what_was_detected_or_that_nothing_was(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(terminal_app, "detect", lambda: Found("Ghostty", "installed"))
+    monkeypatch.setattr(terminal_app, "detect", lambda **_: Found("Ghostty", "installed"))
     assert detected_terminal() == "Detected: Ghostty"
-    monkeypatch.setattr(terminal_app, "detect", lambda: None)
+    monkeypatch.setattr(terminal_app, "detect", lambda **_: None)
     assert detected_terminal() is None
     assert DEFAULT_TERMINAL == "Your default terminal"
 
-    def broken() -> Found:
+    def broken(**_: Any) -> Found:
         raise PermissionError("kdeglobals")
 
     monkeypatch.setattr(terminal_app, "detect", broken)
@@ -679,7 +815,7 @@ def test_settings_shows_the_detected_app_first_and_a_choice_still_wins(
 ) -> None:
     reads: list[int] = []
 
-    def detected() -> Found:
+    def detected(**_: Any) -> Found:
         reads.append(1)
         return Found("Ghostty", "installed")
 
