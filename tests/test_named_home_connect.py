@@ -291,7 +291,10 @@ def test_a_healthy_dir_of_another_home_is_named_on_the_ok_row(
     check = diagnostics._check_claude_code()
 
     assert check.status is CheckStatus.ok, check
-    assert f"{live_claude} belongs to another rlx home (the one at {default_home})" in check.detail
+    assert (
+        f"{live_claude} holds the hooks of another rlx home (the one at {default_home})"
+        in check.detail
+    )
     assert "not connected in this home" not in check.detail
 
 

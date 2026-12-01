@@ -387,14 +387,15 @@ def _filesystem_table(value: object) -> dict[str, str]:
 #: recorded as this one).
 REVIEWERS = {"ask": "user", "auto": "auto_review"}
 #: The hook events AISquare installs (``capabilities.hooks``) and decodes.
-#: OpenAI's Standard-tier list prices for the models Codex runs, read 2026-11-17 off
+#: OpenAI's Standard-tier list prices for the models Codex runs, read 2026-12-01 off
 #: https://developers.openai.com/api/docs/pricing (:func:`_openai`): every row again, the day
-#: Codex 0.169.1 made gpt-6.2-sol its default. gpt-6.2-sol, gpt-6.2-astra and gpt-6.1-terra,
-#: in 0.169.1's catalog, joined; the rows read on 2026-10-24 were unchanged.
-PRICES_AS_OF = "2026-11-17"
+#: after gpt-5.6-sol's promotional price ended (2026-11-30). gpt-5.6-sol went from $4.00 in,
+#: $20.00 out ($8.00, $30.00 long) to $5.00, $30.00 ($10.00, $45.00 long); every other row
+#: was as read on 2026-11-17.
+PRICES_AS_OF = "2026-12-01"
 PRICES_SOURCE = (
     "OpenAI API list prices, Standard tier: https://developers.openai.com/api/docs/pricing "
-    "(read 2026-11-17)"
+    "(read 2026-12-01)"
 )
 #: The page's short context: ≤272K input tokens.
 _SHORT_CONTEXT = 272_000
@@ -434,7 +435,7 @@ PRICES: Mapping[str, Price] = MappingProxyType(
         "gpt-6-luna": _openai(0.10, 0.50, 0.01, (0.20, 0.75)),
         "gpt-6-sol": _openai(2.00, 10.00, 0.20, (4.00, 15.00)),
         "gpt-6-astra": _openai(10.00, 50.00, 1.00, (20.00, 75.00)),
-        "gpt-5.6-sol": _openai(4.00, 20.00, 0.40, (8.00, 30.00)),
+        "gpt-5.6-sol": _openai(5.00, 30.00, 0.50, (10.00, 45.00)),
         "gpt-5.6-terra": _openai(2.00, 12.00, 0.20, (4.00, 18.00)),
         "gpt-5.6-luna": _openai(0.20, 1.20, 0.02, (0.40, 1.80)),
         "gpt-5.5": _openai(5.00, 30.00, 0.50, (10.00, 45.00), writes=False),
