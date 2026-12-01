@@ -1094,6 +1094,22 @@ KeychainProblem = Literal["locked", "refused", "timeout", "failed"]
 """The kind of a Keychain that would not say (:attr:`KeychainRead.problem`), beside its words:
 a usage reading's cause is read from it, never from the words (``services.claude_accounts``).
 ``*_REASON`` is what is wrong alone, for a reading whose fix is said apart from it."""
+KeychainCode = Literal["ok", "locked", "denied", "timeout", "failed", "none"]
+"""A slot's Keychain as ``accounts list --json`` says it (``keychain``, :func:`keychain_code`),
+for an app that never reads the Keychain itself and says the fix: ``locked``, unlock the
+login Keychain; ``denied``, allow rlx in Keychain Access (handoff 0.11.0, 4.3). All six are
+on the wire: 4.3 names ``ok``, ``locked``, ``denied`` and ``timeout``, and ``failed`` (a
+read that failed otherwise) and ``none`` (no Keychain read for the slot) are this
+release's two more, which 4.3 and A1's schema are amended to list (review of #583)."""
+KEYCHAIN_CODES: dict[KeychainProblem, KeychainCode] = {
+    "locked": "locked",
+    "refused": "denied",
+    "timeout": "timeout",
+    "failed": "failed",
+}
+"""A refused read's :data:`KeychainProblem` as its :data:`KeychainCode`: one for every kind,
+which tests/test_keychain_codes.py pins. A read that answered is ``ok``
+(:func:`keychain_code`)."""
 
 _KEYCHAIN_SERVICE = "Claude Code"
 _KEYCHAIN_OAUTH_SUFFIX = ""
@@ -1350,6 +1366,35 @@ def _keychain_problem(code: int, stderr: bytes) -> tuple[KeychainProblem, str]:
     return "failed", f"could not read the Keychain (security exited {code})"
 
 
+def keychain_code(account: ClaudeAccount) -> KeychainCode:
+    """What ``account``'s Keychain item answered here, as a :data:`KeychainCode`.
+
+    Read as the rows read it (:func:`item_login`, through the Keychain memo), so a listing
+    that just described the slot asks ``security`` nothing again. It must be asked before
+    anything forgets the memo or outlasts it (``accounts list --usage``: its forced refresh,
+    or a fetch slower than :data:`KEYCHAIN_MEMO_SECONDS`): after that, it would ask the item
+    again, and could disagree with the row's ``signed_in`` and ``token_state``.
+
+    - ``ok``: the Keychain answered. The item, or that there is none: no item (exit 44), or
+      no login Keychain at all (37, 50), which is a sign-in to do, not a Keychain to fix.
+    - ``locked``: errSecInteractionNotAllowed (36), errSecUserCanceled (128), or words that
+      say locked (:func:`_keychain_problem`).
+    - ``denied``: errSecAuthFailed (51), the Deny on the item's access prompt (``refused``).
+    - ``timeout``: no answer in :data:`KEYCHAIN_TIMEOUT_SECONDS`.
+    - ``failed``: anything else: another exit code, ``security`` that could not run, or a
+      store that would not say and named no kind (``unreadable`` with no ``problem``). No
+      fix the app could name applies, and ``ok`` would hide the read that failed.
+    - ``none``: no Keychain is read for the slot: off macOS (its login is the credentials
+      file), or an agent whose login is no Keychain item (Codex's ``auth.json``).
+    """
+    if not keychain_platform() or keychain_item(account) is None:
+        return "none"
+    login = item_login(account)
+    if login.unreadable is None and login.problem is None:
+        return "ok"
+    return KEYCHAIN_CODES[login.problem] if login.problem is not None else "failed"
+
+
 def token_state(creds: ClaudeCredentials | None, now: datetime | None = None) -> str:
     if creds is None:
         return "missing"
@@ -1434,6 +1479,18 @@ _WINDOW_NAMES = {"5-hour": "session"}
 ``5-hour`` is the ``five_hour`` window 2.1.311 called ``session`` (Claude Code's own
 classifier reads both as ``session``). The weekly, Opus, Sonnet and Fable names are
 2.1.311's in 2.1.312."""
+RESET_PASSED_GRACE = timedelta(minutes=5)
+"""How long after a notice's clock-time reset the notice still names THAT reset, already
+passed, rather than the same time tomorrow (or, with a weekday, next week).
+
+A notice names its reset to the minute (``resets 12:30am``) and reaches rlx a little after
+Claude Code shows it: the ``StopFailure`` hook, or a transcript read at the next hook. Read
+seconds after 00:30, ``12:30am`` resolved to 00:30 TOMORROW, and the agent was parked
+``limited`` for a day its account no longer had (#60, found by a parity test that ran in CI
+across 00:30 UTC). Within this grace the reset is the one just passed: the limit has lifted,
+so nothing waits for it. Past the grace, it is the next one, as before. The grace spans
+midnight: ``11:58pm`` read at 00:01 is the 23:58 three minutes ago. A dated reset
+(``Nov 1 at 2:09am``) is the nearest such date already, so the grace does not apply to it."""
 
 
 @dataclass(frozen=True)
@@ -1473,8 +1530,9 @@ def parse_limit_notice(text: str | None, *, now: datetime | None = None) -> Limi
     5:36am (America/Toronto)``, and that reads as ``session`` too. The time is a clock
     time in the zone named in parentheses, or the local zone when none is; it
     is resolved to the next such moment at or after ``now``, on the named
-    weekday when there is one. A reset more than a day out is a date, as 2.1.311
-    and 2.1.312 render a weekly or a model's limit (``resets Nov 1 at 2:09am``):
+    weekday when there is one. A reset that passed within :data:`RESET_PASSED_GRACE`
+    is that one, already lifted, not tomorrow's. A reset more than a day out is a
+    date, as 2.1.311 and 2.1.312 render a weekly or a model's limit (``resets Nov 1 at 2:09am``):
     that day, in the year it names or the nearest. A ``rate_limit`` that is not a usage limit —
     ``Request rejected (429)`` from an API key, the server's own throttle —
     does not match, and the caller treats it as a limit with no reset time.
@@ -1541,12 +1599,18 @@ def _resolve_reset(when: str, zone_name: str | None, now: datetime) -> datetime 
         # `resets Mon 12:00am`: the next Monday at that time — today if it is
         # Monday and the time is still ahead, else up to a week out.
         wanted = _WEEKDAYS.index(day.lower()[:3])
-        ahead = (wanted - candidate.weekday()) % 7
-        candidate += timedelta(days=ahead)
-        if candidate < local_now:
-            candidate += timedelta(days=7)
-    elif candidate < local_now:
-        candidate += timedelta(days=1)
+        candidate += timedelta(days=(wanted - candidate.weekday()) % 7)
+        step = timedelta(days=7)
+    else:
+        step = timedelta(days=1)
+    # The first such moment at or after `now` less RESET_PASSED_GRACE: a reset that passed
+    # a moment ago is that one, not tomorrow's or next week's (#60). The search starts one
+    # step back, so the grace spans midnight. Compared in UTC, as elapsed time: two aware
+    # datetimes that share one tzinfo compare by their wall clocks.
+    earliest = local_now.astimezone(UTC) - RESET_PASSED_GRACE
+    candidate -= step
+    while candidate.astimezone(UTC) < earliest:
+        candidate += step
     return candidate.astimezone(UTC)
 
 
