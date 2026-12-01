@@ -126,6 +126,9 @@ COMMAND = re.compile(
     # (review of #503, m1: asq's Doctor passed these through as plain words).
     r"|\b(?:apt|apt-get|dnf|yum|zypper) install\b|\bpacman -S\b|\bgh auth login\b"
     r"|\bclaude mcp add\b"
+    # Anything run as root (#92: the file-event service's restart, `sudo killall fseventsd`),
+    # which only the Mac's owner types, never asq's person told to.
+    r"|\bsudo [a-z]"
     # A shell's variable set for the commands after it (#82, reviewer #5246: `export
     # AISQUARE_CI_URL=…` in the CI test bed's fixes).
     r"|\bexport [A-Za-z_][A-Za-z0-9_]*="

@@ -10,6 +10,9 @@ reads busy (``services.fleet``):
   when the kernel has it: ``some avg60``, the share of the last minute in which a runnable
   task waited for a CPU, busy at ``busy_cpu_psi``.
 - **Memory**: :func:`aisquare.core.memory.headroom`'s pressure, busy at ``busy_memory``.
+  While it is at warn or worse on macOS, the reading also names the file-event service when
+  it holds 2 GB or more (:mod:`aisquare.core.file_events`, #92): the one process on the
+  owner's Mac that held 11 GB while every hold said only "memory pressure warn".
 - **Thermal**: on macOS, the thermal pressure level the kernel posts
   (``notifyutil -g com.apple.system.thermalpressurelevel``: 0 nominal, 1 moderate,
   2 heavy, 3 trapping, 4 sleeping; no root), busy at ``busy_thermal``. Elsewhere there is
@@ -31,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from aisquare.core import file_events as file_events_core
 from aisquare.core import memory
 
 PSI_CPU = Path("/proc/pressure/cpu")
@@ -192,20 +196,36 @@ def read(thresholds: Thresholds) -> Reading:
     """Every probe, now, against ``thresholds``. Never raises: whatever breaks reads every
     signal ``unknown``, and an unknown signal holds nothing."""
     try:
-        return evaluate(cpu_load(), memory.headroom(), thermal(), thresholds)
+        head = memory.headroom()
+        return evaluate(cpu_load(), head, thermal(), thresholds, file_events=file_events_held(head))
     except Exception:  # a probe is an answer or unknown, never a crash at spawn
         return evaluate(UNKNOWN_LOAD, memory.UNKNOWN, UNKNOWN_THERMAL, thresholds)
 
 
+def file_events_held(head: memory.Headroom) -> int | None:
+    """fseventsd's resident size, read only while memory pressure is at warn or worse: the
+    one time a hold would name it, so a calm machine's every read costs no ``ps``."""
+    if head.pressure not in ("warn", "critical"):
+        return None
+    return file_events_core.resident_bytes()
+
+
 def evaluate(
-    load: CpuLoad, head: memory.Headroom, heat: Thermal, thresholds: Thresholds
+    load: CpuLoad,
+    head: memory.Headroom,
+    heat: Thermal,
+    thresholds: Thresholds,
+    *,
+    file_events: int | None = None,
 ) -> Reading:
     """The readings against ``thresholds``: one signal each, in the order a hold names them.
-    Linux's CPU pressure is listed only where the kernel has it."""
+    Linux's CPU pressure is listed only where the kernel has it. ``file_events``: fseventsd's
+    resident bytes (:func:`aisquare.core.file_events.resident_bytes`), which the memory
+    signal names from :data:`~aisquare.core.file_events.WARN_BYTES` (#92)."""
     signals = [_load_signal(load, thresholds.load_per_cpu)]
     if load.psi_some_avg60 is not None:
         signals.append(_psi_signal(load.psi_some_avg60, thresholds.cpu_psi))
-    signals.append(_memory_signal(head, thresholds.memory))
+    signals.append(_memory_signal(head, thresholds.memory, file_events))
     signals.append(_thermal_signal(heat, thresholds.thermal))
     return Reading(tuple(signals))
 
@@ -229,11 +249,14 @@ def _psi_signal(avg60: float, at: float) -> Signal:
 _MEMORY_ORDER = {"normal": 0, "warn": 1, "critical": 2}
 
 
-def _memory_signal(head: memory.Headroom, at: str) -> Signal:
+def _memory_signal(head: memory.Headroom, at: str, held: int | None = None) -> Signal:
     threshold = f">= {at}" if at != "off" else "off"
     value: str = head.pressure
     if head.psi_some_avg10 is not None:
         value += f" (PSI some avg10 {head.psi_some_avg10:g})"
+    if held is not None and file_events_core.heavy(held):
+        said = file_events_core.size_said(held)
+        value += f" ({file_events_core.SERVICE}, macOS's file-event service, holds {said})"
     if at == "off":
         return Signal("memory pressure", value, threshold, "off")
     if head.pressure == "unknown":
