@@ -12,6 +12,11 @@ draws it: ``services.tray_macos`` (an ``NSStatusItem``, pyobjc) and ``services.t
 
 The menu is built when it opens, from the file: the tray polls nothing while it is idle.
 
+App settings' ``[tray]`` applies at once (#93): the tray's process follows ``config.toml``
+itself (:meth:`Tray.follow_config`), told by the kernel when it changes
+(``services.tray_watch``), and redraws its icon in place, its icon and colour as the file now
+says. It reads that one table with ``tomllib``, not the config's models, which it does not load.
+
 - macOS: a status item with a menu opens it on any click, and the menu bar has no
   double-click: *Open rlx* is the menu's first item there (the brief's double-click, as macOS
   allows it; the ruling on #34, Q2; docs/service.md says so). *Quit rlx* asks in an alert.
@@ -22,6 +27,7 @@ The menu is built when it opens, from the file: the tray polls nothing while it 
 
 from __future__ import annotations
 
+import codecs
 import json
 import logging
 import os
@@ -29,12 +35,13 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tomllib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from aisquare.core import selfcli
+from aisquare.core import glyph, selfcli
 from aisquare.core.version import PRODUCT_NAME
 from aisquare.services.service_tray import (
     EXIT_NO_EXTRA,
@@ -165,6 +172,48 @@ def quit_question(agents: Sequence[str], count: int | None = None) -> tuple[str,
         f"{named(agents, count)} {verb} running in tmux, without rlx: no handovers at their "
         "limits, and no Remote."
     )
+
+
+# --- what App settings says: [tray] -----------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Look:
+    """How the icon is drawn: ``[tray] icon`` and ``colour``, in ``core.glyph``'s names."""
+
+    icon: glyph.Icon = "backslash"
+    colour: glyph.Colour = "default"
+
+
+def look_of(icon: object, colour: object) -> Look:
+    """``[tray]``'s ``icon`` and ``colour`` as a look, as ``core.config.TraySettings`` reads
+    them: a value it does not know is the default, and a release candidate's ``icon =
+    "template"`` is the backslash in ``auto``."""
+    if icon == "template":
+        return Look("backslash", "auto")
+    return Look(
+        glyph.icon_named(icon if isinstance(icon, str) else ""),
+        glyph.colour_named(colour if isinstance(colour, str) else ""),
+    )
+
+
+def tray_table(config: Path) -> Mapping[str, Any] | None:
+    """``config``'s ``[tray]`` table: empty when the file or the table is not there, ``None``
+    when the file will not read or parse (a hand edit half done), so the tray keeps what it
+    shows. Decoded as ``core.config.decode_by_bom`` does."""
+    try:
+        raw = config.read_bytes()
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    utf16 = raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    try:
+        data = tomllib.loads(raw.decode("utf-16" if utf16 else "utf-8-sig"))
+    except (UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
+    table = data.get("tray")
+    return table if isinstance(table, dict) else {}
 
 
 # --- the menu -------------------------------------------------------------------------------------
@@ -317,11 +366,34 @@ class Tray:
     """The service's pid, as it passed it (``--service-pid``): the parent the tray ends with.
     Passed, not read with ``getppid`` once the OS's half has loaded: a service that died during
     those imports would leave a tray whose parent is already another process."""
+    look: Look = field(default_factory=Look)
+    """How the icon is drawn now: as the service passed it, then as :meth:`follow_config` reads
+    it."""
+    config: Path | None = None
+    """The ``config.toml`` the service reads (``--config``), which :meth:`follow_config` reads:
+    ``None``, the look and the terminal stay as passed."""
     error: str | None = field(default=None)
 
     def service_gone(self) -> bool:
         """Whether the service that started this tray has ended (its child's parent changed)."""
         return self.service_pid is not None and os.getppid() != self.service_pid
+
+    def follow_config(self) -> bool:
+        """``[tray]`` read again, as App settings may have changed it: the terminal *Open rlx*
+        starts and the look, which the OS's half redraws when this says it changed. A file
+        that will not read changes neither (#93)."""
+        if self.config is None:
+            return False
+        table = tray_table(self.config)
+        if table is None:
+            return False
+        terminal = table.get("terminal")
+        self.terminal = terminal if isinstance(terminal, str) else ""
+        look = look_of(table.get("icon"), table.get("colour"))
+        if look == self.look:
+            return False
+        self.look = look
+        return True
 
     def summary(self) -> Summary:
         try:
@@ -384,9 +456,10 @@ class Tray:
 
 
 class Backend(Protocol):
-    """An OS's half: draws :class:`Tray` until the service stops it; its exit status."""
+    """An OS's half: draws :class:`Tray` (its :attr:`Tray.look`, as
+    :meth:`Tray.follow_config` changes it) until the service stops it; its exit status."""
 
-    def run(self, tray: Tray, *, icon: str) -> int: ...
+    def run(self, tray: Tray) -> int: ...
 
 
 def _in_wsl() -> bool:
@@ -417,9 +490,11 @@ def backend_for(platform: str = sys.platform) -> Backend | int:
 def run_tray(
     *,
     icon: str = "backslash",
+    colour: str = "default",
     terminal: str = "",
     status: Path | None = None,
     folder: Path | None = None,
+    config: Path | None = None,
     service_pid: int | None = None,
     backend: Backend | int | None = None,
 ) -> int:
@@ -429,11 +504,18 @@ def run_tray(
     if isinstance(chosen, int):
         _log.info("no tray: %s", NO_TRAY_EXITS.get(chosen, chosen))
         return chosen
-    shown = Tray(terminal=terminal, status=status, folder=folder, service_pid=service_pid)
+    shown = Tray(
+        terminal=terminal,
+        status=status,
+        folder=folder,
+        service_pid=service_pid,
+        look=look_of(icon, colour),
+        config=config,
+    )
     if shown.service_gone():  # the service ended while the OS's half loaded: nothing to show
         _log.info("no tray: the service that started it has ended")
         return 0
-    return chosen.run(shown, icon=icon)
+    return chosen.run(shown)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -442,14 +524,17 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Not ``rlx service tray``: the CLI imports every command (about 68 MB measured), where this
     module and what it needs is about 27 MB, before the OS's half. So the service hands it
-    ``[tray]`` and its own paths on the command line, and it reads no config."""
+    ``[tray]`` and its own paths on the command line, and it loads no config's models: it reads
+    ``[tray]`` alone again, with ``tomllib``, as the file changes (``--config``, #93)."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="rlx-tray")
     parser.add_argument("--icon", default="backslash")
+    parser.add_argument("--colour", default="default")
     parser.add_argument("--terminal", default="")
     parser.add_argument("--status", type=Path)
     parser.add_argument("--folder", type=Path)
+    parser.add_argument("--config", type=Path)
     parser.add_argument("--service-pid", type=int)
     args = parser.parse_args(argv)
     logging.basicConfig(
@@ -457,8 +542,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     return run_tray(
         icon=args.icon,
+        colour=args.colour,
         terminal=args.terminal,
         status=args.status,
         folder=args.folder,
+        config=args.config,
         service_pid=args.service_pid,
     )

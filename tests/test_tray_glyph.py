@@ -1,5 +1,8 @@
 """The tray's glyph (#34): rlx's backslash from the logo's own path, drawn at a menu bar's sizes
-in its blue and as a template, and the whole r\\x mark (``core.glyph``)."""
+in its blue, white, black and as a template, and the whole r\\x mark, drawn smaller and
+letterboxed in a square for a Linux tray, its proportions exact (#93) (``core.glyph``).
+
+Rendered in memory, in the sandbox home: no tray, no menu bar."""
 
 from __future__ import annotations
 
@@ -55,11 +58,23 @@ def test_the_backslash_is_drawn_at_each_size_falling_left_to_right(height: int) 
     assert 255 in values and any(0 < a < 255 for a in values)
 
 
-def test_the_colours_blue_and_template() -> None:
+@pytest.mark.parametrize("choice", glyph.ICONS)
+def test_each_colour_is_the_same_glyph_in_its_colour(choice: glyph.Icon) -> None:
+    """Default is today's blue; white and black; auto, a template, black for macOS to paint."""
+    drawn = {colour: glyph.icon(choice, 18, colour) for colour in glyph.COLOURS}
+    assert {colour: image.colour for colour, image in drawn.items()} == {
+        "default": glyph.BLUE,
+        "white": (255, 255, 255),
+        "black": (0, 0, 0),
+        "auto": (0, 0, 0),
+    }
+    assert glyph.icon(choice, 18).colour == glyph.BLUE, "the default is today's look"
+    shapes = {image.alpha for image in drawn.values()}
+    assert len(shapes) == 1, "one glyph: only its colour changes"
+
+
+def test_the_rgba_rows_are_the_colour_where_there_is_ink() -> None:
     blue = glyph.icon("backslash", 18)
-    template = glyph.icon("template", 18)
-    assert blue.colour == glyph.BLUE and template.colour == glyph.BLACK
-    assert blue.alpha == template.alpha, "the template is the same glyph, painted by macOS"
     rgba = blue.rgba()
     assert len(rgba) == 18 * 18 * 4
     x, y = _ink(blue)[0]
@@ -91,14 +106,66 @@ def test_the_png_decodes_to_the_same_pixels() -> None:
     assert b"".join(row[1:] for row in rows) == image.rgba()
 
 
-def test_the_whole_mark_is_as_wide_as_the_logo() -> None:
-    image = glyph.icon("mark", 18)
-    assert image.height == 18
-    assert image.width == round(18 * glyph.VIEW_BOX[0] / glyph.VIEW_BOX[1] + 0.5)
+LOGO_ASPECT = 1606 / 940
+"""The logo's width over its height (its viewBox), which every drawing of the mark keeps."""
+
+
+def _box(image: glyph.Image) -> tuple[int, int]:
+    """The width and height of what is drawn at all (any coverage)."""
+    xs = [x for row in image.alpha for x, a in enumerate(row) if a]
+    ys = [y for y, row in enumerate(image.alpha) if any(row)]
+    return max(xs) + 1 - min(xs), max(ys) + 1 - min(ys)
+
+
+@pytest.mark.parametrize(("height", "canvas", "was"), [(18, 23, 31), (36, 46, 62)])
+def test_the_mark_is_narrower_and_keeps_the_logos_proportions(
+    height: int, canvas: int, was: int
+) -> None:
+    """C (#93): the menu bar's @1x and @2x. The mark two thirds of the canvas high (12 pt of 18,
+    as other menu bar icons sit), on a canvas just wider than it: 23 pt, where it was 31."""
+    image = glyph.icon("mark", height)
+    assert (image.width, image.height) == (canvas, height)
+    assert canvas < was, "narrower than before"
+    tall = height * 2 / 3
+    wide, high = _box(image)
+    assert -1 < high - tall < 2, (high, tall)
+    assert -1 < wide - tall * LOGO_ASPECT < 2, (wide, tall * LOGO_ASPECT)
     columns = {x for x, _ in _ink(image)}
     # r, \ and x: three runs of inked columns with gaps between them.
     runs = sum(1 for x in sorted(columns) if x - 1 not in columns)
     assert runs >= 3, sorted(columns)
+
+
+@pytest.mark.parametrize("size", [16, 22, 24, 32, 48])
+def test_on_a_linux_tray_the_mark_is_letterboxed_in_a_square_never_squashed(size: int) -> None:
+    """A tray's slot is square: the mark fits its width, 1 px a side at 18, its height what the
+    logo's proportions make of that, centred; nothing on the canvas's edges."""
+    image = glyph.icon("mark", size, square=True)
+    assert (image.width, image.height) == (size, size)
+    wide_exact = size * (1 - 2 / 18)
+    high_exact = wide_exact / LOGO_ASPECT
+    wide, high = _box(image)
+    assert -1 < wide - wide_exact < 2, (wide, wide_exact)
+    assert -1 < high - high_exact < 2, (high, high_exact)
+    ink_rows = [y for y, row in enumerate(image.alpha) if any(row)]
+    above, below = ink_rows[0], size - 1 - ink_rows[-1]
+    assert abs(above - below) <= 1, "centred"
+    assert not any(image.alpha[0]) and not any(image.alpha[-1])
+
+
+@pytest.mark.parametrize("height", [180, 360])
+def test_the_marks_scale_is_one_number_for_both_axes(height: int) -> None:
+    """At a size where a pixel is a small error, the drawn mark's width over its height is the
+    logo's, to within two pixels each way: one scale for both axes, never squashed."""
+    for square in (False, True):
+        wide, high = _box(glyph.icon("mark", height, square=square))
+        assert abs(wide / high - LOGO_ASPECT) < 2 / high * (1 + LOGO_ASPECT), (wide, high)
+
+
+@pytest.mark.parametrize("height", [16, 18, 22, 36])
+def test_the_backslash_is_the_same_square_or_not(height: int) -> None:
+    """Kept as it was (#93 narrows the mark only): square either way."""
+    assert glyph.icon("backslash", height, square=True) == glyph.icon("backslash", height)
 
 
 def test_a_path_with_a_command_it_does_not_draw_is_refused() -> None:
@@ -111,3 +178,9 @@ def test_a_path_with_a_command_it_does_not_draw_is_refused() -> None:
 def test_an_icon_name_it_does_not_know_is_the_backslash() -> None:
     assert glyph.icon_named("mark") == "mark"
     assert glyph.icon_named("sparkles") == "backslash"
+    assert glyph.icon_named("template") == "backslash", "a release candidate's template"
+
+
+def test_a_colour_name_it_does_not_know_is_the_default() -> None:
+    assert [glyph.colour_named(name) for name in glyph.COLOURS] == list(glyph.COLOURS)
+    assert glyph.colour_named("mauve") == "default"

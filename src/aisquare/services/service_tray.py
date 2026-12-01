@@ -15,8 +15,10 @@ The part, every :data:`TRAY_SECONDS`:
 - starts it again after a crash, but starts it at most :data:`TRAY_TRIES` times per service
   start, the first start included; and never again after an exit that means there is no tray
   here (``tray.NO_TRAY_EXITS``);
-- follows App settings: a change to ``[tray]`` stops the child, and the next tick starts one
-  that reads it, or none when it was switched off;
+- follows App settings' switch: off, it stops the child, and a tick once it is on again
+  starts one. The icon, its colour and the terminal the child follows itself, at once, with no
+  restart (``services.tray``, #93): stopping it and starting another took up to half a minute,
+  and the icon left the menu bar and came back elsewhere in it;
 - stops it with the service.
 """
 
@@ -115,16 +117,16 @@ def _enabled() -> bool:
     return tray_settings()[0]
 
 
-def tray_settings() -> tuple[bool, str, str]:
-    """``[tray]`` as the part follows it: ``(enabled, icon, terminal)``, the defaults for a
-    config that will not load, as everything else reads one."""
+def tray_settings() -> tuple[bool, str, str, str]:
+    """``[tray]`` as the part starts the child with it: ``(enabled, icon, colour, terminal)``,
+    the defaults for a config that will not load, as everything else reads one."""
     from aisquare.core.config import TraySettings, load_config
 
     try:
         settings = load_config().tray
     except Exception:
         settings = TraySettings()
-    return settings.enabled, settings.icon, settings.terminal
+    return settings.enabled, settings.icon, settings.colour, settings.terminal
 
 
 def _remote_session() -> bool:
@@ -167,15 +169,12 @@ class TrayPart:
         why_not: Callable[[], str | None] = why_no_tray,
         spawn: Callable[[Sequence[str]], subprocess.Popen[bytes]] | None = None,
         agents: Callable[[], list[str]] = _running_agents,
-        settings: Callable[[], tuple[bool, str, str]] = tray_settings,
+        settings: Callable[[], tuple[bool, str, str, str]] = tray_settings,
     ) -> None:
         self._why_not = why_not
         self._spawn = spawn
         self._agents = agents
         self._settings = settings
-        self._started_with: tuple[bool, str, str] | None = None
-        """``[tray]`` as the child started: a change to it stops the child, and the next tick
-        starts one that reads the new settings (or none, switched off)."""
         self._child: subprocess.Popen[bytes] | None = None
         self._crashes = 0
         self._left: PartHealth | None = None
@@ -204,13 +203,12 @@ class TrayPart:
                 gave_up = f"the tray stopped {self._crashes} times; it starts with the service"
                 self._left = PartHealth("error", gave_up)
                 return self._left
-        if self._child is not None and self._settings() != self._started_with:
-            self.stop_part()  # App settings changed it: the next child reads it, or none runs
+        if self._child is not None and not self._settings()[0]:
+            self.stop_part()  # switched off in App settings: why_not says so, below
         if self._child is None:
             why = self._why_not()
             if why is not None:
                 return PartHealth("off", why)
-            self._started_with = self._settings()
             self._child = self._start()
         agents = self._listed()
         return PartHealth(
@@ -220,12 +218,14 @@ class TrayPart:
         )
 
     def _start(self) -> subprocess.Popen[bytes]:
+        from aisquare.core import paths
         from aisquare.services import service_host
 
-        _enabled, icon, terminal = self._started_with or self._settings()
-        args = ["--icon", icon, "--terminal", terminal]
+        _enabled, icon, colour, terminal = self._settings()
+        args = ["--icon", icon, "--colour", colour, "--terminal", terminal]
         args += ["--status", str(service_host.status_path())]
         args += ["--folder", str(service_host.service_dir())]
+        args += ["--config", str(paths.config_path())]  # which it follows, at once (#93)
         args += ["--service-pid", str(os.getpid())]  # the parent it ends with, passed (m2)
         spawn = self._spawn or _detached
         return spawn(selfcli.argv_for(args, module=TRAY_MODULE))

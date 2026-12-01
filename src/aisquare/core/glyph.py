@@ -1,5 +1,10 @@
 """rlx's glyph for the tray (#34): the backslash of ``docs/assets/rlx-logo.svg``, or its whole
-``r\\x`` mark, drawn at a menu bar's sizes in rlx's blue or as a template.
+``r\\x`` mark, drawn at a menu bar's sizes in rlx's blue, white or black, or as a template.
+
+The whole mark is drawn smaller than the backslash, to sit like other menu bar icons (#93, the
+owner's sandbox feedback C): two thirds of the canvas's height, on a canvas just wider than it
+(macOS), or letterboxed in a square one (a Linux tray, whose slots are square). Its scale is
+one number for both axes, so the logo's proportions stay exact at every size.
 
 The paths are the logo's own, byte for byte (``tests/test_tray_glyph.py`` holds them to the
 file): glyphs outlined from JetBrains Mono Medium, absolute ``M``, ``L``, ``H``, ``V``, ``Q`` and
@@ -42,13 +47,31 @@ VIEW_BOX = (1606.0, 940.0)
 
 BLUE = (0x2F, 0x74, 0xF0)
 """rlx's blue, ``#2F74F0``: the logo's fill."""
+WHITE = (0xFF, 0xFF, 0xFF)
 BLACK = (0, 0, 0)
-"""A template image's colour: the OS paints it to match the menu bar, by its alpha alone."""
+"""Black, and a template image's colour: macOS paints a template to match the menu bar, by
+its alpha alone."""
 
-Icon = Literal["backslash", "mark", "template"]
-"""What the tray shows (``[tray] icon``): the backslash in blue (the default), the whole mark
-in blue, or the backslash as a template (macOS paints it as its other menu bar icons)."""
-ICONS: tuple[Icon, ...] = ("backslash", "mark", "template")
+Icon = Literal["backslash", "mark"]
+"""What the tray shows (``[tray] icon``): the backslash (the default) or the whole mark."""
+ICONS: tuple[Icon, ...] = ("backslash", "mark")
+Colour = Literal["default", "white", "black", "auto"]
+"""What it is drawn in (``[tray] colour``): rlx's blue (the default), white, black, or ``auto``,
+a template macOS paints to match the menu bar. A Linux tray has no template: there ``auto``
+is the default's blue (``services.tray_linux``)."""
+COLOURS: tuple[Colour, ...] = ("default", "white", "black", "auto")
+RGB: dict[Colour, tuple[int, int, int]] = {
+    "default": BLUE,
+    "white": WHITE,
+    "black": BLACK,
+    "auto": BLACK,
+}
+
+MARK_HEIGHT = 2 / 3
+"""The whole mark's height on its canvas: two thirds, where the backslash alone takes seven
+ninths. At 18 pt that is 12 pt, the r and x near the height of the menu bar's own letters."""
+MARK_SIDE = 1 / 18
+"""The canvas either side of the whole mark, as a share of its height: 1 pt at 18."""
 
 SAMPLES = 4
 """Samples a pixel along each axis: 16 a pixel, so an edge's coverage is in 16ths."""
@@ -178,15 +201,19 @@ def draw(
     width: int | None = None,
     colour: tuple[int, int, int] = BLUE,
     margin: float = 1 / 9,
+    side: float | None = None,
 ) -> Image:
     """The path ``d`` drawn ``height`` pixels high (and ``width`` wide, square by default),
-    its outline scaled to the canvas less ``margin`` of the height on each side, centred."""
+    its outline scaled to the canvas less ``margin`` of the height above and below (and
+    ``side`` of it left and right, ``margin`` by default), centred. One scale for both axes:
+    the outline's proportions are kept, and the axis with less room sets it."""
     width = height if width is None else width
     if height < 1 or width < 1:
         raise ValueError(f"an image is at least 1 x 1 px, not {width} x {height}")
+    side = margin if side is None else side
     shapes = outlines(d)
     left, top, right, bottom = _bounds(shapes)
-    inner_w, inner_h = width - 2 * margin * height, height * (1 - 2 * margin)
+    inner_w, inner_h = width - 2 * side * height, height * (1 - 2 * margin)
     scale = min(inner_w / (right - left), inner_h / (bottom - top))
     x0 = (width - (right - left) * scale) / 2 - left * scale
     y0 = (height - (bottom - top) * scale) / 2 - top * scale
@@ -226,17 +253,30 @@ def _ceil(value: float) -> int:
 
 
 def icon_named(value: str) -> Icon:
-    """``value`` as one of :data:`ICONS`; the backslash for anything else."""
+    """``value`` as one of :data:`ICONS`; the backslash for anything else (``template``, the
+    backslash a release candidate drew as a template, included)."""
     for known in ICONS:
         if value == known:
             return known
     return "backslash"
 
 
-def icon(choice: Icon, height: int) -> Image:
-    """What ``[tray] icon`` names, ``height`` pixels high: the mark as wide as it is."""
+def colour_named(value: str) -> Colour:
+    """``value`` as one of :data:`COLOURS`; the default for anything else."""
+    for known in COLOURS:
+        if value == known:
+            return known
+    return "default"
+
+
+def icon(choice: Icon, height: int, colour: Colour = "default", *, square: bool = False) -> Image:
+    """What ``[tray] icon`` names, ``height`` pixels high, in ``colour`` (:data:`RGB`). The
+    backslash on a square canvas; the whole mark :data:`MARK_HEIGHT` of it high on a canvas as
+    wide as it needs, or, ``square``, letterboxed in a square one, as wide as fits."""
+    rgb = RGB[colour]
     if choice == "mark":
-        width = _ceil(height * VIEW_BOX[0] / VIEW_BOX[1] - 1e-9)
-        return draw(MARK_PATH, height, width=width, margin=1 / 9)
-    colour = BLACK if choice == "template" else BLUE
-    return draw(BACKSLASH_PATH, height, colour=colour)
+        wide = height * MARK_HEIGHT * VIEW_BOX[0] / VIEW_BOX[1]
+        width = height if square else _ceil(wide + 2 * MARK_SIDE * height - 1e-9)
+        margin = (1 - MARK_HEIGHT) / 2
+        return draw(MARK_PATH, height, width=width, colour=rgb, margin=margin, side=MARK_SIDE)
+    return draw(BACKSLASH_PATH, height, colour=rgb)
