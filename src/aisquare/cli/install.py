@@ -1009,7 +1009,7 @@ def _kept_for_the_other_homes(plan: lifecycle_service.UninstallPlan) -> str:
     """Why a run kept to one home leaves the program (``UninstallPlan.only_home``)."""
     return (
         f"this run removes only what is {plan.only_home}'s own, the home RLX_HOME or "
-        f"AISQUARE_HOME names: the program every home runs stays (--all removes it)"
+        f"AISQUARE_HOME names: the program stays, as other homes may run it (--all removes it)"
     )
 
 
@@ -1066,7 +1066,10 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
     if plan.login_items:
         one = len(plan.login_items) == 1
         whose = "its" if not plan.machine_wide else "the"
-        _say(f"  take away {whose} login item{'' if one else 's'}, which start rlx at login:")
+        _say(
+            f"  take away {whose} login item{'' if one else 's'}, which "
+            f"start{'s' if one else ''} rlx at login:"
+        )
         for item in plan.login_items:
             _say(f"    {item}")
     if plan.hooks:
@@ -1076,6 +1079,8 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
             _say(f"    {_place(site.config_dir, site.agent)}{runs}")
     elif not plan.unreadable:
         _say("  find no rlx hooks in any Claude Code directory or Codex home")
+    if plan.machine_wide:
+        _say(f"  · {lifecycle_service.hooks_looked_for()}")
     blocking = plan.blocking
     for site in plan.unreadable:
         where = _place(site.config_dir, site.agent)
@@ -1137,7 +1142,7 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
         for site in plan.hooks_kept:
             why = f" ({site.reason})" if site.reason else ""
             _say(f"    rlx's hooks in {_place(site.config_dir, site.agent)}{why}")
-        _say(f"    the program they all run (it is removed with: {plan.package_command})")
+        _say(f"    the program, which other homes may run (removed with: {plan.package_command})")
         for directory in plan.shared_unseen:
             _say(f"⚠ {_unseen(directory)}")
     if plan.fleet_error is not None:
@@ -1271,7 +1276,9 @@ def _uninstall_question(plan: lifecycle_service.UninstallPlan) -> str | None:
             f" (the aisquare plugin stays enabled in {count} "
             f"director{'ies' if count != 1 else 'y'} and keeps running rlx)"
         )
-    if not plan.machine_wide:
+    if plan.machine_wide:
+        text += f" ({lifecycle_service.hooks_looked_for()})"
+    else:
         text += f", for {plan.only_home} alone ({_left_out(plan)})"
     if plan.shared_unseen:
         text += f" (⚠ {_unseen(*plan.shared_unseen)})"
@@ -1295,14 +1302,15 @@ def _listed(names: Sequence[str]) -> str:
 
 def _left_out(plan: lifecycle_service.UninstallPlan) -> str:
     """What a run kept to one home leaves for the others, counted, and how to remove it."""
-    parts = ["the program every home runs"]
+    parts = ["the program (other homes may run it)"]
     if plan.login_items_kept:
         count = len(plan.login_items_kept)
         parts.append(f"{count} other login item{'s' if count != 1 else ''}")
     if plan.hooks_kept:
         count = len(plan.hooks_kept)
         parts.append(f"rlx's hooks in {count} other director{'ies' if count != 1 else 'y'}")
-    return f"{_listed(parts)} stay: --all removes them too"
+    stay = "stays: --all removes it too" if len(parts) == 1 else "stay: --all removes them too"
+    return f"{_listed(parts)} {stay}"
 
 
 def uninstall(
@@ -1334,9 +1342,12 @@ def uninstall(
         bool,
         typer.Option(
             "--all",
-            help="From a home RLX_HOME or AISQUARE_HOME names: remove rlx from the whole "
-            "machine, as the default home's uninstall does (every home's login item, rlx's "
-            "hooks everywhere, and the package), not only that home's own.",
+            help="From a home RLX_HOME or AISQUARE_HOME names: remove rlx as the default "
+            "home's uninstall does, not only that home's own: every home's login item; rlx's "
+            "hooks in each coding agent's own folders (its ~/ folders and the one its variable "
+            "names), in the folders this home connected and in its account slots; and the "
+            "package. Another home's account slots, and folders only that home connected, are "
+            "not looked at.",
         ),
     ] = False,
 ) -> None:
@@ -1344,13 +1355,14 @@ def uninstall(
     ~/.rlx.
 
     Takes away every home's login item, and rlx's hooks out of every Claude Code
-    directory it finds (the ones this machine connected, $CLAUDE_CONFIG_DIR,
-    ~/.claude* and the account slots) and every Codex home ($CODEX_HOME, ~/.codex*,
-    the connected ones and the Codex account homes), leaving every other hook as it
-    was. Run for a home RLX_HOME or AISQUARE_HOME names, it takes away only that
-    home's login item and the hooks in the directories that home connected or holds,
-    and keeps the package, which the other homes run; --all removes rlx from the whole
-    machine from there too. MCP servers
+    directory it finds (the ones this home connected, $CLAUDE_CONFIG_DIR, ~/.claude*
+    and this home's account slots) and every Codex home ($CODEX_HOME, ~/.codex*, the
+    ones this home connected and its Codex account homes), leaving every other hook as
+    it was; another home's account slots, and directories only that home connected,
+    are not looked at. Run for a home RLX_HOME or AISQUARE_HOME names, it takes away
+    only that home's login item and the hooks in the directories that home connected
+    or holds, and keeps the package, which other homes may run; --all removes rlx as
+    the default home's uninstall does from there too. MCP servers
     and plugins that run rlx are named with the `claude` or `codex` command
     that removes each; their files are never rewritten. Refuses while fleet
     agents are running. ~/.rlx is kept unless --purge, which waits until an

@@ -21,7 +21,7 @@ import json
 import os
 import plistlib
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -318,7 +318,7 @@ def test_a_named_homes_question_names_its_own_and_counts_what_stays(
     assert str(machine.items["default"]) not in question, question
     assert "remove the package" not in question, question
     assert (
-        "the program every home runs, 2 other login items and rlx's hooks in 2 other "
+        "the program (other homes may run it), 2 other login items and rlx's hooks in 2 other "
         "directories stay: --all removes them too" in question
     ), question
 
@@ -403,7 +403,7 @@ def test_a_machine_wide_question_names_every_login_item_and_hook_dir(
 
     unnamed = _unnamed(question, machine, whose=set(machine.items), hooks=set(machine.hooks))
     assert (unnamed == []) is (mutant is None), (unnamed, question)
-    assert question.endswith("; then remove the package?"), question
+    assert question.endswith(f"; then remove the package ({lifecycle.hooks_looked_for()})?")
 
 
 def test_the_default_homes_uninstall_is_machine_wide_as_before(
@@ -430,7 +430,7 @@ def test_the_default_homes_uninstall_is_machine_wide_as_before(
 def test_upgrade_still_takes_every_homes_item(
     named_uninstall: None, tool: Tool, isolated_agent_home: Path, no_real_login_item: LoginOs
 ) -> None:
-    """A move to a release with no service changes the program every home runs: its step takes
+    """A move to a release with no service changes the program other homes run: its step takes
     every home's item, from a named home too (``forget_at_login``'s default)."""
     machine = _machine("launchd", tool, isolated_agent_home, named=True)
 
@@ -574,3 +574,78 @@ def test_a_dir_no_home_rlx_can_find_connected_is_unhooked_with_a_warning_naming_
         wrong.append(f"the question does not warn: {question}")
     assert (wrong == []) is (mutant is None), wrong
     assert str(shared) in {site["config_dir"] for site in plan["hooks"]}, "taken all the same"
+
+
+# --- round 2 (reviewer #6202, manager's round 2 on #91) ------------------------------------------
+
+
+def _every_status_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mutant: the plan's status lines read with no regard to whose dir they are in."""
+
+    def plan(*, purge: bool = False, every: bool = False) -> lifecycle.UninstallPlan:
+        found = REAL_PLAN(purge=purge, every=every)
+        hooked = [Path(site.config_dir) for site in (*found.hooks, *found.hooks_kept)]
+        mine = [one for one in hooked if agent_core.statusline_entry(one).kind == "ours"]
+        return replace(found, statuslines=tuple(mine))
+
+    monkeypatch.setattr(lifecycle, "uninstall_plan", plan)
+
+
+@pytest.mark.parametrize("mutant", [None, "every-status-line"])
+def test_a_named_run_keeps_another_homes_status_line(
+    mutant: str | None,
+    named_uninstall: None,
+    tool: Tool,
+    world: World,
+    runner: CliRunner,
+    isolated_agent_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """rlx's status line in ``~/.claude`` (the default home's) stays; the one in the dir this
+    home connected goes with its hooks (MINOR 1)."""
+    machine = _machine("launchd", tool, isolated_agent_home, named=True)
+    for which in ("plain", "connected"):
+        agent_core.install_statusline(machine.hooks[which])
+        assert agent_core.statusline_entry(machine.hooks[which]).kind == "ours", "the premise"
+    if mutant is not None:
+        _every_status_line(monkeypatch)
+
+    ran = runner.invoke(app, ["--json", "uninstall", "--yes"])
+
+    assert ran.exit_code == 0, ran.output
+    left = {
+        which: agent_core.statusline_entry(machine.hooks[which]).kind
+        for which in ("plain", "connected")
+    }
+    assert (left == {"plain": "ours", "connected": "none"}) is (mutant is None), left
+
+
+REAL_TAKEN_REFUSAL = lifecycle.taken_refusal
+
+
+@pytest.mark.parametrize("mutant", [None, "refuses-anyway"])
+def test_another_programs_rlx_refuses_only_a_run_that_removes_the_package(
+    mutant: str | None,
+    named_uninstall: None,
+    tool: Tool,
+    isolated_agent_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another program's ``rlx`` where uv puts this tool's is at risk only from the package's
+    removal: a named home's run leaves the package, so it is not refused; ``--all`` is (NIT)."""
+    _machine("launchd", tool, isolated_agent_home, named=True)
+    theirs = (tmp_path / "bin" / "rlx",)
+    monkeypatch.setattr(install_route, "taken_commands", lambda _route: theirs)
+    if mutant is not None:
+        monkeypatch.setattr(
+            lifecycle,
+            "taken_refusal",
+            lambda command, _taken, **kw: REAL_TAKEN_REFUSAL(command, theirs, **kw),
+        )
+
+    named = lifecycle.uninstall_plan().refusal
+    everything = lifecycle.uninstall_plan(every=True).refusal
+
+    assert everything is not None and everything.error == "command_taken"
+    assert (named is None) is (mutant is None), named

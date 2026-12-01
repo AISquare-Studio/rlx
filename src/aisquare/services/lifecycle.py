@@ -1953,9 +1953,9 @@ class UninstallPlan:
     """The home this run keeps to: a home ``RLX_HOME`` or ``AISQUARE_HOME`` names, run without
     ``--all`` (RB3 of 0.10.2, the owner's ruling). It takes away that home's own login item and
     rlx's hooks in the config dirs that home holds (its account slots) or connected (its
-    ``agents.json``), and leaves every other home's, the program they all run and the plugin's
-    answers outside it. ``None``: the whole machine, as the default home's run and ``--all``
-    have it."""
+    ``agents.json``), and leaves every other home's, the program (other homes may run it) and
+    the plugin's answers outside it. ``None``: the whole machine, as the default home's run and
+    ``--all`` have it."""
     login_items: tuple[Path, ...] = ()
     """The login items this run takes away, each named in the plan and the question
     (``service_login.items_in_place``)."""
@@ -2853,6 +2853,22 @@ def uninstall_plan(*, purge: bool = False, every: bool = False) -> UninstallPlan
         return _uninstall_plan(purge, every=every)
 
 
+def hooks_looked_for() -> str:
+    """Where a machine-wide uninstall looks for rlx's hooks, for its plan and its question to
+    say exactly (the reviewer's MINOR 2 on #91): each hook agent's ``~/<home_name>*`` folders
+    and the one its variable names, and this home's connections and account slots
+    (:func:`_hook_candidates`). Another home's slots, and folders only it connected, are not
+    looked at; a sweep of every home is 0.10.3's."""
+    places: list[str] = []
+    for agent in hook_agents():
+        adapter = get_adapter(agent)
+        places += [f"~/{adapter.home_name}*", f"${adapter.home_env}"]
+    return (
+        f"it looks for rlx's hooks in {', '.join(places)}, and in this home's connections and "
+        "account slots, not in another home's"
+    )
+
+
 def _named_home_run() -> bool:
     """Whether this run is for a home ``RLX_HOME`` or ``AISQUARE_HOME`` names, not the default
     home's own path (``service_login.named_home``, the rule its login item's label follows):
@@ -3037,7 +3053,8 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
 def _stop_the_service_for_good(*, every: bool = True) -> None:
     """Stop the rlx service before the uninstall removes what it runs (#32), and take its
     login item away (#33), or the OS would start a program that is gone at every login: with
-    ``every``, every home's, as the program they all run goes; else this home's alone (RB3).
+    ``every``, every home's, as the program other homes may run goes; else this home's alone
+    (RB3).
     :class:`UninstallRefused` when either stays."""
     from aisquare.services import service_host, service_login
 

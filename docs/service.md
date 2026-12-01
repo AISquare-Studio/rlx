@@ -158,8 +158,10 @@ While `config.toml` cannot be read, `rlx init`, the installers, `rlx service ins
 none away) and say why; `rlx uninstall` and a move back to a release before the service still
 take it away, as that release could not. `rlx uninstall` takes every
 home's login item away too (run for a home `RLX_HOME` or `AISQUARE_HOME` names, only that home's,
-with the hooks in the directories that home connected or holds, and the program stays for the
-other homes; `rlx uninstall --all` takes every home's, and says each item it takes), and so does
+with the hooks in the directories that home connected or holds, and the program stays, as other
+homes may run it; `rlx uninstall --all` takes every home's, and says each item it takes and
+where it looks for hooks: another home's account slots, and directories only that home
+connected, are not looked at), and so does
 `rlx upgrade` to a release before the service (0.10.1
 and earlier), which has no command for them to run and none to take them away: a choice of on
 whose item was in place and on is forgotten with it, so a later release sets it up again; a choice
