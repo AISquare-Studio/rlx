@@ -710,13 +710,17 @@ def test_a_net_without_a_part_lets_the_tester_s_lines_through(
 # --- round 4 (reviewer #5721, manager #5722) -----------------------------------------------------
 
 
-def _emitted_kinds() -> tuple[dict[str, set[str]], set[str]]:
-    """Every kind rlx's code writes on a board, by where, read from the source: each
-    ``team._emit``, ``_finish_task`` and ``add_note`` that names its kind, each event built
-    (``TeamEvent(kind=…)``, a brief's ``_Write(kind, …)``, the store's own
-    ``TeamEvent.model_validate({"kind": …})`` for a brief's task transitions); a kind read as a
-    literal, a module's constant, either side of a conditional, or what the function assigns
-    the name. And the places that pass on a kind given to them (``<file>::<call>``)."""
+def _emitted_kinds(
+    sources: dict[str, str] | None = None,
+) -> tuple[dict[str, set[str]], set[str]]:
+    """Every kind rlx's code writes on a board, by where, read from the source (``sources``
+    in place of a file's own, by its path under the package): each ``team._emit``,
+    ``_finish_task`` and ``add_note`` that names its kind, each event built
+    (``TeamEvent(kind=…)``, a brief's ``_Write(kind, …)``), and each event copied as another
+    kind (``event.model_copy(update={"kind": …})``: ``store.save_brief``'s task transitions,
+    reviewer #5889); a kind read as a literal, a module's constant, either side of a
+    conditional, or what the function assigns the name. And the places that pass on a kind
+    given to them (``<file>::<call>``)."""
     import ast
     import importlib
 
@@ -747,7 +751,7 @@ def _emitted_kinds() -> tuple[dict[str, set[str]], set[str]]:
         rel = path.relative_to(src).as_posix()
         if rel == "cli/persona.py":  # its _emit prints JSON: no board's
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        tree = ast.parse((sources or {}).get(rel) or path.read_text(encoding="utf-8"))
         module = None
         for function in ast.walk(tree):
             if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -772,12 +776,8 @@ def _emitted_kinds() -> tuple[dict[str, set[str]], set[str]]:
                         found = node.args[at]
                     if found is None and name != "add_note":
                         continue
-                elif (
-                    name == "model_validate"
-                    and isinstance(node.func, ast.Attribute)
-                    and getattr(node.func.value, "id", None) == "TeamEvent"
-                ):
-                    given = node.args[0] if node.args else None
+                elif name == "model_copy":
+                    given = next((kw.value for kw in node.keywords if kw.arg == "update"), None)
                     if not isinstance(given, ast.Dict):
                         continue
                     found = next(
@@ -821,15 +821,24 @@ def _callers_of(name: str) -> set[str]:
     return found
 
 
-def _writing_sql() -> set[str]:
-    """Every function of rlx's code whose SQL inserts a board event."""
+INSERTS_AN_EVENT = re.compile(r"\b(?:INSERT(?:\s+OR\s+\w+)?|REPLACE)\s+INTO\s+team_event\b", re.I)
+"""SQL that writes a board event: ``INSERT [OR …] INTO`` or ``REPLACE INTO team_event``, in any
+case, across line breaks (reviewer #5889, nit 4)."""
+
+
+def _writing_sql(sources: dict[str, str] | None = None) -> set[str]:
+    """Every function of rlx's code whose SQL inserts a board event (or of ``sources``, by
+    path, in its place)."""
     import ast
 
     src = Path(board_words.__file__).resolve().parents[1]
+    files = sources or {
+        path.relative_to(src).as_posix(): path.read_text(encoding="utf-8")
+        for path in sorted(src.rglob("*.py"))
+    }
     found: set[str] = set()
-    for path in sorted(src.rglob("*.py")):
-        rel = path.relative_to(src).as_posix()
-        for function in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    for rel, source in sorted(files.items()):
+        for function in ast.walk(ast.parse(source)):
             if not isinstance(function, ast.FunctionDef | ast.AsyncFunctionDef):
                 continue
             body = function.body
@@ -838,7 +847,7 @@ def _writing_sql() -> set[str]:
                 isinstance(node, ast.Constant)
                 and node is not documented
                 and isinstance(node.value, str)
-                and "INSERT INTO team_event" in node.value
+                and INSERTS_AN_EVENT.search(node.value) is not None
                 for node in ast.walk(function)
             ):
                 found.add(f"{rel}::{function.name}")
@@ -865,6 +874,8 @@ def test_every_kind_rlx_writes_is_said_one_way_or_named_an_author_s() -> None:
     until it is said one way."""
     kinds, passed = _emitted_kinds()
     assert passed == set(PASSED_ON), sorted(passed)
+    for kind in ("task_reopened", "task_blocked"):
+        assert "core/store.py" in kinds[kind], f"save_brief's own {kind}, read (reviewer #5889)"
     # Nothing writes a board event but what is read above (reviewer #5763): the store's own
     # writers are called by the functions read, and its SQL is in them alone.
     assert _callers_of("add_team_event") == {"services/team.py::_emit"}
@@ -878,16 +889,24 @@ def test_every_kind_rlx_writes_is_said_one_way_or_named_an_author_s() -> None:
         kinds
     ), "the store's own writers' kinds, read"
     written = set(kinds) | team_service.NOTE_KINDS
-    sets = (
-        board_words.MACHINE_KINDS,
-        board_words.QUOTING_KINDS,
-        board_words.REASON_KINDS,
-        board_words.AUTHORED_KINDS,
-    )
-    unsaid = sorted(kind for kind in written if sum(kind in each for each in sets) != 1)
-    assert unsaid == [], unsaid
-    assert set().union(*sets) == written, sorted(set().union(*sets) - written)
+    assert _unsaid(kinds) == [], _unsaid(kinds)
+    assert set().union(*SETS) == written, sorted(set().union(*SETS) - written)
     assert {"routed", "auto_mode_blocked", "task_released"} <= written, "the reviewer's three"
+
+
+SETS = (
+    board_words.MACHINE_KINDS,
+    board_words.QUOTING_KINDS,
+    board_words.REASON_KINDS,
+    board_words.AUTHORED_KINDS,
+)
+"""board_words' four ways of saying a kind."""
+
+
+def _unsaid(kinds: dict[str, set[str]]) -> list[str]:
+    """The kinds written that are not in exactly one of :data:`SETS`."""
+    written = set(kinds) | team_service.NOTE_KINDS
+    return sorted(kind for kind in written if sum(kind in each for each in SETS) != 1)
 
 
 @pytest.mark.parametrize("hour", [9, 20], ids=["reset_the_same_day", "reset_across_midnight"])
@@ -1003,12 +1022,21 @@ def test_the_net_knows_the_doctor_s_third_party_commands_word_for_word() -> None
         (f"run `rlx doctor`{RESET_SAID}", RESET_SAID.removeprefix("; ")),
         ("run `rlx doctor` first", "…"),
         ("coder-1: `rlx doctor`", "coder-1"),
+        ("; coder: `rlx doctor`", "…"),
     ],
-    ids=["in-brackets", "after-a-comma", "the-whole-first-clause", "no-reset", "a-label"],
+    ids=[
+        "in-brackets",
+        "after-a-comma",
+        "the-whole-first-clause",
+        "no-reset",
+        "a-label",
+        "nothing-before-its-clause",
+    ],
 )
 def test_a_command_in_the_first_clause_leaves_a_whole_sentence(stored: str, shown: str) -> None:
     """Reviewer #5721, nit 3: never '(see;' or a line that opens with '; '; and reviewer #5763,
-    nit 4: never an empty line, its label when it has one."""
+    nit 4: never an empty line, its label when it has one; and reviewer #5889, nit 3: a line with
+    nothing before its command's clause says "…", never '; coder'."""
     said = board_words.said_in_rlx("handover_failed", stored)
     assert said == shown and said
     _says_it_in_rlx(said, stored)
@@ -1129,3 +1157,159 @@ def test_the_cli_s_remote_off_is_byte_for_byte_and_the_app_s_says_settings(
         app
         == "Remote is experimental and off; turn it on in Settings ▸ App settings ▸ Experimental"
     )
+
+
+# --- round 7 (reviewer #5889, manager #5891) -----------------------------------------------------
+
+
+def test_a_kind_save_brief_copies_an_event_as_is_read_where_it_writes_it() -> None:
+    """Reviewer #5889, finding 2: the kinds test read a ``TeamEvent.model_validate`` no code has,
+    and not ``save_brief``'s own ``event.model_copy(update={"kind": kind})``, so task_reopened
+    and task_blocked were found in team.py alone. The reviewer's mutant: store.py's reopen
+    written as 'brief_reopened' is read, from store.py, and is a kind no set says, which fails
+    the kinds test."""
+    src = Path(board_words.__file__).resolve().parents[1]
+    store = (src / "core/store.py").read_text(encoding="utf-8")
+    assert store.count('kind = "task_reopened"') == 1, "the premise: save_brief's reopen"
+    renamed = store.replace('kind = "task_reopened"', 'kind = "brief_reopened"')
+    kinds, _ = _emitted_kinds({"core/store.py": renamed})
+    assert kinds["brief_reopened"] == {"core/store.py"}
+    assert "core/store.py" not in kinds["task_reopened"]
+    assert _unsaid(kinds) == ["brief_reopened"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        '"INSERT INTO team_event (id) VALUES (?)"',
+        '"insert into team_event (id) values (?)"',
+        '"INSERT OR REPLACE INTO team_event (id) VALUES (?)"',
+        '"INSERT OR IGNORE INTO team_event (id) VALUES (?)"',
+        '"REPLACE INTO team_event (id) VALUES (?)"',
+        '"Replace Into team_event (id) VALUES (?)"',
+        '"""\n        INSERT\n        INTO team_event (id)\n        VALUES (?)\n    """',
+        '"INSERT INTO "\n        "team_event (id) VALUES (?)"',
+    ],
+    ids=[
+        "insert",
+        "lowercase",
+        "or-replace",
+        "or-ignore",
+        "replace",
+        "mixed-case",
+        "line-breaks",
+        "split-literal",
+    ],
+)
+def test_the_sql_check_knows_every_way_to_insert_an_event(sql: str) -> None:
+    """Reviewer #5889, nit 4: only 'INSERT INTO team_event' was read. Every way SQLite writes a
+    row into the board's table is now; a read, another table and a docstring are not."""
+    written = f"def write(conn):\n    conn.execute(\n        {sql}\n    )\n"
+    assert _writing_sql({"x.py": written}) == {"x.py::write"}, written
+    others = (
+        'def read(conn):\n    conn.execute("SELECT * FROM team_event")\n'
+        'def task(conn):\n    conn.execute("INSERT INTO team_task (id) VALUES (?)")\n'
+        'def index(conn):\n    conn.execute("INSERT INTO team_event_fts (id) VALUES (?)")\n'
+        'def said():\n    """INSERT INTO team_event, as a docstring says it."""\n'
+    )
+    assert _writing_sql({"y.py": others}) == set()
+
+
+def _reopened_by_a_correction() -> TeamTask:
+    """A task linked to B1's R1, done, and reopened by a real correction of R1
+    (``briefs.update``), which stores task_reopened '<title> — B1 r3: corrected R1; read `asq
+    brief show B1`' (``store.save_brief``; r3, after the link's r2)."""
+    from aisquare.services import briefs
+
+    brief = briefs.create("Login", ["it says why"])
+    task, _ = team_service.add_task("make the reader say why", role="coder")
+    briefs.link(brief.id, task.id, ["R1"])
+    with store_session() as store:
+        store.set_task_status(task.id, "done")
+    briefs.update(brief.id, changes={"R1": "it says why, in rlx's words"})
+    reopened = team_service.show_task(task.id)
+    assert reopened.status == "todo", "the premise: the correction reopened it"
+    return reopened
+
+
+def _the_reader(project: ProjectInfo, task: TeamTask) -> str:
+    """asq's board reader of ``task`` (``BoardPanel``, opened with Enter on its row), on the
+    project's real store: its text."""
+    import asyncio
+
+    from textual.app import App, ComposeResult
+    from textual.widgets import DataTable
+
+    from aisquare.cli.ui.board import BoardPanel
+    from tests.ui_workers import settle_page
+
+    class Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield BoardPanel(project, interval=3600, id="board")
+
+    async def run() -> str:
+        app = Host()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            await settle_page(app)
+            panel = app.query_one(BoardPanel)
+            table = panel.query_one("#tasks", DataTable)
+            table.focus()
+            table.move_cursor(row=table.get_row_index(task.id))
+            await pilot.press("enter")
+            await settle_page(app)
+            return panel.reader_text
+
+    return asyncio.run(run())
+
+
+REOPENED_WHY = "B1 r3: corrected R1"
+"""Why a correction of B1's R1 reopened a task, in rlx's words: no `asq brief show B1`."""
+
+
+def test_the_task_reader_says_why_a_correction_reopened_it_in_rlx_s_words(
+    board_home: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reviewer #5889, finding 1: the board line of a brief correction's reopen was said in
+    rlx's words, and asq's task reader still showed why it was reopened as stored, 'reopened
+    because: B1 r3: corrected R1; read `asq brief show B1`', through team.stopped_because. By a
+    real correction: asq's reader says it as the line is said, its history too; the phone's
+    board says the line so (the phone has no task reader); at a shell, ``task show`` and the
+    detail keep it whole."""
+    task = _reopened_by_a_correction()
+    why = team_service.stopped_because(task)
+    assert why == f"{REOPENED_WHY}; read `asq brief show B1`", "the premise: stored whole"
+
+    shown = CliRunner().invoke(cli, ["task", "show", task.id])
+    assert shown.exit_code == 0 and f"{why}" in shown.output, shown.output
+    assert f"reopened because: {why}" in watch._task_detail(task, {}, why=why).plain
+
+    program.enter_app()
+    try:
+        reader = _the_reader(board_home, task)
+    finally:
+        program.leave_app()
+    said = f"reopened because: {REOPENED_WHY}\n"
+    assert said in reader, reader
+    assert "brief show" not in reader and PHONE_GUARD.search(reader) is None, reader
+    assert f"bounced back: make the reader say why — {REOPENED_WHY}\n" in reader + "\n", reader
+
+    read, _ = list(_served(board_home, monkeypatch))
+    lines = [e["payload"]["text"] for e in read["events"] if e["kind"].endswith("task_reopened")]
+    assert lines == [f"make the reader say why — {REOPENED_WHY}"], lines
+
+
+def test_a_reader_that_shows_why_as_stored_fails_the_check(
+    board_home: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The mutant: with ``watch.shown_why`` taken out (why as stored, as at e9bfc11d), the
+    reader names the command again."""
+    task = _reopened_by_a_correction()
+    monkeypatch.setattr(watch, "shown_why", lambda status, why: why)
+    program.enter_app()
+    try:
+        reader = _the_reader(board_home, task)
+    finally:
+        program.leave_app()
+    assert f"reopened because: {REOPENED_WHY}; read `asq brief show B1`" in reader
+    assert PHONE_GUARD.search(reader) is not None

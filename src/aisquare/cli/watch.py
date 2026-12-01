@@ -187,6 +187,20 @@ def shown_text(event: TeamEvent) -> str:
     return board_words.said_in_rlx(event.kind, cut)
 
 
+def shown_why(status: str, why: str) -> str:
+    """``why``, the note that put a task in ``status`` (``team.stopped_because``: its board
+    line's text after the title), as this board shows it: in asq, rlx's part in rlx's words, as
+    that line is said (:func:`shown_text`; a brief correction's reopen without its "; read `asq
+    brief show B1`", reviewer #5889), an author's reason whole; at a shell, whole, as ``task
+    show`` prints it."""
+    if not prog.in_app():
+        return why
+    from aisquare.services import board_words
+
+    kind = team_service.STATUS_EVENT_KIND.get(status)
+    return why if kind is None else board_words.said_in_rlx(kind, why)
+
+
 def feed_line(
     event: TeamEvent, roles: dict[str, str], names: Mapping[str, str] | None = None
 ) -> Text:
@@ -240,7 +254,8 @@ def _task_detail(
 ) -> Text:
     """A task in full: its title, then ``#12 · doing · tsk_… · claimed by …`` — what the
     board's table leaves out (the number and an icon are all a row shows) — then ``why``, the
-    note that put it in its status (B1 #3, :data:`STOPPED_BECAUSE`), then the rest."""
+    note that put it in its status (B1 #3, :data:`STOPPED_BECAUSE`), as this board says it
+    (:func:`shown_why`), then the rest."""
     text = Text()
     text.append(f"{task.title}\n", style="bold")
     if task.number is not None:
@@ -258,7 +273,7 @@ def _task_detail(
     if why and said is not None:
         lead, style = said
         text.append(f"\n{lead}: ", style=f"bold {style}")
-        text.append(why)
+        text.append(shown_why(task.status, why))
     if task.needs:
         waiting = set(unmet_needs(task, statuses))
         text.append("\nneeds: ")

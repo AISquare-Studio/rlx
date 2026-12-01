@@ -2957,11 +2957,13 @@ def show_task(ref: str, *, session_ref: str | None = None, cwd: Path | None = No
 #:
 #: ``doing`` and ``dropped`` are deliberately absent: a claim carries no note,
 #: and nothing asked for the dropped case. An unmapped status renders nothing.
-_STATUS_EVENT_KIND = {
+STATUS_EVENT_KIND = {
     "blocked": "task_blocked",
     "done": "task_done",
     "todo": "task_reopened",
 }
+"""status → the kind of the board line that put a task there, whose text after the title is
+why (:func:`stopped_because`; ``watch.shown_why`` says it as the line is said)."""
 
 
 def stopped_because(task: TeamTask) -> str | None:
@@ -2980,7 +2982,7 @@ def stopped_because(task: TeamTask) -> str | None:
     queried, or an event shaped differently by some future writer, costs the
     note and never the exit code.
     """
-    kind = _STATUS_EVENT_KIND.get(task.status)
+    kind = STATUS_EVENT_KIND.get(task.status)
     if kind is None:
         return None
     try:

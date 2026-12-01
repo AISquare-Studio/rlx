@@ -313,7 +313,8 @@ def _net(text: str) -> str:
     """``text``, or, while it still names a command (:data:`NAMES_A_COMMAND`), its first clause
     and when its limit resets. Where the first clause itself names one, it is cut back to its
     words before it (:data:`_WITHIN`), whole: '<label>: not switched; its own limit resets …',
-    never "(see;" or a line that opens with "; " (reviewer #5721, nit 3)."""
+    '<label>' for '<label>: `rlx …`', never "(see;" or a line that opens with "; " (reviewer
+    #5721, nit 3). One with nothing before its command says "…" (reviewer #5889, nit 3)."""
     hit = NAMES_A_COMMAND.search(text)
     if hit is None:
         return text
@@ -323,9 +324,6 @@ def _net(text: str) -> str:
         cut = max(text.rfind(sep, 0, hit.start()) for sep in _WITHIN)
         head = text[:cut] if cut > 0 else ""
     head = head.rstrip(" :;,(—·")
-    if not head:  # the line opens with the command: its label, when it has one
-        label = text.find(": ")
-        head = text[:label] if 0 < label < hit.start() else ""
     reset = _RESET.search(text, first)
     said = head + (reset.group(0) if reset is not None else "")
     said = said.removeprefix("; ") if not head else said
