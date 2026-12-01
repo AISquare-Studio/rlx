@@ -3702,12 +3702,27 @@ def test_the_banner_lists_only_what_the_run_writes(
 # sees the folder it is started in (review of #257).
 
 
+#: What the CLI below reads as memory: the suite's own (conftest's ``roomy_memory``).
+_ROOMY_MEMORY = "memory.Headroom(65_536, 131_072, 'normal', None, 'test')"
+
+
 def _the_cli(tmp_path: Path) -> Path:
-    """A directory for PATH whose `aisquare` is this tree's CLI, in a process of its own."""
+    """A directory for PATH whose `aisquare` is this tree's CLI, in a process of its own.
+
+    Its memory reading is the suite's own, as conftest's ``roomy_memory`` gives every test
+    in-process (#72): the doctor these tests run ends with ``fleet capacity``, which reads
+    the machine's memory pressure, and a loaded box (pressure at ``warn``) put a row in the
+    installer's summary that no test here is about. Only ``memory.headroom`` is stubbed,
+    in that process; the row's own tests read the real probes and their fixtures."""
     directory = tmp_path / "cli"
     directory.mkdir()
     script = directory / "aisquare"
-    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" -P -m aisquare "$@"\n', "utf-8")
+    stub = (
+        "import runpy; from aisquare.core import memory; "
+        f"memory.headroom = lambda: {_ROOMY_MEMORY}; "
+        "runpy.run_module('aisquare', run_name='__main__', alter_sys=True)"
+    )
+    script.write_text(f'#!/bin/sh\nexec "{sys.executable}" -P -c "{stub}" "$@"\n', "utf-8")
     script.chmod(0o755)
     return directory
 
@@ -3811,6 +3826,47 @@ def test_a_run_from_that_repository_lists_hooks_it_could_not_write(
     assert "the full detail and a fix for each" not in result.stdout, result.stdout
     assert "UNEXPECTED=1" in result.stdout
     assert result.returncode == 2
+
+
+def test_a_loaded_machine_does_not_reach_the_doctor_these_tests_run(
+    tmp_path: Path, isolated_agent_home: Path
+) -> None:
+    """#72: the installer's summary the tests above read ends with the doctor's
+    ``fleet capacity`` row, which reads the machine's memory pressure. On a loaded box
+    (pressure at ``warn``) it warned, the summary listed it as not expected, and two of
+    them failed there while CI passed. The CLI they run reads the suite's own memory
+    instead (``_the_cli``). Shown here with a ``sysctl`` that says ``warn`` first on PATH,
+    where macOS's reading comes from; Linux's, from /proc, is covered by the same stub."""
+    paths.ensure_home()
+    loaded = tmp_path / "loaded"
+    loaded.mkdir()
+    sysctl = loaded / "sysctl"
+    sysctl.write_text(
+        "#!/bin/sh\n"
+        'case "$2" in\n'
+        "  kern.memorystatus_vm_pressure_level) echo 2 ;;\n"
+        "  hw.memsize) echo 137438953472 ;;\n"
+        "  *) exit 1 ;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    sysctl.chmod(0o755)
+    cli = _the_cli(tmp_path)
+    doctor = subprocess.run(
+        [str(cli / "aisquare"), "--json", "doctor"],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "HOME": str(isolated_agent_home),
+            "PATH": f"{loaded}:{cli}:{base_path(tmp_path)}",
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    rows = json.loads(doctor.stdout)
+    row = next(c for c in rows if c["name"] == "fleet capacity")
+    assert row["status"] == "ok", row
 
 
 def _session_end_timeouts(config_dir: Path) -> list[object]:
