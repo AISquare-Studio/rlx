@@ -103,6 +103,9 @@ narrowing their environment would be change without a reason:
     such asq's ``AISQUARE_HOME``/``HOME``, whether it runs on this home (#21). No model.
   * ``core/process_table.py::ps_text`` — ``ps -A -o pid=,ppid=,pcpu=,rss=,etime=``: every
     process at once, for ``fleet top`` and asq's Agent resources page. A listing, no model.
+  * ``core/file_events.py::_ps`` — ``ps -A -o rss=,comm=`` on macOS: the resident size of
+    the file-event service, fseventsd, for the Doctor, a busy hold's reason and the watcher
+    (#92). A listing, no model.
   * ``cli/watch.py::action_open_transcript`` — a pager/viewer on a file.
   * ``cli/ui/terminal.py::wsl_path`` — ``wslpath -u`` on a Windows path pasted into a
     pane under WSL (#288). A path converter, no model.
@@ -619,6 +622,13 @@ SEAMS: dict[str, Seam] = {
         EXCLUDED,
         "`vm_stat` (macOS): the page counts the fleet's admission reads as available memory "
         "(#283); no model",
+        strips_identity=True,
+    ),
+    "aisquare/core/file_events.py::_ps": Seam(
+        EXCLUDED,
+        "`ps -A -o rss=,comm=` (macOS): the resident size of macOS's file-event service, "
+        "fseventsd, for the Doctor, a busy hold's reason and the watcher (#92); numbers and "
+        "names, no model",
         strips_identity=True,
     ),
     "aisquare/core/load.py::_notifyutil": Seam(

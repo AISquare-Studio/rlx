@@ -1598,6 +1598,21 @@ def calm_machine(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def unread_file_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test lists this machine's processes to read macOS's file-event service (#92).
+
+    The Doctor's ``file events`` row, a busy hold's reason and the watcher's line read
+    fseventsd's size with ``ps``; here it reads as nothing, so no row, no naming, no line,
+    whatever the runner's fseventsd holds. Their own tests set a stand-in listing.
+    """
+    from aisquare.core import file_events
+    from aisquare.services import file_events as file_events_service
+
+    monkeypatch.setattr(file_events, "_ps", lambda: None)
+    monkeypatch.setattr(file_events_service, "_last_said", None)
+
+
+@pytest.fixture(autouse=True)
 def no_detached_root_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     """No in-process test starts the detached worker that posts a Run's root (#129 e).
 

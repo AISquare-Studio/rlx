@@ -217,6 +217,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             *_check_manager_board_context(),
             # Can warn (memory below the floor, pressure at warn), so it waits with the late rows.
             _check_fleet_capacity(),
+            # macOS only, beside the capacity it eats into (#92): fseventsd's memory, which
+            # warns from 2 GB. Absent on other platforms, and where it cannot be read.
+            *_optional(_check_file_events()),
             _check_watcher(),
             # Beside the watcher, whose periodic tidy frees what it counts (#60). Late: it warns
             # at 1 GB to free, which never pushes an urgent row out of the sidebar's first three.
@@ -3246,6 +3249,40 @@ def _check_fleet_capacity() -> DoctorCheck:
             "memory, or change max_agents_total / min_free_mb / busy_* in [fleet]",
         )
     return _ok(name, detail)
+
+
+def _check_file_events() -> DoctorCheck | None:
+    """``file events`` (#92): the memory macOS's file-event service, fseventsd, holds. It
+    keeps what it grows to until it restarts: 11 GB on the owner's Mac after ten days up, with
+    swap full and every busy hold saying only "memory pressure warn". Warns from
+    ``file_events.WARN_BYTES`` (2 GB). The fix restarts it, which only the Mac's owner can do
+    (sudo; macOS starts it again at once), so the shell's fix says who runs it and asq says it
+    in rlx's words (R13). ``None`` (no row) off macOS, or when ``ps`` cannot read it."""
+    from aisquare.core import file_events
+
+    found = file_events.resident_bytes()
+    if found is None:
+        return None
+    name = "file events"
+    held = file_events.size_said(found)
+    if not file_events.heavy(found):
+        return _ok(
+            name,
+            f"macOS's file-event service ({file_events.SERVICE}) is using {held}; rlx says so "
+            f"from {file_events.size_said(file_events.WARN_BYTES)}",
+        )
+    return _warn(
+        name,
+        f"macOS's file-event service ({file_events.SERVICE}) is using {held} of memory, and "
+        "keeps it until it restarts",
+        "sudo killall fseventsd, which the Mac's owner runs in a terminal of their own (no agent "
+        "runs sudo): macOS starts it again at once, and Spotlight or Time Machine may look over "
+        "the disk again",
+        ui_fix=(
+            "It gives the memory back when it restarts, which needs this Mac's administrator, so "
+            "rlx never does it itself; restarting the Mac does it too"
+        ),
+    )
 
 
 def _check_watcher() -> DoctorCheck:
