@@ -31,6 +31,7 @@ import codecs
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -303,13 +304,33 @@ def terminal_argv(
     )
 
 
-def command_script(rlx: Sequence[str], env: Mapping[str, str]) -> str:
-    """The ``.command`` file's text: the home this service runs on, then rlx."""
+HOME_VARS = ("RLX_HOME", "AISQUARE_HOME")
+"""The variables that name the home this service runs on (``core.paths``)."""
+_VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def command_script(rlx: Sequence[str], env: Mapping[str, str], carry: Sequence[str] = ()) -> str:
+    """The ``.command`` file's text: the environment this service runs with, then rlx.
+
+    ``open`` hands the file to the terminal app, whose window starts from the login session's
+    environment and the person's shell profile, never this process's. So the file sets the
+    home this service runs on, and each variable of ``carry`` that is set in ``env``: which tmux
+    server, which accounts and which Codex home the service uses (``core.spawn.
+    place_env_vars``, which the service hands the tray). Without them a named home's TUI opened
+    on the default home's tmux server and took ``~/.claude`` for its account (RB1 of 0.10.2).
+
+    When any of ``carry`` is set, the rest are unset, so the profile cannot add one the service
+    runs without. When none is (the default home's service, as a person's shell starts it),
+    nothing is said of them, and the file is as it was before them."""
+    names = [name for name in carry if _VARIABLE.fullmatch(name) and name not in HOME_VARS]
     lines = ["#!/bin/sh"]
-    for name in ("RLX_HOME", "AISQUARE_HOME"):
+    for name in (*HOME_VARS, *names):
         value = env.get(name)
         if value:
             lines.append(f"export {name}={shlex.quote(value)}")
+    absent = [name for name in names if not env.get(name)]
+    if absent and len(absent) < len(names):
+        lines.append("unset " + " ".join(absent))
     lines.append(f"exec {shlex.join(rlx)}")
     return "\n".join(lines) + "\n"
 
@@ -366,6 +387,10 @@ class Tray:
     """The service's pid, as it passed it (``--service-pid``): the parent the tray ends with.
     Passed, not read with ``getppid`` once the OS's half has loaded: a service that died during
     those imports would leave a tray whose parent is already another process."""
+    carry: tuple[str, ...] = ()
+    """What *Open rlx*'s ``.command`` carries of this environment, the service's own, beside
+    the home (``--carry``: ``core.spawn.place_env_vars``, read off the agents' adapters, which
+    this process does not load)."""
     look: Look = field(default_factory=Look)
     """How the icon is drawn now: as the service passed it, then as :meth:`follow_config` reads
     it."""
@@ -449,7 +474,7 @@ class Tray:
 
                 folder = service_host.service_dir()
             script = folder / COMMAND_FILE
-            script.write_text(command_script(rlx, os.environ), encoding="utf-8")
+            script.write_text(command_script(rlx, os.environ, self.carry), encoding="utf-8")
             script.chmod(0o700)
         argv = terminal_argv(self.platform, rlx=rlx, choice=self.terminal, command_file=script)
         _spawn_terminal(argv)
@@ -496,6 +521,7 @@ def run_tray(
     folder: Path | None = None,
     config: Path | None = None,
     service_pid: int | None = None,
+    carry: Sequence[str] = (),
     backend: Backend | int | None = None,
 ) -> int:
     """Draw the tray until the service stops it; the exit status, one of
@@ -509,6 +535,7 @@ def run_tray(
         status=status,
         folder=folder,
         service_pid=service_pid,
+        carry=tuple(carry),
         look=look_of(icon, colour),
         config=config,
     )
@@ -524,8 +551,9 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     Not ``rlx service tray``: the CLI imports every command (about 68 MB measured), where this
     module and what it needs is about 27 MB, before the OS's half. So the service hands it
-    ``[tray]`` and its own paths on the command line, and it loads no config's models: it reads
-    ``[tray]`` alone again, with ``tomllib``, as the file changes (``--config``, #93)."""
+    ``[tray]``, its own paths and the names *Open rlx* carries (``--carry``) on the command
+    line, and it loads no config's models and no agent's adapter: it reads ``[tray]`` alone
+    again, with ``tomllib``, as the file changes (``--config``, #93)."""
     import argparse
 
     parser = argparse.ArgumentParser(prog="rlx-tray")
@@ -536,6 +564,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--folder", type=Path)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--service-pid", type=int)
+    parser.add_argument("--carry", default="")
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -548,4 +577,5 @@ def main(argv: Sequence[str] | None = None) -> int:
         folder=args.folder,
         config=args.config,
         service_pid=args.service_pid,
+        carry=[name for name in args.carry.split(",") if name],
     )

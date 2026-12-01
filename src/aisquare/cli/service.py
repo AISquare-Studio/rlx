@@ -125,6 +125,7 @@ def service_tray() -> None:
     to see it. The service starts it its own way, ``python -m aisquare.services.tray_process``
     (``TrayPart``), which imports no CLI. Its exit says when there is no tray here
     (``service_tray.NO_TRAY_EXITS``). It follows App settings at once, as the service's does."""
+    from aisquare.core import spawn
     from aisquare.core.config import TraySettings, load_config
     from aisquare.services import tray
     from aisquare.services.service_tray import NO_TRAY_EXITS
@@ -138,6 +139,7 @@ def service_tray() -> None:
         colour=settings.colour,
         terminal=settings.terminal,
         config=paths.config_path(),
+        carry=spawn.place_env_vars(),
     )
     if code in NO_TRAY_EXITS:  # said, not only logged: the CLI has no log handler
         typer.echo(f"No tray: {NO_TRAY_EXITS[code]}.", err=True)

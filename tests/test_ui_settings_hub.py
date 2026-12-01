@@ -53,7 +53,7 @@ from aisquare.cli.ui.views.personas_tab import PersonasTab
 from aisquare.cli.ui.views.remote import RemotePanel
 from aisquare.cli.ui.views.settings_captain import CaptainToggle, ExperimentalSection
 from aisquare.cli.ui.views.settings_hub import SettingsHubView
-from aisquare.cli.ui.views.tmux_page import TmuxView
+from aisquare.cli.ui.views.tmux_page import ConfirmPaneScreen, TmuxView
 from aisquare.core import claude_accounts as core
 from aisquare.core.store import store_session
 from aisquare.models import (
@@ -63,6 +63,7 @@ from aisquare.models import (
     ClaudeAccountStatus,
     ClaudeUsage,
     DoctorCheck,
+    FleetAgent,
     FleetAgentStatus,
     HeadroomSummary,
     ProjectInfo,
@@ -70,6 +71,7 @@ from aisquare.models import (
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import tmux_panes
 from aisquare.services.tmux_panes import TmuxReport
+from tests import toast_log
 from tests.fleet_fakes import list_agents_as
 from tests.test_claude_accounts import _sign_in
 from tests.test_ui_accounts import _overview, _status
@@ -419,6 +421,115 @@ def test_the_tmux_link_sits_after_agent_resources_and_opens_its_page_under_setti
     assert seen["open"] == ("tmux", SETTINGS_KEY)
     assert seen["said"] == tmux_panes.NO_TMUX_ON_WINDOWS
     assert seen["table"] is False
+
+
+def test_adopt_still_works_from_the_tmux_page_under_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner's sandbox feedback F on 0.10.2 took *Adopt a conversation…* off the sidebar's
+    ``+``; Adopt stays on Settings ▸ tmux. Reached as a person reaches it (⚙ Settings, then the
+    hub's *tmux*), its Adopt on a Claude Code pane no agent owns asks first, then adopts that
+    pane's conversation into its project, said in a toast. The page's own tests
+    (tests/test_tmux_page.py) cover what the adopt does to the pane."""
+    from aisquare.models import AdoptableConversation
+    from aisquare.services import adopt as adopt_service
+    from aisquare.services import fleet as fleet_service
+
+    with store_session() as store:
+        project = store.onboard_project(ProjectInfo(id="prj_a", root=tmp_path / "alpha"))
+    pane = tmux_panes.Pane(
+        session="asq-alpha",
+        window_id="@3",
+        window_name="by-hand",
+        pane_id="%7",
+        server_started=None,
+        project=project,
+        purpose=None,
+        agent=None,
+        command="claude",
+        runs="claude-code",
+        started=None,
+        dead=False,
+        dead_status=None,
+        pid=7200,
+        tree=(7200, 7201),
+    )
+    report = TmuxReport(read_at=datetime.now(UTC), panes=[pane])
+    monkeypatch.setattr(tmux_page, "default_reader", lambda: lambda: report)
+    transcript = tmp_path / "conversation.jsonl"
+    plan = adopt_service.PanePlan(
+        conversation=AdoptableConversation(
+            session_id="0a1b2c3d-4e5f-6789-abcd-ef0123456789",
+            agent="claude-code",
+            transcript_path=str(transcript),
+            slot=1,
+            account="main",
+            cwd=str(project.root),
+            project_id=project.id,
+            last_activity=datetime.now(UTC),
+            first_prompt="fix the login bug",
+            held_by=7201,
+        ),
+        project=project,
+        transcript=transcript,
+        holder=7201,
+        agent_label="Claude Code",
+        exit_command="/exit",
+    )
+    planned: list[str] = []
+    adopted: list[tuple[str, Path]] = []
+
+    def plan_adopt(asked: tmux_panes.Pane, **kwargs: object) -> adopt_service.PanePlan:
+        planned.append(asked.pane_id)
+        return plan
+
+    def adopt(
+        asked: tmux_panes.Pane, shown: adopt_service.PanePlan, **kwargs: object
+    ) -> tmux_panes.AdoptReceipt:
+        adopted.append((asked.pane_id, shown.transcript))
+        agent = FleetAgent(
+            id="agt_adopted",
+            project_id=project.id,
+            label="coder-2",
+            role="coder",
+            pane_id="%9",
+            tmux_socket="rlx-test-no-server",
+            cwd=project.root,
+            created_at=datetime.now(UTC),
+        )
+        spawned = fleet_service.SpawnReceipt(agent=agent, asked_label=None, tmux_session="x")
+        return tmux_panes.AdoptReceipt(spawned=spawned, plan=shown, closed=True)
+
+    monkeypatch.setattr(tmux_panes, "plan_adopt", plan_adopt)
+    monkeypatch.setattr(tmux_panes, "adopt", adopt)
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        app = _app(pilot)
+        told = toast_log.record(app)
+        await pilot.click(app.query_one(SettingsRow))
+        await settle_page(app)
+        await pilot.click("#hub-tmux")
+        page = app.query_one("#tmux", TmuxView)
+        await settle_until(app, lambda: page.highlighted is not None)
+        await settle_page(app)
+        seen: dict[str, object] = {"open": (app.content.current, app.sidebar.selected_key)}
+        await pilot.click("#tmux-adopt")
+        await settle_until(app, lambda: isinstance(app.screen, ConfirmPaneScreen))
+        assert isinstance(app.screen, ConfirmPaneScreen), "Adopt on the tmux page asked nothing"
+        seen["asked"] = _shown(app.screen.query_one("#tmux-confirm-question", Static))
+        seen["adopted before the confirm"] = list(adopted)
+        await pilot.click("#tmux-confirm-yes")
+        await settle_until(app, lambda: any(t.startswith("adopted into") for t in told))
+        seen["told"] = list(told)
+        return seen
+
+    seen = _drive(go)
+    assert seen["open"] == ("tmux", SETTINGS_KEY)
+    assert "Adopt this Claude Code into alpha?" in str(seen["asked"])
+    assert seen["adopted before the confirm"] == [], "nothing adopted before the confirm"
+    assert planned == ["%7"]
+    assert adopted == [("%7", transcript)], "the pane's conversation, as the confirm showed it"
+    assert "adopted into alpha as coder-2: its old window was closed" in seen["told"]  # type: ignore[operator]
 
 
 def test_the_usage_link_names_no_agent() -> None:
