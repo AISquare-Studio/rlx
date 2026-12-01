@@ -220,9 +220,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   included, use typer's new pydantic wording ("Input should be less than or equal to 65535",
   "Input should be a valid integer…" without the value given, "Value error, 'x' is not one
   of …").
-<!-- PLACEHOLDER, prices (lands on or after 2026-12-01): gpt-5.6-sol's price once its
-     promotional price ends. Replace this comment with that PR's Changelog line, or delete
-     it if the price did not change. -->
+- **Codex usage prices gpt-5.6-sol at OpenAI's list price now that its promotion has
+  ended:** $5 in and $30 out per million tokens (up from the promotional $4 and $20), and
+  $10 and $45 over 272K input tokens. Codex's usage is priced at OpenAI's list prices as of
+  2026-12-01.
 
 ### Fixed
 
