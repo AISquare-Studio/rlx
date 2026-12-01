@@ -1254,6 +1254,15 @@ def _check_claude_code(cwd: Path | None = None) -> DoctorCheck:
         if (refusal := agents_service.access("claude-code", site.config_dir).connect) is not None
     }
     unhooked = [site for site in unhooked if site.config_dir not in refused]
+    # Another rlx home's directory (RB2) is said as that alone: what its hooks run is that
+    # home's to grade, as its timeouts are, and "point at <its install>" beside "this home
+    # leaves it alone" said two things of one directory. It still reaches ``refused``, which
+    # names whose it is and gives this home's own way to an account.
+    wrong_binary = [
+        site
+        for site in wrong_binary
+        if (theirs := refused.get(site.config_dir)) is None or theirs.other_home is None
+    ]
     if unmade is not None and (refusal := agents_service.access("claude-code").connect):
         refused[unmade] = refusal
         unmade = None

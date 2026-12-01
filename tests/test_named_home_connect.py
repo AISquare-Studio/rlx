@@ -193,6 +193,63 @@ def test_the_doctor_says_whose_the_dir_is_and_offers_no_connect(
     assert _snapshot(live_claude) == before
 
 
+def test_the_row_says_only_whose_the_dir_is_never_what_its_hooks_run(
+    live_claude: Path,
+    default_home: Path,
+    other_install: Path,
+    isolated_agent_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reviewer of #727, MINOR 1: the row said "hooks in ~/.claude point at <its install>"
+    beside "~/.claude belongs to another rlx home … leaves it alone". What another home's
+    hooks run is that home's to grade. This home's own directory, beside it, running the
+    same stale install, is still told what its hooks run, and only it."""
+    _stale(monkeypatch, other_install)
+    mine = isolated_agent_home / ".claude-mine"
+    agent_core.install_hooks(CLAUDE, mine)
+    _hooks_run(mine / "settings.json", other_install)
+    agent_core.set_connected(CLAUDE, True, mine)
+
+    check = diagnostics._check_claude_code()
+
+    assert check.status is CheckStatus.warn
+    assert f"{live_claude} belongs to another rlx home (the one at {default_home})" in check.detail
+    assert f"hooks in {mine} point at {other_install} ({OLD})" in check.detail, check.detail
+    assert "not connected in this home" not in check.detail, "its label, in that clause"
+    assert _connects(onboarding.fix_commands([check])) == [
+        ("agents", "connect", CLAUDE, "--config-dir", str(mine))
+    ]
+
+
+def test_a_dir_whose_hooks_run_a_program_that_is_gone_stays_this_homes_to_repair(
+    runner: CliRunner,
+    isolated_agent_home: Path,
+    other_install: Path,
+    tmp_path: Path,
+    claude_on_path: None,
+) -> None:
+    """Reviewer of #727, NIT 1: hooks naming a program that is gone fail on every event, and
+    no install is behind them, so a directory no home lists keeps its Connect, which repairs
+    it, as upgrade's refresh reads it. So does one this home connected whose hooks run
+    another install."""
+    old = isolated_agent_home / ".claude-old"
+    agent_core.install_hooks(CLAUDE, old)
+    _hooks_run(old / "settings.json", tmp_path / "gone" / "bin" / "aisquare")
+    ours = isolated_agent_home / ".claude-ours"
+    agent_core.install_hooks(CLAUDE, ours)
+    _hooks_run(ours / "settings.json", other_install)
+    agent_core.set_connected(CLAUDE, True, ours)
+
+    assert agent_core.other_home(CLAUDE, old) is None
+    assert agent_core.other_home(CLAUDE, ours) is None
+    fixes = onboarding.fix_commands([diagnostics._check_claude_code()])
+    assert ("agents", "connect", CLAUDE, "--config-dir", str(old)) in _connects(fixes)
+    result = runner.invoke(app, ["agents", "connect", CLAUDE, "--config-dir", str(old)])
+    assert result.exit_code == 0, result.output
+    binaries = {agent_core.hook_binary(c) for c in agent_core.hook_commands(CLAUDE, old)}
+    assert binaries and all(b is not None and agent_core.same_install(b) for b in binaries)
+
+
 def test_an_older_installs_partial_hooks_get_no_connect_either(
     live_claude: Path, default_home: Path, other_install: Path
 ) -> None:
