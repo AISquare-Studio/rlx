@@ -376,7 +376,8 @@ def test_a_torn_or_unreadable_stamp_is_no_line_said(
 def test_a_fifo_at_the_stamp_is_never_waited_on(
     mac: Callable[[int | None], list[int]], boards: dict[str, int]
 ) -> None:
-    if sys.platform == "win32":
+    # Asks os itself, not sys.platform: `mac` has just set that to "darwin" (#731's Windows CI).
+    if not hasattr(os, "mkfifo"):
         pytest.skip("a FIFO is POSIX's")
     path = file_events_service.stamp_path()
     path.parent.mkdir(parents=True, exist_ok=True)
