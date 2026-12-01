@@ -5934,10 +5934,17 @@ def complete_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus:
     """Wire the newly signed-in directory like any other: aisquare's hooks into its settings.
 
     ``agents connect <agent> --config-dir <slot>``'s own call, for the slot's agent, in
-    the config dir it reads there (``core.agent_config_dir``).
+    the config dir it reads there (``core.agent_config_dir``). Not where another rlx home's
+    hooks are (``agent_core.other_home``: a named home's plain account, ``~/.claude``, RB2):
+    the login is this one's, the hooks that home's, and they are left as they are.
     """
+    home = core.agent_config_dir(account)
+    other = agent_core.other_home(account.agent, home)
+    if other is not None:
+        said = agents_service.other_home_said(other)
+        return describe(account).model_copy(update={"detail": f"Signed in; {said}"})
     try:
-        agents_service.connect(account.agent, core.agent_config_dir(account))
+        agents_service.connect(account.agent, home)
     except (ValueError, OSError) as exc:
         # Login has already landed. Keep the account and report the partial
         # success through both the terminal and the Accounts page.

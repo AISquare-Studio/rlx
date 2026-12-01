@@ -372,6 +372,8 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
         text.append(
             "Connect cannot change that. Remove it; this page notices within a few seconds."
         )
+    elif claude.other_home:
+        _other_home_text(text, claude)
     elif claude.refused is not None:
         text.append("\n✗ ", style="red")
         text.append(f"rlx's hooks cannot be written: {claude.refused} — ")
@@ -383,6 +385,16 @@ def _other_agent_text(text: Text, claude: ClaudeState) -> Text:
     if claude.problem:
         text.append(f"\n{claude.problem}", style="dim")
     return text
+
+
+def _other_home_text(text: Text, claude: ClaudeState) -> None:
+    """Step 2's line for a config dir another rlx home's hooks are in (RB2): whose, as the
+    doctor says it, and this home's own way to an account; no Connect is offered."""
+    text.append("\n✗ ", style="red")
+    text.append(f"{claude.refused}.")
+    said = "; or ".join(claude.refused_remedies)
+    if said:
+        text.append(f" {said[:1].upper()}{said[1:]}.")
 
 
 def choice_text(claude: ClaudeState | None) -> Text:
@@ -444,6 +456,8 @@ def claude_text(claude: ClaudeState | None, *, platform: str) -> Text:
         text.append(
             "Connect cannot change that. Remove it; this page notices within a few seconds."
         )
+    elif claude.other_home:
+        _other_home_text(text, claude)
     elif claude.refused is not None:
         text.append("\n✗ ", style="red")
         text.append(f"rlx's hooks cannot be written: {claude.refused} — ")

@@ -357,13 +357,17 @@ def _sandbox_hooks_check() -> DoctorCheck | None:
             continue
         if not commands or all(agent_core.hook_runs_isolated(c) for c in commands):
             continue
-        return _warn(
-            "sandbox-hooks",
+        detail = (
             f"{adapter.label}'s rlx hooks in {home} run the console script, which "
             "imports from PYTHONPATH outside the agent's sandbox, where its sandbox may write "
-            "a directory it names (direnv's $PWD/src)",
-            f"{prog.word()} agents connect {adapter.id}",
+            "a directory it names (direnv's $PWD/src)"
         )
+        # Another rlx home's hooks (RB2) are rewritten by that home's connect, never this one's.
+        other = agent_core.other_home(adapter.id, home)
+        if other is not None:
+            said = agents_service.other_home_said(other)
+            return _warn("sandbox-hooks", detail, f"{said}: connect it again from that home")
+        return _warn("sandbox-hooks", detail, f"{prog.word()} agents connect {adapter.id}")
     return None
 
 
@@ -1286,10 +1290,18 @@ def _check_claude_code(cwd: Path | None = None) -> DoctorCheck:
         # settings.json from 0.6.0, or one hand-edited). Its own sentence: the
         # hooks are not "missing", and saying so sent the operator to a command
         # that rewrites entries they chose.
+        # Another rlx home's directory (RB2) is that home's to grade and to connect: named as
+        # such, and its timeouts left to it, as Connect is.
+        others = {
+            site.config_dir: other
+            for site in sites
+            if (other := agent_core.other_home("claude-code", site.config_dir)) is not None
+        }
         short = {
             site.config_dir: shortfall
             for site in sites
-            if (shortfall := agent_core.hook_timeout_shortfall("claude-code", site.config_dir))
+            if site.config_dir not in others
+            and (shortfall := agent_core.hook_timeout_shortfall("claude-code", site.config_dir))
         }
         if short:
             return _short_timeouts(product, short, coders)
@@ -1298,13 +1310,18 @@ def _check_claude_code(cwd: Path | None = None) -> DoctorCheck:
         plugins = [(site.config_dir, site.plugin) for site in sites if site.plugin is not None]
         # A plugin user never runs `agents connect`, so "not connected in this
         # home" would be true of every plugin directory and mean nothing.
-        unrecorded = [str(site.config_dir) for site in hooked if not site.recorded]
+        unrecorded = [
+            str(site.config_dir)
+            for site in hooked
+            if not site.recorded and site.config_dir not in others
+        ]
         note = (
             f"; {', '.join(unrecorded)} found on disk, not connected in this home"
             if unrecorded
             else ""
         )
         routes = [f"all lifecycle hooks installed{note}"] if hooked else []
+        routes.extend(agents_service.other_home_said(other) for other in others.values())
         # A project- or local-scope plugin for this repository is not the directory's
         # (`hook_site_health`): beside its hooks the plugin's launcher stands down, so
         # they run once here, as in every other repository (review of #257).
@@ -1348,6 +1365,11 @@ def _check_claude_code(cwd: Path | None = None) -> DoctorCheck:
         problems.append(f"{clauses} — this install is {this}")
     stale = {site.config_dir for site in wrong_binary}
     for directory, refusal in refused.items():
+        if refusal.other_home is not None:
+            # Another rlx home's (RB2): said as such, with this home's own way, never Connect.
+            problems.append(refusal.why)
+            fixes.append(_refused_fix(directory, refusal))
+            continue
         problems.append(f"hooks cannot be written in {directory}: {refusal.why}")
         # Read-only by design (home-manager), the remedy is in what generates it.
         also = "point its hooks at this install" if directory in stale else None
@@ -1394,7 +1416,26 @@ def _check_claude_code(cwd: Path | None = None) -> DoctorCheck:
     if coders is not None:
         problems.append(coders[0])
         fixes.extend(coders[1])
-    return _warn("claude-code", f"{product} {'; '.join(problems)}", "; ".join(filter(None, fixes)))
+    return _warn(
+        "claude-code",
+        f"{product} {'; '.join(problems)}",
+        "; ".join(filter(None, fixes)),
+        ui_fix=_other_homes_way(refused, connects=bool(broken) or unmade is not None),
+    )
+
+
+def _other_homes_way(
+    refused: Mapping[Path, agents_service.Refusal], *, connects: bool
+) -> str | None:
+    """What asq's Doctor says under a Claude Code row with a config dir another rlx home's
+    hooks are in (RB2): this home's own way to an account, in rlx's words (R13), and that
+    the row's Connect fixes the rest where it has one. ``None`` without such a directory:
+    the page reads the row's fix as it always has."""
+    if not any(refusal.other_home is not None for refusal in refused.values()):
+        return None
+    way = agents_service.add_own_account(claude_accounts_core.AGENT, app=True)
+    rest = "; Connect below fixes the rest" if connects else ""
+    return _capitalized(way) + rest
 
 
 def _coders_missed(
@@ -4899,6 +4940,34 @@ def _plugin_route_checks(
     return [_ok(adapter.id, f"{adapter.label}: connected through {where}, which runs {runs}")]
 
 
+def _other_home_check(
+    adapter: AgentAdapter,
+    directory: Path,
+    state: str,
+    site: agent_core.HookSiteHealth | None,
+    other: agent_core.OtherHome,
+) -> DoctorCheck:
+    """An agent's row for a config dir another rlx home's hooks are in (RB2): ok where they
+    run as that home's (its timeouts are that home's too), else a warning whose fix is this
+    home's own way to an account, never a Connect (``services.agents.other_home_said``)."""
+    said = agents_service.other_home_said(other)
+    if state in {"configured", "observed", "trusted"} and (
+        site is None or site.binary_state in (None, agent_core.HOOK_BINARY_CURRENT)
+    ):
+        return _ok(adapter.id, f"{adapter.label}: {state} in {directory}; {said}")
+    return _warn(
+        adapter.id,
+        f"{adapter.label}: {said}",
+        _capitalized(agents_service.add_own_account(adapter.id)),
+        ui_fix=_capitalized(agents_service.add_own_account(adapter.id, app=True)),
+    )
+
+
+def _capitalized(clause: str) -> str:
+    """``clause`` as a fix's sentence starts: its first letter a capital."""
+    return f"{clause[:1].upper()}{clause[1:]}"
+
+
 def _found_here(adapter: AgentAdapter, detected: bool) -> bool:
     """Whether ``adapter``'s agent is on this machine, as its doctor row says: ``agents.detect``'s
     answer, except for a home the shell names (its ``home_env`` exported) that is an empty
@@ -5020,6 +5089,12 @@ def _check_other_agents(cwd: Path | None = None) -> list[DoctorCheck]:
                     # that cannot start: its row is the directory's. Beside working
                     # hooks, which it leaves every event to, those are graded too.
                     continue
+            other = agent_core.other_home(adapter.id, directory)
+            if other is not None:
+                # Another rlx home's (RB2): that home's to grade and to connect, never a Connect
+                # here; this home's own way to an account instead.
+                checks.append(_other_home_check(adapter, directory, state, site, other))
+                continue
             if site and site.binary_state not in (None, agent_core.HOOK_BINARY_CURRENT):
                 checks.append(_warn(adapter.id, "; ".join(_hook_binary_problems([site])), fix))
                 continue

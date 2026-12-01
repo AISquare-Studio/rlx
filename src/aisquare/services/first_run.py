@@ -158,6 +158,10 @@ class ClaudeState:
     refused_remedies: tuple[str, ...] = ()
     """What changes the refusal, as the doctor gives it (``agents.remedies``): step 2 built
     its own, and offered a remedy the doctor withholds (review of #257)."""
+    other_home: bool = False
+    """The refusal is that the config dir is another rlx home's (``agents.other_home``,
+    RB2): :attr:`refused` says whose, and :attr:`refused_remedies` this home's own way to an
+    account. No Connect, as the doctor offers none."""
     signed_in: bool | None = None
     """``None`` when this probe did not look (the periodic one skips it)."""
     problem: str | None = None
@@ -374,6 +378,7 @@ def _probe_claude(
             problems.append(f"could not read the hook settings: {_why(exc)}")
     refused: str | None = None
     remedies: tuple[str, ...] = ()
+    other_home = False
     if not is_connected and switched_off is None:
         try:
             if refusal is not None:
@@ -381,6 +386,7 @@ def _probe_claude(
             elif (found := agents_service.access("claude-code").connect) is not None:
                 ambient = agent_core.ambient_hook_dir("claude-code")
                 refused = found.why
+                other_home = found.other_home is not None
                 if ambient is not None:
                     remedies = tuple(agents_service.remedies("claude-code", ambient, found))
         except Exception as exc:
@@ -401,6 +407,7 @@ def _probe_claude(
         hooks_off=switched_off,
         refused=refused,
         refused_remedies=remedies,
+        other_home=other_home,
         signed_in=signed,
         problem="; ".join(problems) or None,
     )
@@ -586,6 +593,18 @@ def _probe_agent(
         except Exception as exc:
             problems.append(f"could not read the hooks: {_why(exc)}")
             connected = trust = False
+    remedies: tuple[str, ...] = ()
+    other_home = False
+    if home is not None and not connected and switch is None and refused is None:
+        # Another rlx home's (RB2): said as the doctor says it, and no Connect.
+        try:
+            other = agent_core.other_home(adapter.id, home)
+        except Exception as exc:
+            problems.append(f"could not read the hooks: {_why(exc)}")
+            other = None
+        if other is not None:
+            refused, other_home = agents_service.other_home_said(other), True
+            remedies = (agents_service.add_own_account(adapter.id),)
     signed: bool | None = None
     account: str | None = None
     slot: int | None = None
@@ -603,6 +622,8 @@ def _probe_agent(
         version=version,
         connected=connected,
         refused=refused,
+        refused_remedies=remedies,
+        other_home=other_home,
         signed_in=signed,
         problem="; ".join(problems) or None,
         agent=adapter.id,
