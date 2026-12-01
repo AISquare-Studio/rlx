@@ -9,7 +9,17 @@ exits with ``EXIT_NO_HOST`` and the service starts it no more (``service_tray``)
 bus, so the suite drives it with jeepney's own messages (``tests/test_tray.py``). The host's
 activation (a click, or a double-click, as the desktop has it) opens rlx; the context menu is
 the dbusmenu, rebuilt from the service's status when the host says it is about to show it.
-``template`` is macOS's: here it is the backslash in rlx's blue, which a dark panel shows.
+
+The icon is square at every size a host may take (a tray's slots are), the whole mark
+letterboxed in it, never squashed (#93). ``[tray] colour``'s ``auto`` is macOS's template: a
+StatusNotifierItem has none, so here it is the default's blue, which a light or a dark panel
+shows. App settings' change to ``[tray]`` redraws it at once (#93): the bus loop waits on the
+kernel's watch on ``config.toml`` too (``services.tray_watch``), reads ``[tray]`` again
+(``Tray.follow_config``) and says ``NewIcon``, and the host fetches the new pixmaps.
+
+The loop is :meth:`LinuxTray.run`'s own, on its locals: the config-write and remote guards build
+their call graphs by bare name, and a ``send`` or a ``handle`` called on a parameter would join
+every function so named to every caller of a ``run``.
 
 Imported by ``services.tray.backend_for`` alone, in ``rlx service tray``.
 """
@@ -19,8 +29,9 @@ from __future__ import annotations
 import ctypes
 import logging
 import os
+import selectors
 import signal
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from jeepney import (
@@ -38,8 +49,9 @@ from jeepney.io.blocking import DBusConnection, open_dbus_connection
 
 from aisquare.core import glyph
 from aisquare.core.version import PRODUCT_NAME
+from aisquare.services import tray_watch
 from aisquare.services.service_tray import EXIT_NO_HOST
-from aisquare.services.tray import OPEN, MenuItem, Tray
+from aisquare.services.tray import OPEN, Look, MenuItem, Tray
 
 _log = logging.getLogger(__name__)
 
@@ -54,27 +66,30 @@ WATCHER = DBusAddress(
 )
 UNKNOWN_METHOD = "org.freedesktop.DBus.Error.UnknownMethod"
 ICON_SIZES = (16, 22, 24, 32, 48)
-"""The pixmaps the item offers: the host takes the one nearest its panel's size."""
+"""The pixmaps the item offers, each square: the host takes the one nearest its panel's size."""
 PR_SET_PDEATHSIG = 1
+WAIT_SECONDS = 60.0
+"""The bus loop's longest wait: it checks its parent, and reads ``[tray]`` again, this often."""
 
 Variant = tuple[str, Any]
 Layout = tuple[int, dict[str, Variant], list[Variant]]
 
 
-def pixmaps(icon: str) -> list[tuple[int, int, bytes]]:
-    """``IconPixmap``: the glyph at each of :data:`ICON_SIZES`, ARGB32."""
-    choice: glyph.Icon = "mark" if glyph.icon_named(icon) == "mark" else "backslash"
-    images = [glyph.icon(choice, size) for size in ICON_SIZES]
+def pixmaps(look: Look) -> list[tuple[int, int, bytes]]:
+    """``IconPixmap``: ``look`` square at each of :data:`ICON_SIZES`, ARGB32; ``auto`` (a
+    template, which no host here paints) in the default's blue."""
+    colour: glyph.Colour = "default" if look.colour == "auto" else look.colour
+    images = [glyph.icon(look.icon, size, colour, square=True) for size in ICON_SIZES]
     return [(image.width, image.height, image.argb()) for image in images]
 
 
 class Item:
     """The StatusNotifierItem at :data:`ITEM_PATH` and its menu at :data:`MENU_PATH`."""
 
-    def __init__(self, tray: Tray, *, icon: str = "backslash") -> None:
+    def __init__(self, tray: Tray) -> None:
         self.tray = tray
         self.revision = 1
-        self._icons = pixmaps(icon)
+        self._icons = pixmaps(tray.look)
         self._actions: dict[int, str] = {}
         self._layout: Layout = (0, {}, [])
         self._rows: list[MenuItem] = []
@@ -94,6 +109,14 @@ class Item:
         self._layout = (0, {"children-display": ("s", "submenu")}, children)
         self.revision += 1
         return True
+
+    def follow_config(self) -> list[Message]:
+        """``[tray]`` read again (``Tray.follow_config``): ``NewIcon`` when the look changed,
+        for the host to fetch the new ``IconPixmap``; nothing when it did not."""
+        if not self.tray.follow_config():
+            return []
+        self._icons = pixmaps(self.tray.look)
+        return [new_signal(DBusAddress(ITEM_PATH, interface=ITEM_INTERFACE), "NewIcon")]
 
     def _entry(self, row: MenuItem, counter: Any) -> Variant:
         number = next(counter)
@@ -219,12 +242,12 @@ class Item:
         if member == "AboutToShow":
             changed = self.rebuild()
             out = [new_method_return(msg, "b", (changed,))]
-            return out + ([self.layout_updated()] if changed else [])
+            return out + ([self.layout_updated()] if changed else []) + self.follow_config()
         if member == "AboutToShowGroup":
             changed = self.rebuild()
             updates = [0] if changed else []
             out = [new_method_return(msg, "(aiai)", ((updates, []),))]
-            return out + ([self.layout_updated()] if changed else [])
+            return out + ([self.layout_updated()] if changed else []) + self.follow_config()
         return [new_error(msg, UNKNOWN_METHOD, "s", (f"{MENU_INTERFACE}.{member}",))]
 
     def _clicked(self, number: int, event: str) -> None:
@@ -276,9 +299,17 @@ def _register(conn: DBusConnection, name: str) -> None:
 
 
 class LinuxTray:
-    """The item on the session bus until the service ends this process."""
+    """The item on the session bus until the service ends this process. ``alive`` and ``wait``
+    are the suite's, to end the loop and shorten its waits; the service's tray lives while the
+    service does, and waits :data:`WAIT_SECONDS` at most."""
 
-    def run(self, tray: Tray, *, icon: str) -> int:
+    def __init__(
+        self, *, alive: Callable[[], bool] | None = None, wait: float = WAIT_SECONDS
+    ) -> None:
+        self.alive = alive
+        self.wait = wait
+
+    def run(self, tray: Tray) -> int:
         parent = _die_with_the_service(tray)
         if os.getppid() != parent:  # it died before the kernel was told: nothing to show
             return 0
@@ -303,17 +334,43 @@ class LinuxTray:
             rule.add_arg_condition(0, WATCHER.bus_name)
             conn.send_and_get_reply(message_bus.AddMatch(rule), timeout=5)
             _register(conn, name)
-            item = Item(tray, icon=icon)
-            while os.getppid() == parent:
-                try:
-                    msg = conn.receive(timeout=60)
-                except TimeoutError:
-                    continue
-                if _watcher_came_back(msg):
-                    _register(conn, name)  # the panel restarted: show the item again
-                    continue
-                for out in item.handle(msg):
-                    conn.send(out)
+            watch = tray_watch.config_watch(tray.config) if tray.config is not None else None
+            item = Item(tray)
+            selector = selectors.DefaultSelector()
+            selector.register(conn.sock, selectors.EVENT_READ)
+            if watch is not None:
+                selector.register(watch, selectors.EVENT_READ)
+            alive = self.alive or (lambda: os.getppid() == parent)
+            # After the watch is set: a change since the service read the file is drawn.
+            news = True
+            try:
+                while alive():
+                    out: list[Message] = item.follow_config() if news else []
+                    while True:  # every message the connection holds, read or buffered
+                        try:
+                            msg = conn.receive(timeout=0)
+                        except TimeoutError:
+                            break
+                        if _watcher_came_back(msg):
+                            _register(conn, name)  # the panel restarted: show the item again
+                            continue
+                        out += item.handle(msg)
+                    for message in out:
+                        conn.send(message)
+                    ready = selector.select(timeout=self.wait)
+                    news = not ready  # the wait's end: read it again, should a watch be missing
+                    if watch is not None and any(key.fileobj is watch for key, _ in ready):
+                        try:
+                            news = watch.saw_a_change()
+                        except OSError:  # its folder gone: the wait's end reads it from now on
+                            _log.info("the tray stopped watching the config", exc_info=True)
+                            selector.unregister(watch)
+                            watch.close()
+                            watch, news = None, True
+            finally:
+                selector.close()
+                if watch is not None:
+                    watch.close()
         return 0
 
 

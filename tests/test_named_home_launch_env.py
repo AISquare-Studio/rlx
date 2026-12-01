@@ -188,7 +188,7 @@ class Backend:
     def __init__(self) -> None:
         self.shown: list[tray.Tray] = []
 
-    def run(self, shown: tray.Tray, *, icon: str) -> int:
+    def run(self, shown: tray.Tray) -> int:
         self.shown.append(shown)
         return 0
 
@@ -215,7 +215,7 @@ def _open_from_the_service(
         why_not=lambda: None,
         spawn=spawner,
         agents=list,
-        settings=lambda: (True, "backslash", ""),
+        settings=lambda: (True, "backslash", "default", ""),
     )
     part.tick_part()
     (argv,) = started

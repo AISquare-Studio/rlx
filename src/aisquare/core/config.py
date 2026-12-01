@@ -1162,8 +1162,10 @@ class UpdatesSettings(BaseModel):
     check: bool = True
 
 
-TrayIcon = Literal["backslash", "mark", "template"]
+TrayIcon = Literal["backslash", "mark"]
 """What the tray shows (``core.glyph.ICONS``)."""
+TrayColour = Literal["default", "white", "black", "auto"]
+"""What it is drawn in (``core.glyph.COLOURS``)."""
 
 
 class TraySettings(BaseModel):
@@ -1175,8 +1177,11 @@ class TraySettings(BaseModel):
     ``tray`` extra is installed. Off, the running service takes it down within half a minute
     (``service_tray.TrayPart`` follows the file).
 
-    ``icon``: ``backslash`` (rlx's ``\\`` in its blue, the default), ``mark`` (the whole
-    ``r\\x``) or ``template`` (the backslash painted by macOS as its other menu bar icons).
+    ``icon``: ``backslash`` (rlx's ``\\``, the default) or ``mark`` (the whole ``r\\x``).
+    ``colour``: ``default`` (rlx's blue), ``white``, ``black``, or ``auto``, a template macOS
+    paints to match the menu bar (macOS only: a Linux tray draws it in the default's blue).
+    The tray redraws as either changes, with no restart (#93): its process follows the file
+    (``services.tray``).
 
     ``terminal``: the terminal app *Open rlx* starts it in; ``""``, the default, the
     person's own, found on each OS as the item is clicked (``core.terminal_app``, #94; macOS:
@@ -1187,7 +1192,18 @@ class TraySettings(BaseModel):
 
     enabled: bool = True
     icon: TrayIcon = "backslash"
+    colour: TrayColour = "default"
     terminal: str = ""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _template_is_a_colour(cls, data: Any) -> Any:
+        """``icon = "template"``, which a release candidate of 0.10.2 offered before there was
+        a colour, is the backslash in ``auto`` (#93): read so, it loads, and the next save
+        writes it so. ``services.tray.look_of`` reads it the same way."""
+        if isinstance(data, dict) and data.get("icon") == "template":
+            return {**data, "icon": "backslash", "colour": "auto"}
+        return data
 
 
 class UiSettings(BaseModel):

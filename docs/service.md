@@ -242,13 +242,20 @@ menu's first item.
 **Settings:** App settings ▸ User preferences ▸ Tray.
 
 - Show the icon or not.
-- The icon: the backslash, the whole `r\x` mark, or the backslash as a template, which macOS
-  paints like its other menu bar icons. On Linux the template shows the blue backslash.
+- The icon: the backslash, or the whole `r\x` mark. The mark is drawn smaller than the
+  backslash, its proportions exact, to sit like other menu bar icons. A Linux tray's slots are
+  square, so there it is letterboxed in a square icon.
+- Its colour: rlx's blue (the default), white or black. On macOS, also **Match the menu bar**:
+  macOS paints it dark on a light menu bar and light on a dark one, as it does its own icons.
+  Linux has no such icon, so it isn't offered there, and a setting made on a Mac shows the blue.
 - The terminal **Open rlx** uses. Its first choice, "Your default terminal", is the one rlx
   found, which the line under it names ("Detected: iTerm2", for example). Pick another to use
   that one instead.
 
-A running service follows a change within half a minute.
+A new icon or colour shows at once, redrawn in place, with no restart. The tray's process
+watches the config file (kqueue on macOS, inotify on Linux) and reads its `[tray]` table again
+when it changes; it polls nothing. A new terminal is used at the next **Open rlx**. Switching
+the icon off or on takes the running service up to half a minute.
 
 **Where it shows:**
 
@@ -315,8 +322,9 @@ whose fleet is live.
 4. **Quit rlx…**: the question names the running agents. Cancel keeps the service; Quit stops
    it. The icon goes, `rlx service status` says it isn't running, and the agents' tmux panes are
    still there.
-5. In App settings ▸ User preferences ▸ Tray, pick the template icon: it redraws within half a
-   minute. Switch it off: it goes.
+5. In App settings ▸ User preferences ▸ Tray, pick the `r\x` mark, then each colour: the icon
+   redraws at once, where it was. On macOS, with **Match the menu bar**, switch macOS between
+   light and dark: the icon follows. Switch it off: it goes.
 6. GNOME without the AppIndicator extension: no icon, and `rlx service status` says the session
    has no place for a tray icon.
 7. Note the tray process's memory and CPU, and its idle wakeups, over ten minutes (`ps` and

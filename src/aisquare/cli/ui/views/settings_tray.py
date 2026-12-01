@@ -1,17 +1,20 @@
 """Settings' *Tray* (#34): the rlx service's menu bar / tray icon, on App settings ▸ User
 preferences.
 
-Three rows, each saved at once through ``core.config.save_config`` (the one writer) and taken
+Four rows, each saved at once through ``core.config.save_config`` (the one writer) and taken
 back by its page's ctrl+z (M5, ``cli.ui.save_model``):
 
 - *Show rlx's icon in the menu bar* (the tray, on Linux) (``[tray] enabled``);
-- *Icon*: rlx's backslash, the whole r\\x mark, or the backslash as a template (macOS paints
-  it as its other menu bar icons);
+- *Icon*: rlx's backslash, or the whole r\\x mark;
+- *Colour*: rlx's blue (the default), white, black, or, on macOS, *Match the menu bar* (a
+  template, which macOS paints as its other menu bar icons);
 - *Open rlx in*: the person's own terminal app, found on this machine and shown as ``Detected:
   <app>`` (``core.terminal_app``, #94, read in a thread as the page shows), or one named.
 
-The running service follows within half a minute (``service_tray.TrayPart``): it starts,
-stops or redraws its tray. App settings' Reset all re-reads the file under them
+The running tray redraws at once as the icon or its colour changes, and *Open rlx* uses the
+new terminal at its next click: the tray's process follows the file itself (``services.tray``,
+#93). The switch the service follows within half a minute (``service_tray.TrayPart``): it starts
+or stops the tray. App settings' Reset all re-reads the file under them
 (:meth:`TrayToggle.reread`).
 """
 
@@ -36,16 +39,23 @@ _log = logging.getLogger(__name__)
 
 TITLE = ("Tray", f"the {PRODUCT_NAME} service's icon")
 ABOUT = (
-    f"The {PRODUCT_NAME} service shows it while it runs, within half a minute of a change: "
-    f"its menu opens {PRODUCT_NAME}, restarts it or quits it. macOS: the menu bar; Linux: the "
-    "tray, where the desktop has one. Template: the backslash painted as macOS's other icons."
+    f"The {PRODUCT_NAME} service shows it while it runs, within half a minute of switching it "
+    f"on: its menu opens {PRODUCT_NAME}, restarts it or quits it. macOS: the menu bar; Linux: "
+    "the tray, where the desktop has one. A new icon or colour shows at once."
 )
 ICON_OPTIONS = (
     ("Backslash", "backslash"),
     ("r\\x mark", "mark"),
-    ("Template", "template"),
 )
-"""Short, so the select fits the tab at 80x24: the about line says what a template is."""
+"""Short, so the select fits the tab at 80x24."""
+MATCH_MENU_BAR = "Match the menu bar"
+"""``auto``: a template, which macOS paints dark on a light menu bar and light on a dark one."""
+COLOUR_OPTIONS = (
+    (f"Default ({PRODUCT_NAME} blue)", "default"),
+    ("White", "white"),
+    ("Black", "black"),
+)
+"""The colours every OS draws; macOS adds :data:`MATCH_MENU_BAR` (:func:`colour_options`)."""
 SHOW_LABEL = (
     f"Show {PRODUCT_NAME}'s icon in the {'menu bar' if sys.platform == 'darwin' else 'tray'}"
 )
@@ -72,6 +82,19 @@ LINUX_TERMINALS = (
 )
 
 
+def colour_options(current: str, platform: str = sys.platform) -> list[tuple[str, str]]:
+    """The *Colour* choices: :data:`COLOUR_OPTIONS`, and on macOS *Match the menu bar*. A
+    Linux tray has no template, so it is not offered there; a file that names it anyway
+    (written on a Mac) keeps it, said as macOS's, drawn in the default's blue
+    (``services.tray_linux``)."""
+    options = list(COLOUR_OPTIONS)
+    if platform == "darwin":
+        options.append((MATCH_MENU_BAR, "auto"))
+    elif current == "auto":
+        options.append((f"{MATCH_MENU_BAR} (Mac)", "auto"))
+    return options
+
+
 def terminal_options(current: str, platform: str = sys.platform) -> list[tuple[str, str]]:
     """The *Open rlx in* choices: the person's own first (the line under it says which app that
     is), then the common ones, and the one the file names when it is none of those (kept, not
@@ -93,8 +116,12 @@ def _label(name: str, platform: str) -> str:
     return app.name if app is not None else name
 
 
+SELECTS = {"tray-icon": "icon", "tray-colour": "colour", "tray-terminal": "terminal"}
+"""Each select's ``[tray]`` key: its toast and ctrl+z say ``the tray's <key>``."""
+
+
 class TrayToggle(Vertical):
-    """The *Tray* section: a switch and two selects, each kept as it changes."""
+    """The *Tray* section: a switch and three selects, each kept as it changes."""
 
     DEFAULT_CSS = """
     TrayToggle { height: auto; }
@@ -125,6 +152,15 @@ class TrayToggle(Vertical):
                 value=settings.icon,
                 allow_blank=False,
                 id="tray-icon",
+                compact=True,
+            )
+        with Horizontal(classes="row preference"):
+            yield Label("Colour", id="tray-colour-label")
+            yield Select(
+                colour_options(settings.colour),
+                value=settings.colour,
+                allow_blank=False,
+                id="tray-colour",
                 compact=True,
             )
         with Horizontal(classes="row preference"):
@@ -168,6 +204,9 @@ class TrayToggle(Vertical):
         with self.prevent(Switch.Changed, Select.Changed):
             self.query_one("#tray-enabled", Switch).value = settings.enabled
             self.query_one("#tray-icon", Select).value = settings.icon
+            colour = self.query_one("#tray-colour", Select)
+            colour.set_options(colour_options(settings.colour))
+            colour.value = settings.colour
             terminal = self.query_one("#tray-terminal", Select)
             terminal.set_options(terminal_options(settings.terminal))
             terminal.value = settings.terminal
@@ -183,14 +222,15 @@ class TrayToggle(Vertical):
         )
 
     def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id not in ("tray-icon", "tray-terminal"):
+        select_id = event.select.id or ""
+        if select_id not in SELECTS:
             return
         event.stop()
+        key = SELECTS[select_id]
         value = event.value if isinstance(event.value, str) else ""
-        key = "icon" if event.select.id == "tray-icon" else "terminal"
         if getattr(self._shown, key) == value:
             return  # what the file holds already: the select's first Changed
-        what = "the tray's icon" if key == "icon" else "the tray's terminal"
+        what = f"the tray's {key}"
         self._keep_tray(what, lambda settings: settings.model_copy(update={key: value}))
 
     def _keep_tray(self, what: str, change: Callable[[TraySettings], TraySettings]) -> None:
@@ -217,6 +257,7 @@ class TrayToggle(Vertical):
         with self.prevent(Switch.Changed, Select.Changed):
             self.query_one("#tray-enabled", Switch).value = settings.enabled
             self.query_one("#tray-icon", Select).value = settings.icon
+            self.query_one("#tray-colour", Select).value = settings.colour
             self.query_one("#tray-terminal", Select).value = settings.terminal
 
     def _save_tray(self, settings: TraySettings) -> str | None:
