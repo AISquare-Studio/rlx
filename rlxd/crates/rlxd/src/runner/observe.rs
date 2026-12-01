@@ -178,14 +178,33 @@ pub fn other_session(
     if let Some(why) = before.why.as_ref().or(after.why.as_ref()) {
         return Some(why.clone());
     }
+    // What came, went or changed, the deepest named: a folder's own time may change with
+    // what is written in it (NTFS does), and the entry written is the one to name, on every
+    // OS alike.
+    let mut deepest: Option<(usize, String)> = None;
+    let mut note = |name: &Path, what: &str| {
+        let depth = name.components().count();
+        if deepest.as_ref().is_none_or(|(was, _)| depth > *was) {
+            deepest = Some((
+                depth,
+                format!("{} {what} while the run ran", name.display()),
+            ));
+        }
+    };
     for (name, seen) in &before.entries {
         match after.entries.get(name) {
-            None => return Some(format!("{} went while the run ran", name.display())),
-            Some(now) if now != seen => {
-                return Some(format!("{} changed while the run ran", name.display()));
-            }
+            None => note(name, "went"),
+            Some(now) if now != seen => note(name, "changed"),
             Some(_) => {}
         }
+    }
+    for name in after.entries.keys() {
+        if !before.entries.contains_key(name) {
+            note(name, "came");
+        }
+    }
+    if let Some((_, why)) = deepest {
+        return Some(why);
     }
     // A quiet session's transcript, or anything in its folder: by the entry's name just
     // below the project folder.
@@ -198,9 +217,6 @@ pub fn other_session(
         })
     };
     for (name, (_, modified)) in &after.entries {
-        if !before.entries.contains_key(name) {
-            return Some(format!("{} came while the run ran", name.display()));
-        }
         if *modified >= since && !ended(name) {
             return Some(format!(
                 "{} was written as the run started, or since",
@@ -713,6 +729,35 @@ mod tests {
     }
 
     #[test]
+    fn of_a_folder_and_a_file_in_it_both_changed_the_file_is_named() {
+        // NTFS moves a folder's time when a file in it is rewritten; other systems don't.
+        // Either way the file is the one named, whatever the order of the listing.
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let t1 = t0 + Duration::from_secs(1);
+        let folder = Path::new("-space").join("other").join("subagents");
+        let file = folder.join("agent-1.jsonl");
+        let listing = |entries: &[(&PathBuf, (u64, SystemTime))]| Listing {
+            entries: entries
+                .iter()
+                .map(|(p, seen)| ((*p).clone(), *seen))
+                .collect(),
+            why: None,
+        };
+        let before = listing(&[(&folder, (0, t0)), (&file, (3, t0))]);
+        let after = listing(&[(&folder, (0, t1)), (&file, (8, t1))]);
+        let long_ago = t1 + Duration::from_secs(3600);
+        let why = other_session(&before, &after, long_ago, &[]).unwrap();
+        assert!(why.starts_with(&file.display().to_string()), "{why}");
+        assert!(why.ends_with("changed while the run ran"), "{why}");
+        // A new file in a folder that changed with it: the file came.
+        let new = folder.join("agent-2.jsonl");
+        let after = listing(&[(&folder, (0, t1)), (&file, (3, t0)), (&new, (1, t1))]);
+        let why = other_session(&before, &after, long_ago, &[]).unwrap();
+        assert!(why.starts_with(&new.display().to_string()), "{why}");
+        assert!(why.ends_with("came while the run ran"), "{why}");
+    }
+
+    #[test]
     fn a_subagent_transcript_below_the_project_folder_is_listed_too() {
         // The tester's m1 on #718: another session's subagents write in its own folder.
         let dir = Dir::new();
@@ -723,12 +768,11 @@ mod tests {
         std::fs::write(subagents.join("agent-1.jsonl"), "one").unwrap();
         let long_ago = SystemTime::now() + Duration::from_secs(3600);
         let before = list(&place, "run-1");
-        assert!(
-            before
-                .entries
-                .contains_key(Path::new("-space/other/subagents/agent-1.jsonl")),
-            "{before:?}"
-        );
+        let file = Path::new("-space")
+            .join("other")
+            .join("subagents")
+            .join("agent-1.jsonl");
+        assert!(before.entries.contains_key(&file), "{before:?}");
         std::fs::write(subagents.join("agent-1.jsonl"), "one more").unwrap();
         let after = list(&place, "run-1");
         let why = other_session(&before, &after, long_ago, &[]).unwrap();
