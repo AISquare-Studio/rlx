@@ -447,7 +447,8 @@ def test_at_a_terminal_it_asks_and_no_means_nothing_is_removed(
     declined = runner.invoke(app, ["uninstall"])
 
     assert declined.exit_code == 0, declined.output
-    assert asked == [("Remove rlx's hooks from 1 directory and remove the package?", False)]
+    hooked = isolated_agent_home / ".claude"
+    assert asked == [(f"Remove rlx's hooks from {hooked}; then remove the package?", False)]
     assert "nothing removed" in declined.stdout
     assert _snapshot(tmp_path) == before and world.events == []
 
@@ -2578,7 +2579,7 @@ def test_the_question_never_offers_what_an_unreadable_site_rules_out(
     assert "nothing for rlx to remove here" not in only_unreadable.stdout
     assert with_a_readable_site.exit_code == 0, with_a_readable_site.output
     assert asked == [
-        "Remove rlx's hooks from 1 directory "
+        f"Remove rlx's hooks from {isolated_agent_home / '.claude-c2'} "
         "(the package stays: the hooks in 1 other directory cannot be taken out)?"
     ]
 
@@ -2803,7 +2804,7 @@ def test_a_blocker_outside_the_home_keeps_the_slots_hooks_with_the_home(
     assert "they are deleted with" not in human, human
     assert f"then stop: the package and {home} stay, as {two}" in human, human
     assert asked == [
-        f"Remove rlx's hooks from 1 directory (the package and {home} stay: "
+        f"Remove rlx's hooks from {clean} (the package and {home} stay: "
         "the hooks in 2 other directories cannot be taken out)?"
     ]
     assert {(hook["config_dir"], hook["removed"]) for hook in ran["hooks"]} == {
@@ -3221,7 +3222,7 @@ def test_a_sibling_linked_where_this_user_cannot_enter_costs_no_other_sibling(
     assert (plan["home"]["action"], plan["package"]["runs"]) == ("keep", False), plan
     assert "DELETE" not in human and f"then stop: {stays}" in human, human
     assert asked == [
-        f"Remove rlx's hooks from 1 directory ({stays}: "
+        f"Remove rlx's hooks from {clean} ({stays}: "
         "the hooks in 1 other directory cannot be taken out)?"
     ]
     assert ran.exit_code == 1, ran.output

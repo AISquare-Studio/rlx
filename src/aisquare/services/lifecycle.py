@@ -18,7 +18,7 @@ import os
 import re
 import shutil
 import sqlite3
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -1949,6 +1949,39 @@ class UninstallPlan:
     """The config directories whose ``statusLine`` aisquare set (``accounts statusline``,
     #287): removed with the hooks, a wrapped one put back as the user had it, so no status
     line is left naming ``asq-statusline`` once the package is gone."""
+    only_home: Path | None = None
+    """The home this run keeps to: a home ``RLX_HOME`` or ``AISQUARE_HOME`` names, run without
+    ``--all`` (RB3 of 0.10.2, the owner's ruling). It takes away that home's own login item and
+    rlx's hooks in the config dirs that home holds (its account slots) or connected (its
+    ``agents.json``), and leaves every other home's, the program they all run and the plugin's
+    answers outside it. ``None``: the whole machine, as the default home's run and ``--all``
+    have it."""
+    login_items: tuple[Path, ...] = ()
+    """The login items this run takes away, each named in the plan and the question
+    (``service_login.items_in_place``)."""
+    login_items_kept: tuple[Path, ...] = ()
+    """Every other home's login item, which a run kept to :attr:`only_home` leaves."""
+    hooks_kept: tuple[HookSite, ...] = ()
+    """Directories with rlx's hooks (or a settings file that cannot be read, which may hold
+    some) that a run kept to :attr:`only_home` leaves: neither inside that home nor connected
+    by it, so another home's or the person's own; or connected by it AND by another home rlx
+    found (:func:`_other_homes`), whose hooks they are too, which :attr:`HookSite.reason`
+    names (the manager's refinement on RB3, #6110)."""
+    shared_unseen: tuple[Path, ...] = ()
+    """Directories outside :attr:`only_home` that a run kept to it takes rlx's hooks from: it
+    connected them, and no other home rlx can find did, but a home it cannot find (a named one
+    with no login item) may have, and would lose its hooks there. Warned of, by name."""
+
+    @property
+    def machine_wide(self) -> bool:
+        """Whether this run removes rlx from the whole machine (:attr:`only_home`)."""
+        return self.only_home is None
+
+    @property
+    def removes_package(self) -> bool:
+        """Whether this run removes the package itself: a machine-wide run, of an install rlx
+        removes (:attr:`package_reason`), with no site that keeps it (:attr:`blocked`)."""
+        return self.machine_wide and self.package_reason is None and not self.blocked
 
     @property
     def package_command(self) -> str:
@@ -1989,7 +2022,7 @@ class UninstallPlan:
         the package (:attr:`blocked`). Not tied to deleting the home: they are outside it, so
         a home already gone is no reason to keep them, and they hold uv's paths and the
         session's PATH (round 27 of #257)."""
-        return self.purge and self.purge_refusal is None and not self.blocked
+        return self.purge and self.purge_refusal is None and not self.blocked and self.machine_wide
 
     def in_home(self, path: Path) -> bool:
         """Whether ``path`` is inside the home, so a purge deletes it with everything in it."""
@@ -2101,7 +2134,10 @@ class UninstallPlan:
         refused_for_launchers = launchers_refusal("uninstall", self.launchers)
         if refused_for_launchers is not None:
             return UninstallRefused(refused_for_launchers, error="launcher_running")
-        refused_for_taken = taken_refusal("uninstall", self.commands_taken)
+        # Another program's rlx is at risk only from the package's removal: a run kept to one
+        # home leaves the package.
+        taken = self.commands_taken if self.machine_wide else ()
+        refused_for_taken = taken_refusal("uninstall", taken)
         if refused_for_taken is not None:
             return UninstallRefused(refused_for_taken, error="command_taken")
         if self.purge and self.purge_refusal is not None:
@@ -2182,7 +2218,7 @@ class UninstallReport:
 
     @property
     def package_runs(self) -> bool:
-        return not self.failed and self.plan.package_reason is None
+        return not self.failed and self.plan.package_reason is None and self.plan.machine_wide
 
 
 def _user_home() -> Path:
@@ -2806,13 +2842,78 @@ def _plugin_answers_there() -> tuple[Path, ...]:
     return tuple(found)
 
 
-def uninstall_plan(*, purge: bool = False) -> UninstallPlan:
+def uninstall_plan(*, purge: bool = False, every: bool = False) -> UninstallPlan:
     """Decide what ``aisquare uninstall`` would do. Reads only; never creates the home.
 
-    Every file is parsed once however many answers it gives (``agent_core.reads_once``).
+    ``every`` (``--all``): the whole machine even from a named home, which otherwise keeps to
+    its own items (:attr:`UninstallPlan.only_home`). Every file is parsed once however many
+    answers it gives (``agent_core.reads_once``).
     """
     with agent_core.reads_once():
-        return _uninstall_plan(purge)
+        return _uninstall_plan(purge, every=every)
+
+
+def _named_home_run() -> bool:
+    """Whether this run is for a home ``RLX_HOME`` or ``AISQUARE_HOME`` names, not the default
+    home's own path (``service_login.named_home``, the rule its login item's label follows):
+    without ``--all`` it keeps to that home (RB3 of 0.10.2). The suite runs every test in a
+    named home, so ``tests/conftest.py::machine_wide_uninstall`` answers ``False`` but where a
+    test asks for the named home's run."""
+    from aisquare.services import service_login
+
+    return service_login.named_home() is not None
+
+
+def _other_homes(home: Path) -> dict[Path, dict[str, Any]]:
+    """Every other home rlx can find from ``home``, with its ``agents.json``: the default home,
+    when it is there, and each home a login item names (``service_login.
+    homes_named_by_items``). A named home with no login item cannot be found: no list of homes
+    is kept anywhere, so the plan warns of what such a home may share
+    (:attr:`UninstallPlan.shared_unseen`)."""
+    from aisquare.services import service_login
+
+    unnamed = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR)
+    }
+    default, _layout = paths.home_of(unnamed)
+    mine = agent_core.dir_identity(home)
+    found: dict[Path, dict[str, Any]] = {}
+    seen = {mine}
+    for candidate in (default, *service_login.homes_named_by_items()):
+        key = agent_core.dir_identity(candidate)
+        if key in seen or not os.path.isdir(candidate):
+            continue
+        seen.add(key)
+        found[candidate] = agent_core.read_json(candidate / "agents.json")
+    return found
+
+
+def _also_connected_from(
+    directory: Path, agent: str, others: Mapping[Path, Mapping[str, Any]]
+) -> Path | None:
+    """The first of ``others`` (:func:`_other_homes`) that connected ``directory`` for
+    ``agent`` too, whose hooks they then are as much as this home's; ``None`` when none did."""
+    found = agent_core.dir_identity(directory)
+    for other, registry in others.items():
+        connected = agent_core.connected_dirs(agent, dict(registry))
+        if any(agent_core.dir_identity(one) == found for one in connected):
+            return other
+    return None
+
+
+def _homes_own(directory: Path, agent: str, home: Path, registry: Mapping[str, Any]) -> bool:
+    """Whether ``directory`` is ``home``'s own: inside it (an account slot, a retired one too)
+    or connected by it for ``agent`` (its ``agents.json``: ``agent_core.connected_dirs``). A
+    hook names a program, never a home, so the record is what says which home put it there."""
+    found = agent_core.dir_identity(directory)
+    if agent_core.dir_identity(home) in found.parents:
+        return True
+    return any(
+        agent_core.dir_identity(connected) == found
+        for connected in agent_core.connected_dirs(agent, dict(registry))
+    )
 
 
 def _hook_candidates(adapter: AgentAdapter) -> list[Path]:
@@ -2827,8 +2928,15 @@ def _hook_candidates(adapter: AgentAdapter) -> list[Path]:
     ]
 
 
-def _uninstall_plan(purge: bool) -> UninstallPlan:
+def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
+    from aisquare.services import service_login
+
     route = install_route.detect()
+    home = paths.aisquare_home()
+    only = None if every or not _named_home_run() else home
+    registry = agent_core.read_json(paths.agents_registry_path()) if only is not None else {}
+    others = _other_homes(home) if only is not None else {}
+    shared_unseen: list[Path] = []
     sites = [
         (agent, directory)
         for agent in hook_agents()
@@ -2836,6 +2944,7 @@ def _uninstall_plan(purge: bool) -> UninstallPlan:
     ]
     hooks: list[HookSite] = []
     unreadable: list[HookSite] = []
+    kept: list[HookSite] = []
     statuslines: list[Path] = []
     seen: set[tuple[str, Path]] = set()
     for agent, directory in sites:
@@ -2843,21 +2952,32 @@ def _uninstall_plan(purge: bool) -> UninstallPlan:
         if key in seen:
             continue
         seen.add(key)
+        # Another home's, or the person's own: a run kept to one home leaves it (RB3).
+        own = only is None or _homes_own(directory, agent, only, registry)
+        outside = only is not None and own and not _inside(directory, only)
+        # Connected from another home too: its hooks as much as this one's (#6110).
+        shared = _also_connected_from(directory, agent, others) if outside else None
+        own = own and shared is None
+        also = None if shared is None else f"also connected from {shared}"
         # Hooks of ours that cannot be taken out: the run would fail on the write, so the
         # plan says so first and keeps the package (review of #257). The rule
         # `agents disconnect` asks too.
         binaries, error = hooks_stuck(directory, agent)
         if error is not None:
-            unreadable.append(HookSite(directory, reason=error, agent=agent))
+            site = HookSite(directory, reason=also or error, agent=agent)
+            (unreadable if own else kept).append(site)
         elif binaries:
             programs = tuple(str(b.program) for b in binaries)
-            hooks.append(HookSite(directory, programs, agent=agent))
+            (hooks if own else kept).append(HookSite(directory, programs, also, agent=agent))
+        if outside and own and (error is not None or binaries):
+            shared_unseen.append(directory)
         if (
-            agent_core.statusline_entry(directory).kind in {"ours", "wrapped"}
+            own
+            and agent_core.statusline_entry(directory).kind in {"ours", "wrapped"}
             and directory not in statuslines
         ):
             statuslines.append(directory)
-    home = paths.aisquare_home()
+    login_items, login_items_kept = service_login.items_in_place(every=only is None)
     try:
         entries = tuple(sorted(c.name for c in home.iterdir())) if home.is_dir() else ()
     except OSError:
@@ -2906,12 +3026,18 @@ def _uninstall_plan(purge: bool) -> UninstallPlan:
         asqs=running_asqs(),
         launchers=running_launchers(),
         commands_taken=install_route.taken_commands(route),
+        only_home=only,
+        login_items=login_items,
+        login_items_kept=login_items_kept,
+        hooks_kept=tuple(kept),
+        shared_unseen=tuple(shared_unseen),
     )
 
 
-def _stop_the_service_for_good() -> None:
+def _stop_the_service_for_good(*, every: bool = True) -> None:
     """Stop the rlx service before the uninstall removes what it runs (#32), and take its
-    login item away (#33), or the OS would start a program that is gone at every login;
+    login item away (#33), or the OS would start a program that is gone at every login: with
+    ``every``, every home's, as the program they all run goes; else this home's alone (RB3).
     :class:`UninstallRefused` when either stays."""
     from aisquare.services import service_host, service_login
 
@@ -2920,7 +3046,7 @@ def _stop_the_service_for_good() -> None:
     except service_host.ServiceError as exc:
         raise UninstallRefused(f"{exc}: nothing was removed", "service_running") from exc
     try:
-        service_login.forget_at_login()
+        service_login.forget_at_login(every=every)
     except (service_login.LoginError, OSError) as exc:
         raise UninstallRefused(f"{exc}: nothing else was removed", "service_at_login") from exc
 
@@ -2937,7 +3063,7 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
     refusal = plan.refusal
     if refusal is not None:
         raise refusal
-    _stop_the_service_for_good()
+    _stop_the_service_for_good(every=plan.machine_wide)
     removals: list[HookRemoval] = []
     trust_notes: list[tuple[Path, str]] = []
     for site in plan.hooks:
@@ -3155,7 +3281,7 @@ def remove_package(plan: UninstallPlan, *, stdout_to_stderr: bool) -> None:
     one at the program while it disappears (and if any were left, uninstall
     stopped before this).
     """
-    if plan.package_reason is not None:
+    if plan.package_reason is not None or not plan.machine_wide:
         return
     install_route.exec_replace(
         plan.package_argv, env=plan.package_env, stdout_to_stderr=stdout_to_stderr
