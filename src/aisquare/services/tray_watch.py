@@ -130,6 +130,12 @@ if sys.platform == "darwin":
             kq = self._kq
             if not kq.control(None, 16, 0):
                 return False
+            if self.on_folder and not self.path.exists():
+                # A neighbour came or went (rlx.db's journal, as every hook writes): the file
+                # is still away, so nothing is read and no redraw is asked of the main thread.
+                # kqueue names no entry, so this wake itself stays until the file is back;
+                # rlx init writes it, as does App settings' first save.
+                return False
             self._set_watch()  # a file replaced whole is a new vnode: watch what the path names
             return True
 

@@ -150,20 +150,28 @@ def watched() -> Iterator[tray_watch.Watch]:
 def test_the_watch_says_each_save_and_nothing_else(watched: tray_watch.Watch) -> None:
     config = paths.config_path()
     assert not watched.saw_a_change(), "nothing yet"
-    steps: list[tuple[str, Callable[[], object]]] = [
-        ("App settings' save, which replaces the file", lambda: _save(icon="mark")),
-        ("a second replace: the new file is watched", lambda: _save(colour="white")),
-        ("a write in place", lambda: config.write_text("[tray]\n", encoding="utf-8")),
-        ("its removal", config.unlink),
-        ("its return", lambda: _save(colour="black")),
-        ("a save after its return", lambda: _save(colour="auto")),
+    neighbour = config.parent / "rlx.db-wal"
+    steps: list[tuple[str, Callable[[], object], bool]] = [
+        ("App settings' save, which replaces the file", lambda: _save(icon="mark"), True),
+        ("a second replace: the new file is watched", lambda: _save(colour="white"), True),
+        ("a write in place", lambda: config.write_text("[tray]\n", encoding="utf-8"), True),
+        ("its removal", config.unlink, True),
+        # Its folder is watched while it is away: a neighbour is not news (#93 round 2).
+        (
+            "a neighbour while it is away",
+            lambda: neighbour.write_text("x", encoding="utf-8"),
+            False,
+        ),
+        ("its return", lambda: _save(colour="black"), True),
+        ("a save after its return", lambda: _save(colour="auto"), True),
     ]
-    for said, step in steps:
+    for said, step, news in steps:
         step()
-        assert _ready(watched) and watched.saw_a_change(), said
+        if news:
+            assert _ready(watched) and watched.saw_a_change(), said
         assert not (_ready(watched, 0) and watched.saw_a_change()), f"{said}: said once"
-    (config.parent / "rlx.db-wal").write_text("a neighbour", encoding="utf-8")
-    assert not _ready(watched, 0), "another file in the folder wakes nothing"
+    neighbour.write_text("a neighbour", encoding="utf-8")
+    assert not _ready(watched, 0), "with the file there, another file in the folder wakes nothing"
 
 
 def test_no_watch_where_there_is_none(tmp_path: Path) -> None:
@@ -306,11 +314,12 @@ class Bus:
 
 
 class Poke:
-    """A stand-in watch: readable once poked."""
+    """A stand-in watch: readable once poked; how often the loop asked it for its news."""
 
     def __init__(self) -> None:
         self._read, self._write = os.pipe()
         self.closed = False
+        self.asked = 0
 
     def fileno(self) -> int:
         return self._read
@@ -319,6 +328,7 @@ class Poke:
         os.write(self._write, b"!")
 
     def saw_a_change(self) -> bool:
+        self.asked += 1
         os.read(self._read, 64)
         return True
 
@@ -375,6 +385,7 @@ def test_on_linux_the_bus_loop_redraws_as_the_watch_says_and_answers_the_host(
     bus = Bus(get_all, then=change)
     item = _run_linux(monkeypatch, bus, poke, turns=2)
     assert bus.replies() == 1, "the host's call answered"
+    assert poke.asked == 1, "the loop waited on the watch, and heard it"
     assert bus.new_icons() == 1
     assert _icon_pixmap(item) == tray_linux.pixmaps(Look("mark", "white"))
     assert poke.closed, "the watch is closed as the loop ends"
