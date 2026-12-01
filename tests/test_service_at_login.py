@@ -177,7 +177,9 @@ def test_the_unit_quotes_what_systemd_would_split_or_expand() -> None:
     assert "Environment=PATH=/home/u/100%%/bin:$HOME/bin\n" in text, text
 
 
-def test_the_item_carries_path_and_the_homes_variable_and_nothing_else() -> None:
+def test_the_item_carries_path_the_homes_variable_its_places_and_nothing_else() -> None:
+    """PATH, the home, and where it lands: its tmux server and its accounts (RB1 of 0.10.2,
+    ``tests/test_named_home_launch_env.py``). Nothing of an agent's or the person's."""
     env = service_login.service_env(
         {
             "PATH": "/opt/homebrew/bin:/usr/bin",
@@ -187,10 +189,16 @@ def test_the_item_carries_path_and_the_homes_variable_and_nothing_else() -> None
             "CLAUDE_CONFIG_DIR": "/Users/u/.claude-accounts/2",
             "HOME": "/Users/u",
             "AISQUARE_AGENT_NAME": "coder-1",
+            "ANTHROPIC_API_KEY": "kept-out",
         }
     )
 
-    assert env == {"PATH": "/opt/homebrew/bin:/usr/bin", "AISQUARE_HOME": "/Users/u/scratch-home"}
+    assert env == {
+        "PATH": "/opt/homebrew/bin:/usr/bin",
+        "AISQUARE_HOME": "/Users/u/scratch-home",
+        "TMUX_TMPDIR": "/tmp/fleet",
+        "CLAUDE_CONFIG_DIR": "/Users/u/.claude-accounts/2",
+    }
 
 
 def _route(kind: str, tmp_path: Path, *shims: Path) -> install_route.InstallRoute:

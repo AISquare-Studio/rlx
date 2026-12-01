@@ -113,8 +113,11 @@ Claude Code logins answers only inside your login session, and the usage reads n
 
 The login item runs this install's `rlx` (the one uv put in `~/.local/bin`) as
 `rlx service run --at-login`, with the PATH of the shell that installed it, and the variable that
-names the home when one does; nothing else. From a checkout or a development virtual
-environment, `rlx service install` refuses: a login item should not run that code.
+names the home when one does. A named home's item also keeps where that shell's rlx runs: its
+tmux server (`TMUX_TMPDIR`) and its accounts (`CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`,
+`CLAUDE_SECURESTORAGE_CONFIG_DIR`, `CODEX_HOME`), each only when set. Nothing else. From a
+checkout or a development virtual environment, `rlx service install` refuses: a login item
+should not run that code.
 
 `rlx service start`, and `rlx upgrade`'s restart, start the service through launchd or systemd
 when its login item is set up, so the service that runs is the one they keep alive (on macOS, a
@@ -197,8 +200,9 @@ throwaway macOS user and on a Linux VM, never on a machine you work on:
 While the service runs, rlx's backslash `\` sits in the macOS menu bar, or in the Linux tray,
 in rlx's blue. Its menu:
 
-- **Open rlx** opens rlx in your terminal app, or the one you pick in settings. Unless you pick
-  one, rlx finds yours as you click, with no network and no questions:
+- **Open rlx** opens rlx in your terminal app, or the one you pick in settings. It opens on the
+  service's own home, tmux server and accounts. Unless you pick one, rlx finds yours as you
+  click, with no network and no questions:
   - macOS: the terminal you last opened rlx in. Otherwise the first one installed of Ghostty,
     iTerm2, WezTerm, kitty, Alacritty and Warp, then Terminal.
   - Linux: `$TERMINAL`, then `xdg-terminal-exec`, then Debian's `x-terminal-emulator`, then

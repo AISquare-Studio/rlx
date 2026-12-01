@@ -260,6 +260,10 @@ TEAM_ENV_VARS = (
     TMP_KEY_ENV,
 )
 
+TMUX_DIR_ENV = "TMUX_TMPDIR"
+"""tmux's socket folder (``$TMUX_TMPDIR/tmux-<uid>/<socket>``, ``core.tmux``): with the home's
+``[fleet] tmux_socket``, it is which tmux server an rlx talks to."""
+
 TRACED = "traced"
 EXCLUDED = "excluded"
 
@@ -746,6 +750,32 @@ def agent_identity_env_vars() -> tuple[str, ...]:
         )
         if name
     )
+    return tuple(dict.fromkeys(named))
+
+
+def place_env_vars() -> tuple[str, ...]:
+    """Beside the home's own two (``RLX_HOME``, ``AISQUARE_HOME``), every variable that decides
+    where an rlx lands: which tmux server (:data:`TMUX_DIR_ENV`); which account each agent's
+    plain slot is (its accounts' ``home_env`` and ``extra_env``: Claude Code's config and scratch
+    folders, Codex's home), with the copies of them a launch onto a managed slot keeps
+    (``plain_vars``); and the folder Claude Code keys its Keychain item on
+    (``core.claude_accounts.SECURE_STORAGE_VAR``, which wins over the rest), with rlx's pin
+    beside it (``KEYCHAIN_PIN_VAR``).
+
+    An rlx the OS starts is handed none of them: the tray's *Open rlx* (a ``.command`` that
+    ``open`` hands the person's terminal app) and the login item (launchd's plist, systemd's
+    unit) carry the ones set. Without them a named home's TUI opened on the default home's tmux
+    server, and took ``~/.claude`` for its account (RB1 of 0.10.2). Read off the adapters, as
+    :func:`agent_identity_env_vars` is, so a new agent's are carried with no edit here."""
+    from aisquare.core.agent_adapters import adapters
+    from aisquare.core.claude_accounts import KEYCHAIN_PIN_VAR, SECURE_STORAGE_VAR
+
+    named = [TMUX_DIR_ENV]
+    for adapter in adapters():
+        accounts = adapter.accounts
+        if accounts is not None:
+            named += [accounts.home_env, *accounts.extra_env, *accounts.plain_vars.values()]
+    named += [SECURE_STORAGE_VAR, KEYCHAIN_PIN_VAR]
     return tuple(dict.fromkeys(named))
 
 

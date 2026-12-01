@@ -220,6 +220,7 @@ class TrayPart:
         )
 
     def _start(self) -> subprocess.Popen[bytes]:
+        from aisquare.core.spawn import place_env_vars
         from aisquare.services import service_host
 
         _enabled, icon, terminal = self._started_with or self._settings()
@@ -227,6 +228,9 @@ class TrayPart:
         args += ["--status", str(service_host.status_path())]
         args += ["--folder", str(service_host.service_dir())]
         args += ["--service-pid", str(os.getpid())]  # the parent it ends with, passed (m2)
+        # What Open rlx's .command carries of this service's environment: the tray loads no
+        # adapter to read their names off (RB1 of 0.10.2).
+        args += ["--carry", ",".join(place_env_vars())]
         spawn = self._spawn or _detached
         return spawn(selfcli.argv_for(args, module=TRAY_MODULE))
 
