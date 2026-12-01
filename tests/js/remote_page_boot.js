@@ -1439,14 +1439,18 @@ async function pausedRows() {
 /* The Board tab on a phone in UTC-7, from a machine in UTC+5:30 whose board's limited lines
  * say the reset by its own clock: coder-1 parked on a limit that lifts at 13:10 UTC (18:40
  * on the machine, 06:10 on the phone), an older limited line of coder-1's, one of coder-2's
- * (back at work), and a note that quotes such a line. Each line's text, newest first, as
- * GET api/board drew them, then as the board frame that follows does: a frame's sessions
- * are only their id, label and role (remote_server.remote_board_frame). */
+ * (back at work), and a note that quotes such a line. The limited lines are ASQ_BOARD_LIMITED,
+ * as the server sends them (tests/test_remote_page.py: team._limited_text's, in the phone's
+ * words, remote_server.remote_board_text). Each line's text, newest first, as GET api/board
+ * drew them, then as the board frame that follows does: a frame's sessions are only their id,
+ * label and role (remote_server.remote_board_frame). Null when no lines were sent. */
 async function boardLimitTimes() {
+  const sent = process.env.ASQ_BOARD_LIMITED;
+  if (!sent) return null;
+  const [olderLine, coder2Line, newestLine] = JSON.parse(sent);
   const zone = process.env.TZ;
   process.env.TZ = "America/Los_Angeles";
   try {
-    const switchIt = (label) => " — `aisquare fleet switch " + label + "` moves it to the account with the most headroom (or wait for the reset)";
     const limited = (seq, session, text) => ({ kind: "team.limited", ts: "2026-10-07T10:00:00+00:00", payload: { seq, text, session_id: session } });
     const board = {
       project: { id: PROJECT },
@@ -1455,9 +1459,9 @@ async function boardLimitTimes() {
         { id: "ses_2", label: "coder-2", role: "coder", state: "working", limit_resets_at: "2026-10-07T10:12:00+00:00" },
       ],
       events: [
-        limited(1, "ses_1", "coder-1 hit its session limit · resets in 2d 4h (Fri 02:00)" + switchIt("coder-1")),
-        limited(2, "ses_2", "coder-2 hit its session limit · resets in 12m" + switchIt("coder-2")),
-        limited(3, "ses_1", "coder-1 hit its session limit · resets in 3h 10m (18:40)" + switchIt("coder-1")),
+        limited(1, "ses_1", olderLine),
+        limited(2, "ses_2", coder2Line),
+        limited(3, "ses_1", newestLine),
         note(4, "coder-1 said: hit its session limit · resets in 3h 10m (18:40)"),
       ],
     };

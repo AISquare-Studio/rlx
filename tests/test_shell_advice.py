@@ -367,7 +367,10 @@ ALLOWED: dict[str, str] = {
     "services/store_broker.py::<module>": (
         "agent: what each command a sandboxed agent's broker runs does, as the agent is told"
     ),
-    "services/store_broker.py::_remedy": "agent: the broker's refusal, read by the sandboxed agent",
+    "services/store_broker.py::_remedy": (
+        "data: its install lines, which only each remedy's shell side names; the app's and the "
+        "phone's say rlx's installer (#86, round 3)"
+    ),
     "services/store_broker.py::ask": "agent: the broker's refusal, read by the sandboxed agent",
     "services/store_broker.py::sandbox_environment": (
         "agent: the broker's refusal, read by the sandboxed agent"
@@ -531,6 +534,34 @@ def test_shell_advice_is_the_shell_s_outside_asq_and_asq_s_inside() -> None:
     finally:
         program.leave_app()
     assert program.in_app() is False
+
+
+def test_shell_advice_s_phone_side_is_said_on_the_phone_alone() -> None:
+    """A control only one of them has (the phone's Restart has Fresh, asq's has none; reviewer
+    #5774 on #86): ``phone=`` is said on the phone page, in whichever process serves it, asq's
+    own Remote too; asq says ``app=``; a shell, and a thread building for one, the shell's. With
+    no ``phone=``, the phone is told asq's."""
+
+    def said() -> str:
+        return program.shell_advice(
+            "restart it with --fresh", app="stop it and spawn it again", phone="tick Fresh"
+        )
+
+    assert said() == "restart it with --fresh"
+    with program.for_the_phone():
+        assert said() == "tick Fresh"
+        assert program.shell_advice("run `rlx login`", app="sign in on Accounts") == (
+            "sign in on Accounts"
+        )
+        with program.at_a_shell():
+            assert said() == "restart it with --fresh"
+    program.enter_app()
+    try:
+        assert said() == "stop it and spawn it again"
+        with program.for_the_phone():
+            assert said() == "tick Fresh", "asq's own Remote answers a phone"
+    finally:
+        program.leave_app()
 
 
 def test_the_doctor_asq_runs_drops_its_details_commands_and_keeps_every_fix_whole(

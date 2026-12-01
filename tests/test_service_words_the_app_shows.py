@@ -132,7 +132,9 @@ MOST_NAMES = 3
 KNOWN_LIMITS = (
     "a sentence built in another module, or by a function another module calls or that is "
     "handed on by reference, reads as a placeholder there (its own sentences are swept where "
-    "they are written, when that is one of SWEPT)",
+    "they are written, when that is one of SWEPT; a Codex launch's refusal of its arguments, "
+    "codex.args_refusal, which fleet says after the setting, is not a limit: "
+    "tests/test_codex_flag_words.py sweeps every one, validator #5592 gap 3)",
     "a name set by unpacking, an attribute, a subscript or a loop reads as a placeholder",
     "a name is read back MOST_NAMES deep, no further",
     "the statements after `if in_app(): return …` read as the app's, not the shell's: a "

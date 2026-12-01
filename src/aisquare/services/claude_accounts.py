@@ -4744,7 +4744,11 @@ def headroom_decision(
         if soonest is not first_under[0]:
             notes.append(
                 f"headroom: {summary} — {core.label(soonest)}'s week resets first of those "
-                f"under the {switch_at}%-used line (prefer = reset-soonest)"
+                f"under the {switch_at}%-used line"
+                # A spawn's note the app toasts: the setting in its words (manager #5655).
+                + prog.shell_advice(
+                    " (prefer = reset-soonest)", app=" (prefer: the week that resets soonest)"
+                )
             )
             return HeadroomDecision(soonest, notes, readings=read)
     if first_under is not None:

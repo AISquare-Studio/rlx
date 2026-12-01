@@ -47,7 +47,7 @@ from aisquare.services import remote_push, remote_server
 from aisquare.services.remote_server import REMOTE_CONTROL, Runtime, build_app, live_writes
 from tests.remote_kit_helpers import PASSWORD, base, make_client, make_runtime, unlock
 from tests.test_asq_names_no_command import PHONE_GUARD
-from tests.test_shell_advice import _spells, _unread
+from tests.test_shell_advice import STORED, _spells, _unread
 
 SERVICES = Path(remote_server.__file__).parent
 REMOTE_MODULES = sorted(SERVICES.glob("remote_*.py"))
@@ -583,8 +583,24 @@ SAMPLES: dict[str, list[tuple[Any, ...]]] = {
         (remote_server.LaterRemoteState(),),
     ],
     "_remote_char_named": [("\x00",), ("‮",)],
+    "remote_board_text": [
+        *((kind, stored) for kind, (stored, _) in sorted(STORED.items())),
+        (
+            "limited_handing_over",
+            "coder-1 hit its 5h limit · resets 14:00 — moving it to another account "
+            'automatically (`on_limit = "switch"`)',
+        ),
+        (
+            "handover_failed",
+            "coder-1: not switched — hand-over worker failed (OSError: busy); "
+            "`rlx fleet switch --project api coder-1` moves it by hand",
+        ),
+        ("watch", "watch: 2 new (2 permission): aisquare watch show /home/watch/w.json"),
+        ("agent_exited", "coder-1 exited (0) — stopped by auto-stop (finished) (--force)"),
+    ],
 }
-"""Arguments to render the builders a phone's sentence is made with that take some."""
+"""Arguments to render the builders a phone's sentence is made with that take some: a stored
+board line of each kind that names a command, as the Board tab and a card are sent it."""
 
 
 def _callee(node: ast.Call) -> str | None:

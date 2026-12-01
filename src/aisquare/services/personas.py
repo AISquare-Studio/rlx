@@ -835,9 +835,16 @@ def resume_seam_note(agent: str, persona: str | None, began_as: str | None = Non
     if not persona:
         if not began_as:
             return None
+        # In the app and on the phone, each one's own way to a new conversation, never the
+        # flag (R13; reviewer #5774 on #86): asq's Restart has no fresh, the phone's has Fresh.
         return (
             f"no persona: {adapter.label} resumes the thread with the system prompt it began "
-            f"with, so its system seam keeps {began_as} — restart it with --fresh to drop it"
+            f"with, so its system seam keeps {began_as}"
+            + prog.shell_advice(
+                " — restart it with --fresh to drop it",
+                app=". To drop it, stop it and spawn it again (that starts a new conversation)",
+                phone=". To drop it, restart it with Fresh ticked (that starts a new conversation)",
+            )
         )
     return (
         f"persona {persona}: {adapter.label} resumes the thread with the system prompt it "

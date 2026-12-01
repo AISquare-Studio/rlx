@@ -1542,7 +1542,7 @@ def _needs_limited_item(
     """
     from aisquare.core import claude_accounts as claude_accounts_core
     from aisquare.services import claude_accounts as claude_accounts_service
-    from aisquare.services.remote_server import _iso_seconds
+    from aisquare.services.remote_server import _iso_seconds, remote_board_text
 
     agent, session = status.agent, status.session
     resets = session.limit_resets_at if session is not None else None
@@ -1552,7 +1552,10 @@ def _needs_limited_item(
         subject = f"{agent.id}:{resets.isoformat() if resets is not None else '-'}"
         since = session.last_seen_at if session is not None else now
     reason = f"{name} hit its usage limit"
-    detail: dict[str, Any] = {"text": "" if event is None else _needs_without_reset(event.text)}
+    # The line in the phone's words, as the Board tab shows it: the stored one names the
+    # `fleet switch` that moves it, for the agents (validator #5592, gap 1).
+    said = "" if event is None else remote_board_text(event.kind, event.text)
+    detail: dict[str, Any] = {"text": _needs_without_reset(said)}
     lifts = "usage limit"
     if resets is not None:
         lifts = f"limit resets {claude_accounts_core.format_reset(resets, now=now, clock=False)}"

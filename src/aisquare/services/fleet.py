@@ -83,6 +83,8 @@ from aisquare.core.agent_adapters import (
 )
 from aisquare.core.agent_adapters.native_models import configured as configured_models
 from aisquare.core.agent_adapters.types import (
+    PRESETS_IN_SETTINGS,
+    ROLES_IN_SETTINGS,
     AgentAdapter,
     AgentScreen,
     ForkArgs,
@@ -5897,9 +5899,14 @@ def spawn(
     chosen_persona = _chosen_persona(project, role, persona, role_config, notes)
     reads = _board_context(role, board_context, spec, role_config)
     if reads != role_config.board_context and role == MANAGER_LABEL and board_context is None:
+        # A note the app toasts: its setting's key at a shell only (manager #5655 on #86).
         notes.append(
-            f"fleet.roles.manager.board_context = {role_config.board_context!r} is ignored: "
-            "a manager reads the whole board"
+            prog.shell_advice(
+                f"fleet.roles.manager.board_context = {role_config.board_context!r} is ignored: "
+                "a manager reads the whole board",
+                app=f"the manager's board context ({role_config.board_context}) is ignored: a "
+                "manager reads the whole board",
+            )
         )
     # A server that exited at the socket path left its rows live, and the server this spawn
     # starts there would hold them for good: they read lost from now on, in every project,
@@ -6017,9 +6024,27 @@ def spawn(
             positional=selected.adapter.capabilities.positional_prompt, setting=config.first_prompt
         )
         prompt_in_argv = prompt_way == "argv" and bool(prompt or (task_id is not None and kickoff))
+        # Each named by its setting at a shell; in the app and on the phone, as the app names
+        # it, never a config path (R13; validator #5592, gap 3).
         launch_lists = (
-            (f"team.profiles.{role}.args", list(bound), False),
-            (f"fleet.roles.{role}.agent_args.{selected.adapter.id}", list(role_args), False),
+            (
+                prog.shell_advice(
+                    f"team.profiles.{role}.args",
+                    app=f"the {role} preset's args (in {PRESETS_IN_SETTINGS})",
+                ),
+                list(bound),
+                False,
+            ),
+            (
+                # No field in the app holds them (reviewer #5748, tester #5654): said plainly.
+                prog.shell_advice(
+                    f"fleet.roles.{role}.agent_args.{selected.adapter.id}",
+                    app=f"the {role} role's own {selected.adapter.label} args, which are set "
+                    "outside the app",
+                ),
+                list(role_args),
+                False,
+            ),
             ("the spawn's own arguments", list(extra), not prompt_in_argv),
         )
         _refuse_what_the_agent_would_not_start_on(selected.adapter, launch_lists)
@@ -6075,9 +6100,16 @@ def spawn(
         and role_config.extra_args != built_in_extra_args(role)
         and not selected.adapter.capabilities.legacy_fleet_args
     ):
+        # Toasted in the app at every spawn and restart (tester #5654 on #86): there, where in
+        # rlx to give the agent its own args, never the config path.
         notes.append(
-            f"Legacy fleet extra_args apply only to Claude Code; use "
-            f"fleet.roles.{role}.agent_args.{selected.adapter.id} for native arguments"
+            prog.shell_advice(
+                f"Legacy fleet extra_args apply only to Claude Code; use "
+                f"fleet.roles.{role}.agent_args.{selected.adapter.id} for native arguments",
+                app=f"the {role} role's legacy extra args apply only to Claude Code; give "
+                f"{selected.adapter.label} its own args in the {role} preset, in "
+                f"{PRESETS_IN_SETTINGS}",
+            )
         )
     # Nothing up to the codename below writes the project's registration: every
     # refusal that needs no window is given first (#139). A spawn refused for its
@@ -7102,11 +7134,16 @@ def permission_flags(
     # takes only an explicit one, in its own (a replay's "" is "none recorded": its default).
     native_mode = mode if adapter.capabilities.legacy_fleet_args else (permission_mode or None)
     sandboxed = adapter.capabilities.sandbox_permissions
-    chosen_sandbox = sandbox if sandbox is not None else role_config.sandbox if sandboxed else None
+    # A role's "" is unset, as App settings shows it ("Role default", "Native default") and
+    # saves it (none): one set by hand in the file read as a sandbox of its own, which a
+    # Restart's replayed mode clashed with (reviewer #5774, nit 3).
+    chosen_sandbox = (
+        sandbox if sandbox is not None else (role_config.sandbox or None) if sandboxed else None
+    )
     chosen_approval = (
         approval_policy
         if approval_policy is not None
-        else role_config.approval_policy
+        else (role_config.approval_policy or None)
         if sandboxed
         else None
     )
@@ -7174,7 +7211,15 @@ def _permission_intent(
     try:
         return PermissionIntent.parse(role_config.permission)
     except ValueError as exc:
-        raise FleetError(f"fleet.roles.{role}.permission: {exc}") from exc
+        # The config's grammar at a shell; in the app and on the phone, where to choose it (a
+        # hand-edited value; App settings' select makes none, tester #5701).
+        raise FleetError(
+            prog.shell_advice(
+                f"fleet.roles.{role}.permission: {exc}",
+                app=f"the {role} role's permission ({role_config.permission}) cannot be read: "
+                f"choose one in {ROLES_IN_SETTINGS}",
+            )
+        ) from exc
 
 
 def _chosen_persona(
@@ -8867,7 +8912,8 @@ def _admit_by_load(
     if live < floor:
         notes.append(
             f"the machine is busy ({busy}) — admitted: {_name(project)} runs {live} of the "
-            f"{floor} agents a project always gets (busy_floor)"
+            f"{floor} agents a project always gets" + prog.shell_advice(" (busy_floor)")
+            # The setting's key at a shell; the app toasts the note (tester #5701 on #86).
         )
         return _Seats(
             floor, busy=busy, hold_minutes=_hold_minutes(config), project_name=_name(project)
@@ -15900,7 +15946,10 @@ def _refuse_the_captain_while_off(agent: FleetAgent) -> None:
         and not experimental.captain_enabled()
         and is_the_captains_row(agent)
     ):
-        raise FleetError(experimental.captain_off())
+        # The app's and the phone's say where in rlx; the shell's, and an agent's, the command.
+        raise FleetError(
+            prog.shell_advice(experimental.captain_off(), app=experimental.CAPTAIN_OFF_IN_RLX)
+        )
 
 
 def is_the_captains_row(agent: FleetAgent) -> bool:
