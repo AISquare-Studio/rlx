@@ -226,6 +226,11 @@ const MEMORY_DIRECTORY: &str = "autoMemoryDirectory";
 /// memory at all, any other way included, is taken as naming it.
 const MEMORY: &str = "memory";
 
+/// A policy helper (`policyHelper`, `policyHelpers`), lower-cased: a command whose output
+/// is policy settings, its `env` among them, which rlxd can't see (the tester's n2 on
+/// #718). A source naming one vouches for nothing either.
+const POLICY_HELPER: &str = "policyhelper";
+
 /// Why Claude Code's memory of the space may hold the runs' data, which rlxd neither
 /// erases nor can rule out (#68, the manager's rulings on it): the space's memory folder,
 /// `projects/<folder>/memory/`, in any run's config directory `homes`, for any of its
@@ -280,16 +285,17 @@ pub fn git_why(space: &Path) -> Option<String> {
 
 /// Why Claude Code's memory may be on, or somewhere rlxd does not look, for a run in
 /// `space` whose config directories are `homes`, whatever rlxd set (#68; the tester's B1
-/// and B2 on #718). 2.1.332 applies the legacy `.claude.json` env first, then each enabled
+/// and B2 on #718). 2.1.332 applies the legacy global config's env first (`.config.json`
+/// when it is not empty, else `.claude.json`), then each enabled
 /// source's env in order (project settings, rlxd's own `--settings`, policy), and reads
 /// `autoMemoryDirectory` from policy, `--settings`, project, local and user settings. So:
 ///
 /// - the legacy global config's `env` ([`global_configs`]) names a memory variable;
 /// - the space's settings, `<space>/.claude/settings.json` (loaded for `-p` runs) or
-///   `settings.local.json`, mention [`MEMORY`];
+///   `settings.local.json`, mention [`MEMORY`] or a [`POLICY_HELPER`];
 /// - a policy source does: server-managed settings (`remote-settings.json` and the hybrid
 ///   cache `state/hybrid-settings*` in the config directory), or this machine's managed
-///   sources;
+///   sources, the Windows policy registry's value read in any case too;
 /// - the user settings, `<config>/settings.json`, name `autoMemoryDirectory`;
 /// - or one of them can't be read (an escape included, as for the mirror).
 pub fn memory_settings_why(homes: &[PathBuf], space: &Path, sources: &Sources) -> Option<String> {
@@ -346,17 +352,21 @@ pub fn memory_settings_why(homes: &[PathBuf], space: &Path, sources: &Sources) -
             return Some(why);
         }
     }
+    // Windows' environment names know no case, nor does Claude Code's reading of them
+    // there: the value's bytes are read lower-cased, as a file's are (the tester's n1).
     if sources.registry {
-        return registry::why(&["memory", "Memory", "MEMORY"]);
+        return registry::says(|bytes| memory_in(bytes).map(|said| format!("names {said}")));
     }
     None
 }
 
-/// The legacy global config Claude Code reads for the config directory `home`, whose `env`
-/// it applies first: `<home>/.claude.json`, and `~/.claude.json` when `home` is the default
-/// `~/.claude` (no `CLAUDE_CONFIG_DIR`).
+/// The legacy global config Claude Code may read for the config directory `home`, whose
+/// `env` it applies first: `<home>/.claude.json`; `<home>/.config.json`, which 2.1.332's
+/// `rE()` takes over it whenever it is not empty (the tester's N8 on #718); and
+/// `~/.claude.json` when `home` is the default `~/.claude` (no `CLAUDE_CONFIG_DIR`). Each
+/// is read, whichever Claude Code takes.
 fn global_configs(home: &Path) -> Vec<PathBuf> {
-    let mut files = vec![home.join(".claude.json")];
+    let mut files = vec![home.join(".claude.json"), home.join(".config.json")];
     if let Some(user) = std::env::home_dir()
         && home == user.join(".claude")
     {
@@ -388,10 +398,11 @@ fn legacy_env_why(path: &Path) -> Option<String> {
     }
 }
 
-/// What `bytes` say of Claude Code's memory: that they mention [`MEMORY`], in any case and
-/// in any of [`forms`], or hold an escape that could spell it another way.
+/// What `bytes` say of Claude Code's memory: that they mention [`MEMORY`] or a
+/// [`POLICY_HELPER`], in any case and in any of [`forms`], or hold an escape that could
+/// spell one another way.
 fn memory_in(bytes: &[u8]) -> Option<&'static str> {
-    names_in(bytes, &[]).or_else(|| names_in(&bytes.to_ascii_lowercase(), &[MEMORY]))
+    names_in(bytes, &[]).or_else(|| names_in(&bytes.to_ascii_lowercase(), &[MEMORY, POLICY_HELPER]))
 }
 
 /// What the file at `path` says of Claude Code's memory ([`memory_in`]): `None` when it is
@@ -441,6 +452,11 @@ mod registry {
 
     /// What the `Settings` value of each policy key says of `names`.
     pub fn why(names: &[&str]) -> Option<String> {
+        says(|bytes| super::names_in(bytes, names).map(|key| format!("names {key}")))
+    }
+
+    /// What the `Settings` value of each policy key says, as `look` reads its bytes.
+    pub fn says(look: impl Fn(&[u8]) -> Option<String>) -> Option<String> {
         for (root, name) in [
             (HKEY_LOCAL_MACHINE, r"HKLM\SOFTWARE\Policies\ClaudeCode"),
             (HKEY_CURRENT_USER, r"HKCU\SOFTWARE\Policies\ClaudeCode"),
@@ -448,8 +464,8 @@ mod registry {
             match read(root) {
                 Ok(None) => {}
                 Ok(Some(bytes)) => {
-                    if let Some(key) = super::names_in(&bytes, names) {
-                        return Some(format!("{name}'s Settings names {key}"));
+                    if let Some(said) = look(&bytes) {
+                        return Some(format!("{name}'s Settings {said}"));
                     }
                 }
                 Err(code) => {
@@ -514,6 +530,10 @@ mod registry {
 #[cfg(not(windows))]
 mod registry {
     pub fn why(_names: &[&str]) -> Option<String> {
+        None
+    }
+
+    pub fn says(_look: impl Fn(&[u8]) -> Option<String>) -> Option<String> {
         None
     }
 }
@@ -623,6 +643,29 @@ mod tests {
             assert!(said.contains(name), "{said}");
             std::fs::remove_file(home.join("state").join(name)).unwrap();
         }
+    }
+
+    #[test]
+    fn memory_and_a_policy_helper_are_read_in_any_case_in_ascii_and_utf16() {
+        // A registry value is UTF-16, and Windows' environment names know no case (the
+        // tester's n1 on #718); a policy helper's output is policy env (n2).
+        let le =
+            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+        let be =
+            |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_be_bytes).collect() };
+        for text in [
+            r#"{"env": {"CLAUDE_CODE_DISABLE_AUTO_MeMORY": "0"}}"#,
+            r#"{"env": {"claude_memory_stores": "x"}}"#,
+            r#"{"policyHelper": {"command": "/opt/h"}}"#,
+            r#"{"POLICYHELPERS": []}"#,
+        ] {
+            assert!(memory_in(text.as_bytes()).is_some(), "{text}");
+            assert!(memory_in(&le(text)).is_some(), "le {text}");
+            assert!(memory_in(&be(text)).is_some(), "be {text}");
+        }
+        let none = r#"{"env": {"OTHER": "1"}}"#;
+        assert!(memory_in(none.as_bytes()).is_none());
+        assert!(memory_in(&le(none)).is_none());
     }
 
     #[test]

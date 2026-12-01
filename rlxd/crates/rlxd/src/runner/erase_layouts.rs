@@ -188,7 +188,8 @@
 //!   memory variables, `CLAUDE_MEMORY_STORES` among them, can still come in through a
 //!   settings `env`: rlxd vouches for nothing when a source names one (below).
 //! - E1-E3, the settings `env` (the tester's B1 on #718): `applyConfigEnvironmentVariables`
-//!   (chunk-scg7n2rz.js) assigns the legacy `.claude.json` env first, then each enabled
+//!   (chunk-scg7n2rz.js) assigns the legacy global config's env first (`.config.json`
+//!   when it is not empty, else `.claude.json`), then each enabled
 //!   source's env in turn onto `process.env`; the sources (`Jr()`, chunk-0m2ek6rp.js) keep
 //!   the fixed order user, project, local, flagSettings (rlxd's `--settings`), policy;
 //!   and the switch's name is in no drop set (its every occurrence is the gate's, the

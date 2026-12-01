@@ -13,9 +13,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in the run's environment and in the settings rlxd gives it, so Claude Code's memory
   folder, its memory store and its memory sync are off for the space's runs. A space keeps
   it only when the app turns on *Let Claude Code keep its own memory* for it (off by
-  default). A setting can still turn it back on, in the space's own Claude Code settings or
-  in settings your organization manages; rlxd then doesn't vouch for the space's memory,
-  and erasing the space says some data may remain. A run may still read account-level
+  default). Only settings your organization manages can still turn it back on; a memory
+  setting in the space's own Claude Code settings can't, but rlxd then doesn't vouch for
+  the space's memory either, and erasing the space says some data may remain. A run may still read account-level
   memory when your account's recall is on. rlx's own memory, `rlx remember` and
   `rlx context`, is the continuity across runs, which rlx can show and erase. Your
   interactive Claude Code, the TUI's and the fleet's agents are unchanged: they keep their

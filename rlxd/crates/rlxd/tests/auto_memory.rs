@@ -501,7 +501,7 @@ fn a_settings_source_naming_memory_vouches_for_nothing() {
     // B1 and B2: the space's project settings (which -p loads) set a memory variable or
     // move memory, or the legacy .claude.json env names one: whatever rlxd set, nothing
     // is vouched for, and the erase names memory.
-    let cases: [(&str, &Write); 4] = [
+    let cases: [(&str, &Write); 5] = [
         (
             "an env memory variable in the project settings",
             &|_, space| {
@@ -533,6 +533,16 @@ fn a_settings_source_naming_memory_vouches_for_nothing() {
             )
             .unwrap();
         }),
+        (
+            "the legacy .config.json env, which 2.1.332 takes first (N8)",
+            &|home, _| {
+                std::fs::write(
+                    config(home).join(".config.json"),
+                    r#"{"env": {"CLAUDE_COWORK_MEMORY_PATH_OVERRIDE": "/tmp/x"}}"#,
+                )
+                .unwrap();
+            },
+        ),
         ("a managed source", &|home, _| {
             let managed = home.root().join("managed");
             std::fs::create_dir_all(&managed).unwrap();

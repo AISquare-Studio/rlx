@@ -847,10 +847,12 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   256 entries or 32 MiB hashed, `unreadable`, `settings` when a source may turn memory on
   or move it, or `git` when the space is in a git work tree, none of which vouches for
   anything) and whether another Claude Code wrote below the space's project folder
-  meanwhile (`other_session`). A settings source counts when the legacy `.claude.json`'s
-  `env` names a memory variable, or the space's `.claude/settings.json` or
+  meanwhile (`other_session`). A settings source counts when the `env` of the legacy
+  global config (`.claude.json`, or `.config.json`, which Claude Code takes first when
+  it isn't empty) names a memory variable, or the space's `.claude/settings.json` or
   `settings.local.json`, the server-managed settings or this machine's managed ones
-  mention memory, or the user settings name `autoMemoryDirectory`. In a git work tree,
+  (the Windows policy registry included, in any case) mention memory or a policy helper,
+  or the user settings name `autoMemoryDirectory`. In a git work tree,
   Claude Code keys its memory on the repository's root, which rlxd does not compute yet,
   so such a space never erases complete. `memory` is named whenever the space had a run,
   unless every start of every run had it off on a build the evidence proves the switch

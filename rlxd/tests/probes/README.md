@@ -128,7 +128,8 @@ nothing else forces it on; M3, the hosted memory path is off unless
 check, located by a string of its own (the memory prompt, extractMemories, the recall
 selector, the memory files loaded at start, the unsaved sync, agent memory, the team
 memory store and auto-dream); and E1-E3, how a settings `env` reaches the gate (the
-tester's B1 on #718): the legacy `.claude.json` env is applied first, then each enabled
+tester's B1 on #718): the legacy global config's env (`.config.json` when it isn't
+empty, else `.claude.json`) is applied first, then each enabled
 source's env onto `process.env`, in the fixed order user, project, local, `--settings`,
 policy, and no drop set names the switch. rlxd puts the switch in its `--settings` env
 too, so the space's project settings and the legacy env can't turn it back on. M4, the

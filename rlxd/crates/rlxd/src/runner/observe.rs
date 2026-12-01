@@ -536,6 +536,28 @@ mod tests {
             "an escape, read as JSON"
         );
         assert_eq!(legacy("not json"), SETTINGS);
+        // An env that is not an object can't be read as one (the tester's n3).
+        assert_eq!(
+            legacy(r#"{"env": "CLAUDE_CODE_DISABLE_AUTO_MEMORY=0"}"#),
+            SETTINGS
+        );
+        assert_eq!(legacy(r#"{"env": ["CLAUDE_MEMORY_STORES"]}"#), SETTINGS);
+        // The legacy .config.json, which 2.1.332 takes over .claude.json whenever it is not
+        // empty (the tester's N8): the same reading.
+        let config = |text: &'static str| {
+            state_after(move |p| std::fs::write(p.config.join(".config.json"), text).unwrap())
+        };
+        assert_eq!(
+            config(r#"{"env": {"CLAUDE_COWORK_MEMORY_PATH_OVERRIDE": "/tmp/x"}}"#),
+            SETTINGS
+        );
+        assert_eq!(
+            config(r#"{"env": {"claude_code_remote_memory_dir": "/x"}}"#),
+            SETTINGS
+        );
+        assert_eq!(config(r#"{"env": "x"}"#), SETTINGS);
+        assert_eq!(config("{"), SETTINGS);
+        assert_eq!(config(r#"{"env": {"OTHER": "1"}}"#), ABSENT);
         assert_eq!(
             legacy(r#"{"env": {"OTHER": "1"}, "tips": "memory"}"#),
             ABSENT,
@@ -571,6 +593,26 @@ mod tests {
         .unwrap();
         let sources = mirror::Sources::under(&managed);
         assert_eq!(memory(&place, &sources).state, SETTINGS);
+        // A policy helper, whose output is policy env rlxd can't see (the tester's n2).
+        std::fs::write(
+            managed.join("managed-settings.json"),
+            r#"{"policyHelpers": [{"command": "/opt/h"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(memory(&place, &sources).state, SETTINGS);
+        // Any case: a Windows policy env name knows none (the tester's n1, as bytes).
+        std::fs::write(
+            managed.join("managed-settings.json"),
+            r#"{"env": {"CLAUDE_CODE_DISABLE_AUTO_MeMORY": "0"}}"#,
+        )
+        .unwrap();
+        assert_eq!(memory(&place, &sources).state, SETTINGS);
+        std::fs::write(
+            managed.join("managed-settings.json"),
+            r#"{"env": {"A": "1"}}"#,
+        )
+        .unwrap();
+        assert_eq!(memory(&place, &sources).state, ABSENT);
     }
 
     #[test]
