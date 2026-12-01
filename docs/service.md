@@ -228,8 +228,9 @@ menu's first item.
 - Show the icon or not.
 - The icon: the backslash, the whole `r\x` mark, or the backslash as a template, which macOS
   paints like its other menu bar icons. On Linux the template shows the blue backslash.
-- The terminal **Open rlx** uses. Its first choice names the one rlx found, "Detected: iTerm2"
-  for example; pick another to use that one instead.
+- The terminal **Open rlx** uses. Its first choice, "Your default terminal", is the one rlx
+  found, which the line under it names ("Detected: iTerm2", for example). Pick another to use
+  that one instead.
 
 A running service follows a change within half a minute.
 

@@ -21,12 +21,19 @@ from typing import Any
 
 import pytest
 from textual.pilot import Pilot
-from textual.widgets import Select, TabbedContent
+from textual.widget import Widget
+from textual.widgets import Select, Static, TabbedContent
 from textual.widgets._select import SelectCurrent
 
+from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AppSettingsSelected
 from aisquare.cli.ui.views.app_settings import PREFERENCES_TAB
-from aisquare.cli.ui.views.settings_tray import DEFAULT_TERMINAL, TrayToggle, detected_terminal
+from aisquare.cli.ui.views.settings_tray import (
+    DEFAULT_TERMINAL,
+    DETECTED_LINE,
+    TrayToggle,
+    detected_terminal,
+)
 from aisquare.core import selfcli, terminal_app
 from aisquare.core.config import AppConfig, TraySettings, load_config
 from aisquare.core.terminal_app import (
@@ -810,7 +817,16 @@ def test_settings_says_what_was_detected_or_that_nothing_was(
     assert detected_terminal() is None, "an odd machine names no app, and breaks no page"
 
 
-def test_settings_shows_the_detected_app_first_and_a_choice_still_wins(
+async def _to_the_tray(app: FleetApp) -> TrayToggle:
+    """App settings ▸ User preferences, as a person opens it: its Tray section."""
+    app.post_message(AppSettingsSelected())
+    await settle(app)
+    app.query_one("#app-settings-tabs", TabbedContent).active = PREFERENCES_TAB
+    await settle(app)
+    return app.query_one(TrayToggle)
+
+
+def test_settings_names_the_detected_app_under_the_choice_and_a_choice_still_wins(
     monkeypatch: pytest.MonkeyPatch, no_real_tmux: None
 ) -> None:
     reads: list[int] = []
@@ -821,34 +837,85 @@ def test_settings_shows_the_detected_app_first_and_a_choice_still_wins(
 
     monkeypatch.setattr(terminal_app, "detect", detected)
 
-    def shown(select: Select[str]) -> tuple[str, str, str]:
-        first = select._options[0]
-        return str(first[0]), str(select.value), str(select.query_one(SelectCurrent).label)
+    def shown(toggle: TrayToggle) -> tuple[str, str, str, str | None]:
+        select: Select[str] = toggle.query_one("#tray-terminal", Select)
+        line = toggle.query_one(f"#{DETECTED_LINE}", Static)
+        said = str(line.render()) if line.display else None
+        return (
+            str(select._options[0][0]),
+            str(select.value),
+            str(select.query_one(SelectCurrent).label),
+            said,
+        )
 
     async def go(pilot: Pilot[None]) -> dict[str, object]:
         app = fleet_app(pilot)
-        app.post_message(AppSettingsSelected())
-        await settle(app)
-        app.query_one("#app-settings-tabs", TabbedContent).active = PREFERENCES_TAB
-        await settle(app)
-        toggle = app.query_one(TrayToggle)
+        toggle = await _to_the_tray(app)
         select: Select[str] = toggle.query_one("#tray-terminal", Select)
-        seen: dict[str, object] = {"unset": shown(select)}
+        seen: dict[str, object] = {"unset": shown(toggle)}
         select.value = "kitty"
         await settle(app)
-        seen["chosen"] = (shown(select), load_config().tray.terminal)
+        seen["chosen"] = (shown(toggle), load_config().tray.terminal)
         toggle.reread(AppConfig(tray=TraySettings(terminal="tilix")))  # Reset all's re-read
         await settle(app)
-        seen["reread"] = shown(select)
+        seen["reread"] = shown(toggle)
         select.value = ""
         await settle(app)
-        seen["back"] = (shown(select), load_config().tray.terminal)
+        seen["back"] = (shown(toggle), load_config().tray.terminal)
         return seen
 
     seen = drive(go, size=(100, 40))
-    detected_line = "Detected: Ghostty"
-    assert seen["unset"] == (detected_line, "", detected_line), "unset: the detected app is shown"
-    assert seen["chosen"] == ((detected_line, "kitty", "kitty"), "kitty"), "a choice is kept"
-    assert seen["reread"] == (detected_line, "tilix", "tilix")
-    assert seen["back"] == ((detected_line, "", detected_line), ""), "picked again: unset"
+    line = "Detected: Ghostty"
+    default = DEFAULT_TERMINAL
+    assert seen["unset"] == (default, "", default, line), "unset: the line names the app"
+    assert seen["chosen"] == ((default, "kitty", "kitty", line), "kitty"), "a choice is kept"
+    assert seen["reread"] == (default, "tilix", "tilix", line)
+    assert seen["back"] == ((default, "", default, line), ""), "picked again: unset"
     assert reads, "read as the page showed"
+
+
+def test_settings_shows_no_line_when_nothing_is_detected(
+    monkeypatch: pytest.MonkeyPatch, no_real_tmux: None
+) -> None:
+    monkeypatch.setattr(terminal_app, "detect", lambda **_: None)
+
+    async def go(pilot: Pilot[None]) -> tuple[bool, str]:
+        app = fleet_app(pilot)
+        toggle = await _to_the_tray(app)
+        select: Select[str] = toggle.query_one("#tray-terminal", Select)
+        line = toggle.query_one(f"#{DETECTED_LINE}", Static)
+        return line.display, str(select.query_one(SelectCurrent).label)
+
+    assert drive(go, size=(100, 40)) == (False, DEFAULT_TERMINAL)
+
+
+@pytest.mark.parametrize("size", [(80, 24), (130, 40)], ids=["80x24", "130x40"])
+@pytest.mark.parametrize("name", ["gnome-terminal", "xfce4-terminal", "Windows Console Host"])
+def test_a_long_detected_name_is_drawn_whole(
+    name: str, size: tuple[int, int], monkeypatch: pytest.MonkeyPatch, no_real_tmux: None
+) -> None:
+    """Round 3 (tester #6288, MINOR 1): in the closed select's 23 cells, ``Detected:
+    gnome-terminal`` was drawn as ``Detected:`` and both Windows apps as ``Detected: Windows``.
+    Read off the cells the screen draws, not a widget's text: the name is whole on its own
+    line, and the select shows its whole choice."""
+    monkeypatch.setattr(terminal_app, "detect", lambda **_: Found(name, "installed"))
+
+    async def go(pilot: Pilot[None]) -> tuple[str, str]:
+        app = fleet_app(pilot)
+        toggle = await _to_the_tray(app)
+        line = toggle.query_one(f"#{DETECTED_LINE}", Static)
+        select = toggle.query_one("#tray-terminal", Select)
+        line.scroll_visible(animate=False)
+        await settle(app)
+        rows: list[str] = [strip.text for strip in app.screen._compositor.render_strips()]
+
+        def drawn(widget: Widget) -> str:
+            region = widget.region
+            assert region.height >= 1 and 0 <= region.y < len(rows), f"{widget.id} off screen"
+            return rows[region.y][region.x : region.right]
+
+        return drawn(line), drawn(select)
+
+    line, select = drive(go, size=size)
+    assert f"Detected: {name}" in line, line
+    assert DEFAULT_TERMINAL in select, select

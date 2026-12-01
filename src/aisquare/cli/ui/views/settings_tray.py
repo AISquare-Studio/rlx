@@ -51,8 +51,10 @@ SHOW_LABEL = (
 )
 """Where the icon goes on this OS: macOS's menu bar, Linux's tray."""
 DEFAULT_TERMINAL = "Your default terminal"
-"""*Open rlx in*'s first choice, the one that names no app, until the read says which app it
-is (``Detected: <app>``), and when nothing names one."""
+"""*Open rlx in*'s first choice, the one that names no app: the line under the row says which
+app it is (``Detected: <app>``), on a line of its own so that no name is cut. In the select's
+23 cells, ``Detected: gnome-terminal`` showed as ``Detected:`` (tester of #94, round 3)."""
+DETECTED_LINE = "tray-terminal-detected"
 DETECT_WORKER = "settings-tray-detect"
 """The read of the person's terminal app: one Update and Uninstall wait out
 (``ui.app._waited_reads``)."""
@@ -70,14 +72,13 @@ LINUX_TERMINALS = (
 )
 
 
-def terminal_options(
-    current: str, platform: str = sys.platform, detected: str | None = None
-) -> list[tuple[str, str]]:
-    """The *Open rlx in* choices: the person's own first, as ``detected`` says it, then the
-    common ones, and the one the file names when it is none of those (kept, not dropped)."""
+def terminal_options(current: str, platform: str = sys.platform) -> list[tuple[str, str]]:
+    """The *Open rlx in* choices: the person's own first (the line under it says which app that
+    is), then the common ones, and the one the file names when it is none of those (kept, not
+    dropped)."""
     names = MAC_TERMINALS if platform == "darwin" else LINUX_TERMINALS
     options = [
-        (detected or DEFAULT_TERMINAL, ""),
+        (DEFAULT_TERMINAL, ""),
         *((_label(name, platform), name) for name in names),
     ]
     if current and current not in names:
@@ -101,8 +102,6 @@ class TrayToggle(Vertical):
 
     _shown: TraySettings = TraySettings()
     """What the file held as the rows were last set: what ctrl+z puts back."""
-    _detected: str | None = None
-    """``Detected: <app>``, as the read last said it; ``None`` until it has, or for none."""
 
     def compose(self) -> ComposeResult:
         # Here, not at the top: App settings, which holds the form's format, mounts this.
@@ -137,6 +136,9 @@ class TrayToggle(Vertical):
                 id="tray-terminal",
                 compact=True,
             )
+        detected = Static("", id=DETECTED_LINE, classes="about")
+        detected.display = False  # until the read says, and for nothing found
+        yield detected
         yield Static(Text(ABOUT), id="tray-about", classes="about")
 
     def on_show(self) -> None:
@@ -155,8 +157,9 @@ class TrayToggle(Vertical):
         if event.state is not WorkerState.SUCCESS:
             return
         said = event.worker.result
-        self._detected = said if isinstance(said, str) else None
-        self._show_terminal(self._shown.terminal)
+        line = self.query_one(f"#{DETECTED_LINE}", Static)
+        line.update(Text(said if isinstance(said, str) else ""))
+        line.display = isinstance(said, str)
 
     def reread(self, config: AppConfig) -> None:
         """The form re-read the file (Reset all): the rows show what it holds."""
@@ -165,16 +168,9 @@ class TrayToggle(Vertical):
         with self.prevent(Switch.Changed, Select.Changed):
             self.query_one("#tray-enabled", Switch).value = settings.enabled
             self.query_one("#tray-icon", Select).value = settings.icon
-        self._show_terminal(settings.terminal)
-
-    def _show_terminal(self, chosen: str) -> None:
-        """*Open rlx in*: its choices, the detected app's first, and ``chosen`` picked."""
-        terminal = self.query_one("#tray-terminal", Select)
-        with self.prevent(Select.Changed):
-            terminal.set_options(terminal_options(chosen, detected=self._detected))
-            terminal.value = chosen
-            # The same value under a new label: a reactive left as it was draws nothing.
-            terminal.mutate_reactive(type(terminal).value)
+            terminal = self.query_one("#tray-terminal", Select)
+            terminal.set_options(terminal_options(settings.terminal))
+            terminal.value = settings.terminal
 
     def on_switch_changed(self, event: Switch.Changed) -> None:
         if event.switch.id != "tray-enabled":
@@ -240,7 +236,7 @@ class TrayToggle(Vertical):
 
 def detected_terminal() -> str | None:
     """``Detected: <app>`` for the person's terminal app (``core.terminal_app``), ``None`` when
-    nothing names one or the read failed: then the choice says *Your default terminal*."""
+    nothing names one or the read failed: then no line is shown under *Open rlx in*."""
     try:
         system = terminal_app.System.here()
         return terminal_app.described(terminal_app.detect(system=system), system)
