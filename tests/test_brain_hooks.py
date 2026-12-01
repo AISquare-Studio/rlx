@@ -1,4 +1,4 @@
-"""0.10.3 §1.5 and §1.6: the brain runs ``rlx hook <event>`` as Claude Code's own process would.
+"""0.11.0 §1.5 and §1.6: the brain runs ``rlx hook <event>`` as Claude Code's own process would.
 
 A hook used to run in Claude Code's process: its directory, its environment (the role, the
 config dir, the agent's ids). The brain runs in rlxd's. These pin that, for each of the six

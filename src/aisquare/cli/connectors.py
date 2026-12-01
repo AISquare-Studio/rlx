@@ -1,5 +1,5 @@
 """``rlx connectors``: the user's Claude Code connectors, as rlxd lists them (handoff
-0.10.3, 2.4 and 7.7).
+0.11.0, 2.4 and 7.7).
 
 ``list`` asks this machine's rlxd (``rlxd call connectors.list``): the connectors of the
 latest run's ``system/init``, each with its status and tools. Under ``--json`` it prints

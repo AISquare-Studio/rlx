@@ -1,4 +1,4 @@
-"""0.10.3 §4.1 (4.1a): the registry of long-lived non-UI rlx processes, ``<home>/daemons/``.
+"""0.11.0 §4.1 (4.1a): the registry of long-lived non-UI rlx processes, ``<home>/daemons/``.
 
 An upgrade counted the asq UIs alone. Every daemon (``watch``, ``serve``, later rlxd) now
 keeps a record and a held lock in ``<home>/daemons/`` for as long as it runs, and the next
@@ -130,7 +130,7 @@ def _record(extra: dict[str, Any] | None = None, **overrides: Any) -> dict[str, 
         "kind": "serve",
         "pid": os.getpid(),
         "host": host_name(),
-        "version": "0.10.3",
+        "version": "0.11.0",
         "started_at": now,
         "heartbeat_at": now,
         "argv": ["rlx", "serve"],

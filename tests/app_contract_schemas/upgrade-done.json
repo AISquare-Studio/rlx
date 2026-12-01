@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "UpgradeDone",
-  "description": "`upgrade.done`'s data (handoff 0.10.3, 7.8 and 7.3): the upgrade's end, with exit 0. `restarted` names the daemons started again on the new release.",
+  "description": "`upgrade.done`'s data (handoff 0.11.0, 7.8 and 7.3): the upgrade's end, with exit 0. `restarted` names the daemons started again on the new release.",
   "type": "object",
   "properties": {
     "from": {

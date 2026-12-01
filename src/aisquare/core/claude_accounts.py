@@ -1097,7 +1097,7 @@ a usage reading's cause is read from it, never from the words (``services.claude
 KeychainCode = Literal["ok", "locked", "denied", "timeout", "failed", "none"]
 """A slot's Keychain as ``accounts list --json`` says it (``keychain``, :func:`keychain_code`),
 for an app that never reads the Keychain itself and says the fix: ``locked``, unlock the
-login Keychain; ``denied``, allow rlx in Keychain Access (handoff 0.10.3, 4.3). All six are
+login Keychain; ``denied``, allow rlx in Keychain Access (handoff 0.11.0, 4.3). All six are
 on the wire: 4.3 names ``ok``, ``locked``, ``denied`` and ``timeout``, and ``failed`` (a
 read that failed otherwise) and ``none`` (no Keychain read for the slot) are this
 release's two more, which 4.3 and A1's schema are amended to list (review of #583)."""

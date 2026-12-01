@@ -1,4 +1,4 @@
-//! rlxd's record in the daemon registry, `<home>/daemons/` (handoff 0.10.3, 4.1): what an
+//! rlxd's record in the daemon registry, `<home>/daemons/` (handoff 0.11.0, 4.1): what an
 //! upgrade reads to count rlxd, stop it and start it again (4.2).
 //!
 //! The format is Python's, `aisquare.core.registry` and `aisquare.core.daemons`, whose

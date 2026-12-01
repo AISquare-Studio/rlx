@@ -1,4 +1,4 @@
-"""The resident Python brain: ``rlx brain --stdio``, which rlxd supervises (handoff 0.10.3,
+"""The resident Python brain: ``rlx brain --stdio``, which rlxd supervises (handoff 0.11.0,
 1.6).
 
 rlxd starts one brain per home and keeps it running: it starts it again, with backoff, when
@@ -902,7 +902,7 @@ def _usage(params: Mapping[str, Any]) -> Result:
     - ``resets_at``: for a limited account, when the last of what limits it ends (RFC 3339,
       UTC), or ``None`` when none says.
 
-    The private readers it goes through are the same on rc/0.10.2 and rc/0.10.3.
+    The private readers it goes through are the same on rc/0.10.2 and rc/0.11.0.
     """
     del params
     from datetime import UTC, timedelta

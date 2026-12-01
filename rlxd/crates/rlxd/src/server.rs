@@ -1,4 +1,4 @@
-//! What rlxd says on a connection (handoff 0.10.3, 7.2): `hello` first, then requests,
+//! What rlxd says on a connection (handoff 0.11.0, 7.2): `hello` first, then requests,
 //! each answered with the envelope plus its `id`.
 //!
 //! - **`hello`.** A `protocol_version` this rlxd does not serve gets
@@ -936,7 +936,7 @@ impl Daemon {
 
     /// `role_not_allowed` for `method` on the PTY `pty_id` when a connection of `role`
     /// does not see it (`pty::Host::sees`): a connector sign-in's, for `remote`, which
-    /// `pty_allowed` lets list PTYs and nothing more in 0.10.3 anyway.
+    /// `pty_allowed` lets list PTYs and nothing more in 0.11.0 anyway.
     fn pty_seen(&self, role: Role, method: &str, pty_id: &str) -> Result<(), ErrorBody> {
         if self.ptys.sees(pty_id, Audience::reader(role)) {
             return Ok(());
@@ -1196,7 +1196,7 @@ impl Daemon {
             .map(|output| object(&json!({"output": output}))))
     }
 
-    /// The scheduler's methods (handoff 0.10.3, 7.6): `job.put`, `job.list`, `job.delete`,
+    /// The scheduler's methods (handoff 0.11.0, 7.6): `job.put`, `job.list`, `job.delete`,
     /// `job.pause`, `job.resume` and `job.run_now`. They write its store: blocking work.
     async fn jobs(
         &self,
@@ -1298,7 +1298,7 @@ impl Daemon {
         account
     }
 
-    /// The runner's methods (handoff 0.10.3, 5.4 and 7.5) and spaces' (2.5): `run.start`,
+    /// The runner's methods (handoff 0.11.0, 5.4 and 7.5) and spaces' (2.5): `run.start`,
     /// `run.cancel`, `run.resume`, `run.get`, `run.list`, `space.ensure` and `space.erase`.
     /// A run's client, in `run.list`, is the `client` the connection's hello named.
     async fn runs_and_spaces(
@@ -2755,7 +2755,7 @@ fn sees_sign_in(role: Role) -> bool {
 
 /// Whether a connection of `role` may call the PTY `method` (1.4): `cli` and `tui`, the
 /// fleet and the user, every one; `app` the reads only; `remote` `pty.list` alone. In
-/// 0.10.3 `remote` reads no PTY (hub #4574), neither `pty.screen` nor `pty.subscribe` on
+/// 0.11.0 `remote` reads no PTY (hub #4574), neither `pty.screen` nor `pty.subscribe` on
 /// any, and no PTY's events reach it (`pty::EVENTS`); nor does it write one (hub #4436).
 /// The fleet's panes it will read with 1.8, and a phone that ever messages an agent will
 /// do it, through a dedicated gated verb, never raw PTY reads or writes. `pty.list`

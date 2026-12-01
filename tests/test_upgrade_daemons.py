@@ -1,4 +1,4 @@
-"""``rlx upgrade`` and rlx's daemons (handoff 0.10.3, 4.2 and 7.8's Upgrade part).
+"""``rlx upgrade`` and rlx's daemons (handoff 0.11.0, 4.2 and 7.8's Upgrade part).
 
 The daemons are real processes: ``tests/fake_rlxd.py`` stands in for rlxd (a daemon that
 registers in this home's registry and answers rlxd's command line) and for a ``watch``. The

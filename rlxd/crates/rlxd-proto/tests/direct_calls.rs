@@ -203,7 +203,7 @@ fn serialize_called_by_path_does_not_print_an_invalid_value() {
     routed.key = "theme".to_owned();
     assert!(printed(&routed).is_ok(), "another key's may not");
 
-    let mut hello = BrainInput::hello("0.10.3").unwrap();
+    let mut hello = BrainInput::hello("0.11.0").unwrap();
     assert!(printed(&hello).is_ok());
     if let BrainInput::Hello { protocol, .. } = &mut hello {
         *protocol = 0;
@@ -278,7 +278,7 @@ fn serialize_called_by_path_does_not_print_an_invalid_value() {
     exited.signal = Some(0);
     assert!(printed(&exited).is_err());
 
-    let rlxd = InstalledRlxd::new("0.10.3", "/b/rlxd");
+    let rlxd = InstalledRlxd::new("0.11.0", "/b/rlxd");
     let auth = Auth::new("/h/rlxd/token");
     let mut here = HereData::new(rlxd, InstalledRlx::missing(), "/h", "/s", "linux", auth).unwrap();
     assert!(printed(&here).is_ok());

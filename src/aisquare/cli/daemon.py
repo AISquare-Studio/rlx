@@ -1,4 +1,4 @@
-"""``rlx daemon``: rlxd, the engine, on this machine (handoff 0.10.3, 1.2).
+"""``rlx daemon``: rlxd, the engine, on this machine (handoff 0.11.0, 1.2).
 
 ``install`` puts the rlxd and rlxd-hook of this rlx's own release in uv's tool bin
 directory, beside ``rlx``: for an rlx installed with plain ``uv tool install``, which

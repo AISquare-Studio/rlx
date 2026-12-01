@@ -1,5 +1,5 @@
 """A folder of records, each held by a lock while its process runs: the machinery the home's
-process registries share (0.10.3 §4.1a).
+process registries share (0.11.0 §4.1a).
 
 ``core.daemons`` (``<home>/daemons/``) is the first built on it. ``core.instances`` and
 ``core.launchers`` keep their own copies of the same rules until 6.2 moves them onto this

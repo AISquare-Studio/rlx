@@ -1,4 +1,4 @@
-//! The app's environment for Claude Code (handoff 0.10.3, 4.3): `PATH`,
+//! The app's environment for Claude Code (handoff 0.11.0, 4.3): `PATH`,
 //! `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR`, which the app reads once from
 //! a login shell and hands to rlxd, which passes them raw to the brain and to every Claude
 //! Code it starts. They decide which `claude` a gated run starts and where it reads its

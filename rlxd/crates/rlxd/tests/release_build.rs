@@ -2,9 +2,9 @@
 //! --release`, [`release_rlxd`]), without the features only rlxd's dev-dependency on
 //! itself turns on, and checks against the test build the other tests run:
 //!
-//! - check 7 of task #22 (handoff 0.10.3, 7.3): no test-only methods, so `debug.emit` is
+//! - check 7 of task #22 (handoff 0.11.0, 7.3): no test-only methods, so `debug.emit` is
 //!   `unknown_method`, and so is `debug.pty_panic` (#2479);
-//! - handoff 0.10.3 rev 7, 5.1, "No dev mode in a release build": no `--gate-dev-mode`
+//! - handoff 0.11.0 rev 7, 5.1, "No dev mode in a release build": no `--gate-dev-mode`
 //!   flag, `gate.dev_mode` in the config ignored, no marker in `rlxd --version` or in
 //!   status, and not even the feature's name in the binary;
 //! - no `fake-claude`: the runner tests' stand-in for Claude Code is a binary only the

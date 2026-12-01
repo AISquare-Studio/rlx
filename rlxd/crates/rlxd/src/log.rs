@@ -1,4 +1,4 @@
-//! rlxd's log, `<home>/rlxd/logs/rlxd.log` (handoff 0.10.3, 1.3): one line per entry,
+//! rlxd's log, `<home>/rlxd/logs/rlxd.log` (handoff 0.11.0, 1.3): one line per entry,
 //! `<RFC 3339 time> <level> <message>`. At [`MAX_BYTES`] it rotates: `rlxd.log` becomes
 //! `rlxd.log.1`, the older ones move up one, and [`KEEP`] are kept.
 //!

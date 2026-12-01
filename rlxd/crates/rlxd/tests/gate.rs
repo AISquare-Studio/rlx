@@ -1,4 +1,4 @@
-//! The app gate's credential, pairing and dev mode (handoff 0.10.3 rev 6: 5.1 and 7.2,
+//! The app gate's credential, pairing and dev mode (handoff 0.11.0 rev 6: 5.1 and 7.2,
 //! with the hub's per-device gate of 2026-11-25; task #10's acceptance), each against a
 //! fresh home, on every OS rlxd.yml runs.
 //!

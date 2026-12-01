@@ -1,4 +1,4 @@
-//! The runner's Accept checks (handoff 0.10.3, 2.1, 2.5 and 7.5), through the real socket,
+//! The runner's Accept checks (handoff 0.11.0, 2.1, 2.5 and 7.5), through the real socket,
 //! with fake-claude standing in for Claude Code on every OS ("How to read the checks").
 //!
 //! Each test gets a fresh home, a `CLAUDE_CONFIG_DIR` and a user home (`HOME`,

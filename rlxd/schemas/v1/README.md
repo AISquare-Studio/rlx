@@ -1,10 +1,10 @@
 # rlxd schemas, version 1
 
-> **v1 is a draft until rlx 0.10.3 ships.** Until that release, v1 can still change in
+> **v1 is a draft until rlx 0.11.0 ships.** Until that release, v1 can still change in
 > ways the versioning rules below would otherwise forbid, as the handoff settles. From
-> 0.10.3 on, v1 changes only additively.
+> 0.11.0 on, v1 changes only additively.
 
-These are JSON Schemas (draft 2020-12) for rlxd's wire format, following handoff 0.10.3
+These are JSON Schemas (draft 2020-12) for rlxd's wire format, following handoff 0.11.0
 rev 6 and 7: 7.2, 7.3, 7.4, 7.5, 5.1, 2.5, 4.1 and 1.4. They are generated from the types in
 `rlxd/crates/rlxd-proto`.
 
@@ -299,7 +299,7 @@ every connection's `pty.list`.
   | `app` | yes | yes | no | no |
   | `remote` | yes | no | no | no |
 
-  `remote` reads and writes no PTY in 0.10.3 (hub #4574, #4436), and no PTY's
+  `remote` reads and writes no PTY in 0.11.0 (hub #4574, #4436), and no PTY's
   `pty.output` or `pty.exited` reaches its event streams; `pty.list` leaves a connector
   sign-in's PTY out for it. The fleet agents' panes come to `remote` with 1.8, through a
   dedicated, gated verb. Any other call gets `role_not_allowed`, with `detail.role` and

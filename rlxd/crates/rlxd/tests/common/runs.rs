@@ -1,4 +1,4 @@
-//! What the checks that run fake-claude share (handoff 0.10.3, "How to read the checks"):
+//! What the checks that run fake-claude share (handoff 0.11.0, "How to read the checks"):
 //! a home whose rlxd runs a scenario, a run id, the handoff's `gated_start`, and the
 //! fixture log. `runner.rs` keeps its own copies until the scheduler's branch, which edits
 //! it, has merged; then it moves onto these.

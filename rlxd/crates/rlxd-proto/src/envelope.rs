@@ -1,4 +1,4 @@
-//! The response envelope (handoff 0.10.3, 7.2).
+//! The response envelope (handoff 0.11.0, 7.2).
 
 use std::borrow::Cow;
 use std::fmt;
@@ -262,7 +262,7 @@ pub mod codes {
     /// `hello` asked for a protocol version this rlxd does not serve. `detail.supported`
     /// lists the ones it does, so the client can say "update" rather than misparse.
     pub const INCOMPATIBLE_PROTOCOL: &str = "incompatible_protocol";
-    /// The connection may not be the tool-call gate (handoff 0.10.3, 5.1 and 7.2). It is
+    /// The connection may not be the tool-call gate (handoff 0.11.0, 5.1 and 7.2). It is
     /// returned for:
     /// - a `role: app` hello with no `gate_credential` or a wrong one;
     /// - a `role: app` hello from a peer that fails the identity check, outside gate dev

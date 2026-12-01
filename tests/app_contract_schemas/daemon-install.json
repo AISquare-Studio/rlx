@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "DaemonInstall",
-  "description": "`rlx --json daemon install`'s payload (handoff 0.10.3, 1.2): which release's rlxd was installed, from where, checked against which sum, and where its binaries are now.",
+  "description": "`rlx --json daemon install`'s payload (handoff 0.11.0, 1.2): which release's rlxd was installed, from where, checked against which sum, and where its binaries are now.",
   "type": "object",
   "properties": {
     "installed": {

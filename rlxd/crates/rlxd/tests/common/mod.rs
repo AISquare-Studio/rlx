@@ -933,7 +933,7 @@ pub struct TestBinaries {
 }
 
 /// rlxd's binaries as its own tests run them, for the tests of another package that share
-/// this harness: rlxd-client's contract suite (handoff 0.10.3, 7.1). Cargo sets
+/// this harness: rlxd-client's contract suite (handoff 0.11.0, 7.1). Cargo sets
 /// `CARGO_BIN_EXE_*` only for a package's own binaries, so these are built, with
 /// [`TEST_FEATURES`], in the workspace's own target folder: where `cargo test` has built
 /// them already, cargo finds them fresh. Set `CARGO_BUILD_JOBS` to bound it.

@@ -1,5 +1,5 @@
 //! Windows: the live pipe's DACL holds one entry, for the current user's SID (handoff
-//! 0.10.3, 1.3). It is read here through `GetSecurityInfo` on a client handle, apart from
+//! 0.11.0, 1.3). It is read here through `GetSecurityInfo` on a client handle, apart from
 //! the check rlxd makes on its own before it serves.
 #![cfg(windows)]
 #![allow(unsafe_code)]

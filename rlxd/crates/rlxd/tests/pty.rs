@@ -1,4 +1,4 @@
-//! The PTY host (handoff 0.10.3, 1.4) against a real rlxd in a fresh home: task #28's
+//! The PTY host (handoff 0.11.0, 1.4) against a real rlxd in a fresh home: task #28's
 //! acceptance, by number where it has one.
 //!
 //! An app-role connection is a device `gate.pair` paired, in gate dev mode, as the

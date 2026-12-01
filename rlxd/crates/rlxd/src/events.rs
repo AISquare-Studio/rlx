@@ -1,4 +1,4 @@
-//! `rlxd events` (handoff 0.10.3, "How to read the checks" and 7.3): the home's event
+//! `rlxd events` (handoff 0.11.0, "How to read the checks" and 7.3): the home's event
 //! stream as JSON lines on stdout, one event envelope each.
 //!
 //! `rlxd events [--as-app] [--topics a,b] [--since SEQ] [--follow] [--until TYPE[,TYPE…]]

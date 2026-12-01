@@ -1,4 +1,4 @@
-//! The headless runner (handoff 0.10.3, 2.1, 5.4 and 7.5): Claude Code runs with no tmux
+//! The headless runner (handoff 0.11.0, 2.1, 5.4 and 7.5): Claude Code runs with no tmux
 //! and no PTY, streamed as run events, each in a space (2.5), each with a durable log.
 //!
 //! - **`run.start`** checks the params ([`Runner::start`]), records the run, and either

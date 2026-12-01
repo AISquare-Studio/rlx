@@ -1,4 +1,4 @@
-//! The connector map (handoff 0.10.3, 5.3; the owner's connector-aware accounts, §1): for
+//! The connector map (handoff 0.11.0, 5.3; the owner's connector-aware accounts, §1): for
 //! each Claude Code account rlx knows, each connector's status, kind and when it was
 //! checked, kept in the connectors' cache ([`crate::connectors`]) and fresh.
 //!

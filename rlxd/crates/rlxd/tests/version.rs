@@ -1,4 +1,4 @@
-//! One version number: rlxd's is rlx's (handoff 0.10.3, 1.2).
+//! One version number: rlxd's is rlx's (handoff 0.11.0, 1.2).
 //!
 //! The workspace's `version` must equal `version` in the repo's pyproject.toml, every
 //! crate must take the workspace's, and rlxd/Cargo.lock must record it for each of them.

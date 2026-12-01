@@ -1,5 +1,5 @@
 //! A record Python's registry writes, held through `aisquare.core.locking`, read by rlxd
-//! (handoff 0.10.3, 4.1): live while the Python process holds its lock, and dead once that
+//! (handoff 0.11.0, 4.1): live while the Python process holds its lock, and dead once that
 //! process is gone, whatever its record still says.
 //!
 //! It runs `uv run python` from the repository's root. It skips unless

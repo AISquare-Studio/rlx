@@ -1,4 +1,4 @@
-"""rlx's daemons around ``rlx upgrade`` (handoff 0.10.3, 4.2, and 7.8's Upgrade part).
+"""rlx's daemons around ``rlx upgrade`` (handoff 0.11.0, 4.2, and 7.8's Upgrade part).
 
 An upgrade replaces the code every long-lived rlx process runs. rlxd, a detached ``watch``,
 ``serve`` and the rest (the daemon registry, ``core.daemons``) keep the code they started

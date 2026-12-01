@@ -1,4 +1,4 @@
-//! The scheduler's store, `<home>/rlxd/rlxd.db` (handoff 0.10.3, 2.3): SQLite, built in.
+//! The scheduler's store, `<home>/rlxd/rlxd.db` (handoff 0.11.0, 2.3): SQLite, built in.
 //!
 //! - **One writer:** one connection, behind a lock, used only as blocking work. WAL
 //!   journal, `synchronous = FULL`, so a write that returned is on disk.

@@ -1,4 +1,4 @@
-//! 4.3's Accept lines that start a run (handoff 0.10.3): the app's environment reaches
+//! 4.3's Accept lines that start a run (handoff 0.11.0): the app's environment reaches
 //! Claude Code raw, and every run starts the absolute `claude` rlxd resolved when the app
 //! set `PATH`, never one looked up when the run starts. `run.start` and `run.resume`
 //! refuse `claude_not_found` when the app's `PATH` has none. fake-claude's `print-env` stands

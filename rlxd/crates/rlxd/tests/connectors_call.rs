@@ -1,4 +1,4 @@
-//! `connectors.call`'s checks (handoff 0.10.3, 5.3 phase 2; spike #5, route a), through the
+//! `connectors.call`'s checks (handoff 0.11.0, 5.3 phase 2; spike #5, route a), through the
 //! real socket, with fake-claude's `mcp-direct` standing in for Claude Code on every OS.
 //! The `[real]` check, with a real Claude Code and connector, is the owner's to run: until
 //! it confirms the route, a release build serves no `connectors.call`, and a test build

@@ -3,7 +3,7 @@
 rlx's engine: one long-running local daemon per home. It hosts processes (PTYs and
 headless Claude Code runs), receives hooks, runs the user's scheduler, and pushes
 events to its clients: the TUI, rlxapp and Remote. Python stays the orchestration
-brain and the TUI. The plan is `docs/plans/0.10.3-handoff.md`, section 1.
+brain and the TUI. The plan is `docs/plans/0.11.0-handoff.md`, section 1.
 
 This is the daemon's core (1.3, 7.2, 7.4), its event bus (1.7, 7.3) and the app gate's
 authentication (5.1): one rlxd per home, on a local socket or a named pipe, a token
@@ -227,7 +227,7 @@ One numbered stream of events per home (1.7, 7.3), the `crate::bus` module:
   `removed` and `changed` reach everyone.
 - **So does every PTY's output** (hub #4574): every PTY's `pty.output` and `pty.exited`,
   the sign-in's and any other, reach `app`, `cli` and `tui` alone, as `remote` reads no
-  PTY in 0.10.3 (see the PTY host's roles below). A `remote` stream passes over these
+  PTY in 0.11.0 (see the PTY host's roles below). A `remote` stream passes over these
   events, and the sign-in's, as over another topic's: on the `pty` topic or every topic,
   live and replayed alike.
 - **Each held event has an audience**, the roles that may read it (everyone, unless
@@ -319,7 +319,7 @@ token reads every one.
 
 A GUI app's `PATH` lacks the user's shell `PATH`, so rlx.app reads `PATH`,
 `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` once from a login shell and
-hands them to rlxd (handoff 0.10.3, 4.3). They decide which `claude` every gated run
+hands them to rlxd (handoff 0.11.0, 4.3). They decide which `claude` every gated run
 starts and where it reads its settings, so only the gate holder sets them.
 
 ```sh
@@ -561,7 +561,7 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
 - **Who may do what:** `cli` and `tui` every method; `app` the reads only:
   `pty.list`, `pty.screen` and `pty.subscribe` with `read_only: true`; `remote`
   `pty.list` alone. Any other call gets `role_not_allowed`.
-- **`remote` reads and writes no PTY in 0.10.3**, an agent's or any other. Its
+- **`remote` reads and writes no PTY in 0.11.0**, an agent's or any other. Its
   `pty.screen` and `pty.subscribe` get `role_not_allowed` on every PTY (hub #4574), as
   does `pty.write` (hub #4436). No PTY's `pty.output` or `pty.exited` reaches its event
   streams, and it still gets `pty.list`. A screen holds whatever its program prints,
@@ -586,7 +586,7 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
 
 ## The runner and spaces
 
-rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.5 and
+rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.11.0, 2.1, 2.5 and
 7.5), the `crate::runner` and `crate::spaces` modules.
 
 - **`run.start`** (`schemas/v1/run-start.json`) takes the app's `run_id`, a lower-case
@@ -888,7 +888,7 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
 
 ## Connectors
 
-The user's Claude Code connectors, the claude.ai MCP servers (handoff 0.10.3, 2.4, 5.3's
+The user's Claude Code connectors, the claude.ai MCP servers (handoff 0.11.0, 2.4, 5.3's
 listing, 5.5 and 7.7): `crate::connectors`, and the gate in `crate::runner::connector_gate`.
 
 - **The gate.** A run with `needs_connectors` makes up to 3 tries, each its own Claude
@@ -1118,7 +1118,7 @@ listing, 5.5 and 7.7): `crate::connectors`, and the gate in `crate::runner::conn
   annotations, `claude mcp login`'s output, and the handoff's `[real]` lines.
 ## The tool-call gate
 
-Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
+Every tool call of every run is decided by rlxd (handoff 0.11.0, 5.1), the
 `crate::runner::gate` module, and it fails closed.
 
 - **A hook request is bound to its run.** It must name the run's running attempt, carry
@@ -1247,7 +1247,7 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
   for it to see. rlxd never carries a candidate out itself. The 0.10.2 sync wires the
   pending store (`pending.*`, task #18): `server.rs`, where the runner gets its sink,
   gives it a `BrainSink` that sends each candidate to the brain as
-  `source.app_absent_denied` (a new source of docs/design/0.10.3-pending-api.md, kind
+  `source.app_absent_denied` (a new source of docs/design/0.11.0-pending-api.md, kind
   `gate_call`, key `absent:<run_id>:<call_id>`, answered by the app alone), keeping the
   `FileSink` as its outbox until the brain has it.
 - **Out of the gate:** PTYs (`pty.*`) are the user's own terminals, and are not gated.
@@ -1262,7 +1262,7 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
 
 ## The scheduler
 
-rlxapp's jobs (handoff 0.10.3, 2.3 and 7.6). The app owns their definitions and pushes
+rlxapp's jobs (handoff 0.11.0, 2.3 and 7.6). The app owns their definitions and pushes
 them by `job_id`; rlxd keeps a definition only to fire it, and records what each fire did.
 
 - **Methods.** `job.put` creates or replaces a job, idempotently: `{job_id, type: "run",
@@ -1403,7 +1403,7 @@ order (`rlxd_client::install::dirs()` is the same list):
 
 1. uv's tool bin folder, where `uv tool install` puts `rlx`: `$UV_TOOL_BIN_DIR`, else
    `$XDG_BIN_HOME`, else `$XDG_DATA_HOME/../bin`, else `~/.local/bin`. rlxd goes there
-   too, beside rlx: it ships with 0.10.3's release binaries, which `rlx daemon install`
+   too, beside rlx: it ships with 0.11.0's release binaries, which `rlx daemon install`
    (#21, PR #593) puts in place. The installer and `rlx upgrade` must put it there as
    well;
 2. `~/.local/bin`, uv's default, in case a variable moved it only in the profile;
@@ -1419,7 +1419,7 @@ sh -c 'set -- "${UV_TOOL_BIN_DIR:-}" "${XDG_BIN_HOME:-}" "${XDG_DATA_HOME:+$XDG_
 ```
 
 - **rlxd found:** its exit code and envelope, in the table below.
-- **Exit 5: rlx, but no rlxd.** It is an rlx from before 0.10.3, or one whose rlxd was
+- **Exit 5: rlx, but no rlxd.** It is an rlx from before 0.11.0, or one whose rlxd was
   never installed, so it is case 2: "This rlx (vX) isn't supported. Upgrade rlx on the
   host." stdout is what `rlx --version` printed, `rlx 0.10.1`, so its last word is the vX.
 - **Exit 127: neither.** rlx is not installed, case 4: "No active rlx instances found on
@@ -1456,11 +1456,11 @@ also exits 3, with `ok: false` and `not_running`.)
 
 ```json
 {"installed": true, "running": true, "started": false, "supported": true,
- "version": "0.10.3", "protocol_versions": [1], "pid": 4242,
+ "version": "0.11.0", "protocol_versions": [1], "pid": 4242,
  "socket": "/home/u/.aisquare/run/rlxd.sock", "home": "/home/u/.aisquare",
  "platform": "linux", "auth": {"token_file": "/home/u/.aisquare/rlxd/token"},
- "rlxd": {"version": "0.10.3", "path": "/home/u/.local/bin/rlxd", "protocol_versions": [1]},
- "rlx": {"installed": true, "version": "0.10.3", "path": "/home/u/.local/bin/rlx"}}
+ "rlxd": {"version": "0.11.0", "path": "/home/u/.local/bin/rlxd", "protocol_versions": [1]},
+ "rlx": {"installed": true, "version": "0.11.0", "path": "/home/u/.local/bin/rlx"}}
 ```
 
 - **`version`, `protocol_versions`, `pid` and `socket`** are the running rlxd's, as it
@@ -1738,7 +1738,7 @@ a bump on one side alone fails before it merges.
 
 ## Release archives
 
-rlxd ships with rlx releases (handoff 0.10.3, 1.2). `.github/workflows/rlxd-release.yml`
+rlxd ships with rlx releases (handoff 0.11.0, 1.2). `.github/workflows/rlxd-release.yml`
 builds `rlxd` and `rlxd-hook` for five targets and packs each flat
 (`../scripts/rlxd_archive.py`): `rlxd-<target>.tar.gz` for aarch64 and x86_64 macOS
 and Linux (glibc), `rlxd-x86_64-pc-windows-msvc.zip` with the `.exe`s, and

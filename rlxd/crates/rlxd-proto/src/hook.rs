@@ -1,4 +1,4 @@
-//! Hooks over the socket (handoff 0.10.3, 1.5): what rlxd-hook sends rlxd for one of
+//! Hooks over the socket (handoff 0.11.0, 1.5): what rlxd-hook sends rlxd for one of
 //! Claude Code's hooks, what rlxd answers, and the `hook.*` event each publishes (7.3).
 //!
 //! `rlxd-hook <event>` reads the hook's JSON on stdin and sends `hook` ([`HookParams`]):

@@ -1,4 +1,4 @@
-//! The app contract's socket rows (handoff 0.10.3 rev 7, 7.1, Part R): every call rlxapp
+//! The app contract's socket rows (handoff 0.11.0 rev 7, 7.1, Part R): every call rlxapp
 //! makes over rlxd's socket, made through rlxd-client as the app makes it, with the
 //! params the handoff gives, and every reply and event validated against its schema in
 //! `rlxd/schemas/v1`.
@@ -1463,7 +1463,7 @@ fn the_rows_are_the_handoffs_socket_rows() {
     let path = common::workspace()
         .parent()
         .unwrap()
-        .join("docs/plans/0.10.3-handoff.md");
+        .join("docs/plans/0.11.0-handoff.md");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     let section: String = text
         .lines()

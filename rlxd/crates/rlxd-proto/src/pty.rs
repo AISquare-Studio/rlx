@@ -1,4 +1,4 @@
-//! The PTY host (handoff 0.10.3, 1.4): processes run on pseudo-terminals that rlxd holds,
+//! The PTY host (handoff 0.11.0, 1.4): processes run on pseudo-terminals that rlxd holds,
 //! as tmux held them, so they outlive every client.
 //!
 //! - `pty.spawn {argv, cwd?, env?, cols, rows, label?}` → [`PtyRef`]

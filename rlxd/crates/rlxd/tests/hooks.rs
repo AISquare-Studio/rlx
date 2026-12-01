@@ -1,4 +1,4 @@
-//! Hooks over the socket (handoff 0.10.3, 1.5, and 7.3's hook bullet): `rlxd-hook <event>`
+//! Hooks over the socket (handoff 0.11.0, 1.5, and 7.3's hook bullet): `rlxd-hook <event>`
 //! prints what `rlx hook <event>` prints, has its side effect, publishes one `hook.<event>`
 //! (none for the gate's `pre-tool-use`),
 //! falls back to `rlx hook` with rlxd stopped, and turns on the brain's `accepted`: before

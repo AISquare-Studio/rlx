@@ -1,5 +1,5 @@
 //! Removing what `space.erase` removes without ever following a link, even one put in
-//! place after it was checked (handoff 0.10.3, 2.5).
+//! place after it was checked (handoff 0.11.0, 2.5).
 //!
 //! Each folder on the way is opened once, without following a link at its last component,
 //! and the check and the removal both go through what was opened, never through the path
