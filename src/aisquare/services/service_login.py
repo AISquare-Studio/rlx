@@ -178,6 +178,12 @@ def login_how() -> How:
     raise NotHere(NOT_HERE)
 
 
+def named_home() -> Path | None:
+    """The home a variable names; ``None`` for the default home, as :func:`_named_home` reads
+    it. ``rlx uninstall`` without ``--all`` keeps to a named home's own items (RB3 of 0.10.2)."""
+    return _named_home()
+
+
 def _named_home() -> Path | None:
     """The home a variable names (``paths.named_home``); ``None`` for the default home, and
     for a variable that names the default home's own path, as the captain's windows are given
@@ -300,13 +306,14 @@ def service_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
 
 def place_env(environ: Mapping[str, str]) -> dict[str, str]:
     """The variables that decide where the service lands (``core.spawn.place_env_vars``), as
-    this home's own shell has them, so the item reads the same whoever writes it: the tmux
-    folder as set; each agent's plain account as rlx reads it (``core.claude_accounts.
-    plain_environment``: from an agent's pane on one of the home's slots, the shell's own, never
-    the slot's); and Claude Code's Keychain folder when it is the person's, not a pinned slot's
-    (``core.claude_accounts._users_secure_storage``). Without them a named home's service at
-    login ran on the default home's tmux server, with ``~/.claude`` for its account (RB1 of
-    0.10.2)."""
+    this home's own shell has them, read the same from an agent's pane as from the person's
+    shell: the tmux folder as set; each agent's plain account as rlx reads it
+    (``core.claude_accounts.plain_environment``: from an agent's pane on one of the home's
+    slots, the shell's own, never the slot's); and Claude Code's Keychain folder when it is the
+    person's, not a pinned slot's (``core.claude_accounts._users_secure_storage``). Without them
+    a named home's service at login ran on the default home's tmux server, with ``~/.claude``
+    for its account (RB1 of 0.10.2). A refresh keeps those the item holds where this shell
+    sets none (:func:`item_body`)."""
     from aisquare.core import claude_accounts as core
 
     found: dict[str, str] = {}
@@ -384,17 +391,82 @@ def _stderr_path() -> Path:
     return launch_agents_dir().parent.parent.joinpath(*STDERR_FOLDER) / f"{label()}.log"
 
 
-def item_body(how: How) -> bytes:
+def item_body(how: How, *, kept: Mapping[str, str] | None = None) -> bytes:
     """What this home's item holds when written now. :class:`LoginError` when there is no
     installed rlx to run (:func:`entry_point`). The default home's carries PATH alone: no home
     variable, even one that names it, and nothing of :func:`place_env`, so the item reads the
-    same whichever shell wrote it."""
+    same whichever shell wrote it.
+
+    A named home's places (:func:`place_env`) are the home's, not the writing shell's: ``kept``,
+    those the item already holds (:func:`refresh_the_item`), stay where this shell sets none,
+    and one it sets is taken (RB1b of 0.10.2, the tester's m1 on #89)."""
     argv, env = service_argv(), service_env()
     if _named_home() is None:
         env = {name: value for name, value in env.items() if name == "PATH"}
+    elif kept:
+        env = _with_kept_places(env, kept)
     if how == "launchd":
         return plist_bytes(argv, env, stderr=_stderr_path())
     return unit_text(argv, env).encode()
+
+
+def _with_kept_places(env: Mapping[str, str], kept: Mapping[str, str]) -> dict[str, str]:
+    """``env`` with the places of ``kept`` kept or taken a group at a time
+    (:func:`_place_groups`): a group the shell sets any of is the shell's, whole; one it sets
+    none of is the item's, whole. In the catalog's order."""
+    names = spawn.place_env_vars()
+    rest = {name: value for name, value in env.items() if name not in names}
+    chosen: dict[str, str] = {}
+    for group in _place_groups():
+        source = env if any(env.get(name) for name in group) else kept
+        chosen.update({name: source[name] for name in group if source.get(name)})
+    return {**rest, **{name: chosen[name] for name in names if name in chosen}}
+
+
+def _place_groups() -> list[tuple[str, ...]]:
+    """The places a refresh keeps or takes whole: the tmux folder on its own, and each agent's
+    account (its accounts' ``home_env`` and ``extra_env``), Claude Code's with the folder its
+    Keychain item is keyed on (``core.claude_accounts.SECURE_STORAGE_VAR``, which goes with its
+    config folder). A shell that names a new account folder alone kept the old one's Keychain
+    folder beside it, and the service read the old login (the reviewer's MINOR on #96)."""
+    from aisquare.core import claude_accounts as core
+
+    groups: list[tuple[str, ...]] = [(spawn.TMUX_DIR_ENV,)]
+    for agent in core.account_agents():
+        accounts = core.kind(agent)
+        group = (accounts.home_env, *accounts.extra_env)
+        if core.CONFIG_DIR_VAR in group:
+            group = (*group, core.SECURE_STORAGE_VAR)
+        groups.append(group)
+    return groups
+
+
+def _places_in(how: How, body: bytes) -> dict[str, str]:
+    """The places (``core.spawn.place_env_vars``) an item's ``body`` gives the service."""
+    found = _body_env(how, body)
+    return {name: found[name] for name in spawn.place_env_vars() if found.get(name)}
+
+
+def _body_env(how: How, body: bytes) -> dict[str, str]:
+    """The variables an item's ``body`` gives the service: a plist's ``EnvironmentVariables``, a
+    unit's ``Environment=`` lines read back as :func:`_systemd_word` wrote them. ``{}`` for a
+    body that is not one."""
+    if how == "launchd":
+        try:
+            env = plistlib.loads(body).get("EnvironmentVariables")
+        except Exception:  # not a plist: it gives nothing
+            return {}
+        return {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else {}
+    found: dict[str, str] = {}
+    for line in body.decode(errors="replace").splitlines():
+        if not line.startswith("Environment="):
+            continue
+        word = line.removeprefix("Environment=")
+        if len(word) > 1 and word[0] == word[-1] == '"':
+            word = re.sub(r"\\(.)", r"\1", word[1:-1])  # one pass: as written, back
+        name, _, value = word.replace("%%", "%").partition("=")
+        found[name] = value
+    return found
 
 
 def _ours(how: How, body: bytes) -> bool:
@@ -541,7 +613,16 @@ def register_at_login(*, linger: bool = False) -> Registered:
     how = login_how()
     _readable_or_refused()
     body = item_body(how)
+    dropped = _places_dropped(how, body)
     notes = _add_launch_agent(body) if how == "launchd" else _add_user_unit(body)
+    if dropped:
+        # An install records the places this rlx runs with (a refresh keeps them): said, as
+        # one it runs without is gone from the item (RB1b). In words App settings can show.
+        them = "it" if len(dropped) == 1 else "them"
+        notes.append(
+            f"the login item no longer sets {', '.join(dropped)}: this rlx was started "
+            f"without {them}"
+        )
     if how == "systemd" and linger:
         notes.append(turn_lingering_on())
     _keep_the_choice(True)
@@ -550,6 +631,18 @@ def register_at_login(*, linger: bool = False) -> Registered:
         # Background Task Management keeps an item turned off there whatever launchctl says.
         notes.append(TURN_IT_ON_THERE)
     return Registered(state, tuple(notes))
+
+
+def _places_dropped(how: How, body: bytes) -> list[str]:
+    """The places this home's item in place holds and ``body``, its next text, does not."""
+    try:
+        old = item_path(how).read_bytes()
+    except OSError:
+        return []
+    if not _ours(how, old):
+        return []
+    new = _places_in(how, body)
+    return [name for name in _places_in(how, old) if name not in new]
 
 
 def _write_item(item: Path, body: bytes) -> None:
@@ -659,11 +752,14 @@ class NotAllTaken(LoginError):
         self.taken = taken
 
 
-def forget_at_login() -> Taken:
+def forget_at_login(*, every: bool = True) -> Taken:
     """``rlx uninstall``'s step, and a move to a release with no service (``rlx upgrade``):
     EVERY home's login item taken away, as the install they all run goes or loses its service
     (or the OS would start a program that is gone, or a command that release does not have,
     at every login, and that release has no way to take one away; tester of #33, round 2, m1).
+    Not ``every``: this home's alone, for a named home's ``rlx uninstall`` without ``--all``,
+    which leaves the program and every other home as they are (RB3 of 0.10.2, the owner's
+    ruling).
 
     This home's ON choice is forgotten only when its item was there and on, so a later install
     is on by default again: one whose item was removed or turned off in the OS stays, or the
@@ -677,7 +773,7 @@ def forget_at_login() -> Taken:
         return Taken(None)  # nothing can be in place here
     choice = read_choice()
     was_on = at_login_state().on
-    items, stayed = _take_every_item_away(how)
+    items, stayed = _take_every_item_away(how, every=every)
     forgot = False
     if choice is True and was_on:
         # A config.toml it cannot write: the uninstall goes on without it.
@@ -745,6 +841,65 @@ def _written_back(item: TakenItem) -> bool:
     return True
 
 
+def items_in_place(*, every: bool) -> tuple[tuple[Path, ...], tuple[Path, ...]]:
+    """The login items :func:`forget_at_login` would take away, and those it would leave,
+    each a file in place: this home's and, with ``every``, every other home's; without it the
+    others are left. For the uninstall's plan and its question, which name each one (RB3 of
+    0.10.2). Reads only; none where no item can be (native Windows, no systemd)."""
+    try:
+        how = login_how()
+    except LoginError:
+        return (), ()
+    mine = item_path(how)
+    own = (mine,) if mine.is_file() else ()
+    others = tuple(path for path, _name in _every_item(how) if path != mine)
+    return (own + others, ()) if every else (own, others)
+
+
+def homes_named_by_items() -> tuple[Path, ...]:
+    """The home each login item in place names (``RLX_HOME``, then ``AISQUARE_HOME``, as
+    :func:`service_env` wrote it): the named homes rlx can find without running in them. The
+    default home's item names none. The uninstall's plan reads them, to keep a config dir
+    another home connected too (RB3 of 0.10.2). Reads only."""
+    try:
+        how = login_how()
+    except LoginError:
+        return ()
+    found: list[Path] = []
+    for item, _name in _every_item(how):
+        env = _item_env(how, item)
+        named = env.get(paths.RLX_HOME_ENV) or env.get(paths.HOME_ENV_VAR)
+        if named:
+            found.append(paths.expand_user(Path(named)))
+    return tuple(found)
+
+
+def _item_env(how: How, item: Path) -> dict[str, str]:
+    """The variables ``item`` gives the service: a plist's ``EnvironmentVariables``, a unit's
+    ``Environment=`` lines read back as :func:`_systemd_word` wrote them; ``{}`` for one that
+    cannot be read."""
+    try:
+        body = item.read_bytes()
+    except OSError:
+        return {}
+    if how == "launchd":
+        try:
+            env = plistlib.loads(body).get("EnvironmentVariables")
+        except Exception:  # not a plist: it names nothing
+            return {}
+        return {str(k): str(v) for k, v in env.items()} if isinstance(env, dict) else {}
+    found: dict[str, str] = {}
+    for line in body.decode(errors="replace").splitlines():
+        if not line.startswith("Environment="):
+            continue
+        word = line.removeprefix("Environment=")
+        if len(word) > 1 and word[0] == word[-1] == '"':
+            word = re.sub(r"\\(.)", r"\1", word[1:-1])  # one pass: as written, back
+        name, _, value = word.replace("%%", "%").partition("=")
+        found[name] = value
+    return found
+
+
 def _every_item(how: How) -> list[tuple[Path, str]]:
     """Every home's rlx login item in place, with the label (unit) it is loaded by: the
     default home's and each named one's (``.<8 hex>``, ``rlx-<8 hex>.service``)."""
@@ -780,13 +935,15 @@ def _live(how: How, name: str) -> bool:
     return reply.ok and reply.said.strip().splitlines()[-1:] == ["enabled"]
 
 
-def _take_every_item_away(how: How) -> tuple[list[TakenItem], list[str]]:
-    """This home's item (booted out whether its file is there or not), then every other home's
-    (:func:`_every_item`), each as it was before; and why each file that stayed did. One that
-    stays stops none of the rest from going (tester of #33, round 4, NIT)."""
+def _take_every_item_away(how: How, *, every: bool) -> tuple[list[TakenItem], list[str]]:
+    """This home's item (booted out whether its file is there or not), then with ``every``
+    every other home's (:func:`_every_item`), each as it was before; and why each file that
+    stayed did. One that stays stops none of the rest from going (tester of #33, round 4,
+    NIT)."""
     mine = item_path(how)
     candidates = [(mine, label() if how == "launchd" else unit_name())]
-    candidates += [(path, name) for path, name in _every_item(how) if path != mine]
+    if every:
+        candidates += [(path, name) for path, name in _every_item(how) if path != mine]
     taken = [
         TakenItem(path, _bytes_or_none(path), name, _live(how, name))
         for path, name in candidates
@@ -845,14 +1002,20 @@ def refresh_the_item() -> bool:
     """An item that is there and ours rewritten as it would be written now (a new path to rlx,
     a new PATH), and never one made; whether it changed. Never raises: a refresh that cannot
     be done leaves the item as it was. A loaded LaunchAgent takes the new file at its next load:
-    reloading it would stop the service."""
+    reloading it would stop the service.
+
+    A named home's places stay as the item holds them where this shell sets none, and take the
+    value it sets (:func:`item_body`'s ``kept``): ``rlx service start``, the upgrade's ``service
+    refresh`` and ``rlx init`` run from a shell that names the home by ``RLX_HOME`` alone left
+    an item that started the service on the default home's tmux server and ``~/.claude`` at
+    the next login (RB1b of 0.10.2)."""
     try:
         how = login_how()
         item = item_path(how)
         if not item.is_file() or config_unreadable() is not None:
             return False
         old = item.read_bytes()
-        new = item_body(how)
+        new = item_body(how, kept=_places_in(how, old) if _ours(how, old) else None)
     except (LoginError, OSError):
         return False
     if old == new or not _ours(how, old):
@@ -1037,10 +1200,13 @@ __all__ = [
     "entry_point",
     "forget_at_login",
     "home_tag",
+    "homes_named_by_items",
     "item_path",
+    "items_in_place",
     "label",
     "lingering",
     "login_how",
+    "named_home",
     "place_env",
     "plist_bytes",
     "put_back",

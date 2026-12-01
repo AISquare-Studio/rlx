@@ -454,6 +454,24 @@ def home_of(
     return new, NEW
 
 
+def default_home(environment: Mapping[str, str] | None = None) -> Path:
+    """Where the default home is: the home of a process like this one (or one with
+    ``environment``) with neither variable set (:func:`home_of`), ``~/.rlx`` or ``~/.aisquare``."""
+    source = os.environ if environment is None else environment
+    unnamed = {k: v for k, v in source.items() if k not in (RLX_HOME_ENV, HOME_ENV_VAR)}
+    return home_of(unnamed)[0]
+
+
+def this_home_is_named() -> bool:
+    """Whether this process's home is a named one: a variable names it, and it is not the
+    default home by any spelling. The default home's own path, as the fleet hands it to its
+    windows, is the default home (``services.service_login`` reads its own the same way)."""
+    if named_home() is None:
+        return False
+    here, default = (os.path.normcase(os.path.realpath(p)) for p in (home_of()[0], default_home()))
+    return here != default
+
+
 def _names_the_old_default(named: Path, base: Path) -> bool:
     """Whether ``named`` is ``base``'s ``~/.aisquare``: the same folder (two stats, links
     followed, so a link to it, an alias or a trailing slash is it, and so is ``~/.rlx`` once
@@ -905,9 +923,10 @@ def agent_accounts_dir(name: str) -> Path:
     return _in_layout(("accounts", name.removesuffix("-accounts")), (name,))
 
 
-def agents_registry_path() -> Path:
-    """Path of the agents registry (detected and connected agents)."""
-    return aisquare_home() / "agents.json"
+def agents_registry_path(home: Path | None = None) -> Path:
+    """Path of the agents registry (detected and connected agents): this home's, or the one
+    at ``home`` (the default home's, which a named home reads: ``core.agents.other_home``)."""
+    return (aisquare_home() if home is None else home) / "agents.json"
 
 
 def explainability_key_path() -> Path:

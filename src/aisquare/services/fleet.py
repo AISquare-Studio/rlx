@@ -9501,7 +9501,11 @@ def capacity() -> CapacityReport:
     floor = _memory_floor(config.min_free_mb)
     total = sum(counts.values())
     signals = load_core.evaluate(
-        load_core.cpu_load(), head, load_core.thermal(), busy_thresholds(config)
+        load_core.cpu_load(),
+        head,
+        load_core.thermal(),
+        busy_thresholds(config),
+        file_events=load_core.file_events_held(head),  # names fseventsd's GBs (#92)
     ).signals
     now = _now()
     auto = config.max_agents_per_project == "auto"

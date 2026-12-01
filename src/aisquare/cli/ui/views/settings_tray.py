@@ -8,7 +8,8 @@ back by its page's ctrl+z (M5, ``cli.ui.save_model``):
 - *Icon*: rlx's backslash, or the whole r\\x mark;
 - *Colour*: rlx's blue (the default), white, black, or, on macOS, *Match the menu bar* (a
   template, which macOS paints as its other menu bar icons);
-- *Open rlx in*: the person's own terminal app, or one named.
+- *Open rlx in*: the person's own terminal app, found on this machine and shown as ``Detected:
+  <app>`` (``core.terminal_app``, #94, read in a thread as the page shows), or one named.
 
 The running tray redraws at once as the icon or its colour changes, and *Open rlx* uses the
 new terminal at its next click: the tray's process follows the file itself (``services.tray``,
@@ -19,6 +20,7 @@ or stops the tray. App settings' Reset all re-reads the file under them
 
 from __future__ import annotations
 
+import logging
 import sys
 from collections.abc import Callable
 
@@ -26,10 +28,14 @@ from rich.text import Text
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Label, Select, Static, Switch
+from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.save_model import page_of
+from aisquare.core import terminal_app
 from aisquare.core.config import AppConfig, TraySettings, load_config, save_config
 from aisquare.core.version import PRODUCT_NAME
+
+_log = logging.getLogger(__name__)
 
 TITLE = ("Tray", f"the {PRODUCT_NAME} service's icon")
 ABOUT = (
@@ -55,6 +61,13 @@ SHOW_LABEL = (
 )
 """Where the icon goes on this OS: macOS's menu bar, Linux's tray."""
 DEFAULT_TERMINAL = "Your default terminal"
+"""*Open rlx in*'s first choice, the one that names no app: the line under the row says which
+app it is (``Detected: <app>``), on a line of its own so that no name is cut. In the select's
+23 cells, ``Detected: gnome-terminal`` showed as ``Detected:`` (tester of #94, round 3)."""
+DETECTED_LINE = "tray-terminal-detected"
+DETECT_WORKER = "settings-tray-detect"
+"""The read of the person's terminal app: one Update and Uninstall wait out
+(``ui.app._waited_reads``)."""
 MAC_TERMINALS = ("Terminal", "iTerm", "Ghostty", "WezTerm", "kitty", "Alacritty", "Warp")
 """Apps macOS can open rlx's ``.command`` in (``open -a``)."""
 LINUX_TERMINALS = (
@@ -83,13 +96,24 @@ def colour_options(current: str, platform: str = sys.platform) -> list[tuple[str
 
 
 def terminal_options(current: str, platform: str = sys.platform) -> list[tuple[str, str]]:
-    """The *Open rlx in* choices: the person's own first, then the common ones, and the one
-    the file names when it is none of those (kept, not dropped)."""
+    """The *Open rlx in* choices: the person's own first (the line under it says which app that
+    is), then the common ones, and the one the file names when it is none of those (kept, not
+    dropped)."""
     names = MAC_TERMINALS if platform == "darwin" else LINUX_TERMINALS
-    options = [(DEFAULT_TERMINAL, ""), *((name, name) for name in names)]
+    options = [
+        (DEFAULT_TERMINAL, ""),
+        *((_label(name, platform), name) for name in names),
+    ]
     if current and current not in names:
         options.append((current, current))
     return options
+
+
+def _label(name: str, platform: str) -> str:
+    """A Mac app by the name it goes by, as ``Detected:`` says it: iTerm2, whose bundle (what
+    ``open -a`` takes, and the file keeps) is ``iTerm``."""
+    app = terminal_app.mac_app(name) if platform == "darwin" else None
+    return app.name if app is not None else name
 
 
 SELECTS = {"tray-icon": "icon", "tray-colour": "colour", "tray-terminal": "terminal"}
@@ -148,7 +172,30 @@ class TrayToggle(Vertical):
                 id="tray-terminal",
                 compact=True,
             )
+        detected = Static("", id=DETECTED_LINE, classes="about")
+        detected.display = False  # until the read says, and for nothing found
+        yield detected
         yield Static(Text(ABOUT), id="tray-about", classes="about")
+
+    def on_show(self) -> None:
+        self.run_worker(
+            detected_terminal,
+            name=DETECT_WORKER,
+            group=DETECT_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        if event.worker.name != DETECT_WORKER:
+            return
+        event.stop()
+        if event.state is not WorkerState.SUCCESS:
+            return
+        said = event.worker.result
+        line = self.query_one(f"#{DETECTED_LINE}", Static)
+        line.update(Text(said if isinstance(said, str) else ""))
+        line.display = isinstance(said, str)
 
     def reread(self, config: AppConfig) -> None:
         """The form re-read the file (Reset all): the rows show what it holds."""
@@ -225,4 +272,15 @@ class TrayToggle(Vertical):
         except OSError as exc:  # the operator's filesystem saying no
             return f"could not write the config — the tray is left as it was: {exc}"
         self._shown = settings
+        return None
+
+
+def detected_terminal() -> str | None:
+    """``Detected: <app>`` for the person's terminal app (``core.terminal_app``), ``None`` when
+    nothing names one or the read failed: then no line is shown under *Open rlx in*."""
+    try:
+        system = terminal_app.System.here()
+        return terminal_app.described(terminal_app.detect(system=system), system)
+    except Exception:  # an odd machine is a choice that names no app, never a broken page
+        _log.warning("could not find the person's terminal app", exc_info=True)
         return None

@@ -93,6 +93,10 @@ class AgentHookSite(BaseModel):
     only fail there, as the doctor and Welcome say. ``None`` otherwise."""
     remedies: list[str] = Field(default_factory=list)
     """What changes ``refused``, as Welcome and the doctor give it (``agents.remedies``)."""
+    other_home: bool = Field(default=False, exclude=True)
+    """``refused`` is that the directory is another rlx home's (``agents.other_home``, RB2):
+    nothing in it cannot be written, and connect leaves it to that home. The table's alone:
+    ``agents list --json`` keeps its shape, ``refused`` saying whose it is."""
 
 
 class AgentInfo(BaseModel):

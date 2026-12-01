@@ -1184,8 +1184,10 @@ class TraySettings(BaseModel):
     (``services.tray``).
 
     ``terminal``: the terminal app *Open rlx* starts it in; ``""``, the default, the
-    person's own (macOS: the app that opens a ``.command`` file; Linux: ``xdg-terminal-exec``,
-    ``$TERMINAL``, then the first of the common ones found).
+    person's own, found on each OS as the item is clicked (``core.terminal_app``, #94; macOS:
+    the terminal asq last opened in, else the first installed of the common ones; Linux:
+    ``$TERMINAL``, ``xdg-terminal-exec``, ``x-terminal-emulator``, GNOME's or KDE's default,
+    then the first of the common ones found). Settings shows it as ``Detected: <app>``.
     """
 
     enabled: bool = True

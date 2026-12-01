@@ -35,6 +35,7 @@ from typing import Literal, Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
+from aisquare.core import agents as agent_core
 from aisquare.core import program, selfcli
 from aisquare.core.agent_adapters import adapters, default_adapter, get_adapter
 from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_COMMAND, DEVTOOLS_NAME
@@ -717,6 +718,19 @@ def _argv_for(known: _KnownFix, rest: str) -> tuple[str, ...] | None:
     return tuple(argv)
 
 
+def _another_homes(known: _KnownFix, argv: tuple[str, ...]) -> bool:
+    """Whether ``argv`` is a Connect on a config dir another rlx home's hooks are in
+    (``agents.other_home``, RB2): never one click, whatever a hint says. The CLI connects
+    one only when told to take it over, and no button carries that."""
+    if not known.agent:
+        return False
+    where = dict(zip(argv[3::2], argv[4::2], strict=False)).get("--config-dir")
+    try:
+        return agent_core.other_home(argv[2], None if where is None else Path(where)) is not None
+    except (OSError, ValueError):  # unreadable: no button that might connect another home's
+        return True
+
+
 def fix_commands(checks: Iterable[DoctorCheck]) -> list[FixCommand]:
     """The buttons: one per distinct runnable command among the non-ok checks' hints.
 
@@ -734,7 +748,7 @@ def fix_commands(checks: Iterable[DoctorCheck]) -> list[FixCommand]:
         for match in _MENTION.finditer(check.fix):
             known = _BY_MENTION[match.group("mention")]
             argv = _argv_for(known, match.group("rest"))
-            if argv is None or argv in seen:
+            if argv is None or argv in seen or _another_homes(known, argv):
                 continue
             seen.add(argv)
             fixes.append(
