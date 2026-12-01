@@ -1317,23 +1317,26 @@ def _check_claude_code(cwd: Path | None = None) -> DoctorCheck:
         }
         if short:
             return _short_timeouts(product, short, coders)
-        where = f" in {len(sites)} config dirs" if len(sites) > 1 else ""
-        hooked = [site for site in sites if site.plugin is None]
-        plugins = [(site.config_dir, site.plugin) for site in sites if site.plugin is not None]
+        # Another home's directory is not one this row calls connected (N3 of #6402): it is
+        # said apart, plainly, and alone when it is the only one.
+        mine = [site for site in sites if site.config_dir not in others]
+        where = f" in {len(mine)} config dirs" if len(mine) > 1 else ""
+        hooked = [site for site in mine if site.plugin is None]
+        plugins = [(site.config_dir, site.plugin) for site in mine if site.plugin is not None]
         # A plugin user never runs `agents connect`, so "not connected in this
         # home" would be true of every plugin directory and mean nothing.
-        unrecorded = [
-            str(site.config_dir)
-            for site in hooked
-            if not site.recorded and site.config_dir not in others
-        ]
+        unrecorded = [str(site.config_dir) for site in hooked if not site.recorded]
         note = (
             f"; {', '.join(unrecorded)} found on disk, not connected in this home"
             if unrecorded
             else ""
         )
         routes = [f"all lifecycle hooks installed{note}"] if hooked else []
-        routes.extend(agents_service.other_home_said(other) for other in others.values())
+        held = [held_by_another(other) for other in others.values()]
+        if not mine:
+            alone = [*held, *([coders[0]] if coders is not None else [])]
+            return _ok("claude-code", f"{product}: {'; '.join(alone)}")
+        routes.extend(held)
         # A project- or local-scope plugin for this repository is not the directory's
         # (`hook_site_health`): beside its hooks the plugin's launcher stands down, so
         # they run once here, as in every other repository (review of #257).
@@ -4996,17 +4999,26 @@ def _other_home_check(
     """An agent's row for a config dir another rlx home's hooks are in (RB2): ok where they
     run as that home's (its timeouts are that home's too), else a warning whose fix is this
     home's own way to an account, never a Connect (``services.agents.other_home_said``)."""
-    said = agents_service.other_home_said(other)
     if state in {"configured", "observed", "trusted"} and (
         site is None or site.binary_state in (None, agent_core.HOOK_BINARY_CURRENT)
     ):
-        return _ok(adapter.id, f"{adapter.label}: {state} in {directory}; {said}")
+        # Said plainly, as the Claude Code row's (N3 of #6402): whose hooks they are, then
+        # how they stand.
+        return _ok(adapter.id, f"{adapter.label}: {held_by_another(other)}; they are {state}")
     return _warn(
         adapter.id,
-        f"{adapter.label}: {said}",
+        f"{adapter.label}: {agents_service.other_home_said(other)}",
         _capitalized(agents_service.add_own_account(adapter.id)),
         ui_fix=_capitalized(agents_service.add_own_account(adapter.id, app=True)),
     )
+
+
+def held_by_another(other: agent_core.OtherHome) -> str:
+    """An ok row's words for a config dir another rlx home's hooks are in, whose hooks run
+    as that home's (RB2): whose they are, and that this home leaves the directory alone (N3 of
+    #6402: the row had said "connected (… belongs to another rlx home …)"). No command in it:
+    the app shows it."""
+    return f"{other.config_dir} holds the hooks of {other.whose}, which this home leaves alone"
 
 
 def _capitalized(clause: str) -> str:

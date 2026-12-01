@@ -22,7 +22,9 @@ Nothing here ever waits on a prompt, and nothing loosens a check:
   (Windows), so :meth:`Cloning.cancel` ends it and everything it started: asked first
   (SIGTERM), then killed :data:`CANCEL_GRACE` seconds on, whatever still holds its output.
 - What git says goes to the log, but for its advice (``hint:``, and a line that quotes a git
-  command to run): rlx's app names no command (R13).
+  command to run): rlx's app names no command (R13). In the app, a line that names a command,
+  a flag or a key (the ssh command rlx gives git, when ssh cannot start) is said in rlx's
+  words (:func:`said_in_the_app`); at a shell it stays whole.
 """
 
 from __future__ import annotations
@@ -41,8 +43,10 @@ from typing import IO
 from urllib.parse import urlsplit
 
 from aisquare.core import cachedir
+from aisquare.core import program as prog
 from aisquare.core.spawn import git_env
 from aisquare.core.workspace import git_argv
+from aisquare.services.board_words import NAMES_A_COMMAND
 
 GITHUB = "github.com"
 
@@ -79,10 +83,52 @@ _ADVICE = re.compile(r"""^hint:|['"`]git [a-z]""")
 """A line of git's that tells the person what to run (``retry with 'git restore …'``): kept out
 of the log, as the app names no command (R13)."""
 
+_NAMES_A_SETTING = re.compile(
+    rf"{NAMES_A_COMMAND.pattern}"
+    r"|(?<![\w/.~-])-[A-Za-z]\b"  # a short flag: ssh's -o, -i
+    r"|\b[A-Za-z][\w.-]*=\S"  # a key set to a value: BatchMode=yes, KEY=value
+    r"|\b[a-z]+\.[a-z]+[A-Z][A-Za-z]*\b"  # a git setting's key: core.sshCommand
+)
+"""What a line of git's (or of the ssh it starts) must not name where the app shows it (R13):
+a command (the train's net, ``board_words.NAMES_A_COMMAND``), a flag, a key set to a value, a
+setting's key. The ssh command rlx gives git names all of them: ``ssh -o BatchMode=yes …``,
+which the shell that starts it puts first in a line saying why it could not (N1 of #6402)."""
+
+_SHELL_PLACE = re.compile(r"(?:line )?\d+")
+"""Where the shell that runs ssh for git says its error was (``line 1``, dash's ``1``)."""
+
 _FAILED = re.compile(r"^(fatal|error):")
 
 _SCP = re.compile(r"(?P<user>[A-Za-z0-9_.-]+)@(?P<host>[^:/\s]+):(?P<path>[^\s]+)")
 """git's short SSH form, ``git@github.com:owner/repo.git``."""
+
+
+GIT_SAID_MORE = "(more from git here names a command or a setting, which rlx leaves out)"
+"""The app's line for one of git's that is nothing but a command or a setting (R13)."""
+
+
+def said_in_the_app(line: str, ssh_command: str = "") -> str:
+    """git's ``line`` as the app's clone log says it (R13, N1 of #6402): whole when it names no
+    command, flag or key (:data:`_NAMES_A_SETTING`), else in rlx's words.
+
+    A line that holds ``ssh_command`` (the ``GIT_SSH_COMMAND`` rlx gave git) is the shell that
+    runs it saying why it could not: "SSH could not start", then the shell's reason after the
+    command (``/usr/bin/ssh: Operation not permitted``, ``nossh: not found``). Any other keeps
+    the parts of it (between ``": "``) that name nothing, or says git said more."""
+    if _NAMES_A_SETTING.search(line) is None:
+        return line
+    parts = line.split(": ")
+    named = {at for at, part in enumerate(parts) if _NAMES_A_SETTING.search(part)}
+    if ssh_command and ssh_command in line:
+        after = parts[max(named, default=len(parts) - 1) + 1 :]
+        why = ": ".join(part for part in after if not _SHELL_PLACE.fullmatch(part))
+        if why and _NAMES_A_SETTING.search(why) is None:
+            return f"SSH could not start: {why}"
+        return "SSH could not start"
+    plain = ": ".join(part for at, part in enumerate(parts) if at not in named)
+    if not named or not plain or _NAMES_A_SETTING.search(plain) is not None:
+        return GIT_SAID_MORE
+    return plain
 
 
 class CloneRefused(ValueError):
@@ -371,15 +417,19 @@ class Cloning:
                 return None, str(exc)
             self._process = process
         last = failed = ""
+        ssh = env.get("GIT_SSH_COMMAND", "")
         stream = process.stderr
         if stream is not None:
             for text, redrawn in _segments(stream):
                 if redrawn:
                     self._tell("progress", text)
                 elif not _ADVICE.search(text):
-                    last = text
-                    failed = text if _FAILED.match(text) else failed
-                    self._tell("say", text)
+                    # Whole at a shell; in the app, in rlx's words where it names a command,
+                    # a flag or a key (R13, N1 of #6402).
+                    shown = prog.shell_advice(text, app=said_in_the_app(text, ssh))
+                    last = shown
+                    failed = shown if _FAILED.match(text) else failed
+                    self._tell("say", shown)
         code = process.wait()  # a cancel's kill is on its own timer (:meth:`cancel`)
         with self._lock:
             self._process = None

@@ -92,6 +92,7 @@ from aisquare.core.agent_adapters import adapters, get_adapter, stage_mark_of
 from aisquare.core.agent_adapters.types import staged_label
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.services import agents as agents_service
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import diagnostics, first_run, onboarding
 from aisquare.services import fleet as fleet_service
@@ -1833,6 +1834,10 @@ class WelcomeView(VerticalScroll):
         name = step_two_name(claude)
         if claude is None or not claude.found:
             missing.append(f"install {name} (step 2)")
+        elif not claude.connected and claude.other_home:
+            # Another rlx home's folder (RB2): step 2 offers this home's own account, no
+            # Connect, and step 3 asks for what step 2 offers (N3 of #6402).
+            missing.append(f"{agents_service.add_own_account(claude.agent, app=True)} (step 2)")
         elif not claude.connected:
             missing.append(f"connect {name} (step 2)")
         if self.project is None:

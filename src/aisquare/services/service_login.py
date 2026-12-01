@@ -617,11 +617,16 @@ def register_at_login(*, linger: bool = False) -> Registered:
     notes = _add_launch_agent(body) if how == "launchd" else _add_user_unit(body)
     if dropped:
         # An install records the places this rlx runs with (a refresh keeps them): said, as
-        # one it runs without is gone from the item (RB1b). In words App settings can show.
+        # one it runs without is gone from the item (RB1b). At a shell by their variables; in
+        # App settings by what they are, naming no variable (R13, N2 of #6402).
         them = "it" if len(dropped) == 1 else "them"
+        kept = _listed(list(dict.fromkeys(place_words(name) for name in dropped)))
         notes.append(
-            f"the login item no longer sets {', '.join(dropped)}: this rlx was started "
-            f"without {them}"
+            prog.shell_advice(
+                f"the login item no longer sets {', '.join(dropped)}: this rlx was started "
+                f"without {them}",
+                app=f"the login item no longer keeps {kept}: this rlx was started without {them}",
+            )
         )
     if how == "systemd" and linger:
         notes.append(turn_lingering_on())
@@ -643,6 +648,34 @@ def _places_dropped(how: How, body: bytes) -> list[str]:
         return []
     new = _places_in(how, body)
     return [name for name in _places_in(how, old) if name not in new]
+
+
+def place_words(name: str) -> str:
+    """What the place variable ``name`` (``core.spawn.place_env_vars``) is, in words the app can
+    show (R13, N2 of #6402): the tmux folder, an agent's account folder or its scratch folder
+    (its accounts' ``home_env`` and ``extra_env``, or the copy ``plain_vars`` keeps of one), or
+    the folder Claude Code keys its Keychain item on. Read off the adapters, as the variables
+    are, so a new agent's are named with no edit here."""
+    from aisquare.core import claude_accounts as core
+
+    if name == spawn.TMUX_DIR_ENV:
+        return "its tmux folder"
+    if name in (core.SECURE_STORAGE_VAR, core.KEYCHAIN_PIN_VAR):
+        return f"the folder {core.agent_label(core.AGENT)} keys its Keychain login on"
+    for agent in core.account_agents():
+        accounts = core.kind(agent)
+        copies = {copy: original for original, copy in accounts.plain_vars.items()}
+        original = copies.get(name, name)
+        if original == accounts.home_env:
+            return f"its {core.agent_label(agent)} folder"
+        if original in accounts.extra_env:
+            return f"{core.agent_label(agent)}'s scratch folder"
+    return "a folder it ran with"
+
+
+def _listed(names: Sequence[str]) -> str:
+    """``a``, ``a and b``, ``a, b and c``."""
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
 def _write_item(item: Path, body: bytes) -> None:
