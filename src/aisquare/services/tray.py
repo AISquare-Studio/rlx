@@ -27,7 +27,6 @@ import logging
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
@@ -35,7 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from aisquare.core import selfcli
+from aisquare.core import selfcli, terminal_app
 from aisquare.core.version import PRODUCT_NAME
 from aisquare.services.service_tray import (
     EXIT_NO_EXTRA,
@@ -55,25 +54,10 @@ NAMED_AT_MOST = 3
 """Agents the question names before it counts the rest (``coder-1, coder-2, reviewer and 4
 more``): a menu or an alert line, not a list."""
 
-TERMINALS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("x-terminal-emulator", ("-e",)),
-    ("gnome-terminal", ("--",)),
-    ("konsole", ("-e",)),
-    ("xfce4-terminal", ("-x",)),
-    ("kitty", ()),
-    ("alacritty", ("-e",)),
-    ("foot", ()),
-    ("wezterm", ("start", "--")),
-    ("xterm", ("-e",)),
-)
-"""The terminals Linux falls back on, in order, after ``xdg-terminal-exec`` and
-``$TERMINAL``, each with what goes before the command it runs. A ``[tray] terminal`` naming one
-of them is run that way; any other is given ``-e``."""
-
 COMMAND_FILE = "open-rlx.command"
-"""On macOS, the script *Open rlx* opens (in the service's folder, ``0700``): the app the Mac
-opens a ``.command`` file with, Terminal or the person's own, runs it; no AppleScript, so no
-Automation prompt."""
+"""On macOS, the script *Open rlx* opens (in the service's folder, ``0700``): the person's
+terminal app runs it (``core.terminal_app.mac_open_argv``), or the app the Mac opens a
+``.command`` file with when none is found; no AppleScript, so no Automation prompt."""
 
 
 class TrayError(Exception):
@@ -223,36 +207,35 @@ def terminal_argv(
     env: Mapping[str, str] | None = None,
     which: Callable[[str], str | None] | None = None,
     command_file: Path | None = None,
+    system: terminal_app.System | None = None,
 ) -> list[str]:
-    """The command that opens a terminal running ``rlx`` (an argv) on ``platform``.
+    """The command that opens a terminal running ``rlx`` (an argv) on ``platform``: the one
+    ``choice`` names, else the person's own (``core.terminal_app.detect``, #94), found as the
+    menu item is clicked, on ``system`` (this machine's, with ``env`` and ``which``).
 
-    macOS: ``open`` on ``command_file`` (the app the Mac opens a ``.command`` with), or ``open
-    -a <choice>`` on it. Linux: ``choice`` if set, else ``xdg-terminal-exec``, ``$TERMINAL``,
-    then the first of :data:`TERMINALS` found. :class:`TrayError` when there is none."""
-    source = os.environ if env is None else env
-    which = which or shutil.which
+    macOS: ``open`` on ``command_file`` in that app (``terminal_app.mac_open_argv``), or on it
+    alone, the app the Mac opens a ``.command`` with, when none is found. Linux: that
+    terminal's command, then rlx's. :class:`TrayError` when there is none."""
     if platform == "darwin":
         if command_file is None:
             raise TrayError("no script to open rlx with")
-        if choice:
-            return ["open", "-a", choice, str(command_file)]
-        return ["open", str(command_file)]
+        name = choice.strip()
+        if not name:
+            found = terminal_app.detect(platform, system or terminal_app.System.here(env, which))
+            if found is None or found.app is None:
+                return ["open", str(command_file)]
+            name = found.app.app
+        return terminal_app.mac_open_argv(name, command_file)
     words = shlex.split(choice) if choice else []
     if words:  # a choice of only spaces, in a hand-edited config.toml, is none
-        known = dict(TERMINALS)
-        lead = known.get(Path(words[0]).name, ("-e",)) if len(words) == 1 else ()
-        return [*words, *lead, *rlx]
-    if which("xdg-terminal-exec"):
-        return ["xdg-terminal-exec", *rlx]
-    terminal = source.get("TERMINAL", "").strip()
-    if terminal:
-        return [*shlex.split(terminal), "-e", *rlx]
-    for name, lead in TERMINALS:
-        if which(name):
-            return [name, *lead, *rlx]
-    raise TrayError(
-        "no terminal app found to open rlx in: name one in App settings ▸ User preferences ▸ Tray"
-    )
+        return [*terminal_app.linux_lead(words, after=()), *rlx]
+    found = terminal_app.detect(platform, system or terminal_app.System.here(env, which))
+    if found is None or not found.lead:
+        raise TrayError(
+            "no terminal app found to open rlx in: "
+            "name one in App settings ▸ User preferences ▸ Tray"
+        )
+    return [*found.lead, *rlx]
 
 
 HOME_VARS = ("RLX_HOME", "AISQUARE_HOME")
@@ -260,7 +243,13 @@ HOME_VARS = ("RLX_HOME", "AISQUARE_HOME")
 _VARIABLE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
-def command_script(rlx: Sequence[str], env: Mapping[str, str], carry: Sequence[str] = ()) -> str:
+def command_script(
+    rlx: Sequence[str],
+    env: Mapping[str, str],
+    carry: Sequence[str] = (),
+    *,
+    path: bool = False,
+) -> str:
     """The ``.command`` file's text: the environment this service runs with, then rlx.
 
     ``open`` hands the file to the terminal app, whose window starts from the login session's
@@ -273,10 +262,15 @@ def command_script(rlx: Sequence[str], env: Mapping[str, str], carry: Sequence[s
     When any of ``carry`` is set, the rest are unset, so the profile cannot add one the service
     runs without. When none is set, nothing is said of them, and the terminal's profile decides
     them, as before them: so for the default home's service at login, whose item carries PATH
-    alone, and for any service started from a shell that sets none of them, named home or not."""
+    alone, and for any service started from a shell that sets none of them, named home or not.
+
+    ``path``: the app runs the file as its own command (``open -na <app> --args``, #94), with no
+    login shell first, so with launchd's ``PATH``, where rlx finds no tmux. The file then sets
+    the service's ``PATH``, where rlx does. Run by a login shell (Terminal, iTerm2, Warp), the
+    window's ``PATH`` is the person's own, and the file says none."""
     names = [name for name in carry if _VARIABLE.fullmatch(name) and name not in HOME_VARS]
     lines = ["#!/bin/sh"]
-    for name in (*HOME_VARS, *names):
+    for name in (*HOME_VARS, *names, *(("PATH",) if path else ())):
         value = env.get(name)
         if value:
             lines.append(f"export {name}={shlex.quote(value)}")
@@ -403,9 +397,13 @@ class Tray:
 
                 folder = service_host.service_dir()
             script = folder / COMMAND_FILE
-            script.write_text(command_script(rlx, os.environ, self.carry), encoding="utf-8")
-            script.chmod(0o700)
         argv = terminal_argv(self.platform, rlx=rlx, choice=self.terminal, command_file=script)
+        if script is not None:
+            # Started with the script as its command (`open -na <app> --args …`), the app runs
+            # no login shell first: the script carries the service's PATH (#94, round 2).
+            text = command_script(rlx, os.environ, self.carry, path="--args" in argv)
+            script.write_text(text, encoding="utf-8")
+            script.chmod(0o700)
         _spawn_terminal(argv)
 
 

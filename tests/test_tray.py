@@ -30,7 +30,7 @@ from textual.widgets import Select, Switch, TabbedContent
 from aisquare.cli.ui.sidebar import AppSettingsSelected
 from aisquare.cli.ui.views.app_settings import PREFERENCES_TAB
 from aisquare.cli.ui.views.settings_tray import TrayToggle, terminal_options
-from aisquare.core import selfcli
+from aisquare.core import selfcli, terminal_app
 from aisquare.core.config import AppConfig, TraySettings, load_config, save_config
 from aisquare.services import service_host, service_tray, tray, tray_linux
 from aisquare.services.service_tray import TrayPart, why_no_tray
@@ -163,8 +163,22 @@ def _which(*found: str) -> Any:
 
 
 def test_on_macos_rlx_opens_through_the_command_file() -> None:
+    """With no terminal app found (``core.terminal_app``, #94, whose own tests cover what is
+    found), ``open`` on the script: the app the Mac opens a ``.command`` with runs it."""
     script_file = Path("/h/.rlx/service/open-rlx.command")
-    assert terminal_argv("darwin", rlx=RLX, command_file=script_file) == ["open", str(script_file)]
+    nothing = terminal_app.System(
+        env={},
+        which=lambda _name: None,
+        ask=lambda _argv: None,
+        read=lambda _path: None,
+        exists=lambda _path: False,
+        realpath=str,
+        registry=dict,
+    )
+    assert terminal_argv("darwin", rlx=RLX, command_file=script_file, system=nothing) == [
+        "open",
+        str(script_file),
+    ]
     assert terminal_argv("darwin", rlx=RLX, choice="iTerm", command_file=script_file) == [
         "open",
         "-a",
@@ -271,7 +285,8 @@ def test_open_on_macos_writes_an_owner_only_script_for_this_home(
     monkeypatch.setenv("AISQUARE_HOME", str(home))
     Tray(platform="darwin", read_status=dict, terminal="Ghostty").act(OPEN)
     script_file = service_host.service_dir() / tray.COMMAND_FILE
-    assert spawned["terminal"] == [["open", "-a", "Ghostty", str(script_file)]]
+    # Ghostty asks before it runs a script it is opened with: started with it, it does not (#94).
+    assert spawned["terminal"] == [["open", "-na", "Ghostty", "--args", "-e", str(script_file)]]
     assert script_file.read_text(encoding="utf-8").endswith(f"exec {RLX[0]}\n")
     export = f"export AISQUARE_HOME={shlex.quote(str(home))}"  # quoted where a path needs it
     assert export in script_file.read_text(encoding="utf-8")

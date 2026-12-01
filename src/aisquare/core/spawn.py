@@ -414,6 +414,13 @@ SEAMS: dict[str, Seam] = {
         "the tray; a window for the person, not an agent session (#34)",
         strips_identity=True,
     ),
+    "aisquare/core/terminal_app.py::_ask": Seam(
+        EXCLUDED,
+        "`gsettings get` (GNOME's default terminal) or, under WSL, `reg.exe query` (Windows'): "
+        "the person's terminal app read from the OS's own settings, for the tray's Open rlx and "
+        "App settings (#94); a string, never a terminal or a model",
+        strips_identity=True,
+    ),
     "aisquare/services/tray.py::_spawn_rlx": Seam(
         EXCLUDED,
         "the tray's Restart rlx and Quit rlx: a detached `rlx service restart` or `stop`, since "

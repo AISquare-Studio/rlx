@@ -1291,7 +1291,16 @@ def no_real_tray(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
     detached ``rlx service`` command, no ``NSStatusItem`` and no session-bus item. The service
     finds the ``tray`` extra missing (so a running test service wants no tray), and each of
     the tray's spawn seams and its backend refuse. A test of the tray itself stubs what it
-    drives and asks for :func:`tray_seams` to keep the real functions."""
+    drives and asks for :func:`tray_seams` to keep the real functions. Finding the person's
+    terminal app (#94) runs none of the OS's tools either: a test gives it a fake system."""
+    from aisquare.core import terminal_app
+
+    def refuse_to_ask(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError(
+            "a test may not ask the OS for its terminal app (tests/conftest.py::no_real_tray)"
+        )
+
+    monkeypatch.setattr(terminal_app, "_ask", refuse_to_ask)
     if "tray_seams" in request.fixturenames:
         return
     from aisquare.services import service_tray, tray

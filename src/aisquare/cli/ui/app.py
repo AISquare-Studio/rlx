@@ -5520,6 +5520,7 @@ def _waited_reads() -> dict[str, str]:
         doctor,
         fleet_bulk,
         resources,
+        settings_tray,
         start_at_login,
         tmux_page,
         welcome,
@@ -5527,6 +5528,7 @@ def _waited_reads() -> dict[str, str]:
 
     return {
         start_at_login.READ_WORKER: "whether rlx starts at login",
+        settings_tray.DETECT_WORKER: "which terminal app is yours",
         _DOCTOR_WORKER: "the doctor's checks",
         FLEET_WORKER: "the sidebar's read of the fleet",
         CHECK_WORKER: "the release check",
@@ -5700,6 +5702,10 @@ def _run_registered(
     # A home whose Remote was set up before Remote had a switch has it written on, once,
     # before the app reads it (#46: no one is cut off by the upgrade).
     experimental.settle_remote()
+    # The terminal asq opened in, for the tray's Open rlx, whose service has none (#94).
+    from aisquare.core import terminal_app
+
+    terminal_app.remember()
     # The release check runs in the asq a person opens, never in an app a test builds unless
     # the test passes one: each FleetApp started a check worker and an hourly ask, one more
     # thread worker beside the reads the UI tests time (Windows CI on bff5c05e).

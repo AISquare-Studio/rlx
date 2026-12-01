@@ -214,12 +214,20 @@ throwaway macOS user and on a Linux VM, never on a machine you work on:
 While the service runs, rlx's backslash `\` sits in the macOS menu bar, or in the Linux tray,
 in rlx's blue. Its menu:
 
-- **Open rlx** opens rlx in a terminal. On macOS that's the app your Mac opens `.command`
-  files with (Terminal, unless you changed it), or the app you pick in settings. On Linux it's
-  `xdg-terminal-exec`, then `$TERMINAL`, then the first common terminal it finds. It opens on
-  the service's own home, and on the tmux server and accounts the service was given (a named
-  home's login item keeps them); where it was given none, as the default home's service at
-  login, your shell's own decide them.
+- **Open rlx** opens rlx in your terminal app, or the one you pick in settings. It opens on the
+  service's own home, and on the tmux server and accounts the service was given (a named home's
+  login item keeps them); where it was given none, as the default home's service at login, your
+  shell's own decide them. Unless you pick a terminal, rlx finds yours as you click, with no
+  network and no questions:
+  - macOS: the terminal you last opened rlx in. Otherwise the first one installed of Ghostty,
+    iTerm2, WezTerm, kitty, Alacritty and Warp, then Terminal.
+  - Linux: `$TERMINAL`, then `xdg-terminal-exec`, then Debian's `x-terminal-emulator`, then
+    your desktop's default terminal (KDE's or GNOME's), then the first common terminal it finds.
+
+  On macOS, Ghostty, kitty and Alacritty open rlx in a new copy of the app on each click, found
+  or picked, rather than in a window of the one already open: opened the usual way, Ghostty and
+  kitty ask before they run rlx, and Alacritty doesn't run it at all. WezTerm opens a window in
+  the WezTerm already open, or starts it. Ghostty's copy quits when you quit rlx.
 - **Restart rlx** restarts the service.
 - **Quit rlx…** stops the service, after asking. Your agents keep running in tmux. The question
   names them, and says what they lose while the service is stopped: hand-overs at their limits,
@@ -236,7 +244,9 @@ menu's first item.
 - Show the icon or not.
 - The icon: the backslash, the whole `r\x` mark, or the backslash as a template, which macOS
   paints like its other menu bar icons. On Linux the template shows the blue backslash.
-- The terminal **Open rlx** uses.
+- The terminal **Open rlx** uses. Its first choice, "Your default terminal", is the one rlx
+  found, which the line under it names ("Detected: iTerm2", for example). Pick another to use
+  that one instead.
 
 A running service follows a change within half a minute.
 
