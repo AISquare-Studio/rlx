@@ -217,14 +217,21 @@ fn file_names(path: &Path, names: &[&str]) -> Option<String> {
 /// The key that moves Claude Code's auto-memory out of the project's folder.
 const MEMORY_DIRECTORY: &str = "autoMemoryDirectory";
 
+/// What, in a settings source, may turn Claude Code's memory back on or move it (#68; the
+/// tester's B1 and B2 on #718), looked for in any case: every memory variable of 2.1.332
+/// holds it (`CLAUDE_CODE_DISABLE_AUTO_MEMORY`, `CLAUDE_MEMORY_STORES`,
+/// `CLAUDE_CODE_POST_TURN_MEMORY*`, `CLAUDE_CODE_REMOTE_MEMORY_DIR`,
+/// `CLAUDE_COWORK_MEMORY_PATH_OVERRIDE`, `CLAUDE_CODE_MEMORY_API_*`, and the rest), as do
+/// the settings `autoMemoryDirectory` and `autoMemoryEnabled`. A source that mentions
+/// memory at all, any other way included, is taken as naming it.
+const MEMORY: &str = "memory";
+
 /// Why Claude Code's memory of the space may hold the runs' data, which rlxd neither
 /// erases nor can rule out (#68, the manager's rulings on it): the space's memory folder,
 /// `projects/<folder>/memory/`, in any run's config directory `homes`, for any of its
-/// project folder names `folders`; or an `autoMemoryDirectory` named, which rlxd does not
-/// follow, in a run's user settings (`<config>/settings.json`), the space's local settings
-/// (`<space>/.claude/settings.local.json`, which Claude Code reads for it; the checked-in
-/// project settings it ignores) or this machine's managed sources; or one of them that
-/// can't be read. `None` when none says so.
+/// project folder names `folders`; the space in a git work tree ([`git_why`]); or a
+/// settings source that may turn memory on or move it ([`memory_settings_why`]). `None`
+/// when none says so.
 pub fn memory_why(
     homes: &[PathBuf],
     folders: &[String],
@@ -241,51 +248,160 @@ pub fn memory_why(
             }
         }
     }
-    memory_directory_why(homes, space, sources)
+    git_why(space).or_else(|| memory_settings_why(homes, space, sources))
 }
 
-/// Why Claude Code's memory of the space may be somewhere rlxd does not look: an
-/// `autoMemoryDirectory` named in the config directories `homes`' user settings, the
-/// space's local settings or this machine's managed sources, or one of them that can't be
-/// read ([`memory_why`]'s second half; a run's own observation's too, #68).
-pub fn memory_directory_why(homes: &[PathBuf], space: &Path, sources: &Sources) -> Option<String> {
+/// Why rlxd can't tell where Claude Code keeps its memory of `space` (#68; the tester's B3
+/// on #718): the space, or a folder above it, as given or resolved, holds `.git` (a folder
+/// or a file). 2.1.332 keys its memory folder on the repository's canonical root
+/// (worktrees resolved), the name capped at 200 characters and a hash, not on the space:
+/// rlxd does not compute that key (a later item), so a space in a git work tree is never
+/// vouched for. `None` when none holds one.
+pub fn git_why(space: &Path) -> Option<String> {
+    let resolved = std::fs::canonicalize(space).ok();
+    for start in std::iter::once(space.to_path_buf()).chain(resolved) {
+        for folder in start.ancestors() {
+            let git = folder.join(".git");
+            match std::fs::symlink_metadata(&git) {
+                Ok(_) => {
+                    return Some(format!(
+                        "{} is there: Claude Code keeps the space's memory under its \
+                         repository's root",
+                        git.display()
+                    ));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Some(format!("{} could not be read: {e}", git.display())),
+            }
+        }
+    }
+    None
+}
+
+/// Why Claude Code's memory may be on, or somewhere rlxd does not look, for a run in
+/// `space` whose config directories are `homes`, whatever rlxd set (#68; the tester's B1
+/// and B2 on #718). 2.1.332 applies the legacy `.claude.json` env first, then each enabled
+/// source's env in order (project settings, rlxd's own `--settings`, policy), and reads
+/// `autoMemoryDirectory` from policy, `--settings`, project, local and user settings. So:
+///
+/// - the legacy global config's `env` ([`global_configs`]) names a memory variable;
+/// - the space's settings, `<space>/.claude/settings.json` (loaded for `-p` runs) or
+///   `settings.local.json`, mention [`MEMORY`];
+/// - a policy source does: server-managed settings (`remote-settings.json` and the hybrid
+///   cache `state/hybrid-settings*` in the config directory), or this machine's managed
+///   sources;
+/// - the user settings, `<config>/settings.json`, name `autoMemoryDirectory`;
+/// - or one of them can't be read (an escape included, as for the mirror).
+pub fn memory_settings_why(homes: &[PathBuf], space: &Path, sources: &Sources) -> Option<String> {
     if let Some(path) = &sources.unreadable {
         return Some(format!(
             "Claude Code may read managed settings through {}, which rlxd does not run",
             path.display()
         ));
     }
-    let names = [MEMORY_DIRECTORY];
-    let files = homes
-        .iter()
-        .map(|home| home.join("settings.json"))
-        .chain(std::iter::once(
-            space.join(".claude").join("settings.local.json"),
-        ))
-        .chain(sources.files.iter().cloned());
-    for file in files {
-        if let Some(why) = file_names(&file, &names) {
+    for home in homes {
+        for file in global_configs(home) {
+            if let Some(why) = legacy_env_why(&file) {
+                return Some(why);
+            }
+        }
+        if let Some(why) = file_names(&home.join("settings.json"), &[MEMORY_DIRECTORY]) {
+            return Some(why);
+        }
+        if let Some(why) = file_memory(&home.join("remote-settings.json")) {
+            return Some(why);
+        }
+        if let Some(why) = each_file(&home.join("state"), |path| {
+            let hybrid = path
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("hybrid-settings"));
+            hybrid.then(|| file_memory(path)).flatten()
+        }) {
+            return Some(why);
+        }
+    }
+    let local = space.join(".claude");
+    for file in [
+        local.join("settings.json"),
+        local.join("settings.local.json"),
+    ]
+    .iter()
+    .chain(&sources.files)
+    {
+        if let Some(why) = file_memory(file) {
             return Some(why);
         }
     }
     for dir in &sources.dirs {
-        if let Some(why) = each_file(dir, |path| file_names(path, &names)) {
+        if let Some(why) = each_file(dir, file_memory) {
             return Some(why);
         }
     }
     for dir in &sources.per_user {
         if let Some(why) = each_file(dir, |path| {
             path.is_dir()
-                .then(|| file_names(&path.join(PLIST), &names))
+                .then(|| file_memory(&path.join(PLIST)))
                 .flatten()
         }) {
             return Some(why);
         }
     }
     if sources.registry {
-        return registry::why(&names);
+        return registry::why(&["memory", "Memory", "MEMORY"]);
     }
     None
+}
+
+/// The legacy global config Claude Code reads for the config directory `home`, whose `env`
+/// it applies first: `<home>/.claude.json`, and `~/.claude.json` when `home` is the default
+/// `~/.claude` (no `CLAUDE_CONFIG_DIR`).
+fn global_configs(home: &Path) -> Vec<PathBuf> {
+    let mut files = vec![home.join(".claude.json")];
+    if let Some(user) = std::env::home_dir()
+        && home == user.join(".claude")
+    {
+        files.push(user.join(".claude.json"));
+    }
+    files
+}
+
+/// Why the legacy global config at `path` may set a memory variable: a key of its `env`
+/// holds [`MEMORY`], in any case, or it can't be read as JSON. `None` when it is absent, or
+/// its `env` names none.
+fn legacy_env_why(path: &Path) -> Option<String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => return Some(format!("{} could not be read: {e}", path.display())),
+    };
+    let config: serde_json::Value = match serde_json::from_slice(&bytes) {
+        Ok(config) => config,
+        Err(e) => return Some(format!("{} could not be read as JSON: {e}", path.display())),
+    };
+    match config.get("env") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Object(env)) => env
+            .keys()
+            .find(|key| key.to_ascii_lowercase().contains(MEMORY))
+            .map(|key| format!("{}'s env names {key}", path.display())),
+        Some(_) => Some(format!("{}'s env is not an object", path.display())),
+    }
+}
+
+/// What `bytes` say of Claude Code's memory: that they mention [`MEMORY`], in any case and
+/// in any of [`forms`], or hold an escape that could spell it another way.
+fn memory_in(bytes: &[u8]) -> Option<&'static str> {
+    names_in(bytes, &[]).or_else(|| names_in(&bytes.to_ascii_lowercase(), &[MEMORY]))
+}
+
+/// What the file at `path` says of Claude Code's memory ([`memory_in`]): `None` when it is
+/// absent or mentions none.
+fn file_memory(path: &Path) -> Option<String> {
+    match std::fs::read(path) {
+        Ok(bytes) => memory_in(&bytes).map(|said| format!("{} names {said}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(format!("{} could not be read: {e}", path.display())),
+    }
 }
 
 /// The first thing `look` says of an entry of the folder `dir`: `None` when the folder is

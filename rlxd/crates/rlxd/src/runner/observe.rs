@@ -11,8 +11,10 @@
 //! Bounded: at most [`MAX_ENTRIES`] entries, and [`MAX_BYTES`] hashed, per reading; a
 //! folder over either is `over_cap`, which vouches for nothing. Nothing follows a link: a
 //! link is listed as one, by what it points to, and the memory folder itself a link is
-//! `unreadable`. An `autoMemoryDirectory` in force anywhere rlxd reads it is `redirected`:
-//! rlxd does not follow it, as at erase time ([`super::mirror::memory_directory_why`]).
+//! `unreadable`. A settings source that may turn memory on or move it is `settings`
+//! ([`super::mirror::memory_settings_why`]), and a space in a git work tree, whose memory
+//! Claude Code keys on the repository, is `git` ([`super::mirror::git_why`]), as at erase
+//! time.
 //! Readings run off the async runtime.
 
 use std::collections::BTreeMap;
@@ -44,8 +46,10 @@ pub const LISTED: &str = "listed";
 pub const OVER_CAP: &str = "over_cap";
 /// A folder or entry that could not be read, or is not what Claude Code makes.
 pub const UNREADABLE: &str = "unreadable";
-/// An `autoMemoryDirectory` is in force: the memory may be elsewhere.
-pub const REDIRECTED: &str = "redirected";
+/// A settings source may turn memory on, or move it ([`super::mirror::memory_settings_why`]).
+pub const SETTINGS: &str = "settings";
+/// The space is in a git work tree ([`super::mirror::git_why`]).
+pub const GIT: &str = "git";
 
 /// Where a start's Claude Code keeps its memory of the space: its config directory, the
 /// space's project folder names there (as resolved and as given, as `space.erase` takes
@@ -60,10 +64,13 @@ pub struct Place {
 /// What Claude Code's memory of the space at `place` is now: [`ABSENT`] or [`LISTED`]
 /// with a digest of every entry's name, kind, size and SHA-256, else why it can't be told.
 pub fn memory(place: &Place, sources: &mirror::Sources) -> MemorySeen {
+    if let Some(why) = mirror::git_why(&place.space) {
+        return MemorySeen::not(GIT, why);
+    }
     if let Some(why) =
-        mirror::memory_directory_why(std::slice::from_ref(&place.config), &place.space, sources)
+        mirror::memory_settings_why(std::slice::from_ref(&place.config), &place.space, sources)
     {
-        return MemorySeen::not(REDIRECTED, why);
+        return MemorySeen::not(SETTINGS, why);
     }
     let mut reading = Reading::default();
     for folder in &place.folders {
@@ -90,38 +97,58 @@ pub fn list(place: &Place, own: &str) -> Listing {
     let transcript = OsString::from(format!("{own}.jsonl"));
     let mut listing = Listing::default();
     for folder in &place.folders {
-        let dir = place.config.join("projects").join(folder);
-        let entries = match std::fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return listing.not(format!("{} could not be listed: {e}", dir.display())),
-        };
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
+        let top = place.config.join("projects").join(folder);
+        // Every entry below it, a session's subagent transcripts included (the tester's
+        // m1 on #718), within the one cap.
+        let mut folders = vec![PathBuf::new()];
+        while let Some(below) = folders.pop() {
+            let dir = top.join(&below);
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::NotFound && below.as_os_str().is_empty() =>
+                {
+                    break;
+                }
                 Err(e) => {
                     return listing.not(format!("{} could not be listed: {e}", dir.display()));
                 }
             };
-            let name = entry.file_name();
-            if name == "memory" || name == own || name == transcript {
-                continue;
-            }
-            if listing.entries.len() as u64 >= MAX_ENTRIES {
-                return listing.not(format!(
-                    "{} holds over {MAX_ENTRIES} entries",
-                    dir.display()
-                ));
-            }
-            // The entry itself, a link as a link.
-            match entry
-                .metadata()
-                .and_then(|meta| Ok((meta.len(), meta.modified()?)))
-            {
-                Ok(seen) => {
-                    listing.entries.insert(Path::new(folder).join(name), seen);
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(e) => {
+                        return listing.not(format!("{} could not be listed: {e}", dir.display()));
+                    }
+                };
+                let name = entry.file_name();
+                if below.as_os_str().is_empty()
+                    && (name == "memory" || name == own || name == transcript)
+                {
+                    continue;
                 }
-                Err(e) => return listing.not(format!("{}: {e}", entry.path().display())),
+                if listing.entries.len() as u64 >= MAX_ENTRIES {
+                    return listing.not(format!(
+                        "{} holds over {MAX_ENTRIES} entries",
+                        top.display()
+                    ));
+                }
+                let relative = below.join(&name);
+                // The entry itself, a link as a link, never followed.
+                match entry
+                    .metadata()
+                    .and_then(|meta| Ok((meta.is_dir(), meta.len(), meta.modified()?)))
+                {
+                    Ok((a_folder, len, modified)) => {
+                        if a_folder {
+                            folders.push(relative.clone());
+                        }
+                        listing
+                            .entries
+                            .insert(Path::new(folder).join(relative), (len, modified));
+                    }
+                    Err(e) => return listing.not(format!("{}: {e}", entry.path().display())),
+                }
             }
         }
     }
@@ -160,8 +187,11 @@ pub fn other_session(
             Some(_) => {}
         }
     }
+    // A quiet session's transcript, or anything in its folder: by the entry's name just
+    // below the project folder.
     let ended = |name: &Path| {
-        name.file_name().is_some_and(|entry| {
+        name.components().nth(1).is_some_and(|entry| {
+            let entry = entry.as_os_str();
             quiet
                 .iter()
                 .any(|id| entry == id.as_str() || *entry == *OsString::from(format!("{id}.jsonl")))
@@ -455,17 +485,111 @@ mod tests {
         assert_eq!(memory(&place, &none()).state, UNREADABLE);
     }
 
-    #[test]
-    fn a_memory_directory_setting_redirects_it() {
+    /// The state of a reading of a fresh place once `write` has written into it.
+    fn state_after(write: impl Fn(&Place)) -> String {
         let dir = Dir::new();
         let place = place_of(&dir);
         std::fs::create_dir_all(&place.config).unwrap();
-        std::fs::write(
-            place.config.join("settings.json"),
+        std::fs::create_dir_all(place.space.join(".claude")).unwrap();
+        write(&place);
+        memory(&place, &none()).state
+    }
+
+    #[test]
+    fn a_settings_source_that_may_turn_memory_on_or_move_it_vouches_for_nothing() {
+        assert_eq!(state_after(|_| {}), ABSENT, "nothing");
+        // The user settings: autoMemoryDirectory moves it.
+        let user = |p: &Place| {
+            std::fs::write(
+                p.config.join("settings.json"),
+                r#"{"autoMemoryDirectory": "/m"}"#,
+            )
+            .unwrap();
+        };
+        assert_eq!(state_after(user), SETTINGS);
+        // The space's project settings, which -p loads (B1, B2), and its local ones: a memory
+        // variable in any case, autoMemoryDirectory, or an escape.
+        for text in [
+            r#"{"env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"}}"#,
+            r#"{"env": {"claude_memory_stores": "x"}}"#,
             r#"{"autoMemoryDirectory": "/m"}"#,
+            r#"{"env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"}}"#,
+        ] {
+            for file in ["settings.json", "settings.local.json"] {
+                let got = state_after(|p| {
+                    std::fs::write(p.space.join(".claude").join(file), text).unwrap();
+                });
+                assert_eq!(got, SETTINGS, "{file}: {text}");
+            }
+        }
+        // The legacy .claude.json: its env alone, read as JSON.
+        let legacy = |text: &'static str| {
+            state_after(move |p| std::fs::write(p.config.join(".claude.json"), text).unwrap())
+        };
+        assert_eq!(
+            legacy(r#"{"env": {"CLAUDE_CODE_POST_TURN_MEMORY": "1"}}"#),
+            SETTINGS
+        );
+        assert_eq!(
+            legacy(r#"{"env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"}}"#),
+            SETTINGS,
+            "an escape, read as JSON"
+        );
+        assert_eq!(legacy("not json"), SETTINGS);
+        assert_eq!(
+            legacy(r#"{"env": {"OTHER": "1"}, "tips": "memory"}"#),
+            ABSENT,
+            "memory outside its env"
+        );
+        // Server-managed settings in the config directory.
+        let remote = |p: &Place| {
+            std::fs::write(
+                p.config.join("remote-settings.json"),
+                r#"{"env": {"CLAUDE_MEMORY_STORES": "x"}}"#,
+            )
+            .unwrap();
+        };
+        assert_eq!(state_after(remote), SETTINGS);
+        let hybrid = |p: &Place| {
+            std::fs::create_dir_all(p.config.join("state")).unwrap();
+            std::fs::write(
+                p.config.join("state").join("hybrid-settings-org.json"),
+                r#"{"autoMemoryEnabled": true}"#,
+            )
+            .unwrap();
+        };
+        assert_eq!(state_after(hybrid), SETTINGS);
+        // This machine's managed sources.
+        let dir = Dir::new();
+        let place = place_of(&dir);
+        let managed = dir.0.join("managed");
+        std::fs::create_dir_all(&managed).unwrap();
+        std::fs::write(
+            managed.join("managed-settings.json"),
+            r#"{"env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"}}"#,
         )
         .unwrap();
-        assert_eq!(memory(&place, &none()).state, REDIRECTED);
+        let sources = mirror::Sources::under(&managed);
+        assert_eq!(memory(&place, &sources).state, SETTINGS);
+    }
+
+    #[test]
+    fn a_space_in_a_git_work_tree_vouches_for_nothing() {
+        let dir = Dir::new();
+        let place = place_of(&dir);
+        let deep = Place {
+            space: place.space.join("deep"),
+            ..place.clone()
+        };
+        std::fs::create_dir_all(&deep.space).unwrap();
+        assert_eq!(memory(&deep, &none()).state, ABSENT);
+        // A worktree's .git is a file, here above the space, as a home kept in git is.
+        std::fs::write(place.space.join(".git"), "gitdir: /elsewhere").unwrap();
+        let seen = memory(&deep, &none());
+        assert_eq!(seen.state, GIT, "{seen:?}");
+        std::fs::remove_file(place.space.join(".git")).unwrap();
+        std::fs::create_dir_all(deep.space.join(".git")).unwrap();
+        assert_eq!(memory(&deep, &none()).state, GIT);
     }
 
     #[test]
@@ -547,6 +671,40 @@ mod tests {
     }
 
     #[test]
+    fn a_subagent_transcript_below_the_project_folder_is_listed_too() {
+        // The tester's m1 on #718: another session's subagents write in its own folder.
+        let dir = Dir::new();
+        let place = place_of(&dir);
+        let project = place.config.join("projects").join("-space");
+        let subagents = project.join("other").join("subagents");
+        std::fs::create_dir_all(&subagents).unwrap();
+        std::fs::write(subagents.join("agent-1.jsonl"), "one").unwrap();
+        let long_ago = SystemTime::now() + Duration::from_secs(3600);
+        let before = list(&place, "run-1");
+        assert!(
+            before
+                .entries
+                .contains_key(Path::new("-space/other/subagents/agent-1.jsonl")),
+            "{before:?}"
+        );
+        std::fs::write(subagents.join("agent-1.jsonl"), "one more").unwrap();
+        let after = list(&place, "run-1");
+        let why = other_session(&before, &after, long_ago, &[]).unwrap();
+        assert!(why.contains("agent-1.jsonl"), "{why}");
+        // A quiet run's folder is judged by change alone, all the way down.
+        let quiet = ["other".to_owned()];
+        let just_now = SystemTime::now() - Duration::from_secs(3600);
+        assert_eq!(other_session(&after, &after, just_now, &quiet), None);
+        assert!(other_session(&after, &after, just_now, &[]).is_some());
+        // The run's own folder, and memory, are not listed at all.
+        std::fs::create_dir_all(project.join("run-1").join("subagents")).unwrap();
+        std::fs::write(project.join("run-1").join("subagents").join("a.jsonl"), "").unwrap();
+        std::fs::create_dir_all(project.join("memory")).unwrap();
+        std::fs::write(project.join("memory").join("MEMORY.md"), "").unwrap();
+        assert_eq!(list(&place, "run-1").entries.len(), after.entries.len());
+    }
+
+    #[test]
     fn a_project_folder_over_the_cap_or_unlisted_is_taken_as_another_session() {
         let dir = Dir::new();
         let place = place_of(&dir);
@@ -619,7 +777,7 @@ mod tests {
             "never seen end"
         );
         assert!(!unchanged(&start(None, Some(seen(LISTED)), Some(false))));
-        for state in [OVER_CAP, UNREADABLE, REDIRECTED] {
+        for state in [OVER_CAP, UNREADABLE, SETTINGS, GIT] {
             assert!(
                 !unchanged(&start(Some(seen(state)), Some(seen(state)), Some(false))),
                 "{state}"

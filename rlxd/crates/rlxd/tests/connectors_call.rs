@@ -468,9 +468,42 @@ fn through_the_gate_an_allow_gives_the_content_with_no_model_turn() {
     for flag in ["--permission-prompt-tool", "--no-session-persistence"] {
         assert!(argv.contains(&flag), "{argv:?}");
     }
-    for flag in ["--settings", "--session-id", "--resume", "--allowedTools"] {
+    for flag in ["--session-id", "--resume", "--allowedTools"] {
         assert!(!argv.contains(&flag), "{argv:?}");
     }
+    // Its one --settings is inline, Claude Code's memory switch alone (#68): no hook, so
+    // the can_use_tool alone decides. And the switch is in its environment too.
+    let at = argv
+        .iter()
+        .position(|a| *a == "--settings")
+        .expect("--settings");
+    let settings: Value = serde_json::from_str(argv[at + 1]).unwrap();
+    assert_eq!(
+        settings,
+        json!({"env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}}),
+        "{argv:?}"
+    );
+    assert_eq!(argv.iter().filter(|a| **a == "--settings").count(), 1);
+    assert_eq!(
+        start["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1",
+        "{start:#}"
+    );
+    // Its start is recorded (the tester's B4 on #718): memory off, but no version read,
+    // no binary hashed and no reading of the space's memory, so it proves nothing, and
+    // its space's erase names what may remain (below).
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(&r)
+        .join("run.json");
+    let record: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        record["claude_binaries"],
+        json!([{"memory": "off: CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"}]),
+        "{record:#}"
+    );
+    assert_eq!(record["unversioned_starts"], 1, "{record:#}");
     assert_eq!(requests(&start, "initialize").len(), 1, "{start:#}");
     assert!(!requests(&start, "mcp_status").is_empty(), "{start:#}");
     let mcp_calls = requests(&start, "mcp_call");
@@ -491,6 +524,14 @@ fn through_the_gate_an_allow_gives_the_content_with_no_model_turn() {
     assert_eq!(resume.error_code(), "not_resumable", "{resume:?}");
     // #48: #4118's canary in rlxd's environment reached none of its starts.
     assert!(common::runs::assert_canary_reached_no_start(&home) > 0);
+    // Last, as it removes the run: its space's erase names what may remain (B4).
+    let erased = home.rlxd(&["call", "space.erase", r#"{"name": "default"}"#]);
+    assert_eq!(erased.code(), Some(0), "{erased:?}");
+    let unverified = &erased.data()["extra"]["storage_backend_unverified"];
+    assert!(
+        unverified.as_array().unwrap().contains(&json!("memory")),
+        "{erased:?}"
+    );
 }
 
 #[test]

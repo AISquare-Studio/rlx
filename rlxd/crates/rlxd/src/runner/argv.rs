@@ -103,18 +103,36 @@ pub fn settings_via(
     ]}]}})
 }
 
-/// The command line after the program of a `connectors.call` run (5.3; spike #5, route a):
-/// a control channel with no session and its MCP servers loaded, on which every
-/// permission prompt comes to rlxd as a `can_use_tool` request. No `--settings`, so no
-/// hook of rlxd's is consulted: the `can_use_tool` alone carries the gate's decision.
+/// Claude Code's auto-memory off (#68), as a settings file's `env`: the `--settings` layer
+/// (flagSettings) is applied after the space's project settings and the legacy
+/// `.claude.json` env, so neither can turn it back on (the tester's B1 on #718; only a
+/// managed source comes after it, and rlxd vouches for nothing when one names memory).
+pub fn memory_off_env() -> Value {
+    let (name, value) = super::erase_layouts::MEMORY_SWITCH;
+    json!({ name: value })
+}
+
+/// `settings` with [`memory_off_env`] as its `env`.
+pub fn with_memory_off(mut settings: Value) -> Value {
+    settings["env"] = memory_off_env();
+    settings
+}
+
+/// The command line after the program of a `connectors.call` run (5.3; spike #5, route a),
+/// and of a connectors read ([`super::discover`]): a control channel with no session and
+/// its MCP servers loaded, on which every permission prompt comes to rlxd as a
+/// `can_use_tool` request. Its `--settings` is inline and holds Claude Code's memory
+/// switch alone (#68): no hook of rlxd's is consulted, so the `can_use_tool` alone carries
+/// the gate's decision.
 ///
 /// ```text
 /// -p --input-format stream-json --output-format stream-json --verbose
 ///   --tools "" --no-session-persistence --setting-sources project
 ///   --permission-mode manual --permission-prompts host --permission-prompt-tool stdio
+///   --settings {"env":{"CLAUDE_CODE_DISABLE_AUTO_MEMORY":"1"}}
 /// ```
 pub fn call_args() -> Vec<OsString> {
-    [
+    let mut args: Vec<OsString> = [
         "-p",
         "--input-format",
         "stream-json",
@@ -134,7 +152,10 @@ pub fn call_args() -> Vec<OsString> {
         "stdio",
     ]
     .map(OsString::from)
-    .to_vec()
+    .to_vec();
+    let settings = with_memory_off(json!({}));
+    args.extend(["--settings".into(), settings.to_string().into()]);
+    args
 }
 
 /// The command line after the program of the connectors' one-turn probe (5.3), with its
@@ -194,9 +215,12 @@ pub fn probe_settings(rlxd: &Path) -> Result<Value, String> {
         ));
     }
     let command = format!("{} __probe-deny", quoted(rlxd));
-    Ok(json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
-        {"type": "command", "command": command, "timeout": 10}
-    ]}]}}))
+    // Claude Code's memory off (#68): the probe takes a model turn.
+    Ok(with_memory_off(
+        json!({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": command, "timeout": 10}
+        ]}]}}),
+    ))
 }
 
 /// What `rlxd __probe-deny` prints: Claude Code's PreToolUse deny, by rlxd.

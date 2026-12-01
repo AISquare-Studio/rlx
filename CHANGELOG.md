@@ -10,17 +10,24 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The app's runs no longer write Claude Code's own memory, unless the space allows it.**
   rlxd starts each run with Claude Code's auto-memory off (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`),
-  so a space's runs leave nothing in Claude Code's memory folder, its memory store or its
-  memory sync. A space keeps it only when the app turns on *Let Claude Code keep its own
-  memory* for it (off by default). rlx's own memory, `rlx remember` and `rlx context`, is
-  the continuity across runs, which rlx can show and erase. Your interactive Claude Code,
-  the TUI's and the fleet's agents are unchanged: they keep their memory.
+  in the run's environment and in the settings rlxd gives it, so Claude Code's memory
+  folder, its memory store and its memory sync are off for the space's runs. A space keeps
+  it only when the app turns on *Let Claude Code keep its own memory* for it (off by
+  default). A setting can still turn it back on, in the space's own Claude Code settings or
+  in settings your organization manages; rlxd then doesn't vouch for the space's memory,
+  and erasing the space says some data may remain. A run may still read account-level
+  memory when your account's recall is on. rlx's own memory, `rlx remember` and
+  `rlx context`, is the continuity across runs, which rlx can show and erase. Your
+  interactive Claude Code, the TUI's and the fleet's agents are unchanged: they keep their
+  memory.
 - **Erasing a space can now be complete when Claude Code's memory is vouched for.** rlxd
   reads the space's Claude Code memory before each run starts and after it ends. When every
   run had memory off on a Claude Code version checked for it (2.1.318 to 2.1.332 on macOS,
-  2.1.332 everywhere), the memory read the same each time, nothing else wrote beside it,
-  and no memory folder is left, the erase says it is complete rather than that some data may
-  remain.
+  2.1.332 everywhere), the memory read the same each time, nothing else wrote beside it, no
+  setting could have turned it back on, and no memory folder is left, the erase says it is
+  complete rather than that some data may remain. A space inside a git repository is never
+  complete yet: Claude Code keeps its memory under the repository's root, which rlxd
+  doesn't work out.
 
 ## [0.10.1] - 2026-11-18
 

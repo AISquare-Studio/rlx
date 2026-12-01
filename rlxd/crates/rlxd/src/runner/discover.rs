@@ -209,6 +209,8 @@ impl Runner {
         let (mut env, unset) = account_env(&values, account);
         // Claude Code's secrets the app set (#52): none had, no start.
         env.extend(self.secrets.for_child().await.map_err(|u| u.error())?);
+        // Claude Code's memory off (#68), as in its settings ([`argv::call_args`]).
+        super::memory_off(&mut env);
         let launch = Launch {
             program: program.clone(),
             args: argv::call_args(),

@@ -78,7 +78,8 @@ use super::connector_gate::{Gate, Verdict};
 use super::gate::{self, Call, Via};
 use super::{
     End, JobTag, Run, RunNote, Runner, account_env, argv, blocking, check_start, claude_from,
-    ended_early, jcs, process, refusal, run_env, store, stream, tail, with_detail,
+    ended_early, erase_layouts, jcs, memory_off, process, refusal, run_env, store, stream, tail,
+    with_detail,
 };
 use crate::connectors::{Account, ListedRows, RanOn};
 use crate::log::{info, warning};
@@ -490,6 +491,8 @@ impl Runner {
                 ));
             }
         }
+        // Claude Code's memory off (#68), whatever the space: a call never runs in it.
+        memory_off(&mut env);
         env.push((process::RUN_ID_ENV.into(), params.run_id.as_str().into()));
         {
             // No hook key: no hook decides anything of this run.
@@ -522,6 +525,18 @@ impl Runner {
                 started: tree.started.clone(),
             });
             inner.tree = Some(Arc::clone(&tree));
+            // Its start, as a run's (#58, #68; the tester's B4 on #718): its version is
+            // never read on the control channel, nor its binary hashed, nor the space's
+            // memory observed, so it proves nothing for the space's erase.
+            if let Some(starts) = inner.unversioned_starts.as_mut() {
+                *starts += 1;
+            }
+            if let Some(binaries) = inner.claude_binaries.as_mut() {
+                binaries.push(store::BinaryStart {
+                    memory: Some(erase_layouts::MEMORY_OFF.to_owned()),
+                    ..store::BinaryStart::default()
+                });
+            }
             let record = run.record(&inner);
             if let Err(e) = blocking(|| run.dir.write_record(&record)) {
                 warning!("run {}: its record was not written: {e}", params.run_id);

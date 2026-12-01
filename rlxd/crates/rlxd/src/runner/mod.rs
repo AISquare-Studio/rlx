@@ -2296,6 +2296,9 @@ impl Runner {
             Ok(program) => program,
             Err(refused) => return failed(refused.message),
         };
+        // Whether this attempt's Claude Code keeps its own memory (#68): read once, at the
+        // attempt's start, so a change applies to the next one.
+        let keep_memory = self.memory_kept(&params.space);
         let prepared = blocking(|| -> std::io::Result<(PathBuf, PathBuf)> {
             let space = spaces::ensure(&self.home, &params.space)?;
             let hook = self
@@ -2305,6 +2308,13 @@ impl Runner {
             let settings = match &self.test_hook {
                 Some((rlxd, via)) => argv::settings_via(params, attempt, rlxd, Some(via)),
                 None => argv::settings(params, attempt, hook),
+            };
+            // And in its settings' env too (the tester's B1 on #718): applied after the
+            // space's project settings and the legacy .claude.json env.
+            let settings = if keep_memory {
+                settings
+            } else {
+                argv::with_memory_off(settings)
             };
             let settings = run.dir.write_settings(attempt, &settings)?;
             Ok((space, settings))
@@ -2326,9 +2336,6 @@ impl Runner {
         let kept = gate
             .as_ref()
             .map(|_| self.session_kept(run, &space, attempt, on.as_ref()));
-        // Whether this attempt's Claude Code keeps its own memory (#68): read once, at the
-        // attempt's start, so a change applies to the next one.
-        let keep_memory = self.memory_kept(&params.space);
         let mut tries = 0;
         loop {
             tries += 1;
@@ -2613,9 +2620,7 @@ impl Runner {
         // Claude Code's auto-memory off, unless the space keeps it (#68): set last, over
         // anything the app's values hold.
         if !keep_memory {
-            let (name, value) = erase_layouts::MEMORY_SWITCH;
-            env.retain(|(key, _)| key.as_os_str() != name);
-            env.push((name.into(), value.into()));
+            memory_off(&mut env);
         }
         // Every process of the run inherits it: the start sweep's way to know them.
         env.push((process::RUN_ID_ENV.into(), params.run_id.as_str().into()));
@@ -3737,6 +3742,14 @@ fn transcript_home(recorded: Option<&str>, space: &std::path::Path) -> Option<Pa
         Some(home) => Some(home),
         None => own_config_dir(),
     }
+}
+
+/// Claude Code's auto-memory off in a start's environment `env` (#68): the switch set last,
+/// over any value it held.
+fn memory_off(env: &mut Vec<(OsString, OsString)>) {
+    let (name, value) = erase_layouts::MEMORY_SWITCH;
+    env.retain(|(key, _)| key.as_os_str() != name);
+    env.push((name.into(), value.into()));
 }
 
 /// What a start saw before its spawn, for [`Runner::observe_after`] (#68): where its

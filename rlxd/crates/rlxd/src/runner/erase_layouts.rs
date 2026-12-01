@@ -166,21 +166,38 @@
 //!
 //! [`MEMORY`] is named unless the space's memory is vouched for (#68, the hub's ruling of
 //! 2026-11-30): every start of every run had Claude Code's auto-memory off by
-//! [`MEMORY_SWITCH`], in a build whose row proves the switch ([`NoBackend::memory_switch`]);
-//! rlxd read the space's memory the same before and after each start, with no other Claude
-//! Code writing in its project folder meanwhile ([`super::observe`]); and no memory folder
-//! or `autoMemoryDirectory` is there at erase time ([`super::mirror::memory_why`]).
+//! [`MEMORY_SWITCH`], set in its environment and its `--settings` env, in a build whose row
+//! proves the switch ([`NoBackend::memory_switch`]); rlxd read the space's memory the same
+//! before and after each start, with no other Claude Code writing in its project folder
+//! meanwhile ([`super::observe`]); and at erase time no memory folder is there, the space
+//! is in no git work tree, and no settings source names memory
+//! ([`super::mirror::memory_why`]). A `connectors.call` start, whose version and memory
+//! rlxd never reads, proves nothing.
 //!
 //! **The switch, per build** (the hub's static standard: the evidence file's `memory`, with
 //! its chunks per pair; here 2.1.332 darwin-arm64's), each read on the pair's npm binary,
 //! the native and bundle builds counting by their equal module graphs:
-//! - M1, the gate: `$g()` (chunk-0sar3p2s.js) reads `CLAUDE_CODE_DISABLE_AUTO_MEMORY`
-//!   before any setting or policy, truthy is `"off"`, and nothing else in the build says
-//!   `"forced_on"`; `GCe()` is false on `"off"`, and the memory gate `iS()` is `GCe()`
-//!   behind one more check that can only turn it off.
+//! - M1, the gate: `$g()` (chunk-0sar3p2s.js) reads `process.env.CLAUDE_CODE_DISABLE_AUTO_MEMORY`
+//!   before any setting the gate itself reads, truthy is `"off"`, and nothing else in the
+//!   build says `"forced_on"`; `GCe()` is false on `"off"`, and the memory gate `iS()` is
+//!   `GCe()` behind one more check that can only turn it off. `process.env` is not rlxd's
+//!   alone: a settings `env` block writes it (E1-E3).
 //! - M3, the hosted path: `nYt()` is null unless `CLAUDE_CODE_POST_TURN_MEMORY`, which
-//!   rlxd's env allowlist never passes, and extractMemories (chunk-770p4m4d.js) skips
-//!   unless that path is on or `iS()` is.
+//!   rlxd's env allowlist never passes and 2.1.332 drops from every settings `env`; and
+//!   extractMemories (chunk-770p4m4d.js) skips unless that path is on or `iS()` is. Other
+//!   memory variables, `CLAUDE_MEMORY_STORES` among them, can still come in through a
+//!   settings `env`: rlxd vouches for nothing when a source names one (below).
+//! - E1-E3, the settings `env` (the tester's B1 on #718): `applyConfigEnvironmentVariables`
+//!   (chunk-scg7n2rz.js) assigns the legacy `.claude.json` env first, then each enabled
+//!   source's env in turn onto `process.env`; the sources (`Jr()`, chunk-0m2ek6rp.js) keep
+//!   the fixed order user, project, local, flagSettings (rlxd's `--settings`), policy;
+//!   and the switch's name is in no drop set (its every occurrence is the gate's, the
+//!   telemetry's or the env schema's). So rlxd's `--settings` env wins over the space's
+//!   project settings and the legacy env, and only a policy source comes after it. That
+//!   its value survives each filter of that layer is not pinned; it need not be, since
+//!   rlxd vouches for nothing when the legacy env, the space's settings or a policy source
+//!   names a memory variable, and then only rlxd's environment and its `--settings` set the
+//!   switch, both to `1`.
 //! - S1-S8, each gated subsystem's check, located by a string of its own: the memory prompt
 //!   (`memory_load_prompt`, chunk-9aesj5mt.js), extractMemories' local path, the recall
 //!   selector (`memory_recall_select`), the memory files loaded at start
@@ -413,8 +430,9 @@ pub struct NoBackend {
     /// the native build is this same file.
     pub binary_sha256: &'static str,
     /// The switch the evidence proved turns Claude Code's auto-memory off in this build
-    /// (#68, the hub's static standard: M1, M3 and each gated subsystem's check located,
-    /// the evidence file's `memory`): [`MEMORY_SWITCH`]'s name, or `None` where it is not
+    /// (#68, the hub's static standard: M1, M3, each gated subsystem's check located, and
+    /// E1-E3, how a settings env reaches the gate; the evidence file's `memory`):
+    /// [`MEMORY_SWITCH`]'s name, or `None` where it is not
     /// proven. A run's own observation of the memory folder is the other half
     /// ([`super::observe`]).
     pub memory_switch: Option<&'static str>,
@@ -1139,9 +1157,13 @@ mod tests {
                     assert_eq!(memory["verdict"], "proven", "{at}");
                     assert_eq!(memory["switch"], switch, "{at}");
                     assert_eq!(memory["why"], serde_json::json!([]), "{at}");
-                    for check in ["M1", "M3", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"] {
+                    for check in [
+                        "M1", "M3", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "E1", "E2",
+                    ] {
                         assert!(memory["chunks"][check].is_string(), "{at} {check}");
                     }
+                    // E3 is a check of the whole build, in no one chunk.
+                    assert!(memory["chunks"]["E3"].is_null(), "{at}");
                 }
                 None => assert_ne!(memory["verdict"], "proven", "{at}"),
             }

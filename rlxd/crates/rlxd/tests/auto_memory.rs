@@ -445,3 +445,202 @@ fn a_start_rlxd_never_saw_end_keeps_memory_named() {
         .unwrap();
     assert!(named.contains(&json!("memory")), "{erased:#}");
 }
+
+/// The settings file rlxd gave start `n` of the fixture log: its `--settings`, as JSON.
+fn settings_of(home: &TestHome, n: usize) -> Value {
+    let log = fixture_log(home);
+    let argv: Vec<String> = log["starts"][n]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_owned())
+        .collect();
+    let at = argv
+        .iter()
+        .position(|a| a == "--settings")
+        .expect("--settings");
+    serde_json::from_str(&std::fs::read_to_string(&argv[at + 1]).unwrap()).unwrap()
+}
+
+#[test]
+fn rlxds_own_settings_carry_the_switch_and_a_kept_space_gets_none() {
+    // The tester's B1 on #718: the --settings layer is applied after the space's project
+    // settings and the legacy .claude.json env, so the switch is there too.
+    let home = home(true);
+    keep_memory_in(&home, &["kept"]);
+    run_in(&home, "default");
+    run_in(&home, "kept");
+    let off = settings_of(&home, 0);
+    assert_eq!(
+        off["env"],
+        json!({"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}),
+        "{off:#}"
+    );
+    assert!(
+        off["hooks"]["PreToolUse"].is_array(),
+        "its hook stays: {off:#}"
+    );
+    let kept = settings_of(&home, 1);
+    assert!(kept.get("env").is_none(), "{kept:#}");
+}
+
+/// The space `space`'s folder, made.
+fn space_path(home: &TestHome, space: &str) -> PathBuf {
+    PathBuf::from(
+        call(home, "space.ensure", &json!({"name": space}))["path"]
+            .as_str()
+            .unwrap(),
+    )
+}
+
+/// What a case writes into a home and its space before a run.
+type Write = dyn Fn(&TestHome, &Path);
+
+#[test]
+fn a_settings_source_naming_memory_vouches_for_nothing() {
+    // B1 and B2: the space's project settings (which -p loads) set a memory variable or
+    // move memory, or the legacy .claude.json env names one: whatever rlxd set, nothing
+    // is vouched for, and the erase names memory.
+    let cases: [(&str, &Write); 4] = [
+        (
+            "an env memory variable in the project settings",
+            &|_, space| {
+                let dir = space.join(".claude");
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(
+                    dir.join("settings.json"),
+                    r#"{"env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"}}"#,
+                )
+                .unwrap();
+            },
+        ),
+        (
+            "autoMemoryDirectory in the project settings",
+            &|_, space| {
+                let dir = space.join(".claude");
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(
+                    dir.join("settings.json"),
+                    r#"{"autoMemoryDirectory": "/m"}"#,
+                )
+                .unwrap();
+            },
+        ),
+        ("the legacy .claude.json env", &|home, _| {
+            std::fs::write(
+                config(home).join(".claude.json"),
+                r#"{"env": {"CLAUDE_MEMORY_STORES": "team"}}"#,
+            )
+            .unwrap();
+        }),
+        ("a managed source", &|home, _| {
+            let managed = home.root().join("managed");
+            std::fs::create_dir_all(&managed).unwrap();
+            std::fs::write(
+                managed.join("managed-settings.json"),
+                r#"{"env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "0"}}"#,
+            )
+            .unwrap();
+        }),
+    ];
+    for (what, write) in cases {
+        let home = home(true);
+        let space = space_path(&home, "default");
+        write(&home, &space);
+        let (r, _) = run_in(&home, "default");
+        let record = record_of(&home, &r);
+        let start = &record["claude_binaries"][0];
+        assert_eq!(
+            start["memory_before"]["state"], "settings",
+            "{what}: {record:#}"
+        );
+        let erased = call(&home, "space.erase", &json!({"name": "default"}));
+        assert_eq!(erased["extra"], memory_named(), "{what}: {erased:#}");
+    }
+}
+
+#[test]
+fn a_space_in_a_git_work_tree_vouches_for_nothing() {
+    // B3: Claude Code keys its memory on the repository's root, which rlxd does not compute.
+    let home = home(true);
+    let space = space_path(&home, "default");
+    std::fs::create_dir_all(space.join(".git")).unwrap();
+    let (r, _) = run_in(&home, "default");
+    let record = record_of(&home, &r);
+    assert_eq!(
+        record["claude_binaries"][0]["memory_before"]["state"], "git",
+        "{record:#}"
+    );
+    std::fs::remove_dir_all(space.join(".git")).unwrap();
+    std::fs::write(space.join(".git"), "gitdir: /elsewhere").unwrap();
+    let erased = call(&home, "space.erase", &json!({"name": "default"}));
+    assert_eq!(erased["extra"], memory_named(), "{erased:#}");
+}
+
+#[test]
+fn another_sessions_subagent_transcript_written_while_a_start_ran_keeps_memory_named() {
+    // The tester's m1 on #718: below the project folder too.
+    let home = home_and(true, &[("RLXD_TEST_HOLD_SPAWN", "default:3000")]);
+    let memory = memory_of(&home, "default");
+    let subagents = memory.parent().unwrap().join("another").join("subagents");
+    std::fs::create_dir_all(&subagents).unwrap();
+    std::fs::write(subagents.join("agent-1.jsonl"), "{}\n").unwrap();
+    // Older than the start's 2 s slack, so only the listing below the project folder can
+    // see the write that follows: the session's folder itself does not change.
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let r = run_id();
+    let params = json!({"kind": "task", "prompt": "hi", "mount": {"kind": "no_tools"},
+        "space": "default", "persist_session": true});
+    start(&home, &params, &r);
+    let mark = home.root().join("rlxd").join("test-spawn-held");
+    common::eventually_or("the start is held", || mark.exists(), || home.log());
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(subagents.join("agent-1.jsonl"))
+        .unwrap();
+    std::io::Write::write_all(&mut file, b"{}\n").unwrap();
+    drop(file);
+    let ended = || {
+        let got = home.rlxd(&["call", "run.get", &json!({"run_id": r}).to_string()]);
+        ["done", "failed"].contains(&got.data()["state"].as_str().unwrap_or_default())
+    };
+    common::eventually_or("the run ends", ended, || home.log());
+    let record = record_of(&home, &r);
+    assert_eq!(
+        record["claude_binaries"][0]["other_session"], true,
+        "{record:#}"
+    );
+}
+
+#[test]
+fn a_run_in_flight_in_the_space_is_another_session_however_still_its_files() {
+    // The tester's m2 on #718 (their mutant J): a run that is live as another starts is
+    // never taken for one rlxd saw end, so its fresh transcript counts though it does not
+    // change while the other runs.
+    let home = home_and(true, &[("RLXD_TEST_HOLD_SPAWN", "default:3000")]);
+    let memory = memory_of(&home, "default");
+    let project = memory.parent().unwrap().to_path_buf();
+    let mark = home.root().join("rlxd").join("test-spawn-held");
+    let first = run_id();
+    // Its session is not persisted, so fake-claude writes nothing there: the test does.
+    let quiet = json!({"kind": "task", "prompt": "hi", "mount": {"kind": "no_tools"},
+        "space": "default", "persist_session": false});
+    start(&home, &quiet, &first);
+    common::eventually_or("the first start is held", || mark.exists(), || home.log());
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{first}.jsonl")), "{}\n").unwrap();
+    let second = run_id();
+    start(&home, &quiet, &second);
+    for r in [&first, &second] {
+        let ended = || {
+            let got = home.rlxd(&["call", "run.get", &json!({"run_id": r}).to_string()]);
+            ["done", "failed"].contains(&got.data()["state"].as_str().unwrap_or_default())
+        };
+        common::eventually_or("the run ends", ended, || home.log());
+    }
+    let record = record_of(&home, &second);
+    assert_eq!(
+        record["claude_binaries"][0]["other_session"], true,
+        "{record:#}"
+    );
+}

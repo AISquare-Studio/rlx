@@ -127,8 +127,13 @@ nothing else forces it on; M3, the hosted memory path is off unless
 `CLAUDE_CODE_POST_TURN_MEMORY`, which rlxd never passes; and S1-S8, each gated subsystem's
 check, located by a string of its own (the memory prompt, extractMemories, the recall
 selector, the memory files loaded at start, the unsaved sync, agent memory, the team
-memory store and auto-dream). M4, the telemetry naming the switch, is supporting. The
-self-test breaks each in turn, and none is proven then.
+memory store and auto-dream); and E1-E3, how a settings `env` reaches the gate (the
+tester's B1 on #718): the legacy `.claude.json` env is applied first, then each enabled
+source's env onto `process.env`, in the fixed order user, project, local, `--settings`,
+policy, and no drop set names the switch. rlxd puts the switch in its `--settings` env
+too, so the space's project settings and the legacy env can't turn it back on. M4, the
+telemetry naming the switch, is supporting. The self-test breaks each in turn, and none
+is proven then.
 
 **Adding a newer Claude Code version**, such as 2.1.333, which stays "some data may
 remain" in `space.erase` until it is read:

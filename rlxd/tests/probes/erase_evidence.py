@@ -523,10 +523,12 @@ def updater(src):
 
 # --- Claude Code's auto-memory switch (#68) ----------------------------------------------
 #
-# The hub's static standard (2026-11-30): M1, the gate's order; M3, no other path writes
-# memory unless a variable rlxd never passes is set; and each enumerated gated subsystem's
-# anchored check located. A pair is proven for the switch only when every one holds. The
-# per-run observation rlxd makes (runner::observe) is the dynamic half.
+# The hub's static standard (2026-11-30): M1, the gate's order inside the gate; M3, the
+# hosted path off unless a variable rlxd never passes (and 2.1.332 drops from every settings
+# env) is set; each enumerated gated subsystem's anchored check located; and (the tester's
+# B1 on #718) E1-E3, how a settings env reaches process.env. A pair is proven for the switch
+# only when every one holds. The per-run observation rlxd makes (runner::observe) is the
+# dynamic half.
 
 SWITCH = b"CLAUDE_CODE_DISABLE_AUTO_MEMORY"
 HOSTED = b"CLAUDE_CODE_POST_TURN_MEMORY"
@@ -576,7 +578,8 @@ def memory_checks(src):
     def check(key, ok, chunk=None, why=None):
         out[key] = {"ok": bool(ok), "chunk": chunk, "why": None if ok else why}
 
-    # M1: the gate reads the switch before any setting or policy, and nothing else says
+    # M1: inside the gate, the switch is read before any setting the gate reads (process.env
+    # itself is what a settings env writes: E1-E3), and nothing else says
     # forced_on; the enabled check is off when the gate is; the memory gate is that check.
     gate_shape = (
         rb"function (" + NAME + rb")\(\)\{(?:if\(" + NAME + rb'\(\)\)return"off";)*let ([a-z])=process\.env\.'
@@ -586,7 +589,7 @@ def memory_checks(src):
     gates = [(c, m) for c, b in src.bodies.items() for m in re.finditer(gate_shape, b)]
     forced = sum(b.count(b'return"forced_on"') for b in src.bodies.values())
     if len(gates) != 1 or forced != 1:
-        for key in ("M1", "M3", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"):
+        for key in ("M1", "M3", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "E1", "E2", "E3"):
             check(key, False, why="the memory gate was not found exactly once, or another says forced_on")
         return out
     home, g = gates[0][0], gates[0][1].group(1)
@@ -612,9 +615,10 @@ def memory_checks(src):
     check("M1", len(enabled) == 1 and len(master) == 1, home,
           "the enabled check or the memory gate over it was not found exactly once")
     if out["M1"]["ok"] is False:
-        for key in ("M3", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8"):
+        for key in ("M3", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "E1", "E2", "E3"):
             check(key, False, why="M1 does not hold")
         return out
+    env_checks(src, home, gates[0][1], check)
     m_chunk, m_name = master[0][0], master[0][1].group(1)
     gate_of = dict(src.aliases(m_chunk, m_name))
 
@@ -633,8 +637,9 @@ def memory_checks(src):
         hits = [c for c, b in src.bodies.items() if needle in b and gated(c, needle, shape)]
         return hits[0] if hits else None
 
-    # M3: the hosted memory server's path is on only with a variable rlxd never passes,
-    # and it is the one way extractMemories writes with the gate off.
+    # M3: the hosted memory server's path is on only with a variable rlxd never passes (and
+    # 2.1.332 drops from every settings env), and it is the one way extractMemories writes
+    # with the gate off.
     hosted = [(c, m) for c, b in src.bodies.items()
               for m in re.finditer(rb"function (" + NAME + rb")\(\)\{if\(!" + NAME + rb"\." + HOSTED + rb"\)return null;", b)]
     extract = None
@@ -690,8 +695,64 @@ def memory_checks(src):
     return out
 
 
+def env_checks(src, gate_home, gate_match, check):
+    """E1-E3 (the tester's B1 on #718): how a settings `env` reaches process.env, which the
+    gate reads. rlxd puts the switch in its own --settings env too, so a source applied
+    before that layer can't turn it back on; and fails closed when any other source names a
+    memory variable.
+
+    - E1: applyConfigEnvironmentVariables assigns the legacy .claude.json env first, then,
+      in one loop over the enabled sources, each source's filtered env onto process.env.
+    - E2: that loop's source list adds flagSettings and policySettings and keeps the order
+      of its fixed list: user, project, local, then flagSettings (rlxd's --settings), then
+      policySettings, last.
+    - E3: the switch's name is in no drop set: its every occurrence is the gate's read, the
+      memory telemetry's, or the env schema's export."""
+    loop = (
+        rb"this\.assignFromAboveTheRepository\(this\.appliedGlobalConfigEnv\)(?:[^{}]|\{\}){0,400}?"
+        rb"for\(let (" + NAME + rb") of (" + NAME + rb")\(\)\)\{let (" + NAME + rb")=this\.filterSettingsEnv\("
+        + NAME + rb"\(\1\)\?\.env,\1,.{0,300}?\}\);if\(" + NAME + rb"\(\1\)\)\{[^{}]*Object\.assign\(process\.env,\3\);"
+        rb"[^{}]*\}else this\.assignFromAboveTheRepository\(\3\)\}"
+    )
+    legacy = rb"this\.appliedGlobalConfigEnv=this\.filterSettingsEnv\(this\.getLegacyEnvMap\(\),\"globalConfig\"\),this\.assignFromAboveTheRepository"
+    assign = rb"assignFromAboveTheRepository\((" + NAME + rb")\)\{Object\.assign\(process\.env,\1\);"
+    found = [(c, m) for c, b in src.bodies.items() if b"applyConfigEnvironmentVariables(){" in b
+             for m in re.finditer(loop, b, re.S)
+             if re.search(legacy, b) and re.search(assign, b)]
+    check("E1", len(found) == 1, found[0][0] if len(found) == 1 else None,
+          "the legacy env, then each enabled source's env onto process.env, was not found once")
+    sources = None
+    if len(found) == 1:
+        env_chunk, sources = found[0][0], found[0][1].group(2)
+    order = rb'\["userSettings","projectSettings","localSettings","flagSettings","policySettings"\]'
+    lists = [(c, m) for c, b in src.bodies.items()
+             for m in re.finditer(
+                 rb"function (" + NAME + rb")\(\)\{[^{}]*?" + rb"(" + NAME + rb")\.add\(\"flagSettings\"\),\2\.add\(\"policySettings\"\);"
+                 rb"let (" + NAME + rb")=(" + NAME + rb")\.filter\(", b)
+             if re.search(rb"(?<![\w$.])" + re.escape(m.group(4)) + rb"=" + order, b)]
+    linked = False
+    if sources is not None and len(lists) == 1:
+        home, name = lists[0][0], lists[0][1].group(1)
+        linked = (home == env_chunk and name == sources) or dict(src.aliases(home, name)).get(env_chunk) == sources
+    check("E2", linked, lists[0][0] if len(lists) == 1 else None,
+          "the loop's sources are not the fixed list with flagSettings after the project's and policy last")
+    gate_span = (gate_match.start(), gate_match.end())
+    stray = []
+    for c, b in src.bodies.items():
+        for m in re.finditer(SWITCH, b):
+            at = m.start()
+            if c == gate_home and gate_span[0] <= at < gate_span[1]:
+                continue
+            if b[m.end():m.end() + 5] == b":()=>":
+                continue
+            if b'"tengu_memdir_disabled"' in b[at:at + 300]:
+                continue
+            stray.append(c)
+    check("E3", not stray, None, "the switch is named somewhere else too: %s" % sorted(set(stray)))
+
+
 def memory_ok(checks):
-    keys = ("M1", "M3", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8")
+    keys = ("M1", "M3", "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "E1", "E2", "E3")
     return all((checks.get(k) or {}).get("ok") for k in keys)
 
 
@@ -1121,9 +1182,28 @@ def self_test():
         b'function VVi(){let h=iS()?1:0;l("sync_unsaved")}'
         b"function wXn(g){if(iS()&&g.memory)return 1}"
         b'function we(){if(No()!==null)return!1;if(!iS())return!1;return 1}var d=["auto_dream","auto_dream","auto_dream"];'
-        b'l("tengu_memdir_disabled",{disabled_by_env_var:1});'
+        b'let ye=s.CLAUDE_CODE_DISABLE_AUTO_MEMORY;l("tengu_memdir_disabled",{disabled_by_env_var:1});'
     )
-    memory_good = {"chunk-mem.js": gate, "chunk-memusers.js": users}
+    # How a settings env reaches process.env (E1-E3), and the env schema's export.
+    env = (
+        b'import{Jr}from"/$bunfs/root/chunk-sources.js";'
+        b"class Lc{applyConfigEnvironmentVariables(){this.legacyEnvMapAtLaunch??={...ye().env},"
+        b'this.appliedGlobalConfigEnv=this.filterSettingsEnv(this.getLegacyEnvMap(),"globalConfig"),'
+        b"this.assignFromAboveTheRepository(this.appliedGlobalConfigEnv),this.fullPassDroppedGitKey=!1;"
+        b"for(let H of Jr()){let F=this.filterSettingsEnv(he(H)?.env,H,{onGitKeyDropped:()=>{this.k=!0}});"
+        b"if(eK(H)){let A=Object.keys(F).map((N)=>dva(N));Object.assign(process.env,F);for(let N of A)N()}"
+        b"else this.assignFromAboveTheRepository(F)}}"
+        b"assignFromAboveTheRepository(e){Object.assign(process.env,e);for(let n of Object.keys(e))cva(n)}}"
+        b"var Q$s=new Set([\"CLAUDE_CODE_POST_TURN_MEMORY\"]);"
+    )
+    sources = (
+        b'var ks=["userSettings","projectSettings","localSettings","flagSettings","policySettings"];'
+        b"function Jr(){let e=HNt(),n=lr();let t=new Set(e);t.add(\"flagSettings\"),t.add(\"policySettings\");"
+        b"let o=ks.filter((i)=>t.has(i));return o}export{Jr};"
+    )
+    schema = b"var fr=L.bool();var Z={CLAUDE_CODE_DISABLE_AUTO_MEMORY:()=>fr};export{Z};"
+    memory_good = {"chunk-mem.js": gate, "chunk-memusers.js": users, "chunk-env.js": env,
+                   "chunk-sources.js": sources, "chunk-schema.js": schema}
 
     def memory_of(chunks):
         data = fake_binary(chunks)
@@ -1144,6 +1224,16 @@ def self_test():
         "S6 agent memory ungated": ("chunk-memusers.js", b"if(iS()&&g.memory)", b"if(g.memory)"),
         "S7 the store ungated": ("chunk-mem.js", b"function wTe(){if(!iS())return!1;return FJi()}", b"function wTe(){return FJi()}"),
         "S8 auto-dream ungated": ("chunk-memusers.js", b"if(!iS())return!1;return 1}", b"return 1}"),
+        "E1 the legacy env after the sources": (
+            "chunk-env.js",
+            b'this.appliedGlobalConfigEnv=this.filterSettingsEnv(this.getLegacyEnvMap(),"globalConfig"),'
+            b"this.assignFromAboveTheRepository(this.appliedGlobalConfigEnv),this.fullPassDroppedGitKey=!1;",
+            b"this.fullPassDroppedGitKey=!1;"),
+        "E1 a source's env not assigned": ("chunk-env.js", b"Object.assign(process.env,F);", b"void F;"),
+        "E2 policy before the flag": ("chunk-sources.js", b'"flagSettings","policySettings"]', b'"policySettings","flagSettings"]'),
+        "E2 the flag layer not added": ("chunk-sources.js", b't.add("flagSettings"),', b""),
+        "E3 a drop set names the switch": ("chunk-env.js", b'new Set(["CLAUDE_CODE_POST_TURN_MEMORY"])',
+                                            b'new Set(["CLAUDE_CODE_POST_TURN_MEMORY","CLAUDE_CODE_DISABLE_AUTO_MEMORY"])'),
     }
     for label, (chunk, old, new) in memory_breaks.items():
         assert old in memory_good[chunk], label
