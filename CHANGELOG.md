@@ -22,6 +22,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The rlx service shows rlx's `\` in the macOS menu bar or the Linux tray** (Open rlx,
   Restart rlx, Quit rlx, the agents and accounts at a glance), with the `tray` extra the
   installer adds; App settings ▸ User preferences ▸ Tray switches it.
+- **A named home's rlx service (a home `RLX_HOME` names) keeps that home's tmux server and
+  accounts:** its login item carries `TMUX_TMPDIR`, `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_TMPDIR`,
+  `CLAUDE_SECURESTORAGE_CONFIG_DIR` and `CODEX_HOME` where they are set, and its tray's *Open
+  rlx* opens rlx with them, not on the default home's. The item keeps them when `rlx service
+  start`, `rlx upgrade` or `rlx init` runs from a shell that sets none of them; `rlx service
+  install` records the shell's own and says which it no longer sets.
 - **`rlx tidy` frees the disk rlx's ended agents and sessions left** (their worktrees, temp
   files and build output, by the CACHEDIR.TAG standard). A worktree goes, by `git worktree
   remove` and with its git-ignored files, only when it holds no uncommitted change and every
@@ -73,6 +79,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   (`~/.aisquare`) to `~/.rlx`** in the new layout, only while nothing runs on it, and leave
   `~/.aisquare` as a link for one release (from 0.10.1, run `rlx upgrade` twice; do not move
   back to a release before 0.10.2 afterwards).
+- **`rlx uninstall` run for a named home now removes only that home's own:** its login item,
+  and rlx's hooks in the folders it connected and in its account slots. It keeps the program,
+  which other homes may run, and the hooks in a folder another home connected too. `--all`
+  removes rlx from every home, as the default home's uninstall does; both take away every
+  home's login item, and their plan and question name each login item and hook folder.
 - **Each agent now runs with a temporary folder of its own** under rlx's home (`TMPDIR`),
   kept while it restarts or is paused and removed after it ends, so the test files and build
   scraps agents leave behind no longer pile up on disk. A `TMPDIR` the role's preset sets is
@@ -118,8 +129,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   approved" on screen.
 - **The sidebar uses ⏸ only for paused and a muted ◦ for waiting,** says your accounts in
   words ("Claude: 2 accounts · 58% left"), counts usage-limited agents on each card, groups
-  the card menu, offers Adopt a conversation from its + menu, drops the codename, shows ✓ in
-  ticked checkboxes, and reads at 4.5:1 on every theme.
+  the card menu, drops the codename, shows ✓ in ticked checkboxes, and reads at 4.5:1 on
+  every theme. Its + still opens the folder picker at once; Adopt a conversation is on the
+  Accounts page, on Settings ▸ tmux and in `rlx fleet adopt`.
 - **Personas are yours alone:** rlx copies each project's own personas to yours once
   (keeping yours where the names clash), keeps none in a project any more (`persona new`,
   `import` and `rm` retire `--project`; `persona export --skill --project` still writes one
@@ -235,6 +247,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   half a prompt. rlx pins Textual to 8.2.8 until
   [textual#6802](https://github.com/Textualize/textual/issues/6802) is fixed upstream.
   Thanks to Vaibhav (VBajaj113).
+- **A named home no longer offers to connect another rlx home's Claude Code or Codex
+  folder,** such as the `~/.claude` the default home connected, whose rlx hooks would then run
+  the named home's install in every session started there, the default home's too. A folder
+  is another home's when the default home connected it, or when this home never did and its
+  rlx hooks run another rlx install. The Doctor and Welcome say whose it is and offer adding
+  an account of this home's own instead, and a sign-in on the Accounts page leaves its hooks
+  alone and says so. `rlx agents connect` refuses it, and connects it on purpose with
+  `--take-over`, warning which home it belonged to.
+- **Known limits.**
+  - A named home shares this computer's plain Claude Code and Codex logins (`~/.claude`,
+    `~/.codex`) with your other rlx homes unless `CLAUDE_CONFIG_DIR` or `CODEX_HOME` points
+    elsewhere; there, the Accounts page's *Log in* and Welcome's *Sign in* say so.
+    docs/home-layout.md says how to give a named home logins of its own.
+  - `rlx uninstall --all`, and the default home's uninstall, look for rlx's hooks in each
+    agent's own folders (`~/.claude*`, `~/.codex*`, and the ones `CLAUDE_CONFIG_DIR` and
+    `CODEX_HOME` name) and in the folders and account slots of the home they run from, not in
+    another home's: run `rlx uninstall` in each named home first. A named home with no login
+    item cannot be found, so a named home's uninstall names each folder it takes rlx's hooks
+    from that such a home may have connected too.
 
 ### For contributors
 
