@@ -289,11 +289,36 @@ def service_argv() -> list[str]:
 
 def service_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     """What the item carries of this shell: PATH (tmux, git and the agents must resolve, and
-    neither launchd nor systemd reads a shell profile), and the variable that names the home,
-    when one does. Nothing else: never ``CLAUDE_CONFIG_DIR`` or any secret."""
+    neither launchd nor systemd reads a shell profile), the variable that names the home, when
+    one does, and what decides which tmux server, which accounts and which Codex home the
+    service uses (:func:`place_env`). Nothing else: no secret. The default home's item keeps
+    PATH alone (:func:`item_body`)."""
     found = os.environ if environ is None else environ
     names = ("PATH", paths.RLX_HOME_ENV, paths.HOME_ENV_VAR)
-    return {name: found[name] for name in names if found.get(name)}
+    return {**{name: found[name] for name in names if found.get(name)}, **place_env(found)}
+
+
+def place_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """The variables that decide where the service lands (``core.spawn.place_env_vars``), as
+    this home's own shell has them, so the item reads the same whoever writes it: the tmux
+    folder as set; each agent's plain account as rlx reads it (``core.claude_accounts.
+    plain_environment``: from an agent's pane on one of the home's slots, the shell's own, never
+    the slot's); and Claude Code's Keychain folder when it is the person's, not a pinned slot's
+    (``core.claude_accounts._users_secure_storage``). Without them a named home's service at
+    login ran on the default home's tmux server, with ``~/.claude`` for its account (RB1 of
+    0.10.2)."""
+    from aisquare.core import claude_accounts as core
+
+    found: dict[str, str] = {}
+    tmux = environ.get(spawn.TMUX_DIR_ENV)
+    if tmux:
+        found[spawn.TMUX_DIR_ENV] = tmux
+    for agent in core.account_agents():
+        found.update(core.plain_environment(environ, agent=agent))
+    secure = environ.get(core.SECURE_STORAGE_VAR)
+    if secure and environ.get(core.KEYCHAIN_PIN_VAR) != secure:
+        found[core.SECURE_STORAGE_VAR] = secure
+    return {name: found[name] for name in spawn.place_env_vars() if name in found}
 
 
 def plist_bytes(argv: Sequence[str], env: Mapping[str, str], *, stderr: Path) -> bytes:
@@ -361,8 +386,9 @@ def _stderr_path() -> Path:
 
 def item_body(how: How) -> bytes:
     """What this home's item holds when written now. :class:`LoginError` when there is no
-    installed rlx to run (:func:`entry_point`). The default home's carries no home variable,
-    even one that names it: the item reads the same whichever shell wrote it."""
+    installed rlx to run (:func:`entry_point`). The default home's carries PATH alone: no home
+    variable, even one that names it, and nothing of :func:`place_env`, so the item reads the
+    same whichever shell wrote it."""
     argv, env = service_argv(), service_env()
     if _named_home() is None:
         env = {name: value for name, value in env.items() if name == "PATH"}
@@ -1015,6 +1041,7 @@ __all__ = [
     "label",
     "lingering",
     "login_how",
+    "place_env",
     "plist_bytes",
     "put_back",
     "read_choice",
