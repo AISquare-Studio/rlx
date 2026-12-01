@@ -314,29 +314,31 @@ class Bus:
 
 
 class Poke:
-    """A stand-in watch: readable once poked; how often the loop asked it for its news."""
+    """A stand-in watch: readable once poked; how often the loop asked it for its news. A
+    socket, not a pipe: Windows' select takes sockets alone (WinError 10038), and the loop's
+    tests run there too."""
 
     def __init__(self) -> None:
-        self._read, self._write = os.pipe()
+        self._read, self._write = socket.socketpair()
         self.closed = False
         self.asked = 0
 
     def fileno(self) -> int:
-        return self._read
+        return self._read.fileno()
 
     def poke(self) -> None:
-        os.write(self._write, b"!")
+        self._write.send(b"!")
 
     def saw_a_change(self) -> bool:
         self.asked += 1
-        os.read(self._read, 64)
+        self._read.recv(64)
         return True
 
     def close(self) -> None:
         if not self.closed:
             self.closed = True
-            os.close(self._read)
-            os.close(self._write)
+            self._read.close()
+            self._write.close()
 
 
 def _icon_pixmap(item: tray_linux.Item) -> Any:
