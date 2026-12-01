@@ -252,6 +252,17 @@ class OnboardView(Vertical):
         event.stop()
         self.start()
 
+    def add_folder(self, path: Path) -> bool:
+        """Put ``path`` in the path box and onboard it at once, as typing it and pressing the
+        button does: the last step of the ``+``'s *Clone from GitHub* (``views.clone``).
+        False when it cannot start (an onboarding runs already, or the path is refused); the
+        path stays in the box, its verdict under it."""
+        box = self.query_one("#onboard-path", Input)
+        with box.prevent(Input.Changed):
+            box.value = str(path)
+        self.set_path(str(path))
+        return self.start()
+
     def start(self) -> bool:
         """Begin onboarding the current path; False when there is nothing valid to run."""
         if self.running or not self.verdict.ok or self.verdict.path is None:

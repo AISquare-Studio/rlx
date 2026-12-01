@@ -314,6 +314,13 @@ SEAMS: dict[str, Seam] = {
         "process; stripped, as every git seam is (`git_env()`)",
         strips_identity=True,
     ),
+    "aisquare/services/git_clone.py::_start": Seam(
+        EXCLUDED,
+        "`git clone` for the sidebar's + ▸ Clone from GitHub, the `git config --get "
+        "core.sshCommand` it keeps, and on Windows the `taskkill` a cancel ends a clone's tree "
+        "with (#95). No model process; stripped, as every git seam is (`git_env()`)",
+        strips_identity=True,
+    ),
     "aisquare/services/watch.py::_run_source": Seam(
         EXCLUDED,
         "an operator's `[watch.sources.<name>]` command (P2-W2, #284). It may run a model "

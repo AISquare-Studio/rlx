@@ -117,6 +117,7 @@ from aisquare.cli.ui.sidebar import (
     AgentSelected,
     AppSettingsSelected,
     CaptainRequested,
+    CloneProject,
     DoctorSelected,
     HomeRequested,
     OpenAgentMenu,
@@ -256,6 +257,7 @@ if TYPE_CHECKING:
     from aisquare.cli.ui.remote_control import RemoteController  # loads only while on (#46)
     from aisquare.cli.ui.spawn import SpawnCompleted
     from aisquare.cli.ui.views import usage_sharing
+    from aisquare.cli.ui.views.clone import RepoCloned
     from aisquare.cli.ui.views.onboard import OnboardFailed, ProjectOnboarded
     from aisquare.cli.ui.views.welcome import WelcomeView
 
@@ -883,7 +885,7 @@ class HelpScreen(ModalScreen[None]):
         text = Text()
         text.append("rlx — keys\n\n", style="bold")
         for key, what in (
-            ("click", "select a project or an agent; ⚙ Settings; + onboards a project"),
+            ("click", "select a project or an agent; ⚙ Settings; + adds a project"),
             # One highlight, the click's and the arrows'; passing over +, Spawn agent, Start
             # captain, ⬆ or a group header acts on nothing.
             ("↑ ↓", "move the highlight, opening a project, agent or Settings"),
@@ -3113,6 +3115,26 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if kept is not None:
             kept.reload()  # built once and kept: a folder cloned since it was last open shows
         self.sidebar.select(None)
+
+    async def on_clone_project(self, event: CloneProject) -> None:
+        """The ``+`` ▸ *Clone from GitHub*: its view (``views.clone``), built once and kept."""
+        from aisquare.cli.ui.views.clone import CloneView
+
+        await self._show("clone", lambda: CloneView(id="clone"))
+        self.sidebar.select(None)
+
+    async def on_repo_cloned(self, event: RepoCloned) -> None:
+        """A clone worked: the folder goes to the Onboard view, which adds it and opens the
+        project (``on_project_onboarded``), as *From this computer* does with a folder picked
+        there. The keyboard goes with it, so the hand-on after onboarding happens too."""
+        from aisquare.cli.ui.views.onboard import OnboardView
+
+        await self.on_add_project(AddProject())
+        view = next(iter(self.content.query_children(OnboardView)), None)
+        if view is None:
+            return
+        view.query_one("#onboard-path").focus()
+        view.add_folder(event.path)
 
     def _moved_on(self, event: ViewSelected, key: str) -> bool:
         """Whether the sidebar's highlight has left the row that posted ``event`` since it did.
@@ -5438,6 +5460,7 @@ def _writing_workers() -> dict[str, str]:
         accounts,
         agent,
         captain,
+        clone,
         doctor,
         fleet_bulk,
         onboard,
@@ -5455,6 +5478,7 @@ def _writing_workers() -> dict[str, str]:
         doctor.FIX_WORKER: "a fix",
         doctor.ASK_WORKER: "a question to the manager",
         onboard.ONBOARD_WORKER: "a folder's setup",
+        clone.CLONE_WORKER: "a repository's clone",
         welcome.worker_name("onboard"): "a folder's setup",
         welcome.worker_name("connect"): "Connect",
         welcome.worker_name("choose"): "the default agent's save",

@@ -1,0 +1,433 @@
+"""Clone a GitHub repository for the sidebar's + ▸ *Clone from GitHub* (#95, the owner's sandbox
+feedback F on 0.10.2).
+
+What the person pastes (``owner/repo``, an https link or an SSH link) is read into a
+:class:`Repo` (:func:`parse_repo`); the folder it lands in is the repository's name inside the
+folder they picked (:func:`target_folder`), refused when it is there already and not empty
+(:func:`target_refusal`). :class:`Cloning` then tries SSH first and HTTPS next
+(:func:`attempts`). A failed attempt's partial folder is removed before the next one.
+
+Nothing here ever waits on a prompt, and nothing loosens a check:
+
+- git runs with ``GIT_TERMINAL_PROMPT=0`` (:func:`core.spawn.git_env`), no askpass program
+  (``GIT_ASKPASS`` empty, ``SSH_ASKPASS_REQUIRE=never``) and Git Credential Manager told not
+  to open a window (``GCM_INTERACTIVE=never``). A stored credential still answers, as it does
+  for the person's own git.
+- ssh runs with ``BatchMode=yes`` after the person's own ssh command (``GIT_SSH_COMMAND`` or
+  ``core.sshCommand``, else ``ssh``), so their keys and config still apply. Host-key checking
+  is left exactly as their ssh has it: an unknown host fails the SSH attempt, and HTTPS is
+  tried next.
+- git runs as every git rlx runs (``core.workspace.git_argv``: no hook, no file-system
+  monitor), in a session of its own with no terminal (POSIX) or a process group of its own
+  (Windows), so :meth:`Cloning.cancel` ends it and everything it started.
+- What git says goes to the log, but for its advice (``hint:``, and a line that quotes a git
+  command to run): rlx's app names no command (R13).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import IO
+from urllib.parse import urlsplit
+
+from aisquare.core import cachedir
+from aisquare.core.spawn import git_env
+from aisquare.core.workspace import git_argv
+
+GITHUB = "github.com"
+
+PASTE_HINT = "Paste a GitHub repository: owner/repo, or its https or SSH link."
+"""What the repository box asks for, and what a paste it cannot read is told."""
+
+TIP = "Tip: add an SSH key to your GitHub account, or sign in with GitHub's CLI."
+"""The one tip a clone that failed both ways shows. It names no command (R13)."""
+
+NO_GIT = "Git is not installed on this computer, so nothing can be cloned."
+
+SSH_OPTIONS = "-o BatchMode=yes -o ConnectTimeout=15"
+"""What every SSH attempt adds to the person's ssh command: no prompt of any kind (a
+passphrase, a password, an unknown host's key), and a blocked port 22 given up on in seconds
+rather than minutes. Never an option that loosens host-key checking."""
+
+CANCEL_GRACE = 5.0
+"""Seconds a cancelled git has to end on its own before it is killed."""
+
+_SEGMENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
+"""An owner or a repository name: GitHub's letters, never a leading ``-`` (an option to git)
+or ``.`` (``..``, a hidden folder)."""
+
+_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?"
+_HOST = re.compile(rf"{_LABEL}(?:\.{_LABEL})*")
+"""A host name, as a link names it: letters, digits and inner hyphens, dot-separated."""
+
+_ADVICE = re.compile(r"""^hint:|['"`]git [a-z]""")
+"""A line of git's that tells the person what to run (``retry with 'git restore …'``): kept out
+of the log, as the app names no command (R13)."""
+
+_FAILED = re.compile(r"^(fatal|error):")
+
+_SCP = re.compile(r"(?P<user>[A-Za-z0-9_.-]+)@(?P<host>[^:/\s]+):(?P<path>[^\s]+)")
+"""git's short SSH form, ``git@github.com:owner/repo.git``."""
+
+
+class CloneRefused(ValueError):
+    """What was pasted or picked cannot be cloned; the message says why, in plain words."""
+
+
+@dataclass(frozen=True)
+class Repo:
+    """A repository on GitHub (or a GitHub Enterprise host named in a link)."""
+
+    owner: str
+    name: str
+    host: str = GITHUB
+
+    @property
+    def slug(self) -> str:
+        return f"{self.owner}/{self.name}"
+
+    @property
+    def ssh_url(self) -> str:
+        return f"git@{self.host}:{self.owner}/{self.name}.git"
+
+    @property
+    def https_url(self) -> str:
+        return f"https://{self.host}/{self.owner}/{self.name}.git"
+
+
+def parse_repo(text: str) -> Repo:
+    """The repository ``text`` names: ``owner/repo``, ``github.com/owner/repo``, an https link
+    (a page of the repository's included, e.g. ``…/tree/main``) or an SSH link
+    (``git@github.com:owner/repo.git``, ``ssh://git@github.com/owner/repo``).
+    :class:`CloneRefused` for anything else."""
+    raw = text.strip()
+    if not raw or any(character.isspace() for character in raw):
+        raise CloneRefused(PASTE_HINT)
+    host, path = _host_and_path(raw)
+    if not _HOST.fullmatch(host):
+        raise CloneRefused(PASTE_HINT)
+    parts = [part for part in path.split("/") if part]
+    if len(parts) < 2:
+        raise CloneRefused(PASTE_HINT)
+    owner, name = parts[0], parts[1].removesuffix(".git")
+    if not (_SEGMENT.fullmatch(owner) and _SEGMENT.fullmatch(name)):
+        raise CloneRefused(PASTE_HINT)
+    return Repo(owner=owner, name=name, host=host.lower())
+
+
+def _host_and_path(raw: str) -> tuple[str, str]:
+    scp = _SCP.fullmatch(raw)
+    if scp is not None and "://" not in raw:
+        return scp["host"], scp["path"]
+    if "://" in raw:
+        link = urlsplit(raw)
+        if link.scheme.lower() not in ("https", "http", "ssh", "git+ssh"):
+            raise CloneRefused(PASTE_HINT)
+        try:
+            port = link.port
+        except ValueError:  # a port that is no number
+            raise CloneRefused(PASTE_HINT) from None
+        if port is not None or not link.hostname:
+            raise CloneRefused(PASTE_HINT)
+        return link.hostname, link.path
+    first, _, rest = raw.partition("/")
+    if "." in first and rest:  # github.com/owner/repo: a host first (no owner has a dot)
+        return first, rest
+    return GITHUB, raw
+
+
+@dataclass(frozen=True)
+class Attempt:
+    """One way of cloning: its name in what the person reads (``SSH``), and git's URL."""
+
+    way: str
+    url: str
+
+
+def attempts(repo: Repo) -> list[Attempt]:
+    """How :class:`Cloning` tries ``repo``: SSH first, then HTTPS."""
+    return [Attempt("SSH", repo.ssh_url), Attempt("HTTPS", repo.https_url)]
+
+
+def target_folder(parent: Path, repo: Repo) -> Path:
+    """Where ``repo`` is cloned when ``parent`` is picked: its name, inside ``parent``."""
+    return parent / repo.name
+
+
+def target_refusal(target: Path) -> str | None:
+    """Why ``target`` cannot be cloned into, or ``None``: its parent must be a folder, and it
+    must not be there yet, or be an empty folder."""
+    if not target.parent.is_dir():
+        return f"{target.parent} is not a folder"
+    if target.is_symlink() or (target.exists() and not target.is_dir()):
+        return f"{target} is already there and is not a folder: pick another folder"
+    if target.is_dir() and _holds_anything(target):
+        return f"{target} already exists and is not empty: pick another folder"
+    return None
+
+
+def _holds_anything(folder: Path) -> bool:
+    try:
+        with os.scandir(folder) as listing:
+            return next(listing, None) is not None
+    except OSError:
+        return True  # unreadable: never cloned into
+
+
+def clone_env(base: Mapping[str, str] | None = None, *, ssh_command: str = "ssh") -> dict[str, str]:
+    """The environment every clone attempt runs in (see the module's docstring): git's
+    (:func:`core.spawn.git_env`), no prompt from git, an askpass program or Git Credential
+    Manager, and ``ssh_command`` with :data:`SSH_OPTIONS`."""
+    env = git_env(base)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_ASKPASS"] = ""  # set and empty: git asks no askpass program, its own or ssh's
+    env["SSH_ASKPASS_REQUIRE"] = "never"
+    env["GCM_INTERACTIVE"] = "never"
+    env["GIT_SSH_COMMAND"] = f"{ssh_command} {SSH_OPTIONS}"
+    return env
+
+
+def own_ssh_command(cwd: Path, base: Mapping[str, str] | None = None) -> str:
+    """The person's own ssh command, which every SSH attempt keeps: ``GIT_SSH_COMMAND``, else
+    git's ``core.sshCommand`` as read in ``cwd``, else ``ssh``."""
+    source = os.environ if base is None else base
+    named = source.get("GIT_SSH_COMMAND", "").strip()
+    if named:
+        return named
+    try:
+        argv = git_argv("config", "--get", "core.sshCommand")
+        process = _start(argv, git_env(base), cwd, "stdout")
+        out, _ = process.communicate(timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return "ssh"
+    return out.decode("utf-8", "replace").strip() or "ssh"
+
+
+@dataclass(frozen=True)
+class CloneOutcome:
+    """What :meth:`Cloning.run` did: cloned (:attr:`way`), cancelled, or failed (:attr:`error`,
+    with each attempt's last word from git in :attr:`failures`)."""
+
+    target: Path
+    way: str | None = None
+    cancelled: bool = False
+    error: str | None = None
+    failures: tuple[tuple[str, str], ...] = ()
+    left: str | None = None
+    """A partial folder that could not be removed, said in words; ``None`` when none was left."""
+    exhausted: bool = False
+    """Every way was tried, and git failed each: the one :data:`TIP` applies."""
+
+    @property
+    def ok(self) -> bool:
+        return self.way is not None
+
+
+Tell = Callable[[str], None]
+
+
+class Cloning:
+    """One clone of ``target`` from the first of ``tried`` that works, cancellable from
+    another thread (:meth:`cancel`). ``say`` hears each step and each line git ends;
+    ``progress`` hears git's progress as it redraws it (``Receiving objects:  45% …``)."""
+
+    def __init__(
+        self,
+        target: Path,
+        tried: Sequence[Attempt],
+        *,
+        say: Tell,
+        progress: Tell | None = None,
+        env: Mapping[str, str] | None = None,
+    ) -> None:
+        self.target = target
+        self.tried = list(tried)
+        self._say = say
+        self._progress = progress or (lambda _text: None)
+        self._env = env
+        self._lock = threading.Lock()
+        self._process: subprocess.Popen[bytes] | None = None
+        self._killer: subprocess.Popen[bytes] | None = None
+        self._cancelled = False
+
+    @property
+    def cancelled(self) -> bool:
+        with self._lock:
+            return self._cancelled
+
+    def cancel(self) -> None:
+        """Stop the clone: no further attempt starts, and the running git (with all it started)
+        is asked to end; :meth:`run` then removes its partial folder and answers cancelled."""
+        with self._lock:
+            self._cancelled = True
+            process = self._process
+        if process is not None and process.poll() is None:
+            self._end(process, kill=False)
+
+    def run(self) -> CloneOutcome:
+        """Each attempt in turn until one clones; never raises for git's failures."""
+        target = self.target
+        refused = target_refusal(target)
+        if refused is not None:
+            return CloneOutcome(target, error=refused)
+        env = self._env
+        if env is None:
+            env = clone_env(ssh_command=own_ssh_command(target.parent))
+        failures: list[tuple[str, str]] = []
+        for attempt in self.tried:
+            if self.cancelled:
+                break
+            if failures:
+                self._say(f"{failures[-1][0]} did not work; trying {attempt.way}: {attempt.url}")
+            else:
+                self._say(f"Trying {attempt.way}: {attempt.url}")
+            existed = target.is_dir()
+            try:
+                code, last = self._attempt(attempt.url, env)
+            except FileNotFoundError:  # no git to run
+                return CloneOutcome(target, error=NO_GIT)
+            if code == 0 and not self.cancelled:
+                self._say(f"Cloned into {target}")
+                return CloneOutcome(target, way=attempt.way, failures=tuple(failures))
+            left = _remove_partial(target, existed=existed)
+            if self.cancelled:
+                return CloneOutcome(target, cancelled=True, failures=tuple(failures), left=left)
+            failures.append((attempt.way, last))
+            if left is not None:
+                return CloneOutcome(target, error=left, failures=tuple(failures), left=left)
+        if self.cancelled:
+            return CloneOutcome(target, cancelled=True, failures=tuple(failures))
+        ways = " or ".join(way for way, _ in failures) or "any way"
+        return CloneOutcome(
+            target,
+            error=f"Could not clone it over {ways}.",
+            failures=tuple(failures),
+            exhausted=bool(failures),
+        )
+
+    def _attempt(self, url: str, env: Mapping[str, str]) -> tuple[int | None, str]:
+        """One ``git clone``; its exit code (``None`` when it never started) and why it failed
+        in git's words: its last ``fatal:`` or ``error:`` line, else its last line. Raises
+        ``FileNotFoundError`` when there is no git."""
+        argv = git_argv("clone", "--progress", "--", url, str(self.target))
+        with self._lock:
+            if self._cancelled:
+                return None, ""
+            try:
+                process = _start(argv, env, self.target.parent, "stderr")
+            except FileNotFoundError:
+                raise
+            except OSError as exc:
+                return None, str(exc)
+            self._process = process
+        last = failed = ""
+        stream = process.stderr
+        if stream is not None:
+            for text, redrawn in _segments(stream):
+                if redrawn:
+                    self._progress(text)
+                elif not _ADVICE.search(text):
+                    last = text
+                    failed = text if _FAILED.match(text) else failed
+                    self._say(text)
+        try:
+            code = process.wait(timeout=CANCEL_GRACE if self.cancelled else None)
+        except subprocess.TimeoutExpired:
+            self._end(process, kill=True)
+            code = process.wait()
+        with self._lock:
+            self._process = None
+            killer, self._killer = self._killer, None
+        if killer is not None:
+            killer.wait()
+        return code, failed or last
+
+    def _end(self, process: subprocess.Popen[bytes], *, kill: bool) -> None:
+        """End ``process`` and everything it started."""
+        if sys.platform == "win32":
+            # Its children (git-remote-https, index-pack) hold the pipe and the partial folder's
+            # files open, and ``kill`` reaches git.exe alone: taskkill ends the whole tree.
+            try:
+                killer = _start(
+                    ["taskkill", "/F", "/T", "/PID", str(process.pid)], git_env(), None, None
+                )
+            except OSError:
+                process.kill()
+                return
+            with self._lock:
+                self._killer = killer
+            return
+        with contextlib.suppress(OSError):  # already gone
+            os.killpg(process.pid, signal.SIGKILL if kill else signal.SIGTERM)
+
+
+def _segments(stream: IO[bytes]) -> Iterator[tuple[str, bool]]:
+    """git's stderr as it comes: each piece ended by ``\\r`` (progress it redraws, ``True``)
+    or ``\\n`` (a line, ``False``), stripped, empty ones skipped."""
+    pending = b""
+    while chunk := _read_some(stream):
+        pending += chunk
+        pieces = re.split(rb"(\r\n|\r|\n)", pending)
+        pending = pieces.pop()
+        for body, end in zip(pieces[::2], pieces[1::2], strict=True):
+            text = body.decode("utf-8", "replace").strip()
+            if text:
+                yield text, end == b"\r"
+    tail = pending.decode("utf-8", "replace").strip()
+    if tail:
+        yield tail, False
+
+
+def _read_some(stream: IO[bytes]) -> bytes:
+    read1 = getattr(stream, "read1", None)
+    return read1(4096) if callable(read1) else stream.read(4096)
+
+
+def _remove_partial(target: Path, *, existed: bool) -> str | None:
+    """Remove what a failed or cancelled attempt left at ``target``: the folder itself when
+    the attempt made it, or what is inside when it was there before, empty (a folder the
+    person made for it stays). ``None`` when nothing is left; else what is, in words."""
+    try:
+        if existed:
+            for child in list(target.iterdir()):
+                if child.is_dir() and not child.is_symlink():
+                    cachedir.remove_dir(child)
+                else:
+                    child.unlink()
+        elif target.is_dir() and not target.is_symlink():
+            cachedir.remove_dir(target)
+    except OSError as exc:
+        return f"the partial folder {target} could not be removed: {exc.strerror or exc}"
+    return None
+
+
+def _start(
+    argv: Sequence[str], env: Mapping[str, str], cwd: Path | None, read: str | None
+) -> subprocess.Popen[bytes]:
+    """Every process this module starts: git (a clone, or its ``core.sshCommand`` read) and,
+    on Windows, the ``taskkill`` a cancel ends a clone's tree with. No input, ever; ``read``
+    names the one output piped back (``stdout`` or ``stderr``), or none."""
+    flags = 0
+    if sys.platform == "win32":
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
+    return subprocess.Popen(
+        list(argv),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE if read == "stdout" else subprocess.DEVNULL,
+        stderr=subprocess.PIPE if read == "stderr" else subprocess.DEVNULL,
+        env=dict(env),
+        cwd=cwd,
+        # POSIX: a session of its own, so a cancel ends the whole group, and with no
+        # controlling terminal ssh has none to prompt on, whatever its options.
+        start_new_session=sys.platform != "win32",
+        creationflags=flags,
+    )
