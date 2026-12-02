@@ -115,8 +115,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   remembered per project.
 - **The board's colour coding is calmer and follows your theme:** the Stream's agent, kind
   and status chips are a light wash of the theme's own colours instead of bright solid
-  fills, the highlighted line is one plain bar, and every chip, pane title and name stays
-  readable in every theme.
+  fills, the highlighted line is one plain bar, and every chip and pane title, and a
+  manager's or reviewer's name, stays readable in every theme.
 - **The board answers its keys as soon as its tab opens,** dates every time that is not
   today's, keeps your place when you scroll up (with a "↓ N new" count), names every event
   kind, shows why a task is blocked or done, fits a 90-column footer, and `rlx board` prints
@@ -298,6 +298,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     in another home's: run `rlx uninstall` in each named home first. A named home with no
     login item cannot be found, so a named home's uninstall names each folder it takes rlx's
     hooks from that such a home may have connected too.
+  - If you use both Claude Code and Codex accounts and one of each has the same account number,
+    rlx can mix up their usage: the Accounts page and the sidebar can show one's usage for the
+    other, and a limit one of them hits can keep agents off the other. Only an account added
+    while you had gone back to rlx 0.9.2 can share a number. You can't pick an account's number,
+    so remove one of the two and add it again: it gets a number of its own.
 
 ### For contributors
 

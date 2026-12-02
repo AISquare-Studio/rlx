@@ -1087,8 +1087,14 @@ def _worth_a_look(
         warned = store.ui_state(_key(_WARNED_KEY, agent))
     if _cooling(agent, stamp, now):
         return None
+    # The agent's own account in the number, not another agent's sharing it (#106; 0.10.3
+    # keys every account by agent and number).
     line = claude_accounts_service.line_reading(
-        found.slot, switch_at=settings.switch_at, family=found.family, on_record=True
+        found.slot,
+        switch_at=settings.switch_at,
+        family=found.family,
+        on_record=True,
+        agent=_agent_of(agent),
     )
     if line is not None and not line.over:
         if warned is not None:  # back under the line: the next crossing is warned again
@@ -1171,8 +1177,8 @@ def before_limit_worker(session_id: str) -> None:
     if _background_work(found.reader, found.transcript, agent.created_at):
         _give_back(agent)
         return
-    line = claude_accounts_service.line_reading(
-        found.slot, switch_at=settings.switch_at, family=found.family
+    line = claude_accounts_service.line_reading(  # its own account's reading (#106), as above
+        found.slot, switch_at=settings.switch_at, family=found.family, agent=_agent_of(agent)
     )
     if line is None:
         return  # no live reading: the cool-down is spent, so a failing read is not retried
