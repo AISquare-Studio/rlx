@@ -63,6 +63,9 @@ from textual.coordinate import Coordinate
 from textual.geometry import Size
 from textual.message import Message
 from textual.screen import ModalScreen
+from textual.strip import Strip
+from textual.style import Style
+from textual.visual import Padding, Visual
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, OptionList, Static, TabbedContent
 from textual.widgets.option_list import Option, OptionDoesNotExist
@@ -73,7 +76,7 @@ from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
-from aisquare.cli.ui.theme import CHIP_INK_PREFIX, CHIP_VARIABLE, TINT_PREFIX, TINTS
+from aisquare.cli.ui.theme import CHIP_INK_PREFIX, CHIP_VARIABLE, TINT_PREFIX, TINTS, text_on
 from aisquare.cli.ui.ticks import while_running
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
@@ -467,13 +470,12 @@ NAMED_TONES: dict[str, str] = {
     "red": "error",
     "cyan": "primary",
     "magenta": "accent",
-    "white": "foreground",
     "dim": "muted",
 }
 """The theme's tone (``theme.CHIP_INKS``) for each colour the board names a role or a status
 by (``cli.watch._ROLE_STYLE``, :data:`STATUS_ICONS`): a Stream chip draws the active theme's own
 colour of that meaning (#99), where it drew the terminal palette's in reverse video. A style
-with none of these (``bold``) is the text colour."""
+with none of these (``bold``, or none: a role with no colour of its own) is the text colour."""
 
 
 def chip_style(style: str, *, tinted: bool = False) -> str:
@@ -519,7 +521,9 @@ def stream_line(
     parts.append(" ")
     parts.append(watch.one_row(watch.shown_text(event)))
     if event.to_role:
-        parts.append((f" → {event.to_role}", "italic ansi_yellow"))
+        # The theme's warning, readable: the terminal palette's yellow was 1.96:1 to 2.69:1 on
+        # the light themes (#99's review). A terminal theme's is its own ANSI yellow, as before.
+        parts.append((f" → {event.to_role}", f"italic ${CHIP_INK_PREFIX}warning"))
     return Content.assemble(*parts)
 
 
@@ -555,9 +559,43 @@ def click_key(widget: Widget) -> str | None:
 
 
 class StreamList(OptionList):
-    """The Stream's lines: a click shows a line's detail, as Enter does."""
+    """The Stream's lines: a click shows a line's detail, as Enter does.
+
+    A line's chips name the theme's variables (:func:`chip_style`), which Textual resolves as
+    it draws the line; OptionList (textual 8.2.8) keeps each line it drew, keyed by the line,
+    its own style and its padding, so a theme switch must let them go (#99)."""
 
     board_key: ClassVar[str] = "enter"
+
+    def notify_style_update(self) -> None:
+        """A theme switch: every line drawn again, in the new theme's chips. The keyboard's row
+        has one style in two themes of one primary (solarized-dark and -light), and there it
+        kept the old theme's chips (#99's tester)."""
+        self._option_render_cache.clear()
+        super().notify_style_update()
+
+    def _get_option_render(self, option: Option, style: Style) -> list[Strip]:
+        """The keyboard's row as one bar, as the sidebar's is: a chip's ground broke the bar
+        into pieces (#99's tester), so the row is drawn as plain text, in black or white,
+        whichever reads on the bar (Textual's own ink was 2.36:1 on gruvbox's). A terminal
+        theme keeps Textual's pair: its colours are the terminal's. Every other line as
+        OptionList draws it."""
+        index = self._option_to_index.get(option)
+        if index is None or index != self.highlighted or not isinstance(option.prompt, Content):
+            return super()._get_option_render(option, style)
+        ground = style.background
+        if ground is not None and ground.ansi is None:
+            style += Style(foreground=text_on(ground))
+        padding = self.get_component_styles("option-list--option").padding
+        width = self.scrollable_content_region.width - self._get_left_gutter_width()
+        bar: Visual = Content(option.prompt.plain)
+        if padding:
+            bar = Padding(bar, padding)
+        strips = bar.to_strips(self, bar, width, None, style)
+        return [
+            strip.extend_cell_length(width, style.rich_style).apply_meta({"option": index})
+            for strip in strips
+        ]
 
 
 class SearchField(Input, can_focus=False):
@@ -736,7 +774,13 @@ class BoardPanel(Vertical):
     BoardPanel #board-side.collapsed { display: none; }
     BoardPanel #side-divider.collapsed { display: none; }
     /* One border colour for the board's resting panes (#99): the Stream's was $secondary
-       (rlx's lime) and the detail's $warning. Select mode and the reader keep their own. */
+       (rlx's lime) and the detail's $warning. Select mode and the reader keep their own.
+       A title takes its border's colour unless told: each is its tone as text, which reads
+       (the detail's $primary title was 2.61:1 in rlx, 1.91:1 in flexoki: #99's tester). */
+    BoardPanel #sessions, BoardPanel #tasks, BoardPanel #feed, BoardPanel #detailwrap {
+        border-title-color: $text-primary; border-subtitle-color: $text-primary; }
+    BoardPanel #feedtext { border-title-color: $text-success; }
+    BoardPanel #reader { border-title-color: $text-accent; }
     BoardPanel #sessions { height: auto; min-height: 3; border: round $primary;
                            padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis; }
     BoardPanel #tasks { height: 1fr; min-height: 4; border: round $primary; }

@@ -261,9 +261,15 @@ def highlight_colours(theme: Theme) -> tuple[str, str]:
     primary = Color.parse(colours["primary"])
     if theme.ansi or primary.ansi is not None:
         return _terminal_bar(colours)
+    return colours["primary"], text_on(primary).hex
+
+
+def text_on(ground: Color) -> Color:
+    """Black or white, whichever reads better on ``ground``: one of the two always reads at
+    4.58:1 or more, on any colour. The text of a keyboard's bar (:func:`highlight_colours`, the
+    Stream's row, ``board.StreamList``)."""
     black, white = Color.parse("#000000"), Color.parse("#FFFFFF")
-    text = max((black, white), key=lambda ink: contrast_ratio(ink, primary))
-    return colours["primary"], text.hex
+    return max((black, white), key=lambda ink: contrast_ratio(ink, ground))
 
 
 def _terminal_bar(colours: dict[str, str]) -> tuple[str, str]:
@@ -554,14 +560,21 @@ TINT_STRENGTH = 0.15
 NEUTRAL_STRENGTH = 0.08
 """How much of the text colour the neutral chip lays over the surface: enough to read as a chip."""
 
+TEXT_OVER_MUTED = 1.4
+"""How many times the muted ink's ratio on the neutral chip its text colour must read at, so a
+``todo`` (the text colour) and a ``dropped`` (muted) stay apart. Where a theme's own text is
+faint (solarized-dark, atom-one-dark), :func:`readable` raised both to the same 4.5:1 and the
+two chips were one colour (#99's tester: dE 2.2, rc's 13.3)."""
+
 _CHIPS_BY_THEME: dict[str, dict[str, str]] = {}
 
 
 def chip_colours(theme: Theme) -> dict[str, str]:
     """The Board's chip variables under ``theme`` (#99): :data:`CHIP_VARIABLE`, each ink of
     :data:`CHIP_INKS` on it, and each tint of :data:`TINTS` with its ink. Every ink reads at
-    4.5:1 or more on its ground, and at 3:1 with its side faded (:func:`readable`). Worked out
-    once per theme name, as :func:`theme_tones` is.
+    4.5:1 or more on its ground, and at 3:1 with its side faded (:func:`readable`); the text
+    colour's at :data:`TEXT_OVER_MUTED` times the muted's. Worked out once per theme name, as
+    :func:`theme_tones` is.
 
     A theme of the terminal's own ANSI colours, whose ratios no one can know, lays the terminal's
     own background (``ansi_default``) as every chip's ground: its chips are the tone's ANSI colour
@@ -584,13 +597,13 @@ def chip_colours(theme: Theme) -> dict[str, str]:
     else:
         foreground = Color.parse(colours["foreground"])
         neutral = surface.blend(foreground, NEUTRAL_STRENGTH)
+        muted = readable(neutral.blend(foreground, MUTED_SHARE), neutral)
+        clear_of_muted = (contrast_ratio(muted, neutral) * TEXT_OVER_MUTED,)
+        own = {"foreground": readable(foreground, neutral, at_least=clear_of_muted), "muted": muted}
         chips = {CHIP_VARIABLE: neutral.hex}
         for tone in CHIP_INKS:
-            if tone == "muted":
-                ink = neutral.blend(foreground, MUTED_SHARE)
-            else:
-                ink = Color.parse(colours[tone])
-            chips[f"{CHIP_INK_PREFIX}{tone}"] = readable(ink, neutral).hex
+            ink = own[tone] if tone in own else readable(Color.parse(colours[tone]), neutral)
+            chips[f"{CHIP_INK_PREFIX}{tone}"] = ink.hex
         for tone in TINTS:
             ink = Color.parse(colours[tone])
             ground = surface.blend(ink, TINT_STRENGTH)

@@ -32,17 +32,19 @@ class BoardSwitch(Horizontal):
     """Below ``board.WIDE_FROM`` columns Work and the Stream share one column: this line says
     which shows, and switches to the other (``b``, or a click on its name)."""
 
-    # The half that shows: on a low wash of the theme's primary (#99), its text Textual's
-    # automatic black or white (solarized's own text colour was 3.4:1 there); the other half's
-    # muted, as the hint beside them. It was reverse video, the text colour as a solid fill,
-    # which the owner found too loud on the board.
+    # The half that shows: bold, on a low wash of the theme's primary (#99); the other half,
+    # the name to press, not bold. Both in Textual's automatic black or white, which reads on
+    # either ground, faded or not (solarized's own text was 3.4:1 on the wash, and $text-muted
+    # 3.6:1 to 4.4:1 on asq's faded side: #99's tester). It was reverse video, the text colour
+    # as a solid fill, which the owner found too loud on the board. A terminal theme (:ansi)
+    # draws no wash, so there the shown half is underlined too: a thin marker (#99's review).
     DEFAULT_CSS = """
     BoardSwitch { height: 1; }
     BoardSwitch Static { width: auto; height: 1; color: $text-muted; }
     BoardSwitch SwitchButton { min-width: 0; margin: 0 1 0 0; }
-    BoardSwitch SwitchButton.-style-default { color: $text-muted; }
-    BoardSwitch SwitchButton.-shown { text-style: bold; color: $text;
-                                      background: $primary 15%; }
+    BoardSwitch SwitchButton.-style-default { color: $text; text-style: none; }
+    BoardSwitch SwitchButton.-shown { text-style: bold; background: $primary 15%; }
+    BoardSwitch SwitchButton.-shown:ansi { text-style: bold underline; }
     """
     board_key: ClassVar[str] = "b"
 

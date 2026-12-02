@@ -7,17 +7,23 @@ itself, as a solid fill; and the narrow board's switch drew the half it shows th
 The chips are now the theme's chip variables (``theme.chip_colours``): a neutral chip with its
 text in the role's tone, or a status's tone as a low tint with an ink that reads on it.
 
-Measured three ways: the variables under every theme rlx offers (a ratio for every chip, from
-this file's own WCAG sum), the board as ``board -w`` draws it under each of them (every
-background in the Stream, the lane, the team block and the switch is a wash of the ground it
-sits on, and every chip's text reads at 4.5:1 on it), and the Board's source (no reverse video,
-and no background that names no theme variable, but the pinned ones).
+Measured three ways: the variables under every theme rlx offers (a ratio for every chip, by
+WCAG's sum as tests/test_ui_agent_mark_contrast does it), the board as ``board -w`` draws it
+under each of them (every background in the Stream, the lane, the team block and the switch is a
+wash of the ground it sits on, every chip's text and every pane's title reads at 4.5:1 on its
+ground, the keyboard's row is one bar, and a live theme switch leaves nothing of the theme
+before), and the Board's source (no reverse video, and no background that names no theme
+variable but the pinned ones and the chips' own).
 """
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import dataclasses
+import inspect
+import itertools
+import math
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -26,10 +32,11 @@ from typing import Any
 import pytest
 from rich.errors import StyleSyntaxError
 from rich.style import Style as RichStyle
-from textual.color import Color
+from textual.color import Color, rgb_to_lab
+from textual.geometry import Region
 from textual.theme import BUILTIN_THEMES, Theme
 from textual.widget import Widget
-from textual.widgets import Button, OptionList, Static
+from textual.widgets import Button, DataTable, OptionList, Static
 
 from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
@@ -59,6 +66,8 @@ TERMINALS = frozenset(name for name, theme in THEMES.items() if theme.ansi)
 known there, so they lay no chip ground at all (the test of terminal themes, below)."""
 READABLE = sorted(set(THEMES) - TERMINALS)
 """The 20 themes whose colours are known, each measured below."""
+LIGHT = [name for name in READABLE if not THEMES[name].dark]
+"""The five light themes among them, where Rich's ``white`` text did not read."""
 
 TEXT = 4.5
 """WCAG AA for normal text (1.4.3): every chip's text on its ground."""
@@ -68,13 +77,17 @@ CALM = 1.6
 """The most a Board background may stand off the ground it sits on, as a WCAG ratio. A 10-20%
 tint of a theme's tone over its surface measures 1.03 to 1.49 here; the reverse-video chips it
 replaces measured 3 to 17."""
+APART = 10.0
+"""The least two statuses' chips may differ by: CIE76 dE (the distance in CIELAB), of their inks
+or of their grounds, whichever is more. rc's todo and dropped were 13.3 apart in solarized-dark;
+the first chips here made them one colour there (2.2, #99's tester)."""
 
 STATUS_CHIPS = {
     status: chip_style(style, tinted=True) for status, (_g, style, _m) in STATUS_ICONS.items()
 }
 ROLE_CHIPS = {
     **{role: chip_style(style) for role, style in watch._ROLE_STYLE.items()},
-    "another role": chip_style("white"),  # watch._who's style for a role it has no colour for
+    "another role": chip_style(watch.ROLE_STYLE_NONE),  # watch._who's, a role with no colour
     team_service.PERSON: chip_style("dim"),  # watch._who's for a line no session wrote
 }
 KIND_CHIP = chip_style("bold")
@@ -83,6 +96,13 @@ ALL_CHIPS = {
     **{f"author {k}": v for k, v in ROLE_CHIPS.items()},
     "kind": KIND_CHIP,
 }
+CHIP_GROUNDS = {
+    f"${CHIP_VARIABLE}",
+    *(f"${TINT_PREFIX}{tone}" for tone in TINTS),
+    f"${TINT_PREFIX}*",
+}
+"""What a Textual style in the Board's code may lay its text on (``on $…``): the neutral chip or a
+status's tint. ``*`` stands for the tone the code fills in (``f"… on ${TINT_PREFIX}{tone}"``)."""
 
 
 def _generated(theme: Theme) -> dict[str, str]:
@@ -96,7 +116,13 @@ def _resolve(style: str, theme: Theme) -> tuple[Color, Color]:
     names = re.findall(r"\$([\w-]+)", style)
     words = [word for word in style.split() if word != "bold"]
     assert len(names) == 2 and words == [f"${names[0]}", "on", f"${names[1]}"], style
+    assert f"${names[1]}" in CHIP_GROUNDS, style
     return Color.parse(variables[names[0]]), Color.parse(variables[names[1]])
+
+
+def _delta_e(one: Color, other: Color) -> float:
+    """CIE76 dE: the straight distance of two colours in CIELAB."""
+    return math.dist(rgb_to_lab(one), rgb_to_lab(other))
 
 
 # --- the variables, under every theme -----------------------------------------------------------
@@ -164,14 +190,21 @@ def test_a_terminal_theme_draws_its_chips_as_text_alone() -> None:
 
 def test_statuses_stay_apart_at_a_glance_in_every_theme() -> None:
     """Acceptance 2: each status keeps its own glyph and word, and todo, waiting, doing, review,
-    blocked and dropped each their own colours (done shares doing's green, as it always has: its
-    ✓ and its word tell it apart)."""
+    blocked and dropped each their own colours, APART or more from one another in every theme
+    (done shares doing's green, as it always has: its ✓ and its word tell it apart, and whether
+    they should differ is the hub's call)."""
     glyphs = [glyph for glyph, _s, _m in STATUS_ICONS.values()]
     assert len(set(glyphs)) == len(glyphs)
     apart = ["todo", WAITING, "doing", "review", "blocked", "dropped"]
+    close: list[str] = []
     for theme in READABLE:
-        pairs = [_resolve(STATUS_CHIPS[status], THEMES[theme]) for status in apart]
-        assert len(set(pairs)) == len(apart), theme
+        chips = {status: _resolve(STATUS_CHIPS[status], THEMES[theme]) for status in apart}
+        for one, other in itertools.combinations(apart, 2):
+            (ink, ground), (other_ink, other_ground) = chips[one], chips[other]
+            gap = max(_delta_e(ink, other_ink), _delta_e(ground, other_ground))
+            if gap < APART:
+                close.append(f"{theme}: {one} and {other} dE {gap:.1f}")
+    assert not close, close
     assert STATUS_CHIPS["done"] == STATUS_CHIPS["doing"]
 
 
@@ -200,7 +233,11 @@ SESSIONS = [
     _session("ses_tester", "tester"),
     _session("ses_reviewer", "reviewer"),
     _session("ses_debugger", "debugger"),
+    _session("ses_scribe", "scribe"),  # a role watch._ROLE_STYLE has no colour for
 ]
+NO_COLOUR = [s for s in SESSIONS if s.role not in watch._ROLE_STYLE]
+"""The sessions whose role has no colour of its own: the manager, the reviewer and the scribe,
+whose names were Rich's ``white`` (1.03:1 to 1.33:1 on the light themes, #99's review)."""
 STATUSES: list[TaskStatus] = ["todo", "doing", "review", "blocked", "done", "dropped"]
 TASKS = [
     TeamTask(
@@ -332,11 +369,125 @@ def test_the_drawn_board_has_no_loud_fill_and_every_chip_reads_in_every_theme(
             assert measured["chips"].get(chip) == Color.parse(colour).rgb, (theme, chip)
 
 
-def test_the_switch_shows_its_half_on_a_wash_and_both_halves_read(scripted: None) -> None:
-    """The narrow board's switch (``b``): the half it shows was reverse video, the text colour
-    as a solid fill. Now a low wash of the theme's primary, its text in Textual's automatic
-    black or white (solarized's own text was 3.4:1 on the wash), and the other half muted, as the
-    hint beside them is. Both read at 4.5:1 or more in every theme."""
+def _faded(ink: tuple[int, int, int], ground: tuple[int, int, int]) -> tuple[int, int, int]:
+    """``ink`` as asq's faded side draws it, at FADE_OPACITY over ``ground``."""
+    return Color(*ground).blend(Color(*ink), FADE_OPACITY).rgb
+
+
+def _line(
+    widget: Widget, y: int, *, border: bool = False
+) -> list[tuple[str, tuple[int, int, int], tuple[int, int, int]]]:
+    """Row ``y`` of ``widget``'s content as drawn, or of the widget with its border (``border``):
+    (text, ink, ground) of each segment with words in it and both colours known (reverse video
+    swapped, as the screen shows it)."""
+    if border:
+        strip = widget.render_lines(Region(0, y, widget.outer_size.width, 1))[0]
+    else:
+        strip = widget.render_line(y)
+    out = []
+    for segment in strip:
+        if segment.style is None or not segment.text.strip():
+            continue
+        ink, ground = _rgb(segment.style.color), _rgb(segment.style.bgcolor)
+        if segment.style.reverse:
+            ink, ground = ground, ink
+        if ink is not None and ground is not None:
+            out.append((segment.text, ink, ground))
+    return out
+
+
+async def _keyboard_row(app: Any, feed: OptionList) -> list[tuple[Any, ...]]:
+    """The Stream's highlighted row as drawn, once the page settles."""
+    await settle_page(app)
+    assert feed.highlighted is not None
+    return _line(feed, feed._index_to_line[feed.highlighted] - round(feed.scroll_offset.y))
+
+
+async def _wide(app: Any, theme: str) -> list[str]:
+    """What reads below its floor on the wide board under ``theme``: each pane's title (4.5:1, 3:1
+    faded), a no-colour role's name in the team block (the block's own text colour, and 4.5:1 on
+    a light theme), a line's ``→ target`` (4.5:1), and the keyboard's row on the Stream (one bar,
+    its text at 4.5:1), the Stream holding the keyboard and not."""
+    app.theme = theme
+    panel = app.query_one(BoardPanel)
+    feed = panel.query_one("#feed", OptionList)
+    feed.highlighted = None
+    await settle_page(app)
+    low: list[str] = []
+    for pane in ("#sessions", "#tasks", "#feed", "#detailwrap"):
+        title = [
+            cell
+            for cell in _line(panel.query_one(pane), 0, border=True)
+            if any(ch.isalpha() for ch in cell[0])
+        ]
+        assert title, (theme, pane)
+        for text, ink, ground in title:
+            rest, dimmed = contrast(ink, ground), contrast(_faded(ink, ground), ground)
+            if rest < TEXT or dimmed < FADED_TEXT:
+                low.append(f"{pane} title {text!r} {rest:.2f}:1, faded {dimmed:.2f}:1")
+    block = panel.query_one("#sessions", Static)
+    own = _rgb(block.rich_style.color)
+    names = {team_service.board_name(session) for session in NO_COLOUR}
+    seen = set()
+    for y in range(block.size.height):
+        for text, ink, ground in _line(block, y):
+            for name in (name for name in names if name in text):
+                seen.add(name)
+                if ink != own or (theme in LIGHT and contrast(ink, ground) < TEXT):
+                    low.append(f"team {text!r}: {ink} on {ground} ({contrast(ink, ground):.2f}:1)")
+    assert seen == names, (theme, seen)
+    targets = [cell for y in range(feed.size.height) for cell in _line(feed, y) if "→" in cell[0]]
+    assert targets, theme
+    for text, ink, ground in targets:
+        if contrast(ink, ground) < TEXT:
+            low.append(f"stream {text!r}: {ink} on {ground} ({contrast(ink, ground):.2f}:1)")
+    feed.focus()
+    feed.highlighted = 2
+    for holder in (feed, panel.query_one("#tasks", DataTable)):
+        holder.focus()
+        row = await _keyboard_row(app, feed)
+        grounds = {ground for _t, _i, ground in row}
+        if len(grounds) != 1:
+            low.append(f"keyboard row, {holder.id} holding the keyboard: grounds {grounds}")
+        for text, ink, ground in row:
+            if (ratio := contrast(ink, ground)) < TEXT:
+                low.append(f"keyboard row {text!r}: {ink} on {ground} ({ratio:.2f}:1)")
+    return low
+
+
+def test_the_wide_board_reads_its_titles_names_targets_and_keyboard_row(scripted: None) -> None:
+    """#99's review and tester, in every theme, on the wide board (every pane shown):
+
+    - a pane's title took its border's colour, ``$primary``, 2.61:1 in rlx and 1.91:1 in flexoki
+      for the detail's: each title is now its tone as text (``$text-primary``);
+    - a manager's, a reviewer's or another colourless role's name was Rich's ``white``: it is the
+      block's own text colour (``watch.ROLE_STYLE_NONE``);
+    - a line's ``→ target`` was the terminal's yellow, 1.96:1 to 2.69:1 on the light themes: it
+      is the theme's warning, made readable (``$rlx-chip-ink-warning``);
+    - the chips broke the keyboard's bar into pieces: the row is now one bar, its text black or
+      white, whichever reads (Textual's own ink was 2.36:1 on gruvbox's bar)."""
+
+    async def run() -> dict[str, list[str]]:
+        app = watch._build_app_class(3600.0, PROJECT)()
+        seen = {}
+        async with app.run_test(size=(170, 50)):
+            await settle_page(app)
+            for theme in READABLE:
+                seen[theme] = await _wide(app, theme)
+        return seen
+
+    assert len(LIGHT) == 5
+    low = {theme: found for theme, found in asyncio.run(run()).items() if found}
+    assert not low, low
+
+
+def test_the_switch_shows_its_half_and_both_halves_read(scripted: None) -> None:
+    """The narrow board's switch (``b``): the half it shows was reverse video, the text colour as
+    a solid fill. Now it is bold, on a low wash of the theme's primary; the other half, the name
+    to press, is not bold. Both are Textual's automatic black or white: 4.5:1 or more in every
+    theme, on asq's faded side too, where ``$text-muted`` read 3.62:1 to 4.37:1 (#99's tester).
+    A terminal theme lays no wash, so there the shown half is underlined as well (#99's review:
+    the two halves looked alike)."""
 
     async def run() -> dict[str, tuple[Any, ...]]:
         app = watch._build_app_class(3600.0, PROJECT)()
@@ -344,12 +495,12 @@ def test_the_switch_shows_its_half_on_a_wash_and_both_halves_read(scripted: None
         async with app.run_test(size=(100, 30)):
             await settle_page(app)
             switch = app.query_one(BoardSwitch)
-            for theme in READABLE:
+            for theme in [*READABLE, *sorted(TERMINALS)]:
                 app.theme = theme
                 await settle_page(app)
                 own = _rgb(switch.background_colors[1].rich_color)
                 halves = {
-                    b.has_class("-shown"): [(t, i, g) for t, i, g in _drawn(b) if t.strip()]
+                    b.has_class("-shown"): [s for s in b.render_line(0) if s.text.strip()]
                     for b in switch.query(Button)
                 }
                 out[theme] = (own, halves)
@@ -357,14 +508,103 @@ def test_the_switch_shows_its_half_on_a_wash_and_both_halves_read(scripted: None
 
     for theme, (own, halves) in asyncio.run(run()).items():
         assert set(halves) == {True, False} and all(halves.values()), theme
-        for label in halves.values():
-            for text, ink, ground in label:
-                assert contrast(ground, own) <= CALM, (theme, text, ground)
-                assert ink is not None and contrast(ink, ground) >= TEXT, (theme, text, ink, ground)
-        (_t, shown_ink, shown_ground), *_ = halves[True]
-        (_t, other_ink, other_ground), *_ = halves[False]
-        assert shown_ground != own, theme  # the wash
-        assert contrast(shown_ink, shown_ground) > contrast(other_ink, other_ground), theme
+        shown, other = halves[True], halves[False]
+        assert all(s.style.bold for s in shown) and not any(s.style.bold for s in other), theme
+        underlined = theme in TERMINALS
+        assert all(bool(s.style.underline) == underlined for s in shown), theme
+        assert not any(s.style.underline for s in other), theme
+        if theme in TERMINALS:
+            continue
+        for segment in (*shown, *other):
+            ink, ground = _rgb(segment.style.color), _rgb(segment.style.bgcolor)
+            assert ink is not None and ground is not None, (theme, segment)
+            assert contrast(ground, own) <= CALM, (theme, segment.text, ground)
+            rest, dimmed = contrast(ink, ground), contrast(_faded(ink, ground), ground)
+            assert rest >= TEXT and dimmed >= TEXT, (theme, segment.text, rest, dimmed)
+        assert _rgb(shown[0].style.bgcolor) != own, theme  # the wash
+
+
+def _stream_cells(feed: OptionList) -> list[tuple[Any, ...]]:
+    """The Stream as drawn: each segment's text, ink, ground and weight, row by row."""
+    cells: list[tuple[Any, ...]] = []
+    for y in range(feed.size.height):
+        for segment in feed.render_line(y):
+            style = segment.style
+            if style is None:
+                cells.append((y, segment.text))
+                continue
+            colours = (_rgb(style.color), _rgb(style.bgcolor))
+            cells.append((y, segment.text, *colours, style.bold, style.italic, style.underline))
+    return cells
+
+
+async def _open_stream(app: Any, pilot: Any) -> OptionList:
+    """The Stream shown, holding the keyboard, a line highlighted."""
+    await settle_page(app)
+    panel = app.query_one(BoardPanel)
+    if panel.pane != board_parts.STREAM:
+        await pilot.press("b")
+    feed: OptionList = panel.query_one("#feed", OptionList)
+    feed.focus()
+    feed.highlighted = 2
+    await settle_page(app)
+    return feed
+
+
+async def _fresh(app: Any, feed: OptionList) -> list[tuple[Any, ...]]:
+    """The Stream as a fresh app draws it: every line OptionList kept let go first."""
+    feed._clear_caches()
+    await settle_page(app)
+    return _stream_cells(feed)
+
+
+def test_a_theme_switch_leaves_nothing_of_the_theme_before(scripted: None) -> None:
+    """#99's tester, MAJOR-1: OptionList keeps each line it drew by the line's own style, and a
+    chip resolves the theme's variables as the line is drawn, so a line whose style two themes
+    share kept the first one's chips (the keyboard's row, solarized-dark to -light: navy chips
+    on the light theme). After a live ``t`` the Stream is drawn as a fresh app draws it in the
+    new theme: solarized-dark to -light and back, the keyboard on a line; two themes alike but
+    for their success colour (every line's own style the same in both, the doing chips not);
+    and every theme in the picker's order, then back again."""
+    twins = [
+        dataclasses.replace(THEMES["nord"], name="colours-twin-a"),
+        dataclasses.replace(THEMES["nord"], name="colours-twin-b", success="#D08770"),
+    ]
+    solarized = ["solarized-light", "solarized-dark"]
+
+    async def run() -> tuple[dict[str, Any], list[str]]:
+        fresh: dict[str, Any] = {}
+        for theme in solarized:
+            app = watch._build_app_class(3600.0, PROJECT)()
+            async with app.run_test(size=(100, 30)) as pilot:
+                feed = await _open_stream(app, pilot)
+                app.theme = theme
+                fresh[theme] = await _fresh(app, feed)
+        stale: list[str] = []
+        app = watch._build_app_class(3600.0, PROJECT)()
+        async with app.run_test(size=(100, 30)) as pilot:
+            for twin in twins:
+                app.register_theme(twin)
+            feed = await _open_stream(app, pilot)
+            for theme in ["solarized-dark", "solarized-light", "solarized-dark"]:
+                app.theme = theme
+                await settle_page(app)
+                if _stream_cells(feed) != fresh[theme]:
+                    stale.append(f"to {theme}")
+            for theme in ["colours-twin-a", "colours-twin-b", *READABLE, *READABLE[::-1]]:
+                app.theme = theme
+                await settle_page(app)
+                drawn = _stream_cells(feed)
+                if drawn != await _fresh(app, feed):
+                    stale.append(f"to {theme}")
+            app.theme = "colours-twin-b"
+            chips = {cell[1].strip(): cell[3] for cell in await _fresh(app, feed) if len(cell) > 2}
+        return chips, stale
+
+    chips, stale = asyncio.run(run())
+    assert not stale, stale
+    tints = [Color.parse(chip_colours(twin)[f"{TINT_PREFIX}success"]).rgb for twin in twins]
+    assert tints[0] != tints[1] and chips["▶ doing"] == tints[1]  # the twins' doing chips differ
 
 
 # --- the source -----------------------------------------------------------------------------------
@@ -412,6 +652,36 @@ def _style_strings(tree: ast.Module) -> list[str]:
     ]
 
 
+def _whole_strings(tree: ast.Module, module: object = None) -> list[str]:
+    """Every string in the module's code read whole: an f-string with the module's own string
+    constants filled in (``{TINT_PREFIX}`` is ``rlx-tint-``) and any other value as ``*``; every
+    other string as it stands (not its docstrings, nor an f-string's parts)."""
+    skip = _docstrings(tree)
+    whole: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.JoinedStr):
+            continue
+        text = ""
+        for value in node.values:
+            skip.add(id(value))
+            if isinstance(value, ast.Constant):
+                text += str(value.value)
+            elif (
+                isinstance(value, ast.FormattedValue)
+                and isinstance(value.value, ast.Name)
+                and isinstance(named := getattr(module, value.value.id, None), str)
+            ):
+                text += named
+            else:
+                text += "*"
+        whole.append(text)
+    return whole + [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in skip
+    ]
+
+
 def _raw_background(text: str) -> bool:
     """Whether ``text`` is a Rich style with a background of its own (``bold red on white``):
     prose is no Rich style and parses as none."""
@@ -421,29 +691,44 @@ def _raw_background(text: str) -> bool:
         return False
 
 
+def _off_chip_grounds(text: str) -> list[str]:
+    """The grounds a Textual style in ``text`` lays (``on $…``) that are not a chip's own
+    (CHIP_GROUNDS): a theme colour at full strength (``on $error``) is a loud fill too."""
+    if "$" not in text:
+        return []
+    return [ground for ground in re.findall(r"\bon (\S+)", text) if ground not in CHIP_GROUNDS]
+
+
 @pytest.mark.parametrize("module", BOARD_MODULES, ids=lambda m: m.__name__)
 def test_no_board_background_is_raw_or_reverse_video(module: Any) -> None:
     """Acceptance 3's second half: every background the Board declares in TCSS is a pinned theme
     variable; nothing is reverse video (TCSS or a Rich style); no Rich style in its code fills a
-    background of its own; and a Textual style's background names a theme variable."""
+    background of its own; and a Textual style lays its text on a chip's own ground."""
     tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
     css = "\n".join(_css_blocks(tree))
     declared = [value.strip() for value in re.findall(r"background:\s*([^;}]+)", css)]
     assert all(value in PINNED_BACKGROUNDS for value in declared), declared
     assert not re.search(r"text-style:[^;}]*\breverse\b", css), module.__name__
-    strings = _style_strings(tree)
+    strings = [*_style_strings(tree), *_whole_strings(tree, module)]
     assert not [s for s in strings if "reverse" in s.split()], module.__name__
     assert not [s for s in strings if _raw_background(s)], module.__name__
-    for text in (s for s in strings if "$" in s):
-        assert all(g.startswith("$") for g in re.findall(r"\bon (\S+)", text)), text
+    assert not [s for s in _whole_strings(tree, module) if _off_chip_grounds(s)], module.__name__
 
 
 def test_the_scan_sees_what_it_rules_out() -> None:
     """The source scan, on the lines it was written against: the Stream's chips of rc at
-    f84f6043 (reverse video) and a raw fill are caught; a chip naming theme variables is not."""
+    f84f6043 (reverse video), a raw fill and a theme colour as a full fill are caught; the chips
+    as board.chip_style writes them are not."""
     old = ast.parse('line.append(" x ", style=f"{style} reverse")\nText("a", style="red on white")')
-    strings = _style_strings(old)
-    assert [s for s in strings if "reverse" in s.split()] == [" reverse"]
-    assert [s for s in strings if _raw_background(s)] == ["red on white"]
+    assert [s for s in _style_strings(old) if "reverse" in s.split()] == [" reverse"]
+    assert [s for s in _whole_strings(old) if "reverse" in s.split()] == ["* reverse"]
+    assert [s for s in _style_strings(old) if _raw_background(s)] == ["red on white"]
     assert not _raw_background("$rlx-chip-ink-success on $rlx-chip")
     assert not _raw_background("a number or a click acts on its row")
+    loud = ast.parse('Content.styled(" x ", f"${CHIP_INK_PREFIX}{tone} on $error")')
+    assert [found for s in _whole_strings(loud, board_mod) if (found := _off_chip_grounds(s))] == [
+        ["$error"]
+    ]
+    chips = [s for s in _whole_strings(ast.parse(inspect.getsource(chip_style)), board_mod)]
+    assert "$rlx-tint-*-ink on $rlx-tint-*" in chips and "$rlx-chip-ink-* on $rlx-chip" in chips
+    assert not [s for s in chips if _off_chip_grounds(s)]
