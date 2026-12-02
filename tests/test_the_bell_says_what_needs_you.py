@@ -41,6 +41,7 @@ from tests.test_ui_shell import (
     Script,
     card_for,
     composited,
+    composited_text,
     drive,
     fleet_app,
     refreshed,
@@ -455,11 +456,8 @@ def test_the_row_shows_whole_at_100_columns(limited_fleet: ProjectInfo) -> None:
         app = fleet_app(pilot)
         panel = await _alphas_board(pilot)
         (row,) = [row for row in panel.query(LaneRow) if row.display]
-        # The screen's composited line, cropped by CELLS: a wide glyph to the row's left (the
-        # sidebar's, which differs with the captain on or off) is one character but two cells.
-        region = row.region
-        (line,) = app.screen._compositor.render_full_update(simplify=True).strips[region.y]
-        return line.crop(region.x, region.right).text
+        # By cells: with the captain off, the sidebar card's wide glyphs share this line.
+        return composited_text(app, row)
 
     drawn = drive(go, size=(100, 30))
     assert drawn.rstrip() == FAILED_ROW, drawn

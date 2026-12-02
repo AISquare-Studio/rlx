@@ -2712,10 +2712,11 @@ def _footer(app: FleetApp) -> list[tuple[str, str]]:
 
 
 def composited_text(app: FleetApp, widget: Widget) -> str:
-    """The cells ``widget`` covers on the screen's composited frame, as drawn."""
+    """The cells ``widget`` covers on the screen's composited frame, as drawn: cropped by cells,
+    as a wide glyph left of it on its line (an emoji) is one character but two cells (#104)."""
     region = widget.region
     (strip,) = app.screen._compositor.render_full_update(simplify=True).strips[region.y]
-    return strip.text[region.x : region.right]
+    return strip.crop(region.x, region.right).text
 
 
 @pytest.mark.parametrize("size", [(80, 24), (99, 24), (100, 24), (101, 24), SIZE])
