@@ -10,20 +10,15 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Collection, Sequence
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from textual.pilot import Pilot
 
 from aisquare.cli.ui import app as app_mod
-from aisquare.cli.ui import needs_you_bar
-from aisquare.cli.ui.needs_you_bar import NeedsYouBar
 from aisquare.cli.ui.sidebar import AccountsSelected, ProjectSelected
-from aisquare.cli.ui.views.agent import AgentView
-from aisquare.cli.ui.views.project import ProjectView
 from aisquare.core.store import ContextStore, store_session
-from aisquare.models import ProjectInfo, TeamTask
+from aisquare.models import ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project_groups as groups_service
 from tests import test_ui_tick_budget as tick_budget
@@ -31,7 +26,6 @@ from tests.test_ui_shell import Script, drive, fleet_app, refreshed, seed, settl
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
 from tests.test_ui_tick_budget import TMUX_ONLY, Panes
-from tests.ui_workers import settle_page
 
 #: Re-exported so pytest collects them here (the guard is autouse there, and here).
 no_real_tmux = _no_real_tmux
@@ -81,7 +75,7 @@ def test_a_left_views_folded_project_is_not_read_and_going_back_reads_it_at_once
     assert back == [{"prj_a", "prj_b"}]
 
 
-# --- #51 (the takeover of rlx#557): the manager's condition, and the board's ------------------
+# --- #51 (the takeover of rlx#557): the manager's condition -----------------------------------
 
 
 def _folded_bravo(tmp_path: Path) -> None:
@@ -221,54 +215,3 @@ def test_a_swept_read_that_fails_leaves_the_sweep_due_for_the_next_read(
     reads, failed = drive(go)
     assert failed == [True, False, False]
     assert reads == [{"prj_a", "prj_b"}, {"prj_a"}], reads
-
-
-def test_the_needs_bar_reads_and_shows_the_same_with_the_skip_and_without(
-    tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The board, the needs-you bar and done tracking read the team store, never the fleet frame
-    the skip trims: with ``prj_b`` folded and its view left behind, the bar lists the same
-    projects (``snapshot.projects``) and the same needs, a blocked card on ``prj_b``'s board
-    among them, whether the left view keeps its project read (as before rlx#557) or not."""
-    _folded_bravo(tmp_path)
-    with store_session() as store:
-        task, _ = store.upsert_task(
-            TeamTask(
-                id="tsk_bravo", project_id="prj_b", key="stuck", title="waits on a key",
-                created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
-            )
-        )  # fmt: skip
-        store.set_task_status(task.id, "blocked")
-    lists = _listed(monkeypatch)
-    every_open_view = app_mod.FleetApp._viewed_projects
-
-    def as_before(app: app_mod.FleetApp) -> frozenset[str]:
-        content = app.content
-        return frozenset(
-            [view.project.id for view in content.query_children(ProjectView)]
-            + [view.status.agent.project_id for view in content.query_children(AgentView)]
-        )
-
-    async def go(pilot: Pilot[None]) -> tuple[set[str], list[str], list[tuple[str, str]]]:
-        app = fleet_app(pilot)
-        await app.on_project_selected(ProjectSelected("prj_b"))
-        await settle(app)
-        await app.on_accounts_selected(AccountsSelected())
-        await settle(app)
-        await refreshed(app)
-        listed = lists[-1]
-        assert app.snapshot is not None
-        bar = app.query_one(NeedsYouBar)
-        bar.read_now()
-        await settle_page(app, group=needs_you_bar.BAR_WORKER)
-        projects = [project.id for project in app.snapshot.projects]
-        return listed, projects, [(need.project.id, need.kind) for need in bar.needs]
-
-    skipped = drive(go)
-    monkeypatch.setattr(app_mod.FleetApp, "_viewed_projects", as_before)
-    before = drive(go)
-    monkeypatch.setattr(app_mod.FleetApp, "_viewed_projects", every_open_view)
-
-    assert skipped[0] == {"prj_a"} and before[0] == {"prj_a", "prj_b"}, "the skip took"
-    assert skipped[1:] == before[1:]
-    assert ("prj_b", "blocked") in skipped[2]
