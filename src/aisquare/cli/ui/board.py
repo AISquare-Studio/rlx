@@ -58,6 +58,7 @@ from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.content import Content
 from textual.coordinate import Coordinate
 from textual.geometry import Size
 from textual.message import Message
@@ -72,6 +73,7 @@ from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
+from aisquare.cli.ui.theme import CHIP_INK_PREFIX, CHIP_VARIABLE, TINT_PREFIX, TINTS
 from aisquare.cli.ui.ticks import while_running
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
@@ -459,31 +461,62 @@ class NeedsYouStrip(Horizontal):
         self.post_message(self.Picked(kind))
 
 
+NAMED_TONES: dict[str, str] = {
+    "green": "success",
+    "yellow": "warning",
+    "red": "error",
+    "cyan": "primary",
+    "magenta": "accent",
+    "white": "foreground",
+    "dim": "muted",
+}
+"""The theme's tone (``theme.CHIP_INKS``) for each colour the board names a role or a status
+by (``cli.watch._ROLE_STYLE``, :data:`STATUS_ICONS`): a Stream chip draws the active theme's own
+colour of that meaning (#99), where it drew the terminal palette's in reverse video. A style
+with none of these (``bold``) is the text colour."""
+
+
+def chip_style(style: str, *, tinted: bool = False) -> str:
+    """A Stream chip's style for a board style (``green``, ``bold``, ``dim``), in the theme's
+    chip variables (``theme.chip_colours``), which the app resolves as it draws, so a theme
+    change repaints every chip (#99). ``tinted`` (a status) lays the tone's low tint where it
+    has one (``theme.TINTS``); otherwise, and for an author or a kind, the neutral chip, its
+    text in the tone. Bold stays bold. Never a solid fill: the owner found reverse video too
+    loud ("it is pricking my eyes")."""
+    words = style.split()
+    tone = next((NAMED_TONES[word] for word in words if word in NAMED_TONES), "foreground")
+    if tinted and tone in TINTS:
+        chip = f"${TINT_PREFIX}{tone}-ink on ${TINT_PREFIX}{tone}"
+    else:
+        chip = f"${CHIP_INK_PREFIX}{tone} on ${CHIP_VARIABLE}"
+    return f"bold {chip}" if "bold" in words else chip
+
+
 def stream_line(
     event: TeamEvent,
     roles: dict[str, str],
     names: Mapping[str, str] | None = None,
     statuses: Mapping[str, str] | None = None,
-) -> Text:
+) -> Content:
     """One Stream line (B2), on one row: its time, then a chip for the agent, one for the kind,
-    and — for a line about a task — one for that task's status now, then the text."""
+    and — for a line about a task — one for that task's status now, then the text. The chips
+    are :func:`chip_style`'s, in the active theme's colours."""
     emoji, name, style = watch._who(event, roles, names)
     verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
-    line = Text(no_wrap=True, overflow="ellipsis")
-    line.append(f"{watch.clock(event.created_at)} ", style="dim")
-    line.append(f" {emoji} {name} ", style=f"{style} reverse")
-    line.append(" ")
-    line.append(f" {verb_emoji} {verb} ", style="bold reverse")
+    parts: list[str | tuple[str, str]] = [(f"{watch.clock(event.created_at)} ", "dim")]
+    parts.append((f" {emoji} {name} ", chip_style(style)))
+    parts.append(" ")
+    parts.append((f" {verb_emoji} {verb} ", chip_style("bold")))
     status = (statuses or {}).get(event.task_id or "")
     if status is not None:
-        glyph, chip_style, _meaning = STATUS_ICONS.get(status, ("?", "dim", ""))
-        line.append(" ")
-        line.append(f" {glyph} {status} ", style=f"{chip_style} reverse")
-    line.append(" ")
-    line.append(watch.one_row(watch.shown_text(event)))
+        glyph, status_style, _meaning = STATUS_ICONS.get(status, ("?", "dim", ""))
+        parts.append(" ")
+        parts.append((f" {glyph} {status} ", chip_style(status_style, tinted=True)))
+    parts.append(" ")
+    parts.append(watch.one_row(watch.shown_text(event)))
     if event.to_role:
-        line.append(f" → {event.to_role}", style="italic yellow")
-    return line
+        parts.append((f" → {event.to_role}", "italic ansi_yellow"))
+    return Content.assemble(*parts)
 
 
 def board_help(*, standalone: bool = False) -> Text:
@@ -698,12 +731,14 @@ class BoardPanel(Vertical):
     BoardPanel #board-side.alone { width: 1fr; }
     BoardPanel #board-side.collapsed { display: none; }
     BoardPanel #side-divider.collapsed { display: none; }
+    /* One border colour for the board's resting panes (#99): the Stream's was $secondary
+       (rlx's lime) and the detail's $warning. Select mode and the reader keep their own. */
     BoardPanel #sessions { height: auto; min-height: 3; border: round $primary;
                            padding: 0 1; text-wrap: nowrap; text-overflow: ellipsis; }
     BoardPanel #tasks { height: 1fr; min-height: 4; border: round $primary; }
     BoardPanel #feedpane { width: 1fr; min-width: 32; }
     BoardPanel #feedpane.collapsed { display: none; }
-    BoardPanel #feed { height: 1fr; border: round $secondary;
+    BoardPanel #feed { height: 1fr; border: round $primary;
                        text-wrap: nowrap; text-overflow: ellipsis; }
     BoardPanel #feed.hidden { display: none; }
     BoardPanel #stream-search { display: none; height: 1; border: none; padding: 0 1; }
@@ -711,7 +746,7 @@ class BoardPanel(Vertical):
     BoardPanel #feedtext { height: 1fr; border: round $success; display: none;
                            padding: 0 1; }
     BoardPanel #feedtext.active { display: block; }
-    BoardPanel #detailwrap { height: 8; min-height: 3; border: heavy $warning;
+    BoardPanel #detailwrap { height: 8; min-height: 3; border: heavy $primary;
                              padding: 0 1; }
     BoardPanel #reader { display: none; height: 1fr; border: heavy $accent; padding: 0 1; }
     BoardPanel.reading #reader { display: block; }
@@ -1420,7 +1455,7 @@ class BoardPanel(Vertical):
                 with contextlib.suppress(OptionDoesNotExist):  # filtered out of the Stream
                     feed.replace_option_prompt(event_id, self._stream_prompt(event))
 
-    def _stream_prompt(self, event: TeamEvent) -> Text:
+    def _stream_prompt(self, event: TeamEvent) -> Content:
         return stream_line(event, self._roles, self._names, self._statuses)
 
     def _restatus(self, tasks: set[str]) -> None:

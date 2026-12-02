@@ -517,12 +517,95 @@ def selected_text_colour(theme: Theme) -> str:
     return readable(Color.parse(colours["foreground"]), *bars).hex
 
 
+CHIP_VARIABLE = "rlx-chip"
+"""The ground of the Board Stream's neutral chips (#99, the owner's "muted and relative to the
+theme"): the theme's text colour at :data:`NEUTRAL_STRENGTH` over its ``surface``, the Stream's
+own ground. A line's author and its kind sit on it, in an ink of :data:`CHIP_INK_PREFIX`. They
+were reverse video before: the role's colour, or the text colour itself, as a solid fill."""
+
+CHIP_INK_PREFIX = "rlx-chip-ink-"
+"""The ink of each tone of :data:`CHIP_INKS` on the neutral chip: ``$rlx-chip-ink-success`` and
+so on, the tone made :func:`readable` there."""
+
+CHIP_INKS: tuple[str, ...] = (
+    "foreground",
+    "muted",
+    "primary",
+    "secondary",
+    "accent",
+    "success",
+    "warning",
+    "error",
+)
+"""The tones a neutral chip's text is drawn in: the theme's colour of each name, ``foreground``
+its text colour, and ``muted`` that toned down (as :func:`tone_colours`' ``muted``)."""
+
+TINT_PREFIX = "rlx-tint-"
+"""A status chip's ground, ``$rlx-tint-warning``: the tone at :data:`TINT_STRENGTH` over the
+theme's ``surface``; and its ink, ``$rlx-tint-warning-ink``, the tone made :func:`readable` on
+that tint."""
+
+TINTS: tuple[str, ...] = ("primary", "success", "warning", "error")
+"""The tones a chip's ground is tinted with (a status: review, doing and done, waiting, blocked)."""
+
+TINT_STRENGTH = 0.15
+"""How much of its tone a tinted chip lays over the surface: a wash, not a fill."""
+
+NEUTRAL_STRENGTH = 0.08
+"""How much of the text colour the neutral chip lays over the surface: enough to read as a chip."""
+
+_CHIPS_BY_THEME: dict[str, dict[str, str]] = {}
+
+
+def chip_colours(theme: Theme) -> dict[str, str]:
+    """The Board's chip variables under ``theme`` (#99): :data:`CHIP_VARIABLE`, each ink of
+    :data:`CHIP_INKS` on it, and each tint of :data:`TINTS` with its ink. Every ink reads at
+    4.5:1 or more on its ground, and at 3:1 with its side faded (:func:`readable`). Worked out
+    once per theme name, as :func:`theme_tones` is.
+
+    A theme of the terminal's own ANSI colours, whose ratios no one can know, lays the terminal's
+    own background (``ansi_default``) as every chip's ground: its chips are the tone's ANSI colour
+    as text on the terminal's own pair, which on a row reads as no fill at all, and on the
+    keyboard's row keeps the chip readable where the cursor's bar would take its text colour."""
+    chips = _CHIPS_BY_THEME.get(theme.name)
+    if chips is not None:
+        return chips
+    colours = theme.to_color_system().generate()
+    surface = Color.parse(colours["surface"])
+    tones = [Color.parse(colours[tone]) for tone in (*TINTS, "foreground")]
+    if theme.ansi or any(colour.ansi is not None for colour in (surface, *tones)):
+        inks = {tone: colours[tone] for tone in CHIP_INKS if tone in colours}
+        inks["muted"] = "ansi_bright_black"
+        chips = {CHIP_VARIABLE: "ansi_default"}
+        chips.update({f"{CHIP_INK_PREFIX}{tone}": inks[tone] for tone in CHIP_INKS})
+        for tone in TINTS:
+            chips[f"{TINT_PREFIX}{tone}"] = "ansi_default"
+            chips[f"{TINT_PREFIX}{tone}-ink"] = colours[tone]
+    else:
+        foreground = Color.parse(colours["foreground"])
+        neutral = surface.blend(foreground, NEUTRAL_STRENGTH)
+        chips = {CHIP_VARIABLE: neutral.hex}
+        for tone in CHIP_INKS:
+            if tone == "muted":
+                ink = neutral.blend(foreground, MUTED_SHARE)
+            else:
+                ink = Color.parse(colours[tone])
+            chips[f"{CHIP_INK_PREFIX}{tone}"] = readable(ink, neutral).hex
+        for tone in TINTS:
+            ink = Color.parse(colours[tone])
+            ground = surface.blend(ink, TINT_STRENGTH)
+            chips[f"{TINT_PREFIX}{tone}"] = ground.hex
+            chips[f"{TINT_PREFIX}{tone}-ink"] = readable(ink, ground).hex
+    _CHIPS_BY_THEME[theme.name] = chips
+    return chips
+
+
 def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
     """The variables our apps add to every theme: the mark's (:data:`MARK_VARIABLE`, as
     :func:`mark_colour`), the sidebar's highlight while it holds the keyboard
     (:data:`HIGHLIGHT_VARIABLE`, :data:`HIGHLIGHT_TEXT_VARIABLE`, as :func:`highlight_colours`),
-    each state's tone (:data:`TONE_PREFIX`, as :func:`tone_colours`) and the sidebar actions'
-    ink (:data:`ACTION_VARIABLE`).
+    each state's tone (:data:`TONE_PREFIX`, as :func:`tone_colours`), the sidebar actions'
+    ink (:data:`ACTION_VARIABLE`) and the Board's chips (:func:`chip_colours`).
 
     Merge it into the app's ``get_theme_variable_defaults``, Textual's place for an app's
     own variables. A theme that sets one (``rlx`` sets the first three) overrides it there.
@@ -537,6 +620,7 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
         ACTION_VARIABLE: action_colour(theme),
         **{f"{LABEL_PREFIX}{fill}": colour for fill, colour in label_colours(theme).items()},
         SELECTED_TEXT_VARIABLE: selected_text_colour(theme),
+        **chip_colours(theme),
     }
 
 
