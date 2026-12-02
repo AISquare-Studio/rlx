@@ -113,6 +113,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   kind and status chips and a `/` filter, a full-height task reader with its history, one
   column at a time on narrow screens, a key for every click, and folds and filters
   remembered per project.
+- **The board's colour coding is calmer and follows your theme:** the Stream's agent, kind
+  and status chips are a light wash of the theme's own colours instead of bright solid
+  fills, the highlighted line is one plain bar, and every chip, pane title and name stays
+  readable in every theme.
 - **The board answers its keys as soon as its tab opens,** dates every time that is not
   today's, keeps your place when you scroll up (with a "↓ N new" count), names every event
   kind, shows why a task is blocked or done, fits a 90-column footer, and `rlx board` prints
