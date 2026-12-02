@@ -4646,6 +4646,35 @@ def _limited_text(
     return head
 
 
+def handover_failed(session: TeamSession, last: TeamEvent | None) -> bool:
+    """Whether a failed usage-limit hand-over needs the person (#104): ``session``'s agent is
+    live and still at its limit, its own last line (``last``) is ``handover_failed``
+    (:func:`hook_handover_failed`), and its limit names no reset to resume at.
+
+    The owner's rule (2026-12-02): the bell and the needs-you lane flag only what rlx failed
+    at and a person must act on; waiting is never a need. A parked agent with a reset resumes
+    by itself then, whatever stopped the hand-over (no account with room, its cool-down, or an
+    error), so only one with no reset known is a need (the hub's ruling (a), #6683).
+
+    A later line of its own (a move, a resumed turn), another state (``switching``, back at
+    work) or its end clears it. The one rule both the 🔔 count (``fleet``'s listing,
+    ``FleetAgentStatus.handover_failed``) and the board's needs-you lane read."""
+    if (
+        session.ended_at is not None
+        or session.state != "limited"
+        or last is None
+        or last.session_id != session.id
+        or last.kind != "handover_failed"
+    ):
+        return False
+    return session.limit_resets_at is None  # with a reset, it waits: no need (ruling (a))
+
+
+def handover_failed_said(label: str) -> str:
+    """The one thing the person can do about :func:`handover_failed`, in rlx's words."""
+    return f"{label} couldn't move to another account: open it to move it by hand"
+
+
 def hook_handover_failed(
     project_id: str, text: str, *, session_id: str | None = None, label: str | None = None
 ) -> None:

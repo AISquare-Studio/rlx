@@ -619,6 +619,14 @@ def project_title_text(project: ProjectInfo) -> Text:
     return Text(f"🗂 {project_name(project)}", no_wrap=True, overflow="ellipsis")
 
 
+def rings_the_bell(status: FleetAgentStatus) -> bool:
+    """Whether ``status`` counts in the 🔔: an agent waiting on the person (``attention``), or
+    one at its usage limit whose automatic hand-over failed with no reset to resume at (#104,
+    ``FleetAgentStatus.handover_failed``). Once per agent; its ⏳ is counted as before, not in
+    the bell."""
+    return status.state == "attention" or status.handover_failed
+
+
 def project_chips_text(project: ProjectInfo, statuses: list[FleetAgentStatus]) -> Text:
     """``  captured  3 · 🔔1 · ⏳2`` — what follows the name: captured, agents alive, the 🔔
     count, and the ⏳ count of agents at a usage limit (M1 of the UX audit: a limited agent is
@@ -628,7 +636,7 @@ def project_chips_text(project: ProjectInfo, statuses: list[FleetAgentStatus]) -
         # Listed only while the shell shows captured directories (#139).
         text.append("  captured", style="dim italic")
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
-    bells = sum(1 for s in statuses if s.state == "attention")
+    bells = sum(1 for s in statuses if rings_the_bell(s))
     limited = sum(1 for s in statuses if s.state == "limited")
     counts: list[tuple[str, str]] = []
     if alive:
@@ -1620,7 +1628,7 @@ def group_header_text(
     statuses = [s for member in members for s in agents.get(member.id, [])]
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
     alive += sum((live or {}).get(member.id, 0) for member in members if member.id not in agents)
-    bells = sum(1 for s in statuses if s.state == "attention")
+    bells = sum(1 for s in statuses if rings_the_bell(s))
     if alive or bells:
         text.append("  ")
     if alive:

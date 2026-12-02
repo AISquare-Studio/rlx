@@ -209,11 +209,14 @@ EMPTY_ROW = "__no-open-tasks__"
 """The row key of :data:`EMPTY_TASKS`: no task's id, so a pick on it shows nothing."""
 NEEDS_YOU: tuple[tuple[str, str, str, str], ...] = (
     ("waiting", "🔔", "waiting", "waiting"),
+    ("handover", "⏳", "hand-over failed", "hand-overs failed"),
     ("question", "❓", "question", "questions"),
     ("review", "👀", "in review", "in review"),
     ("blocked", "⛔", "blocked", "blocked"),
 )
-"""The strip's counts in order: (kind, glyph, one, many). ``stale`` is left to the captain."""
+"""The strip's counts in order: (kind, glyph, one, many). ``stale`` is left to the captain.
+``handover``: a limited agent whose hand-over failed with no reset (``team.handover_failed``,
+#104)."""
 NOTHING_NEEDS_YOU = "nothing needs you — the manager is working; talk to it on the Manager tab"
 NOTHING_NEEDS_YOU_ALONE = (
     "nothing needs you — the manager is working; talk to it in rlx, on this project's Manager tab"
@@ -324,10 +327,13 @@ def needs_you(
     seen = queue.observe(sources, cursors={}, now=now or _now())
     live_sessions = {session.id: session for session in sessions if session.ended_at is None}
     last_said: dict[str, int] = {}
+    last_line: dict[str, TeamEvent] = {}
     by_id = {event.id: event for event in events}
     for event in events:
         if event.session_id:
             last_said[event.session_id] = max(last_said.get(event.session_id, 0), event.seq)
+            if event.seq == last_said[event.session_id]:
+                last_line[event.session_id] = event
     found = NeedsYou()
     for observation in seen.observations:
         if observation.kind in ("blocked", "review") and observation.source_ref:
@@ -351,6 +357,10 @@ def needs_you(
         if session.state == "attention":
             # The left pane's name, as a relabel left it (#140): the button finds the agent by it.
             found.agents.setdefault("waiting", []).append(
+                team_service.board_name(session, fleet_labels)
+            )
+        elif team_service.handover_failed(session, last_line.get(session.id)):
+            found.agents.setdefault("handover", []).append(
                 team_service.board_name(session, fleet_labels)
             )
     return found
@@ -1316,6 +1326,8 @@ class BoardPanel(Vertical):
             asked = self._question_of(target)
             text.append(f"{target} asks: ", style="bold")
             text.append(watch.one_row(asked.text) if asked else "a question")
+        elif kind == "handover":
+            text.append(team_service.handover_failed_said(target), style="bold")
         else:
             text.append(f"{target} waits for you in its pane", style="bold")
         text.append("   shows it" if self.standalone else "   selects it", style="dim")
@@ -1399,6 +1411,12 @@ class BoardPanel(Vertical):
         if kind == "question":  # asked, but its line has left the feed this board keeps
             detail.append(f"❓ {label} asked you a question", style="bold")
             detail.append(" — it is no longer on this feed.", style="dim")
+        elif kind == "handover":
+            detail.append(f"⏳ {team_service.handover_failed_said(label)}", style="bold")
+            detail.append("\nIn rlx, its row in the left pane opens it.", style="dim")
+            self.detail_moment = None
+            self._show_detail(detail)
+            return
         else:
             detail.append(f"🔔 {label} waits for you in its pane", style="bold")
         detail.append("\nAnswer it in rlx: its row in the left pane opens the pane.", style="dim")
