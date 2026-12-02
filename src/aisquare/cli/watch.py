@@ -66,6 +66,9 @@ _ROLE_STYLE = {
     "debugger": "yellow",
     "remote": "yellow",
 }
+ROLE_STYLE_NONE = ""
+"""The style of a role :data:`_ROLE_STYLE` gives no colour: none, so the text colour of the theme
+or the terminal. It was Rich's ``white``, 1.03:1 to 1.33:1 on every light theme (#99)."""
 _KIND_VERB = {
     "note": ("💬", "noted"),
     "decision": ("💡", "decided"),
@@ -131,12 +134,13 @@ def _who(
     """(emoji, name, style) for the author of an event: the name asq's left pane gives its
     agent (``names``, ``cli.board_names``, #140), the role's emoji and colour beside it; for a
     line no session wrote, the person (``team.PERSON``). A session the board's list no longer
-    holds is named by its short id."""
+    holds is named by its short id. A role with no colour of its own (a manager, a reviewer,
+    one unassigned) is in the text colour (:data:`ROLE_STYLE_NONE`)."""
     if event.session_id is None:
         return "⌨️", team_service.PERSON, "dim"
     role = roles.get(event.session_id, "unassigned")
     name = (names or {}).get(event.session_id) or team_service.short_id(event.session_id)
-    return role_icon(role), name, _ROLE_STYLE.get(role, "white")
+    return role_icon(role), name, _ROLE_STYLE.get(role, ROLE_STYLE_NONE)
 
 
 def same_author_run(before: TeamEvent | None, event: TeamEvent) -> bool:
@@ -366,7 +370,7 @@ def _session_lines(
         labels = accounts_service.slot_labels() if accounts > 1 else {}
     for session in live:
         emoji = role_icon(session.role)
-        style = _ROLE_STYLE.get(session.role, "white")
+        style = _ROLE_STYLE.get(session.role, ROLE_STYLE_NONE)
         minutes = max(0, int((now - session.last_seen_at).total_seconds() // 60))
         name = (names or {}).get(session.id) or team_service.board_name(session)
         text.append(f"{emoji} {name}", style=style)
