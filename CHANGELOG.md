@@ -124,6 +124,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **The board's stream names each author once per run of lines:** the lines after it by the
   same author leave the name out and stay in line, and a line's detail always names who
   wrote it.
+- **A usage-limited agent that rlx couldn't move to another account, with no reset time to
+  wait for, now rings the 🔔 and has a row in the board's needs-you lane,** saying what to
+  do: open it to move it. An agent that is only waiting for its reset does not.
 - **Settings save as you change them.** A switch or a pick is kept at once, and a text field
   when you press Enter or leave it; a "Saved … · Undo: ctrl+z" notification says so, and
   `ctrl+z` on the page takes the last change back. A value rlx refuses is said beside its

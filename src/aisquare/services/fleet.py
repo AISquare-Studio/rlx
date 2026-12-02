@@ -10458,6 +10458,8 @@ class _Listing:
     agents: list[FleetAgent]
     sessions: dict[str, TeamSession]
     by_id: dict[str, TeamSession | None]
+    failed: frozenset[str] = frozenset()
+    """The live rows' sessions whose usage-limit hand-over failed (``team.handover_failed``)."""
 
 
 def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
@@ -10473,7 +10475,16 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         for agent in agents
         if agent.ended_at is None and agent.session_id and agent.session_id not in sessions
     }
-    return _Listing(current, agents, sessions, by_id)
+    # A live row at its usage limit whose hand-over failed rings the 🔔 (#104), by the set the
+    # board's needs-you lane reads too (`team.handover_failures`).
+    live = [
+        session
+        for agent in agents
+        if agent.ended_at is None and agent.session_id
+        for session in [sessions.get(agent.session_id) or by_id.get(agent.session_id)]
+        if session is not None
+    ]
+    return _Listing(current, agents, sessions, by_id, _team().handover_failures(store, live))
 
 
 def _statuses(
@@ -10551,6 +10562,17 @@ def _statuses(
             update={"state": "exited", "detail": _exit_detail(status.agent.exit_status)}
         )
         if status.state == "paused" and status.agent.id not in paused
+        else status
+        for status in statuses
+    ]
+    # By the board's word (its session ``limited``), not the derived state: a limit with no
+    # reset reads ``limited`` here only while its session is fresh, and the lane keeps its row.
+    # A row this read found dead (its pane gone, no SessionEnd yet) has none: no live agent.
+    statuses = [
+        status.model_copy(update={"handover_failed": True})
+        if status.session is not None
+        and status.session.id in listing.failed
+        and status.state in PROCESS_STATES
         else status
         for status in statuses
     ]

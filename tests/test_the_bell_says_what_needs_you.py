@@ -9,6 +9,12 @@ F6 opens nothing.
 
 Two projects in the store; each board's read is scripted (``team.board_read``) and the fleet's
 agents are scripted rows on the tests' private socket.
+
+And what the strip carried that the bell had not (#104, the hub's ruling on #736's test): a
+usage-limited agent whose automatic hand-over failed, with no reset to resume at, counts in the
+🔔 and has its row on the lane; one that has a reset is waiting, which is never a need (the
+owner's rule, ruling (a)). Those tests read the store for real: the board's own read, and the
+fleet's own listing over a fake tmux server.
 """
 
 from __future__ import annotations
@@ -19,20 +25,26 @@ from typing import Any
 
 import pytest
 from textual.pilot import Pilot
-from textual.widgets import TabbedContent
+from textual.widgets import Static, TabbedContent
 
+from aisquare.cli import fleet as fleet_cli
 from aisquare.cli.ui.app import Panes, PaneSwitch
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.board_parts import LaneRow
 from aisquare.cli.ui.sidebar import CardChips, ProjectSelected
-from aisquare.models import ProjectInfo, TeamEvent, TeamSession, TeamTask
+from aisquare.core import tmux as tmux_core
+from aisquare.core.store import ContextStore, store_session
+from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamSession, TeamTask
+from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests.test_ui_shell import (
     Script,
     card_for,
     composited,
+    composited_text,
     drive,
     fleet_app,
+    refreshed,
     row_for,
     seed,
     settle,
@@ -41,6 +53,8 @@ from tests.test_ui_shell import (
 )
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
+from tests.test_ui_tick_budget import TMUX_ONLY
+from tests.test_ui_tick_budget import Panes as FakeServer
 
 #: Re-exported so pytest collects them here (the guard is autouse there, and here).
 no_real_tmux = _no_real_tmux
@@ -178,3 +192,357 @@ def test_the_bell_counts_what_needs_you_and_the_lane_opens_it() -> None:
     ], seen["lane"]
     assert seen["after 1"] == f"agent-{CODER}"
     assert seen["after 3"] == ("project-prj_alpha", BLOCKED)
+
+
+# --- #104: a failed hand-over with no reset rings the bell and has its row; one that waits not
+
+RESETS = NOW + timedelta(hours=2)
+"""When a coder's limit resets, as its limit named it (``limit_resets_at``)."""
+ERRORED = (
+    "coder-1: not switched — hand-over worker failed (OperationalError: database is locked); "
+    "it moves by hand"
+)
+"""A ``handover_failed`` line of a hand-over that errored (``hooks.hand_over``'s own words)."""
+NO_ROOM = (
+    "coder-4: not switched — no account under the line for 'coder-4' (it is on slot 1) — "
+    "every other account is over switch_at or unreadable; it stays parked until a reset"
+)
+"""A ``handover_failed`` line of one that found no account with room (``fleet.switch``'s)."""
+
+
+def _line(store: ContextStore, session_id: str, kind: str, text: str, minutes_ago: int) -> None:
+    store.add_team_event(
+        TeamEvent(
+            id=f"evt_{session_id}_{kind}_{minutes_ago}", project_id="prj_alpha",
+            session_id=session_id, kind=kind, text=text,
+            created_at=NOW - timedelta(minutes=minutes_ago),
+        )
+    )  # fmt: skip
+
+
+@pytest.fixture
+def limited_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectInfo:
+    """Alpha's five coders at their usage limit, in the store and on a fake tmux server:
+    ``coder-1``'s hand-over failed and its limit named NO reset (its last line), ``coder-2``'s is
+    still on its way (its last line ``limited``), ``coder-3``'s failed with no reset and it said
+    more after (moved on), and ``coder-4``'s errored and ``coder-5``'s found no account with
+    room, each with a reset: waiting."""
+    monkeypatch.setattr(tmux_core, "_tmux", FakeServer())
+    server = tmux_core._tmux
+    assert isinstance(server, FakeServer)
+    alpha, _beta = seed(tmp_path, ("prj_alpha", "alpha", "amber-otter"), ("prj_beta", "beta", None))
+    alpha.root.mkdir(parents=True, exist_ok=True)
+    with store_session() as store:
+        for n in (1, 2, 3, 4, 5):
+            sid = f"ses_coder_{n}"
+            store.upsert_session(
+                TeamSession(
+                    id=sid, project_id=alpha.id, role="coder", label=f"coder-{n}",
+                    started_at=NOW - timedelta(minutes=40),
+                    last_seen_at=NOW - timedelta(minutes=10), state="limited",
+                    limit_resets_at=None if n in (1, 3) else RESETS,
+                )
+            )  # fmt: skip
+            store.upsert_fleet_agent(
+                FleetAgent(
+                    id=f"agt_coder_{n}", project_id=alpha.id, label=f"coder-{n}", role="coder",
+                    pane_id=f"%{n}", session_id=sid, cwd=alpha.root,
+                    created_at=NOW - timedelta(minutes=40),
+                )
+            )  # fmt: skip
+            server.add(fleet_service.session_name("amber-otter"), f"%{n}")
+            _line(store, sid, "limited", f"coder-{n} hit its usage limit", 10)
+        _line(store, "ses_coder_1", "handover_failed", ERRORED, 9)
+        _line(store, "ses_coder_3", "handover_failed", ERRORED.replace("coder-1", "coder-3"), 9)
+        _line(store, "ses_coder_3", "note", "coder-3 moved to another account", 8)
+        _line(store, "ses_coder_4", "handover_failed", ERRORED.replace("coder-1", "coder-4"), 9)
+        _line(store, "ses_coder_5", "handover_failed", NO_ROOM.replace("coder-4", "coder-5"), 9)
+    fleet_service.take_census()  # each row's launch record, as a machine's first read makes it
+    return alpha
+
+
+FAILED_ROW = "1  🚫 coder-1 couldn't be moved: open it to move it   selects it"
+
+
+def _lane(panel: BoardPanel) -> list[str]:
+    return [shown(row) for row in panel.query(LaneRow) if row.display]
+
+
+@TMUX_ONLY
+def test_a_failed_hand_over_rings_the_bell_once_and_its_lane_row_selects_the_agent(
+    limited_fleet: ProjectInfo,
+) -> None:
+    """Five limited coders: the card's 🔔 counts ``coder-1`` alone, once, and its ⏳ all five
+    as before; the lane has one row, ``coder-1``'s, and ``1`` opens ``coder-1``'s view (where
+    its pane is, and its Move). ``coder-2``, still on its way, ``coder-3``, moved on, and
+    ``coder-4`` (errored) and ``coder-5`` (no account with room), each waiting for its reset,
+    have no row and no bell."""
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        seen: dict[str, Any] = {
+            "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)).split()
+        }
+        panel = await _alphas_board(pilot)
+        seen["lane"] = _lane(panel)
+        await pilot.press("1")
+        await settle(app)
+        seen["opened"] = app.content.current
+        return seen
+
+    seen = drive(go)
+    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["lane"] == [FAILED_ROW], seen["lane"]
+    assert seen["opened"] == "agent-agt_coder_1"
+
+
+def _moved(store: ContextStore) -> None:
+    _line(store, "ses_coder_1", "note", "coder-1 moved to another account", 1)
+
+
+def _resumed(store: ContextStore) -> None:
+    store.touch_session("ses_coder_1", state="working")
+
+
+def _ended(store: ContextStore) -> None:
+    store.end_session("ses_coder_1")
+
+
+@TMUX_ONLY
+@pytest.mark.parametrize("then", [_moved, _resumed, _ended], ids=["moved", "resumed", "ended"])
+def test_the_bell_and_the_row_clear_once_the_agent_moves_resumes_or_ends(
+    limited_fleet: ProjectInfo, then: Any
+) -> None:
+    """``coder-1``'s failed hand-over rings and has its row; then it says a later line of its
+    own (moved), works again (resumed) or ends: the next reads ring no bell and draw no row."""
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        before = (shown(card_for(app, "prj_alpha").query_one(CardChips)), _lane(panel))
+        with store_session() as store:
+            then(store)
+        await refreshed(app)
+        panel.refresh_data()
+        await settle(app)
+        after = (shown(card_for(app, "prj_alpha").query_one(CardChips)), _lane(panel))
+        return {
+            "before": before,
+            "after": after,
+            "lead": shown(panel.query_one("#lane-lead", Static)),
+        }
+
+    seen = drive(go)
+    assert "🔔1" in seen["before"][0] and seen["before"][1] == [FAILED_ROW], seen["before"]
+    assert "🔔" not in seen["after"][0] and seen["after"][1] == [], seen["after"]
+    assert seen["lead"].startswith("nothing needs you"), seen["lead"]
+
+
+def _board_w(project: ProjectInfo) -> tuple[list[str], str]:
+    """``board -w``'s panel (``standalone``) on ``project``: its lane, and the detail ``1``
+    shows."""
+    import asyncio
+
+    from textual.app import App, ComposeResult
+
+    class Alone(App[None]):
+        def compose(self) -> ComposeResult:
+            yield BoardPanel(project, interval=3600, standalone=True)
+
+    async def run() -> tuple[list[str], str]:
+        app = Alone()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await settle(app)  # type: ignore[arg-type]
+            panel = app.query_one(BoardPanel)
+            panel.query_one("#tasks").focus()
+            await pilot.press("1")
+            await settle(app)  # type: ignore[arg-type]
+            return _lane(panel), panel.detail_text
+
+    return asyncio.run(run())
+
+
+def test_board_w_draws_the_same_row_and_its_pick_says_what_it_is(
+    limited_fleet: ProjectInfo,
+) -> None:
+    """``board -w`` hosts the same panel (``standalone``): the same one row, and its key shows
+    what it counts there, as it has no left pane to select the agent in."""
+    lane, detail = _board_w(limited_fleet)
+    assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
+    assert detail.splitlines()[0] == FAILED_ROW.removeprefix("1  ").split("   ")[0], detail
+
+
+def _manager_lines(project: ProjectInfo, count: int, *, first: int = 0) -> None:
+    """``count`` lines from alpha's manager, each newer than every coder's."""
+    with store_session() as store:
+        store.upsert_session(
+            TeamSession(
+                id="ses_manager", project_id=project.id, role="manager", label="manager",
+                started_at=NOW - timedelta(minutes=40), last_seen_at=NOW,
+            )
+        )  # fmt: skip
+        for n in range(first, first + count):
+            store.add_team_event(
+                TeamEvent(
+                    id=f"evt_manager_{n}", project_id=project.id, session_id="ses_manager",
+                    kind="note", text=f"manager: round {n} noted",
+                    created_at=NOW - timedelta(seconds=1000 - n),
+                )
+            )  # fmt: skip
+
+
+@TMUX_ONLY
+def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
+    limited_fleet: ProjectInfo,
+) -> None:
+    """The board's first read holds its newest 400 lines; a failed agent with no reset stays
+    parked while the rest of the fleet writes. With 450 lines from the manager after
+    ``coder-1``'s failure, the card's 🔔 and the lane still name it, once, in asq and in
+    ``board -w``: both read it from the store, not from the lines the feed holds."""
+    _manager_lines(limited_fleet, 450)
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        return {
+            "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)).split(),
+            "lane": _lane(panel),
+        }
+
+    seen = drive(go)
+    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["lane"] == [FAILED_ROW], seen["lane"]
+    lane, _detail = _board_w(limited_fleet)
+    assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
+
+
+@TMUX_ONLY
+def test_the_bell_and_the_lane_agree_once_an_open_board_drops_the_failure_from_its_feed(
+    limited_fleet: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second way the line leaves a board: one left open keeps its last ``FEED_LIMIT``
+    lines (2000; 20 here). ``coder-1``'s failure is on the feed at first; 30 manager lines
+    later it has been dropped from it, and the 🔔 and the lane still name ``coder-1``, once."""
+    monkeypatch.setattr(BoardPanel, "FEED_LIMIT", 20)
+    failure = "evt_ses_coder_1_handover_failed_9"  # `_line`'s id for coder-1's failure
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        seen: dict[str, Any] = {"on the feed at first": failure in panel._feed_order}
+        seen["lane at first"] = _lane(panel)
+        _manager_lines(limited_fleet, 30)
+        await refreshed(app)
+        panel.refresh_data()
+        await settle(app)
+        seen["on the feed after"] = failure in panel._feed_order
+        seen["chips"] = shown(card_for(app, "prj_alpha").query_one(CardChips)).split()
+        seen["lane"] = _lane(panel)
+        return seen
+
+    seen = drive(go)
+    assert seen["on the feed at first"] and not seen["on the feed after"], seen
+    assert seen["lane at first"] == [FAILED_ROW], seen["lane at first"]
+    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["lane"] == [FAILED_ROW], seen["lane"]
+
+
+@TMUX_ONLY
+def test_the_row_shows_whole_at_100_columns(limited_fleet: ProjectInfo) -> None:
+    """At 100 columns the lane is 67 cells wide: the row shows whole, as drawn, its sentence
+    and its key's "selects it", with nothing cut (no "…")."""
+
+    async def go(pilot: Pilot[None]) -> str:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        (row,) = [row for row in panel.query(LaneRow) if row.display]
+        # By cells: with the captain off, the sidebar card's wide glyphs share this line.
+        return composited_text(app, row)
+
+    drawn = drive(go, size=(100, 30))
+    assert drawn.rstrip() == FAILED_ROW, drawn
+
+
+@TMUX_ONLY
+def test_the_listing_flags_the_failed_one_and_fleet_json_says_what_it_said(
+    limited_fleet: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fleet's listing flags ``coder-1`` alone, by the board's rule (``coder-4`` and
+    ``coder-5`` wait); ``fleet ls --json``, which Remote serves verbatim, has the keys it had.
+    And half an hour on, when the fleet no longer trusts a limit with no reset (its state falls
+    back to its pane's), the flag stays with the lane's row: its 🔔 does not go quiet."""
+    statuses = fleet_service.list_agents(limited_fleet)
+    payload = fleet_cli.agents_json(limited_fleet, statuses)
+
+    assert {s.agent.label: (s.state, s.handover_failed) for s in statuses} == {
+        "coder-1": ("limited", True),
+        "coder-2": ("limited", False),
+        "coder-3": ("limited", False),
+        "coder-4": ("limited", False),
+        "coder-5": ("limited", False),
+    }
+    rows = payload["agents"]
+    assert isinstance(rows, list) and all("handover_failed" not in row for row in rows), rows
+
+    # Its last word (ten minutes ago) past the window the fleet trusts a no-reset limit for.
+    monkeypatch.setattr(team_service, "_STALE_AFTER", timedelta(minutes=5))
+    from aisquare.cli.ui.sidebar import rings_the_bell  # here, so rc's code fails, not errors
+
+    later = {s.agent.label: s for s in fleet_service.list_agents(limited_fleet)}
+    assert later["coder-1"].state != "limited" and later["coder-1"].handover_failed
+    assert rings_the_bell(later["coder-1"]) and not rings_the_bell(later["coder-5"])
+
+
+@TMUX_ONLY
+def test_a_failed_agent_whose_pane_died_with_no_session_end_rings_no_bell(
+    limited_fleet: ProjectInfo,
+) -> None:
+    """``coder-1``'s pane goes with no SessionEnd: the very read that finds it dead flags
+    nothing, so the card shows no 🔔 for an agent that is no longer there (no ghost)."""
+    from aisquare.cli.ui.sidebar import ALIVE_STATES, project_chips_text, rings_the_bell
+
+    server = tmux_core._tmux
+    assert isinstance(server, FakeServer)
+    for pane in server.panes:
+        if pane["pane_id"] == "%1":
+            pane["pane_dead"], pane["pane_dead_status"] = "1", "0"
+
+    statuses = fleet_service.list_agents(limited_fleet)
+    gone = next(s for s in statuses if s.agent.label == "coder-1")
+    assert gone.state not in ALIVE_STATES and not gone.handover_failed, gone.state
+    assert not any(rings_the_bell(s) for s in statuses)
+    assert "🔔" not in project_chips_text(limited_fleet, statuses).plain
+
+
+def test_the_rule_needs_a_live_limited_agent_whose_failed_hand_over_has_no_reset() -> None:
+    """With a reset to resume at, a failed hand-over is waiting, whatever stopped it (an error,
+    no account with room, the cool-down): no need. With none known, each is a need, and its one
+    thing to do is the same."""
+    session = TeamSession(
+        id="ses_x", project_id="prj_x", role="coder", label="coder-x", started_at=NOW,
+        last_seen_at=NOW, state="limited", limit_resets_at=None,
+    )  # fmt: skip
+    errored = TeamEvent(
+        seq=2, id="evt_x", project_id="prj_x", session_id="ses_x", kind="handover_failed",
+        text=ERRORED.replace("coder-1", "coder-x"), created_at=NOW,
+    )  # fmt: skip
+    cooling = errored.model_copy(
+        update={"text": "coder-x: not switched — moved 3 min ago; waiting for the reset instead"}
+    )
+    no_room = errored.model_copy(update={"text": NO_ROOM.replace("coder-4", "coder-x")})
+    resets = session.model_copy(update={"limit_resets_at": RESETS})
+
+    for failed in (errored, cooling, no_room):
+        assert team_service.handover_failed(session, failed), failed.text
+        assert not team_service.handover_failed(resets, failed), failed.text
+    assert not team_service.handover_failed(session, None)
+    assert not team_service.handover_failed(session, errored.model_copy(update={"kind": "limited"}))
+    assert not team_service.handover_failed(session, errored.model_copy(update={"session_id": "y"}))
+    for state in ("switching", "working", "attention"):
+        assert not team_service.handover_failed(
+            session.model_copy(update={"state": state}), errored
+        )
+    assert not team_service.handover_failed(session.model_copy(update={"ended_at": NOW}), errored)
+    assert team_service.handover_failed_said("coder-x") == (
+        "coder-x couldn't be moved: open it to move it"
+    )
