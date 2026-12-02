@@ -57,7 +57,16 @@ from tests.test_claude_accounts import NOW
 from tests.test_claude_accounts import _sign_in as _claude_sign_in
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
 from tests.test_codex_accounts import _sign_in as _codex_sign_in
-from tests.test_fleet_service import claude_on_path  # noqa: F401 - fixture, by name
+from tests.test_codex_before_limit import STOPPED, _at_its_prompt, _codex_slot, _Row
+from tests.test_codex_before_limit import _worker as _codex_worker
+from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
+    FakeTmux,
+    claude_on_path,
+    clock,
+    project,
+    repo,
+    tmux,
+)
 from tests.test_two_agents_accounts_in_one_number import _add_on_092, _drop_the_reserve
 from tests.test_usage_aware_accounts import _Usage
 
@@ -72,10 +81,10 @@ def work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectInfo:
     root = tmp_path / "repo"
     root.mkdir()
     monkeypatch.chdir(root)
-    project = team_project(root)
+    made = team_project(root)
     with store_session() as store:
-        store.onboard_project(project)
-    return project
+        store.onboard_project(made)
+    return made
 
 
 @pytest.fixture
@@ -218,14 +227,15 @@ SCENARIOS: dict[str, Scenario] = {
 }
 
 
-def _payload(level: str, slot: int) -> dict[str, Any] | int:
-    """The endpoint's answer for ``level`` (401 for ``unread``); each slot's week resets on a
-    day of its own, so ``prefer = "reset-soonest"`` has an order to go by."""
+def _payload(level: str, slot: int, *, now: datetime = NOW) -> dict[str, Any] | int:
+    """The endpoint's answer for ``level`` (401 for ``unread``) at ``now`` (the frozen clock's,
+    unless a harness runs on the real one); each slot's week resets on a day of its own, so
+    ``prefer = "reset-soonest"`` has an order to go by."""
     if level == "unread":
         return 401
     session, hours, week = LEVELS[level]
-    resets = None if hours is None else (NOW + timedelta(hours=hours)).isoformat()
-    week_resets = (NOW + timedelta(days=7 - slot, hours=slot)).isoformat()
+    resets = None if hours is None else (now + timedelta(hours=hours)).isoformat()
+    week_resets = (now + timedelta(days=7 - slot, hours=slot)).isoformat()
     return {
         "five_hour": {"utilization": session, "resets_at": resets},
         "seven_day": {"utilization": week, "resets_at": week_resets},
@@ -249,7 +259,7 @@ def _account_in(account: ClaudeAccount, slot: Slot, token: str) -> None:
     path.write_text(json.dumps(data), encoding="utf-8")
 
 
-def _machine(scenario: Scenario, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch) -> _Usage:
+def _machine(scenario: Scenario, of: ProjectInfo, monkeypatch: pytest.MonkeyPatch) -> _Usage:
     """The scenario's four Claude Code accounts, live agents and settings; the endpoint."""
     accounts = [core.default_account()] + [core.create_account() for _ in range(3)]
     answers: dict[str, dict[str, Any] | int] = {}
@@ -266,11 +276,11 @@ def _machine(scenario: Scenario, project: ProjectInfo, monkeypatch: pytest.Monke
                 store.upsert_fleet_agent(
                     FleetAgent(
                         id=f"agt_{agents}",
-                        project_id=project.id,
+                        project_id=of.id,
                         label=f"{role}-{agents}",
                         role=role,
                         pane_id=f"%{agents}",
-                        cwd=project.root,
+                        cwd=of.root,
                         account_slot=account.slot,
                         # A row from before adapters names no agent: Claude Code's, as every other.
                         agent=None if agents % 2 else CLAUDE,
@@ -302,7 +312,7 @@ def _percents(readings: Mapping[int, ClaudeUsage]) -> dict[str, float | None]:
     return {str(slot): service.headroom_percent(r) for slot, r in sorted(readings.items())}
 
 
-def _answers(project: ProjectInfo, endpoint: _Usage) -> dict[str, Any]:
+def _answers(of: ProjectInfo, endpoint: _Usage) -> dict[str, Any]:
     """Every answer the paths #6762 names give on this machine, and the requests each cost."""
     out: dict[str, Any] = {}
 
@@ -342,6 +352,7 @@ def _answers(project: ProjectInfo, endpoint: _Usage) -> dict[str, Any]:
         asked(f"somewhere from {leaving}", service.somewhere_to_hand_over(leaving, agent=CLAUDE))
         asked(f"somewhere from {leaving}, any agent", service.somewhere_to_hand_over(leaving))
         asked(f"across from {leaving}", agent_pick(handoff.pick_across(CLAUDE, leaving)))
+        asked(f"somewhere across from {leaving}", handoff.somewhere_across(leaving, CLAUDE))
         asked(f"own full from {leaving}", handoff.own_accounts_full(CLAUDE, leaving))
         if leaving is None:
             continue
@@ -351,7 +362,7 @@ def _answers(project: ProjectInfo, endpoint: _Usage) -> dict[str, Any]:
         )
         for automatic in (True, False):
             made = service.choose_for_handover(
-                role="coder", project=project, exclude=(leaving,), automatic=automatic
+                role="coder", project=of, exclude=(leaving,), automatic=automatic
             )
             asked(f"hand-over from {leaving}, automatic {automatic}", choice(made))
         for on_record in (True, False):
@@ -395,6 +406,33 @@ def _recorded() -> dict[str, Any]:
     return recorded
 
 
+def _figures(value: Any) -> Any:
+    """``value`` with every float to 9 significant digits, and nothing else changed: a fair
+    share is a float sum whose LAST digit is the Python version's (3.12's ``sum`` compensates,
+    3.11's does not: #739's CI on 3.11), not rlx's. Every other part is compared exactly."""
+    if isinstance(value, float):
+        return float(f"{value:.9g}")
+    if isinstance(value, dict):
+        return {key: _figures(each) for key, each in value.items()}
+    if isinstance(value, list | tuple):
+        return [_figures(each) for each in value]
+    return value
+
+
+def test_a_float_is_compared_to_nine_figures_and_nothing_else_is_rounded() -> None:
+    """The figures 3.11 and 3.13 gave #739's CI agree; a share a digit apart does not, and
+    neither does any word or count."""
+    assert _figures({"s": [1.5799468287124951, 2.066084314470186]}) == _figures(
+        {"s": (1.5799468287124954, 2.0660843144701864)}
+    )
+    assert _figures(1.57994683) != _figures(1.57994684)
+    assert _figures({"n": 3, "note": "fair share 1/3", "over": True}) == {
+        "n": 3,
+        "note": "fair share 1/3",
+        "over": True,
+    }
+
+
 def test_the_table_is_rcs_table() -> None:
     """Every scenario here has rc's answers recorded, and nothing recorded is left untested."""
     assert sorted(_recorded()) == sorted(SCENARIOS)
@@ -412,7 +450,7 @@ def test_with_claude_code_accounts_alone_every_answer_is_rcs(
     recorded = _recorded()[name]
     assert sorted(answers) == sorted(recorded)
     for key, answer in answers.items():
-        assert answer == recorded[key], key
+        assert _figures(answer) == _figures(recorded[key]), key
 
 
 # ------------------------------------------------------------------- part two: shared numbers
@@ -464,6 +502,15 @@ def _shared_with(codex: ClaudeAccount, token: str | None = None) -> ClaudeAccoun
     assert claude.slot == codex.slot, "0.9.2 took the Codex account's number"
     _account_in(claude, Slot(), token or f"tok-{claude.slot}")
     return claude
+
+
+def _valid_now(account: ClaudeAccount) -> None:
+    """``account``'s token good for seven hours from the real clock, not the frozen one."""
+    path = core.credentials_path(account)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    expires = datetime.now(tz=UTC) + timedelta(hours=7)
+    data["claudeAiOauth"]["expiresAt"] = int(expires.timestamp() * 1000)
+    path.write_text(json.dumps(data), encoding="utf-8")
 
 
 def _order() -> list[tuple[str, int]]:
@@ -548,6 +595,66 @@ def test_the_before_limit_move_reads_the_agents_own_account_in_a_shared_number(
 
 
 @pytest.mark.usefixtures("ticking")
+def test_the_before_limit_hook_decides_a_codex_agent_by_its_own_reading_in_a_shared_number(
+    tmux: FakeTmux,  # noqa: F811 - pytest resolves fixtures by NAME
+    codex_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    started: list[list[str]],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """(2), the hook's own read (``on_record``): a Codex agent at its turn end on Codex 2, over
+    the line, with Claude Code's account 2 FIRST in the order and under the line on record. On
+    rc the hook read that Claude Code figure, said "back under the line" and started no worker,
+    every turn end. Now it reads Codex 2, which the cache never holds, so it starts the worker,
+    which reads Codex 2 over the line and moves the agent to Codex 3."""
+    _settings(before_limit="switch", switch_at=SWITCH_AT)
+    full = _codex_slot("full@example.com", 92)
+    # 0.9.2 took number 2 before anything here listed, and so ranked, Codex 2: unranked, the
+    # two are listed as found, Claude Code's first, and the first listing ranks them so (#100
+    # puts the newer one last only behind a rank the older one already has).
+    claude = _shared_with(full, token="tok-claude")
+    _valid_now(claude)  # this harness runs on the real clock, as Codex's rollouts are dated
+    order = [(a.agent, a.slot) for a in service.list_accounts()]
+    assert order.index((CLAUDE, 2)) < order.index((CODEX, 2)), "Claude Code's 2 listed first"
+    row = _Row(project, full)  # spawned while Codex 2 is its agent's one account
+    _at_its_prompt(tmux, row.pane, monkeypatch)
+    roomy = _codex_slot("roomy@example.com", 15)
+    payload = _payload("low", 2, now=datetime.now(tz=UTC))
+    monkeypatch.setattr(service, "_http_get", _Usage({"tok-claude": payload}))
+    on_record = service.cached_usage([claude])[claude.slot]  # on record, under the line
+    assert on_record.available and (service.headroom_percent(on_record) or 100) < SWITCH_AT
+    first = service.line_reading(claude.slot, switch_at=SWITCH_AT, on_record=True)
+    assert first is not None and first.account.agent == CLAUDE and not first.over, (
+        "the first account in number 2, Claude Code's, reads under the line on record"
+    )
+    row.write(STOPPED)
+    runner = CliRunner()
+
+    row.stop(runner)
+    assert started == [_codex_worker(row)], "the hook looked at Codex 2, not Claude Code's 2"
+    row.work(runner)
+
+    moved = row.live()
+    assert moved.id != row.id and moved.agent == CODEX and moved.account_slot == roomy.slot
+
+
+def test_an_agent_with_no_account_in_its_number_has_no_reading_there(
+    machine: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """(2), NIT-1 of #6910: a row of an agent with no account in its number (its account gone,
+    another agent's added in the number) reads nothing, where the first account in the number
+    gave it another agent's figure. Without an agent named, the first account, as before."""
+    claude = _claude(token="tok-2")
+    monkeypatch.setattr(service, "_http_get", _Usage({"tok-2": _payload("~95%", claude.slot)}))
+
+    assert service.line_reading(claude.slot, switch_at=SWITCH_AT, agent=CODEX) is None
+    line = service.line_reading(claude.slot, switch_at=SWITCH_AT, agent=CLAUDE)
+    assert line is not None and line.account.agent == CLAUDE and line.over
+    unnamed = service.line_reading(claude.slot, switch_at=SWITCH_AT)
+    assert unnamed is not None and unnamed.account.agent == CLAUDE
+
+
+@pytest.mark.usefixtures("ticking")
 def test_a_hand_over_across_agents_keeps_the_other_agents_account_in_the_leaving_number(
     machine: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -560,6 +667,23 @@ def test_a_hand_over_across_agents_keeps_the_other_agents_account_in_the_leaving
     pick = handoff.pick_across(CLAUDE, claude.slot)
 
     assert _slot_of(pick.account) == [CODEX, codex.slot]
+
+
+@pytest.mark.usefixtures("ticking")
+def test_a_limit_with_no_reset_may_cross_to_the_other_agents_account_in_the_leaving_number(
+    machine: Path,
+) -> None:
+    """(4)'s gate, tester-handover's MINOR-1 (#6920): a Claude Code agent limited on its account
+    2, the only Claude Code account signed in, with Codex 2 signed in. On rc the hook's and the
+    phone's gate (``somewhere_across``) asked Codex's accounts by NUMBER 2, dropped Codex 2,
+    and said no: no worker started, though the pick across would have taken Codex 2."""
+    codex = _codex()
+    claude = _shared_with(codex)
+    _settings(cross_agent_handover=True)
+
+    assert not service.somewhere_to_hand_over(claude.slot, agent=CLAUDE), "no own account left"
+    assert handoff.somewhere_across(claude.slot, CLAUDE) is True
+    assert handoff.somewhere_across(None, CLAUDE) is False, "not knowing the slot: two, as on rc"
 
 
 @pytest.mark.usefixtures("ticking")

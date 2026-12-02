@@ -519,8 +519,11 @@ def somewhere_across(leaving: int | None, agent: str) -> bool:
     accounts starts no worker that can only refuse."""
     if not crossing_on():
         return False
+    # Stop-gap (#106) until 0.10.3 keys every account by agent and number: ``across``, as
+    # ``leaving`` is one of ``agent``'s accounts and none of another agent's, as
+    # ``pick_across`` picks. Excluded by its number, it dropped another agent's account in it.
     return any(
-        claude_accounts_service.somewhere_to_hand_over(leaving, agent=other)
+        claude_accounts_service.somewhere_to_hand_over(leaving, agent=other, across=True)
         for other in other_agents(agent)
     )
 

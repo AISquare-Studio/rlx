@@ -1935,12 +1935,18 @@ def accounts_settings() -> AccountsSettings:
         return AccountsSettings()
 
 
-def somewhere_to_hand_over(leaving: int | None = None, *, agent: str | None = None) -> bool:
+def somewhere_to_hand_over(
+    leaving: int | None = None, *, agent: str | None = None, across: bool = False
+) -> bool:
     """Whether a hand-over of an agent on slot ``leaving`` has an account to go to: an
     enabled, signed-in one other than ``leaving``. Not knowing which slot the agent is on
     (``None``), two such accounts, so that one is not the agent's. Given ``agent`` (the
     row's), only that agent's accounts count, as :func:`choose_for_handover` picks only
     among them: a Codex agent's limit is no hand-over to a Claude Code account.
+
+    ``across`` asks it of ANOTHER agent than the one leaving (``handoff.somewhere_across``):
+    ``leaving`` is none of ``agent``'s accounts, so none is excluded by its number (#106:
+    excluded so, it dropped another agent's account that shares the number).
 
     Where the registry cannot be read, the answer comes from the slot directories it falls
     back to: which accounts are enabled is not known, but a disabled flag only takes an
@@ -1974,6 +1980,8 @@ def somewhere_to_hand_over(leaving: int | None = None, *, agent: str | None = No
         usable += [a.slot for a in own if not a.disabled and a.slot in signed]
     if leaving is None:
         return len(usable) >= 2
+    if across:
+        return bool(usable)
     return any(slot != leaving for slot in usable)
 
 
@@ -5607,8 +5615,8 @@ def line_reading(
     ``on_record`` reads what the cache holds and asks nothing: a hook's read. Otherwise it is
     read through :func:`cached_usage`, :data:`USAGE_MAX_AGE_SECONDS` deep: the worker's.
 
-    ``agent`` is the agent running on ``slot`` (the fleet row's): its account is read, not
-    another agent's account in the same number (#106).
+    ``agent`` is the agent running on ``slot`` (the fleet row's): its account is read, never
+    another agent's account in the same number, and ``None`` when it has none there (#106).
     """
     accounts, note = _read_for_handover()
     if accounts is None or note is not None:
@@ -5616,9 +5624,12 @@ def line_reading(
     # Stop-gap (#106) until 0.10.3 keys every account by its agent and number: a Claude Code
     # account and a Codex account can share a number (a 0.9.2 rollback's), and the first of
     # the two held or moved the other's agent by its own reading. So ``agent``'s own account
-    # in the number first; else the first account in it, as it always was.
-    in_slot = [a for a in accounts if a.slot == slot]
-    account = next((a for a in in_slot if a.agent == agent), in_slot[0] if in_slot else None)
+    # in the number, and no reading where the agent has none there: another agent's account
+    # is never the agent's figure. An agent always has its own account in its row's number
+    # on a machine of one agent's accounts, so there nothing changes.
+    account = next(
+        (a for a in accounts if a.slot == slot and (agent is None or a.agent == agent)), None
+    )
     if account is None or account.slot not in signed_in_slots([account], now=now):
         return None
     if on_record:
