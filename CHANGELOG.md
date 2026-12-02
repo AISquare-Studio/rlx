@@ -291,6 +291,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     in another home's: run `rlx uninstall` in each named home first. A named home with no
     login item cannot be found, so a named home's uninstall names each folder it takes rlx's
     hooks from that such a home may have connected too.
+  - If you use both Claude Code and Codex accounts and one of each has the same account number,
+    rlx can mix up their usage: the Accounts page and the sidebar can show one's usage for the
+    other, and a limit one of them hits can keep agents off the other. Only an account added
+    while you had gone back to rlx 0.9.2 can share a number. You can't pick an account's number,
+    so remove one of the two and add it again: it gets a number of its own.
 
 ### For contributors
 

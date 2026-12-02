@@ -74,7 +74,7 @@ from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core import paths, tls
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import get_adapter
+from aisquare.core.agent_adapters import get_adapter, recorded_adapter
 from aisquare.core.agent_adapters.types import FolderTrust, SharePart, trusted_by
 from aisquare.core.config import AccountsSettings, FleetSettings, load_config, save_config
 from aisquare.core.names import name_key
@@ -1961,14 +1961,17 @@ def somewhere_to_hand_over(leaving: int | None = None, *, agent: str | None = No
     accounts, _note = _read_for_handover()
     if accounts is None:
         return True
-    signed = signed_in_slots(accounts)
-    usable = [
-        account.slot
-        for account in accounts
-        if not account.disabled
-        and (agent is None or account.agent == agent)
-        and account.slot in signed
-    ]
+    # Stop-gap (#106) until 0.10.3 keys every account by agent and number: each agent's
+    # accounts are asked apart, as a set of numbers over both agents read a signed-out Codex
+    # account signed in where a Claude Code account shares its number (a 0.9.2 rollback's).
+    # One agent's accounts are the one call they always were.
+    usable: list[int] = []
+    for each in dict.fromkeys(account.agent for account in accounts):
+        if agent is not None and each != agent:
+            continue
+        own = [account for account in accounts if account.agent == each]
+        signed = signed_in_slots(own)
+        usable += [a.slot for a in own if not a.disabled and a.slot in signed]
     if leaving is None:
         return len(usable) >= 2
     return any(slot != leaving for slot in usable)
@@ -5095,8 +5098,15 @@ def balance_for(
             rows, tasks = [], []
     critical = critical_tasks(tasks)
     live: dict[int, dict[Tier, int]] = {}
+    # Stop-gap (#106) until 0.10.3 keys every account by agent and number: only the rows of
+    # the agent of ``accounts`` count, as another agent's account can share a number (a 0.9.2
+    # rollback's) and its agents are no load on this one. Every row of a one-agent fleet counts.
+    placed = {account.agent for account in accounts}
     for row in rows:
         if row.account_slot is None:
+            continue
+        adapter = recorded_adapter(row.agent)  # a row that names none is the default agent's
+        if len(placed) == 1 and (adapter.id if adapter else row.agent) not in placed:
             continue
         tier = agent_tier(row.role, critical=row.task_id in critical)
         counts = live.setdefault(row.account_slot, {})
@@ -5390,15 +5400,33 @@ def agent_pick(
     settings = accounts_settings()
     if not measure or settings.pick != "headroom":
         return AgentPick(first.agent, None, (f"{core.label(first)} is first in the order",))
-    decision = headroom_decision(
-        candidates,
-        switch_at=settings.switch_at,
-        fetch=fetch,
-        max_age=PICK_MAX_AGE_SECONDS,
-        family=family,
-        prefer=settings.prefer,
-        unread_keeps_place=True,
-    )
+    # Stop-gap (#106) until 0.10.3 keys every reading by agent and number: a Claude Code
+    # account and a Codex account that share a number (a 0.9.2 rollback's) read one figure
+    # between them, so neither is measured. The first of them is unmeasured, and keeps its
+    # place as an unread account does: only the accounts ahead of it are read. With no
+    # number shared, which is every one-ladder machine, this is the rung it always was.
+    numbers = [account.slot for account in candidates]
+    shared = next((a for a in candidates if numbers.count(a.slot) > 1), None)
+    ahead = candidates if shared is None else candidates[: candidates.index(shared)]
+    if not ahead:
+        decision = HeadroomDecision(None, [])
+    else:
+        decision = headroom_decision(
+            ahead,
+            switch_at=settings.switch_at,
+            fetch=fetch,
+            max_age=PICK_MAX_AGE_SECONDS,
+            family=family,
+            prefer=settings.prefer,
+            unread_keeps_place=True,
+            least_bad=shared is None,
+        )
+    if shared is not None and decision.account is None:
+        said = (
+            f"headroom: {core.label(shared)} not measured — another agent's account has the "
+            "same number, so the order decides"
+        )
+        return AgentPick(shared.agent, None, (*decision.notes, said))
     picked, notes = decision.account, decision.notes
     if picked is None:
         return AgentPick(first.agent, None, (*notes, f"{core.label(first)} is first in the order"))
@@ -5569,6 +5597,7 @@ def line_reading(
     on_record: bool = False,
     fetch: Fetch | None = None,
     now: datetime | None = None,
+    agent: str | None = None,
 ) -> LineReading | None:
     """Account ``slot`` against ``switch_at`` for an agent of ``family``, by a LIVE reading;
     ``None`` when there is none: the account cannot be read, or the reading is a kept one (the
@@ -5577,11 +5606,19 @@ def line_reading(
 
     ``on_record`` reads what the cache holds and asks nothing: a hook's read. Otherwise it is
     read through :func:`cached_usage`, :data:`USAGE_MAX_AGE_SECONDS` deep: the worker's.
+
+    ``agent`` is the agent running on ``slot`` (the fleet row's): its account is read, not
+    another agent's account in the same number (#106).
     """
     accounts, note = _read_for_handover()
     if accounts is None or note is not None:
         return None
-    account = next((a for a in accounts if a.slot == slot), None)
+    # Stop-gap (#106) until 0.10.3 keys every account by its agent and number: a Claude Code
+    # account and a Codex account can share a number (a 0.9.2 rollback's), and the first of
+    # the two held or moved the other's agent by its own reading. So ``agent``'s own account
+    # in the number first; else the first account in it, as it always was.
+    in_slot = [a for a in accounts if a.slot == slot]
+    account = next((a for a in in_slot if a.agent == agent), in_slot[0] if in_slot else None)
     if account is None or account.slot not in signed_in_slots([account], now=now):
         return None
     if on_record:

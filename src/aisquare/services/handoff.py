@@ -534,9 +534,10 @@ def pick_across(agent: str, leaving: int | None) -> claude_accounts_service.Agen
         return claude_accounts_service.AgentPick(
             None, None, ("across agents: no other agent with accounts is installed",)
         )
-    return claude_accounts_service.choose_any(
-        exclude=() if leaving is None else (leaving,), agents=others, live=True, least_bad=False
-    )
+    # Stop-gap (#106) until 0.10.3 keys every account by agent and number: no ``exclude`` of
+    # ``leaving``, an account of ``agent`` and so never one of ``others``. Excluded by its
+    # number, it dropped another agent's account that shares it (a 0.9.2 rollback's).
+    return claude_accounts_service.choose_any(agents=others, live=True, least_bad=False)
 
 
 def crosses(record: LaunchRecord, target_agent: str | None) -> bool:
