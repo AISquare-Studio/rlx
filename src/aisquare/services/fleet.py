@@ -10475,33 +10475,16 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         for agent in agents
         if agent.ended_at is None and agent.session_id and agent.session_id not in sessions
     }
-    # A live row at its usage limit whose hand-over failed rings the 🔔 (#104): its session's
-    # newest line, read for a limited one only, as the board's feed reads it.
-    limited = [
+    # A live row at its usage limit whose hand-over failed rings the 🔔 (#104), by the set the
+    # board's needs-you lane reads too (`team.handover_failures`).
+    live = [
         session
         for agent in agents
         if agent.ended_at is None and agent.session_id
         for session in [sessions.get(agent.session_id) or by_id.get(agent.session_id)]
-        if session is not None and session.state == "limited"
+        if session is not None
     ]
-    failed = frozenset(
-        session.id
-        for session in limited
-        if _team().handover_failed(session, _last_line(store, session))
-    )
-    return _Listing(current, agents, sessions, by_id, failed)
-
-
-def _last_line(store: ContextStore, session: TeamSession) -> TeamEvent | None:
-    """``session``'s newest line on its board, the captain's audit left out as the board's
-    feed leaves it out."""
-    newest = store.filtered_events(
-        session.project_id,
-        session_id=session.id,
-        exclude_kinds=_team().CAPTAIN_AUDIT_KINDS,
-        limit=1,
-    )
-    return newest[-1] if newest else None
+    return _Listing(current, agents, sessions, by_id, _team().handover_failures(store, live))
 
 
 def _statuses(
@@ -10584,9 +10567,12 @@ def _statuses(
     ]
     # By the board's word (its session ``limited``), not the derived state: a limit with no
     # reset reads ``limited`` here only while its session is fresh, and the lane keeps its row.
+    # A row this read found dead (its pane gone, no SessionEnd yet) has none: no live agent.
     statuses = [
         status.model_copy(update={"handover_failed": True})
-        if status.session is not None and status.session.id in listing.failed
+        if status.session is not None
+        and status.session.id in listing.failed
+        and status.state in PROCESS_STATES
         else status
         for status in statuses
     ]

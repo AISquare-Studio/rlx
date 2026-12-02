@@ -261,7 +261,7 @@ def limited_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectInf
 
 
 FAILED_ROW = (
-    "1  ⏳ coder-1 couldn't move to another account: open it to move it by hand   selects it"
+    "1  🚫 coder-1 couldn't move to another account: open it to move it by hand   selects it"
 )
 
 
@@ -339,16 +339,16 @@ def test_the_bell_and_the_row_clear_once_the_agent_moves_resumes_or_ends(
     assert seen["lead"].startswith("nothing needs you"), seen["lead"]
 
 
-def test_board_w_draws_the_same_row_and_its_pick_says_what_it_is(
-    limited_fleet: ProjectInfo,
-) -> None:
-    """``board -w`` hosts the same panel (``standalone``): the same one row, and its key shows
-    what it counts there, as it has no left pane to select the agent in."""
+def _board_w(project: ProjectInfo) -> tuple[list[str], str]:
+    """``board -w``'s panel (``standalone``) on ``project``: its lane, and the detail ``1``
+    shows."""
+    import asyncio
+
     from textual.app import App, ComposeResult
 
     class Alone(App[None]):
         def compose(self) -> ComposeResult:
-            yield BoardPanel(limited_fleet, interval=3600, standalone=True)
+            yield BoardPanel(project, interval=3600, standalone=True)
 
     async def run() -> tuple[list[str], str]:
         app = Alone()
@@ -360,11 +360,56 @@ def test_board_w_draws_the_same_row_and_its_pick_says_what_it_is(
             await settle(app)  # type: ignore[arg-type]
             return _lane(panel), panel.detail_text
 
-    import asyncio
+    return asyncio.run(run())
 
-    lane, detail = asyncio.run(run())
+
+def test_board_w_draws_the_same_row_and_its_pick_says_what_it_is(
+    limited_fleet: ProjectInfo,
+) -> None:
+    """``board -w`` hosts the same panel (``standalone``): the same one row, and its key shows
+    what it counts there, as it has no left pane to select the agent in."""
+    lane, detail = _board_w(limited_fleet)
     assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
     assert detail.splitlines()[0] == FAILED_ROW.removeprefix("1  ").split("   ")[0], detail
+
+
+@TMUX_ONLY
+def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
+    limited_fleet: ProjectInfo,
+) -> None:
+    """The board's first read holds its newest 400 lines; a failed agent with no reset stays
+    parked while the rest of the fleet writes. With 450 lines from the manager after
+    ``coder-1``'s failure, the card's 🔔 and the lane still name it, once, in asq and in
+    ``board -w``: both read it from the store, not from the lines the feed holds."""
+    with store_session() as store:
+        store.upsert_session(
+            TeamSession(
+                id="ses_manager", project_id=limited_fleet.id, role="manager", label="manager",
+                started_at=NOW - timedelta(minutes=40), last_seen_at=NOW,
+            )
+        )  # fmt: skip
+        for n in range(450):
+            store.add_team_event(
+                TeamEvent(
+                    id=f"evt_manager_{n}", project_id=limited_fleet.id, session_id="ses_manager",
+                    kind="note", text=f"manager: round {n} noted",
+                    created_at=NOW - timedelta(seconds=450 - n),
+                )
+            )  # fmt: skip
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        return {
+            "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)).split(),
+            "lane": _lane(panel),
+        }
+
+    seen = drive(go)
+    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["lane"] == [FAILED_ROW], seen["lane"]
+    lane, _detail = _board_w(limited_fleet)
+    assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
 
 
 @TMUX_ONLY
@@ -395,6 +440,27 @@ def test_the_listing_flags_the_failed_one_and_fleet_json_says_what_it_said(
     later = {s.agent.label: s for s in fleet_service.list_agents(limited_fleet)}
     assert later["coder-1"].state != "limited" and later["coder-1"].handover_failed
     assert rings_the_bell(later["coder-1"]) and not rings_the_bell(later["coder-5"])
+
+
+@TMUX_ONLY
+def test_a_failed_agent_whose_pane_died_with_no_session_end_rings_no_bell(
+    limited_fleet: ProjectInfo,
+) -> None:
+    """``coder-1``'s pane goes with no SessionEnd: the very read that finds it dead flags
+    nothing, so the card shows no 🔔 for an agent that is no longer there (no ghost)."""
+    from aisquare.cli.ui.sidebar import ALIVE_STATES, project_chips_text, rings_the_bell
+
+    server = tmux_core._tmux
+    assert isinstance(server, FakeServer)
+    for pane in server.panes:
+        if pane["pane_id"] == "%1":
+            pane["pane_dead"], pane["pane_dead_status"] = "1", "0"
+
+    statuses = fleet_service.list_agents(limited_fleet)
+    gone = next(s for s in statuses if s.agent.label == "coder-1")
+    assert gone.state not in ALIVE_STATES and not gone.handover_failed, gone.state
+    assert not any(rings_the_bell(s) for s in statuses)
+    assert "🔔" not in project_chips_text(limited_fleet, statuses).plain
 
 
 def test_the_rule_needs_a_live_limited_agent_whose_failed_hand_over_has_no_reset() -> None:
