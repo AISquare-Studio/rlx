@@ -30,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from rich.cells import cell_len
 from rich.text import Text
 
 from aisquare.cli import board_names
@@ -138,6 +139,24 @@ def _who(
     return role_icon(role), name, _ROLE_STYLE.get(role, "white")
 
 
+def same_author_run(before: TeamEvent | None, event: TeamEvent) -> bool:
+    """Whether ``event``, shown right after ``before``, continues its run: one author (the same
+    session, or the person for both) on one day. A line that does leaves its author out, which
+    the run's first line names (the owner's feedback 2, B2: "anything that is repeated a lot can
+    be hidden"); a new day names it again, as its time is dated then (:func:`clock`). ``None``,
+    nothing shown before it: the first line of what a feed shows always names its author."""
+    if before is None or before.session_id != event.session_id:
+        return False
+    return before.created_at.astimezone().date() == event.created_at.astimezone().date()
+
+
+def author_cell(text: str, style: str, *, follows: bool) -> Text:
+    """A feed line's author column: ``text`` in ``style``, or, on a line that continues its
+    author's run (:func:`same_author_run`), as many blank cells, so its text stays in line with
+    the run's first line."""
+    return Text(" " * cell_len(text)) if follows else Text(text, style=style)
+
+
 def _named(session_id: str, names: Mapping[str, str] | None) -> str:
     """``coder-auth (7188d074)``: a session's name with its short id, where a detail keeps the
     id reachable (#140)."""
@@ -202,15 +221,21 @@ def shown_why(status: str, why: str) -> str:
 
 
 def feed_line(
-    event: TeamEvent, roles: dict[str, str], names: Mapping[str, str] | None = None
+    event: TeamEvent,
+    roles: dict[str, str],
+    names: Mapping[str, str] | None = None,
+    *,
+    follows: bool = False,
 ) -> Text:
     """One bot-style feed line: ``🔨 coder-auth 🤝 claimed: wire auth``, on one row (its text's
-    lines joined, :func:`one_row`), its time dated when it is not today's (:func:`clock`)."""
+    lines joined, :func:`one_row`), its time dated when it is not today's (:func:`clock`);
+    ``follows``, a line that continues its author's run, with the author left blank
+    (:func:`author_cell`)."""
     emoji, name, style = _who(event, roles, names)
     verb_emoji, verb = _KIND_VERB.get(event.kind, ("•", event.kind))
     line = Text(no_wrap=True, overflow="ellipsis")
     line.append(f"{clock(event.created_at)} ", style="dim")
-    line.append(f"{emoji} {name} ", style=style)
+    line.append(author_cell(f"{emoji} {name} ", style, follows=follows))
     line.append(f"{verb_emoji} {verb}: ", style="bold")
     line.append(one_row(shown_text(event)))
     if event.to_role:
@@ -677,9 +702,11 @@ def board_frame(height: int, width: int, project: ProjectInfo | None = None) -> 
     room = max(3, height - used - 1)
     text.append("updates (newest last)\n", style="bold cyan")
     roles = {s.id: s.role for s in sessions}
+    before: TeamEvent | None = None  # the frame's first line names its author (B2)
     for event in events[-room:]:
-        text.append(feed_line(event, roles, names))
+        text.append(feed_line(event, roles, names, follows=same_author_run(before, event)))
         text.append("\n")
+        before = event
     return text
 
 
