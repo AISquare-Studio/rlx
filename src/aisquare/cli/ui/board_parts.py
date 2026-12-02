@@ -88,9 +88,7 @@ class LaneRow(Static):
 
 
 class NeedsYouLane(Vertical):
-    """What needs the person, one row each (B2): its text and its action, by key or click.
-
-    The board's own; the app-wide strip (M7) keeps ``board.NeedsYouStrip``'s counts."""
+    """What needs the person, one row each (B2): its text and its action, by key or click."""
 
     DEFAULT_CSS = """
     NeedsYouLane { height: auto; max-height: 11; padding: 0 1; }

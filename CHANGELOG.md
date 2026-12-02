@@ -64,9 +64,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Settings has a tmux page:** every window on rlx's tmux server and whose it is, with
   Open, Stop for windows no agent owns, and Adopt for a Claude Code or Codex left running
   outside the fleet; other tmux servers are listed read-only.
-- **A one-line "needs you" bar sits at the top of every screen** while any project has
-  something that needs you: how many, then the first with its project. F6 or a click opens
-  that project's board on it; with nothing to show, it takes no space.
 - **A fleet's manager can be woken on a schedule** (`rlx fleet manager-policy manager_wake
   schedule`): urgent news at once, routine news at most every `manager_pass_minutes` (15 by
   default), read in one turn; `rlx team standby` now holds while tasks are in flight, until
