@@ -46,7 +46,7 @@ import functools
 import math
 import textwrap
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -214,11 +214,14 @@ EMPTY_ROW = "__no-open-tasks__"
 """The row key of :data:`EMPTY_TASKS`: no task's id, so a pick on it shows nothing."""
 NEEDS_YOU: tuple[tuple[str, str, str, str], ...] = (
     ("waiting", "🔔", "waiting", "waiting"),
+    ("handover", "🚫", "could not be moved", "could not be moved"),
     ("question", "❓", "question", "questions"),
     ("review", "👀", "in review", "in review"),
     ("blocked", "⛔", "blocked", "blocked"),
 )
-"""The strip's counts in order: (kind, glyph, one, many). ``stale`` is left to the captain."""
+"""The strip's counts in order: (kind, glyph, one, many). ``stale`` is left to the captain.
+``handover``: a limited agent whose hand-over failed with no reset (``team.handover_failed``,
+#104), marked as the feed marks its line (``watch``'s 🚫 "could not be moved")."""
 NOTHING_NEEDS_YOU = "nothing needs you — the manager is working; talk to it on the Manager tab"
 NOTHING_NEEDS_YOU_ALONE = (
     "nothing needs you — the manager is working; talk to it in rlx, on this project's Manager tab"
@@ -314,6 +317,7 @@ def needs_you(
     seq: int,
     now: datetime | None = None,
     fleet_labels: Mapping[str, str] | None = None,
+    failed: Collection[str] = (),
 ) -> NeedsYou:
     """What needs the owner on one board, from what its tick read (#286).
 
@@ -321,7 +325,9 @@ def needs_you(
     observations (``queue.observe``). A question counts while it is still its asker's last
     word on the board and the asker is live: the queue's own rows are resolved by the
     owner, which a board cannot see. A waiting pane is a live session in the fleet's
-    ``attention`` state — the state the queue reads as "waits on you".
+    ``attention`` state — the state the queue reads as "waits on you". A failed hand-over is a
+    live session in ``failed``, the read's ``BoardRead.failed``: judged in the store by its own
+    newest line, however many lines on the board followed it (#104).
     """
     from aisquare.services.captain import queue  # lazy: the captain's module, read on a tick
 
@@ -356,6 +362,10 @@ def needs_you(
         if session.state == "attention":
             # The left pane's name, as a relabel left it (#140): the button finds the agent by it.
             found.agents.setdefault("waiting", []).append(
+                team_service.board_name(session, fleet_labels)
+            )
+        elif session.id in failed:
+            found.agents.setdefault("handover", []).append(
                 team_service.board_name(session, fleet_labels)
             )
     return found
@@ -1137,7 +1147,13 @@ class BoardPanel(Vertical):
         self._read_project = project
         shown = [self._events_by_id[event_id] for event_id in self._feed_order]
         self.needs = needs_you(
-            project, sessions, tasks, shown, seq=self._last_seq, fleet_labels=self._fleet_labels
+            project,
+            sessions,
+            tasks,
+            shown,
+            seq=self._last_seq,
+            fleet_labels=self._fleet_labels,
+            failed=read.failed,
         )
         self._show_lane()
         self.post_message(self.Refreshed(project))
@@ -1395,6 +1411,8 @@ class BoardPanel(Vertical):
             asked = self._question_of(target)
             text.append(f"{target} asks: ", style="bold")
             text.append(watch.one_row(asked.text) if asked else "a question")
+        elif kind == "handover":
+            text.append(team_service.handover_failed_said(target), style="bold")
         else:
             text.append(f"{target} waits for you in its pane", style="bold")
         text.append("   shows it" if self.standalone else "   selects it", style="dim")
@@ -1478,6 +1496,12 @@ class BoardPanel(Vertical):
         if kind == "question":  # asked, but its line has left the feed this board keeps
             detail.append(f"❓ {label} asked you a question", style="bold")
             detail.append(" — it is no longer on this feed.", style="dim")
+        elif kind == "handover":
+            detail.append(f"🚫 {team_service.handover_failed_said(label)}", style="bold")
+            detail.append("\nIn rlx, its row in the left pane opens it.", style="dim")
+            self.detail_moment = None
+            self._show_detail(detail)
+            return
         else:
             detail.append(f"🔔 {label} waits for you in its pane", style="bold")
         detail.append("\nAnswer it in rlx: its row in the left pane opens the pane.", style="dim")

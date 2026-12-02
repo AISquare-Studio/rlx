@@ -22,7 +22,7 @@ import re
 import sqlite3
 import sys
 import unicodedata
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -1749,6 +1749,9 @@ class BoardRead(NamedTuple):
     fleet_labels: dict[str, str] = {}  # noqa: RUF012 — a NamedTuple default, never mutated
     statuses: dict[str, str] = {}  # noqa: RUF012 — a NamedTuple default, never mutated
     closed: dict[str, int] = {}  # noqa: RUF012 — a NamedTuple default, never mutated
+    failed: frozenset[str] = frozenset()
+    """The live sessions whose failed hand-over needs the person (:func:`handover_failures`),
+    read from the store, as the fleet's 🔔 reads them, not from the lines the read holds."""
 
 
 def board_read(
@@ -1802,6 +1805,7 @@ def board_read(
                 fleet_labels(store, read[1]),
                 {task.id: str(task.status) for task in tasks},
                 _closed_counts(tasks),
+                handover_failures(store, read[1]),
             )
         return _paged_board(
             store,
@@ -1866,6 +1870,7 @@ def _paged_board(
         labels,
         statuses,
         counts,
+        handover_failures(store, read_sessions),
     )
 
 
@@ -4644,6 +4649,62 @@ def _limited_text(
             "account with the most headroom (or wait for the reset)"
         )
     return head
+
+
+def handover_failed(session: TeamSession, last: TeamEvent | None) -> bool:
+    """Whether a failed usage-limit hand-over needs the person (#104): ``session``'s agent is
+    live and still at its limit, its own last line (``last``) is ``handover_failed``
+    (:func:`hook_handover_failed`), and its limit names no reset to resume at.
+
+    The owner's rule (2026-12-02): the bell and the needs-you lane flag only what rlx failed
+    at and a person must act on; waiting is never a need. A parked agent with a reset resumes
+    by itself then, whatever stopped the hand-over (no account with room, its cool-down, or an
+    error), so only one with no reset known is a need (the hub's ruling (a), #6683).
+
+    A later line of its own (a move, a resumed turn), another state (``switching``, back at
+    work) or its end clears it. The 🔔 count (``fleet``'s listing,
+    ``FleetAgentStatus.handover_failed``) and the board's needs-you lane both read it through
+    :func:`handover_failures`."""
+    if (
+        session.ended_at is not None
+        or session.state != "limited"
+        or last is None
+        or last.session_id != session.id
+        or last.kind != "handover_failed"
+    ):
+        return False
+    return session.limit_resets_at is None  # with a reset, it waits: no need (ruling (a))
+
+
+def handover_failures(store: ContextStore, sessions: Iterable[TeamSession]) -> frozenset[str]:
+    """The ids of ``sessions`` that :func:`handover_failed` names, each judged by its own
+    newest line in the store, not by the lines a board's feed still holds: the one set the 🔔
+    (``fleet``'s listing) and the needs-you lane (:func:`board_read`) both read (#104). Only a
+    live limited session with no reset is read, one indexed query each; the rest need none."""
+    return frozenset(
+        session.id
+        for session in sessions
+        if session.ended_at is None
+        and session.state == "limited"
+        and session.limit_resets_at is None
+        and handover_failed(session, _newest_line(store, session))
+    )
+
+
+def _newest_line(store: ContextStore, session: TeamSession) -> TeamEvent | None:
+    """``session``'s newest line on its board, the captain's audit left out as the feed
+    leaves it out."""
+    newest = store.filtered_events(
+        session.project_id, session_id=session.id, exclude_kinds=CAPTAIN_AUDIT_KINDS, limit=1
+    )
+    return newest[-1] if newest else None
+
+
+def handover_failed_said(label: str) -> str:
+    """The one thing the person can do about :func:`handover_failed`, in the feed's words for
+    its line (``watch``: 🚫 "could not be moved"): short enough that the lane draws its row
+    whole at 100 columns, its key's "selects it" too (its Move is in the agent's view)."""
+    return f"{label} couldn't be moved: open it to move it"
 
 
 def hook_handover_failed(

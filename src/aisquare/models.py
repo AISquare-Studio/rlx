@@ -2241,6 +2241,10 @@ class FleetAgentStatus(BaseModel):
     run on where no client reaches it. Its state is ``unknown`` whatever its board says, and
     its pane id is no pane of its own there: that server numbers its panes from ``%0``
     again."""
+    handover_failed: bool = Field(default=False, exclude=True)
+    """A row whose session is at its usage limit, its automatic hand-over failed and no reset
+    to resume at (``team.handover_failed``, #104): it counts in the sidebar's 🔔. Left out of
+    every dump, so ``fleet ls --json`` and Remote's payload are what they were."""
 
 
 # --- opt-in anonymous usage sharing ------------------------------------------------------------
