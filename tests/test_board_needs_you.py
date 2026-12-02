@@ -186,8 +186,8 @@ def drive(fn: Callable[[Host, BoardPanel], Awaitable[T]]) -> T:
 
 
 class StripHost(App[None]):
-    """``NeedsYouStrip`` alone, shown :func:`needs_you`'s counts for the scripted board: how the
-    app-wide strip (M7) hosts it. Inside the board, the lane lists each thing instead (B2)."""
+    """``NeedsYouStrip`` alone, shown :func:`needs_you`'s counts for the scripted board. Inside
+    the board, the lane lists each thing instead (B2)."""
 
     def __init__(self, needs: NeedsYou) -> None:
         super().__init__()

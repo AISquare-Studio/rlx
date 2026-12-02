@@ -31,10 +31,8 @@ from aisquare.cli import board_names as board_names_mod
 from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
 from aisquare.cli.ui import board_parts as board_parts_mod
-from aisquare.cli.ui import needs_you_bar as needs_you_bar_mod
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.board_parts import NeedsYouLane
-from aisquare.cli.ui.needs_you_bar import read_needs
 from aisquare.core import event_time
 from aisquare.core import store as store_mod
 from aisquare.core.store import FLEET_HELD, store_session
@@ -334,7 +332,6 @@ class _WallClock(datetime):
 BOARD_TEXT_MODULES = (
     board_mod,
     board_parts_mod,
-    needs_you_bar_mod,
     watch,
     board_names_mod,
     event_time,
@@ -552,21 +549,16 @@ def test_a_tick_reads_the_open_tasks_and_the_sessions_it_shows(
     assert shown["unfolded tasks"] == 458, "unfolded, the archive is read with the open"
 
 
-def test_a_board_s_plain_frame_and_the_needs_you_bar_read_the_same_paged(
+def test_a_board_s_plain_frame_reads_the_same_paged(
     big: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``board -w`` without Textual and the app-wide needs-you bar read paged too, and show and
-    count what they did."""
+    """``board -w`` without Textual reads paged too, and shows what it did."""
     project = big
     paged_frame = watch.board_frame(60, 200, project).plain.split("\n", 1)[1]
-    paged_needs = read_needs([project])
     monkeypatch.setattr(team_service, "board_read", _unpaged(team_service.board_read))
     before_frame = watch.board_frame(60, 200, project).plain.split("\n", 1)[1]
-    before_needs = read_needs([project])
 
     assert paged_frame == before_frame
-    assert paged_needs == before_needs
-    assert {need.kind for need in paged_needs} >= {"question", "handover", "blocked", "review"}
 
 
 # --- the store's reads --------------------------------------------------------------------------

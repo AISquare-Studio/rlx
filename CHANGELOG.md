@@ -64,9 +64,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Settings has a tmux page:** every window on rlx's tmux server and whose it is, with
   Open, Stop for windows no agent owns, and Adopt for a Claude Code or Codex left running
   outside the fleet; other tmux servers are listed read-only.
-- **A one-line "needs you" bar sits at the top of every screen** while any project has
-  something that needs you: how many, then the first with its project. F6 or a click opens
-  that project's board on it; with nothing to show, it takes no space.
 - **A fleet's manager can be woken on a schedule** (`rlx fleet manager-policy manager_wake
   schedule`): urgent news at once, routine news at most every `manager_pass_minutes` (15 by
   default), read in one turn; `rlx team standby` now holds while tasks are in flight, until
@@ -123,6 +120,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   today's, keeps your place when you scroll up (with a "↓ N new" count), names every event
   kind, shows why a task is blocked or done, fits a 90-column footer, and `rlx board` prints
   a readable text board.
+- **The board's stream names each author once per run of lines:** the lines after it by the
+  same author leave the name out and stay in line, and a line's detail always names who
+  wrote it.
 - **Settings save as you change them.** A switch or a pick is kept at once, and a text field
   when you press Enter or leave it; a "Saved … · Undo: ctrl+z" notification says so, and
   `ctrl+z` on the page takes the last change back. A value rlx refuses is said beside its

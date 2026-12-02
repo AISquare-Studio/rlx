@@ -497,14 +497,18 @@ def stream_line(
     roles: dict[str, str],
     names: Mapping[str, str] | None = None,
     statuses: Mapping[str, str] | None = None,
+    *,
+    follows: bool = False,
 ) -> Content:
     """One Stream line (B2), on one row: its time, then a chip for the agent, one for the kind,
     and — for a line about a task — one for that task's status now, then the text. The chips
-    are :func:`chip_style`'s, in the active theme's colours."""
+    are :func:`chip_style`'s, in the active theme's colours. ``follows``, a line that continues
+    its author's run: the agent's chip left blank, its width kept (feedback 2 B2)."""
     emoji, name, style = watch._who(event, roles, names)
     verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
     parts: list[str | tuple[str, str]] = [(f"{watch.clock(event.created_at)} ", "dim")]
-    parts.append((f" {emoji} {name} ", chip_style(style)))
+    author = f" {emoji} {name} "
+    parts.append(" " * cell_len(author) if follows else (author, chip_style(style)))
     parts.append(" ")
     parts.append((f" {verb_emoji} {verb} ", chip_style("bold")))
     status = (statuses or {}).get(event.task_id or "")
@@ -822,6 +826,9 @@ class BoardPanel(Vertical):
         an agent in, so a 🔔 or ❓ count shows what it counts here (B1 #8, #10)."""
         self._events_by_id: dict[str, TeamEvent] = {}
         self._feed_order: list[str] = []
+        self._follows: set[str] = set()
+        """The Stream lines drawn without their author: each continues the run of the line shown
+        above it (``watch.same_author_run``, feedback 2 B2)."""
         self._tasks_by_id: dict[str, TeamTask] = {}
         self._roles: dict[str, str] = {}
         self._names: dict[str, str] = {}
@@ -1456,7 +1463,8 @@ class BoardPanel(Vertical):
                     feed.replace_option_prompt(event_id, self._stream_prompt(event))
 
     def _stream_prompt(self, event: TeamEvent) -> Content:
-        return stream_line(event, self._roles, self._names, self._statuses)
+        follows = event.id in self._follows
+        return stream_line(event, self._roles, self._names, self._statuses, follows=follows)
 
     def _restatus(self, tasks: set[str]) -> None:
         """Redraw the Stream lines about ``tasks``, whose status moved: a status chip says the
@@ -1471,19 +1479,35 @@ class BoardPanel(Vertical):
                     feed.replace_option_prompt(event_id, self._stream_prompt(event))
 
     def _shows(self, event: TeamEvent) -> bool:
-        """Whether the Stream's filter lets ``event`` through."""
+        """Whether the Stream's filter lets ``event`` through: read over the whole line, its
+        author too where the Stream leaves it out (B2)."""
         wanted = self.stream_filter.casefold()
-        return not wanted or wanted in self._stream_prompt(event).plain.casefold()
+        if not wanted:
+            return True
+        line = stream_line(event, self._roles, self._names, self._statuses)
+        return wanted in line.plain.casefold()
+
+    def _last_shown(self, feed: OptionList) -> TeamEvent | None:
+        """The event of the Stream's last line, which a new line's run continues or not."""
+        if not feed.option_count:
+            return None
+        return self._events_by_id.get(feed.get_option_at_index(feed.option_count - 1).id or "")
 
     def _refilter(self) -> None:
-        """Rebuild the Stream for the filter: the lines it lets through, in order."""
+        """Rebuild the Stream for the filter: the lines it lets through, in order, each run's
+        author named on its first line (B2)."""
         feed = self.query_one("#feed", OptionList)
         feed.clear_options()
-        shown = [
-            Option(self._stream_prompt(event), id=event.id)
-            for event in (self._events_by_id[event_id] for event_id in self._feed_order)
-            if self._shows(event)
-        ]
+        self._follows.clear()
+        shown: list[Option] = []
+        before: TeamEvent | None = None
+        for event in (self._events_by_id[event_id] for event_id in self._feed_order):
+            if not self._shows(event):
+                continue
+            if watch.same_author_run(before, event):
+                self._follows.add(event.id)
+            shown.append(Option(self._stream_prompt(event), id=event.id))
+            before = event
         feed.add_options(shown)
         self._retitle_feed()
         feed.scroll_end(animate=False)
@@ -1497,11 +1521,15 @@ class BoardPanel(Vertical):
             return
         following = self.autoscroll and self._following
         hidden = self._stream_out_of_sight()
+        before = self._last_shown(feed)
         for event in fresh:
             self._events_by_id[event.id] = event
             self._feed_order.append(event.id)
             if self._shows(event):
+                if watch.same_author_run(before, event):
+                    self._follows.add(event.id)
                 feed.add_option(Option(self._stream_prompt(event), id=event.id))
+                before = event
             self._last_seq = max(self._last_seq, event.seq)
             if event.kind in ("task_done", "task_dropped"):
                 # A close happened — attribution (positive AND negative entries)
@@ -1599,6 +1627,7 @@ class BoardPanel(Vertical):
         self.query_one("#feed", OptionList).clear_options()
         self._events_by_id.clear()
         self._feed_order.clear()
+        self._follows.clear()
         self._last_seq = 0
         self._terminal_by_task = {}
         self._terminal_fetched = False
@@ -1617,15 +1646,21 @@ class BoardPanel(Vertical):
         ``_events_by_id``, so an id may never outlive its event, and the option
         holds the row on screen. A close attribution does NOT come from here
         (``_done_event_for`` asks the store), so an evicted line costs only
-        history the user can no longer scroll to.
+        history the user can no longer scroll to. The line left first names its author, whose
+        run's first line may have gone (B2).
         """
         if count <= 0:
             return
         for event_id in self._feed_order[:count]:
             self._events_by_id.pop(event_id, None)
+            self._follows.discard(event_id)
             with contextlib.suppress(OptionDoesNotExist):  # already gone
                 feed.remove_option(event_id)
         del self._feed_order[:count]
+        first = feed.get_option_at_index(0).id if feed.option_count else None
+        if first is not None and first in self._follows:
+            self._follows.discard(first)
+            feed.replace_option_prompt(first, self._stream_prompt(self._events_by_id[first]))
 
     # --- the detail pane -----------------------------------------------------------
 
