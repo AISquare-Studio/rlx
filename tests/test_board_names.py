@@ -514,8 +514,10 @@ def test_board_w_s_plain_frame_names_a_claim_and_an_ended_agent_s_lines(
     ended = watch.board_frame(40, 160, project).plain
 
     assert "[doing @coder-auth] wire auth" in live
-    assert " coder-auth 💬 noted: PR ready" in live
-    assert " coder-auth 💬 noted: PR ready" in ended, "the stop renamed the agent's lines"
+    assert " coder-auth 🤝 claimed: wire auth" in live
+    assert " coder-auth 🤝 claimed: wire auth" in ended, "the stop renamed the agent's lines"
+    # Its note follows its claim: named once, on the run's first line (feedback 2, B2).
+    assert "💬 noted: PR ready" in live and "coder-auth 💬 noted" not in live
     assert sid[:8] not in live and sid[:8] not in ended
 
 

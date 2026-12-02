@@ -14,9 +14,10 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 import pytest
+from rich.cells import cell_len
 from textual.app import App, ComposeResult
 from textual.widget import Widget
-from textual.widgets import Button, DataTable, Input, OptionList
+from textual.widgets import Button, DataTable, Input, OptionList, Static
 
 from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
@@ -229,15 +230,18 @@ def test_work_groups_doing_blocked_review_to_do_and_folds_done(
 def test_the_stream_is_one_row_a_line_with_chips_for_agent_kind_and_status(
     board: dict[str, Any], size: tuple[int, int]
 ) -> None:
-    async def go(pilot: Any, app: Host, panel: BoardPanel) -> tuple[int, int, str]:
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> tuple[int, int, str, str]:
         await pilot.press("b") if size[0] < board_mod.WIDE_FROM else None
         await settle_page(app)
         feed = panel.query_one("#feed", OptionList)
-        return feed.option_count, feed.virtual_size.height, str(feed.get_option("evt_3").prompt)
+        claimed, blocked = (str(feed.get_option(f"evt_{n}").prompt) for n in (2, 3))
+        return feed.option_count, feed.virtual_size.height, claimed, blocked
 
-    options, rows, blocked = drive(size, go)
+    options, rows, claimed, blocked = drive(size, go)
     assert rows == options == len(EVENTS)
-    assert " 🔨 coder-auth " in blocked and " 🧱 hit a wall on " in blocked
+    # The coder's chip on its run's first line; its second line leaves it out (B2's runs).
+    assert " 🔨 coder-auth " in claimed and " 🤝 claimed " in claimed
+    assert "coder-auth" not in blocked and " 🧱 hit a wall on " in blocked
     assert " ⛔ blocked " in blocked and "fix the login race — no API key" in blocked
 
 
@@ -279,6 +283,262 @@ def test_scrolled_up_the_stream_says_how_many_came_in_and_since_when(
 
     since = watch.clock(_event(61, None, "note", "").created_at)
     assert drive(size, go) == f"↓ 1 new since {since} — End shows them"
+
+
+# --- the Stream's runs: each author named once per run (the owner's feedback 2, B2) -------------
+
+CHIPS = {
+    MANAGER.id: f" {watch.role_icon('manager')} manager ",
+    CODER.id: f" {watch.role_icon('coder')} coder-auth ",
+    None: f" ⌨️ {team_service.PERSON} ",
+}
+"""Each author's chip as a Stream line draws it: the manager, the coder, and the person."""
+
+
+def _author_in(line: str) -> str | None:
+    """Which author ``line`` names: ``manager``, ``coder-auth``, ``you`` or none. A line naming
+    one by its name or its icon anywhere, without its whole chip, fails here: a follower must
+    not repeat any of it."""
+    named = [
+        name
+        for name, marks in (
+            ("manager", ("manager", watch.role_icon("manager"))),
+            ("coder-auth", ("coder-auth", watch.role_icon("coder"))),
+            ("you", ("⌨️",)),
+        )
+        if any(mark in line for mark in marks)
+    ]
+    assert len(named) <= 1, f"two authors on one line: {line!r}"
+    if not named:
+        return None
+    chip = {"manager": CHIPS[MANAGER.id], "coder-auth": CHIPS[CODER.id], "you": CHIPS[None]}
+    assert chip[named[0]] in line, f"named outside its chip: {line!r}"
+    return named[0]
+
+
+def _stream(panel: BoardPanel) -> dict[str, str]:
+    """The Stream's lines as shown, by event id, in order."""
+    feed = panel.query_one("#feed", OptionList)
+    options = [feed.get_option_at_index(i) for i in range(feed.option_count)]
+    return {str(option.id): str(option.prompt) for option in options}
+
+
+def _authors(lines: dict[str, str]) -> list[tuple[str, str | None]]:
+    return [(event_id, _author_in(line)) for event_id, line in lines.items()]
+
+
+def _text_at(line: str) -> int:
+    """The cell a line's kind chip starts at: where its author column ends."""
+    return cell_len(line[: line.index(" 💬 noted ")])
+
+
+def _at(event: TeamEvent, when: datetime) -> TeamEvent:
+    return event.model_copy(update={"created_at": when})
+
+
+@SIZES
+def test_a_run_of_lines_by_one_author_names_it_on_its_first_line_only(
+    board: dict[str, Any], size: tuple[int, int]
+) -> None:
+    """Three of the manager's, two of the coder's, two of the person's, the manager again: each
+    run's first line names its author; the rest leave the column blank at its width. A line
+    added later continues the last line's run, or starts its own."""
+    board["events"] = [
+        _event(1, MANAGER.id, "note", "the plan is up"),
+        _event(2, MANAGER.id, "note", "staging first"),
+        _event(3, MANAGER.id, "note", "then prod"),
+        _event(4, CODER.id, "note", "on it"),
+        _event(5, CODER.id, "note", "tests pass"),
+        _event(6, None, "note", "looks good"),
+        _event(7, None, "note", "ship it"),
+        _event(8, MANAGER.id, "note", "shipping"),
+    ]
+
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> tuple[dict[str, str], ...]:
+        await _stream_in_view(pilot, app, panel)
+        first = _stream(panel)
+        board["events"] = [
+            _event(9, MANAGER.id, "note", "shipped"),
+            _event(10, CODER.id, "note", "thanks"),
+        ]
+        panel.refresh_data()
+        await settle_page(app)
+        return first, _stream(panel)
+
+    first, later = drive(size, go)
+    assert _authors(first) == [
+        ("evt_1", "manager"),
+        ("evt_2", None),
+        ("evt_3", None),
+        ("evt_4", "coder-auth"),
+        ("evt_5", None),
+        ("evt_6", "you"),
+        ("evt_7", None),
+        ("evt_8", "manager"),
+    ]
+    for run in (("evt_1", "evt_2", "evt_3"), ("evt_4", "evt_5"), ("evt_6", "evt_7")):
+        columns = {_text_at(first[event_id]) for event_id in run}
+        assert len(columns) == 1, f"the text column moved within the run {run}: {columns}"
+    assert _text_at(first["evt_1"]) != _text_at(first["evt_4"]), "the premise: names differ"
+    assert later["evt_7"] == first["evt_7"], "a line already drawn stays as it was"
+    assert _authors(later)[-3:] == [("evt_8", "manager"), ("evt_9", None), ("evt_10", "coder-auth")]
+
+
+@SIZES
+def test_a_new_day_names_the_author_again(board: dict[str, Any], size: tuple[int, int]) -> None:
+    """Two of the coder's lines before local midnight and two after: its time is dated across
+    the day, and its author named again on the first line of the new day."""
+    midnight = NOW.astimezone().replace(hour=0, minute=0, second=0)  # today's, local
+    times = [midnight + timedelta(minutes=minutes) for minutes in (-2, -1, 1, 2)]
+    board["events"] = [
+        _at(_event(seq, CODER.id, "note", f"step {seq}"), when)
+        for seq, when in enumerate(times, start=1)
+    ]
+
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> dict[str, str]:
+        await _stream_in_view(pilot, app, panel)
+        return _stream(panel)
+
+    lines = drive(size, go)
+    days = [when.astimezone().date() for when in times]
+    assert days[0] == days[1] != days[2] == days[3], "the premise: the run straddles midnight"
+    assert watch.clock(times[1]) in lines["evt_2"], "the premise: yesterday's lines are dated"
+    assert _authors(lines) == [
+        ("evt_1", "coder-auth"),
+        ("evt_2", None),
+        ("evt_3", "coder-auth"),
+        ("evt_4", None),
+    ]
+
+
+@SIZES
+def test_a_filter_that_hides_a_runs_first_line_names_the_author_on_the_next(
+    board: dict[str, Any], size: tuple[int, int]
+) -> None:
+    """A run is what the Stream shows: a filter that hides the coder's first line names it on
+    the first it lets through, and Esc gives the runs back as they were. The filter still reads
+    the author a follower leaves out: "coder" finds all three of the coder's lines."""
+    board["events"] = [
+        _event(1, CODER.id, "note", "staging is up"),
+        _event(2, CODER.id, "note", "login race fixed"),
+        _event(3, CODER.id, "note", "login retry added"),
+        _event(4, MANAGER.id, "note", "the login work is in"),
+    ]
+
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> list[dict[str, str]]:
+        seen = []
+        for typed in ("login", "coder"):
+            await pilot.press("slash", *typed)
+            await settle_page(app)
+            seen.append(_stream(panel))
+            await pilot.press("escape")
+            await settle_page(app)
+            seen.append(_stream(panel))
+        return seen
+
+    login, cleared, by_name, cleared_again = drive(size, go)
+    assert _authors(login) == [("evt_2", "coder-auth"), ("evt_3", None), ("evt_4", "manager")]
+    unfiltered = [("evt_1", "coder-auth"), ("evt_2", None), ("evt_3", None), ("evt_4", "manager")]
+    assert _authors(cleared) == _authors(cleared_again) == unfiltered
+    assert _authors(by_name) == [("evt_1", "coder-auth"), ("evt_2", None), ("evt_3", None)]
+
+
+@SIZES
+def test_lines_that_come_in_under_a_filter_continue_the_run_it_shows(
+    board: dict[str, Any], size: tuple[int, int]
+) -> None:
+    """A line the filter hides is not shown, so it breaks no run: the manager's next line it
+    lets through continues the manager's, though the coder wrote in between."""
+    board["events"] = [_event(1, MANAGER.id, "note", "login first")]
+
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> dict[str, str]:
+        await pilot.press("slash", *"login")
+        await pilot.press("enter")  # the filter kept, its field closed
+        await settle_page(app)
+        board["events"] = [
+            _event(2, CODER.id, "note", "staging is up"),
+            _event(3, MANAGER.id, "note", "login next"),
+            _event(4, CODER.id, "note", "login fixed"),
+        ]
+        panel.refresh_data()
+        await settle_page(app)
+        return _stream(panel)
+
+    assert _authors(drive(size, go)) == [
+        ("evt_1", "manager"),
+        ("evt_3", None),
+        ("evt_4", "coder-auth"),
+    ]
+
+
+@SIZES
+def test_the_feeds_oldest_line_left_names_its_author_when_its_run_lost_its_first(
+    board: dict[str, Any], size: tuple[int, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Stream keeps its last :attr:`BoardPanel.FEED_LIMIT` lines: the first one it still
+    holds names its author, whose run began on a line it let go."""
+    monkeypatch.setattr(BoardPanel, "FEED_LIMIT", 3)
+    board["events"] = [_event(seq, CODER.id, "note", f"step {seq}") for seq in range(1, 6)]
+
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> tuple[dict[str, str], ...]:
+        await _stream_in_view(pilot, app, panel)
+        first = _stream(panel)
+        board["events"] = [_event(6, CODER.id, "note", "step 6")]
+        panel.refresh_data()
+        await settle_page(app)
+        return first, _stream(panel)
+
+    first, later = drive(size, go)
+    assert _authors(first) == [("evt_3", "coder-auth"), ("evt_4", None), ("evt_5", None)]
+    assert _authors(later) == [("evt_4", "coder-auth"), ("evt_5", None), ("evt_6", None)]
+
+
+@SIZES
+def test_a_follower_lines_detail_and_the_frozen_copy_name_its_author_in_full(
+    board: dict[str, Any], size: tuple[int, int]
+) -> None:
+    """The column a follower leaves blank is the Stream's only: Enter on it names its author in
+    the detail pane, and ``v``'s frozen text, the one ``c`` copies, names it on every line."""
+
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> tuple[str, str, str]:
+        await _stream_in_view(pilot, app, panel)
+        feed = panel.query_one("#feed", OptionList)
+        feed.focus()
+        feed.highlighted = feed.get_option_index("evt_3")
+        await pilot.press("enter")
+        await settle_page(app)
+        await pilot.press("v")
+        await settle_page(app)
+        frozen = str(panel.query_one("#feedstatic", Static).content)
+        return str(feed.get_option("evt_3").prompt), panel.detail_text, frozen
+
+    shown, detail, frozen = drive(size, go)
+    assert _author_in(shown) is None, "the premise: the coder's second line in a row"
+    assert detail.startswith("task_blocked by coder-auth (")
+    assert [line.count("coder-auth") for line in frozen.splitlines()[1:3]] == [1, 1]
+
+
+def test_the_text_board_names_each_runs_author_once_from_its_first_line(
+    board: dict[str, Any],
+) -> None:
+    """``board -w`` without Textual (``watch.board_frame``) draws the same runs, each in line
+    with its first; the frame's first update names its author though its run began above the
+    frame's rows."""
+    board["events"] = [
+        *(_event(seq, CODER.id, "note", f"step {seq}") for seq in range(1, 4)),
+        _event(4, MANAGER.id, "note", "go on"),
+        _event(5, MANAGER.id, "note", "and ship"),
+        _event(6, None, "note", "agreed"),
+    ]
+    tall = watch.board_frame(40, 200, PROJECT).plain.split("updates (newest last)\n", 1)[1]
+    short = watch.board_frame(16, 200, PROJECT).plain.split("updates (newest last)\n", 1)[1]
+    rows = tall.splitlines()
+    assert [_author_in(row) for row in rows] == ["coder-auth", None, None, "manager", None, "you"]
+    at = [cell_len(row[: row.index("💬")]) for row in rows]
+    assert at[0] == at[1] == at[2] and at[3] == at[4], "a follower keeps its run's column"
+    cut = short.splitlines()
+    assert len(cut) == 4 and "step 3" in cut[0], "the premise: the frame starts inside the run"
+    assert [_author_in(row) for row in cut] == ["coder-auth", "manager", None, "you"]
 
 
 # --- the reader ---------------------------------------------------------------------------------
