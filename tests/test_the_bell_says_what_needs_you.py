@@ -41,6 +41,7 @@ from tests.test_ui_shell import (
     Script,
     card_for,
     composited,
+    composited_text,
     drive,
     fleet_app,
     refreshed,
@@ -260,9 +261,7 @@ def limited_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectInf
     return alpha
 
 
-FAILED_ROW = (
-    "1  🚫 coder-1 couldn't move to another account: open it to move it by hand   selects it"
-)
+FAILED_ROW = "1  🚫 coder-1 couldn't be moved: open it to move it   selects it"
 
 
 def _lane(panel: BoardPanel) -> list[str]:
@@ -373,6 +372,25 @@ def test_board_w_draws_the_same_row_and_its_pick_says_what_it_is(
     assert detail.splitlines()[0] == FAILED_ROW.removeprefix("1  ").split("   ")[0], detail
 
 
+def _manager_lines(project: ProjectInfo, count: int, *, first: int = 0) -> None:
+    """``count`` lines from alpha's manager, each newer than every coder's."""
+    with store_session() as store:
+        store.upsert_session(
+            TeamSession(
+                id="ses_manager", project_id=project.id, role="manager", label="manager",
+                started_at=NOW - timedelta(minutes=40), last_seen_at=NOW,
+            )
+        )  # fmt: skip
+        for n in range(first, first + count):
+            store.add_team_event(
+                TeamEvent(
+                    id=f"evt_manager_{n}", project_id=project.id, session_id="ses_manager",
+                    kind="note", text=f"manager: round {n} noted",
+                    created_at=NOW - timedelta(seconds=1000 - n),
+                )
+            )  # fmt: skip
+
+
 @TMUX_ONLY
 def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
     limited_fleet: ProjectInfo,
@@ -381,21 +399,7 @@ def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
     parked while the rest of the fleet writes. With 450 lines from the manager after
     ``coder-1``'s failure, the card's 🔔 and the lane still name it, once, in asq and in
     ``board -w``: both read it from the store, not from the lines the feed holds."""
-    with store_session() as store:
-        store.upsert_session(
-            TeamSession(
-                id="ses_manager", project_id=limited_fleet.id, role="manager", label="manager",
-                started_at=NOW - timedelta(minutes=40), last_seen_at=NOW,
-            )
-        )  # fmt: skip
-        for n in range(450):
-            store.add_team_event(
-                TeamEvent(
-                    id=f"evt_manager_{n}", project_id=limited_fleet.id, session_id="ses_manager",
-                    kind="note", text=f"manager: round {n} noted",
-                    created_at=NOW - timedelta(seconds=450 - n),
-                )
-            )  # fmt: skip
+    _manager_lines(limited_fleet, 450)
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -410,6 +414,52 @@ def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     lane, _detail = _board_w(limited_fleet)
     assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
+
+
+@TMUX_ONLY
+def test_the_bell_and_the_lane_agree_once_an_open_board_drops_the_failure_from_its_feed(
+    limited_fleet: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second way the line leaves a board: one left open keeps its last ``FEED_LIMIT``
+    lines (2000; 20 here). ``coder-1``'s failure is on the feed at first; 30 manager lines
+    later it has been dropped from it, and the 🔔 and the lane still name ``coder-1``, once."""
+    monkeypatch.setattr(BoardPanel, "FEED_LIMIT", 20)
+    failure = "evt_ses_coder_1_handover_failed_9"  # `_line`'s id for coder-1's failure
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        seen: dict[str, Any] = {"on the feed at first": failure in panel._feed_order}
+        seen["lane at first"] = _lane(panel)
+        _manager_lines(limited_fleet, 30)
+        await refreshed(app)
+        panel.refresh_data()
+        await settle(app)
+        seen["on the feed after"] = failure in panel._feed_order
+        seen["chips"] = shown(card_for(app, "prj_alpha").query_one(CardChips)).split()
+        seen["lane"] = _lane(panel)
+        return seen
+
+    seen = drive(go)
+    assert seen["on the feed at first"] and not seen["on the feed after"], seen
+    assert seen["lane at first"] == [FAILED_ROW], seen["lane at first"]
+    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["lane"] == [FAILED_ROW], seen["lane"]
+
+
+@TMUX_ONLY
+def test_the_row_shows_whole_at_100_columns(limited_fleet: ProjectInfo) -> None:
+    """At 100 columns the lane is 67 cells wide: the row shows whole, as drawn, its sentence
+    and its key's "selects it", with nothing cut (no "…")."""
+
+    async def go(pilot: Pilot[None]) -> str:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        (row,) = [row for row in panel.query(LaneRow) if row.display]
+        return composited_text(app, row)
+
+    drawn = drive(go, size=(100, 30))
+    assert drawn.rstrip() == FAILED_ROW, drawn
 
 
 @TMUX_ONLY
@@ -493,5 +543,5 @@ def test_the_rule_needs_a_live_limited_agent_whose_failed_hand_over_has_no_reset
         )
     assert not team_service.handover_failed(session.model_copy(update={"ended_at": NOW}), errored)
     assert team_service.handover_failed_said("coder-x") == (
-        "coder-x couldn't move to another account: open it to move it by hand"
+        "coder-x couldn't be moved: open it to move it"
     )

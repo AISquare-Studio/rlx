@@ -4701,8 +4701,10 @@ def _newest_line(store: ContextStore, session: TeamSession) -> TeamEvent | None:
 
 
 def handover_failed_said(label: str) -> str:
-    """The one thing the person can do about :func:`handover_failed`, in rlx's words."""
-    return f"{label} couldn't move to another account: open it to move it by hand"
+    """The one thing the person can do about :func:`handover_failed`, in the feed's words for
+    its line (``watch``: 🚫 "could not be moved"): short enough that the lane draws its row
+    whole at 100 columns, its key's "selects it" too (its Move is in the agent's view)."""
+    return f"{label} couldn't be moved: open it to move it"
 
 
 def hook_handover_failed(
