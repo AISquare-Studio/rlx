@@ -8,6 +8,8 @@ and a task's history are handed in, so nothing here reads the store or tmux.
 from __future__ import annotations
 
 import asyncio
+import os
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -384,12 +386,37 @@ def test_a_run_of_lines_by_one_author_names_it_on_its_first_line_only(
     assert _authors(later)[-3:] == [("evt_8", "manager"), ("evt_9", None), ("evt_10", "coder-auth")]
 
 
+@pytest.fixture
+def kolkata() -> Iterator[None]:
+    """Local time five and a half hours off UTC, with no daylight saving, so a local day and a
+    UTC day part (``test_doctor_disk``'s ``india``); put back, and the zone read again, after."""
+    if not hasattr(time, "tzset"):
+        pytest.skip("time.tzset is POSIX's")
+    before = os.environ.get("TZ")
+    os.environ["TZ"] = "Asia/Kolkata"
+    time.tzset()
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = before
+        time.tzset()
+
+
+LOCAL_MIDNIGHT = datetime(2026, 12, 1, 18, 30, tzinfo=UTC)
+"""Midnight starting Wed 2 Dec in Asia/Kolkata (``kolkata``): 18:30 UTC on Tue 1 Dec."""
+
+
 @SIZES
-def test_a_new_day_names_the_author_again(board: dict[str, Any], size: tuple[int, int]) -> None:
+def test_a_new_day_names_the_author_again(
+    board: dict[str, Any], size: tuple[int, int], kolkata: None
+) -> None:
     """Two of the coder's lines before local midnight and two after: its time is dated across
-    the day, and its author named again on the first line of the new day."""
-    midnight = NOW.astimezone().replace(hour=0, minute=0, second=0)  # today's, local
-    times = [midnight + timedelta(minutes=minutes) for minutes in (-2, -1, 1, 2)]
+    the day, and its author named again on the first line of the new day. The times are UTC's,
+    as the store keeps them, all four on one UTC day: the day that breaks the run is local."""
+    times = [LOCAL_MIDNIGHT + timedelta(minutes=minutes) for minutes in (-2, -1, 1, 2)]
     board["events"] = [
         _at(_event(seq, CODER.id, "note", f"step {seq}"), when)
         for seq, when in enumerate(times, start=1)
@@ -402,6 +429,7 @@ def test_a_new_day_names_the_author_again(board: dict[str, Any], size: tuple[int
     lines = drive(size, go)
     days = [when.astimezone().date() for when in times]
     assert days[0] == days[1] != days[2] == days[3], "the premise: the run straddles midnight"
+    assert len({when.date() for when in times}) == 1, "the premise: one UTC day for all four"
     assert watch.clock(times[1]) in lines["evt_2"], "the premise: yesterday's lines are dated"
     assert _authors(lines) == [
         ("evt_1", "coder-auth"),
@@ -469,6 +497,38 @@ def test_lines_that_come_in_under_a_filter_continue_the_run_it_shows(
         ("evt_3", None),
         ("evt_4", "coder-auth"),
     ]
+
+
+@SIZES
+def test_an_authors_lines_that_come_in_under_its_name_filter_count_as_new(
+    board: dict[str, Any], size: tuple[int, int]
+) -> None:
+    """The filter reads a line's author though the Stream leaves it out: filtered to the coder,
+    scrolled up, the coder's two new lines continue its run, drawn without its name, and
+    ``↓ N new`` counts both."""
+    board["events"] = [
+        _event(seq, MANAGER.id if seq == 30 else CODER.id, "note", f"line {seq}")
+        for seq in range(1, 61)
+    ]
+
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> tuple[dict[str, str], str]:
+        await pilot.press("slash", *"coder")
+        await pilot.press("enter")  # the filter kept, its field closed
+        await settle_page(app)
+        feed = panel.query_one("#feed", OptionList)
+        feed.scroll_to(y=0, animate=False)
+        await settle_page(app)
+        board["events"] = [_event(seq, CODER.id, "note", f"line {seq}") for seq in (61, 62)]
+        panel.refresh_data()
+        await settle_page(app)
+        return _stream(panel), str(feed.border_subtitle)
+
+    lines, marker = drive(size, go)
+    assert "evt_30" not in lines and len(lines) == 61, "the premise: the manager's line hidden"
+    assert _authors(lines)[0] == ("evt_1", "coder-auth")
+    assert [_author_in(lines[f"evt_{seq}"]) for seq in (61, 62)] == [None, None]
+    since = watch.clock(_event(61, None, "note", "").created_at)
+    assert marker == f"↓ 2 new since {since} — End shows them"
 
 
 @SIZES

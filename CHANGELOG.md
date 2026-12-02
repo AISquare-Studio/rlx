@@ -120,8 +120,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   today's, keeps your place when you scroll up (with a "↓ N new" count), names every event
   kind, shows why a task is blocked or done, fits a 90-column footer, and `rlx board` prints
   a readable text board.
-- **The board's stream names an author once per run of lines:** the lines that follow by
-  the same author leave the name out and stay in line, and a line's detail always names who
+- **The board's stream names each author once per run of lines:** the lines after it by the
+  same author leave the name out and stay in line, and a line's detail always names who
   wrote it.
 - **Settings save as you change them.** A switch or a pick is kept at once, and a text field
   when you press Enter or leave it; a "Saved … · Undo: ctrl+z" notification says so, and
