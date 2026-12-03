@@ -38,7 +38,7 @@ from aisquare.core.agent_adapters import claude_kimi, claude_provider
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.claude_usage import scan
 from aisquare.core.store import store_session
-from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage, ProjectInfo, UsageCause
+from aisquare.models import ClaudeAccount, ClaudeUsage, ProjectInfo, UsageCause
 from aisquare.services import claude_accounts as service
 from aisquare.services import hooks as hooks_service
 from aisquare.services import team as team_service
@@ -93,33 +93,12 @@ def _kimi_slot(name: str, *, model: str = "k3.1-pro", auto: bool = False) -> Cla
     data = json.loads(marker.read_text(encoding="utf-8"))
     data[claude_provider.MARKER_FIELD] = claude_provider.marker_record("global", model)
     if auto:
-        data[claude_provider.MARKER_FIELD][claude_kimi.AUTO_FIELD] = True
+        data[claude_kimi.AUTO_FIELD] = True
     marker.write_text(json.dumps(data), encoding="utf-8")
     key = account.config_dir / claude_provider.KEY_FILE
     key.write_text(f"sk-kimi-test-{name}\n", encoding="utf-8")
     key.chmod(0o600)
     return account
-
-
-@pytest.fixture(autouse=True)
-def kimi_signs_in(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A Kimi slot reads signed in by its key, as A1's seam answers it (``signed_in``,
-    ``identity``); every other slot as before."""
-    signed_in, identity = core.signed_in, core.identity
-
-    def kimi_signed_in(account: ClaudeAccount, *, fresh: bool = False) -> bool:
-        provider = claude_provider.provider_of(account)
-        if provider is not None:
-            return claude_provider.read_key(provider) is not None
-        return signed_in(account, fresh=fresh)
-
-    def kimi_identity(account: ClaudeAccount, **kwargs: Any) -> ClaudeIdentity | None:
-        if claude_provider.provider_of(account) is not None:
-            return ClaudeIdentity(email="Kimi Code key", organization="Kimi Code · global")
-        return identity(account, **kwargs)
-
-    monkeypatch.setattr(core, "signed_in", kimi_signed_in)
-    monkeypatch.setattr(core, "identity", kimi_identity)
 
 
 class _Kimi:
@@ -288,6 +267,7 @@ def test_a_kimi_reading_is_cached_under_a_digest_of_its_key_never_the_key(
     assert len(kimi.calls) == 1  # the second read is the cache's
     fingerprint = core.provider_fingerprint(account)
     assert fingerprint is not None and "sk-kimi-test-a" not in fingerprint
+    assert fingerprint == core.kind(account.agent).login_fingerprint(account)  # one digest
     with store_session() as store:
         dump = "\n".join(store._conn.iterdump())  # type: ignore[attr-defined]
     assert "sk-kimi-test-a" not in dump
@@ -856,3 +836,82 @@ def test_doctor_lists_one_row_per_kimi_slot(
     assert diagnostics._provider_slot_checks(live=False)[0].detail.endswith(
         "endpoint, key and model: checked with --live"
     )
+
+
+# ------------------------------------------------------------- the add command and the page
+
+
+class _KimiCheck:
+    """The add command's key check (``services.kimi_slots``): Kimi's global region takes any
+    fake key, by both of its headers."""
+
+    def __call__(
+        self, url: str, headers: Mapping[str, str], timeout: float
+    ) -> tuple[int, bytes, Mapping[str, str]]:
+        key = headers.get("Authorization", "").removeprefix("Bearer ")
+        if "api.kimi.ai" in url and key.startswith("sk-kimi-test-"):
+            return 200, b'{"data": [{"id": "k3.1-pro"}]}', {}
+        return 401, b'{"error": {"message": "Invalid Authentication"}}', {}
+
+
+def test_the_add_command_says_how_to_opt_in_and_a_new_key_keeps_the_choice(
+    fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from aisquare.services import kimi_slots
+
+    monkeypatch.setattr(kimi_slots, "_http_get", _KimiCheck())
+    key = tmp_path / "key"
+    key.write_text("sk-kimi-test-add\n", encoding="utf-8")
+    key.chmod(0o600)
+
+    added = runner.invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key)])
+
+    assert added.exit_code == 0, added.output
+    account = next(a for a in service.list_accounts() if claude_provider.is_kimi(a))
+    said = " ".join(added.output.split())
+    assert (
+        f"Kimi slot {account.slot} is out of automatic selection until you opt in: "
+        f"rlx accounts enable {account.slot}." in said
+    )
+    assert "sk-kimi-test-add" not in added.output
+    assert not core.auto_selectable(account)
+
+    # Opted in, then its key replaced in place: the owner's choice stays, and the add says
+    # nothing about opting in again.
+    service.set_disabled(str(account.slot), False)
+    key.write_text("sk-kimi-test-new\n", encoding="utf-8")
+    again = runner.invoke(
+        app, ["accounts", "add", "--kimi", "--key-file", str(key), "--slot", str(account.slot)]
+    )
+    assert again.exit_code == 0, again.output
+    assert core.auto_selectable(service.resolve(str(account.slot)))
+    assert "out of automatic selection" not in again.output
+
+
+def test_the_page_offers_enable_on_a_kimi_slot_not_opted_in_and_it_opts_it_in(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.pilot import Pilot
+    from textual.widgets import Button
+
+    from tests.test_ui_accounts import drive_registry, fleet_app, open_accounts, press, row, settle
+
+    kimi = _kimi_slot("a")
+    monkeypatch.setattr(service, "_http_get", _Kimi({"sk-kimi-test-a": _usages(0.2)}))
+
+    async def go(pilot: Pilot[None]) -> tuple[str, str]:
+        app = fleet_app(pilot)
+        view = await open_accounts(pilot)
+        before = str(row(view, kimi.slot).query_one(f"#account-toggle-{kimi.slot}", Button).label)
+        await press(pilot, f"#account-toggle-{kimi.slot}")
+        await settle(app)
+        await pilot.pause()
+        after = str(row(view, kimi.slot).query_one(f"#account-toggle-{kimi.slot}", Button).label)
+        return before, after
+
+    before, after = drive_registry(go)
+
+    assert before == "Enable"  # held out, as a disabled slot is
+    assert core.auto_selectable(service.resolve(str(kimi.slot)))  # the press opted it in
+    assert not service.resolve(str(kimi.slot)).disabled
+    assert after == "Disable"

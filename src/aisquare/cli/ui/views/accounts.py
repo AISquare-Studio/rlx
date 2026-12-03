@@ -1552,8 +1552,11 @@ class AccountRow(Vertical, can_focus=True):
         self.query_one(f"#account-up-{self.key}", Button).disabled = self.first
         self.query_one(f"#account-down-{self.key}", Button).disabled = self.last
         toggle = self.query_one(f"#account-toggle-{self.key}", Button)
-        toggle.label = "Enable" if account.disabled else "Disable"
-        toggle.variant = "warning" if account.disabled else "default"
+        # A Kimi-backed slot not yet opted in is held out as a disabled one is: Enable lets
+        # the automatic pick take it (`core.auto_selectable`).
+        held = account.disabled or not core.auto_selectable(account)
+        toggle.label = "Enable" if held else "Disable"
+        toggle.variant = "warning" if held else "default"
         self._offer(self.query_one(f"#account-remove-{self.key}", Button), account.managed)
 
     def _cell_tooltip(self, key: str, text: Text) -> str | None:
@@ -1561,8 +1564,13 @@ class AccountRow(Vertical, can_focus=True):
         (:data:`NARROW_HIDDEN`): the number and the plan on the name's, each window's reset
         on its usage cell's."""
         if key == "name":
+            account = self.status.account
             disabled = (
-                " (disabled: never picked automatically)" if self.status.account.disabled else ""
+                " (disabled: never picked automatically)"
+                if account.disabled
+                else " (Kimi: picked only by --account, a preset or a default until enabled)"
+                if not core.auto_selectable(account)
+                else ""
             )
             said = f"{text.plain}{disabled} — double-click (or Enter / F2) to rename"
             plan = f" · {self.status.subscription}" if self.status.subscription else ""
@@ -2384,7 +2392,8 @@ class AccountsView(SavesAsYouGo, Vertical):
             )
         elif button_id.startswith("account-toggle-"):
             event.stop()
-            disabling = not row.status.account.disabled
+            held = row.status.account.disabled or not core.auto_selectable(row.status.account)
+            disabling = not held
             outcome = "disabled — never picked automatically" if disabling else "enabled"
             self.arrange_accounts(
                 lambda: accounts_service.set_disabled(ref, disabling),

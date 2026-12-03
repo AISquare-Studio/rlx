@@ -50,6 +50,7 @@ from typing import Any, Final
 from aisquare.core.agent_adapters.claude_provider import (
     CONTEXT_WINDOWS,
     DEFAULT_MODEL,
+    LABEL,
     LONG_CONTEXT_MODEL,
     SlotProvider,
     provider_of,
@@ -66,9 +67,6 @@ from aisquare.models import (
     UsageCause,
     UsageWindow,
 )
-
-LABEL: Final = "Kimi Code"
-"""How a line names the provider."""
 
 
 def _provider(account: ClaudeAccount) -> SlotProvider | None:
@@ -114,7 +112,10 @@ def _headers(key: str) -> dict[str, str]:
     from aisquare import __version__
 
     return {
+        # Both, as the add command's key check sends them (``services.kimi_slots``) and
+        # Claude Code does through the slot's key helper.
         "Authorization": f"Bearer {key}",
+        "x-api-key": key,
         "Accept": "application/json",
         "User-Agent": f"aisquare-cli/{__version__}",
     }
@@ -223,19 +224,6 @@ def usage(provider: SlotProvider, *, now: datetime | None, fetch: Fetch) -> Clau
     return ClaudeUsage(available=True, windows=found, fetched_at=now)
 
 
-def key_fingerprint(account: ClaudeAccount) -> str | None:
-    """A digest of a Kimi-backed slot's key, never the key: which login its usage readings
-    belong to (the usage cache's key), as a Claude Code token's digest is. ``None`` for any
-    other slot, or one with no key."""
-    provider = _provider(account)
-    key = read_key(provider) if provider is not None else None
-    if key is None:
-        return None
-    import hashlib
-
-    return hashlib.sha256(f"kimi\0{key}".encode()).hexdigest()
-
-
 def account_usage(
     account: ClaudeAccount, *, now: datetime | None, fetch: Fetch
 ) -> ClaudeUsage | None:
@@ -304,11 +292,13 @@ def limit_reset(
 
 # --- automatic selection ---------------------------------------------------------------------
 
-AUTO_FIELD: Final = "auto"
-"""The marker's ``provider.auto``: ``true`` once the owner opted the slot into automatic
-selection (``accounts enable``). Absent on a new slot, which only a flag, a role binding or a
-default runs: a Kimi plan's quota is no Anthropic plan's, and a pick that does not know it would
-spend it."""
+AUTO_FIELD: Final = "provider_auto"
+"""The marker's ``provider_auto``: ``true`` once the owner opted a Kimi-backed slot into
+automatic selection (``accounts enable``). Absent on a new slot, which only a flag, a role
+binding or a default runs: a Kimi plan's quota is no Anthropic plan's, and a pick that does not
+know it would spend it. Beside the ``provider`` record, not in it: replacing the slot's key
+(``accounts add --kimi --slot``) writes that record afresh and keeps the rest of the marker, so
+the owner's choice outlives a new key."""
 
 
 def auto_selectable(account: ClaudeAccount) -> bool:
@@ -320,30 +310,29 @@ def auto_selectable(account: ClaudeAccount) -> bool:
     from aisquare.core.parsed_files import json_object, parsed_or
 
     def opted(path: Any, text: str) -> bool:
-        found = json_object(path, text).get("provider")
-        return isinstance(found, dict) and found.get(AUTO_FIELD) is True
+        return json_object(path, text).get(AUTO_FIELD) is True
 
     return bool(parsed_or(_marker(account), opted, False))
 
 
 def set_auto(account: ClaudeAccount, on: bool) -> bool:
     """Record the owner's opt-in (``on``) or opt-out on a Kimi-backed slot's marker, in one
-    atomic write; ``False`` (nothing written) for any other slot."""
+    atomic write that keeps every other field; ``False`` (nothing written) for any other
+    slot."""
     if _provider(account) is None:
         return False
-    from aisquare.core.agent_adapters.claude_provider import _marker
+    from aisquare.core.agent_adapters.claude_provider import _marker, dump
     from aisquare.core.atomic import write_replacing
 
     path = _marker(account)
     data = json.loads(path.read_text(encoding="utf-8"))
-    record = data.get("provider")
-    if not isinstance(record, dict):
+    if not isinstance(data, dict):
         return False
     if on:
-        record[AUTO_FIELD] = True
+        data[AUTO_FIELD] = True
     else:
-        record.pop(AUTO_FIELD, None)
-    write_replacing(path, json.dumps(data, indent=2) + "\n")
+        data.pop(AUTO_FIELD, None)
+    write_replacing(path, dump(data))
     return True
 
 

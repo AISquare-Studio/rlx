@@ -21,6 +21,7 @@ from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Select, Static
 from textual.worker import Worker, WorkerState
 
+from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.agent_adapters import claude_provider as provider_core
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import kimi_slots
@@ -170,4 +171,6 @@ def added_words(added: kimi_slots.KimiAdded) -> str:
     line = f"✓ {did} Kimi account {status.account.slot}{where}"
     if not status.hooks_installed:
         line += " — rlx's hooks did not install into it"
+    if not claude_kimi.auto_selectable(status.account):
+        line += " · out of automatic selection until you press Enable"
     return line

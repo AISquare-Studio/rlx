@@ -40,7 +40,13 @@ from aisquare.cli.native_args import PassthroughCommand
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import adapters, default_adapter, get_adapter, stage_mark_of
+from aisquare.core.agent_adapters import (
+    adapters,
+    claude_kimi,
+    default_adapter,
+    get_adapter,
+    stage_mark_of,
+)
 from aisquare.core.agent_adapters.types import stage_mark
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
@@ -1475,6 +1481,8 @@ def _add_kimi(
         f"as a role: {prog.word()} launch coder --account {account.slot}",
         style="dim",
     )
+    if not core.auto_selectable(account):
+        console.print("  " + claude_kimi.opt_in_hint(account, program=prog.word()), style="dim")
 
 
 @app.command("remove", context_settings=SLOT_ARGS)

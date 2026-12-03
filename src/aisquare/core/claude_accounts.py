@@ -947,13 +947,14 @@ def auto_selectable(account: ClaudeAccount) -> bool:
 
 
 def provider_fingerprint(account: ClaudeAccount) -> str | None:
-    """The login fingerprint of a slot whose model provider is not Anthropic's: a digest of a
-    Kimi-backed slot's key (``agent_adapters.claude_kimi.key_fingerprint``), which its usage
+    """The login fingerprint of a slot whose model provider is not Anthropic's: the digest of a
+    Kimi-backed slot's key its accounts slot answers (``login_fingerprint``), which its usage
     readings are cached under as an Anthropic slot's are under its token's. ``None`` for
     every other slot, which :func:`login_digest` and its Keychain item answer as before."""
-    from aisquare.core.agent_adapters import claude_kimi
-
-    return claude_kimi.key_fingerprint(account)
+    if not getattr(account, "managed", False):  # only a managed slot can be backed by one
+        return None
+    provider = _provider(account)
+    return _provider_key_digest(provider) if provider is not None else None
 
 
 def login_digest(creds: ClaudeCredentials) -> str:
