@@ -1,5 +1,5 @@
 //! The client commands, `rlxd call`, `rlxd status`, `rlxd stop` and `rlxd gate …`
-//! (handoff 0.10.3, "How to read the checks", 1.3, 5.1 and 7.2). Each opens a new
+//! (handoff 0.11.0, "How to read the checks", 1.3, 5.1 and 7.2). Each opens a new
 //! connection to this home's rlxd, says `hello`, sends one request and prints the reply
 //! envelope. For a streaming method, `events.subscribe` or `run.events`, `rlxd call` prints each event as
 //! a JSON line instead, and exits 0 when the stream ends (`crate::events` is `rlxd

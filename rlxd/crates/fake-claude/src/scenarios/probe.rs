@@ -1,4 +1,4 @@
-//! The probe scenarios (handoff 0.10.3, 7.4): what `claude --version` and `claude auth
+//! The probe scenarios (handoff 0.11.0, 7.4): what `claude --version` and `claude auth
 //! status --json` answer, which is how rlxd's `status` reads Claude Code. A run started
 //! as one of them plays `hello`.
 //!

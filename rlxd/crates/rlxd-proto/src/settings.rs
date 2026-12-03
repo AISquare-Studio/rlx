@@ -12,7 +12,10 @@
 //!
 //! Keys are rlxd's known keys ([`keys`]), whose values have a shape, and dotted keys,
 //! `<namespace>.<name>` such as `rlxapp.sidebar`, which hold any JSON value but `null`
-//! for later needs. Every value is at most [`MAX_DEPTH`] arrays or objects deep.
+//! for later needs. Every value is at most [`MAX_DEPTH`] arrays or objects deep. The
+//! `routing.` namespace is rlxd's: its two keys, `routing.connectors` and
+//! `routing.spaces` (#62, [`crate::routing`]), have shapes too, and any other key under it
+//! is refused as a key without a `.` that rlxd doesn't know is ([`is_known`]).
 //!
 //! **Protected keys** ([`is_protected`]): `send_safety_mode` and every key under `policy.`,
 //! such as the app-absent policy or a connector's write policy. Only an app-role
@@ -28,8 +31,9 @@ use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::{Value, json};
 
-use crate::Data;
 use crate::check::{self, Invalid, drop_null, present};
+use crate::routing;
+use crate::{Data, Role};
 
 /// The keys rlxd knows. A key without a `.` that is not one of these gets the error
 /// `unknown_setting`; a later rlxd may know more.
@@ -47,8 +51,15 @@ pub mod keys {
     /// may send no field rlxd doesn't know; a reader ignores one, which a later rlxd may
     /// add. It is protected, and every change is logged.
     pub const SEND_SAFETY_MODE: &str = "send_safety_mode";
+    /// Which spaces let Claude Code keep its own memory (#68, the hub's ruling of
+    /// 2026-11-30): `{spaces: {<space>: "on"}}`. rlxd turns Claude Code's auto-memory off
+    /// for every run it starts in a space this does not name, so a space's runs leave no
+    /// memory of Claude Code's and `space.erase` can say it is complete. Protected, as
+    /// every key under `policy.` is: it changes what a later run, and so a send, can learn
+    /// from an earlier one. A writer may send no field rlxd doesn't know.
+    pub const CLAUDE_MEMORY: &str = "policy.claude_memory";
 
-    /// Every key above.
+    /// Every key above but the policies, whose namespace is any key's.
     pub const KNOWN: &[&str] = &[THEME, LAYOUT, AGENT_SIGN_OFF, SEND_SAFETY_MODE];
 
     /// The protected namespace: every key under it, such as `policy.app_absent`, only an
@@ -75,6 +86,16 @@ pub const MAX_KEY: usize = 128;
 /// The most arrays or objects a value nests: 32. A scalar is 0 deep, `{"a": 1}` 1.
 /// JSON Schema cannot count depth, so the types alone check it.
 pub const MAX_DEPTH: usize = 32;
+
+/// Whether rlxd knows `key`, given a key's shape: one of [`keys::KNOWN`], one of the
+/// routing keys ([`crate::routing::keys::ALL`]), or a dotted key outside the `routing.`
+/// namespace. A key it doesn't know gets `unknown_setting`: a later rlxd may know it.
+pub fn is_known(key: &str) -> bool {
+    if key.starts_with(routing::keys::PREFIX) {
+        return routing::keys::ALL.contains(&key);
+    }
+    key.contains('.') || keys::KNOWN.contains(&key)
+}
 
 /// Whether only an app-role connection that holds the gate may set or delete `key`:
 /// `send_safety_mode`, and every key under [`keys::PROTECTED_PREFIX`].
@@ -310,13 +331,23 @@ struct UncheckedSettingsList {
 }
 
 /// `settings.changed`'s and `settings.deleted`'s data, on the `settings` topic: a setting
-/// was set, at `version`, or deleted, from `version`. Read a new value with `settings.get`.
+/// was set, at `version`, or deleted, from `version`, and who did it. Read a new value
+/// with `settings.get`.
 ///
 /// ```json
-/// {"key": "theme", "version": 4, "by_device": "Sam MacBook"}
+/// {"key": "theme", "version": 4, "by_role": "app", "by_client": "rlxapp",
+///  "by_device": "Sam MacBook"}
 /// ```
+///
+/// rlxd names the role and client of every change, and a `routing.*` key's change always
+/// has them, so the app can show who changed it and offer to revert. `by_role` is what
+/// rlxd vouches for: the role it served the connection as and judged the change by. For
+/// `app` the gate proves it, with `by_device`; `cli`, `tui` and `remote` are a token
+/// holder's choice at `hello`, and rlxd vouches for the role held, not the program.
+/// `by_client` is the name the client gave in its `hello`: self-declared, not
+/// authenticated, so show it as a label, never as proof.
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
-#[schemars(title = "SettingsChanged")]
+#[schemars(title = "SettingsChanged", transform = changed_rules)]
 #[non_exhaustive]
 pub struct SettingsChanged {
     /// The setting's key.
@@ -328,6 +359,16 @@ pub struct SettingsChanged {
     /// Its version now, from 1; for `settings.deleted`, the version it was deleted at.
     #[schemars(range(min = 1))]
     pub version: u64,
+    /// The role rlxd served the connection that set or deleted it as, and judged the
+    /// change by. Always with `by_client`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub by_role: Option<Role>,
+    /// The name that connection's client gave in its `hello`, such as `rlxd-cli`:
+    /// self-declared, a label and not proof. Always with `by_role`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null, length(min = 1))]
+    pub by_client: Option<String>,
     /// The paired device that set or deleted it, when an app-role connection did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = drop_null, length(min = 1))]
@@ -339,6 +380,18 @@ pub struct SettingsChanged {
 struct UncheckedChanged {
     key: String,
     version: u64,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    by_role: Option<Role>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    by_client: Option<String>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -412,9 +465,65 @@ fn check_shape(field: &str, key: &str, value: &Value, strict: bool) -> Result<()
                  connectors an object from connector names to modes"
             })
         }),
+        routing::keys::CONNECTORS => {
+            routing::connectors_of(value, strict)
+                .map(|_| ())
+                .map_err(|why| {
+                    Invalid::new(
+                        field,
+                        format!(
+                            "{key} takes an object from connector ids to {{account, identity?}}: \
+                         {why}"
+                        ),
+                    )
+                })
+        }
+        routing::keys::SPACES => routing::spaces_of(value, strict)
+            .map(|_| ())
+            .map_err(|why| {
+                Invalid::new(
+                    field,
+                    format!(
+                        "{key} takes an object from space names to {{account?, connectors?}}: \
+                         {why}"
+                    ),
+                )
+            }),
+        keys::CLAUDE_MEMORY => check_claude_memory(value, strict).or_else(|()| {
+            wrong(
+                "{spaces}: an object from space names to \"on\", the spaces whose runs keep \
+                 Claude Code's memory",
+            )
+        }),
         _ if value.is_null() => wrong("any JSON value but null"),
         _ => Ok(()),
     }
+}
+
+/// Whether `value` is `policy.claude_memory`'s `{spaces: {<space>: "on"}}`; with
+/// `strict`, with no field rlxd doesn't know.
+fn check_claude_memory(value: &Value, strict: bool) -> Result<(), ()> {
+    let object = value.as_object().ok_or(())?;
+    if strict && object.keys().any(|key| key != "spaces") {
+        return Err(());
+    }
+    let spaces = object.get("spaces").and_then(Value::as_object).ok_or(())?;
+    if spaces
+        .iter()
+        .all(|(space, on)| !space.is_empty() && on == "on")
+    {
+        Ok(())
+    } else {
+        Err(())
+    }
+}
+
+/// Whether `policy.claude_memory`'s `value` lets the space `space`'s runs keep Claude
+/// Code's memory. Anything else, or a value of another shape, is no.
+pub fn claude_memory_kept(value: Option<&Value>, space: &str) -> bool {
+    value.is_some_and(|value| {
+        check_claude_memory(value, false).is_ok() && value["spaces"][space] == "on"
+    })
 }
 
 /// Whether `value` is a send-safety policy; with `strict`, one with no field rlxd doesn't
@@ -663,15 +772,20 @@ impl SettingsList {
 }
 
 impl SettingsChanged {
-    /// `key` changed to `version`, by `by_device` when an app-role connection set it.
+    /// `key` changed to `version`, by a `by_role` connection whose `hello` named it
+    /// `by_client`, and by `by_device` when an app-role connection holding the gate did.
     pub fn new(
         key: impl Into<String>,
         version: u64,
+        by_role: Role,
+        by_client: impl Into<String>,
         by_device: Option<String>,
     ) -> Result<Self, Invalid> {
         let changed = Self {
             key: key.into(),
             version,
+            by_role: Some(by_role),
+            by_client: Some(by_client.into()),
             by_device,
         };
         changed.validate()?;
@@ -691,6 +805,18 @@ impl SettingsChanged {
     pub fn validate(&self) -> Result<(), Invalid> {
         check_key("key", &self.key)?;
         check::at_least("version", self.version, 1)?;
+        match (&self.by_role, &self.by_client) {
+            (Some(_), Some(client)) => check::non_empty("by_client", client)?,
+            (None, None) if self.key.starts_with(routing::keys::PREFIX) => {
+                return Err(Invalid::new(
+                    "by_role",
+                    "is required for a routing.* key, with by_client",
+                ));
+            }
+            (None, None) => {}
+            (Some(_), None) => return Err(Invalid::new("by_client", "is required with by_role")),
+            (None, Some(_)) => return Err(Invalid::new("by_role", "is required with by_client")),
+        }
         if let Some(device) = &self.by_device {
             check::non_empty("by_device", device)?;
         }
@@ -733,9 +859,14 @@ fn value_shapes(strict: bool) -> Vec<Value> {
             json!({"type": "string", "maxLength": 512}),
         ),
         (keys::SEND_SAFETY_MODE, send_safety),
+        (keys::CLAUDE_MEMORY, claude_memory_schema(strict)),
     ];
+    let routing = routing::keys::ALL
+        .iter()
+        .filter_map(|key| Some((*key, routing::schema_of(key, strict)?)));
     shapes
         .into_iter()
+        .chain(routing)
         .map(|(key, shape)| {
             json!({
                 "if": {"properties": {"key": {"const": key}}, "required": ["key"]},
@@ -743,6 +874,25 @@ fn value_shapes(strict: bool) -> Vec<Value> {
             })
         })
         .collect()
+}
+
+/// `policy.claude_memory`'s shape; with `strict`, a writer's.
+fn claude_memory_schema(strict: bool) -> Value {
+    let mut schema = json!({
+        "type": "object",
+        "properties": {
+            "spaces": {
+                "type": "object",
+                "propertyNames": {"minLength": 1},
+                "additionalProperties": {"const": "on"},
+            },
+        },
+        "required": ["spaces"],
+    });
+    if strict {
+        schema["additionalProperties"] = json!(false);
+    }
+    schema
 }
 
 /// The schema half of `settings.set`'s rules: a known key's value has its shape, a
@@ -765,6 +915,24 @@ fn setting_rules(schema: &mut Schema) {
         "else": {"required": ["value", "updated_at"]},
     }));
     schema.insert("allOf".to_owned(), Value::Array(rules));
+}
+
+/// The schema half of a change's rules: `by_role` and `by_client` come together, and a
+/// `routing.*` key's change has them.
+fn changed_rules(schema: &mut Schema) {
+    schema.insert(
+        "dependentRequired".to_owned(),
+        json!({"by_role": ["by_client"], "by_client": ["by_role"]}),
+    );
+    // The prefix is a key segment and its `.`, so only the `.` needs escaping.
+    let routing = format!("^{}\\.", routing::keys::PREFIX.trim_end_matches('.'));
+    schema.insert(
+        "allOf".to_owned(),
+        json!([{
+            "if": {"properties": {"key": {"pattern": routing}}, "required": ["key"]},
+            "then": {"required": ["by_role", "by_client"]},
+        }]),
+    );
 }
 
 macro_rules! checked_serde {

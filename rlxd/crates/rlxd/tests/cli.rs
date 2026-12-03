@@ -1,4 +1,4 @@
-//! What `rlxd` answers before it touches a home (handoff 0.10.3, 1.1 and 7.2): its
+//! What `rlxd` answers before it touches a home (handoff 0.11.0, 1.1 and 7.2): its
 //! version, its help, and exit 2 on a usage error.
 
 use std::process::{Command, Output};

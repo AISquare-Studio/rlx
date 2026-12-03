@@ -1,4 +1,4 @@
-//! The daemon's checks (handoff 0.10.3 rev 6: 1.3, 7.2 and 7.4; task #20's acceptance),
+//! The daemon's checks (handoff 0.11.0 rev 6: 1.3, 7.2 and 7.4; task #20's acceptance),
 //! each against a fresh home, on every OS rlxd.yml runs.
 
 mod common;

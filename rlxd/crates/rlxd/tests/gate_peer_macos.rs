@@ -1,4 +1,4 @@
-//! The macOS gate peer check (handoff 0.10.3 rev 6, 5.1 Accept, "macOS, signed"), with
+//! The macOS gate peer check (handoff 0.11.0 rev 6, 5.1 Accept, "macOS, signed"), with
 //! rlxd outside dev mode and the test identity in force:
 //!
 //! ```text

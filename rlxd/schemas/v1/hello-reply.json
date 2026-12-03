@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "HelloData",
-  "description": "`hello`'s reply: the protocol version the connection speaks, what this rlxd is, and\nwhat it can do.\n\n```json\n{\"protocol_version\": 1, \"protocol_versions\": [1], \"rlxd_version\": \"0.10.3\", \"capabilities\": []}\n```",
+  "description": "`hello`'s reply: the protocol version the connection speaks, what this rlxd is, and\nwhat it can do.\n\n```json\n{\"protocol_version\": 1, \"protocol_versions\": [1], \"rlxd_version\": \"0.11.0\", \"capabilities\": []}\n```",
   "type": "object",
   "properties": {
     "capabilities": {

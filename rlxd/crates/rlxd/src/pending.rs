@@ -14,7 +14,7 @@
 //!   the runner is given its sink, gives it a `BrainSink` instead. That sends each candidate
 //!   to the brain as a source notification, `source.app_absent_denied {pending_id, run_id,
 //!   job_id, call_id, attempt, tool, input, input_sha256, decided_at, space}` (a new row of
-//!   docs/design/0.10.3-pending-api.md's sources: kind `gate_call`, key
+//!   docs/design/0.11.0-pending-api.md's sources: kind `gate_call`, key
 //!   `absent:<run_id>:<call_id>`, answered by the app alone), and keeps this `FileSink` as
 //!   its outbox until the brain has it, replayed in `source.snapshot` at each brain start.
 //!

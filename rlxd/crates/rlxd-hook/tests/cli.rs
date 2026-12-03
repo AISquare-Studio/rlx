@@ -1,4 +1,4 @@
-//! What `rlxd-hook` answers before it does anything else (handoff 0.10.3, 1.1), and what it
+//! What `rlxd-hook` answers before it does anything else (handoff 0.11.0, 1.1), and what it
 //! does with no rlxd to ask (1.5): a fleet hook is `rlx hook`'s, with the same stdin, and
 //! `pre-tool-use` is denied. The hooks with rlxd running are `crates/rlxd/tests/hooks.rs`.
 
@@ -302,7 +302,7 @@ impl FakeRlxd {
                         let request: Value = serde_json::from_str(&line).unwrap_or_default();
                         let mut reply = match request["method"].as_str() {
                             Some("hello") => json!({"ok": true, "data": {"protocol_version": 1,
-                                "protocol_versions": [1], "rlxd_version": "0.10.3",
+                                "protocol_versions": [1], "rlxd_version": "0.11.0",
                                 "capabilities": []}}),
                             _ => {
                                 counted.fetch_add(1, Ordering::SeqCst);

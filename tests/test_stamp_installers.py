@@ -136,7 +136,23 @@ def test_a_tag_that_is_not_the_built_version_is_refused(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     "tag",
-    ["0.9.0", "v0.9", "v0.9.0; rm -rf ~", "v0.9.0'", 'v0.9.0"', "v0.9.0 ", "vlatest"],
+    [
+        "0.9.0",
+        "v0.9",
+        "v0.9.0; rm -rf ~",
+        "v0.9.0'",
+        'v0.9.0"',
+        "v0.9.0 ",
+        "vlatest",
+        # A hotfix has one more release field, never two, and only digits in it; the
+        # tag still starts with its v.
+        "v0.10",
+        "v0.10.2.1.5",
+        "v0.10.2.x",
+        "v0.10.2.",
+        "0.10.2.1",
+        "v0.10.2.1; rm -rf ~",
+    ],
 )
 def test_only_a_release_tag_is_stamped(tag: str) -> None:
     """The version lands inside quotes in sh and PowerShell: nothing else may."""
@@ -144,9 +160,50 @@ def test_only_a_release_tag_is_stamped(tag: str) -> None:
         stamper.version_of(tag)
 
 
-@pytest.mark.parametrize("tag", ["v0.9.0", "v1.10.2", "v1.0.0rc1", "v1.0.0.post1"])
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "v0.9.0",
+        "v1.10.2",
+        "v1.0.0rc1",
+        "v1.0.0.post1",
+        # 0.10.2.1, the hotfix of 0.10.2: refused before the fourth field was allowed,
+        # which would have stopped its release at publish.yml's precheck, before PyPI.
+        "v0.10.2.1",
+        "v0.10.2",
+        "v0.10.2rc1",
+        "v0.10.2.post1",
+    ],
+)
 def test_release_tags_are_accepted(tag: str) -> None:
     assert stamper.version_of(tag) == tag[1:]
+
+
+def test_a_hotfix_release_is_stamped_as_tests_install_handoff_sh_stamps_it(
+    tmp_path: Path,
+) -> None:
+    """tests/install/handoff.sh stamps ``v<pyproject's version>`` and greps for the stamp
+    line; at a four-part version the stamper refused that tag. Here the same call, on
+    this tree with pyproject at 0.10.2.1."""
+    root = tmp_path / "root"
+    root.mkdir()
+    for asset in ("install.sh", "install.ps1"):
+        shutil.copy2(REPO / asset, root)
+    pyproject = (REPO / "pyproject.toml").read_text(encoding="utf-8")
+    line = f'version = "{VERSION}"'
+    assert pyproject.count(line) == 1, "pyproject's version line moved"
+    (root / "pyproject.toml").write_text(
+        pyproject.replace(line, 'version = "0.10.2.1"'), encoding="utf-8"
+    )
+
+    written = stamper.stamp(root, "v0.10.2.1", tmp_path / "assets")
+
+    sh_text = (tmp_path / "assets" / "install.sh").read_text(encoding="utf-8")
+    assert re.search(r'^STAMPED_VERSION="0\.10\.2\.1"$', sh_text, re.MULTILINE)
+    assert sh_text.count(stamper.release_url("v0.10.2.1", "install.sh")) == 2
+    ps1_text = (tmp_path / "assets" / "install.ps1").read_text(encoding="ascii")
+    assert "$StampedVersion = '0.10.2.1'" in ps1_text
+    assert [path.name for path in written] == list(stamper.ASSETS)
 
 
 @pytest.mark.parametrize(

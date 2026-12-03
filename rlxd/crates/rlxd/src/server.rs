@@ -1,4 +1,4 @@
-//! What rlxd says on a connection (handoff 0.10.3, 7.2): `hello` first, then requests,
+//! What rlxd says on a connection (handoff 0.11.0, 7.2): `hello` first, then requests,
 //! each answered with the envelope plus its `id`.
 //!
 //! - **`hello`.** A `protocol_version` this rlxd does not serve gets
@@ -54,8 +54,8 @@ use rlxd_proto::{
     PtyWriteParams, Request, RequestId, Role, RouteBy, RunAccount, RunDecideParams,
     RunEventsParams, RunListParams, RunRef, RunResumeParams, RunStartParams, SettingsDeleteParams,
     SettingsGetParams, SettingsListParams, SettingsSetParams, SpaceEnsureData, SpaceParams,
-    StatusData, SubscribeData, SubscribeParams, VERSION, codes, event_types, methods, setting_keys,
-    topics,
+    StatusData, SubscribeData, SubscribeParams, VERSION, codes, event_types, methods,
+    routing::keys as routing_keys, setting_keys, topics,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -118,9 +118,11 @@ pub struct Daemon {
     map: Arc<ConnectorMap>,
     /// The scheduler, or why it couldn't start (its database couldn't be made).
     scheduler: Result<Arc<Scheduler>, String>,
-    /// Picks a run's account by its connectors (#15), for `run.start` and job fires.
+    /// Picks a run's account by its connectors (#15) and the routing preferences (#62),
+    /// for `run.start` and job fires.
     router: Arc<Router>,
-    settings: Settings,
+    /// The settings, which the router reads its preferences from.
+    settings: Arc<Settings>,
     /// The app's environment for Claude Code (4.3), and the `claude` it resolves to.
     env: Arc<Env>,
     ptys: Arc<Host>,
@@ -272,6 +274,7 @@ impl Daemon {
         secrets: Arc<Secrets>,
     ) -> Arc<Self> {
         let bus = Arc::new(bus);
+        let settings = Arc::new(settings);
         let connectors = Connectors::new(home.clone(), Arc::clone(&bus), Arc::clone(&env));
         // The calls rlxd denies app_absent are kept here (#26). The 0.10.2 sync gives the
         // runner a BrainSink here instead, this FileSink its outbox (crate::pending).
@@ -283,6 +286,7 @@ impl Daemon {
             Arc::clone(&connectors),
             Arc::clone(&secrets),
             pending,
+            Arc::clone(&settings),
         );
         let gate = Arc::new(gate);
         gate.publish_on(Arc::clone(&bus));
@@ -293,7 +297,11 @@ impl Daemon {
             Arc::clone(&brain),
         );
         tokio::spawn(Arc::clone(&map).run());
-        let router = Router::new(Arc::clone(&connectors), Arc::clone(&brain));
+        let router = Router::new(
+            Arc::clone(&connectors),
+            Arc::clone(&brain),
+            Arc::clone(&settings),
+        );
         let scheduler = Scheduler::new(
             &home,
             Arc::clone(&bus),
@@ -878,6 +886,7 @@ impl Daemon {
     /// no longer does.
     fn settings_set(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
         let params = params_of::<SettingsSetParams>(methods::SETTINGS_SET, params)?;
+        remote_routes_nothing(session, methods::SETTINGS_SET, &params.key)?;
         let who = format!("{} {}", role_name(session.role), session.client);
         let setting = off_worker(|| self.settings.set(params, writer(session, &who), &self.bus))
             .map_err(refused)?;
@@ -887,6 +896,7 @@ impl Daemon {
     /// `settings.delete {key, expected_version?}`, by the same rules as `settings.set`.
     fn settings_delete(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
         let params = params_of::<SettingsDeleteParams>(methods::SETTINGS_DELETE, params)?;
+        remote_routes_nothing(session, methods::SETTINGS_DELETE, &params.key)?;
         let who = format!("{} {}", role_name(session.role), session.client);
         let setting = off_worker(|| {
             self.settings
@@ -1033,7 +1043,7 @@ impl Daemon {
 
     /// `role_not_allowed` for `method` on the PTY `pty_id` when a connection of `role`
     /// does not see it (`pty::Host::sees`): a connector sign-in's, for `remote`, which
-    /// `pty_allowed` lets list PTYs and nothing more in 0.10.3 anyway.
+    /// `pty_allowed` lets list PTYs and nothing more in 0.11.0 anyway.
     fn pty_seen(&self, role: Role, method: &str, pty_id: &str) -> Result<(), ErrorBody> {
         if self.ptys.sees(pty_id, Audience::reader(role)) {
             return Ok(());
@@ -1302,7 +1312,7 @@ impl Daemon {
             .map(|output| object(&json!({"output": output}))))
     }
 
-    /// The scheduler's methods (handoff 0.10.3, 7.6): `job.put`, `job.list`, `job.delete`,
+    /// The scheduler's methods (handoff 0.11.0, 7.6): `job.put`, `job.list`, `job.delete`,
     /// `job.pause`, `job.resume` and `job.run_now`. They write its store: blocking work.
     async fn jobs(
         &self,
@@ -1404,7 +1414,7 @@ impl Daemon {
         account
     }
 
-    /// The runner's methods (handoff 0.10.3, 5.4 and 7.5) and spaces' (2.5): `run.start`,
+    /// The runner's methods (handoff 0.11.0, 5.4 and 7.5) and spaces' (2.5): `run.start`,
     /// `run.cancel`, `run.resume`, `run.get`, `run.list`, `space.ensure` and `space.erase`.
     /// A run's client, in `run.list`, is the `client` the connection's hello named.
     async fn runs_and_spaces(
@@ -2976,6 +2986,25 @@ fn off_worker<T>(work: impl FnOnce() -> T) -> T {
     tokio::task::block_in_place(work)
 }
 
+/// Refuses `method` of a routing preference (#62) to a `remote` connection: it may read
+/// them, but a preference outlives its run, and would move every later run of every
+/// client, where a remote run's own pin moves only that run. Nothing changes.
+fn remote_routes_nothing(session: &Session, method: &str, key: &str) -> Result<(), ErrorBody> {
+    if session.role == Role::Remote && key.starts_with(routing_keys::PREFIX) {
+        info!(
+            "settings: {method} of {key} refused for {} {} (role_not_allowed)",
+            role_name(session.role),
+            session.client
+        );
+        return Err(role_refused(
+            session.role,
+            method,
+            "app, cli and tui may change a routing preference; remote may read them.",
+        ));
+    }
+    Ok(())
+}
+
 /// Who a connection is, to the settings: app-role only while it holds the gate.
 /// Whether `session` is an app-role connection that holds the gate now: a paired device
 /// whose credential still stands.
@@ -2988,6 +3017,8 @@ fn writer<'a>(session: &'a Session, who: &'a str) -> settings::Writer<'a> {
     settings::Writer {
         app: hold.is_some(),
         device: hold.map(Hold::device),
+        role: session.role,
+        client: &session.client,
         who,
     }
 }
@@ -3062,8 +3093,10 @@ fn refused(refused: settings::Refused) -> ErrorBody {
             &format!("rlxd knows no setting {key:?}"),
         )
         .with_hint(format!(
-            "Its settings: {}; any dotted key, <namespace>.<name>, is free to use.",
-            setting_keys::KNOWN.join(", ")
+            "Its settings: {}, {}; any dotted key, <namespace>.<name>, is free to use but \
+             under routing., which is rlxd's.",
+            setting_keys::KNOWN.join(", "),
+            routing_keys::ALL.join(", ")
         )),
         settings::Refused::NotGate(key) => error(
             codes::NOT_GATE,
@@ -3099,7 +3132,7 @@ fn sees_sign_in(role: Role) -> bool {
 
 /// Whether a connection of `role` may call the PTY `method` (1.4): `cli` and `tui`, the
 /// fleet and the user, every one; `app` the reads only; `remote` `pty.list` alone. In
-/// 0.10.3 `remote` reads no PTY (hub #4574), neither `pty.screen` nor `pty.subscribe` on
+/// 0.11.0 `remote` reads no PTY (hub #4574), neither `pty.screen` nor `pty.subscribe` on
 /// any, and no PTY's events reach it (`pty::EVENTS`); nor does it write one (hub #4436).
 /// The fleet's panes it will read with 1.8, and a phone that ever messages an agent will
 /// do it, through a dedicated gated verb, never raw PTY reads or writes. `pty.list`

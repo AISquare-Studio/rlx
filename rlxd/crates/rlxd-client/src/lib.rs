@@ -1,5 +1,5 @@
 //! The library rlxapp depends on to talk to rlxd: find it, connect, say `hello` and call
-//! (handoff 0.10.3, sections 1 and 7.2). rlxapp takes it as a git dependency pinned to a
+//! (handoff 0.11.0, sections 1 and 7.2). rlxapp takes it as a git dependency pinned to a
 //! release tag.
 //!
 //! - [`Home`] resolves the home as rlx does (`RLX_HOME`, then `AISQUARE_HOME`), and

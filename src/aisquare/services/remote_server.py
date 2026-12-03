@@ -19,7 +19,8 @@ bodies in one place (:meth:`RemoteKit.kit_json_object`).
 **Reads** are exactly what ``asq --json`` prints: the handlers call the builders
 the typer commands use (``projects_json``, ``agents_json``, ``board_json``, the
 task and entry dumps), so nobody invents a field here; the board carries its newest
-:data:`BOARD_EVENTS` events where the CLI's glance has five. Each takes ``?project=``
+:data:`BOARD_EVENTS` events where the CLI's glance has five, rlx's own lines in the phone's
+words (:func:`remote_board_text`). Each takes ``?project=``
 (default: the CURRENT project; an unknown one is a 404 shaped like an unknown
 agent), and each cached snapshot is keyed by it. Remote's own state is
 ``GET api/remote``.
@@ -52,7 +53,7 @@ that fails is logged and the server runs without it, and a stream seam that
 fails skips its frame for that tick.
 
 State (token, password, ``allow_write``, ``auto_off_at``, devices) lives in
-``~/.aisquare/remote.json``, owner-only (0600; on Windows, a DACL for this
+``~/.rlx/remote/remote.json``, owner-only (0600; on Windows, a DACL for this
 account alone), and a serving process re-reads it when its bytes change, so
 ``aisquare remote allow-write on`` from another shell reaches the running
 server within a second (:meth:`Runtime.reload_if_changed`). Everything that
@@ -100,6 +101,7 @@ from aisquare.core.paths import (
     remote_dist_dir,
     remote_state_path,
     restrict_to_owner,
+    shown,
 )
 from aisquare.core.version import __version__
 from aisquare.models import (
@@ -253,14 +255,19 @@ an ungated write that is not listed, and ``tests/test_remote_gates.py`` walks th
 built app for any that slipped past it."""
 
 
+REMOTE_CONTROL = "rlx's Settings > Remote control"
+"""Where a phone's sentences send a person on the machine: Remote's own page in rlx, which
+*R* opens too. The phone is a person's page and names no command (R13)."""
+
+
 def read_only_reason() -> str:
-    """Every 403 ``read_only`` says this, and so do the page and the modal: the two ways to
-    turn writes on, both of which write the one switch in ``remote.json``."""
-    return (
-        "writes are off — "
-        + prog.shell_advice(f"on the machine run `{prog.word()} remote allow-write on`, or ")
-        + "switch Allow write actions in the R panel"
-    )
+    """Every 403 ``read_only`` says this, and so does ``GET api/remote``, which the page shows
+    before any write is refused: where in rlx writes are turned on, never the shell's ``remote
+    allow-write on`` (R13), whichever process serves the phone. It went through
+    ``prog.shell_advice``, which keeps a command wherever no rlx app is up in the process, so
+    the phone of the rlx service and of ``remote serve`` was told one (tester #4949). The
+    CLI's ``remote status`` names its own command for the same switch."""
+    return f"writes are off — turn on Allow write actions in {REMOTE_CONTROL}, on the machine"
 
 
 WRITE_ENDPOINTS = (
@@ -332,13 +339,14 @@ DAMAGED_INSTALL = "this install is damaged: Remote's own dependencies are missin
 """The start of the one line a damaged install gets, before the command that repairs it."""
 
 NO_DIST_INDEX = (
-    "no index.html in the --dist directory (is it still being built?) — build the page on the "
-    "machine, or serve it without --dist"
+    "no index.html in the page build this Remote serves (is it still being built?) — build the "
+    "page on the machine, or serve the page rlx carries"
 )
 """404 ``no_dist`` for a request while ``--dist`` has no ``index.html``, a build that is still
 writing it or one that removed it. Without the directory: anyone holding the link reads it
 before any passphrase, and its absolute path is the machine's home and user name. The log
-names it, as :func:`_page_missing` names it to the machine's own terminal."""
+names it, as :func:`_page_missing` names it to the machine's own terminal. Without the flag:
+what a phone reads names no command, nor a flag of one (R13; tester #4949)."""
 
 PAGE_NOT_SERVED = (
     "the built page can be changed by another account on the machine, so it is not served — "
@@ -1796,13 +1804,18 @@ class Runtime:
             return self._public_origin
 
     def remote_json(self) -> dict[str, object]:
-        """``GET /api/remote`` — the ONE place remote-specific state is exposed (§4-B)."""
+        """``GET /api/remote`` — the ONE place remote-specific state is exposed (§4-B).
+
+        ``read_only_reason`` is what every 403 ``read_only`` says (:func:`read_only_reason`),
+        so the page says it in this program's words before any write is refused, never a
+        command of its own (0.10.1's final review)."""
         self.reload_if_changed()
         with self._lock:
             return {
                 "allow_write": self._state.allow_write,
                 "auto_off_at": self._state.auto_off_at,
                 "version": __version__,
+                "read_only_reason": read_only_reason(),
             }
 
     # -- switches --
@@ -2600,7 +2613,7 @@ def check_project_add_root(raw: object) -> Path:
     read: ``~/.ssh`` was one request away. So the path must be absolute (``~``
     allowed) and exist, and the project root it resolves to must be inside the
     home directory but not the home itself, below no hidden directory
-    (``~/.ssh``, ``~/.aisquare``, ``~/.claude*``, ``~/.config``), and a project in
+    (``~/.ssh``, ``~/.rlx``, ``~/.claude*``, ``~/.config``), and a project in
     fact: a git checkout, or a directory holding repos. Symlinks are resolved
     before any check, so a link into a hidden directory is judged where it points.
     A path the system refuses to look up is refused as such: a NUL byte's
@@ -2938,6 +2951,17 @@ def remote_stale(
     )
 
 
+def no_such_agent(label: str, where: str) -> str:
+    """404 ``no_such_agent`` for a write to ``label``, which no row of project ``where`` holds,
+    ended or live. It named the shell's ``fleet ls --all``, the one listing of every row; a
+    phone names no command (R13; reviewer #4442 on #71), and the page's Fleet tab lists what
+    the project has now."""
+    return (
+        f"no agent {label!r} in {where} — it has ended, or never ran there; the project's "
+        "Fleet tab lists the agents it has now"
+    )
+
+
 def _remote_turn_pinned(
     target: ProjectInfo, label: str, pin: str | None, *, live_only: bool, done: str
 ) -> FleetAgent:
@@ -2949,7 +2973,7 @@ def _remote_turn_pinned(
     hand-over, after the old row ended and before the new one was made, it was 404
     ``no_such_agent``, and the page left the agent's screen for the fleet it was about to
     come back to (merge of round 5 of #243). Unpinned it is :class:`NoSuchAgent` for a live
-    row, and 404 ``no_such_agent`` naming ``fleet ls --all`` for any row.
+    row, and 404 ``no_such_agent`` for any row (:func:`no_such_agent`).
     """
     if live_only and pin is None:
         return _remote_live_row(target, label)
@@ -2960,9 +2984,7 @@ def _remote_turn_pinned(
         from aisquare.services import project as project_service
 
         where = project_service.display_name(target)
-        listing = project_service.fleet_command("ls", target, "--all")
-        said = f"no agent {label!r} in {where} — `{listing}` shows every row"
-        raise RequestError(404, "no_such_agent", said)
+        raise RequestError(404, "no_such_agent", no_such_agent(label, where))
     if row is None or (pin is not None and row.id != pin):
         raise remote_stale(target, label, row, done=done)
     return _remote_placed(row)
@@ -3276,6 +3298,29 @@ BOARD_EVENTS = 200
 Board tab draws. ``asq board --json`` prints five, a glance in a terminal."""
 
 
+def remote_board_text(kind: str, text: str) -> str:
+    """A board line of ``kind`` as the phone shows it, on its Board tab and a card: a person's
+    page, which never names a command (R13). rlx's own lines keep a command for the agents who
+    act on them (``watch.STORED_TAILS``), and say why a hand-over failed in the shell's words;
+    ``api/board`` and the ``board`` frame sent them whole, so the Board tab drew "— `rlx fleet
+    switch --project <id> coder-1` moves it to the account with the most headroom", from the
+    rlx service and asq alike (validator #5592, gap 1), and a captain's failed hand-over "turn
+    it on with rlx config set experimental.captain true" (tester #5639).
+
+    What asq's board says of them (``watch.shown_text``): its rule, then rlx's words for them
+    (``board_words.said_in_rlx``: where in rlx to act, and a net that never shows a command).
+    The reset stays: the page tells it by the phone's clock (``RESET_SAID``). An agent's line
+    is its own, whole. The stored text and the CLI's are byte for byte what they were: this is
+    a person's alone, so it says the same whichever process asks."""
+    from aisquare.cli.watch import STORED_TAILS
+    from aisquare.services import board_words
+
+    if kind not in board_words.SAID_IN_RLX:
+        return text
+    tail = STORED_TAILS.get(kind)
+    return board_words.said_in_rlx(kind, text if tail is None else tail.sub("", text))
+
+
 def remote_board_payload(project: str | None = None, *, glance: bool = False) -> dict[str, object]:
     """``GET api/board`` and the ``board`` frame — the ONE call into ``board_data_in``.
 
@@ -3325,6 +3370,9 @@ def remote_board_payload(project: str | None = None, *, glance: bool = False) ->
     window is counted, as ``aisquare board`` leaves it out: one ``captain_action`` line per
     captain call filled the tab's 200 events and pushed every real one off it (review of
     #240, F3; the fold main 0.8.2 marked here).
+
+    Each event's text is the phone's (:func:`remote_board_text`): rlx's own lines without the
+    command they keep for the agents, which ``board --json`` prints (validator #5592, gap 1).
     """
     from aisquare.cli.team import board_json
     from aisquare.core.store import store_session
@@ -3334,7 +3382,7 @@ def remote_board_payload(project: str | None = None, *, glance: bool = False) ->
         target = _resolve_project_in(store, project)
         team_service._require_enabled()
         board = _remote_project_board(target, store)
-        read = team_service.board_data_in(
+        found, sessions, tasks, events = team_service.board_data_in(
             store,
             target.root,
             events=BOARD_EVENTS,
@@ -3342,7 +3390,11 @@ def remote_board_payload(project: str | None = None, *, glance: bool = False) ->
             glance=glance,
             exclude_kinds=team_service.CAPTAIN_AUDIT_KINDS,
         )
-    return board_json(*read)
+    shown = [
+        event.model_copy(update={"text": remote_board_text(event.kind, event.text)})
+        for event in events
+    ]
+    return board_json(found, sessions, tasks, shown)
 
 
 def live_sources() -> Sources:
@@ -3465,7 +3517,11 @@ def explainability_payload(
         policy = {"source": source, **(policy or {})}
     payload: dict[str, object] = {"available": verdict.sdk_present and not verdict.red}
     if not verdict.sdk_present:
-        hint = f" ({verdict.install_hint})" if verdict.install_hint else ""
+        from aisquare.services import explainability as explainability_service
+
+        # The card is a phone's: it says where the extra goes, never the install line, which
+        # is the shell's (install_hint, unchanged). R13; #84.
+        hint = f" ({explainability_service.INSTALL_WORDS})" if verdict.install_hint else ""
         payload["reason"] = f"explainability SDK not installed{hint}"
     elif verdict.red:
         payload["reason"] = "doctor is RED: " + "; ".join(verdict.red)
@@ -4818,11 +4874,18 @@ NO_SOCKET_HERE = "there is no socket here: the page's stream is at ws"
 """404 ``not_found`` (4404 without the denial extension) for a socket at any path but ``ws``."""
 
 
+CONNECTED_DEVICES = f"Connected devices in {REMOTE_CONTROL}"
+"""Where a person revokes a device, in the app's words: the list *Revoke selected* acts on. A
+phone is a person's page and names no command (R13; reviewer #4442 on #71), so its sentences
+say this for the shell's ``remote revoke``."""
+
+
 def too_many_devices() -> str:
     """409 ``too_many_devices``: an unlock past :data:`DEVICES_MAX` with every device signed in."""
     return (
         f"{DEVICES_MAX} devices are signed in already — sign one out on its Devices screen, or "
-        f"revoke one on the machine ({prog.word()} remote revoke), then unlock again"
+        f"revoke one on the machine: select it under {CONNECTED_DEVICES} and press Revoke "
+        "selected. Then unlock again"
     )
 
 
@@ -4833,7 +4896,7 @@ WRONG_PASSWORD = "that is not the passphrase"
 NOT_TEXT = "the body holds a lone surrogate (an unpaired \\ud800-\\udfff escape), which is not text"
 """400 ``invalid`` for a body string no UTF-8 can hold (:meth:`RemoteKit.kit_json_object`)."""
 STATE_UNWRITABLE = (
-    "the machine could not save that: its ~/.aisquare/remote.json would not write (a full disk, "
+    "the machine could not save that: its remote.json would not write (a full disk, "
     "or a home it may not write) — nothing was changed; fix that on the machine, then try again"
 )
 """503 ``remote_state_unwritable``, as ``asq remote``'s own commands say it, but without the
@@ -4845,18 +4908,21 @@ def revoke_unsaved() -> str:
     the gate reads it, and the next flush that can write saves it (:meth:`Runtime.flush_last_seen`
     writes memory whenever it differs from the file). Not always: a write from another process
     before then is read by this one (``reload_if_changed``) with the device still in it, so the
-    sentence names the command that makes the revoke hold (review of #243, round 4)."""
+    sentence says how to make the revoke hold (review of #243, round 4): Revoke selected, on the
+    device if asq's list has it, as it does when asq reads the file this Remote could not write
+    (another process runs the Remote) or such a write brought it back. Not the shell's ``remote
+    revoke``, which a phone does not name (R13; reviewer #4442 on #71)."""
     return (
-        "revoked on the running Remote, but the machine's ~/.aisquare/remote.json would not write "
-        f"(a full disk, or a home it may not write): once it can, run  {prog.word()} remote "
-        "revoke {device}  "
-        "on the machine, as until it is saved a change to that file from a shell, or a Remote "
-        "turned on again, would take the device back"
+        "revoked on the running Remote, but the machine's remote.json would not write "
+        "(a full disk, or a home it may not write): once it can, look under "
+        f"{CONNECTED_DEVICES} on the machine, and if {{device}} is there, select it and "
+        "press Revoke selected, as until it is saved a change to that file from a shell, or a "
+        "Remote turned on again, would take the device back"
     )
 
 
 STATE_LATER = (
-    "the machine could not save that: its ~/.aisquare/remote.json was upgraded by a later "
+    "the machine could not save that: its remote.json was upgraded by a later "
     "rlx while this Remote ran, and is never written over — nothing was changed; turn "
     "Remote off and on again on the machine, with that rlx"
 )
@@ -4866,13 +4932,14 @@ freed space to no end (review of #259, round 8, 7/9): no write of this Remote's 
 
 
 def revoke_later() -> str:
-    """503 ``remote_state_unwritable`` for a revoke refused as :class:`LaterRemoteState`."""
+    """503 ``remote_state_unwritable`` for a revoke refused as :class:`LaterRemoteState`: only
+    the later rlx writes the file, so its Remote control page is where the revoke is made to
+    hold (the shell's ``remote revoke`` with that rlx, which a phone does not name)."""
     return (
-        "revoked on the running Remote, but the machine's ~/.aisquare/remote.json was upgraded by "
-        f"a later rlx while this Remote ran, and is never written over: run  {prog.word()} "
-        "remote "
-        "revoke {device}  on the machine with that rlx, or the next Remote it starts takes "
-        "the device back"
+        "revoked on the running Remote, but the machine's remote.json was upgraded by "
+        "a later rlx while this Remote ran, and is never written over: in that rlx's "
+        "Settings > Remote control, on the machine, select {device} under Connected devices "
+        "and press Revoke selected, or the next Remote it starts takes the device back"
     )
 
 
@@ -4884,6 +4951,18 @@ def _state_unsaved(exc: OSError) -> str:
 CRASHED = "the machine hit an error answering that"
 """500 ``internal_error``: what the ledger answers a retry of a request that crashed, in the
 words the page uses for a crash."""
+
+
+def _machine_said(exc: BaseException) -> str:
+    """What the machine's log says of ``exc``, a failure met answering a phone: built at a shell
+    (``prog.at_a_shell``), as the CLI says it, never in the phone's words the request is built
+    in (``prog.for_the_phone``), which drop a recovery's command (reviewer #4996). A store that
+    cannot be opened is the CLI's sentence for it, its file and its recovery
+    (``damaged_store_message``); any other failure says what it was raised with."""
+    from aisquare.core.store import StoreUnopenable, damaged_store_message
+
+    with prog.at_a_shell():
+        return damaged_store_message(exc) if isinstance(exc, StoreUnopenable) else str(exc)
 
 
 def _error_body(error: str, message: str) -> dict[str, object]:
@@ -5020,19 +5099,23 @@ async def remote_gate_body(scope: Any, receive: Any) -> Any | None:
     return receive_replayed
 
 
+NEW_LINK_IN_RLX = f"New link in {REMOTE_CONTROL}, on the machine"
+"""Where a person replaces a leaked link, in the app's words: a phone is a person's page and
+names no command (R13; manager #4320 on #71). The shell's ``remote regenerate-password
+--new-link`` does the same, and the server's own log line still names it."""
+
+
 def locked_out() -> str:
+    """429 ``locked_out``, which the phone's unlock screen shows."""
     return (
         "too many wrong passwords in the last 30 min — new unlocks are paused; a phone that was "
-        "unlocked here before can still unlock. On the machine: "
-        f"{prog.word()} remote regenerate-password --new-link"
+        f"unlocked here before can still unlock. If the link leaked, press {NEW_LINK_IN_RLX}."
     )
 
 
 def lockout_alert() -> str:
-    return (
-        "New unlocks are paused for 30 min. If that is not you, run "
-        f"`{prog.word()} remote regenerate-password --new-link` at the machine."
-    )
+    """The alert pushed to every phone when the unlock budget is spent."""
+    return f"New unlocks are paused for 30 min. If that is not you, press {NEW_LINK_IN_RLX}."
 
 
 def _unlock_lockout_alert(runtime: Runtime) -> None:
@@ -5123,16 +5206,19 @@ class _TokenGate:
         if kind not in ("http", "websocket"):  # lifespan: the lanes start and stop with the app
             await self._app(scope, receive, send)
             return
-        # remote.json is checked for another process's change once, here, for the gates
-        # and, over HTTP, for the route behind them (Runtime.remote_state_checked).
-        with self._runtime.remote_state_checked():
-            passed = await self._remote_gated(scope, receive, send)
-            if passed is not None and kind == "http":
+        # Everything said in answer is the phone's, a person's page: rlx's words, never a
+        # command, whichever process serves it (prog.for_the_phone; tester #4949).
+        with prog.for_the_phone():
+            # remote.json is checked for another process's change once, here, for the gates
+            # and, over HTTP, for the route behind them (Runtime.remote_state_checked).
+            with self._runtime.remote_state_checked():
+                passed = await self._remote_gated(scope, receive, send)
+                if passed is not None and kind == "http":
+                    await self._app(scope, passed, send)
+                    return
+            if passed is not None:
+                # A socket lives for hours: its stream checks the file once a tick instead.
                 await self._app(scope, passed, send)
-                return
-        if passed is not None:
-            # A socket lives for hours: its stream checks the file once a tick instead.
-            await self._app(scope, passed, send)
 
     async def _remote_gated(self, scope: Any, receive: Any, send: Any) -> Any | None:
         """The five gates: the ``receive`` to hand the app, or ``None`` once a refusal went."""
@@ -5897,7 +5983,7 @@ def build_remote_app(
         )
         return response
 
-    async def remote(request: Request) -> Response:
+    async def remote_state_endpoint(request: Request) -> Response:
         return JSONResponse(runtime.remote_json())
 
     async def remote_extend_endpoint(
@@ -6087,7 +6173,7 @@ def build_remote_app(
             except LookupError as exc:
                 status, payload = 404, _error_body("not_found", str(exc))
             except Exception as exc:
-                log.warning("remote: write %s failed: %s", name, exc)
+                log.warning("remote: write %s failed: %s", name, _machine_said(exc))
                 status, payload = 400, _error_body("write_failed", str(exc))
             return JSONResponse(payload, status_code=status)
 
@@ -6508,7 +6594,7 @@ def build_remote_app(
     no_socket = _NoSuchSocket()
     api_routes = [
         Route("/api/unlock", unlock_endpoint, methods=["POST"]),
-        Route("/api/remote", remote, methods=["GET"]),
+        Route("/api/remote", remote_state_endpoint, methods=["GET"]),
         Route(
             "/api/projects",
             guarded("projects", lambda _project: reads.projects(), scoped=False),
@@ -7242,7 +7328,7 @@ make a real claim fail. A Remote that is on holds it for as long as it serves.""
 def remote_already_on() -> str:
     """Why Remote will not start while another process serves this home."""
     return (
-        "another Remote is on for this ~/.aisquare (the rlx UI's R panel"
+        "another Remote is on for this ~/.rlx (the rlx UI's R panel"
         + prog.shell_advice(f", or `{prog.word()} remote serve` in another shell")
         + ") — turn it off first: two would share "
         "one link, one passphrase, one auto-off and one list of phones"
@@ -8011,7 +8097,7 @@ def _page_copy_loops(source: Path, directory: Path, target: Path) -> bool:
     ..`` copied the whole build into itself at every level, some 40 deep, until the path
     was one the system could not look up: a 1 MB build wrote 82 directories, a 100 MB one
     about 4 GB, before the clean-up; and the ``shutil.Error`` it raised, an ``OSError``, was
-    told to make ``~/.aisquare`` writable or free some space (review of #259, remote focus,
+    told to make ``~/.rlx`` writable or free some space (review of #259, remote focus,
     5/12). Two links leading into each other (``a/x -> b``, ``b/y -> a``) loop as well:
     each is copied once, and stops where it would come round again.
     """
@@ -8518,14 +8604,13 @@ def _remote_serve_off(state: Runtime, server: Any) -> str | None:
             failure = (
                 f"its devices could not be revoked ({exc}), so their cookies would open the "
                 f"next Remote: run `{prog.word()} remote revoke --all` once "
-                "~/.aisquare/remote.json "
-                "can be written"
+                f"{shown(remote_state_path())} can be written"
             )
         try:
             state.set_auto_off(None)
         except Exception as exc:
             log.warning("remote: auto-off could not clear its deadline: %s", exc)
-            failure = failure or f"its deadline is still in ~/.aisquare/remote.json ({exc})"
+            failure = failure or (f"its deadline is still in {shown(remote_state_path())} ({exc})")
     finally:
         server.should_exit = True
         _remote_writes_announced("Ctrl-C")

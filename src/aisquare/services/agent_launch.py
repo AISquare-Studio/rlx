@@ -400,22 +400,30 @@ def _undeclared_binding(
 ) -> ValueError:
     from aisquare.services.install_route import command_line
 
-    where = {
-        "env": harness._bin_env_var(role),
-        "env:global": harness._BIN_ENV_GLOBAL,
-    }.get(chosen.source, f"team.profiles.{role}.bin")
+    variable = {"env": harness._bin_env_var(role), "env:global": harness._BIN_ENV_GLOBAL}.get(
+        chosen.source
+    )
+    where = variable or f"team.profiles.{role}.bin"
+    # Where the app shows it (the Spawn dialog's Agent, for a binary a preset or rlx's
+    # environment names), the way out is the dialog's Binary or the preset's Agent, never a
+    # flag or a command (#79, R13).
+    app_where = f"{variable} in the environment rlx runs in" if variable else f"{role}'s preset"
     return ValueError(
-        f"--agent {adapter.id} cannot vouch for {chosen.binary!r}: it comes from {where}, "
-        f"not from this command, and its agent family is unknown. To run {adapter.label} "
-        f"itself, pass its executable ({adapter.binary}) on this command; to run "
-        f"{chosen.binary!r} as {adapter.label}, declare it"
-        + prog.shell_advice(
-            ": "
+        prog.shell_advice(
+            f"--agent {adapter.id} cannot vouch for {chosen.binary!r}: it comes from {where}, "
+            f"not from this command, and its agent family is unknown. To run {adapter.label} "
+            f"itself, pass its executable ({adapter.binary}) on this command; to run "
+            f"{chosen.binary!r} as {adapter.label}, declare it: "
             + command_line(
                 [prog.word(), "team", "bind", role, "--agent", adapter.id, "--bin", chosen.binary]
             )
+            + ".",
+            app=f"Agent {adapter.label} cannot vouch for {chosen.binary!r}: it comes from "
+            f"{app_where}, not from the Spawn dialog, and its agent family is unknown. To run "
+            f"{adapter.label} itself, name its executable ({adapter.binary}) in Binary; to run "
+            f"{chosen.binary!r} as {adapter.label}, set Agent {adapter.label} and Binary "
+            f"{chosen.binary!r} in {role}'s preset in Settings ▸ App settings.",
         )
-        + "."
     )
 
 
@@ -511,7 +519,13 @@ def model_for(
     the binding's: a fleet spawn's (:func:`launch_model_for`)."""
     if effort is not None:
         if not effort.strip():
-            raise BadEffortError("--effort requires a reasoning level, not an empty value")
+            raise BadEffortError(
+                # The Spawn dialog's Effort where the app shows it (#79, R13).
+                prog.shell_advice(
+                    "--effort requires a reasoning level, not an empty value",
+                    app="Effort requires a reasoning level, not an empty value",
+                )
+            )
         selected.adapter.validate(None, effort)
     arguments = _arguments(selected, raw_args)
     model, native_effort = arguments.model, arguments.effort
@@ -545,7 +559,10 @@ def model_for(
             )
         if effort is not None and selected.adapter.effort_alias(effort) != native_effort:
             notes.append(
-                f"Native effort {native_effort!r} takes precedence over --effort {effort!r}."
+                prog.shell_advice(
+                    f"Native effort {native_effort!r} takes precedence over --effort {effort!r}.",
+                    app=f"Native effort {native_effort!r} takes precedence over Effort {effort!r}.",
+                )
             )
         result = result.model_copy(
             update={
@@ -576,6 +593,7 @@ def mcp_args(selected: ResolvedAgent) -> LaunchPart:
         sorted(
             {
                 "AISQUARE_HOME",
+                "RLX_HOME",
                 "AISQUARE_TEAM_HUB",
                 "AISQUARE_ROLE",
                 ACTIVE_AGENT_ENV,

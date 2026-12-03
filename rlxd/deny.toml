@@ -1,5 +1,5 @@
 # cargo-deny's checks for the rlxd workspace: `cargo deny check`, run by
-# .github/workflows/rlxd.yml (handoff 0.10.3, 1.1). Every target counts, so a
+# .github/workflows/rlxd.yml (handoff 0.11.0, 1.1). Every target counts, so a
 # Windows-only or macOS-only dependency is checked on whichever runner runs this.
 
 [advisories]
@@ -34,7 +34,7 @@ multiple-versions = "warn"
 # A `*` version is refused, except a path dependency inside this workspace.
 wildcards = "deny"
 allow-wildcard-paths = true
-# No Keychain or Security.framework crate (handoff 0.10.3, 4.3 and 5.1): rlxd reads no
+# No Keychain or Security.framework crate (handoff 0.11.0, 4.3 and 5.1): rlxd reads no
 # credential store, and the gate's macOS peer check is raw FFI to Security.framework.
 deny = [
     { crate = "security-framework", reason = "4.3: no Keychain crate; 5.1's check is raw FFI" },

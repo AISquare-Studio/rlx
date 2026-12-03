@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # connectors_route.sh: the owner-run probe of rlxd's connectors, phase 1 (task #36;
-# handoff 0.10.3, 2.4, 5.3's listing, 5.5 and 7.7). See README.md beside it.
+# handoff 0.11.0, 2.4, 5.3's listing, 5.5 and 7.7). See README.md beside it.
 #
 # It runs the real Claude Code, signed in, with a claude.ai connector connected, so CI
 # never runs it. Each step that makes a model turn says so. It never prints a prompt's

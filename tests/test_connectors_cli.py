@@ -1,4 +1,4 @@
-"""``rlx connectors list`` asks rlxd (handoff 0.10.3, 2.4 and 7.7).
+"""``rlx connectors list`` asks rlxd (handoff 0.11.0, 2.4 and 7.7).
 
 ``rlxd call connectors.list`` is stood in for here, so the suite runs with no rlxd: the
 reply it gives, and how it fails. rlxd's own tests (``rlxd/crates/rlxd/tests/

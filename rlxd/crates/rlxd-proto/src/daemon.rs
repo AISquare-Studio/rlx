@@ -1,5 +1,5 @@
 //! The daemon record: one non-UI rlx process in `<home>/daemons/<id>.json`, shared by
-//! Python's registry (`core/daemons.py`) and rlxd (handoff 0.10.3, 4.1).
+//! Python's registry (`core/daemons.py`) and rlxd (handoff 0.11.0, 4.1).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -71,7 +71,7 @@ struct UncheckedRecord {
     cwd: Option<String>,
 }
 
-/// The kinds of handoff 0.10.3's 4.1. A reader must also keep kinds not listed here.
+/// The kinds of handoff 0.11.0's 4.1. A reader must also keep kinds not listed here.
 pub mod kinds {
     /// rlxd itself.
     pub const RLXD: &str = "rlxd";

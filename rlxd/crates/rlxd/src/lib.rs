@@ -1,5 +1,5 @@
 //! rlxd, the rlx engine: one local daemon per home that hosts processes and pushes events
-//! to its clients (handoff 0.10.3, section 1).
+//! to its clients (handoff 0.11.0, section 1).
 //!
 //! This is its core (1.3, 7.2, 7.4) and its event bus (1.7, 7.3): `rlxd serve [--detach]
 //! [--gate-dev-mode]`, `rlxd status [--json]`, `rlxd stop`, `rlxd call` and `rlxd
@@ -184,7 +184,7 @@ enum Action {
         )]
         argv: Vec<std::ffi::OsString>,
     },
-    /// The connectors' probe's hook (handoff 0.10.3, 5.3): denies the tool call Claude
+    /// The connectors' probe's hook (handoff 0.11.0, 5.3): denies the tool call Claude
     /// Code hands it, by rlxd, and opens no connection. rlxd's probe names it; nobody
     /// else does.
     #[command(name = "__probe-deny", hide = true)]
@@ -372,7 +372,7 @@ struct CallOptions {
 }
 
 /// The test client's options, `--as-app` and `--gate-credential-file`: gate dev mode
-/// builds only (handoff 0.10.3 rev 7, #2284). A release build has neither flag, so it is
+/// builds only (handoff 0.11.0 rev 7, #2284). A release build has neither flag, so it is
 /// never the app nor keeps a test credential.
 macro_rules! dev_options {
     ($options:ty) => {

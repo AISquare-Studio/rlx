@@ -1,4 +1,4 @@
-//! The event bus (handoff 0.10.3, 1.7 and 7.3), through `rlxd events`, `rlxd call
+//! The event bus (handoff 0.11.0, 1.7 and 7.3), through `rlxd events`, `rlxd call
 //! events.subscribe` and rlxd-client's `Subscription`, against a real rlxd in a fresh
 //! home. The checks are task #22's acceptance, by number. `debug.emit` is here because
 //! cargo builds the tests' rlxd with the `debug-methods` feature.

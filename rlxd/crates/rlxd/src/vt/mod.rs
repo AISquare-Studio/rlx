@@ -15,7 +15,7 @@
 // IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING
 // OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
-//! A VT screen model that prints its screen as tmux does (handoff 0.10.3, 1.4).
+//! A VT screen model that prints its screen as tmux does (handoff 0.11.0, 1.4).
 //!
 //! `pty.screen`'s text must be byte for byte what `tmux capture-pane -e -p` prints for
 //! the same screen, so the TUI's renderer reads it unchanged. tmux's output depends on
@@ -280,10 +280,10 @@ mod tests {
 
     #[test]
     fn a_query_gets_tmuxs_reply() {
-        let mut terminal = Terminal::new(80, 24, 0, "0.10.3");
+        let mut terminal = Terminal::new(80, 24, 0, "0.11.0");
         assert_eq!(terminal.feed(b"\x1b[5;9H\x1b[6n"), b"\x1b[5;9R");
         assert_eq!(terminal.feed(b"\x1b[c"), b"\x1b[?1;2c");
-        assert_eq!(terminal.feed(b"\x1b[>q"), b"\x1bP>|rlxd 0.10.3\x1b\\");
+        assert_eq!(terminal.feed(b"\x1b[>q"), b"\x1bP>|rlxd 0.11.0\x1b\\");
         assert_eq!(terminal.feed(b"\x1b[?2004$p"), b"\x1b[?2004;2$y");
     }
 

@@ -1,4 +1,4 @@
-//! What rlxd's commands print, and their exit codes (handoff 0.10.3, "How to read the
+//! What rlxd's commands print, and their exit codes (handoff 0.11.0, "How to read the
 //! checks" and 7.2): one envelope on stdout, and 0 when it is `ok`, 1 when it is not, 2
 //! on a usage error and 3 when rlxd is not running. `rlxd here` adds 4, unsupported.
 //! `rlxd events` prints events on stdout and any envelope on stderr, and exits 4 when its

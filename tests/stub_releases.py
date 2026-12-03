@@ -1,4 +1,4 @@
-"""The stub releases server of the handoff's pre-release checks (0.10.3, "Where checks run").
+"""The stub releases server of the handoff's pre-release checks (0.11.0, "Where checks run").
 
 It serves a folder in GitHub's release-download layout, ``<root>/v<version>/<name>`` at
 ``/v<version>/<name>``, and appends each requested path to a log, ``stub-requests.log``.

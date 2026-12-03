@@ -1,4 +1,4 @@
-//! 4.3's Accept lines that start a run (handoff 0.10.3): the app's environment reaches
+//! 4.3's Accept lines that start a run (handoff 0.11.0): the app's environment reaches
 //! Claude Code raw, and every run starts the absolute `claude` rlxd resolved when the app
 //! set `PATH`, never one looked up when the run starts. `run.start` and `run.resume`
 //! refuse `claude_not_found` when the app's `PATH` has none. fake-claude's `print-env` stands
@@ -18,13 +18,10 @@ use std::time::{Duration, Instant};
 use common::TestHome;
 use serde_json::{Value, json};
 
-/// fake-claude, placed at `path`: linked on macOS and Linux, copied on Windows.
+/// fake-claude, copied to `path` ([`common::place_fake_claude`]).
 fn place(path: &Path) -> PathBuf {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, path).is_err() {
-        std::fs::copy(binary, path).unwrap();
-    }
+    common::place_fake_claude(path);
     path.to_path_buf()
 }
 

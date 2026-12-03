@@ -1,4 +1,4 @@
-//! When a job is due (handoff 0.10.3, 7.6): `every_minutes` on a fixed grid, or a
+//! When a job is due (handoff 0.11.0, 7.6): `every_minutes` on a fixed grid, or a
 //! five-field cron expression walked in civil minutes in an IANA time zone.
 //!
 //! - **every_minutes** is a grid from its anchor (the `job.put` time): the fires are at

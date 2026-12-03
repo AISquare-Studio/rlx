@@ -1,4 +1,4 @@
-"""Every long-lived non-UI rlx process on this home, one record each (0.10.3 §4.1, 4.1a).
+"""Every long-lived non-UI rlx process on this home, one record each (0.11.0 §4.1, 4.1a).
 
 An upgrade counted only the asq UIs (``core.instances``), yet a detached ``watch``, a
 ``serve`` or rlxd keeps running the code it started with: on macOS and Linux a mix of old
@@ -235,7 +235,7 @@ class Daemon:
 
     @property
     def label(self) -> str:
-        """It, named in a line: ``serve (rlx 0.10.3, pid 4242 on mini)``."""
+        """It, named in a line: ``serve (rlx 0.11.0, pid 4242 on mini)``."""
         return f"{self.kind} (rlx {self.version}, pid {self.pid} on {self.host})"
 
 

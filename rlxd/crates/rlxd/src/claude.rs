@@ -1,5 +1,5 @@
 //! Which Claude Code rlxd runs, and whether it is signed in: `status`'s `claude` (handoff
-//! 0.10.3, 7.4).
+//! 0.11.0, 7.4).
 //!
 //! - **Which program.** `RLXD_CLAUDE_BIN` when it is set, read from rlxd's own
 //!   environment only: a stand-in in tests (`rlxd/tests/fixtures/fake-claude/<scenario>`),

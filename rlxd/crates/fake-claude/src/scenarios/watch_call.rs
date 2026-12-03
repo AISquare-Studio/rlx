@@ -1,4 +1,4 @@
-//! `watch-call`: a watch job's run (handoff 0.10.3, 7.6), as a model would make it. It
+//! `watch-call`: a watch job's run (handoff 0.11.0, 7.6), as a model would make it. It
 //! reads the connector, the tool and the input from the JSON rlxd quotes in its message,
 //! lists that tool (read-only) of that connector (from claude.ai) in `system/init`, and
 //! makes the call through the run's PreToolUse hook. Allowed, the tool gives

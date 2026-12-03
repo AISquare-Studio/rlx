@@ -39,8 +39,10 @@ GITHUB_REPO = "AISquare-Studio/rlx"
 ASSETS = ("install.sh", "install.ps1")
 
 #: A release version, and nothing a shell or PowerShell string could act on:
-#: the version is written inside quotes in both scripts.
-VERSION = re.compile(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?")
+#: the version is written inside quotes in both scripts. Three release fields, or
+#: four for a hotfix of a release (0.10.2.1), which every reader of a release's
+#: version already orders: install_route.version_key, install.sh's version_lt.
+VERSION = re.compile(r"\d+\.\d+\.\d+(?:\.\d+)?(?:(?:a|b|rc)\d+)?(?:\.post\d+)?(?:\.dev\d+)?")
 
 SH_STAMP = 'STAMPED_VERSION=""'
 PS1_STAMP = "$StampedVersion = ''"

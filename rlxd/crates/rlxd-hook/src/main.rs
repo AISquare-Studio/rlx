@@ -1,5 +1,5 @@
 //! rlxd-hook, the tiny client Claude Code runs for each hook: it hands the hook to rlxd over
-//! the local socket, so no Python process starts per hook (handoff 0.10.3, 1.5).
+//! the local socket, so no Python process starts per hook (handoff 0.11.0, 1.5).
 //!
 //! ```text
 //! rlxd-hook <event>                         one of Claude Code's six fleet hooks

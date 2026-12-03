@@ -1,4 +1,4 @@
-//! The `gate` topic and the gate's audit (handoff 0.10.3, 5.1, with the hub's ruling on
+//! The `gate` topic and the gate's audit (handoff 0.11.0, 5.1, with the hub's ruling on
 //! the new-device approval path, 2026-11-29).
 //!
 //! - **Who approves a new device.** Once a device is paired, only a paired device's app

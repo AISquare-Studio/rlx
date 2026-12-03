@@ -1,4 +1,4 @@
-//! Whether a job fires: the one place every fire is decided (handoff 0.10.3, 2.3 and 7.6),
+//! Whether a job fires: the one place every fire is decided (handoff 0.11.0, 2.3 and 7.6),
 //! a pure function of the job and the moment, so each rule is a unit test.
 //!
 //! The app-absent rule is [`app_policy`] alone. A job with no app gate client connected

@@ -6,9 +6,10 @@ User preferences switch was off screen behind a two-row viewport, where main's s
 scroll had shown four whole role rows. The buttons are one compact line and the note one
 line now, and the tab body takes the rest.
 
-Folded (#41), the Agent settings tab opens on the Captain box and the first of how
-launches pick an account, whole, with no scrolling; its *Advanced*, opened and scrolled to
-the roles, still shows as many whole role rows as main's single scroll did.
+Folded (#41), the Agent settings tab opens on how launches pick an account and what a usage
+limit does, whole, with no scrolling; its *Advanced*, opened and scrolled to the roles,
+still shows as many whole role rows as main's single scroll did. The Captain box, which
+topped it, is its last section (Q18), whole once scrolled to, as the hub's *Captain* does.
 
 And every row ends inside its tab (#44, m4): a label of 24 columns and a field of 26 ran
 to column 82 of a tab that ends at 79, so each select's arrow was cut off, and a role's
@@ -25,12 +26,14 @@ from textual.pilot import Pilot
 from textual.widget import Widget
 from textual.widgets import Button, Collapsible, Static, TabbedContent
 
+from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AppSettingsSelected
 from aisquare.cli.ui.views.app_settings import (
     AGENT_ADVANCED,
     AGENT_TAB,
     DISPLAY_CHOICES,
     DISPLAY_TAB,
+    EXPERIMENTAL,
     PREFERENCES_ADVANCED,
     PREFERENCES_TAB,
     REMOTE_TAB,
@@ -66,13 +69,15 @@ def test_at_80x24_the_tabs_keep_mains_rows_and_every_preference_is_on_screen() -
         seen: dict[str, object] = {
             # Rows, as main's measure is; how far right each reaches is the test below.
             "in view": [
-                _whole(app.query_one(wid), agent.region)
-                for wid in ("#captain-toggle", "#captain-toggle-about")
-            ]
-            + [_whole(app.query_one("#accounts-pick").parent, agent.region)],  # type: ignore[arg-type]
+                _whole(app.query_one(wid).parent, agent.region)  # type: ignore[arg-type]
+                for wid in ("#accounts-pick", "#accounts-on-limit")
+            ],
+            "advanced": _whole(
+                app.query_one(f"#{AGENT_ADVANCED}", Collapsible).query_one("CollapsibleTitle"),
+                agent.region,
+            ),
             "buttons": [
-                _whole(app.query_one(wid, Button), view.region)
-                for wid in ("#save-settings", "#reload-settings", "#reset-settings")
+                _whole(app.query_one(wid, Button), view.region) for wid in ("#reset-settings",)
             ],
             "note lines": app.query_one("#settings-note", Static).region.height,
         }
@@ -82,6 +87,17 @@ def test_at_80x24_the_tabs_keep_mains_rows_and_every_preference_is_on_screen() -
         await settle(app)
         seen["agent rows"] = sum(_whole(row, agent.region) for row in agent.query(".row"))
         tabs = app.query_one("#app-settings-tabs", TabbedContent)
+        # The Captain box, the tab's last section (Q18): whole once the hub's link has scrolled
+        # to it, from another tab, as the link's message lands (``AppSettingsSelected``).
+        tabs.active = REMOTE_TAB
+        await settle(app)
+        app.post_message(AppSettingsSelected(EXPERIMENTAL))
+        await settle(app)
+        seen["captain tab"] = tabs.active
+        seen["captain"] = [
+            _whole(app.query_one(wid), agent.region)
+            for wid in ("#captain-toggle", "#captain-toggle-about")
+        ]
         # Display (R17): every switch one line, all of them whole as the tab opens, and its
         # project-directory switch saved by the click that ticks it.
         tabs.active = DISPLAY_TAB
@@ -109,16 +125,19 @@ def test_at_80x24_the_tabs_keep_mains_rows_and_every_preference_is_on_screen() -
         fold = app.query_one(f"#{PREFERENCES_ADVANCED}", Collapsible)
         seen["advanced"] = _whole(fold.query_one("CollapsibleTitle"), prefs.region)
         seen["scrolled"] = prefs.scroll_y
-        await pilot.click("#updates-check")
-        await pilot.click("#save-settings")
+        await pilot.click("#updates-check")  # kept as it is clicked: there is no Save (M5)
         await settle(app)
+        seen["saved"] = [n.message for n in app._notifications if n.message.startswith("Saved ")]
         return seen
 
     seen = drive(go, size=(80, 24))
-    assert seen["in view"] == [True, True, True], "the Captain box, its line, launches pick"
+    assert seen["in view"] == [True, True], "launches pick and on a usage limit, whole"
+    assert seen["advanced"] is True, "Agent settings' Advanced, on screen as the tab opens"
+    assert seen["captain tab"] == AGENT_TAB
+    assert seen["captain"] == [True, True], "the Captain box and its line, whole once shown"
     assert isinstance(seen["agent rows"], int)
     assert seen["agent rows"] >= MAIN_WHOLE_ROWS, seen
-    assert seen["buttons"] == [True, True, True], "Save, Reload and Reset all, whole"
+    assert seen["buttons"] == [True], "Reset all, whole (no Save, no Reload: M5)"
     assert seen["note lines"] == 1
     assert seen["display"] == [True] * len(DISPLAY_CHOICES), seen
     assert seen["hint"] is True, seen
@@ -127,6 +146,8 @@ def test_at_80x24_the_tabs_keep_mains_rows_and_every_preference_is_on_screen() -
     assert seen["scrolled"] == 0
     assert load_config().ui.always_show_project_path is True, "the tick was reached and saved"
     assert load_config().updates.check is False, "the release check's switch saved off"
+    saved = seen["saved"]
+    assert isinstance(saved, list) and "Saved the daily release check: off · Undo: ctrl+z" in saved
 
 
 def _shown(widget: Widget, body: Widget) -> bool:
@@ -150,18 +171,32 @@ TABS = {
 
 def test_at_80x24_every_row_of_every_tab_ends_inside_the_tab_folded_and_unfolded() -> None:
     """Each part of each tab, with its folds closed as it opens and then all opened, is
-    scrolled to and is inside the tab's body, left to right: every child of a row
-    (a ``Horizontal`` or a ``Vertical``) and every ``Static`` (``Label`` included). No select
-    arrow, field, switch or line of text is cut off at the edge (#44, m4). Rows were
-    ``Horizontal``s alone, and Remote's write hint, a ``Static`` in a ``Vertical`` row, ran
-    to column 151 (final delta review, m3)."""
+    inside the tab's body, left to right: every child of a row (a ``Horizontal`` or a
+    ``Vertical``) and every ``Static`` (``Label`` included). No select arrow, field, switch
+    or line of text is cut off at the edge (#44, m4). Rows were ``Horizontal``s alone, and
+    Remote's write hint, a ``Static`` in a ``Vertical`` row, ran to column 151 (final delta
+    review, m3).
 
-    async def go(pilot: Pilot[None]) -> tuple[dict[str, int], list[str]]:
+    Every part is read at one settle per tab and fold: a part's ``region`` is where layout
+    put it, on screen or scrolled out of view (Textual 8.2.8's ``Compositor.find_widget``
+    falls back to the full map), and how far left and right it reaches is the same scrolled
+    or not. That premise is asserted below, on the Captain box's line at the end of the
+    unfolded Agent tab, so a Textual whose off-screen widgets have no region fails here, not
+    vacuously. The test scrolled to each of its 540 parts and settled after each: 550
+    settles of a screen of up to 742 nodes, each asking every node twice, 830,000 callbacks,
+    48 s on a fast Mac and 135 s on CI's runners, past the 5:00 per-test timeout on the
+    py3.12 leg's coverage run, which took the worker down with it (#78)."""
+
+    async def go(
+        pilot: Pilot[None],
+    ) -> tuple[dict[str, int], list[str], dict[str, tuple[int, int]], dict[str, object]]:
         app = fleet_app(pilot)
         app.post_message(AppSettingsSelected())
         await settle(app)
         rows: dict[str, int] = {}
         cut: list[str] = []
+        read: dict[str, tuple[int, int]] = {}
+        premise: dict[str, object] = {}
         for tab, body_id in TABS.items():
             app.query_one("#app-settings-tabs", TabbedContent).active = tab
             await settle(app)
@@ -171,35 +206,63 @@ def test_at_80x24_every_row_of_every_tab_ends_inside_the_tab_folded_and_unfolded
                     for fold in body.query(Collapsible):
                         fold.collapsed = False
                     await settle(app)
+                state = f"{tab} {'folded' if folded else 'unfolded'}"
                 shown = [row for row in body.query(Horizontal) if _shown(row, body)] + [
                     row for row in body.query(Vertical) if _shown(row, body)
                 ]
-                rows[f"{tab} {'folded' if folded else 'unfolded'}"] = len(shown)
+                rows[state] = len(shown)
                 parts: dict[int, Widget] = {}
                 for row in shown:
                     parts.update({id(part): part for part in row.children})
                 parts.update({id(text): text for text in body.query(Static) if _shown(text, body)})
-                for part in parts.values():
-                    if not _shown(part, body):
-                        continue
-                    part.scroll_visible(animate=False, top=True)
-                    await settle(app)
-                    if part.region.area == 0:
-                        continue
-                    port = body.scrollable_content_region
+                # Every part layout gave a size (``outer_size``, which is not read off the
+                # region), and every one has a region to read.
+                sized = [p for p in parts.values() if _shown(p, body) and p.outer_size.area]
+                regioned = [p for p in sized if p.region.area]
+                read[state] = (len(regioned), len(sized))
+                port = body.scrollable_content_region
+                for part in regioned:
                     if part.region.x < port.x or part.region.right > port.right:
                         name = part.id or f"{type(part).__name__} in {part.parent}"
                         cut.append(
                             f"{tab}: {name} spans {part.region.x}..{part.region.right},"
                             f" the tab {port.x}..{port.right}"
                         )
-        return rows, cut
+                if tab == AGENT_TAB and not folded:
+                    premise.update(await _off_screen_then_scrolled_to(app, body))
+        return rows, cut, read, premise
 
-    rows, cut = drive(go, size=(80, 24))
+    rows, cut, read, premise = drive(go, size=(80, 24))
     assert cut == []
+    # Every part with a size was read, in every tab and fold, and there were some.
+    assert all(regioned == sized > 0 for regioned, sized in read.values()), read
+    assert premise["off screen"] is True, premise
+    assert premise["scrolled to"] is True, premise
+    assert premise["columns off screen"] == premise["columns on screen"], premise
     # Measured, not vacuous: the folds hide most rows, and opened they are all there.
     assert rows[f"{AGENT_TAB} unfolded"] > rows[f"{AGENT_TAB} folded"] >= 3, rows
     assert rows[f"{PREFERENCES_TAB} folded"] >= 1 and rows[f"{REMOTE_TAB} unfolded"] >= 1, rows
+
+
+async def _off_screen_then_scrolled_to(app: FleetApp, body: Widget) -> dict[str, object]:
+    """The premise of the test above, on the Captain box's line, the last part of the
+    unfolded Agent tab: at the top of the tab it is below the screen and still has its
+    region, and scrolled to, it is on screen at the same columns."""
+    line = app.query_one("#captain-toggle-about")
+    body.scroll_to(x=0, y=0, animate=False)
+    await settle(app)
+    port = body.scrollable_content_region
+    off = line.region
+    seen: dict[str, object] = {
+        "off screen": off.area > 0 and off.y >= port.bottom,
+        "columns off screen": (off.x, off.right),
+    }
+    line.scroll_visible(animate=False, top=True)
+    await settle(app)
+    on = line.region
+    seen["scrolled to"] = port.contains_region(on)
+    seen["columns on screen"] = (on.x, on.right)
+    return seen
 
 
 def test_at_80x24_reset_all_and_a_binding_s_clear_armed_stay_whole_in_the_view(
@@ -246,7 +309,7 @@ def test_at_80x24_reset_all_and_a_binding_s_clear_armed_stay_whole_in_the_view(
         # sight; in the note line under the buttons it is always in it.
         note = app.query_one("#settings-note", Static)
         seen["clear note"] = (
-            str(note.content).startswith("The whole binding of reviewer goes"),
+            str(note.content).startswith("The whole preset of reviewer goes"),
             _whole(note, view.region),
         )
         return seen
