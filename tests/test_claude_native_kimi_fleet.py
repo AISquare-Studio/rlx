@@ -130,14 +130,16 @@ class KimiStub(Stub):
 # --- the fleet's kit and its round trip ---------------------------------------------------
 
 
-def kimi_slot(workspace: Path, key: str, region: str | None = None) -> ClaudeAccount:
+def kimi_slot(
+    workspace: Path, key: str, region: str | None = None, *, new: bool = False
+) -> ClaudeAccount:
     """A throwaway Kimi-backed slot under the test's own home, made the way ``rlx accounts add
     --kimi --key-file`` makes it (``services.kimi_slots.add``), then ``workspace`` trusted and
     Claude Code's own side traffic off, as the native suites' config dirs have it. Its
     permissions are what the add wrote, nothing more (R1 B1: the round trip passed on rules the
     test seeded by hand, which no slot had). ``key`` is held in memory only to hand to the
     slot's creation."""
-    added = kimi_slots.add(key, region=region)
+    added = kimi_slots.add(key, region=region, new=new)
     account = next(a for a in core.managed_accounts() if a.slot == added.status.account.slot)
     settings = account.config_dir / "settings.json"
     written = json.loads(settings.read_text(encoding="utf-8")).get("permissions", {})
@@ -393,3 +395,125 @@ def test_a_kimi_slot_spawns_joins_runs_a_tool_stops_and_resumes_its_session(
     for path, api_key, bearer in kimi.signed:
         assert api_key == FAKE_KEY, path
         assert bearer in (None, f"Bearer {FAKE_KEY}"), path
+
+
+# --- a slot made before the board rules: spawn, switch and restart onto it ------------------
+
+DIALOG = ("requires approval", "Do you want to proceed")
+"""What Claude Code's permission dialog says: a Kimi session waiting for a person."""
+
+
+def _as_made_before_board_rules(account: ClaudeAccount) -> None:
+    """``account`` as rlx wrote a Kimi slot before the board rules (rc/kimi 10c64569d, the
+    owner's slot 8): no permissions block, no merge record."""
+    from aisquare.core import claude_sharing
+
+    path = account.config_dir / "settings.json"
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    settings.pop("permissions", None)
+    path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    (account.config_dir / claude_sharing.MERGED_RECORD).unlink(missing_ok=True)
+
+
+def _allow(account: ClaudeAccount) -> Any:
+    settings = json.loads((account.config_dir / "settings.json").read_text(encoding="utf-8"))
+    return settings.get("permissions", {}).get("allow")
+
+
+def _result_count(records: list[dict[str, Any]]) -> int:
+    return sum(
+        1
+        for record in records
+        for block in ((record.get("message") or {}).get("content") or [])
+        if isinstance(block, dict) and block.get("type") == "tool_result"
+    )
+
+
+def _ran_unasked(live: Live, pane: str, session_id: str | None, before: int, what: str) -> None:
+    """The told Bash call ran: its result is in the transcript, and no permission dialog came
+    first (one is a failure at once: no one answers it, and the agent waits for good)."""
+
+    def ran() -> bool:
+        screen = live.screen(pane)
+        if any(word in screen for word in DIALOG):
+            raise AssertionError(f"{what}: a permission dialog\n{screen}")
+        return _result_count(live.transcript(session_id)) > before
+
+    live.until(ran, 120, what, pane)
+    live.until(lambda: live.state(session_id) == "waiting", 120, f"idle after {what}", pane)
+
+
+def _told_board(live: Live, label: str, pane: str, session_id: str | None, what: str) -> None:
+    """:data:`BOARD_TOLD` typed into ``label`` once it waits at its prompt, and run unasked."""
+    live.ready(pane, 120)
+    live.until(lambda: live.state(session_id) == "waiting", 120, f"waiting before {what}", pane)
+    before = _result_count(live.transcript(session_id))
+    live.until(
+        lambda: fleet.tell(live.project, label, BOARD_TOLD, note=False).delivered,
+        60,
+        f"{what}: the told line typed",
+        pane,
+    )
+    _ran_unasked(live, pane, session_id, before, what)
+
+
+def test_a_kimi_slot_made_before_the_board_rules_runs_them_after_spawn_switch_and_restart(
+    kimi: KimiStub,
+    keychain_fake_for_children: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Board #31421: the board rules were written at the add alone, so a slot made before
+    them (the owner's slot 8) never got them, and its agent waited at its first ``aisquare
+    board`` after a spawn, a switch onto it and a restart alike. Every launch onto a Kimi slot
+    now makes sure of them, with ``[accounts] share_settings`` off (its default)."""
+    with fleet_kit(FAKE_KEY, monkeypatch) as live:
+        first = live.account
+        second = kimi_slot(live.workspace, FAKE_KEY, new=True)
+        for account in (first, second):
+            _as_made_before_board_rules(account)
+            assert _allow(account) is None
+        assert not load_config().accounts.share_settings
+
+        # Spawn onto the first, its first message the board command.
+        receipt = fleet.spawn(
+            live.project,
+            "coder",
+            agent=AGENT,
+            worktree=False,
+            account=str(first.slot),
+            prompt=BOARD_TOLD,
+        )
+        row = receipt.agent
+        live.until(lambda: live.session(row.session_id), 90, "on the board", row.pane_id)
+        _ran_unasked(live, row.pane_id, row.session_id, 0, "spawn: aisquare board")
+        assert _allow(first) == claude_provider.board_rules()
+
+        # A switch Kimi to Kimi onto the second, resumed, and the board command told.
+        assert _allow(second) is None
+        switched = fleet.switch(live.project, row.label, to=str(second.slot))
+        assert switched.resumed and switched.to_slot == second.slot, switched.notes
+        moved = switched.started
+        _told_board(live, moved.label, moved.pane_id, row.session_id, "switch: aisquare board")
+        assert _allow(second) == claude_provider.board_rules()
+
+        # A restart on the second, its rules taken out again first: the launch writes them.
+        fleet.stop(live.project, moved.label)
+        live.until(
+            lambda: (s := live.session(row.session_id)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            moved.pane_id,
+        )
+        _as_made_before_board_rules(second)
+        restarted = fleet.restart(live.project, moved.label)
+        assert restarted.resumed, restarted.notes
+        back = restarted.started
+        _told_board(live, back.label, back.pane_id, row.session_id, "restart: aisquare board")
+        assert _allow(second) == claude_provider.board_rules()
+        fleet.stop(live.project, back.label)
+        live.until(
+            lambda: (s := live.session(row.session_id)) is not None and s.ended_at is not None,
+            60,
+            "its last SessionEnd",
+            back.pane_id,
+        )

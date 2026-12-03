@@ -254,7 +254,7 @@ def _merge_plain_permissions(account: ClaudeAccount) -> tuple[str, ...]:
     if not source.is_file():
         return ()
     try:
-        sharing.merge_permissions(account, source)
+        sharing.merge_permissions(account, source, own_rules=provider_core.board_rules())
     except (sharing.SharingError, OSError) as exc:
         return (
             f"the plain claude's permissions were not merged into it ({exc})"

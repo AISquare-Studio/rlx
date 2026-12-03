@@ -111,7 +111,9 @@ allows them (:func:`board_rules`), under every name a printed command starts wit
 sessions run in acceptEdits, with no reviewer to approve a command (Claude Code's auto mode
 is Anthropic's), so the kickoff's first ``aisquare task claim`` waited for a person, and the
 plain claude's rules may allow nothing (the owner's: board #31290). Narrowly these four: a
-test run, a commit or any other real work is not allowed by rlx (board #31291)."""
+test run, a commit or any other real work is not allowed by rlx (board #31291). Written at the
+add and a re-key, and made sure of at every launch onto the slot and at ``accounts settings
+--sync``, so a slot made before they were (the owner's slot 8) has them too (board #31421)."""
 
 LOGIN_OVERRIDES: tuple[str, ...] = (
     "ANTHROPIC_API_KEY",
@@ -413,12 +415,9 @@ def apply_settings(settings: Mapping[str, Any], provider: SlotProvider) -> dict[
         **settings_env(provider.model, provider.base_url),
     }
     merged[KEY_HELPER] = key_helper(provider.key_path)
-    permissions = merged.get("permissions", {})
-    allow = permissions.get("allow", []) if isinstance(permissions, dict) else None
-    if isinstance(allow, list):
-        missing = [rule for rule in board_rules() if rule not in allow]
-        merged["permissions"] = {**permissions, "allow": [*allow, *missing]}
-    return merged
+    from aisquare.core.claude_sharing import with_allowed
+
+    return with_allowed(merged, board_rules())
 
 
 def launch_drops(account: ClaudeAccount) -> tuple[str, ...]:

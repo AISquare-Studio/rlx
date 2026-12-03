@@ -697,10 +697,84 @@ def _entries(permissions: Mapping[str, Any], name: str) -> list[Any] | None:
     return value if isinstance(value, list) else None
 
 
+def with_allowed(settings: Mapping[str, Any], rules: Sequence[str]) -> dict[str, Any]:
+    """``settings`` (a parsed settings.json) with each of ``rules`` its ``permissions.allow``
+    lacks added at its end, the block made where there is none. A ``permissions`` that is not
+    an object, or an ``allow`` that is not a list, is left as it is: what was meant by it is
+    the owner's to say, and a list written over it would hide that."""
+    merged = dict(settings)
+    permissions = merged.get("permissions", {})
+    allow = permissions.get("allow", []) if isinstance(permissions, dict) else None
+    if not isinstance(allow, list):
+        return merged
+    missing = [rule for rule in dict.fromkeys(rules) if rule not in allow]
+    if missing or "permissions" not in merged:
+        merged["permissions"] = {**permissions, "allow": [*allow, *missing]}
+    return merged
+
+
+def allow_rules(account: ClaudeAccount, rules: Sequence[str]) -> bool:
+    """Make sure ``account``'s own settings.json allows ``rules`` (:func:`with_allowed`), and
+    say whether it was written: nothing is when they are there already. A slot with no
+    settings.json of its own is left alone. :class:`SharingError` when its file is a link (what
+    it points to is not the slot's to write) or does not read as a JSON object."""
+    target = settings_path(account)
+    if target.is_symlink():
+        raise SharingError("its settings.json is a link, not a file of its own")
+    if not target.is_file():
+        return False
+    own = read_settings(target, "its own settings.json")
+    allowed = with_allowed(own, rules)
+    if allowed == own:
+        return False
+    atomic.write_replacing(target, json.dumps(allowed, indent=2) + "\n")
+    return True
+
+
+_BASH_RULE = re.compile(r"\s*Bash\s*(?:\((.*)\))?\s*", re.DOTALL)
+_PREFIX_RULE = re.compile(r"Bash\((.+):\*\)")
+
+
+def catches(rule: str, allowed: Sequence[str]) -> bool:
+    """Whether ``rule``, in a plain claude's ``ask`` or ``deny``, would catch a command one of
+    ``allowed`` (``Bash(<command>:*)`` rules: rlx's board commands) lets through. Claude Code
+    ranks deny over ask over allow, so such a rule wins over the slot's own allow.
+
+    It does when it names Bash with no command (``Bash``, ``Bash(*)``), when its command is
+    one of theirs or within one (``Bash(aisquare board)``, ``Bash(aisquare task done:*)``),
+    and when its open command starts one of theirs (``Bash(aisquare:*)``, ``Bash(rlx *)``). A
+    pattern that opens with ``*`` (``Bash(* --force)``) matches by what a command ends with,
+    not by the command: it is not counted, and still applies to a board command that matches
+    it. A rule for another tool never catches one."""
+    found = _BASH_RULE.fullmatch(rule)
+    if found is None:
+        return False
+    body = (found.group(1) or "").strip()
+    if body in ("", "*", ":*"):
+        return True
+    opened = body.endswith(":*") or "*" in body
+    head = body[:-2] if body.endswith(":*") else body.split("*", 1)[0]
+    head = " ".join(head.split())
+    if opened and not head:
+        return False
+    for allowing in allowed:
+        prefix = _PREFIX_RULE.fullmatch(allowing)
+        if prefix is None:
+            continue
+        theirs = " ".join(prefix.group(1).split())
+        if head == theirs or head.startswith(theirs + " "):
+            return True
+        if opened and theirs.startswith(head):
+            return True
+    return False
+
+
 def merged_permissions(
     own: Mapping[str, Any],
     shared: Mapping[str, Any],
     added_before: Mapping[str, Sequence[str]],
+    *,
+    clear_of: Sequence[str] = (),
 ) -> tuple[dict[str, Any], dict[str, list[str]]]:
     """``own`` (a slot's parsed settings) with ``shared``'s (the plain claude's)
     :data:`PERMISSION_LISTS` merged in, and what this merge added, per list.
@@ -712,7 +786,16 @@ def merged_permissions(
     wins over the plain claude's. An entry the last merge added that the plain claude's no
     longer has is dropped. A ``permissions`` that is not an object, or a list in it that is
     not a list, is left as the slot has it. Every other key of ``own``, inside
-    ``permissions`` and out, is kept as it is."""
+    ``permissions`` and out, is kept as it is.
+
+    That holds for a rule as written, string for string. Claude Code ranks deny over ask over
+    allow whatever file a rule comes from, so a broader rule of the plain claude's would still
+    beat the slot's own narrower allow: an ``ask`` of ``Bash(aisquare:*)`` would stop each of
+    rlx's board commands the slot allows. ``clear_of`` are the slot's own rules no plain rule
+    may override (a Kimi slot's ``claude_provider.board_rules()``): a plain ``ask`` or ``deny``
+    that :func:`catches` a command one of them allows is not merged. One that matches by what a
+    command ends with (``Bash(* --force)``) is, and still applies to a board command it
+    matches."""
     mine = own.get("permissions", {})
     if not isinstance(mine, dict):
         return dict(own), {name: list(entries) for name, entries in added_before.items()}
@@ -731,6 +814,8 @@ def merged_permissions(
     for name, entries in kept.items():
         taken = decided if name in _RULE_LISTS else {e for e in entries if isinstance(e, str)}
         offered = [e for e in _entries(theirs, name) or [] if isinstance(e, str)]
+        if clear_of and name in ("ask", "deny"):
+            offered = [e for e in offered if not catches(e, clear_of)]
         new = [e for e in dict.fromkeys(offered) if e not in taken]
         if new:
             added[name] = new
@@ -759,11 +844,18 @@ def _added_before(record: Path) -> dict[str, list[str]]:
     }
 
 
-def merge_permissions(account: ClaudeAccount, source: Path) -> bool:
+def merge_permissions(
+    account: ClaudeAccount, source: Path, *, own_rules: Sequence[str] = ()
+) -> bool:
     """Merge the permissions of ``source`` (the plain claude's settings.json) into
     ``account``'s own settings.json (:func:`merged_permissions`), and record what was added
     (:data:`MERGED_RECORD`); whether the file changed. Nothing else in it is touched, and
     nothing of ``source`` but its permission lists is read into it.
+
+    ``own_rules`` are rules the slot allows itself whatever the plain claude's says (a Kimi
+    slot's ``claude_provider.board_rules()``): made sure of in its own allow first, so they
+    are never taken for the plain claude's, and kept clear of its ask and deny
+    (``clear_of``).
 
     :class:`SharingError` when ``source`` cannot be read or holds no JSON object, when the
     account's own cannot, and when the account's is a link (whatever it points to is not the
@@ -775,7 +867,8 @@ def merge_permissions(account: ClaudeAccount, source: Path) -> bool:
     own = read_settings(target, "its own settings.json") if target.exists() else {}
     record = account.config_dir / MERGED_RECORD
     before = _added_before(record)
-    merged, added = merged_permissions(own, shared, before)
+    mine = with_allowed(own, own_rules) if own_rules else own
+    merged, added = merged_permissions(mine, shared, before, clear_of=own_rules)
     if merged == own and added == before:
         return False
     if merged != own:

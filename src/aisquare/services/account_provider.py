@@ -197,7 +197,11 @@ def on_provider(
     - on another provider's slot, :func:`off_server_checks` (the permission mode whose check is
       Anthropic's own stands aside), then ``claude_kimi.launch_argv``: every ``--model`` a Kimi
       id or :class:`~aisquare.core.agent_adapters.claude_kimi.ModelRefused` before anything
-      starts, every ``--effort`` on Kimi's scale, and thinking kept on a thinking-only model.
+      starts, every ``--effort`` on Kimi's scale, and thinking kept on a thinking-only model;
+    - on another provider's slot, rlx's board commands allowed in its own settings.json
+      (:func:`allow_board`), whatever ``[accounts] share_settings`` says: a spawn, restart,
+      resume or switch onto a slot made before the add wrote them otherwise waited for a person
+      at its first ``aisquare board`` (board #31421).
 
     An agent no provider backs is left as it is."""
     if not claude_provider.hosts(agent):
@@ -206,6 +210,8 @@ def on_provider(
     dropped = scrub(env, routed)
     if dropped:
         notes.append(scrub_note(routed, dropped))
+    if routed is not None:
+        notes.extend(allow_board(routed))
     if routed is None or not argv:
         return OnProvider(list(argv), tuple(notes))
     out, off_auto = off_server_checks(argv, routed)
@@ -214,6 +220,27 @@ def on_provider(
     tail, mapped = claude_kimi.launch_argv(routed.provider, out[1:], env, slot=routed.account.slot)
     notes.extend(mapped)
     return OnProvider([out[0], *tail], tuple(notes))
+
+
+def allow_board(routed: Routed) -> list[str]:
+    """Make sure the slot a launch runs on allows rlx's board commands in its own settings.json
+    (``claude_provider.board_rules``), idempotently: nothing written, and nothing said, when
+    they are there. A line when they were added, and one when they could not be, which never
+    stops the launch: its agent then asks before each."""
+    from aisquare.core import claude_sharing
+
+    rules = claude_provider.board_rules()
+    try:
+        added = claude_sharing.allow_rules(routed.account, rules)
+    except (claude_sharing.SharingError, OSError) as exc:
+        return [
+            f"rlx's board commands are not allowed in {routed.name}'s settings.json ({exc}): "
+            "its agent asks before each"
+        ]
+    if not added:
+        return []
+    commands = ", ".join(claude_provider.BOARD_COMMANDS)
+    return [f"{routed.name} now allows rlx's board commands ({commands})"]
 
 
 def auto_mode_note(routed: Routed) -> str:

@@ -7076,9 +7076,11 @@ def _link_settings(account: ClaudeAccount, source: Path, now: datetime) -> Setti
 
 def _merge_settings(account: ClaudeAccount, source: Path) -> SettingsChange:
     """``share_settings`` for a slot that cannot link (:func:`_merges_permissions`): the plain
-    claude's permissions merged into its own settings.json, its login and model its own."""
+    claude's permissions merged into its own settings.json, its login and model its own, and
+    rlx's board commands made sure of in its own allow, clear of the plain claude's ask and
+    deny (``claude_provider.board_rules``)."""
     try:
-        sharing.merge_permissions(account, source)
+        sharing.merge_permissions(account, source, own_rules=claude_provider.board_rules())
     except sharing.SharingError as exc:
         return SettingsChange(account, "kept", reason=str(exc))
     except OSError as exc:
@@ -7097,7 +7099,9 @@ def _share_settings_into(target: ClaudeAccount) -> list[str]:
         return [f"settings.json is not shared into {name}: {refusal}"]
     if _merges_permissions(target):
         try:
-            changed = sharing.merge_permissions(target, source)
+            changed = sharing.merge_permissions(
+                target, source, own_rules=claude_provider.board_rules()
+            )
         except (sharing.SharingError, OSError) as exc:
             return [f"the plain claude's permissions are not merged into {name}: {exc}"]
         return [SharedNote(f"{name} now holds the plain claude's permissions")] if changed else []

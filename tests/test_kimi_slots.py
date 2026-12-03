@@ -484,8 +484,10 @@ def test_settings_sync_merges_the_plain_claudes_rules_and_the_slots_own_win(
         result.output
     )
     assert _rules(account) == {
-        # Its own first; pytest gone with the plain claude's; git push stays its own ask.
-        "allow": ["Bash(make lint)", "Bash(git status:*)"],
+        # Its own first, rlx's board commands made sure of again though the owner's edit
+        # dropped them (board #31421); pytest gone with the plain claude's; git push stays
+        # its own ask.
+        "allow": ["Bash(make lint)", *provider.board_rules(), "Bash(git status:*)"],
         "ask": ["Bash(git push:*)", "Bash(git commit:*)"],
         "deny": ["Read(./.env)", "Bash(rm -rf:*)"],
         "additionalDirectories": ["/srv/shared"],
@@ -564,6 +566,150 @@ def test_a_kimi_slot_allows_rlxs_board_commands_and_nothing_more(
     other = core.create_account()
     service.share_settings()
     assert "aisquare" not in plain.read_text() and sharing.settings_path(other).is_symlink()
+
+
+def _as_made_before_h1(account: Any) -> None:
+    """``account`` as rlx wrote a Kimi slot before the board rules (rc/kimi 10c64569d, the
+    owner's slot 8): no permissions block, no merge record."""
+    path = sharing.settings_path(account)
+    settings = json.loads(path.read_text())
+    settings.pop("permissions", None)
+    path.write_text(json.dumps(settings))
+    (account.config_dir / sharing.MERGED_RECORD).unlink(missing_ok=True)
+
+
+def test_every_launch_onto_a_kimi_slot_makes_sure_it_allows_rlxs_board_commands(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31421: a slot made before the add wrote the rules never got them, at a spawn, a
+    restart, a resume or a switch alike, and its agent waited at its first ``aisquare board``.
+    Every one of them launches through ``account_provider.on_provider``, whatever
+    ``[accounts] share_settings`` says (off here, its default)."""
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    _as_made_before_h1(account)
+    anthropic = core.create_account()
+    routed = account_provider.of_account(account)
+    assert routed is not None and account_provider.of_account(anthropic) is None
+
+    first = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT)
+    assert _rules(account)["allow"] == provider.board_rules()
+    said = f"account {account.slot} now allows rlx's board commands (task, note, board, team)"
+    assert said in first.notes
+    # Idempotent and silent once they are there: nothing written, nothing said.
+    before = sharing.settings_path(account).read_bytes()
+    again = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT)
+    assert sharing.settings_path(account).read_bytes() == before
+    assert not any("board commands" in note for note in again.notes)
+    # Its own rules kept, and the rest of the file: the key helper and Kimi's env.
+    settings = _settings(account)
+    assert settings["apiKeyHelper"].startswith("cat ") and settings["env"]
+    # Never an Anthropic slot's.
+    account_provider.on_provider(["claude"], {}, None, agent=core.AGENT)
+    theirs = sharing.settings_path(anthropic)
+    assert not theirs.exists() or "task:*" not in theirs.read_text()
+
+
+def test_a_launch_says_when_it_cannot_allow_the_board_commands_and_still_launches(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    _as_made_before_h1(account)
+    path = sharing.settings_path(account)
+    elsewhere = fake_home / "elsewhere.json"
+    elsewhere.write_text(path.read_text())
+    path.unlink()
+    path.symlink_to(elsewhere)
+    before = elsewhere.read_bytes()
+    routed = account_provider.of_account(account)
+    assert routed is not None
+
+    done = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT)
+
+    assert done.argv[0] == "claude"
+    assert any("are not allowed in" in note and "its agent asks" in note for note in done.notes)
+    assert elsewhere.read_bytes() == before  # never written through the link
+
+
+def test_settings_sync_and_a_launch_share_give_a_kimi_slot_made_before_them_the_rules(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    _plain_settings(fake_home, {"permissions": {"allow": []}})
+    one = kimi_slots.add(FAKE_KEY).status.account
+    two = kimi_slots.add(FAKE_KEY, new=True).status.account
+    _as_made_before_h1(one)
+    _as_made_before_h1(two)
+
+    result = CliRunner().invoke(app, ["accounts", "settings", "--sync"])
+    assert result.exit_code == 0, result.output
+    assert _rules(one)["allow"] == provider.board_rules()
+    _as_made_before_h1(two)
+    service._share_settings_into(two)  # `[accounts] share_settings` on, at a launch
+    assert _rules(two)["allow"] == provider.board_rules()
+    # Theirs, never the plain claude's, and never recorded as merged from it.
+    assert json.loads((fake_home / ".claude" / "settings.json").read_text()) == {
+        "permissions": {"allow": []}
+    }
+    assert not json.loads((one.config_dir / sharing.MERGED_RECORD).read_text())["added"]
+
+
+def test_a_plain_ask_or_deny_that_would_stop_rlxs_board_commands_is_not_merged(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31421 (should-fix): Claude Code ranks deny over ask over allow whatever file a
+    rule is in, so the plain claude's ``ask`` of ``Bash(aisquare:*)`` stopped every board
+    command the slot allows ('Rule Bash(aisquare:*) from user settings says to ask')."""
+    _installed(monkeypatch)
+    _plain_settings(
+        fake_home,
+        {
+            "permissions": {
+                "allow": ["Bash(git status:*)"],
+                "ask": ["Bash(aisquare:*)", "Bash(git commit:*)", "Bash(* --force)"],
+                "deny": ["Bash", "Read(./.env)", "Bash(rlx task done:*)", "Bash(rm -rf:*)"],
+            }
+        },
+    )
+    account = kimi_slots.add(FAKE_KEY).status.account
+
+    rules = _rules(account)
+    assert rules["allow"] == [*provider.board_rules(), "Bash(git status:*)"]
+    # What would catch a board command stays out; the rest is merged as it was.
+    assert rules["ask"] == ["Bash(git commit:*)", "Bash(* --force)"]
+    assert rules["deny"] == ["Read(./.env)", "Bash(rm -rf:*)"]
+    # The same at a sync, and nothing of it recorded as merged.
+    service.share_settings()
+    assert _rules(account) == rules
+    record = json.loads((account.config_dir / sharing.MERGED_RECORD).read_text())["added"]
+    assert "Bash(aisquare:*)" not in record.get("ask", []) and "Bash" not in record.get("deny", [])
+
+
+@pytest.mark.parametrize(
+    ("rule", "caught"),
+    [
+        ("Bash", True),
+        ("Bash(*)", True),
+        ("Bash(:*)", True),
+        ("Bash(aisquare:*)", True),
+        ("Bash(rlx *)", True),
+        ("Bash(aisq*)", True),
+        ("Bash(aisquare board)", True),
+        ("Bash(aisquare board --json)", True),
+        ("Bash(aisquare task done:*)", True),
+        ("Bash(rlx   note:*)", True),
+        ("Bash(aisquare boardgame)", False),
+        ("Bash(aisquare fleet:*)", False),
+        ("Bash(aisquare)", False),
+        ("Bash(git push:*)", False),
+        ("Bash(* --force)", False),
+        ("Read(./.env)", False),
+        ("WebFetch", False),
+    ],
+)
+def test_which_plain_rules_would_catch_a_board_command(rule: str, caught: bool) -> None:
+    assert sharing.catches(rule, provider.board_rules()) is caught
 
 
 @pytest.mark.parametrize(
