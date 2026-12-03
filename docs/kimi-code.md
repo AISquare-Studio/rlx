@@ -22,7 +22,9 @@ rlx accounts add --kimi
 ```
 
 rlx asks for the key with hidden input, checks it with Kimi, and makes a new account slot.
-It says which slot. In the TUI, the Accounts page's *+ Add Kimi account* does the same.
+It says which slot. Nothing is made until Kimi takes the key: a key Kimi refuses, or one rlx
+couldn't check, adds nothing (see [Troubleshooting](#troubleshooting)). In the TUI, the
+Accounts page's *+ Add Kimi account* does the same.
 
 - `--key-file PATH` reads the key from a file instead (`--key-file -` reads stdin).
 - rlx finds your region by trying kimi.ai, then kimi.com. `--region global` or
@@ -30,12 +32,15 @@ It says which slot. In the TUI, the Accounts page's *+ Add Kimi account* does th
 - The slot runs K3.1 Pro with a 256K context. `--model 'k3.1-pro[1m]'` pins the
   1M-context model instead.
 - Run it again to replace the key in place: `rlx accounts add --kimi` replaces the key of
-  the Kimi account you have, and `--slot <slot>` names one when you have several. `--new`
-  adds another Kimi account beside it.
+  the Kimi account you have, and `--slot <slot>` names one when you have several. The
+  account keeps its model, and rlx tries its region first, unless you name them. `--new`
+  adds another Kimi account beside it. In the TUI, once you have a Kimi account, the box
+  asks what the key is for: to replace one account's key, or to add another.
 
 The key is kept in one place: a file only you can read, inside the slot. Claude Code reads
 it from there through its `apiKeyHelper` setting. It isn't in `settings.json`, the
-environment rlx builds, the board or any log.
+environment rlx builds, the board or any log. The add also gives the slot its permission
+rules: see [Permissions on a Kimi account](#permissions-on-a-kimi-account).
 
 Check it:
 
@@ -50,8 +55,9 @@ rlx accounts run <slot>      # Claude Code on the slot; /status shows Kimi's bas
 ## Use it for agents
 
 A new Kimi account stays out of automatic selection, so nothing moves onto your Kimi quota
-until you say so. `accounts add` ends by saying how to opt in. Until then, an agent runs on
-it only when you name it:
+until you say so. `accounts add` ends by saying how to opt in, and until you do,
+`rlx accounts list` marks the account `(auto off)` and names the command (`--json` gives it as
+the account's `provider.enable`). Until then, an agent runs on it only when you name it:
 
 ```sh
 rlx fleet spawn coder --account <slot> --task <n>
@@ -140,11 +146,42 @@ account in `acceptEdits` mode instead, and say so in one dim line.
 - A mode you name on the command line (`--permission-mode plan`) is kept. A `defaultMode`
   in a settings file is not: the launch names `acceptEdits` on the command line, which wins
   over it.
-- File edits in the agent's folders run without asking. A shell command your allow rules
-  don't cover asks you, and the fleet shows the agent as needing you.
-- To let an agent work unattended, allow the commands it runs (for example
-  `Bash(git status:*)`) in the slot's `settings.json`. `rlx accounts settings --sync` leaves
-  a Kimi slot's settings alone, because they carry its login.
+- File edits in the agent's folders run without asking. A shell command no allow rule
+  covers asks you, and the fleet shows the agent as needing you.
+
+**Where its rules come from.** A Kimi account's `settings.json` is its own. It carries the
+account's login, so it is never linked to your plain Claude Code's settings, as an Anthropic
+account's can be. Its rules come from two places:
+
+- **rlx's board commands.** The add writes allow rules for the four commands an agent uses
+  to work with its team: `task`, `note`, `board` and `team`, under both `rlx` and `aisquare`
+  (`Bash(rlx task:*)`, `Bash(aisquare task:*)`, …). Every launch onto the account (a spawn,
+  restart, resume or switch, `rlx launch`, `rlx accounts run`) makes sure they're still
+  there, whatever `share_settings` says. An account added before rlx wrote them gets them at
+  its next launch, which says "account N now allows rlx's board commands (task, note, board,
+  team)". rlx allows these four and nothing else: a test run or a commit is yours to allow.
+- **Your plain Claude Code's permissions.** The `allow`, `ask`, `deny` and
+  `additionalDirectories` of your plain `settings.json` (`~/.claude/settings.json`) are merged
+  into the account's own: at the add, at `rlx accounts settings --sync`, and at each launch
+  while `[accounts] share_settings` is on. The account's own rules stay as they are, and a
+  rule it already has in one list is never added to another. A rule a merge added that your
+  plain settings no longer have is taken out at the next merge.
+
+Two kinds of plain rule are merged differently, because an agent with no person watching
+runs the board commands:
+
+- A `deny` is always merged, even one that covers a board command: what you denied stays
+  denied. A launch onto the account then names the deny rule and the board commands it
+  stops.
+- An `ask` broader than a board command (`Bash`, `Bash(*)`, `Bash(rlx *)`,
+  `Bash(aisquare:*)`) isn't merged. It was written for you at your own prompt, and would stop
+  every board command the agent runs. An `allow` it was overriding isn't merged either (for
+  example `Bash(rlx fleet ls:*)` under `Bash(rlx *)`), so that command asks on the Kimi
+  account, as it does for you. An `ask` on one board command, such as
+  `Bash(aisquare task done:*)`, is merged as written.
+
+To let an agent run more without asking, allow the commands in your plain `settings.json` and
+run `rlx accounts settings --sync`, or allow them in the account's own `settings.json`.
 
 ## What else stands aside on a Kimi account
 
@@ -191,14 +228,30 @@ account in `acceptEdits` mode instead, and say so in one dim line.
 
 ## Troubleshooting
 
-- **Kimi refused the key.** `rlx accounts usage` shows "Kimi refused the slot's key (HTTP
-  401)", and `rlx doctor --live` shows the key ✗. The key was revoked or mistyped. Until you
-  replace it, no automatic choice takes the account. Make a new key in the Kimi Code Console
-  and run `rlx accounts add --kimi --slot <slot>`.
+- **Kimi refused the key.** At the add, "Kimi refused the key" means the key isn't a Kimi
+  Code Console key (an Open Platform key isn't one), or was revoked or mistyped. Nothing was
+  added. On an account you have, `rlx accounts usage` shows "Kimi refused the slot's key (HTTP
+  401)", and `rlx doctor --live` shows the key ✗. Until you replace it, no automatic choice
+  takes the account. Make a new key in the Kimi Code Console and run
+  `rlx accounts add --kimi --slot <slot>`. Only a 401, or a 403 carrying Kimi's own
+  authentication error, counts as a refusal.
 - **An error from in front of Kimi.** A 403 from Kimi's edge (a Cloudflare block page)
-  or a 5xx says nothing about your key, so rlx treats it as a reading it couldn't take: usage
-  shows the HTTP status from Kimi's usage endpoint, `doctor --live` says "nothing said of the
-  key", and the next read tries again. If it persists, check your network, proxy or VPN.
+  or a 5xx says nothing about your key, so rlx treats it as a reading it couldn't take. At
+  the add, it says "the key could not be checked with Kimi (… HTTP 403) — nothing was added",
+  and the same with the reason when no answer comes (no connection, or none within 10
+  seconds). On an account you
+  have, usage shows the HTTP status from Kimi's usage endpoint, `doctor --live` says "nothing
+  said of the key", and the next read tries again. If it persists, check your network, proxy
+  or VPN.
+- **The key isn't one key.** At the add, a key with spaces or line breaks inside is refused
+  ("that is not one key"), and so is one cut short in copying, ending in "…" ("that is not a
+  whole key"). A key file edited by hand into something that isn't one key is never sent:
+  `rlx doctor`'s row says "kimi-code.key is not one key: …", and `rlx accounts usage` reads
+  the account as not signed in. Re-add the key with `rlx accounts add --kimi --slot <slot>`.
+- **An agent asks before a board command.** The launch says why in a dim line. "rlx's board
+  commands are not allowed in account N's settings.json (…)" means the account's
+  `settings.json` isn't a file of its own, or doesn't read as JSON, so rlx couldn't add its
+  rules. "account N's settings.json denies …" names a deny rule of yours that covers them.
 - **No usage figures.** "Kimi reports usage to its own CLI only" means Kimi's usage endpoint
   has no figures for this key. The account still works; rlx learns its limits from the
   sessions' errors.

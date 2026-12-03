@@ -34,23 +34,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   from a Kimi Code Console key: rlx asks for the key hidden (or reads it with `--key-file`),
   checks it with Kimi, finds your region (or takes `--region global|china`), and keeps it in
   an owner-only file Claude Code reads through `apiKeyHelper`, never in `settings.json`, the
-  environment, the board or a log. Its requests draw on your Kimi membership's quota, not an
-  Anthropic plan.
+  environment, the board or a log. A key Kimi refuses, or one rlx couldn't check (an edge's
+  403, a 5xx, no answer in 10 seconds), adds nothing, and a key that isn't one key is never
+  sent. Its requests draw on your Kimi membership's quota, not an Anthropic plan.
   - With one Kimi account already, `accounts add --kimi` replaces that account's key in
-    place; `--new` adds another account beside it, and with several, `--slot` names the one
-    whose key it replaces.
-  - A new Kimi account stays out of automatic selection, marked `(auto off)` in
-    `accounts list`, until you opt it in with `rlx accounts enable <slot>` (or make it the
-    machine's default); `--account`, a role binding or a default run it before that.
+    place and keeps its model; `--new` adds another account beside it, and with several,
+    `--slot` names the one whose key it replaces. The Accounts page's Kimi box asks whether a
+    key replaces one account's or adds another. Where a Codex account holds the same number,
+    the add names the slot as commands take it (`claude-code:N`).
+  - A new Kimi account stays out of automatic selection until you opt it in with
+    `rlx accounts enable <slot>` (or make it the machine's default); `--account`, a role
+    binding or a default run it before that. `rlx accounts list` marks it `(auto off)` with
+    the command that opts it in, and the enable says the account runs on Kimi Code and is now
+    in automatic selection.
   - `rlx accounts usage` and the Accounts page read its usage windows from Kimi. Kimi's limit
     messages mark the account full until the window resets (a month at most 31 days, lifted
     sooner by a reading of the new month). A key Kimi refuses is said as such, and the
     account is left out of automatic selection until it is re-keyed. A Kimi agent hands over
     only to another opted-in Kimi account with room; with `[accounts] cross_agent_handover`
     on and none left, it starts fresh on another agent's account. `rlx doctor --live` checks
-    its key file, Kimi's endpoint, the key and the model.
-  - Its tokens are counted, never priced at Claude's prices: `fleet top` shows `plan`, and
-    `outcomes` and the usage page say "included in the Kimi plan". Model tiers run the
+    its key file, Kimi's endpoint, the key and the model, and the doctor's `anthropic routing`
+    row names its base URL as Kimi Code's, with its region and account, not as your own
+    gateway.
+  - Its tokens are counted, never priced at Claude's prices: `fleet top` shows `plan` in its
+    row and in the total (`$1.20 + plan` beside priced agents), and `outcomes` and the usage
+    page say "included in the Kimi plan". Model tiers run the
     slot's model, an Anthropic model id is refused before anything starts, and effort maps
     onto K3.1 Pro's low, high and max with thinking kept on.
   - Its agents work in the fleet like any Claude Code agent (`fleet spawn --account`,
@@ -60,14 +68,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     before anything stops, and a restart or fork across starts fresh with a hand-off prompt.
     `rlx accounts remove` refuses a Kimi account a fleet agent still runs on; `--force`
     removes it anyway and names the agents.
-  - Its agents run with no one to approve a command, so a Kimi account's own settings allow
-    the board commands they need, each by name:
-    `task add/list/show/claim/next/review/done/block/release/reopen`, `note`, `board` and
-    `team show/status/log/verify/focus/signals`; `team spawn`, `team bind` and `task drop`
-    ask. Your own Claude Code allow, ask and deny
-    rules and extra directories are merged into the slot when it is added, at
-    `rlx accounts settings --sync` and at each launch, except a rule allowing all of `task`
-    or `team`, which an earlier build wrote: it is taken out at the slot's next launch.
+  - Its `settings.json` is its own, since it carries the login. Its agents run with no one
+    to approve a command, so the add writes allow rules for the board commands they need,
+    each by name: `task add/list/show/claim/next/review/done/block/release/reopen`, `note`,
+    `board` and `team show/status/log/verify/focus/signals`; `team spawn`, `team bind` and
+    `task drop` ask. Every launch makes sure the rules are there, and takes out a rule
+    allowing all of `task` or `team`, which an earlier build wrote. Your plain Claude Code's
+    permissions are merged in at the add, at `rlx accounts settings --sync` and, with
+    `share_settings` on, at each launch. A plain deny is always kept, and the launch names
+    the board commands it stops. A plain ask broader than a board command is left out, with
+    the allows it overrode.
   - Claude Code's auto mode, Remote Control and explainability tracing stand aside on a Kimi
     account, with one dim line each: its agents run in `acceptEdits`, because auto mode's
     safety check is on Anthropic's server. No credential crosses providers either way, and
