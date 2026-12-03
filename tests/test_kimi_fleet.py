@@ -267,6 +267,28 @@ def test_auto_mode_stands_aside_on_a_kimi_slot_for_accept_edits_and_says_so(
     assert "acceptEdits" not in _said(on_anthropic)
 
 
+def test_a_kimi_launch_that_names_no_mode_is_given_accept_edits(
+    launched: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code's own default is auto ("Auto mode is now Claude Code's default permission
+    mode", 2.1.335): live, ``rlx launch coder --account <kimi>`` with no mode started in auto.
+    The launch names acceptEdits; an Anthropic launch is given no mode."""
+    kimi = _kimi(_claude("kimi@example.com"))
+    anthropic = _claude("anthropic@example.com")
+    _usage(monkeypatch, {kimi.slot: 10.0, anthropic.slot: 10.0})
+
+    on_kimi = _launch(kimi)
+    kimi_argv = launched.call_args.args[1]
+    on_anthropic = _launch(anthropic)
+    anthropic_argv = launched.call_args.args[1]
+
+    assert on_kimi.exit_code == 0 and on_anthropic.exit_code == 0, _said(on_kimi)
+    at = kimi_argv.index("--permission-mode")
+    assert kimi_argv[at + 1] == "acceptEdits"
+    assert "launching in acceptEdits mode instead" in _said(on_kimi)
+    assert "--permission-mode" not in anthropic_argv
+
+
 def test_auto_mode_off_a_kimi_slot_reads_only_the_agents_own_options(machine: Path) -> None:  # noqa: F811
     """Either spelling of the option, never a word after ``--`` (a prompt), never another
     mode, and nothing on an account of the agent's own provider."""
@@ -280,6 +302,15 @@ def test_auto_mode_off_a_kimi_slot_reads_only_the_agents_own_options(machine: Pa
     plan = ["claude", "--permission-mode", "plan"]
     assert account_provider.off_server_checks(plan, routed) == (plan, False)
     assert account_provider.off_server_checks(argv, None) == (argv, False)
+    # No mode named: Claude Code's own default is auto, so the stand-in is passed, in front of
+    # a prompt after `--`.
+    bare = ["claude", "--name", "coder", "--", "--permission-mode", "auto"]
+    given = ["claude", "--permission-mode", "acceptEdits", "--name", "coder", "--"]
+    assert account_provider.off_server_checks(bare, routed) == (
+        [*given, "--permission-mode", "auto"],
+        True,
+    )
+    assert account_provider.off_server_checks(bare, None) == (bare, False)
 
 
 # --- no credential crosses providers ----------------------------------------------------
