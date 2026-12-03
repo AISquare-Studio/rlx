@@ -28,7 +28,14 @@ from textual.widgets import OptionList
 from aisquare.cli import board_names, watch
 from aisquare.cli.ui.board import BoardPanel, needs_you
 from aisquare.core.store import FLEET_HELD, store_session
-from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamSession, TeamTask
+from aisquare.models import (
+    FleetAgent,
+    FleetAgentStatus,
+    ProjectInfo,
+    TeamEvent,
+    TeamSession,
+    TeamTask,
+)
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests import test_fleet_service as fleet_suite
@@ -230,15 +237,25 @@ def test_a_claim_is_named_in_the_task_s_detail_with_its_short_id() -> None:
 
 def test_the_strip_names_a_relabelled_waiting_agent_as_the_left_pane_does() -> None:
     """The strip's button finds the agent by the name it shows (#286), so it is the fleet row's
-    plain label, as a relabel left it: never one told apart."""
+    plain label, as a relabel left it: never one told apart. The need is read off that row
+    (``services.needs``, RA2): a session no fleet row runs raises none, as the sidebar shows
+    none for it."""
     waiting = _session("8888bbbb-waiting", "coder", state="attention")
     fleet = {waiting.id: "login-fix"}
+    row = FleetAgentStatus(
+        agent=FleetAgent(
+            id="agt_login-fix", project_id=PROJECT.id, label="login-fix", role="coder",
+            pane_id="%8", session_id=waiting.id, cwd=PROJECT.root, created_at=NOW,
+        ),
+        state="attention",
+        session=waiting,
+    )  # fmt: skip
 
-    found = needs_you(PROJECT, [MANAGER, waiting], [], [], seq=0, fleet_labels=fleet)
-    no_row = needs_you(PROJECT, [MANAGER, waiting], [], [], seq=0)
+    found = needs_you(PROJECT, [MANAGER, waiting], [], [], seq=0, fleet_labels=fleet, agents=[row])
+    no_row = needs_you(PROJECT, [MANAGER, waiting], [], [], seq=0, agents=[])
 
     assert found.agents.get("waiting") == ["login-fix"]
-    assert no_row.agents.get("waiting") == ["coder"]
+    assert no_row.agents == {}
 
 
 def test_aisquare_board_s_text_names_sessions_claims_and_authors() -> None:

@@ -13,7 +13,7 @@ import time
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, ClassVar, TypeVar
 
 import pytest
 from rich.cells import cell_len
@@ -33,7 +33,15 @@ from aisquare.cli.ui.board import (
 from aisquare.cli.ui.board_parts import LaneRow
 from aisquare.cli.ui.divider import Divider
 from aisquare.core import event_time
-from aisquare.models import ProjectInfo, TaskStatus, TeamEvent, TeamSession, TeamTask
+from aisquare.models import (
+    FleetAgent,
+    FleetAgentStatus,
+    ProjectInfo,
+    TaskStatus,
+    TeamEvent,
+    TeamSession,
+    TeamTask,
+)
 from aisquare.services import team as team_service
 from tests.ui_workers import settle_page
 
@@ -82,6 +90,21 @@ def _event(seq: int, session_id: str | None, kind: str, text: str, **extra: Any)
     )
 
 
+def _row(session: TeamSession, state: str) -> FleetAgentStatus:
+    """``session``'s fleet row in the state the fleet derived for it: what the lane reads."""
+    agent = FleetAgent(
+        id=f"agt_{session.label}",
+        project_id=PROJECT.id,
+        label=session.label or session.role,
+        role=session.role,
+        pane_id=f"%{session.label}",
+        session_id=session.id,
+        cwd=PROJECT.root,
+        created_at=session.started_at,
+    )
+    return FleetAgentStatus(agent=agent, state=state, session=session)
+
+
 MANAGER = _session("ses_manager", "manager", "manager")
 CODER = _session("ses_coder", "coder", "coder-auth", state="attention")
 TASKS = [
@@ -101,8 +124,14 @@ EVENTS = [
 
 @pytest.fixture
 def board(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
-    """The tick's read and a task's history, scripted."""
-    frame: dict[str, Any] = {"sessions": [MANAGER, CODER], "tasks": TASKS, "events": EVENTS}
+    """The tick's read and a task's history, scripted; ``agents``, the fleet's frame the shell
+    hands the board (``coder-auth`` on a permission prompt)."""
+    frame: dict[str, Any] = {
+        "sessions": [MANAGER, CODER],
+        "tasks": TASKS,
+        "events": EVENTS,
+        "agents": [_row(MANAGER, "working"), _row(CODER, "attention")],
+    }
 
     def board_read(**_kwargs: Any) -> team_service.BoardRead:
         return team_service.BoardRead(
@@ -119,10 +148,16 @@ def board(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     monkeypatch.setattr(event_time, "_now", lambda: NOW)
     monkeypatch.setattr(team_service, "task_history", history)
     monkeypatch.setattr(team_service, "stopped_because", lambda task: None)
+    Host.frame = frame
     yield frame
+    Host.frame = {}
 
 
 class Host(App[None]):
+    frame: ClassVar[dict[str, Any]] = {}
+    """The ``board`` fixture's frame: its ``agents`` are handed to the board, as asq's shell
+    hands it the fleet's frame (``ProjectView.refresh_status``)."""
+
     def __init__(self, *, standalone: bool = False) -> None:
         super().__init__()
         self.wanted: list[str] = []
@@ -130,6 +165,9 @@ class Host(App[None]):
 
     def compose(self) -> ComposeResult:
         yield BoardPanel(PROJECT, interval=3600, id="board", standalone=self._standalone)
+
+    def on_mount(self) -> None:
+        self.query_one(BoardPanel).show_agents(self.frame.get("agents", []))
 
     def on_board_panel_agent_wanted(self, event: BoardPanel.AgentWanted) -> None:
         self.wanted.append(event.label)
@@ -168,24 +206,21 @@ def _row_keys(panel: BoardPanel) -> list[str]:
 def test_the_lane_lists_each_thing_that_needs_you_with_its_text_and_its_action(
     board: dict[str, Any], size: tuple[int, int]
 ) -> None:
-    async def go(pilot: Any, app: Host, panel: BoardPanel) -> tuple[list[str], list[str], str]:
+    async def go(pilot: Any, app: Host, panel: BoardPanel) -> tuple[list[str], list[str]]:
         rows = [str(row.render()) for row in panel.query(LaneRow) if row.display]
         await pilot.click("#lane-0")  # the waiting agent: selected in asq's left pane
         await settle_page(app)
-        await pilot.press("4")  # the blocked card: opened in the reader
+        await pilot.press("2")  # the asker: selected too
         await settle_page(app)
-        return rows, app.wanted, panel.reader_text
+        return rows, app.wanted
 
-    rows, wanted, reader = drive(size, go)
-    assert len(rows) == 4
+    rows, wanted = drive(size, go)
+    assert len(rows) == 2, "the card in review and the blocked one are no need (RA1)"
     assert (
         rows[0].startswith("1  🔔 coder-auth waits for you in its pane") and "selects it" in rows[0]
     )
     assert rows[1].startswith("2  ❓ manager asks: staging or prod first?")
-    assert rows[2].startswith("3  👀 #3 add the retry — in review") and "opens it" in rows[2]
-    assert rows[3].startswith("4  ⛔ #2 fix the login race — no API key")
-    assert wanted == ["coder-auth"]
-    assert reader.startswith("fix the login race\n#2 · blocked")
+    assert wanted == ["coder-auth", "manager"]
 
 
 # --- Work ---------------------------------------------------------------------------------------
@@ -771,9 +806,10 @@ def test_only_the_lanes_drawn_rows_act_and_more_opens_the_rest(
     board: dict[str, Any], size: tuple[int, int]
 ) -> None:
     """Major (1): with more items than rows, the keys past the drawn rows and a click on
-    ``+ N more`` opened cards that were not on screen. Now only a drawn row acts, and ``+ N
-    more`` (its key or a click) opens the lane to its nine rows."""
-    board["tasks"] = [_task(n, f"stuck {n}", "blocked", CODER.id) for n in range(1, 7)]
+    ``+ N more`` opened what was not on screen. Now only a drawn row acts, and ``+ N more``
+    (its key or a click) opens the lane to its nine rows."""
+    waiting = [_session(f"ses_{n}", "coder", f"coder-{n}", state="attention") for n in range(1, 7)]
+    board["agents"] = [*board["agents"], *(_row(session, "attention") for session in waiting)]
 
     async def go(pilot: Any, app: Host, panel: BoardPanel) -> dict[str, Any]:
         def drawn() -> list[str]:
@@ -782,23 +818,22 @@ def test_only_the_lanes_drawn_rows_act_and_more_opens_the_rest(
         seen: dict[str, Any] = {"collapsed": drawn()}
         await pilot.press("6")  # past the drawn rows
         await settle_page(app)
-        seen["after_6"] = panel._reading
+        seen["after_6"] = list(app.wanted)
         await pilot.click("#lane-4")  # "+ N more"
         await settle_page(app)
         seen["expanded"] = drawn()
-        seen["after_more"] = panel._reading
+        seen["after_more"] = list(app.wanted)
         await pilot.press("6")
         await settle_page(app)
-        seen["opened"] = panel._reading
+        seen["opened"] = list(app.wanted)
         return seen
 
     seen = drive(size, go)
-    lane = [f"tsk_{n:04d}" for n in range(1, 7)]
     assert len(seen["collapsed"]) == 5 and seen["collapsed"][4].startswith("5     + 4 more")
-    assert seen["after_6"] is None, "a key past the drawn rows opens nothing"
-    assert seen["after_more"] is None, "+ N more opens the lane, not a card"
-    assert len(seen["expanded"]) == 8, "the waiting agent, the question and the six cards"
-    assert seen["opened"] == lane[3], "6: the sixth item, drawn now (the fourth card)"
+    assert seen["after_6"] == [], "a key past the drawn rows selects nothing"
+    assert seen["after_more"] == [], "+ N more opens the lane, not an agent"
+    assert len(seen["expanded"]) == 8, "the seven waiting agents and the question"
+    assert seen["opened"] == ["coder-5"], "6: the sixth item, drawn now (the fifth coder)"
 
 
 def test_a_remembered_column_width_leaves_the_narrow_column_whole(board: dict[str, Any]) -> None:

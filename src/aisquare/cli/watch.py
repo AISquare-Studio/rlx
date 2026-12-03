@@ -23,6 +23,7 @@ by the fleet UI, which reuses the theme persistence verbatim (the saver itself i
 
 from __future__ import annotations
 
+import functools
 import re
 import time
 from collections.abc import Mapping
@@ -340,10 +341,16 @@ def _session_lines(
     *,
     switches: Mapping[str, str] | None = None,
     names: Mapping[str, str] | None = None,
+    moved_on: Mapping[str, str] | None = None,
 ) -> Text:
     """The sessions block: who is here, in what state, on which account, how long ago — one row
     each, its focus last on it (B1 #12). Each by the name asq's left pane gives its agent
     (``names``, ``cli.board_names``, #140), with the icon that pane gives its role (#13).
+
+    ``moved_on``: the state the fleet derived, by session id, for each agent the needs model
+    (``services.needs``) finds no wait in. A session stored ``attention`` there shows that state
+    instead: the person granted its permission and its pane moved on, and Claude Code fires no
+    hook until the turn's Stop (RA2), so the 🔔 here clears when the lane's and the sidebar's do.
 
     A ``limited`` session is told the ``fleet switch`` that moves it, from ``switches``
     (``team_service.fleet_switches``): its own fleet row's project and label. Alone, the
@@ -374,7 +381,10 @@ def _session_lines(
         minutes = max(0, int((now - session.last_seen_at).total_seconds() // 60))
         name = (names or {}).get(session.id) or team_service.board_name(session)
         text.append(f"{emoji} {name}", style=style)
-        chip, chip_style = state_chip(session.state)
+        state = session.state
+        if state == "attention" and session.id in (moved_on or {}):
+            state = (moved_on or {})[session.id]
+        chip, chip_style = state_chip(state)
         text.append(f"  {chip}", style=chip_style)
         switch = (switches or {}).get(session.id) if session.state == "limited" else None
         if switch is not None and (said := prog.shell_advice(f" — `{switch}`")):
@@ -491,6 +501,10 @@ def action_open_transcript(app: App[Any], command: list[str]) -> str | None:
     return None
 
 
+FLEET_WORKER = "board-w-fleet"
+"""``board -w``'s read of its project's fleet rows, off the UI thread (``BoardApp._read_fleet``)."""
+
+
 def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any:
     """Build the Textual app class (a factory so tests can drive it headless).
 
@@ -506,6 +520,7 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
     from textual.screen import ModalScreen
     from textual.widgets import Footer, OptionList, Static
     from textual.widgets.option_list import Option
+    from textual.worker import Worker, WorkerState
 
     from aisquare.cli.ui.autosave import Autosave
     from aisquare.cli.ui.board import BoardHelp, BoardPanel
@@ -607,6 +622,34 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
 
         def on_board_panel_refreshed(self, event: BoardPanel.Refreshed) -> None:
             self.title = f"rlx board — {event.project.root.name or event.project.id}"
+            self._read_fleet(event.project)
+
+        def _read_fleet(self, project: ProjectInfo) -> None:
+            """The board's project's fleet rows, read after each of its ticks and handed to it
+            (``BoardPanel.show_agents``), as asq's shell hands it the frame it read for the
+            sidebar: the needs-you lane and the bell read the state the fleet DERIVES, never the
+            stored session row (``services.needs``, RA2). What ``fleet ls`` reads
+            (``fleet.list_agents``): the store's rows, one ``list-panes`` per tmux server, and a
+            pane's screen only where the fleet reads one for its state; it ends a dead pane's row
+            as ``fleet ls`` does. Off the UI thread, one at a time: a tick that finds the last
+            read still running asks nothing."""
+            from aisquare.services import fleet as fleet_service
+
+            if any(w.group == FLEET_WORKER and not w.is_finished for w in self.workers):
+                return
+            self.run_worker(
+                functools.partial(fleet_service.list_agents, project),
+                name=FLEET_WORKER,
+                group=FLEET_WORKER,
+                thread=True,
+                exit_on_error=False,
+            )
+
+        def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+            if event.worker.group != FLEET_WORKER:
+                return
+            if event.state is WorkerState.SUCCESS and isinstance(event.worker.result, list):
+                self.board.show_agents(event.worker.result)
 
         def action_pick_theme(self) -> None:
             self.push_screen(ThemePicker())
