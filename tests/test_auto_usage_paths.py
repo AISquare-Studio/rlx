@@ -1,0 +1,271 @@
+"""OA10 — automatic usage management through the real paths: the setting, a launch, a hand-over.
+
+The order itself is tests/test_auto_usage_order.py's (pure figures). Here the tick is saved
+as the Accounts page saves it (``settings.set_auto_usage``), and the resolver a launch runs
+(``choose``), the target a hand-over takes (``choose_for_handover``) and the agent rung's
+pick (``choose_any``) read scripted usage from signed-in fixture accounts: files for the
+credentials, a scripted usage endpoint, never a Keychain, a real account or the network.
+Each test pins what rc does beside what the tick does, so it says what the tick changes.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from aisquare.core import claude_accounts as core
+from aisquare.core import paths
+from aisquare.core import program as prog
+from aisquare.core.config import AccountsSettings, load_config
+from aisquare.models import ProjectInfo
+from aisquare.services import claude_accounts as service
+from aisquare.services import settings as settings_service
+from tests.test_claude_accounts import NOW, _sign_in
+from tests.test_smart_account_picker import (  # noqa: F401 - the fixture, by name
+    _live,
+    _person_on_the_plain_claude,
+    _slot,
+    work,
+)
+from tests.test_usage_aware_accounts import _Usage
+
+TIERS = {"max 5x": "default_claude_max_5x", "max 20x": "default_claude_max_20x"}
+
+
+def _accounts(
+    monkeypatch: pytest.MonkeyPatch, slots: dict[int, tuple[str, float, float, float]]
+) -> None:
+    """Managed slots 2, 3, … signed in, with a scripted usage endpoint: ``slot: (plan,
+    five-hour % used, week % used, hours until its week resets)``. Every five-hour window is
+    two hours in (it resets in three), so one under 40% fills no faster than it resets."""
+    answers: dict[str, dict[str, Any] | int] = {}
+    for slot in sorted(slots):
+        plan, session, week, hours = slots[slot]
+        account = core.create_account()
+        assert account.slot == slot
+        _sign_in(account, f"slot{slot}@example.com", tier=TIERS[plan])
+        creds = core.credentials_path(account)
+        data = json.loads(creds.read_text())
+        data["claudeAiOauth"]["accessToken"] = f"tok-{slot}"
+        data["claudeAiOauth"]["expiresAt"] = int((NOW + timedelta(days=3650)).timestamp() * 1000)
+        creds.write_text(json.dumps(data))
+        answers[f"tok-{slot}"] = {
+            "five_hour": {
+                "utilization": session,
+                "resets_at": (NOW + timedelta(hours=3)).isoformat(),
+            },
+            "seven_day": {
+                "utilization": week,
+                "resets_at": (NOW + timedelta(hours=hours)).isoformat(),
+            },
+            "limits": [{"kind": "session", "percent": session, "severity": "normal"}],
+        }
+    monkeypatch.setattr(service, "_http_get", _Usage(answers))
+
+
+def _owners_shape(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The owner's measured shape (#35, 2026-11-25): three Max 5x at 0-4% of the week,
+    resetting in 4 days, 2 days and 10 hours, and a Max 20x at 45%, resetting in 6 days."""
+    _accounts(
+        monkeypatch,
+        {
+            2: ("max 5x", 0.0, 0.0, 96),
+            3: ("max 5x", 0.0, 2.0, 48),
+            4: ("max 5x", 0.0, 4.0, 10),
+            5: ("max 20x", 0.0, 45.0, 144),
+        },
+    )
+    _person_on_the_plain_claude()
+
+
+def _launch(project: ProjectInfo) -> tuple[str | None, int | None, list[str]]:
+    choice = service.choose(None, role="coder", project=project)
+    return choice.source, _slot(choice), list(choice.notes)
+
+
+# --------------------------------------------------------------------------- the setting
+
+
+def test_the_tick_is_off_by_default_and_a_file_without_it_leaves_it_off(fake_home: Path) -> None:
+    """A config file 0.10.2 saved has no ``auto_usage``: off, and ``pick`` and ``prefer`` as
+    stored decide everything, as on rc."""
+    assert AccountsSettings().auto_usage is False
+    written = paths.config_path()
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text(  # as 0.10.2 writes it: its version (3, as now) and the user's choices
+        'config_version = 3\n\n[accounts]\npick = "default"\nprefer = "reset-soonest"\n',
+        encoding="utf-8",
+    )
+    accounts = load_config().accounts
+    assert (accounts.auto_usage, accounts.order, accounts.by_room) == (
+        False,
+        "reset-soonest",
+        False,
+    )
+
+
+def test_the_tick_takes_prefers_place_and_off_gives_it_back(fake_home: Path) -> None:
+    """On, the order is the tick's and a launch picks by room; neither ``pick`` nor ``prefer``
+    is rewritten, so off, both apply again as they were."""
+    settings_service.set_value("accounts.pick", "default")
+    settings_service.set_value("accounts.prefer", "reset-soonest")
+    on = settings_service.set_auto_usage(True)
+    assert (on.auto_usage, on.order, on.by_room) == (True, "auto", True)
+    assert (on.pick, on.prefer) == ("default", "reset-soonest")
+    stored = load_config().accounts
+    assert (stored.auto_usage, stored.pick, stored.prefer) == (True, "default", "reset-soonest")
+    off = settings_service.set_auto_usage(False)
+    assert (off.order, off.by_room, off.pick, off.prefer) == (
+        "reset-soonest",
+        False,
+        "default",
+        "reset-soonest",
+    )
+
+
+# --------------------------------------------------------------------------- a launch
+
+
+def test_a_launch_with_the_tick_on_goes_to_the_week_that_resets_soonest(
+    fake_home: Path,
+    work: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The owner's shape: rc sends a coder to the Max 20x for its room; the tick, to the Max
+    5x whose week resets in 10 hours, and the spawn line says why."""
+    _owners_shape(monkeypatch)
+    source, slot, _ = _launch(work)
+    assert (source, slot) == ("headroom", 5)
+    settings_service.set_auto_usage(True)
+    source, slot, notes = _launch(work)
+    assert (source, slot) == ("headroom", 4), notes
+    assert any(
+        note.endswith(" — account 4 (its week resets in 10h with 96% left · fair share 1/1)")
+        for note in notes
+    ), notes
+
+
+def test_with_the_tick_on_a_launch_picks_by_room_whatever_pick_holds(
+    fake_home: Path,
+    work: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``pick = "default"`` launches on the default account, which spends nothing by its
+    reset: the tick picks by room while on, and off, the default account's launch is back,
+    the same answer and the same notes."""
+    _owners_shape(monkeypatch)
+    settings_service.set_value("accounts.pick", "default")
+    before = _launch(work)
+    assert before[0] != "headroom", before
+    settings_service.set_auto_usage(True)
+    assert _launch(work)[:2] == ("headroom", 4)
+    settings_service.set_auto_usage(False)
+    assert _launch(work) == before
+
+
+@pytest.mark.parametrize(("tick", "picks"), [(False, [2, 3, 2, 3]), (True, [3, 3, 2, 3])])
+def test_consecutive_launches_fill_the_soonest_week_to_its_share_then_the_next(
+    fake_home: Path,
+    work: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tick: bool,
+    picks: list[int],
+) -> None:
+    """Two equal accounts: rc takes turns; the tick gives the week that resets in 10 hours
+    agents up to one over its fair share, then one to the other, and so on."""
+    _accounts(monkeypatch, {2: ("max 5x", 0.0, 0.0, 96), 3: ("max 5x", 0.0, 0.0, 10)})
+    _person_on_the_plain_claude()
+    settings_service.set_auto_usage(tick)
+    taken = []
+    for number in range(4):
+        source, slot, notes = _launch(work)
+        assert source == "headroom" and slot is not None, notes
+        taken.append(slot)
+        _live(work, f"coder-{number}", "coder", slot)
+    assert taken == picks
+
+
+def test_a_launch_passes_over_a_week_whose_five_hours_are_nearly_used(
+    fake_home: Path,
+    work: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The week resetting in 5 hours has its five hours 70% used: an agent there would stall
+    within the hour, so the launch takes the next week, and says why."""
+    _accounts(monkeypatch, {2: ("max 5x", 5.0, 10.0, 30), 3: ("max 5x", 70.0, 10.0, 5)})
+    _person_on_the_plain_claude()
+    settings_service.set_value("accounts.prefer", "reset-soonest")
+    assert _launch(work)[:2] == ("headroom", 3)  # rc's reset-soonest takes it all the same
+    settings_service.set_auto_usage(True)
+    source, slot, notes = _launch(work)
+    assert (source, slot) == ("headroom", 2), notes
+    assert any(
+        "(account 3's five hours are nearly used · its week resets " in note for note in notes
+    ), notes
+
+
+# --------------------------------------------------------------------------- a hand-over
+
+
+def test_a_hand_over_with_the_tick_on_goes_to_the_soonest_week_of_the_rest(
+    fake_home: Path,
+    work: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The agent leaves a full account 2 (the hook's automatic hand-over): rc sends it to the
+    account with the most room, the tick to the week that resets in 20 hours."""
+    _accounts(
+        monkeypatch,
+        {
+            2: ("max 5x", 95.0, 50.0, 96),
+            3: ("max 5x", 0.0, 0.0, 120),
+            4: ("max 5x", 0.0, 40.0, 20),
+        },
+    )
+    _person_on_the_plain_claude()
+
+    def target() -> service.AccountChoice:
+        return service.choose_for_handover(role="coder", project=work, exclude=[2], automatic=True)
+
+    assert _slot(target()) == 3
+    settings_service.set_auto_usage(True)
+    moved = target()
+    assert _slot(moved) == 4, moved.notes
+    assert any("(its week resets in 20h with 60% left · fair share 1/1)" in n for n in moved.notes)
+
+
+# --------------------------------------------------------------------------- the agent rung
+
+
+@pytest.mark.parametrize("in_app", [False, True])
+def test_the_agent_rung_takes_the_soonest_week_and_names_the_tick(
+    fake_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+    in_app: bool,
+) -> None:
+    """With no balance to weigh (the agent rung, the cross-agent hand-off), the tick orders as
+    reset-soonest does, and the note names the tick: in words in the app (R13)."""
+    _accounts(monkeypatch, {2: ("max 5x", 0.0, 0.0, 96), 3: ("max 5x", 0.0, 30.0, 10)})
+    if in_app:
+        prog.enter_app()
+        request.addfinalizer(prog.leave_app)
+
+    def pick() -> service.AgentPick:
+        return service.choose_any(live=True, which=lambda binary: f"/opt/bin/{binary}")
+
+    def slot(picked: service.AgentPick) -> int | None:
+        return picked.account.slot if picked.account is not None else None
+
+    assert slot(pick()) == 2
+    settings_service.set_auto_usage(True)
+    picked = pick()
+    assert slot(picked) == 3, picked.notes
+    said = " (automatic usage management)" if in_app else " (auto_usage = true)"
+    assert picked.notes[-1].endswith(
+        f"account 3's week resets first of those under the 85%-used line{said}"
+    ), picked.notes

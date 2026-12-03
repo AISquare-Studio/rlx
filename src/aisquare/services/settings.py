@@ -12,6 +12,7 @@ from aisquare.core import config as core_config
 from aisquare.core import paths
 from aisquare.core.config import (
     DONT_ASK_STOP,
+    AccountsSettings,
     AppConfig,
     RoleLaunchProfile,
     UiSettings,
@@ -133,6 +134,18 @@ def set_display_choice(key: str, on: bool) -> UiSettings:
     setattr(config.ui, key, on)
     save_config(config)
     return config.ui
+
+
+def set_auto_usage(on: bool) -> AccountsSettings:
+    """Automatic usage management (OA10), ticked on the Accounts page: saved alone at its
+    toggle, and ``[accounts]`` as the file now holds it. ``pick`` and ``prefer`` stay as they
+    are: while it is on, launches pick by room in its order (``AccountsSettings.by_room``,
+    ``AccountsSettings.order``), and off, they apply again. Raises, having written nothing, on
+    an unreadable file, as :func:`set_display_choice` does."""
+    config = load_config()
+    config.accounts.auto_usage = on
+    save_config(config)
+    return config.accounts
 
 
 def anything_to_reset() -> bool:

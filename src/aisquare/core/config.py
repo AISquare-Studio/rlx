@@ -1117,6 +1117,15 @@ class AccountsSettings(BaseModel):
     not read. The week is the shared seven-day window's reset, for every
     agent: a family week (Opus, Sonnet) only ever makes an account read fuller.
 
+    ``auto_usage``, off by default, is automatic usage management (OA10, the Accounts page's
+    tick; docs/plans/auto-usage.md): while on, every choice ``prefer`` orders spends first the
+    week that resets soonest, for every tier, passing over an account whose five hours are
+    nearly used or filling faster than they reset, and a plan too small to take an agent
+    (``services.claude_accounts.balanced_pick``'s ``auto``). It takes ``prefer``'s place while
+    on (:attr:`order`), and a launch then picks by room whatever ``pick`` says
+    (:attr:`by_room`): a launch on the default account spends nothing by its reset. ``prefer``
+    is kept as it was, so turning it off returns to it. A file without it (0.10.2's) is off.
+
     ``cross_agent_handover``, on by default, lets a limit's hand-over cross agents once the
     agent's own other accounts were all read over ``switch_at`` (or it has none): the
     replacement starts FRESH on the first account of another agent under the line, with a
@@ -1149,10 +1158,23 @@ class AccountsSettings(BaseModel):
     before_limit: Literal["off", "warn", "switch"] = "off"
     wait_if_reset_within_minutes: int = Field(default=15, ge=0)
     prefer: Literal["priority", "reset-soonest"] = "priority"
+    auto_usage: bool = False
     cross_agent_handover: bool = True
     share_trust: bool = True
     share_settings: bool = False
     share: list[str] = Field(default_factory=list)
+
+    @property
+    def order(self) -> Literal["priority", "reset-soonest", "auto"]:
+        """How the accounts under ``switch_at`` are ordered: ``auto`` while :attr:`auto_usage`
+        is on, else ``prefer``."""
+        return "auto" if self.auto_usage else self.prefer
+
+    @property
+    def by_room(self) -> bool:
+        """Whether a launch nothing names an account for picks by room (``headroom``):
+        ``pick = "headroom"``, or :attr:`auto_usage` on."""
+        return self.pick == "headroom" or self.auto_usage
 
 
 class UpdatesSettings(BaseModel):
