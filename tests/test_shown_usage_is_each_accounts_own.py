@@ -107,10 +107,10 @@ def _masked(text: str, tmp: PurePath, real: str | None = None) -> str:
     return text
 
 
-#: A path under the test's directory or the home, as shown: ``<tmp>`` or ``~``, a separator
-#: (``/``, Windows's ``\\``, or that inside a JSON string), and the rest of the path, up to a
-#: space, a quote, a comma or a bracket.
-_SHOWN_PATH = re.compile(r"(?:<tmp>|~)(?:\\\\|\\|/)[^\s\"',()\[\]]*")
+#: A path under the test's directory or the home, as shown: ``<tmp>`` or ``~`` where a word starts
+#: (``backup~\\x`` is no path of the home's), a separator (``/``, Windows's ``\\``, or that inside
+#: a JSON string), and the rest of the path, up to a space, a quote, a comma or a bracket.
+_SHOWN_PATH = re.compile(r"(?<![^\s\"'(\[])(?:<tmp>|~)(?:\\\\|\\|/)[^\s\"',()\[\]]*")
 
 #: The suffix Windows finds a program by (``PATHEXT``): the stand-in ``claude`` on ``PATH`` is
 #: ``claude.CMD`` there, so ``shutil.which`` answers with it.
@@ -140,6 +140,14 @@ def _posix_spelt(shown: Any) -> Any:
         return f"{head}/{_WINDOWS_PROGRAM.sub('', last)}"
 
     return _SHOWN_PATH.sub(posix, shown)
+
+
+def _as_compared(shown: Any, sep: str = os.sep) -> Any:
+    """``shown`` as the differential compares it with rc's recording, on a platform whose paths
+    are spelt with ``sep``: with Windows's ``\\``, :func:`_posix_spelt`; on POSIX, where rc was
+    recorded, as it is, so a ``\\`` in a path there (``~\\.claude``) is a regression and reads as
+    one (``test_on_posix_a_windows_spelling_is_a_difference``)."""
+    return _posix_spelt(shown) if sep == "\\" else shown
 
 
 #: A run of spaces: a table pads its columns to their widest cell, and a path's length is the
@@ -237,7 +245,7 @@ def test_with_claude_code_accounts_alone_every_figure_shown_is_rcs(
     recorded = _recorded()[name]
     assert sorted(shown_now) == sorted(recorded)
     for key, answer in shown_now.items():
-        assert _posix_spelt(answer) == _posix_spelt(recorded[key]), key
+        assert _as_compared(answer) == _as_compared(recorded[key]), key
 
 
 #: Where a Windows runner's test directory is (windows-py3.12, run 47182580166).
@@ -291,7 +299,7 @@ def test_a_windows_runners_spelling_of_every_recorded_answer_is_rcs() -> None:
         for key, answer in recorded.items():
             if on_windows[key] != answer:
                 changed[key] = changed.get(key, 0) + 1
-            assert _posix_spelt(on_windows[key]) == _posix_spelt(answer), (name, key)
+            assert _as_compared(on_windows[key], "\\") == _as_compared(answer, "\\"), (name, key)
     assert changed == {
         "accounts list --usage": len(SCENARIOS),
         "--json accounts list --usage": len(SCENARIOS),
@@ -312,7 +320,7 @@ def test_a_windows_runners_spelling_of_every_recorded_answer_is_rcs() -> None:
     ],
 )
 def test_a_windows_runners_lines_read_as_rcs(recorded: str, shown: str) -> None:
-    assert _posix_spelt(shown) == _posix_spelt(recorded)
+    assert _as_compared(shown, "\\") == _as_compared(recorded, "\\")
 
 
 @pytest.mark.parametrize(
@@ -328,12 +336,37 @@ def test_a_windows_runners_lines_read_as_rcs(recorded: str, shown: str) -> None:
         ("<tmp>/bin/claude", "<tmp>/bin/claude.CMD"),
         # A suffix only Windows's program lookup adds: any other stays.
         ("<tmp>/bin/claude", "<tmp>\\bin\\claude.ps1"),
+        # Only on the program, the last part: on a directory it is the directory's name.
+        ("<tmp>/bin/claude", "<tmp>\\bin.CMD\\claude"),
+        # Only at the end of the program's name: one inside it is the name's.
+        ("<tmp>/notes.txt", "<tmp>\\notes.exe.txt"),
         # A backslash that is not between a path's parts.
         ("refreshed at most every 5 min", "refreshed at most every 5\\ min"),
+        # Nor one after a ``~`` that ends a word: no path of the home's.
+        ("backup~/x", "backup~\\x"),
     ],
 )
 def test_the_spelling_hides_no_other_difference(recorded: str, shown: str) -> None:
-    assert _posix_spelt(shown) != _posix_spelt(recorded)
+    assert _as_compared(shown, "\\") != _as_compared(recorded, "\\")
+
+
+@pytest.mark.parametrize(
+    ("recorded", "shown"),
+    [  # tester-bell-core's product mutants of #778 at dd0334a6 (#7967), one line of each
+        # S1: the directory column with Windows's separator after the home.
+        ("(<clock>)  15% · resets  ~/.claude", "(<clock>)  15% · resets  ~\\.claude"),
+        # S2: one stray backslash in a managed account's directory.
+        ("<tmp>/aisquare-home/accounts/claude/2", "<tmp>/aisquare-home\\accounts/claude/2"),
+        # S3: the program as Windows's lookup finds it.
+        ("✓ Claude Code · <tmp>/bin/claude", "✓ Claude Code · <tmp>\\bin\\claude.CMD"),
+    ],
+)
+def test_on_posix_a_windows_spelling_is_a_difference(recorded: str, shown: str) -> None:
+    """Where rc was recorded, a path is compared as it is: one spelt with ``\\`` on macOS or
+    Linux is a regression, and the differential fails on it. From a Windows runner the same
+    line is its own spelling, and reads as rc's."""
+    assert _as_compared(shown, "/") != _as_compared(recorded, "/")
+    assert _as_compared(shown, "\\") == _as_compared(recorded, "\\")
 
 
 # --------------------------------------------------------------------------- part two: shared
