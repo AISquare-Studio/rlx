@@ -1870,6 +1870,17 @@ def no_real_secret_store(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def no_real_releases(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``rlx daemon install`` never downloads rlxd from GitHub: its releases URL is a port on
+    this machine nothing listens on, for the test and every child it starts, so a sweep of
+    every command (tests/test_no_traceback_*.py) refuses no network. A test of the install
+    serves its own (tests/stub_releases.py) and sets the URL to it."""
+    from aisquare.services import rlxd_install
+
+    monkeypatch.setenv(rlxd_install.RELEASES_URL_ENV, "http://127.0.0.1:9")
+
+
+@pytest.fixture(autouse=True)
 def no_native_clipboard(monkeypatch: pytest.MonkeyPatch) -> None:
     """Never write the clipboard of the machine the suite runs on.
 
