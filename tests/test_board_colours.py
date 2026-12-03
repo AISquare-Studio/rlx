@@ -5,7 +5,8 @@ much. Make it more muted and relative to the theme. Right now it is pricking my 
 Stream's chips were reverse video: a role's or a status's terminal colour, or the text colour
 itself, as a solid fill; and the narrow board's switch drew the half it shows the same way.
 The chips are now the theme's chip variables (``theme.chip_colours``): a neutral chip with its
-text in the role's tone, or a status's tone as a low tint with an ink that reads on it.
+text in the role's tone; a status chip, on a task's latest line alone, the neutral chip with
+the muted ink (BF3: it was the status's tone as a low tint).
 
 Measured three ways: the variables under every theme rlx offers (a ratio for every chip, by
 WCAG's sum as tests/test_ui_agent_mark_contrast does it), the board as ``board -w`` draws it
@@ -45,6 +46,7 @@ from aisquare.cli.ui import theme as theme_mod
 from aisquare.cli.ui.board import NAMED_TONES, STATUS_ICONS, WAITING, BoardPanel, chip_style
 from aisquare.cli.ui.board_parts import BoardSwitch, LaneRow
 from aisquare.cli.ui.theme import (
+    CHIP_INK_PREFIX,
     CHIP_VARIABLE,
     FADE_OPACITY,
     RLX_THEME,
@@ -320,6 +322,7 @@ async def _measure(app: Any, theme: str) -> dict[str, Any]:
     loud: list[str] = []
     low: list[str] = []
     chips: dict[str, tuple[int, int, int]] = {}
+    inks: dict[str, tuple[int, int, int] | None] = {}
     for part in parts:
         own = _rgb(part.background_colors[1].rich_color)
         assert own is not None, part
@@ -330,7 +333,8 @@ async def _measure(app: Any, theme: str) -> dict[str, Any]:
                 low.append(f"{part!r} {text!r}: {ink} on {ground} ({contrast(ink, ground):.2f}:1)")
             if ground != own and text.strip():
                 chips[text.strip()] = ground
-    return {"loud": loud, "low": low, "chips": chips}
+                inks[text.strip()] = ink
+    return {"loud": loud, "low": low, "chips": chips, "inks": inks}
 
 
 def test_the_drawn_board_has_no_loud_fill_and_every_chip_reads_in_every_theme(
@@ -339,7 +343,8 @@ def test_the_drawn_board_has_no_loud_fill_and_every_chip_reads_in_every_theme(
     """The board as ``board -w`` draws it, below 120 columns with the Stream shown, under each of
     the 20 themes in turn (``t``'s live switch): every background in the Stream, the lane, the
     team block and the switch stands off its widget's own ground by CALM or less, every chip's
-    text reads at 4.5:1 or more on it, and a status chip's ground is the active theme's tint."""
+    text reads at 4.5:1 or more on it, and a status chip is the theme's muted ink on its neutral
+    chip, whatever the status (BF3: it says the task's status now, as the Work table does)."""
 
     async def run() -> dict[str, dict[str, Any]]:
         app = watch._build_app_class(3600.0, PROJECT)()
@@ -359,14 +364,13 @@ def test_the_drawn_board_has_no_loud_fill_and_every_chip_reads_in_every_theme(
         assert not measured["loud"], (theme, measured["loud"])
         assert not measured["low"], (theme, measured["low"])
         variables = chip_colours(THEMES[theme])
-        tints = {
-            "▶ doing": variables[f"{TINT_PREFIX}success"],
-            "⛔ blocked": variables[f"{TINT_PREFIX}error"],
-            "👀 review": variables[f"{TINT_PREFIX}primary"],
-            "○ todo": variables[CHIP_VARIABLE],
-        }
-        for chip, colour in tints.items():
-            assert measured["chips"].get(chip) == Color.parse(colour).rgb, (theme, chip)
+        neutral = Color.parse(variables[CHIP_VARIABLE]).rgb
+        muted = Color.parse(variables[f"{CHIP_INK_PREFIX}muted"]).rgb
+        for status in STATUSES:
+            glyph = STATUS_ICONS[status][0]
+            chip = f"{glyph} {status}"
+            assert measured["chips"].get(chip) == neutral, (theme, chip)
+            assert measured["inks"].get(chip) == muted, (theme, chip)
 
 
 def _faded(ink: tuple[int, int, int], ground: tuple[int, int, int]) -> tuple[int, int, int]:
@@ -564,7 +568,7 @@ def test_a_theme_switch_leaves_nothing_of_the_theme_before(scripted: None) -> No
     share kept the first one's chips (the keyboard's row, solarized-dark to -light: navy chips
     on the light theme). After a live ``t`` the Stream is drawn as a fresh app draws it in the
     new theme: solarized-dark to -light and back, the keyboard on a line; two themes alike but
-    for their success colour (every line's own style the same in both, the doing chips not);
+    for their success colour (every line's own style the same in both, the tester's name not);
     and every theme in the picker's order, then back again."""
     twins = [
         dataclasses.replace(THEMES["nord"], name="colours-twin-a"),
@@ -598,13 +602,16 @@ def test_a_theme_switch_leaves_nothing_of_the_theme_before(scripted: None) -> No
                 if drawn != await _fresh(app, feed):
                     stale.append(f"to {theme}")
             app.theme = "colours-twin-b"
-            chips = {cell[1].strip(): cell[3] for cell in await _fresh(app, feed) if len(cell) > 2}
-        return chips, stale
+            inks = {cell[1].strip(): cell[2] for cell in await _fresh(app, feed) if len(cell) > 2}
+        return inks, stale
 
-    chips, stale = asyncio.run(run())
+    inks, stale = asyncio.run(run())
     assert not stale, stale
-    tints = [Color.parse(chip_colours(twin)[f"{TINT_PREFIX}success"]).rgb for twin in twins]
-    assert tints[0] != tints[1] and chips["▶ doing"] == tints[1]  # the twins' doing chips differ
+    # A tester's name is in the success tone (``watch._ROLE_STYLE``: green), which the twins
+    # alone differ in. A status chip is muted in both (BF3).
+    tester = next(text for text in inks if text.endswith(" tester"))
+    success = [Color.parse(chip_colours(twin)[f"{CHIP_INK_PREFIX}success"]).rgb for twin in twins]
+    assert success[0] != success[1] and inks[tester] == success[1]  # the twins' testers differ
 
 
 # --- the source -----------------------------------------------------------------------------------
