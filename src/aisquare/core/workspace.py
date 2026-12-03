@@ -47,37 +47,120 @@ def _spelling(path: Path) -> str:
     return _case_as_compared(os.path.normpath(os.path.abspath(path)))
 
 
-def _own_homes() -> frozenset[str]:
-    """rlx's own homes, spelt for :func:`_names_own_home`, taken once a walk with no ``stat`` of
-    any home: those a variable or ``HOME`` names (:func:`paths.own_homes`), each as named and
-    with the folder it is in resolved (``os.path.realpath`` of that folder, never of the home),
-    so a ``HOME`` under a link (``/var`` for ``/private/var``) still names the folder the walk
-    is in; and the account's own (:func:`paths.account_home`), as the system spells it, which
-    is how it is resolved, asked of nothing at all (the account's home is never ``stat``-ed
-    from a scratch ``HOME``)."""
-    spelt: set[str] = set()
-    for home in paths.own_homes():
-        home = Path(os.path.abspath(home))
-        spelt.add(_spelling(home))
-        spelt.add(_spelling(Path(os.path.realpath(home.parent)) / home.name))
-    account = paths.account_home()
-    if account is not None:
-        spelt.update(_spelling(account / name) for name in (paths.HOME_NAME, paths.OLD_HOME_NAME))
-    return frozenset(spelt)
+def _ways(place: Path, *, resolved: bool = False) -> dict[str, Path]:
+    """``place`` by each :func:`_spelling` :class:`_OwnHomes` compares: as it is, and, the
+    folder it is in not ``resolved`` yet, once that folder is (``os.path.realpath`` of the
+    folder, never of ``place``), so a ``HOME`` under a link (``/var`` for ``/private/var``)
+    still names the folder the walk is in."""
+    place = Path(os.path.abspath(place))
+    ways = [place] if resolved else [place, Path(os.path.realpath(place.parent)) / place.name]
+    return {_spelling(way): way for way in ways}
 
 
-def _names_own_home(candidate: Path, homes: frozenset[str], *, resolved: bool) -> bool:
-    """Whether ``candidate`` is one of rlx's own ``homes`` by its path alone, never asked of the
-    disk (SH5): spelt as one, or, its folder not ``resolved`` yet, once that folder is
-    (``os.path.realpath`` of the folder, not of ``candidate``)."""
-    if _spelling(candidate) in homes:
-        return True
-    if resolved:
-        return False
-    return _spelling(Path(os.path.realpath(candidate.parent)) / candidate.name) in homes
+class _OwnHomes:
+    """rlx's own homes, taken once a walk, each told by its path with no ``stat`` of any home
+    (SH5): those a variable or ``HOME`` names (:func:`paths.named_homes`,
+    :func:`paths.default_homes`), as :func:`_ways` spells them; and the account's own
+    (:func:`paths.account_home`), as the system spells it, which is how it is resolved, asked
+    of nothing at all (the account's home is never ``stat``-ed from a scratch ``HOME``).
+
+    And, once a walk meets a ``.aisquare`` that is none of them by its spelling (SH5b): where
+    the homes a variable names lead, when they are links (:meth:`_linked`); and one of them
+    spelt in another case, where the volume folds case (:meth:`_is_one`)."""
+
+    def __init__(self) -> None:
+        named, defaults = paths.named_homes(), paths.default_homes()
+        spelt: dict[str, Path] = {}
+        for home in (*named, *defaults):
+            spelt.update(_ways(home))
+        unread = {spelling for home in defaults for spelling in _ways(home)}
+        account = paths.account_home()
+        if account is not None:
+            for name in (paths.HOME_NAME, paths.OLD_HOME_NAME):
+                spelling = _spelling(account / name)
+                spelt[spelling] = account / name
+                unread.add(spelling)
+        self._spelt = spelt
+        self._named = named
+        self._unread = frozenset(unread)
+        self._linked_to: dict[str, Path] | None = None
+        self._by_case: dict[str, list[Path]] | None = None
+
+    def __contains__(self, spelling: object) -> bool:
+        """Whether ``spelling`` (a :func:`_spelling`) is one of the homes, or where a link among
+        them leads."""
+        return spelling in self._spelt or spelling in self._linked()
+
+    def names(self, candidate: Path, *, resolved: bool) -> bool:
+        """Whether ``candidate``, a ``.aisquare`` the walk meets in a folder ``resolved`` or
+        not, is one of the homes by its path (:meth:`_is_one`), never asked of the disk."""
+        return self._is_one(_ways(candidate, resolved=resolved))
+
+    def lead_to(self, link: Path) -> bool:
+        """Whether ``link``, a ``.aisquare`` the walk meets that ``lstat`` says is a link, leads
+        to one of the homes, by its text and the text of each link after it
+        (:func:`paths.where_it_links`), never by a ``stat`` that follows it into the home: a
+        project that committed its ``.aisquare`` as a link to ``../.aisquare`` (SH5b). Only to
+        a home: a link into a folder inside one is asked of, as before, to say whether it
+        marks the project."""
+        hop = paths.link_leads_to(link)
+        if hop is None:
+            return False
+        hops = (hop, *paths.where_it_links(hop, leave=self._is_place))
+        return any(self._is_place(place) for place in hops)
+
+    def _is_place(self, place: Path) -> bool:
+        """:meth:`_is_one` for a place a link leads to, its folder resolved."""
+        return self._is_one(_ways(place, resolved=True))
+
+    def _is_one(self, ways: dict[str, Path]) -> bool:
+        """Whether a place spelt ``ways`` (:func:`_ways`) is one of the homes, with nothing
+        asked of it: spelt as one (SH5); spelt as where the link a variable names leads
+        (:meth:`_linked`); or spelt as one but for case, where the two folders they are in
+        are one and the volume folds case for the names (:func:`paths.one_entry_but_for_case`:
+        a ``stat`` of each folder, and macOS's ``pathconf`` of the walk's, never of the home).
+        ``os.path.normcase`` folds case on Windows alone, and macOS's volumes fold it too
+        unless made case-sensitive (SH5b)."""
+        if not self._spelt.keys().isdisjoint(ways) or not self._linked().keys().isdisjoint(ways):
+            return True
+        if self._by_case is None:
+            self._by_case = {}
+            for spelling, home in (*self._spelt.items(), *self._linked().items()):
+                self._by_case.setdefault(spelling.casefold(), []).append(home)
+        return any(
+            paths.one_entry_but_for_case(way, home)
+            for spelling, way in ways.items()
+            for home in self._by_case.get(spelling.casefold(), ())
+        )
+
+    def _linked(self) -> dict[str, Path]:
+        """Where the homes a variable names lead, by :func:`_spelling`, when they are links
+        (:func:`paths.where_it_links`: told from the folder each is in, as it lists them, and
+        read only when one is a link), taken once a walk needs them. ``RLX_HOME=~/lh``,
+        ``~/lh`` a link to ``/srv/.aisquare``, is ``/srv/.aisquare``'s home too, which the walk
+        asked four times (SH5b). Never the links at ``HOME``'s or the account's ``.rlx`` and
+        ``.aisquare``, which the walk leaves unasked, link or folder (SH5)."""
+        if self._linked_to is None:
+            linked: dict[str, Path] = {}
+            for home in self._named:
+                home = Path(os.path.abspath(home))
+                if not self._left_unread(home):
+                    for hop in paths.where_it_links(home, leave=self._left_unread):
+                        linked.update(_ways(hop, resolved=True))
+            self._linked_to = linked
+        return self._linked_to
+
+    def _left_unread(self, place: Path) -> bool:
+        """Whether ``place`` is ``HOME``'s or the account's ``.rlx`` or ``.aisquare``."""
+        return not self._unread.isdisjoint(_ways(place))
 
 
-def _is_aisquare_home(candidate: Path, homes: frozenset[str]) -> bool:
+def _own_homes() -> _OwnHomes:
+    """rlx's own homes (:class:`_OwnHomes`), taken once a walk."""
+    return _OwnHomes()
+
+
+def _is_aisquare_home(candidate: Path, homes: _OwnHomes) -> bool:
     """Whether ``candidate``, a ``.aisquare`` that is there and not one of rlx's own homes by
     its path, is a home anyway, not a project marker: a link to one of ``homes``, or a folder
     laid out as a home.
@@ -165,13 +248,22 @@ def marks_project_root(directory: Path) -> bool:
     return _marks_project_root(directory, _own_homes(), resolved=False)
 
 
-def _marks_project_root(directory: Path, homes: frozenset[str], *, resolved: bool) -> bool:
+def _marks_project_root(directory: Path, homes: _OwnHomes, *, resolved: bool) -> bool:
     """:func:`marks_project_root` with rlx's own ``homes`` taken once for a whole walk, and
     ``directory`` already ``resolved`` there (a resolved start's parents are)."""
     for marker in ROOT_MARKERS:
         candidate = directory / marker
-        if marker == paths.OLD_HOME_NAME and _names_own_home(candidate, homes, resolved=resolved):
-            continue  # rlx's own home, never a project's marker: not asked of the disk at all
+        if marker == paths.OLD_HOME_NAME:
+            if homes.names(candidate, resolved=resolved):
+                continue  # rlx's own home, never a project's marker: not asked of the disk at all
+            try:
+                found = os.lstat(candidate)  # the entry alone: a link is not followed
+            except OSError as exc:
+                if _gone(exc):
+                    continue  # and os.stat would say so too
+            else:
+                if stat.S_ISLNK(found.st_mode) and homes.lead_to(candidate):
+                    continue  # a link to rlx's own home, told by its text (SH5b)
         try:
             os.stat(candidate)
         except OSError as exc:
@@ -428,11 +520,20 @@ def find_project_root(start: Path) -> Path:
     common = git_common_root(start)
     if common is not None:
         return common
+    marked = marked_ancestor(start)
+    return start if marked is None else marked
+
+
+def marked_ancestor(start: Path) -> Path | None:
+    """The nearest of ``start``, resolved, and its parents that carries a project marker
+    (:func:`marks_project_root`), rlx's own homes taken once for the walk; ``None`` for none.
+    The walk :func:`find_project_root` makes when git finds no root, and
+    ``core.source_revision``'s, so that neither takes rlx's home for a marker nor asks it
+    (SH5b)."""
     homes = _own_homes()
-    for directory in (start, *start.parents):
-        if _marks_project_root(directory, homes, resolved=True):
-            return directory
-    return start
+    return next(
+        (d for d in (start, *start.parents) if _marks_project_root(d, homes, resolved=True)), None
+    )
 
 
 def real_project_root(start: Path) -> Path | None:
@@ -445,9 +546,7 @@ def real_project_root(start: Path) -> Path | None:
         start = start.resolve()
         root = git_common_root(start)
         if root is None:
-            homes = _own_homes()
-            walk = (start, *start.parents)
-            root = next((d for d in walk if _marks_project_root(d, homes, resolved=True)), None)
+            root = marked_ancestor(start)
         if root is None:
             return None
         root = root.resolve()
