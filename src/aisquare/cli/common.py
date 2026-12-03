@@ -1128,11 +1128,14 @@ def _fail_home_names_no_user(exc: paths.NoSuchUsersHome) -> NoReturn:
     """The one-line refusal for a home naming a user this machine does not have
     (``RLX_HOME=~nosuchuser/x``, PH1): the ``home_not_creatable`` code a home with a file in
     its way has, in its own words. The variable that set it and the way out are in the message,
-    as the human surface prints only that (:func:`fail`)."""
+    as the human surface prints only that (:func:`fail`). The variable is quoted as the person
+    wrote it, its own text: the path read from it is spelt the platform's way, which Windows
+    writes ``~nosuchuser\\x`` for ``~nosuchuser/x``."""
     variable = paths.home_variable() or paths.RLX_HOME_ENV
+    written = os.environ.get(variable) or exc.filename
     way_out = f"set {variable} to ~/… for your own home, or to a full path"
     fail(
-        f"cannot use the rlx home: {variable} is {exc.filename}, which {exc.strerror}; {way_out}",
+        f"cannot use the rlx home: {variable} is {written}, which {exc.strerror}; {way_out}",
         error="home_not_creatable",
         hint=way_out,
         detail=exc.strerror,

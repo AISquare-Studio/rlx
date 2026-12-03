@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 from datetime import timedelta
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 
 import pytest
 from typer.testing import CliRunner
@@ -90,7 +90,8 @@ def test_this_process_s_home_reads_as_written_and_ensure_home_makes_nothing(
     assert paths.aisquare_home() == Path(AS_WRITTEN)
     with pytest.raises(paths.NoSuchUsersHome) as raised:
         paths.ensure_home()
-    assert raised.value.filename == AS_WRITTEN
+    # A path, spelt the platform's way: ~rlx-ph1-nosuchuser\x on Windows (integration-1).
+    assert Path(raised.value.filename) == Path(AS_WRITTEN)
     assert list(cwd.iterdir()) == []
 
 
@@ -110,6 +111,29 @@ def test_rlx_says_in_one_line_that_it_cannot_use_the_home_and_makes_nothing(
     assert isinstance(result.exception, SystemExit), result.exception
     assert result.exit_code == 1
     assert result.stdout == ""
+    assert result.stderr.splitlines() == [REFUSAL.format(variable=named)]
+    assert list(cwd.iterdir()) == []
+
+
+@pytest.mark.parametrize("spelt", [Path, PureWindowsPath], ids=["this-platform", "as-on-windows"])
+@pytest.mark.parametrize("variable", [paths.RLX_HOME_ENV])
+def test_the_refusal_quotes_the_variable_as_written_however_its_path_is_spelt(
+    named: str,
+    spelt: type[PurePath],
+    cwd: Path,
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Integration-1 (run 47128976639): on Windows the refusal quoted the home as its path is
+    spelt there, ``~rlx-ph1-nosuchuser\\x``, not as the person wrote it. Here the variable is
+    read into a path spelt as Windows spells it, on any platform: the refusal still quotes the
+    variable's own text."""
+    monkeypatch.setattr(paths, "named_home", lambda environment=None: spelt(AS_WRITTEN))
+
+    result = runner.invoke(app, ["config", "list"])
+
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert (result.exit_code, result.stdout) == (1, "")
     assert result.stderr.splitlines() == [REFUSAL.format(variable=named)]
     assert list(cwd.iterdir()) == []
 
