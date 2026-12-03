@@ -1,0 +1,75 @@
+"""The tray's add, then the home's move, pauses a busy home and resumes it (PL15 with HF1).
+
+Review of #748, MAJOR 3: on a jump from 0.10.1, the app's Move press runs ``rlx upgrade``, the
+``tray`` extra's add and then the home's move by the NEW install (``lifecycle.upgrade`` →
+``lifecycle.move_home_in``), not the move alone (``move_home_here``) that HF1 (0.10.2.1, #786)
+made pause what runs and resume it. So the add's run must pause and resume as the move alone
+does, and say each step as it comes.
+
+HF1's busy home (``test_home_move_pauses_and_resumes``'s ``home``: two projects, each a manager
+and a coder; the watcher, the service and Remote) on ``test_home_migration``'s ``installed``,
+made a Mac jumper to 0.10.3 whose receipt lacks the extra. uv, PyPI and the new install's
+processes are fakes, the mover runs in this process (tests/conftest.py::no_real_mover), and
+nothing reads or writes this machine's home, fleet, tmux or Keychain.
+"""
+
+from __future__ import annotations
+
+import sys
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from aisquare.cli.app import app
+from aisquare.core import paths
+from aisquare.services import service_host
+from tests.installer_seams import no_real_installer  # noqa: F401 — autouse, applied by import
+from tests.test_codex_account_switch import codex_on_path  # noqa: F401
+from tests.test_fleet_pause_resume import tmux  # noqa: F401
+from tests.test_home_migration import (  # noqa: F401
+    PAUSING_MOVE,
+    Installed,
+    _a_mac_jumper_to_0_10_3,
+    installed,
+    keychain,
+    old_home,
+    user_home,
+)
+from tests.test_home_move_pauses_and_resumes import Home, _assert_all_back, home  # noqa: F401
+
+pytestmark = pytest.mark.skipif(
+    sys.platform == "win32", reason="the fake `security` is a POSIX script, as the real one is"
+)
+
+
+def test_a_mac_jumper_s_add_then_move_pauses_a_busy_home_says_each_step_and_resumes_it(
+    home: Home,  # noqa: F811
+    installed: Installed,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    installs = _a_mac_jumper_to_0_10_3(installed, monkeypatch)
+
+    def start_service(*, timeout: float = 0, argv: Any = None) -> SimpleNamespace:
+        # The upgrade stopped the service before its install and starts it again after the
+        # move, saying the release it runs on: the real start's answer, the running record.
+        home.service.start(timeout=timeout, argv=argv)
+        return SimpleNamespace(pid=4321, version="0.10.3")
+
+    monkeypatch.setattr(service_host, "start_service", start_service)
+
+    result = CliRunner().invoke(app, ["upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert installs == ["aisquare-cli[tray]>=0.10.3"], installs
+    movers = [argv for argv in installed.captured if "move-home" in argv]
+    assert [argv[-4:] for argv in movers] == [PAUSING_MOVE], installed.captured
+    said = result.output
+    # Each step as the new install's mover makes it, as the move alone says them.
+    assert "… pausing manager on alpha" in said and "… resuming coder-1 on beta" in said, said
+    assert "✓ the menu bar icon was added to rlx 0.10.3 (the tray extra)" in said
+    assert "✓ the home moved: ~/.aisquare → ~/.rlx" in said
+    assert "resumed 3 agents" in said
+    assert paths.home_of() == (home.new, paths.NEW)
+    _assert_all_back(home, root=home.new)

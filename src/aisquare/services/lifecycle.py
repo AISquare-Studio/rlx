@@ -1637,10 +1637,14 @@ def hooks_stuck(
     return binaries, error
 
 
-def upgrade(plan: UpgradePlan, *, to_stderr: bool = False) -> UpgradeReport:
+def upgrade(
+    plan: UpgradePlan, *, to_stderr: bool = False, progress: Callable[[str], None] | None = None
+) -> UpgradeReport:
     """Run the plan: install, confirm the version in a NEW process, refresh the hooks.
 
-    ``to_stderr`` sends the installer's output to stderr, for ``--json``.
+    ``to_stderr`` sends the installer's output to stderr, for ``--json``. ``progress`` is
+    handed each step the home's move says as the new install's mover makes it (0.10.2.1): what
+    it pauses and resumes, as a move with nothing to install says them (:func:`move_home_here`).
     Nothing after the installer imports anything (see the module docstring);
     the version check and the hook refresh are the new install's own
     processes. A hook site that fails is reported and the rest still run.
@@ -1707,7 +1711,9 @@ def upgrade(plan: UpgradePlan, *, to_stderr: bool = False) -> UpgradeReport:
         # The new install moves the home after it said its version, while the service is still
         # stopped and before any hook is rewritten (#31): the service then starts on the home
         # where it now is, and the sites are read again at their new places.
-        home = move_home_in(_new_install_script(plan.route.facts), version=version)
+        home = move_home_in(
+            _new_install_script(plan.route.facts), version=version, progress=progress
+        )
     if version is not None and not lacks_the_service(version):
         # Only ever refreshed, never made (design #1875), by the install now in place, as its
         # hooks are: a new path to rlx, a new PATH, and after the home moved (#31), the home

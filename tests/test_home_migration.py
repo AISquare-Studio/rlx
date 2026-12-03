@@ -1029,6 +1029,62 @@ def test_a_jump_from_0_10_1_adds_the_tray_and_moves_the_home_in_one_upgrade(
     assert paths.home_of() == (user_home / ".rlx", paths.NEW)
 
 
+def _a_mac_jumper_to_0_10_3(installed: Installed, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A Mac that jumped from 0.10.1 to 0.10.3, a release that pauses for the home's move
+    (``lifecycle.FIRST_PAUSING_MOVE``): the receipt 0.10.1's installer wrote (no extra), nothing
+    newer on PyPI, and the tray's own checks as they are (``install_route.tray_extra_here``,
+    ``install_route.tray_could_run``: the Mac has it, on in App settings, at the machine's login
+    session). uv as the fake, writing the receipt with the extra; its runs are returned, and
+    recorded in ``installed.captured`` too, in their order among the new install's processes."""
+    from tests.test_lifecycle_upgrade import _TIKTOKEN, _facts, _receipt
+
+    receipt = installed.script.parent.parent / install_route.RECEIPT_NAME
+    receipt.write_text(_receipt('{ name = "aisquare-cli" }', _TIKTOKEN), encoding="utf-8")
+    on_a_mac = _facts(receipt.parent, platform="darwin")
+    monkeypatch.setattr(install_route, "facts", lambda: on_a_mac)
+    monkeypatch.setattr(lifecycle, "__version__", "0.10.3")
+    monkeypatch.setattr(updates, "__version__", "0.10.3")
+    installed.latest = "0.10.3"
+    installs: list[str] = []
+
+    def uv(argv: Any, *, env: Any, to_stderr: bool) -> int:
+        installs.append(argv[-1])
+        installed.captured.append(list(argv))
+        with_it = _receipt('{ name = "aisquare-cli", extras = ["tray"] }', _TIKTOKEN)
+        receipt.write_text(with_it, encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(install_route, "run_installer", uv)
+    return installs
+
+
+def test_a_mac_jump_to_0_10_3_without_the_tray_adds_it_then_moves_the_home_by_the_pausing_mover(
+    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #748, MAJOR 3, with HF1 (#786) in: the Move press of a home from before 0.10.2
+    on a Mac without the tray runs ``rlx upgrade`` (the add, then the move), not the move alone,
+    so HF1's pause and resume must be that run's too. The add goes first; then the NEW install
+    moves the home by its pausing mover (``move-home --yes --progress``), once."""
+    installs = _a_mac_jumper_to_0_10_3(installed, monkeypatch)
+    offer = updates.check_for_release(datetime_later())
+    planned = lifecycle.upgrade_plan()
+
+    result = CliRunner().invoke(app, ["upgrade", "--yes"])
+
+    assert planned.tray and planned.home_move == "~/.aisquare → ~/.rlx", planned
+    assert offer is not None and offer.home_only and offer.tray == "menu bar icon", offer
+    assert result.exit_code == 0, result.output
+    assert installs == ["aisquare-cli[tray]>=0.10.3"], installs
+    movers = [argv for argv in installed.captured if "move-home" in argv]
+    assert [argv[-4:] for argv in movers] == [PAUSING_MOVE], installed.captured
+    assert movers[0][0] == str(installed.script), "the new install's own mover"
+    added_at = next(at for at, argv in enumerate(installed.captured) if argv[-1] == installs[0])
+    assert added_at < installed.captured.index(movers[0]), "the add, then the move"
+    assert "✓ the menu bar icon was added to rlx 0.10.3 (the tray extra)" in result.output
+    assert "✓ the home moved: ~/.aisquare → ~/.rlx" in result.output
+    assert paths.home_of() == (user_home / ".rlx", paths.NEW)
+
+
 def _a_0_10_1_jumper(
     installed: Installed, monkeypatch: pytest.MonkeyPatch, *, exit_code: int, records: bool
 ) -> list[list[str]]:

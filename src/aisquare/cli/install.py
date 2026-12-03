@@ -955,7 +955,9 @@ def _upgrade(
         )
         _say(f"{move}: {plan.command}")
     try:
-        report = lifecycle_service.upgrade(plan, to_stderr=json_output)
+        report = lifecycle_service.upgrade(
+            plan, to_stderr=json_output, progress=None if json_output else _moving
+        )
     except lifecycle_service.UpgradeRefused as refused:
         # Refused at the last moment, before uv ran: the rlx service would not stop (#32).
         _reopen(reopen)
