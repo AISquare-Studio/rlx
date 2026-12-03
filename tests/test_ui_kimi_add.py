@@ -26,6 +26,7 @@ from tests.test_ui_accounts import (  # noqa: F401 - the two fixtures guard ever
     open_accounts,
     settle,
 )
+from tests.ui_workers import settle_page
 
 FAKE_KEY = "sk-kimi-test-ui-0000-fake"
 
@@ -77,8 +78,7 @@ def test_a_key_kimi_takes_closes_the_box_with_the_slot(monkeypatch: pytest.Monke
             screen.query_one("#kimi-model", Select).value = "k3.1-pro[1m]"
             field.value = FAKE_KEY
             await pilot.click("#kimi-add")
-            await app.workers.wait_for_complete()
-            await pilot.pause()
+            await settle_page(app)
             return app.answers
 
     answers = asyncio.run(run())
@@ -103,8 +103,7 @@ def test_a_key_kimi_refuses_keeps_the_box_open_and_says_why(
             screen.query_one("#kimi-region", Select).value = "china"
             screen.query_one("#kimi-key", Input).value = FAKE_KEY
             await pilot.click("#kimi-add")
-            await app.workers.wait_for_complete()
-            await pilot.pause()
+            await settle_page(app)
             said = _shown(screen.query_one("#kimi-status", Static))
             still = app.screen is screen
             enabled = not screen.query_one("#kimi-add", Button).disabled
