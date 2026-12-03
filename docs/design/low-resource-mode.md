@@ -14,7 +14,7 @@ the machine room to breathe. Low-resource mode runs during work hours, switched 
 by a schedule, and works in three steps:
 
 1. **Guard new spawns.** It keeps a share of CPU and RAM free, 50% and 50% by default, as the
-   guard for new spawns and test runs.
+   guard for new spawns. Gated test runs wait for it and run on one worker (section 2).
 2. **Ask the managers.** If the machine still stays over that limit, it asks the project
    managers to bring their active agents down.
 3. **Reduce.** If that hasn't worked after a few minutes, it keeps one agent active and pauses
@@ -141,9 +141,21 @@ seam, so the sandbox kit can stub it (section 6). Under it:
 | macOS thermal | `core/load.py`, `notifyutil` thermal level | `heavy` or worse counts as over, as admission reads it |
 | Per agent | `services/fleet_top.sample()`: CPU % of one core summed over the pane's process tree, RSS, from one `ps` | Who to pause, and how much a pause should free (projection) |
 
-**PL9 comes first.** PL9 is the CPU-aware capacity gate: it adds CPU load to `fleet gate`,
-which waits on memory only today (`wait_for_memory`, `gate_floor` in `services/fleet.py`), and
-caps test workers by default. The mode's guard reuses that CPU half (task T1).
+**PL9 comes first, and is built.** PL9 (task #20, PR #765 at `ef80e690`, in review) makes
+`fleet gate` CPU-aware. On rc it waits on memory only. As built, `wait_for_room` in
+`services/fleet.py`:
+- reads memory and the CPU every 5 s (`GATE_POLL_SECONDS`), until both have room or
+  `[fleet] test_gate_wait_minutes` (default 15) pass;
+- reads the CPU with `core.load.cpu_signals` at `busy_thresholds(settings())`, the thresholds
+  spawn admission uses: the 5-minute load per CPU at `busy_load_per_cpu`, and Linux's CPU
+  pressure at `busy_cpu_psi`;
+- at the bound, **with memory still short**, runs nothing and exits 75 (`GATE_EXIT`);
+- at the bound, **with only the CPU still busy**, runs the command anyway and says so once
+  (`cpu_busy_at_the_bound`): "a slow run beats none";
+- passes a reading it can't take, as admission does.
+
+A gated pytest also gets at most `[fleet] test_gate_workers` xdist workers (default 3; 0 for no
+cap), through `cap_test_workers`. The mode reuses all of it: task T1 is PL9 itself.
 
 An unknown reading is never "over", the rule `core/load.py` already keeps. If both readings are
 unknown, the mode can't act, says so once (section 4), and only the spawn guard's memory half
@@ -157,14 +169,28 @@ window from the config and the clock at spawn time.
 - **CPU.** `busy_load_per_cpu` becomes `1 − keep_cpu_percent/100`, so 0.5 at the default,
   where it is 1.0 today. The busy hold (`_admit_by_load`) then holds new agents while the
   machine has less than 50% CPU free.
-- **Memory.** The memory floor (`_memory_floor`, normally `min_free_mb`) becomes
-  `max(min_free_mb, keep_ram_percent × total)`: 24 GB at the default on a 48 GB Mac.
-  `capacity_memory` then refuses spawns below it.
+- **Memory.** The memory floor becomes `max(min_free_mb, keep_ram_percent × total)`: 24 GB at
+  the default on a 48 GB Mac. Admission then refuses spawns below it, with the refusal code
+  `capacity_memory`. The window changes only the value `_memory_floor` starts from, so its rule
+  stays: within 5 minutes of a memory refusal, the floor is 512 MB higher.
 - **Floor.** `busy_floor` becomes 1. A project with no live agent may still start one, so a
   project can always get its first agent (usually its manager). Every agent after that is
   checked against the stricter thresholds.
-- **`fleet gate`.** Once PL9 has landed, it waits on the same two stricter thresholds, and the
-  default test-worker cap drops to 1.
+- **`fleet gate`.** T3 moves the gate through PL9's three seams:
+  - `busy_thresholds`, the one place that moves admission and the gate together, so the CPU
+    line is 0.5 per CPU for both;
+  - `gate_floor()` (`test_gate_mb`, else `min_free_mb`), raised to the window's RAM floor;
+  - `test_gate_workers`, down to 1 through `cap_test_workers`.
+
+  The gate keeps PL9's rule at the bound, so in a window the two halves act differently:
+  - **CPU:** a gated run waits up to `test_gate_wait_minutes` (15) for the CPU to be over 50%
+    free, then runs anyway, on one worker. The window delays and narrows test runs, but it
+    doesn't keep the CPU free of them.
+  - **Memory:** a gated run that still finds under 50% RAM free at the bound runs nothing and
+    exits 75. On the owner's Mac RAM read about 50% free at 01:47 and 55% at 04:13 on
+    2026-12-03, so refusals would be common.
+
+  Whether test runs should be held for the CPU as well is open question 5.
 - **The refusal says why**, in the hold's own words, plus "low-resource mode keeps 50% CPU free
   until 17:00". `fleet capacity` shows the mode's thresholds beside the normal ones.
 
@@ -231,16 +257,25 @@ the next one without the manager.
 **The others pause in this order,** the heaviest first within each step (by sampled CPU, then
 RSS). Each step frees what costs least to lose:
 
-1. **limited:** parked until a reset, doing nothing;
+1. **limited:** parked at its prompt until a reset, doing nothing (a safe point, below);
 2. **waiting with no claim:** idle, with nothing to finish;
 3. **waiting with a claim:** between turns;
 4. **managers that are waiting:** a manager is mostly idle; its coordination waits until the
-   window ends;
+   window ends. A hub's managers come last in this step (below);
 5. **working agents:** only at their next safe point (below).
 
 The loop stops as soon as the machine is calm with margin, by projection or reading. It also
 stops when only the keeper is left active, which is the owner's "at most one agent stays
-active".
+active", or when every agent still active is one the mode never pauses (next section). Then
+the "can't reach the target" line says so (section 4).
+
+**A hub's managers.** Under a hub (`AISQUARE_TEAM_HUB`), several fleet projects share one
+board, and each fleet's manager reads it. A manager there may be paused, in step 4, but after
+every manager that isn't on a hub, since its pause stops coordination for every project on the
+hub. The ask doesn't depend on it: each project's request carries its `project_id`, so it
+reaches that fleet's own manager on the hub (`watch_event`, `_for_its_fleet`). At the end, a
+hub's managers resume first of all. For keeper rule 4, a hub counts as one project with the
+open tasks of all its projects.
 
 ### What is never paused
 
@@ -249,10 +284,14 @@ active".
   `fleet.HANDOVER_GRACE`, the same predicate OA7 uses. It is skipped until the hand-over ends.
 - **An agent in `attention`:** it is waiting on the person (a permission or a question), and a
   pause would throw that prompt away. It uses next to no CPU.
+- **An agent in `unknown`:** tmux couldn't say what it is doing, so there is no safe point to
+  find. It is skipped but still counted as active, so the target of one active agent can be
+  out of reach, and the "can't reach the target" line then says so.
 - **An agent not at a safe point** (below). It is asked to reach one, never killed.
-- **An agent with background work:** background Bash, Monitor or subagents, as
-  `hooks._background_work` (`services/hooks.py`) detects them for the before-limit hand-over. A
-  pause kills its window, and with it that work.
+- **An agent with background work:** a `run_in_background` Bash or a background subagent of
+  Claude Code's, or an exec session of Codex's, as `hooks._background_work`
+  (`services/hooks.py`) reads them for the before-limit hand-over. A pause kills its window,
+  and with it that work.
 - **The keeper,** and any agent the owner resumed by hand during this window.
 - **Another home's agents.** This home can't see them. Their load counts in the reading,
   though; see the risks.
@@ -266,8 +305,11 @@ Today `pause_agent` types `/exit`, waits its 5 s grace, then kills the window, w
 agent is doing. For Codex, `_exit_withheld` kills it at once when it is mid-turn. No guard
 exists for a running turn, a commit or a test. So the mode adds one (task T4):
 
-- **Pause only an agent at its prompt:** state `waiting`, with no draft and no dialog (the
-  readiness `nudge_manager` already checks), and no background work.
+- **Pause only an agent at its prompt:** state `waiting`, or `limited` (parked at its prompt
+  until its reset), with no draft and no dialog (the readiness `nudge_manager` already checks),
+  and no background work.
+- **A limited agent the mode pauses** doesn't come back at its reset. It resumes only at the
+  window's end, with the rest of the ledger.
 - **A `working` agent the plan names** first gets a board note addressed to its label, kind
   `note`. It arrives in the agent's next delta and says: "low-resource mode: finish your current
   step (commit or stash), then end your turn; rlx pauses you at your prompt." The loop pauses it
@@ -284,8 +326,8 @@ exists for a running turn, a commit or a test. So the mode adds one (task T4):
 - **What resumes:** only what the mode paused. Its ledger, `team_meta`
   `low_resource:paused`, lists the agent ids it paused. An agent the owner paused by hand is
   never resumed by the mode, because it isn't in the ledger.
-- **Staggered:** one agent per tick, managers first, so each project's manager is back before
-  its workers. A resume storm at 17:00, with the person still at the machine, would be the
+- **Staggered:** one agent per tick, managers first (a hub's first of all), so each project's
+  manager is back before its workers. A resume storm at 17:00, with the person still at the machine, would be the
   opposite of the mode's point. Each resume goes through `restart(..., verb="resume")` with
   normal admission (the memory floor and the fleet cap). A refused resume is retried on the next
   tick.
@@ -364,8 +406,10 @@ The text goes into the manager's standing instructions in `core/harness.py`, bes
      project-wide pause today.
 3. **Choose different agents if it knows better.** rlx counts the result, not which agents went.
    If the project is at its share by the deadline, rlx pauses nothing there.
-4. **Optionally reply** with a board note of kind `result` saying what it did. rlx doesn't wait
-   for one.
+4. **Optionally reply** with a board note of kind `note` saying what it did. rlx doesn't wait
+   for one. Not kind `result`: that is a manager wake kind (`MANAGER_WAKE_KINDS`), so on a
+   shared board each reply would wake the other managers, the cost this section avoids. A
+   `note` rides along as info.
 
 One request per episode, and at most one reminder. If the machine is still over after a full
 REDUCING pass, which happens when the load isn't rlx's, the loop sends nothing more. Asking
@@ -390,7 +434,9 @@ in it rings, turns red or enters the needs-you lane.
   - each pause: the existing ⏸ `agent_paused` line, which wakes nobody;
   - reduced: "Low-resource: 1 agent active (coder-1), 4 paused";
   - can't reach the target: "Low-resource: still over the limit, mostly from other programs;
-    rlx is at 1 active agent". Said once per window.
+    rlx is at 1 active agent". Where the agents left are ones the mode never pauses, it names
+    them instead: "rlx is at 3 active agents: 1 it can't read, 1 asking a question". Said once per
+    window.
   - end: "Low-resource mode off: resuming 4 agents".
 - **The mark** in the sidebar's status area (section 1), muted.
 - **Never:** the terminal bell, a 🔔 or OA3's dot, a toast that stays, a red or yellow colour,
@@ -405,6 +451,7 @@ in it rings, turns red or enters the needs-you lane.
 |---|---|---|
 | Killing work | `pause_agent` kills the window 5 s after `/exit` whatever runs, and Codex at once mid-turn. A paused agent loses its turn. | Safe-point pause only (section 2). A working agent is asked, never killed. |
 | Pausing mid-commit or mid-test | A half-written commit, or orphaned pytest-xdist workers. The 2026-11-27 incident had multiprocessing children that outlived their parent. | A foreground command means `working`; a background one is background work. Neither is paused. `fleet gate` runs count as working. |
+| Test runs in a window | CPU: PL9 runs a gated test after `test_gate_wait_minutes` (15) whatever the load, so tests still take CPU in a window. Memory: under the window's RAM floor at the bound, a gated run is refused (exit 75), which on a busy Mac is often. | In a window a gated pytest runs on one worker. Whether the CPU should hold tests as memory does is open question 5. |
 | The shared Mac (ws2 and the person's own apps) | Load from another home's fleet or from meeting software shows in the reading, but this home can't reduce it. The mode would pause everything chasing a target it can't reach. | It never goes below one active agent (the keeper), says "mostly from other programs" once, and stops asking. Two homes each running the mode both reduce, each acting only on its own agents. |
 | Flapping | Pausing and resuming through a meeting. | Over for 3 ticks, calm with a 10-point margin for 5 ticks; nothing resumes until the window ends; one pause per tick with projection. |
 | A manager ignores the request | No reduction. | Step 3 acts after `ask_minutes`, whatever the manager did. |
@@ -463,17 +510,19 @@ dependency order. PL9 is first because the CPU half of the guard needs it.
 
 | # | Task | Size | Acceptance |
 |---|---|---|---|
-| T1 | **PL9:** CPU-aware `fleet gate`, plus a default test-worker cap | S | `fleet gate` waits until both memory and CPU load per CPU are under their thresholds (`busy_load_per_cpu`). Unknown CPU passes, as unknown memory does. Exit 75 at the deadline names which one held. Checking roles' cycles name the cap. Tests with a stubbed `cpu_load`. |
+| T1 | **PL9:** CPU-aware `fleet gate`, plus a default test-worker cap. **Done in #765** (task #20, head `ef80e690`, in review). | S | As built: `fleet gate` reads every 5 s until memory has room and no CPU signal is busy at admission's thresholds (`busy_load_per_cpu`, and `busy_cpu_psi` on Linux), for up to `test_gate_wait_minutes`. At the bound, memory still short: nothing runs, exit 75. Only the CPU still busy: the command runs anyway, said once. Unknown readings pass. `test_gate_workers` (default 3) caps a gated pytest's workers. Tests with stubbed readings (`tests/test_fleet_gate_cpu.py`). |
 | T2 | Settings, the window and the reading seam | S | `ExperimentalSettings.low_resource` and a `[low_resource]` table (validated ranges, steps of 5). `services/low_resource.window(config, now)` covers by hand, a schedule, overnight windows, DST and an unknown time zone. `reading()` returns CPU and RAM free % with known/unknown flags. Both are table-driven tests. No behaviour change while off. |
-| T3 | The guard | S | While the window is open, admission applies `busy_load_per_cpu = 1 − keep`, a memory floor of `max(min_free_mb, keep × total)` and `busy_floor = 1`, and `fleet gate` uses the same thresholds. The refusal names the mode and its end. `fleet capacity` shows both sets of thresholds. Manager spawns, live replacements and resumes are unchanged. Tests over the window edges. |
-| T4 | Safe-point pause, plus a single-agent `fleet pause <label>` | S | `pause_agent(..., safe_point=True)` refuses unless the agent is `waiting` with no draft, no dialog and no background work (`hooks._background_work`), and says why. The CLI takes a label and keeps the project-wide forms. Tests: working, attention, background Bash, mid hand-over and Codex mid-turn are each refused; waiting is paused. |
-| T5 | The loop: lease, hysteresis, plan and the ask | M | One lease per home across asq, the service and the watcher. CALM → OVER after 3 over ticks, back after 5 calm-with-margin ticks. The plan names the keeper and the pause order (section 2) from `read_listings` and `fleet_top.sample()`. One `watch_event` per project with active agents, urgent, with the 0600 detail file, plus `nudge_manager`, sent once per episode. The manager's cycle text (section 3) is added in `harness.py`. Feed lines are kind `notice` only. Tests drive the stubbed reading through a whole episode. |
-| T6 | Reduce and end | M | After `ask_minutes`, at most one pause (or stop) per tick, at safe points, with projection and the ledger. A working agent gets the addressed note and is paused when it reads `waiting`, or skipped after `2 × ask_minutes`. Never the captain, attention, a hand-over, the keeper or an owner-kept agent. At the end, ledger agents resume one per tick, managers first, through normal admission, with retries. The end line and the "other programs" line are each said once. Tests for each rule. |
+| T3 | The guard | S | While the window is open, admission applies `busy_load_per_cpu = 1 − keep`, a memory floor of `max(min_free_mb, keep × total)` (keeping `_memory_floor`'s 512 MB margin after a refusal) and `busy_floor = 1`. `fleet gate` follows through PL9's three seams: `busy_thresholds` (admission and the gate together), `gate_floor()` raised to the window's RAM floor, and `test_gate_workers` down to 1 (`cap_test_workers`). The refusal names the mode and its end. `fleet capacity` shows both sets of thresholds. Manager spawns, live replacements and resumes are unchanged. Tests over the window edges, including a gated `-n auto` run capped to 1 in the window and to 3 outside it. |
+| T4 | Safe-point pause, plus a single-agent `fleet pause <label>` | S | `pause_agent(..., safe_point=True)` refuses unless the agent is `waiting` or `limited`, with no draft, no dialog and no background work (`hooks._background_work`), and says why. The CLI takes a label and keeps the project-wide forms. Tests: working, attention, unknown, background Bash, mid hand-over and Codex mid-turn are each refused; waiting and limited are paused. |
+| T5 | The loop: lease, hysteresis, plan and the ask | M | One lease per home across asq, the service and the watcher. CALM → OVER after 3 over ticks, back after 5 calm-with-margin ticks. The plan names the keeper and the pause order (section 2) from `read_listings` and `fleet_top.sample()`. One `watch_event` per project with active agents, urgent, with its `project_id` (so under a hub it reaches that fleet's manager) and the 0600 detail file, plus `nudge_manager`, sent once per episode. The manager's cycle text (section 3) is added in `harness.py`. Feed lines are kind `notice` only. Tests drive the stubbed reading through a whole episode. |
+| T6 | Reduce and end | M | After `ask_minutes`, at most one pause (or stop) per tick, at safe points, with projection and the ledger. A working agent gets the addressed note and is paused when it reads `waiting`, or skipped after `2 × ask_minutes`. Never the captain, attention, unknown, a hand-over, the keeper or an owner-kept agent; a hub's managers last among managers. A limited agent the mode paused stays paused past its reset. At the end, ledger agents resume one per tick, managers first (a hub's first of all), through normal admission, with retries. The end line and the "other programs" line are each said once. Tests for each rule. |
 | T7 | UI: the row, the sub-section and the mark | M | The Experimental row with its ▸ sub-section; a small stepper slider widget with a sticky 50% detent (Home, crossing, snapping to 50 within ±3); the "N of M CPUs, X of Y GB" line; the When fields; the "If agents stay over" fields; the stop note; greyed with the reason where the machine can't be read. The sidebar status mark is muted, with a count while holding, and a click opens the row. Headless tests at 80×24 and in light and dark themes, theme-derived colours only, no shell commands in the text. |
 | T8 | The kit seam and the trial | S | `reading()` and `fleet_top.sample()` are the only readings the loop uses, so the kit's `sitecustomize` can stub them. A short note for the kit's owner names the two patch points and the JSON shape. Then the owner's trial (section 6). No change in `~/rlx-try` from this repo. |
 
 **Not in the split:** OA5's channel, which the ask moves to once OA5 lands, and a per-agent
-"keep active" pin in the agent's row (keeper rule 1 covers it through a manual resume).
+"keep active" pin in the agent's row (keeper rule 1 covers it through a manual resume). Nor
+is any change to the roles' cycle text for the worker cap: PL9 caps the workers in the gate
+itself, and names the cap in one line when it lowers an explicit `-n`.
 
 ## Open questions for the owner
 
@@ -487,3 +536,13 @@ dependency order. PL9 is first because the CPU half of the guard needs it.
    prompt held through a two-hour meeting does nothing, but pausing it throws the prompt away.
 4. **Manager spawns under the guard:** exempt, as they are from the busy hold today (the
    design), or held like any other spawn while the mode is on?
+5. **Test runs in a window: held for the CPU, or only delayed?** As PL9 is built, a gated test
+   run waits up to 15 minutes while the CPU is busy, then runs anyway; in a window it would run
+   on one worker. Memory already works the strict way: a run that still finds less RAM free
+   than the window keeps is refused at the bound. Holding for the CPU too would be stricter
+   than PL9: a test run would be refused unless the CPU is more than 50% free.
+   **My recommendation: only delay them, and cap them to one worker (PL9's rule).** The pauses
+   already bring the fleet down toward one active agent, so by then the CPU a test competes for
+   is mostly free. A one-worker run uses about one core of 14. A refused run makes the agent
+   try again, which costs turns and tokens, and it holds up the one agent the window keeps
+   working.
