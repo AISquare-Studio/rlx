@@ -6506,6 +6506,15 @@ def spawn(
             prog.shell_advice("--account selects an account", app="an Account was chosen")
             + f", and {selected.adapter.label} has no account slots"
         )
+    if choice.account is not None:
+        # A model the account's provider cannot run (an Anthropic id on a Kimi-backed slot) is
+        # refused now, before a window that would only say so in its first line.
+        from aisquare.core.agent_adapters import claude_kimi
+
+        asked = [models.runs.model, harness.model_arg([*native, *arguments.argv])]
+        refused = claude_kimi.refusal(choice.account, asked)
+        if refused is not None:
+            raise FleetError(refused)
     # The lists again, under the home the window runs in now that its account is chosen: what
     # only that home can say (a Codex profile is a file there) is asked of it, still before
     # the codename and the worktree.

@@ -22,6 +22,8 @@ _SORTED_COLUMN: dict[SortKey, str] = {"cpu": "CPU%", "mem": "MEM", "tokens": "TO
 _NOT_READ = {"gone": "gone", "exited": "exited", "unknown": "?"}
 
 UNPRICED_NOTE = "* a model with no list price: its tokens are counted, its cost is not"
+INCLUDED_MARK = "plan"
+"""An agent's cost cell when a plan includes all its tokens (a Kimi-backed slot's)."""
 
 
 def memory(rss_kb: int) -> str:
@@ -41,9 +43,11 @@ def duration(seconds: int) -> str:
     return f"{seconds // 86400}d{seconds % 86400 // 3600:02d}h"
 
 
-def _cost(amount: float | None, priced: bool) -> str:
+def _cost(amount: float | None, priced: bool, included: str | None = None) -> str:
     if amount is None:
         return "—"
+    if included is not None and not amount:
+        return INCLUDED_MARK  # all its tokens are in a plan: no price, no false $0.00
     return fmt.money(amount) + ("" if priced else "*")
 
 
@@ -61,7 +65,7 @@ def _row(agent: AgentUse) -> list[str | Text]:
         str(agent.processes) if running else "—",
         duration(agent.uptime) if running and agent.uptime is not None else "—",
         fmt.tokens(agent.tokens) if agent.tokens is not None else "—",
-        _cost(agent.cost_usd, agent.priced),
+        _cost(agent.cost_usd, agent.priced, agent.included),
     ]
 
 
@@ -140,4 +144,6 @@ def notes(report: TopReport) -> list[str]:
     ]
     if not report.totals().priced:
         lines.append(UNPRICED_NOTE)
+    for note in sorted({agent.included for agent in report.agents if agent.included}):
+        lines.append(f"{INCLUDED_MARK}: tokens on models {note}, not priced")
     return lines

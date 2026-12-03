@@ -380,10 +380,19 @@ def test_accounts_run_on_a_kimi_slot_passes_accept_edits_and_keeps_a_named_mode(
 
     for result in (on_kimi, subcommand, named, on_anthropic):
         assert result.exit_code == 0, _said(result)
+    # The one provider rewrite (R1's B4) names the slot's Kimi model too, as `rlx launch` does.
     assert execs == [
-        ["/opt/bin/claude", "--permission-mode", "acceptEdits"],
-        ["/opt/bin/claude", "--permission-mode", "acceptEdits", "mcp", "list"],
-        ["/opt/bin/claude", "--permission-mode", "plan"],
+        ["/opt/bin/claude", "--model", "k3.1-pro", "--permission-mode", "acceptEdits"],
+        [
+            "/opt/bin/claude",
+            "--model",
+            "k3.1-pro",
+            "--permission-mode",
+            "acceptEdits",
+            "mcp",
+            "list",
+        ],
+        ["/opt/bin/claude", "--model", "k3.1-pro", "--permission-mode", "plan"],
         ["/opt/bin/claude"],
     ]
     assert (
@@ -878,6 +887,9 @@ def test_persona_imports_manager_engine_on_a_kimi_slot_runs_its_model_with_no_sh
     goes with it."""
     kimi = _kimi(_claude("kimi@example.com"))
     service.reorder([str(kimi.slot)])
+    # Opted in: a Kimi slot never enabled is picked by nothing automatic, rank 1 included
+    # (manager decision, board seq 31237); the import's engine takes no --account.
+    service.set_disabled(str(kimi.slot), False)
     _usage(monkeypatch, {kimi.slot: 10.0})
     monkeypatch.setenv("ANTHROPIC_API_KEY", SHELL_ANTHROPIC_KEY)
     started: dict[str, Any] = {}
@@ -911,6 +923,9 @@ def test_persona_imports_manager_engine_says_which_provider_failed(
     engine (the Anthropic API, on Anthropic credentials) is read as the fallback it is."""
     kimi = _kimi(_claude("kimi@example.com"))
     service.reorder([str(kimi.slot)])
+    # Opted in: a Kimi slot never enabled is picked by nothing automatic, rank 1 included
+    # (manager decision, board seq 31237); the import's engine takes no --account.
+    service.set_disabled(str(kimi.slot), False)
     _usage(monkeypatch, {kimi.slot: 10.0})
 
     class Failed:

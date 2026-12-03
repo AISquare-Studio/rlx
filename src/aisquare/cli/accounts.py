@@ -40,7 +40,14 @@ from aisquare.cli.native_args import PassthroughCommand
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import adapters, default_adapter, get_adapter, stage_mark_of
+from aisquare.core.agent_adapters import (
+    adapters,
+    claude_kimi,
+    claude_provider,
+    default_adapter,
+    get_adapter,
+    stage_mark_of,
+)
 from aisquare.core.agent_adapters.types import stage_mark
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
@@ -1103,6 +1110,13 @@ def default(
             f"✓ machine default: {_who(chosen)} — moved to rank 1 of the priority order",
             markup=False,
         )
+        if claude_provider.is_kimi(chosen):
+            # The owner's opt-in (`set_default`): said, as `accounts enable` would say it.
+            stdout_console().print(
+                f"  · it runs on {claude_provider.LABEL}: as the default it is in automatic "
+                "selection too",
+                markup=False,
+            )
         if not accounts_service.is_signed_in(chosen):
             # Rank 1 is the default only for an account that can run a launch (review
             # of #406, m1): say so, or the line above promises what the next launch skips.
@@ -1480,6 +1494,8 @@ def _add_kimi(
         f"as a role: {prog.word()} launch coder --account {account.slot}",
         style="dim",
     )
+    if not core.auto_selectable(account):
+        console.print("  " + claude_kimi.opt_in_hint(account, program=prog.word()), style="dim")
 
 
 @app.command("remove", context_settings=SLOT_ARGS)
@@ -1919,27 +1935,23 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
     )
     for note in accounts_service.share_for_launch(account=account):
         stderr_console().print(f"accounts: {note}", style="dim")
-    # On another provider's account (a Kimi slot), the permission mode whose check is
-    # Anthropic's own stands aside, as for `rlx launch` and the fleet (account_provider).
-    routed = account_provider.of_account(account)
-    argv, off_auto = account_provider.off_server_checks([found.binary, *ctx.args], routed)
-    if off_auto and routed is not None:
-        stderr_console().print(
-            f"accounts: {account_provider.auto_mode_note(routed)}", style="dim", markup=False
-        )
     env = accounts_service.session_env(account)
-    # As `rlx launch` scrubs it, both ways: from a Kimi pane onto an Anthropic slot, the Kimi
-    # session's base URL, model pins and logins stay behind (a k3.1-pro pin would be asked of
-    # Anthropic); onto a Kimi slot, no Anthropic login or tracing header goes with it.
-    if get_adapter(account.agent).capabilities.model_proxy:
-        dropped = account_provider.scrub(env, routed)
-        if dropped:
-            stderr_console().print(
-                f"accounts: {account_provider.scrub_note(routed, dropped)}",
-                style="dim",
-                markup=False,
-            )
-    _exec(found.binary, argv, env)
+    # The one provider rewrite `rlx launch` and the fleet run through, keyed on the slot this
+    # environment runs on (account_provider.on_provider): both ways, from a Kimi pane onto an
+    # Anthropic slot the Kimi session's base URL, model pins and logins stay behind; onto a
+    # Kimi slot no Anthropic login or tracing header goes with it, the permission mode whose
+    # check is Anthropic's own stands aside, every --model is a Kimi id (or refused here,
+    # before anything starts), every --effort on Kimi's scale, and thinking stays on.
+    routed = account_provider.in_env(env, account.agent, known=account)
+    try:
+        rewritten = account_provider.on_provider(
+            [found.binary, *ctx.args], env, routed, agent=account.agent
+        )
+    except claude_kimi.ModelRefused as exc:
+        fail(str(exc), error="agent_configuration", ref=slot)
+    for note in rewritten.notes:
+        stderr_console().print(f"accounts: {note}", style="dim", markup=False)
+    _exec(found.binary, rewritten.argv, env)
 
 
 app.command(

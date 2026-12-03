@@ -141,6 +141,20 @@ class RequestTokens:
         return self.prompt + self.output
 
 
+def included_in_plan(model: str) -> str | None:
+    """What an unpriced ``model``'s cost reads when an agent's plan includes its tokens rather
+    than prices them (``PriceTable.included``: ``included in the Kimi plan``); ``None`` for a
+    model no table says so of, which stays plain unpriced."""
+    from aisquare.core.agent_adapters import adapters  # they import this module
+
+    for adapter in adapters():
+        table = adapter.price_table
+        note = table.included_note(model) if table is not None else None
+        if note is not None:
+            return note
+    return None
+
+
 def cost_usd(model: str, tokens: RequestTokens, *, prompt: int | None = None) -> float | None:
     """The list price of one request in USD, or ``None`` for an unpriced model.
 

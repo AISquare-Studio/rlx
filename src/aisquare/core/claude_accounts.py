@@ -934,6 +934,25 @@ class LoginUnreadable(Exception):
         self.problem = problem
 
 
+def auto_selectable(account: ClaudeAccount) -> bool:
+    """Whether an automatic pick (headroom, the order past rank 1, a hand-over) may take
+    ``account``: every slot of its agent's own provider, and a Kimi-backed one once the owner
+    opted it in (``accounts enable``: ``agent_adapters.claude_kimi.auto_selectable``). A flag,
+    a role binding and a default take any slot."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    return claude_kimi.auto_selectable(account)
+
+
+def provider_fingerprint(account: ClaudeAccount) -> str | None:
+    """The login fingerprint of a slot whose model provider is not Anthropic's: the digest of a
+    Kimi-backed slot's key its accounts slot answers (``login_fingerprint``), which its usage
+    readings are cached under as an Anthropic slot's are under its token's. ``None`` for
+    every other slot, which :func:`login_digest` and its Keychain item answer as before."""
+    provider = _provider(account)
+    return _provider_key_digest(provider) if provider is not None else None
+
+
 def login_digest(creds: ClaudeCredentials) -> str:
     """A digest of a Claude Code login (its token and expiry), never the token: the accounts
     slot's ``login_fingerprint``, and the usage cache's key."""
@@ -1690,7 +1709,9 @@ class FailedTurn:
     at: datetime | None = field(default=None, compare=False)
 
 
-def parse_limit_notice(text: str | None, *, now: datetime | None = None) -> LimitNotice | None:
+def parse_limit_notice(
+    text: str | None, *, now: datetime | None = None, reading: ClaudeUsage | None = None
+) -> LimitNotice | None:
     """Read ``You've hit your session limit · resets 12:30am (America/Toronto)``, or ``None``.
 
     That is the rendered text Claude Code shows — and hands a ``StopFailure``
@@ -1707,12 +1728,17 @@ def parse_limit_notice(text: str | None, *, now: datetime | None = None) -> Limi
     that day, in the year it names or the nearest. A ``rate_limit`` that is not a usage limit —
     ``Request rejected (429)`` from an API key, the server's own throttle —
     does not match, and the caller treats it as a limit with no reset time.
+
+    A Kimi-backed slot's quota message (``You've reached your 5-hour usage limit. …``, which
+    Claude Code hands on as ``API Error: Request rejected (429) · …``) is read by
+    :func:`kimi_limit_notice` when Claude Code's own wording is not there: ``reading`` is the
+    slot's Kimi reading on record, whose window says the reset the message does not.
     """
     if not text:
         return None
     match = _LIMIT_MESSAGE.search(text)
     if match is None:
-        return None
+        return kimi_limit_notice(text, now=now, reading=reading)
     window = match.group("window").lower()
     window = _WINDOW_NAMES.get(window, window)
     when = (match.group("when") or "").strip()
@@ -1720,6 +1746,21 @@ def parse_limit_notice(text: str | None, *, now: datetime | None = None) -> Limi
         return LimitNotice(window, None)
     resets_at = _resolve_reset(when, match.group("zone"), now or _now())
     return LimitNotice(window, resets_at)
+
+
+def kimi_limit_notice(
+    text: str | None, *, now: datetime | None = None, reading: ClaudeUsage | None = None
+) -> LimitNotice | None:
+    """A Kimi quota message as a :class:`LimitNotice` (``agent_adapters.claude_kimi``): its
+    window (``session``, ``weekly``, ``monthly``) and the reset of that window in ``reading``
+    when one is on record, else the most the window can still run (five hours, seven days);
+    a monthly limit with no reading names none. ``None`` for any other text."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    window = claude_kimi.limit_window(text)
+    if window is None:
+        return None
+    return LimitNotice(window, claude_kimi.limit_reset(window, now=now or _now(), reading=reading))
 
 
 def _resolve_reset(when: str, zone_name: str | None, now: datetime) -> datetime | None:
@@ -2477,6 +2518,13 @@ class ClaudeCodeAccounts:
         fetch: UsageFetch,
         fresh: bool = False,
     ) -> ClaudeUsage:
+        # A Kimi-backed slot reads Kimi's windows, never Anthropic's endpoint, which it has no
+        # login for (``agent_adapters.claude_kimi``).
+        from aisquare.core.agent_adapters import claude_kimi
+
+        kimi = claude_kimi.account_usage(account, now=now, fetch=fetch)
+        if kimi is not None:
+            return kimi
         return endpoint_usage(account, now=now, fetch=fetch, fresh=fresh)
 
     def limit_from_transcript(

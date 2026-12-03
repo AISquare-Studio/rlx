@@ -22,6 +22,7 @@ import contextlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -541,6 +542,10 @@ def turn_failed(
     """
     if session_id is None:
         return
+    if notice is None and (error or "").strip() == "rate_limit":
+        # A Kimi-backed slot's quota names no time: its reading on record does, once, for the
+        # plan and the board alike.
+        notice = _provider_notice(session_id, message)
     plan = _plan_hand_over(session_id, error=error, message=message, notice=notice)
     if plan is not None and plan.go and not hand_over:
         plan = _HandOverPlan(plan.agent, go=False)
@@ -577,6 +582,28 @@ def turn_failed(
     # hand-over: the first worker is at work, or has already moved the agent.
     if plan is not None and failure is not None and failure.limited and not failure.already_limited:
         _hand_over_if_configured(failure, plan)
+
+
+def _provider_notice(
+    session_id: str, message: str | None
+) -> claude_accounts_core.LimitNotice | None:
+    """``claude_accounts.provider_limit_notice`` for the slot the session runs on, read as
+    :func:`_plan_hand_over` reads it; ``None`` for a message that is no Kimi quota, without a
+    store read. Best effort: a store that cannot be read leaves the plain parse to decide."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    if claude_kimi.limit_window(message) is None:
+        return None
+    slot: int | None = None
+    with contextlib.suppress(sqlite3.Error), store_session() as store:
+        session = store.get_session(session_id)
+        if session is not None:
+            agent = store.fleet_agent_for_session(session.id)
+            slot = claude_accounts_service.leaving_slot(
+                agent.account_slot if agent is not None else None, session.account
+            )
+    # On the hook's own clock, as `_plan_hand_over` weighs the reset against it.
+    return claude_accounts_service.provider_limit_notice(slot, message, now=datetime.now(tz=UTC))
 
 
 @dataclass(frozen=True)

@@ -37,7 +37,7 @@ from urllib.parse import urlparse
 
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import spawn
-from aisquare.core.agent_adapters import claude_modes, claude_provider
+from aisquare.core.agent_adapters import claude_kimi, claude_modes, claude_provider
 from aisquare.models import ClaudeAccount, LaunchSpec
 
 AGENT_OWN_PROVIDER = "Anthropic"
@@ -172,6 +172,50 @@ def off_server_checks(argv: Sequence[str], routed: Routed | None) -> tuple[list[
     return claude_modes.off_server_checks(argv)
 
 
+@dataclass(frozen=True)
+class OnProvider:
+    """A launch's argv (the binary first) and the lines it says, as :func:`on_provider` left
+    them."""
+
+    argv: list[str]
+    notes: tuple[str, ...]
+
+
+def on_provider(
+    argv: Sequence[str], env: dict[str, str], routed: Routed | None, *, agent: str
+) -> OnProvider:
+    """THE provider rewrite of a launch's ``argv`` (the binary first) and ``env`` (in place),
+    keyed on ``routed``, the slot the launch runs on as its environment says it
+    (:func:`in_env`), never on the account a caller chose, which a launch in a Kimi pane has
+    none of (R1 B4). Every launching seam calls it, ``rlx launch``, ``accounts run`` and
+    persona import's manager engine alike, so none can miss a step:
+
+    - :func:`scrub` (both ways: onto another provider's slot, the tracing routing and the
+      logins Claude Code would prefer to its key; onto the agent's own, a Kimi session's
+      routing inherited from its pane). Idempotent: ``rlx launch`` scrubs before its tracing
+      wiring reads the environment, and this finds nothing more;
+    - on another provider's slot, :func:`off_server_checks` (the permission mode whose check is
+      Anthropic's own stands aside), then ``claude_kimi.launch_argv``: every ``--model`` a Kimi
+      id or :class:`~aisquare.core.agent_adapters.claude_kimi.ModelRefused` before anything
+      starts, every ``--effort`` on Kimi's scale, and thinking kept on a thinking-only model.
+
+    An agent no provider backs is left as it is."""
+    if not claude_provider.hosts(agent):
+        return OnProvider(list(argv), ())
+    notes: list[str] = []
+    dropped = scrub(env, routed)
+    if dropped:
+        notes.append(scrub_note(routed, dropped))
+    if routed is None or not argv:
+        return OnProvider(list(argv), tuple(notes))
+    out, off_auto = off_server_checks(argv, routed)
+    if off_auto:
+        notes.append(auto_mode_note(routed))
+    tail, mapped = claude_kimi.launch_argv(routed.provider, out[1:], env, slot=routed.account.slot)
+    notes.extend(mapped)
+    return OnProvider([out[0], *tail], tuple(notes))
+
+
 def auto_mode_note(routed: Routed) -> str:
     """The launch's one line for :func:`off_server_checks`."""
     return (
@@ -222,7 +266,9 @@ def inherited_routing(env: Mapping[str, str]) -> tuple[str, ...]:
     base_url = env.get(claude_provider.BASE_URL_VAR, "").strip()
     kimi_hosts = {urlparse(url).hostname for url in claude_provider.REGIONS.values()}
     routed_url = bool(base_url) and urlparse(base_url).hostname in kimi_hosts
-    kimi_model = any(_kimi_model(env.get(name, "")) for name in claude_provider.MODEL_VARS)
+    kimi_model = any(
+        claude_kimi.is_kimi_model(env.get(name, "")) for name in claude_provider.MODEL_VARS
+    )
     if not (routed_url or kimi_model):
         return ()
     return (
@@ -232,13 +278,6 @@ def inherited_routing(env: Mapping[str, str]) -> tuple[str, ...]:
         *claude_provider.WINDOW_VARS,
         *claude_provider.LOGIN_OVERRIDES,
     )
-
-
-def _kimi_model(value: str) -> bool:
-    """Whether ``value`` is a Kimi model id (``k3.1-pro``, ``k3``, ``kimi-for-coding``…): never
-    an Anthropic one, whose ids start ``claude-`` or are an alias (``opus``)."""
-    model = value.strip().lower()
-    return model in claude_provider.KIMI_MODELS or model.startswith(("k3", "kimi-"))
 
 
 def scrub_note(routed: Routed | None, dropped: list[str]) -> str:
