@@ -317,13 +317,17 @@ def test_a_re_key_racing_an_enable_loses_neither_write(
 
 
 def test_the_marker_writer_keeps_every_other_field_and_writes_nothing_it_was_not_asked_to(
-    fake_home: Path,
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """``update_marker``'s ``change`` decides whether anything is written; whatever it does not
-    touch stays as it was, and a marker that is no JSON object is not written over."""
+    touch stays as it was, and a marker that is no JSON object is not written over: read under
+    the lock, it is a ``ValueError`` (``read_marker``), which ``set_auto`` answers ``False``,
+    though the slot read as Kimi's a moment before (the marker replaced in between)."""
     account = _kimi_slot("a")
     marker = account.config_dir / core.MARKER
     before = marker.read_bytes()
+    provider = claude_provider.provider_of(account)
+    assert provider is not None
 
     assert not claude_provider.update_marker(account, lambda data: False)
     assert marker.read_bytes() == before
@@ -333,6 +337,11 @@ def test_the_marker_writer_keeps_every_other_field_and_writes_nothing_it_was_not
     assert data["slot"] == account.slot
 
     marker.write_text("[1, 2]", encoding="utf-8")
+    assert claude_kimi.set_auto(account, True) is False  # no longer read as Kimi's
+    with pytest.raises(ValueError, match="no JSON object"):
+        claude_provider.update_marker(account, lambda data: True)
+    # Kimi's when asked, no object under the lock: nothing written, and no exception.
+    monkeypatch.setattr(claude_kimi, "provider_of", lambda _account: provider)
     assert claude_kimi.set_auto(account, True) is False
     assert marker.read_text(encoding="utf-8") == "[1, 2]"
 
