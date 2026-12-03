@@ -426,6 +426,39 @@ def named_home(environment: Mapping[str, str] | None = None) -> Path | None:
     return None
 
 
+def own_homes(
+    environment: Mapping[str, str] | None = None, *, user_home: Path | None = None
+) -> tuple[Path, ...]:
+    """Every folder that is rlx's home, or may be, by its path alone, with nothing on disk
+    asked (SH5): the homes ``$RLX_HOME`` and ``$AISQUARE_HOME`` name, and ``.rlx`` and
+    ``.aisquare`` in the user's home as ``HOME`` names it (``user_home``: another process's).
+    As spelt: relative or unresolved, for the caller to compare. :func:`home_of` asks the disk
+    which one it is, and so cannot be asked from a folder that must not touch it
+    (``core.workspace``'s marker walk). :func:`account_home`'s are the others."""
+    source = os.environ if environment is None else environment
+    named = [
+        expand_user(Path(source[var])) for var in (RLX_HOME_ENV, HOME_ENV_VAR) if source.get(var)
+    ]
+    base = Path.home() if user_home is None else user_home
+    return (*named, base / HOME_NAME, base / OLD_HOME_NAME)
+
+
+def account_home() -> Path | None:
+    """This user's home directory as the system names it, whatever ``HOME`` says: where
+    ``.rlx`` or ``.aisquare`` is rlx's home for this account's own processes, when ``HOME`` is
+    a scratch folder inside it (#6932's sandbox). ``None`` on Windows, where ``Path.home``
+    reads ``USERPROFILE``, and for an account with no entry. A read of the user database,
+    never of the home."""
+    if sys.platform == "win32":
+        return None
+    import pwd
+
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (KeyError, OSError):
+        return None
+
+
 def home_of(
     environment: Mapping[str, str] | None = None, *, user_home: Path | None = None
 ) -> tuple[Path, Layout]:
