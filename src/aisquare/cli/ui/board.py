@@ -77,7 +77,7 @@ from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
-from aisquare.cli.ui.theme import CHIP_INK_PREFIX, CHIP_VARIABLE, TINT_PREFIX, TINTS, text_on
+from aisquare.cli.ui.theme import CHIP_INK_PREFIX, CHIP_VARIABLE, text_on
 from aisquare.cli.ui.ticks import while_running
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
@@ -406,19 +406,14 @@ colour of that meaning (#99), where it drew the terminal palette's in reverse vi
 with none of these (``bold``, or none: a role with no colour of its own) is the text colour."""
 
 
-def chip_style(style: str, *, tinted: bool = False) -> str:
+def chip_style(style: str) -> str:
     """A Stream chip's style for a board style (``green``, ``bold``, ``dim``), in the theme's
     chip variables (``theme.chip_colours``), which the app resolves as it draws, so a theme
-    change repaints every chip (#99). ``tinted`` (a status) lays the tone's low tint where it
-    has one (``theme.TINTS``); otherwise, and for an author or a kind, the neutral chip, its
-    text in the tone. Bold stays bold. Never a solid fill: the owner found reverse video too
-    loud ("it is pricking my eyes")."""
+    change repaints every chip (#99): the neutral chip, its text in the tone. Bold stays bold.
+    Never a solid fill: the owner found reverse video too loud ("it is pricking my eyes")."""
     words = style.split()
     tone = next((NAMED_TONES[word] for word in words if word in NAMED_TONES), "foreground")
-    if tinted and tone in TINTS:
-        chip = f"${TINT_PREFIX}{tone}-ink on ${TINT_PREFIX}{tone}"
-    else:
-        chip = f"${CHIP_INK_PREFIX}{tone} on ${CHIP_VARIABLE}"
+    chip = f"${CHIP_INK_PREFIX}{tone} on ${CHIP_VARIABLE}"
     return f"bold {chip}" if "bold" in words else chip
 
 
@@ -470,7 +465,8 @@ def stream_line(
     when = event.created_at
     stamp = watch.clock(when)
     if fold.date:
-        hours = watch.clock(when, now=when)
+        # The time is the stamp's last word (event_time.stamp), today's its only one: one clock.
+        hours = stamp.rpartition(" ")[2]
         stamp = " " * (cell_len(stamp) - cell_len(hours)) + hours
     parts: list[str | tuple[str, str]] = [(f"{stamp} ", "dim")]
     author = f" {emoji} {name} "
@@ -498,9 +494,9 @@ def _same_day(before: TeamEvent, event: TeamEvent) -> bool:
 
 
 def _a_past_day(event: TeamEvent) -> bool:
-    """Whether a Stream line's time is dated: one not written today (``watch.clock``)."""
-    when = event.created_at
-    return watch.clock(when) != watch.clock(when, now=when)
+    """Whether a Stream line's time is dated: one not written today, whose stamp is its date
+    and then its time (``watch.clock``, ``event_time.stamp``); today's is the time alone."""
+    return " " in watch.clock(event.created_at)
 
 
 def stream_filter_text(
@@ -865,8 +861,10 @@ class BoardPanel(Vertical):
         """The Stream lines drawn without their author: each continues the run of the line shown
         above it (``watch.same_author_run``, feedback 2 B2)."""
         self._day_starts: set[str] = set()
-        """The Stream lines that begin their day among the lines shown: a past day's date is
-        drawn on these alone (BF2), and on the line at the top of the view (:attr:`_top`)."""
+        """The Stream lines that began their day among the lines shown as they came in: a past
+        day's date is drawn on these alone (BF2), and on the line at the top of the view
+        (:attr:`_top`). The line the cap leaves first is the top line wherever it can be seen,
+        so the top-line rule dates it when the day's first line goes."""
         self._top: str | None = None
         """The Stream line at the top of the view: dated when it is a past day's, so a view
         scrolled to the middle of a day still says which (BF2)."""
@@ -1812,10 +1810,10 @@ class BoardPanel(Vertical):
         # A task's latest line goes only with every line about it: the oldest go first.
         self._latest = {task: line for task, line in self._latest.items() if line not in gone}
         first = feed.get_option_at_index(0).id if feed.option_count else None
-        if first is not None and (first in self._follows or first not in self._day_starts):
-            # It begins what is shown: its author named (B2) and its day dated (BF2).
+        if first is not None and first in self._follows:
+            # It begins what is shown: its author named (B2). Its day is dated where it can be
+            # seen, at the top of the view, by the top-line rule (_date_the_top, BF2).
             self._follows.discard(first)
-            self._day_starts.add(first)
             feed.replace_option_prompt(first, self._stream_prompt(self._events_by_id[first]))
 
     # --- the detail pane -----------------------------------------------------------

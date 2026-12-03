@@ -23,8 +23,6 @@ import ast
 import asyncio
 import dataclasses
 import inspect
-import itertools
-import math
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -33,7 +31,7 @@ from typing import Any
 import pytest
 from rich.errors import StyleSyntaxError
 from rich.style import Style as RichStyle
-from textual.color import Color, rgb_to_lab
+from textual.color import Color
 from textual.geometry import Region
 from textual.theme import BUILTIN_THEMES, Theme
 from textual.widget import Widget
@@ -49,10 +47,8 @@ from aisquare.cli.ui.theme import (
     CHIP_INK_PREFIX,
     CHIP_VARIABLE,
     FADE_OPACITY,
+    NEUTRAL_STRENGTH,
     RLX_THEME,
-    TINT_PREFIX,
-    TINT_STRENGTH,
-    TINTS,
     chip_colours,
 )
 from aisquare.core import event_time
@@ -79,14 +75,10 @@ CALM = 1.6
 """The most a Board background may stand off the ground it sits on, as a WCAG ratio. A 10-20%
 tint of a theme's tone over its surface measures 1.03 to 1.49 here; the reverse-video chips it
 replaces measured 3 to 17."""
-APART = 10.0
-"""The least two statuses' chips may differ by: CIE76 dE (the distance in CIELAB), of their inks
-or of their grounds, whichever is more. rc's todo and dropped were 13.3 apart in solarized-dark;
-the first chips here made them one colour there (2.2, #99's tester)."""
 
-STATUS_CHIPS = {
-    status: chip_style(style, tinted=True) for status, (_g, style, _m) in STATUS_ICONS.items()
-}
+STATUS_CHIPS = {status: chip_style("dim") for status in STATUS_ICONS}
+"""Each status's chip as ``board.stream_line`` draws it: the muted ink on the neutral chip,
+whatever the status (BF3)."""
 ROLE_CHIPS = {
     **{role: chip_style(style) for role, style in watch._ROLE_STYLE.items()},
     "another role": chip_style(watch.ROLE_STYLE_NONE),  # watch._who's, a role with no colour
@@ -98,13 +90,8 @@ ALL_CHIPS = {
     **{f"author {k}": v for k, v in ROLE_CHIPS.items()},
     "kind": KIND_CHIP,
 }
-CHIP_GROUNDS = {
-    f"${CHIP_VARIABLE}",
-    *(f"${TINT_PREFIX}{tone}" for tone in TINTS),
-    f"${TINT_PREFIX}*",
-}
-"""What a Textual style in the Board's code may lay its text on (``on $…``): the neutral chip or a
-status's tint. ``*`` stands for the tone the code fills in (``f"… on ${TINT_PREFIX}{tone}"``)."""
+CHIP_GROUNDS = {f"${CHIP_VARIABLE}"}
+"""What a Textual style in the Board's code may lay its text on (``on $…``): the neutral chip."""
 
 
 def _generated(theme: Theme) -> dict[str, str]:
@@ -120,11 +107,6 @@ def _resolve(style: str, theme: Theme) -> tuple[Color, Color]:
     assert len(names) == 2 and words == [f"${names[0]}", "on", f"${names[1]}"], style
     assert f"${names[1]}" in CHIP_GROUNDS, style
     return Color.parse(variables[names[0]]), Color.parse(variables[names[1]])
-
-
-def _delta_e(one: Color, other: Color) -> float:
-    """CIE76 dE: the straight distance of two colours in CIELAB."""
-    return math.dist(rgb_to_lab(one), rgb_to_lab(other))
 
 
 # --- the variables, under every theme -----------------------------------------------------------
@@ -161,53 +143,44 @@ def test_every_chip_reads_at_aa_on_its_ground_in_every_theme(theme: str) -> None
 
 @pytest.mark.parametrize("theme", READABLE)
 def test_every_chip_ground_is_a_low_wash_of_the_surface(theme: str) -> None:
-    """Acceptance 1: a status's ground is its tone at 10-20% over the theme's surface, and a
-    neutral chip's the text colour at less; neither stands off the surface by more than CALM."""
+    """Acceptance 1: every chip's ground, the neutral chip, is the theme's text colour at
+    NEUTRAL_STRENGTH (under 10%) over its surface, and stands off it by no more than CALM."""
     colours = _generated(THEMES[theme])
     surface = Color.parse(colours["surface"])
-    variables = chip_colours(THEMES[theme])
-    assert 0.10 <= TINT_STRENGTH <= 0.20
-    for tone in TINTS:
-        ground = Color.parse(variables[f"{TINT_PREFIX}{tone}"])
-        assert ground == surface.blend(Color.parse(colours[tone]), TINT_STRENGTH), tone
-    grounds = [Color.parse(variables[CHIP_VARIABLE])]
-    grounds += [Color.parse(variables[f"{TINT_PREFIX}{tone}"]) for tone in TINTS]
-    loud = [g.hex for g in grounds if contrast(g.rgb, surface.rgb) > CALM]
-    assert not loud, loud
+    ground = Color.parse(chip_colours(THEMES[theme])[CHIP_VARIABLE])
+    assert 0 < NEUTRAL_STRENGTH < 0.10
+    assert ground == surface.blend(Color.parse(colours["foreground"]), NEUTRAL_STRENGTH)
+    assert contrast(ground.rgb, surface.rgb) <= CALM, ground.hex
 
 
 def test_a_terminal_theme_draws_its_chips_as_text_alone() -> None:
-    """ansi-dark and ansi-light: the terminal paints them, so no tint (no ratio can be known).
+    """ansi-dark and ansi-light: the terminal paints them, so no wash (no ratio can be known).
     Every chip's ground is the terminal's own background, no fill on a row, which keeps the
     chip's text off the keyboard's bar (on a transparent one the kind's default ink vanished
     there); its colour is its text, in the terminal's own ANSI colour of the tone."""
     assert {"ansi-dark", "ansi-light"} == TERMINALS
     for name in TERMINALS:
         variables = chip_colours(THEMES[name])
-        grounds = [CHIP_VARIABLE, *(f"{TINT_PREFIX}{tone}" for tone in TINTS)]
-        assert {variables[ground] for ground in grounds} == {"ansi_default"}, name
-        inks = {k: v for k, v in variables.items() if k not in grounds}
+        assert variables[CHIP_VARIABLE] == "ansi_default", name
+        inks = {k: v for k, v in variables.items() if k != CHIP_VARIABLE}
         assert all(value.startswith("ansi_") for value in inks.values()), inks
 
 
-def test_statuses_stay_apart_at_a_glance_in_every_theme() -> None:
-    """Acceptance 2: each status keeps its own glyph and word, and todo, waiting, doing, review,
-    blocked and dropped each their own colours, APART or more from one another in every theme
-    (done shares doing's green, as it always has: its ✓ and its word tell it apart, and whether
-    they should differ is the hub's call)."""
+def test_statuses_stay_apart_at_a_glance() -> None:
+    """Acceptance 2: each status keeps its own glyph and word. The Stream's status chip is one
+    style whatever the status (BF3: the muted ink on the neutral chip; it says the task's status
+    now), so there its glyph and its word tell it apart; the Work table's icon keeps each its own
+    colour: todo, waiting, doing, review, blocked and dropped (done shares doing's green, as it
+    always has: its ✓ tells it apart, and whether they should differ is the hub's call). Before
+    BF3 each status's chip was its tone as a low tint, measured apart in every theme here."""
     glyphs = [glyph for glyph, _s, _m in STATUS_ICONS.values()]
     assert len(set(glyphs)) == len(glyphs)
+    assert len(set(STATUS_CHIPS.values())) == 1, STATUS_CHIPS
+    icons = {status: board_mod.status_icon(status).style for status in STATUS_ICONS}
+    icons[WAITING] = board_mod.status_icon("todo", waiting=True).style
     apart = ["todo", WAITING, "doing", "review", "blocked", "dropped"]
-    close: list[str] = []
-    for theme in READABLE:
-        chips = {status: _resolve(STATUS_CHIPS[status], THEMES[theme]) for status in apart}
-        for one, other in itertools.combinations(apart, 2):
-            (ink, ground), (other_ink, other_ground) = chips[one], chips[other]
-            gap = max(_delta_e(ink, other_ink), _delta_e(ground, other_ground))
-            if gap < APART:
-                close.append(f"{theme}: {one} and {other} dE {gap:.1f}")
-    assert not close, close
-    assert STATUS_CHIPS["done"] == STATUS_CHIPS["doing"]
+    assert len({icons[status] for status in apart}) == len(apart), icons
+    assert icons["done"] == icons["doing"]
 
 
 # --- the board as drawn ---------------------------------------------------------------------------
@@ -661,7 +634,7 @@ def _style_strings(tree: ast.Module) -> list[str]:
 
 def _whole_strings(tree: ast.Module, module: object = None) -> list[str]:
     """Every string in the module's code read whole: an f-string with the module's own string
-    constants filled in (``{TINT_PREFIX}`` is ``rlx-tint-``) and any other value as ``*``; every
+    constants filled in (``{CHIP_VARIABLE}`` is ``rlx-chip``) and any other value as ``*``; every
     other string as it stands (not its docstrings, nor an f-string's parts)."""
     skip = _docstrings(tree)
     whole: list[str] = []
@@ -737,5 +710,5 @@ def test_the_scan_sees_what_it_rules_out() -> None:
         ["$error"]
     ]
     chips = [s for s in _whole_strings(ast.parse(inspect.getsource(chip_style)), board_mod)]
-    assert "$rlx-tint-*-ink on $rlx-tint-*" in chips and "$rlx-chip-ink-* on $rlx-chip" in chips
+    assert "$rlx-chip-ink-* on $rlx-chip" in chips
     assert not [s for s in chips if _off_chip_grounds(s)]

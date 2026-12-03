@@ -187,6 +187,34 @@ def test_a_filtered_view_dates_the_first_line_it_shows_of_each_past_day(days: No
     assert [key for key, line in drawn.items() if _date(DAY_B) in line] == ["evt_006"]
 
 
+def test_when_the_cap_lets_a_past_day_s_first_line_go_the_top_line_rule_dates_the_next(
+    tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BF2 at the cap (``FEED_LIMIT``): the cap lets a past day's first line go, and the line
+    it leaves first, at the top of the view, is dated in its place. The eviction leaves the
+    date to the top-line rule, the one place the line can be seen."""
+    monkeypatch.setattr(BoardPanel, "FEED_LIMIT", 4)
+    _seeded(
+        tmp_path,
+        monkeypatch,
+        [_line(n, CODER, "note", f"step {n}", DAY_B + n * MINUTE) for n in range(1, 5)],
+    )
+    date = _date(DAY_B)
+
+    async def go(pilot: Pilot[None]) -> tuple[list[str], list[str]]:
+        panel = await _board(pilot)
+        first = [key for key, line in _drawn(panel).items() if date in line]
+        _post(_line(5, CODER, "note", "step 5", DAY_B + 5 * MINUTE))
+        panel.refresh_data()
+        await settle_page(pilot.app)
+        return first, [key for key, line in _drawn(panel).items() if date in line]
+
+    first, later = _drive(go)
+
+    assert first == ["evt_001"]
+    assert later == ["evt_002"], "the cap let evt_001 go: the line now at the top is dated"
+
+
 def test_select_mode_and_the_detail_keep_every_line_s_full_date(days: None) -> None:
     """BF2 folds the Stream's lines alone: select mode's copy and a line's detail say its date."""
 
