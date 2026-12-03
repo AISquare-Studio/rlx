@@ -422,37 +422,79 @@ def chip_style(style: str, *, tinted: bool = False) -> str:
     return f"bold {chip}" if "bold" in words else chip
 
 
+@dataclass(frozen=True)
+class StreamFold:
+    """What a Stream line leaves out as it is DRAWN (BF1's seam): the folds that quiet the
+    Stream (B2's runs, then the B3 audit's items) are drawn through it, one per line, as the
+    panel works it out (:meth:`BoardPanel._fold_of`). The filter never reads a folded line
+    (:func:`stream_filter_text`), so nothing a fold leaves out hides a line from ``/``."""
+
+    author: bool = False
+    """A line that continues its author's run (B2): the agent's chip blank, its width kept."""
+    date: bool = False
+    """A past day's date left out, its time kept (``14:05``): for the B3 audit's item 1."""
+    status: bool = False
+    """The task's status chip left out: for the B3 audit's item 2."""
+    text: bool = False
+    """The line's text left out (a task move's title): the B3 audit's item 3 puts the task's
+    ``#n`` in its place."""
+
+
+UNFOLDED = StreamFold()
+"""A line drawn whole: every part of it shown."""
+
+
 def stream_line(
     event: TeamEvent,
     roles: dict[str, str],
     names: Mapping[str, str] | None = None,
     statuses: Mapping[str, str] | None = None,
     *,
-    follows: bool = False,
+    fold: StreamFold = UNFOLDED,
 ) -> Content:
     """One Stream line (B2), on one row: its time, then a chip for the agent, one for the kind,
     and — for a line about a task — one for that task's status now, then the text. The chips
-    are :func:`chip_style`'s, in the active theme's colours. ``follows``, a line that continues
-    its author's run: the agent's chip left blank, its width kept (feedback 2 B2)."""
+    are :func:`chip_style`'s, in the active theme's colours. ``fold`` is what it leaves out as
+    drawn (:class:`StreamFold`): a line that continues its author's run leaves the agent's
+    chip blank, its width kept (feedback 2 B2). Unfolded, it is the whole line, which the
+    filter reads (:func:`stream_filter_text`)."""
     emoji, name, style = watch._who(event, roles, names)
     verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
-    parts: list[str | tuple[str, str]] = [(f"{watch.clock(event.created_at)} ", "dim")]
+    when = event.created_at
+    stamp = watch.clock(when, now=when) if fold.date else watch.clock(when)
+    parts: list[str | tuple[str, str]] = [(f"{stamp} ", "dim")]
     author = f" {emoji} {name} "
-    parts.append(" " * cell_len(author) if follows else (author, chip_style(style)))
+    parts.append(" " * cell_len(author) if fold.author else (author, chip_style(style)))
     parts.append(" ")
     parts.append((f" {verb_emoji} {verb} ", chip_style("bold")))
-    status = (statuses or {}).get(event.task_id or "")
+    status = None if fold.status else (statuses or {}).get(event.task_id or "")
     if status is not None:
         glyph, status_style, _meaning = STATUS_ICONS.get(status, ("?", "dim", ""))
         parts.append(" ")
         parts.append((f" {glyph} {status} ", chip_style(status_style, tinted=True)))
-    parts.append(" ")
-    parts.append(watch.one_row(watch.shown_text(event)))
+    if not fold.text:
+        parts.append(" ")
+        parts.append(watch.one_row(watch.shown_text(event)))
     if event.to_role:
         # The theme's warning, readable: the terminal palette's yellow was 1.96:1 to 2.69:1 on
         # the light themes (#99's review). A terminal theme's is its own ANSI yellow, as before.
         parts.append((f" → {event.to_role}", f"italic ${CHIP_INK_PREFIX}warning"))
     return Content.assemble(*parts)
+
+
+def stream_filter_text(
+    event: TeamEvent,
+    roles: dict[str, str],
+    names: Mapping[str, str] | None = None,
+    statuses: Mapping[str, str] | None = None,
+) -> str:
+    """What the Stream's ``/`` filter reads of a line (BF1): the WHOLE line, built unfolded, its
+    time (a past day's date with it), its author, its kind, its task's status, its text and
+    who it is for, whatever the line as drawn leaves out. The Stream draws a folded line
+    (:func:`stream_line`'s ``fold``: B2's runs, and the B3 folds after it), and never filters
+    on it: a part a fold hides would hide the line from ``/`` (the B3 audit's shared risk).
+    Plain text, case-folded by the caller; built only while a filter is set."""
+    return stream_line(event, roles, names, statuses).plain
 
 
 def board_help(*, standalone: bool = False) -> Text:
@@ -1463,9 +1505,17 @@ class BoardPanel(Vertical):
                 with contextlib.suppress(OptionDoesNotExist):  # filtered out of the Stream
                     feed.replace_option_prompt(event_id, self._stream_prompt(event))
 
+    def _fold_of(self, event: TeamEvent) -> StreamFold:
+        """What ``event``'s Stream line leaves out as drawn (BF1): today its author, on a run's
+        later line (B2). The B3 folds are worked out here, and never reach the filter."""
+        return StreamFold(author=event.id in self._follows)
+
     def _stream_prompt(self, event: TeamEvent) -> Content:
-        follows = event.id in self._follows
-        return stream_line(event, self._roles, self._names, self._statuses, follows=follows)
+        """``event``'s Stream line as DRAWN: folded (:meth:`_fold_of`). Never what the filter
+        reads (:meth:`_shows`)."""
+        return stream_line(
+            event, self._roles, self._names, self._statuses, fold=self._fold_of(event)
+        )
 
     def _restatus(self, tasks: set[str]) -> None:
         """Redraw the Stream lines about ``tasks``, whose status moved: a status chip says the
@@ -1480,13 +1530,15 @@ class BoardPanel(Vertical):
                     feed.replace_option_prompt(event_id, self._stream_prompt(event))
 
     def _shows(self, event: TeamEvent) -> bool:
-        """Whether the Stream's filter lets ``event`` through: read over the whole line, its
-        author too where the Stream leaves it out (B2)."""
+        """Whether the Stream's filter lets ``event`` through: read over the whole line
+        (:func:`stream_filter_text`), never the line as drawn, whose folds leave out its
+        author on a run's later lines (B2) and what the B3 folds leave out (BF1). No filter, no
+        line is built."""
         wanted = self.stream_filter.casefold()
         if not wanted:
             return True
-        line = stream_line(event, self._roles, self._names, self._statuses)
-        return wanted in line.plain.casefold()
+        text = stream_filter_text(event, self._roles, self._names, self._statuses)
+        return wanted in text.casefold()
 
     def _last_shown(self, feed: OptionList) -> TeamEvent | None:
         """The event of the Stream's last line, which a new line's run continues or not."""
@@ -1523,6 +1575,7 @@ class BoardPanel(Vertical):
         following = self.autoscroll and self._following
         hidden = self._stream_out_of_sight()
         before = self._last_shown(feed)
+        shown: list[TeamEvent] = []
         for event in fresh:
             self._events_by_id[event.id] = event
             self._feed_order.append(event.id)
@@ -1531,6 +1584,7 @@ class BoardPanel(Vertical):
                     self._follows.add(event.id)
                 feed.add_option(Option(self._stream_prompt(event), id=event.id))
                 before = event
+                shown.append(event)
             self._last_seq = max(self._last_seq, event.seq)
             if event.kind in ("task_done", "task_dropped"):
                 # A close happened — attribution (positive AND negative entries)
@@ -1538,6 +1592,10 @@ class BoardPanel(Vertical):
                 self._terminal_by_task = {}
                 self._terminal_fetched = False
         self._evict_oldest(feed, len(self._feed_order) - self.FEED_LIMIT)
+        if self.stream_filter:
+            # "filter: N of M" as it is now: each line that came in, each one the cap let go
+            # (#6644, #6646: it kept the count of the frame the filter was set in; BF12).
+            self._retitle_feed()
         if following and hidden:
             # Out of sight (Work has the column, or the reader is open), the Stream does not
             # scroll: it catches up when it shows again (B2's tester, #695).
@@ -1548,7 +1606,6 @@ class BoardPanel(Vertical):
             # Scrolled up (or autoscroll off): the view stays where the person put it, and the
             # marker under the feed counts what came in below it (B1 #11) — while it is below
             # it: once laid out, lines a feed that does not overflow shows are not unseen.
-            shown = [event for event in fresh if self._shows(event)]
             if shown and not self.unseen:
                 self._unseen_since = shown[0].created_at
             self.unseen += len(shown)  # a line the filter hides is not unseen (review of #573)
@@ -1629,6 +1686,7 @@ class BoardPanel(Vertical):
         self._events_by_id.clear()
         self._feed_order.clear()
         self._follows.clear()
+        self._retitle_feed()  # a filter kept counts the lines read again from here (BF12)
         self._last_seq = 0
         self._terminal_by_task = {}
         self._terminal_fetched = False
