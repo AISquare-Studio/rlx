@@ -226,7 +226,9 @@ def allow_board(routed: Routed) -> list[str]:
     """Make sure the slot a launch runs on allows rlx's board commands in its own settings.json
     (``claude_provider.board_rules``), idempotently: nothing written, and nothing said, when
     they are there. A line when they were added, and one when they could not be, which never
-    stops the launch: its agent then asks before each."""
+    stops the launch: its agent then asks before each. And a line naming what its own deny
+    refuses of them (:func:`denied_board`): a deny is the owner's, never dropped, and Claude
+    Code refuses what it covers whatever the allow says."""
     from aisquare.core import claude_sharing
 
     rules = claude_provider.board_rules()
@@ -237,10 +239,42 @@ def allow_board(routed: Routed) -> list[str]:
             f"rlx's board commands are not allowed in {routed.name}'s settings.json ({exc}): "
             "its agent asks before each"
         ]
-    if not added:
-        return []
-    commands = ", ".join(claude_provider.BOARD_COMMANDS)
-    return [f"{routed.name} now allows rlx's board commands ({commands})"]
+    notes = []
+    if added:
+        commands = ", ".join(claude_provider.BOARD_COMMANDS)
+        notes.append(f"{routed.name} now allows rlx's board commands ({commands})")
+    denied = denied_board(routed.account)
+    if denied:
+        rules_said = ", ".join(denied)
+        stopped = ", ".join(_board_commands_caught(denied))
+        notes.append(
+            f"{routed.name}'s settings.json denies {rules_said}: its agent will not run what "
+            f"that covers of rlx's board commands ({stopped})"
+        )
+    return notes
+
+
+def denied_board(account: ClaudeAccount) -> list[str]:
+    """The rules of ``account``'s own deny that refuse one of rlx's board commands
+    (``claude_sharing.denying``)."""
+    from aisquare.core import claude_sharing
+
+    return claude_sharing.denying(account, claude_provider.board_rules())
+
+
+def _board_commands_caught(denied: list[str]) -> list[str]:
+    """Which of :data:`claude_provider.BOARD_COMMANDS` the ``denied`` rules catch."""
+    from aisquare.core import claude_sharing
+
+    rules = claude_provider.board_rules()
+    return [
+        command
+        for command in claude_provider.BOARD_COMMANDS
+        if any(
+            claude_sharing.catches(rule, [r for r in rules if r.endswith(f" {command}:*)")])
+            for rule in denied
+        )
+    ]
 
 
 def auto_mode_note(routed: Routed) -> str:

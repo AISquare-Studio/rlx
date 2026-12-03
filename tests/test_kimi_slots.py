@@ -655,35 +655,87 @@ def test_settings_sync_and_a_launch_share_give_a_kimi_slot_made_before_them_the_
     assert not json.loads((one.config_dir / sharing.MERGED_RECORD).read_text())["added"]
 
 
-def test_a_plain_ask_or_deny_that_would_stop_rlxs_board_commands_is_not_merged(
+def test_a_plain_ask_is_dropped_only_when_it_is_broader_than_a_board_rule(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
-    """Board #31421 (should-fix): Claude Code ranks deny over ask over allow whatever file a
-    rule is in, so the plain claude's ``ask`` of ``Bash(aisquare:*)`` stopped every board
-    command the slot allows ('Rule Bash(aisquare:*) from user settings says to ask')."""
+    """Board #31421 and #31436: Claude Code ranks ask over allow whatever file a rule is in, so
+    the plain claude's ``ask`` of ``Bash(aisquare:*)`` stopped every board command the slot
+    allows ('Rule Bash(aisquare:*) from user settings says to ask'). One broader than a board
+    rule is not merged; one on a single board command is the owner's to keep."""
+    _installed(monkeypatch)
+    broad = ["Bash", "Bash(*)", "Bash(aisquare:*)", "Bash(rlx *)"]
+    narrow = ["Bash(aisquare task done:*)", "Bash(aisquare board)", "Bash(git commit:*)"]
+    _plain_settings(fake_home, {"permissions": {"ask": [*broad, *narrow, "Bash(* --force)"]}})
+    account = kimi_slots.add(FAKE_KEY).status.account
+
+    assert _rules(account)["ask"] == [*narrow, "Bash(* --force)"]
+    service.share_settings()  # the same at a sync
+    assert _rules(account)["ask"] == [*narrow, "Bash(* --force)"]
+    record = json.loads((account.config_dir / sharing.MERGED_RECORD).read_text())["added"]
+    assert record["ask"] == [*narrow, "Bash(* --force)"]
+
+
+def test_a_plain_deny_is_always_merged_and_a_launch_says_what_it_stops(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31436: dropping a plain deny that caught a board command let the Kimi agent run
+    what the owner denied ('aisquare task done 1' ran unprompted; with plain ``Bash`` denied,
+    ``ls`` did). A deny is merged whatever it catches, Claude Code refuses what it covers, and
+    each launch says which board commands it stops."""
     _installed(monkeypatch)
     _plain_settings(
         fake_home,
-        {
-            "permissions": {
-                "allow": ["Bash(git status:*)"],
-                "ask": ["Bash(aisquare:*)", "Bash(git commit:*)", "Bash(* --force)"],
-                "deny": ["Bash", "Read(./.env)", "Bash(rlx task done:*)", "Bash(rm -rf:*)"],
-            }
-        },
+        {"permissions": {"deny": ["Bash(aisquare task done:*)", "Read(./.env)"]}},
     )
     account = kimi_slots.add(FAKE_KEY).status.account
+    assert _rules(account)["deny"] == ["Bash(aisquare task done:*)", "Read(./.env)"]
+    assert _rules(account)["allow"] == provider.board_rules()
+    routed = account_provider.of_account(account)
+    assert routed is not None
 
-    rules = _rules(account)
-    assert rules["allow"] == [*provider.board_rules(), "Bash(git status:*)"]
-    # What would catch a board command stays out; the rest is merged as it was.
-    assert rules["ask"] == ["Bash(git commit:*)", "Bash(* --force)"]
-    assert rules["deny"] == ["Read(./.env)", "Bash(rm -rf:*)"]
-    # The same at a sync, and nothing of it recorded as merged.
+    notes = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT).notes
+    said = [note for note in notes if "denies" in note]
+    assert said == [
+        f"account {account.slot}'s settings.json denies Bash(aisquare task done:*): its agent "
+        "will not run what that covers of rlx's board commands (task)"
+    ]
+
+    # The broadest deny is kept too, and said for every board command.
+    _plain_settings(fake_home, {"permissions": {"deny": ["Bash"]}})
     service.share_settings()
-    assert _rules(account) == rules
-    record = json.loads((account.config_dir / sharing.MERGED_RECORD).read_text())["added"]
-    assert "Bash(aisquare:*)" not in record.get("ask", []) and "Bash" not in record.get("deny", [])
+    assert _rules(account)["deny"] == ["Bash"]
+    notes = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT).notes
+    assert [note for note in notes if "denies" in note] == [
+        f"account {account.slot}'s settings.json denies Bash: its agent will not run what that "
+        "covers of rlx's board commands (task, note, board, team)"
+    ]
+
+    # No deny on a board command: nothing said.
+    _plain_settings(fake_home, {"permissions": {"deny": ["Read(./.env)"]}})
+    service.share_settings()
+    notes = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT).notes
+    assert not any("denies" in note for note in notes)
+
+
+@pytest.mark.parametrize(
+    ("rule", "wider"),
+    [
+        ("Bash", True),
+        ("Bash(*)", True),
+        ("Bash(:*)", True),
+        ("Bash(aisquare:*)", True),
+        ("Bash(rlx *)", True),
+        ("Bash(aisq*)", True),
+        ("Bash(aisquare board:*)", False),
+        ("Bash(aisquare board)", False),
+        ("Bash(aisquare task done:*)", False),
+        ("Bash(aisquare fleet:*)", False),
+        ("Bash(* --force)", False),
+        ("Read(./.env)", False),
+    ],
+)
+def test_which_plain_asks_are_broader_than_a_board_rule(rule: str, wider: bool) -> None:
+    assert sharing.widens(rule, provider.board_rules()) is wider
 
 
 @pytest.mark.parametrize(

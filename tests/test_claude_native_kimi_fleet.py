@@ -525,3 +525,57 @@ def test_a_kimi_slot_made_before_the_board_rules_runs_them_after_spawn_switch_an
             "its last SessionEnd",
             back.pane_id,
         )
+
+
+def test_the_plain_claudes_deny_on_a_board_command_is_kept_and_claude_code_refuses_it(
+    kimi: KimiStub,
+    keychain_fake_for_children: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Board #31436: the plain claude's deny of ``Bash(aisquare task done:*)`` was dropped from
+    the Kimi slot, and its agent ran ``aisquare task done 1`` unprompted. A deny is merged
+    whatever it catches: Claude Code refuses the command, with no dialog. An ask broader than
+    the board rules (``Bash(aisquare:*)``) is not merged: ``aisquare board`` runs unasked."""
+    plain = accounts_service.settings_source()  # the test's own home (isolated_agent_home)
+    plain.parent.mkdir(parents=True, exist_ok=True)
+    plain.write_text(
+        json.dumps(
+            {"permissions": {"ask": ["Bash(aisquare:*)"], "deny": ["Bash(aisquare task done:*)"]}}
+        ),
+        encoding="utf-8",
+    )
+    with fleet_kit(FAKE_KEY, monkeypatch) as live:
+        written = json.loads((live.account.config_dir / "settings.json").read_text())
+        assert written["permissions"]["deny"] == ["Bash(aisquare task done:*)"]
+        assert "ask" not in written["permissions"] or not written["permissions"]["ask"]
+
+        receipt = fleet.spawn(
+            live.project,
+            "coder",
+            agent=AGENT,
+            worktree=False,
+            account=str(live.account.slot),
+            prompt=BOARD_TOLD,
+        )
+        row = receipt.agent
+        live.until(lambda: live.session(row.session_id), 90, "on the board", row.pane_id)
+        _ran_unasked(live, row.pane_id, row.session_id, 0, "spawn: aisquare board")
+
+        before = _tool_results(live.transcript(row.session_id))
+        _told_board(
+            live,
+            row.label,
+            row.pane_id,
+            row.session_id,
+            "told: aisquare task done 1",
+            "[[bash aisquare task done 1]]",
+        )
+        refused = _tool_results(live.transcript(row.session_id))[len(before) :]
+        assert "denied" in refused, refused
+        fleet.stop(live.project, row.label)
+        live.until(
+            lambda: (s := live.session(row.session_id)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            row.pane_id,
+        )

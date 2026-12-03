@@ -735,38 +735,77 @@ _BASH_RULE = re.compile(r"\s*Bash\s*(?:\((.*)\))?\s*", re.DOTALL)
 _PREFIX_RULE = re.compile(r"Bash\((.+):\*\)")
 
 
-def catches(rule: str, allowed: Sequence[str]) -> bool:
-    """Whether ``rule``, in a plain claude's ``ask`` or ``deny``, would catch a command one of
-    ``allowed`` (``Bash(<command>:*)`` rules: rlx's board commands) lets through. Claude Code
-    ranks deny over ask over allow, so such a rule wins over the slot's own allow.
-
-    It does when it names Bash with no command (``Bash``, ``Bash(*)``), when its command is
-    one of theirs or within one (``Bash(aisquare board)``, ``Bash(aisquare task done:*)``),
-    and when its open command starts one of theirs (``Bash(aisquare:*)``, ``Bash(rlx *)``). A
-    pattern that opens with ``*`` (``Bash(* --force)``) matches by what a command ends with,
-    not by the command: it is not counted, and still applies to a board command that matches
-    it. A rule for another tool never catches one."""
+def _bash_command(rule: str) -> tuple[str, bool] | None:
+    """A Bash rule's command, spaces made single, and whether it is open (it matches what
+    follows the command too): ``("", True)`` for every command (``Bash``, ``Bash(*)``).
+    ``None`` for another tool's rule, and for a pattern that opens with ``*``
+    (``Bash(* --force)``), which matches by what a command ends with, not by the command."""
     found = _BASH_RULE.fullmatch(rule)
     if found is None:
-        return False
+        return None
     body = (found.group(1) or "").strip()
     if body in ("", "*", ":*"):
-        return True
+        return "", True
     opened = body.endswith(":*") or "*" in body
     head = body[:-2] if body.endswith(":*") else body.split("*", 1)[0]
     head = " ".join(head.split())
     if opened and not head:
+        return None
+    return head, opened
+
+
+def _commands(allowed: Sequence[str]) -> list[str]:
+    """The commands of ``allowed``'s ``Bash(<command>:*)`` rules, spaces made single."""
+    return [
+        " ".join(found.group(1).split())
+        for rule in allowed
+        if (found := _PREFIX_RULE.fullmatch(rule)) is not None
+    ]
+
+
+def catches(rule: str, allowed: Sequence[str]) -> bool:
+    """Whether ``rule`` would catch a command one of ``allowed`` (``Bash(<command>:*)``
+    rules: rlx's board commands) lets through: Bash with no command (``Bash``, ``Bash(*)``),
+    one of their commands or one within it (``Bash(aisquare board)``, ``Bash(aisquare task
+    done:*)``), or an open command that starts one of theirs (``Bash(aisquare:*)``, ``Bash(rlx
+    *)``). A pattern that opens with ``*`` and another tool's rule are not counted."""
+    shape = _bash_command(rule)
+    if shape is None:
         return False
-    for allowing in allowed:
-        prefix = _PREFIX_RULE.fullmatch(allowing)
-        if prefix is None:
-            continue
-        theirs = " ".join(prefix.group(1).split())
-        if head == theirs or head.startswith(theirs + " "):
-            return True
-        if opened and theirs.startswith(head):
-            return True
-    return False
+    head, opened = shape
+    return any(
+        head == theirs or head.startswith(theirs + " ") or (opened and theirs.startswith(head))
+        for theirs in _commands(allowed)
+    )
+
+
+def widens(rule: str, allowed: Sequence[str]) -> bool:
+    """Whether ``rule`` covers more than one of ``allowed`` does: every command it lets
+    through and others besides (``Bash``, ``Bash(*)``, ``Bash(aisquare:*)``, ``Bash(rlx *)``).
+    A rule on one board command, or on part of one (``Bash(aisquare board)``, ``Bash(aisquare
+    task done:*)``), does not."""
+    shape = _bash_command(rule)
+    if shape is None:
+        return False
+    head, opened = shape
+    return opened and any(
+        theirs.startswith(head) and len(head) < len(theirs) for theirs in _commands(allowed)
+    )
+
+
+def denying(account: ClaudeAccount, rules: Sequence[str]) -> list[str]:
+    """The entries of ``account``'s own ``deny`` that :func:`catches` a command one of
+    ``rules`` allows: what Claude Code refuses there whatever the allow says. Nothing when its
+    settings.json is missing or does not read."""
+    try:
+        settings = read_settings(settings_path(account), "its own settings.json")
+    except (SharingError, OSError):
+        return []
+    permissions = settings.get("permissions")
+    deny = permissions.get("deny") if isinstance(permissions, dict) else None
+    if not isinstance(deny, list):
+        return []
+    return [entry for entry in deny if isinstance(entry, str) and catches(entry, rules)]
 
 
 def merged_permissions(
@@ -789,13 +828,17 @@ def merged_permissions(
     ``permissions`` and out, is kept as it is.
 
     That holds for a rule as written, string for string. Claude Code ranks deny over ask over
-    allow whatever file a rule comes from, so a broader rule of the plain claude's would still
-    beat the slot's own narrower allow: an ``ask`` of ``Bash(aisquare:*)`` would stop each of
-    rlx's board commands the slot allows. ``clear_of`` are the slot's own rules no plain rule
-    may override (a Kimi slot's ``claude_provider.board_rules()``): a plain ``ask`` or ``deny``
-    that :func:`catches` a command one of them allows is not merged. One that matches by what a
-    command ends with (``Bash(* --force)``) is, and still applies to a board command it
-    matches."""
+    allow whatever file a rule comes from, so a broader rule of the plain claude's still beats
+    the slot's own narrower allow. ``clear_of`` are the slot's own allow rules (a Kimi slot's
+    ``claude_provider.board_rules()``):
+
+    - a plain ``ask`` broader than one of them (:func:`widens`: ``Bash``, ``Bash(*)``,
+      ``Bash(aisquare:*)``, ``Bash(rlx *)``) is not merged: it was written for a person at
+      the plain claude, and would stop every board command an unattended agent runs;
+    - a plain ``ask`` on one board command or part of one (``Bash(aisquare task done:*)``) is
+      merged: the owner asked to be asked about that command;
+    - a plain ``deny`` is always merged, whatever it catches: what the owner denied stays
+      denied, and a launch says which board commands it stops (``account_provider``)."""
     mine = own.get("permissions", {})
     if not isinstance(mine, dict):
         return dict(own), {name: list(entries) for name, entries in added_before.items()}
@@ -814,8 +857,8 @@ def merged_permissions(
     for name, entries in kept.items():
         taken = decided if name in _RULE_LISTS else {e for e in entries if isinstance(e, str)}
         offered = [e for e in _entries(theirs, name) or [] if isinstance(e, str)]
-        if clear_of and name in ("ask", "deny"):
-            offered = [e for e in offered if not catches(e, clear_of)]
+        if clear_of and name == "ask":
+            offered = [e for e in offered if not widens(e, clear_of)]
         new = [e for e in dict.fromkeys(offered) if e not in taken]
         if new:
             added[name] = new
@@ -852,10 +895,10 @@ def merge_permissions(
     (:data:`MERGED_RECORD`); whether the file changed. Nothing else in it is touched, and
     nothing of ``source`` but its permission lists is read into it.
 
-    ``own_rules`` are rules the slot allows itself whatever the plain claude's says (a Kimi
-    slot's ``claude_provider.board_rules()``): made sure of in its own allow first, so they
-    are never taken for the plain claude's, and kept clear of its ask and deny
-    (``clear_of``).
+    ``own_rules`` are rules the slot allows itself (a Kimi slot's
+    ``claude_provider.board_rules()``): made sure of in its own allow first, so they are never
+    taken for the plain claude's, and kept clear of a plain ask broader than they are
+    (``clear_of``). A plain deny is merged whatever it catches.
 
     :class:`SharingError` when ``source`` cannot be read or holds no JSON object, when the
     account's own cannot, and when the account's is a link (whatever it points to is not the

@@ -7077,8 +7077,8 @@ def _link_settings(account: ClaudeAccount, source: Path, now: datetime) -> Setti
 def _merge_settings(account: ClaudeAccount, source: Path) -> SettingsChange:
     """``share_settings`` for a slot that cannot link (:func:`_merges_permissions`): the plain
     claude's permissions merged into its own settings.json, its login and model its own, and
-    rlx's board commands made sure of in its own allow, clear of the plain claude's ask and
-    deny (``claude_provider.board_rules``)."""
+    rlx's board commands made sure of in its own allow, clear of a plain ask broader than they
+    are; a plain deny merged whatever it catches (``claude_provider.board_rules``)."""
     try:
         sharing.merge_permissions(account, source, own_rules=claude_provider.board_rules())
     except sharing.SharingError as exc:
