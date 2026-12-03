@@ -879,16 +879,18 @@ def test_a_marker_rewritten_within_its_timestamp_granularity_is_read_again(
 def test_a_settled_marker_is_read_once_and_a_change_is_read_at_once(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, clock: list[int], kimi: Kimi
 ) -> None:
+    from aisquare.core import parsed_files
+
     _installed(monkeypatch)
     plain = core.create_account()
     reads: list[Path] = []
-    real_read = provider.parsed_files.read_signed
+    real_read = parsed_files.read_signed
 
     def counting(path: Path) -> Any:
         reads.append(path)
         return real_read(path)
 
-    monkeypatch.setattr(provider.parsed_files, "read_signed", counting)
+    monkeypatch.setattr(parsed_files, "read_signed", counting)
     assert provider.provider_of(plain) is None and provider.provider_of(plain) is None
     clock[0] += 2_000_000_000
     assert provider.provider_of(plain) is None  # stat'ed again, not read again

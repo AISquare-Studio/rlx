@@ -219,9 +219,12 @@ def test_choosing_an_account_shows_its_pins_and_a_change_is_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[dict[str, Any]] = []
-    monkeypatch.setattr(
-        kimi_slots, "add", lambda key, **kwargs: calls.append(kwargs) or _added(9, refreshed=True)
-    )
+
+    def add(key: str, **kwargs: Any) -> kimi_slots.KimiAdded:
+        calls.append(kwargs)
+        return _added(9, refreshed=True)
+
+    monkeypatch.setattr(kimi_slots, "add", add)
 
     async def run() -> tuple[object, object]:
         app = Host(TWO)
