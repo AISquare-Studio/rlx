@@ -36,8 +36,9 @@ impl Clock {
         self.manual.is_some()
     }
 
-    /// Sets a manual clock to `at`, which may not be before it: the time it is at then.
-    #[cfg_attr(not(feature = "debug-methods"), allow(dead_code))]
+    /// Test builds only (`debug.clock_set` and `debug.clock_advance`): sets a manual clock
+    /// to `at`, which may not be before it, and gives the time it is at then.
+    #[cfg(feature = "debug-methods")]
     pub fn set(&self, at: Timestamp) -> Result<Timestamp, String> {
         let Some(manual) = &self.manual else {
             return Err("the scheduler runs on the system's clock: start rlxd with \
