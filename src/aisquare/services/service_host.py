@@ -989,6 +989,47 @@ def restart_service(*, timeout: float = STOP_WAIT_SECONDS) -> instances.Instance
     return start_service()
 
 
+def start_as_set(*, ran: bool) -> str | None:
+    """The service after the home's move, or an install (SV1): started when it ran before
+    (``ran``), or when it starts at login (``service_login.starts_at_login``), as the next
+    login would start it, so the tray shows now and not only from that login. ``None`` when
+    neither: a service the person turned off stays off. One that runs already is left as it
+    is. Started as :func:`start_service` starts it, through the OS where its login item is set
+    up. What to say of it."""
+    from aisquare.services import service_login
+
+    if not ran and not service_login.starts_at_login():
+        return None
+    before = running_service()
+    try:
+        service = start_service()
+    except ServiceError as exc:
+        return f"the {SERVICE} did not start: {exc}"
+    if before is not None:
+        return f"the {SERVICE} runs (pid {service.pid})"
+    if ran:
+        return f"the {SERVICE} runs again (pid {service.pid})"
+    return f"the {SERVICE} runs now (pid {service.pid}), as it starts at login"
+
+
+def after_an_install() -> str | None:
+    """The installers' step (``rlx service install --if-undecided``, SV1), run by the install
+    they just put in place: a service that runs another release, whose code the installer
+    replaced under it, started again on this one; one that does not run started when it
+    starts at login (:func:`start_as_set`). ``None`` when nothing was to do. What to say of
+    it."""
+    from aisquare.core.version import __version__
+
+    running = running_service()
+    if running is None or running.version == __version__:
+        return start_as_set(ran=running is not None)
+    try:
+        service = restart_service()
+    except ServiceError as exc:
+        return f"the {SERVICE} still runs rlx {running.version}: {exc}"
+    return f"the {SERVICE} runs again (pid {service.pid}), on rlx {service.version}"
+
+
 def _log_tail(path: Path, lines: int = 3, *, since: int = 0) -> str:
     """The last ``lines`` of ``path`` from byte ``since`` on: what one run wrote, not the lines
     an earlier run left above it, which a failed start quoted before its own reason (#1743)."""
@@ -1119,6 +1160,7 @@ __all__ = [
     "ShipPart",
     "SweepPart",
     "UsagePart",
+    "after_an_install",
     "default_parts",
     "hosting",
     "keychain_out_of_reach",
@@ -1128,6 +1170,7 @@ __all__ = [
     "run_service",
     "running_service",
     "service_status",
+    "start_as_set",
     "start_service",
     "stop_service",
 ]

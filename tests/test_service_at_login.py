@@ -519,11 +519,14 @@ def test_init_under_ci_adds_none_and_says_so_and_an_installer_still_does(
     assert init.exit_code == 0, init.output
     assert "CI is set, and a CI run adds no login item" in init.output, init.output
     assert not _plist().exists() and _choice() is None
+    # The service the OS starts from the item it loads (SV1): one runs once the step asks.
+    monkeypatch.setattr(service_host, "start_service", lambda **_: _AnInstance())
 
     by_installer = _rlx("service", "install", "--if-undecided")
 
     assert by_installer.exit_code == 0, by_installer.output
     assert _plist().is_file() and _choice() is True
+    assert "runs now (pid 4242), as it starts at login" in by_installer.output
 
 
 # --- a removal respected (acceptance 2) -----------------------------------------------------------

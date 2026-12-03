@@ -212,12 +212,20 @@ def service_install(
 ) -> None:
     """Start the service at each login (on by default): a LaunchAgent on macOS, a systemd user
     unit on Linux and in WSL. Starts it now too, and adds it back after a removal elsewhere."""
-    from aisquare.services import service_login
+    from aisquare.services import service_host, service_login
 
     if if_undecided:
         with expected_config_write_errors():
             said = service_login.register_by_default(by_installer=True)
-        _say({"said": said}, said)
+        # An item already set up was only refreshed: the service runs from this install now,
+        # not only from the next login, and one of another release goes (SV1). Never fails.
+        started = None
+        if sys.platform != "win32":
+            try:
+                started = service_host.after_an_install()
+            except Exception as exc:  # the install is done: what the service could not, said
+                started = f"the {SERVICE} was not started: {exc}"
+        _say({"said": said, "service": started}, "\n".join(filter(None, (said, started))))
         return
     if linger is None:
         linger = _ask_to_linger()
