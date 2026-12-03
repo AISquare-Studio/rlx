@@ -1124,6 +1124,24 @@ def _fail_home_not_creatable(exc: OSError, blocker: Path | None = None) -> NoRet
     )
 
 
+def _fail_home_names_no_user(exc: paths.NoSuchUsersHome) -> NoReturn:
+    """The one-line refusal for a home naming a user this machine does not have
+    (``RLX_HOME=~nosuchuser/x``, PH1): the ``home_not_creatable`` code a home with a file in
+    its way has, in its own words. The variable that set it and the way out are in the message,
+    as the human surface prints only that (:func:`fail`). The variable is quoted as the person
+    wrote it, its own text: the path read from it is spelt the platform's way, which Windows
+    writes ``~nosuchuser\\x`` for ``~nosuchuser/x``."""
+    variable = paths.home_variable() or paths.RLX_HOME_ENV
+    written = os.environ.get(variable) or exc.filename
+    way_out = f"set {variable} to ~/… for your own home, or to a full path"
+    fail(
+        f"cannot use the rlx home: {variable} is {written}, which {exc.strerror}; {way_out}",
+        error="home_not_creatable",
+        hint=way_out,
+        detail=exc.strerror,
+    )
+
+
 @contextmanager
 def expected_home_creation_errors() -> Iterator[None]:
     """Route ``ensure_home`` failing on a home that cannot exist through ``fail``.
@@ -1145,9 +1163,15 @@ def expected_home_creation_errors() -> Iterator[None]:
     only translates when :func:`home_blocker` confirms the operator's home really
     is blocked RIGHT NOW. A ``FileExistsError`` from anywhere else in a command,
     on a machine whose home is a healthy directory, is re-raised untouched.
+
+    A third shape, its own class: ``paths.NoSuchUsersHome``, which ``ensure_home`` and the
+    root callback (``cli.app``) raise for a home naming a user this machine does not have
+    (PH1), making nothing.
     """
     try:
         yield
+    except paths.NoSuchUsersHome as exc:
+        _fail_home_names_no_user(exc)
     except (FileExistsError, NotADirectoryError) as exc:
         blocker = home_blocker()
         if blocker is None:
