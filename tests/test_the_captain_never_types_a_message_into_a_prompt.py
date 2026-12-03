@@ -211,7 +211,10 @@ def test_no_door_types_a_message_into_a_parked_permission_prompt(
 
 
 def test_the_repro_holds_with_the_real_fleet_reading_a_long_parked_prompt_as_waiting(
-    tmux: ScreenTmux, claude_on_path: Path, plain_project: ProjectInfo
+    tmux: ScreenTmux,
+    claude_on_path: Path,
+    plain_project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No recorder here: the real ``fleet.status_of`` and ``fleet.tell`` over the fleet
     suite's fake tmux. coder-1 asked for permission and has sat at the chooser past its
@@ -219,14 +222,20 @@ def test_the_repro_holds_with_the_real_fleet_reading_a_long_parked_prompt_as_wai
     holds the row (review of #752: ``fleet._prompt_held``). Once the pane has printed after
     the notice (an attach that resized its window redraws the chooser), the fleet stops
     believing the row, sees a quiet pane and reads it waiting — which is where the told text
-    was typed and its Enter approved the command."""
+    was typed and its Enter approved the command.
+
+    The notice comes after the spawn and the fleet reads ``noticed`` later (its ``_now``), as
+    a real one does: a notice older than the agent reads as one before its first hook, whose
+    start dialogs the fleet reads off its screen (``fleet._start_dialog``, RA9)."""
     agent = fleet.spawn(plain_project, "coder", label="coder-1", worktree=False).agent
     noticed = team_service._STALE_AFTER + timedelta(minutes=1)
-    fleet_suite._stale_board_session(agent, "attention", seen_ago=noticed)
     tmux.screen = list(shots.REAL_CHOOSER)
-    tmux.printed(agent.pane_id, ago=noticed + timedelta(seconds=6))  # drawn before its notice
+    tmux.printed(agent.pane_id)  # the chooser drawn, then its notice
+    fleet_suite._stale_board_session(agent, "attention", seen_ago=timedelta(0))
+    real_now = fleet._now
+    monkeypatch.setattr(fleet, "_now", lambda: real_now() + noticed)
     assert fleet.status_of(agent).state == "attention", "a quiet pane holds the prompt"
-    tmux.printed(agent.pane_id, ago=timedelta(minutes=1))  # the redraw, after the notice
+    tmux.printed(agent.pane_id, ago=timedelta(minutes=1) - noticed)  # the redraw, after it
     assert fleet.status_of(agent).state == "waiting", "the stale attention row is not believed"
     said = _said(lambda: actions.tell(agent.project_id, "coder-1", TOLD))
     assert tmux.reached() == [], "nothing reached the chooser"

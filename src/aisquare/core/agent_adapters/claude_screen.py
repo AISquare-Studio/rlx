@@ -93,6 +93,25 @@ does not (2.1.327 cuts the footer, never the edge, on a short pane). 2.1.327 als
 footers (``Esc to close``, ``Esc to go back``), so the edge, not a footer, is what is read. The
 box's own rules are ``─``: no idle or working screen draws it, and it is read only with no box
 drawn."""
+TEACH_AUTO_MODE = re.compile(r"Teach auto mode about your environment\?")
+"""The title of Claude Code's auto-mode setup, which it puts up by itself (2.1.335's
+``auto-mode-setup``): a form, not a chooser, with ``How you use Claude here``, two toggles
+(``Also scan shell history``, on by default, and ``Also scan your other repos``) and a
+``Continue`` row. No hook tells the board of it, and a typed line's Enter lands on
+``Continue``, which scans what the toggles say (#6420: the owner's answer is Esc, scan
+nothing). Read with :data:`CONTINUE_ACTION` under it, never by its footer: no capture of it
+exists, so its footer's words are not known (RA9; the reconstruction in
+``tests/captain_screens.py`` is from the bundle's own strings)."""
+CONTINUE_ACTION = re.compile(r"^\s*(?:" + PROMPT_MARK + r"\s*)?Continue\s*$")
+"""The ``Continue`` row of :data:`TEACH_AUTO_MODE`'s form, highlighted or not."""
+TEACH_LINES = 24
+"""How many non-blank rows at the bottom :data:`TEACH_AUTO_MODE`'s title is looked for in: its
+form is about a dozen rows at 100 columns, and its paragraph wraps onto more on a narrow pane."""
+BOX_TOP = re.compile(r"^\s*╭─.*╮\s*$")
+BOX_BOTTOM = re.compile(r"^\s*╰─.*╯\s*$")
+BOX_OPTION = re.compile(r"^\s*│\s*(" + PROMPT_MARK + r")?\s*(?=[^\s│])")
+"""A row inside a box-drawn panel (``│``), whether the mark highlights it, and where its text
+starts (the match's end)."""
 RATING = re.compile(r"How is Claude doing this session")
 EFFORT_ROW = re.compile(r"·\s*/effort\s*$")
 """The effort row Claude Code draws just above its box since 2.1.318 (``◉ xhigh · /effort``,
@@ -329,6 +348,11 @@ def modal_showing(lines: Sequence[str]) -> str | None:
     up to 36 rows above the bottom of a 120x40 pane). A ``[y/N]`` line is a prompt to answer,
     not a dialog: the captain's own pane is Claude Code, which never shows one, and ``say``
     types text.
+
+    And, with no box drawn, two that no footer is read for (RA9): Claude Code's auto-mode
+    setup, by its title and its ``Continue`` row (:data:`TEACH_AUTO_MODE`), and any chooser
+    drawn in a box (``╭``…``╰``) at the bottom of the pane, one of its rows highlighted by
+    the mark (:func:`boxed_chooser`): a dialog rlx does not know is still no place to type.
     """
     rows = tail(lines)
     if not rows:
@@ -341,6 +365,8 @@ def modal_showing(lines: Sequence[str]) -> str | None:
             top -= 1
         above = "\n".join(rows[max(0, top - 2) : top])
         return "the session-rating prompt" if RATING.search(above) else None
+    if teach_auto_mode(lines):
+        return TEACH_AUTO_MODE_SAID
     prompt = prompt_showing(rows)
     if prompt is not None:
         if prompt.shape == "trust":
@@ -355,4 +381,68 @@ def modal_showing(lines: Sequence[str]) -> str | None:
         return "a dialog waiting for Enter or Esc"
     if any(PANEL_EDGE.match(row) for row in strip_escapes(lines)):
         return "a dialog waiting for Enter or Esc"
+    if boxed_chooser(rows):
+        return UNKNOWN_DIALOG_SAID
     return None
+
+
+TEACH_AUTO_MODE_SAID = "the 'Teach auto mode' dialog"
+""":func:`modal_showing`'s words for :data:`TEACH_AUTO_MODE`."""
+UNKNOWN_DIALOG_SAID = "a dialog rlx doesn't know"
+""":func:`modal_showing`'s words for a chooser it reads only by its box (:func:`boxed_chooser`)."""
+RAISED_ITSELF = frozenset({TEACH_AUTO_MODE_SAID, UNKNOWN_DIALOG_SAID})
+"""The dialogs :func:`modal_showing` names that Claude Code puts up by itself, which no hook
+tells of (RA9): its auto-mode setup, and a chooser rlx knows only by its box."""
+
+
+def raised_dialog(lines: Sequence[str]) -> str | None:
+    """:func:`modal_showing`'s words for a dialog Claude Code put up by itself, no hook telling
+    of it (:data:`RAISED_ITSELF`), or ``None``. Not its pickers: ``/model``'s numbered models,
+    and ``/config``, ``/resume``, ``/permissions``, ``/hooks``, ``/memory``, ``/status``,
+    ``/theme`` and ``/help`` with their Enter/Esc footers. The person opened those, and is
+    there; :func:`modal_showing` names them, as a line must not go into them, but nothing
+    needs the person (review of #774). Its permission chooser has its ``Notification``."""
+    asking = modal_showing(lines)
+    return asking if asking in RAISED_ITSELF else None
+
+
+def teach_auto_mode(lines: Sequence[str]) -> bool:
+    """Whether the pane shows Claude Code's auto-mode setup (:data:`TEACH_AUTO_MODE`): its
+    title in the last :data:`TEACH_LINES` non-blank rows, and its ``Continue`` row under it.
+    Asked only with no input box drawn (:func:`modal_showing`): a reply that names the dialog
+    sits above the box, and is the transcript."""
+    rows = [row for row in strip_escapes(lines) if row.strip()][-TEACH_LINES:]
+    titled = next((at for at, row in enumerate(rows) if TEACH_AUTO_MODE.search(row)), None)
+    return titled is not None and any(CONTINUE_ACTION.match(row) for row in rows[titled + 1 :])
+
+
+def boxed_chooser(rows: Sequence[str]) -> bool:
+    """Whether ``rows`` (:func:`tail`'s) end on a panel drawn in a box, ``╭`` to ``╰`` (a
+    footer may sit under it), whose rows are a chooser: one highlighted by the mark, and at
+    least one more option whose text starts where the highlighted one's does. A box with no
+    mark in it (a banner, a tool's output) is no chooser, nor is a table (a ``│`` between its
+    columns) or a log whose lines start under the mark, not under its text (a shell prompt
+    drawn with the same mark; review of #774, NIT 5). Asked only with no input box drawn
+    (:func:`modal_showing`)."""
+    bottom = next(
+        (
+            at
+            for at in range(len(rows) - 1, max(-1, len(rows) - 4), -1)
+            if BOX_BOTTOM.match(rows[at])
+        ),
+        None,
+    )
+    if bottom is None:
+        return False
+    top = next((at for at in range(bottom - 1, -1, -1) if BOX_TOP.match(rows[at])), None)
+    if top is None:
+        return False
+    inside = rows[top + 1 : bottom]
+    if any("│" in row.strip()[1:-1] for row in inside):
+        return False
+    options = [match for match in map(BOX_OPTION.match, inside) if match is not None]
+    highlighted = [match for match in options if match.group(1)]
+    if len(highlighted) != 1:
+        return False
+    starts = highlighted[0].span()[1]  # not `.end()`: a remote module's method of that name
+    return any(match.span()[1] == starts for match in options if not match.group(1))

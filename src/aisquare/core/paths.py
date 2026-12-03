@@ -19,6 +19,9 @@ A home from before it (``~/.aisquare``) keeps the layout it was made in until H2
 WHERE the home is: ``$RLX_HOME``, else ``$AISQUARE_HOME`` (the name before it, still honoured),
 else ``~/.rlx`` if it exists, else ``~/.aisquare`` if it exists, else ``~/.rlx`` (a new user).
 A variable naming ``~/.aisquare`` itself, by any spelling, is read as no variable (#31).
+A variable's leading ``~`` is expanded as pathlib does, but one naming a user this machine does
+not have (``~nosuchuser/x``) is kept as written (PH1): such a home is no home, and
+:func:`ensure_home` refuses to make it.
 HOW it is laid out: a home a variable names is laid out by what is in it (``rlx.db``: the new
 layout; ``context.db``, ``launch-seals/``, ``instances/``, ``log/``, an agent's ``*-accounts/`` and
 the old layout's other top-level names: the old one;
@@ -399,8 +402,9 @@ def expand_user(path: Path) -> Path:
     a user this machine does not have: a recorded or exported ``~olduser/.claude`` ended
     doctor, status, ``agents list``, ``accounts list`` and uninstall in a traceback
     (sweep of #257). Read as written it names a directory that does not exist, and
-    :func:`names_no_home` lets anything that would MAKE it refuse instead. Not for
-    :func:`aisquare_home`: a home read as written would be made in the cwd.
+    :func:`names_no_home` lets anything that would MAKE it refuse instead. The home a variable
+    names is read through it too (:func:`named_home`, PH1): read as written, it would be made
+    in the cwd, so :func:`ensure_home` and the CLI's first step refuse it instead.
     """
     try:
         return path.expanduser()
@@ -417,13 +421,71 @@ def names_no_home(path: Path) -> bool:
 
 def named_home(environment: Mapping[str, str] | None = None) -> Path | None:
     """The home a variable names, ``$RLX_HOME`` first, then ``$AISQUARE_HOME``; ``None``
-    when neither is set (``environment``: another process's, else this one's)."""
+    when neither is set (``environment``: another process's, else this one's).
+
+    A leading ``~`` is expanded by :func:`expand_user`, never by ``Path.expanduser``: a
+    ``~nosuchuser/x`` naming a user this machine does not have raised RuntimeError there, so
+    rlx started with a traceback, and a scan of another process's environment
+    (``core.instance_scan``) could raise on one odd variable (PH1). It is kept as written,
+    a home :func:`names_no_home` names, which :func:`ensure_home` refuses to make."""
     source = os.environ if environment is None else environment
-    for variable in (RLX_HOME_ENV, HOME_ENV_VAR):
-        value = source.get(variable)
-        if value:
-            return Path(value).expanduser()
-    return None
+    variable = home_variable(source)
+    return None if variable is None else expand_user(Path(source[variable]))
+
+
+def home_variable(environment: Mapping[str, str] | None = None) -> str | None:
+    """Which variable names the home, as :func:`named_home` reads them: :data:`RLX_HOME_ENV`
+    when set, else :data:`HOME_ENV_VAR` when set, else ``None``."""
+    source = os.environ if environment is None else environment
+    return next((name for name in (RLX_HOME_ENV, HOME_ENV_VAR) if source.get(name)), None)
+
+
+class NoSuchUsersHome(FileNotFoundError):
+    """The home starts with ``~user`` for a user this machine does not have (``~nosuchuser/x``,
+    :func:`names_no_home`), so :func:`ensure_home` refuses to make it: made as written, it
+    would land in the working directory (PH1). Its ``filename`` is the home as written."""
+
+    def __init__(self, home: Path) -> None:
+        super().__init__(errno.ENOENT, "names a user this machine does not have", str(home))
+
+
+def own_homes(
+    environment: Mapping[str, str] | None = None, *, user_home: Path | None = None
+) -> tuple[Path, ...]:
+    """Every folder that is rlx's home, or may be, by its path alone, with nothing on disk
+    asked (SH5): the homes ``$RLX_HOME`` and ``$AISQUARE_HOME`` name, and ``.rlx`` and
+    ``.aisquare`` in the user's home as ``HOME`` names it (``user_home``: another process's).
+    As spelt: relative or unresolved, for the caller to compare. :func:`home_of` asks the disk
+    which one it is, and so cannot be asked from a folder that must not touch it
+    (``core.workspace``'s marker walk). :func:`account_home`'s are the others. With no
+    ``HOME`` and no entry in the user database, ``Path.home`` raises: the pair under it is left
+    out, and the walk goes on as it did before (the review of #781)."""
+    source = os.environ if environment is None else environment
+    named = [
+        expand_user(Path(source[var])) for var in (RLX_HOME_ENV, HOME_ENV_VAR) if source.get(var)
+    ]
+    if user_home is None:
+        try:
+            user_home = Path.home()
+        except RuntimeError:  # "Could not determine home directory."
+            return tuple(named)
+    return (*named, user_home / HOME_NAME, user_home / OLD_HOME_NAME)
+
+
+def account_home() -> Path | None:
+    """This user's home directory as the system names it, whatever ``HOME`` says: where
+    ``.rlx`` or ``.aisquare`` is rlx's home for this account's own processes, when ``HOME`` is
+    a scratch folder inside it (#6932's sandbox). ``None`` on Windows, where ``Path.home``
+    reads ``USERPROFILE``, and for an account with no entry. A read of the user database,
+    never of the home."""
+    if sys.platform == "win32":
+        return None
+    import pwd
+
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (KeyError, OSError):
+        return None
 
 
 def home_of(
@@ -1259,8 +1321,12 @@ under them finds its folder there, whoever writes it first."""
 
 def ensure_home() -> Path:
     """Create the home if missing, laid out as its layout says, and return its root: the new
-    layout's folders (:data:`NEW_LAYOUT_FOLDERS`), or the old layout's ``cache`` and ``log``."""
+    layout's folders (:data:`NEW_LAYOUT_FOLDERS`), or the old layout's ``cache`` and ``log``.
+    Raises :class:`NoSuchUsersHome`, making nothing, for a home naming a user this machine
+    does not have (``cli.common.expected_home_creation_errors`` says so in one line)."""
     home, layout = home_of()
+    if names_no_home(home):
+        raise NoSuchUsersHome(home)
     home.mkdir(parents=True, exist_ok=True)
     if layout == NEW:
         for parts in NEW_LAYOUT_FOLDERS:
