@@ -567,7 +567,12 @@ def _manager_seated(
     hand-over is moving it (:func:`_moving`), or ``manager_down`` is raised, or a manager
     session no fleet row holds (one started by hand) is live on the board. ``True`` before a
     frame came (``rows`` ``None``): a board tick alone says no more of the fleet than of a
-    pane. Its sessions are read for liveness alone, never for a quiet one (RA10)."""
+    pane. Its sessions are read for liveness alone, never for a quiet one (RA10).
+
+    So a manager started by hand that went with no ``SessionEnd`` (killed, its terminal
+    closed) holds the seat until a prune ends its session (``team.prune_sessions``): no fleet
+    row says it is gone, and its silence is not read as gone, so the coders' questions to it
+    stay the manager's until then."""
     if rows is None:
         return True
     mine = [status for status in rows if status.agent.project_id == board.project.id]

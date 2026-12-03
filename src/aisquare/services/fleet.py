@@ -10414,9 +10414,9 @@ def _handed_over(agent: FleetAgent, session: TeamSession | None, now: datetime) 
     ``switch``, and ``restart`` of a running agent, mark the SESSION
     (``team.HANDOVER_STATE``) before the ``/exit``, and take the mark back as
     soon as that stop returns or raises (a resumed replacement's own
-    ``SessionStart`` may clear it first). A plain stop sets the same mark just
-    before its kill and takes it back once the row is ended (:func:`_mark_stopping`),
-    so the kill-to-end gap reads as no failure either. Keyed on the mark alone, the guard
+    ``SessionStart`` may clear it first). A plain stop sets the same mark before
+    its ``/exit`` and takes it back once the row is ended (:func:`_mark_stopping`),
+    so the ``/exit``-to-end gap reads as no failure either. Keyed on the mark alone, the guard
     also covered rows it was never meant for (review of #163, round 1): a
     resumed replacement shares the session id, so one whose ``claude --resume``
     died before its first hook — the failure ``switch`` names — was skipped by
@@ -12835,10 +12835,10 @@ def _stop_row(
     which path ended the agent, and while it was reap's alone a stopped agent
     left the board no record of its exit while a merely crashed one did.
 
-    A stop that is no hand-over marks the session as one does just before its kill, and
-    takes the mark back once the row is ended or the stop raised (:func:`_mark_stopping`):
-    a listing between the kill and the end leaves the row to this stop, and the needs model
-    rings for nothing.
+    A stop that is no hand-over marks the session as one does, before its ``/exit`` (or a
+    dialog's key), and takes the mark back once the row is ended or the stop raised
+    (:func:`_mark_stopping`): a listing between the ``/exit`` and the end leaves the row to
+    this stop, and the needs model rings for nothing.
 
     ``nudge=False`` is a RESTART's, as for :func:`_end_dead_rows`: the exit is
     still announced, but the manager is not woken for an agent that is coming
@@ -12975,10 +12975,15 @@ def _stop_row(
     exited_here = False  # this stop's `/exit` reached a pane that was running
     killed: str | None = None  # why no `/exit` was typed, when one was not
     dismissed: str | None = None  # the key pressed at a dialog before the `/exit`
-    stopping: TeamSession | None = None  # the mark this stop set before its kill
+    stopping: TeamSession | None = None  # the mark this stop set before its `/exit`
     try:
         try:
             window = _window()
+            if window is not None and not handover:
+                # A hand-over marked the session before its `/exit`; a stop marks it here,
+                # before it types or presses anything, so no listing reads the pane its
+                # `/exit` took down as crashed, nor the killed one as lost (`_mark_stopping`).
+                stopping = _mark_stopping(agent)
             if unrecorded is not None and window is not None and not window.dead:
                 killed = (
                     f"{unrecorded}: its window was killed, with no exit command typed into a "
@@ -13035,10 +13040,6 @@ def _stop_row(
             # wanted, and on a server younger than the row the id names ANOTHER agent's
             # pane (`_outlived`), whose window a `--force` stop or a shutdown killed.
             if window is not None:
-                if not handover:
-                    # A hand-over marked the session before its `/exit`; a stop marks it
-                    # here, so no listing reads the killed pane as lost (`_mark_stopping`).
-                    stopping = _mark_stopping(agent)
                 pane.kill()
         except TmuxError as exc:
             confirmed = _verify_gone(_window, agent.label, exc)
@@ -17678,9 +17679,9 @@ def _mark_handing_over(
 
 
 def _mark_stopping(agent: FleetAgent) -> TeamSession | None:
-    """Mark ``agent``'s session as a hand-over marks it, for the kill a stop is about to make:
-    the session as it was, for :func:`_unmark_handing_over` once the row is ended, or ``None``
-    when nothing was marked.
+    """Mark ``agent``'s session as a hand-over marks it, for the ``/exit`` and the kill a stop
+    is about to make: the session as it was, for :func:`_unmark_handing_over` once the row is
+    ended, or ``None`` when nothing was marked.
 
     Between the kill and the row's end, a listing in another process (the UI's tick) read the
     row live with no pane: ``lost``, or for the manager ``manager_down``, or, with the server
@@ -17688,10 +17689,15 @@ def _mark_stopping(agent: FleetAgent) -> TeamSession | None:
     bell rang for an agent the person, or auto-stop, had just stopped (review of #769, MAJOR
     1). A row whose session holds the mark is the stop's to end: every reconciler leaves it
     (:func:`_handed_over`), and the needs model says nothing of it (``needs._moving``), as for
-    a pause or a restart. Set after the ``/exit``, just before the kill, so a clean exit's
-    own ``SessionEnd`` has released its claims as it always did. One that lands after the
-    mark parks them, and the stop releases them with the row, as it does after any kill
-    (:func:`_release_or_say`).
+    a pause or a restart.
+
+    Set before the stop types its ``/exit`` or presses a dialog's key, as ``switch`` and
+    ``restart`` set theirs: set after them, just before the kill, it left the ``/exit``'s own
+    gap open, and a pane that exited non-zero there (a hook's error, another binary) read as
+    ``crashed`` and rang once (review of #769, MINOR). So a clean exit's own ``SessionEnd``
+    parks its claims, as a hand-over's does (``team.hook_session_end``), and the stop releases
+    them with the row, as it does after any kill (:func:`_release_or_say`): one release, said
+    as ``agent stopped`` and counted on the receipt.
 
     Never raises: the mark only quiets a listing, and a store that refuses it must not fail
     the stop. A mark another hand-over holds is that hand-over's, and is left to it.

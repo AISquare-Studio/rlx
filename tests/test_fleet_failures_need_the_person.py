@@ -684,24 +684,81 @@ def test_a_listing_between_a_stop_s_kill_and_its_end_is_no_need(
     assert needs.project_needs(fleet_service.list_agents(project)) == []
 
 
+@pytest.mark.parametrize("stopped", GAP_CASES)
+def test_a_stop_marks_before_its_exit_so_a_non_zero_exit_is_no_need(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    now: datetime,
+    stopped: str,
+) -> None:
+    """The order: a stop marks the session BEFORE it types its ``/exit``, as ``switch`` and
+    ``restart`` do. Marked only at the kill, the ``/exit``'s own gap stayed open: a pane that
+    exited non-zero there (a hook's error, another binary) read to a listing in that gap as
+    ``crashed`` (``manager_down`` for the manager) and rang once (re-checks of #769, MINOR).
+    Here the ``/exit`` takes the pane down with status 1 and a listing comes at once: the
+    session already holds the mark, and nothing is a need or rings. The stop ends the row
+    itself, and the mark goes."""
+    if stopped != "the last agent on its server":
+        manager = fleet_service.spawn(project, "manager").agent
+        _on_the_board(project, manager, now)
+    coder = _coder(project)
+    _on_the_board(project, coder, now)
+    target = manager if stopped == "the manager" else coder
+    before = needs.frame(fleet_service.list_agents(project))
+    seen: list[tuple[str | None, list[tuple[str, str]], bool]] = []
+    tmux.honours_exit = False
+    typed = tmux.send_literal
+
+    def exits_non_zero(pane_id: str, text: str) -> None:
+        typed(pane_id, text)
+        if pane_id == target.pane_id and text == "/exit":
+            tmux.die(pane_id, 1)
+            rows = fleet_service.list_agents(project)
+            found = [(need.kind, need.subject) for need in needs.project_needs(rows)]
+            seen.append((_state_of(target), found, needs.rings(before, needs.frame(rows))))
+
+    monkeypatch.setattr(tmux, "send_literal", exits_non_zero)
+    if stopped == "auto-stop":
+        assert autostop._stop(project, autostop.Verdict(target, "its card is done", None))
+    else:
+        fleet_service.stop(project, target.label)
+
+    assert seen == [(team_service.HANDOVER_STATE, [], False)], stopped
+    assert target.pane_id in tmux.killed
+    with store_session() as store:
+        ended = store.get_fleet_agent(target.id)
+    assert ended is not None and ended.ended_at is not None
+    assert (ended.exit_status, ended.ended_by) == (1, "stopped"), "the stop's end, not a crash"
+    assert _state_of(target) == "working", "the mark is taken back once the row is ended"
+    assert needs.project_needs(fleet_service.list_agents(project)) == []
+
+
+@pytest.mark.parametrize("fails", ["its kill", "its exit"])
 def test_a_stop_that_fails_takes_its_mark_back(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
     now: datetime,
+    fails: str,
 ) -> None:
-    """A kill tmux refuses fails the stop, the row live: the mark goes with it, or the row
-    would read as one a stop is ending for the hand-over's grace (no ``lost`` said for it,
-    and a restart refused)."""
+    """A kill tmux refuses, or an ``/exit`` it would not type, fails the stop, the row live:
+    the mark goes with it, or the row would read as one a stop is ending for the hand-over's
+    grace (no ``lost`` said for it, and a restart refused). The mark is set before the
+    ``/exit``, so a stop that fails there holds one too."""
     coder = _coder(project)
     _on_the_board(project, coder, now)
-    tmux.refuse_kills = True
+    if fails == "its kill":
+        tmux.refuse_kills = True
+    else:
+        tmux.fail_input = True
 
     with pytest.raises(fleet_service.FleetError):
-        fleet_service.stop(project, coder.label, force=True)
+        fleet_service.stop(project, coder.label, force=fails == "its kill")
 
     assert _state_of(coder) == "working"
-    tmux.refuse_kills = False
+    tmux.refuse_kills = tmux.fail_input = False
     tmux.vanish(coder.pane_id)
     assert _needs_of(project) == [(needs.LOST, coder.label)]
 
