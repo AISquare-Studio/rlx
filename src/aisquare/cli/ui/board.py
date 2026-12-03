@@ -217,13 +217,14 @@ EMPTY_ROW = "__no-open-tasks__"
 NEEDS_YOU: tuple[tuple[str, str, str, str], ...] = (
     (needs_model.WAITING, "🔔", "waiting", "waiting"),
     (needs_model.FAILED, "❗", "turn failed", "turns failed"),
-    (needs_model.HANDOVER, "🚫", "could not be moved", "could not be moved"),
+    (needs_model.HANDOVER, needs_model.HANDOVER_MARK, "could not be moved", "could not be moved"),
     (needs_model.NOT_RESTARTED, "💤", "didn't restart", "didn't restart"),
     (needs_model.QUESTION, "❓", "question", "questions"),
 )
 """How each kind of need (``services.needs.KINDS``, in its order) is drawn: (kind, glyph, one,
 many). ``handover``: a limited agent whose hand-over failed with no reset (#104), marked as the
-feed marks its line (``watch``'s 🚫 "could not be moved"). ``failed``: a turn that ended on an
+feed marks its line (``watch``'s 🚫 "could not be moved"), and as its own row in the sidebar
+is (RA11). ``failed``: a turn that ended on an
 API error (RA3). ``not_restarted``: an agent a hand-over stopped and could not start again
 (RA6), marked as its row is (💤, ended). A card in review or blocked is no need (RA1): it waits
 on another agent, and Work lists it."""

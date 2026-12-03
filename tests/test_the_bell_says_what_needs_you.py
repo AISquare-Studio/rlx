@@ -257,7 +257,8 @@ def test_the_lane_and_the_sidebar_read_one_needs_model(script: Script, now: date
     on after the grant (the fleet derives ``working``, RA2); ``coder-3``'s hand-over failed with
     no reset; ``coder-4`` waits for a known reset (⏳, no need); a card is blocked and another in
     review (no need, RA1). The agents the lane names are the agents the sidebar rings for, and
-    the card's 🔔 counts them: neither can say what the other does not."""
+    the card's 🔔 counts them: neither can say what the other does not. Its ⏳ counts
+    ``coder-4`` alone: ``coder-3``'s row draws 🚫 (RA11)."""
     from aisquare.cli.ui.sidebar import rings_the_bell
     from aisquare.services import needs as needs_model
 
@@ -292,7 +293,7 @@ def test_the_lane_and_the_sidebar_read_one_needs_model(script: Script, now: date
     rung = [row.agent.label for row in rows if rings_the_bell(row)]
     on_the_lane = [label for kind, label in seen["kinds"] if kind in needs_model.AGENT_KINDS]
     assert rung == on_the_lane == ["coder-1", "coder-3"], (rung, seen["kinds"])
-    assert "🔔2" in seen["chips"] and "⏳2" in seen["chips"], seen["chips"]
+    assert "🔔2" in seen["chips"] and "⏳1" in seen["chips"], seen["chips"]
     assert "🔔" in seen["rows"]["coder-1"], seen["rows"]
     assert "🔔" not in seen["rows"]["coder-2"], "granted: the row moved on, as the lane did"
     assert [line.split("   ")[0] for line in seen["lane"]] == [
@@ -491,7 +492,9 @@ def limited_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: datetime
     return alpha
 
 
-FAILED_ROW = "1  🚫 coder-1 couldn't be moved: open it to move it   selects it"
+FAILED_ROW = "1  🚫 coder-1 can't be moved: open it to see why   selects it"
+"""``coder-1``'s lane row. The suite's home has no other account it could move to, and asq's
+view of it offers no *Move*: its row promises none (RA16)."""
 
 
 def _lane(panel: BoardPanel) -> list[str]:
@@ -503,8 +506,8 @@ def _lane(panel: BoardPanel) -> list[str]:
 def test_a_failed_hand_over_rings_the_bell_once_and_its_lane_row_selects_the_agent(
     limited_fleet: ProjectInfo,
 ) -> None:
-    """Five limited coders: the card's 🔔 counts ``coder-1`` alone, once, and its ⏳ all five
-    as before; the lane has one row, ``coder-1``'s, and ``1`` opens ``coder-1``'s view (where
+    """Five limited coders: the card's 🔔 counts ``coder-1`` alone, once, and its ⏳ the four
+    others, as their rows draw it (``coder-1``'s draws 🚫, RA11); the lane has one row, ``coder-1``'s, and ``1`` opens ``coder-1``'s view (where
     its pane is, and its Move). ``coder-2``, still on its way, ``coder-3``, moved on, and
     ``coder-4`` (errored) and ``coder-5`` (no account with room), each waiting for its reset,
     have no row and no bell."""
@@ -522,7 +525,7 @@ def test_a_failed_hand_over_rings_the_bell_once_and_its_lane_row_selects_the_age
         return seen
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     assert seen["opened"] == "agent-agt_coder_1"
 
@@ -638,7 +641,7 @@ def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
         }
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     lane, _detail = _board_w(limited_fleet)
     assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
@@ -672,7 +675,7 @@ def test_the_bell_and_the_lane_agree_once_an_open_board_drops_the_failure_from_i
     seen = drive(go)
     assert seen["on the feed at first"] and not seen["on the feed after"], seen
     assert seen["lane at first"] == [FAILED_ROW], seen["lane at first"]
-    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
 
 

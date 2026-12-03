@@ -2245,6 +2245,14 @@ class FleetAgentStatus(BaseModel):
     """A row whose session is at its usage limit, its automatic hand-over failed and no reset
     to resume at (``team.handover_failed``, #104): it counts in the sidebar's 🔔. Left out of
     every dump, so ``fleet ls --json`` and Remote's payload are what they were."""
+    handover_no_room: bool = Field(default=False, exclude=True)
+    """With :attr:`handover_failed`: no other account of its agent can take it by hand now
+    (``claude_accounts.move_room``), so asq's agent view offers no *Move*, and the needs-you
+    lane does not promise one (RA16). Left out of every dump, as above."""
+    handover_room_at: datetime | None = Field(default=None, exclude=True)
+    """With :attr:`handover_no_room`: when the first of those accounts' limits lifts, and
+    *Move* is offered; ``None`` when no limit shuts them (it has no other account enabled and
+    signed in). Left out of every dump, as above."""
     turn_failed: str | None = Field(default=None, exclude=True)
     """A ``waiting`` row whose turn ended on an API error with no hook since (the session's
     ``turn_failed`` line, ``<error>: <message>``: a login that expired, credit run out, the API

@@ -5803,6 +5803,59 @@ def room_on_record(
     return False
 
 
+@dataclass(frozen=True)
+class MoveRoom:
+    """Whether a limited agent can be moved to another account of its agent by hand, and if
+    not, when it can (:func:`move_room`)."""
+
+    open: bool
+    """An account *Move* may take it to (asq's agent view offers it)."""
+    at: datetime | None = None
+    """With none open: when the first of those accounts' limits lifts, and one is; ``None``
+    when none is shut by a limit (it has no other account enabled and signed in)."""
+
+
+def move_room(
+    leaving: int | None,
+    *,
+    agent: str = AGENT,
+    family: str | None = None,
+    now: datetime | None = None,
+) -> MoveRoom:
+    """Whether an account of ``agent`` other than ``leaving`` can take a limited agent of
+    ``family`` by hand: one enabled and signed in, at no limit it named for ``family`` (its
+    limit mark). A move by hand takes the least-bad of those whatever their usage reads
+    (:func:`choose_for_handover`, not ``automatic``), so no usage is read here, and nothing is
+    asked: the registry, the logins (through the Keychain memo) and the marks. With none open,
+    when the first of them is again: its marks' latest end. A registry that cannot be read has
+    none open, and no time, as the pick takes nothing from it.
+
+    The needs-you lane's words for a failed hand-over (RA16) are read off this, so they say
+    what asq's agent view offers when it is opened: *Move*, or the time it is offered, or that
+    no account can take the agent."""
+    accounts, note = _read_for_handover()
+    if accounts is None or note is not None:
+        return MoveRoom(False)
+    moment = now or _now()
+    theirs = [account for account in accounts if account.agent == agent]
+    signed = signed_in_keys(theirs, now=moment)
+    candidates = [
+        account
+        for account in theirs
+        if not account.disabled and account.slot != leaving and account_key(account) in signed
+    ]
+    if not candidates:
+        return MoveRoom(False)
+    marks = limit_marks(now=moment)
+    lifts: list[datetime] = []
+    for account in candidates:
+        shut = [mark.until for mark in marks_on(account, marks) if mark.blocks(family)]
+        if not shut:
+            return MoveRoom(True)
+        lifts.append(max(shut))
+    return MoveRoom(False, min(lifts))
+
+
 def account_pin(role: str | None, *, named: bool, agent: str = AGENT) -> str | None:
     """Why an agent of ``role`` stays on its account whatever its usage reads, or ``None``.
 

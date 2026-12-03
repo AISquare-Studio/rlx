@@ -45,6 +45,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from aisquare.core.claude_accounts import format_reset
 from aisquare.services import team as team_service
 
 if TYPE_CHECKING:
@@ -61,6 +62,11 @@ KINDS: tuple[str, ...] = (WAITING, FAILED, HANDOVER, NOT_RESTARTED, QUESTION)
 
 AGENT_KINDS: frozenset[str] = frozenset({WAITING, FAILED, HANDOVER, NOT_RESTARTED})
 """The kinds one fleet row raises (:func:`agent_need`): what the sidebar's 🔔 counts."""
+
+HANDOVER_MARK = "🚫"
+"""The mark of a failed hand-over (:data:`HANDOVER`): its lane row's glyph, and its agent's own
+row's in the sidebar in place of its ⏳ (RA11), as the feed marks its line (``watch``'s 🚫
+"could not be moved")."""
 
 RINGS: frozenset[str] = frozenset({WAITING, FAILED, NOT_RESTARTED})
 """The kinds whose arrival sounds the terminal bell (:func:`rings`), once per flip. A failed
@@ -129,13 +135,45 @@ def not_restarted_said(label: str) -> str:
     return f"{label} didn't restart: open it to restart it"
 
 
-def agent_said(status: FleetAgentStatus, kind: str) -> str:
-    """The lane's words for the need ``kind`` that ``status`` raises (:func:`agent_need`)."""
+def handover_said(
+    label: str, *, no_room: bool, room_at: datetime | None, now: datetime | None = None
+) -> str:
+    """What the lane says of ``label``'s failed hand-over: only what opening it offers (RA16),
+    by whether another account of its agent can take it by hand now (``no_room``: none can,
+    ``FleetAgentStatus.handover_no_room``) and when one can (``room_at``):
+
+    - one can: ``couldn't be moved: open it to move it`` (``team.handover_failed_said``), and
+      asq's agent view offers *Move*;
+    - none can until a limit lifts: ``can't be moved: open it in 3h 10m``, when the view
+      offers *Move*, and says so meanwhile;
+    - none can, and none will by itself: ``can't be moved: open it to see why``, where the
+      view says that no other account can take it, and what would.
+
+    The last two share their short form (:func:`short_said`), ``can't be moved: open it``,
+    which the lane draws whole with a name cut to its fewest cells at 70 columns. As short as
+    :func:`failed_turn_said`'s, a distance of the longest (``in 12h 05m``) included."""
+    moment = now or datetime.now(tz=UTC)
+    if not no_room or (room_at is not None and room_at <= moment):
+        return team_service.handover_failed_said(label)
+    if room_at is not None:
+        when = format_reset(room_at, now=moment, clock=False)
+        return f"{label} can't be moved{ACTION} {when}"
+    return f"{label} can't be moved{ACTION} to see why"
+
+
+def agent_said(status: FleetAgentStatus, kind: str, *, now: datetime | None = None) -> str:
+    """The lane's words for the need ``kind`` that ``status`` raises (:func:`agent_need`), a
+    distance in them measured from ``now``."""
     label = status.agent.label
     if kind == FAILED:
         return failed_turn_said(label, status.turn_failed or "")
     if kind == HANDOVER:
-        return team_service.handover_failed_said(label)
+        return handover_said(
+            label,
+            no_room=status.handover_no_room,
+            room_at=status.handover_room_at,
+            now=now,
+        )
     if kind == NOT_RESTARTED:
         return not_restarted_said(label)
     return f"{label} waits for you in its pane"
@@ -155,10 +193,15 @@ def short_said(said: str) -> str:
     return f"{head}{action}" if action else said
 
 
-def agent_needs(statuses: Iterable[FleetAgentStatus]) -> list[Need]:
+def agent_needs(statuses: Iterable[FleetAgentStatus], *, now: datetime | None = None) -> list[Need]:
     """Each row's need, in the rows' order: what the sidebar counts, and the lane's agent rows."""
     return [
-        Need(kind, status.agent.label, agent_id=status.agent.id, said=agent_said(status, kind))
+        Need(
+            kind,
+            status.agent.label,
+            agent_id=status.agent.id,
+            said=agent_said(status, kind, now=now),
+        )
         for status in statuses
         if (kind := agent_need(status)) is not None
     ]
@@ -342,7 +385,7 @@ def project_needs(
     row alone is not one (RA2). ``board``: what a board tick holds, for its questions; the
     sidebar, which reads no board, passes none and counts the agents' needs alone.
     """
-    found = agent_needs(statuses or ())
+    found = agent_needs(statuses or (), now=now)
     if board is not None:
         found += board_needs(board, now=now)
     order = {kind: place for place, kind in enumerate(KINDS)}

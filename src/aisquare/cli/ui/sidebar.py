@@ -137,6 +137,18 @@ BOLD_STATES = frozenset({"attention"})
 """The states whose mark is bold as well: the one that needs the person."""
 
 
+def row_mark(status: FleetAgentStatus) -> tuple[str, str]:
+    """The mark ``status``'s row draws, and the state whose ink it is drawn in
+    (:func:`state_styles`): its state's (:data:`STATE_CHIP`), but an agent whose hand-over
+    failed (``FleetAgentStatus.handover_failed``) draws the needs-you lane's mark for that need
+    (``needs.HANDOVER_MARK``, 🚫) in ``attention``'s ink, in place of its ⏳ (RA11). So the row
+    says what the card counts it for: its 🔔, and not its ⏳ (:func:`project_chips_text`)."""
+    if status.handover_failed:
+        return needs_model.HANDOVER_MARK, "attention"
+    state = status.state if status.state in STATE_CHIP else "unknown"
+    return STATE_CHIP[state][0], state
+
+
 WORDS = "words"
 """The key of :func:`state_styles`'s style for a row's words beside its mark (`` exited``,
 ``#1·``): the theme's muted tone, where Rich's ``dim`` fell under 3:1 on light themes."""
@@ -510,11 +522,12 @@ def agent_row_text(
     the ``#N·NN%`` out, slot and use both; the label has its cells.
     """
     agent = status.agent
-    chip, style = STATE_CHIP.get(status.state, STATE_CHIP["unknown"])
+    chip, ink = row_mark(status)
+    style = STATE_CHIP[ink][1]
     words = "dim"
     on_bar = styles is not None and selected
     if styles is not None:
-        style = styles.get(status.state, styles.get("unknown", style))
+        style = styles.get(ink, styles.get("unknown", style))
         words = styles.get(WORDS, words)
     if on_bar:
         # On the highlight bar the whole row takes the bar's own text colour, which reads on
@@ -522,7 +535,7 @@ def agent_row_text(
         # too. A tone read on the sidebar's ground fell to 1.01:1 for the mark and 1.02 for
         # the words on catppuccin-latte's bar (the manager's call on #6: text at 4.5:1 on the
         # keyboard's side, 3:1 faded; marks at 3:1 everywhere).
-        style = "bold" if status.state in BOLD_STATES else ""
+        style = "bold" if ink in BOLD_STATES else ""
         words = ""
     icon = f"{ROLE_ICON.get(agent.role, CUSTOM_ROLE_ICON)} "
     tail = Text()
@@ -632,14 +645,16 @@ def rings_the_bell(status: FleetAgentStatus) -> bool:
 def project_chips_text(project: ProjectInfo, statuses: list[FleetAgentStatus]) -> Text:
     """``  captured  3 · 🔔1 · ⏳2`` — what follows the name: captured, agents alive, the 🔔
     count, and the ⏳ count of agents at a usage limit (M1 of the UX audit: a limited agent is
-    alive and parked, and the card said nothing of it until its row was found)."""
+    alive and parked, and the card said nothing of it until its row was found). Each count is
+    of the rows that draw its mark (:func:`row_mark`): a limited agent whose hand-over failed
+    draws 🚫, and counts in the 🔔 alone (RA11)."""
     text = Text(no_wrap=True)
     if project.onboarded_at is None:
         # Listed only while the shell shows captured directories (#139).
         text.append("  captured", style="dim italic")
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
     bells = sum(1 for s in statuses if rings_the_bell(s))
-    limited = sum(1 for s in statuses if s.state == "limited")
+    limited = sum(1 for s in statuses if row_mark(s)[1] == "limited")
     counts: list[tuple[str, str]] = []
     if alive:
         counts.append((str(alive), "bold"))
