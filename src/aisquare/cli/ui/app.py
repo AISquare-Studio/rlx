@@ -2659,7 +2659,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         started = event.agent
         project = self.snapshot.project(started.project_id) if self.snapshot else None
         named = agent_name(started.label, project)
-        self.notify(f"✓ restarted {named} — {receipt.how}", timeout=6, markup=False)
+        if event.moved_to is not None:  # a Move (#14): one toast for it, not two
+            said = f"⇄ {named} moved to {event.moved_to} — {receipt.how}"
+        else:
+            said = f"✓ restarted {named} — {receipt.how}"
+        self.notify(said, timeout=6, markup=False)
         for note in receipt.notes:
             self.notify(note, severity="warning", timeout=8, markup=False)
         await self._show_restarted(event, read_again=True)

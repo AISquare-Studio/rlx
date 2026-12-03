@@ -36,7 +36,7 @@ from aisquare.cli.ui.sidebar import (
     agent_row_text,
     used_percent_text,
 )
-from aisquare.cli.ui.views.agent import info_line
+from aisquare.cli.ui.views.agent import agent_task, info_line
 from aisquare.core.agent_adapters import get_adapter
 from aisquare.core.agent_adapters.types import AgentEvent
 from aisquare.models import (
@@ -48,7 +48,9 @@ from aisquare.models import (
     FleetAgent,
     FleetAgentStatus,
     HeadroomSummary,
+    ProjectInfo,
     TeamSession,
+    TeamTask,
 )
 from aisquare.services import claude_accounts as accounts_service
 from tests import test_ui_shell as ui_suite
@@ -511,6 +513,49 @@ def test_no_pane_id_in_the_header_in_any_state(state: str, held: bool) -> None:
             line = info_line(status, LABELS, {3: 42.0}, width=width, task=task).plain
             assert "%" not in line.replace("42%", ""), line
             assert "%4" not in line and "pane" not in line, line
+
+
+def test_the_task_is_read_on_the_rows_own_board_a_hubs_not_its_projects(tmp_path: Path) -> None:
+    """Review of #579, 1: under a hub (``AISQUARE_TEAM_HUB``), and for a project rooted at a
+    linked worktree or a sub-folder, an agent's sessions claim on a board that is not its
+    project's (``FleetAgent.board``), and the header read its project's, so it named no task,
+    or another. The real ``agent_task`` on a real store: the task its session holds on the
+    hub's board, not one it holds on the project's; with no session, the task it was spawned
+    for, on the hub's board too; a row with no board of its own reads its project's."""
+    from aisquare.core.store import store_session
+
+    now = datetime.now(tz=UTC)
+    with store_session() as store:
+        for project_id in ("prj_a", "prj_hub"):
+            store.onboard_project(ProjectInfo(id=project_id, root=tmp_path / project_id))
+        tasks: dict[str, TeamTask] = {}
+        for ref, board, extra in (
+            ("own", "prj_a", {"status": "doing", "claimed_by": "ses_1"}),
+            ("held", "prj_hub", {"status": "doing", "claimed_by": "ses_1"}),
+            ("spawned", "prj_hub", {}),
+        ):
+            tasks[ref], _ = store.upsert_task(
+                TeamTask(
+                    id=f"tsk_{ref}",
+                    project_id=board,
+                    key=ref,
+                    title=f"the {ref} task",
+                    created_at=now,
+                    updated_at=now,
+                    **extra,
+                )
+            )
+    row = ui_suite.status("prj_a", "coder-auth", "coder", "working")
+    session = TeamSession(id="ses_1", project_id="prj_hub", started_at=now, last_seen_at=now)
+
+    def on(board: str | None, *, session: TeamSession | None, task_id: str | None = None) -> str:
+        agent = row.agent.model_copy(update={"board": board, "task_id": task_id})
+        found = agent_task(row.model_copy(update={"agent": agent, "session": session}))
+        return found.id if found is not None else "none"
+
+    assert on("prj_hub", session=session) == "tsk_held", "the hub's, where its session claims"
+    assert on("prj_hub", session=None, task_id="tsk_spawned") == "tsk_spawned"
+    assert on(None, session=session) == "tsk_own", "no board of its own: its project's"
 
 
 def test_a_paused_rows_header_names_no_command_to_resume_it() -> None:

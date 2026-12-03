@@ -285,12 +285,16 @@ def agent_task(status: FleetAgentStatus) -> TeamTask | None:
     """The task ``status``'s agent is on (the 0.10.2 UX audit's M2): the one its session has
     claimed and is doing, else one it holds blocked or in review, else the task it was spawned
     for (``FleetAgent.task_id``). ``None`` with none, or a store that cannot be read: a header
-    is a courtesy. A store read, so off the UI thread (:class:`AgentTask`)."""
+    is a courtesy. A store read, so off the UI thread (:class:`AgentTask`).
+
+    Read on the row's own board (``fleet._board_of_row``), the one its sessions claim on: under
+    a hub, and for a project rooted at a linked worktree or a sub-folder, that is not the row's
+    project, whose board holds none of its tasks (review of #579, 1)."""
     agent = status.agent
     session = status.session.id if status.session is not None else None
     try:
         with store_session() as store:
-            tasks = store.team_tasks(agent.project_id)
+            tasks = store.team_tasks(fleet_service._board_of_row(agent))
     except Exception:
         return None
     held = [
@@ -438,11 +442,10 @@ def start_move(node: Widget | App[Any], agent: FleetAgent, offer: MoveOffer) -> 
 def said_moved(
     node: Widget | App[Any], agent: FleetAgent, offer: MoveOffer, event: Worker.StateChanged
 ) -> None:
-    """A move that finished, toasted from ``node``: where it went, or why not in the switch's
-    own words."""
-    if event.state is WorkerState.SUCCESS:
-        node.notify(f"⇄ {agent.label} moved to {offer.name}", timeout=6, markup=False)
-    elif event.state is WorkerState.ERROR:
+    """A move refused, toasted from ``node`` in the switch's own words. One that finished is
+    the shell's to say, with its receipt (:class:`AgentRestarted`, ``moved_to``): one toast
+    and the receipt's notes, not a second ``✓ restarted`` beside it (review of #579, 3)."""
+    if event.state is WorkerState.ERROR:
         error = event.worker.error
         why = str(error) if isinstance(error, fleet_service.FleetError) else repr(error)
         node.notify(f"{agent.label} not moved: {why}", severity="error", timeout=8, markup=False)
@@ -454,7 +457,9 @@ def from_menu(
     """An agent ⋯ menu's *Move* or *Wait* on a limited agent (``agent_menu``), handed over by
     the shell's menu answer: the open view's own press when the agent's view is open
     (:meth:`AgentView.act`, to the menu's ``offer``); with none, *Move* runs here, on a
-    worker of the app's, and says how it went itself. *Wait* calls nothing either way."""
+    worker of the app's, a refusal toasted here and a move handed to the shell with its
+    receipt, as the view's is (:class:`AgentRestarted`): its notes and failures said, not
+    dropped (review of #579, 2). *Wait* calls nothing either way."""
     if choice not in (MOVE, WAIT):
         return
     view = next((v for v in app.query(AgentView) if v.status.agent.id == status.agent.id), None)
@@ -464,17 +469,19 @@ def from_menu(
     if choice != MOVE or offer is None:
         return
     agent = status.agent
+    group = f"{MOVE_WORKER}-{agent.id}"
+    if any(worker.group == group and not worker.is_finished for worker in app.workers):
+        return  # one move of a row at a time, as its view's own press (review of #579, nit)
 
     def move_and_say() -> None:
         try:
-            move_agent(agent, offer)
+            receipt = move_agent(agent, offer)
         except Exception as exc:
             why = str(exc) if isinstance(exc, fleet_service.FleetError) else repr(exc)
             said = f"{agent.label} not moved: {why}"
             app.call_from_thread(app.notify, said, severity="error", timeout=8, markup=False)
             return
-        said = f"⇄ {agent.label} moved to {offer.name}"
-        app.call_from_thread(app.notify, said, timeout=6, markup=False)
+        app.call_from_thread(app.post_message, AgentRestarted(receipt, moved_to=offer.name))
         refresh = getattr(app, "refresh_data", None)
         if callable(refresh):
             app.call_from_thread(refresh)
@@ -482,7 +489,7 @@ def from_menu(
     app.run_worker(
         move_and_say,
         name=MOVE_WORKER,
-        group=f"{MOVE_WORKER}-{agent.id}",
+        group=group,
         exclusive=True,
         thread=True,
         exit_on_error=False,
@@ -924,8 +931,11 @@ class AgentView(Vertical):
         bar = self.query_one("#agent-offer", Horizontal)
         offer = self.offer
         if status.state != "limited":
-            self._waited = None  # the limit is over: the next one offers again
+            # The limit is over: the next one offers again, from a read of its own, never
+            # this limit's account and room until that read lands (review of #579, 4).
+            self._waited = None
             self._offer_for = None
+            self.offer = offer = None
         shown = (
             status.state == "limited"
             and offer is not None
@@ -1190,7 +1200,8 @@ class AgentView(Vertical):
             if event.state is WorkerState.SUCCESS and isinstance(
                 receipt, fleet_service.SwitchReceipt
             ):
-                self.post_message(AgentRestarted(receipt))  # its new row, as a restart's
+                # Its new row, as a restart's, and the one toast that says the move.
+                self.post_message(AgentRestarted(receipt, moved_to=offer.name))
         elif event.worker.name == PAUSE_WORKER:
             said_paused(self, self.status.agent, event)
         elif event.state is WorkerState.ERROR:
@@ -1223,11 +1234,19 @@ class AgentRestarted(Message):
     pane (user feedback, 2026-10-19: a manager destroyed that way more than once).
     """
 
-    def __init__(self, receipt: fleet_service.RestartReceipt | fleet_service.SwitchReceipt) -> None:
+    def __init__(
+        self,
+        receipt: fleet_service.RestartReceipt | fleet_service.SwitchReceipt,
+        *,
+        moved_to: str | None = None,
+    ) -> None:
         super().__init__()
         self.receipt = receipt
         """A restart's, or a *Move*'s switch (#14): a restart onto another account, whose
         new row the view follows the same way."""
+        self.moved_to = moved_to
+        """A *Move*'s account, as a person reads it (``MoveOffer.name``): the shell says
+        ``⇄ … moved to`` it in place of ``✓ restarted``."""
 
     @property
     def agent(self) -> FleetAgent:

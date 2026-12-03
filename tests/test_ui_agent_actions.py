@@ -16,9 +16,11 @@ tests/test_config.py.
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from rich.text import Text
@@ -1161,6 +1163,8 @@ class Switched:
     def __init__(self, script: Script) -> None:
         self.script = script
         self.calls: list[SwitchCall] = []
+        self.notes: list[str] = []
+        """What the receipt says beside the move: each failure is a note too."""
 
     def __call__(
         self,
@@ -1185,7 +1189,18 @@ class Switched:
             to_slot=3,
             resumed=True,
             tmux_session="asq-x",
+            notes=list(self.notes),
+            failures=list(self.notes),
         )
+
+
+NOT_TYPED = "its first line was not typed: type continue in its pane"
+"""A note, and a failure, of the receipt a move answers (:attr:`Switched.notes`)."""
+
+
+def said_of_the_move() -> list[str]:
+    """Every toast that says a move or a restart happened, oldest first: one for a move."""
+    return [m for m in messages() if " moved to " in m or m.startswith("✓ restarted")]
 
 
 @pytest.fixture
@@ -1238,9 +1253,11 @@ def test_move_moves_this_row_to_the_offered_account_and_wait_calls_nothing(
     tmp_path: Path, script: Script, switched: Switched
 ) -> None:
     """*Move* is the switch ``fleet switch --to`` runs, to the account offered (``to``) and
-    pinned to THIS row (``agent_id``); the toast says where it went. *Wait* calls nothing,
-    and puts the offer away while this limit lasts."""
+    pinned to THIS row (``agent_id``); one toast says where it went, not a second
+    ``✓ restarted`` beside it, and the receipt's notes follow (review of #579, 3). *Wait*
+    calls nothing, and puts the offer away while this limit lasts."""
     one_coder(tmp_path, script, "limited")
+    switched.notes = [NOT_TYPED]
 
     async def go(pilot: Pilot[None]) -> tuple[list[SwitchCall], bool, list[SwitchCall]]:
         app = fleet_app(pilot)
@@ -1260,7 +1277,9 @@ def test_move_moves_this_row_to_the_offered_account_and_wait_calls_nothing(
     waited, hidden, moved = drive(go)
     assert waited == [] and hidden, "Wait calls nothing and puts the offer away"
     assert moved == [("prj_a", "coder-auth", "claude-code:3", CODER)]
-    assert "⇄ coder-auth moved to personal@example.com" in messages()
+    (said,) = said_of_the_move()
+    assert said.startswith("⇄ coder-auth (alpha) moved to personal@example.com — "), said
+    assert NOT_TYPED in messages(), "the receipt's note is said"
 
 
 @pytest.mark.parametrize("view_open", [False, True], ids=["no-view", "view-open"])
@@ -1269,8 +1288,11 @@ def test_a_limited_agents_menu_offers_move_and_wait_and_move_runs_the_switch(
 ) -> None:
     """The ⋯ menu offers what the header does, first: *Move to personal@example.com (80%
     left)* once the account is found, and *Wait*. Move from the menu is the same switch, to
-    the same account, pinned to the row, with the view open or not; Wait calls nothing."""
+    the same account, pinned to the row, with the view open or not; Wait calls nothing. Said
+    once either way, the receipt's notes and failures with it: with no view, the menu's move
+    dropped them (review of #579, 2)."""
     one_coder(tmp_path, script, "limited")
+    switched.notes = [NOT_TYPED]
 
     async def go(
         pilot: Pilot[None],
@@ -1293,7 +1315,74 @@ def test_a_limited_agents_menu_offers_move_and_wait_and_move_runs_the_switch(
     assert listed[:2] == [("⇄ Move to personal@example.com (80% left)", False), ("⏳ Wait", False)]
     assert waited == []
     assert moved == [("prj_a", "coder-auth", "claude-code:3", CODER)]
-    assert "⇄ coder-auth moved to personal@example.com" in messages()
+    (said,) = said_of_the_move()
+    assert said.startswith("⇄ coder-auth (alpha) moved to personal@example.com — "), said
+    assert NOT_TYPED in messages(), "the receipt's note is said"
+
+
+def test_a_second_move_from_the_menu_while_one_runs_asks_nothing(
+    tmp_path: Path, script: Script, switched: Switched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #579, a nit: the view's Move runs one at a time, and the menu's, with no view
+    open, started a second switch of the row while the first ran (which the switch refused).
+    A second Move while the first is still in the switch calls nothing."""
+    one_coder(tmp_path, script, "limited")
+    inside, let_go = threading.Event(), threading.Event()
+
+    def held(project: ProjectInfo, label: str, **kwargs: Any) -> fleet_service.SwitchReceipt:
+        inside.set()
+        assert let_go.wait(30), "the test let the first move go"
+        return switched(project, label, **kwargs)
+
+    monkeypatch.setattr(fleet_service, "switch", held)
+
+    async def go(pilot: Pilot[None]) -> list[SwitchCall]:
+        app = fleet_app(pilot)
+        await settle(app)
+        status = app.snapshot.agent("prj_a", CODER) if app.snapshot else None
+        assert status is not None
+        agent_view_module.from_menu(app, status, agent_view_module.MOVE, OFFER)
+        for _ in range(250):
+            if inside.is_set():
+                break
+            await pilot.pause(0.02)
+        assert inside.is_set(), "the first move reached the switch"
+        agent_view_module.from_menu(app, status, agent_view_module.MOVE, OFFER)
+        let_go.set()
+        await settle(app)
+        return list(switched.calls)
+
+    assert drive(go) == [("prj_a", "coder-auth", "claude-code:3", CODER)], "one switch"
+
+
+def test_the_offer_goes_with_the_limit_and_the_next_limit_waits_for_its_own_read(
+    tmp_path: Path, script: Script, switched: Switched, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #579, 4: the offer was kept when the limit ended, so the row's next limit
+    showed this one's account and room until its own read landed. Over, the offer is gone;
+    limited again, no bar until the new read answers."""
+    one_coder(tmp_path, script, "limited")
+
+    async def go(pilot: Pilot[None]) -> list[tuple[MoveOffer | None, bool]]:
+        app = fleet_app(pilot)
+        view = await open_view(pilot, app, CODER)
+        await settle(app)
+        seen = [(view.offer, offer_bar(view)[0])]
+        limited = view.status
+        view.refresh_status(limited.model_copy(update={"state": "working"}))
+        await settle(app)
+        seen.append((view.offer, offer_bar(view)[0]))
+        monkeypatch.setattr(view, "_ask_offer", lambda: None)  # the next read, held back
+        view.refresh_status(limited)
+        await settle(app)
+        seen.append((view.offer, offer_bar(view)[0]))
+        return seen
+
+    assert drive(go) == [
+        (OFFER, True),  # limited: offered
+        (None, False),  # the limit over: the offer gone with it
+        (None, False),  # limited again: nothing shown before its own read lands
+    ]
 
 
 def test_a_working_agents_menu_has_no_move() -> None:
