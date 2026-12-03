@@ -733,7 +733,8 @@ HOST = rlxd_install.host_target()
 @covers(DAEMON_INSTALL)
 def test_p8_daemon_install_puts_rlxd_and_rlxd_hook_beside_rlx(stub: Stub) -> None:  # noqa: F811 - the fixture, by name
     """``rlx daemon install`` against the stub releases server (1.2): exit 0, and an
-    executable rlxd and rlxd-hook of rlx's own version in uv's tool bin directory."""
+    executable rlxd and rlxd-hook of rlx's own version in uv's tool bin directory. rlxd says
+    it by its first three parts, as Cargo holds three (task #78)."""
     installed = _rlx_process("daemon", "install")
 
     assert installed.code == 0, installed
@@ -751,7 +752,7 @@ def test_p8_daemon_install_puts_rlxd_and_rlxd_hook_beside_rlx(stub: Stub) -> Non
         said = subprocess.run(
             [str(stub.bin_dir / "rlxd"), "--version"], capture_output=True, text=True, check=True
         )
-        assert said.stdout.strip() == f"rlxd {__version__}"
+        assert said.stdout.strip() == f"rlxd {as_rlxd_version(__version__)}"
 
 
 @covers(DAEMON_INSTALL)
