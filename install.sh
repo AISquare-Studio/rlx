@@ -501,7 +501,12 @@ sudo_once() {
     # only to be told "not in the sudoers file".
     if _not_an_administrator; then
         SUDO_STATE=no
-        warn "$(id -un 2>/dev/null || echo "this account") is not an administrator here, so skipping $_so_what"
+        _so_who=$(id -un 2>/dev/null || echo "this account")
+        if [ "$OS" = macos ]; then
+            warn "$_so_who is not an administrator here, so skipping $_so_what"
+        else
+            warn "$_so_who cannot install system packages here ($_na_why), so skipping $_so_what"
+        fi
         return 1
     fi
     if ! tty_available; then
@@ -517,6 +522,7 @@ sudo_once() {
     # trap once sudo has gone, rather than dying with it.
     _so_declined=0
     trap '_so_declined=1' INT
+    # shellcheck disable=SC2024 # meant: sudo reads the password at the terminal this shell opens
     if sudo -v </dev/tty; then
         _so_valid=1
     else
@@ -541,8 +547,13 @@ sudo_once() {
 
 # True when sudo will not let this account in whatever password it types, so
 # asking for one would only end in "not in the sudoers file". On macOS that is
-# an account outside the admin group (Homebrew's own test); elsewhere, sudo saying
-# so without a password, in the words Homebrew's installer reads for it.
+# an account outside the admin group (Homebrew's own test). Elsewhere, sudo saying
+# so without a password, in the words Homebrew's installer reads for it; and where
+# it says only that a password is required, which is all many a sudo tells a
+# non-sudoer until a password is typed (review of #754), an account in none of the
+# groups the distributions grant sudo to: sudo (Debian, Ubuntu), wheel (Fedora,
+# Arch, Alpine) or admin (older Ubuntu). An account granted sudo by name alone is
+# told so too, and installs the packages itself.
 _not_an_administrator() {
     if [ "$OS" = macos ]; then
         case " $(id -Gn 2>/dev/null) " in
@@ -553,10 +564,15 @@ _not_an_administrator() {
     _na_said=$(LC_ALL=C sudo -n -l 2>&1) && return 1
     case "$_na_said" in
         *" is not in the sudoers file"* | *" is not allowed to run sudo on "* | *" may not run sudo on "*)
+            _na_why="sudo refuses it"
             return 0
             ;;
     esac
-    return 1
+    case " $(id -Gn 2>/dev/null) " in
+        *" sudo "* | *" wheel "* | *" admin "*) return 1 ;;
+    esac
+    _na_why="it is in none of the sudo, wheel or admin groups"
+    return 0
 }
 
 # Keep sudo open for the rest of this run, and close it however the run ends:
@@ -568,33 +584,68 @@ _sudo_keep() {
     trap 'exit 129' HUP
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    # Detached from the terminal's output, so it can hold no pipe open; and it
-    # needs no terminal, because sudo finds its cache by the session's.
-    _sudo_refresh "$$" </dev/null >/dev/null 2>&1 &
+    # The keep-alive: `sudo -n -v` every SUDO_REFRESH_SECONDS ($2), which never asks.
+    #
+    # A program of its own (`sh -c`), not a subshell of this one (review of #754). A
+    # subshell starts with this shell's traps, so under dash a TERM from `sudo_done`
+    # before it set its own was lost and the loop ran on, with sudo open; and it held
+    # dash's saved copies of this shell's output, so a pipe reading the install
+    # (`curl … | sh 2>&1 | tee`) never ended. A new sh starts with neither. Its input
+    # and output are /dev/null, and it needs no terminal: sudo finds its cache by the
+    # session's.
+    #
+    # TIED TO THE INSTALLER ($1, its parent): it stops when `sudo_done` stops it, when
+    # sudo will not refresh, or when its parent is no longer the installer, which then
+    # ran no trap (killed outright): it drops sudo's cache itself first (`sudo -k`). Its
+    # parent, not `kill -0`, which a killed installer passes until whatever started it
+    # reaps it; without /proc or ps to say, `kill -0` all the same. Its sleep is a
+    # child it waits on and stops with it: the trap kills the sleep `$!` names unless
+    # that one has been reaped. It ignores Ctrl-C, as any background job of a script
+    # does; the installer's INT trap stops it.
+    # shellcheck disable=SC2016 # the keep-alive's own variables, expanded by its sh
+    sh -c '
+        parent_now() {
+            parent=
+            if [ -r "/proc/$$/stat" ] && IFS= read -r line <"/proc/$$/stat"; then
+                line=${line##*) }
+                set -- $line
+                parent=${2-}
+            else
+                set -- $(ps -o ppid= -p "$$" 2>/dev/null)
+                parent=${1-}
+            fi
+        }
+        gone() {
+            sudo -k 2>/dev/null
+            exit 0
+        }
+        still_tied() {
+            parent_now
+            if [ -n "$parent" ]; then
+                [ "$parent" = "$installer" ] || gone
+            else
+                kill -0 "$installer" 2>/dev/null || gone
+            fi
+        }
+        stop() {
+            [ "$!" = "$reaped" ] || kill "$!" 2>/dev/null
+            exit 0
+        }
+        reaped=
+        trap stop TERM HUP
+        installer=$1
+        every=$2
+        still_tied
+        while :; do
+            sleep "$every" &
+            wait "$!"
+            reaped=$!
+            still_tied
+            sudo -n -v 2>/dev/null || exit 0
+        done
+    ' sh "$$" "$SUDO_REFRESH_SECONDS" </dev/null >/dev/null 2>&1 &
     SUDO_KEEPER=$!
     debug "keeping sudo open for this run (pid $SUDO_KEEPER)"
-}
-
-# The loop that keeps sudo open: `sudo -n -v` every SUDO_REFRESH_SECONDS, which
-# never asks. TIED TO THE INSTALLER ($1): it stops when `sudo_done` stops it,
-# when the installer is gone (killed outright, with no trap to run), or when
-# sudo will not refresh. Its sleep is a child it waits on, so stopping the loop
-# stops the sleep too rather than leaving it behind. It ignores Ctrl-C, as any
-# background job of a script does; the installer's INT trap stops it.
-_sudo_refresh() {
-    _sr_installer=$1
-    _sr_sleep=""
-    # The sleep's PID is held only while it runs, so the trap never signals a
-    # PID the system has since given to something else.
-    trap '[ -z "$_sr_sleep" ] || { kill "$_sr_sleep" 2>/dev/null; wait "$_sr_sleep" 2>/dev/null || true; }; exit 0' TERM HUP
-    while :; do
-        sleep "$SUDO_REFRESH_SECONDS" &
-        _sr_sleep=$!
-        wait "$_sr_sleep" || true
-        _sr_sleep=""
-        kill -0 "$_sr_installer" 2>/dev/null || exit 0
-        sudo -n -v 2>/dev/null || exit 0
-    done
 }
 
 # Close what `sudo_once` opened: stop the loop and drop sudo's cache (`sudo -k`),
@@ -602,15 +653,32 @@ _sudo_refresh() {
 # could need it is over, and by the EXIT trap whatever happens first.
 sudo_done() {
     [ "$SUDO_STATE" = ok ] || return 0
-    SUDO_STATE=done
+    SUDO_STATE="done"
     trap - EXIT HUP INT TERM
     if [ -n "$SUDO_KEEPER" ]; then
-        kill "$SUDO_KEEPER" 2>/dev/null || true
-        wait "$SUDO_KEEPER" 2>/dev/null || true
+        # A shell may report a keep-alive the TERM ended before it set its trap.
+        _sudo_stop_keeper 2>/dev/null
         SUDO_KEEPER=""
     fi
     sudo -k 2>/dev/null || true
     debug "sudo closed again"
+}
+
+# Stop the keep-alive, bounded: TERM, and again every tenth of a second while it is
+# still there, for up to 3 s; then KILL, which nothing can ignore or trap. Never a
+# plain `wait` on it, which hangs for good on a keep-alive the TERM did not end (one
+# started with TERM ignored, say), with sudo open (review of #754). `jobs` reaps one
+# that has ended, so `kill -0` stops finding it.
+_sudo_stop_keeper() {
+    _sk_tries=0
+    while kill "$SUDO_KEEPER" 2>/dev/null && [ "$_sk_tries" -lt 30 ]; do
+        jobs >/dev/null
+        kill -0 "$SUDO_KEEPER" 2>/dev/null || return 0
+        sleep 0.1 2>/dev/null || sleep 1
+        _sk_tries=$((_sk_tries + 1))
+    done
+    kill -KILL "$SUDO_KEEPER" 2>/dev/null || true
+    wait "$SUDO_KEEPER" 2>/dev/null || true
 }
 
 # stdout <- URL. curl preferred, wget the fallback; -fsSL deliberately (§7.2):
@@ -2116,6 +2184,9 @@ _gh_add_apt_repo() {
         sudo_run chmod go+r "$_key" || return 1
     fi
     _arch=$(dpkg --print-architecture 2>/dev/null || echo amd64)
+    # Said like every other elevated command (`sudo_run`), which a pipe into it cannot use.
+    [ -z "$PKG_SUDO" ] ||
+        printf '  %s(sudo)%s tee /etc/apt/sources.list.d/github-cli.list\n' "$C_DIM" "$C_RESET"
     printf 'deb [arch=%s signed-by=%s] https://cli.github.com/packages stable main\n' \
         "$_arch" "$_key" |
         ${PKG_SUDO:+sudo -n }tee /etc/apt/sources.list.d/github-cli.list >/dev/null || return 1

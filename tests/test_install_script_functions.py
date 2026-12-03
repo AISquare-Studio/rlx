@@ -71,6 +71,8 @@ def sh(
     cwd: Path | None = None,
     path: str | None = None,
     no_terminal: bool = False,
+    shell: str | None = None,
+    timeout: float = 120,
 ) -> subprocess.CompletedProcess[str]:
     """Source install.sh as a library, run `snippet`, return the result.
 
@@ -85,6 +87,9 @@ def sh(
     §0.9 is about (CI, a Dockerfile, a provisioner). It found a fatal bug in
     `tty_available`, so it is a first-class option here rather than a trick
     inside one test.
+
+    `shell` runs it under another sh than this machine's (`SH`): dash, Ubuntu's
+    /bin/sh, behaves where macOS's does not (review of #754).
     """
     environment = dict(os.environ)
     # The hand-off to the release's own installer is
@@ -101,12 +106,12 @@ def sh(
     if env:
         environment.update(env)
     return subprocess.run(
-        [SH, "-c", f'. "{SCRIPT}"\n{snippet}\n'],
+        [shell or SH, "-c", f'. "{SCRIPT}"\n{snippet}\n'],
         capture_output=True,
         text=True,
         env=environment,
         cwd=cwd,
-        timeout=120,
+        timeout=timeout,
         # setsid(2). Without it the child inherits the session's terminal, so a
         # test of the no-terminal path would silently test the other one.
         start_new_session=no_terminal,

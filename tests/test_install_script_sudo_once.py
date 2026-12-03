@@ -56,6 +56,19 @@ PASSWORD = "correct-horse-7Qx-battery"
 STTY = shutil.which("stty") or "/bin/stty"
 PS = shutil.which("ps") or "/bin/ps"
 
+#: The two shells install.sh meets most: dash (Ubuntu's and Debian's /bin/sh) and bash
+#: started as sh (macOS's /bin/sh). The keep-alive ended under one and hung under the
+#: other (review of #754), so every test of it runs under both.
+SHELLS = {"dash": shutil.which("dash"), "bash-as-sh": shutil.which("bash")}
+
+
+def _shell(name: str) -> str:
+    found = SHELLS[name]
+    if found is None:
+        pytest.skip(f"no {name} on this machine")
+    return found
+
+
 MAC_WHY = "Homebrew needs your Mac password once to install. rlx never sees or keeps it."
 APT_WHY = "apt needs your password once to install packages. rlx never sees or keeps it."
 #: The tail of the Chrome DevTools extra's question, unique to it, under --no-agent.
@@ -196,6 +209,9 @@ class Machine:
     prefix: Path
     home: Path
     path: str
+    #: The sh the installer runs under, and the one first on its PATH, which the
+    #: keep-alive's `sh -c` starts.
+    shell: str = SH
 
     def read(self, name: str) -> str:
         file = self.state / name
@@ -232,11 +248,15 @@ def machine(
     cached: bool = False,
     admin: bool = True,
     current: bool = False,
+    shell: str | None = None,
+    groups: str | None = None,
 ) -> Machine:
     """A Mac or Linux box of stand-ins, with nothing of the real system reachable.
 
-    `cached`: sudo is already open. `admin`: the account may use sudo. `current`: tmux,
-    gh and git are already there (and on the Mac, Homebrew), so nothing needs rights.
+    `cached`: sudo is already open. `admin`: the account may use sudo, and when not, sudo
+    says so without a password. `current`: tmux, gh and git are already there (and on the
+    Mac, Homebrew), so nothing needs rights. `shell`: the sh it all runs under (`SHELLS`),
+    else this machine's. `groups`: what `id -Gn` says, else what `admin` implies.
     """
     root = tmp_path / "box"
     bin_dir = root / "bin"
@@ -246,7 +266,9 @@ def machine(
     for directory in (bin_dir, state, home):
         directory.mkdir(parents=True)
     (state / "password").write_text(PASSWORD + "\n", encoding="utf-8")
-    (state / "groups").write_text("staff admin\n" if admin else "staff\n", encoding="utf-8")
+    if groups is None:
+        groups = "staff admin" if admin else "staff"
+    (state / "groups").write_text(groups + "\n", encoding="utf-8")
     if not admin:
         (state / "not-admin").write_text("", encoding="utf-8")
     if cached:
@@ -314,12 +336,19 @@ def machine(
         _write(bin_dir / "git", "#!/bin/sh\necho 'git version 2.50.1'\n")
         if kernel == "macos":
             _write(bin_dir / "brew", f"#!/bin/sh\nprintf '%s\\n' \"$*\" >>'{state}/brew-calls'\n")
-    # The real tools the stand-ins and the keep-alive are written in terms of.
-    for tool in ("bash", "sleep"):
+    # The real tools the stand-ins and the keep-alive are written in terms of: `ps` is how
+    # it reads its parent where there is no /proc (macOS).
+    for tool in ("bash", "sleep", "ps"):
         found = shutil.which(tool)
         assert found, f"{tool} is needed on the machine running these tests"
         (bin_dir / tool).symlink_to(found)
-    return Machine(bin_dir, state, prefix, home, f"{bin_dir}:{base_path(tmp_path)}")
+    path = f"{bin_dir}:{base_path(tmp_path)}"
+    if shell is None:
+        return Machine(bin_dir, state, prefix, home, path)
+    # Named sh, so bash starts as sh does (its POSIX mode), and first on PATH, so the
+    # keep-alive's `sh -c` is this shell too.
+    (bin_dir / "sh").symlink_to(shell)
+    return Machine(bin_dir, state, prefix, home, path, shell=str(bin_dir / "sh"))
 
 
 # ---------------------------------------------------------------------------
@@ -348,10 +377,11 @@ def _group(pgid: int) -> list[str]:
     return found
 
 
-def _left_behind(pgid: int) -> list[str]:
-    """What is still in the group, polled for up to 10 s on the condition itself: a process
-    that was told to stop is given time to go, and one that is not going stays listed."""
-    deadline = time.monotonic() + 10
+def _left_behind(pgid: int, within: float = 10.0) -> list[str]:
+    """What is still in the group, polled for up to `within` seconds on the condition
+    itself: a process that was told to stop is given time to go, and one that is not going
+    stays listed. A shorter `within` than a sleep's length catches that sleep left behind."""
+    deadline = time.monotonic() + within
     found = _group(pgid)
     while found and time.monotonic() < deadline:
         time.sleep(0.1)
@@ -398,7 +428,8 @@ def at_a_terminal(
             os.close(hold_write)
             os.dup2(hold_read, 0)  # stdin is a pipe, as under `curl … | sh`
             os.close(hold_read)
-            os.execve(SH, [SH, "-c", holder, "holder", SH, installer], environment)
+            argv = [box.shell, "-c", holder, "holder", box.shell, installer]
+            os.execve(box.shell, argv, environment)
         finally:  # pragma: no cover - only reached if exec fails
             os._exit(127)
     os.close(hold_read)
@@ -693,10 +724,48 @@ def test_a_linux_account_sudo_refuses_is_told_so_and_never_asked(tmp_path: Path)
     assert run.status == 0, run.output
     assert "AFTER state=no" in run.output, run.output
     assert (
-        "tester is not an administrator here, so skipping the packages apt would install"
-        in run.output
+        "tester cannot install system packages here (sudo refuses it), so skipping the "
+        "packages apt would install" in run.output
     ), run.output
     assert box.calls == ["-n true", "-n -l"], box.calls
+
+
+@pytest.mark.parametrize(
+    ("groups", "asked"),
+    [("tester users", False), ("tester sudo", True), ("tester wheel", True)],
+    ids=["in-no-sudo-group", "sudo", "wheel"],
+)
+def test_a_linux_account_sudo_says_nothing_about_is_judged_by_its_groups_before_any_prompt(
+    tmp_path: Path, groups: str, asked: bool
+) -> None:
+    """(e) through apt, where sudo says only that a password is required, as many a sudo
+    tells a non-sudoer until one is typed (review of #754, the tester's #7410 item 4). An
+    account in none of the groups the distributions grant sudo to (sudo, wheel, admin) is
+    told plainly that it cannot install system packages, and the install goes on unasked;
+    one in sudo (Debian, Ubuntu) or wheel (Fedora, Arch, Alpine) is asked once, as before.
+    The first fails on 8de172a2, which asked, was refused, and blamed the password."""
+    box = machine(tmp_path, "linux", groups=groups)
+    run = at_a_terminal(
+        LINUX_SYSTEM,
+        box,
+        answers=[("Password:", PASSWORD.encode() + b"\n")] if asked else [],
+        at_most={"Password:": 1 if asked else 0},
+    )
+
+    assert run.status == 0, run.output
+    if asked:
+        assert not run.unanswered, run.output
+        assert "AFTER state=ok" in run.output, run.output
+        assert box.asked == ["-v"], box.calls
+        assert box.calls[-1] == "-k", box.calls
+        return
+    assert "AFTER state=no" in run.output, run.output
+    assert (
+        "tester cannot install system packages here (it is in none of the sudo, wheel or "
+        "admin groups), so skipping the packages apt would install" in run.output
+    ), run.output
+    assert box.calls == ["-n true", "-n -l"], box.calls
+    assert box.lines("apt-calls") == [], "apt ran anyway"
 
 
 @pytest.mark.parametrize("kernel", ["macos", "linux"])
@@ -810,10 +879,13 @@ def test_a_dry_run_on_linux_says_it_would_ask_once_and_calls_no_sudo(tmp_path: P
 # ---------------------------------------------------------------------------
 
 
-def test_ctrl_c_during_a_later_step_stops_the_keep_alive_and_drops_sudo(tmp_path: Path) -> None:
+@pytest.mark.parametrize("shell", list(SHELLS))
+def test_ctrl_c_during_a_later_step_stops_the_keep_alive_and_drops_sudo(
+    tmp_path: Path, shell: str
+) -> None:
     """(i) Ctrl-C while brew installs tmux: the keep-alive ignores Ctrl-C (any background
     job of a script does), so the installer's own INT trap must stop it."""
-    box = machine(tmp_path, "macos")
+    box = machine(tmp_path, "macos", shell=_shell(shell))
     (box.state / "brew-blocks").write_text("", encoding="utf-8")
     run = at_a_terminal(
         whole_run(box),
@@ -832,26 +904,32 @@ def test_ctrl_c_during_a_later_step_stops_the_keep_alive_and_drops_sudo(tmp_path
     assert run.left_behind == [], f"left running after Ctrl-C: {run.left_behind}"
 
 
-def _no_terminal_run(box: Machine, ending: str) -> tuple[subprocess.CompletedProcess[str], int]:
-    """sudo opened (already cached: no terminal needed), then `ending`. Its own session,
-    so everything it started shares its process group."""
+#: sudo opened (already cached: no terminal needed), with the keep-alive's cadence.
+_OPENED = (
+    'SUDO_REFRESH_SECONDS={every}\nOS=linux\nsudo_once "why" "what"\necho "keeper=$SUDO_KEEPER"\n'
+)
+
+
+def _no_terminal_run(
+    box: Machine, ending: str, *, every: int = 1
+) -> tuple[subprocess.CompletedProcess[str], int]:
+    """sudo opened, then `ending`. Its own session, so everything it started shares its
+    process group. Bounded well inside `sh()`'s own timeout: a keep-alive that holds the
+    installer's output (#754 under dash) holds the run until then."""
     result = sh(
-        "SUDO_REFRESH_SECONDS=1\n"
-        'echo "group=$$"\n'
-        "OS=linux\n"
-        'sudo_once "why" "what"\n'
-        'echo "keeper=$SUDO_KEEPER"\n'
-        f"{ending}\n"
-        "echo SURVIVED\n",
+        'echo "group=$$"\n' + _OPENED.format(every=every) + f"{ending}\necho SURVIVED\n",
         path=box.path,
         env={"HOME": str(box.home)},
         no_terminal=True,
+        shell=box.shell,
+        timeout=40,
     )
     group = re.search(r"group=(\d+)", result.stdout)
     assert group, result.stdout + result.stderr
     return result, int(group.group(1))
 
 
+@pytest.mark.parametrize("shell", list(SHELLS))
 @pytest.mark.parametrize(
     ("ending", "status"),
     [
@@ -865,37 +943,103 @@ def _no_terminal_run(box: Machine, ending: str) -> tuple[subprocess.CompletedPro
     ids=["die", "set-e", "TERM", "HUP", "INT", "exit"],
 )
 def test_however_the_installer_ends_the_keep_alive_stops_and_sudo_is_dropped(
-    tmp_path: Path, ending: str, status: int
+    tmp_path: Path, ending: str, status: int, shell: str
 ) -> None:
-    """(i) A failure, a signal or a plain end: the EXIT trap stops the loop and runs `sudo -k`."""
-    box = machine(tmp_path, "linux", cached=True)
-    result, group = _no_terminal_run(box, ending)
+    """(i) A failure, a signal or a plain end: the EXIT trap stops the loop and runs `sudo -k`.
+    Each straight after sudo opened, the moment the keep-alive may not have set its trap
+    yet: under dash its TERM was lost there, and `sudo_done` waited on it for good (review
+    of #754). Its sleep goes with it: at a 5 s cadence, one left behind is still there 2 s
+    later."""
+    box = machine(tmp_path, "linux", cached=True, shell=_shell(shell))
+    result, group = _no_terminal_run(box, ending, every=5)
 
     assert re.search(r"keeper=\d+", result.stdout), result.stdout + result.stderr
     assert "SURVIVED" not in result.stdout
     assert result.returncode == status, result.stdout + result.stderr
     assert box.calls[-1] == "-k", box.calls
-    assert _left_behind(group) == [], "the keep-alive outlived the installer"
+    assert _left_behind(group, within=2.0) == [], "the keep-alive or its sleep outlived it"
 
 
-def test_the_keep_alive_refreshes_and_ends_itself_when_the_installer_is_killed_outright(
-    tmp_path: Path,
-) -> None:
-    """(i) SIGKILL runs no trap at all. The loop is tied to the installer's PID: it refreshes
-    while the installer lives, and its next wake-up finds it gone and stops."""
-    box = machine(tmp_path, "linux", cached=True)
-    result, group = _no_terminal_run(
-        box,
-        # Waits on the refresh itself, bounded, before the kill.
-        "tries=0\n"
-        "until grep -q -x -e '-n -v' '" + str(box.state / "sudo-calls") + "' "
-        '|| [ "$tries" -ge 20 ]; do tries=$((tries + 1)); sleep 1; done\n'
-        "kill -KILL $$",
+def _environment(box: Machine) -> dict[str, str]:
+    """What `sh()` hands install.sh, on this box's PATH and HOME."""
+    environment = dict(os.environ)
+    environment.update(
+        {
+            "AISQUARE_INSTALL_LIB": "1",
+            "NO_COLOR": "1",
+            "AISQUARE_INSTALL_NO_HANDOFF": "1",
+            "AISQUARE_INSTALL_VERSION": "9.9.9",
+            "PATH": box.path,
+            "HOME": str(box.home),
+        }
     )
+    return environment
 
-    assert result.returncode == -signal.SIGKILL, result.stdout + result.stderr
+
+def _read_until_closed(fd: int, within: float) -> tuple[str, bool]:
+    """What `fd` gives until every process holding its other end has closed it, and whether
+    that came within `within` seconds."""
+    data = b""
+    deadline = time.monotonic() + within
+    while (left := deadline - time.monotonic()) > 0:
+        ready, _, _ = select.select([fd], [], [], left)
+        if not ready:
+            break
+        chunk = os.read(fd, 4096)
+        if not chunk:
+            return data.decode(errors="replace"), True
+        data += chunk
+    return data.decode(errors="replace"), False
+
+
+@pytest.mark.parametrize("shell", list(SHELLS))
+def test_the_keep_alive_refreshes_and_ends_itself_when_the_installer_is_killed_outright(
+    tmp_path: Path, shell: str
+) -> None:
+    """(i) SIGKILL runs no trap at all. The keep-alive refreshes while the installer lives;
+    its next wake-up finds its parent is no longer the installer, and it drops sudo
+    (`sudo -k`) itself and ends (review of #754, MINOR 3).
+
+    Its parent, not `kill -0`: a killed installer stays a zombie until what started it
+    reaps it, and `kill -0` finds a zombie (review of #754, MAJOR 1). So here the zombie
+    stays unreaped until the keep-alive has gone. Nor does the keep-alive hold the
+    installer's output: the pipe reading it ends with the kill."""
+    box = machine(tmp_path, "linux", cached=True, shell=_shell(shell))
+    calls = box.state / "sudo-calls"
+    snippet = (
+        _OPENED.format(every=1)
+        # Waits on the refresh itself, bounded, before the kill.
+        + f"tries=0\nuntil grep -q -x -e '-n -v' '{calls}' "
+        + '|| [ "$tries" -ge 20 ]; do tries=$((tries + 1)); sleep 1; done\n'
+        + "kill -KILL $$\necho SURVIVED\n"
+    )
+    installer = subprocess.Popen(
+        [box.shell, "-c", f'. "{SCRIPT}"\n{snippet}'],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=_environment(box),
+        start_new_session=True,
+    )
+    try:
+        assert installer.stdout is not None
+        output, closed = _read_until_closed(installer.stdout.fileno(), within=40)
+        left = _left_behind(installer.pid)  # its leader, the zombie, is not listed
+        last = box.calls[-1] if box.calls else ""
+    finally:
+        # Anything still in the group; macOS refuses a group of a zombie alone (EPERM).
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(installer.pid, signal.SIGKILL)
+        installer.wait(timeout=10)
+        if installer.stdout is not None:
+            installer.stdout.close()
+
+    assert closed, f"the installer's output was held open after the kill: {output}"
+    assert installer.returncode == -signal.SIGKILL, output
+    assert "SURVIVED" not in output
     assert "-n -v" in box.calls, f"the keep-alive never refreshed: {box.calls}"
-    assert _left_behind(group) == [], "the keep-alive outlived a killed installer"
+    assert left == [], "the keep-alive outlived a killed installer"
+    assert last == "-k", f"sudo was left open: {box.calls}"
 
 
 # ---------------------------------------------------------------------------
