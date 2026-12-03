@@ -6,20 +6,11 @@ on it as they do on any account. Its requests go to Kimi Code's Anthropic-compat
 endpoint, signed with your Kimi Code Console key, and draw on your Kimi Code membership
 quota instead of an Anthropic plan.
 
-## What it costs
-
 Kimi Code is a subscription, not pay-per-token billing. Every request a Kimi account makes
 counts against your membership's quota, which your other Kimi devices, the Kimi CLI and your
-other API keys share.
-
-- Kimi Code starts at the Plus plan. K3.1 Pro needs Plus or higher; its 1M-token context
-  needs Pro or higher.
-- The quota has a rolling 5-hour window and a monthly total. Legacy plans also have a
-  weekly window.
-- When the quota runs out, your agents stop until it resets. Kimi's Extra Usage bills a
-  prepaid balance after that, but only if you turned it on in Kimi.
-- Keys from the pay-as-you-go Kimi Open Platform (`api.moonshot.ai`) don't work here. Use a
-  key from the Kimi Code Console.
+other API keys share. Kimi Code starts at the Plus plan. K3.1 Pro needs Plus or higher; its
+1M-token context needs Pro or higher. Keys from the pay-as-you-go Kimi Open Platform
+(`api.moonshot.ai`) don't work here: use a key from the Kimi Code Console.
 
 ## Add the account
 
@@ -31,27 +22,36 @@ rlx accounts add --kimi
 ```
 
 rlx asks for the key with hidden input, checks it with Kimi, and makes a new account slot.
-It says which slot. To read the key from a file instead, pass `--key-file PATH`
-(`--key-file -` reads stdin). rlx finds your region by trying kimi.ai, then kimi.com;
-`--region global` or `--region china` names it. The slot runs K3.1 Pro with a 256K
-context; `--model 'k3.1-pro[1m]'` pins the 1M-context model instead.
+It says which slot. In the TUI, the Accounts page's *+ Add Kimi account* does the same.
+
+- `--key-file PATH` reads the key from a file instead (`--key-file -` reads stdin).
+- rlx finds your region by trying kimi.ai, then kimi.com. `--region global` or
+  `--region china` names it.
+- The slot runs K3.1 Pro with a 256K context. `--model 'k3.1-pro[1m]'` pins the
+  1M-context model instead.
+- Run it again to replace the key in place: `rlx accounts add --kimi` replaces the key of
+  the Kimi account you have, and `--slot <slot>` names one when you have several. `--new`
+  adds another Kimi account beside it.
 
 The key is kept in one place: a file only you can read, inside the slot. Claude Code reads
 it from there through its `apiKeyHelper` setting. It isn't in `settings.json`, the
-environment rlx builds, the board or any log. Run `rlx accounts add --kimi --slot <slot>`
-to replace the key in place.
+environment rlx builds, the board or any log.
 
 Check it:
 
 ```sh
 rlx accounts list            # the slot shows as Kimi, with its region and model
+rlx doctor --live            # its row: the key file, Kimi's endpoint, the key, the model
 rlx accounts run <slot>      # Claude Code on the slot; /status shows Kimi's base URL
 ```
+
+`rlx doctor` without `--live` checks only the key file, and says the rest is `--live`'s.
 
 ## Use it for agents
 
 A new Kimi account stays out of automatic selection, so nothing moves onto your Kimi quota
-until you say so. Until then, an agent runs on it only when you name it:
+until you say so. `accounts add` ends by saying how to opt in. Until then, an agent runs on
+it only when you name it:
 
 ```sh
 rlx fleet spawn coder --account <slot> --task <n>
@@ -59,12 +59,57 @@ rlx launch coder --account <slot>
 rlx team bind coder --account <slot>    # every coder from now on
 ```
 
-The TUI's Spawn dialog lists the account too. To let rlx pick it like any other account,
-opt it in:
+The TUI's Spawn dialog lists the account too. A launch that would have to pick an account
+by itself, while only a Kimi account that isn't opted in could run it, stops and says how to
+name it or opt it in. To let rlx pick it like any other account:
 
 ```sh
 rlx accounts enable <slot>
 ```
+
+Making it the machine's default (`rlx accounts default <slot>`) opts it in too, since the
+default is what an automatic pick takes first. `rlx accounts disable <slot>` takes it out of
+automatic selection again; naming it still works. On the Accounts page, *Enable* on its row
+opts it in.
+
+## Usage, limits and cost
+
+**Usage.** `rlx accounts usage` and the TUI's Accounts page read a Kimi account's quota from
+Kimi's usage endpoint, as they read an Anthropic account's: the rolling 5-hour window and the
+monthly quota, each with how much is used and when it resets, and the weekly window on the
+legacy plans that have one. If Kimi has no figures for the key, the account reads "Kimi
+reports usage to its own CLI only", and rlx learns its limits from the errors its sessions
+hit instead. It never shows a figure nobody read.
+
+**Limits.** Kimi has three limits: the 5-hour window, the weekly window (legacy plans only)
+and the monthly quota. When a session hits one, Kimi says which ("You've reached your
+5-hour usage limit", "… monthly usage limit for this billing cycle") and Claude Code stops.
+rlx reads that as the account's limit, as it reads Anthropic's, and marks the account full
+until the window resets, at the time Kimi's usage reading gives for it. Kimi's message
+names no time, so with no reading rlx waits the window's own length at most: 5 hours,
+7 days, or 31 days for the month. A monthly limit's line on the board says "resets with the
+billing cycle" and the latest it can be, and a reading that shows the month under 100 %
+lifts it sooner. Kimi's Extra Usage bills a prepaid balance past the quota, but only if you
+turned it on in Kimi.
+
+**Hand-over.** A Kimi agent that hits a limit moves only to another Kimi account you opted
+in that has room, and resumes its session there; see [Moving an agent between
+accounts](#moving-an-agent-between-accounts).
+
+**Cost.** A Kimi account's tokens are counted, never priced at Claude's prices: Kimi bills
+them as part of the membership. `rlx fleet top` shows `plan` in such an agent's cost column,
+with a note under the table. `rlx outcomes` and the TUI's *Usage & stats* page say its tokens
+are "included in the Kimi plan", not priced.
+
+**Models and effort.** A Kimi account runs Kimi's models only. rlx's own model choices (a
+role's model, a model ladder's rung, the Spawn dialog, `--model`) speak in Claude Code's tiers
+(`opus`, `sonnet`, …), and every tier runs the slot's model. A Kimi model id (`k3.1-pro`,
+`k3.1-pro-highspeed`, `k3`, …) runs as itself. `k3.1-pro[1m]` runs only on a slot added with
+it: on a 256K slot it runs the slot's model. Anything else, a full Anthropic model id first,
+is refused before anything starts, with the ids the slot can run. Effort maps to K3.1 Pro's
+three levels, never below what you asked: `low` stays low, `medium` and `high` run high,
+`xhigh` and `max` run max. Thinking stays on, which K3.1 Pro requires: a shell's
+`MAX_THINKING_TOKENS=0` is left out of the launch, and the launch says so.
 
 ## Moving an agent between accounts
 
@@ -77,38 +122,46 @@ number is reused by another account.
   and resumes its session there. From a Kimi account to an Anthropic one, or back, it's
   refused, and nothing is stopped. To carry on with the task on another provider, stop the
   agent and spawn a new one on that account for the same task.
-- A usage-limit hand-over, and `fleet switch` without `--to`, never move a Kimi agent to an
-  Anthropic account. When the next account in line is an Anthropic one, the move is refused,
-  nothing is changed, and the agent stays on its Kimi account.
+- A usage-limit hand-over, and `fleet switch` without `--to`, move a Kimi agent only to
+  another Kimi account you opted in, never to an Anthropic one, and never to one whose key
+  Kimi refused. When there's none with room, the agent stays where it is and waits for its
+  limit to lift.
 - A restart or a fork onto another provider's account (the Spawn dialog's *Continue from*)
   starts fresh, with a hand-off prompt built from the board, and says so.
 
-## What stands aside on a Kimi account
+## Permissions on a Kimi account
 
-- **Auto mode.** Claude Code's `auto` permission mode sends each action that no allow rule
-  covers to a safety check on Anthropic's own server. Behind Kimi that check never answers,
-  and the agent stops on a question only a person can answer. `auto` is every fleet role's
-  mode and Claude Code's own default, so `rlx launch`, `rlx accounts run` and the fleet start
-  Claude Code on a Kimi account in `acceptEdits` mode instead and say so in one dim line. A mode you name yourself
-  (`--permission-mode plan`) is kept.
-  File edits in its folders run without asking. A shell command your allow rules don't
-  cover asks you, and the fleet shows the agent as needing you. To let an agent work
-  unattended, allow the commands it runs (for example `Bash(git status:*)`) in the slot's
-  `settings.json`.
+Claude Code's `auto` permission mode sends each action that no allow rule covers to a safety
+check on Anthropic's own server. Behind Kimi that check never answers, and the agent stops
+on a question only a person can answer. `auto` is every fleet role's mode and Claude Code's
+own default, so `rlx launch`, `rlx accounts run` and the fleet start Claude Code on a Kimi
+account in `acceptEdits` mode instead, and say so in one dim line.
+
+- A mode you name on the command line (`--permission-mode plan`) is kept. A `defaultMode`
+  in a settings file is not: the launch names `acceptEdits` on the command line, which wins
+  over it.
+- File edits in the agent's folders run without asking. A shell command your allow rules
+  don't cover asks you, and the fleet shows the agent as needing you.
+- To let an agent work unattended, allow the commands it runs (for example
+  `Bash(git status:*)`) in the slot's `settings.json`. `rlx accounts settings --sync` leaves
+  a Kimi slot's settings alone, because they carry its login.
+
+## What else stands aside on a Kimi account
+
 - **Remote Control.** Claude Code turns it on only behind the Anthropic API. A launch on a
   Kimi account leaves it off, with one dim line saying why.
 - **Explainability tracing.** The tracing proxy forwards to Anthropic, so a Kimi account is
   never traced. With tracing on, a launch on a Kimi account keeps Kimi's base URL and says,
   in one dim line, that tracing is not on a Kimi account. Every other agent stays traced.
-- **Not standing aside: web search and web fetch.** Claude Code's WebSearch and WebFetch
-  tools work on a Kimi account: on the dev account, an agent's search found Kimi Code's own
-  page and its fetch of a web page came back 200 (Claude Code 2.1.335, December 2026). The
-  search goes to Kimi's endpoint like every other request, not to Anthropic.
 - **Persona import.** When the manager runs on a Kimi account, `rlx persona import` asks
   Kimi with the slot's own model. If Kimi can't give a structured answer, the error says the
   call ran on Kimi, and the next engine runs on Anthropic credentials, as it would with no
   manager. That next engine, the Anthropic API, doesn't run from a shell in a Kimi agent's
   pane: see below.
+- **Not standing aside: web search and web fetch.** Claude Code's WebSearch and WebFetch
+  tools work on a Kimi account: on the dev account, an agent's search found Kimi Code's own
+  page and its fetch of a web page came back 200 (Claude Code 2.1.335, December 2026). The
+  search goes to Kimi's endpoint like every other request, not to Anthropic.
 
 ## Credentials stay with their provider
 
@@ -125,13 +178,44 @@ number is reused by another account.
   URL with your Anthropic key. The import says so and goes on to its next engine, if any. Run
   it from an ordinary shell to use the Anthropic API.
 
+## Output you can ignore
+
+- Claude Code doesn't know Kimi's model names. In print mode (`claude -p`, which persona
+  import's manager engine runs) it writes a line such as
+  `[claude-code:unrecognized_model] {"model":"k3.1-pro",…}` to stderr. It's harmless: the
+  request runs on the slot's model.
+- Claude Code's banner reads `k3.1-pro · API Usage Billing`, as it does for any key. Kimi
+  bills a Console key's requests to your membership's quota.
+- `/status` lists Kimi's URL as its `Anthropic base URL`, and `Auto mode server:
+  Disabled`. Both are expected on a Kimi account.
+
+## Troubleshooting
+
+- **Kimi refused the key.** `rlx accounts usage` shows "Kimi refused the slot's key (HTTP
+  401)", and `rlx doctor --live` shows the key ✗. The key was revoked or mistyped. Until you
+  replace it, no automatic choice takes the account. Make a new key in the Kimi Code Console
+  and run `rlx accounts add --kimi --slot <slot>`.
+- **An error from in front of Kimi.** A 403 from Kimi's edge (a Cloudflare block page)
+  or a 5xx says nothing about your key, so rlx treats it as a reading it couldn't take: usage
+  shows the HTTP status from Kimi's usage endpoint, `doctor --live` says "nothing said of the
+  key", and the next read tries again. If it persists, check your network, proxy or VPN.
+- **No usage figures.** "Kimi reports usage to its own CLI only" means Kimi's usage endpoint
+  has no figures for this key. The account still works; rlx learns its limits from the
+  sessions' errors.
+- **A model is refused.** "slot N runs on Kimi Code (k3.1-pro): '…' is not a Kimi model"
+  means a full Anthropic model id reached a Kimi account: a role's model, a `--model` you
+  typed, or a ladder. Use a tier (`opus`, `sonnet`) or a Kimi id.
+
 ## Remove it
 
 ```sh
 rlx accounts remove <slot>
 ```
 
-This removes the slot, with its key file. While a fleet agent still runs on the account, the
+This removes the account and deletes its key file. rlx keeps the slot's folder, renamed,
+and says where, until you delete it. While a fleet agent still runs on the account, the
 removal is refused, because the agent's next request needs that key. Stop the agent first
-(`rlx fleet stop <label>`), or pass `--force` to remove it anyway: the removal then names
-the agents left without a key. To revoke the key itself, delete it in the Kimi Code Console.
+(`rlx fleet stop <label>`, or `rlx fleet reap` for agents whose pane is gone), or pass
+`--force` to remove it anyway: the removal then names the agents left without a key, and
+their next request fails with Claude Code's "Not logged in". To revoke the key itself,
+delete it in the Kimi Code Console.

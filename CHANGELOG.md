@@ -29,43 +29,73 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   free is said once on the board, and the Doctor's disk row warns about it. On native
   Windows, where tidy only reports, rlx reads and says the size and frees nothing;
   App settings and the Doctor say so. It asks no one there.
-- **Kimi agents in the fleet.** An agent on a Kimi account
-  (`rlx accounts add --kimi`) works in the fleet like any Claude Code agent:
-  `fleet spawn --account <slot>`, `rlx launch --account <slot>` and the Spawn dialog start it,
-  and `tell`, `stop` and `restart` (which resumes the same session) work on it. `fleet switch`
-  moves it to another Kimi account. Switching a Kimi agent to an Anthropic account, or the
-  other way, is refused before anything stops, because a conversation can't move between
-  providers, judged from the provider rlx recorded when it started the agent, so removing
-  its account changes nothing. A restart or fork onto the other provider's account starts
-  fresh, with a hand-off prompt. `rlx accounts remove` refuses a Kimi account a fleet agent
-  still runs on, since the agent's next request needs its key; `--force` removes it anyway
-  and names the agents. A Kimi account's own settings allow the board commands its agents
-  need (`task add/list/show/claim/next/review/done/block/release/reopen`, `note`, `board`,
-  `team show/status/log/verify/focus/signals`) and no other rlx command: `team spawn` and
-  `team bind`, which can run a program or change a role's launch, ask. A Kimi account that
-  allowed all of `task` and `team` loses those two rules at its next launch. A board command
-  any agent rlx starts runs (on any account, by `launch`, the fleet or `accounts run`) reads a
-  `task add --detail-file` only in that agent's own tree: a file outside it, a link out of it
-  or a `..` path is refused, so an agent cannot put a key or login on the board by naming
-  it. A manager also reads one from its own rlx state folder (`projects/<id>/manager/`),
-  where it keeps its contracts, and from no other. A person at a shell no agent started reads
-  any file, as before. On native Windows, where no rlx agent runs, an agent's command reads no
-  file by name, and its refusal says to give the text with `--detail`. Such an agent also acts
-  on the board only as itself: its `note`, `task`, `team` and `brief` commands take `--as`
-  only for its own session (left out, it is its own), and name only its own board's tasks;
-  anything else is refused with nothing written. rlx's MCP server, when its launch mounts it
-  (`[agents] mcp`), is bound the same way: its tools act as the agent's own session and name
-  only its own board's tasks, an approved one too. A manager keeps its powers over its own
-  board, and a person at a shell of their own is unchanged. Remote Control, explainability tracing and Claude Code's auto mode stand
-  aside on a Kimi account, with one dim line each: tracing keeps Kimi's base URL, and the
-  agent runs in `acceptEdits` mode, because auto mode's safety check is on Anthropic's
-  server. No credential crosses
-  providers: a launch on a Kimi account drops your shell's Anthropic login and tracing's
-  headers, and a launch from a Kimi agent's pane onto an Anthropic account drops the Kimi
-  base URL and model names it inherited. `rlx accounts run` does the same both ways. Persona
-  import's manager engine runs on the Kimi account's own model, and its api engine refuses to
-  run in a Kimi agent's pane, where it would send an Anthropic key to Kimi. See
-  [Kimi Code](docs/kimi-code.md).
+- **Claude Code on your Kimi Code subscription.** `rlx accounts add --kimi` makes a Claude
+  Code account whose model is Kimi's (K3.1 Pro, 256K, or 1M with `--model 'k3.1-pro[1m]'`),
+  from a Kimi Code Console key: rlx asks for the key hidden (or reads it with `--key-file`),
+  checks it with Kimi, finds your region (or takes `--region global|china`), and keeps it in
+  an owner-only file Claude Code reads through `apiKeyHelper`, never in `settings.json`, the
+  environment, the board or a log. Its requests draw on your Kimi membership's quota, not an
+  Anthropic plan.
+  - With one Kimi account already, `accounts add --kimi` replaces that account's key in
+    place; `--new` adds another account beside it, and with several, `--slot` names the one
+    whose key it replaces.
+  - A new Kimi account stays out of automatic selection, marked `(auto off)` in
+    `accounts list`, until you opt it in with `rlx accounts enable <slot>` (or make it the
+    machine's default); `--account`, a role binding or a default run it before that.
+  - `rlx accounts usage` and the Accounts page read its usage windows from Kimi. Kimi's limit
+    messages mark the account full until the window resets (a month at most 31 days, lifted
+    sooner by a reading of the new month). A key Kimi refuses is said as such, and the
+    account is left out of automatic selection until it is re-keyed. A Kimi agent hands over
+    only to another opted-in Kimi account with room; with `[accounts] cross_agent_handover`
+    on and none left, it starts fresh on another agent's account. `rlx doctor --live` checks
+    its key file, Kimi's endpoint, the key and the model.
+  - Its tokens are counted, never priced at Claude's prices: `fleet top` shows `plan`, and
+    `outcomes` and the usage page say "included in the Kimi plan". Model tiers run the
+    slot's model, an Anthropic model id is refused before anything starts, and effort maps
+    onto K3.1 Pro's low, high and max with thinking kept on.
+  - Its agents work in the fleet like any Claude Code agent (`fleet spawn --account`,
+    `launch --account`, the Spawn dialog, `tell`, `stop`, `restart`), and `fleet switch`
+    moves one between Kimi accounts. A conversation never moves between Kimi and Anthropic,
+    judged from the provider recorded when the agent started: such a switch is refused
+    before anything stops, and a restart or fork across starts fresh with a hand-off prompt.
+    `rlx accounts remove` refuses a Kimi account a fleet agent still runs on; `--force`
+    removes it anyway and names the agents.
+  - Its agents run with no one to approve a command, so a Kimi account's own settings allow
+    the board commands they need, each by name:
+    `task add/list/show/claim/next/review/done/block/release/reopen`, `note`, `board` and
+    `team show/status/log/verify/focus/signals`; `team spawn`, `team bind` and `task drop`
+    ask. Your own Claude Code allow, ask and deny
+    rules and extra directories are merged into the slot when it is added, at
+    `rlx accounts settings --sync` and at each launch, except a rule allowing all of `task`
+    or `team`, which an earlier build wrote: it is taken out at the slot's next launch.
+  - Claude Code's auto mode, Remote Control and explainability tracing stand aside on a Kimi
+    account, with one dim line each: its agents run in `acceptEdits`, because auto mode's
+    safety check is on Anthropic's server. No credential crosses providers either way, and
+    persona import's api engine refuses to run in a Kimi agent's pane.
+
+  See [Kimi Code](docs/kimi-code.md).
+
+### Security
+
+- **An agent's board commands read files only in its own tree, and act only as itself.**
+  This holds for every agent rlx starts, on any account (by `launch`, the fleet or
+  `accounts run`), Anthropic's included:
+  - `task add --detail-file` reads only a regular file of at most 1 MB inside the agent's own
+    tree: a file outside it, a link out of it or a `..` path is refused, so an agent cannot
+    put a key or a login on the board by naming it. A manager also reads one from its own rlx
+    state folder (`projects/<id>/manager/`), where it keeps its contracts, and from no other.
+    On native Windows, where no rlx agent runs, an agent's command reads no file by name,
+    and its refusal says to give the text with `--detail`.
+  - Its `note`, `task`, `team` and `brief` commands take `--as` only for its own session
+    (left out, it is its own), and name only its own board's tasks; anything else is refused
+    with nothing written. rlx's MCP server, when its launch mounts it (`[agents] mcp`), is
+    bound the same way: its tools act as the agent's own session and name only its own
+    board's tasks, an approved one too.
+  - A manager keeps its powers over its own board, and a person at a shell no agent started
+    is unchanged: they read any file, as before.
+  - **After upgrading, relaunch your running agents, managers first.** An agent an earlier
+    rlx started has no tree, so every `--detail-file` it passes is refused until it is
+    relaunched, and a manager passes its contracts by path.
 
 ### Changed
 
