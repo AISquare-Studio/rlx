@@ -4166,10 +4166,16 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if project is None:
             self.notify("that project is no longer listed", severity="warning", timeout=4)
             return
-        from aisquare.cli.ui.spawn import SpawnDialog
+        from aisquare.cli.ui.spawn import SpawnDialog, default_role
 
+        # Role opens on manager for a project with no active manager, else on (none) (OA7).
         self.push_screen(
-            SpawnDialog(project, projects=listed, accounts=self._accounts),
+            SpawnDialog(
+                project,
+                projects=listed,
+                accounts=self._accounts,
+                role_default=default_role,
+            ),
             callback=self.spawn_finished,
         )
 
