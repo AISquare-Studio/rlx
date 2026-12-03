@@ -539,8 +539,9 @@ def standing_by(
       ``ask=False`` and takes :func:`gone_in` off at its paint, as the board panel does.
 
     A session no fleet row ever held (started by hand) has nothing but its end to say it went:
-    one killed with no ``SessionEnd`` stands by until its person's next prompt or
-    ``team standby --off`` ends the mark, or a prune with ``--older-than`` past it.
+    one killed with no ``SessionEnd`` stands by until its mark ends: its person's next prompt,
+    ``team standby --off``, or for an ``asked`` standby, work in flight on its board. A prune
+    spares it while the mark holds, as it spares any session on standby.
 
     Reads only, never writes (``tidy=False``): the board panel reads it on its event loop. One
     query when no session is quiet with a mark, which is nearly always."""
