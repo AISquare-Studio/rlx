@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -118,6 +119,29 @@ def claude_code_notice(version: str, claim: str) -> tuple[dict[str, Any], dateti
     assert document["version"] == version
     notice = document["notices"][claim]
     return notice["payload"], datetime.fromisoformat(notice["recorded_at"])
+
+
+_CLOCK_RESET = re.compile(r"(?<=resets )\d{1,2}(?::\d{2})?[ap]m(?= \((?P<zone>[^)]+)\))")
+"""A notice's clock-time reset and the zone it names: ``6:08am`` of ``resets 6:08am
+(America/Toronto)``."""
+
+
+def resetting_at(payload: dict[str, Any], resets: datetime) -> dict[str, Any]:
+    """:func:`claude_code_notice`'s ``payload`` with the notice's clock-time reset moved to
+    the minute of ``resets``, in the zone it names. Its version's own words are kept.
+
+    For a test that fires the notice through the hook on the real clock, where the recorded
+    ``resets 6:08am (America/Toronto)`` is read against now. In the five minutes after 6:08
+    (``RESET_PASSED_GRACE``) it is the reset just passed: the line reads ``resets now`` and the
+    account's mark has lifted (#756's full run, task #76). In the fifteen before it, a fleet
+    agent waits for it rather than switching (``wait_if_reset_within_minutes``)."""
+    message = payload["last_assistant_message"]
+    match = _CLOCK_RESET.search(message)
+    assert match is not None, f"no clock-time reset in {message!r}"
+    local = resets.astimezone(ZoneInfo(match.group("zone")))
+    clock = f"{local.hour % 12 or 12}:{local.minute:02d}{'am' if local.hour < 12 else 'pm'}"
+    moved = message[: match.start()] + clock + message[match.end() :]
+    return {**payload, "last_assistant_message": moved}
 
 
 # --------------------------------------------------------------------------- helpers
