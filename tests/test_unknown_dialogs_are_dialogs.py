@@ -458,14 +458,25 @@ PERMISSION_CHOOSERS = {what: rows for what, rows in _captures().items() if _asks
 """Every real capture of a chooser with a Yes among its options: Claude Code's permission
 chooser, which its ``Notification`` tells of only where its hooks run."""
 
+A_YES_WORDED_ANEW = [
+    " Run git push origin HEAD?",
+    f" {shots.MARK} 1. No, and tell Claude what to do differently",
+    "   2. Yes, and don't ask again for git push commands in this folder",
+    " Esc to cancel",
+]
+"""A chooser whose one Yes says more than "Yes": a Yes is read by its first word, so no wording
+of it the suite has not seen yet turns a question into no need (the manager on #7996)."""
+
 ASKED_BEFORE_ANY_HOOK = {
     **PERMISSION_CHOOSERS,
+    "a chooser whose one Yes is 'Yes, and don't ask again'": A_YES_WORDED_ANEW,
     "the 'Teach auto mode' dialog": shots.TEACH_AUTO_MODE,
     "a chooser rlx knows by its box": shots.BOXED_CHOOSER,
     "the folder-trust question": shots.REAL_TRUST,
 }
 """What still needs the person before an agent's first hook (``fleet._start_dialog``): a
-question Claude Code asks, the RA9 dialogs it puts up by itself, and its folder-trust question."""
+question Claude Code asks (its 5 permission choosers, and one whose Yes is worded anew), the RA9
+dialogs it puts up by itself, and its folder-trust question."""
 
 
 def test_the_choosers_with_a_yes_are_its_five_permission_choosers_and_no_picker() -> None:
@@ -477,6 +488,7 @@ def test_the_choosers_with_a_yes_are_its_five_permission_choosers_and_no_picker(
         assert "permission chooser" in what or "first option is No" in what, what
     for picker, rows in PICKERS.items():
         assert not _asks_with_a_yes(rows), picker
+    assert _asks_with_a_yes(A_YES_WORDED_ANEW), "a Yes worded anew is still one"
 
 
 @pytest.mark.parametrize("picker", list(PICKERS))
