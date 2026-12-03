@@ -35,7 +35,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core import harness, paths, pricing
-from aisquare.core.agent_adapters import claude_kimi, claude_provider
+from aisquare.core.agent_adapters import claude_kimi, claude_modes, claude_provider
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.claude_usage import scan
 from aisquare.core.agent_adapters.types import option_values
@@ -1110,6 +1110,9 @@ def test_the_one_provider_rewrite_is_keyed_on_the_slot_the_environment_runs_on(
 
     assert done.argv == [
         "claude",
+        # H3 (#98): auto mode locked out of the session as well as stood aside
+        "--settings",
+        json.dumps(claude_modes.GUARD),
         "--model",
         "k3.1-pro",
         "--effort",
