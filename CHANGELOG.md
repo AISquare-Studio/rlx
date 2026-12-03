@@ -15,8 +15,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   moves it to another Kimi account. Switching a Kimi agent to an Anthropic account, or the
   other way, is refused before anything stops, because a conversation can't move between
   providers. A restart or fork onto the other provider's account starts fresh, with a
-  hand-off prompt. Remote Control and explainability tracing stand aside on a Kimi account,
-  with one dim line each, and tracing keeps Kimi's base URL. No credential crosses
+  hand-off prompt. Remote Control, explainability tracing and Claude Code's auto mode stand
+  aside on a Kimi account, with one dim line each: tracing keeps Kimi's base URL, and the
+  agent runs in `acceptEdits` mode, because auto mode's safety check is on Anthropic's
+  server. No credential crosses
   providers: a launch on a Kimi account drops your shell's Anthropic login and tracing's
   headers, and a launch from a Kimi agent's pane onto an Anthropic account drops the Kimi
   base URL and model names it inherited. Persona import's manager engine runs on the Kimi

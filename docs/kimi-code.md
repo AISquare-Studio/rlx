@@ -75,18 +75,32 @@ and its model names are that provider's, so the other one would refuse it.
   and resumes its session there. From a Kimi account to an Anthropic one, or back, it's
   refused, and nothing is stopped. To carry on with the task on another provider, stop the
   agent and spawn a new one on that account for the same task.
-- A usage-limit hand-over moves a Kimi agent only to another Kimi account with room.
+- A usage-limit hand-over, and `fleet switch` without `--to`, moves a Kimi agent only to
+  another Kimi account that is opted in and has room.
 - A restart or a fork onto another provider's account (the Spawn dialog's *Continue from*)
   starts fresh, with a hand-off prompt built from the board, and says so.
 
 ## What stands aside on a Kimi account
 
+- **Auto mode.** Claude Code's `auto` permission mode sends each action that no allow rule
+  covers to a safety check on Anthropic's own server. Behind Kimi that check never answers,
+  and the agent stops on a question only a person can answer. `auto` is every fleet role's
+  mode and Claude Code's own default, so `rlx launch` and the fleet start an agent on a Kimi
+  account in `acceptEdits` mode instead and say so in one dim line. A mode you name yourself
+  (`--permission-mode plan`) is kept.
+  File edits in its folders run without asking. A shell command your allow rules don't
+  cover asks you, and the fleet shows the agent as needing you. To let an agent work
+  unattended, allow the commands it runs (for example `Bash(git status:*)`) in the slot's
+  `settings.json`.
 - **Remote Control.** Claude Code turns it on only behind the Anthropic API. A launch on a
   Kimi account leaves it off, with one dim line saying why.
 - **Explainability tracing.** The tracing proxy forwards to Anthropic, so a Kimi account is
   never traced. With tracing on, a launch on a Kimi account keeps Kimi's base URL and says,
   in one dim line, that tracing is not on a Kimi account. Every other agent stays traced.
-- **Anthropic's web tools.** WEB-TOOLS-VERIFIED-ON-THE-DEV-SLOT
+- **Not standing aside: web search and web fetch.** Claude Code's WebSearch and WebFetch
+  tools work on a Kimi account: on the dev account, an agent's search found Kimi Code's own
+  page and its fetch of a web page came back 200 (Claude Code 2.1.335, December 2026). The
+  search goes to Kimi's endpoint like every other request, not to Anthropic.
 - **Persona import.** When the manager runs on a Kimi account, `rlx persona import` asks
   Kimi with the slot's own model. If Kimi can't give a structured answer, the error says the
   call ran on Kimi, and the next engine runs on Anthropic credentials, as it would with no
