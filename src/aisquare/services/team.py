@@ -4886,12 +4886,24 @@ def hook_session_end(session_id: str, cwd: Path | None, *, reason: str | None = 
     first prompt after it does, should tmux not answer the start hook. Anything
     else — an exit, a logout, a reason this version does not know, a nested
     child clearing ITS session — releases, as every end always did.
+
+    Unless the end lands after its row has moved on (:func:`_a_late_end`, HM3). A pause, by
+    hand or for the home's move, says the agent's claims are kept, and a hand-over's are
+    the replacement's. Both end the row before the process they stopped has always fired
+    this hook. A window killed outright, or a hook slower than the exit, landed after the
+    hand-over's mark was taken back and released every ``doing`` claim as "session
+    ended" (the owner's move, 2026-12-03: three agents' claims). An end that lands after
+    the fleet stopped its row parks the claims, as that stop left them. One from a
+    process the row no longer runs, its session resumed in a new one, changes nothing.
     """
     if not orchestrator.team_enabled():
         return
     with store_session() as store:
         session = store.get_session(session_id)
         if session is None:
+            return
+        late = _a_late_end(store, session)
+        if late == "predecessor":
             return
         store.delete_meta(_unbriefed(session.id))
         # No "left" feed event either way — the board's session panel is the
@@ -4905,6 +4917,13 @@ def hook_session_end(session_id: str, cwd: Path | None, *, reason: str | None = 
             # that takes the claims over — so they wait for it exactly as a
             # /clear parks them. ``switch`` releases them itself should the
             # replacement never start (review of #205, finding 6).
+            store.end_session(session.id, release_claims=False)
+        elif late == "parked":
+            # The fleet stopped its row before this hook ran, and that stop dealt with
+            # the claims: kept for the resume or the replacement, as under the mark, or
+            # released by a plain stop. A real end gives them back on its own path:
+            # `fleet stop` (a paused agent's too), a reap, a hand-over whose replacement
+            # never started (`fleet._abandon_handover`).
             store.end_session(session.id, release_claims=False)
         else:
             released = _release_session(store, session, why="session ended")
@@ -6046,6 +6065,74 @@ def _handing_over_a_fleet_row(store: ContextStore, session: TeamSession) -> bool
         return _fleet_row_for(store, session.id) is not None
     except Exception:
         return False
+
+
+def _a_late_end(
+    store: ContextStore, session: TeamSession
+) -> Literal["parked", "predecessor"] | None:
+    """What a ``SessionEnd`` is that landed after its row moved on (HM3), else ``None``.
+
+    ``parked``: the row recorded against the session has ended, and the fleet stopped it
+    (``ended_by`` ``stopped``), paused it (``FleetAgent.paused_at``), or holds the
+    hand-over's mark on its session. Each such end has dealt with the claims itself, in
+    the store session that ended the row: a pause, by hand or for the home's move, keeps
+    them; a hand-over (``fleet switch``, the restart of a running agent) keeps them for
+    its replacement, the same id resumed or a fresh one that takes them over, and gives
+    them back when none starts (``fleet._abandon_handover``); a plain ``fleet stop``
+    released them. ``restart`` takes its mark back before it starts the replacement, so
+    a late end in that gap is told by the row alone. A row a listing found ``died`` is
+    not the fleet's doing, and its process's end still releases.
+
+    ``predecessor``: the row is live on this id again, a resume that kept it, and the
+    process running this hook is proven another than the one in its pane: its pid
+    (:func:`_pane_holds`), or its window, which names an earlier row of this session
+    (:func:`_from_an_earlier_window`). It is the end of the process that resume
+    replaced, and the live session is not its to end.
+
+    Fail-open towards RELEASING, as the rest of this section: a row that cannot be read,
+    or a process that cannot be told (tmux not answering, no window named), is an end
+    like any other.
+    """
+    try:
+        row = store.fleet_agent_of_session(session.id)
+        if row is None:
+            return None
+        if row.ended_at is None:
+            if _from_an_earlier_window(store, row, session.id):
+                return "predecessor"
+            return "predecessor" if _pane_holds(row, session.agent) is False else None
+        if (
+            row.ended_by == "stopped"
+            or row.paused_at is not None
+            or session.state == HANDOVER_STATE
+        ):
+            return "parked"
+    except Exception:
+        return None
+    return None
+
+
+def _from_an_earlier_window(store: ContextStore, live: FleetAgent, session_id: str) -> bool:
+    """Whether this hook's window names an ENDED row of ``session_id`` other than ``live``.
+
+    ``AISQUARE_FLEET_AGENT`` is the row a window was started for, and every process in it
+    inherits it: the agent and its hooks. A resume starts a new row in a new window on the
+    same session, so a hook that names the earlier row runs in the window that row had,
+    the process the resume replaced. Asked first because it costs no tmux, and because it
+    is the one proof an agent that hands its hooks no pid has (Codex: its hooks run
+    outside any tool shell in either process, so :func:`_pane_holds` says ``True`` of
+    both). Never read as a claim to a row (rule 1): it only spares a live session an end
+    that is not its own, at worst until the row's own end releases."""
+    named = orchestrator.env_fleet_agent()
+    if named is None or named == live.id:
+        return False
+    earlier = store.get_fleet_agent(named)
+    return (
+        earlier is not None
+        and earlier.id != live.id
+        and earlier.session_id == session_id
+        and earlier.ended_at is not None
+    )
 
 
 def _clearing_its_own_pane(store: ContextStore, session: TeamSession) -> bool:
