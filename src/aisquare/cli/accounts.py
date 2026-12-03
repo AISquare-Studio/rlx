@@ -1911,7 +1911,19 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
         stderr_console().print(
             f"accounts: {account_provider.auto_mode_note(routed)}", style="dim", markup=False
         )
-    _exec(found.binary, argv, accounts_service.session_env(account))
+    env = accounts_service.session_env(account)
+    # As `rlx launch` scrubs it, both ways: from a Kimi pane onto an Anthropic slot, the Kimi
+    # session's base URL, model pins and logins stay behind (a k3.1-pro pin would be asked of
+    # Anthropic); onto a Kimi slot, no Anthropic login or tracing header goes with it.
+    if get_adapter(account.agent).capabilities.model_proxy:
+        dropped = account_provider.scrub(env, routed)
+        if dropped:
+            stderr_console().print(
+                f"accounts: {account_provider.scrub_note(routed, dropped)}",
+                style="dim",
+                markup=False,
+            )
+    _exec(found.binary, argv, env)
 
 
 app.command(

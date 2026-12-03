@@ -394,7 +394,14 @@ def draft_with_api(
     ``ANTHROPIC_AUTH_TOKEN``, an ``ant auth login`` profile); aisquare stores no key.
     ``messages.parse`` validates the answer against :class:`PersonaDraft`. The usage
     goes to ``progress``, because an import costs money and says so.
+
+    Never from a Kimi Code session's environment (a shell in a Kimi agent's pane): the SDK
+    would follow its inherited base URL to Kimi with this environment's Anthropic key, so the
+    engine refuses and the ladder goes on (``account_provider.anthropic_api_refusal``).
     """
+    refusal = account_provider.anthropic_api_refusal(os.environ)
+    if refusal is not None:
+        raise EngineUnavailable(f"api engine: {refusal}")
     try:
         import anthropic
     except ImportError:

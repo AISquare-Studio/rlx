@@ -3,7 +3,7 @@ Claude Code slot in the fleet (task #94).
 
 A Kimi slot is an ordinary Claude Code slot (``core.agent_adapters.claude_provider`` is the one
 place that says a slot is Kimi-backed): the agent is still Claude Code, so spawn, tell, stop,
-restart and resume, the hooks, the board and the captain hold on it unchanged. Three things do
+restart and resume, the hooks, the board and the captain hold on it unchanged. Four things do
 not come with it, and this module answers each, for every launching seam alike:
 
 - **Explainability tracing.** The proxy forwards to the Anthropic API. Measured on Claude Code
@@ -16,6 +16,9 @@ not come with it, and this module answers each, for every launching seam alike:
   slot carries none of those variables (:func:`scrub`).
 - **Remote Control**, which Claude Code refuses behind any host but the Anthropic API
   (:func:`remote_control_refusal`).
+- **A direct call to the Anthropic API** from a Kimi session's environment (persona import's
+  api engine): the SDK would follow the inherited base URL to Kimi with an Anthropic key, so
+  it is refused (:func:`anthropic_api_refusal`).
 - **Moving a session between providers.** A conversation's thinking is signed by the provider
   that wrote it and its model ids are that provider's: Kimi's would be refused by Anthropic,
   and an Anthropic id sent to Kimi falls back silently to another model. ``fleet switch`` is
@@ -127,6 +130,22 @@ def tracing_refusal(env: Mapping[str, str] | None) -> str | None:
     return (
         f"tracing is not on a {routed.label} account — {routed.where()}, not through the "
         "proxy; launching untraced"
+    )
+
+
+def anthropic_api_refusal(env: Mapping[str, str]) -> str | None:
+    """Why a direct call to the Anthropic API is not made from ``env``: it carries a Kimi
+    Code session's routing (:func:`inherited_routing`), whose base URL the Anthropic SDK
+    follows, so the environment's Anthropic credential would go to Kimi. Refused, not
+    re-routed (manager, task #94's reopen): ``None`` for any other environment. Names the
+    variables carried, never their values."""
+    carried = [name for name in inherited_routing(env) if name in env]
+    if not carried:
+        return None
+    return (
+        f"this environment carries a {claude_provider.LABEL} session's routing "
+        f"({', '.join(carried)}) — not calling the {AGENT_OWN_PROVIDER} API from it, which would "
+        f"send its {AGENT_OWN_PROVIDER} credentials to {claude_provider.LABEL}"
     )
 
 

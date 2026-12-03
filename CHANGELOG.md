@@ -21,8 +21,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   server. No credential crosses
   providers: a launch on a Kimi account drops your shell's Anthropic login and tracing's
   headers, and a launch from a Kimi agent's pane onto an Anthropic account drops the Kimi
-  base URL and model names it inherited. Persona import's manager engine runs on the Kimi
-  account's own model. See [Kimi Code](docs/kimi-code.md).
+  base URL and model names it inherited. `rlx accounts run` does the same both ways. Persona
+  import's manager engine runs on the Kimi account's own model, and its api engine refuses to
+  run in a Kimi agent's pane, where it would send an Anthropic key to Kimi. See
+  [Kimi Code](docs/kimi-code.md).
 - **`rlx service` keeps rlx's background work going with no rlx window open** (`rlx service
   start | stop | status`): the accounts' usage reads, the fleet's held-back nudges, and
   Remote while it is on. An rlx window that finds it running leaves them to it, and takes

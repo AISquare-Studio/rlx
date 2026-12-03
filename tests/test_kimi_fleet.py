@@ -18,10 +18,14 @@ Every key here is a fake ``sk-kimi-test…`` or ``sk-ant-…-test`` string; none
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import threading
 from datetime import UTC, datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from pathlib import Path
+from types import MappingProxyType, SimpleNamespace
 from typing import Any
 from unittest.mock import Mock
 
@@ -35,6 +39,7 @@ from aisquare.core.config import (
     AppConfig,
     ExplainabilitySettings,
     FleetRoleSettings,
+    PersonaImportSettings,
     load_config,
     save_config,
 )
@@ -73,6 +78,15 @@ from tests.test_usage_aware_accounts import _slot
 _REAL_MANAGER = persona_import.draft_with_manager
 """The real engine, captured before ``tests/conftest.py`` swaps it for one that never runs a
 model (``no_real_llm_import``); its child process is faked below."""
+_REAL_API = persona_import.draft_with_api
+"""The api engine, captured likewise: run against a loopback Kimi stub, never a real host."""
+#: What a Kimi Code session hands every process it starts (a shell in its pane): its
+#: settings' base URL and model pins, which Claude Code puts into its own environment.
+KIMI_PANE_MODEL_VARS = (
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+)
 
 FAKE_KIMI_KEY = "sk-kimi-test-not-a-real-key-0000"
 SHELL_ANTHROPIC_KEY = "sk-ant-api03-shell-test-secret"
@@ -323,8 +337,6 @@ def test_accounts_run_on_a_kimi_slot_passes_accept_edits_and_keeps_a_named_mode(
     Kimi as a launch does (board #31254): it passes the same stand-in, after the binary, in
     front of a subcommand as of a session (Claude Code 2.1.335 takes ``--permission-mode``
     there). A mode named on the line is kept; an Anthropic slot's line is left as it is."""
-    from types import SimpleNamespace
-
     kimi = _kimi(_claude("kimi@example.com"))
     anthropic = _claude("anthropic@example.com")
     monkeypatch.setattr(
@@ -355,6 +367,43 @@ def test_accounts_run_on_a_kimi_slot_passes_accept_edits_and_keeps_a_named_mode(
         "instead"
     ) in _said(on_kimi)
     assert "acceptEdits" not in _said(named) and "acceptEdits" not in _said(on_anthropic)
+
+
+def test_accounts_run_onto_an_anthropic_slot_from_a_kimi_pane_leaves_the_kimi_routing_behind(
+    machine: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Typed in a Kimi agent's pane, ``rlx accounts run <anthropic slot>`` inherits that
+    session's model pins: an Anthropic session would ask Anthropic for k3.1-pro (board #31271,
+    minor 2). The launch's reverse scrub drops them, names them in one dim line, and leaves the
+    rest of the environment as it was."""
+    anthropic = _claude("anthropic@example.com")
+    monkeypatch.setattr(
+        service, "install", lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude")
+    )
+    envs: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        import_module("aisquare.cli.accounts"), "_exec", lambda b, argv, env: envs.append(env)
+    )
+    monkeypatch.setenv(claude_provider.BASE_URL_VAR, claude_provider.REGIONS["global"])
+    for name in KIMI_PANE_MODEL_VARS:
+        monkeypatch.setenv(name, claude_provider.DEFAULT_MODEL)
+    monkeypatch.setenv(claude_provider.EFFORT_VAR, claude_provider.EFFORT)
+    monkeypatch.setenv("AISQUARE_TEST_KEEP_ME", "kept")
+
+    result = CliRunner().invoke(app, ["accounts", "run", str(anthropic.slot)])
+
+    assert result.exit_code == 0, _said(result)
+    (env,) = envs
+    routing = (claude_provider.BASE_URL_VAR, *KIMI_PANE_MODEL_VARS, claude_provider.EFFORT_VAR)
+    assert [name for name in routing if name in env] == []
+    assert env["AISQUARE_TEST_KEEP_ME"] == "kept"
+    assert (
+        "accounts: this environment carries a Kimi Code session's routing — not passing "
+        "ANTHROPIC_MODEL, ANTHROPIC_DEFAULT_OPUS_MODEL, CLAUDE_CODE_SUBAGENT_MODEL, "
+        "CLAUDE_CODE_EFFORT_LEVEL to an Anthropic account"
+    ) in _said(result)
+    assert "--permission-mode" not in _said(result)
 
 
 def test_removing_a_kimi_slot_a_role_was_bound_to_names_it_by_its_key(
@@ -680,6 +729,84 @@ def test_persona_imports_manager_engine_says_which_provider_failed(
         _REAL_MANAGER("a persona", condense=False)
 
     assert f"on account {kimi.slot} runs on Kimi Code (api.kimi.ai)" in str(failed.value)
+
+
+def test_persona_imports_api_engine_in_a_kimi_panes_environment_refuses_and_sends_kimi_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tester's repro (board #31271): in a Kimi pane's environment the SDK client follows
+    the inherited base URL, so an Anthropic key in that shell would go to Kimi. Kimi's regions
+    point at a loopback stub here; the api engine, named or reached by ``auto`` once the
+    manager engine is out, refuses before any client is built, naming the routing and never
+    a value, and the stub hears nothing."""
+    heard: list[tuple[str, str | None, str | None]] = []
+
+    class KimiStub(BaseHTTPRequestHandler):
+        def answer(self) -> None:
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            heard.append(
+                (self.path, self.headers.get("x-api-key"), self.headers.get("authorization"))
+            )
+            body = b'{"type":"error","error":{"type":"authentication_error","message":"stub"}}'
+            self.send_response(401)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        do_GET = do_POST = answer
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), KimiStub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base_url = f"http://127.0.0.1:{server.server_address[1]}/coding/"
+    monkeypatch.setattr(
+        claude_provider,
+        "REGIONS",
+        MappingProxyType({name: base_url for name in claude_provider.REGIONS}),
+    )
+    for proxy in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy"):
+        monkeypatch.delenv(proxy, raising=False)  # the stub is reached directly, if at all
+    monkeypatch.setenv(claude_provider.BASE_URL_VAR, base_url)
+    for name in KIMI_PANE_MODEL_VARS:
+        monkeypatch.setenv(name, claude_provider.DEFAULT_MODEL)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SHELL_ANTHROPIC_KEY)
+    assert account_provider.inherited_routing(os.environ)  # the premise: a Kimi pane's routing
+    monkeypatch.setattr(persona_import, "draft_with_api", _REAL_API)
+
+    def no_manager() -> Any:
+        raise persona_import.EngineUnavailable("manager engine: none is running")
+
+    monkeypatch.setattr(persona_import, "manager", no_manager)
+    refusals: list[persona_import.ImportRefused] = []
+    try:
+        for engine in ("api", "auto"):
+            with pytest.raises(persona_import.ImportRefused) as refused:
+                persona_import.draft(
+                    "Be kind in reviews.",
+                    engine=engine,
+                    condense=False,
+                    model=PersonaImportSettings().api_model,
+                )
+            refusals.append(refused.value)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert heard == []
+    named = (
+        "api engine: this environment carries a Kimi Code session's routing "
+        f"({claude_provider.BASE_URL_VAR}, ANTHROPIC_MODEL, ANTHROPIC_DEFAULT_OPUS_MODEL, "
+        "CLAUDE_CODE_SUBAGENT_MODEL, ANTHROPIC_API_KEY) — not calling the Anthropic API from it, "
+        "which would send its Anthropic credentials to Kimi Code"
+    )
+    api_only, auto = refusals
+    assert api_only.reasons == [named]
+    assert auto.reasons == ["manager engine: none is running", named]
+    for refusal in refusals:
+        assert SHELL_ANTHROPIC_KEY not in refusal.message and base_url not in refusal.message
 
 
 def test_the_captains_confinement_and_unattended_env_name_no_provider() -> None:

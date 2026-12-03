@@ -75,8 +75,9 @@ and its model names are that provider's, so the other one would refuse it.
   and resumes its session there. From a Kimi account to an Anthropic one, or back, it's
   refused, and nothing is stopped. To carry on with the task on another provider, stop the
   agent and spawn a new one on that account for the same task.
-- A usage-limit hand-over, and `fleet switch` without `--to`, moves a Kimi agent only to
-  another Kimi account that is opted in and has room.
+- A usage-limit hand-over, and `fleet switch` without `--to`, never move a Kimi agent to an
+  Anthropic account. When the next account in line is an Anthropic one, the move is refused,
+  nothing is changed, and the agent stays on its Kimi account.
 - A restart or a fork onto another provider's account (the Spawn dialog's *Continue from*)
   starts fresh, with a hand-off prompt built from the board, and says so.
 
@@ -104,7 +105,8 @@ and its model names are that provider's, so the other one would refuse it.
 - **Persona import.** When the manager runs on a Kimi account, `rlx persona import` asks
   Kimi with the slot's own model. If Kimi can't give a structured answer, the error says the
   call ran on Kimi, and the next engine runs on Anthropic credentials, as it would with no
-  manager.
+  manager. That next engine, the Anthropic API, doesn't run from a shell in a Kimi agent's
+  pane: see below.
 
 ## Credentials stay with their provider
 
@@ -113,9 +115,13 @@ and its model names are that provider's, so the other one would refuse it.
   would send those to Kimi ahead of the slot's own key. The launch names what it left out,
   never the values.
 - Claude Code passes a Kimi account's settings (its base URL and model pins) to every
-  process it starts. So `rlx launch` typed in a Kimi agent's pane, onto an Anthropic
-  account, leaves them out, and says so. Your Anthropic login never goes to Kimi, and a Kimi
-  model name never goes to Anthropic.
+  process it starts. So `rlx launch` or `rlx accounts run` typed in a Kimi agent's pane, onto
+  an Anthropic account, leaves them out, and says so. Your Anthropic login never goes to
+  Kimi, and a Kimi model name never goes to Anthropic.
+- For the same reason, persona import's api engine (the Anthropic API, called directly)
+  refuses to run in a Kimi agent's pane: the API client would follow the inherited Kimi base
+  URL with your Anthropic key. The import says so and goes on to its next engine, if any. Run
+  it from an ordinary shell to use the Anthropic API.
 
 ## Remove it
 
