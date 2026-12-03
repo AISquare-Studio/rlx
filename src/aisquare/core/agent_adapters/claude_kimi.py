@@ -49,7 +49,6 @@ Kimi plan.
 
 from __future__ import annotations
 
-import http.client
 import json
 import re
 import stat
@@ -210,6 +209,10 @@ def ask(base_url: str, path: str, key: str, *, fetch: UsageFetch) -> KimiAnswer:
     layer's own failure), as a :class:`KimiAnswer`. ``fetch`` is the service's GET
     (``services.claude_accounts.http_get``) or a test's fake: core opens no socket. The key is
     sent and never said."""
+    # Here, not at module scope: http.client pulls in ssl, which the import-cost ratchet keeps
+    # out of a plain `rlx` start (tests/test_iam_single_reader.py). Only a request needs it.
+    import http.client
+
     url = api_base(base_url) + path
     try:
         answer = fetch(url, request_headers(key), TIMEOUT_SECONDS)
