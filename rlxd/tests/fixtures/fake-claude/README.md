@@ -84,7 +84,9 @@ key), and each tool run to `tool_runs`. `system/init` lists the send tool
 (`readOnlyHint: false`), the read tool (`true`) and one with no annotations (`null`).
 Each is a scenario of its own name, and `gate` plays the one its prompt names, so one
 home runs them all. With `FAKE_CLAUDE_KEY_OUT` set to a file outside the home, each start
-adds its `RLXD_HOOK_KEY` there, for the check that rlxd writes it nowhere.
+adds its `RLXD_HOOK_KEY` there, for the check that rlxd writes it nowhere. With
+`FAKE_CLAUDE_DENY_DELAY_MS` set, each waits that many milliseconds after a deny before the
+call's result, as a model's turn over the denial would (#79).
 
 | Scenario | What it does |
 |---|---|
