@@ -1368,12 +1368,14 @@ class BoardPanel(Vertical):
 
     def _lane_text(self, kind: str, glyph: str, target: str) -> Text | NeedRow:
         """One lane row's words. An agent's need is drawn to the row's width (``NeedRow``): a
-        name too long for it is cut in its middle, never what to do (#7491)."""
+        name too long for it is cut in its middle, never what to do (#7491), and a lane too
+        narrow for the whole sentence says its short form (``needs.short_said``, #7544)."""
         key = "   shows it" if self.standalone else "   selects it"
         if kind != "question":
             said = self._agent_said(kind, target)
             if said.startswith(target):
-                return NeedRow(glyph, target, said.removeprefix(target), key)
+                short = needs_model.short_said(said).removeprefix(target)
+                return NeedRow(glyph, target, said.removeprefix(target), key, short)
             return Text.assemble(f"{glyph} ", (said, "bold"), (key, "dim"))
         asked = self._question_of(target)
         text = Text(f"{glyph} ")

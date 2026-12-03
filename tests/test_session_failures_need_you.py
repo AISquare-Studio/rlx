@@ -615,15 +615,29 @@ def _long_rows() -> list[FleetAgentStatus]:
     ]
 
 
-@pytest.mark.parametrize("size", [(100, 30), (60, 24)], ids=["100x30", "60x24"])
+LANES = {"100x30": 67, "80x24": 47, "70x24": 38, "60x24": 58}
+"""The lane's width in cells at each terminal size: asq shows its sidebar from 70 columns, so
+the lane is narrower at 70-80 than at 60 (#7544)."""
+SHORTENED = {
+    100: [],
+    80: [needs.HANDOVER, needs.NOT_RESTARTED],
+    70: [needs.FAILED, needs.HANDOVER, needs.NOT_RESTARTED],
+    60: [],
+}
+"""The kinds whose row says its short form at each width, for the four long-named rows."""
+
+
+@pytest.mark.parametrize("size", [(100, 30), (80, 24), (70, 24), (60, 24)], ids=list(LANES))
 def test_a_long_name_is_cut_in_its_middle_never_the_one_thing_to_do(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: Script, size: tuple[int, int]
 ) -> None:
     """Every agent row on the lane, its agent named as long as spawn allows (24 characters), as
     drawn: what happened and the one thing to do always whole. Where the row does not fit, the
     key's dim words go first, then the name is cut in its middle (``coder-p…mended``): at 60
-    columns (58 cells) three of the four, at 100 (67) the two longest sentences'. The row's
-    content is still the whole sentence."""
+    columns (58 cells) three of the four, at 100 (67) the two longest sentences'. At 70 and 80
+    columns (38 and 47 cells, #7544), where even a name of ``LABEL_MIN`` cells leaves no room
+    for the whole sentence, the row says its short form, which ends at the action
+    (``didn't restart: open it``). The row's content is still the whole sentence."""
     assert {len(label) for label in LONG_LABELS} == {spawn_ui.LABEL_MAX}
     seed(tmp_path, ("prj_alpha", "alpha", None), ("prj_beta", "beta", None))
     _alpha_board(monkeypatch, [], [], [])
@@ -642,33 +656,41 @@ def test_a_long_name_is_cut_in_its_middle_never_the_one_thing_to_do(
 
     seen = drive(go, size=size)
     (width,) = seen["cells"]
-    assert width == (67 if size[0] == 100 else 58), "the lane's width, as measured"
+    assert width == LANES[f"{size[0]}x{size[1]}"], "the lane's width, as measured"
     glyphs = {kind: glyph for kind, glyph, _one, _many in NEEDS_YOU}
     assert len(seen["drawn"]) == len(rows), seen
     names: list[str] = []
+    shortened: list[str] = []
     for n, (row, drawn, whole) in enumerate(
         zip(rows, seen["drawn"], seen["said"], strict=True), start=1
     ):
         kind = needs.agent_need(row)
         assert kind is not None
+        label = row.agent.label
         said = needs.agent_said(row, kind)
         lead = f"{n}  {glyphs[kind]} "
-        rest = said.removeprefix(row.agent.label)
         assert whole.startswith(f"{lead}{said}"), whole
+        words = said
+        if cell_len(lead) + LABEL_MIN + cell_len(said.removeprefix(label)) > width:
+            words = needs.short_said(said)
+            shortened.append(kind)
+        rest = words.removeprefix(label)
         assert cell_len(drawn) <= width, (drawn, width)
         assert drawn.startswith(lead) and rest in drawn, f"the one thing to do, whole: {drawn}"
+        assert (needs.ACTION in said and needs.ACTION in drawn) or kind == needs.WAITING, drawn
         name = drawn.removeprefix(lead).split(rest)[0]
         names.append(name)
-        if cell_len(lead) + cell_len(said) <= width:
-            assert name == row.agent.label, drawn
+        if cell_len(lead) + cell_len(words) <= width:
+            assert name == label, drawn
             continue
         head, _, tail = name.partition("…")
-        assert tail and row.agent.label.startswith(head) and row.agent.label.endswith(tail), name
-        assert cell_len(lead) + cell_len(said) - cell_len(row.agent.label) + cell_len(name) == (
-            width
-        ), "the name is cut by just what the row needs"
+        assert tail and label.startswith(head) and label.endswith(tail), name
+        assert cell_len(lead) + cell_len(words) - cell_len(label) + cell_len(name) == width, (
+            "the name is cut by just what the row needs"
+        )
     whole_names = [name for name in names if name in LONG_LABELS]
-    assert len(whole_names) == (2 if size[0] == 100 else 1), names
+    assert len(whole_names) == {100: 2, 80: 0, 70: 0, 60: 1}[size[0]], names
+    assert shortened == SHORTENED[size[0]], "the short form only where the whole cannot fit"
 
 
 def test_the_fit_cuts_the_key_first_then_the_name_in_its_middle_never_the_action() -> None:
@@ -689,3 +711,57 @@ def test_the_fit_cuts_the_key_first_then_the_name_in_its_middle_never_the_action
     assert fit_label("coder-plucky-ibex-mended", 12) == "coder-…ended"
     assert fit_label("coder-plucky-ibex-mended", 1) == "co…ed", "never under LABEL_MIN"
     assert cell_len(fit_label("coder-plucky-ibex-mended", 1)) == LABEL_MIN
+
+
+def test_under_49_cells_the_row_says_its_short_form_and_a_short_name_stays_whole() -> None:
+    """#7544: the whole sentence while a name of ``LABEL_MIN`` cells leaves room for it (49
+    cells for this one), else the short form, ending at the action, its name cut to fit that.
+    Only a row too narrow for even that is cut at its end (by the row). And a name of
+    ``LABEL_MIN`` cells or fewer is never cut: no ellipsis that cuts nothing (NIT 1)."""
+    lead = Text("1  ")
+    label = "coder-plucky-ibex-mended"
+    said = f"{label} didn't restart: open it to restart it"
+    short = needs.short_said(said)
+    need = NeedRow(
+        "💤", label, said.removeprefix(label), "   selects it", short.removeprefix(label)
+    )
+    assert fit_need(lead, need, 49).plain == "1  💤 co…ed didn't restart: open it to restart it"
+    assert fit_need(lead, need, 48).plain == "1  💤 coder-plu…x-mended didn't restart: open it"
+    assert fit_need(lead, need, 38).plain == "1  💤 code…ded didn't restart: open it"
+    assert cell_len(fit_need(lead, need, 30).plain) == 35, "cut at its end by the row"
+    unshortened = NeedRow("💤", label, need.rest, need.key)
+    assert fit_need(lead, unshortened, 38).plain == fit_need(lead, unshortened, 49).plain, (
+        "a row with no short form keeps its sentence"
+    )
+    assert [fit_label(name, cells) for name, cells in [("mgr", 1), ("cod3", 3), ("c", 0)]] == [
+        "mgr",
+        "cod3",
+        "c",
+    ]
+    assert fit_label("coder", 2) == "coder" and fit_label("coder-", 2) == "co…r-"
+
+
+def test_every_kind_has_a_short_form_ending_at_its_action_that_fits_70_columns() -> None:
+    """``needs.short_said``: each agent need's words without what the action is for. With the
+    name at ``LABEL_MIN`` cells each fits the lane at 70 columns (38 cells), the narrowest."""
+    shorts = [
+        needs.short_said(said)
+        for said in (
+            needs.failed_turn_said("coder-1", "authentication_failed: OAuth token has expired."),
+            needs.failed_turn_said("coder-1", "billing_error: credit balance is too low"),
+            needs.failed_turn_said("coder-1", "overloaded_error: Overloaded"),
+            team_service.handover_failed_said("coder-1"),
+            needs.not_restarted_said("coder-1"),
+            "coder-1 waits for you in its pane",
+        )
+    ]
+    assert shorts == [
+        "coder-1's login expired: open it",
+        "coder-1 is out of credit: open it",
+        "coder-1's turn failed: open it",
+        "coder-1 couldn't be moved: open it",
+        "coder-1 didn't restart: open it",
+        "coder-1 waits for you in its pane",
+    ]
+    for short in shorts:
+        assert cell_len("1  💤 ") + LABEL_MIN + cell_len(short.removeprefix("coder-1")) <= 38
