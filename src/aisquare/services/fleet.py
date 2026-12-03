@@ -4723,16 +4723,37 @@ _DIALOG_READS_KEPT = 512
 """How many panes :data:`_DIALOG_READS` remembers before it starts again."""
 
 
-def _dialog_box(placement: Placed, pane: _PaneView | None) -> Callable[[], str | None] | None:
-    """``_derive``'s ``dialog_box`` for ``placement`` (:func:`_held_at_dialog`): none for a
-    pane tmux did not report, or an agent whose screen is not read for a dialog it put up
-    by itself (``AgentScreen.unhooked_dialog``)."""
+def _one_capture(placement: Placed) -> Callable[[], list[str] | None]:
+    """``placement``'s pane rows, captured on the first ask and kept for this listing's row;
+    ``None`` when no capture can be made. ``_derive``'s ``idle_box`` and ``dialog_box`` both
+    read them on a quiet tick, so it costs one capture, not two (review of #774, NIT 4)."""
+    taken: list[list[str] | None] = []
+
+    def rows() -> list[str] | None:
+        if not taken:
+            try:
+                taken.append(placement.pane.captured())
+            except Exception:  # fails closed, as `pane_idle.box_idle_now` does
+                taken.append(None)
+        return taken[0]
+
+    return rows
+
+
+def _dialog_box(
+    placement: Placed, pane: _PaneView | None, rows: Callable[[], list[str] | None]
+) -> Callable[[], str | None] | None:
+    """``_derive``'s ``dialog_box`` for ``placement`` (:func:`_held_at_dialog`), reading
+    ``rows``: none for a pane tmux did not report, or an agent whose screen is not read for
+    a dialog it put up by itself (``AgentScreen.unhooked_dialog``)."""
     if pane is None or not pane_screen.reads_unhooked_dialogs(placement.agent):
         return None
-    return lambda: _held_at_dialog(placement, pane)
+    return lambda: _held_at_dialog(placement, pane, rows)
 
 
-def _held_at_dialog(placement: Placed, pane: _PaneView) -> str | None:
+def _held_at_dialog(
+    placement: Placed, pane: _PaneView, rows: Callable[[], list[str] | None]
+) -> str | None:
     """The screen reader's words for a dialog ``placement``'s agent put up by itself and is
     held at, or ``None`` (RA9): ``AgentScreen.unhooked_dialog``, Claude Code's auto-mode
     setup or a chooser rlx knows only by its box. Never a picker the person opened
@@ -4752,9 +4773,8 @@ def _held_at_dialog(placement: Placed, pane: _PaneView) -> str | None:
     seen = _DIALOG_READS.get(key)
     if seen is not None and seen[0] == pane.last_output:
         return seen[1]
-    try:
-        lines = placement.pane.captured()
-    except TmuxError:
+    lines = rows()
+    if lines is None:
         return None
     held = pane_screen.unhooked_dialog(placement.agent, lines)
     if len(_DIALOG_READS) >= _DIALOG_READS_KEPT:
@@ -5256,6 +5276,7 @@ def _status(
     held = _held_by_another(placement.agent, given)
     observed = _own_view(placement.agent, given)
     pane = _pane_in(placement.agent, observed) if observed is not None else None
+    rows = _one_capture(placement)
     state, detail = _derive(
         placement.agent,
         session,
@@ -5264,11 +5285,9 @@ def _status(
         now=now,
         screen=(lambda: _screen_of(placement.pane)) if pane is not None else None,
         held=held,
-        idle_box=lambda: pane_idle.box_idle_now(
-            placement.pane.server(), placement.pane.pane_id, placement.agent
-        ),
+        idle_box=lambda: pane_idle.box_idle_in(placement.agent, rows()),
         quiet=timedelta(seconds=placement.pane.config.busy_quiet_seconds),
-        dialog_box=_dialog_box(placement, pane),
+        dialog_box=_dialog_box(placement, pane, rows),
     )
     return FleetAgentStatus(
         agent=placement.agent,

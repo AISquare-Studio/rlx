@@ -191,6 +191,24 @@ BOXED_BANNER = [
 ]
 """A box with no row highlighted in it, alone on the pane (a banner, a tool's panel): no
 chooser, however it is framed."""
+BOXED_TABLE = [
+    "╭─────────────────┬──────────────────╮",
+    f"│ {MARK} coder-1       │ waiting          │",
+    "│   coder-2       │ working          │",
+    "╰─────────────────┴──────────────────╯",
+]
+"""A rounded table at the bottom of a pane with no input box drawn, one of its rows led by the
+mark (review of #774, NIT 5): its columns are split by ``│``, so it is no chooser. Made up."""
+BOXED_SHELL_LOG = [
+    "╭──────────────────────────────────────╮",
+    f"│ {MARK} ls                                 │",
+    "│ README.md  pyproject.toml  src       │",
+    "│ tests                                │",
+    "╰──────────────────────────────────────╯",
+]
+"""A shell's log in a panel at the bottom of a pane with no input box drawn, its one command led
+by the shell's prompt, the same mark (review of #774, NIT 5): its other lines start under the
+mark, not under the command, so it is no chooser. Made up."""
 BUSY_BOXED_OUTPUT = pane(
     "╭──────────────────────────────────────────────────╮",
     f"│ {MARK} 1. Resume the last session                    │",

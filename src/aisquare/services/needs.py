@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from aisquare.core.agent_adapters import claude_screen
 from aisquare.services import team as team_service
 
 if TYPE_CHECKING:
@@ -101,10 +102,23 @@ def waiting_said(status: FleetAgentStatus) -> str:
     if detail.startswith(fleet_service.AT_A_DIALOG):
         return f"{label} is at a dialog: open it to answer"
     if detail.startswith(fleet_service.UNREAD_DIALOG):
-        return f"{label} is at a dialog rlx doesn't know: open it"
+        return _unread_dialog_said(label, detail.removeprefix(fleet_service.UNREAD_DIALOG))
     if status.agent.first_prompt == "unsent":
         return f"{label} missed its message: open it to resend"
     return f"{label} waits for you in its pane"
+
+
+def _unread_dialog_said(label: str, asking: str) -> str:
+    """The lane's words for ``label`` at a dialog no hook reported, ``asking`` the screen
+    reader's words for it after the detail's ``": "``: "rlx doesn't know" only for the chooser
+    it reads by its box alone (review of #774, NIT 3). Claude Code's auto-mode setup says what
+    it asks; any other dialog it names (before the first hook) as a Codex dialog does."""
+    asking = asking.removeprefix(": ")
+    if asking == claude_screen.TEACH_AUTO_MODE_SAID:
+        return f"{label} asks to teach auto mode: open it"
+    if asking == claude_screen.UNKNOWN_DIALOG_SAID:
+        return f"{label} is at a dialog rlx doesn't know: open it"
+    return f"{label} is at a dialog: open it to answer"
 
 
 def agent_said(status: FleetAgentStatus, kind: str) -> str:

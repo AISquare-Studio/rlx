@@ -109,8 +109,9 @@ TEACH_LINES = 24
 form is about a dozen rows at 100 columns, and its paragraph wraps onto more on a narrow pane."""
 BOX_TOP = re.compile(r"^\s*╭─.*╮\s*$")
 BOX_BOTTOM = re.compile(r"^\s*╰─.*╯\s*$")
-BOX_OPTION = re.compile(r"^\s*│\s*(" + PROMPT_MARK + r")?\s*\S")
-"""A row inside a box-drawn panel (``│``), and whether the mark highlights it."""
+BOX_OPTION = re.compile(r"^\s*│\s*(" + PROMPT_MARK + r")?\s*(?=[^\s│])")
+"""A row inside a box-drawn panel (``│``), whether the mark highlights it, and where its text
+starts (the match's end)."""
 RATING = re.compile(r"How is Claude doing this session")
 EFFORT_ROW = re.compile(r"·\s*/effort\s*$")
 """The effort row Claude Code draws just above its box since 2.1.318 (``◉ xhigh · /effort``,
@@ -417,9 +418,12 @@ def teach_auto_mode(lines: Sequence[str]) -> bool:
 
 def boxed_chooser(rows: Sequence[str]) -> bool:
     """Whether ``rows`` (:func:`tail`'s) end on a panel drawn in a box, ``╭`` to ``╰`` (a
-    footer may sit under it), whose rows are a chooser: one highlighted by the mark and at
-    least one more. A box with no mark in it (a banner, a tool's output) is no chooser.
-    Asked only with no input box drawn (:func:`modal_showing`)."""
+    footer may sit under it), whose rows are a chooser: one highlighted by the mark, and at
+    least one more option whose text starts where the highlighted one's does. A box with no
+    mark in it (a banner, a tool's output) is no chooser, nor is a table (a ``│`` between its
+    columns) or a log whose lines start under the mark, not under its text (a shell prompt
+    drawn with the same mark; review of #774, NIT 5). Asked only with no input box drawn
+    (:func:`modal_showing`)."""
     bottom = next(
         (
             at
@@ -433,7 +437,12 @@ def boxed_chooser(rows: Sequence[str]) -> bool:
     top = next((at for at in range(bottom - 1, -1, -1) if BOX_TOP.match(rows[at])), None)
     if top is None:
         return False
-    inside = [BOX_OPTION.match(row) for row in rows[top + 1 : bottom]]
-    options = [match for match in inside if match is not None]
+    inside = rows[top + 1 : bottom]
+    if any("│" in row.strip()[1:-1] for row in inside):
+        return False
+    options = [match for match in map(BOX_OPTION.match, inside) if match is not None]
     highlighted = [match for match in options if match.group(1)]
-    return len(highlighted) == 1 and len(options) >= 2
+    if len(highlighted) != 1:
+        return False
+    starts = highlighted[0].end()
+    return any(match.end() == starts for match in options if not match.group(1))

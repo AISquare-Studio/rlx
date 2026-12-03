@@ -253,6 +253,14 @@ def _held(tmux: FakeTmux, project: ProjectInfo, lines: Sequence[str]) -> FleetAg
     return agent
 
 
+ROW_SAID = {
+    TEACH: "coder-1 asks to teach auto mode: open it",
+    UNKNOWN: "coder-1 is at a dialog rlx doesn't know: open it",
+}
+"""What the lane's row says of ``coder-1`` held at each: "rlx doesn't know" only for the
+chooser the reader knows by its box alone (review of #774, NIT 3)."""
+
+
 @pytest.mark.parametrize("dialog", sorted(DIALOGS))
 def test_an_agent_held_at_it_after_a_turn_is_a_need_with_its_row(
     dialog: str,
@@ -274,7 +282,7 @@ def test_an_agent_held_at_it_after_a_turn_is_a_need_with_its_row(
     assert (status.state, status.detail) == ("attention", fleet_service.unread_dialog_detail(named))
     assert needs.agent_need(status) == needs.WAITING
     said = needs.agent_said(status, needs.WAITING)
-    assert said == "coder-1 is at a dialog rlx doesn't know: open it", said
+    assert said == ROW_SAID[named], said
     _drawn(tmux, agent, shots.REAL_IDLE, at=10)
     (status,) = fleet_service.list_agents(project)
     assert (status.state, needs.agent_need(status)) == ("waiting", None)
@@ -438,6 +446,57 @@ def test_a_picker_the_person_opened_is_no_need_and_rings_no_bell(
 
     assert (status.state, needs.agent_need(status)) == (state, None), status.detail
     assert not needs.rings(needs.frame([before]), needs.frame([status])), "no bell"
+
+
+@pytest.mark.parametrize(
+    "lines", [shots.BOXED_TABLE, shots.BOXED_SHELL_LOG], ids=["a-rounded-table", "a-shell-log"]
+)
+def test_a_boxed_table_or_log_with_one_marked_row_is_no_chooser(lines: Sequence[str]) -> None:
+    """Review of #774, NIT 5: no input box drawn, and a box at the bottom of the pane with one
+    row led by the mark. A chooser's other options start where its highlighted one's text
+    does; a table's columns are split by ``│``, and a shell log's lines start under its
+    prompt's mark. Neither is a dialog, so neither is a need."""
+    assert claude_screen.input_box_at(claude_screen.tail(lines)) is None, "the premise"
+    assert not claude_screen.boxed_chooser(claude_screen.tail(lines))
+    assert claude_screen.modal_showing(lines) is None
+    assert claude_screen.boxed_chooser(claude_screen.tail(shots.BOXED_CHOOSER)), "still one"
+
+
+def test_a_pane_quiet_since_before_its_stop_is_not_read(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tester of #774, NIT 3: only a pane that drew something at or after its last hook's
+    second is read for a dialog after a turn. One quiet since before its Stop shows what the
+    turn left, which the hook told of: no capture, and the row reads ``waiting``. Here it is
+    the form, drawn two seconds before the Stop, that the rule leaves unread."""
+    agent = _coder(project)
+    tmux.set_command(agent.pane_id, "claude")
+    _drawn(tmux, agent, shots.TEACH_AUTO_MODE, at=-2)
+    _board_session(agent, "waiting")
+    _later(monkeypatch, QUIET)
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert (status.state, needs.agent_need(status)) == ("waiting", None)
+    assert tmux.captured.count(agent.pane_id) == 0, "not read"
+
+
+def test_a_quiet_turn_s_tick_takes_one_capture_for_both_reads(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #774, NIT 4: a quiet ``working`` row is asked whether its box is idle (#123)
+    and whether a dialog Claude Code put up holds it (RA9). One capture serves both on a
+    tick, and the dialog read is not taken again while the pane prints nothing."""
+    agent = _coder(project)
+    _board_session(agent, "working")
+    tmux.set_command(agent.pane_id, "claude")
+    _drawn(tmux, agent, shots.TEACH_AUTO_MODE)
+    _later(monkeypatch, timedelta(minutes=2))
+
+    assert fleet_service.list_agents(project)[0].state == "attention"
+    assert tmux.captured.count(agent.pane_id) == 1, "one capture for both reads"
+    assert fleet_service.list_agents(project)[0].state == "attention"
+    assert tmux.captured.count(agent.pane_id) == 2, "the idle read's; the dialog read held"
 
 
 def test_the_session_rating_survey_over_a_ready_box_is_no_need(

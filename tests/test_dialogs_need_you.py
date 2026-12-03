@@ -31,7 +31,7 @@ from rich.cells import cell_len
 from textual.pilot import Pilot
 
 from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.board_parts import LaneRow
+from aisquare.cli.ui.board_parts import LANE_ROWS, LaneRow
 from aisquare.cli.ui.sidebar import CardChips
 from aisquare.core.agent_adapters import claude_screen
 from aisquare.models import FleetAgentStatus, ProjectInfo, TeamSession
@@ -130,8 +130,12 @@ def _unsent(project: ProjectInfo | None, label: str) -> tuple[str, str | None]:
     return fleet_service.unsent_detail(project, label), "unsent"
 
 
-def _unknown(_project: ProjectInfo | None, _label: str) -> tuple[str, str | None]:
+def _teach(_project: ProjectInfo | None, _label: str) -> tuple[str, str | None]:
     return fleet_service.unread_dialog_detail(claude_screen.TEACH_AUTO_MODE_SAID), None
+
+
+def _unknown(_project: ProjectInfo | None, _label: str) -> tuple[str, str | None]:
+    return fleet_service.unread_dialog_detail(claude_screen.UNKNOWN_DIALOG_SAID), None
 
 
 HELD = {
@@ -140,6 +144,7 @@ HELD = {
     "codex-dialog": _codex,
     "unsent": _unsent,
     "unknown-dialog": _unknown,
+    "teach-auto-mode": _teach,
 }
 """Each dialog by its case id: the detail the fleet derives at it, and the row's first-message
 state there (``FleetAgent.first_prompt``)."""
@@ -150,6 +155,7 @@ SAID = {
     "codex-dialog": "{} is at a dialog: open it to answer",
     "unsent": "{} missed its message: open it to resend",
     "unknown-dialog": "{} is at a dialog rlx doesn't know: open it",
+    "teach-auto-mode": "{} asks to teach auto mode: open it",
 }
 """What the lane's row says of each, the label in its place."""
 
@@ -216,14 +222,18 @@ def test_a_dialog_before_or_outside_a_turn_takes_one_lane_row_and_rings_once_per
 # --- the words, at 60 and 100 columns ------------------------------------------------------------
 
 
+@pytest.mark.parametrize("group", [0, 1], ids=["first-rows", "the-rest"])
 @pytest.mark.parametrize("size", [(100, 30), (60, 24)], ids=["100x30", "60x24"])
 def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
-    alpha: ProjectInfo, script: Script, size: tuple[int, int]
+    alpha: ProjectInfo, script: Script, size: tuple[int, int], group: int
 ) -> None:
-    """All five on the lane at once, in the rows' order, as drawn: at 100 columns (67 cells)
+    """Every case on the lane, as many at once as it shows rows (``LANE_ROWS``), in the rows'
+    order, as drawn: at 100 columns (67 cells)
     each row whole, its key's words too; at 60 (58 cells) each sentence whole, what holds the
-    agent and the one thing to do, and only the key's dim words may be cut."""
-    cases = sorted(HELD)
+    agent and the one thing to do, and only the key's dim words may be cut, or left out (as
+    #766's fit does, where no word of them fits)."""
+    cases = sorted(HELD)[group * LANE_ROWS : (group + 1) * LANE_ROWS]
+    assert cases, "a group with no case"
     script["prj_alpha"] = [
         _row(f"coder-{n}", held=held, project=alpha) for n, held in enumerate(cases, start=1)
     ]
@@ -249,9 +259,11 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
     assert width == 58, "the lane at 60 columns, as measured"
     assert len(seen["drawn"]) == len(whole), seen
     for drawn, row in zip(seen["drawn"], whole, strict=True):
+        sentence = row.split("   ")[0]
         assert cell_len(drawn) <= width, (drawn, width)
-        assert drawn.startswith(row.split("   ")[0]), "what holds it and what to do, whole"
-        assert drawn == row or drawn.endswith("…"), drawn
+        assert drawn.startswith(sentence), "what holds it and what to do, whole"
+        key = drawn.removeprefix(sentence)
+        assert key in (row.removeprefix(sentence), "") or key.endswith("…"), drawn
 
 
 @pytest.mark.parametrize("held", sorted(HELD))
@@ -270,6 +282,29 @@ def test_the_words_name_no_command_and_fit_for_a_label_of_ten(held: str) -> None
         assert cell_len(said) <= 52, (label, cell_len(said))
         if label == "coder-1":
             assert 6 + cell_len(said) + cell_len("   selects it") <= 67, said
+
+
+@pytest.mark.parametrize(
+    ("asking", "said"),
+    [
+        (claude_screen.TEACH_AUTO_MODE_SAID, "coder-1 asks to teach auto mode: open it"),
+        (claude_screen.UNKNOWN_DIALOG_SAID, "coder-1 is at a dialog rlx doesn't know: open it"),
+        ("a numbered choice", "coder-1 is at a dialog: open it to answer"),
+        ("a dialog waiting for Enter or Esc", "coder-1 is at a dialog: open it to answer"),
+    ],
+    ids=["teach-auto-mode", "a-boxed-chooser", "a-numbered-choice", "an-enter-or-esc-dialog"],
+)
+def test_rlx_says_it_doesn_t_know_only_the_dialog_it_reads_by_its_box(
+    asking: str, said: str
+) -> None:
+    """Review of #774, NIT 3: a dialog no hook reported is said by what the screen reader read.
+    Claude Code's auto-mode setup says what it asks; a dialog the reader names before the first
+    hook (``fleet._start_dialog``) is said as a Codex dialog is; only the chooser it reads by
+    its box alone is one "rlx doesn't know"."""
+    project = ProjectInfo(id="prj_alpha", root=Path("/w"))
+    row = _row("coder-1", held="unknown-dialog", project=project)
+    status = row.model_copy(update={"detail": fleet_service.unread_dialog_detail(asking)})
+    assert needs.agent_said(status, needs.WAITING) == said
 
 
 def test_a_first_message_left_behind_the_security_notes_says_the_notes(
