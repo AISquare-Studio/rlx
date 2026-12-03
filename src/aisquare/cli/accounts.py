@@ -330,7 +330,25 @@ def _short(path: object) -> str:
 
 
 def _overview_json(overview: AccountsOverview) -> str:
-    return json.dumps(overview.model_dump(mode="json"))
+    """The overview as JSON; a Kimi-backed slot out of automatic selection carries the
+    command that opts it in (``provider.enable``), as the table's line says it (R1 S10)."""
+    data = overview.model_dump(mode="json")
+    for row, ref in zip(data["accounts"], _held_out_refs(overview), strict=True):
+        if ref is not None:
+            row["provider"]["enable"] = prog.words("accounts", "enable", ref)
+    return json.dumps(data)
+
+
+def _held_out_refs(overview: AccountsOverview) -> list[str | None]:
+    """Per row, how a command names a Kimi-backed slot no automatic pick takes (its number, or
+    ``claude-code:8`` where another agent holds 8, as the table does); ``None`` for every other."""
+    listed = [status.account for status in overview.accounts]
+    return [
+        core.ref_among(status.account, listed)
+        if status.provider is not None and not status.provider.automatic
+        else None
+        for status in overview.accounts
+    ]
 
 
 def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
@@ -397,6 +415,8 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         label = Text(status.label)
         if status.account.disabled:
             label.append(" (disabled)", style="dim")
+        elif provider is not None and not provider.automatic:
+            label.append(" (auto off)", style="dim")
         cells: list[Text | str] = [
             # `codex:5` where two agents' accounts hold 5, as every command names it (#100's
             # reopen 2); a number of one account's reads as it always did.
@@ -433,6 +453,15 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
     for status in overview.accounts:
         if status.detail:
             console.print(f"{status.label}: {status.detail}", markup=False, style="yellow")
+    for status, ref in zip(overview.accounts, _held_out_refs(overview), strict=True):
+        if ref is not None:
+            console.print(
+                f"{status.label} (Kimi) is out of automatic selection until you opt it in: "
+                f"{prog.words('accounts', 'enable', ref)}; --account {ref}, a role binding or "
+                "a default use it now",
+                markup=False,
+                style="dim",
+            )
     console.print(
         Text(
             f"add one: {prog.word()} accounts add{_other_agents_choice()} · open one: "
@@ -1472,6 +1501,7 @@ def _add_kimi(
                     "config_dir": str(account.config_dir),
                     "provider": provider.model_dump() if provider is not None else None,
                     "hooks_installed": status.hooks_installed,
+                    "notes": list(added.notes),
                 }
             )
         )
@@ -1485,6 +1515,8 @@ def _add_kimi(
     console.print(Text.assemble(("✓ ", "green"), f"{did} Kimi account {account.slot} ({where})"))
     if status.detail:
         console.print(status.detail, markup=False, style="yellow")
+    for note in added.notes:
+        console.print(f"  ⚠ {note}", markup=False, style="yellow")
     if not status.hooks_installed:
         console.print(
             "  ⚠ rlx's hooks did not install into it — run: "
@@ -1649,6 +1681,7 @@ def _trust_report(
 _SETTINGS_WORDS = {
     "shared": "shares it now",
     "already": "shares it",
+    "merged": "has its own, with the plain claude's permissions merged in",
     "kept": "keeps its own",
     "unshared": "has its own copy now",
     "own": "has its own",
@@ -1664,7 +1697,8 @@ def settings(
         typer.Option(
             "--sync",
             help="Link every managed account's settings.json to the plain claude's now "
-            "(each one's own is kept beside it as settings.json.own-<stamp>).",
+            "(each one's own is kept beside it as settings.json.own-<stamp>); a Kimi "
+            "account takes the plain claude's permissions into its own instead.",
         ),
     ] = False,
     unshare: Annotated[
@@ -1681,7 +1715,10 @@ def settings(
     the model and the status line then change once for all; the logins stay apart —
     .claude.json and .credentials.json are never shared, and a settings.json that sets
     what decides a login (an API key, a token, a cloud provider) is never shared or
-    replaced. `rlx config set accounts.share_settings true` relinks at each launch.
+    replaced. A Kimi account's own settings.json is one of those: it takes the plain
+    claude's permissions (allow, ask, deny, additionalDirectories) into its own instead,
+    its own rules winning, and nothing else. `rlx config set accounts.share_settings true`
+    relinks (and merges) at each launch.
     """
     if sync and unshare:
         fail("pass --sync or --unshare — not both", error="usage")

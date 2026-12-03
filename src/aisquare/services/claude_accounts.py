@@ -361,10 +361,13 @@ def describe_all(
 
 
 def _provider_shown(account: ClaudeAccount) -> AccountProvider | None:
-    """A Kimi-backed slot's provider, as a listing shows it (``claude_provider``); ``None``
-    for every other slot."""
+    """A Kimi-backed slot's provider, as a listing shows it (``claude_provider``), with whether
+    an automatic pick may take it (``core.auto_selectable``); ``None`` for every other slot,
+    which costs no read past the provider's."""
     provider = claude_provider.provider_of(account)
-    return provider.public() if provider is not None else None
+    if provider is None:
+        return None
+    return provider.public().model_copy(update={"automatic": core.auto_selectable(account)})
 
 
 def _hooks_installed(account: ClaudeAccount) -> bool:
@@ -6912,10 +6915,12 @@ class SettingsChange:
     """What sharing ``settings.json`` did to one managed account, or what it holds."""
 
     account: ClaudeAccount
-    outcome: Literal["shared", "already", "kept", "unshared", "own", "none", "failed"]
-    """``shared``: linked now; ``already``: was linked; ``kept``: left as its own, for
-    :attr:`reason`; ``unshared``: its link became its own copy; ``own`` / ``none``: what
-    it holds, untouched; ``failed``: :attr:`reason`."""
+    outcome: Literal["shared", "already", "merged", "kept", "unshared", "own", "none", "failed"]
+    """``shared``: linked now; ``already``: was linked; ``merged``: a slot whose own
+    settings decide its login (a Kimi one's) holds the plain claude's permissions in its own
+    file, merged now or before (:func:`core.claude_sharing.merge_permissions`); ``kept``:
+    left as its own, for :attr:`reason`; ``unshared``: its link became its own copy;
+    ``own`` / ``none``: what it holds, untouched; ``failed``: :attr:`reason`."""
     backup: Path | None = None
     """The copy of its own settings.json a link replaced, beside it."""
     reason: str | None = None
@@ -7225,11 +7230,29 @@ def settings_overview() -> tuple[Path, str | None, list[SettingsChange]]:
     """The shared file, why it cannot be shared (if so), and what each managed account holds."""
     source = settings_source()
     held = [
-        SettingsChange(account, sharing.settings_state(account, source))
+        SettingsChange(account, _settings_held(account, source))
         for account in _claude_code_accounts()
         if account.managed
     ]
     return source, settings_refusal(source), held
+
+
+def _settings_held(
+    account: ClaudeAccount, source: Path
+) -> Literal["shared", "merged", "own", "none"]:
+    """What ``account``'s settings.json is: :func:`core.claude_sharing.settings_state`, or
+    ``merged`` for a slot that takes the plain claude's permissions into its own."""
+    state = sharing.settings_state(account, source)
+    if state == "own" and _merges_permissions(account) and sharing.merged_into(account):
+        return "merged"
+    return state
+
+
+def _merges_permissions(account: ClaudeAccount) -> bool:
+    """Whether ``account`` takes the plain claude's permissions into its own settings.json
+    rather than linking to it: a slot whose provider is not Anthropic (a Kimi-backed one),
+    whose own file decides its login and so is never linked (``claude_provider``)."""
+    return claude_provider.provider_of(account) is not None
 
 
 def share_settings(*, now: datetime | None = None) -> tuple[Path, list[SettingsChange]]:
@@ -7249,6 +7272,8 @@ def share_settings(*, now: datetime | None = None) -> tuple[Path, list[SettingsC
 def _link_settings(account: ClaudeAccount, source: Path, now: datetime) -> SettingsChange:
     if sharing.settings_state(account, source) == "shared":
         return SettingsChange(account, "already")
+    if _merges_permissions(account):
+        return _merge_settings(account, source)
     try:
         backup = sharing.link_settings(account, source, now=now)
     except sharing.SharingError as exc:
@@ -7256,6 +7281,20 @@ def _link_settings(account: ClaudeAccount, source: Path, now: datetime) -> Setti
     except OSError as exc:
         return SettingsChange(account, "failed", reason=exc.strerror or str(exc))
     return SettingsChange(account, "shared", backup=backup)
+
+
+def _merge_settings(account: ClaudeAccount, source: Path) -> SettingsChange:
+    """``share_settings`` for a slot that cannot link (:func:`_merges_permissions`): the plain
+    claude's permissions merged into its own settings.json, its login and model its own, and
+    rlx's board commands made sure of in its own allow, clear of a plain ask broader than they
+    are; a plain deny merged whatever it catches (``claude_provider.board_rules``)."""
+    try:
+        sharing.merge_permissions(account, source, own_rules=claude_provider.board_rules())
+    except sharing.SharingError as exc:
+        return SettingsChange(account, "kept", reason=str(exc))
+    except OSError as exc:
+        return SettingsChange(account, "failed", reason=exc.strerror or str(exc))
+    return SettingsChange(account, "merged")
 
 
 def _share_settings_into(target: ClaudeAccount) -> list[str]:
@@ -7267,6 +7306,14 @@ def _share_settings_into(target: ClaudeAccount) -> list[str]:
     refusal = settings_refusal(source)
     if refusal is not None:
         return [f"settings.json is not shared into {name}: {refusal}"]
+    if _merges_permissions(target):
+        try:
+            changed = sharing.merge_permissions(
+                target, source, own_rules=claude_provider.board_rules()
+            )
+        except (sharing.SharingError, OSError) as exc:
+            return [f"the plain claude's permissions are not merged into {name}: {exc}"]
+        return [SharedNote(f"{name} now holds the plain claude's permissions")] if changed else []
     change = _link_settings(target, source, _now())
     if change.outcome == "shared":
         kept = f" (its own kept as {change.backup.name})" if change.backup is not None else ""

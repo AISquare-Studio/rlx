@@ -2367,7 +2367,7 @@ class AccountsView(SavesAsYouGo, Vertical):
         """A Claude Code account on a Kimi Code subscription (``ui.kimi_dialog``): a box for
         its key, no sign-in window."""
         event.stop()
-        from aisquare.cli.ui.kimi_dialog import KimiAddScreen, added_words
+        from aisquare.cli.ui.kimi_dialog import KimiAddScreen, added_words, kimi_slots_listed
 
         def answered(added: object) -> None:
             if added is None:
@@ -2375,7 +2375,8 @@ class AccountsView(SavesAsYouGo, Vertical):
             self._notice(added_words(added), "ok")  # type: ignore[arg-type]
             self.post_message(AccountsChanged())
 
-        self.app.push_screen(KimiAddScreen(), answered)
+        existing = None if self.overview is None else kimi_slots_listed(self.overview.accounts)
+        self.app.push_screen(KimiAddScreen(existing), answered)
 
     @on(Button.Pressed, ".agent-add")
     def _add_agent_account(self, event: Button.Pressed) -> None:

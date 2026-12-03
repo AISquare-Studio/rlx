@@ -197,7 +197,11 @@ def on_provider(
     - on another provider's slot, :func:`off_server_checks` (the permission mode whose check is
       Anthropic's own stands aside), then ``claude_kimi.launch_argv``: every ``--model`` a Kimi
       id or :class:`~aisquare.core.agent_adapters.claude_kimi.ModelRefused` before anything
-      starts, every ``--effort`` on Kimi's scale, and thinking kept on a thinking-only model.
+      starts, every ``--effort`` on Kimi's scale, and thinking kept on a thinking-only model;
+    - on another provider's slot, rlx's board commands allowed in its own settings.json
+      (:func:`allow_board`), whatever ``[accounts] share_settings`` says: a spawn, restart,
+      resume or switch onto a slot made before the add wrote them otherwise waited for a person
+      at its first ``aisquare board`` (board #31421).
 
     An agent no provider backs is left as it is."""
     if not claude_provider.hosts(agent):
@@ -206,6 +210,8 @@ def on_provider(
     dropped = scrub(env, routed)
     if dropped:
         notes.append(scrub_note(routed, dropped))
+    if routed is not None:
+        notes.extend(allow_board(routed))
     if routed is None or not argv:
         return OnProvider(list(argv), tuple(notes))
     out, off_auto = off_server_checks(argv, routed)
@@ -214,6 +220,61 @@ def on_provider(
     tail, mapped = claude_kimi.launch_argv(routed.provider, out[1:], env, slot=routed.account.slot)
     notes.extend(mapped)
     return OnProvider([out[0], *tail], tuple(notes))
+
+
+def allow_board(routed: Routed) -> list[str]:
+    """Make sure the slot a launch runs on allows rlx's board commands in its own settings.json
+    (``claude_provider.board_rules``), idempotently: nothing written, and nothing said, when
+    they are there. A line when they were added, and one when they could not be, which never
+    stops the launch: its agent then asks before each. And a line naming what its own deny
+    refuses of them (:func:`denied_board`): a deny is the owner's, never dropped, and Claude
+    Code refuses what it covers whatever the allow says."""
+    from aisquare.core import claude_sharing
+
+    rules = claude_provider.board_rules()
+    try:
+        added = claude_sharing.allow_rules(routed.account, rules)
+    except (claude_sharing.SharingError, OSError) as exc:
+        return [
+            f"rlx's board commands are not allowed in {routed.name}'s settings.json ({exc}): "
+            "its agent asks before each"
+        ]
+    notes = []
+    if added:
+        commands = ", ".join(claude_provider.BOARD_COMMANDS)
+        notes.append(f"{routed.name} now allows rlx's board commands ({commands})")
+    denied = denied_board(routed.account)
+    if denied:
+        rules_said = ", ".join(denied)
+        stopped = ", ".join(_board_commands_caught(denied))
+        notes.append(
+            f"{routed.name}'s settings.json denies {rules_said}: its agent will not run what "
+            f"that covers of rlx's board commands ({stopped})"
+        )
+    return notes
+
+
+def denied_board(account: ClaudeAccount) -> list[str]:
+    """The rules of ``account``'s own deny that refuse one of rlx's board commands
+    (``claude_sharing.denying``)."""
+    from aisquare.core import claude_sharing
+
+    return claude_sharing.denying(account, claude_provider.board_rules())
+
+
+def _board_commands_caught(denied: list[str]) -> list[str]:
+    """Which of :data:`claude_provider.BOARD_COMMANDS` the ``denied`` rules catch."""
+    from aisquare.core import claude_sharing
+
+    rules = claude_provider.board_rules()
+    return [
+        command
+        for command in claude_provider.BOARD_COMMANDS
+        if any(
+            claude_sharing.catches(rule, [r for r in rules if r.endswith(f" {command}:*)")])
+            for rule in denied
+        )
+    ]
 
 
 def auto_mode_note(routed: Routed) -> str:

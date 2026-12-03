@@ -204,6 +204,7 @@ def test_adding_makes_a_claude_code_slot_on_kimi(
         "region": "global",
         "base_url": "https://api.kimi.ai/coding/",
         "model": "k3.1-pro",
+        "automatic": False,  # out of automatic selection until opted in (decision #31237)
     }
     assert status.identity.account_uuid is not None
     assert FAKE_KEY not in status.model_dump_json()
@@ -289,6 +290,28 @@ def test_re_adding_replaces_the_key_in_place(
     assert _settings(first) == settings_before
 
 
+def test_re_adding_with_no_region_asks_the_slots_own_region_first(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R1 S2: a re-key keeps the slot's pins unless they are named. Its model was kept; its
+    region is now asked first, so a key that both regions take stays where the slot was."""
+    _installed(monkeypatch)
+    monkeypatch.setattr(service, "http_get", Kimi(takes={CHINA: FAKE_KEY}))
+    account = kimi_slots.add(FAKE_KEY, model="k3.1-pro[1m]").status.account
+    both = Kimi(takes={CHINA: OTHER_KEY, GLOBAL: OTHER_KEY})
+    monkeypatch.setattr(service, "http_get", both)
+
+    again = kimi_slots.add(OTHER_KEY)
+
+    assert again.refreshed
+    assert [url for url, _ in both.asked] == ["https://api.kimi.com/coding/v1/models"]
+    found = provider.provider_of(account)
+    assert found is not None and (found.region, found.model) == ("china", "k3.1-pro[1m]")
+    # Named, a region is the only one asked, and the slot moves to it.
+    kimi_slots.add(OTHER_KEY, region="global")
+    assert provider.provider_of(account).region == "global"  # type: ignore[union-attr]
+
+
 def test_several_kimi_slots_need_one_named(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
@@ -371,18 +394,502 @@ def test_a_launch_on_a_kimi_slot_drops_the_shells_own_login(
     assert kept["ANTHROPIC_API_KEY"] == "sk-ant-shell"
 
 
-def test_settings_sync_leaves_a_kimi_slots_own_settings(
+# --------------------------------------------------------------------- the plain claude's rules
+#
+# A Kimi session runs in acceptEdits, so a shell command no rule covers waits for a person:
+# without the plain claude's rules a fleet agent stalled on its first ``git status`` (R1 B1).
+
+PLAIN_RULES: dict[str, Any] = {
+    "allow": ["Bash(git status:*)", "Bash(pytest:*)", "Bash(git push:*)"],
+    "ask": ["Bash(git commit:*)"],
+    "deny": ["Read(./.env)"],
+    "additionalDirectories": ["/srv/shared"],
+}
+
+
+def _plain_settings(home: Path, data: dict[str, Any]) -> Path:
+    path = home / ".claude" / "settings.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+def _rules(account: Any) -> dict[str, list[str]]:
+    permissions = _settings(account).get("permissions", {})
+    return {name: permissions.get(name, []) for name in sharing.PERMISSION_LISTS}
+
+
+def test_a_kimi_slot_takes_the_plain_claudes_rules_at_add_and_never_its_login(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    _plain_settings(
+        fake_home,
+        {
+            "permissions": {**PLAIN_RULES, "defaultMode": "bypassPermissions"},
+            "apiKeyHelper": "echo plain-helper",
+            "env": {"ANTHROPIC_API_KEY": "sk-ant-plain", "ANTHROPIC_BASE_URL": "https://p.example"},
+            "model": "opus",
+        },
+    )
+    account = kimi_slots.add(FAKE_KEY).status.account
+    settings = _settings(account)
+
+    assert _rules(account) == {
+        **PLAIN_RULES,
+        "allow": [*provider.board_rules(), *PLAIN_RULES["allow"]],  # rlx's own, then the plain's
+    }
+    # Only the four lists: the plain claude's mode, model and login are not the slot's.
+    assert "defaultMode" not in settings["permissions"] and "model" not in settings
+    assert settings["apiKeyHelper"] == provider.key_helper(account.config_dir / provider.KEY_FILE)
+    assert settings["env"]["ANTHROPIC_BASE_URL"] == "https://api.kimi.ai/coding/"
+    assert "ANTHROPIC_API_KEY" not in settings["env"]
+    assert "sk-ant-plain" not in sharing.settings_path(account).read_text()
+    assert "SessionStart" in settings["hooks"]  # rlx's hooks, beside the rules
+    # The control: an Anthropic slot made beside it has no rules written into it.
+    other = core.create_account()
+    assert not sharing.settings_path(other).exists()
+
+
+def test_settings_sync_merges_the_plain_claudes_rules_and_the_slots_own_win(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    _plain_settings(fake_home, {"permissions": PLAIN_RULES})
+    account = kimi_slots.add(FAKE_KEY).status.account
+    anthropic = core.create_account()
+    # The owner edits the slot's own rules: one of its own, and git push moved to ask.
+    path = sharing.settings_path(account)
+    own = json.loads(path.read_text())
+    own["permissions"]["allow"] = ["Bash(make lint)", "Bash(git status:*)", "Bash(pytest:*)"]
+    own["permissions"]["ask"].append("Bash(git push:*)")
+    own["model"] = "k3.1-pro"
+    path.write_text(json.dumps(own))
+    # The plain claude's change: pytest dropped, a deny added, git push still allowed there.
+    _plain_settings(
+        fake_home,
+        {
+            "permissions": {
+                **PLAIN_RULES,
+                "allow": ["Bash(git status:*)", "Bash(git push:*)"],
+                "deny": ["Read(./.env)", "Bash(rm -rf:*)"],
+            },
+            "model": "opus",
+        },
+    )
+
+    result = CliRunner().invoke(app, ["accounts", "settings", "--sync"])
+
+    assert result.exit_code == 0, result.output
+    assert f"account {account.slot} has its own, with the plain claude's permissions" in (
+        result.output
+    )
+    assert _rules(account) == {
+        # Its own first, rlx's board commands made sure of again though the owner's edit
+        # dropped them (board #31421); pytest gone with the plain claude's; git push stays
+        # its own ask.
+        "allow": ["Bash(make lint)", *provider.board_rules(), "Bash(git status:*)"],
+        "ask": ["Bash(git push:*)", "Bash(git commit:*)"],
+        "deny": ["Read(./.env)", "Bash(rm -rf:*)"],
+        "additionalDirectories": ["/srv/shared"],
+    }
+    after = _settings(account)
+    assert not path.is_symlink() and after["model"] == "k3.1-pro"  # its own model kept
+    assert after["apiKeyHelper"].startswith("cat ") and FAKE_KEY not in path.read_text()
+    assert after["env"]["ANTHROPIC_MODEL"] == "k3.1-pro"
+    # The Anthropic slot beside it is linked, as it always was.
+    assert sharing.settings_path(anthropic).is_symlink()
+    assert not (anthropic.config_dir / sharing.MERGED_RECORD).exists()
+
+    # Asked again with nothing changed: the same file, byte for byte.
+    before = path.read_bytes()
+    service.share_settings()
+    assert path.read_bytes() == before
+    # The listing says what it holds.
+    _source, _refusal, held = service.settings_overview()
+    assert {c.account.slot: c.outcome for c in held}[account.slot] == "merged"
+
+
+def test_share_settings_merges_at_a_launch_on_a_kimi_slot_and_says_so_once(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi, tmp_path: Path
+) -> None:
+    from aisquare.core.config import load_config, save_config
+
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    assert _rules(account)["allow"] == provider.board_rules()  # no plain settings at the add
+    _plain_settings(fake_home, {"permissions": PLAIN_RULES})
+    config = load_config()
+    config.accounts.share_settings = True
+    save_config(config)
+
+    notes = service.share_for_launch(tmp_path, account=account)
+
+    assert notes == [f"account {account.slot} now holds the plain claude's permissions"]
+    assert isinstance(notes[0], service.SharedNote)
+    assert _rules(account) == {
+        **PLAIN_RULES,
+        "allow": [*provider.board_rules(), *PLAIN_RULES["allow"]],
+    }
+    assert service.share_for_launch(tmp_path, account=account) == []  # nothing new
+
+
+def test_a_kimi_slot_allows_rlxs_board_commands_and_nothing_more(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31290/#31291: the owner's plain claude allows nothing, so with the merge alone a
+    Kimi agent still waited for a person at the kickoff's ``aisquare task claim``."""
+    _installed(monkeypatch)
+    plain = _plain_settings(fake_home, {"permissions": {"allow": []}})
+    account = kimi_slots.add(FAKE_KEY).status.account
+
+    allow = _rules(account)["allow"]
+    assert allow == [
+        f"Bash({word} {command}:*)"
+        for word in ("rlx", "aisquare")
+        for command in ("task", "note", "board", "team")
+    ]
+    # Only the board's commands: no test runner, no commit, no mode that skips the asking.
+    assert not any("pytest" in rule or "commit" in rule or rule == "Bash" for rule in allow)
+    assert "defaultMode" not in _settings(account)["permissions"]
+    # The slot's own rules: a sync of a plain claude without them keeps them.
+    service.share_settings()
+    assert _rules(account)["allow"] == allow
+    # A re-key adds one the owner took out back, and none twice; its own rules stay.
+    path = sharing.settings_path(account)
+    own = json.loads(path.read_text())
+    own["permissions"]["allow"] = ["Bash(make lint)", *allow[1:]]
+    path.write_text(json.dumps(own))
+    kimi_slots.add(FAKE_KEY)
+    assert _rules(account)["allow"] == ["Bash(make lint)", *allow[1:], allow[0]]
+    # Never into the plain claude's or an Anthropic slot's.
+    assert json.loads(plain.read_text()) == {"permissions": {"allow": []}}
+    other = core.create_account()
+    service.share_settings()
+    assert "aisquare" not in plain.read_text() and sharing.settings_path(other).is_symlink()
+
+
+def _as_made_before_h1(account: Any) -> None:
+    """``account`` as rlx wrote a Kimi slot before the board rules (rc/kimi 10c64569d, the
+    owner's slot 8): no permissions block, no merge record."""
+    path = sharing.settings_path(account)
+    settings = json.loads(path.read_text())
+    settings.pop("permissions", None)
+    path.write_text(json.dumps(settings))
+    (account.config_dir / sharing.MERGED_RECORD).unlink(missing_ok=True)
+
+
+def test_every_launch_onto_a_kimi_slot_makes_sure_it_allows_rlxs_board_commands(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31421: a slot made before the add wrote the rules never got them, at a spawn, a
+    restart, a resume or a switch alike, and its agent waited at its first ``aisquare board``.
+    Every one of them launches through ``account_provider.on_provider``, whatever
+    ``[accounts] share_settings`` says (off here, its default)."""
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    _as_made_before_h1(account)
+    anthropic = core.create_account()
+    routed = account_provider.of_account(account)
+    assert routed is not None and account_provider.of_account(anthropic) is None
+
+    first = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT)
+    assert _rules(account)["allow"] == provider.board_rules()
+    said = f"account {account.slot} now allows rlx's board commands (task, note, board, team)"
+    assert said in first.notes
+    # Idempotent and silent once they are there: nothing written, nothing said.
+    before = sharing.settings_path(account).read_bytes()
+    again = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT)
+    assert sharing.settings_path(account).read_bytes() == before
+    assert not any("board commands" in note for note in again.notes)
+    # Its own rules kept, and the rest of the file: the key helper and Kimi's env.
+    settings = _settings(account)
+    assert settings["apiKeyHelper"].startswith("cat ") and settings["env"]
+    # Never an Anthropic slot's.
+    account_provider.on_provider(["claude"], {}, None, agent=core.AGENT)
+    theirs = sharing.settings_path(anthropic)
+    assert not theirs.exists() or "task:*" not in theirs.read_text()
+
+
+def test_a_launch_says_when_it_cannot_allow_the_board_commands_and_still_launches(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
     _installed(monkeypatch)
     account = kimi_slots.add(FAKE_KEY).status.account
-    (fake_home / ".claude" / "settings.json").write_text('{"model": "opus"}')
-    before = sharing.settings_path(account).read_bytes()
-    _source, changes = service.share_settings()
-    assert not sharing.settings_path(account).is_symlink()
-    assert sharing.settings_path(account).read_bytes() == before
-    (change,) = [c for c in changes if c.account.slot == account.slot]
-    assert "apiKeyHelper" in str(change)
+    _as_made_before_h1(account)
+    path = sharing.settings_path(account)
+    elsewhere = fake_home / "elsewhere.json"
+    elsewhere.write_text(path.read_text())
+    path.unlink()
+    path.symlink_to(elsewhere)
+    before = elsewhere.read_bytes()
+    routed = account_provider.of_account(account)
+    assert routed is not None
+
+    done = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT)
+
+    assert done.argv[0] == "claude"
+    assert any("are not allowed in" in note and "its agent asks" in note for note in done.notes)
+    assert elsewhere.read_bytes() == before  # never written through the link
+
+
+def test_settings_sync_and_a_launch_share_give_a_kimi_slot_made_before_them_the_rules(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    _plain_settings(fake_home, {"permissions": {"allow": []}})
+    one = kimi_slots.add(FAKE_KEY).status.account
+    two = kimi_slots.add(FAKE_KEY, new=True).status.account
+    _as_made_before_h1(one)
+    _as_made_before_h1(two)
+
+    result = CliRunner().invoke(app, ["accounts", "settings", "--sync"])
+    assert result.exit_code == 0, result.output
+    assert _rules(one)["allow"] == provider.board_rules()
+    _as_made_before_h1(two)
+    service._share_settings_into(two)  # `[accounts] share_settings` on, at a launch
+    assert _rules(two)["allow"] == provider.board_rules()
+    # Theirs, never the plain claude's, and never recorded as merged from it.
+    assert json.loads((fake_home / ".claude" / "settings.json").read_text()) == {
+        "permissions": {"allow": []}
+    }
+    assert not json.loads((one.config_dir / sharing.MERGED_RECORD).read_text())["added"]
+
+
+def test_a_plain_ask_is_dropped_only_when_it_is_broader_than_a_board_rule(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31421 and #31436: Claude Code ranks ask over allow whatever file a rule is in, so
+    the plain claude's ``ask`` of ``Bash(aisquare:*)`` stopped every board command the slot
+    allows ('Rule Bash(aisquare:*) from user settings says to ask'). One broader than a board
+    rule is not merged; one on a single board command is the owner's to keep."""
+    _installed(monkeypatch)
+    broad = ["Bash", "Bash(*)", "Bash(aisquare:*)", "Bash(rlx *)"]
+    narrow = ["Bash(aisquare task done:*)", "Bash(aisquare board)", "Bash(git commit:*)"]
+    _plain_settings(fake_home, {"permissions": {"ask": [*broad, *narrow, "Bash(* --force)"]}})
+    account = kimi_slots.add(FAKE_KEY).status.account
+
+    assert _rules(account)["ask"] == [*narrow, "Bash(* --force)"]
+    service.share_settings()  # the same at a sync
+    assert _rules(account)["ask"] == [*narrow, "Bash(* --force)"]
+    record = json.loads((account.config_dir / sharing.MERGED_RECORD).read_text())["added"]
+    assert record["ask"] == [*narrow, "Bash(* --force)"]
+
+
+def test_a_plain_deny_is_always_merged_and_a_launch_says_what_it_stops(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31436: dropping a plain deny that caught a board command let the Kimi agent run
+    what the owner denied ('aisquare task done 1' ran unprompted; with plain ``Bash`` denied,
+    ``ls`` did). A deny is merged whatever it catches, Claude Code refuses what it covers, and
+    each launch says which board commands it stops."""
+    _installed(monkeypatch)
+    _plain_settings(
+        fake_home,
+        {"permissions": {"deny": ["Bash(aisquare task done:*)", "Read(./.env)"]}},
+    )
+    account = kimi_slots.add(FAKE_KEY).status.account
+    assert _rules(account)["deny"] == ["Bash(aisquare task done:*)", "Read(./.env)"]
+    assert _rules(account)["allow"] == provider.board_rules()
+    routed = account_provider.of_account(account)
+    assert routed is not None
+
+    notes = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT).notes
+    said = [note for note in notes if "denies" in note]
+    assert said == [
+        f"account {account.slot}'s settings.json denies Bash(aisquare task done:*): its agent "
+        "will not run what that covers of rlx's board commands (task)"
+    ]
+
+    # The broadest deny is kept too, and said for every board command.
+    _plain_settings(fake_home, {"permissions": {"deny": ["Bash"]}})
+    service.share_settings()
+    assert _rules(account)["deny"] == ["Bash"]
+    notes = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT).notes
+    assert [note for note in notes if "denies" in note] == [
+        f"account {account.slot}'s settings.json denies Bash: its agent will not run what that "
+        "covers of rlx's board commands (task, note, board, team)"
+    ]
+
+    # No deny on a board command: nothing said.
+    _plain_settings(fake_home, {"permissions": {"deny": ["Read(./.env)"]}})
+    service.share_settings()
+    notes = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT).notes
+    assert not any("denies" in note for note in notes)
+
+
+def test_a_plain_deny_or_ask_equal_to_a_board_rule_is_merged_and_said(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31441: rlx's own board rules in the slot's allow counted as the slot's decision,
+    so a plain deny string-equal to one (``Bash(aisquare task:*)``) was dropped with no word,
+    and the Kimi agent ran 'aisquare task claim 1' unprompted. They are rlx's, not the
+    owner's: the deny is merged (Claude Code refuses over the allow), and so is an equal ask."""
+    _installed(monkeypatch)
+    denied = ["Bash(aisquare task:*)", "Bash(rlx board:*)"]
+    _plain_settings(fake_home, {"permissions": {"deny": denied, "ask": ["Bash(aisquare note:*)"]}})
+    account = kimi_slots.add(FAKE_KEY).status.account
+
+    rules = _rules(account)
+    assert rules["deny"] == denied and rules["ask"] == ["Bash(aisquare note:*)"]
+    assert rules["allow"] == provider.board_rules()  # rlx's, and still there under the deny
+    routed = account_provider.of_account(account)
+    assert routed is not None
+    notes = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT).notes
+    assert [note for note in notes if "denies" in note] == [
+        f"account {account.slot}'s settings.json denies Bash(aisquare task:*), "
+        "Bash(rlx board:*): its agent will not run what that covers of rlx's board commands "
+        "(task, board)"
+    ]
+    # A sync, and a launch that makes sure of the board rules again, keep them all.
+    service.share_settings()
+    assert _rules(account) == rules
+
+
+def test_a_dropped_broad_ask_takes_the_plain_allows_it_overrode_with_it(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31441: with the plain claude's ask of ``Bash(rlx *)`` dropped, its allow of
+    ``Bash(rlx fleet ls:*)`` was merged, and 'rlx fleet ls' ran on the Kimi slot with no
+    dialog, where the plain claude asks (ask beats allow). The allows that ask overrode are
+    not merged; rlx's own rules and other tools' allows are."""
+    _installed(monkeypatch)
+    _plain_settings(
+        fake_home,
+        {
+            "permissions": {
+                "allow": [
+                    "Bash(rlx fleet ls:*)",
+                    "Bash(rlx)",
+                    "Bash(git push:*)",
+                    "Bash(aisquare task:*)",
+                    "Read(./src/**)",
+                ],
+                "ask": ["Bash(rlx *)"],
+            }
+        },
+    )
+    account = kimi_slots.add(FAKE_KEY).status.account
+
+    rules = _rules(account)
+    assert rules["ask"] == []
+    assert rules["allow"] == [*provider.board_rules(), "Bash(git push:*)", "Read(./src/**)"]
+
+    # Bash asked of everything at the plain claude: no Bash allow of its comes along.
+    merged, added = sharing.merged_permissions(
+        {},
+        {
+            "permissions": {
+                "ask": ["Bash"],
+                "allow": ["Bash(git push:*)", "Bash(* --help)", "Read(x)"],
+            }
+        },
+        {},
+        clear_of=provider.board_rules(),
+    )
+    assert merged["permissions"]["allow"] == ["Read(x)"] and "ask" not in added
+
+
+@pytest.mark.parametrize(
+    ("ask", "allow", "overrode"),
+    [
+        ("Bash", "Bash(git push:*)", True),
+        ("Bash(rlx *)", "Bash(rlx fleet ls:*)", True),
+        ("Bash(rlx *)", "Bash(rlx)", True),
+        ("Bash(aisquare:*)", "Bash(aisquare fleet top)", True),
+        ("Bash(rlx *)", "Bash(* --help)", True),
+        ("Bash(rlx *)", "Bash(git push:*)", False),
+        ("Bash(aisquare:*)", "Read(./src/**)", False),
+    ],
+)
+def test_which_plain_allows_a_broad_ask_overrode(ask: str, allow: str, overrode: bool) -> None:
+    assert sharing.overlaps(ask, allow) is overrode
+
+
+@pytest.mark.parametrize(
+    ("rule", "wider"),
+    [
+        ("Bash", True),
+        ("Bash(*)", True),
+        ("Bash(:*)", True),
+        ("Bash(aisquare:*)", True),
+        ("Bash(rlx *)", True),
+        ("Bash(aisq*)", True),
+        ("Bash(aisquare board:*)", False),
+        ("Bash(aisquare board)", False),
+        ("Bash(aisquare task done:*)", False),
+        ("Bash(aisquare fleet:*)", False),
+        ("Bash(* --force)", False),
+        ("Read(./.env)", False),
+    ],
+)
+def test_which_plain_asks_are_broader_than_a_board_rule(rule: str, wider: bool) -> None:
+    assert sharing.widens(rule, provider.board_rules()) is wider
+
+
+@pytest.mark.parametrize(
+    ("rule", "caught"),
+    [
+        ("Bash", True),
+        ("Bash(*)", True),
+        ("Bash(:*)", True),
+        ("Bash(aisquare:*)", True),
+        ("Bash(rlx *)", True),
+        ("Bash(aisq*)", True),
+        ("Bash(aisquare board)", True),
+        ("Bash(aisquare board --json)", True),
+        ("Bash(aisquare task done:*)", True),
+        ("Bash(rlx   note:*)", True),
+        ("Bash(aisquare boardgame)", False),
+        ("Bash(aisquare fleet:*)", False),
+        ("Bash(aisquare)", False),
+        ("Bash(git push:*)", False),
+        ("Bash(* --force)", False),
+        ("Read(./.env)", False),
+        ("WebFetch", False),
+    ],
+)
+def test_which_plain_rules_would_catch_a_board_command(rule: str, caught: bool) -> None:
+    assert sharing.catches(rule, provider.board_rules()) is caught
+
+
+@pytest.mark.parametrize(
+    "permissions",
+    [
+        "Bash(aisquare task:*)",
+        ["Bash(aisquare task:*)"],
+        {"allow": "Bash(aisquare task:*)", "deny": ["Bash(rm:*)"]},
+    ],
+    ids=["a string", "a list", "an allow that is a string"],
+)
+def test_permissions_claude_code_cannot_read_are_left_as_the_slot_has_them(
+    tmp_path: Path, permissions: object
+) -> None:
+    """The board rules go into an ``allow`` list alone: a hand-written ``permissions`` of
+    another shape is the owner's to fix, and a list written over it would hide what they
+    meant. The key helper and Kimi's env are written all the same."""
+    found = provider.SlotProvider(
+        provider.KIMI,
+        "global",
+        provider.REGIONS["global"],
+        provider.DEFAULT_MODEL,
+        tmp_path / provider.KEY_FILE,
+    )
+    merged = provider.apply_settings({"permissions": permissions}, found)
+    assert merged["permissions"] == permissions
+    assert merged[provider.KEY_HELPER] and merged["env"]
+
+
+def test_a_plain_settings_file_that_does_not_read_still_makes_the_slot_and_says_so(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi, key_file: Path
+) -> None:
+    _installed(monkeypatch)
+    (fake_home / ".claude" / "settings.json").write_text("{not json")
+    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
+    assert result.exit_code == 0, result.output
+    assert "permissions were not merged into it" in result.output
+    assert "accounts settings --sync" in result.output
+    (account,) = core.managed_accounts()
+    assert provider.is_kimi(account) and _rules(account)["allow"] == provider.board_rules()
 
 
 def test_removing_a_kimi_slot_deletes_its_key(
@@ -487,6 +994,71 @@ def test_accounts_list_shows_the_provider(
     assert FAKE_KEY not in result.output
 
 
+def test_accounts_list_says_a_kimi_slot_is_out_of_automatic_selection_and_how_to_opt_it_in(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """R1 S10: a new Kimi slot is out of automatic selection until the owner opts it in
+    (decision #31237), and the list read as if a launch could pick it."""
+    from aisquare.core import program
+
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    core.create_account()  # an Anthropic slot beside it: never marked
+    enable = program.words("accounts", "enable", str(account.slot))
+
+    def listed() -> tuple[str, str, dict[str, Any]]:
+        shown = CliRunner().invoke(app, ["accounts", "list"], env={"COLUMNS": "200"})
+        assert shown.exit_code == 0, shown.output
+        (row,) = [line for line in shown.output.splitlines() if line.startswith(str(account.slot))]
+        read = CliRunner().invoke(app, ["--json", "accounts", "list"])
+        assert read.exit_code == 0, read.output
+        rows = json.loads(read.output)["accounts"]
+        assert all(r["provider"] is None for r in rows if r["account"]["slot"] != account.slot)
+        (kimi_row,) = [r for r in rows if r["account"]["slot"] == account.slot]
+        return shown.output, row, kimi_row["provider"]
+
+    output, row, shown = listed()
+    assert "(auto off)" in row and output.count("(auto off)") == 1
+    assert f"is out of automatic selection until you opt it in: {enable};" in output
+    assert shown["automatic"] is False and shown["enable"] == enable
+
+    result = CliRunner().invoke(app, ["accounts", "enable", str(account.slot)])
+    assert result.exit_code == 0, result.output
+    output, row, shown = listed()
+    assert "(auto off)" not in output and "out of automatic selection" not in output
+    assert shown["automatic"] is True and "enable" not in shown
+
+
+def test_the_opt_in_command_names_a_number_two_agents_hold_as_the_table_does() -> None:
+    """A bare number another agent's account holds too is refused (#100's reopen): the
+    command says ``claude-code:8``, as the table's slot column does."""
+    from aisquare.cli import accounts as accounts_cli
+    from aisquare.models import (
+        AccountProvider,
+        AccountsOverview,
+        ClaudeAccount,
+        ClaudeAccountStatus,
+        ClaudeInstall,
+    )
+
+    held = AccountProvider(
+        name="kimi", region="global", base_url=provider.REGIONS["global"], model="k3.1-pro"
+    )
+    kimi = ClaudeAccount(slot=8, config_dir=Path("/x/8"), managed=True)
+    codex = ClaudeAccount(agent="codex", slot=8, config_dir=Path("/x/c8"), managed=True)
+    overview = AccountsOverview(
+        claude=ClaudeInstall(installed=True),
+        accounts=[
+            ClaudeAccountStatus(account=kimi, label="account 8", provider=held),
+            ClaudeAccountStatus(account=codex, label="codex 8"),
+        ],
+    )
+    (kimi_row, codex_row) = json.loads(accounts_cli._overview_json(overview))["accounts"]
+    assert kimi_row["provider"]["enable"].endswith(f" accounts enable {core.qualified_ref(kimi)}")
+    assert core.qualified_ref(kimi) != "8"
+    assert codex_row["provider"] is None
+
+
 def test_the_provider_is_found_by_config_dir_and_by_number(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
@@ -574,6 +1146,153 @@ def test_reading_the_provider_keeps_no_parse_in_the_shared_cache(fake_home: Path
     assert provider.provider_of(account) is None
     assert provider.is_kimi(account) is False
     assert not {key for key in set(parsed_files._KEPT) - before if key[0].name == core.MARKER}
+
+
+# --------------------------------------------------------------------- what a lookup costs
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """``parsed_files``' clock, five seconds ahead of the files' times: every marker here has
+    settled, as on a machine whose slots were made before today. Move it on by adding to it."""
+    import time
+
+    from aisquare.core import parsed_files
+
+    skew = [5_000_000_000]
+    monkeypatch.setattr(parsed_files, "_clock", lambda: time.time_ns() + skew[0])
+    return skew
+
+
+def _marker_stats(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every ``os.stat`` of a slot's marker from now on."""
+    seen: list[str] = []
+    real = os.stat
+
+    def counting(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if os.fspath(path).endswith(core.MARKER):
+            seen.append(os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", counting)
+    return seen
+
+
+def test_an_anthropic_only_pass_stats_each_marker_once_for_its_provider(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, clock: list[int], tmp_path: Path
+) -> None:
+    """R1 (4): on a machine with no Kimi account, the provider lookup took an overview, a
+    choice, a usage read and a launch's environment from 43 marker stats to 206. Each
+    marker's "no provider" answer is now stat'ed once a pass: the pass costs at most one stat
+    a slot more than the same pass with no lookup at all, and its questions asked again
+    within the second cost none."""
+    from aisquare.core.orchestrator import team_project
+    from aisquare.core.store import store_session
+    from tests.test_usage_aware_accounts import _payload, _slot, _Usage
+
+    accounts = [_slot(f"u{n}@example.com", f"tok-{n}") for n in range(7)]
+    fetch = _Usage({f"tok-{n}": _payload(10 + n) for n in range(7)})
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    project = team_project(root)
+    with store_session() as store:
+        store.onboard_project(project)
+
+    def one_pass() -> int:
+        clock[0] += 2_000_000_000  # asq's next tick: past what was fresh
+        with monkeypatch.context() as scoped:
+            seen = _marker_stats(scoped)
+            service.overview()
+            service.choose(role="coder", project=project, fetch=fetch)
+            service.read_usage(accounts, fetch=fetch)
+            service.session_env(accounts[0])
+            return len(seen)
+
+    one_pass()  # warm: the parse caches and the markers' answers
+    with_lookup = one_pass()
+    with monkeypatch.context() as no_lookup:
+        no_lookup.setattr(provider, "_recorded", lambda marker: None)
+        without = one_pass()
+    assert with_lookup - without <= len(accounts), (with_lookup, without)
+    assert all(not provider.is_kimi(account) for account in accounts)
+    # The same questions again within the second: no marker stat for the provider at all.
+    seen = _marker_stats(monkeypatch)
+    for account in accounts:
+        assert provider.provider_of(account) is None and not provider.launch_drops(account)
+    assert seen == []
+
+
+def test_a_marker_rewritten_within_its_timestamp_granularity_is_read_again(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Board #31249: the marker cache kept a read with no racy-window guard, so a same-size
+    write inside one timestamp tick read stale. A fresh marker's answer is not kept."""
+    from aisquare.core import parsed_files
+
+    monkeypatch.setattr(parsed_files, "CTIME_IN_SIGNATURE", False)  # as on Windows
+    account = core.create_account()
+    marker = account.config_dir / core.MARKER
+    before = os.stat(marker)
+    plain = json.loads(marker.read_text())
+    assert provider.provider_of(account) is None
+    kimi = {**plain, "provider": {"name": "kimi", "region": "global", "model": "k3.1-pro"}}
+    body = json.dumps(kimi)
+    padded = json.dumps(plain).ljust(len(body))
+    assert provider.provider_of(account) is None
+    # Same inode, size and modification time: a write a coarse clock and no ctime cannot see.
+    marker.write_text(padded)
+    with marker.open("r+", encoding="utf-8") as handle:
+        handle.write(body.ljust(len(padded)))
+    os.utime(marker, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(marker)
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+        before.st_ino,
+        len(padded),
+        before.st_mtime_ns,
+    )
+    found = provider.provider_of(account)
+    assert found is not None and found.region == "global"
+
+
+def test_a_settled_marker_is_read_once_and_a_change_is_read_at_once(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, clock: list[int], kimi: Kimi
+) -> None:
+    from aisquare.core import parsed_files
+
+    _installed(monkeypatch)
+    plain = core.create_account()
+    reads: list[Path] = []
+    real_read = parsed_files.read_signed
+
+    def counting(path: Path) -> Any:
+        reads.append(path)
+        return real_read(path)
+
+    monkeypatch.setattr(parsed_files, "read_signed", counting)
+    assert provider.provider_of(plain) is None and provider.provider_of(plain) is None
+    clock[0] += 2_000_000_000
+    assert provider.provider_of(plain) is None  # stat'ed again, not read again
+    assert reads == [plain.config_dir / core.MARKER]
+    # A Kimi answer is stat'ed at every call: a re-key's model is read at once.
+    account = kimi_slots.add(FAKE_KEY).status.account
+    assert provider.provider_of(account).model == "k3.1-pro"  # type: ignore[union-attr]
+    kimi_slots.add(FAKE_KEY, model="k3.1-pro[1m]")
+    assert provider.provider_of(account).model == "k3.1-pro[1m]"  # type: ignore[union-attr]
+
+
+def test_a_slot_number_reused_for_a_kimi_account_is_read_as_one_at_once(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, clock: list[int], kimi: Kimi
+) -> None:
+    """Within the second an Anthropic slot's "no provider" is handed out without a stat, a
+    Kimi slot made at its number in this process is read as Kimi: its writer forgets it."""
+    _installed(monkeypatch)
+    anthropic = core.create_account()
+    assert provider.provider_of(anthropic) is None
+    service.remove(anthropic)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    assert account.slot == anthropic.slot
+    assert provider.is_kimi(account)
 
 
 def test_a_key_cut_short_is_refused_before_anything_is_asked(kimi: Kimi) -> None:
