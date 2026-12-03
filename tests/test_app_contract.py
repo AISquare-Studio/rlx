@@ -73,6 +73,7 @@ from jsonschema.protocols import Validator
 from aisquare.cli import app as cli_app
 from aisquare.core.version import __version__
 from aisquare.services import install_route, rlxd_install
+from aisquare.services.upgrade_daemons import as_rlxd_version
 from tests.fakebin import executable_fake
 from tests.installer_seams import no_real_installer  # noqa: F401 - autouse, applied by import
 from tests.real_rlxd import Rlxd, rlx_program, rlxd  # noqa: F401 - the fixture, by name
@@ -829,7 +830,8 @@ def test_p10_rlxd_status_json_is_the_envelope_of_the_running_rlxd(rlxd: Rlxd) ->
     assert envelope["schema_version"] == 1 and envelope["ok"] is True, envelope
     _valid(envelope["data"], STATUS_REPLY, STATUS)
     assert envelope["data"]["pid"] == pid > 0
-    assert envelope["data"]["version"] == _version_of(rlxd) == __version__
+    # rlx's first three parts, as Cargo holds three (task #78: rlx 0.10.2.1 is rlxd 0.10.2).
+    assert envelope["data"]["version"] == _version_of(rlxd) == as_rlxd_version(__version__)
 
 
 @covers(STOP)
