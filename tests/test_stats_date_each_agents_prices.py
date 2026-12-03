@@ -15,6 +15,7 @@ Driven as ``tests/test_codex_usage_sweep.py`` drives the stats: Claude Code tran
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import pricing
 from aisquare.core.agent_adapters import get_adapter
+from aisquare.services import metrics as metrics_service
 from tests import test_codex_usage_sweep as sweep_suite
 from tests.test_codex_usage_sweep import THREAD, _rollout
 from tests.usage_stats_support import MODEL, NOW, Machine, prompt, request
@@ -35,6 +37,9 @@ CLAUDE = get_adapter("claude-code")
 CODEX = get_adapter("codex")
 ANTHROPICS = pricing.PRICES_AS_OF
 """The date of Claude Code's list: Anthropic's table."""
+
+UNPRICED = "model-no-list-prices"
+"""A model no agent's price table has."""
 
 
 def _codexs() -> str:
@@ -89,7 +94,7 @@ def test_claude_code_alone_is_dated_by_anthropics_list(machine: Machine) -> None
     payload, last = _stats()
 
     assert payload["turns"] == 1 and payload["cost_usd"] > 0, payload
-    assert payload["prices_as_of"] == ANTHROPICS == "2026-10-06"
+    assert payload["prices_as_of"] == ANTHROPICS
     assert last == f"cost at list prices as of {ANTHROPICS}"
 
 
@@ -109,7 +114,7 @@ def test_codex_alone_is_dated_by_codexs_list(machine: Machine, codex_home: Path)
 
     assert payload["cost_usd"] > 0 and not payload["unpriced_models"], payload
     assert {row["model"] for row in payload["models"]} == {"gpt-6.1-sol"}, "the fixture"
-    assert _codexs() == "2026-12-01" != ANTHROPICS
+    assert _codexs() != ANTHROPICS, "the two lists' dates, which this test tells apart"
     assert payload["prices_as_of"] == _codexs()
     assert payload["price_lists"] == [_listed(CODEX)], payload["price_lists"]
     assert last == f"cost at list prices as of {_codexs()}"
@@ -135,3 +140,45 @@ def test_a_mixed_team_shows_each_agents_date(most: str, machine: Machine, codex_
         f"cost at list prices: Claude Code's as of {ANTHROPICS}, {CODEX.label}'s as of {_codexs()}"
     )
     assert {row["model"] for row in payload["models"]} == {MODEL, "gpt-6.1-sol"}
+
+
+def test_a_tie_is_dated_by_the_first_list_claude_codes(
+    machine: Machine, codex_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rule's tie part (#7988 m2): both lists priced the same dollars, and ``prices_as_of``
+    is the first list's in adapter order, Claude Code's. The lists are the ones the stats found,
+    in their order; only their dollars are made equal."""
+    alpha = machine.repo("alpha")
+    _rollout(codex_home, alpha, THREAD)
+    _claude_session(machine, alpha)
+    found = metrics_service.price_lists_with_cost
+
+    def tied(costs: Mapping[str, float]) -> list[tuple[dict[str, str], float]]:
+        return [(listed, 1.0) for listed, _ in found(costs)]
+
+    monkeypatch.setattr(metrics_service, "price_lists_with_cost", tied)
+
+    payload, _ = _stats()
+
+    assert payload["price_lists"] == [_listed(CLAUDE), _listed(CODEX)], payload["price_lists"]
+    assert payload["prices_as_of"] == ANTHROPICS != _codexs()
+
+
+def test_nothing_priced_is_dated_by_anthropics_list(machine: Machine) -> None:
+    """The rule's last part (#7988 m2): no list priced a dollar (a model no agent's table has),
+    and ``prices_as_of`` is Anthropic's date, as rc gave it, never blank; no list is named."""
+    repo = machine.repo("alpha")
+    machine.account(1, "max")
+    machine.session(
+        1,
+        repo,
+        "claude-unpriced",
+        prompt(NOW - timedelta(minutes=5), cwd=repo),
+        request(NOW - timedelta(minutes=4), "msg_unpriced", cwd=repo, model=UNPRICED),
+    )
+
+    payload, _ = _stats()
+
+    assert payload["turns"] == 1 and payload["unpriced_models"] == [UNPRICED], payload
+    assert payload["price_lists"] == [], payload["price_lists"]
+    assert payload["prices_as_of"] == ANTHROPICS

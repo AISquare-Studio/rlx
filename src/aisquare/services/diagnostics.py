@@ -3548,25 +3548,33 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
         said = "; ".join(f"{s.base_url or 'headers only'} in {_place(s)}" for s in foreign)
         return _ok(name, f"your own gateway, left as it is: {said}")
     why = {"unparsable": "not a usable URL", "ours-stale": "a proxy of ours tracing is not using"}
-    said = "; ".join(
-        f"{s.where}: {s.base_url or 'our identity headers'} ({why[s.verdict]})" for s in stale
+    said = "; ".join(  # each place in words, as the ok row says it (R13): the app shows this row
+        f"{_place(s)}: {s.base_url or 'our identity headers'} ({why[s.verdict]})" for s in stale
     )
-    fixes = [explainability_ops.RESET_COMMAND] + [
+    fixes = [explainability_ops.RESET_COMMAND] + [  # the shell's: the app shows its own way
         s.fix for s in stale if s.kind == "process" or s.verdict == "unparsable"
     ]
+    ui_fix = None
     if all(s.verdict == "unparsable" for s in stale):
         fixes.pop(0)  # reset removes only what is ours
+        # No command is left, so the app would show the shell's words, which name the variable
+        # and its config table: the app says it as the row does (R13).
+        places = "; ".join(dict.fromkeys(_place(s) for s in stale))
+        ui_fix = f"correct or remove the gateway address in {places}"
     return _warn(
         name,
         f"{said} — agents launched with it fail at their first model call once that proxy is gone",
         "; ".join(dict.fromkeys(fixes)),
+        ui_fix=ui_fix,
     )
 
 
 def _place(source: explainability_ops.RoutingSource) -> str:
-    """Where ``source`` sets Anthropic's address, said in words for the ok row (R13): a role's
-    environment or its environment file, never its config table; the fleet's tmux server, never
-    a command. A settings file is its path, and this process is said as it is."""
+    """Where ``source`` sets Anthropic's address, said in words for the row, ok or warn (R13): a
+    role's environment or its environment file, never its config table; the fleet's tmux server,
+    never a command. A settings file is its path, and this process is said as it is. The warn
+    row's fix is the shell's and keeps :attr:`~explainability_ops.RoutingSource.where`; the app's
+    Doctor shows its own way instead (``views.doctor.ui_way``)."""
     if source.kind == "binding":
         return f"the {source.role} role's environment"
     if source.kind == "env-file":
