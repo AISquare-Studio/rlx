@@ -27,7 +27,7 @@ No value of a key, a token or a header is ever read into a message here: names a
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
@@ -138,6 +138,48 @@ def remote_control_refusal(routed: Routed | None) -> str | None:
     return (
         f"{routed.where()}, and Claude Code refuses Remote Control behind any host but the "
         "Anthropic API"
+    )
+
+
+SERVER_CHECKED_MODE = "auto"
+"""The permission mode whose every unlisted action is judged by a classifier on Anthropic's own
+server."""
+STAND_IN_MODE = "acceptEdits"
+"""What runs in its place on another provider's account: the mode Claude Code itself offers
+there, and ``services.auto_mode``'s remedy where the tracing proxy cuts the same check."""
+_MODE_OPTION = "--permission-mode"
+
+
+def off_server_checks(argv: Sequence[str], routed: Routed | None) -> tuple[list[str], bool]:
+    """``argv`` with :data:`SERVER_CHECKED_MODE` replaced by :data:`STAND_IN_MODE` on a launch
+    on ``routed``, and whether it was there. Measured with Claude Code 2.1.335 on a Kimi Code
+    slot (2026-12-03): the first action no allow rule covered stopped the session on a dialog
+    ("Auto mode can't check actions in this session … Your requests go through api.kimi.ai")
+    that only a person could answer, so an unattended agent waited there for good. In
+    acceptEdits its file edits run, and a command no rule allows asks, as a permission prompt
+    the fleet shows as needing you. Only the agent's own options are read: nothing after a
+    bare ``--`` (a prompt). A launch on the agent's own provider is left as it is."""
+    out = list(argv)
+    if routed is None:
+        return out, False
+    changed = False
+    for at, word in enumerate(out):
+        if word == "--":
+            break
+        if word == _MODE_OPTION and out[at + 1 : at + 2] == [SERVER_CHECKED_MODE]:
+            out[at + 1] = STAND_IN_MODE
+            changed = True
+        elif word == f"{_MODE_OPTION}={SERVER_CHECKED_MODE}":
+            out[at] = f"{_MODE_OPTION}={STAND_IN_MODE}"
+            changed = True
+    return out, changed
+
+
+def auto_mode_note(routed: Routed) -> str:
+    """The launch's one line for :func:`off_server_checks`."""
+    return (
+        f"{routed.where()}, and Claude Code's {SERVER_CHECKED_MODE} mode has each action checked "
+        f"on Anthropic's own server — launching in {STAND_IN_MODE} mode instead"
     )
 
 

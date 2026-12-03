@@ -234,6 +234,54 @@ def test_remote_control_stands_aside_on_a_kimi_slot_and_says_so(
     assert "--remote-control" in anthropic_argv, "the control: Anthropic's slot takes it"
 
 
+# --- auto mode stands aside on a Kimi slot -----------------------------------------------
+
+
+def test_auto_mode_stands_aside_on_a_kimi_slot_for_accept_edits_and_says_so(
+    launched: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every fleet role runs ``--permission-mode auto`` by default, and auto mode has each
+    action checked by a classifier on Anthropic's server. Measured live on Kimi Code (Claude
+    Code 2.1.335, 2026-12-03): the first action no rule allowed stopped the session on a
+    dialog only a person could answer. A Kimi launch runs acceptEdits instead, and says so;
+    an Anthropic launch keeps auto."""
+    kimi = _kimi(_claude("kimi@example.com"))
+    anthropic = _claude("anthropic@example.com")
+    _usage(monkeypatch, {kimi.slot: 10.0, anthropic.slot: 10.0})
+
+    on_kimi = _launch(kimi, "--permission-mode", "auto")
+    kimi_argv = launched.call_args.args[1]
+    on_anthropic = _launch(anthropic, "--permission-mode", "auto")
+    anthropic_argv = launched.call_args.args[1]
+
+    assert on_kimi.exit_code == 0 and on_anthropic.exit_code == 0, _said(on_kimi)
+    at = kimi_argv.index("--permission-mode")
+    assert kimi_argv[at + 1] == "acceptEdits" and "auto" not in kimi_argv
+    assert (
+        f"accounts: account {kimi.slot} runs on Kimi Code (api.kimi.ai), and Claude Code's auto "
+        "mode has each action checked on Anthropic's own server — launching in acceptEdits mode "
+        "instead"
+    ) in _said(on_kimi)
+    at = anthropic_argv.index("--permission-mode")
+    assert anthropic_argv[at + 1] == "auto", "the control: Anthropic's slot keeps auto mode"
+    assert "acceptEdits" not in _said(on_anthropic)
+
+
+def test_auto_mode_off_a_kimi_slot_reads_only_the_agents_own_options(machine: Path) -> None:  # noqa: F811
+    """Either spelling of the option, never a word after ``--`` (a prompt), never another
+    mode, and nothing on an account of the agent's own provider."""
+    routed = account_provider.of_account(_kimi(core.create_account()))
+    argv = ["claude", "--permission-mode=auto", "--", "--permission-mode", "auto"]
+
+    assert account_provider.off_server_checks(argv, routed) == (
+        ["claude", "--permission-mode=acceptEdits", "--", "--permission-mode", "auto"],
+        True,
+    )
+    plan = ["claude", "--permission-mode", "plan"]
+    assert account_provider.off_server_checks(plan, routed) == (plan, False)
+    assert account_provider.off_server_checks(argv, None) == (argv, False)
+
+
 # --- no credential crosses providers ----------------------------------------------------
 
 

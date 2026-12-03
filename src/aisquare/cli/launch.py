@@ -1071,6 +1071,12 @@ def launch(
             *remote_args,
             *arguments.argv[held:],
         ]
+    # Auto mode stands aside on another provider's account: its safety check is Anthropic's.
+    argv, off_auto = account_provider.off_server_checks(argv, routed)
+    if off_auto and routed is not None:
+        stderr_console().print(
+            f"accounts: {account_provider.auto_mode_note(routed)}", style="dim", markup=False
+        )
     # The first message (P0-W1a, #122), last: the agent's positional prompt, after `--`
     # (`capabilities.positional_prompt`).
     # Read from a file and the file deleted, so the window's command, which tmux carries and

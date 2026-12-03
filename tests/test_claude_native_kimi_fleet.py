@@ -72,6 +72,10 @@ LIVE_FIRST = (
     f"Use the Bash tool to run exactly `echo {TOOL_WORD}`. Then reply with the single word: done"
 )
 LIVE_TOLD = "Reply with the single word: back"
+RESUME_COMMANDS = ("Bash(aisquare:*)", "Bash(rlx:*)", "Bash(git status:*)", "Bash(git log:*)")
+"""What a restarted agent's hand-off line has it run (the board, ``git status``), allowed as a
+person would allow it: on a Kimi slot the agent runs in acceptEdits (auto mode's check is
+Anthropic's), where a command no rule allows asks."""
 
 
 # --- the stub as Kimi Code's endpoint ------------------------------------------------------
@@ -135,7 +139,7 @@ def kimi_slot(workspace: Path, key: str, region: str | None = None) -> ClaudeAcc
     _merge(
         account.config_dir / "settings.json",
         env=dict(QUIET_ENV),
-        permissions={"allow": [f"Bash(echo {TOOL_WORD})"]},
+        permissions={"allow": [f"Bash(echo {TOOL_WORD})", *RESUME_COMMANDS]},
     )
     _merge(
         core.claude_json_path(account),
@@ -308,11 +312,20 @@ def round_trip(live: Live, first: str, told: str) -> str | None:
         pane,
     )
 
-    # Restart: the same session, resumed on the Kimi slot.
+    # Restart: the same session, resumed on the Kimi slot, in acceptEdits (not auto: its
+    # check is Anthropic's), and it answers the restart's hand-off line.
+    answered_before = len(_assistant_texts(live.transcript(row.session_id)))
     restarted = fleet.restart(live.project, row.label)
     assert restarted.resumed, restarted.notes
     back = restarted.started
     assert back.session_id == row.session_id and back.account_slot == live.account.slot
+    live.until(
+        lambda: len(_assistant_texts(live.transcript(row.session_id))) > answered_before,
+        240,
+        "an answer to the restart's hand-off line",
+        back.pane_id,
+    )
+    live.until(lambda: live.state(row.session_id) == "waiting", 240, "idle after it", back.pane_id)
     live.ready(back.pane_id)
 
     # /status names the slot's base URL (local, no model call).
