@@ -15,20 +15,31 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
   ``attention`` (``fleet._derive``). That clears the moment the pane moves on after a grant,
   where the stored row stays ``attention`` until the turn ends: rlx installs no PostToolUse
   hook for Claude Code.
+- ``failed``: an agent whose turn ended on an API error (a login that expired, credit run out,
+  the API overloaded past Claude Code's retries) and that has waited at its prompt since:
+  nothing retries it (RA3, ``FleetAgentStatus.turn_failed``). It clears with the next turn's
+  first hook, or the agent's end.
 - ``handover``: an agent at its usage limit whose automatic hand-over failed with no reset to
   resume at (#104, ``FleetAgentStatus.handover_failed``).
+- ``not_restarted``: an agent a hand-over stopped and whose replacement did not start, with
+  no live manager to take it (RA6, ``FleetAgentStatus.not_restarted``): its ended row stays in
+  the listing while it needs the person, so Restart has a row. It clears when a row of its
+  label starts again, its task closes, or an hour after its end.
 - ``question``: a question for the owner that is still its live asker's last word on the board
   (``queue.is_owner_question``). Left in the lane until RA7 rules on it; it never rings.
 
-Kept out on purpose: a card in review or blocked (another agent acts: Work lists them), and a
-usage limit with a known reset (``⏳``, waiting).
+Kept out on purpose: a card in review or blocked (another agent acts: Work lists them), a
+usage limit with a known reset (``⏳``, waiting), a hand-over that resumes by itself at the
+reset, and an agent the person or the manager stopped (a clean exit is no failure).
 
 Nothing here reads a pane, the store or the network: an agent's need is read off the row the
-fleet already derived for the sidebar, and a question off what a board tick already read.
+fleet already derived for the sidebar (``fleet._with_session_failures`` flags the last two),
+and a question off what a board tick already read.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -40,18 +51,21 @@ if TYPE_CHECKING:
     from aisquare.models import FleetAgentStatus, ProjectInfo, TeamEvent, TeamSession, TeamTask
 
 WAITING = "waiting"
+FAILED = "failed"
 HANDOVER = "handover"
+NOT_RESTARTED = "not_restarted"
 QUESTION = "question"
 
-KINDS: tuple[str, ...] = (WAITING, HANDOVER, QUESTION)
+KINDS: tuple[str, ...] = (WAITING, FAILED, HANDOVER, NOT_RESTARTED, QUESTION)
 """Every kind of need, in the order the lane lists them."""
 
-AGENT_KINDS: frozenset[str] = frozenset({WAITING, HANDOVER})
+AGENT_KINDS: frozenset[str] = frozenset({WAITING, FAILED, HANDOVER, NOT_RESTARTED})
 """The kinds one fleet row raises (:func:`agent_need`): what the sidebar's 🔔 counts."""
 
-RINGS: frozenset[str] = frozenset({WAITING})
-"""The kinds whose arrival sounds the terminal bell (:func:`rings`). A failed hand-over counts in
-the 🔔 and has its lane row, but has never sounded the bell; a question does neither."""
+RINGS: frozenset[str] = frozenset({WAITING, FAILED, NOT_RESTARTED})
+"""The kinds whose arrival sounds the terminal bell (:func:`rings`), once per flip. A failed
+hand-over at a usage limit counts in the 🔔 and has its lane row, but has never sounded the
+bell; a question does neither."""
 
 
 @dataclass(frozen=True)
@@ -65,23 +79,72 @@ class Need:
     the asker's board name for a question. The lane's row selects the agent by it."""
     agent_id: str | None = None
     """The fleet row's id, for an agent's need (``None`` for a question)."""
+    said: str = ""
+    """What the lane's row says of an agent's need (:func:`agent_said`): what happened, and
+    the one thing to do. Empty for a question, whose row quotes it."""
 
 
 def agent_need(status: FleetAgentStatus) -> str | None:
     """The need one fleet row raises, by the state the fleet DERIVED for it (never its stored
-    session row): ``waiting`` while its state is ``attention``, ``handover`` while its failed
-    hand-over stands (#104), else none."""
+    session row): ``waiting`` while its state is ``attention``; ``failed`` while it waits since
+    its turn ended on an API error (RA3); ``handover`` while its failed hand-over stands
+    (#104); ``not_restarted`` for the ended row of a hand-over that could not start the
+    replacement (RA6); else none."""
     if status.state == "attention":
         return WAITING
+    if status.turn_failed is not None:
+        return FAILED
     if status.handover_failed:
         return HANDOVER
+    if status.not_restarted:
+        return NOT_RESTARTED
     return None
+
+
+_SIGNED_OUT = re.compile(r"auth|login|unauthori[sz]ed|credential", re.IGNORECASE)
+"""A failed turn's error that a sign-in mends: Claude Code's ``authentication_failed``, Codex's
+``unauthorized``."""
+_OUT_OF_CREDIT = re.compile(r"billing|credit|payment", re.IGNORECASE)
+"""A failed turn's error that another account mends: Claude Code's ``billing_error``."""
+
+
+def failed_turn_said(label: str, failure: str) -> str:
+    """What the lane says of ``label``'s failed turn (``failure``: its ``turn_failed`` line,
+    ``<error>: <message>``): what happened, and the one thing to do, read off the error alone
+    (the message is the API's, and may say anything). A login that expired is signed in again
+    in its pane; credit run out is mended on another account, as its Move does; anything else
+    (overloaded, a server error) is tried again. Short enough that the lane draws its row whole
+    at 100 columns, its key's words too, for a label of up to 10 characters."""
+    error = failure.split(":", 1)[0].strip()
+    if _SIGNED_OUT.search(error):
+        return f"{label}'s login expired: open it to sign in"
+    if _OUT_OF_CREDIT.search(error):
+        return f"{label} is out of credit: open it to move it"
+    return f"{label}'s turn failed: open it to retry"
+
+
+def not_restarted_said(label: str) -> str:
+    """What the lane says of an agent a hand-over stopped and could not start again: its row is
+    where Restart is. As short as :func:`failed_turn_said`'s."""
+    return f"{label} didn't restart: open it to restart it"
+
+
+def agent_said(status: FleetAgentStatus, kind: str) -> str:
+    """The lane's words for the need ``kind`` that ``status`` raises (:func:`agent_need`)."""
+    label = status.agent.label
+    if kind == FAILED:
+        return failed_turn_said(label, status.turn_failed or "")
+    if kind == HANDOVER:
+        return team_service.handover_failed_said(label)
+    if kind == NOT_RESTARTED:
+        return not_restarted_said(label)
+    return f"{label} waits for you in its pane"
 
 
 def agent_needs(statuses: Iterable[FleetAgentStatus]) -> list[Need]:
     """Each row's need, in the rows' order: what the sidebar counts, and the lane's agent rows."""
     return [
-        Need(kind, status.agent.label, agent_id=status.agent.id)
+        Need(kind, status.agent.label, agent_id=status.agent.id, said=agent_said(status, kind))
         for status in statuses
         if (kind := agent_need(status)) is not None
     ]
@@ -116,6 +179,17 @@ def rings(before: Mapping[str, str | None], after: Mapping[str, str | None]) -> 
         kind in RINGS and agent_id in before and before[agent_id] != kind
         for agent_id, kind in after.items()
     )
+
+
+def remember(
+    before: Mapping[str, str | None], after: Mapping[str, str | None]
+) -> dict[str, str | None]:
+    """What the bell compares the next frame with: ``after``, and each agent ``before`` saw
+    that ``after`` does not show, with the need it was last seen with. A row a hand-over
+    stopped leaves the listing while its replacement starts; when none does it comes back as
+    ``not_restarted``, an agent seen before, whose flip rings (RA6). So does one a collapsed
+    group hid, or a project whose read failed, whose need is new once it shows again."""
+    return {**before, **after}
 
 
 @dataclass(frozen=True)

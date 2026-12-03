@@ -216,13 +216,17 @@ EMPTY_ROW = "__no-open-tasks__"
 """The row key of :data:`EMPTY_TASKS`: no task's id, so a pick on it shows nothing."""
 NEEDS_YOU: tuple[tuple[str, str, str, str], ...] = (
     (needs_model.WAITING, "🔔", "waiting", "waiting"),
+    (needs_model.FAILED, "❗", "turn failed", "turns failed"),
     (needs_model.HANDOVER, "🚫", "could not be moved", "could not be moved"),
+    (needs_model.NOT_RESTARTED, "💤", "didn't restart", "didn't restart"),
     (needs_model.QUESTION, "❓", "question", "questions"),
 )
 """How each kind of need (``services.needs.KINDS``, in its order) is drawn: (kind, glyph, one,
 many). ``handover``: a limited agent whose hand-over failed with no reset (#104), marked as the
-feed marks its line (``watch``'s 🚫 "could not be moved"). A card in review or blocked is no
-need (RA1): it waits on another agent, and Work lists it."""
+feed marks its line (``watch``'s 🚫 "could not be moved"). ``failed``: a turn that ended on an
+API error (RA3). ``not_restarted``: an agent a hand-over stopped and could not start again
+(RA6), marked as its row is (💤, ended). A card in review or blocked is no need (RA1): it waits
+on another agent, and Work lists it."""
 NOTHING_NEEDS_YOU = "nothing needs you — the manager is working; talk to it on the Manager tab"
 NOTHING_NEEDS_YOU_ALONE = (
     "nothing needs you — the manager is working; talk to it in rlx, on this project's Manager tab"
@@ -248,6 +252,8 @@ class NeedsYou:
 
     agents: dict[str, list[str]] = field(default_factory=dict)
     """Each kind's agents, by the name asq's left pane gives them, in the model's order."""
+    said: dict[tuple[str, str], str] = field(default_factory=dict)
+    """What each agent's row says, by (kind, name): the model's words (``Need.said``)."""
 
     def count(self, kind: str) -> int:
         return len(self.agents.get(kind, ()))
@@ -286,6 +292,8 @@ def needs_you(
         named = found.agents.setdefault(need.kind, [])
         if need.subject not in named:
             named.append(need.subject)
+            if need.said:
+                found.said[(need.kind, need.subject)] = need.said
     return found
 
 
@@ -1159,16 +1167,17 @@ class BoardPanel(Vertical):
             after = needs_model.frame(self.agents)
             if needs_model.rings(self._prev_needs, after):
                 self.app.bell()
-            self._prev_needs = after
+            self._prev_needs = needs_model.remember(self._prev_needs, after)
         self._draw_agents()
 
     def fleet_unread(self) -> None:
         """``board -w``'s read of the fleet failed: the rows the panel held are no longer known,
         so the lane drops its agents and the team block its 🔔 (no fleet row, no need), rather
-        than hold the last read's as if they were current. The bell keeps the last frame it
-        compared: no bell for the failure, and a need that started while the fleet could not be
-        read rings once on the read that sees it. The board's own rows, questions among them,
-        stay as its tick read them. Saying so is the host's (``cli.watch``), once."""
+        than hold the last read's as if they were current. The bell keeps what it has seen of
+        each agent (``needs.remember``): no bell for the failure, and a need that started while
+        the fleet could not be read rings once on the read that sees it. The board's own rows,
+        questions among them, stay as its tick read them. Saying so is the host's
+        (``cli.watch``), once."""
         self.agents = []
         self._draw_agents()
 
@@ -1366,12 +1375,19 @@ class BoardPanel(Vertical):
             asked = self._question_of(target)
             text.append(f"{target} asks: ", style="bold")
             text.append(watch.one_row(asked.text) if asked else "a question")
-        elif kind == "handover":
-            text.append(team_service.handover_failed_said(target), style="bold")
         else:
-            text.append(f"{target} waits for you in its pane", style="bold")
+            text.append(self._agent_said(kind, target), style="bold")
         text.append("   shows it" if self.standalone else "   selects it", style="dim")
         return text
+
+    def _agent_said(self, kind: str, label: str) -> str:
+        """What an agent's lane row says: the needs model's words for it (``Need.said``)."""
+        said = self.needs.said.get((kind, label))
+        if said:
+            return said
+        if kind == needs_model.HANDOVER:
+            return team_service.handover_failed_said(label)
+        return f"{label} waits for you in its pane"
 
     def _question_of(self, label: str) -> TeamEvent | None:
         """The newest question the agent named ``label`` asked, from the feed."""
@@ -1429,8 +1445,9 @@ class BoardPanel(Vertical):
         if kind == "question":  # asked, but its line has left the feed this board keeps
             detail.append(f"❓ {label} asked you a question", style="bold")
             detail.append(" — it is no longer on this feed.", style="dim")
-        elif kind == "handover":
-            detail.append(f"🚫 {team_service.handover_failed_said(label)}", style="bold")
+        elif kind != needs_model.WAITING:
+            glyph = next((g for k, g, _one, _many in NEEDS_YOU if k == kind), "")
+            detail.append(f"{glyph} {self._agent_said(kind, label)}", style="bold")
             detail.append("\nIn rlx, its row in the left pane opens it.", style="dim")
             self.detail_moment = None
             self._show_detail(detail)
