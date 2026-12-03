@@ -370,3 +370,55 @@ def test_a_board_started_fresh_under_a_kept_filter_counts_the_lines_it_holds_now
 
     assert "filter “coder”: 5 of 9" in before
     assert "filter “coder”: 0 of 0 · Esc clears" in after, after
+
+
+# --- acceptance 4: the whole line is built only while a filter is set --------------------------
+
+
+def _whole_lines_built(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The id of each line whose WHOLE line is built from here on: ``stream_line`` called with
+    the line's parts alone, as the filter's ``stream_filter_text`` builds it. The drawn line
+    names what it folds (``fold=``, ``BoardPanel._stream_prompt``; rc's ``follows=``) and is
+    not counted."""
+    built: list[str] = []
+    real = board_mod.stream_line
+
+    def counting(event: TeamEvent, *args: Any, **kwargs: Any) -> Any:
+        if not kwargs:
+            built.append(event.id)
+        return real(event, *args, **kwargs)
+
+    monkeypatch.setattr(board_mod, "stream_line", counting)
+    return built
+
+
+@pytest.mark.parametrize(
+    ("wanted", "built"),
+    [("", []), ("coder", ["evt_020", "evt_021"])],
+    ids=["no-filter", "a-filter"],
+)
+def test_a_line_that_comes_in_builds_its_whole_line_only_while_a_filter_is_set(
+    stream: ProjectInfo, monkeypatch: pytest.MonkeyPatch, wanted: str, built: list[str]
+) -> None:
+    """Acceptance 4 (#775's review, NIT 1): with no filter, a line that comes in is drawn and
+    no whole line is built for it (``_shows`` returns before building one); with one set, each
+    line that comes in builds its own once, kept or not. A ``_shows`` that built the line
+    before its no-filter return (the review's mutant 4) fails the first."""
+
+    async def go(pilot: Pilot[None]) -> tuple[list[str], dict[str, str]]:
+        panel = await _board(pilot)
+        if wanted:
+            await _filter(pilot, panel, wanted)
+        whole = _whole_lines_built(monkeypatch)
+        _post(
+            _line(20, CODER, "note", "one more", NOW - 2 * MINUTE),
+            _line(21, MANAGER, "note", "and another", NOW - MINUTE),
+        )
+        panel.refresh_data()
+        await settle_page(pilot.app)
+        return whole, _drawn(panel)
+
+    whole, drawn = _drive(go)
+
+    assert whole == built
+    assert "evt_020" in drawn and ("evt_021" in drawn) is not bool(wanted), "the lines came in"
