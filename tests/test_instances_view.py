@@ -32,6 +32,11 @@ from tests.ui_workers import settle_page
 HERE_WORD = "Mac" if sys.platform == "darwin" else "local"
 """What the chip calls an asq at this machine, on the machine the suite runs on."""
 
+WIDE = {"COLUMNS": "512"}
+"""A terminal ``aisquare instances``'s table never outgrows, whatever this machine's hostname
+(at most 255 characters) and rlx's version: at CliRunner's 80 columns a 24-character hostname
+and ``0.10.2.1``, two characters longer than ``0.10.2``, cut the last heading (VR1)."""
+
 
 @pytest.fixture(autouse=True)
 def _no_registration_outlives_its_test(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
@@ -179,7 +184,7 @@ def test_instances_lists_each_live_asq(runner: CliRunner) -> None:
         asq_running(kind="native") as mac,
         asq_running(kind="ssh", host="mini.local", heartbeat=beat) as ssh,
     ):
-        result = runner.invoke(cli_app, ["instances"])
+        result = runner.invoke(cli_app, ["instances"], env=WIDE)
 
     assert result.exit_code == 0, result.output
     header, *rows = result.output.splitlines()
