@@ -327,6 +327,25 @@ def test_auto_mode_off_a_kimi_slot_reads_only_the_agents_own_options(machine: Pa
         True,
     )
     assert account_provider.off_server_checks(bare, None) == (bare, False)
+    assert account_provider.off_server_checks([], routed) == ([], False)
+
+
+def test_an_account_no_provider_backs_answers_none_everywhere(
+    machine: Path,  # noqa: F811
+) -> None:
+    """The Anthropic-only machine's answers: no slot, no agent and no environment that is not
+    a Kimi slot's is routed, and the api engine is refused nothing (review bar, item 2)."""
+    anthropic = _claude("anthropic@example.com")
+    assert account_provider.of_account(anthropic) is None
+    assert account_provider.of_slot(core.AGENT, anthropic.slot) is None
+    assert account_provider.of_slot(core.AGENT, 99) is None  # a slot that is not there
+    assert account_provider.of_slot("codex", anthropic.slot) is None  # no provider backs it
+    assert account_provider.in_env({core.CONFIG_DIR_VAR: str(anthropic.config_dir)}) is None
+    assert account_provider.in_env({"CODEX_HOME": str(anthropic.config_dir)}, "codex") is None
+    shell = {"ANTHROPIC_API_KEY": SHELL_ANTHROPIC_KEY, "ANTHROPIC_MODEL": "opus"}
+    assert account_provider.inherited_routing(shell) == ()
+    assert account_provider.anthropic_api_refusal(shell) is None
+    assert account_provider.scrub(dict(shell), None) == []
 
 
 def test_accounts_run_on_a_kimi_slot_passes_accept_edits_and_keeps_a_named_mode(
@@ -461,23 +480,34 @@ def test_a_kimi_launch_carries_no_shell_login_and_no_tracing_header(
     assert "gateway.example" not in said
 
 
-def test_the_scrub_drops_every_login_and_header_onto_a_kimi_slot_by_itself(
-    machine: Path,  # noqa: F811
+def test_a_launch_in_a_kimi_pane_that_chooses_no_account_still_carries_no_shell_login(
+    launched: Mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The scrub is a backstop of its own: whatever reaches it on a Kimi launch, the tracing
-    routing and every login the seam names go, by name."""
-    kimi = _kimi(core.create_account())
-    env = {
-        "ANTHROPIC_API_KEY": SHELL_ANTHROPIC_KEY,
-        "ANTHROPIC_CUSTOM_HEADERS": WORKSPACE_HEADER,
-        "ANTHROPIC_BASE_URL": "http://127.0.0.1:9",
-        "PATH": "/usr/bin",
-    }
+    """When nothing chooses an account (``AccountChoice.account is None``), the launch leaves
+    its environment as it found it. In a Kimi pane, that runs Claude Code on the slot the
+    pane's home variable names, and the chosen account's own drop
+    (``apply_launch_env``) never runs: the scrub is the one thing between this shell's
+    Anthropic login and Kimi, so it is tested on this path, not on its own."""
+    kimi = _kimi(_claude("kimi@example.com"))
+    monkeypatch.setattr(
+        service, "choose", lambda *a, **k: service.AccountChoice(account=None, source=None)
+    )
+    monkeypatch.setenv(core.CONFIG_DIR_VAR, str(kimi.config_dir))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SHELL_ANTHROPIC_KEY)
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "sk-ant-oat01-shell-test-token")
 
-    dropped = account_provider.scrub(env, account_provider.of_account(kimi))
+    result = CliRunner().invoke(app, ["launch", "coder"])
 
-    assert env == {"PATH": "/usr/bin"}
-    assert set(dropped) == {"ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_BASE_URL"}
+    assert result.exit_code == 0, _said(result)
+    env = launched.call_args.args[2]
+    assert env[core.CONFIG_DIR_VAR] == str(kimi.config_dir)  # the premise: it runs on Kimi
+    assert "ANTHROPIC_API_KEY" not in env and "ANTHROPIC_AUTH_TOKEN" not in env
+    said = _said(result)
+    assert (
+        f"accounts: account {kimi.slot} runs on Kimi Code (api.kimi.ai) — not passing "
+        "ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN from this environment to it"
+    ) in said
+    assert SHELL_ANTHROPIC_KEY not in said and "shell-test-token" not in said
 
 
 def test_a_launch_from_a_kimi_pane_onto_an_anthropic_account_drops_kimis_routing(

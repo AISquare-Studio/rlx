@@ -5,9 +5,8 @@ on Anthropic's own server. Behind any other provider's base URL that check never
 Measured with Claude Code 2.1.335 on a Kimi Code slot (2026-12-03): the first such action
 stopped the session on a dialog ("Auto mode can't check actions in this session … Your
 requests go through api.kimi.ai") that only a person could answer, so an unattended agent
-waited there for good. ``auto`` is every fleet role's mode, and Claude Code's own default
-since 2.1.3xx ("Auto mode is now Claude Code's default permission mode"): live, a launch that
-named no mode started in it.
+waited there for good. ``auto`` is every fleet role's mode, and Claude Code 2.1.335's own
+default: live, a launch that named no mode started in it.
 
 :func:`off_server_checks` gives such a launch :data:`STAND_IN_MODE`: the mode that dialog
 offers in its place, and ``services.auto_mode``'s remedy where the tracing proxy cuts the same
@@ -24,6 +23,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Final
 
+from aisquare.core.agent_adapters.types import option_occurrences
+
 SERVER_CHECKED_MODE: Final = "auto"
 """The permission mode whose actions are judged on Anthropic's own server."""
 STAND_IN_MODE: Final = "acceptEdits"
@@ -35,24 +36,17 @@ def off_server_checks(argv: Sequence[str]) -> tuple[list[str], bool]:
     """``argv`` (the binary first) in :data:`STAND_IN_MODE` wherever it would run in
     :data:`SERVER_CHECKED_MODE`, and whether it changed: an ``auto`` it names is replaced, and
     with no mode named at all the stand-in is passed after the binary. A mode it names other
-    than ``auto`` is kept. Only the agent's own options are read: nothing after a bare ``--``
-    (a prompt)."""
+    than ``auto`` is kept. Only the agent's own options are read, as every adapter reads them
+    (``types.option_occurrences``): nothing after a bare ``--`` (a prompt)."""
     out = list(argv)
-    named = changed = False
-    for at, word in enumerate(out):
-        if word == "--":
-            break
-        if word == MODE_OPTION:
-            named = True
-            if out[at + 1 : at + 2] == [SERVER_CHECKED_MODE]:
-                out[at + 1] = STAND_IN_MODE
-                changed = True
-        elif word.startswith(f"{MODE_OPTION}="):
-            named = True
-            if word == f"{MODE_OPTION}={SERVER_CHECKED_MODE}":
-                out[at] = f"{MODE_OPTION}={STAND_IN_MODE}"
-                changed = True
-    if not named and out:
-        out[1:1] = [MODE_OPTION, STAND_IN_MODE]
-        changed = True
+    named = list(option_occurrences(out, MODE_OPTION))
+    if not named:
+        if out:
+            out[1:1] = [MODE_OPTION, STAND_IN_MODE]
+        return out, bool(out)
+    changed = False
+    for found in named:
+        if found.value == SERVER_CHECKED_MODE:
+            out[found.value_index] = found.prefix + STAND_IN_MODE
+            changed = True
     return out, changed

@@ -83,33 +83,25 @@ def in_env(
     env: Mapping[str, str], agent: str | None = None, *, known: ClaudeAccount | None = None
 ) -> Routed | None:
     """The other provider of the account a launch with ``env`` runs on: the managed slot its
-    agent's home variable names there (``agent``'s, every account agent's for ``None``).
-    ``known``, the account a caller already chose, answers for itself when it is that slot,
-    so its alias names it."""
-    for each in accounts_core.account_agents() if agent is None else (agent,):
-        try:
-            home_env = accounts_core.kind(each).home_env
-        except ValueError:  # an agent with no account slots
-            continue
-        home = env.get(home_env, "").strip()
-        if not home:
-            continue
-        slot = accounts_core.managed_slot(Path(home).expanduser(), each)
-        if slot is None:
-            continue
-        if known is not None and known.agent == each and known.slot == slot:
-            return of_account(known)
-        found = next((a for a in accounts_core.managed_accounts(each) if a.slot == slot), None)
-        routed = of_account(found)
-        if routed is not None:
-            return routed
-    return None
+    agent's home variable names there (``agent``'s; for ``None``, that of the one agent whose
+    slots a provider backs, ``claude_provider.host_agent``). ``known``, the account a caller
+    already chose, answers for itself when it is that slot, so its alias names it."""
+    each = claude_provider.host_agent() if agent is None else agent
+    if not claude_provider.hosts(each):
+        return None
+    home = env.get(accounts_core.kind(each).home_env, "").strip()
+    slot = accounts_core.managed_slot(Path(home).expanduser(), each) if home else None
+    if slot is None:
+        return None
+    if known is not None and known.agent == each and known.slot == slot:
+        return of_account(known)
+    return of_slot(each, slot)
 
 
 def of_slot(agent: str, slot: int | None) -> Routed | None:
     """The other provider of ``agent``'s slot ``slot``; ``None`` for its plain home (``None``
-    or its plain slot) and for a slot that is not there."""
-    if slot is None:
+    or its plain slot), for a slot that is not there, and for an agent no provider backs."""
+    if slot is None or not claude_provider.hosts(agent):
         return None
     found = next((a for a in accounts_core.managed_accounts(agent) if a.slot == slot), None)
     return of_account(found)
@@ -186,7 +178,10 @@ def scrub(env: dict[str, str], routed: Routed | None) -> list[str]:
     - onto another provider's account (``routed``): the tracing routing and headers
       (``core.spawn.TRACING_ENV_VARS``), whose headers Claude Code sends to the slot's host,
       and every login Claude Code would prefer to the slot's own key
-      (``claude_provider.launch_drops``);
+      (``claude_provider.launch_drops``). A launch that chose the account has had those
+      logins dropped already (``core.claude_accounts.apply_launch_env``); one that chose
+      none leaves its environment as it found it (``AccountChoice``), so in a Kimi pane it
+      runs on the slot the pane's home variable names, and this is the only drop;
     - onto the agent's own provider's (``None``): what a session on such a slot handed its
       children (:func:`inherited_routing`), so a launch from inside a Kimi pane, or in a tmux
       server one started, does not send an Anthropic login to Kimi or a Kimi id to Anthropic.
@@ -197,10 +192,9 @@ def scrub(env: dict[str, str], routed: Routed | None) -> list[str]:
         names = (*spawn.TRACING_ENV_VARS, *claude_provider.launch_drops(routed.account))
     dropped: list[str] = []
     for name in names:
-        if name in env:
+        if name in env:  # gone once dropped, so a name both tuples carry is named once
             del env[name]
-            if name not in dropped:
-                dropped.append(name)
+            dropped.append(name)
     return dropped
 
 
