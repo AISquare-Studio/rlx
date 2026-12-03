@@ -523,7 +523,7 @@ def drop_baseline() -> None:
     _BASELINE_MODULES.clear()
 
 
-def _put_back(value: object, kept: object) -> None:
+def _restore_in_place(value: object, kept: object) -> None:
     """Gives the container ``value`` the content ``kept`` (a copy of it), in place, so every
     holder of it sees the change."""
     fresh = _copy(kept)
@@ -578,7 +578,7 @@ def fresh_state() -> int:
             except Exception:
                 same = False
             if not same:
-                _put_back(value, kept)
+                _restore_in_place(value, kept)
                 changed += 1
     return changed
 

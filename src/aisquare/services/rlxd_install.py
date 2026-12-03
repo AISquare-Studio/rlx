@@ -450,7 +450,7 @@ def _place(files: Mapping[str, bytes], bin_dir: Path, *, windows: bool) -> tuple
             del staged[name]
             placed.append(name)
     except OSError as exc:
-        unrestored = _put_back(bin_dir, placed, aside)
+        unrestored = _undo_place(bin_dir, placed, aside)
         raise InstallError(
             "install_failed",
             f"could not install into {bin_dir}: {exc}; "
@@ -494,7 +494,7 @@ def _same_entry(a: Path, b: Path) -> bool:
     return (sa.st_dev, sa.st_ino) == (sb.st_dev, sb.st_ino)
 
 
-def _put_back(bin_dir: Path, placed: list[str], aside: Mapping[str, Path]) -> list[str]:
+def _undo_place(bin_dir: Path, placed: list[str], aside: Mapping[str, Path]) -> list[str]:
     """Undo a failed :func:`_place`: each binary set aside goes back to its name, and each
     new one that had no old one is removed. Returns the names it could not restore."""
     unrestored: list[str] = []
