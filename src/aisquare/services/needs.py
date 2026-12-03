@@ -15,8 +15,16 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
   ``attention`` (``fleet._derive``). That clears the moment the pane moves on after a grant,
   where the stored row stays ``attention`` until the turn ends: rlx installs no PostToolUse
   hook for Claude Code.
+- ``failed``: an agent whose turn ended on an API error (a login that expired, credit run out,
+  the API overloaded past Claude Code's retries) and that has waited at its prompt since:
+  nothing retries it (RA3, ``FleetAgentStatus.turn_failed``). It clears with the next turn's
+  first hook, or the agent's end.
 - ``handover``: an agent at its usage limit whose automatic hand-over failed with no reset to
   resume at (#104, ``FleetAgentStatus.handover_failed``).
+- ``not_restarted``: an agent a hand-over stopped and whose replacement did not start, with
+  no live manager to take it (RA6, ``FleetAgentStatus.not_restarted``): its ended row stays in
+  the listing while it needs the person, so Restart has a row. It clears when a row of its
+  label starts again, its task closes, or an hour after its end.
 - ``question``: a question for the owner that is still its live asker's last word on the board
   (``queue.is_owner_question``). Left in the lane until RA7 rules on it; it never rings. A
   question to the manager is the manager's, even with no manager to read it: that case is
@@ -34,22 +42,25 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
   core's rule), since a store locked for a moment fails it as well as tmux would.
 
 Kept out on purpose: a card in review or blocked (another agent acts: Work lists them), a
-usage limit with a known reset (``⏳``, waiting), an agent the person or its manager stopped
-(``ended_by`` ``stopped``: its window goes with it), a clean exit 0 (a worker that finished), a
-paused agent, and the row a hand-over is moving out of (``fleet._handed_over``): its pane may
-read dead or gone for the seconds the move takes.
+usage limit with a known reset (``⏳``, waiting), a hand-over that resumes by itself at the
+reset, an agent the person or its manager stopped (``ended_by`` ``stopped``: its window goes
+with it), a clean exit 0 (a worker that finished), a paused agent, and the row a hand-over is
+moving out of (``fleet._handed_over``): its pane may read dead or gone for the seconds the
+move takes.
 
 Nothing here reads a pane, the store or the network: an agent's need is read off the row the
-fleet already derived for the sidebar, and a question off what a board tick already read. A
-project's need (``manager_down``, ``fleet_down``) is read off the same rows, all of them at once
+fleet already derived for the sidebar (``fleet._with_session_failures`` flags ``failed`` and
+``not_restarted``), and a question off what a board tick already read. A project's need
+(``manager_down``, ``fleet_down``) is read off the same rows, all of them at once
 (:func:`agent_needs`).
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from aisquare.services import team as team_service
@@ -58,27 +69,41 @@ if TYPE_CHECKING:
     from aisquare.models import FleetAgentStatus, ProjectInfo, TeamEvent, TeamSession, TeamTask
 
 WAITING = "waiting"
+FAILED = "failed"
 HANDOVER = "handover"
+NOT_RESTARTED = "not_restarted"
 QUESTION = "question"
 LOST = "lost"
 CRASHED = "crashed"
 MANAGER_DOWN = "manager_down"
 FLEET_DOWN = "fleet_down"
 
-KINDS: tuple[str, ...] = (FLEET_DOWN, MANAGER_DOWN, WAITING, LOST, CRASHED, HANDOVER, QUESTION)
+KINDS: tuple[str, ...] = (
+    FLEET_DOWN,
+    MANAGER_DOWN,
+    WAITING,
+    FAILED,
+    LOST,
+    CRASHED,
+    HANDOVER,
+    NOT_RESTARTED,
+    QUESTION,
+)
 """Every kind of need, in the order the lane lists them: the project's first, a whole fleet
 being the larger failure."""
 
-AGENT_KINDS: frozenset[str] = frozenset({WAITING, HANDOVER, LOST, CRASHED})
+AGENT_KINDS: frozenset[str] = frozenset({WAITING, FAILED, HANDOVER, NOT_RESTARTED, LOST, CRASHED})
 """The kinds one fleet row raises (:func:`agent_need`)."""
 
 PROJECT_KINDS: frozenset[str] = frozenset({MANAGER_DOWN, FLEET_DOWN})
 """The kinds a project raises, one row for it whatever its rows say (:func:`agent_needs`)."""
 
-RINGS: frozenset[str] = frozenset({WAITING, LOST, CRASHED, MANAGER_DOWN, FLEET_DOWN})
-"""The kinds whose arrival sounds the terminal bell (:func:`rings`): rlx failed and a person
-must act. A failed hand-over counts in the 🔔 and has its lane row, but has never sounded the
-bell; a question does neither."""
+RINGS: frozenset[str] = frozenset(
+    {WAITING, FAILED, NOT_RESTARTED, LOST, CRASHED, MANAGER_DOWN, FLEET_DOWN}
+)
+"""The kinds whose arrival sounds the terminal bell (:func:`rings`), once per flip: rlx failed
+and a person must act. A failed hand-over at a usage limit counts in the 🔔 and has its lane
+row, but has never sounded the bell; a question does neither."""
 
 PROJECT_KEY = "project:"
 """What a project's need is keyed by in a :func:`frame`, before its id: no agent id starts so."""
@@ -98,23 +123,73 @@ class Need:
     the asker's board name for a question. The lane's row selects the agent by it."""
     agent_id: str | None = None
     """The fleet row's id, for an agent's need (``None`` for a question)."""
+    said: str = ""
+    """What the lane's row says of an agent's need (:func:`agent_said`): what happened, and
+    the one thing to do. Empty for a question, whose row quotes it."""
 
 
 def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str | None:
     """The need one fleet row raises, by the state the fleet DERIVED for it (never its stored
-    session row): ``waiting`` while its state is ``attention``, ``handover`` while its failed
-    hand-over stands (#104), ``lost`` while its pane is gone or out of reach, ``crashed`` once it
-    exited with a failing status (RA4), else none. A row a hand-over is moving out of raises no
+    session row): ``waiting`` while its state is ``attention``; ``failed`` while it waits since
+    its turn ended on an API error (RA3); ``handover`` while its failed hand-over stands
+    (#104); ``not_restarted`` for the ended row of a hand-over that could not start the
+    replacement (RA6); ``lost`` while its pane is gone or out of reach, ``crashed`` once it
+    exited with a failing status (RA4); else none. A row a hand-over is moving out of raises no
     ``lost`` or ``crashed``: the move is rlx at work, not rlx failing. ``now`` decides that
     hand-over's grace (``fleet.HANDOVER_GRACE``)."""
     if status.state == "attention":
         return WAITING
+    if status.turn_failed is not None:
+        return FAILED
     if status.handover_failed:
         return HANDOVER
+    if status.not_restarted:
+        return NOT_RESTARTED
     failed = _failure(status)
     if failed is None or _moving(status, now):
         return None
     return failed
+
+
+_SIGNED_OUT = re.compile(r"auth|login|unauthori[sz]ed|credential", re.IGNORECASE)
+"""A failed turn's error that a sign-in mends: Claude Code's ``authentication_failed``, Codex's
+``unauthorized``."""
+_OUT_OF_CREDIT = re.compile(r"billing|credit|payment", re.IGNORECASE)
+"""A failed turn's error that another account mends: Claude Code's ``billing_error``."""
+
+
+def failed_turn_said(label: str, failure: str) -> str:
+    """What the lane says of ``label``'s failed turn (``failure``: its ``turn_failed`` line,
+    ``<error>: <message>``): what happened, and the one thing to do, read off the error alone
+    (the message is the API's, and may say anything). A login that expired is signed in again
+    in its pane; credit run out is mended on another account, as its Move does; anything else
+    (overloaded, a server error) is tried again. Short enough that the lane draws its row whole
+    at 100 columns, its key's words too, for a label of up to 10 characters."""
+    error = failure.split(":", 1)[0].strip()
+    if _SIGNED_OUT.search(error):
+        return f"{label}'s login expired: open it to sign in"
+    if _OUT_OF_CREDIT.search(error):
+        return f"{label} is out of credit: open it to move it"
+    return f"{label}'s turn failed: open it to retry"
+
+
+def not_restarted_said(label: str) -> str:
+    """What the lane says of an agent a hand-over stopped and could not start again: its row is
+    where Restart is. As short as :func:`failed_turn_said`'s."""
+    return f"{label} didn't restart: open it to restart it"
+
+
+def agent_said(status: FleetAgentStatus, kind: str) -> str:
+    """The lane's words for the need ``kind`` that ``status`` raises (:func:`agent_need`). The
+    fleet's failures (RA4, RA5) are said by the board off its rows (``BoardPanel``)."""
+    label = status.agent.label
+    if kind == FAILED:
+        return failed_turn_said(label, status.turn_failed or "")
+    if kind == HANDOVER:
+        return team_service.handover_failed_said(label)
+    if kind == NOT_RESTARTED:
+        return not_restarted_said(label)
+    return f"{label} waits for you in its pane"
 
 
 def _failure(status: FleetAgentStatus) -> str | None:
@@ -206,7 +281,7 @@ def agent_needs(statuses: Iterable[FleetAgentStatus], *, now: datetime | None = 
     assessed, projects = _assess(statuses, now=now)
     found = [need for need in projects.values() if need is not None]
     found += [
-        Need(kind, status.agent.label, agent_id=status.agent.id)
+        Need(kind, status.agent.label, agent_id=status.agent.id, said=agent_said(status, kind))
         for status, kind in assessed
         if kind is not None
     ]
@@ -250,6 +325,46 @@ def rings(before: Mapping[str, str | None], after: Mapping[str, str | None]) -> 
         kind in RINGS and agent_id in before and before[agent_id] != kind
         for agent_id, kind in after.items()
     )
+
+
+def remember(
+    before: Mapping[str, str | None], after: Mapping[str, str | None]
+) -> dict[str, str | None]:
+    """What the bell compares the next frame with: ``after``, and each agent ``before`` saw
+    that ``after`` does not show, with the need it was last seen with. A row a hand-over
+    stopped leaves the listing while its replacement starts; when none does it comes back as
+    ``not_restarted``, an agent seen before, whose flip rings (RA6). So does one a collapsed
+    group hid, or a project whose read failed, whose need is new once it shows again."""
+    return {**before, **after}
+
+
+FORGET_AFTER = timedelta(hours=1)
+"""How long the bell keeps an agent no frame shows (:class:`Bell`): as long as an ended row can
+come back as a need (``fleet.NOT_RESTARTED_WINDOW``, RA6). Past it, a row seen again is one
+first seen."""
+
+
+@dataclass
+class Bell:
+    """The bell between frames, as the sidebar and ``board -w`` keep it: each agent seen, with
+    the need it was last seen with (:func:`remember`), and since when each one no frame shows
+    has been gone, so it is forgotten past :data:`FORGET_AFTER` rather than kept for as long as
+    asq runs (#7491, NIT 2)."""
+
+    seen: dict[str, str | None] = field(default_factory=dict)
+    gone_since: dict[str, datetime] = field(default_factory=dict)
+
+    def ring(self, after: Mapping[str, str | None], now: datetime) -> bool:
+        """Whether the frame ``after`` sounds the bell (:func:`rings`), seen at ``now``; it is
+        remembered for the next."""
+        rung = rings(self.seen, after)
+        self.seen = remember(self.seen, after)
+        for agent_id in after:
+            self.gone_since.pop(agent_id, None)
+        for agent_id in self.seen.keys() - after.keys():
+            if now - self.gone_since.setdefault(agent_id, now) > FORGET_AFTER:
+                del self.seen[agent_id], self.gone_since[agent_id]
+        return rung
 
 
 @dataclass(frozen=True)

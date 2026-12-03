@@ -4383,9 +4383,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def on_board_panel_agent_wanted(self, event: BoardPanel.AgentWanted) -> None:
         """The board's needs-you row: the agent it names, selected in the sidebar. Its live row
-        when it has one, else the newest row the frame lists by that label: a crashed agent's
-        (RA4) or a down manager's (RA5) is an ended row, its 💤 window still standing, and its
-        row in the sidebar is where Restart is."""
+        when it has one, else the label's newest row the frame keeps, which a need may name: a
+        crashed agent's (RA4) or a down manager's (RA5), its 💤 window still standing, or a
+        hand-over's that could not start its replacement (RA6). That row is where Restart is."""
         rows = self.snapshot.agents.get(event.project_id, []) if self.snapshot else []
         named = [s.agent for s in rows if s.agent.label == event.label]
         agent = next((row for row in named if row.ended_at is None), None) or max(
