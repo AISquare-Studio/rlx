@@ -225,3 +225,30 @@ def test_the_rows_words_are_plain_name_no_command_and_fit_the_lane() -> None:
         assert ": open it to " in sentence, sentence
         for command in ("`", "/", "--", "rlx ", "aisquare ", "fleet ", "claude "):
             assert command not in sentence, (command, sentence)
+
+
+def test_the_bell_forgets_an_agent_gone_past_the_ra6_window(now: datetime) -> None:
+    """``needs.Bell`` (#7491, NIT 2): what asq's sidebar and ``board -w`` keep between frames.
+    An agent no frame shows is kept as long as its ended row can come back as a need
+    (``fleet.NOT_RESTARTED_WINDOW``), so a hand-over's row that returns ``not_restarted``
+    within it rings; past it the agent is forgotten, rather than kept as long as asq runs."""
+    from aisquare.services import fleet
+
+    assert needs.FORGET_AFTER == fleet.NOT_RESTARTED_WINDOW
+    a, b = _row(now, "a", "working"), _row(now, "b", "working")
+    stopped = _row(now, "b", "exited", not_restarted=True)
+    bell = needs.Bell()
+    assert not bell.ring(needs.frame([a, b]), now), "never on the first frame"
+    left = now + timedelta(minutes=1)
+    assert not bell.ring(needs.frame([a]), left)  # b out of the listing
+    assert bell.gone_since == {"agt_b": left}
+
+    within = needs.Bell(dict(bell.seen), dict(bell.gone_since))
+    assert not within.ring(needs.frame([a]), left + needs.FORGET_AFTER), "kept to the end"
+    assert within.ring(needs.frame([a, stopped]), left + needs.FORGET_AFTER), "seen: it rings"
+    assert within.gone_since == {}
+
+    past = left + needs.FORGET_AFTER + timedelta(seconds=1)
+    assert not bell.ring(needs.frame([a]), past)
+    assert (bell.seen, bell.gone_since) == ({"agt_a": None}, {}), "b is forgotten"
+    assert not bell.ring(needs.frame([a, stopped]), past), "first seen again: no bell"

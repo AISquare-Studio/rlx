@@ -7,11 +7,14 @@ same (``board_key``): the board has a key for every click (B2's spec, and its te
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import ClassVar
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import on
-from textual.app import ComposeResult
+from textual.app import ComposeResult, RenderResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
 from textual.widgets import Button, Static
@@ -77,8 +80,62 @@ LANE_MAX = 9
 """The rows an expanded lane shows, one per key ``1`` to ``9``; past them, a count alone."""
 
 
+LABEL_MIN = 5
+"""The fewest cells :func:`fit_label` cuts a name to (``co…-1``): any shorter names nobody."""
+
+
+def fit_label(label: str, cells: int) -> str:
+    """``label`` in at most ``cells`` cells: whole when it fits, else cut in its middle with an
+    ellipsis, so its role (``coder-``) and what tells it from its siblings (``-2``, a spawn's
+    dice words) both stay. Never under :data:`LABEL_MIN` cells (``cells`` asks for less)."""
+    if cell_len(label) <= cells:
+        return label
+    room = max(cells, LABEL_MIN) - 1  # the ellipsis takes one
+    tail = room // 2
+    head = room - tail
+    return f"{label[:head]}…{label[len(label) - tail :]}"
+
+
+@dataclass(frozen=True)
+class NeedRow:
+    """A lane row about one agent's need, kept in its parts so the row is drawn to its width
+    (:func:`fit_need`): its glyph, the agent's name as the left pane gives it, the rest of its
+    sentence (what happened and the one thing to do), and what the row's key does."""
+
+    glyph: str
+    label: str
+    rest: str
+    key: str
+
+    def whole(self) -> Text:
+        """The row as it is said, whatever its width."""
+        return Text.assemble(
+            f"{self.glyph} ", (f"{self.label}{self.rest}", "bold"), (self.key, "dim")
+        )
+
+
+def fit_need(lead: Text, need: NeedRow, width: int) -> Text:
+    """``lead`` (the row's key: ``1``) and ``need`` in ``width`` cells, the one thing to do
+    never cut (#7491): the whole row when it fits; else the key's dim words cut at their end;
+    else, those gone, the agent's name cut in its middle (:func:`fit_label`) so the rest of its
+    sentence fits whole. Only a row too narrow for even that is cut at its end, by the row's
+    own ellipsis."""
+    head = Text.assemble(lead, f"{need.glyph} ")
+    sentence = cell_len(head.plain) + cell_len(need.label) + cell_len(need.rest)
+    label, key = need.label, need.key
+    spare = width - sentence
+    if spare < cell_len(key):
+        indent = len(key) - len(key.lstrip())
+        key = f"{key[: spare - 1]}…" if spare > indent + 1 else ""
+    if spare < 0:
+        label = fit_label(label, cell_len(label) + spare)
+    return Text.assemble(head, (f"{label}{need.rest}", "bold"), (key, "dim"))
+
+
 class LaneRow(Static):
-    """One thing that needs the person: its key, its glyph, its text and what the key does."""
+    """One thing that needs the person: its key, its glyph, its text and what the key does.
+    An agent's row (:class:`NeedRow`) is drawn to the row's width at each render
+    (:func:`fit_need`), so a long name is cut where the action never is."""
 
     DEFAULT_CSS = """
     LaneRow { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }
@@ -90,6 +147,24 @@ class LaneRow(Static):
         self.index = index
         self.board_key = str(index + 1)
         """The key that does what a click on this row does (``1`` for the first)."""
+        self.need: tuple[Text, NeedRow] | None = None
+        """The row's lead and the agent's need it draws, or ``None`` for any other text."""
+
+    def say(self, lead: Text, item: Text | NeedRow) -> None:
+        """Show ``lead`` and ``item``. Its content is the whole row, as said; an agent's need is
+        fitted to the row's width as it is drawn."""
+        if isinstance(item, NeedRow):
+            self.need = (lead, item)
+            self.update(Text.assemble(lead, item.whole()))
+        else:
+            self.need = None
+            self.update(Text.assemble(lead, item))
+
+    def render(self) -> RenderResult:
+        if self.need is None or not self.size.width:
+            return super().render()
+        lead, need = self.need
+        return fit_need(lead, need, self.size.width)
 
     def on_click(self) -> None:
         self.post_message(NeedsYouLane.Picked(self.index))
@@ -124,7 +199,7 @@ class NeedsYouLane(Vertical):
         for index in range(LANE_MAX):
             yield LaneRow(index)
 
-    def show(self, lead: Text, items: list[Text]) -> None:
+    def show(self, lead: Text, items: Sequence[Text | NeedRow]) -> None:
         """``lead`` on the first row, then one row per item drawn; past the rows there is room
         for, the last counts the rest (and expands the lane, until it is expanded)."""
         self.query_one("#lane-lead", Static).update(lead)
@@ -136,7 +211,7 @@ class NeedsYouLane(Vertical):
         self.drawn = len(listed)
         self.more_row = None
         for row, item in zip(rows, listed, strict=False):
-            row.update(Text.assemble((f"{row.board_key}  ", "bold cyan"), item))
+            row.say(Text(f"{row.board_key}  ", style="bold cyan"), item)
             row.display = True
         if len(items) > room:
             self.more_row = room - 1
@@ -146,7 +221,7 @@ class NeedsYouLane(Vertical):
                 count = Text.assemble(
                     (f"{more.board_key}  ", "bold cyan"), count, (" — shows them", "dim")
                 )
-            more.update(count)
+            more.say(Text(""), count)
             more.display = True
             listed = [*listed, Text("")]
         for row in rows[len(listed) :]:

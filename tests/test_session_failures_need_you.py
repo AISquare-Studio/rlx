@@ -25,22 +25,25 @@ from typing import Any
 
 import pytest
 from rich.cells import cell_len
+from rich.text import Text
 from textual.pilot import Pilot
 from textual.widgets import Static
 
 from aisquare.cli import fleet as fleet_cli
-from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.board_parts import LaneRow
+from aisquare.cli.ui import spawn as spawn_ui
+from aisquare.cli.ui.board import NEEDS_YOU, BoardPanel
+from aisquare.cli.ui.board_parts import LABEL_MIN, LaneRow, NeedRow, fit_label, fit_need
 from aisquare.cli.ui.sidebar import CardChips
 from aisquare.core import tmux as tmux_core
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgent, ProjectInfo, TeamSession
+from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamSession
 from aisquare.services import fleet as fleet_service
 from aisquare.services import needs
 from aisquare.services import team as team_service
-from tests.test_the_bell_says_what_needs_you import LATER, _alphas_board
+from tests.test_the_bell_says_what_needs_you import LATER, _alpha_board, _alphas_board
 from tests.test_the_bell_says_what_needs_you import now as _now
 from tests.test_ui_shell import (
+    Script,
     card_for,
     composited,
     composited_text,
@@ -51,8 +54,10 @@ from tests.test_ui_shell import (
     seed,
     settle,
     shown,
+    status,
 )
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
+from tests.test_ui_shell import script as _script
 from tests.test_ui_tick_budget import TMUX_ONLY
 from tests.test_ui_tick_budget import Panes as FakeServer
 
@@ -61,6 +66,7 @@ from tests.test_ui_tick_budget import Panes as FakeServer
 #: :data:`LATER`, again 3 hours on with every module's clock moved, task #21).
 no_real_tmux = _no_real_tmux
 now = _now
+script = _script
 
 CODER = "agt_coder_1"
 CODER_SESSION = "ses_coder_1"
@@ -581,3 +587,105 @@ def test_board_w_draws_the_rows_and_its_pick_says_what_to_do(alpha: ProjectInfo)
     lane, detail = _board_w(alpha)
     assert lane == ["1  ❗ coder-1 is out of credit: open it to move it   shows it"], lane
     assert detail.splitlines()[0] == "❗ coder-1 is out of credit: open it to move it", detail
+
+
+# --- a long name is cut, never the one thing to do (#7491, MINOR 1) ----------------------------
+
+LONG_LABELS = (
+    "coder-plucky-ibex-mended",
+    "coder-sturdy-lynx-folded",
+    "coder-placid-wren-tested",
+    "coder-gentle-mole-merged",
+)
+"""Four names as long as spawn lets one be (``LABEL_MAX``), the dice words' shape."""
+
+
+def _long_rows() -> list[FleetAgentStatus]:
+    """One row of each agent need, in the lane's order, each agent a :data:`LONG_LABELS` name:
+    at a prompt, a failed turn, a failed hand-over (#104), a hand-over that didn't restart."""
+    flags: list[dict[str, Any]] = [
+        {"state": "attention"},
+        {"state": "waiting", "turn_failed": "authentication_failed: OAuth token has expired."},
+        {"state": "limited", "handover_failed": True},
+        {"state": "exited", "not_restarted": True},
+    ]
+    return [
+        status("prj_alpha", label, "coder", "working", minute=n).model_copy(update=flagged)
+        for n, (label, flagged) in enumerate(zip(LONG_LABELS, flags, strict=True), start=1)
+    ]
+
+
+@pytest.mark.parametrize("size", [(100, 30), (60, 24)], ids=["100x30", "60x24"])
+def test_a_long_name_is_cut_in_its_middle_never_the_one_thing_to_do(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: Script, size: tuple[int, int]
+) -> None:
+    """Every agent row on the lane, its agent named as long as spawn allows (24 characters), as
+    drawn: what happened and the one thing to do always whole. Where the row does not fit, the
+    key's dim words go first, then the name is cut in its middle (``coder-p…mended``): at 60
+    columns (58 cells) three of the four, at 100 (67) the two longest sentences'. The row's
+    content is still the whole sentence."""
+    assert {len(label) for label in LONG_LABELS} == {spawn_ui.LABEL_MAX}
+    seed(tmp_path, ("prj_alpha", "alpha", None), ("prj_beta", "beta", None))
+    _alpha_board(monkeypatch, [], [], [])
+    rows = _long_rows()
+    script["prj_alpha"] = rows
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        lane = [row for row in panel.query(LaneRow) if row.display]
+        return {
+            "drawn": [composited_text(app, row).rstrip() for row in lane],
+            "said": [shown(row) for row in lane],
+            "cells": {row.region.width for row in lane},
+        }
+
+    seen = drive(go, size=size)
+    (width,) = seen["cells"]
+    assert width == (67 if size[0] == 100 else 58), "the lane's width, as measured"
+    glyphs = {kind: glyph for kind, glyph, _one, _many in NEEDS_YOU}
+    assert len(seen["drawn"]) == len(rows), seen
+    names: list[str] = []
+    for n, (row, drawn, whole) in enumerate(
+        zip(rows, seen["drawn"], seen["said"], strict=True), start=1
+    ):
+        kind = needs.agent_need(row)
+        assert kind is not None
+        said = needs.agent_said(row, kind)
+        lead = f"{n}  {glyphs[kind]} "
+        rest = said.removeprefix(row.agent.label)
+        assert whole.startswith(f"{lead}{said}"), whole
+        assert cell_len(drawn) <= width, (drawn, width)
+        assert drawn.startswith(lead) and rest in drawn, f"the one thing to do, whole: {drawn}"
+        name = drawn.removeprefix(lead).split(rest)[0]
+        names.append(name)
+        if cell_len(lead) + cell_len(said) <= width:
+            assert name == row.agent.label, drawn
+            continue
+        head, _, tail = name.partition("…")
+        assert tail and row.agent.label.startswith(head) and row.agent.label.endswith(tail), name
+        assert cell_len(lead) + cell_len(said) - cell_len(row.agent.label) + cell_len(name) == (
+            width
+        ), "the name is cut by just what the row needs"
+    whole_names = [name for name in names if name in LONG_LABELS]
+    assert len(whole_names) == (2 if size[0] == 100 else 1), names
+
+
+def test_the_fit_cuts_the_key_first_then_the_name_in_its_middle_never_the_action() -> None:
+    """``board_parts.fit_need``, the one place every agent row is drawn to its width."""
+    lead = Text("1  ")
+    need = NeedRow(
+        "💤", "coder-plucky-ibex-mended", " didn't restart: open it to restart it", "   selects it"
+    )
+    sentence = "1  💤 coder-plucky-ibex-mended didn't restart: open it to restart it"
+    assert fit_need(lead, need, 200).plain == f"{sentence}   selects it"
+    assert fit_need(lead, need, cell_len(sentence) + 7).plain == f"{sentence}   sel…"
+    assert fit_need(lead, need, cell_len(sentence) + 4).plain == sentence, "no key left to read"
+    assert fit_need(lead, need, cell_len(sentence)).plain == sentence
+    cut = fit_need(lead, need, 58).plain
+    assert cut == "1  💤 coder-p…mended didn't restart: open it to restart it", cut
+    assert cell_len(cut) == 58
+    assert fit_label("coder-1", 7) == "coder-1"
+    assert fit_label("coder-plucky-ibex-mended", 12) == "coder-…ended"
+    assert fit_label("coder-plucky-ibex-mended", 1) == "co…ed", "never under LABEL_MIN"
+    assert cell_len(fit_label("coder-plucky-ibex-mended", 1)) == LABEL_MIN

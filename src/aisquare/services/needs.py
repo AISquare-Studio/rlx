@@ -42,7 +42,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from aisquare.services import team as team_service
@@ -190,6 +190,35 @@ def remember(
     ``not_restarted``, an agent seen before, whose flip rings (RA6). So does one a collapsed
     group hid, or a project whose read failed, whose need is new once it shows again."""
     return {**before, **after}
+
+
+FORGET_AFTER = timedelta(hours=1)
+"""How long the bell keeps an agent no frame shows (:class:`Bell`): as long as an ended row can
+come back as a need (``fleet.NOT_RESTARTED_WINDOW``, RA6). Past it, a row seen again is one
+first seen."""
+
+
+@dataclass
+class Bell:
+    """The bell between frames, as the sidebar and ``board -w`` keep it: each agent seen, with
+    the need it was last seen with (:func:`remember`), and since when each one no frame shows
+    has been gone, so it is forgotten past :data:`FORGET_AFTER` rather than kept for as long as
+    asq runs (#7491, NIT 2)."""
+
+    seen: dict[str, str | None] = field(default_factory=dict)
+    gone_since: dict[str, datetime] = field(default_factory=dict)
+
+    def ring(self, after: Mapping[str, str | None], now: datetime) -> bool:
+        """Whether the frame ``after`` sounds the bell (:func:`rings`), seen at ``now``; it is
+        remembered for the next."""
+        rung = rings(self.seen, after)
+        self.seen = remember(self.seen, after)
+        for agent_id in after:
+            self.gone_since.pop(agent_id, None)
+        for agent_id in self.seen.keys() - after.keys():
+            if now - self.gone_since.setdefault(agent_id, now) > FORGET_AFTER:
+                del self.seen[agent_id], self.gone_since[agent_id]
+        return rung
 
 
 @dataclass(frozen=True)

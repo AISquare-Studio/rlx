@@ -74,7 +74,7 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli import board_names, watch
 from aisquare.cli.ui.autosave import Autosave
-from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedsYouLane
+from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedRow, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
 from aisquare.cli.ui.theme import CHIP_INK_PREFIX, CHIP_VARIABLE, TINT_PREFIX, TINTS, text_on
@@ -823,8 +823,8 @@ class BoardPanel(Vertical):
         self.agents: list[FleetAgentStatus] | None = None
         """The project's fleet rows as the fleet derived them, the last frame's
         (:meth:`show_agents`); ``None`` before one came. What the lane's agents are read off."""
-        self._prev_needs: dict[str, str | None] = {}
-        """The last frame's agents and their needs (``needs.frame``), for ``board -w``'s bell."""
+        self._bell = needs_model.Bell()
+        """What ``board -w``'s bell has seen of each agent (``needs.Bell``)."""
         self._select_mode = False
         self.pane = WORK
         """Which half shows while the panel is narrower than :data:`WIDE_FROM`."""
@@ -1163,18 +1163,15 @@ class BoardPanel(Vertical):
         only while the panel is on screen, as its tick reads (:meth:`_tick`): asq hands every
         open project's board each frame, and :meth:`on_show` draws a hidden one's on return."""
         self.agents = list(agents)
-        if self.standalone:
-            after = needs_model.frame(self.agents)
-            if needs_model.rings(self._prev_needs, after):
-                self.app.bell()
-            self._prev_needs = needs_model.remember(self._prev_needs, after)
+        if self.standalone and self._bell.ring(needs_model.frame(self.agents), _now()):
+            self.app.bell()
         self._draw_agents()
 
     def fleet_unread(self) -> None:
         """``board -w``'s read of the fleet failed: the rows the panel held are no longer known,
         so the lane drops its agents and the team block its 🔔 (no fleet row, no need), rather
         than hold the last read's as if they were current. The bell keeps what it has seen of
-        each agent (``needs.remember``): no bell for the failure, and a need that started while
+        each agent (``needs.Bell``): no bell for the failure, and a need that started while
         the fleet could not be read rings once on the read that sees it. The board's own rows,
         questions among them, stay as its tick read them. Saying so is the host's
         (``cli.watch``), once."""
@@ -1356,7 +1353,7 @@ class BoardPanel(Vertical):
         except NoMatches:  # not composed yet: the first refresh draws it
             return
         self.lane = []
-        rows: list[Text] = []
+        rows: list[Text | NeedRow] = []
         for kind, glyph, _one, _many in NEEDS_YOU:
             for target in self.needs.agents.get(kind, ()):
                 self.lane.append((kind, target))
@@ -1369,15 +1366,20 @@ class BoardPanel(Vertical):
             lead = Text(nothing, style="dim")
         lane.show(lead, rows)
 
-    def _lane_text(self, kind: str, glyph: str, target: str) -> Text:
+    def _lane_text(self, kind: str, glyph: str, target: str) -> Text | NeedRow:
+        """One lane row's words. An agent's need is drawn to the row's width (``NeedRow``): a
+        name too long for it is cut in its middle, never what to do (#7491)."""
+        key = "   shows it" if self.standalone else "   selects it"
+        if kind != "question":
+            said = self._agent_said(kind, target)
+            if said.startswith(target):
+                return NeedRow(glyph, target, said.removeprefix(target), key)
+            return Text.assemble(f"{glyph} ", (said, "bold"), (key, "dim"))
+        asked = self._question_of(target)
         text = Text(f"{glyph} ")
-        if kind == "question":
-            asked = self._question_of(target)
-            text.append(f"{target} asks: ", style="bold")
-            text.append(watch.one_row(asked.text) if asked else "a question")
-        else:
-            text.append(self._agent_said(kind, target), style="bold")
-        text.append("   shows it" if self.standalone else "   selects it", style="dim")
+        text.append(f"{target} asks: ", style="bold")
+        text.append(watch.one_row(asked.text) if asked else "a question")
+        text.append(key, style="dim")
         return text
 
     def _agent_said(self, kind: str, label: str) -> str:
