@@ -1,0 +1,628 @@
+"""A Kimi Code-backed Claude Code slot in the fleet (task #94, KIMI A3).
+
+The agent on such a slot is still Claude Code, so the fleet's verbs hold on it as they are.
+What these pin is what must NOT come with it, at every seam that launches Claude Code:
+
+- tracing stands aside, with one dim line, and keeps Kimi's routing: the proxy forwards to
+  Anthropic, and its headers (the workspace key among them) would reach Kimi's host;
+- Remote Control stands aside, with one dim line;
+- no credential crosses providers: a shell's login is not passed to a Kimi slot, and a Kimi
+  pane's routing is not passed to an Anthropic account;
+- no session crosses providers: ``fleet switch`` is refused, a restart or a fork starts fresh;
+- persona import's headless call runs on the slot's own model, with no shell login;
+- the captain, quiet compaction and the hand-off brief need nothing of their own.
+
+Every key here is a fake ``sk-kimi-test…`` or ``sk-ant-…-test`` string; none is ever real.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from datetime import UTC, datetime
+from importlib import import_module
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+from typer.testing import CliRunner
+
+from aisquare.cli.app import app
+from aisquare.core import claude_accounts as core
+from aisquare.core.agent_adapters import claude_code, claude_provider, get_adapter
+from aisquare.core.config import (
+    AppConfig,
+    ExplainabilitySettings,
+    FleetRoleSettings,
+    load_config,
+    save_config,
+)
+from aisquare.core.store import store_session
+from aisquare.models import ClaudeAccount, FleetAgent, LaunchSpec, ProjectInfo
+from aisquare.services import (
+    account_provider,
+    agent_launch,
+    fleet,
+    handoff,
+    persona_import,
+    quiet_compact,
+)
+from aisquare.services import claude_accounts as service
+from aisquare.services import explainability as explainability_service
+from aisquare.services.fleet import FleetError
+from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
+    FakeTmux,
+    _command,
+    _flag,
+    _two_slots_with_usage,
+    _with_transcript,
+    claude_on_path,
+    clock,
+    project,
+    repo,
+    tmux,
+)
+from tests.test_one_priority_order_across_agents import (  # noqa: F401 - fixture, by name
+    _claude,
+    _usage,
+    machine,
+)
+from tests.test_usage_aware_accounts import _slot
+
+_REAL_MANAGER = persona_import.draft_with_manager
+"""The real engine, captured before ``tests/conftest.py`` swaps it for one that never runs a
+model (``no_real_llm_import``); its child process is faked below."""
+
+FAKE_KIMI_KEY = "sk-kimi-test-not-a-real-key-0000"
+SHELL_ANTHROPIC_KEY = "sk-ant-api03-shell-test-secret"
+WORKSPACE_HEADER = "X-AISquare-Key: ws-test-secret"
+
+
+def _kimi(account: ClaudeAccount, *, region: str = "global") -> ClaudeAccount:
+    """``account`` made Kimi-backed as A1's slot creation leaves it: the marker's ``provider``
+    object and a 0600 key file holding a fake key."""
+    marker = account.config_dir / core.MARKER
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    data[claude_provider.MARKER_FIELD] = claude_provider.marker_record(
+        region, claude_provider.DEFAULT_MODEL
+    )
+    marker.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    key = account.config_dir / claude_provider.KEY_FILE
+    key.write_text(FAKE_KIMI_KEY + "\n", encoding="utf-8")
+    key.chmod(0o600)
+    assert claude_provider.is_kimi(account)
+    return account
+
+
+@pytest.fixture
+def launched(machine: Path, monkeypatch: pytest.MonkeyPatch) -> Mock:  # noqa: F811
+    """``aisquare launch`` with its ``exec`` taken: ``(binary, argv, env)`` of the agent."""
+    execute = Mock()
+    monkeypatch.setattr(import_module("aisquare.cli.launch"), "_exec", execute)
+    monkeypatch.setattr(
+        agent_launch, "executable", lambda selected: f"/opt/bin/{selected.binary.binary}"
+    )
+    for name in (
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_MODEL",
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+        "CLAUDE_CODE_EFFORT_LEVEL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    return execute
+
+
+def _said(result: Any) -> str:
+    return str(result.output) + str(getattr(result, "stderr", ""))
+
+
+def _tracing_on(proxy_url: str) -> None:
+    config = load_config()
+    config.explainability = ExplainabilitySettings(enabled=True, proxy_url=proxy_url)
+    save_config(config)
+
+
+def _launch(account: ClaudeAccount, *extra: str) -> Any:
+    return CliRunner().invoke(app, ["launch", "coder", "--account", str(account.slot), *extra])
+
+
+# --- tracing stands aside on a Kimi slot ------------------------------------------------
+
+
+def test_tracing_on_a_kimi_launch_keeps_kimis_routing_and_says_so_in_one_dim_line(
+    launched: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tracing on: a launch on a Kimi slot sets no proxy base URL, no header, no trace marker
+    and no pinned session id, and says why in one line. The same config traces an Anthropic
+    slot, so the stand-aside is the slot's, not a dead proxy's."""
+    from tests.proxy_stub import healthy_proxy
+
+    kimi = _kimi(_claude("kimi@example.com"))
+    anthropic = _claude("anthropic@example.com")
+    _usage(monkeypatch, {kimi.slot: 10.0, anthropic.slot: 10.0})
+    with healthy_proxy() as proxy_url:
+        _tracing_on(proxy_url)
+        on_kimi = _launch(kimi)
+        kimi_argv, kimi_env = launched.call_args.args[1], launched.call_args.args[2]
+        on_anthropic = _launch(anthropic)
+        anthropic_env = launched.call_args.args[2]
+
+    assert on_kimi.exit_code == 0, _said(on_kimi)
+    assert kimi_env["CLAUDE_CONFIG_DIR"] == str(kimi.config_dir)
+    for name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "AISQUARE_PIPELINE_ID"):
+        assert name not in kimi_env, f"{name} on a Kimi launch"
+    assert "--session-id" not in kimi_argv, "an untraced launch is not pinned"
+    lines = [line for line in on_kimi.output.splitlines() if line.startswith("explainability:")]
+    assert lines == [
+        f"explainability: tracing is not on a Kimi Code account — account {kimi.slot} runs on "
+        "Kimi Code (api.kimi.ai), not through the proxy; launching untraced"
+    ]
+    # The control: the same config traces the Anthropic slot through the proxy.
+    assert on_anthropic.exit_code == 0, _said(on_anthropic)
+    assert anthropic_env["ANTHROPIC_BASE_URL"] == proxy_url
+
+
+def test_wire_session_refuses_a_kimi_slot_before_any_other_check() -> None:
+    """The one seam every tracing launch asks (``launch``, ``team spawn --exec``,
+    ``explainability env``): a base environment on a Kimi slot is untraced before the proxy
+    is probed or a key judged."""
+    kimi = _kimi(core.create_account())
+
+    def never(url: str) -> Any:
+        raise AssertionError("the proxy is not probed for a Kimi slot")
+
+    wiring = explainability_service.wire_session(
+        ExplainabilitySettings(enabled=True, proxy_url="http://127.0.0.1:9"),
+        "coder",
+        base_env={"CLAUDE_CONFIG_DIR": str(kimi.config_dir)},
+        api_key="ws-test-secret",
+        prober=never,
+    )
+
+    assert not wiring.traced and wiring.env == {}
+    assert wiring.reason.startswith("tracing is not on a Kimi Code account")
+
+
+def test_explainability_env_refuses_to_print_a_proxy_for_a_shell_on_a_kimi_slot(
+    machine: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kimi = _kimi(core.create_account())
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(kimi.config_dir))
+    save_config(
+        AppConfig(
+            explainability=ExplainabilitySettings(enabled=True, proxy_url="http://127.0.0.1:9")
+        )
+    )
+
+    result = CliRunner().invoke(app, ["explainability", "env", "coder", "--session-id", "s1"])
+
+    assert result.exit_code == 1
+    assert "tracing is not on a Kimi Code account" in _said(result)
+    assert "export ANTHROPIC_BASE_URL" not in result.stdout
+
+
+# --- Remote Control stands aside on a Kimi slot -----------------------------------------
+
+
+def test_remote_control_stands_aside_on_a_kimi_slot_and_says_so(
+    launched: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The slot's base URL is in its own settings, never in the launch's environment, so the
+    existing base-URL check could not see it: the account says it."""
+    kimi = _kimi(_claude("kimi@example.com"))
+    anthropic = _claude("anthropic@example.com")
+    _usage(monkeypatch, {kimi.slot: 10.0, anthropic.slot: 10.0})
+    config = load_config()
+    config.fleet.roles["coder"] = FleetRoleSettings.model_validate({"remote_control": True})
+    save_config(config)
+
+    on_kimi = _launch(kimi)
+    kimi_argv = launched.call_args.args[1]
+    on_anthropic = _launch(anthropic)
+    anthropic_argv = launched.call_args.args[1]
+
+    assert on_kimi.exit_code == 0 and on_anthropic.exit_code == 0, _said(on_kimi)
+    assert "--remote-control" not in kimi_argv
+    assert (
+        f"remote control: account {kimi.slot} runs on Kimi Code (api.kimi.ai), and Claude Code "
+        "refuses Remote Control behind any host but the Anthropic API — not turned on"
+    ) in _said(on_kimi)
+    assert "--remote-control" in anthropic_argv, "the control: Anthropic's slot takes it"
+
+
+# --- no credential crosses providers ----------------------------------------------------
+
+
+def test_a_kimi_launch_carries_no_shell_login_and_no_tracing_header(
+    launched: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Measured on Claude Code 2.1.335: a shell's ANTHROPIC_API_KEY goes to the slot's host as
+    x-api-key, and its ANTHROPIC_CUSTOM_HEADERS go there too. Neither reaches a Kimi launch,
+    tracing off as on, and the line names them without their values."""
+    kimi = _kimi(_claude("kimi@example.com"))
+    _usage(monkeypatch, {kimi.slot: 10.0})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SHELL_ANTHROPIC_KEY)
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", WORKSPACE_HEADER)
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.example/v1")
+
+    result = _launch(kimi)
+
+    assert result.exit_code == 0, _said(result)
+    env = launched.call_args.args[2]
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_BASE_URL"):
+        assert name not in env, f"{name} reached a Kimi launch"
+    said = _said(result)
+    assert f"accounts: account {kimi.slot} runs on Kimi Code (api.kimi.ai) — not passing " in said
+    assert "ANTHROPIC_API_KEY" in said and "ANTHROPIC_CUSTOM_HEADERS" in said
+    assert SHELL_ANTHROPIC_KEY not in said and "ws-test-secret" not in said
+
+
+def test_a_launch_from_a_kimi_pane_onto_an_anthropic_account_drops_kimis_routing(
+    launched: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Measured on Claude Code 2.1.335: a Kimi session hands its settings' env (base URL, model
+    pins, effort, window) to every process it starts. ``rlx launch`` typed in such a pane, or
+    a window of a tmux server one started, onto an Anthropic account must not keep them: the
+    Anthropic login would go to Kimi, and a Kimi id to Anthropic."""
+    anthropic = _claude("anthropic@example.com")
+    _usage(monkeypatch, {anthropic.slot: 10.0})
+    inherited = {
+        "ANTHROPIC_BASE_URL": "https://api.kimi.ai/coding/",
+        "ANTHROPIC_MODEL": "k3.1-pro",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": "k3.1-pro",
+        "CLAUDE_CODE_SUBAGENT_MODEL": "k3.1-pro",
+        "CLAUDE_CODE_EFFORT_LEVEL": "high",
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "262144",
+    }
+    for name, value in inherited.items():
+        monkeypatch.setenv(name, value)
+
+    result = _launch(anthropic)
+
+    assert result.exit_code == 0, _said(result)
+    env = launched.call_args.args[2]
+    assert not {name for name in inherited if name in env}, "a Kimi pane's routing went along"
+    assert "carries a Kimi Code session's routing — not passing ANTHROPIC_BASE_URL" in _said(result)
+
+
+def test_an_operators_own_gateway_on_an_anthropic_launch_is_left_alone(
+    launched: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scrub is Kimi's routing only: a base URL that is not Kimi's, beside no Kimi id, is
+    the operator's own and stays, as before."""
+    anthropic = _claude("anthropic@example.com")
+    _usage(monkeypatch, {anthropic.slot: 10.0})
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("ANTHROPIC_MODEL", "claude-opus-5-5")
+
+    result = _launch(anthropic)
+
+    assert result.exit_code == 0, _said(result)
+    env = launched.call_args.args[2]
+    assert env["ANTHROPIC_BASE_URL"] == "https://gateway.example/v1"
+    assert env["ANTHROPIC_MODEL"] == "claude-opus-5-5"
+    assert "not passing" not in _said(result)
+
+
+# --- no session crosses providers: fleet switch, restart, fork ---------------------------
+
+
+def _kimi_and_anthropic(monkeypatch: pytest.MonkeyPatch) -> tuple[ClaudeAccount, ClaudeAccount]:
+    """Slot 2 Kimi-backed, slot 3 Anthropic's, both with room (`_two_slots_with_usage`)."""
+    _two_slots_with_usage(monkeypatch, work=10, personal=10)
+    two, three = (a for a in core.managed_accounts() if a.slot in (2, 3))
+    return _kimi(two), three
+
+
+def _running(project: ProjectInfo, slot: int, tmp_path: Path) -> tuple[FleetAgent, Path]:  # noqa: F811
+    agent = fleet.spawn(project, "coder", worktree=False, account=str(slot)).agent
+    transcript = tmp_path / f"{agent.session_id}.jsonl"
+    transcript.write_text('{"type":"user"}\n', encoding="utf-8")
+    _with_transcript(agent, transcript)
+    return agent, transcript
+
+
+def test_fleet_switch_from_a_kimi_slot_to_an_anthropic_one_is_refused_before_anything_stops(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    kimi, anthropic = _kimi_and_anthropic(monkeypatch)
+    agent, _transcript = _running(project, kimi.slot, tmp_path)
+    spawned = len(tmux.spawned)
+
+    for fresh in (False, True):
+        with pytest.raises(FleetError) as refused:
+            fleet.switch(project, agent.label, to=str(anthropic.slot), fresh=fresh)
+        said = str(refused.value)
+        assert said.startswith(
+            f"cannot switch {agent.label!r}: it runs on Kimi Code (account {kimi.slot}) and "
+            f"account {anthropic.slot} is an Anthropic account: a session cannot move between "
+            "model providers"
+        ), said
+        assert "Switch it to another Kimi Code account" in said
+        assert said.endswith("— nothing was changed")
+
+    assert tmux.killed == [] and len(tmux.spawned) == spawned, "nothing stopped, nothing started"
+
+
+def test_fleet_switch_from_an_anthropic_slot_to_a_kimi_one_is_refused(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    kimi, anthropic = _kimi_and_anthropic(monkeypatch)
+    agent, _transcript = _running(project, anthropic.slot, tmp_path)
+
+    with pytest.raises(FleetError, match="is a Kimi Code account: a session cannot move"):
+        fleet.switch(project, agent.label, to=str(kimi.slot))
+
+    assert tmux.killed == []
+
+
+def test_fleet_switch_between_two_kimi_slots_resumes_the_session(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    kimi, _anthropic = _kimi_and_anthropic(monkeypatch)
+    other = _kimi(_slot("kimi-two@example.com", "tok-kimi-two"))
+    agent, transcript = _running(project, kimi.slot, tmp_path)
+
+    receipt = fleet.switch(project, agent.label, to=str(other.slot))
+
+    assert (receipt.from_slot, receipt.to_slot, receipt.resumed) == (kimi.slot, other.slot, True)
+    command = _command(tmux)
+    assert _flag(command, "--account") == str(other.slot)
+    assert _flag(command, "--resume") == str(transcript)
+    assert receipt.started.session_id == agent.session_id
+
+
+def test_a_restart_onto_another_providers_account_starts_fresh_and_says_why(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The Spawn dialog's take-over names an account: onto another provider's it does not
+    resume, as a Codex thread onto another home does not."""
+    kimi, anthropic = _kimi_and_anthropic(monkeypatch)
+    agent, transcript = _running(project, kimi.slot, tmp_path)
+
+    receipt = fleet.restart(project, agent.label, account=str(anthropic.slot))
+
+    assert not receipt.resumed
+    command = _command(tmux)
+    assert "--resume" not in command and str(transcript) not in command
+    assert _flag(command, "--account") == str(anthropic.slot)
+    assert (
+        "the session ran on Kimi Code and the account it moves to is Anthropic's: a session does "
+        "not move between model providers — the replacement starts fresh with a hand-off prompt"
+    ) in receipt.notes
+
+
+def test_a_restart_on_its_own_kimi_slot_resumes_the_same_session(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    kimi, _anthropic = _kimi_and_anthropic(monkeypatch)
+    agent, transcript = _running(project, kimi.slot, tmp_path)
+
+    receipt = fleet.restart(project, agent.label)
+
+    assert receipt.resumed
+    command = _command(tmux)
+    assert _flag(command, "--account") == str(kimi.slot)
+    assert _flag(command, "--resume") == str(transcript)
+    assert receipt.started.session_id == agent.session_id
+
+
+def test_a_fork_onto_another_providers_account_starts_fresh(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    kimi, anthropic = _kimi_and_anthropic(monkeypatch)
+    agent, transcript = _running(project, kimi.slot, tmp_path)
+
+    receipt = fleet.hand_off(project, agent.label, account=str(anthropic.slot))
+
+    command = _command(tmux)
+    assert "--fork-session" not in command and str(transcript) not in command
+    assert any("does not move between model providers — the new agent" in n for n in receipt.notes)
+
+
+# --- the seams outside the pane -----------------------------------------------------------
+
+
+def test_persona_imports_manager_engine_on_a_kimi_slot_runs_its_model_with_no_shell_login(
+    machine: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The headless call runs through Kimi with the slot's settings: its home is the slot,
+    its model the slot's own (never the ladder's Anthropic alias), and no login of the shell
+    goes with it."""
+    kimi = _kimi(_claude("kimi@example.com"))
+    service.reorder([str(kimi.slot)])
+    _usage(monkeypatch, {kimi.slot: 10.0})
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SHELL_ANTHROPIC_KEY)
+    started: dict[str, Any] = {}
+    draft = {"name": "skeptic", "description": "Doubts.", "body": "Ask why."}
+
+    class Done:
+        returncode = 0
+
+        def __init__(self, argv: list[str], **kwargs: Any) -> None:
+            started.update(argv=argv, env=kwargs["env"])
+
+        def communicate(self, input: str | None = None, timeout: float | None = None) -> Any:
+            return json.dumps({"structured_output": draft}), ""
+
+    monkeypatch.setattr(subprocess, "Popen", Done)
+
+    result = _REAL_MANAGER("a persona", condense=False)
+
+    assert result.name == "skeptic"
+    argv, env = started["argv"], started["env"]
+    assert argv[argv.index("--model") + 1] == claude_provider.DEFAULT_MODEL
+    assert env["CLAUDE_CONFIG_DIR"] == str(kimi.config_dir)
+    assert "ANTHROPIC_API_KEY" not in env
+
+
+def test_persona_imports_manager_engine_says_which_provider_failed(
+    machine: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A headless call that fails on Kimi says plainly where it ran, so the ladder's next
+    engine (the Anthropic API, on Anthropic credentials) is read as the fallback it is."""
+    kimi = _kimi(_claude("kimi@example.com"))
+    service.reorder([str(kimi.slot)])
+    _usage(monkeypatch, {kimi.slot: 10.0})
+
+    class Failed:
+        returncode = 1
+
+        def __init__(self, argv: list[str], **kwargs: Any) -> None:
+            pass
+
+        def communicate(self, input: str | None = None, timeout: float | None = None) -> Any:
+            return "", "API Error: 400 invalid request"
+
+    monkeypatch.setattr(subprocess, "Popen", Failed)
+
+    with pytest.raises(persona_import.EngineUnavailable) as failed:
+        _REAL_MANAGER("a persona", condense=False)
+
+    assert f"on account {kimi.slot} runs on Kimi Code (api.kimi.ai)" in str(failed.value)
+
+
+def test_the_captains_confinement_and_unattended_env_name_no_provider() -> None:
+    """The captain is a launch like any other (its window runs ``aisquare launch``, which the
+    tests above cover on a Kimi slot); what it adds of its own is its confinement and its
+    unattended environment, neither of which names a model, a host or a key."""
+    adapter = claude_code.ClaudeCodeAdapter()
+    confined = adapter.tools_only_args(
+        "aisquare-captain",
+        "/usr/bin/python3",
+        ["-m", "aisquare.services.captain"],
+        {},
+        inherit=(),
+        home=Path("/slots/8"),
+        cwd=Path("/brain"),
+        launch_args=(),
+    )
+    unattended = dict(adapter.unattended_env())
+
+    assert confined is not None
+    words = " ".join([*confined, *unattended, *unattended.values()])
+    for provider_word in ("ANTHROPIC", "--model", "anthropic.com", "kimi"):
+        assert provider_word not in words
+
+
+def test_quiet_compaction_types_claude_codes_own_compact_line_on_a_kimi_slot() -> None:
+    """Quiet compaction types the agent's own ``/compact`` into its pane, where Claude Code
+    runs it on the slot's own settings: nothing of the provider is in the line."""
+    adapter = get_adapter(core.AGENT)
+    assert adapter.capabilities.compact is not None
+    assert quiet_compact.compact_line(adapter.capabilities.compact) == quiet_compact.COMPACT_LINE
+
+
+def test_the_hand_off_brief_reads_a_kimi_sessions_transcript(
+    machine: Path,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """The brief is read from the transcript, with no model call: a Kimi turn (its model
+    ``k3.1-pro``, a thinking block before its text) renders like any Claude Code turn."""
+    from aisquare.core import launch_seal
+
+    transcript = tmp_path / "kimi.jsonl"
+    records = [
+        {
+            "type": "user",
+            "message": {"role": "user", "content": "add the retry"},
+            "timestamp": "2026-12-02T20:00:00Z",
+        },
+        {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "model": "k3.1-pro",
+                "content": [
+                    {"type": "thinking", "thinking": "plan the retry", "signature": "kimi-sig"},
+                    {"type": "text", "text": "Added the retry with backoff."},
+                ],
+            },
+            "timestamp": "2026-12-02T20:00:05Z",
+        },
+    ]
+    transcript.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
+    now = datetime.now(tz=UTC)
+    source = FleetAgent(
+        id="flt_kimi",
+        project_id="prj_kimi",
+        label="coder-1",
+        role="coder",
+        pane_id="%1",
+        cwd=tmp_path,
+        created_at=now,
+    )
+    record = launch_seal.LaunchRecord(
+        id=source.id,
+        project_id=source.project_id,
+        project_root=str(tmp_path),
+        role="coder",
+        agent=core.AGENT,
+        binary="claude",
+        cwd=str(tmp_path),
+        spec=LaunchSpec(binary="claude"),
+        session=launch_seal.SessionFacts(
+            id="ses-kimi", agent=core.AGENT, transcript=str(transcript), started_at=now
+        ),
+    )
+
+    brief = handoff.build(label="coder-1", source=source, record=record, target_agent=core.AGENT)
+
+    lines = "\n".join(brief.conversation)
+    assert "add the retry" in lines and "Added the retry with backoff." in lines
+    assert "kimi-sig" not in brief.text()
+
+
+# --- the module's own answers ------------------------------------------------------------
+
+
+def test_the_provider_answers_from_the_marker_and_nothing_else(
+    machine: Path,  # noqa: F811
+) -> None:
+    kimi = _kimi(core.create_account(), region="china")
+    anthropic = core.create_account()
+
+    routed = account_provider.of_account(kimi)
+    assert routed is not None and (routed.label, routed.host) == ("Kimi Code", "api.kimi.com")
+    assert account_provider.of_account(anthropic) is None
+    assert account_provider.of_slot(core.AGENT, kimi.slot) == routed
+    assert account_provider.of_slot(core.AGENT, None) is None  # the plain home
+    assert account_provider.in_env({"CLAUDE_CONFIG_DIR": str(kimi.config_dir)}) == routed
+    assert account_provider.in_env({"CLAUDE_CONFIG_DIR": str(anthropic.config_dir)}) is None
+    assert account_provider.in_env({}) is None
+    with store_session():
+        pass
+    assert account_provider.crosses(core.AGENT, kimi.slot, anthropic)
+    assert account_provider.crosses(core.AGENT, anthropic.slot, kimi)
+    assert not account_provider.crosses(core.AGENT, kimi.slot, kimi)
+    assert not account_provider.crosses(core.AGENT, None, anthropic)
