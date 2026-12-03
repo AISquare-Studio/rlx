@@ -61,7 +61,8 @@ from typing import Any
 LOG_VAR = "RLX_TESTS_NETWORK_LOG"
 """The file each refusal is a line of (conftest's, or a guard test's own)."""
 OPEN_VAR = "RLX_TESTS_NETWORK_OPEN"
-"""``1`` while a test that may reach the network runs (conftest's ``NETWORK_FILES``)."""
+"""``1`` while a test that may reach the network runs (conftest's ``NETWORK_FILES``): every host
+but the proxy's port on this machine (:data:`PROXY_PORT`)."""
 BOOT_VAR = "RLX_TESTS_NETWORK_GUARD"
 """``1`` while a test run is in force: the ``.pth``'s switch, never a path."""
 PTH_NAME = "rlx_tests_network_guard.pth"
@@ -73,8 +74,11 @@ PROXY_PORT = 9090
 ``http://127.0.0.1:9090``; ``tests/test_no_test_reaches_the_network.py`` pins the two together).
 On a machine that runs the real proxy (an owner's Mac) a loopback connect there reads a REAL
 service, so a test that made one passed or failed by what ran there (CI9). It is refused as a
-host off this machine is, on every loopback address and by ``localhost``. Any other loopback
-port is a test's own: a stand-in served on an ephemeral port is let through."""
+host off this machine is, on every loopback address and by ``localhost``, and also while the
+network is open (:data:`OPEN_VAR`): a test that may reach the network, and its children, have
+no business with a developer's proxy either (CI9b n1). Only the ``proxy_port`` mark lifts it
+(:data:`PROXY_PORT_OPEN_VAR`). Any other loopback port is a test's own: a stand-in served on an
+ephemeral port is let through."""
 PROXY_PORT_OPEN_VAR = "RLX_TESTS_NETWORK_PROXY_OPEN"
 """``1`` while a test marked ``proxy_port`` runs, one that serves its own stand-in on
 :data:`PROXY_PORT` (conftest's ``no_real_proxy``): the port rule is lifted for it and its
@@ -225,6 +229,20 @@ def refusal(event: str, args: Sequence[Any]) -> tuple[str, object] | None:
     return None if local(host) else (_name(host), port)
 
 
+def proxy_port_reached(event: str, args: Sequence[Any]) -> tuple[str, object] | None:
+    """``(host, port)`` when ``event`` with ``args`` reaches the proxy's port on this machine
+    and its rule is not lifted (:func:`proxy_port_closed`), else ``None``: judged ahead of the
+    open network (:data:`OPEN_VAR`), which a test that may reach the network lifts and its
+    children inherit, so the port is closed for them too (CI9b n1, #7965). Starts nothing."""
+    if event not in ("socket.connect", "socket.sendto", "socket.sendmsg"):
+        return None
+    address = args[1] if len(args) > 1 else None
+    if not isinstance(address, tuple) or len(address) < 2:
+        return None
+    host, port = address[0], address[1]
+    return (_name(host), port) if local(host) and proxy_port_closed(port) else None
+
+
 def named(address: object) -> tuple[str, object] | None:
     """``(name, port)`` when ``address`` gives a host by a name that is not ``localhost``: what a
     wrapped method refuses before the C call resolves it."""
@@ -259,9 +277,11 @@ def _wrapped(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
 
 
 def _hook(event: str, args: tuple[Any, ...]) -> None:
-    if not event.startswith("socket.") or is_open():
+    if not event.startswith("socket."):
         return
-    reached = refusal(event, args)
+    reached = proxy_port_reached(event, args)
+    if reached is None and not is_open():
+        reached = refusal(event, args)
     if reached is not None:
         _refuse(event, *reached, where="audit")
 
