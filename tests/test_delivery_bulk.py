@@ -38,6 +38,7 @@ from typing import Any
 import pytest
 
 from aisquare.core.paths import HOME_ENV_VAR
+from aisquare.core.store import _DEFAULT_BUSY_MS
 from tests.budgets import budget
 
 WRITERS = 8
@@ -46,8 +47,8 @@ READERS = 2
 #: The CI budget for the whole storm, NOT the pathology detector. It is the clock
 #: ``elapsed`` reads, from the readers' start to their end: the 280 CLI starts
 #: inside the box (200 writes, 80 reads). A hung call fails at ``_CLI_TIMEOUT``. A
-#: lock convoy does not: a write that waits on the store's lock past its 5 s busy
-#: timeout (``_DEFAULT_BUSY_MS``) exits ``store_locked``, so a convoy is a storm of
+#: lock convoy does not: a write that waits on the store's lock past its busy
+#: timeout (:func:`_busy_ms`: the product's 5 s) exits ``store_locked``, so a convoy is a storm of
 #: loud drops inside both limits, and ``MAX_DROPPED`` is what fails it. So this box
 #: only has to hold what a healthy run costs on the slowest machine that runs it.
 #: Measured: 11.7 s on a 16-core workstation; 61.6 s and 61.7 s on GitHub's
@@ -84,6 +85,25 @@ MAX_DROPPED = 0
 _CLI_TIMEOUT = 30.0  # any single call outliving this is already a failure
 
 
+def _busy_ms() -> int:
+    """How long each of the storm's writes waits on the store's lock before it gives up as
+    ``store_locked``: the product's own default (``_DEFAULT_BUSY_MS``, 5 s), so a convoy in
+    our code drops writes here as it would on a person's machine; on Windows,
+    ``budget``-scaled (15 s), as every other clock in this suite is there.
+
+    Each write holds the lock from its first statement through its COMMIT, and in WAL mode
+    with SQLite's default ``synchronous=FULL`` that COMMIT flushes the WAL to the disk
+    (``FlushFileBuffers`` on Windows) before the lock is let go. A loaded windows-latest
+    runner stalls that for seconds: twenty small turn writes took p95 3375.5 ms in CI run
+    40251283541 against 33.7 ms in 40039412881 (``test_metrics_usage``), and the storm that
+    dropped 15 of 200 writes as ``store_locked`` (CI 46959175185, board #6815) took 189.9 s
+    against its usual 86-143 s. One stalled holder past 5 s drops every writer queued behind
+    it at once: the runner's stall, not a convoy of ours, which the Linux and macOS legs
+    still fail at the product's 5 s.
+    """
+    return round(budget(_DEFAULT_BUSY_MS / 1000) * 1000)
+
+
 @dataclass
 class WriteResult:
     """One CLI write: what it tried to put on the board and how it ended."""
@@ -106,7 +126,8 @@ def _json_or_none(text: str) -> dict[str, Any] | None:
 
 
 def _base_env(home: Path) -> dict[str, str]:
-    """The shared-subprocess environment: one home, hermetic knobs."""
+    """The shared-subprocess environment: one home, hermetic knobs, and the storm's wait on
+    the store's lock (:func:`_busy_ms`)."""
     env = os.environ.copy()
     for knob in (
         "AISQUARE_TEAM",
@@ -121,6 +142,7 @@ def _base_env(home: Path) -> dict[str, str]:
         env.pop(knob, None)
     env[HOME_ENV_VAR] = str(home)
     env["NO_COLOR"] = "1"
+    env["AISQUARE_DB_BUSY_MS"] = str(_busy_ms())
     return env
 
 
@@ -272,6 +294,21 @@ def _stdio_daemon_pids(home: Path) -> list[int]:
     return found
 
 
+@pytest.mark.parametrize(
+    ("platform", "waits"), [("linux", "5000"), ("darwin", "5000"), ("win32", "15000")]
+)
+def test_the_storm_waits_on_the_lock_as_the_product_does_and_longer_on_windows_alone(
+    platform: str, waits: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The storm's writes wait on the store's lock for the product's own 5 s, so the Linux
+    and macOS legs fail a lock convoy of ours where a person's machine would drop writes.
+    Only the Windows leg waits ``budget``'s three times that: its runner stalls one commit's
+    flush for seconds, and the writers queued behind it dropped as ``store_locked`` (CI2,
+    :func:`_busy_ms`)."""
+    monkeypatch.setattr(sys, "platform", platform)
+    assert _base_env(tmp_path)["AISQUARE_DB_BUSY_MS"] == waits
+
+
 def test_bulk_concurrent_writes_never_lose_a_confirmed_write(tmp_path: Path) -> None:
     home = tmp_path / "shared-home"
     project = tmp_path / "repo"
@@ -341,8 +378,9 @@ def test_bulk_concurrent_writes_never_lose_a_confirmed_write(tmp_path: Path) -> 
         assert "✓" not in result.stdout + result.stderr
 
     # (e) ...and a healthy storm drops none. A write that waits on the store's lock past its
-    # 5 s busy timeout gives up as `store_locked`: loudly, so (b) passes it, and inside both
-    # `_CLI_TIMEOUT` and the time box. So a lock convoy fails here or nowhere (MAX_DROPPED).
+    # busy timeout (`_busy_ms`) gives up as `store_locked`: loudly, so (b) passes it, and
+    # inside both `_CLI_TIMEOUT` and the time box. So a lock convoy fails here or nowhere
+    # (MAX_DROPPED).
     assert len(dropped) <= MAX_DROPPED, (
         f"{len(dropped)} of {len(results)} writes dropped in {elapsed:.1f}s "
         f"({_dropped_summary(dropped)}); a healthy storm drops {MAX_DROPPED}"
