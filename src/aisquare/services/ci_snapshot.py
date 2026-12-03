@@ -216,10 +216,19 @@ class _Budget:
 
     def __init__(self, seconds: float, *, clock: Callable[[], float] | None = None) -> None:
         self._clock = clock if clock is not None else _monotonic
+        self._seconds = seconds
         self._deadline = self._clock() + seconds
 
     def remaining(self) -> float:
-        return max(0.05, self._deadline - self._clock())
+        """What is left, as one git call's timeout: never more than the budget's ``seconds``,
+        and never under 50 ms (:meth:`spent` says why it floors).
+
+        ``deadline - now`` alone came out a hair over ``seconds`` at the first read. The
+        deadline, ``start + seconds``, rounds up when it crosses a power of two (510.093 + 2
+        passes 512, where floats step twice as coarse), and a Windows monotonic clock, which
+        ticks every 15.6 ms, read ``start`` again. So git was handed 2.000000000000057 s of a
+        2 s budget (CI3: ci.yml 46608191214, 0.10.2 note #6356)."""
+        return max(0.05, min(self._seconds, self._deadline - self._clock()))
 
     def spent(self) -> bool:
         """Whether the budget is gone.
