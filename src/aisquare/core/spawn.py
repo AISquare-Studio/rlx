@@ -746,11 +746,12 @@ def rlxd_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     rlxd resolves the home by the same rule (``rlxd_client::Home``, #74), held to the same
     cases (``rlxd/tests/fixtures/home-rule.json``). Named, the two cannot part even if a
     rule drifts: an rlx on the default home, with no variable to pass on, would otherwise
-    leave rlxd to find the home on its own."""
+    leave rlxd to find the home on its own. The home is named whole (``.absolute()``): a
+    relative variable is read from this rlx's folder, not from wherever rlxd runs."""
     from aisquare.core import paths
 
     source = dict(os.environ if base is None else base)
-    home = str(paths.home_of(source)[0])
+    home = str(paths.home_of(source)[0].absolute())
     return {**source, paths.RLX_HOME_ENV: home, paths.HOME_ENV_VAR: home}
 
 

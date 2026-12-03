@@ -44,7 +44,7 @@ impl Scratch {
         for folder in ["user", "elsewhere"] {
             std::fs::create_dir_all(root.join(folder)).unwrap();
         }
-        Self(root)
+        Self(final_path(&root))
     }
 
     fn user(&self) -> PathBuf {
@@ -73,6 +73,34 @@ impl Scratch {
     }
 }
 
+/// `path`'s final path, as pytest's `tmp_path` is spelled (Windows' long names, without
+/// `\\?\`), so a junction's target is spelled as `realpath` spells the folder it is in.
+fn final_path(path: &Path) -> PathBuf {
+    let resolved = std::fs::canonicalize(path).unwrap();
+    let text = resolved.to_string_lossy();
+    match text.strip_prefix(r"\\?\") {
+        Some(plain) if !plain.starts_with("UNC") => PathBuf::from(plain),
+        _ => resolved,
+    }
+}
+
+/// A link at `at` to `target`: a symbolic link on macOS and Linux, a junction on Windows
+/// (`mklink /J`, which needs no privilege). The target need not be there.
+fn link(at: &Path, target: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+    #[cfg(windows)]
+    {
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(at)
+            .arg(target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "mklink /J: {made:?}");
+    }
+}
+
 impl Drop for Scratch {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
@@ -89,12 +117,13 @@ fn variables(case: &Value, scratch: &Scratch) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// `rlxd here --json`, with the case's variables and user's home and no other home
+/// `rlxd here --json` in `cwd`, with the case's variables and user's home and no other home
 /// variable: its `home`.
-fn rlxd_here(user: &Path, vars: &BTreeMap<String, String>) -> String {
+fn rlxd_here(user: &Path, cwd: &Path, vars: &BTreeMap<String, String>) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_rlxd"));
     command
         .args(["here", "--json"])
+        .current_dir(cwd)
         .env_remove("RLX_HOME")
         .env_remove("AISQUARE_HOME")
         .env(USER_HOME_ENV, user)
@@ -121,19 +150,17 @@ fn rlxd_resolves_every_case_to_the_tables_home() {
         for folder in case["made"].as_array().unwrap() {
             std::fs::create_dir_all(scratch.at(folder.as_str().unwrap())).unwrap();
         }
-        let links = case["links"].as_object().into_iter().flatten();
-        #[cfg(unix)]
-        for (link, target) in links {
-            std::os::unix::fs::symlink(scratch.at(target.as_str().unwrap()), scratch.at(link))
-                .unwrap();
+        for (at, target) in case["links"].as_object().into_iter().flatten() {
+            link(&scratch.at(at), &scratch.at(target.as_str().unwrap()));
         }
-        #[cfg(windows)]
-        assert_eq!(links.count(), 0, "{name}: a case with links is unix_only");
         let vars = variables(case, &scratch);
         let var = |name: &str| vars.get(name).map(OsString::from);
         let expected = scratch.expected(case["home"].as_str().unwrap());
+        // The folder the case is read from: a relative home is read from it.
+        let cwd = scratch.at(case["cwd"].as_str().unwrap_or("user"));
 
-        let home = Home::from_values(var("RLX_HOME"), var("AISQUARE_HOME"), Some(scratch.user()))
+        let user = Some(scratch.user());
+        let home = Home::from_values(var("RLX_HOME"), var("AISQUARE_HOME"), user, Some(&cwd))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(home.root(), expected, "{name}");
         assert_eq!(
@@ -142,7 +169,7 @@ fn rlxd_resolves_every_case_to_the_tables_home() {
             "{name}: Windows' pipe is the expected home's"
         );
         assert_eq!(
-            rlxd_here(&scratch.user(), &vars),
+            rlxd_here(&scratch.user(), &cwd, &vars),
             expected.display().to_string(),
             "{name}: rlxd here"
         );

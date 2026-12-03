@@ -47,19 +47,31 @@ def _user_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return user
 
 
+def _link(link: Path, target: Path) -> None:
+    """A link at ``link`` to the folder ``target``, there or not: a symbolic link, or on
+    Windows a junction (``mklink /J``), which any user may make."""
+    if sys.platform == "win32":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(target)], check=True)
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
 @pytest.mark.parametrize("case", _cases())
 def test_rlx_resolves_every_case_to_the_tables_home(
     case: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     if case.get("unix_only") and sys.platform == "win32":
-        pytest.skip("makes symbolic links, which Windows lets only some users make")
+        pytest.skip("a loop of links, which only symbolic links make")
+    if sys.version_info < tuple(int(part) for part in case.get("min_python", "3").split(".")):
+        pytest.skip(f"holds from Python {case['min_python']} on")
     user = _user_home(tmp_path, monkeypatch)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     for folder in case["made"]:
         (tmp_path / folder).mkdir(parents=True)
     for link, target in case.get("links", {}).items():
-        (tmp_path / link).symlink_to(tmp_path / target, target_is_directory=True)
+        _link(tmp_path / link, tmp_path / target)
+    monkeypatch.chdir(tmp_path / case.get("cwd", "user"))
 
     def spelled(text: str) -> str:
         return text.replace("{user}", str(user)).replace("{elsewhere}", str(elsewhere))
@@ -68,7 +80,8 @@ def test_rlx_resolves_every_case_to_the_tables_home(
     home = case["home"]
     expected = user / home[2:] if home.startswith("~/") else Path(spelled(home))
 
-    assert paths.home_of(env, user_home=user)[0] == expected
+    found = paths.home_of(env, user_home=user)[0]
+    assert (found if found.is_absolute() else Path.cwd() / found) == expected
 
 
 def test_the_table_has_every_kind_of_case() -> None:
@@ -93,6 +106,8 @@ def test_the_table_has_every_kind_of_case() -> None:
     for spelling in ("~/.aisquare", "{user}/.aisquare/", "{user}/./.aisquare", "/../.aisquare"):
         assert any(spelling in value for value in spellings), spelling
     assert any("user/.aisquare" in case.get("links", {}).values() for case in cases), "a link"
+    # A relative variable, read from ~ and from another folder (a hook's, say).
+    assert {case.get("cwd") for case in cases} >= {"user", "elsewhere"}
 
 
 def test_each_pipe_row_hashes_its_home_as_rlxd_does() -> None:
@@ -118,6 +133,19 @@ def test_rlxd_env_names_the_home_rlx_reads(tmp_path: Path, monkeypatch: pytest.M
     }
     named = spawn.rlxd_env({paths.HOME_ENV_VAR: str(tmp_path / "h")})
     assert named[paths.RLX_HOME_ENV] == named[paths.HOME_ENV_VAR] == str(tmp_path / "h")
+
+
+def test_rlxd_env_names_a_relative_home_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A relative ``AISQUARE_HOME`` is read from this rlx's folder, so rlxd is told it whole:
+    as written, rlxd would read it from its own."""
+    _user_home(tmp_path, monkeypatch)
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
+    env = spawn.rlxd_env({paths.HOME_ENV_VAR: "h"})
+    whole = str(Path.cwd() / "h")
+    assert env[paths.RLX_HOME_ENV] == env[paths.HOME_ENV_VAR] == whole
 
 
 def test_every_rlxd_rlx_runs_is_told_its_home(
