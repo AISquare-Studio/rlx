@@ -244,6 +244,9 @@ WHAT_TO_DO_ALONE: tuple[tuple[str, str], ...] = (
     WHAT_TO_DO_HERE[2],
 )
 """:data:`WHAT_TO_DO_HERE` in ``board -w``: no left pane to select the agent in (B1 #8, #10)."""
+WAITING_PICK_ALONE = "This board can't open {0}'s pane: in rlx, click {0} to answer it there."
+"""What a waiting agent's pick says in ``board -w`` under its words, the agent's name in its
+place: no left pane here opens its pane, as asq's does (RA9b; the tester of #774, NIT 6)."""
 
 
 @dataclass(frozen=True)
@@ -1529,7 +1532,7 @@ class BoardPanel(Vertical):
             return
         else:
             detail.append(f"🔔 {self._agent_said(kind, label)}", style="bold")
-        detail.append("\nAnswer it in rlx: its row in the left pane opens the pane.", style="dim")
+        detail.append(f"\n{WAITING_PICK_ALONE.format(label)}", style="dim")
         self.detail_moment = None
         self._show_detail(detail)
 

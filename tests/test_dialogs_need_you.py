@@ -240,6 +240,41 @@ def test_a_dialog_before_or_outside_a_turn_takes_one_lane_row_and_rings_once_per
     assert seen["again"] == ["rung", "rung"], "a second flip rings once more"
 
 
+def test_an_agent_first_seen_held_rings_once_and_one_held_when_asq_opens_rings_nothing(
+    alpha: ProjectInfo, script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RA9b (the tester of #774, NIT 5; ruled: it rings once, as any new need does). coder-1 is
+    at its folder trust when asq opens: its row and the 🔔, and no bell (the person just opened
+    asq). coder-2 is spawned and its first frame finds it at its folder trust: it got its row
+    and the 🔔 but rang nothing. Now it rings once, and the frames after it ring no more."""
+    from aisquare.cli.ui.app import FleetApp
+
+    bells: list[str] = []
+    monkeypatch.setattr(FleetApp, "bell", lambda _app: bells.append("rung"))
+    one = _row("coder-1", held="folder-trust", project=alpha)
+    script["prj_alpha"] = [one]
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        panel = await _alphas_board(pilot)
+        seen: dict[str, Any] = {"opened": (_lane(panel), list(bells))}
+        script["prj_alpha"] = [one, _row("coder-2", held="folder-trust", project=alpha)]
+        await _again(pilot, panel)
+        seen["spawned"] = (_lane(panel), list(bells))
+        await _again(pilot, panel)
+        await _again(pilot, panel)
+        seen["still"] = list(bells)
+        return seen
+
+    seen = drive(go)
+    lane, bells_then = seen["opened"]
+    assert lane == [f"1  🔔 {SAID['folder-trust'].format('coder-1')}   selects it"], lane
+    assert bells_then == [], "asq's first frame rings nothing"
+    lane, bells_then = seen["spawned"]
+    assert any(SAID["folder-trust"].format("coder-2") in row for row in lane), lane
+    assert bells_then == ["rung"], "coder-2, first seen held: one bell"
+    assert seen["still"] == ["rung"], "once, not per frame"
+
+
 # --- the words, at 60 to 100 columns ------------------------------------------------------------
 
 
@@ -388,6 +423,12 @@ def test_board_w_draws_the_row_and_its_pick_says_what_to_do(
     said = SAID["unsent"].format("coder-1")
     assert lane == [f"1  🔔 {said}   shows it"], lane
     assert detail.splitlines()[0] == f"🔔 {said}", detail
+    # RA9b (the tester of #774, NIT 6): board -w has no left pane; the pick says so, and
+    # where the agent's pane does open, with no command (R13).
+    assert detail.splitlines()[1] == (
+        "This board can't open coder-1's pane: in rlx, click coder-1 to answer it there."
+    ), detail
+    assert "left pane" not in detail, detail
 
 
 def test_the_lane_reads_the_same_rows_the_sidebar_counts(

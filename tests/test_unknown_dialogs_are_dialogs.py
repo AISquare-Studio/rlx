@@ -32,6 +32,7 @@ import pytest
 
 from aisquare.core.agent_adapters import claude_screen, get_adapter
 from aisquare.core.agent_adapters.types import screen_of
+from aisquare.core.store import SqliteStore, store_session
 from aisquare.core.tmux import TmuxError
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import fleet as fleet_service
@@ -448,6 +449,88 @@ def test_a_picker_the_person_opened_is_no_need_and_rings_no_bell(
     assert not needs.rings(needs.frame([before]), needs.frame([status])), "no bell"
 
 
+def _asks_with_a_yes(rows: Sequence[str]) -> bool:
+    asked = claude_screen.prompt_showing(rows)
+    return asked is not None and asked.shape == "chooser" and asked.yes_key is not None
+
+
+PERMISSION_CHOOSERS = {what: rows for what, rows in _captures().items() if _asks_with_a_yes(rows)}
+"""Every real capture of a chooser with a Yes among its options: Claude Code's permission
+chooser, which its ``Notification`` tells of only where its hooks run."""
+
+ASKED_BEFORE_ANY_HOOK = {
+    **PERMISSION_CHOOSERS,
+    "the 'Teach auto mode' dialog": shots.TEACH_AUTO_MODE,
+    "a chooser rlx knows by its box": shots.BOXED_CHOOSER,
+    "the folder-trust question": shots.REAL_TRUST,
+}
+"""What still needs the person before an agent's first hook (``fleet._start_dialog``): a
+question Claude Code asks, the RA9 dialogs it puts up by itself, and its folder-trust question."""
+
+
+def test_the_choosers_with_a_yes_are_its_five_permission_choosers_and_no_picker() -> None:
+    """The premise of the two below (RA9b): the captures that ask with a Yes are the suite's
+    five permission choosers, and no picker asks so (``/model``'s models say no Yes; the rest
+    are no chooser at all)."""
+    assert len(PERMISSION_CHOOSERS) == 5, list(PERMISSION_CHOOSERS)
+    for what in PERMISSION_CHOOSERS:
+        assert "permission chooser" in what or "first option is No" in what, what
+    for picker, rows in PICKERS.items():
+        assert not _asks_with_a_yes(rows), picker
+
+
+@pytest.mark.parametrize("picker", list(PICKERS))
+def test_a_picker_opened_before_the_first_hook_is_no_need_and_rings_no_bell(
+    picker: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RA9b (the tester of #774, NIT 2): no hook has spoken for the row since it began (its
+    hooks are not running), and the person opens a picker in its pane. ``fleet._start_dialog``
+    read any dialog the screen names, so ``/hooks`` there was "at a dialog: open it to answer",
+    a need that rang. The person is at it, and nothing needs them: the row reads as it did
+    before they opened it, and nothing rings."""
+    agent = _coder(project)
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = list(shots.REAL_IDLE)
+    (before,) = fleet_service.list_agents(project)
+    read = tmux.captured.count(agent.pane_id)
+    _drawn(tmux, agent, PICKERS[picker])
+    _later(monkeypatch, timedelta(minutes=2))
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert (status.state, needs.agent_need(status)) == (before.state, None), status.detail
+    assert tmux.captured.count(agent.pane_id) > read, "read before its first hook, as ever"
+    assert not needs.rings(needs.frame([before]), needs.frame([status])), "no bell"
+
+
+@pytest.mark.parametrize("asking", list(ASKED_BEFORE_ANY_HOOK))
+def test_a_question_before_the_first_hook_is_still_a_need_that_rings(
+    asking: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The other way: before any hook, a question Claude Code asks (its permission chooser, in
+    an agent whose hooks never run, which no ``Notification`` tells of), a dialog it puts up by
+    itself and its folder-trust question still read ``attention``: a need, which rings once."""
+    agent = _coder(project)
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = list(shots.REAL_IDLE)
+    (before,) = fleet_service.list_agents(project)
+    _drawn(tmux, agent, ASKED_BEFORE_ANY_HOOK[asking])
+    _later(monkeypatch, timedelta(minutes=2))
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert (status.state, needs.agent_need(status)) == ("attention", needs.WAITING), status.detail
+    assert needs.rings(needs.frame([before]), needs.frame([status])), "one bell"
+
+
 @pytest.mark.parametrize(
     "lines", [shots.BOXED_TABLE, shots.BOXED_SHELL_LOG], ids=["a-rounded-table", "a-shell-log"]
 )
@@ -479,6 +562,37 @@ def test_a_pane_quiet_since_before_its_stop_is_not_read(
 
     assert (status.state, needs.agent_need(status)) == ("waiting", None)
     assert tmux.captured.count(agent.pane_id) == 0, "not read"
+
+
+def test_a_dialog_drawn_in_its_hook_s_own_second_is_read(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RA9b, the edge of the rule above: tmux keeps a pane's output time in whole seconds and
+    the hook stamps microseconds, so "at or after the hook" is at or after the hook's own
+    second. The form drawn in that second, a moment before the stamp, is one the turn did not
+    leave: read, a need. A strict "after", or the stamp's microseconds kept, reads it as left
+    by the turn, and the agent sits at it unseen."""
+    agent = _coder(project)
+    tmux.set_command(agent.pane_id, "claude")
+    _board_session(agent, "waiting")
+    assert agent.session_id is not None
+    hooked = datetime.now(UTC).replace(microsecond=999_999)
+    with store_session() as store:
+        assert isinstance(store, SqliteStore)
+        store._conn.execute(
+            "UPDATE team_session SET last_seen_at = ? WHERE id = ?",
+            (hooked.isoformat(), agent.session_id),
+        )
+        store._conn.commit()
+    tmux.screens[agent.pane_id] = list(shots.TEACH_AUTO_MODE)
+    tmux.output_at[agent.pane_id] = hooked.replace(microsecond=0)  # its second, before it
+    _later(monkeypatch, QUIET)
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert status.session is not None and status.session.last_seen_at == hooked, "the premise"
+    assert (status.state, status.detail) == ("attention", fleet_service.unread_dialog_detail(TEACH))
+    assert needs.agent_need(status) == needs.WAITING
 
 
 def test_a_quiet_turn_s_tick_takes_one_capture_for_both_reads(

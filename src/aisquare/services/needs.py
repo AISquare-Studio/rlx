@@ -282,11 +282,19 @@ class Bell:
 
     seen: dict[str, str | None] = field(default_factory=dict)
     gone_since: dict[str, datetime] = field(default_factory=dict)
+    heard: bool = False
+    """Whether it has heard a frame: the first rings nothing (the person just opened the app)."""
 
     def ring(self, after: Mapping[str, str | None], now: datetime) -> bool:
-        """Whether the frame ``after`` sounds the bell (:func:`rings`), seen at ``now``; it is
-        remembered for the next."""
-        rung = rings(self.seen, after)
+        """Whether the frame ``after`` sounds the bell, seen at ``now``; it is remembered for the
+        next. A seen agent's flip rings (:func:`rings`), and so does an agent first seen with a
+        need of :data:`RINGS` after the first frame, once, as any new need does: a spawn whose
+        first frame finds it at its folder trust (RA9b), a row back past :data:`FORGET_AFTER`."""
+        first_seen = self.heard and any(
+            kind in RINGS and agent_id not in self.seen for agent_id, kind in after.items()
+        )
+        rung = rings(self.seen, after) or first_seen
+        self.heard = True
         self.seen = remember(self.seen, after)
         for agent_id in after:
             self.gone_since.pop(agent_id, None)

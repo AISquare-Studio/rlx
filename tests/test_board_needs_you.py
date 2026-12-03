@@ -878,6 +878,46 @@ def test_in_board_w_a_question_count_shows_the_question(board: dict[str, Any]) -
     assert wanted == [], "nothing asked of a shell that is not there"
 
 
+def test_board_w_rings_once_for_an_agent_first_seen_held_and_not_for_its_first_read(
+    board: dict[str, Any],
+) -> None:
+    """RA9b (the tester of #774, NIT 5; ruled: it rings once, as any new need does). Its first
+    read finds coder-auth held: its row, and no bell (the person just opened the board). A later
+    read finds coder-2, which no read listed before, already held (a spawn at its folder trust):
+    one bell, and none for the reads after it while it stays held."""
+    board["sessions"] = [MANAGER, CODER, CODER_2]
+    first = [_row(MANAGER, "working"), _row(CODER, "attention")]
+    board["agents"] = first
+
+    async def run() -> dict[str, Any]:
+        app = Standalone()
+        bells: list[int] = []
+        app.bell = lambda: bells.append(1)
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            await settle_page(app)
+            panel = app.query_one(BoardPanel)
+            seen: dict[str, Any] = {"first": (lane_rows(panel), len(bells))}
+            board["agents"] = [*first, _row(CODER_2, "attention")]
+            panel.refresh_data()
+            await settle_page(app)
+            seen["spawned"] = (lane_rows(panel), len(bells))
+            for _ in range(2):
+                panel.refresh_data()
+                await settle_page(app)
+            seen["still"] = len(bells)
+        return seen
+
+    seen = asyncio.run(run())
+    lane, bells = seen["first"]
+    assert _waiting_rows(lane) == ["1  🔔 coder-auth waits for you in its pane"], lane
+    assert bells == 0, "its first read rings nothing"
+    lane, bells = seen["spawned"]
+    assert "2  🔔 coder-2 waits for you in its pane" in _waiting_rows(lane), lane
+    assert bells == 1, "coder-2, first seen held: one bell"
+    assert seen["still"] == 1, "once, not per read"
+
+
 def test_scrolled_up_the_feed_stays_put_and_counts_what_came_in(board: dict[str, Any]) -> None:
     """B1 #11: every new line scrolled the feed to its end, under the person reading further
     up. Scrolled up, the view stays and the feed's foot counts ``↓ N new``; back at the end

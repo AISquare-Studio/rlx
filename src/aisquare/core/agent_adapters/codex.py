@@ -839,6 +839,8 @@ class CodexAdapter:
     mcp_registration = CodexMcp()
     model_flags: tuple[str, ...] = MODEL_FLAGS
     effort_levels: tuple[str, ...] = REASONING_EFFORTS
+    # No ``unhooked_dialog``: its dialogs after a turn (Switch to a cheaper model, Implement
+    # this plan) are the person's to answer when they look, no need and no bell (RA9b, #7780).
     screen: AgentScreen | None = AgentScreen(
         idle_prompt_mark=IDLE_PROMPT_MARK,
         idle_on_screen=idle_on_screen,

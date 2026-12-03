@@ -251,4 +251,33 @@ def test_the_bell_forgets_an_agent_gone_past_the_ra6_window(now: datetime) -> No
     past = left + needs.FORGET_AFTER + timedelta(seconds=1)
     assert not bell.ring(needs.frame([a]), past)
     assert (bell.seen, bell.gone_since) == ({"agt_a": None}, {}), "b is forgotten"
-    assert not bell.ring(needs.frame([a, stopped]), past), "first seen again: no bell"
+    assert bell.ring(needs.frame([a, stopped]), past), "first seen again, its need new (RA9b)"
+    assert not bell.ring(needs.frame([a, stopped]), past), "and only once"
+
+
+def test_an_agent_first_seen_already_held_rings_once_but_never_on_the_first_frame(
+    now: datetime,
+) -> None:
+    """RA9b (the tester of #774, NIT 5; ruled: it rings once, as any new need does). A spawn
+    whose first frame finds it at its folder trust got its lane row and the 🔔 but no bell:
+    ``needs.Bell`` rang only for a flip of an agent an earlier frame saw. It now rings once for
+    an agent first seen with a need that rings, after the bell's first frame (the person just
+    opened the app: nothing rings then, a held agent in it included), and not again while the
+    need stays. An agent first seen with no need rings nothing."""
+    a, held = _row(now, "a", "working"), _row(now, "b", "attention")
+    assert needs.frame([held]) == {"agt_b": needs.WAITING}, "the premise"
+
+    opened = needs.Bell()
+    assert not opened.ring(needs.frame([a, held]), now), "the first frame rings nothing"
+    assert not opened.ring(needs.frame([a, held]), now), "nor the next, while b stays held"
+
+    bell = needs.Bell()
+    assert not bell.ring(needs.frame([a]), now)
+    assert bell.ring(needs.frame([a, held]), now), "b first seen already held: a new need"
+    assert not bell.ring(needs.frame([a, held]), now), "once, not per tick"
+    quiet = _row(now, "c", "working")
+    assert not bell.ring(needs.frame([a, held, quiet]), now), "c first seen with no need"
+
+    empty = needs.Bell()
+    assert not empty.ring({}, now), "asq opened on a fleet with no agent"
+    assert empty.ring(needs.frame([held]), now), "its first spawn, held at its start, rings"
