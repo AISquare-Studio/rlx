@@ -1773,14 +1773,21 @@ def _check_config(target: ResolvedTarget, *, on: bool) -> DoctorCheck:
     )
 
 
+#: What leaves with redaction off, in plain words (SH2): the status row, the doctor row and
+#: the note the setting prints when it is turned off (``services.settings.what_it_changes``)
+#: all say it this way. "Exactly as typed" did not say that a key pasted into a prompt goes
+#: with it, and off is the one level where it does (``core.redaction.redact``).
+REDACTION_OFF_LEAVES = (
+    "prompts and board notes leave this machine as typed, with any password, key or token "
+    "pasted into them"
+)
+
 #: One sentence per level, written for someone about to point this at prod.
 #: Each says what LEAVES and, where it matters, what does not — the two are
 #: easy to blur and expensive to blur, because a reader who thinks their local
 #: history is scrubbed goes hunting for prompts that are sitting right there.
 _REDACTION_SUMMARY = {
-    RedactionLevel.off: (
-        "off — insights leave this machine exactly as typed; local capture is unchanged"
-    ),
+    RedactionLevel.off: f"off — {REDACTION_OFF_LEAVES}; local capture is unchanged",
     RedactionLevel.standard: (
         "standard — credentials are removed from insights leaving this machine "
         "(paths and hostnames are kept); local capture keeps what you typed"
