@@ -51,6 +51,7 @@ from aisquare.models import (
     ClaudeUsage,
     ProjectInfo,
 )
+from aisquare.services import account_provider
 from aisquare.services import agents as agents_service
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
@@ -1902,7 +1903,15 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
     )
     for note in accounts_service.share_for_launch(account=account):
         stderr_console().print(f"accounts: {note}", style="dim")
-    _exec(found.binary, [found.binary, *ctx.args], accounts_service.session_env(account))
+    # On another provider's account (a Kimi slot), the permission mode whose check is
+    # Anthropic's own stands aside, as for `rlx launch` and the fleet (account_provider).
+    routed = account_provider.of_account(account)
+    argv, off_auto = account_provider.off_server_checks([found.binary, *ctx.args], routed)
+    if off_auto and routed is not None:
+        stderr_console().print(
+            f"accounts: {account_provider.auto_mode_note(routed)}", style="dim", markup=False
+        )
+    _exec(found.binary, argv, accounts_service.session_env(account))
 
 
 app.command(

@@ -315,6 +315,71 @@ def test_auto_mode_off_a_kimi_slot_reads_only_the_agents_own_options(machine: Pa
     assert account_provider.off_server_checks(bare, None) == (bare, False)
 
 
+def test_accounts_run_on_a_kimi_slot_passes_accept_edits_and_keeps_a_named_mode(
+    machine: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``rlx accounts run <kimi>`` opens Claude Code in its own default, auto, which stalls on
+    Kimi as a launch does (board #31254): it passes the same stand-in, after the binary, in
+    front of a subcommand as of a session (Claude Code 2.1.335 takes ``--permission-mode``
+    there). A mode named on the line is kept; an Anthropic slot's line is left as it is."""
+    from types import SimpleNamespace
+
+    kimi = _kimi(_claude("kimi@example.com"))
+    anthropic = _claude("anthropic@example.com")
+    monkeypatch.setattr(
+        service, "install", lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude")
+    )
+    execs: list[list[str]] = []
+    monkeypatch.setattr(
+        import_module("aisquare.cli.accounts"), "_exec", lambda b, argv, env: execs.append(argv)
+    )
+    runner = CliRunner()
+
+    on_kimi = runner.invoke(app, ["accounts", "run", str(kimi.slot)])
+    subcommand = runner.invoke(app, ["accounts", "run", str(kimi.slot), "mcp", "list"])
+    named = runner.invoke(app, ["accounts", "run", str(kimi.slot), "--permission-mode", "plan"])
+    on_anthropic = runner.invoke(app, ["accounts", "run", str(anthropic.slot)])
+
+    for result in (on_kimi, subcommand, named, on_anthropic):
+        assert result.exit_code == 0, _said(result)
+    assert execs == [
+        ["/opt/bin/claude", "--permission-mode", "acceptEdits"],
+        ["/opt/bin/claude", "--permission-mode", "acceptEdits", "mcp", "list"],
+        ["/opt/bin/claude", "--permission-mode", "plan"],
+        ["/opt/bin/claude"],
+    ]
+    assert (
+        f"accounts: account {kimi.slot} runs on Kimi Code (api.kimi.ai), and Claude Code's auto "
+        "mode has each action checked on Anthropic's own server — launching in acceptEdits mode "
+        "instead"
+    ) in _said(on_kimi)
+    assert "acceptEdits" not in _said(named) and "acceptEdits" not in _said(on_anthropic)
+
+
+def test_removing_a_kimi_slot_a_role_was_bound_to_names_it_by_its_key(
+    machine: Path,  # noqa: F811
+) -> None:
+    """A Kimi slot has no email to stand in for it, so the binding is cleared, as for a slot
+    that never signed in; the note names what it was, a Kimi Code key account, not a slot
+    that "had no login" (board #31254)."""
+    from aisquare.services import settings as settings_service
+
+    kimi = _kimi(core.create_account())
+    settings_service.bind_role("coder", account=str(kimi.slot))
+    notes: list[str] = []
+
+    service.remove(kimi, notes=notes)
+
+    left = load_config().team.profiles.get("coder")
+    assert left is None or left.account is None
+    assert (
+        f"role coder was bound to slot {kimi.slot}, a Kimi Code key account — the account "
+        "binding is cleared"
+    ) in notes
+    assert not any("had no login" in note for note in notes)
+
+
 # --- no credential crosses providers ----------------------------------------------------
 
 

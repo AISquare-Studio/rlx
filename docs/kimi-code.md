@@ -85,8 +85,8 @@ and its model names are that provider's, so the other one would refuse it.
 - **Auto mode.** Claude Code's `auto` permission mode sends each action that no allow rule
   covers to a safety check on Anthropic's own server. Behind Kimi that check never answers,
   and the agent stops on a question only a person can answer. `auto` is every fleet role's
-  mode and Claude Code's own default, so `rlx launch` and the fleet start an agent on a Kimi
-  account in `acceptEdits` mode instead and say so in one dim line. A mode you name yourself
+  mode and Claude Code's own default, so `rlx launch`, `rlx accounts run` and the fleet start
+  Claude Code on a Kimi account in `acceptEdits` mode instead and say so in one dim line. A mode you name yourself
   (`--permission-mode plan`) is kept.
   File edits in its folders run without asking. A shell command your allow rules don't
   cover asks you, and the fleet shows the agent as needing you. To let an agent work
