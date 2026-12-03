@@ -28,8 +28,8 @@ from aisquare.core import atomic
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core.agent_adapters import claude_provider as provider
+from aisquare.services import account_provider, kimi_slots
 from aisquare.services import claude_accounts as service
-from aisquare.services import kimi_slots
 
 FAKE_KEY = "sk-kimi-test-0000-fake-key-AbCdEf12"
 OTHER_KEY = "sk-kimi-test-1111-fake-key-ZyXwVu98"
@@ -490,19 +490,30 @@ def test_accounts_list_shows_the_provider(
 def test_the_provider_is_found_by_config_dir_and_by_number(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
+    """A slot's provider by the home an environment names, or by its number: one home,
+    ``account_provider.in_env``/``of_slot`` (review R1, duplication row 2: the seam's own
+    ``provider_for`` pair, which nothing but this test called, is gone)."""
     _installed(monkeypatch)
     account = kimi_slots.add(FAKE_KEY).status.account
     other = core.create_account()
-    found = provider.provider_for(core.AGENT, account.config_dir)
+    home = core.kind(core.AGENT).home_env
+
+    def in_env(config_dir: Path, agent: str | None = core.AGENT) -> account_provider.Routed | None:
+        return account_provider.in_env({home: str(config_dir)}, agent)
+
+    found = in_env(account.config_dir)
     assert found is not None and found.host == "api.kimi.ai" and found.label == "Kimi Code"
-    assert provider.provider_for(core.AGENT, str(account.config_dir)) == found
-    assert provider.provider_for_slot(account.slot) == found
+    assert found.account.slot == account.slot
+    assert in_env(account.config_dir, None) == found  # the one agent a provider backs
+    assert account_provider.of_slot(core.AGENT, account.slot) == found
     # The controls: an Anthropic slot, the plain one, another agent's id, a stray folder.
-    assert provider.provider_for(core.AGENT, other.config_dir) is None
-    assert provider.provider_for_slot(other.slot) is None
-    assert provider.provider_for_slot(core.DEFAULT_SLOT) is None
-    assert provider.provider_for("codex", account.config_dir) is None
-    assert provider.provider_for(core.AGENT, fake_home) is None
+    assert in_env(other.config_dir) is None
+    assert account_provider.of_slot(core.AGENT, other.slot) is None
+    assert account_provider.of_slot(core.AGENT, core.DEFAULT_SLOT) is None
+    assert account_provider.of_slot(core.AGENT, None) is None
+    assert in_env(account.config_dir, "codex") is None
+    assert account_provider.of_slot("codex", account.slot) is None
+    assert in_env(fake_home) is None
 
 
 @pytest.mark.parametrize(
