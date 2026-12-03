@@ -219,12 +219,7 @@ def service_install(
             said = service_login.register_by_default(by_installer=True)
         # An item already set up was only refreshed: the service runs from this install now,
         # not only from the next login, and one of another release goes (SV1). Never fails.
-        started = None
-        if sys.platform != "win32":
-            try:
-                started = service_host.after_an_install()
-            except Exception as exc:  # the install is done: what the service could not, said
-                started = f"the {SERVICE} was not started: {exc}"
+        started = _after_an_install(service_host)
         _say({"said": said, "service": started}, "\n".join(filter(None, (said, started))))
         return
     if linger is None:
@@ -239,6 +234,18 @@ def service_install(
         {"at_login": done.state.to_json(), "notes": list(done.notes)},
         "\n".join((line, *(f"note: {note}" for note in done.notes))),
     )
+
+
+def _after_an_install(service_host: Any) -> str | None:
+    """``service_host.after_an_install``, by the install now in place (the installers' step,
+    the upgrade's refresh): what it says, and never a failure, the install being done."""
+    if sys.platform == "win32":
+        return None
+    try:
+        said: str | None = service_host.after_an_install()
+    except Exception as exc:  # the install is done: what the service could not, said
+        said = f"the {SERVICE} was not started: {exc}"
+    return said
 
 
 def _ask_to_linger() -> bool:
@@ -265,14 +272,19 @@ def _ask_to_linger() -> bool:
 def service_refresh() -> None:
     """The upgrade's step, run by the install it put in place: this home's login item rewritten
     as this install writes it (its path to rlx, its PATH), when one is there and rlx's. Never
-    makes one, and touches nothing while config.toml cannot be read."""
-    from aisquare.services import service_login
+    makes one, and touches nothing while config.toml cannot be read.
+
+    Then the service, as the installers' step leaves it (SV1): one that starts at login runs
+    now, from the item just rewritten, so the tray shows after the upgrade and not only from
+    the next login. Every upgrade runs this step, whichever release runs the upgrade: one
+    before 0.10.3 starts again only a service that ran before it. One the person turned off
+    stays off; one the upgrade stopped is started again by the upgrade, as before."""
+    from aisquare.services import service_host, service_login
 
     refreshed = service_login.refresh_the_item()
-    _say(
-        {"refreshed": refreshed},
-        "the login item was refreshed" if refreshed else "the login item was left as it is",
-    )
+    started = _after_an_install(service_host)
+    item = "the login item was refreshed" if refreshed else "the login item was left as it is"
+    _say({"refreshed": refreshed, "service": started}, "\n".join(filter(None, (item, started))))
 
 
 @app.command("uninstall")

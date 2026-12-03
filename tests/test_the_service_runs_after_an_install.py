@@ -15,6 +15,7 @@ No test runs the real ``launchctl`` or writes the real ``~/Library/LaunchAgents`
 
 from __future__ import annotations
 
+import json
 import os
 import plistlib
 from pathlib import Path
@@ -301,3 +302,70 @@ def test_the_installers_step_leaves_a_service_of_this_release_as_it_runs(
     assert by_installer.exit_code == 0, by_installer.output
     assert running.stopped == [] and not _started_through_the_os(login_os)
     assert "the rlx service runs (pid 4242)" in by_installer.output
+
+
+# --- the upgrade's refresh, by the install it put in place --------------------------------------
+
+
+def test_the_upgrades_refresh_starts_a_service_that_starts_at_login_from_its_new_item(
+    login_os: LoginOs, running: Running, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every upgrade has the install it put in place rewrite the login item (``rlx service
+    refresh``, ``lifecycle._refresh_the_login_item``), whichever release runs the upgrade, and
+    one before this starts again only a service that ran before it: the owner's 0.10.2.1 starts
+    no other on its way to this one. So the step starts one that starts at login, as the
+    installers' step does, once the item is rewritten: the OS starts it from the item this
+    install writes."""
+    _set_up(login_os)
+    monkeypatch.setenv("PATH", os.pathsep.join((str(tmp_path / "new-bin"), "/usr/bin")))
+    order: list[str] = []
+    write = service_login._write_item
+
+    def written(item: Path, body: bytes) -> None:
+        order.append("written")
+        write(item, body)
+
+    def asked(argv: Any) -> Any:
+        order.append(" ".join(str(word) for word in argv[:2]))
+        return login_os.run(argv)
+
+    monkeypatch.setattr(service_login, "_write_item", written)
+    monkeypatch.setattr(service_login, "_service_manager", asked)
+
+    refreshed = _rlx("--json", "service", "refresh")
+
+    assert refreshed.exit_code == 0, refreshed.output
+    assert json.loads(refreshed.stdout) == {
+        "refreshed": True,
+        "service": "the rlx service runs now (pid 5150), as it starts at login",
+    }
+    first_start = min(
+        order.index(start)
+        for start in ("launchctl kickstart", "launchctl bootstrap")
+        if start in order
+    )
+    assert order.index("written") < first_start, order
+
+
+@pytest.mark.parametrize("how", ["off-in-rlx", "off-in-login-items", "item-removed"])
+def test_the_upgrades_refresh_never_starts_a_service_the_person_turned_off(
+    how: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The refresh, as the installers' step: a service turned off in rlx, in Login Items or by
+    removing its item is never started, not even spawned in the OS's place."""
+    _set_up(login_os)
+    if how == "off-in-rlx":
+        assert _rlx("service", "uninstall").exit_code == 0
+    elif how == "off-in-login-items":
+        login_os.reply("launchctl", "print-disabled", DOMAIN, said=DISABLED)
+    else:
+        _plist().unlink()
+    login_os.calls.clear()
+    starts = _count_starts(monkeypatch)
+
+    refreshed = _rlx("--json", "service", "refresh")
+
+    assert refreshed.exit_code == 0, refreshed.output
+    assert starts == [], starts
+    assert not _started_through_the_os(login_os), login_os.calls
+    assert json.loads(refreshed.stdout)["service"] is None, refreshed.stdout

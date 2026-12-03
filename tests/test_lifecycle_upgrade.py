@@ -4582,6 +4582,128 @@ def test_no_service_running_the_upgrade_neither_stops_nor_starts_one(
     assert not any("rlx service" in note for note in _one_object(result.stdout)["notes"])
 
 
+def test_a_service_that_did_not_run_but_starts_at_login_runs_after_the_upgrade(
+    runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SV1, seen on the owner's Mac after the one-click upgrade to 0.10.2.1: the item on, the
+    service not running, and the upgrade started again only one that ran before it: no tray
+    until the next login. One that starts at login runs after the upgrade too, on the install
+    now in place, as that login would start it. Whether it does is read before the installer,
+    as everything this process reads of the service is."""
+    from aisquare.services import service_host, service_login
+
+    machine.latest = LatestRelease("0.10.2")  # a release with the service
+    machine.new_version = "0.10.2"
+    service_login.register_at_login()
+    order: list[tuple[str, int]] = []
+    started: list[list[str]] = []
+    read = service_login.starts_at_login
+
+    def starts_at_login() -> bool:
+        order.append(("at login", len(machine.installs)))
+        return read()
+
+    def start_service(*, argv: list[str], **_: Any) -> Any:
+        order.append(("start", len(machine.installs)))
+        started.append(argv)
+        return _a_service(4242, machine.new_version)
+
+    monkeypatch.setattr(service_login, "starts_at_login", starts_at_login)
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: False)
+    monkeypatch.setattr(service_host, "start_service", start_service)
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert order == [("at login", 0), ("start", 1)], "read before uv runs, started after"
+    python = str(tool.facts.executable)
+    assert started == [[python, "-P", "-m", "aisquare", "service", "run"]], started
+    notes = _one_object(result.stdout)["notes"]
+    said = f"the rlx service runs now (pid 4242), on {machine.new_version}, as it starts at login"
+    assert said in notes, notes
+
+
+@pytest.mark.parametrize("how", ["off-in-rlx", "off-in-login-items", "item-removed"])
+def test_the_upgrade_never_starts_a_service_the_person_turned_off(
+    runner: CliRunner,
+    tool: Tool,
+    machine: Machine,
+    no_real_login_item: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    """SV1: turned off in rlx, in Login Items, or its item removed, a service that did not run
+    stays stopped after the upgrade, and nothing is said of it."""
+    from aisquare.services import service_host, service_login
+
+    machine.latest = LatestRelease("0.10.2")  # a release with the service
+    machine.new_version = "0.10.2"
+    service_login.register_at_login()
+    if how == "off-in-rlx":
+        assert runner.invoke(app, ["service", "uninstall"]).exit_code == 0
+    elif how == "off-in-login-items":
+        disabled = f'disabled services = {{\n\t"{service_login.label()}" => disabled\n}}'
+        no_real_login_item.reply("launchctl", "print-disabled", "gui/501", said=disabled)
+    else:
+        service_login.item_path("launchd").unlink()
+    started: list[object] = []
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: False)
+    monkeypatch.setattr(service_host, "start_service", lambda **kw: started.append(kw))
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert started == []
+    assert not any("rlx service" in note for note in _one_object(result.stdout)["notes"])
+
+
+def test_a_service_that_did_not_run_stays_stopped_into_a_release_with_none_unsaid(
+    runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SV1: one that did not run is started only into a release that has the service. A move
+    back to one that has none takes its item away, as ever, and starts nothing; and, as it
+    did not run, says nothing of it staying stopped."""
+    from aisquare.services import service_host, service_login
+
+    machine.latest = LatestRelease("0.10.0")
+    machine.new_version = "0.10.0"
+    service_login.register_at_login()
+    started: list[object] = []
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: False)
+    monkeypatch.setattr(service_host, "start_service", lambda **kw: started.append(kw))
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes", "--version", "0.10.0"])
+
+    assert result.exit_code == 0, result.output
+    assert started == [], "nothing started into a release that has no service"
+    notes = _one_object(result.stdout)["notes"]
+    assert not any("stays stopped" in note or "runs" in note.split(":")[0] for note in notes), notes
+    gone = "the rlx service no longer starts at login: 0.10.0 has no rlx service"
+    assert gone in notes, notes
+
+
+def test_a_service_the_upgrade_cannot_start_again_says_so_once(
+    runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A start's own error says it did not start: the upgrade says "did not start again" once,
+    and the rest of it (review of #788, n1)."""
+    from aisquare.services import service_host
+
+    def start_service(**_: Any) -> Any:
+        raise service_host.ServiceError(f"{service_host.NOT_STARTED} within 10 s (pid 77): boom")
+
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: True)
+    monkeypatch.setattr(service_host, "start_service", start_service)
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    notes = _one_object(result.stdout)["notes"]
+    said = "the rlx service did not start again within 10 s (pid 77): boom"
+    assert said in notes, notes
+    assert sum(note.count("did not start") for note in notes) == 1, notes
+
+
 def test_the_service_is_not_an_rlx_the_upgrade_asks_to_quit() -> None:
     """``upgrade`` and ``uninstall`` refuse beside another rlx a person must quit; the service
     they stop and start themselves is not one (``running_asqs``)."""

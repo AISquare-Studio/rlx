@@ -1061,9 +1061,13 @@ def test_status_says_an_unreadable_config_is_why_it_cannot_say(login_os: LoginOs
 def test_service_refresh_rewrites_an_item_that_is_there_and_makes_none(
     tmp_path: Path, login_os: LoginOs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The upgrade's step, run by the install it put in place (``lifecycle``)."""
+    """The upgrade's step, run by the install it put in place (``lifecycle``). The service it
+    starts after (SV1) is ``tests/test_the_service_runs_after_an_install.py``'s."""
+    from aisquare.services import service_host
+
+    monkeypatch.setattr(service_host, "after_an_install", lambda: None)
     none_there = _rlx("--json", "service", "refresh")
-    assert json.loads(none_there.stdout) == {"refreshed": False}
+    assert json.loads(none_there.stdout) == {"refreshed": False, "service": None}
     assert not _plist().exists()
 
     _rlx("service", "install")
@@ -1072,7 +1076,7 @@ def test_service_refresh_rewrites_an_item_that_is_there_and_makes_none(
 
     refreshed = _rlx("--json", "service", "refresh")
 
-    assert json.loads(refreshed.stdout) == {"refreshed": True}
+    assert json.loads(refreshed.stdout) == {"refreshed": True, "service": None}
     assert plistlib.loads(_plist().read_bytes())["EnvironmentVariables"]["PATH"] == new_path
 
 

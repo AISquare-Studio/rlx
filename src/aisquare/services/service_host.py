@@ -947,11 +947,13 @@ def start_service(
     raise ServiceError(f"{NOT_STARTED} within {timeout:.0f} s (pid {child.pid}): {said}")
 
 
-def not_started(why: str) -> str:
+def not_started(why: str, *, again: bool = False) -> str:
     """A failed start, said once: ``why`` as it is when it says so already (a start's own
     :class:`ServiceError`, :data:`NOT_STARTED`), else after those words (:data:`NOT_HERE`, a
-    stand-in's reason)."""
-    return why if why.startswith(NOT_STARTED) else f"{NOT_STARTED}: {why}"
+    stand-in's reason). ``again`` for one stopped to be started again (an upgrade, the home's
+    move): "did not start again", and the rest of ``why``."""
+    said = why if why.startswith(NOT_STARTED) else f"{NOT_STARTED}: {why}"
+    return f"{NOT_STARTED} again{said.removeprefix(NOT_STARTED)}" if again else said
 
 
 def _spawn_service(command: Sequence[str], out: IO[bytes]) -> subprocess.Popen[bytes]:
