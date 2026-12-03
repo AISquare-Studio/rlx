@@ -8,9 +8,14 @@ What these pin is what must NOT come with it, at every seam that launches Claude
 - Remote Control stands aside, with one dim line;
 - no credential crosses providers: a shell's login is not passed to a Kimi slot, and a Kimi
   pane's routing is not passed to an Anthropic account;
-- no session crosses providers: ``fleet switch`` is refused, a restart or a fork starts fresh;
-- persona import's headless call runs on the slot's own model, with no shell login;
-- the captain, quiet compaction and the hand-off brief need nothing of their own.
+- no session crosses providers: ``fleet switch`` is refused, a restart or a fork starts fresh,
+  judged from the provider the spawn recorded, so a slot removed since changes nothing; and
+  ``accounts remove`` refuses a Kimi slot the fleet still runs on, unless forced;
+- persona import's headless call runs on the slot's own model, with no shell login, and its
+  api engine refuses in a Kimi pane;
+- the captain, launched through its window's own ``aisquare launch``, runs confined in
+  acceptEdits; the hand-off brief reads a Kimi transcript. Quiet compaction has no provider
+  branch (it types the agent's own ``/compact``), so there is nothing of Kimi's to pin there.
 
 Every key here is a fake ``sk-kimi-test…`` or ``sk-ant-…-test`` string; none is ever real.
 """
@@ -34,7 +39,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
-from aisquare.core.agent_adapters import claude_code, claude_provider, get_adapter
+from aisquare.core.agent_adapters import claude_provider
 from aisquare.core.config import (
     AppConfig,
     ExplainabilitySettings,
@@ -51,7 +56,6 @@ from aisquare.services import (
     fleet,
     handoff,
     persona_import,
-    quiet_compact,
 )
 from aisquare.services import claude_accounts as service
 from aisquare.services import explainability as explainability_service
@@ -451,6 +455,41 @@ def test_removing_a_kimi_slot_a_role_was_bound_to_names_it_by_its_key(
 # --- no credential crosses providers ----------------------------------------------------
 
 
+def test_a_kimi_key_is_written_owner_only_on_every_os_or_not_at_all(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``write_key`` asks the one owner-only restriction every OS has here
+    (``paths.restrict_to_owner``: the mode on POSIX, an owner-only DACL on Windows) before the
+    key is in the file, and fails closed: when the restriction does not hold, no key file is
+    left. Asserting POSIX's 0600 alone let ``owner_only`` go unnoticed (review R1, S9)."""
+    from aisquare.core import paths
+
+    restricted: list[Path] = []
+    real = paths.restrict_to_owner
+
+    def restrict(path: Path) -> bool:
+        restricted.append(path)
+        return real(path)
+
+    monkeypatch.setattr(paths, "restrict_to_owner", restrict)
+    key = tmp_path / "ok" / claude_provider.KEY_FILE
+    key.parent.mkdir()
+
+    claude_provider.write_key(key, FAKE_KIMI_KEY)
+
+    assert key.read_text(encoding="utf-8") == FAKE_KIMI_KEY + "\n"
+    assert restricted and all(path.parent == key.parent for path in restricted)
+
+    monkeypatch.setattr(paths, "restrict_to_owner", lambda path: False)
+    refused = tmp_path / "refused" / claude_provider.KEY_FILE
+    refused.parent.mkdir()
+
+    with pytest.raises(OSError, match="readable by its owner alone"):
+        claude_provider.write_key(refused, FAKE_KIMI_KEY)
+
+    assert list(refused.parent.iterdir()) == [], "a key, or its temp, left readable"
+
+
 def test_a_kimi_launch_carries_no_shell_login_and_no_tracing_header(
     launched: Mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -601,6 +640,98 @@ def test_fleet_switch_from_a_kimi_slot_to_an_anthropic_one_is_refused_before_any
     assert tmux.killed == [] and len(tmux.spawned) == spawned, "nothing stopped, nothing started"
 
 
+def test_a_spawn_records_the_provider_its_session_runs_on(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The fleet row's launch spec keeps what wrote the session (review R1, S4): Kimi's name
+    on a Kimi slot, Anthropic's key on an Anthropic one; a replay records it again."""
+    kimi, anthropic = _kimi_and_anthropic(monkeypatch)
+    on_kimi, _ = _running(project, kimi.slot, tmp_path)
+    on_anthropic, _ = _running(project, anthropic.slot, tmp_path)
+
+    assert on_kimi.launch_spec is not None and on_anthropic.launch_spec is not None
+    assert on_kimi.launch_spec.provider == claude_provider.KIMI
+    assert on_anthropic.launch_spec.provider == account_provider.OWN_KEY
+
+
+def test_a_session_whose_kimi_slot_was_removed_still_reads_as_kimis(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """Its Kimi slot removed (forced, with the agent still on it), and its number then taken
+    by an Anthropic account: the session is still Kimi's, so a switch to Anthropic is
+    refused, naming the slot as gone, and nothing stops (review R1, S4; its repro test_r4
+    read it as Anthropic's and let the move through)."""
+    kimi, anthropic = _kimi_and_anthropic(monkeypatch)
+    agent, _transcript = _running(project, kimi.slot, tmp_path)
+    notes: list[str] = []
+    service.remove(kimi, notes=notes, force=True)
+    assert f"removed while the fleet's agent {agent.label} ran on it" in " ".join(notes)
+    retaken = core.create_account()
+    assert retaken.slot == kimi.slot and not claude_provider.is_kimi(retaken)
+    spawned = len(tmux.spawned)
+
+    with pytest.raises(FleetError) as refused:
+        fleet.switch(project, agent.label, to=str(anthropic.slot))
+
+    said = str(refused.value)
+    assert said.startswith(
+        f"cannot switch {agent.label!r}: it runs on Kimi Code (slot {kimi.slot}, since removed) "
+        f"and account {anthropic.slot} is an Anthropic account: a session cannot move between "
+        "model providers"
+    ), said
+    assert tmux.killed == [] and len(tmux.spawned) == spawned
+    assert account_provider.crosses(core.AGENT, kimi.slot, retaken, ran_on=claude_provider.KIMI)
+    assert not account_provider.crosses(core.AGENT, kimi.slot, retaken)  # the slot alone: wrong
+
+
+def test_removing_a_kimi_slot_a_fleet_agent_runs_on_is_refused_unless_forced(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The removal deletes the key the agent's next request reads, so ``accounts remove``
+    refuses while a live row runs on the slot, saying what to do, and keeps the slot and its
+    key; ``--force`` removes it and names the agent left without it. An Anthropic slot is
+    removed as before, live agent or not (review R1, S4)."""
+    kimi, anthropic = _kimi_and_anthropic(monkeypatch)
+    agent, _ = _running(project, kimi.slot, tmp_path)
+    _running(project, anthropic.slot, tmp_path)
+    key = kimi.config_dir / claude_provider.KEY_FILE
+    runner = CliRunner()
+
+    refused = runner.invoke(app, ["accounts", "remove", str(kimi.slot)])
+    as_json = runner.invoke(app, ["--json", "accounts", "remove", str(kimi.slot)])
+
+    assert refused.exit_code != 0
+    said = " ".join(_said(refused).split())
+    assert (
+        f"account {kimi.slot} (slot {kimi.slot}) runs on Kimi Code and the fleet's agent "
+        f"{agent.label} still runs on it: removing it deletes its key"
+    ) in said, said
+    assert "or remove it anyway with --force" in said
+    assert '"agents_on_slot"' in as_json.output
+    assert key.is_file() and kimi.config_dir.is_dir()
+
+    forced = runner.invoke(app, ["accounts", "remove", str(kimi.slot), "--force"])
+
+    assert forced.exit_code == 0, _said(forced)
+    assert f"removed while the fleet's agent {agent.label} ran on it" in _said(forced)
+    assert not key.exists() and not kimi.config_dir.exists()
+    plain = runner.invoke(app, ["accounts", "remove", str(anthropic.slot)])
+    assert plain.exit_code == 0, _said(plain)
+    assert "ran on it" not in _said(plain)
+
+
 def test_fleet_switch_from_an_anthropic_slot_to_a_kimi_one_is_refused(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
@@ -637,17 +768,28 @@ def test_fleet_switch_between_two_kimi_slots_resumes_the_session(
     assert receipt.started.session_id == agent.session_id
 
 
+def _gone_and_retaken(kimi: ClaudeAccount) -> None:
+    """``kimi`` removed with its agent still on it, and its number taken by an Anthropic
+    account: only the spawn's record still says the session is Kimi's (review R1, S4)."""
+    service.remove(kimi, force=True)
+    assert not claude_provider.is_kimi(core.create_account())
+
+
+@pytest.mark.parametrize("slot_gone", [False, True], ids=["slot-kept", "slot-removed"])
 def test_a_restart_onto_another_providers_account_starts_fresh_and_says_why(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    slot_gone: bool,
 ) -> None:
     """The Spawn dialog's take-over names an account: onto another provider's it does not
-    resume, as a Codex thread onto another home does not."""
+    resume, as a Codex thread onto another home does not; its Kimi slot removed since, too."""
     kimi, anthropic = _kimi_and_anthropic(monkeypatch)
     agent, transcript = _running(project, kimi.slot, tmp_path)
+    if slot_gone:
+        _gone_and_retaken(kimi)
 
     receipt = fleet.restart(project, agent.label, account=str(anthropic.slot))
 
@@ -680,15 +822,19 @@ def test_a_restart_on_its_own_kimi_slot_resumes_the_same_session(
     assert receipt.started.session_id == agent.session_id
 
 
+@pytest.mark.parametrize("slot_gone", [False, True], ids=["slot-kept", "slot-removed"])
 def test_a_fork_onto_another_providers_account_starts_fresh(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    slot_gone: bool,
 ) -> None:
     kimi, anthropic = _kimi_and_anthropic(monkeypatch)
     agent, transcript = _running(project, kimi.slot, tmp_path)
+    if slot_gone:
+        _gone_and_retaken(kimi)
 
     receipt = fleet.hand_off(project, agent.label, account=str(anthropic.slot))
 
@@ -839,35 +985,46 @@ def test_persona_imports_api_engine_in_a_kimi_panes_environment_refuses_and_send
         assert SHELL_ANTHROPIC_KEY not in refusal.message and base_url not in refusal.message
 
 
-def test_the_captains_confinement_and_unattended_env_name_no_provider() -> None:
-    """The captain is a launch like any other (its window runs ``aisquare launch``, which the
-    tests above cover on a Kimi slot); what it adds of its own is its confinement and its
-    unattended environment, neither of which names a model, a host or a key."""
-    adapter = claude_code.ClaudeCodeAdapter()
-    confined = adapter.tools_only_args(
-        "aisquare-captain",
-        "/usr/bin/python3",
-        ["-m", "aisquare.services.captain"],
-        {},
-        inherit=(),
-        home=Path("/slots/8"),
-        cwd=Path("/brain"),
-        launch_args=(),
-    )
-    unattended = dict(adapter.unattended_env())
+@pytest.mark.needs_captain
+def test_the_captain_on_a_kimi_slot_launches_confined_in_accept_edits_with_no_anthropic_id(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    launched: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The captain spawned onto a Kimi slot its role is bound to, and its window's own
+    ``aisquare launch`` run as the fleet wrote it, in the window's environment: on the slot's
+    home, in acceptEdits (auto's check is Anthropic's server), confined to its one server as
+    on any account, with no Anthropic model id and no shell login (review R1, S9)."""
+    from aisquare.services import settings as settings_service
+    from aisquare.services.captain import brain
 
-    assert confined is not None
-    words = " ".join([*confined, *unattended, *unattended.values()])
-    for provider_word in ("ANTHROPIC", "--model", "anthropic.com", "kimi"):
-        assert provider_word not in words
+    kimi = _kimi(_claude("kimi@example.com"))
+    settings_service.bind_role("captain", account=str(kimi.slot))
+    brain.start()
+    window = tmux.spawned[-1]
+    command, window_env = window["command"], window["env"]
+    assert isinstance(command, list) and isinstance(window_env, dict)
+    for name, value in window_env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", SHELL_ANTHROPIC_KEY)
 
+    result = CliRunner().invoke(app, command[command.index("launch") :])
 
-def test_quiet_compaction_types_claude_codes_own_compact_line_on_a_kimi_slot() -> None:
-    """Quiet compaction types the agent's own ``/compact`` into its pane, where Claude Code
-    runs it on the slot's own settings: nothing of the provider is in the line."""
-    adapter = get_adapter(core.AGENT)
-    assert adapter.capabilities.compact is not None
-    assert quiet_compact.compact_line(adapter.capabilities.compact) == quiet_compact.COMPACT_LINE
+    assert result.exit_code == 0, _said(result)
+    _binary, argv, env = launched.call_args.args
+    modes = [argv[at + 1] for at, word in enumerate(argv) if word == "--permission-mode"]
+    assert modes == ["acceptEdits"]
+    assert argv[argv.index("--tools") + 1] == ""
+    assert argv[argv.index("--allowedTools") + 1] == "mcp__captain__*"
+    assert "--strict-mcp-config" in argv
+    named = [argv[at + 1] for at, word in enumerate(argv) if word == "--model"]
+    named += [word.split("=", 1)[1] for word in argv if word.startswith("--model=")]
+    named += [env[var] for var in claude_provider.MODEL_VARS if var in env]
+    assert not [model for model in named if model.startswith("claude-")], named
+    assert env[core.CONFIG_DIR_VAR] == str(kimi.config_dir)
+    assert "ANTHROPIC_API_KEY" not in env
+    assert "launching in acceptEdits mode instead" in _said(result)
 
 
 def test_the_hand_off_brief_reads_a_kimi_sessions_transcript(

@@ -707,10 +707,13 @@ def remove_account(account: ClaudeAccount) -> Path:
     costs nothing if it was a mistake; ``aisquare accounts`` never lists it and
     the number is free for the next add. The scratch directory is cache and
     goes. Refuses the default slot, which was never ours to move.
+
+    A Kimi Code-backed slot's key is deleted before this, by its one caller
+    (``services.claude_accounts.remove``, ``claude_provider.forget_key``), so it never
+    stays in the kept directory: retire a slot through that, never through this alone.
     """
     if not account.managed:
         raise ValueError("the default account is not a directory of ours to remove")
-    _forget_provider_key(account)  # a Kimi slot's key does not stay in the kept directory
     stamp = _now().strftime(_REMOVED_STAMP)
     target = account.config_dir.with_name(f"{account.slot}.removed-{stamp}")
     counter = 1
@@ -2000,12 +2003,6 @@ def apply_launch_env(
         else:
             env[var] = value
     return env
-
-
-def _forget_provider_key(account: ClaudeAccount) -> None:
-    from aisquare.core.agent_adapters import claude_provider
-
-    claude_provider.forget_key(account)
 
 
 def _launch_drops(account: ClaudeAccount) -> tuple[str, ...]:

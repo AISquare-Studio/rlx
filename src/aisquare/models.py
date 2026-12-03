@@ -2116,6 +2116,13 @@ class LaunchSpec(BaseModel):
     """The account was NAMED for the agent — ``--account``, or the Spawn dialog's choice — not
     picked: ``[accounts] before_limit`` leaves it there (F2 of #400). A replay keeps it, a
     switch included; ``False`` on a spec recorded before it."""
+    provider: str | None = None
+    """The model provider its session runs on, as the spawn found it
+    (``services.account_provider.recorded``): ``kimi`` on a Kimi Code-backed slot,
+    ``anthropic`` on a Claude Code account of Anthropic's. A move between providers is judged
+    from it (``account_provider.crosses``), so a session whose slot was removed since still
+    reads as what wrote it. ``None`` for an agent no provider backs, and on a spec recorded
+    before it, whose slot answers."""
     worktree: bool = False
     command: list[str] = Field(default_factory=list)
     recorded_by: str | None = None
