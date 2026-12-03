@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.2.1] - 2026-12-03
+
+### Fixed
+
+- **Move rlx's home no longer refuses a busy home.** After one confirmation that says what
+  will pause, it pauses every agent (each at the end of its step, or after 2 min), the
+  watcher, Remote, other rlx windows and rlx's service. It then moves the home and resumes
+  everything, each agent under its own name with its conversation and one message that it
+  was paused.
+
+### For contributors
+
+- **The bell's tests read the clock as each test starts, not once at import,** so a long
+  local run no longer finds their limited coders waiting and fails four of them.
+
 ## [0.10.2] - 2026-12-03
 
 ### Added
@@ -7521,7 +7536,8 @@ First release — a portable memory layer for coding agents.
 - **Diagnostics & config** — `status`, `doctor` (dependency + setup health with
   fixes), the `config` group, and `log` (captured prompt history).
 
-[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2...HEAD
+[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2.1...HEAD
+[0.10.2.1]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2...v0.10.2.1
 [0.10.2]: https://github.com/AISquare-Studio/rlx/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/AISquare-Studio/rlx/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/AISquare-Studio/rlx/compare/v0.9.2...v0.10.0
