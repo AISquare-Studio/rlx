@@ -125,12 +125,15 @@ def _base_env(home: Path) -> dict[str, str]:
 
 
 def _cli(args: list[str], *, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    """``aisquare <args>``, its output read as the UTF-8 it writes to a pipe on every
+    platform: in Windows' cp1252 a ``✓`` reads as ``âœ“``, and (b)'s check never sees one."""
     return subprocess.run(
         [sys.executable, "-m", "aisquare", *args],
         cwd=cwd,
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=_CLI_TIMEOUT,
     )
 

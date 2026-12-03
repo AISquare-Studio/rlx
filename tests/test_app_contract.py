@@ -376,12 +376,18 @@ def upgrading(fake: Daemons, tool: Path) -> Daemons:  # noqa: F811 - fixtures, b
 
 def _rlx_process(*argv: str) -> Exited:
     """``rlx <argv>`` as a process of its own: this checkout's console script, in the
-    environment the test set, with no terminal."""
+    environment the test set, with no terminal.
+
+    Read as UTF-8, which rlx writes to a pipe on every platform (``console.
+    ensure_utf8_output``), not in the locale's code page: on Windows that is cp1252, which
+    has no byte 0x90, and ``rlx ui --help``'s box (rich's ``┐``, E2 94 90) left stdout
+    ``None``."""
     done = subprocess.run(
         [rlx_program(), *argv],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=120,
         check=False,
     )

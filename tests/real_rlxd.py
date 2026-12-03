@@ -49,6 +49,8 @@ class Rlxd:
         self.home = home
 
     def run(self, *args: str) -> subprocess.CompletedProcess[str]:
+        """``rlxd <args>`` in this home, its output read as UTF-8: what rlxd writes on every
+        platform, not the locale's code page (cp1252 on Windows)."""
         env = {**os.environ, "AISQUARE_HOME": str(self.home)}
         env["RLXD_CLAUDE_BIN"] = str(self.home / "no-claude")
         env["RLXD_RLX_BIN"] = rlx_program()
@@ -59,6 +61,7 @@ class Rlxd:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=60,
             check=False,
         )
