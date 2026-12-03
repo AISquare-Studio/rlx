@@ -204,7 +204,10 @@ jobs:
 
       - name: Each binary is its target's, and answers rlx's version
         run: |
-          V=$(python -c 'import tomllib; print(tomllib.load(open("../pyproject.toml", "rb"))["project"]["version"])')
+          # rlx's version as rlxd says it: its first three parts and any +label, as Cargo
+          # holds three (upgrade_daemons.as_rlxd_version), so rlx 0.10.2.1's rlxd answers
+          # `rlxd 0.10.2`. Task #78 sets the rule for four-part versions (the owner's).
+          V=$(python -c 'import tomllib; v = tomllib.load(open("../pyproject.toml", "rb"))["project"]["version"]; p, s, l = v.partition("+"); print(".".join(p.split(".")[:3]) + s + l)')
           exe=""; [[ "$TARGET" == *-windows-msvc ]] && exe=.exe
           # Each answer, as this target's runner gave it, for `package`'s dev-build check.
           mkdir -p "$RUNNER_TEMP/versions"
@@ -241,8 +244,8 @@ jobs:
             exit 1
           fi
           # And they run there: in the Ubuntu 22.04 image, on its glibc (aarch64 under
-          # its qemu-user, with its arm64 glibc).
-          V=$(python -c 'import tomllib; print(tomllib.load(open("../pyproject.toml", "rb"))["project"]["version"])')
+          # its qemu-user, with its arm64 glibc). rlx's version as rlxd says it (task #78).
+          V=$(python -c 'import tomllib; v = tomllib.load(open("../pyproject.toml", "rb"))["project"]["version"]; p, s, l = v.partition("+"); print(".".join(p.split(".")[:3]) + s + l)')
           docker run --rm -v "$PWD/target/$TARGET/release:/b:ro" -e TARGET -e V="$V" \
             rlxd-glibc-floor bash -ec '
               echo "Ubuntu 22.04: $(ldd --version | head -1)"
@@ -354,7 +357,8 @@ jobs:
 
       - name: No binary is a dev build (rlxd --version has no dev marker)
         run: |
-          V=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          # rlx's version as rlxd says it, as the build job compares it (task #78).
+          V=$(python3 -c 'import tomllib; v = tomllib.load(open("pyproject.toml", "rb"))["project"]["version"]; p, s, l = v.partition("+"); print(".".join(p.split(".")[:3]) + s + l)')
           bad=0 seen=0
           for answers in versions/rlxd-version-*.txt; do
             target=${answers##*/rlxd-version-}; target=${target%.txt}
@@ -450,6 +454,8 @@ jobs:
           export UV_TOOL_BIN_DIR="$RUNNER_TEMP/uv-bin"
           rlx() { uv run --locked --extra dev rlx "$@"; }
           V=$(rlx --version | awk '{print $2}')
+          # What rlx $V's rlxd answers, from release v$V (task #78: see the build job).
+          R=$(uv run --locked --extra dev python -c 'import sys; from aisquare.services.upgrade_daemons import as_rlxd_version; print(as_rlxd_version(sys.argv[1]))' "$V")
           root="$RUNNER_TEMP/stub"; log="$RUNNER_TEMP/stub-requests.log"
           mkdir -p "$root/v$V" && cp "$RUNNER_TEMP"/a/* "$root/v$V/"
           uv run --locked --extra dev python tests/stub_releases.py "$root" \
@@ -457,14 +463,14 @@ jobs:
           trap 'kill $! 2>/dev/null || true' EXIT
           for _ in $(seq 100); do test -s "$RUNNER_TEMP/url" && break; sleep 0.2; done
           export AISQUARE_RELEASES_URL="$(cat "$RUNNER_TEMP/url")"
-          echo "rlx $V; releases at $AISQUARE_RELEASES_URL; uv tool dir --bin: $(uv tool dir --bin)"
+          echo "rlx $V (rlxd $R); releases at $AISQUARE_RELEASES_URL; uv tool dir --bin: $(uv tool dir --bin)"
 
           rlx daemon install
-          test "$("$(uv tool dir --bin)/rlxd$exe" --version)" = "rlxd $V"
-          test "$("$(uv tool dir --bin)/rlxd-hook$exe" --version)" = "rlxd-hook $V"
+          test "$("$(uv tool dir --bin)/rlxd$exe" --version)" = "rlxd $R"
+          test "$("$(uv tool dir --bin)/rlxd-hook$exe" --version)" = "rlxd-hook $R"
           rm "$(uv tool dir --bin)/rlxd$exe" && rlx daemon install && test -x "$(uv tool dir --bin)/rlxd$exe"
           bin=$(uv tool dir --bin); [ "$RUNNER_OS" = Windows ] && bin=$(cygpath -u "$bin")
-          PATH="$bin:$PATH" sh -c 'test "$(rlxd --version)" = "rlxd $1"' _ "$V"
+          PATH="$bin:$PATH" sh -c 'test "$(rlxd --version)" = "rlxd $1"' _ "$R"
           cat "$log"
           grep -qx "/v$V/rlxd-SHA256SUMS" "$log"
           grep -q "^/v$V/rlxd-" "$log"
@@ -558,6 +564,9 @@ jobs:
           bin=$(uv tool dir --bin); [ "$RUNNER_OS" = Windows ] && bin=$(cygpath -u "$bin")
           export PATH="$bin:$PATH"
           V=$(rlx --version | awk '{print $2}')
+          # A version as rlxd says it: its first three parts and any +label (task #78).
+          as_rlxd() { uv run --locked --extra dev python -c 'import sys; from aisquare.services.upgrade_daemons import as_rlxd_version; print(as_rlxd_version(sys.argv[1]))' "$1"; }
+          R=$(as_rlxd "$V")
           root="$RUNNER_TEMP/stub"; mkdir -p "$root/v$V" && cp "$RUNNER_TEMP"/a/* "$root/v$V/"
           uv run --locked --extra dev python tests/stub_releases.py "$root" \
             --log "$RUNNER_TEMP/stub.log" --url-file "$RUNNER_TEMP/url" > "$RUNNER_TEMP/stub.out" 2>&1 &
@@ -583,22 +592,23 @@ jobs:
             exit 0
           fi
 
-          # dist2: the tree stamped $V+upgrade, a wheel and this host's rlxd archive. It is
+          # dist2: the tree stamped $V+upgrade (rlxd/Cargo.toml as rlxd says it, $RW, by
+          # task #78's three parts), a wheel and this host's rlxd archive. It is
           # built in a worktree of this commit, so the checkout's pyproject.toml and uv.lock
           # are never touched and every `uv run --locked` here checks the real lock. Cargo
           # builds into the checkout's target dir, whose cached dependencies build once.
-          W="$V+upgrade"
+          W="$V+upgrade"; RW=$(as_rlxd "$W")
           tree2="$RUNNER_TEMP/tree2"
           target="$PWD/rlxd/target"
           git worktree add --detach "$tree2" HEAD
-          uv run --locked --extra dev python - "$tree2" "$W" <<'EOF'
+          uv run --locked --extra dev python - "$tree2" "$W" "$RW" <<'EOF'
           import re, sys
           from pathlib import Path
-          root, version = Path(sys.argv[1]), sys.argv[2]
-          for name in ("pyproject.toml", "rlxd/Cargo.toml"):
+          root, version, rlxd = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+          for name, stamp in (("pyproject.toml", version), ("rlxd/Cargo.toml", rlxd)):
               path = root / name
               text = path.read_text(encoding="utf-8")
-              text, n = re.subn(r'(?m)^version = "[^"]+"', f'version = "{version}"', text, count=1)
+              text, n = re.subn(r'(?m)^version = "[^"]+"', f'version = "{stamp}"', text, count=1)
               assert n == 1, name
               path.write_text(text, encoding="utf-8")
           EOF
@@ -681,7 +691,7 @@ jobs:
           set +e; rlx upgrade --yes --restart-daemons --json-lines > up.jsonl; code=$?; set -e
           cat up.jsonl; echo "$code"; test "$code" = 0
           jq -s -e 'length > 0 and .[-1].type == "upgrade.done" and (.[-1].data.restarted | index("rlxd") != null)' up.jsonl
-          rlxd status --json | jq -e --arg v "$(rlx --version | awk '{print $2}')" --argjson p "$OLD_PID" '.data.version == $v and .data.pid != $p and .data.pid > 0'
+          rlxd status --json | jq -e --arg v "$RW" --argjson p "$OLD_PID" '.data.version == $v and .data.pid != $p and .data.pid > 0'
           test "$(rlx --version | awk '{print $2}')" = "$W"
           [ "$(jq -c . up.jsonl | wc -l)" -eq "$(wc -l < up.jsonl)" ]
 
@@ -698,7 +708,7 @@ jobs:
           cat up.jsonl
           jq -s -e 'any(.[]; .data.step == "stop_daemons" and .data.status == "done" and ((.data.detail // "") | startswith("ended 1 PTY;")))' up.jsonl
           jq -s -e --arg v "$V" '.[-1].type == "upgrade.done" and .[-1].data.to == $v and (.[-1].data.restarted | index("rlxd") != null)' up.jsonl
-          rlxd status --json | jq -e --arg v "$V" '.data.version == $v'
+          rlxd status --json | jq -e --arg v "$R" '.data.version == $v'
 
           # F4: Ctrl-C (SIGINT to the process group) while uv installs, under
           # --restart-daemons --json-lines: upgrade.error interrupted, rlx still $V, and rlxd
@@ -719,7 +729,7 @@ jobs:
           set +e; wait "$job"; code=$?; set -e
           cat up.jsonl; test "$code" = 1
           jq -s -e '.[-1].type == "upgrade.error" and .[-1].data.code == "interrupted"' up.jsonl
-          rlxd status --json | jq -e --arg v "$V" --argjson p "$OLD_PID" '.data.version == $v and .data.pid != $p'
+          rlxd status --json | jq -e --arg v "$R" --argjson p "$OLD_PID" '.data.version == $v and .data.pid != $p'
           test "$(rlx --version | awk '{print $2}')" = "$V"
 
           # Runs in flight: a fake-claude/slow run (30 s) refuses (runs_in_flight), and
@@ -748,7 +758,7 @@ jobs:
           cat up.jsonl
           jq -s -e --arg w "$W" '.[-1].type == "upgrade.done" and .[-1].data.to == $w and (.[-1].data.restarted | index("rlxd") != null)' up.jsonl
           rlxd call run.get "{\"run_id\":\"$run\"}" | jq -e '.data.state == "done"'
-          rlxd status --json | jq -e --arg w "$W" '.data.version == $w'
+          rlxd status --json | jq -e --arg w "$RW" '.data.version == $w'
 
   attach:
     name: attach to the release
