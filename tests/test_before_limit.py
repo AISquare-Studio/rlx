@@ -161,6 +161,7 @@ def _agent(
     spawned_by: str | None = None,
     agent_id: str = "agt_busy1",
     task_id: str | None = None,
+    provider: str | None = None,
 ) -> FleetAgent:
     """A fleet agent on slot 2 whose board row is ``state``, started ``age`` ago, with a
     transcript on disk. A row of another ``agent_id`` replaces the live one (an upsert keeps a
@@ -195,7 +196,9 @@ def _agent(
             account_slot=2,
             spawned_by=spawned_by,
             task_id=task_id,
-            launch_spec=LaunchSpec(binary="claude", account_slot=2, account_pinned=pinned),
+            launch_spec=LaunchSpec(
+                binary="claude", account_slot=2, account_pinned=pinned, provider=provider
+            ),
             created_at=now - age,
         )
         store.upsert_fleet_agent(agent)
@@ -422,6 +425,32 @@ def test_with_the_cache_warm_the_hook_decides_and_the_move_reads_nothing_more(
 
     assert started == [_worker()] and len(switched) == 1
     assert endpoint.calls == []
+
+
+def test_a_kimi_session_on_a_number_anthropic_retook_is_never_moved_onto_anthropic(
+    fake_home: Path,
+    work: ProjectInfo,
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    started: list[list[str]],
+    switched: list[dict[str, Any]],
+) -> None:
+    """The hard reviewer's SF1 on #744, at the before-limit move. The spawn's record says the
+    session runs on Kimi Code, and its slot's number now holds an Anthropic account (the Kimi
+    slot removed with its agent on it, the number taken by the next add), over the line. The
+    move's pick read the session by the number as Anthropic's and moved it to account 3,
+    where it cannot resume. It reads the record as the switch does: no Kimi slot has room, so
+    the agent carries on where it is. The test above is the control: an Anthropic one moves."""
+    endpoint = _accounts(monkeypatch, work=_payload(92), home=_payload(10))
+    _settings(before_limit="switch")
+    _agent(work, provider="kimi")
+    _on_record(endpoint)
+
+    _stop(runner, work)
+    _work(runner)
+
+    assert started == [_worker()]  # the worker ran, and chose nowhere
+    assert switched == []
 
 
 def test_with_no_account_under_the_line_turn_ends_read_nothing_however_many(

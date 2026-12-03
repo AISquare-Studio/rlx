@@ -102,6 +102,45 @@ def test_accounts_run_on_a_kimi_slot_asks_only_kimi_ids_with_thinking_on(
     assert plain_env.get("MAX_THINKING_TOKENS") == "0"
 
 
+def test_a_fallback_model_on_a_kimi_slot_is_mapped_or_refused_as_the_model_is(
+    machine: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The hard reviewer's N1 on #744: ``accounts run <kimi> --model opus --fallback-model
+    claude-sonnet-5-5`` exec'd with the Anthropic fallback, which Claude Code takes in any
+    session and would ask of Kimi when the first model is overloaded. Each comma-separated
+    fallback goes through the slot's model mapping: tiers and Kimi ids are the slot's model,
+    anything else refuses the run before it starts. An Anthropic slot's fallback is its own."""
+    kimi = _kimi(_claude("kimi@example.com"))
+    anthropic = _claude("anthropic@example.com")
+    monkeypatch.setattr(
+        service, "install", lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude")
+    )
+    runs: list[list[str]] = []
+    monkeypatch.setattr(
+        import_module("aisquare.cli.accounts"), "_exec", lambda b, argv, env: runs.append(argv)
+    )
+    runner = CliRunner()
+    run = ["accounts", "run"]
+
+    refused = runner.invoke(
+        app, [*run, str(kimi.slot), "--model", "opus", "--fallback-model", "claude-sonnet-5-5"]
+    )
+    mapped = runner.invoke(
+        app, [*run, str(kimi.slot), "--fallback-model=sonnet,k3.1-pro", "-p", "hi"]
+    )
+    control = runner.invoke(
+        app, [*run, str(anthropic.slot), "--fallback-model", "claude-sonnet-5-5"]
+    )
+
+    assert refused.exit_code != 0 and "'claude-sonnet-5-5' is not a Kimi model" in _said(refused)
+    assert mapped.exit_code == 0 and control.exit_code == 0, _said(mapped)
+    assert len(runs) == 2  # nothing started for the refused one
+    kimi_argv, plain_argv = runs
+    assert option_values(kimi_argv[1:], "--fallback-model") == ["k3.1-pro"]
+    assert option_values(plain_argv[1:], "--fallback-model") == ["claude-sonnet-5-5"]
+
+
 def test_persona_imports_manager_engine_on_a_kimi_slot_runs_through_the_one_rewrite(
     machine: Path,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

@@ -26,7 +26,7 @@ import json
 import os
 import subprocess
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import import_module
 from pathlib import Path
@@ -40,7 +40,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core import program
-from aisquare.core.agent_adapters import claude_provider
+from aisquare.core.agent_adapters import claude_kimi, claude_provider
 from aisquare.core.config import (
     AppConfig,
     ExplainabilitySettings,
@@ -51,17 +51,25 @@ from aisquare.core.config import (
 )
 from aisquare.core.orchestrator import team_project
 from aisquare.core.store import store_session
-from aisquare.models import ClaudeAccount, FleetAgent, LaunchSpec, ProjectInfo
+from aisquare.models import (
+    ClaudeAccount,
+    FleetAgent,
+    FleetAgentStatus,
+    LaunchSpec,
+    ProjectInfo,
+)
 from aisquare.services import (
     account_provider,
     agent_launch,
     fleet,
     handoff,
+    hooks,
     persona_import,
 )
 from aisquare.services import claude_accounts as service
 from aisquare.services import explainability as explainability_service
 from aisquare.services.fleet import FleetError
+from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     FakeTmux,
     _command,
@@ -838,6 +846,202 @@ def test_fleet_switch_between_two_kimi_slots_resumes_the_session(
     assert _flag(command, "--account") == str(other.slot)
     assert _flag(command, "--resume") == str(transcript)
     assert receipt.started.session_id == agent.session_id
+
+
+@pytest.mark.parametrize("retaken", [False, True], ids=["slot-removed", "number-retaken"])
+def test_a_switch_with_no_to_off_a_removed_kimi_slot_goes_to_the_other_kimi_slot(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    retaken: bool,
+) -> None:
+    """The hard reviewer's SF1 on #744: the chooser asked the crossing rule by the leaving
+    slot's number alone. Kimi slot 2 removed (forced) with its agent on it, and the number
+    then taken by a new Anthropic account: the chooser read the session as Anthropic's,
+    offered Anthropic account 3, and the switch, which reads the spawn's record, refused it,
+    with Kimi slot 4 free. Now the chooser reads the record as the switch does (``ran_on``):
+    it moves to slot 4, and the hook's question agrees there is somewhere to go only while
+    a Kimi slot is."""
+    kimi, anthropic = _kimi_and_anthropic(monkeypatch)
+    other = _kimi(_slot("kimi-two@example.com", "tok-kimi-two"))
+    assert claude_kimi.set_auto(other, True)
+    usage = service.http_get
+
+    def kimi_reports_nothing(url: str, headers: Any, timeout: float) -> Any:
+        # Kimi's own endpoint answers no figures (a 404): an opted-in Kimi slot with no
+        # limit mark then has room. Anthropic's accounts read as scripted (both with room).
+        return (404, b"", {}) if "kimi" in url else usage(url, headers, timeout)
+
+    monkeypatch.setattr(service, "http_get", kimi_reports_nothing)
+    agent, transcript = _running(project, kimi.slot, tmp_path)
+    if retaken:
+        _gone_and_retaken(kimi)
+    else:
+        service.remove(kimi, force=True)
+    with store_session() as store:
+        row = store.fleet_agent_by_label(project.id, agent.label)
+    assert row is not None
+    ran_on = account_provider.ran_on(row.launch_spec)  # what the hook reads off the row
+    assert ran_on == claude_provider.KIMI
+
+    def the_hook_hands_over() -> bool:
+        # The StopFailure hook's own question, which reads `ran_on` off the fleet row.
+        plan = hooks._plan_hand_over(agent.session_id or "", error="rate_limit", message=None)
+        return plan is not None and plan.go
+
+    assert service.somewhere_to_hand_over(kimi.slot, agent=core.AGENT, ran_on=ran_on)
+    assert the_hook_hands_over()
+    # asq's *Move* offer is the switch's pick too, read off the same row.
+    from aisquare.cli.ui.views.agent import move_offer
+
+    offer = move_offer(FleetAgentStatus(agent=row, state="limited"))
+    assert offer is not None and offer.ref.endswith(f":{other.slot}"), offer
+    service.set_disabled(str(other.slot), True)  # no Kimi slot left: nowhere to go
+    assert not service.somewhere_to_hand_over(kimi.slot, agent=core.AGENT, ran_on=ran_on)
+    assert not the_hook_hands_over()  # though Anthropic's account 3 has room
+    service.set_disabled(str(other.slot), False)
+
+    receipt = fleet.switch(project, agent.label)
+
+    assert (receipt.from_slot, receipt.to_slot, receipt.resumed) == (kimi.slot, other.slot, True)
+    assert _flag(_command(tmux), "--resume") == str(transcript)
+    assert anthropic.slot != receipt.to_slot
+    # The ladder's fallback (no reading at all) is judged by the same record: Kimi slot 4 is
+    # no crossing, Anthropic's account 3 is one, named as the switch names it.
+    gone = service._leaving_account(core.managed_accounts(), (kimi.slot,), core.AGENT)
+    kept = service.AccountChoice(other, "preferred", [])
+    assert (
+        service._not_crossing(kept, gone, core.AGENT, leaving=(kimi.slot,), ran_on=ran_on) == kept
+    )
+    crossed = service._not_crossing(
+        service.AccountChoice(anthropic, "preferred", []),
+        gone,
+        core.AGENT,
+        leaving=(kimi.slot,),
+        ran_on=ran_on,
+    )
+    assert crossed.account is None and crossed.notes, crossed
+    assert f"it runs on Kimi Code (slot {kimi.slot}, since removed)" in crossed.notes[-1]
+    # A limit mark on the only other Kimi slot leaves nowhere to go, as the chooser reads it.
+    service.remember_limit(other.slot, "five_hour", datetime.now(tz=UTC) + timedelta(hours=3))
+    assert not service.somewhere_to_hand_over(kimi.slot, agent=core.AGENT, ran_on=ran_on)
+
+
+@pytest.mark.parametrize(
+    "asked",
+    [
+        {"model": "claude-opus-5-5"},
+        {"agent_args": ["--model", "claude-opus-5-5"]},
+        {"agent_args": ["--fallback-model", "sonnet,claude-opus-5-5"]},
+    ],
+    ids=["--model", "the-agents-own-args", "a-fallback-model"],
+)
+def test_a_spawn_onto_a_kimi_slot_refuses_an_anthropic_model_before_its_window_opens(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    asked: dict[str, Any],
+) -> None:
+    """SF3 of the hard review of #744 (``fleet.spawn``'s early refusal had no test): an
+    Anthropic id asked of a Kimi slot, as the spawn's model or in the agent's own arguments,
+    is refused with ``claude_kimi.refusal``'s words before a window opens or a row is written;
+    without the refusal the window opened and its launch said so in its first line."""
+    kimi, _anthropic = _kimi_and_anthropic(monkeypatch)
+    spawned = len(tmux.spawned)
+
+    with pytest.raises(FleetError) as refused:
+        fleet.spawn(project, "coder", worktree=False, account=str(kimi.slot), **asked)
+
+    assert str(refused.value).startswith(
+        f"slot {kimi.slot} runs on Kimi Code (k3.1-pro): 'claude-opus-5-5' is not a Kimi model"
+    ), refused.value
+    assert len(tmux.spawned) == spawned
+    with store_session() as store:
+        assert store.live_fleet_agents() == []
+
+
+def test_a_kimi_rows_own_accounts_are_full_when_its_only_other_kimi_slot_is_marked(
+    claude_on_path: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SF3 of the hard review of #744 (``handoff.own_accounts_full``'s narrowing had no test):
+    the question that lets a hand-over cross to another agent asks the leaving session's own
+    provider's accounts alone. A Kimi row whose only other Kimi slot is marked has nowhere on
+    its own agent to go, so its own accounts are full, though Anthropic's account 3 has room:
+    a Kimi session cannot resume there. An Anthropic row is not full while account 3 is."""
+    kimi, anthropic = _kimi_and_anthropic(monkeypatch)
+    other = _kimi(_slot("kimi-two@example.com", "tok-kimi-two"))
+    assert claude_kimi.set_auto(other, True)
+    assert not claude_provider.is_kimi(anthropic) and anthropic.slot not in (kimi.slot, other.slot)
+    service.remember_limit(other.slot, "five_hour", datetime.now(tz=UTC) + timedelta(hours=3))
+
+    assert handoff.own_accounts_full(core.AGENT, kimi.slot)
+    assert handoff.own_accounts_full(core.AGENT, kimi.slot, ran_on=claude_provider.KIMI)
+    second = _slot("third@example.com", "tok-third", expires_in=timedelta(days=3650))
+    assert not claude_provider.is_kimi(second)
+    assert not handoff.own_accounts_full(core.AGENT, second.slot)  # account 3 has room
+    # Its Kimi slot removed and the number retaken by an Anthropic account: the slot alone
+    # would read the row as Anthropic's (account 3 has room); its record keeps it Kimi's.
+    service.remove(kimi, force=True)
+    retaken = core.create_account()
+    assert retaken.slot == kimi.slot and not claude_provider.is_kimi(retaken)
+    assert not handoff.own_accounts_full(core.AGENT, kimi.slot)
+    assert handoff.own_accounts_full(core.AGENT, kimi.slot, ran_on=claude_provider.KIMI)
+
+
+def test_a_kimi_row_whose_number_anthropic_retook_crosses_agents_once_its_kimi_slots_are_full(
+    claude_on_path: Path,  # noqa: F811
+    codex_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SF1 at the switch's gate to another agent (``[accounts] cross_agent_handover``): Kimi
+    slot 2 removed and its number retaken by an Anthropic account, the only other Kimi slot
+    marked, Anthropic's account 3 and a Codex account with room. The session's own accounts
+    are its provider's, as its record says: all full, so it crosses to Codex. Read by the
+    number alone, account 3 had room, nothing crossed, and the switch refused account 3 as a
+    crossing of providers. The control: a row with no Kimi record takes account 3."""
+    from tests.test_hand_off_across_agents import _codex_slot
+
+    kimi, anthropic = _kimi_and_anthropic(monkeypatch)
+    other = _kimi(_slot("kimi-two@example.com", "tok-kimi-two"))
+    assert claude_kimi.set_auto(other, True)
+    service.remember_limit(other.slot, "five_hour", datetime.now(tz=UTC) + timedelta(hours=3))
+    usage = service.http_get
+    monkeypatch.setattr(
+        service,
+        "http_get",
+        lambda url, headers, timeout: (
+            (404, b"", {}) if "kimi" in url else usage(url, headers, timeout)
+        ),
+    )
+    codex = _codex_slot(10)
+    config = load_config()
+    config.accounts.cross_agent_handover = True
+    save_config(config)
+    _gone_and_retaken(kimi)
+
+    def target(ran_on: str | None) -> tuple[service.AccountChoice, str]:
+        return fleet._handover_target(
+            None,
+            None,
+            kind=core.AGENT,
+            role="coder",
+            project=project,
+            current=kimi.slot,
+            automatic=True,
+            ran_on=ran_on,
+        )
+
+    crossed, whose = target(claude_provider.KIMI)
+    assert whose == "codex" and crossed.account is not None, crossed
+    assert crossed.account.slot == codex.slot
+    kept, whose = target(None)
+    assert whose == core.AGENT and kept.account is not None, kept
+    assert kept.account.slot == anthropic.slot
 
 
 def _gone_and_retaken(kimi: ClaudeAccount) -> None:

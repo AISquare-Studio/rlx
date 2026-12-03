@@ -71,6 +71,7 @@ from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent, FleetAgentStatus, TeamTask
+from aisquare.services import account_provider
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
@@ -402,6 +403,7 @@ def move_offer(status: FleetAgentStatus) -> MoveOffer | None:
             agent=kind,
             family=family,
             max_age=accounts_service.USAGE_MAX_AGE_SECONDS,
+            ran_on=account_provider.ran_on(agent.launch_spec),
         )
     except Exception:
         return None

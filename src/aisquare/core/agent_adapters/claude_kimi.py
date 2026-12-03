@@ -607,7 +607,21 @@ class LaunchModel:
 
 
 MODEL_FLAG: Final = "--model"
+FALLBACK_FLAG: Final = "--fallback-model"
+"""Claude Code's models to fall back to when the first is overloaded, comma-separated; it takes
+them in any session (2.1.335). rlx never adds one, so only a typed one is here."""
 EFFORT_FLAG: Final = "--effort"
+
+
+def fallback_models(args: list[str]) -> list[str]:
+    """Each model ``args`` names with :data:`FALLBACK_FLAG`, read as Claude Code reads its
+    options (``types.option_occurrences``), every comma-separated one apart."""
+    return [
+        part.strip()
+        for item in option_occurrences(args, FALLBACK_FLAG)
+        for part in item.value.split(",")
+        if part.strip()
+    ]
 
 
 def _replaced(args: list[str], flag: str, value: str) -> list[str]:
@@ -624,9 +638,10 @@ def map_launch_args(
 ) -> tuple[list[str], LaunchModel]:
     """``args`` (a Claude Code launch's whole argv after the binary) as a Kimi-backed slot runs
     them: every ``--model`` the slot's Kimi id (:func:`model_for`; :class:`ModelRefused` for one
-    it cannot run, before anything starts), every ``--effort`` on K3.1 Pro's scale
-    (:func:`effort_for`). ``--model`` is added when none is given, so the session asks for the
-    slot's model whatever a settings file under it says."""
+    it cannot run, before anything starts), each model of every ``--fallback-model`` likewise
+    (an Anthropic one would fall back off Kimi, hard reviewer's N1 on #744), every ``--effort``
+    on K3.1 Pro's scale (:func:`effort_for`). ``--model`` is added when none is given, so the
+    session asks for the slot's model whatever a settings file under it says."""
     notes: list[str] = []
     models = [item.value for item in option_occurrences(args, MODEL_FLAG)]
     chosen = provider.model
@@ -636,6 +651,12 @@ def map_launch_args(
         if chosen != value:
             notes.append(f"model {value!r} → {chosen!r} ({LABEL})")
     out = _replaced(out, MODEL_FLAG, chosen) if models else [MODEL_FLAG, chosen, *out]
+    for item in option_occurrences(out, FALLBACK_FLAG):
+        parts = fallback_models([FALLBACK_FLAG, item.value])
+        value = ",".join(dict.fromkeys(model_for(part, provider, slot=slot) for part in parts))
+        if parts and value != item.value:
+            notes.append(f"fallback model {item.value!r} → {value!r} ({LABEL})")
+            out[item.value_index] = item.prefix + value
     effort: str | None = None
     for item in option_occurrences(out, EFFORT_FLAG):
         mapped = effort_for(item.value)
@@ -746,8 +767,17 @@ def checks(provider: SlotProvider, *, fetch: UsageFetch | None) -> list[Check]:
         mode = stat.S_IMODE(path.stat().st_mode)
         found.append(Check("key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}"))
         return found
-    if restricted is None:  # Windows would not say: the add set it owner-only
-        found.append(Check("key file", True, f"{path.name} present, owner-only ACL set at add"))
+    if restricted is None:
+        # Windows would not give the DACL back: the add set it owner-only, but nothing here
+        # read that it still is, so the row does not say it is (hard reviewer's N7 on #744).
+        # Not a failure: no fix would make Windows answer.
+        found.append(
+            Check(
+                "key file",
+                True,
+                f"{path.name} present; owner-only not verified (Windows did not say)",
+            )
+        )
     else:
         found.append(Check("key file", True, f"{path.name} present, owner-only"))
     key = read_key(provider)

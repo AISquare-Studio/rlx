@@ -1324,18 +1324,34 @@ def _leaving_account(
 
 
 def same_provider(
-    accounts: Sequence[ClaudeAccount], leaving: Iterable[int], *, agent: str
+    accounts: Sequence[ClaudeAccount],
+    leaving: Iterable[int],
+    *,
+    agent: str,
+    ran_on: str | None = None,
 ) -> list[ClaudeAccount]:
     """``accounts`` a session of ``agent`` leaving the slot in ``leaving`` may move to: those it
     would not cross to another model provider on, by THE crossing rule
     (``account_provider.crosses``), which ``fleet switch``, a restart and a fork ask too. So a
     Kimi-backed session goes only to a Kimi-backed slot, and an Anthropic one never to one: a
-    session's thinking is signed by the provider that wrote it. All of them when the slot is
-    none of ``agent``'s (:func:`_leaving_account`)."""
+    session's thinking is signed by the provider that wrote it.
+
+    ``ran_on``, the provider the session's spawn recorded (``account_provider.ran_on``), answers
+    for it over its slot, as it does for the switch: after a forced removal the slot's number
+    may name another account, an Anthropic one, and a Kimi-written session is Kimi's all the
+    same (the hard reviewer's SF1 on #744). All of ``accounts`` when neither says: no
+    ``ran_on``, and the slot none of ``agent``'s (:func:`_leaving_account`)."""
     gone = _leaving_account(accounts, leaving, agent)
-    if gone is None:
+    if gone is None and ran_on is None:
         return list(accounts)
-    return [a for a in accounts if not account_provider.crosses(agent, gone.slot, a)]
+    slot = gone.slot if gone is not None else None
+    return [a for a in accounts if not account_provider.crosses(agent, slot, a, ran_on=ran_on)]
+
+
+def _runs_elsewhere(gone: ClaudeAccount | None, ran_on: str | None) -> bool:
+    """Whether the session leaving ``gone`` runs on another provider than its agent's own (a
+    Kimi-backed one), read as :func:`same_provider` reads it (``account_provider.runs_on``)."""
+    return account_provider.runs_on(gone, ran_on=ran_on) != account_provider.OWN_KEY
 
 
 def auto_pickable(accounts: Sequence[ClaudeAccount]) -> list[ClaudeAccount]:
@@ -1479,14 +1495,12 @@ def set_default(
             "pick it — enable it first"
             + prog.shell_advice(f": {prog.word()} accounts enable {ref_for(account)}")
         )
-    if account is not None and project is None and not core.auto_selectable(account):
-        # Rank 1 is what an automatic pick takes first, which a Kimi-backed slot not opted in
-        # never is: naming it the machine's default is the owner's opt-in (manager's call,
-        # board seq 31309; decision 31237 lists an explicit default), so it is opted in here,
-        # as `accounts enable` would.
-        from aisquare.core.agent_adapters import claude_kimi
-
-        claude_kimi.set_auto(account, True)
+    # Rank 1 is what an automatic pick takes first, which a Kimi-backed slot not opted in
+    # never is: naming it the machine's default is the owner's opt-in (manager's call, board
+    # seq 31309; decision 31237 lists an explicit default), so it is opted in, as `accounts
+    # enable` would, once the order says it is rank 1: a write the store refused leaves it as
+    # it was (hard reviewer's N3 on #744). `accounts move <it> top` opts nothing in.
+    opt_in = account is not None and project is None and not core.auto_selectable(account)
     try:
         with store_session() as store:
             # The row must exist before it can be the default.
@@ -1515,6 +1529,10 @@ def set_default(
         raise NoSuchAccount(_vanished(account, whose)) from exc
     except sqlite3.Error as exc:
         raise AccountsUnreadable(f"the accounts registry cannot be written ({exc})") from exc
+    if opt_in and account is not None:
+        from aisquare.core.agent_adapters import claude_kimi
+
+        claude_kimi.set_auto(account, True)
     return account
 
 
@@ -2151,13 +2169,22 @@ def accounts_settings() -> AccountsSettings:
 
 
 def somewhere_to_hand_over(
-    leaving: int | None = None, *, agent: str | None = None, across: bool = False
+    leaving: int | None = None,
+    *,
+    agent: str | None = None,
+    across: bool = False,
+    ran_on: str | None = None,
 ) -> bool:
     """Whether a hand-over of an agent on slot ``leaving`` has an account to go to: an
     enabled, signed-in one other than ``leaving``. Not knowing which slot the agent is on
     (``None``), two such accounts, so that one is not the agent's. Given ``agent`` (the
     row's), only that agent's accounts count, as :func:`choose_for_handover` picks only
     among them: a Codex agent's limit is no hand-over to a Claude Code account.
+
+    ``ran_on`` is the provider the leaving session's spawn recorded (the fleet row's
+    ``launch_spec``: ``account_provider.ran_on``), which says where it may go over its slot, as
+    for :func:`choose_for_handover`; it is ``agent``'s session's, so it weighs ``agent``'s
+    accounts alone.
 
     ``across`` asks it of ANOTHER agent than the one leaving (``handoff.somewhere_across``):
     ``leaving`` is none of ``agent``'s accounts, so none is excluded by its number (#106:
@@ -2193,9 +2220,10 @@ def somewhere_to_hand_over(
         own = [account for account in accounts if account.agent == each]
         if leaving is not None and not across:
             # A Kimi-backed session to a Kimi-backed slot (`account_provider.crosses`).
-            own = same_provider(own, (leaving,), agent=each)
+            recorded = ran_on if each == agent else None
+            own = same_provider(own, (leaving,), agent=each, ran_on=recorded)
             gone = _leaving_account(own, (leaving,), each)
-            if gone is not None and claude_provider.is_kimi(gone):
+            if _runs_elsewhere(gone, recorded):
                 # Its provider's limits are known only from the errors its sessions hit,
                 # which the chooser reads as marks: one in force is no room, there as here.
                 own = _unmarked(own)
@@ -5774,6 +5802,7 @@ def choose_for_handover(
     family: str | None = None,
     max_age: float | None = None,
     task_id: str | None = None,
+    ran_on: str | None = None,
 ) -> AccountChoice:
     """The target of a hand-over: HEADROOM FIRST; the ladder only when nothing can be measured.
 
@@ -5812,6 +5841,12 @@ def choose_for_handover(
     Among the accounts under the line, the target is the balanced pick's (#35,
     :func:`balanced_pick`), the one a launch of ``role`` (working ``task_id``) would take:
     a limit's switch, a switch by hand and asq's *Move* offer all name that account.
+
+    ``ran_on``, the provider the leaving session's spawn recorded (``account_provider.ran_on``
+    of its launch spec), keeps it among that provider's accounts whatever its slot's number
+    names now (:func:`same_provider`): the switch's own crossing check reads it, so the two
+    agree. ``None`` when ``agent`` is not the leaving session's agent: a move across agents
+    starts afresh.
     """
     skip = frozenset(exclude)  # read three times below: never an iterator
     if explicit is not None:
@@ -5828,7 +5863,9 @@ def choose_for_handover(
     # The leaving session's provider's accounts alone (a Kimi-backed session to a Kimi-backed
     # slot, an Anthropic one never to one: `account_provider.crosses`), of those an automatic
     # pick may take.
-    own = auto_pickable(same_provider([a for a in accounts if a.agent == agent], skip, agent=agent))
+    own = auto_pickable(
+        same_provider([a for a in accounts if a.agent == agent], skip, agent=agent, ran_on=ran_on)
+    )
     decision = headroom_decision(
         own,
         switch_at=settings.switch_at,
@@ -5846,7 +5883,7 @@ def choose_for_handover(
     if automatic:
         return AccountChoice(None, None, notes)
     gone = _leaving_account(accounts, skip, agent)
-    if gone is None or not claude_provider.is_kimi(gone):
+    if not _runs_elsewhere(gone, ran_on):
         fallback = choose(
             None,
             role=role,
@@ -5875,7 +5912,7 @@ def choose_for_handover(
     # THIS move, and with every other account marked the machine default moved the agent
     # back onto the account that had just refused it (review of #304, reviewer-a, major 2).
     # Only `--to` (``explicit``, above) may name a marked account.
-    fallback = _not_crossing(fallback, gone, agent)
+    fallback = _not_crossing(fallback, gone, agent, leaving=skip, ran_on=ran_on)
     if fallback.account is not None:
         moment = _now()
         mark = next(
@@ -5890,16 +5927,25 @@ def choose_for_handover(
     return AccountChoice(fallback.account, fallback.source, [*notes, *fallback.notes])
 
 
-def _not_crossing(choice: AccountChoice, gone: ClaudeAccount | None, agent: str) -> AccountChoice:
-    """``choice`` when a session of ``agent`` leaving ``gone`` would not cross to another model
-    provider on its account, else no account and why, in THE crossing rule's one message
-    (``account_provider.crossing``, the one ``fleet switch`` says): never a Kimi-backed session
-    onto an Anthropic account, nor the reverse. The ladder's fallback goes through here;
-    ``--to`` is refused by the switch itself in the same words."""
+def _not_crossing(
+    choice: AccountChoice,
+    gone: ClaudeAccount | None,
+    agent: str,
+    *,
+    leaving: Iterable[int] = (),
+    ran_on: str | None = None,
+) -> AccountChoice:
+    """``choice`` when a session of ``agent`` leaving ``gone`` (the slot in ``leaving``; its
+    spawn recorded ``ran_on``) would not cross to another model provider on its account, else
+    no account and why, in THE crossing rule's one message (``account_provider.crossing``, the
+    one ``fleet switch`` says): never a Kimi-backed session onto an Anthropic account, nor the
+    reverse. The ladder's fallback goes through here; ``--to`` is refused by the switch itself
+    in the same words."""
     target = choice.account
-    if target is None or gone is None:
+    if target is None or (gone is None and ran_on is None):
         return choice
-    why = account_provider.crossing(agent, gone.slot, target)
+    slot = gone.slot if gone is not None else min(leaving, default=None)
+    why = account_provider.crossing(agent, slot, target, ran_on=ran_on)
     return choice if why is None else AccountChoice(None, None, [*choice.notes, why])
 
 

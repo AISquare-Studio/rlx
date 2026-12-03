@@ -829,6 +829,36 @@ def test_naming_a_kimi_slot_the_machine_default_is_the_owners_opt_in(
     assert other.exit_code == 0 and "automatic selection" not in other.output
 
 
+def test_a_machine_default_the_store_refused_opts_nothing_in_and_move_top_never_does(
+    fake_home: Path, work: ProjectInfo, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hard reviewer's N3 on #744. ``set_default`` wrote the opt-in before the order: a
+    store that refused the rank left the slot opted in though it was not made the default.
+    Now the opt-in follows the write. ``accounts move <kimi> top`` reorders and opts nothing
+    in, and the default's help says that is the one difference between them."""
+    import sqlite3
+
+    _slot("work@example.com", "tok-work")
+    kimi = _kimi_slot("a")
+
+    def refused(store: Any, order: Any) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service, "_rank_first", refused)
+        with pytest.raises(service.AccountsUnreadable):
+            service.set_default(str(kimi.slot))
+    assert not core.auto_selectable(service.resolve(str(kimi.slot)))
+
+    service.move(str(kimi.slot), "top")
+    assert service.list_accounts()[0].slot == kimi.slot
+    assert not core.auto_selectable(service.resolve(str(kimi.slot)))
+
+    helped = runner.invoke(app, ["accounts", "default", "--help"])
+    said = " ".join(helped.output.split())
+    assert "a Kimi Code slot named so is also opted in to automatic selection" in said, said
+
+
 def test_held_out_says_per_surface_how_to_run_there(fake_home: Path, work: ProjectInfo) -> None:
     """R1's S6: ``HeldOut`` suggested ``--account`` everywhere, persona import included, which has
     no such flag: there the role's binding names the account."""
@@ -1212,13 +1242,17 @@ def test_the_doctor_row_of_a_kimi_slot(fake_home: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits; Windows reads the DACL")
-def test_the_doctor_says_a_key_file_others_can_read_on_posix(fake_home: Path) -> None:
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o620], ids=oct)
+def test_the_doctor_says_a_key_file_others_can_read_on_posix(fake_home: Path, mode: int) -> None:
+    """Any bit for the group or for others is a key someone else can read or replace: a
+    group-readable 0640 as much as a world-readable 0644 (hard reviewer's N5 on #744: only
+    0644 was tested, so a check that read the world bits alone passed)."""
     kimi = _kimi_slot("a")
-    (kimi.config_dir / claude_provider.KEY_FILE).chmod(0o644)
+    (kimi.config_dir / claude_provider.KEY_FILE).chmod(mode)
 
     loose = claude_kimi.doctor_row(kimi, fetch=None)
 
-    assert loose is not None and not loose.ok and "mode 0644" in loose.detail
+    assert loose is not None and not loose.ok and f"mode {mode:04o}" in loose.detail
     assert loose.fix is not None and loose.fix.startswith("chmod 600")
     assert paths.owner_only(kimi.config_dir / claude_provider.KEY_FILE) is False
     (kimi.config_dir / claude_provider.KEY_FILE).chmod(0o600)
@@ -1258,7 +1292,8 @@ def test_on_windows_the_doctor_reads_the_key_files_dacl_not_its_mode_bits(
     monkeypatch.setattr(paths, "dacl_sddl", lambda path: None)  # Windows would not say
     unknown = claude_kimi.doctor_row(kimi, fetch=None)
     assert unknown is not None and unknown.ok
-    assert "owner-only ACL set at add" in unknown.detail
+    assert "owner-only not verified (Windows did not say)" in unknown.detail
+    assert "owner-only ACL set" not in unknown.detail  # never claimed unread
 
 
 def test_doctor_lists_one_row_per_kimi_slot(
