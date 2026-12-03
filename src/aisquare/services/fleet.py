@@ -6372,7 +6372,10 @@ def spawn(
         # refused now, before a window that would only say so in its first line.
         from aisquare.core.agent_adapters import claude_kimi
 
-        asked = [models.runs.model, harness.model_arg([*native, *arguments.argv])]
+        # The model it runs (`models.runs`, read off these same arguments) and each fallback
+        # it names: the launch's own rewrite asks the same of the final argv.
+        given = [*native, *arguments.argv]
+        asked = [models.runs.model, *claude_kimi.fallback_models(given)]
         refused = claude_kimi.refusal(choice.account, asked)
         if refused is not None:
             raise FleetError(refused)
@@ -15052,6 +15055,7 @@ def switch(
                 else None
             ),
             max_age=max_age,
+            ran_on=account_provider.ran_on(record.spec),
         )
     except claude_accounts_service.NoSuchAccount as exc:
         raise FleetError(str(exc)) from exc
@@ -15326,6 +15330,7 @@ def _handover_target(
     automatic: bool,
     family: str | None = None,
     max_age: float | None = None,
+    ran_on: str | None = None,
 ) -> tuple[claude_accounts_service.AccountChoice, str]:
     """The account a hand-over of ``kind``'s agent goes to, and the agent it runs there.
 
@@ -15338,7 +15343,9 @@ def _handover_target(
     manual switch takes the least-bad own account, or the ladder. Every account is the
     resolver's (tests/test_one_account_resolver.py). ``family`` is the session's model
     family (#277): it weighs ``kind``'s own accounts alone, as another agent starts on a
-    model of its own."""
+    model of its own. ``ran_on``, the provider the session's spawn recorded
+    (``account_provider.ran_on``), likewise: it keeps a Kimi-written session among Kimi
+    accounts whatever its slot's number names now, as the crossing check below reads it."""
     exclude = () if current is None else (current,)
 
     def among(
@@ -15353,6 +15360,7 @@ def _handover_target(
             agent=whose,
             family=family if whose == kind else None,
             max_age=max_age,
+            ran_on=ran_on if whose == kind else None,
         )
 
     if agent is not None:
@@ -15377,7 +15385,7 @@ def _handover_target(
     if first.account is not None:
         return first, kind
     across: list[str] = []
-    if handoff.own_accounts_full(kind, current, family=family):
+    if handoff.own_accounts_full(kind, current, family=family, ran_on=ran_on):
         pick = handoff.pick_across(kind, current)
         if pick.account is not None and pick.agent is not None:
             chosen = claude_accounts_service.AccountChoice(

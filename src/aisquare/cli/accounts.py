@@ -1058,7 +1058,9 @@ def default(
     PROJECT's default (``--project``) or a ROLE's binding (``--role``, the same
     thing ``team bind <role> --account`` writes). The MACHINE default is rank 1
     of the one priority order, across agents — the first enabled, signed-in
-    account — so at machine level this is an alias of ``accounts move <ref> top``.
+    account — so at machine level this is ``accounts move <ref> top``, with one
+    difference: a Kimi Code slot named so is also opted in to automatic selection
+    (``accounts enable``), which ``move ... top`` leaves as it is.
     A launch resolves them top-down: ``--account`` on the command line, then the
     role's binding, then the project's default, then the machine's; with no
     account signed in it runs on whatever binary of the default agent (``claude``, or

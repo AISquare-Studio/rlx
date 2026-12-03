@@ -18478,7 +18478,7 @@ def _two_slots_with_usage(monkeypatch: pytest.MonkeyPatch, work: float, personal
 
     monkeypatch.setattr(
         accounts_service,
-        "_http_get",
+        "http_get",
         _Usage({"tok-work": _payload(work), "tok-personal": _payload(personal)}),
     )
 
@@ -18663,7 +18663,7 @@ def test_a_move_before_the_limit_says_so_and_picks_from_the_cache_the_hook_just_
         return payload
 
     endpoint = _Usage({"tok-work": live(92), "tok-personal": live(10)})
-    monkeypatch.setattr(accounts_service, "_http_get", endpoint)
+    monkeypatch.setattr(accounts_service, "http_get", endpoint)
     agent = fleet_service.spawn(project, "coder", worktree=False).agent
     assert agent.account_slot == 3  # headroom: account 2 is over the line
     assert agent.launch_spec is not None
@@ -18800,7 +18800,7 @@ def _third_slot_with_usage(
 
     monkeypatch.setattr(
         accounts_service,
-        "_http_get",
+        "http_get",
         _Usage(
             {
                 "tok-work": _payload(work),
@@ -18839,7 +18839,7 @@ def test_a_switch_picks_by_headroom_before_the_binding_and_the_automatic_one_ref
 
     monkeypatch.setattr(  # the same three slots, the endpoint re-scripted
         accounts_service,
-        "_http_get",
+        "http_get",
         _Usage({"tok-work": _payload(95), "tok-personal": _payload(99), "tok-third": _payload(90)}),
     )
     manual = fleet_service.switch(project, agent.label, to=None)
@@ -18864,7 +18864,7 @@ def test_a_manual_switch_falls_back_to_the_ladder_when_no_usage_can_be_read(
     accounts_service.set_default("3")
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
-    monkeypatch.setattr(accounts_service, "_http_get", _Usage({}))  # every token rejected
+    monkeypatch.setattr(accounts_service, "http_get", _Usage({}))  # every token rejected
 
     receipt = fleet_service.switch(project, agent.label)
 
@@ -18889,7 +18889,7 @@ def test_a_switch_that_finds_nothing_says_the_default_was_the_account_being_left
     accounts_service.set_disabled("3", True)  # so nothing after it can take the place
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
-    monkeypatch.setattr(accounts_service, "_http_get", _Usage({}))  # every token rejected
+    monkeypatch.setattr(accounts_service, "http_get", _Usage({}))  # every token rejected
 
     with pytest.raises(FleetError, match="no other account with headroom") as refused:
         fleet_service.switch(project, agent.label)
@@ -18963,7 +18963,7 @@ def test_an_automatic_hand_over_from_a_managed_slot_reads_and_launches_the_plain
     credentials.write_text(json.dumps(signed_in))
     work = _slot("work@example.com", "tok-work", expires_in=timedelta(days=3650))
     fetch = _Usage({"tok-plain": _payload(5), "tok-work": _payload(left_at)})
-    monkeypatch.setattr(accounts_service, "_http_get", fetch)
+    monkeypatch.setattr(accounts_service, "http_get", fetch)
     agent = fleet_service.spawn(project, "coder", worktree=False, account="2").agent
     _with_transcript(agent, None)
     # The worker's environment: what `launch --account 2` gave the agent, from a shell
@@ -19561,7 +19561,7 @@ def _a_plain_agent_with_no_slot(
     second = _slot("two@example.com", "tok-two", expires_in=timedelta(days=3650))
     assert second.slot == 2
     usage = _Usage({"tok-plain": _payload(5), "tok-two": _payload(slot_2_at)})
-    monkeypatch.setattr(accounts_service, "_http_get", usage)
+    monkeypatch.setattr(accounts_service, "http_get", usage)
     # Its hook's report: the config dir it runs under, read off its transcript's path.
     _with_transcript(agent, None)
     assert agent.session_id is not None

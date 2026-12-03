@@ -266,7 +266,7 @@ def test_a_refusal_the_product_swallows_is_still_logged(own_log: Path) -> None:
     assert [(e["event"], e["host"]) for e in entries] == [("socket.connect", "192.0.2.1")]
     said = guard.failure("tests/x.py::test_y", entries)
     assert said.startswith("tests/x.py::test_y reached for the network: socket.connect 192.0.2.1:9")
-    assert "claude_accounts._http_get" in said, "it says where to stub"
+    assert "claude_accounts.http_get" in said, "it says where to stub"
 
 
 def test_this_machine_is_let_through(own_log: Path) -> None:

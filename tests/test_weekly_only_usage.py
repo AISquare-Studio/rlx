@@ -263,7 +263,7 @@ def test_a_0_9_2_row_of_a_weekly_only_account_is_served_as_its_week(
             )
         )
     fetch = _Usage({})
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
 
     served = service.cached_usage([account], now=NOW)[account.slot]
 
@@ -390,7 +390,7 @@ def _ladder(monkeypatch: pytest.MonkeyPatch) -> dict[str, ClaudeAccount]:
             "tok-max": _week_alone(2.0),
         }
     )
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
     return slots
 
 

@@ -678,7 +678,7 @@ def _plan_hand_over(
     # (`recorded_adapter`): asked of every agent's accounts, a signed-in Codex one started a
     # worker that could only refuse (review r16 of #113, 3/8).
     from aisquare.core.agent_adapters import DEFAULT_AGENT
-    from aisquare.services import handoff  # lazy: only a limit reads it, never every hook
+    from aisquare.services import account_provider, handoff  # lazy: only a limit reads them
 
     whose = agent.agent or DEFAULT_AGENT
     # One account: `wait`, with no board note on every limit that it is. A registry
@@ -687,7 +687,9 @@ def _plan_hand_over(
     # is on: the worker crosses once every own account is read full (task #15).
     return _HandOverPlan(
         agent,
-        go=claude_accounts_service.somewhere_to_hand_over(leaving, agent=whose)
+        go=claude_accounts_service.somewhere_to_hand_over(
+            leaving, agent=whose, ran_on=account_provider.ran_on(agent.launch_spec)
+        )
         or handoff.somewhere_across(leaving, whose),
     )
 
@@ -1217,6 +1219,8 @@ def before_limit_worker(session_id: str) -> None:
         warned = store.ui_state(_key(_WARNED_KEY, agent))
     if settings.before_limit == "warn" and _warned(warned, found.slot):
         return
+    from aisquare.services import account_provider  # lazy: only a move past the line reads it
+
     choice = claude_accounts_service.choose_for_handover(
         role=agent.role,
         project=found.project,
@@ -1225,6 +1229,7 @@ def before_limit_worker(session_id: str) -> None:
         agent=_agent_of(agent),
         family=found.family,
         max_age=claude_accounts_service.PICK_MAX_AGE_SECONDS,
+        ran_on=account_provider.ran_on(agent.launch_spec),
     )
     if choice.account is None:
         return  # no account under the line: it carries on where it is, and nobody is told

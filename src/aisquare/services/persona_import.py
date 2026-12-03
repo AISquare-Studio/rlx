@@ -211,16 +211,10 @@ def _manager_env(selected: ResolvedAgent) -> tuple[dict[str, str], Path]:
         raise EngineUnavailable(f"manager engine: {exc}") from None
     if choice.account is not None:
         accounts_core.apply_launch_env(env, choice.account, shell=os.environ)
-    # As a launch rewrites it (`account_provider.on_provider`, here with no argv yet: the
-    # engine's own call is rewritten in `draft_with_manager`): onto a Kimi Code-backed slot,
-    # no login of this shell's, which Claude Code would send to Kimi before the slot's own
-    # key; onto an Anthropic account, no Kimi session's routing inherited from its pane.
-    account_provider.on_provider(
-        [],
-        env,
-        account_provider.in_env(env, selected.adapter.id, known=choice.account),
-        agent=selected.adapter.id,
-    )
+    # Not rewritten for its provider here: `draft_with_manager`, its one caller, runs the
+    # engine's call and this environment through the one provider rewrite
+    # (`account_provider.on_provider`), keyed on the slot `env` names, which nothing here
+    # changes (a second, env-only pass here did the same work twice: hard reviewer's N4).
     env["AISQUARE_TEAM"] = "0"
     return env, choice.account.config_dir if choice.account is not None else selected.config_dir
 

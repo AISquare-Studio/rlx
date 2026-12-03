@@ -75,7 +75,7 @@ def _claude_slot(monkeypatch: pytest.MonkeyPatch, used: float) -> ClaudeAccount:
     from aisquare.services import claude_accounts as accounts_service
 
     account = _slot("claude@example.com", "tok-claude", expires_in=timedelta(days=3650))
-    monkeypatch.setattr(accounts_service, "_http_get", _Usage({"tok-claude": _payload(used)}))
+    monkeypatch.setattr(accounts_service, "http_get", _Usage({"tok-claude": _payload(used)}))
     return account
 
 
@@ -89,7 +89,7 @@ def _claude_slots(monkeypatch: pytest.MonkeyPatch, *used: float) -> list[ClaudeA
     ]
     monkeypatch.setattr(
         accounts_service,
-        "_http_get",
+        "http_get",
         _Usage({f"tok-c{n}": _payload(figure) for n, figure in enumerate(used)}),
     )
     return accounts
@@ -515,7 +515,7 @@ def test_either_versions_five_hour_notice_marks_its_account_and_the_hand_over_cr
     def unreachable(*args: Any, **kwargs: Any) -> Any:
         raise OSError("connection refused")
 
-    monkeypatch.setattr(accounts_service, "_http_get", unreachable)
+    monkeypatch.setattr(accounts_service, "http_get", unreachable)
     codex = _codex_slot(10)
     payload, _ = claude_code_notice(version, "five_hour")
     now = datetime.now(tz=UTC)

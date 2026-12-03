@@ -306,6 +306,13 @@ def ran_on(spec: LaunchSpec | None) -> str | None:
     return None if spec is None else spec.provider
 
 
+def runs_on(account: ClaudeAccount | None, *, ran_on: str | None = None) -> str:
+    """The provider a session that was on ``account`` runs on, as THE crossing rule reads it
+    (:func:`crosses`): the one its spawn recorded (``ran_on``), else ``account``'s (``None``:
+    the plain home, or a slot since removed); :data:`OWN_KEY` for its agent's own."""
+    return ran_on if ran_on is not None else _provider_key(of_account(account))
+
+
 def crosses(
     agent: str,
     leaving: int | None,

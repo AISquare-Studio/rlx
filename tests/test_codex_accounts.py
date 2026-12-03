@@ -158,7 +158,7 @@ def _installed(monkeypatch: pytest.MonkeyPatch, **found: str | None) -> None:
 def no_network(monkeypatch: pytest.MonkeyPatch) -> Mock:
     """Any usage request fails the test: Codex usage is read from files only."""
     fetch = Mock(side_effect=AssertionError("a usage request was made"))
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
     return fetch
 
 

@@ -16,7 +16,9 @@ never room. A 403 from the edge in front of Kimi (Cloudflare answers one to a re
 is a reading not taken now; an opted-in slot with no limit mark in force then counts as having
 room (``services.claude_accounts.headroom_decision``), as it does for a 404 or an answer with no
 window this reader knows, the plain note :data:`NOT_REPORTED` that leaves the slot's limits to
-the errors its sessions hit. Never Anthropic's numbers, never a 0 % nobody read.
+the errors its sessions hit. Never Anthropic's numbers, never a 0 % nobody read. Every request
+to Kimi, the add command's key check among them, is :func:`ask`'s: one header set, one timeout,
+one reading of the answer (:class:`KimiAnswer`).
 
 **Limits** (:func:`limit_window`). A Kimi quota error reaches Claude Code as an HTTP 429 whose
 ``error.type`` is ``exceeded_current_quota_error``. Claude Code 2.1.335, run against a stand-in
@@ -51,21 +53,25 @@ import json
 import re
 import stat
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 from aisquare.core import paths
 from aisquare.core.agent_adapters.claude_provider import (
     CONTEXT_WINDOWS,
+    KEY_FLAW_WORDS,
     LABEL,
     LONG_CONTEXT_MODEL,
     SlotProvider,
+    api_base,
+    host,
+    key_file_flaw,
     provider_of,
     read_key,
 )
-from aisquare.core.agent_adapters.types import option_occurrences
+from aisquare.core.agent_adapters.types import UsageFetch, option_occurrences
 from aisquare.models import (
     MONTH_WINDOW,
     SESSION_MINUTES,
@@ -84,6 +90,8 @@ USAGES_PATH: Final = "/usages"
 """Under :attr:`SlotProvider.api_base`: ``https://api.kimi.ai/coding/v1/usages``."""
 MODELS_PATH: Final = "/models"
 TIMEOUT_SECONDS: Final = 10.0
+"""How long one request to Kimi may take (:func:`ask`): a usage read, the doctor's, the add
+command's key check alike."""
 
 NOT_REPORTED: Final = "Kimi reports usage to its own CLI only"
 """What a slot shows in place of figures when ``/usages`` has none for its key (a 404, an answer
@@ -140,21 +148,94 @@ def key_refused(status: int, body: Any) -> bool:
     return isinstance(kind, str) and kind.strip().lower() in _AUTH_ERRORS
 
 
-Fetch = Callable[[str, Mapping[str, str], float], tuple[Any, ...]]
-"""The service's GET (``services.claude_accounts._http_get``): ``(status, body[, headers])``."""
+Reading = Literal["answered", "refused", "not_there", "rate_limited", "unreadable"]
+"""What one answer from Kimi says (:attr:`KimiAnswer.reading`)."""
 
 
-def _headers(key: str) -> dict[str, str]:
+def request_headers(key: str) -> dict[str, str]:
+    """THE headers of a request to Kimi on ``key``: the key both ways, as Claude Code sends it
+    through a slot's key helper, and a ``User-Agent`` (without one, Cloudflare in front of Kimi
+    answers 403 itself, measured 2026-12-03)."""
     from aisquare.core.version import __version__
 
     return {
-        # Both, as the add command's key check sends them (``services.kimi_slots``) and
-        # Claude Code does through the slot's key helper.
         "Authorization": f"Bearer {key}",
         "x-api-key": key,
         "Accept": "application/json",
         "User-Agent": f"aisquare-cli/{__version__}",
     }
+
+
+class HeaderRefused(ValueError):
+    """The HTTP client would not put the request's headers on the wire (a key with a line
+    break inside, which :func:`read_key` never returns). Stands in for the
+    client's own error, whose words quote the header, the key with it (tester's S3 on #784):
+    this one's words are fixed and it carries nothing of the original."""
+
+    def __init__(self) -> None:
+        super().__init__("the HTTP client refused a request header (the key's shape)")
+
+
+@dataclass(frozen=True)
+class KimiAnswer:
+    """One request to Kimi as :func:`ask` left it: the URL asked, the status and body when Kimi
+    (or the edge in front of it) answered, else the error that kept it from answering."""
+
+    url: str
+    status: int | None
+    body: bytes = b""
+    error: BaseException | None = None
+
+    @property
+    def host(self) -> str:
+        """Where it was asked, for words (``api.kimi.ai``)."""
+        return host(self.url)
+
+    @property
+    def reading(self) -> Reading:
+        """THE reading of a Kimi answer (R1's B2, decided on board seq 31309), the same for a
+        usage read, the doctor and the add command's key check: ``answered`` (2xx);
+        ``refused``, the key itself (:func:`key_refused`: a 401, or a 403 that is Kimi's own
+        authentication error); ``not_there`` (404: nothing kept at that path for this key);
+        ``rate_limited`` (429); and ``unreadable`` for everything else, nothing said of the
+        key: no answer (no network, a timeout, TLS), an edge's 403, a 5xx."""
+        status = self.status
+        if status is None:
+            return "unreadable"
+        if 200 <= status < 300:
+            return "answered"
+        if key_refused(status, self.body):
+            return "refused"
+        if status == _NOT_THERE:
+            return "not_there"
+        if status == 429:
+            return "rate_limited"
+        return "unreadable"
+
+
+def ask(base_url: str, path: str, key: str, *, fetch: UsageFetch) -> KimiAnswer:
+    """THE request to Kimi: ``GET`` the region at ``base_url`` (its Claude-style base,
+    ``…/coding``) for ``path`` under its API base (:data:`USAGES_PATH`, :data:`MODELS_PATH`),
+    with :func:`request_headers` and :data:`TIMEOUT_SECONDS`, through ``fetch``. What came back,
+    or what kept it from coming (an ``OSError``: the network, TLS, a timeout; or the HTTP
+    layer's own failure), as a :class:`KimiAnswer`. ``fetch`` is the service's GET
+    (``services.claude_accounts.http_get``) or a test's fake: core opens no socket. The key is
+    sent and never said."""
+    # Here, not at module scope: http.client pulls in ssl, which the import-cost ratchet keeps
+    # out of a plain `rlx` start (tests/test_iam_single_reader.py). Only a request needs it.
+    import http.client
+
+    url = api_base(base_url) + path
+    try:
+        answer = fetch(url, request_headers(key), TIMEOUT_SECONDS)
+    except (OSError, http.client.HTTPException) as exc:
+        return KimiAnswer(url, None, error=exc)
+    except ValueError:
+        # http.client's "Invalid header value b'Bearer …'": unreadable, and never its words,
+        # which carry the key (UnicodeEncodeError, a ValueError, names the character only, but
+        # is dropped the same). A fresh error, raised nowhere, so nothing chains the original.
+        return KimiAnswer(url, None, error=HeaderRefused())
+    return KimiAnswer(url, int(answer[0]), bytes(answer[1]))
 
 
 def _when(raw: Any) -> datetime | None:
@@ -217,32 +298,39 @@ def _unread(cause: UsageCause, reason: str, now: datetime | None) -> ClaudeUsage
     return ClaudeUsage(available=False, reason=reason, cause=cause, fetched_at=now)
 
 
-def usage(provider: SlotProvider, *, now: datetime | None, fetch: Fetch) -> ClaudeUsage:
+def usage(provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch) -> ClaudeUsage:
     """The slot's Kimi windows from ``GET {api_base}/usages``, or why there are none.
 
-    The key goes to Kimi's endpoint alone, through ``fetch`` (the service's GET: core opens no
-    socket), with a ``User-Agent`` (:func:`_headers`), and into no reason. A Console key is
-    answered (HTTP 200, measured 2026-12-03), so a refusal of the key (:func:`key_refused`) is
+    The key goes to Kimi's endpoint alone, by :func:`ask` (through ``fetch``, the service's
+    GET: core opens no socket), and into no reason. A Console key is answered (HTTP 200,
+    measured 2026-12-03), so a refusal of the key (:attr:`KimiAnswer.reading`) is
     :data:`KEY_REFUSED` (cause ``key_refused``); a 404, or an answer with no window, is
     :data:`NOT_REPORTED` (cause ``not_reported``). A 429 is a wait, as on Anthropic's endpoint;
     an edge's 403, a 5xx or no answer is a reading not taken now, said as what it is."""
     key = read_key(provider)
     if key is None:
-        return _unread(UsageCause.token_missing, "no Kimi Code key in the slot", now)
-    try:
-        answer = fetch(provider.api_base + USAGES_PATH, _headers(key), TIMEOUT_SECONDS)
-    except OSError as exc:
+        flaw = key_file_flaw(provider)
+        if flaw in (None, "missing", "empty"):
+            return _unread(UsageCause.token_missing, "no Kimi Code key in the slot", now)
         return _unread(
-            UsageCause.unreachable,
-            f"could not reach Kimi's usage endpoint ({type(exc).__name__})",
+            UsageCause.token_missing,
+            f"the slot's Kimi Code key file {KEY_FLAW_WORDS[flaw]}: "
+            "nothing was sent — re-add the key",
             now,
         )
-    status, body = int(answer[0]), answer[1]
-    if key_refused(status, body):
+    answer = ask(provider.base_url, USAGES_PATH, key, fetch=fetch)
+    reading, status = answer.reading, answer.status
+    if status is None:
+        return _unread(
+            UsageCause.unreachable,
+            f"could not reach Kimi's usage endpoint ({type(answer.error).__name__})",
+            now,
+        )
+    if reading == "refused":
         return _unread(UsageCause.key_refused, f"{KEY_REFUSED} (HTTP {status})", now)
-    if status == _NOT_THERE:
+    if reading == "not_there":
         return _unread(UsageCause.not_reported, NOT_REPORTED, now)
-    if status == 429:
+    if reading == "rate_limited":
         return ClaudeUsage(
             available=False,
             reason="HTTP 429 from Kimi's usage endpoint — rate-limited",
@@ -255,7 +343,7 @@ def usage(provider: SlotProvider, *, now: datetime | None, fetch: Fetch) -> Clau
         # asks again.
         return _unread(UsageCause.http_error, f"HTTP {status} from Kimi's usage endpoint", now)
     try:
-        payload = json.loads(body)
+        payload = json.loads(answer.body)
     except ValueError:
         return _unread(UsageCause.bad_answer, "Kimi's usage endpoint did not answer with JSON", now)
     found = windows_in(payload) if isinstance(payload, dict) else ()
@@ -267,7 +355,7 @@ def usage(provider: SlotProvider, *, now: datetime | None, fetch: Fetch) -> Clau
 
 
 def account_usage(
-    account: ClaudeAccount, *, now: datetime | None, fetch: Fetch
+    account: ClaudeAccount, *, now: datetime | None, fetch: UsageFetch
 ) -> ClaudeUsage | None:
     """:func:`usage` for a Kimi-backed ``account``; ``None`` for any other, whose reader is its
     own (``ClaudeCodeAccounts.usage``)."""
@@ -368,33 +456,41 @@ def auto_selectable(account: ClaudeAccount) -> bool:
     if provider_of(account) is None:
         return True
     from aisquare.core.agent_adapters.claude_provider import _marker
-    from aisquare.core.parsed_files import json_object, parsed_or
+    from aisquare.core.parsed_files import parsed_or
 
-    def opted(path: Any, text: str) -> bool:
-        return json_object(path, text).get(AUTO_FIELD) is True
+    return bool(parsed_or(_marker(account), _opted, False))
 
-    return bool(parsed_or(_marker(account), opted, False))
+
+def _opted(path: Any, text: str) -> bool:
+    """Whether a marker's ``text`` records the opt-in. Defined once: ``core.parsed_files`` keeps
+    an answer by its path AND its parse function, so one made per call was never found again
+    and left a dead entry in the shared LRU at every call, pushing the slots' ``.claude.json``
+    parses out (H1, board seq 31302)."""
+    from aisquare.core.parsed_files import json_object
+
+    return json_object(path, text).get(AUTO_FIELD) is True
 
 
 def set_auto(account: ClaudeAccount, on: bool) -> bool:
-    """Record the owner's opt-in (``on``) or opt-out on a Kimi-backed slot's marker, in one
-    atomic write that keeps every other field; ``False`` (nothing written) for any other
-    slot."""
+    """Record the owner's opt-in (``on``) or opt-out on a Kimi-backed slot's marker, through
+    the one locked, atomic marker update (``claude_provider.update_marker``), every other field
+    kept, a re-key's among them; ``False`` (nothing written) for any other slot, or a marker
+    that is no JSON object when read under the lock."""
     if provider_of(account) is None:
         return False
-    from aisquare.core.agent_adapters.claude_provider import _marker, dump
-    from aisquare.core.atomic import write_replacing
+    from aisquare.core.agent_adapters.claude_provider import update_marker
 
-    path = _marker(account)
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
+    def change(data: dict[str, Any]) -> bool:
+        if on:
+            data[AUTO_FIELD] = True
+        else:
+            data.pop(AUTO_FIELD, None)
+        return True
+
+    try:
+        return update_marker(account, change)
+    except ValueError:
         return False
-    if on:
-        data[AUTO_FIELD] = True
-    else:
-        data.pop(AUTO_FIELD, None)
-    write_replacing(path, dump(data))
-    return True
 
 
 def opt_in_hint(account: ClaudeAccount, *, program: str = "rlx") -> str:
@@ -539,7 +635,21 @@ class LaunchModel:
 
 
 MODEL_FLAG: Final = "--model"
+FALLBACK_FLAG: Final = "--fallback-model"
+"""Claude Code's models to fall back to when the first is overloaded, comma-separated; it takes
+them in any session (2.1.335). rlx never adds one, so only a typed one is here."""
 EFFORT_FLAG: Final = "--effort"
+
+
+def fallback_models(args: list[str]) -> list[str]:
+    """Each model ``args`` names with :data:`FALLBACK_FLAG`, read as Claude Code reads its
+    options (``types.option_occurrences``), every comma-separated one apart."""
+    return [
+        part.strip()
+        for item in option_occurrences(args, FALLBACK_FLAG)
+        for part in item.value.split(",")
+        if part.strip()
+    ]
 
 
 def _replaced(args: list[str], flag: str, value: str) -> list[str]:
@@ -556,9 +666,10 @@ def map_launch_args(
 ) -> tuple[list[str], LaunchModel]:
     """``args`` (a Claude Code launch's whole argv after the binary) as a Kimi-backed slot runs
     them: every ``--model`` the slot's Kimi id (:func:`model_for`; :class:`ModelRefused` for one
-    it cannot run, before anything starts), every ``--effort`` on K3.1 Pro's scale
-    (:func:`effort_for`). ``--model`` is added when none is given, so the session asks for the
-    slot's model whatever a settings file under it says."""
+    it cannot run, before anything starts), each model of every ``--fallback-model`` likewise
+    (an Anthropic one would fall back off Kimi, hard reviewer's N1 on #744), every ``--effort``
+    on K3.1 Pro's scale (:func:`effort_for`). ``--model`` is added when none is given, so the
+    session asks for the slot's model whatever a settings file under it says."""
     notes: list[str] = []
     models = [item.value for item in option_occurrences(args, MODEL_FLAG)]
     chosen = provider.model
@@ -568,6 +679,12 @@ def map_launch_args(
         if chosen != value:
             notes.append(f"model {value!r} → {chosen!r} ({LABEL})")
     out = _replaced(out, MODEL_FLAG, chosen) if models else [MODEL_FLAG, chosen, *out]
+    for item in option_occurrences(out, FALLBACK_FLAG):
+        parts = fallback_models([FALLBACK_FLAG, item.value])
+        value = ",".join(dict.fromkeys(model_for(part, provider, slot=slot) for part in parts))
+        if parts and value != item.value:
+            notes.append(f"fallback model {item.value!r} → {value!r} ({LABEL})")
+            out[item.value_index] = item.prefix + value
     effort: str | None = None
     for item in option_occurrences(out, EFFORT_FLAG):
         mapped = effort_for(item.value)
@@ -647,7 +764,7 @@ class Check:
     fix: str | None = None
 
 
-def checks(provider: SlotProvider, *, fetch: Fetch | None) -> list[Check]:
+def checks(provider: SlotProvider, *, fetch: UsageFetch | None) -> list[Check]:
     """The doctor's checks of one Kimi slot, in order, stopping where the next cannot be asked:
     the key file there and owner-only (0600; on Windows its DACL, ``core.paths.owner_only``);
     the endpoint answering; the key accepted (:func:`key_refused`); the pinned model in
@@ -678,29 +795,41 @@ def checks(provider: SlotProvider, *, fetch: Fetch | None) -> list[Check]:
         mode = stat.S_IMODE(path.stat().st_mode)
         found.append(Check("key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}"))
         return found
-    if restricted is None:  # Windows would not say: the add set it owner-only
-        found.append(Check("key file", True, f"{path.name} present, owner-only ACL set at add"))
+    if restricted is None:
+        # Windows would not give the DACL back: the add set it owner-only, but nothing here
+        # read that it still is, so the row does not say it is (hard reviewer's N7 on #744).
+        # Not a failure: no fix would make Windows answer.
+        found.append(
+            Check(
+                "key file",
+                True,
+                f"{path.name} present; owner-only not verified (Windows did not say)",
+            )
+        )
     else:
         found.append(Check("key file", True, f"{path.name} present, owner-only"))
     key = read_key(provider)
     if key is None:
-        found.append(Check("key file", False, f"{path.name} is empty", "re-add the key"))
+        flaw = key_file_flaw(provider) or "empty"
+        words = KEY_FLAW_WORDS[flaw]
+        found.append(Check("key file", False, f"{path.name} {words}", "re-add the key"))
         return found
     if fetch is None:
         return found
-    url = provider.api_base + MODELS_PATH
-    try:
-        answer = fetch(url, _headers(key), TIMEOUT_SECONDS)
-    except OSError as exc:
+    answer = ask(provider.base_url, MODELS_PATH, key, fetch=fetch)
+    url, status, body = answer.url, answer.status, answer.body
+    if status is None:
         found.append(
             Check(
-                "endpoint", False, f"{url} unreachable ({type(exc).__name__})", "check the network"
+                "endpoint",
+                False,
+                f"{url} unreachable ({type(answer.error).__name__})",
+                "check the network",
             )
         )
         return found
-    status, body = int(answer[0]), answer[1]
     found.append(Check("endpoint", True, f"{provider.api_base} answered HTTP {status}"))
-    if key_refused(status, body):
+    if answer.reading == "refused":
         found.append(
             Check("key", False, f"Kimi refused the key (HTTP {status})", "re-add a Console key")
         )
@@ -730,7 +859,7 @@ class DoctorRow:
     fix: str | None
 
 
-def doctor_row(account: ClaudeAccount, *, fetch: Fetch | None) -> DoctorRow | None:
+def doctor_row(account: ClaudeAccount, *, fetch: UsageFetch | None) -> DoctorRow | None:
     """The doctor's row of a Kimi-backed ``account`` (:func:`checks`), ``None`` for any other.
     Offline (``fetch`` ``None``) it says the network checks are ``--live``'s."""
     provider = provider_of(account)
