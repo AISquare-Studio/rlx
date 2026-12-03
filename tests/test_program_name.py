@@ -154,6 +154,7 @@ _SAMPLES: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "watch --stop": ("watch --stop", ("watch", "--stop")),
     "watch --detach": ("watch --detach", ("watch", "--detach")),
+    "service start": ("service start", ("service", "start")),
 }
 
 

@@ -220,9 +220,6 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # macOS only, beside the capacity it eats into (#92): fseventsd's memory, which
             # warns from 2 GB. Absent on other platforms, and where it cannot be read.
             *_optional(_check_file_events()),
-            # Whether rlx's service runs, which the tray shows with (SV1): it warns only when it
-            # starts at login and does not run, so it waits with the late rows.
-            *_optional(_check_service()),
             _check_watcher(),
             # Beside the watcher, whose periodic tidy frees what it counts (#60). Late: it warns
             # at 1 GB to free, which never pushes an urgent row out of the sidebar's first three.
@@ -230,6 +227,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # Warns when two asqs, or an asq and this aisquare, run different releases (#20), so
             # it waits with the late rows.
             _check_instances(),
+            # Beside the rlx processes that run: whether rlx's service does, which the tray shows
+            # with (SV1). It warns only when it starts at login and does not run: a late row.
+            *_optional(_check_service()),
             # The experimental switches, captain and Remote (#46): one ok row, and how to
             # turn one on while it is off.
             _experimental_check(),
