@@ -30,8 +30,9 @@ import pytest
 from rich.cells import cell_len
 from textual.pilot import Pilot
 
+from aisquare.cli.ui import spawn as spawn_ui
 from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.board_parts import LANE_ROWS, LaneRow
+from aisquare.cli.ui.board_parts import LABEL_MIN, LANE_ROWS, LaneRow
 from aisquare.cli.ui.sidebar import CardChips
 from aisquare.core.agent_adapters import claude_screen
 from aisquare.models import FleetAgentStatus, ProjectInfo, TeamSession
@@ -158,6 +159,26 @@ SAID = {
     "teach-auto-mode": "{} asks to teach auto mode: open it",
 }
 """What the lane's row says of each, the label in its place."""
+SHORT = {
+    "folder-trust": "{} asks for trust: open it",
+    "security-notes": "{} has notes to read: open it",
+    "codex-dialog": "{} is at a dialog: open it",
+    "unsent": "{} missed a message: open it",
+    "unknown-dialog": "{} is at a dialog: open it",
+    "teach-auto-mode": "{} is at a dialog: open it",
+}
+"""Each case's short form (``needs.short_said``), which the lane says where a name of
+``LABEL_MIN`` cells leaves no room for the whole sentence (asq at 70-80 columns, #766)."""
+LANES = {"100x30": 67, "80x24": 47, "70x24": 38, "60x24": 58}
+"""The lane's width in cells at each size, as #766 measured it."""
+SHORTENED = {
+    100: set(),
+    60: set(),
+    80: {"folder-trust", "security-notes", "unsent", "unknown-dialog"},
+    70: set(HELD),
+}
+"""The cases each size says in short, whatever the name: only those whose sentence cannot
+fit beside a name of ``LABEL_MIN`` cells."""
 
 
 def _lane(panel: BoardPanel) -> list[str]:
@@ -219,23 +240,32 @@ def test_a_dialog_before_or_outside_a_turn_takes_one_lane_row_and_rings_once_per
     assert seen["again"] == ["rung", "rung"], "a second flip rings once more"
 
 
-# --- the words, at 60 and 100 columns ------------------------------------------------------------
+# --- the words, at 60 to 100 columns ------------------------------------------------------------
 
 
 @pytest.mark.parametrize("group", [0, 1], ids=["first-rows", "the-rest"])
-@pytest.mark.parametrize("size", [(100, 30), (60, 24)], ids=["100x30", "60x24"])
+@pytest.mark.parametrize("name", ["coder-{}", "coder-plucky-ibex-mend-{}"], ids=["7", "24"])
+@pytest.mark.parametrize(
+    "size", [(100, 30), (80, 24), (70, 24), (60, 24)], ids=["100x30", "80x24", "70x24", "60x24"]
+)
 def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
-    alpha: ProjectInfo, script: Script, size: tuple[int, int], group: int
+    alpha: ProjectInfo, script: Script, size: tuple[int, int], name: str, group: int
 ) -> None:
     """Every case on the lane, as many at once as it shows rows (``LANE_ROWS``), in the rows'
-    order, as drawn: at 100 columns (67 cells)
-    each row whole, its key's words too; at 60 (58 cells) each sentence whole, what holds the
-    agent and the one thing to do, and only the key's dim words may be cut, or left out (as
-    #766's fit does, where no word of them fits)."""
+    order, as drawn: at 100 columns (67 cells) each row whole, its key's words too; at 60 (58
+    cells) each sentence whole, what holds the agent and the one thing to do, and only the
+    key's dim words may be cut, or left out (as #766's fit does, where no word of them fits).
+    At 80 and 70 columns (asq's sidebar shown: 47 and 38 cells) the one thing to do stays
+    whole too: where a name of ``LABEL_MIN`` cells leaves no room for the sentence, the row
+    says its short form (:data:`SHORT`), and the name is cut in its middle to fit. With a
+    name of ``LABEL_MAX`` characters (``coder-plucky-ibex-mend-1``) the same holds at every
+    size: the name is cut in its middle, never what to do (the tester's MINOR 2 on #774)."""
     cases = sorted(HELD)[group * LANE_ROWS : (group + 1) * LANE_ROWS]
     assert cases, "a group with no case"
+    labels = [name.format(n) for n in range(1, len(cases) + 1)]
+    assert {len(label) for label in labels} <= {7, spawn_ui.LABEL_MAX}
     script["prj_alpha"] = [
-        _row(f"coder-{n}", held=held, project=alpha) for n, held in enumerate(cases, start=1)
+        _row(label, held=held, project=alpha) for label, held in zip(labels, cases, strict=True)
     ]
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
@@ -249,21 +279,46 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
 
     seen = drive(go, size=size)
     whole = [
-        f"{n}  🔔 {SAID[held].format(f'coder-{n}')}   selects it"
-        for n, held in enumerate(cases, start=1)
+        f"{n}  🔔 {SAID[held].format(label)}   selects it"
+        for n, (label, held) in enumerate(zip(labels, cases, strict=True), start=1)
     ]
-    if size[0] == 100:
+    if size[0] == 100 and name == "coder-{}":
         assert seen["drawn"] == whole, seen
-        return
     width = seen["cells"][0]
-    assert width == 58, "the lane at 60 columns, as measured"
+    assert width == LANES[f"{size[0]}x{size[1]}"], "the lane's width, as measured"
     assert len(seen["drawn"]) == len(whole), seen
-    for drawn, row in zip(seen["drawn"], whole, strict=True):
-        sentence = row.split("   ")[0]
+    shortened = []
+    for n, (drawn, row, held) in enumerate(zip(seen["drawn"], whole, cases, strict=True), 1):
+        label, lead = labels[n - 1], f"{n}  🔔 "
+        said = SAID[held].format(label)
+        words = said
+        if cell_len(lead) + LABEL_MIN + cell_len(said.removeprefix(label)) > width:
+            words = SHORT[held].format(label)
+            shortened.append(held)
+        rest = words.removeprefix(label)
         assert cell_len(drawn) <= width, (drawn, width)
-        assert drawn.startswith(sentence), "what holds it and what to do, whole"
-        key = drawn.removeprefix(sentence)
-        assert key in (row.removeprefix(sentence), "") or key.endswith("…"), drawn
+        assert drawn.startswith(lead) and rest in drawn, f"the one thing to do, whole: {drawn}"
+        shown_name, _, key = drawn.removeprefix(lead).partition(rest)
+        if cell_len(lead) + cell_len(words) <= width:
+            assert shown_name == label, drawn
+            assert key in (row.removeprefix(f"{lead}{said}"), "") or key.endswith("…"), drawn
+            continue
+        head, _, tail = shown_name.partition("…")
+        assert tail and label.startswith(head) and label.endswith(tail), shown_name
+        assert key == "" and cell_len(drawn) == width, "the name cut by just what the row needs"
+    assert shortened == [held for held in cases if held in SHORTENED[size[0]]], shortened
+
+
+def test_each_dialog_has_a_short_form_ending_at_its_action_that_fits_70_columns() -> None:
+    """``needs.short_said`` for RA8 and RA9's words: what happened, said shorter where its
+    words are long, then the action, so each fits the lane at 70 columns (38 cells) with the
+    name at ``LABEL_MIN`` cells, as #766's kinds do; what it is for is left out."""
+    for held in sorted(HELD):
+        said = SAID[held].format("coder-1")
+        short = needs.short_said(said)
+        assert short == SHORT[held].format("coder-1"), (held, short)
+        assert short.endswith(needs.ACTION), short
+        assert cell_len("1  🔔 ") + LABEL_MIN + cell_len(short.removeprefix("coder-1")) <= 38
 
 
 @pytest.mark.parametrize("held", sorted(HELD))
