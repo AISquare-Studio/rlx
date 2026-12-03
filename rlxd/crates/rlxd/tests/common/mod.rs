@@ -156,14 +156,28 @@ impl Run {
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
+/// rlx's config in every test home (`config.toml` in `AISQUARE_HOME`, which rlx reads
+/// whoever starts it): no rlx run there sends its daily active ping, nor reaches the API
+/// (#83). That ping is a detached process in a session of its own, outside anything a test
+/// holds. It posts to the API and then writes `state.json` in the home, after the test has
+/// removed it. The config is the switch that reaches every rlx in the home: rlxd passes no
+/// `DO_NOT_TRACK` to what it starts. Its `api_url` is a closed port on this machine, so a
+/// ping that started all the same would reach nothing. An rlx without the ping ignores
+/// the key.
+const RLX_CONFIG: &str = "# rlxd's tests (#83): no rlx in a test home sends the active ping, \
+                          or reaches the API.\n\
+                          api_url = \"http://127.0.0.1:9\"\n\n[sharing]\nactive_ping = false\n";
+
 impl TestHome {
-    /// A new, empty home. Its rlxd finds no Claude Code unless [`TestHome::with_claude`]
-    /// names one, and no rlx to run as its brain unless [`TestHome::with_rlx`] does.
+    /// A new home, holding only rlx's config ([`RLX_CONFIG`]). Its rlxd finds no Claude
+    /// Code unless [`TestHome::with_claude`] names one, and no rlx to run as its brain
+    /// unless [`TestHome::with_rlx`] does.
     pub fn new() -> Self {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("rlxd-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("config.toml"), RLX_CONFIG).unwrap();
         Self {
             root,
             claude: None,
@@ -559,6 +573,22 @@ impl TestHome {
 impl Drop for TestHome {
     fn drop(&mut self) {
         stop_for_good(self.command(&["stop"]), &Home::at(&self.root));
+        // Nothing the test started outlives it in this home (#83), such as a detached
+        // child of something it ran, which would write into the home once it was removed.
+        let left = processes_in(&self.root);
+        if !left.is_empty() {
+            for pid in &left {
+                kill(*pid);
+            }
+            eprintln!(
+                "killed what still ran with {} as its home: {left:?}",
+                self.root.display()
+            );
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !processes_in(&self.root).is_empty() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         while std::fs::remove_dir_all(&self.root).is_err() && self.root.exists() {
             if Instant::now() > deadline {
@@ -991,6 +1021,67 @@ pub fn fake_claude(scenario: &str) -> PathBuf {
         .join("fixtures")
         .join("fake-claude")
         .join(scenario)
+}
+
+/// The processes, but this one, whose environment names `home` as theirs
+/// (`AISQUARE_HOME` or `RLX_HOME`): what a test left running there (#83). Linux reads
+/// `/proc/<pid>/environ`, and macOS the environment `ps -E` shows, each for this user's
+/// processes. macOS shows none for its own protected binaries, such as `/bin/sleep`.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn processes_in(home: &Path) -> Vec<u64> {
+    let marks = [
+        format!("AISQUARE_HOME={}", home.display()),
+        format!("RLX_HOME={}", home.display()),
+    ];
+    let me = u64::from(std::process::id());
+    let mut found = Vec::new();
+    #[cfg(target_os = "linux")]
+    for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        let Ok(environ) = std::fs::read(entry.path().join("environ")) else {
+            continue;
+        };
+        if environ
+            .split(|b| *b == 0)
+            .any(|var| marks.iter().any(|mark| var == mark.as_bytes()))
+        {
+            found.push(pid);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(output) = Command::new("ps")
+        .args(["-axEww", "-o", "pid=,command="])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+    {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            let Some((pid, rest)) = line.trim_start().split_once(' ') else {
+                continue;
+            };
+            let named = rest
+                .split(' ')
+                .any(|word| marks.iter().any(|mark| word == mark));
+            if let Some(pid) = pid.parse::<u64>().ok().filter(|_| named) {
+                found.push(pid);
+            }
+        }
+    }
+    found.retain(|pid| *pid != me);
+    found
+}
+
+/// [`processes_in`] where no cheap way reads another process's environment (Windows):
+/// none is looked for.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn processes_in(_home: &Path) -> Vec<u64> {
+    Vec::new()
 }
 
 /// Kills the process `pid` as `kill -9` does: no chance to clean up.
