@@ -51,12 +51,13 @@ def _row(
 def test_a_row_s_need_is_read_off_its_derived_state_never_its_stored_one() -> None:
     """RA2: a row stored ``attention`` whose pane moved on after a grant derives ``working`` and
     raises nothing; a row the fleet derives ``attention`` waits. A failed hand-over with no reset
-    is a need; a limit with a known reset (⏳) is waiting, never one."""
+    is a need; a limit with a known reset (⏳) is waiting, never one. (A lost or crashed row is
+    RA4's need: ``test_fleet_failures_need_the_person``.)"""
     assert needs.agent_need(_row("a", "attention", stored="attention")) == needs.WAITING
     assert needs.agent_need(_row("b", "working", stored="attention")) is None
     assert needs.agent_need(_row("c", "limited", stored="limited", failed=True)) == needs.HANDOVER
     assert needs.agent_need(_row("d", "limited", stored="limited")) is None
-    for state in ("waiting", "exited", "lost", "paused", "unknown"):
+    for state in ("waiting", "exited", "paused", "unknown"):
         assert needs.agent_need(_row("e", state)) is None, state
 
 
@@ -76,6 +77,7 @@ def test_the_bell_sounds_once_for_an_agent_seen_before_that_newly_waits() -> Non
     assert needs.frame([_row("a", "attention"), _row("b", "working")]) == {
         "agt_a": needs.WAITING,
         "agt_b": None,
+        needs.PROJECT_KEY + PROJECT.id: None,  # the project's own need (RA5): none here
     }
 
 
@@ -100,5 +102,13 @@ def test_the_needs_come_in_the_lane_s_order_and_no_frame_raises_no_agent_s() -> 
     ]
     assert [need.agent_id for need in found] == ["agt_a", "agt_c", None]
     assert [(need.kind, need.subject) for need in before_a_frame] == [(needs.QUESTION, "manager")]
-    assert needs.KINDS == (needs.WAITING, needs.HANDOVER, needs.QUESTION)
-    assert {needs.WAITING, needs.HANDOVER} == needs.AGENT_KINDS
+    assert needs.KINDS == (
+        needs.FLEET_DOWN,
+        needs.MANAGER_DOWN,
+        needs.WAITING,
+        needs.LOST,
+        needs.CRASHED,
+        needs.HANDOVER,
+        needs.QUESTION,
+    )
+    assert {needs.WAITING, needs.HANDOVER, needs.LOST, needs.CRASHED} == needs.AGENT_KINDS

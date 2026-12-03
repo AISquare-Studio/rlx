@@ -5193,6 +5193,9 @@ def _status(
         ),
         socket_at=placement.pane.address.path,
         held=held,
+        # Its server could not be asked at all (`_observe` gave no view): the fact this read
+        # already holds, so saying tmux is silent costs no tmux call of its own (RA5).
+        unheard=given is None and placement.agent.ended_at is None,
     )
 
 

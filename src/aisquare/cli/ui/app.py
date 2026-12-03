@@ -4382,14 +4382,17 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         await self.action_welcome()
 
     def on_board_panel_agent_wanted(self, event: BoardPanel.AgentWanted) -> None:
-        """The board's 🔔 or ❓ count: the live agent it names, selected in the sidebar."""
+        """The board's needs-you row: the agent it names, selected in the sidebar. Its live row
+        when it has one, else the newest row the frame lists by that label: a crashed agent's
+        (RA4) or a down manager's (RA5) is an ended row, its 💤 window still standing, and its
+        row in the sidebar is where Restart is."""
         rows = self.snapshot.agents.get(event.project_id, []) if self.snapshot else []
-        agent = next(
-            (s.agent for s in rows if s.agent.label == event.label and s.agent.ended_at is None),
-            None,
+        named = [s.agent for s in rows if s.agent.label == event.label]
+        agent = next((row for row in named if row.ended_at is None), None) or max(
+            named, key=lambda row: row.created_at, default=None
         )
         if agent is None:
-            self.notify(f"no live agent is labelled {event.label}", timeout=4, markup=False)
+            self.notify(f"no agent is labelled {event.label}", timeout=4, markup=False)
             return
         self.post_message(AgentSelected(agent.project_id, agent.id))
 
