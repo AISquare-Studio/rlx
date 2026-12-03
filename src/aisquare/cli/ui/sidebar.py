@@ -2,8 +2,8 @@
 
 docs/plans/fleet-tui.md §4.1. One ``ProjectCard`` per registered project, each
 with a disclosure, its name (the nickname, else the basename — renamed in place),
-chips (agents alive · 🔔 count), a ⋯ menu, and a dim subtitle — the path when two projects
-share a name, and the fleet codename when it is not the one the name gives
+chips (agents alive · ● while an agent needs you), a ⋯ menu, and a dim subtitle — the path when
+two projects share a name, and the fleet codename when it is not the one the name gives
 (:func:`project_subtitle`); under it one ``AgentRow`` per fleet agent (role icon,
 label, state chip, exit status). The Fleet header counts the agents live across the fleet
 (:func:`fleet_title`); above the projects, one *actions* block under it
@@ -72,7 +72,15 @@ from aisquare.cli.ui.groups import (
 )
 from aisquare.cli.ui.instances_chip import InstancesChip
 from aisquare.cli.ui.terminal import InPlaceField
-from aisquare.cli.ui.theme import MARK_STYLE, MarkStatic, readable_on, state_inks, theme_tones
+from aisquare.cli.ui.theme import (
+    MARK_STYLE,
+    NEEDS_YOU_FALLBACK,
+    MarkStatic,
+    needs_you_colour,
+    readable_on,
+    state_inks,
+    theme_tones,
+)
 from aisquare.cli.ui.views.accounts import agent_mark
 from aisquare.core.agent_adapters import default_binary, recorded_adapter
 from aisquare.core.version import PRODUCT_LOGO
@@ -109,7 +117,8 @@ STATE_CHIP: dict[str, tuple[str, str]] = {
     # One meaning per mark (Q4): ⏸ is paused, as Pause's own button and menu entry draw it, and
     # waiting, an agent at rest at its prompt, is a muted mark, not a second yellow ⏸.
     "waiting": ("◦", "dim"),
-    "attention": ("🔔", "bold red"),
+    # One calm dot, no bell and no count (OA3): the theme's error, muted (``state_styles``).
+    "attention": (needs_model.MARK, NEEDS_YOU_FALLBACK),
     "limited": ("⏳", "magenta"),
     "exited": ("💤", "dim"),
     "lost": ("✗", "red"),
@@ -132,18 +141,18 @@ STATE_TONE: dict[str, str] = {
 """The tone (``theme.TONES``) each state's mark is drawn in on a theme, readable on its ground
 at 4.5:1 or more (M8: Rich's named colours fell to 1.96:1 on textual-light)."""
 
-BOLD_STATES = frozenset({"attention"})
-"""The states whose mark is bold as well: the one that needs the person."""
-
-
 WORDS = "words"
 """The key of :func:`state_styles`'s style for a row's words beside its mark (`` exited``,
 ``#1·``): the theme's muted tone, where Rich's ``dim`` fell under 3:1 on light themes."""
 
-DRAWN_BEFORE: dict[str, str] = {**{state: style for state, (_, style) in STATE_CHIP.items()}}
+DRAWN_BEFORE: dict[str, str] = {
+    state: style for state, (_, style) in STATE_CHIP.items() if state != "attention"
+}
 DRAWN_BEFORE["waiting"] = "yellow"
 """How 0.10.1 drew each state's mark: no mark reads worse than that on any theme (the manager's
-call on #6), and where it read well enough it is drawn as it was (``theme.state_inks``)."""
+call on #6), and where it read well enough it is drawn as it was (``theme.state_inks``). Not
+``attention``'s: 0.10.1 drew a bell emoji there, in its own colours, and its dot has an ink of
+its own (``theme.needs_you_colour``, OA3)."""
 
 OWN_TONE_ONLY = frozenset({"waiting"})
 """The states whose mark may not keep its 0.10.1 style however well it read: waiting's was a
@@ -151,24 +160,29 @@ yellow ⏸ (Q4), and it is a muted mark now, as readable as that yellow."""
 
 
 def state_styles(theme: Theme, terminal: TerminalTheme) -> dict[str, str]:
-    """Each state's style under ``theme`` and the app's ANSI theme (``theme.state_inks``), bold
-    where :data:`BOLD_STATES` says, and the row's words (:data:`WORDS`) in the muted tone. Under
-    a theme of the terminal's own colours, :data:`STATE_CHIP`'s styles and ``dim``."""
-    inks = state_inks(
-        theme,
-        terminal,
-        {
-            state: (STATE_TONE.get(state, "muted"), DRAWN_BEFORE[state], state not in OWN_TONE_ONLY)
-            for state in STATE_CHIP
-        },
-    )
+    """Each state's style under ``theme`` and the app's ANSI theme (``theme.state_inks``), the
+    needs-you dot's its own calm ink (``theme.needs_you_colour``, OA3), and the row's words
+    (:data:`WORDS`) in the muted tone. Under a theme of the terminal's own colours,
+    :data:`STATE_CHIP`'s styles and ``dim``. None is bold: the one that was, the bell's, was
+    the loudest thing on the sidebar."""
+    inks: dict[str, str | None] = {
+        **state_inks(
+            theme,
+            terminal,
+            {
+                state: (
+                    STATE_TONE.get(state, "muted"),
+                    DRAWN_BEFORE[state],
+                    state not in OWN_TONE_ONLY,
+                )
+                for state in DRAWN_BEFORE
+            },
+        ),
+        "attention": needs_you_colour(theme),
+    }
     styles = {WORDS: theme_tones(theme).get("muted", "dim")}
     for state, (_mark, fallback) in STATE_CHIP.items():
-        colour = inks.get(state)
-        if colour is None:
-            styles[state] = fallback
-        else:
-            styles[state] = f"bold {colour}" if state in BOLD_STATES else colour
+        styles[state] = inks.get(state) or fallback
     return styles
 
 
@@ -450,7 +464,7 @@ def ordered_agents(statuses: Iterable[FleetAgentStatus]) -> list[FleetAgentStatu
 LABEL_WIDTH = 13
 """The cells an agent row gives its label when there is room, so the chips line up on rows
 that fit. A row that would not fit gives cells back from its label, the ``#N·NN%`` held
-whole at the right: a wide chip (``🔔``, ``💤 exited(N)``) or ``100%`` sits further left."""
+whole at the right: a wide chip (``⏳``, ``💤 exited(N)``) or ``100%`` sits further left."""
 BADGE_KEEP = 5
 """The fewest cells a cut persona badge keeps — `` · s…``, one letter of the name; with
 fewer left it is dropped rather than shown as a bare ``·``."""
@@ -494,14 +508,14 @@ def agent_row_text(
     :data:`BADGE_KEEP` cells are left for it; only then is the label cut. The row is built
     to its width, so its own ellipsis never reaches the chip or the ``#N·NN%`` while the
     width holds the icon, two cells of label and the tail; a row narrower than that (under
-    16 cells, with ``🔔 #1·100%``) is cut at its end, figure included (review of #267's
+    16 cells, with ``⏳ #1·100%``) is cut at its end, figure included (review of #267's
     delta, m1).
 
     ``mark``: the agent's mark (``views.accounts.agent_mark``: ``✻`` for Claude Code, ``>_``
     for Codex, in its colour, two cells), after the icon, in a fleet of more than one
     agent's (:attr:`Sidebar.agents_marked`); its cells and a space come off the label's
     room. It gives way first: a row whose label would keep less than two cells beside it
-    (an exited row, ``💤 exited(0)``, or ``🔔 #1·100%``, in a 24-cell sidebar) is drawn with
+    (an exited row, ``💤 exited(0)``, or ``⏳ #1·100%``, in a 24-cell sidebar) is drawn with
     none, so the chip and the figure are never cut; the rows it fits keep theirs. ``None``
     draws the row as before (live mixed run, LIVE PASS 11884 F3).
 
@@ -521,7 +535,7 @@ def agent_row_text(
         # too. A tone read on the sidebar's ground fell to 1.01:1 for the mark and 1.02 for
         # the words on catppuccin-latte's bar (the manager's call on #6: text at 4.5:1 on the
         # keyboard's side, 3:1 faded; marks at 3:1 everywhere).
-        style = "bold" if status.state in BOLD_STATES else ""
+        style = ""
         words = ""
     icon = f"{ROLE_ICON.get(agent.role, CUSTOM_ROLE_ICON)} "
     tail = Text()
@@ -621,17 +635,28 @@ def project_title_text(project: ProjectInfo) -> Text:
 
 
 def rings_the_bell(status: FleetAgentStatus) -> bool:
-    """Whether ``status`` counts in the 🔔: whether the needs model (``services.needs``, the
-    rule the board's lane reads too) finds a need in it — an agent waiting on the person
-    (``attention``), or one at its usage limit whose automatic hand-over failed with no reset to
-    resume at (#104). Once per agent; its ⏳ is counted as before, not in the bell."""
+    """Whether ``status`` puts the needs-you mark on its card: whether the needs model
+    (``services.needs``, the rule the board's lane reads too) finds a need in it — an agent
+    waiting on the person (``attention``), or one at its usage limit whose automatic hand-over
+    failed with no reset to resume at (#104). Its ⏳ is counted as before, not in the mark."""
     return needs_model.agent_need(status) is not None
 
 
-def project_chips_text(project: ProjectInfo, statuses: list[FleetAgentStatus]) -> Text:
-    """``  captured  3 · 🔔1 · ⏳2`` — what follows the name: captured, agents alive, the 🔔
-    count, and the ⏳ count of agents at a usage limit (M1 of the UX audit: a limited agent is
-    alive and parked, and the card said nothing of it until its row was found)."""
+NEEDS_YOU_TIP = f"{needs_model.MARK} an agent here {needs_model.WORDS}"
+"""What the card's and a group header's needs-you mark says, as their tooltip: the mark alone
+has no words beside it (OA3)."""
+
+
+def project_chips_text(
+    project: ProjectInfo,
+    statuses: list[FleetAgentStatus],
+    styles: Mapping[str, str] | None = None,
+) -> Text:
+    """``  captured  3 · ● · ⏳2`` — what follows the name: captured, agents alive, the needs-you
+    mark while an agent needs the person (one dot, however many: OA3), and the ⏳ count of agents
+    at a usage limit (M1 of the UX audit: a limited agent is alive and parked, and the card said
+    nothing of it until its row was found). ``styles``, :func:`state_styles`: the mark in its
+    theme's ink, else :data:`STATE_CHIP`'s."""
     text = Text(no_wrap=True)
     if project.onboarded_at is None:
         # Listed only while the shell shows captured directories (#139).
@@ -643,13 +668,19 @@ def project_chips_text(project: ProjectInfo, statuses: list[FleetAgentStatus]) -
     if alive:
         counts.append((str(alive), "bold"))
     if bells:
-        counts.append((f"🔔{bells}", "bold red"))
+        counts.append(_needs_you_mark(styles))
     if limited:
         counts.append((f"{STATE_CHIP['limited'][0]}{limited}", "bold"))
     for place, (count, style) in enumerate(counts):
         text.append("  " if place == 0 else " · ", style=None if place == 0 else "dim")
         text.append(count, style=style)
     return text
+
+
+def _needs_you_mark(styles: Mapping[str, str] | None) -> tuple[str, str]:
+    """The needs-you mark and its style: ``styles``' (:func:`state_styles`), else the fallback."""
+    mark, fallback = STATE_CHIP["attention"]
+    return mark, (styles or {}).get("attention", fallback)
 
 
 SETTINGS_KEY = "settings"
@@ -1256,15 +1287,45 @@ class NicknameInput(InPlaceField, Input):
 
 
 class CardChips(Static):
-    """What follows the name on the card's header: captured, agents alive, the 🔔 count.
+    """What follows the name on the card's header (:func:`project_chips_text`): captured,
+    agents alive, the needs-you mark, the ⏳ count.
 
     A widget of its own so the name is what a narrow card cuts, never the chips. A
-    click on it is a click on the name.
+    click on it is a click on the name. The mark is in its theme's ink, painted again when the
+    theme changes, as an agent's row is; its tooltip says it in words (:data:`NEEDS_YOU_TIP`).
     """
 
     DEFAULT_CSS = """
     CardChips { width: auto; height: 1; }
     """
+
+    def __init__(self, project: ProjectInfo, statuses: list[FleetAgentStatus]) -> None:
+        super().__init__(project_chips_text(project, statuses))
+        self._shown = (project, statuses)
+        self._painted: tuple[object, ...] | None = None
+
+    def show(self, project: ProjectInfo, statuses: list[FleetAgentStatus]) -> None:
+        """The chips for a frame: painted now, so the card's layout measures what they say."""
+        self._shown = (project, statuses)
+        self.paint()
+
+    def paint(self, *, layout: bool = True) -> None:
+        """Draw the chips in the theme now; nothing when neither they nor the theme changed."""
+        wanted = (*self._shown, self.app.theme)
+        if wanted == self._painted:
+            return
+        self._painted = wanted
+        project, statuses = self._shown
+        styles = state_styles(self.app.current_theme, self.app.ansi_theme)
+        self.update(project_chips_text(project, statuses, styles), layout=layout)
+        needs = any(rings_the_bell(status) for status in statuses)
+        self.tooltip = NEEDS_YOU_TIP if needs else None
+
+    def render(self) -> RenderResult:
+        """A theme change renders every widget again: the mark takes the new theme's ink. Only
+        the colour changes there, so the layout is the one measured already."""
+        self.paint(layout=False)
+        return super().render()
 
     def on_click(self, event: events.Click) -> None:
         event.stop()
@@ -1364,9 +1425,9 @@ class AgentRow(Activatable):
         """What the name field said when it opened: leaving it so is no change."""
         self._field: AgentLabelInput | None = None
         self._preview: Static | None = None
-        self._tipped: FleetAgent | None = None
-        """The row the tooltip was last decided for: a frame that changed nothing of it asks
-        nothing again."""
+        self._tipped: tuple[FleetAgent, bool] | None = None
+        """The row the tooltip was last decided for, and whether it needed the person: a frame
+        that changed nothing of it asks nothing again."""
         self._tip()
 
     def show(self, status: FleetAgentStatus) -> None:
@@ -1381,13 +1442,18 @@ class AgentRow(Activatable):
     def _tip(self) -> None:
         """The rename gesture, on a row that offers one: not the manager's, not the captain's,
         not an ended agent's. ``relabel_refusal``, the one rule a second click and F2 ask too,
-        so the tooltip never offers what they refuse — asked again only when the row changed."""
+        so the tooltip never offers what they refuse — asked again only when the row changed.
+        A row whose agent needs the person says so first, in the words its mark has none of
+        (``services.needs.WORDS``, OA3)."""
         agent = self.status.agent
-        if agent == self._tipped:
+        needs = self.status.state == "attention"
+        if (agent, needs) == self._tipped:
             return
-        self._tipped = agent
+        self._tipped = (agent, needs)
         renames = fleet_service.relabel_refusal(agent) is None
         tip = f"{RENAME_TIP} · {MENU_TIP}" if renames else MENU_TIP
+        if needs:
+            tip = f"{needs_model.MARK} {needs_model.WORDS} · {tip}"
         if self.tooltip != tip:
             self.tooltip = tip
 
@@ -1611,14 +1677,16 @@ def group_header_text(
     entry: GroupEntry,
     agents: Mapping[str, list[FleetAgentStatus]],
     live: Mapping[str, int] | None = None,
+    styles: Mapping[str, str] | None = None,
 ) -> Text:
-    """``▾ 📁 frontend  3 · 🔔1`` — the disclosure, the name, and the roll-up over its members.
+    """``▾ 📁 frontend  3 · ●`` — the disclosure, the name, and the roll-up over its members.
 
-    The roll-up sums ``ALIVE_STATES`` and the bells over EVERY member, the
-    pinned ones included (they are listed under Pinned but they are still the
-    group's), so a collapsed group still says something is running in it. A
-    member folded away is not read on the tick (#83): it counts its live rows from
-    ``live`` instead, and rings no bell until it is unfolded.
+    The roll-up sums ``ALIVE_STATES`` over EVERY member, the pinned ones included (they
+    are listed under Pinned but they are still the group's), so a collapsed group still
+    says something is running in it, and shows the needs-you mark, one dot with no count
+    (OA3), while any member's agent needs the person. A member folded away is not read on
+    the tick (#83): it counts its live rows from ``live`` instead, and rings no bell until
+    it is unfolded. ``styles``, :func:`state_styles`: the mark in its theme's ink.
     """
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append("▸ " if entry.group.collapsed else "▾ ")
@@ -1637,7 +1705,8 @@ def group_header_text(
     if bells:
         if alive:
             text.append(" · ", style="dim")
-        text.append(f"🔔{bells}", style="bold red")
+        mark, style = _needs_you_mark(styles)
+        text.append(mark, style=style)
     return text
 
 
@@ -1719,7 +1788,10 @@ class GroupHeader(DragHandle):
         self.count = len(entry.members) + len(entry.pinned_members)
         """How many projects are the group's, its pinned ones too."""
         self.selection_key = f"group:{entry.group.id}"
+        self._shown = (entry, agents, live)
         self._text = text
+        self._styled: str | None = None
+        """The theme :attr:`_text` was drawn in: another one draws it again, its mark in its ink."""
         self._painted: tuple[Text, int, bool] | None = None
         self._field: GroupNameInput | None = None
         self.tooltip = GROUP_TIP
@@ -1732,7 +1804,8 @@ class GroupHeader(DragHandle):
     ) -> None:
         self.group = entry.group
         self.count = len(entry.members) + len(entry.pinned_members)
-        self._text = group_header_text(entry, agents, live)
+        self._shown = (entry, agents, live)
+        self._styled = None
         self.paint()
 
     def message(self) -> Message:
@@ -1754,7 +1827,16 @@ class GroupHeader(DragHandle):
 
     def paint(self) -> None:
         """Draw the line for its width: ⋯ in the last two cells while it is hovered or
-        highlighted (:attr:`menu_shown`), the name giving way for it, as an agent's row does."""
+        highlighted (:attr:`menu_shown`), the name giving way for it, as an agent's row does.
+        Its roll-up is drawn again for a frame and for a theme change, the mark in its ink."""
+        if self._styled != self.app.theme:
+            self._styled = self.app.theme
+            entry, agents, live = self._shown
+            styles = state_styles(self.app.current_theme, self.app.ansi_theme)
+            self._text = group_header_text(entry, agents, live, styles)
+            members = [*entry.members, *entry.pinned_members]
+            needs = any(rings_the_bell(s) for m in members for s in agents.get(m.id, []))
+            self.tooltip = f"{NEEDS_YOU_TIP} · {GROUP_TIP}" if needs else GROUP_TIP
         width = self.content_size.width
         menu = self.menu_shown
         wanted = (self._text, width, menu)
@@ -1980,7 +2062,7 @@ class ProjectCard(Vertical):
             field.tooltip = "any text · Enter saves, empty is the folder's name, Esc cancels"
             field.display = False
             yield field
-            yield CardChips(project_chips_text(self.project, self.statuses))
+            yield CardChips(self.project, self.statuses)
             yield CardMenuButton()
         yield Static(Text(self.subtitle or "", style="dim"), classes="card-subtitle")
         with Vertical(id="agents"):
@@ -2016,7 +2098,7 @@ class ProjectCard(Vertical):
             title = self.query_one(ProjectTitle)
             title.update(project_title_text(project))
             title.tooltip = project_title_tooltip(project)
-            self.query_one(CardChips).update(project_chips_text(project, statuses))
+            self.query_one(CardChips).show(project, statuses)
             holder = self.query_one("#agents", Vertical)
         except NoMatches:  # composing right now — compose reads the fields
             return

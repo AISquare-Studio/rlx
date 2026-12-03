@@ -110,7 +110,7 @@ _KIND_VERB = {
     "limited_handing_over": ("⏳", "hit a usage limit, moving"),
     "handover_failed": ("🚫", "could not be moved"),
     "before_limit": ("⏳", "nears a usage limit"),
-    "attention": ("🔔", "needs you"),
+    "attention": (needs_model.MARK, needs_model.WORDS),
     "notice": ("📣", "said"),
     "prompt_unsent": ("📭", "did not start its prompt"),
     "linked": ("🔗", "linked"),
@@ -245,6 +245,9 @@ def feed_line(
     line = Text(no_wrap=True, overflow="ellipsis")
     line.append(f"{clock(event.created_at)} ", style="dim")
     line.append(author_cell(f"{emoji} {name} ", style, follows=follows))
+    if verb_emoji == needs_model.MARK:  # the needs-you dot in its colour, as the team block's
+        line.append(verb_emoji, style=state_chip("attention")[1])
+        verb_emoji = ""
     line.append(f"{verb_emoji} {verb}: ", style="bold")
     line.append(one_row(shown_text(event)))
     if event.to_role:
@@ -325,18 +328,19 @@ _SWITCHING_CHIP = ("⇄", "magenta dim")
 """``switching``'s mark: a session state the sidebar's fleet rows never take."""
 
 
-def state_chip(state: str) -> tuple[str, str]:
+def state_chip(state: str, styles: Mapping[str, str] | None = None) -> tuple[str, str]:
     """(chip, style) for a session's state: the sidebar's mark and colour for it
     (``cli.ui.sidebar.STATE_CHIP``) and the board's word (``team.STATE_WORDS``, the text
     board's too), so one state reads one way everywhere (B1 #13). A state neither knows is its
-    bare word, dimmed."""
+    bare word, dimmed. ``styles``, by state, overrides a colour: the board's, in its theme's
+    ink for the needs-you mark (``cli.ui.theme.needs_you_style``)."""
     from aisquare.cli.ui.sidebar import STATE_CHIP
 
     word = team_service.STATE_WORDS.get(state)
     if word is None:
         return state, "dim"
     glyph, style = STATE_CHIP.get(state) or _SWITCHING_CHIP
-    return f"{glyph} {word}", style
+    return f"{glyph} {word}", (styles or {}).get(state, style)
 
 
 def _session_lines(
@@ -346,17 +350,19 @@ def _session_lines(
     switches: Mapping[str, str] | None = None,
     names: Mapping[str, str] | None = None,
     fleet: Sequence[FleetAgentStatus] = (),
+    styles: Mapping[str, str] | None = None,
 ) -> Text:
     """The sessions block: who is here, in what state, on which account, how long ago — one row
     each, its focus last on it (B1 #12). Each by the name asq's left pane gives its agent
     (``names``, ``cli.board_names``, #140), with the icon that pane gives its role (#13).
 
     ``fleet``: the fleet rows the board last read, as the fleet derived them. A session stored
-    ``attention`` shows 🔔 only while the needs model finds its row waiting
-    (``needs.session_state``), so the 🔔 here comes and goes with the lane's, the sidebar's
+    ``attention`` shows the needs-you mark only while the needs model finds its row waiting
+    (``needs.session_state``), so the mark here comes and goes with the lane's, the sidebar's
     and the bell's: a permission the person granted shows the state its pane moved on to
     (Claude Code fires no hook until the turn's Stop, RA2), and a session with no fleet row
-    (started by hand, or the fleet not read) shows ``waiting``.
+    (started by hand, or the fleet not read) shows ``waiting``. ``styles``: each state's
+    colour where the host has its own (:func:`state_chip`).
 
     A ``limited`` session is told the ``fleet switch`` that moves it, from ``switches``
     (``team_service.fleet_switches``): its own fleet row's project and label. Alone, the
@@ -389,7 +395,7 @@ def _session_lines(
         name = (names or {}).get(session.id) or team_service.board_name(session)
         text.append(f"{emoji} {name}", style=style)
         state = needs_model.session_state(session.state, rows.get(session.id))
-        chip, chip_style = state_chip(state)
+        chip, chip_style = state_chip(state, styles)
         text.append(f"  {chip}", style=chip_style)
         switch = (switches or {}).get(session.id) if session.state == "limited" else None
         if switch is not None and (said := prog.shell_advice(f" — `{switch}`")):
@@ -516,7 +522,9 @@ FLEET_UNREAD = (
 """What ``board -w`` says, once, when a read of its fleet fails (``BoardPanel.fleet_unread``): a
 quiet notice, no bell and no lane row of its own."""
 
-FLEET_UNREAD_PLAIN = "couldn't read the agents just now, so no 🔔 shows here; it tries again"
+FLEET_UNREAD_PLAIN = (
+    f"couldn't read the agents just now, so no {needs_model.MARK} shows here; it tries again"
+)
 """What ``board -w``'s plain frame (:func:`board_frame`) says while it cannot read its fleet."""
 
 
@@ -742,9 +750,10 @@ def board_frame(height: int, width: int, project: ProjectInfo | None = None) -> 
     events as the remaining terminal rows can hold — the captain's audit left out,
     as ``aisquare board`` leaves it out (``team.CAPTAIN_AUDIT_KINDS``).
 
-    The sessions' 🔔 is the needs model's, as on the Textual board: the frame reads its
-    project's fleet rows as ``BoardApp._read_fleet`` does (``fleet.list_agents``), and a read
-    that fails leaves every bell out and says so in a dim line (:data:`FLEET_UNREAD_PLAIN`)."""
+    The sessions' needs-you mark is the needs model's, as on the Textual board: the frame reads
+    its project's fleet rows as ``BoardApp._read_fleet`` does (``fleet.list_agents``), and a
+    read that fails leaves every mark out and says so in a dim line (:data:`FLEET_UNREAD_PLAIN`).
+    """
     from aisquare.services import fleet as fleet_service
 
     # Paged (#44): the open tasks, the archive counted, and the sessions the frame shows.

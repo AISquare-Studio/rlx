@@ -528,11 +528,11 @@ def test_agent_rows_show_role_icon_state_chip_and_exit_status(
     assert manager.startswith("🧭") and manager.rstrip().endswith("◦")  # waiting (Q4)
     assert coder.startswith("🔨") and coder.rstrip().endswith("▶")
     assert tester.startswith("🧪") and tester.rstrip().endswith("💤 exited(3)")  # #138: the word
-    assert scout.startswith("🤖") and "🔔" in scout  # unknown role: the custom icon
+    assert scout.startswith("🤖") and "●" in scout  # unknown role: the custom icon
     assert "(3)" not in coder and "💤" not in coder and "exited" not in coder  # only on that row
-    assert "🔔" not in manager and "▶" not in manager
+    assert "●" not in manager and "▶" not in manager
     # The card's chips: three alive (the exited one is not), one needing the user.
-    assert chips.rstrip().endswith("3 · 🔔1")
+    assert chips.rstrip().endswith("3 · ●")
 
 
 def on_screen(row: AgentRow) -> str:
@@ -589,7 +589,7 @@ def test_an_agent_row_gives_way_in_its_label_never_in_its_account_and_session_us
     assert "…" in long and "coder-01k8zq7mab" not in long  # …and the label gave way
     assert long.startswith("🔨 coder-01k8")
     assert coder.endswith("▶ #4") and "%" not in coder  # no figure for slot 4: the slot alone
-    assert "#" not in scout and scout.endswith("🔔")  # no slot: nothing
+    assert "#" not in scout and scout.endswith("●")  # no slot: nothing
     assert tester.endswith("💤 exited(3)") and "#" not in tester
 
 
@@ -785,7 +785,8 @@ def test_in_a_90_column_terminal_the_agent_view_gives_way_in_its_label_first(
     assert widths == {35}, seen
     assert seen["agt_a_coder-01k8zq7m"][1] == "🔨 coder-01…  ▶ working  max · 42%…"
     # Too narrow even at the label's floor: the floor, then the line cut at its end.
-    assert seen["agt_b_coder-01m5d34v"][1] == "🔨 coder-…  🔔 attention  work · 4…"
+    # The needs-you dot is one cell where the bell was two (OA3): one more of the line shows.
+    assert seen["agt_b_coder-01m5d34v"][1] == "🔨 coder-…  ● attention  work · 42…"
     assert seen["agt_a_tester-01m5d34v"][1] == "🧪 tester…  ◦ waiting  account 4 ·…"
     assert seen["agt_a_coder-01m5d34v"][1] == "🔨 coder-…  ▶ working  plain claud…"
     width, wide = seen["wide"]
@@ -847,7 +848,7 @@ def test_at_90_columns_the_manager_tab_cuts_its_info_line_and_shows_its_hint_who
     )
     assert width == 57, width  # a 90-column terminal, the default sidebar
     assert len(line) == 1, line  # the info line on one row…
-    assert line[0].startswith("🧭 manager  🔔 attention  work · 42%  claude"), line
+    assert line[0].startswith("🧭 manager  ● attention  work · 42%  claude"), line
     assert line[0].endswith("…"), line  # …cut at its end, and the cut is said
     assert same, "the Manager tab's line is the Agent view's, text and styles"
     assert "F12 returns to the sidebar" in " ".join(hint), hint  # the hint, whole
@@ -3356,7 +3357,7 @@ def test_ticks_while_a_fleet_read_is_in_flight_start_no_second_read_and_cost_one
     assert peak[0] == 1, f"{peak[0]} reads at once"
     assert while_held.rstrip().endswith("◦")  # the frame shown is kept while the read waits
     assert reads == ["working", "attention"], reads  # the held read, then ONE owed read
-    assert "🔔" in after  # …whose frame is the one painted last
+    assert "●" in after  # …whose frame is the one painted last
 
 
 def test_a_frame_painted_late_leaves_the_owed_read_to_the_read_in_flight(
@@ -3665,7 +3666,7 @@ def test_r_refreshes_from_the_sidebar_but_is_forwarded_from_a_pane(
     first, from_sidebar, from_pane, keys = drive(go)
     assert first.rstrip().endswith("◦")
     assert from_sidebar.rstrip().endswith("▶")  # r re-read the fleet
-    assert from_pane.rstrip().endswith("▶") and "🔔" not in from_pane  # …and did not, here
+    assert from_pane.rstrip().endswith("▶") and "●" not in from_pane  # …and did not, here
     assert keys == ["r"]
 
 
@@ -6587,7 +6588,7 @@ def test_a_group_header_rolls_up_its_members_agents(tmp_path: Path, script: Scri
 
     header, cards = drive(go)
     assert cards == ["pinned", "prj_b", "group:all", "prj_a"], "prj_b is listed once, pinned"
-    assert "📁 all" in header and header.rstrip().endswith("2 · 🔔1"), header
+    assert "📁 all" in header and header.rstrip().endswith("2 · ●"), header
 
 
 async def _as_the_terminal_sends(

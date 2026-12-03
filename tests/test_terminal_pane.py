@@ -4397,7 +4397,7 @@ def test_a_long_detail_is_what_the_agent_view_cuts_never_the_account_or_its_use(
     # quoted with '/' here, bare with backslashes on Windows (#14's full matrix, review #1564).
     tail = f"`{accounts_service.trust_command(_CWD)}`"
     assert whole.endswith(tail) and "folder trust" in whole and "%1" not in whole
-    assert "🔔 attention  dev · 87%  claude-opus-5-5 high  " in shown, shown  # all whole
+    assert "● attention  dev · 87%  claude-opus-5-5 high  " in shown, shown  # all whole
     assert shown.rstrip().endswith("…"), shown  # the cut is said, and it falls in the detail
     detail_start = shown.index("claude-opus-5-5 high") + len("claude-opus-5-5 high  ")
     # The detail's first word, cut: R17's Pause beside Stop and Restart took 4 of its cells.

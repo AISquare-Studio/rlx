@@ -2243,8 +2243,8 @@ class FleetAgentStatus(BaseModel):
     again."""
     handover_failed: bool = Field(default=False, exclude=True)
     """A row whose session is at its usage limit, its automatic hand-over failed and no reset
-    to resume at (``team.handover_failed``, #104): it counts in the sidebar's 🔔. Left out of
-    every dump, so ``fleet ls --json`` and Remote's payload are what they were."""
+    to resume at (``team.handover_failed``, #104): it puts the needs-you mark on its card. Left
+    out of every dump, so ``fleet ls --json`` and Remote's payload are what they were."""
 
 
 # --- opt-in anonymous usage sharing ------------------------------------------------------------

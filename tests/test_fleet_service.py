@@ -19781,7 +19781,7 @@ def test_one_burst_after_the_notice_is_not_an_answer(
 ) -> None:
     """#153: output after the notification reads as ``working`` only while the pane is
     still producing it. Once it is quiet again the prompt may well still be there, and
-    the row must read 🔔 — not ▶ working for as long as it is fresh (``_STALE_AFTER``)."""
+    the row must read ● — not ▶ working for as long as it is fresh (``_STALE_AFTER``)."""
     agent = fleet_service.spawn(project, "coder", worktree=False).agent
     _stale_board_session(agent, "attention", seen_ago=seen_ago)  # still fresh, hooks quiet since
     tmux.printed(agent.pane_id, ago=printed_ago)  # after the notice, then nothing
@@ -19797,7 +19797,7 @@ def test_the_bell_clears_when_the_pane_prints_after_the_notice(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
     """#153: a granted permission (or a classifier verdict) shows as output AFTER the
-    notification; the row must not stay 🔔 until a human types."""
+    notification; the row must not stay ● until a human types."""
     agent = fleet_service.spawn(project, "coder", worktree=False).agent
     _board_session(agent, "attention")
     [parked] = fleet_service.list_agents(project)
