@@ -434,13 +434,19 @@ def own_homes(
     ``.aisquare`` in the user's home as ``HOME`` names it (``user_home``: another process's).
     As spelt: relative or unresolved, for the caller to compare. :func:`home_of` asks the disk
     which one it is, and so cannot be asked from a folder that must not touch it
-    (``core.workspace``'s marker walk). :func:`account_home`'s are the others."""
+    (``core.workspace``'s marker walk). :func:`account_home`'s are the others. With no
+    ``HOME`` and no entry in the user database, ``Path.home`` raises: the pair under it is left
+    out, and the walk goes on as it did before (the review of #781)."""
     source = os.environ if environment is None else environment
     named = [
         expand_user(Path(source[var])) for var in (RLX_HOME_ENV, HOME_ENV_VAR) if source.get(var)
     ]
-    base = Path.home() if user_home is None else user_home
-    return (*named, base / HOME_NAME, base / OLD_HOME_NAME)
+    if user_home is None:
+        try:
+            user_home = Path.home()
+        except RuntimeError:  # "Could not determine home directory."
+            return tuple(named)
+    return (*named, user_home / HOME_NAME, user_home / OLD_HOME_NAME)
 
 
 def account_home() -> Path | None:

@@ -11,14 +11,17 @@ by its path, with rlx's own homes (``core.paths.own_homes``: the homes ``$RLX_HO
 when ``HOME`` is a scratch folder inside the real one), and one of them is skipped unasked.
 
 Every test runs in a scratch user home of its own, asserted before anything is walked, and
-spies on the ``os`` calls that ask the disk of a path (``stat``, ``lstat``, ``readlink``,
-``scandir``, ``listdir``, ``access``; ``pathlib``'s ``exists``, ``is_dir`` and ``resolve`` go
-through them). CPython has no audit event for ``stat``, so a hook cannot see them.
+spies on the calls that ask the disk of a path: ``os``'s ``stat``, ``lstat``, ``readlink``,
+``scandir``, ``listdir``, ``access`` and ``open`` (``pathlib``'s ``exists``, ``is_dir`` and
+``resolve`` go through them), and ``open`` itself (``builtins.open``, ``io.open``: ``pathlib``'s
+``open`` and ``read_text``). CPython has no audit event for ``stat``, so a hook cannot see them.
 """
 
 from __future__ import annotations
 
+import builtins
 import errno
+import io
 import ntpath
 import os
 import posixpath
@@ -33,8 +36,14 @@ from aisquare.core import paths, workspace
 from aisquare.core.workspace import find_project_root, marks_project_root, real_project_root
 from tests.conftest import _DEVELOPERS_HOME
 
-ASKS = ("stat", "lstat", "readlink", "scandir", "listdir", "access")
-"""The ``os`` calls that ask the disk of a path, which the walk's own and ``pathlib``'s reach."""
+ASKS: tuple[tuple[Any, str], ...] = (
+    *((os, name) for name in ("stat", "lstat", "readlink", "scandir", "listdir", "access", "open")),
+    (builtins, "open"),
+    (io, "open"),
+)
+"""The calls that ask the disk of a path, which the walk's own and ``pathlib``'s reach: ``os``'s,
+and ``open`` (a mutant that opened the home's ``config.toml`` passed every test while the spy
+saw ``os``'s alone: the review of #781)."""
 OLD_HOME_LAYOUT = ("config.toml", "context.db", "agents.json")
 """What the old home (``~/.aisquare``) holds at its top, which the walk's structural check reads."""
 
@@ -86,7 +95,7 @@ def _asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Path]]:
 
     def spying(real: Callable[..., Any]) -> Callable[..., Any]:
         def spy(*args: Any, **kwargs: Any) -> Any:
-            path = args[0] if args else kwargs.get("path", ".")
+            path = args[0] if args else kwargs.get("path", kwargs.get("file", "."))
             if not isinstance(path, int):
                 asked.append(Path(os.fsdecode(path)))
             return real(*args, **kwargs)
@@ -94,8 +103,8 @@ def _asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Path]]:
         return spy
 
     with monkeypatch.context() as patched:
-        for name in ASKS:
-            patched.setattr(os, name, spying(getattr(os, name)))
+        for module, name in ASKS:
+            patched.setattr(module, name, spying(getattr(module, name)))
         yield asked
 
 
@@ -106,7 +115,7 @@ def _refused(monkeypatch: pytest.MonkeyPatch, *roots: Path) -> Iterator[None]:
 
     def refusing(real: Callable[..., Any]) -> Callable[..., Any]:
         def refuse(*args: Any, **kwargs: Any) -> Any:
-            path = args[0] if args else kwargs.get("path", ".")
+            path = args[0] if args else kwargs.get("path", kwargs.get("file", "."))
             if not isinstance(path, int):
                 asked = Path(os.fsdecode(path))
                 if any(root == asked or root in asked.parents for root in denied):
@@ -116,8 +125,8 @@ def _refused(monkeypatch: pytest.MonkeyPatch, *roots: Path) -> Iterator[None]:
         return refuse
 
     with monkeypatch.context() as patched:
-        for name in ASKS:
-            patched.setattr(os, name, refusing(getattr(os, name)))
+        for module, name in ASKS:
+            patched.setattr(module, name, refusing(getattr(module, name)))
         yield
 
 
@@ -313,6 +322,32 @@ def test_a_folder_laid_out_as_a_home_elsewhere_is_still_no_project_s_marker(
 
     assert find_project_root(start) == start.resolve()
     assert marks_project_root(other.parent) is False
+
+
+def test_with_no_home_and_no_account_entry_the_walk_answers_as_before(
+    user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No ``HOME`` and no entry for the account in the user database: ``Path.home`` raises, and
+    the walk raised with it, where rc answered the start (the review of #781). The pair under
+    ``HOME`` is left out of rlx's own homes, and the walk answers as it did."""
+    start = user_home / "notes" / "2026"
+    start.mkdir(parents=True)
+    for name in ("HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH"):
+        monkeypatch.delenv(name, raising=False)
+    if os.name != "nt":
+        import pwd
+
+        def no_entry(uid: int) -> Any:
+            raise KeyError(f"getpwuid(): uid not found: {uid}")
+
+        monkeypatch.setattr(pwd, "getpwuid", no_entry)
+    monkeypatch.setattr(paths, "account_home", lambda: None, raising=False)
+    with pytest.raises(RuntimeError):
+        Path.home()  # the premise: no home to be found
+
+    assert find_project_root(start) == start.resolve()
+    assert real_project_root(start) is None
+    assert marks_project_root(user_home) is False
 
 
 # --- the doctor's code-index row ----------------------------------------------------------------
