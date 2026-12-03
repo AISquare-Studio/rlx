@@ -19,6 +19,7 @@ into the developer's own fleet.
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import os
 import re
@@ -54,7 +55,12 @@ from textual.widgets import (
 from aisquare.cli.ui import app as app_module
 from aisquare.cli.ui import spawn as spawn_module
 from aisquare.cli.ui.app import FleetApp
-from aisquare.cli.ui.attach import AttachTargetScreen, NewAccountRequested, args_hint
+from aisquare.cli.ui.attach import (
+    SECTION_TITLES,
+    AttachTargetScreen,
+    NewAccountRequested,
+    args_hint,
+)
 from aisquare.cli.ui.persona_dialogs import ImportPersonaScreen
 from aisquare.cli.ui.sidebar import (
     AddProject,
@@ -379,15 +385,28 @@ def select(dialog: SpawnDialog, name: str) -> Select[str]:
 
 
 async def pick_until_note_changes(
-    pilot: Pilot[Any], dialog: SpawnDialog, name: str, value: str, reads: str
+    pilot: Pilot[Any],
+    dialog: SpawnDialog,
+    name: str,
+    value: str,
+    reads: str,
+    *,
+    timeout: float = 10.0,
 ) -> None:
     """Set the ``name`` select to ``value``, then wait until the note at ``reads`` shows
-    something else (bounded: ``settle_until``). The dialog handles a select's change
-    in a later message, and one ``pilot.pause()`` did not always cover it: on a slow Windows
-    runner the rc/rlx gate at 97206baac read the persona line before the change (R29)."""
+    something else, and FAIL when it never does (``settle_until_held``). The dialog handles a
+    select's change in a later message, and one ``pilot.pause()`` did not always cover it: on
+    a slow Windows runner the rc/rlx gate at 97206baac read the persona line before the change
+    (R29). With ``settle_until`` alone, a note that never changed cost the whole bound and
+    passed (the reviewer of 0.10.1's release, board 14086)."""
     before = note(dialog, reads)
     select(dialog, name).value = value
-    await settle_until(pilot.app, lambda: note(dialog, reads) != before)
+    await settle_until_held(
+        pilot.app,
+        lambda: note(dialog, reads) != before,
+        what=f"the note at {reads} to change once {name} is {value!r} (it read {before!r})",
+        timeout=timeout,
+    )
 
 
 def advanced(dialog: SpawnDialog) -> Collapsible:
@@ -507,6 +526,9 @@ def test_the_spawn_button_with_nothing_selected_opens_on_the_first_project(
     register(tmp_path / "beta", project_id="prj_b", codename="ruby-fox")
 
     async def scenario(pilot: Pilot[None], app: RecordingFleetApp) -> tuple[str, str, str | None]:
+        # Nothing selected: Welcome, as `w` opens it (start opens home since L1, a project).
+        await app.action_welcome()
+        await pilot.pause()
         await pilot.click(spawn_button(app))
         await pilot.pause()
         dialog = app.screen
@@ -1062,11 +1084,44 @@ def test_accounts_are_read_in_a_worker_and_listed_by_slot(git_project: ProjectIn
         scenario,
         accounts=lambda: overview((1, "me@example.com"), (2, None)),
     )
+    # Named as the Accounts page names them (Q1; finding 7 of #4295): the slot, then who,
+    # never the built-in "account 2" or the overview's own label beside the email.
     assert options == [
         "(this shell's)",
-        "1 · default · me@example.com",
-        "2 · account 2 · not signed in",
+        "1 · me@example.com",
+        "2 · not signed in",
     ]
+
+
+def test_an_aliased_account_is_listed_by_its_alias_then_its_email(git_project: ProjectInfo) -> None:
+    """Q1 (the review of #676, its nit): an aliased account reads as the Accounts page and the
+    target picker read it, its alias then its email, one signed out as its alias then that it
+    is not signed in; never ``account 3`` beside them."""
+
+    def aliased(slot: int, alias: str, email: str | None) -> ClaudeAccountStatus:
+        return ClaudeAccountStatus(
+            account=ClaudeAccount(slot=slot, config_dir=Path(f"/accounts/{slot}"), alias=alias),
+            label=alias,
+            identity=ClaudeIdentity(email=email) if email else None,
+            signed_in=email is not None,
+        )
+
+    def accounts() -> AccountsOverview:
+        listed = overview((2, "two@example.com"))
+        listed.accounts += [aliased(3, "work", "w@example.com"), aliased(4, "spare", None)]
+        return listed
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[str]:
+        overlay = select(dialog, "account").query_one(OptionList)
+        return [str(overlay.get_option_at_index(i).prompt) for i in range(overlay.option_count)]
+
+    options = drive(git_project, scenario, accounts=accounts)
+    assert options[1:] == [
+        "2 · two@example.com",
+        "3 · work · w@example.com",
+        "4 · spare · not signed in",
+    ]
+    assert not any("account " in option for option in options[1:]), options
 
 
 def test_an_accounts_reader_that_fails_costs_the_list_not_the_dialog(
@@ -1153,7 +1208,7 @@ def test_the_label_follows_the_role_and_says_which_rung_picked(git_project: Proj
     ) -> accounts_service.LaunchDefault:
         asked.append((project.id, role))
         if role == "reviewer":
-            raise accounts_service.NoSuchAccount("the role binding for 'reviewer' names 9")
+            raise accounts_service.NoSuchAccount("reviewer's preset names account '9'")
         if role == "tester":
             choice = accounts_service.AccountChoice(_account(2), "role binding")
         else:
@@ -1170,10 +1225,10 @@ def test_the_label_follows_the_role_and_says_which_rung_picked(git_project: Proj
 
     seen = drive(git_project, scenario, defaults=defaults)
     assert seen[0] == "(default: rank 1 · work)"
-    assert seen[1] == ("(default: bound to tester · account 2)", None)
+    assert seen[1] == ("(default: tester's preset · account 2)", None)
     assert seen[2] == (
         "(default)",
-        "with no account the spawn is refused: the role binding for 'reviewer' names 9",
+        "with no account the spawn is refused: reviewer's preset names account '9'",
     )
     assert seen[3][0] == "(default: rank 1 · work)"
     assert [role for _, role in asked] == ["coder", "tester", "reviewer", "coder"]
@@ -1204,7 +1259,8 @@ def test_a_model_in_the_extra_args_is_the_family_the_label_picks_by(
         "utilization": 99.0,
         "resets_at": (ACCOUNTS_NOW + timedelta(days=2)).isoformat(),
     }
-    endpoint = _Usage({"tok-two": out_of_opus, "tok-three": _payload(10.0, week=20.0)})
+    # Spare fuller than work's 20%: rank 1 keeps 20% of its week for the person (#35).
+    endpoint = _Usage({"tok-two": out_of_opus, "tok-three": _payload(10.0, week=50.0)})
     monkeypatch.setattr(accounts_service, "_http_get", endpoint)
     reads: list[list[str]] = []
 
@@ -1277,10 +1333,73 @@ def test_default_account_label_names_each_rung() -> None:
     work = _account(2, alias="work", position=2)
     assert label(choice(work, "preferred")) == "(default: rank 2 · work)"
     assert label(choice(work, "headroom")) == "(default: headroom · work)"
-    assert label(choice(work, "role binding")) == "(default: bound to coder · work)"
+    assert label(choice(work, "role binding")) == "(default: coder's preset · work)"
     assert label(choice(work, "project default")) == "(default: project default · work)"
     assert label(choice(None, None)) == "(this shell's)"
     assert label(choice(None, None), bound=True) == "(default: coder's CLAUDE_CONFIG_DIR)"
+
+
+def test_the_no_account_option_names_its_account_by_email_as_the_accounts_page_does() -> None:
+    """Q1, finding 7 of the 0.10.2 gate (#4295): the option said ``(default: headroom ·
+    account 2)`` of an account every other page names by its email. Named off the accounts
+    read: the alias, else the email; the built-in name only for one not read or signed out."""
+    spare = _account(2)
+    read = overview((1, "me@example.com"), (2, "two@example.com"), (3, None)).accounts
+
+    def label(account: ClaudeAccount, statuses: Sequence[ClaudeAccountStatus]) -> str:
+        default = accounts_service.LaunchDefault(
+            accounts_service.AccountChoice(account, "headroom")
+        )
+        return spawn_module.default_account_label(default, "coder", None, statuses)
+
+    assert label(spare, read) == "(default: headroom · two@example.com)"
+    assert label(_account(2, alias="work"), read) == "(default: headroom · work)", "its alias"
+    assert label(_account(3), read) == "(default: headroom · account 3)", "signed in as no one"
+    assert label(spare, []) == "(default: headroom · account 2)", "before the accounts read"
+
+
+def test_a_default_read_that_lands_before_the_accounts_is_named_by_email_once_they_do(
+    git_project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The label is the default read's and the email the accounts read's, two workers. Held
+    here so the default lands first: the option names the account as it can, then by its
+    email when the accounts land, with no read of the default again."""
+    labels: list[str] = []
+    labelled = threading.Event()
+    reads: list[str] = []
+    label_default = SpawnDialog._label_default
+
+    def record(dialog: SpawnDialog, label: str) -> None:
+        labels.append(label)
+        if label != spawn_module.DEFAULT_PENDING:
+            labelled.set()
+        label_default(dialog, label)
+
+    def accounts() -> AccountsOverview:
+        labelled.wait(timeout=10)  # bounded: the default's label first, the order tested here
+        return overview((1, "me@example.com"), (2, "two@example.com"))
+
+    def defaults(
+        project: ProjectInfo,
+        role: str,
+        args: list[str],
+        model: str | None = None,
+        agent: str | None = None,
+    ) -> accounts_service.LaunchDefault:
+        reads.append(role)
+        return accounts_service.LaunchDefault(
+            accounts_service.AccountChoice(_account(2), "headroom")
+        )
+
+    monkeypatch.setattr(SpawnDialog, "_label_default", record)
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> str:
+        return account_field(dialog)[1]
+
+    shown_now = drive(git_project, scenario, accounts=accounts, defaults=defaults)
+    assert labels[0] == "(default: headroom · account 2)", "the premise: the default first"
+    assert shown_now == "(default: headroom · two@example.com)", labels
+    assert reads == ["coder"], "named again from the read it had, not read again"
 
 
 # --- refusals, cancel, and the receipt --------------------------------------------------
@@ -1477,13 +1596,25 @@ def test_a_receipt_dismisses_toasts_it_and_its_notes_refreshes_and_opens_the_new
             original(**kwargs)
 
         app.refresh_data = counted  # type: ignore[method-assign]
+        await _first_frame(app)
         await pilot.click(spawn_button(app))
         await pilot.pause()
         assert isinstance(app.screen, SpawnDialog)
         await pilot.click("#spawn-submit")
         await settle_workers(app)
-        for _ in range(3):
-            await pilot.pause()
+        # The dialog closes, the receipt is told and the new agent opens in messages that come
+        # AFTER the spawn's worker ends. Three pauses were a guess at how many, and on a loaded
+        # runner the SpawnDialog was still on screen: wait for each fact itself, bounded.
+        await settle_until_held(
+            app,
+            lambda: (
+                not isinstance(app.screen, SpawnDialog)
+                and len(app.notices) >= 3
+                and str(app.content.current).startswith("agent-")
+            ),
+            what="the dialog closed, the receipt's three notices and the new agent shown",
+            timeout=10,
+        )
         return [type(app.screen).__name__, app.notices, len(refreshes), app.content.current]
 
     screen, notices, refreshes, current = drive_app(scenario)
@@ -1492,18 +1623,34 @@ def test_a_receipt_dismisses_toasts_it_and_its_notes_refreshes_and_opens_the_new
     # The spawn's three, first and in order. What may follow is the new agent's
     # own pane saying `%9: (pane gone)` — no tmux server runs in this test.
     assert notices[:3] == [
-        (f"✓ spawned coder-1-2 ({agent.id}) → asq-amber-otter %9", "information"),
+        ("✓ spawned coder-1-2 (alpha)", "information"),
         (notes[0], "warning"),
         (notes[1], "warning"),
     ]
+    # Nothing of tmux's or the store's: no pane, no session, no agent id.
+    assert "%" not in notices[0][0] and agent.id not in notices[0][0], notices[0]
+    assert "asq-amber-otter" not in notices[0][0], notices[0]
     assert all(message.startswith("%9:") for message, _ in notices[3:]), notices[3:]
     assert refreshes >= 1
     assert current == f"agent-{agent.id}"  # the new agent's live pane is what shows next
     assert [call[1] for call in spawns.calls] == ["coder"]
 
 
+async def _first_frame(app: RecordingFleetApp) -> None:
+    """Wait until the app's first frame is painted and no read of it is still running.
+    ``drive_app`` pauses once, and on a loaded runner the mount's read could still be in
+    flight when a test went on: a read that opened the store before a test made it unreadable
+    then painted AFTER the failing read, and its success cleared ``store_error``."""
+    await settle_workers(app)
+    await settle_until_held(
+        app, lambda: app.snapshot is not None, what="the app's first frame", timeout=10
+    )
+    await settle_workers(app)
+
+
 async def _submit_spawn(pilot: Pilot[None], app: RecordingFleetApp) -> None:
-    """Open prj_a's spawn dialog from its row and press Spawn."""
+    """Open prj_a's spawn dialog from its row and press Spawn, once the first frame is in."""
+    await _first_frame(app)
     await pilot.click(spawn_button(app))
     await pilot.pause()
     assert isinstance(app.screen, SpawnDialog)
@@ -1522,8 +1669,10 @@ def test_a_spawn_whose_next_read_finds_the_store_unreadable_says_its_row_comes_n
     restart's does, and moves nothing."""
     (tmp_path / "alpha" / ".git").mkdir(parents=True)
     register(tmp_path / "alpha", project_id="prj_a", codename="amber-otter")
+    refused: list[int] = []
 
     def unreadable() -> Any:
+        refused.append(1)
         raise sqlite3.OperationalError("database is locked")
 
     def answer(target: ProjectInfo, role: str) -> fleet_service.SpawnReceipt:
@@ -1535,14 +1684,21 @@ def test_a_spawn_whose_next_read_finds_the_store_unreadable_says_its_row_comes_n
     spawns.answer = answer
 
     async def scenario(pilot: Pilot[None], app: RecordingFleetApp) -> list[Any]:
+        await _first_frame(app)  # no read of the store still in flight from before the spawn
         shown_before = app.content.current
         await _submit_spawn(pilot, app)
         await settle_workers(app)
-        # Each a fact the test waits for, bounded, as its siblings do (#75, #107): three
-        # pauses were not always enough on windows-latest for the read after the spawn
-        # (CI 43342268313, attempt 1, windows-py3.12 shard 1/10, store_error None).
-        await settle_until(app, lambda: app.store_error is not None, timeout=10)
-        assert app.store_error is not None, "the premise: the read after it found no store"
+        # Each a fact the test waits for, bounded, as its siblings do (#75, #107). The cause
+        # of the windows-py3.12 failures ("store_error None", CI 43342268313): the mount's
+        # read, begun before the store was made unreadable, painted after the failing read
+        # and cleared ``store_error``. ``_first_frame`` lets it finish first; every read from
+        # the spawn on is refused, and the test waits for that read, not for the flag alone.
+        await settle_until_held(
+            app,
+            lambda: refused and app.store_error is not None,
+            what="the read after the spawn to find no store",
+            timeout=10,
+        )
         # Then the select that waited for that read has said something of the agent: the
         # right notice, or the "no longer listed" the bug said.
         await settle_until(
@@ -1589,19 +1745,22 @@ def test_a_spawn_whose_read_outlives_the_users_move_leaves_them_where_they_went(
     spawns.answer = answer
     list_agents_as(monkeypatch, hung)  # the tick reads through list_agents_many (#83)
 
+    async def until(pilot: Pilot[None], holds: Callable[[], bool]) -> bool:
+        """Pause until ``holds()``, for 10 s at most, as the sibling above waits for its read.
+        Not ``settle_until``: it waits for the app's workers, and this read is held on purpose.
+        It was 200 pauses of 20 ms, which the spawn and the read after it outlasted on a
+        windows-py3.12 runner (#55): the premise below failed, not the product."""
+        deadline = time.monotonic() + 10
+        while not holds() and time.monotonic() < deadline:
+            await pilot.pause(0.02)
+        return holds()
+
     async def scenario(pilot: Pilot[None], app: RecordingFleetApp) -> list[Any]:
         try:
             await _submit_spawn(pilot, app)
-            for _ in range(200):
-                if held.is_set():
-                    break
-                await pilot.pause(0.02)
-            assert held.is_set(), "the premise: the read after the spawn is held"
+            assert await until(pilot, held.is_set), "the premise: the read after the spawn is held"
             app.post_message(AddProject())  # the user goes elsewhere meanwhile
-            for _ in range(200):
-                if app.content.current == "onboard":
-                    break
-                await pilot.pause(0.02)
+            await until(pilot, lambda: app.content.current == "onboard")
         finally:
             gate.set()
         await settle_workers(app)
@@ -1688,8 +1847,8 @@ def test_the_fields_read_role_hand_off_and_account_then_advanced_who_runs_it_the
     # The owner's three (tsk_01m5mm2sz23b): the role, the teammate it comes from with its
     # How row, the account. Then, folded, who runs it — the bind, the agent, the binary —
     # and as whom.
-    assert basic == ["Role", "Hand off from", "How", "Account"]
-    assert folded[:5] == ["Bind", "Agent", "Binary", "Persona", "Label"]
+    assert basic == ["Role", "Continue from", "How", "Account"]
+    assert folded[:5] == ["Preset", "Agent", "Binary", "Persona", "Label"]
 
 
 def test_the_persona_select_lists_none_and_the_catalogue_with_the_description_below(
@@ -1925,7 +2084,7 @@ def test_import_beside_the_persona_select_selects_what_it_imports(
         return seen
 
     opened, screen, value, description = drive(git_project, scenario)
-    assert opened == [None, ["import-user"]]
+    assert opened == [None, []]  # no layer to choose: an import is yours (0.10.2)
     assert [(call["root"], call["layer"]) for call in asked] == [(None, "user")]
     assert (screen, value, description) == ("SpawnDialog", "fresh-one", "Fresh.")
     assert spawns.calls[0][2]["persona"] == "fresh-one"
@@ -1995,7 +2154,7 @@ def test_a_sidebar_agent_row_shows_the_persona_badge_only_when_there_is_one(
 
 @pytest.fixture(autouse=True)
 def teammates(monkeypatch: pytest.MonkeyPatch) -> list[FleetAgentStatus]:
-    """The teammates *Hand off from* offers: none, unless a test lists some."""
+    """The teammates *Continue from* offers: none, unless a test lists some."""
     listed: list[FleetAgentStatus] = []
     monkeypatch.setattr(fleet_service, "handoff_sources", lambda project: list(listed))
     return listed
@@ -2835,7 +2994,7 @@ def test_the_accounts_are_read_once_off_the_ui_thread_whatever_the_agent_or_role
 
     labels = drive(git_project, scenario, accounts=accounts)
     assert len(readers) == 1 and threading.main_thread() not in readers
-    assert labels == ["(this shell's)", "2 · account 2 · slot2@example.com"]
+    assert labels == ["(this shell's)", "2 · slot2@example.com"]
 
 
 def test_a_codex_teammate_hands_off_on_its_own_agent_and_accounts_until_another_is_picked(
@@ -3147,6 +3306,324 @@ def test_the_pick_note_shows_only_beside_a_pick_that_presses(
     assert free_note is not None and "fills Role, Binary and Account" in free_note
     assert handed_note is None
     assert back_note == free_note
+
+
+def test_the_preset_row_says_preset_as_its_label_tooltip_and_picker_do(
+    git_project: ProjectInfo,
+) -> None:
+    """Q15, finding 6 of the 0.10.2 gate (#4295): the row is *Preset*, its tooltip and its
+    picker's section say preset, and the note under it still said "a bind or an account"."""
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
+        pick = dialog.query_one("#spawn-pick", Button)
+        return [note(dialog, "#spawn-pick-note"), str(pick.tooltip)]
+
+    said, tooltip = drive(git_project, scenario)
+    assert said == "a preset or an account: fills Role, Binary and Account"
+    assert tooltip == "choose a preset or an account"
+    assert SECTION_TITLES["binds"].startswith("Presets — "), "the picker's word for it"
+    assert re.search(r"\bbind\b", said) is None, said
+
+
+PRESET_SURFACES = (
+    "spawn.py",
+    "attach.py",
+    "views/app_settings.py",
+    "views/doctor.py",
+    "views/accounts.py",
+)
+"""The Spawn dialog, the target picker with its New preset form, App settings, the Doctor and
+Settings > Accounts, under ``cli/ui``: where a role binding is shown, and is a *preset* (Q15;
+the last two, tester #4949 on #26). The Doctor's row names and the Accounts page's Remove notes
+are composed in services, and read where the app shows them below."""
+
+BIND_WORDS = re.compile(r"\b(?:un|re)?(?:bind|binds|bound|binding|bindings)\b", re.IGNORECASE)
+"""The old word, in any of its forms: what a person reads as rlx's own word for a preset."""
+
+
+def _shown_literals(source: str) -> Iterator[tuple[int, str]]:
+    """The string literals of ``source`` a person can read, f-strings' parts included. Not a
+    docstring; not an id, a key or a selector (no whitespace: ``bindings-new``, ``bind:``);
+    not CSS (a ``DEFAULT_CSS``); not a value compared against (``source == "role binding"``)."""
+    tree = ast.parse(source)
+    skip: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+            skip.add(id(node.value))
+        elif isinstance(node, ast.Assign) and any(
+            isinstance(target, ast.Name) and target.id == "DEFAULT_CSS" for target in node.targets
+        ):
+            skip.update(id(inner) for inner in ast.walk(node.value))
+        elif isinstance(node, ast.Compare):
+            skip.update(id(side) for side in (node.left, *node.comparators))
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and id(node) not in skip
+            and re.search(r"\s", node.value)
+        ):
+            yield node.lineno, node.value
+
+
+def test_the_spawn_dialog_the_picker_and_app_settings_say_preset_never_bind() -> None:
+    """Q15 (the test of #676, #4324, and manager #4326): the row is *Preset* and App settings'
+    section *Presets*, and five strings on the same surfaces still said bound or binding,
+    "a new one as a bound teammate", "(default: bound to coder · …)", "(no account binding)",
+    "(as bound)" and "… or a name already bound". None of their shown strings does now, so a
+    new one fails here."""
+    ui = Path(spawn_module.__file__).parent
+    found = [
+        f"{name}:{line}: {text.strip()[:70]!r}"
+        for name in PRESET_SURFACES
+        for line, text in _shown_literals((ui / name).read_text(encoding="utf-8"))
+        if BIND_WORDS.search(text)
+    ]
+    assert found == []
+
+
+def test_the_bind_sweep_reads_what_a_person_sees_and_skips_ids_css_and_compared_values() -> None:
+    source = (
+        'Static(Text("no role bindings — + New bind makes one"), id="bindings-empty")\n'
+        'why = f"bound to {role}"\n'
+        'options.append((f"{current} (as bound)", current))\n'
+        'note = "the role then launches as an unbound one."\n'
+        'DEFAULT_CSS = "NewBindScreen #bind-env { height: 4; }"\n'
+        'if source == "role binding":\n    pass\n'
+        'Button("+ New preset", id="picker-new-bind")\n'
+    )
+    caught = sorted(line for line, text in _shown_literals(source) if BIND_WORDS.search(text))
+    assert caught == [1, 2, 3, 4], "each shown one; never an id, CSS or a compared value"
+
+
+# --- the Doctor's rows and the Accounts page's Remove notice, as the app shows them (#77) -----
+
+
+def test_the_doctor_names_a_presets_rows_preset_in_the_app(fake_home: Path, tmp_path: Path) -> None:
+    """Tester #4949 on #26: asq's Doctor shows each row by its name, and two still said
+    binding: ``role bindings`` (a preset that points an agent's home at a directory without
+    rlx's hooks) and ``claude-account-bindings`` (a preset naming an account this machine
+    lacks). The app says presets. The CLI's ``doctor``, its ``--json`` and what a manager is
+    handed keep the names, which are the rows' keys (its buttons, ``KNOWN_FIXES``)."""
+    from aisquare.cli.ui.views.doctor import ask_text, render_checks, shown_name
+    from aisquare.services import diagnostics
+
+    _two_signed_in()
+    bare = tmp_path / "claude-bare"
+    bare.mkdir()
+    settings_service.bind_role("coder", account="9", env={"CLAUDE_CONFIG_DIR": str(bare)})
+    with store_session():  # the accounts' rows read the registry only once the store exists
+        pass
+    rows = [*diagnostics._claude_accounts_checks(), *diagnostics._check_role_bindings()]
+    assert {"role bindings", "claude-account-bindings"} <= {row.name for row in rows}, rows
+    shown = render_checks(rows).plain
+    assert not BIND_WORDS.search(shown), shown
+    assert "⚠ presets: coder: CLAUDE_CONFIG_DIR" in shown, shown
+    assert "⚠ claude-account-presets: these name an account" in shown, shown
+    assert shown_name("codex-account-bindings") == "codex-account-presets"
+    assert shown_name("claude-account-default") == "claude-account-default", "the rest as named"
+    preset = next(row for row in rows if row.name == "role bindings")
+    assert ask_text(preset).startswith("rlx's doctor: its role bindings check warns: ")
+
+
+def test_the_accounts_remove_notice_says_preset_in_the_app(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tester #4949 on #26: Settings > Accounts' Remove says what became of a preset that named
+    the slot it removed, and said "role coder was bound to slot 2; … or re-bound" and "the
+    account binding is cleared". Where the app shows them (its worker, the app up) they say
+    preset; a shell's are byte for byte what they were (tests/test_account_defaults.py)."""
+    from aisquare.core import program
+    from tests.test_claude_accounts import _sign_in
+
+    signed = accounts_core.create_account()
+    _sign_in(signed, "two@example.com")
+    blank = accounts_core.create_account()
+    settings_service.bind_role("coder", account=str(signed.slot))
+    settings_service.bind_role("tester", account=str(blank.slot))
+    notes: list[str] = []
+    program.enter_app()
+    try:
+        accounts_service.remove(signed, notes=notes)
+        accounts_service.remove(blank, notes=notes)
+
+        def unreadable() -> dict[str, str]:
+            raise ValueError("bad toml")
+
+        monkeypatch.setattr(settings_service, "role_account_bindings", unreadable)
+        accounts_service.remove(accounts_core.create_account(), notes=notes)
+    finally:
+        program.leave_app()
+    assert notes == [
+        f"coder's preset named slot {signed.slot}; it now names two@example.com — refused at "
+        "launch until that account is signed in again, or the preset names another",
+        f"tester's preset named slot {blank.slot}, which had no login — the preset's account "
+        "is cleared",
+        "presets not checked (ValueError: bad toml)",
+    ]
+    assert not [note for note in notes if BIND_WORDS.search(note)], notes
+
+
+# --- what the account ladder says, which the app shows (#75) -----------------------------------
+
+
+def _ladder_says(
+    project: ProjectInfo,
+    role: str,
+    *,
+    in_app: bool,
+    exclude: Sequence[int] = (),
+    agent: str = accounts_core.AGENT,
+) -> list[str]:
+    """``choose``'s notes for ``role``, or its refusal alone, as asq shows them (``in_app``:
+    the app is up in this process, ``core.program.enter_app``) or as a shell prints them."""
+    from aisquare.core import program
+
+    if in_app:
+        program.enter_app()
+    try:
+        return accounts_service.choose(
+            role=role, project=project, exclude=exclude, agent=agent
+        ).notes
+    except accounts_service.NoSuchAccount as exc:
+        return [str(exc)]
+    finally:
+        program.leave_app()
+
+
+def _two_signed_in() -> None:
+    """Slots 2 and 3, signed in as slot2@ and slot3@example.com, by order alone (no usage read)."""
+    from aisquare.core.config import AccountsSettings
+    from tests.test_claude_accounts import _sign_in
+
+    config = load_config()
+    config.accounts = AccountsSettings(pick="default")
+    save_config(config)
+    for _ in range(2):
+        made = accounts_core.create_account()
+        _sign_in(made, f"slot{made.slot}@example.com")
+
+
+def test_a_skipped_preset_account_is_the_roles_preset_by_email_in_the_app_and_bound_at_a_shell(
+    git_project: ProjectInfo, fake_home: Path
+) -> None:
+    """Reviewer #4442 on #71: the notes of the ladder's preset rung reach a spawn's toast, and
+    said "account 2 (bound to coder) is disabled — skipped" there, in the CLI's word and by
+    its built-in name. The app shows them as its Spawn dialog names the rung and the account:
+    the role's preset, by email (Q15, Q1). The rungs beside it name the account by email too.
+    A shell's are byte for byte what they were (tests/test_account_defaults.py)."""
+    _two_signed_in()
+    settings_service.bind_role("coder", account="2")
+    accounts_service.set_disabled("2", True)
+    disabled = _ladder_says(git_project, "coder", in_app=True)
+    assert disabled == ["slot2@example.com (coder's preset) is disabled — skipped"]
+    assert _ladder_says(git_project, "coder", in_app=False) == [
+        "account 2 (bound to coder) is disabled — skipped"
+    ]
+    accounts_service.set_disabled("2", False)
+    left = _ladder_says(git_project, "coder", in_app=True, exclude=[2])
+    assert left[0] == "slot2@example.com (coder's preset) is the account being left — skipped"
+    assert "slot2@example.com (preferred, rank 2) is the account being left — skipped" in left
+    accounts_service.set_default("2", project=git_project)
+    accounts_service.set_disabled("2", True)
+    defaulted = _ladder_says(git_project, "tester", in_app=True)
+    assert defaulted == ["slot2@example.com (project default) is disabled — skipped"]
+    assert _ladder_says(git_project, "tester", in_app=False) == [
+        "account 2 (project default) is disabled — skipped"
+    ]
+    said = [*disabled, *left, *defaulted]
+    assert not [note for note in said if BIND_WORDS.search(note) or "account 2" in note], said
+
+
+def test_a_preset_naming_no_account_refuses_as_the_roles_preset_in_the_app(
+    git_project: ProjectInfo, fake_home: Path
+) -> None:
+    """The refusal the Spawn dialog says under Account, "the role binding for 'coder' names
+    account '9'", is the role's preset's in the app; a shell's launch says it as it did."""
+    settings_service.bind_role("coder", account="9")
+    [in_app] = _ladder_says(git_project, "coder", in_app=True)
+    assert in_app.startswith("coder's preset names account '9': "), in_app
+    assert not BIND_WORDS.search(in_app), in_app
+    [at_a_shell] = _ladder_says(git_project, "coder", in_app=False)
+    assert at_a_shell.startswith("the role binding for 'coder' names account '9': "), at_a_shell
+
+
+def test_a_preset_naming_another_agents_account_names_it_by_email_in_the_app(
+    git_project: ProjectInfo, fake_home: Path
+) -> None:
+    """The refusal's own reason, an account of another agent ("account 2 (slot 2) is a Claude
+    Code account, and this launch runs Codex"), names that account as the dialog does."""
+    _two_signed_in()
+    settings_service.bind_role("coder", account="2")
+    [in_app] = _ladder_says(git_project, "coder", in_app=True, agent="codex")
+    assert in_app.startswith(
+        "coder's preset names account '2': slot2@example.com (slot 2) is a Claude Code account"
+    ), in_app
+    [at_a_shell] = _ladder_says(git_project, "coder", in_app=False, agent="codex")
+    assert at_a_shell.startswith(
+        "the role binding for 'coder' names account '2': account 2 (slot 2) is a Claude Code"
+    ), at_a_shell
+
+
+def test_presets_that_cannot_be_read_are_presets_in_the_app(
+    git_project: ProjectInfo, fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A config.toml the ladder cannot read costs the preset rung and leaves a note, which the
+    app's toast says in its own word; a shell's stays "role bindings unreadable"."""
+
+    def unreadable() -> dict[str, str]:
+        raise ValueError("bad toml")
+
+    monkeypatch.setattr(settings_service, "role_account_bindings", unreadable)
+    assert _ladder_says(git_project, "coder", in_app=True)[0] == (
+        "presets unreadable (ValueError: bad toml)"
+    )
+    assert _ladder_says(git_project, "coder", in_app=False)[0] == (
+        "role bindings unreadable (ValueError: bad toml)"
+    )
+
+
+def test_a_preset_the_unreadable_registry_cannot_resolve_is_skipped_as_the_roles_preset(
+    git_project: ProjectInfo, fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An alias preset cannot be checked while the registry is unreadable: the rung is skipped
+    with a note, which names the role's preset in the app."""
+    settings_service.bind_role("coder", account="work")
+    monkeypatch.setattr(
+        accounts_service,
+        "_read_registry",
+        lambda project=None, *, agent=accounts_core.AGENT: ([], "registry is unreadable", None),
+    )
+    assert _ladder_says(git_project, "coder", in_app=True)[0] == (
+        "coder's preset names account 'work', which cannot be resolved while the registry is "
+        "unreadable — skipped"
+    )
+    assert _ladder_says(git_project, "coder", in_app=False)[0].startswith(
+        "the role binding for 'coder' names account 'work', which cannot be resolved"
+    )
+
+
+def test_the_spawn_dialog_says_a_presets_refusal_in_the_apps_words_by_the_real_ladder(
+    git_project: ProjectInfo, fake_home: Path
+) -> None:
+    """What the dialog shows under Account, from the ladder itself with the app up in this
+    process (the bare host here is not asq, which enters the app at its first event)."""
+    from aisquare.core import program
+
+    settings_service.bind_role("coder", account="9")
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> str | None:
+        return note(dialog, "#spawn-account-note")
+
+    program.enter_app()
+    try:
+        said = drive(git_project, scenario)
+    finally:
+        program.leave_app()
+    assert said is not None and said.startswith(
+        "with no account the spawn is refused: coder's preset names account '9': "
+    ), said
+    assert not BIND_WORDS.search(said), said
 
 
 @pytest.mark.needs_captain
@@ -3745,6 +4222,29 @@ def test_a_picked_persona_survives_a_project_switch_silently(
     assert seen == [["solo", None], "solo", ["mentor", None], "mentor"]
 
 
+def test_pick_until_note_changes_fails_fast_when_the_note_never_changes(
+    git_project: ProjectInfo,
+) -> None:
+    """R29's helper, held to its word: a pick that leaves the note as it was is a failure,
+    raised at the helper's own bound and naming what it waited for, never a pass that cost
+    the whole wait."""
+    configure_role("coder", persona="mentor")
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> float:
+        current = select(dialog, "persona").value
+        assert current == "mentor", "the premise: the role's persona is already picked"
+        started = time.monotonic()
+        with pytest.raises(AssertionError, match="the note at #spawn-persona-description"):
+            await pick_until_note_changes(  # the same value again: nothing to change
+                pilot, dialog, "persona", "mentor", "#spawn-persona-description", timeout=0.5
+            )
+        return time.monotonic() - started
+
+    elapsed = drive(git_project, scenario)
+
+    assert elapsed < 3.0, elapsed
+
+
 def test_the_project_field_takes_the_focus_when_it_is_shown_else_the_role(
     git_project: ProjectInfo, other_project: ProjectInfo
 ) -> None:
@@ -4060,9 +4560,7 @@ def test_new_account_from_a_codex_form_signs_codex_in_and_reopens_the_form_on_it
     the form on Codex with that slot selected."""
     project = register(tmp_path / "alpha", project_id="prj_a")
     slots = [(2, "claude-code")]
-    codex = ClaudeAccount(
-        slot=5, config_dir=tmp_path / "codex-accounts" / "5", agent="codex", managed=True
-    )
+    codex = ClaudeAccount(slot=5, config_dir=tmp_path / "slots" / "5", agent="codex", managed=True)
     begun: list[tuple[int | None, str]] = []
     opened: list[str] = []
     monkeypatch.setattr(accounts_view, "LOGIN_POLL_SECONDS", 3600.0)  # the tick is the test's

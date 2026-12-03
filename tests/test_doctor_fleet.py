@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import sys
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -348,6 +349,108 @@ def test_tmux_below_the_recommended_version_is_ok_but_says_what_is_missing() -> 
     assert older.status is CheckStatus.ok and "3.5+ carries the shifted chords" in older.detail
     assert "shift+enter travels as ctrl+j" in older.detail, older.detail
     assert current.status is CheckStatus.ok and "ctrl+j" not in current.detail
+
+
+def _socket_tail() -> str:
+    """``/tmux-<uid>/<socket>``: what tmux puts after its folder."""
+    getuid = getattr(os, "getuid", None)
+    assert callable(getuid), "no uid, no tmux socket (Windows)"
+    return f"/tmux-{getuid()}/{FleetSettings().tmux_socket}"
+
+
+def _tmux_tmpdir_for(size: int, *, base: str | None = None) -> str:
+    """A ``TMUX_TMPDIR`` that puts the fleet's socket at ``size`` bytes as tmux resolves it:
+    under ``base``, by default ``/tmp`` resolved (``/private/tmp`` on macOS), which a name
+    below it that does not exist leaves as written. Named, never made: the check asks no tmux
+    and nothing on disk."""
+    folder = (base or os.path.realpath("/tmp")) + "/"
+    return folder + "d" * (size - len(folder) - len(_socket_tail()))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no tmux socket: no uid")
+def test_a_fleet_socket_path_too_long_for_a_socket_warns_and_names_the_fix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The validator's F14 (live): under a long ``TMUX_TMPDIR`` the fleet's socket path was 131
+    bytes, too long for a socket, so the fleet's server could not start ("File name too
+    long"); the tmux row said "fleet available". It warns now and names the fix: a command
+    at the shell, words in asq. At the cap itself it passes."""
+    from aisquare.cli.ui.views.doctor import names_a_command, ui_way
+    from aisquare.core import program
+
+    monkeypatch.setenv("TMUX_TMPDIR", _tmux_tmpdir_for(131))
+    check = diagnostics._check_tmux(FakeServer(version=(3, 7)))
+    monkeypatch.setenv(program.IN_APP_ENV, "1")  # as asq's `doctor --json` builds the row
+    in_app = diagnostics._check_tmux(FakeServer(version=(3, 7)))
+    monkeypatch.delenv(program.IN_APP_ENV)
+    monkeypatch.setenv("TMUX_TMPDIR", _tmux_tmpdir_for(diagnostics.SOCKET_PATH_MAX))
+    at_the_cap = diagnostics._check_tmux(FakeServer(version=(3, 7)))
+
+    cap = diagnostics.SOCKET_PATH_MAX
+    assert check.status is CheckStatus.warn and "fleet available" not in check.detail
+    assert check.detail.startswith(
+        f"tmux 3.7, but the fleet's socket path is 131 bytes, over the {cap}"
+    )
+    assert "the fleet's server cannot start" in check.detail
+    assert check.fix is not None and check.fix.endswith("unset TMUX_TMPDIR"), check.fix
+    way = ui_way(in_app, {})
+    assert way == in_app.ui_fix and way is not None and "shorter folder" in way, way
+    assert "TMUX_TMPDIR" in way and not names_a_command(way), way
+    assert "rlx's agent server cannot start" in in_app.detail and "/tmp/" not in in_app.detail
+    assert at_the_cap.status is CheckStatus.ok and at_the_cap.detail == "tmux 3.7 — fleet available"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no tmux socket: no uid")
+def test_the_socket_path_is_measured_as_tmux_resolves_its_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #678 (nit): tmux makes the socket under the realpath of its folder
+    (``make_label``), and on macOS ``/tmp`` is ``/private/tmp``, 8 bytes the check did not
+    count. A ``TMUX_TMPDIR`` under ``/tmp`` at the cap as written is measured as resolved:
+    over it on macOS, at it where ``/tmp`` is no link (Linux)."""
+    cap = diagnostics.SOCKET_PATH_MAX
+    written = _tmux_tmpdir_for(cap, base="/tmp")
+    monkeypatch.setenv("TMUX_TMPDIR", written)
+    resolved = len(os.fsencode(os.path.realpath(written) + _socket_tail()))
+
+    check = diagnostics._check_tmux(FakeServer(version=(3, 7)))
+
+    assert len(written + _socket_tail()) == cap, "the premise: at the cap as written"
+    if sys.platform == "darwin":
+        assert resolved == cap + len("/private"), "the premise: /tmp is /private/tmp"
+    if resolved > cap:
+        assert check.status is CheckStatus.warn, check.detail
+        assert f"the fleet's socket path is {resolved} bytes" in check.detail, check.detail
+        assert os.path.realpath(written) in check.detail, check.detail
+    else:
+        assert check.status is CheckStatus.ok, check.detail
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no AF_UNIX path socket to bind here")
+def test_the_cap_is_the_longest_path_a_socket_binds_to_here(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tester's #4510 (nit): the cap pinned against a real socket, not only read from the
+    constant. A path of :data:`SOCKET_PATH_MAX` bytes binds, one byte more does not (``sun_path``
+    and its NUL, which tmux's own ``strlcpy`` keeps room for). Relative, in this test's own
+    folder, so the folder's length does not count."""
+    import socket
+
+    if sys.platform == "win32":  # the marker's, for mypy too: AF_UNIX is POSIX's here
+        pytest.skip("no AF_UNIX path socket to bind here")
+    monkeypatch.chdir(tmp_path)
+    cap = diagnostics.SOCKET_PATH_MAX
+
+    def binds(size: int) -> bool:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            try:
+                sock.bind("s" * size)
+            except OSError:
+                return False
+            return True
+
+    assert binds(cap), f"a {cap}-byte socket path binds here"
+    assert not binds(cap + 1), f"a {cap + 1}-byte one does not: the cap is the longest"
 
 
 def test_tmux_with_an_unreadable_version_fails_open_and_says_so() -> None:
@@ -914,7 +1017,8 @@ def test_fleet_check_fails_open_on_a_damaged_store(home: Path) -> None:
 
 def test_fleet_check_does_not_write_the_tmux_conf(home: Path) -> None:
     """Read-only in the fleet's own terms: ``argv`` would create the bundled conf; we do not."""
-    conf = home / tmux_core.CONF_NAME
+    conf = paths.tmux_conf_path()  # in the home's own layout (#30)
+    assert conf.is_relative_to(home)
     assert not conf.exists()
 
     diagnostics._check_fleet(lambda socket: FakeServer(socket=socket))
@@ -966,7 +1070,7 @@ def test_real_tmux_reports_available_and_sees_a_pane_come_and_go(
     assert "1 live agent(s)" in healthy.detail
     assert stale.status is CheckStatus.warn, stale.detail
     assert "coder-1" in stale.detail and stale.fix and "fleet reap" in stale.fix
-    assert not (home / tmux_core.CONF_NAME).exists(), "doctor wrote the fleet's conf"
+    assert not paths.tmux_conf_path().exists(), "doctor wrote the fleet's conf"
 
 
 # --- doctor(cwd=…) ----------------------------------------------------------------------------
@@ -1286,12 +1390,12 @@ def test_the_fleet_terminal_row_names_the_outer_terminal_tmux_and_the_server() -
         ("show-options", "-gv", "prefix"): "None\n",
         ("show-environment", "-g"): "DISPLAY=:1\nWAYLAND_DISPLAY=wayland-0\n-SSH_AUTH_SOCK\n",
     }
-    env = {"KITTY_WINDOW_ID": "3", "DISPLAY": ":1", "WAYLAND_DISPLAY": "wayland-0"}
+    env = {"GHOSTTY_RESOURCES_DIR": "/x", "DISPLAY": ":1", "WAYLAND_DISPLAY": "wayland-0"}
 
     check = _terminal_row(server, env)
 
     assert check.name == "fleet terminal" and check.status is CheckStatus.ok
-    assert "outer terminal kitty (kitty keyboard protocol" in check.detail
+    assert "outer terminal ghostty (kitty keyboard protocol" in check.detail
     assert "tmux 3.7 carries extended keys" in check.detail
     assert "server prefix None" in check.detail and "stale" not in check.detail
 
@@ -1316,8 +1420,10 @@ def test_the_fleet_terminal_row_says_the_agent_s_keys_in_asq_s_words_in_asq() ->
 
     assert "(every key reaches the agent in fleet attach; F12 detaches)" in shell
     assert shown == shell.replace(
-        "in fleet attach; F12 detaches)", "in its pane; F12 returns to the sidebar)"
+        "server prefix None (every key reaches the agent in fleet attach; F12 detaches)",
+        "every key you type reaches the agent in its pane (F12 returns to the sidebar)",
     )
+    assert "server prefix" not in shown, "no tmux word in asq's Doctor (0.10.2)"
 
 
 def test_the_fleet_terminal_row_names_the_running_servers_tmux_not_the_binary_on_path() -> None:
@@ -1333,8 +1439,9 @@ def test_the_fleet_terminal_row_names_the_running_servers_tmux_not_the_binary_on
 
     check = _terminal_row(server, {"KITTY_WINDOW_ID": "3"})
 
+    tmux_note = diagnostics._extended_keys_note((3, 4))
     assert check.status is CheckStatus.ok
-    assert "tmux 3.4 has no extended keys" in check.detail and "ctrl+j" in check.detail
+    assert tmux_note in check.detail and "ctrl+j" in tmux_note
     assert "carries extended keys" not in check.detail
     assert "this shell's tmux is 3.7; the running server keeps 3.4 until it restarts" in (
         check.detail
@@ -1358,8 +1465,9 @@ def test_the_fleet_terminal_row_warns_about_a_kept_prefix_and_lists_stale_vars()
     check = _terminal_row(server, env)
 
     assert check.status is CheckStatus.warn
+    tmux_note = diagnostics._extended_keys_note((3, 4))
     assert "a VTE terminal" in check.detail and "no kitty keyboard protocol" in check.detail
-    assert "tmux 3.4 has no extended keys" in check.detail and "ctrl+j" in check.detail
+    assert tmux_note in check.detail and "ctrl+j" in tmux_note
     assert "stale on the running server: DISPLAY, WAYLAND_DISPLAY, COLORTERM" in check.detail
     assert "SSH_AUTH_SOCK" not in check.detail.split("stale on the running server:")[1]
     assert "still has prefix C-b" in check.detail
@@ -1386,6 +1494,87 @@ def test_the_fleet_terminal_row_never_starts_a_server_and_survives_an_unknown_te
     assert "fleet terminal" in _by_name(diagnostics.doctor()), "it reaches the real doctor"
 
 
+@pytest.mark.parametrize(
+    ("env", "name", "protocol"),
+    [
+        ({"KITTY_WINDOW_ID": "1"}, "kitty", "unknown"),
+        ({"TERM": "xterm-kitty"}, "kitty", "unknown"),
+        ({"TERM_PROGRAM": "iTerm.app"}, "iTerm2", "unknown"),
+        ({"LC_TERMINAL": "iTerm2"}, "iTerm2", "unknown"),
+        ({"TERM_PROGRAM": "vscode"}, "the VS Code terminal", "unknown"),
+        ({"WEZTERM_EXECUTABLE": "/x"}, "wezterm", "unknown"),
+        ({"TERM_PROGRAM": "WezTerm"}, "wezterm", "unknown"),
+        ({"TERM": "wezterm"}, "wezterm", "unknown"),
+        ({"WT_SESSION": "x"}, "Windows Terminal", "unknown"),
+        ({"TERM": "foot"}, "foot", "unknown"),
+        ({"TERM": "alacritty"}, "alacritty", "unknown"),
+        ({"TERM_PROGRAM": "Apple_Terminal"}, "Terminal.app", "no kitty"),
+    ],
+    ids=[
+        "kitty",
+        "kitty-term",
+        "iterm2",
+        "iterm2-over-ssh",
+        "vscode",
+        "wezterm",
+        "wezterm-term-program",
+        "wezterm-term",
+        "windows-terminal",
+        "foot",
+        "alacritty",
+        "terminal-app",
+    ],
+)
+def test_the_fleet_terminal_row_names_the_terminal_its_protocol_and_ctrl_j(
+    env: dict[str, str], name: str, protocol: str
+) -> None:
+    detail = _terminal_row(FakeServer(absent=True), env).detail
+
+    assert f"outer terminal {name} (" in detail
+    assert protocol in detail
+    assert "ctrl+j" in detail
+
+
+@pytest.mark.parametrize(
+    ("env", "name"),
+    [
+        ({"KITTY_WINDOW_ID": "1"}, "kitty"),
+        ({"TERM_PROGRAM": "iTerm.app"}, "iTerm2"),
+        ({"WT_SESSION": "x"}, "Windows Terminal"),
+        ({"TERM": "xterm-256color"}, "unknown (TERM=xterm-256color)"),
+    ],
+    ids=["kitty", "iterm2", "windows-terminal", "unrecognised"],
+)
+def test_a_terminal_with_unproven_shift_enter_is_given_the_ctrl_j_line(
+    env: dict[str, str], name: str
+) -> None:
+    """rlx#558: where Shift+Enter is not proven to reach an agent (the terminal's sign leaves
+    its keyboard protocol unknown, or no sign names it), the row's first part is the ctrl+j
+    line, which works in every terminal, and no longer "try shift+enter in a pane"."""
+    detail = _terminal_row(FakeServer(absent=True), env).detail
+
+    assert detail.split("; ")[0] == (
+        f"outer terminal {name} (protocol unknown, use ctrl+j for a newline)"
+    )
+    assert "try shift+enter" not in detail
+
+
+@pytest.mark.parametrize(
+    "env",
+    [{"GHOSTTY_RESOURCES_DIR": "/x"}, {"TERM_PROGRAM": "ghostty"}, {"TERM": "xterm-ghostty"}],
+    ids=["ghostty-resources", "ghostty-term-program", "ghostty-term"],
+)
+def test_a_terminal_with_proven_shift_enter_keeps_its_line(env: dict[str, str]) -> None:
+    """rlx#558 leaves a terminal whose every release speaks the kitty keyboard protocol as it
+    was: Shift+Enter reaches agents there, and the row gives no newline advice."""
+    detail = _terminal_row(FakeServer(absent=True), env).detail
+
+    assert detail.split("; ")[0] == (
+        "outer terminal ghostty (kitty keyboard protocol: shift+enter reaches agents)"
+    )
+    assert "ctrl+j" not in detail
+
+
 def test_the_fleet_terminal_row_comes_after_the_actionable_checks() -> None:
     """It can warn (a server's kept prefix), and the not-ok rows are read in doctor
     order (the fleet sidebar showed only the first three): inserted beside
@@ -1402,17 +1591,21 @@ def test_the_fleet_terminal_row_comes_after_the_actionable_checks() -> None:
 @pytest.mark.parametrize(
     ("env", "name", "kitty"),
     [
-        ({"KITTY_WINDOW_ID": "1"}, "kitty", True),
+        ({"KITTY_WINDOW_ID": "1"}, "kitty", None),
         ({"GHOSTTY_RESOURCES_DIR": "/x"}, "ghostty", True),
-        ({"WEZTERM_EXECUTABLE": "/x"}, "wezterm", True),
-        ({"WT_SESSION": "x"}, "Windows Terminal", False),
-        ({"TERM_PROGRAM": "iTerm.app"}, "iTerm2", False),
-        ({"TERM_PROGRAM": "vscode"}, "the VS Code terminal", False),
+        ({"WEZTERM_EXECUTABLE": "/x"}, "wezterm", None),
+        ({"WT_SESSION": "x"}, "Windows Terminal", None),
+        ({"TERM_PROGRAM": "iTerm.app"}, "iTerm2", None),
+        ({"TERM_PROGRAM": "WezTerm"}, "wezterm", None),
+        ({"TERM_PROGRAM": "ghostty"}, "ghostty", True),
+        ({"TERM_PROGRAM": "vscode"}, "the VS Code terminal", None),
         ({"TERM_PROGRAM": "Apple_Terminal"}, "Terminal.app", False),
         ({"VTE_VERSION": "7800"}, "a VTE terminal (GNOME Terminal, Tilix, …)", False),
-        ({"TERM": "xterm-kitty"}, "kitty", True),
-        ({"TERM": "foot"}, "foot", True),
-        ({"TERM": "alacritty"}, "alacritty", True),
+        ({"TERM": "xterm-kitty"}, "kitty", None),
+        ({"TERM": "xterm-ghostty"}, "ghostty", True),
+        ({"TERM": "wezterm"}, "wezterm", None),
+        ({"TERM": "foot"}, "foot", None),
+        ({"TERM": "alacritty"}, "alacritty", None),
         ({}, "unknown", None),
     ],
 )
@@ -1421,12 +1614,11 @@ def test_outer_terminal_recognition(env: dict[str, str], name: str, kitty: bool 
 
 
 def test_behind_a_multiplexer_the_terminal_ssh_named_is_nobody_s() -> None:
-    """Review of #266, round 3: the ``LC_TERMINAL`` ssh sends is kept by a tmux for as long
-    as it runs. Started over SSH from iTerm2 and reattached from kitty, the row said
-    iTerm2 with no kitty keyboard protocol, and sent the user after a shift+enter fix for
-    a terminal they were not using. The row said "unknown" there before that sign."""
+    """The ``LC_TERMINAL`` ssh sends is kept by a tmux for as long as it runs (review of #266,
+    round 3). This test reads ``outer_terminal`` for iTerm2's ``LC_TERMINAL`` alone, behind
+    tmux and behind screen, and the fleet terminal row behind tmux."""
     iterm = {"LC_TERMINAL": "iTerm2", "LC_TERMINAL_VERSION": "3.5.4"}
-    assert outer_terminal(iterm) == ("iTerm2", False), "over SSH, with nothing between"
+    assert outer_terminal(iterm) == ("iTerm2", None), "over SSH, with nothing between"
     behind_tmux = {**iterm, "TMUX": "/tmp/tmux-1/default,1,0", "TERM": "tmux-256color"}
     assert outer_terminal(behind_tmux) == ("unknown (TERM=tmux-256color)", None)
     behind_screen = {**iterm, "STY": "1234.pts-0.host", "TERM": "screen", "VTE_VERSION": "7800"}
@@ -1965,3 +2157,253 @@ def test_doctor_says_a_role_on_another_agent_gets_no_deny_token(
     (reviewer,) = [c for c in diagnostics._check_role_tools() if c.name == "reviewer tools"]
     assert reviewer.status == CheckStatus.ok
     assert reviewer.detail.startswith("no deny token: 'aider' is not claude"), reviewer.detail
+
+
+def test_asqs_doctor_shows_no_tmux_words(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.10.2 (the exploratory test's cosmetics): asq's Doctor said "server prefix None",
+    "(-L asq)" and "the private tmux server 'asq'". Built as asq gets them (``doctor --json``
+    under ``IN_APP_ENV``) and shown in its Doctor, the rows say rlx's agent server, and what
+    a key does in the pane. The shell keeps its words (the tests above)."""
+    import asyncio
+
+    from textual.app import App, ComposeResult
+    from textual.widgets import Collapsible, Static
+
+    from aisquare.cli.ui.views.doctor import DoctorView
+    from aisquare.core import program
+    from tests.ui_workers import settle_page
+
+    monkeypatch.setenv(program.IN_APP_ENV, "1")
+    idle = diagnostics._check_fleet(lambda socket: FakeServer(socket=socket))  # no agents yet
+    terminal = FakeServer(version=(3, 7), absent=False)
+    terminal.scripted = {
+        ("show-options", "-gv", "prefix"): "None\n",
+        ("show-environment", "-g"): "",
+    }
+    project = _seed(tmp_path / "repo")
+    _seed(tmp_path / "repo", _agent(project.id, "manager", "%1"))
+    pinned = FakeServer(version=(3, 7), absent=False)
+    pinned.scripted = {("show-environment", "-g"): "AISQUARE_TEAM_HUB=/elsewhere\n"}
+    rows = [
+        _terminal_row(terminal, {}),
+        diagnostics._check_fleet(lambda socket: FakeServer(sessions=(), panes={}, absent=True)),
+        diagnostics._check_fleet_server_env(pinned, boards=[tmp_path / "repo"]),
+        idle,
+        *_every_other_fleet_branch(tmp_path, monkeypatch),
+    ]
+
+    class Host(App[None]):
+        def compose(self) -> ComposeResult:
+            yield DoctorView(refresh=lambda cwd: rows, id="doctor")
+
+    async def drive() -> str:
+        host = Host()
+        async with host.run_test(size=(160, 50)):
+            view = host.query_one(DoctorView)
+            view.show(rows)
+            await settle_page(host)
+            view.query_one("#doctor-passed", Collapsible).collapsed = False
+            await settle_page(host)
+            return "\n".join(str(s.render()) for s in view.query("Static").results(Static))
+
+    shown = asyncio.run(drive())
+
+    for word in ("server prefix", "(-L ", "tmux server '"):
+        assert word not in shown, (word, shown)
+    assert "rlx's agent server" in shown
+    assert "every key you type reaches the agent in its pane" in shown
+
+
+def test_a_ui_tester_is_wanted_when_one_runs_or_the_persons_own_config_names_it(
+    home: Path, tmp_path: Path
+) -> None:
+    """The built-in default role alone is not wanting one: every install has it, and every
+    saved setting writes its table whole (the reviewer of #15)."""
+    from aisquare.services import settings as settings_service
+
+    assert diagnostics._ui_tester_wanted() is False, "a fresh home: no file, no agent"
+
+    settings_service.set_value("agents.mcp", "true")  # an unrelated setting saved
+    assert "ui-tester" in paths.config_path().read_text("utf-8"), "the premise: written whole"
+    assert diagnostics._ui_tester_wanted() is False, "the default table, written whole, is not"
+
+    settings_service.set_value("fleet.roles.ui-tester.deny_tools", '["Bash"]')
+    assert diagnostics._ui_tester_wanted() is True, "set up by the person: other than built in"
+
+    paths.config_path().unlink()
+    project = _seed(tmp_path / "repo")
+    tester = _agent(project.id, "ui-tester-1", "%4").model_copy(update={"role": "ui-tester"})
+    _seed(tmp_path / "repo", tester)
+    assert diagnostics._ui_tester_wanted() is True, "one runs"
+
+
+@pytest.mark.parametrize("seat", ["ui-tester", "ui-tester2"])
+def test_a_team_profile_of_a_ui_tester_is_one_set_up(home: Path, seat: str) -> None:
+    """The tester of #15, round 3: ``team bind ui-tester --bin claude`` writes
+    ``[team.profiles.ui-tester]``, and the doctor still said none was wanted (hub #429: a team
+    profile that names a ui-tester counts). Another role's profile is not one."""
+    runner = CliRunner()
+
+    bound = runner.invoke(app, ["team", "bind", "coder", "--bin", "claude"])
+    assert bound.exit_code == 0, bound.output
+    assert diagnostics._ui_tester_wanted() is False, "a coder's profile is no ui-tester's"
+
+    bound = runner.invoke(app, ["team", "bind", seat, "--bin", "claude"])
+    assert bound.exit_code == 0, bound.output
+    assert f"[team.profiles.{seat}]" in paths.config_path().read_text("utf-8"), "the premise"
+    assert diagnostics._ui_tester_wanted() is True
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["team", "bind", "ui-tester", "--account", "1"],
+        ["accounts", "default", "1", "--role", "ui-tester"],
+    ],
+    ids=["team bind --account", "accounts default --role"],
+)
+def test_a_ui_tester_bound_to_an_account_alone_is_one_set_up(
+    home: Path, command: list[str]
+) -> None:
+    """The tester of #15, round 4: ``team bind ui-tester --account 1`` writes a profile of
+    its account alone (no ``carries_launch``), and the doctor still said none was wanted."""
+    bound = CliRunner().invoke(app, command)
+    assert bound.exit_code == 0, bound.output
+    from aisquare.core.config import load_config
+
+    profile = load_config().team.profiles["ui-tester"]
+    assert profile.account == "1" and not profile.carries_launch, "the premise"
+
+    assert diagnostics._ui_tester_wanted() is True
+
+
+def test_a_ui_tester_account_picked_in_app_settings_is_one_set_up(home: Path) -> None:
+    """The same binding from App settings' ui-tester row: its account select, kept at once
+    (M5's autosave, #24: the page has no Save button), the way M5's own tests pick one."""
+    from textual.widgets import Select
+
+    from aisquare.core import claude_accounts as accounts_core
+    from aisquare.core.config import load_config
+    from tests.settings_fields import leave_fields
+    from tests.test_ui_app_settings import drive, settle
+
+    accounts_core.create_account()  # slot 2, under the isolated AISQUARE_HOME
+    assert diagnostics._ui_tester_wanted() is False
+
+    async def pick(pilot: Any, host: Any) -> list[tuple[str, str]]:
+        await settle(pilot)  # the slots arrive from a worker
+        host.query_one("#role-acct-ui-tester", Select).value = "2"
+        leave_fields(host)
+        await settle(pilot)
+        return list(host.notices)
+
+    notices = drive(pick)
+
+    assert any(m.startswith("Saved ") for m, _ in notices), notices
+    assert load_config().team.profiles["ui-tester"].account == "2"
+    assert paths.config_path().read_text("utf-8").count("[team.profiles.ui-tester]") == 1
+    assert diagnostics._ui_tester_wanted() is True
+
+
+def test_a_numbered_ui_tester_seat_running_is_one_running(home: Path, tmp_path: Path) -> None:
+    """A launch stores the seat as given (``ui-tester2``); it is a ui-tester all the same
+    (``harness.base_role``; the tester of #15, round 3)."""
+    project = _seed(tmp_path / "repo")
+    seat = _agent(project.id, "ui-tester-2", "%4").model_copy(update={"role": "ui-tester2"})
+    _seed(tmp_path / "repo", seat)
+
+    assert diagnostics._ui_tester_wanted() is True
+
+
+def test_a_store_that_will_not_open_still_has_the_config_asked(
+    home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One try for both reads skipped the config whenever the store failed (round 3, nit)."""
+    from aisquare.services import settings as settings_service
+
+    _seed(tmp_path / "repo")  # a store on disk
+    settings_service.set_value("fleet.roles.ui-tester.deny_tools", '["Bash"]')
+
+    def refused() -> None:
+        raise OSError("database is locked")
+
+    monkeypatch.setattr(diagnostics, "store_session", refused)
+
+    assert diagnostics._ui_tester_wanted() is True
+
+
+def test_the_status_line_row_is_ok_with_a_quiet_install_offer(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    states = ["none", "ours", "none"]
+    from aisquare.services import claude_accounts as accounts_service
+
+    monkeypatch.setattr(
+        accounts_service,
+        "statusline_sites",
+        lambda **_: [SimpleNamespace(state=state) for state in states],
+    )
+
+    row = diagnostics._check_statusline()
+
+    assert row is not None and row.status is CheckStatus.ok
+    assert row.detail.startswith("off on 2 account(s)")
+    assert row.offer is not None and row.offer.endswith("accounts statusline --install")
+    states[:] = ["ours", "wrapped", "foreign"]
+    assert diagnostics._check_statusline() is None, "every account has one: no row"
+
+
+def _every_other_fleet_branch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[DoctorCheck]:
+    """``_check_fleet``'s other rows, each built in a home of its own (the reviewer of #15):
+    live agents, a server running with none, one whose socket file is gone, another server on
+    its socket, a server that does not answer. Each as the tests above set it up."""
+    monkeypatch.setattr(tmux_core, "boot_id", lambda: "this-boot")
+    then = datetime(2026, 10, 13, 9, 0, 7, tzinfo=UTC)
+    built: list[DoctorCheck] = []
+
+    def in_a_home(name: str) -> ProjectInfo:
+        monkeypatch.setenv(paths.HOME_ENV_VAR, str(tmp_path / f"home-{name}"))
+        paths.ensure_home()
+        with store_session():
+            pass
+        return _seed(tmp_path / f"repo-{name}")
+
+    project = in_a_home("live")
+    _seed(
+        tmp_path / "repo-live", _agent(project.id, "manager", "%1"), _agent(project.id, "c", "%2")
+    )
+    live = FakeServer(sessions=("asq-x",), panes={"%1": _facts("%1"), "%2": _facts("%2")})
+    built.append(diagnostics._check_fleet(lambda socket: live))
+
+    in_a_home("sessions")
+    built.append(diagnostics._check_fleet(lambda socket: FakeServer(sessions=("asq-x",), panes={})))
+
+    project = in_a_home("held")
+    held = _agent(project.id, "coder-1", "%2").model_copy(update={"boot_id": "this-boot"})
+    _seed(tmp_path / "repo-held", held)
+    gone = FakeServer(sessions=(), panes={}, absent=True, listened="gone")
+    built.append(diagnostics._check_fleet(lambda socket: gone))
+
+    project = in_a_home("taken")
+    taken = _agent(project.id, "coder-1", "%2").model_copy(
+        update={"boot_id": "this-boot", "server_started_at": then}
+    )
+    _seed(tmp_path / "repo-taken", taken)
+    other = FakeServer(
+        sessions=("asq-other",), panes={}, started=then + timedelta(minutes=5), listened="answers"
+    )
+    built.append(diagnostics._check_fleet(lambda socket: other))
+
+    project = in_a_home("silent")
+    _seed(tmp_path / "repo-silent", _agent(project.id, "coder-1", "%2"))
+    silent = FakeServer(sessions=(), panes={}, absent=False)
+    built.append(diagnostics._check_fleet(lambda socket: silent))
+
+    said = " | ".join(row.detail for row in built)
+    for branch in ("agent(s) running", "no agent is", "cannot reach", "another program", "answer"):
+        assert branch in said, f"the premise: the {branch!r} branch was built: {said}"
+    return built

@@ -14,6 +14,7 @@ import shlex
 import shutil
 import sqlite3
 import sys
+import sysconfig
 import tempfile
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
@@ -27,14 +28,16 @@ from typer.testing import CliRunner
 
 import aisquare
 from aisquare.core import agents as agent_core
-from aisquare.core import experimental, insights, instance_scan, login_session, program
+from aisquare.core import code_index, experimental, insights, instance_scan, login_session, program
 from aisquare.core.paths import HOME_ENV_VAR
+from aisquare.core.spawn import OUTER_TMPDIR_ENV
 from aisquare.core.state import reset_state
 from aisquare.models import ProjectInfo
 from aisquare.services import ci_client
 from aisquare.services import hooks as hooks_service
 from aisquare.services import project as project_service
 from tests import private_fleets, shards
+from tests.keychain_guard import rlx_keychain_guard, rlx_network_guard
 from tests.usage_stats_support import Machine, pin_hook_clock
 
 SRC = Path(__file__).resolve().parents[1] / "src"
@@ -108,6 +111,18 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     reason = _foreign_package_reason(aisquare.__file__, SRC)
     if reason is not None:
         pytest.exit(reason, returncode=4)
+    if _TEMP_PROBLEM is not None:
+        pytest.exit(_TEMP_PROBLEM, returncode=4)
+    # Here, not in a fixture: under xdist the controller runs no fixture, and makes the
+    # basetemp in its own pytest_sessionstart, which is trylast (reviewer #3783).
+    named = session.config.getoption("basetemp", None)
+    if named is not None and inside(named, _DEVELOPERS_HOME):
+        pytest.exit(
+            f"--basetemp {named} is inside your home ({_DEVELOPERS_HOME}): no test's folder "
+            "may be, or a markerless one resolves to the home as a project (#54). Name one "
+            "outside it.",
+            returncode=4,
+        )
     # Once per run, in the process that starts it: an xdist worker's siblings are alive,
     # so a sweep there would find nothing more, only race the others for it.
     if not hasattr(session.config, "workerinput"):
@@ -173,6 +188,9 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
 #: was nothing to compare against. The per-role families, which no list of names
 #: can cover, are :data:`AMBIENT_ENV_PREFIXES` below.
 AMBIENT_ENV_VARS = (
+    # rlx's home by its own name (#30), which wins over the AISQUARE_HOME each test names:
+    # a developer's RLX_HOME left set would put every test's files in their own home.
+    "RLX_HOME",
     # Textual's start theme, which asq's restore ranks between a saved pick and rlx
     # (`cli.ui.theme.restore_theme`): left set, the tests of the default would start in
     # the developer's theme.
@@ -277,6 +295,12 @@ AMBIENT_ENV_VARS = (
     # left set, every session start would resolve THEIR row and THEIR pid.
     "AISQUARE_FLEET_AGENT",
     "CLAUDE_PID",
+    # The marks an agent leaves on the processes it starts (Claude Code's on every one,
+    # Codex's on its tools' shells): with either set, `core.prompt_origin` reads this
+    # process as an agent's, and `aisquare board` prints the agents' block, not a
+    # person's board (B1 #14). CI has neither; a suite run inside an agent had both.
+    "CLAUDECODE",
+    "CODEX_THREAD_ID",
     "AISQUARE_MODEL_PLANNER",
     "AISQUARE_MODEL_CODER",
     "AISQUARE_MODEL_RUNNER",
@@ -423,19 +447,208 @@ AMBIENT_ENV_VARS = (
 #: were read and not cleared.
 AMBIENT_ENV_PREFIXES = ("AISQUARE_BIN_", "AISQUARE_MODEL_", "AISQUARE_EFFORT_")
 
-#: The home the shell named, if it named one; ``None`` leaves the run to name its own
-#: for wherever no test's own home is in force (:func:`home_outside_a_test`).
-SHELL_HOME: str | None = os.environ.get(HOME_ENV_VAR) or None
+#: The Keychain guard's directory (``tests/keychain_guard``): first on every child's
+#: ``PYTHONPATH``, so its ``sitecustomize`` installs the guard there (:func:`keychain_guard`).
+KEYCHAIN_GUARD_DIR = str(Path(__file__).resolve().parent / "keychain_guard")
+#: What the suite's ``.pth`` runs in a ``python -E`` child, to install the network guard there
+#: (:func:`network_guard`; ``tests/keychain_guard/rlx_network_guard.py``).
+NETWORK_GUARD_BOOT = str(Path(KEYCHAIN_GUARD_DIR) / "network_guard_boot.py")
+
+#: The rlx home the shell named, if it named one. The run never uses it: it names its own for
+#: wherever no test's own home is in force (:func:`home_outside_a_test`), and the guard refuses
+#: this one (:data:`_GUARDED`).
+SHELL_HOME: str | None = os.environ.get("RLX_HOME") or os.environ.get(HOME_ENV_VAR) or None
 
 #: The developer's home directory as the run found it, and which project markers
 #: (``core.workspace.ROOT_MARKERS``) it held already: one that appears in it during the
 #: run is named in the summary (:func:`pytest_terminal_summary`).
 _DEVELOPERS_HOME = Path.home()
+_DEVELOPERS_USERPROFILE = os.environ.get("USERPROFILE")
+
+#: A folder outside the developer's home the run may take for its temp root (#54 round 2).
+TEMP_ROOT_VAR = "RLX_TESTS_TEMP"
+
+
+def inside(path: str | os.PathLike[str], home: str | os.PathLike[str]) -> bool:
+    """Whether ``path`` is ``home`` or under it, both resolved, with case folded where the
+    platform folds it (macOS, Windows)."""
+    try:
+        one, top = (os.path.normcase(os.path.realpath(p)) for p in (path, home))
+    except (OSError, ValueError):
+        return False
+    if sys.platform == "darwin":
+        one, top = one.casefold(), top.casefold()
+    return one == top or one.startswith(top.rstrip(os.sep) + os.sep)
+
+
+def temp_candidates(environ: Mapping[str, str]) -> list[str]:
+    """Where the run's temp root may go, in order: :data:`TEMP_ROOT_VAR`, the developer's
+    pick; then ``/tmp`` and ``/var/tmp`` on POSIX, or on Windows the system drive's
+    ``\\rlx-tests`` and CI's ``RUNNER_TEMP``."""
+    found = [environ.get(TEMP_ROOT_VAR, "")]
+    if os.name == "nt":
+        drive = environ.get("SystemDrive", "C:")
+        found += [os.path.join(drive + os.sep, "rlx-tests"), environ.get("RUNNER_TEMP", "")]
+    else:
+        found += ["/tmp", "/var/tmp"]
+    return [candidate for candidate in found if candidate]
+
+
+def temp_root_outside(home: Path, current: str, candidates: Sequence[str]) -> str | None:
+    """The temp root for a run whose temp dir is ``current``: ``current`` itself when it lies
+    outside ``home``, else the first of ``candidates`` outside it that can be made and written;
+    ``None`` when none can."""
+    if not inside(current, home):
+        return current
+    for candidate in candidates:
+        if inside(candidate, home):
+            continue
+        try:
+            os.makedirs(candidate, exist_ok=True)
+        except OSError:
+            continue
+        if os.access(candidate, os.W_OK):
+            return candidate
+    return None
+
+
+def temp_problem(home: Path, current: str) -> str:
+    """Why the run refuses to start when its temp dir is in the home and none outside it can be
+    had: what the developer can do about it."""
+    return (
+        f"The run's temp dir, {current}, is inside your home ({home}), and no folder outside it "
+        f"could be made for the run. Inside the home, a test's markerless folder resolves to "
+        f"the home itself as a project (core.workspace walks up past the test's own HOME), so "
+        f"the suite refuses to run there (#54). Set {TEMP_ROOT_VAR} to a folder outside your "
+        f"home, such as C:\\rlx-tests or /tmp/rlx-tests."
+    )
+
+
+#: The temp dir the run found (``PYTEST_DEBUG_TEMPROOT`` wins in pytest, as here), and the one
+#: it takes: the same unless that was inside the developer's home, which it never may be
+#: (#54 round 2, reviewer #3717). In the home (Windows' ``%TEMP%`` always; a POSIX
+#: ``TMPDIR`` under ``~/.rlx``, as #57 gives agents) a test's markerless folder walked up past
+#: the test's own ``HOME`` to the real one, and ``core.workspace`` took the real home, with
+#: its dotfiles ``.git``, for the project. Moved before pytest makes its basetemp, and told
+#: to every child.
+_SYSTEM_TEMP = os.environ.get("PYTEST_DEBUG_TEMPROOT") or tempfile.gettempdir()
+_TEMP_ROOT = temp_root_outside(_DEVELOPERS_HOME, _SYSTEM_TEMP, temp_candidates(os.environ))
+_TEMP_PROBLEM = None if _TEMP_ROOT is not None else temp_problem(_DEVELOPERS_HOME, _SYSTEM_TEMP)
+if _TEMP_ROOT is not None and _TEMP_ROOT != _SYSTEM_TEMP:
+    for _name in ("TMPDIR", "TEMP", "TMP"):
+        os.environ[_name] = _TEMP_ROOT
+    os.environ.pop("PYTEST_DEBUG_TEMPROOT", None)
+    tempfile.tempdir = _TEMP_ROOT
+#: git never looks in the developer's home, or above it, for a repository: a git a test (or
+#: its child) runs where it finds none of its own stops below the home, whose dotfiles
+#: ``.git`` would otherwise be the answer.
+_SHELLS_CEILING = filter(None, os.environ.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep))
+GIT_CEILING = os.pathsep.join(dict.fromkeys([str(_DEVELOPERS_HOME), *_SHELLS_CEILING]))
+os.environ["GIT_CEILING_DIRECTORIES"] = GIT_CEILING
+
+#: Where the native suites' homes go: a folder outside every agent sandbox's temporary roots
+#: (``/tmp``, ``$TMPDIR``). ``RLX_TESTS_NATIVE_HOMES`` names one; CI's ``RUNNER_TEMP`` is one.
+#: Under the run's temp root, a real Codex's launch is refused, rightly: the hooks' interpreter
+#: (a system Python, not a venv) loads ``$HOME``'s user site, which that sandbox could write
+#: (``store_broker.install_inside``; #646's run 46097597808, every Codex native job).
+NATIVE_HOMES = os.environ.get("RLX_TESTS_NATIVE_HOMES") or os.environ.get("RUNNER_TEMP") or None
+
+#: What the suite's guard refuses to let any test or child open, list or change (#54): the real
+#: home's ``.claude*``, ``.codex*``, ``.aisquare`` and ``.rlx``, and the Claude Code, Codex and
+#: rlx directories the shell named, as the run found them. Every test's ``HOME`` is its own
+#: (:func:`isolated_user_home`), so nothing should look there; the guard proves nothing does.
+_GUARDED = rlx_keychain_guard.guarded_paths(_DEVELOPERS_HOME, os.environ)
+#: The run's own roots, never refused even inside a guarded directory, and where a stand-in
+#: ``claude`` or ``codex`` may live: the temp dir (every ``tmp_path``), ``/tmp`` (the private
+#: tmux folders, ``tests/private_fleets.py``, where ``no_real_fleet`` puts its stand-ins) and
+#: this checkout.
+_RUN_ROOTS = [tempfile.gettempdir(), "/tmp", str(SRC.parent)]
+if NATIVE_HOMES is not None:
+    _RUN_ROOTS.append(os.path.join(NATIVE_HOMES, "rlx-native-homes"))
+rlx_keychain_guard.configure(_GUARDED, _RUN_ROOTS, real_home=_DEVELOPERS_HOME)
+rlx_keychain_guard.install()
+
+#: The variables that name a user's home: ``HOME``, and on Windows ``USERPROFILE``, which is
+#: the one ``Path.home()`` reads there.
+USER_HOME_VARS = ("HOME", "USERPROFILE") if os.name == "nt" else ("HOME",)
+#: The test files that exist to run the real ``claude`` and ``codex`` (the native suites, as
+#: ``tests/run_claude_native.py`` and ``tests/run_codex_native.py`` select them).
+NATIVE_SUITES = ("test_claude_native", "test_codex_native")
+#: The one test file that may ask for :func:`real_home`: the opt-in real-account e2e.
+REAL_HOME_FILES = frozenset({"test_cross_account_e2e.py"})
+#: The test files whose tests, and their children, may reach the network (#80), each by its
+#: exact name: the native suites, which drive the real Claude Code and Codex, and the opt-in
+#: real-account e2e. A new file is added here on purpose, never let in by a prefix (reviewer
+#: #5256, minor 4). Every other test reaches no host but this machine (:func:`no_real_network`).
+NETWORK_FILES = frozenset(
+    {
+        "test_claude_native.py",
+        "test_claude_native_accounts.py",
+        "test_claude_native_fleet.py",
+        "test_claude_native_transcript.py",
+        "test_codex_native.py",
+        "test_codex_native_295_296.py",
+        "test_codex_native_fleet_captain.py",
+        "test_codex_native_sharing.py",
+        "test_codex_native_spawn_args.py",
+        *REAL_HOME_FILES,
+    }
+)
+
+
+def network_allowed(file_name: str) -> bool:
+    """Whether the tests of ``file_name`` may reach the network (:data:`NETWORK_FILES`)."""
+    return file_name in NETWORK_FILES
+
+
+def _may_ask(request: pytest.FixtureRequest, fixture: str, allowed: bool) -> None:
+    """Fail the asking test, at setup, unless its file is on ``fixture``'s allow-list: enforced
+    here, by the file's name, not by reading the source (reviewer #3717, minor 1)."""
+    if allowed:
+        return
+    who = ", ".join(sorted(REAL_HOME_FILES))
+    if fixture != "real_home":
+        who = f"the native suites' files (test_claude_native*, test_codex_native*) and {who}"
+    pytest.fail(
+        f"{request.node.nodeid} may not ask for {fixture}: only {who} may (tests/conftest.py)",
+        pytrace=False,
+    )
+
+
 _ROOT_MARKERS = (".git", ".hg", ".aisquare")
 _MARKERS_AT_START = frozenset(m for m in _ROOT_MARKERS if (_DEVELOPERS_HOME / m).exists())
 _RUN_HOME: list[Path] = []
 _OUTSIDE_A_TEST: dict[str, str] = {}
 """What appeared outside every test's own home, and the test that had just ended."""
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _home_of_the_run(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The user's home wherever no test's own is in force: a directory of the run's, never the
+    developer's (#54). Named to sort first among the session's autouse fixtures (pytest takes
+    them alphabetically), so none of them sees the real home.
+
+    ``HOME`` (and ``USERPROFILE`` on Windows) is the run's, and the Claude Code and Codex
+    directories the shell named are cleared: a module-scoped fixture, or a thread a test left
+    running, finds no signed-in account, so it never asks the Keychain for one. What the run's
+    children are told to guard (:data:`_GUARDED`) and where its own roots are goes into the
+    environment for the guard's ``sitecustomize``. Left as is at the end, as
+    :func:`home_outside_a_test` leaves its home, for what still runs at the interpreter's exit.
+    """
+    basetemp = tmp_path_factory.getbasetemp()  # never in the home (pytest_sessionstart)
+    home = tmp_path_factory.mktemp("user-home-outside-a-test", numbered=False)
+    for name in USER_HOME_VARS:
+        os.environ[name] = str(home)
+    for name in rlx_keychain_guard.REAL_DIR_VARS:
+        if name not in (HOME_ENV_VAR,):  # the rlx home is home_outside_a_test's to name
+            os.environ.pop(name, None)
+    run_roots = [*_RUN_ROOTS, str(basetemp)]
+    rlx_keychain_guard.configure(_GUARDED, run_roots, real_home=_DEVELOPERS_HOME)
+    os.environ[rlx_keychain_guard.REAL_HOME_VAR] = str(_DEVELOPERS_HOME)
+    os.environ[rlx_keychain_guard.GUARDED_VAR] = os.pathsep.join(_GUARDED)
+    os.environ[rlx_keychain_guard.ALLOWED_VAR] = os.pathsep.join(run_roots)
+    os.environ.pop(rlx_keychain_guard.AGENTS_VAR, None)
+    return home
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -457,12 +670,15 @@ def home_outside_a_test(tmp_path_factory: pytest.TempPathFactory) -> Path:
     So the run names a home of its own, in its own temp tree beside the tests' and above
     none of them, for module-scoped fixtures and for what outlives a test. Left set at
     the end on purpose: the panel's writer thread is joined at the interpreter's exit,
-    and what it still had to write lands here, not in the developer's home. A home the
-    shell named is kept: CI's two ambient legs (py3.11 and py3.13) name a configured one,
-    and a fixture reading it outside a test is the leak those legs exist to catch.
+    and what it still had to write lands here, not in the developer's home.
+
+    A home the shell named is NOT kept, and ``RLX_HOME``, which wins over this, is cleared
+    (:func:`_home_of_the_run`). Run from a fleet pane, that home is the fleet's live one, and
+    what a test left running wrote into it (#54). It is guarded instead (:data:`_GUARDED`):
+    on CI's two ambient legs (py3.11 and py3.13), which name a configured home, a fixture or
+    module that still reads it, by a path taken at import, is refused and named, which is
+    the leak those legs exist to catch.
     """
-    if SHELL_HOME is not None:
-        return Path(SHELL_HOME)
     home = tmp_path_factory.mktemp("home-outside-a-test", numbered=False)
     os.environ[HOME_ENV_VAR] = str(home)
     _RUN_HOME.append(home)
@@ -508,6 +724,84 @@ def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter) -> None:
 
 
 @pytest.fixture(autouse=True)
+def isolated_user_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Path:
+    """Every test's ``HOME`` (and ``USERPROFILE`` on Windows) is a directory of its own (#54).
+
+    :func:`isolated_home` moves rlx's home and :func:`isolated_agent_home` the product's
+    ``_home`` in this process, but a child read the real ``HOME``: the developer's
+    ``~/.claude.json`` named a signed-in account, and the child asked the Keychain for its
+    login (#52's nine tests). These are environment variables, so every child gets them,
+    ``python -E`` children too (``-E`` drops only ``PYTHON*``). Beside ``tmp_path``, not in
+    it, so a test that lists ``tmp_path`` finds only its own files, and above no test's
+    directory. Both are in the run's temp root, which is never inside the real home
+    (:data:`_TEMP_ROOT`): ``core.workspace`` walks up past a test's ``HOME``, so from inside the
+    real home a markerless folder resolved to the real home as a project (reviewer #3717). A
+    test file of the native suites may run the real ``claude`` and ``codex``
+    (:func:`real_agent_binaries`), and its home is outside every sandbox's temporary roots
+    (:data:`NATIVE_HOMES`).
+    """
+    home = tmp_path.with_name(tmp_path.name + "-home")
+    if request.node.path.name.startswith(NATIVE_SUITES):
+        request.getfixturevalue("real_agent_binaries")
+        home = _native_home(tmp_path, request) or home
+    home.mkdir(exist_ok=True)
+    for name in USER_HOME_VARS:
+        monkeypatch.setenv(name, str(home))
+    return home
+
+
+def _native_home(tmp_path: Path, request: pytest.FixtureRequest) -> Path | None:
+    """A native suite test's own home under :data:`NATIVE_HOMES`, removed after it; ``None``
+    with no such folder named (the native suites run on CI, which has one)."""
+    if NATIVE_HOMES is None:
+        return None
+    root = Path(NATIVE_HOMES) / "rlx-native-homes"
+    root.mkdir(parents=True, exist_ok=True)
+    home = Path(tempfile.mkdtemp(prefix=f"{tmp_path.name}-", dir=root))
+    request.addfinalizer(lambda: shutil.rmtree(home, ignore_errors=True))
+    return home
+
+
+@pytest.fixture
+def real_agent_binaries(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
+) -> Iterator[None]:
+    """A real ``claude`` or ``codex`` may run in this test and its children. Only for the
+    native suites (:data:`NATIVE_SUITES`, given it by :func:`isolated_user_home`) and the
+    opt-in real-account e2e (:data:`REAL_HOME_FILES`): a test in any other file that asks for
+    it fails at setup. Everywhere else the guard refuses one, wherever it resolves outside the
+    run's own roots (``tests/keychain_guard/rlx_keychain_guard.py``)."""
+    name = request.node.path.name
+    _may_ask(
+        request, "real_agent_binaries", name.startswith(NATIVE_SUITES) or name in REAL_HOME_FILES
+    )
+    monkeypatch.setenv(rlx_keychain_guard.AGENTS_VAR, "1")
+    before, _ = rlx_keychain_guard.lift(agents=True)
+    yield
+    rlx_keychain_guard.lift(agents=before)
+
+
+@pytest.fixture
+def real_home(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> Iterator[Path]:
+    """The developer's real home, for the one test that must use it: the opt-in real-account
+    e2e (``tests/test_cross_account_e2e.py``, marked ``e2e`` and skipped unless two signed-in
+    config dirs are named). ``HOME`` is put back, and the guard lets this test and its
+    children open what it refuses everywhere else. A test in any other file that asks for it
+    fails at setup (:data:`REAL_HOME_FILES`)."""
+    _may_ask(request, "real_home", request.node.path.name in REAL_HOME_FILES)
+    for name, real in (("HOME", str(_DEVELOPERS_HOME)), ("USERPROFILE", _DEVELOPERS_USERPROFILE)):
+        if name in USER_HOME_VARS and real is not None:
+            monkeypatch.setenv(name, real)
+    monkeypatch.delenv(rlx_keychain_guard.GUARDED_VAR, raising=False)
+    monkeypatch.delenv(rlx_keychain_guard.REAL_HOME_VAR, raising=False)
+    _, before = rlx_keychain_guard.lift(home=True)
+    yield _DEVELOPERS_HOME
+    rlx_keychain_guard.lift(home=before)
+
+
+@pytest.fixture(autouse=True)
 def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Point AISQUARE_HOME at a temp dir so tests never touch ``~/.aisquare``.
 
@@ -546,6 +840,16 @@ def isolated_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     # Cached once per process (core.agents.current_install), and tests change what it
     # reads: the interpreter (sys.executable) and the distribution's RECORD on sys.path.
     agent_core.current_install.cache_clear()
+    # A launch run in-process points THIS process at its agent's own temporary directory
+    # (`agent_tmp.prepare`, #57), as the real launcher does before it execs: each variable
+    # and tempfile's cached answer go back to what they were after every test.
+    for var in ("TMPDIR", "TEMP", "TMP", OUTER_TMPDIR_ENV):
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+        else:
+            monkeypatch.setenv(var, "")
+            monkeypatch.delenv(var)
+    monkeypatch.setattr(tempfile, "tempdir", tempfile.tempdir)
     return home
 
 
@@ -557,6 +861,29 @@ def no_look_at_the_machines_processes(monkeypatch: pytest.MonkeyPatch) -> None:
     the machine. So ``ps`` says nothing here, as where it is missing; the scan's own tests
     hand it a listing of their own."""
     monkeypatch.setattr(instance_scan, "_ps", lambda: "")
+
+
+@pytest.fixture(autouse=True)
+def no_tidy_of_the_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """``rlx tidy`` (``services.tidy``, #58) never reads this machine's per-user temp directory
+    nor its process table under the suite: the system temp it would free stale locks in is a
+    folder of the test's own, and no process runs (tester #3507: a guard that ran a real
+    ``rlx tidy`` scanned the real temp dir, where a free lock older than a day would have gone).
+    Its own tests hand it command lines of their own; the home is the sandbox's already. The
+    folder is named, not made: a test that reads what its ``tmp_path`` holds sees nothing new,
+    and a folder that is not there holds no lock.
+
+    Nor does a watcher's tick run tidy's periodic job (#59), nor start its thread: a test that
+    ticks a watcher over a sandbox fleet of ended agents would have that fleet tidied under it.
+    The job's own tests put it back (``tests/test_tidy_tick.py``)."""
+    from aisquare.services import tidy
+
+    system = tmp_path / "system-temp"
+    monkeypatch.setattr(tidy, "_system_temp_dirs", lambda: [system])
+    monkeypatch.setattr(tidy, "_command_lines", lambda: [])
+    monkeypatch.setattr(tidy, "pass_due", lambda at, *, last_attempt=None: False)
+    monkeypatch.setattr(tidy, "periodic_pass", lambda now=None, *, last_attempt=None: None)
+    return system
 
 
 _uid = private_fleets.uid
@@ -737,7 +1064,9 @@ def project_capture(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def no_real_ngrok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def no_real_ngrok(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, isolated_user_home: Path
+) -> None:
     """No test reaches ngrok's service, or reads the developer's own ngrok config (#34).
 
     - **the bundled ngrok is a stand-in** (``tests/fake_ngrok_sdk``) that refuses every
@@ -745,15 +1074,17 @@ def no_real_ngrok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
       test that wants a tunnel puts its own stand-in in ``sys.modules["ngrok"]``.
     - **ngrok's own configs are the test's**: ``~/.config/ngrok/ngrok.yml`` (or macOS's, or
       ``%LocalAppData%``'s) and ``~/.ngrok2/ngrok.yml`` hold the developer's authtoken, and a
-      tunnel's start reads them. Asked for with the developer's home in force, they are looked
-      for in a folder of the test's; a test that names a home of its own (``HOME``, or
-      ``home=``) gets that one's, as ever.
+      tunnel's start reads them. Asked for with the developer's home, or the one the suite
+      gave the test (:func:`isolated_user_home`), in force, they are looked for in a folder of
+      the test's, and never in the real ``%LocalAppData%``; a test that names a home of its
+      own (``HOME``, or ``home=``) gets that one's, as ever.
     """
     from aisquare.services import ngrok_sdk, ngrok_tunnel
     from tests.fake_ngrok_sdk import Script, fake_sdk
 
     monkeypatch.setitem(sys.modules, "ngrok", fake_sdk(Script(refuse="ERR_NGROK_TEST")))
     stand_in = tmp_path / "ngrok-home"
+    unnamed = (_DEVELOPERS_HOME, isolated_user_home)
     real_config, real_ngrok2 = ngrok_tunnel.ngrok_default_config, ngrok_sdk.ngrok2_config
 
     def config(
@@ -762,15 +1093,13 @@ def no_real_ngrok(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         environ: Mapping[str, str] = os.environ,
         home: Path | None = None,
     ) -> Path:
-        if home is None and Path.home() == _DEVELOPERS_HOME:
+        if home is None and Path.home() in unnamed:
             home = stand_in
             environ = {k: v for k, v in environ.items() if k not in ("LOCALAPPDATA",)}
         return real_config(platform=platform, environ=environ, home=home)
 
     def ngrok2() -> Path:
-        return (
-            stand_in / ".ngrok2" / "ngrok.yml" if Path.home() == _DEVELOPERS_HOME else real_ngrok2()
-        )
+        return stand_in / ".ngrok2" / "ngrok.yml" if Path.home() in unnamed else real_ngrok2()
 
     monkeypatch.setattr(ngrok_tunnel, "ngrok_default_config", config)
     monkeypatch.setattr(ngrok_sdk, "ngrok2_config", ngrok2)
@@ -926,10 +1255,173 @@ def no_background_shipper(monkeypatch: pytest.MonkeyPatch) -> None:
     (``core.sharing.start_background_ship`` from the root callback); a real one is a process that
     outlives the test, minds the test's home and, under load, mints an identity mid-test (a test
     of "no identity yet" failed once in the full run, never alone). A test of the spawn itself
-    replaces ``_spawn`` with its own recorder."""
+    replaces ``_spawn`` with its own recorder. The same for the daily active ping's detached
+    ``aisquare metrics ping`` (``services.active_ping``), which is on unless turned off."""
     from aisquare.core import sharing
+    from aisquare.services import active_ping
 
     monkeypatch.setattr(sharing, "_spawn", lambda: None)
+    monkeypatch.setattr(active_ping, "_spawn", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def no_real_service(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test starts a REAL detached ``rlx service run`` unless it asks for :func:`real_service`.
+
+    One outlives the test that started it (ppid 1), minds that test's home and holds its Remote
+    port: ``tests/test_stubs.py`` running ``service start`` with no arguments left real services
+    running after pytest (#32's tester, #1743). The one place a service is started,
+    ``service_host._spawn_service``, refuses here, as :class:`ServiceError` says it."""
+    if "real_service" in request.fixturenames:
+        return
+    from aisquare.services import service_host
+
+    def refuse(command: Any, out: Any) -> Any:
+        raise service_host.ServiceError(
+            "a test may not start a real rlx service (tests/conftest.py::no_real_service); "
+            "one that must asks for the real_service fixture"
+        )
+
+    monkeypatch.setattr(service_host, "_spawn_service", refuse)
+
+
+@pytest.fixture(autouse=True)
+def no_real_tray(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test starts a REAL tray (#34): no ``rlx service tray`` child, no terminal, no
+    detached ``rlx service`` command, no ``NSStatusItem`` and no session-bus item. The service
+    finds the ``tray`` extra missing (so a running test service wants no tray), and each of
+    the tray's spawn seams and its backend refuse. A test of the tray itself stubs what it
+    drives and asks for :func:`tray_seams` to keep the real functions. Finding the person's
+    terminal app (#94) runs none of the OS's tools either: a test gives it a fake system."""
+    from aisquare.core import terminal_app
+
+    def refuse_to_ask(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError(
+            "a test may not ask the OS for its terminal app (tests/conftest.py::no_real_tray)"
+        )
+
+    monkeypatch.setattr(terminal_app, "_ask", refuse_to_ask)
+    if "tray_seams" in request.fixturenames:
+        return
+    from aisquare.services import service_tray, tray
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError(
+            "a test may not start a real tray, terminal or rlx command "
+            "(tests/conftest.py::no_real_tray)"
+        )
+
+    monkeypatch.setattr(service_tray, "_has_module", lambda _name: False)
+    monkeypatch.setattr(service_tray, "_detached", refuse)
+    monkeypatch.setattr(tray, "_spawn_terminal", refuse)
+    monkeypatch.setattr(tray, "_spawn_rlx", refuse)
+    monkeypatch.setattr(tray, "backend_for", refuse)
+
+
+@pytest.fixture
+def tray_seams() -> None:
+    """Keep the tray's real seams and backend lookup for this test, which stubs them itself
+    (``no_real_tray``)."""
+
+
+@pytest.fixture(autouse=True)
+def machine_wide_uninstall(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``rlx uninstall`` in every test is the default home's, machine-wide, as it was before RB3
+    of 0.10.2: each test runs in a home ``AISQUARE_HOME`` names, whose uninstall would
+    otherwise keep to its own items (``lifecycle._named_home_run``). A test of that asks for
+    :func:`named_uninstall`."""
+    if "named_uninstall" in request.fixturenames:
+        return
+    from aisquare.services import lifecycle
+
+    monkeypatch.setattr(lifecycle, "_named_home_run", lambda: False)
+
+
+@pytest.fixture
+def named_uninstall() -> None:
+    """This test's ``rlx uninstall`` is its named home's, kept to that home's own items unless
+    ``--all`` (``machine_wide_uninstall``)."""
+
+
+@pytest.fixture
+def real_service(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Any]]:
+    """Real ``rlx service run`` processes for this test: each one it starts is listed, and one
+    still running at its end is killed and FAILS the test, so none outlives it."""
+    from aisquare.services import service_host
+
+    started: list[Any] = []
+    spawn = service_host._spawn_service
+
+    def recorded(command: Any, out: Any) -> Any:
+        child = spawn(command, out)
+        started.append(child)
+        return child
+
+    monkeypatch.setattr(service_host, "_spawn_service", recorded)
+    yield started
+    left = [child for child in started if child.poll() is None]
+    for child in left:
+        child.terminate()
+        try:
+            child.wait(timeout=5)
+        except Exception:
+            child.kill()
+    assert not left, f"the test left rlx services running: pids {[c.pid for c in left]}"
+
+
+class LoginOs:
+    """The OS's login tools as a test sees them (``service_login._service_manager``): every call
+    kept in :attr:`calls`, each answered by the last :meth:`reply` its words start with, else
+    exit 0 with nothing said."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, ...]] = []
+        self._replies: list[tuple[tuple[str, ...], int, str]] = []
+
+    def reply(self, *words: str, code: int = 0, said: str = "") -> None:
+        self._replies.insert(0, (words, code, said))
+
+    def run(self, argv: Any) -> Any:
+        """``service_login._service_manager``'s stand-in: a method, so the seam guard can read
+        its source (``tests/test_spawn_seams.py``)."""
+        from aisquare.services.service_login import OsReply
+
+        call = tuple(str(word) for word in argv)
+        self.calls.append(call)
+        for words, code, said in self._replies:
+            if call[: len(words)] == words:
+                return OsReply(code, said)
+        return OsReply(0, "")
+
+    def changes(self) -> list[tuple[str, ...]]:
+        """The calls that change something: every one but the reads."""
+        reads = {("launchctl", "print"), ("launchctl", "print-disabled")}
+        return [
+            call
+            for call in self.calls
+            if call[:2] not in reads and "is-enabled" not in call and "show-user" not in call
+        ]
+
+
+@pytest.fixture(autouse=True)
+def no_real_login_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> LoginOs:
+    """No test runs the real ``launchctl``, ``systemctl`` or ``loginctl``, or writes the real
+    ``~/Library/LaunchAgents`` or ``~/.config/systemd/user`` (#33's boundary): the suite does not
+    scope HOME. Each test has its own folders for them, an installed ``rlx`` to name (the suite
+    runs from a checkout, which a login item refuses), and macOS's way (launchd, uid 501) on
+    every OS, so a test reads the same everywhere; a test of Linux's sets
+    ``service_login._platform``. Asked for by name, this is the recorder of the calls."""
+    from aisquare.services import service_login
+
+    login_os = LoginOs()
+    folder = tmp_path / "os-login"
+    monkeypatch.setattr(service_login, "_service_manager", login_os.run)
+    monkeypatch.setattr(service_login, "launch_agents_dir", lambda: folder / "LaunchAgents")
+    monkeypatch.setattr(service_login, "systemd_user_dir", lambda: folder / "systemd" / "user")
+    monkeypatch.setattr(service_login, "entry_point", lambda: folder / "bin" / "rlx")
+    monkeypatch.setattr(service_login, "_platform", lambda: "darwin")
+    monkeypatch.setattr(service_login, "_uid", lambda: 501)
+    return login_os
 
 
 @pytest.fixture
@@ -1042,6 +1534,66 @@ def no_index_of_this_checkout(
     monkeypatch.setattr(project_service, "_ensure_code_index", ensure)
 
 
+#: The file list of a build, as written, for the tests of it: ``no_files_of_this_checkout``
+#: replaces it for every test.
+REAL_LISTED_FILES = code_index.listed_files
+
+
+@pytest.fixture(autouse=True)
+def no_files_of_this_checkout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """A code index build lists no files outside pytest's temp dirs (#61).
+
+    ``no_index_of_this_checkout`` keeps ``init`` and ``onboard`` from indexing this
+    repository, but ``code index``, and the first ``code`` query of a project with no
+    index, build one wherever the test stands: the sweeps that run every command did, a
+    fresh 102 MB ``code/index.db`` of this checkout per test, 112 MB of temp each (41 GB
+    across a Mac's kept basetemps). The build still runs end to end here (its schema, its
+    lock, its report) over no files; a repo under the temp dirs is indexed as written.
+    """
+    base = tmp_path_factory.getbasetemp().resolve()
+
+    def listed(root: Path, ignore: Sequence[str] = ()) -> list[str]:
+        if not Path(root).resolve().is_relative_to(base):
+            return []
+        return REAL_LISTED_FILES(root, ignore)
+
+    monkeypatch.setattr(code_index, "listed_files", listed)
+
+
+#: How big a code index a test may build (#61): a test's fixture repo makes kilobytes.
+CODE_INDEX_BOUND_MB = 20.0
+REAL_BUILD_CODE_INDEX = code_index.build
+
+
+def index_megabytes(project_id: str) -> float:
+    """``project_id``'s code index on disk, with SQLite's WAL and shared-memory files."""
+    database = code_index.index_path(project_id)
+    files = database.parent.glob(f"{database.name}*")
+    return sum(path.stat().st_size for path in files if path.is_file()) / 1e6
+
+
+@pytest.fixture(autouse=True)
+def small_code_index(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every code index a test builds stays under :data:`CODE_INDEX_BOUND_MB`, or the test
+    fails naming the root it indexed (#61): the guard on what ``no_files_of_this_checkout``
+    keeps out, and on anything else that would fill a basetemp the same way."""
+
+    def build(project_id: str, root: Path, *args: Any, **kwargs: Any) -> Any:
+        report = REAL_BUILD_CODE_INDEX(project_id, root, *args, **kwargs)
+        size = index_megabytes(project_id)
+        if size > CODE_INDEX_BOUND_MB:
+            pytest.fail(
+                f"this test built a {size:.0f} MB code index of {root} (the bound is "
+                f"{CODE_INDEX_BOUND_MB:.0f} MB): index a small fixture repo under tmp_path "
+                "(tests/conftest.py::no_files_of_this_checkout, #61)"
+            )
+        return report
+
+    monkeypatch.setattr(code_index, "build", build)
+
+
 @pytest.fixture(autouse=True)
 def roomy_memory(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every spawn in the suite sees plenty of memory, whatever the runner has (#283).
@@ -1074,6 +1626,21 @@ def calm_machine(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def unread_file_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test lists this machine's processes to read macOS's file-event service (#92).
+
+    The Doctor's ``file events`` row, a busy hold's reason and the watcher's line read
+    fseventsd's size with ``ps``; here it reads as nothing, so no row, no naming, no line,
+    whatever the runner's fseventsd holds. Their own tests set a stand-in listing.
+    """
+    from aisquare.core import file_events
+    from aisquare.services import file_events as file_events_service
+
+    monkeypatch.setattr(file_events, "_ps", lambda: None)
+    monkeypatch.setattr(file_events_service, "_last_said", None)
+
+
+@pytest.fixture(autouse=True)
 def no_detached_root_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     """No in-process test starts the detached worker that posts a Run's root (#129 e).
 
@@ -1093,21 +1660,198 @@ def no_detached_root_worker(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(explainability, "_start_root_worker", refuse)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def keychain_guard(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """No process of the run, the tests' own or a child they start, can run the real macOS
+    Keychain tool (#52; ``tests/keychain_guard/rlx_keychain_guard.py``).
+
+    A scratch home doesn't scope the Keychain. ``test_persona_import``'s Ctrl-C test ran the
+    real ``security find-generic-password -s "Claude Code-credentials"`` in the ``aisquare``
+    child it starts, which :func:`no_real_keychain` (this process only) never reached. So
+    the guard's audit hook goes into this process, and its directory goes first on
+    ``PYTHONPATH``: every Python child that inherits the run's environment loads its
+    ``sitecustomize``, and the hook with it. Each refusal is a line in the returned log,
+    which :func:`no_real_keychain` reads after each test.
+    """
+    log = tmp_path_factory.mktemp("keychain-guard", numbered=False) / "refusals.jsonl"
+    log.touch()
+    rlx_keychain_guard.install()
+    before = {name: os.environ.get(name) for name in ("PYTHONPATH", rlx_keychain_guard.LOG_VAR)}
+    paths = [KEYCHAIN_GUARD_DIR, *filter(None, (before["PYTHONPATH"] or "").split(os.pathsep))]
+    os.environ["PYTHONPATH"] = os.pathsep.join(paths)
+    os.environ[rlx_keychain_guard.LOG_VAR] = str(log)
+    yield log
+    for name, value in before.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
+rlx_network_guard.install()  # in this process from its first test on (#80)
+
+#: Names the venv a scratch run made for itself, by its prefix (``sys.prefix``): the suite's
+#: ``.pth`` may go in there, as on CI (:func:`run_owns_the_venv`).
+OWN_VENV_VAR = "RLX_TESTS_OWN_VENV"
+
+
+def network_guard_pth() -> Path:
+    """Where the suite's ``.pth`` goes: this interpreter's ``site-packages``, which every child
+    started with ``sys.executable`` reads, under ``-E`` and ``-I`` too."""
+    return Path(sysconfig.get_paths()["purelib"]) / rlx_network_guard.PTH_NAME
+
+
+def run_owns_the_venv(
+    environ: Mapping[str, str] | None = None, prefix: str | os.PathLike[str] | None = None
+) -> bool:
+    """Whether this run owns the interpreter's ``site-packages`` (``prefix``, ``sys.prefix`` by
+    default) and may put the ``.pth`` there. Never the project's own ``.venv``, which a
+    developer's commands run from (#3690), whatever the environment says. Otherwise: a runner
+    GitHub hosts, whose interpreter exists for this job alone (``GITHUB_ACTIONS`` with
+    ``RUNNER_ENVIRONMENT=github-hosted``, and not ``act``, which sets both on a developer's
+    machine), or the venv :data:`OWN_VENV_VAR` names by its prefix, one a scratch run made
+    (reviewer #5290, minor 4)."""
+    environ = os.environ if environ is None else environ
+    here = Path(sys.prefix if prefix is None else prefix)
+    with contextlib.suppress(OSError):
+        if here.resolve() == (SRC.parent / ".venv").resolve():
+            return False
+    if (
+        environ.get("GITHUB_ACTIONS") == "true"
+        and environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+        and not environ.get("ACT")
+    ):
+        return True
+    named = environ.get(OWN_VENV_VAR)
+    if not named:
+        return False
+    with contextlib.suppress(OSError):
+        return Path(named).resolve() == here.resolve()
+    return False
+
+
+def _place_network_guard_pth() -> None:
+    """Put the ``.pth`` in a run-owned venv, whole, once (runs in parallel may each write it); in
+    any other, take away one an older run left. It runs the bootstrap at its literal path
+    (:data:`NETWORK_GUARD_BOOT`), and only while :data:`rlx_network_guard.BOOT_VAR` is ``1``."""
+    pth = network_guard_pth()
+    if not run_owns_the_venv():
+        with contextlib.suppress(FileNotFoundError):
+            pth.unlink()
+        return
+    line = rlx_network_guard.pth_line(NETWORK_GUARD_BOOT)
+    with contextlib.suppress(OSError):
+        if pth.read_text(encoding="utf-8") == line:
+            return
+    temporary = pth.with_name(f".{pth.name}.{os.getpid()}")
+    temporary.write_text(line, encoding="utf-8")
+    os.replace(temporary, pth)
+
+
+#: How far this process has read the network guard's log: every line after it was written
+#: outside a test's window until a test (:func:`no_real_network`) or the session's end reads it.
+_NETWORK_READ_TO = [0]
+#: What was refused outside every test's window, for the session's end to fail on.
+_NETWORK_OUTSIDE: list[dict[str, Any]] = []
+
+
+@pytest.fixture(scope="session", autouse=True)
+def network_guard(tmp_path_factory: pytest.TempPathFactory, keychain_guard: Path) -> Iterator[Path]:
+    """No process of the run, the tests' own or a child they start, reaches a host but this
+    machine (#80; ``tests/keychain_guard/rlx_network_guard.py``).
+
+    ``test_with_the_registry_unreadable_a_limit_still_reaches_the_worker_that_says_why`` sent
+    made-up tokens to ``api.anthropic.com``'s usage API in every run since f2d33811 (tester
+    #5112). The guard is in this process; the Keychain guard's ``sitecustomize``, first on
+    ``PYTHONPATH`` (:func:`keychain_guard`), puts it in every child; and in a run-owned venv
+    (:func:`run_owns_the_venv`) a ``python -E`` child, which skips ``PYTHONPATH``, gets it from
+    the ``.pth``. Each refusal is a line in the returned log: :func:`no_real_network` reads a
+    test's own, and the session's end fails on any outside every test's window (a session or
+    module fixture's, or a child that outlived its test; reviewer #5256, minor 5).
+    """
+    log = tmp_path_factory.mktemp("network-guard", numbered=False) / "refusals.jsonl"
+    log.touch()
+    rlx_network_guard.install()
+    _place_network_guard_pth()
+    names = (rlx_network_guard.LOG_VAR, rlx_network_guard.BOOT_VAR, rlx_network_guard.OPEN_VAR)
+    before = {name: os.environ.get(name) for name in names}
+    os.environ[rlx_network_guard.LOG_VAR] = str(log)
+    os.environ[rlx_network_guard.BOOT_VAR] = "1"
+    os.environ.pop(rlx_network_guard.OPEN_VAR, None)
+    _NETWORK_READ_TO[0] = 0
+    yield log
+    late, _NETWORK_READ_TO[0] = rlx_network_guard.read_log(log, _NETWORK_READ_TO[0])
+    _NETWORK_OUTSIDE.extend(late)
+    for name, value in before.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+    if _NETWORK_OUTSIDE:
+        refused = list(_NETWORK_OUTSIDE)
+        _NETWORK_OUTSIDE.clear()
+        pytest.fail(rlx_network_guard.outside(refused), pytrace=False)
+
+
 @pytest.fixture(autouse=True)
-def no_real_keychain(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def no_real_network(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, network_guard: Path
+) -> Iterator[None]:
+    """Reach no host but this machine, here or in a child (:func:`network_guard`): a test that
+    tries fails at teardown, named, with each host it tried. A test of :data:`NETWORK_FILES` is
+    let through, and its children with it. What was refused since the last test's window ended
+    is kept for the session's end, which fails on it."""
+    if network_allowed(request.node.path.name):
+        monkeypatch.setenv(rlx_network_guard.OPEN_VAR, "1")
+    else:
+        monkeypatch.delenv(rlx_network_guard.OPEN_VAR, raising=False)
+    between, start = rlx_network_guard.read_log(network_guard, _NETWORK_READ_TO[0])
+    _NETWORK_OUTSIDE.extend(between)
+    yield
+    refusals, _NETWORK_READ_TO[0] = rlx_network_guard.read_log(network_guard, start)
+    if refusals:
+        pytest.fail(rlx_network_guard.failure(request.node.nodeid, refusals), pytrace=False)
+
+
+@pytest.fixture
+def keychain_fake_for_children(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The suite's fake ``security`` (``tests/test_claude_keychain.py``'s ``FakeKeychain``,
+    no items) for every Python child this test starts with the run's environment: the
+    guard's ``sitecustomize`` points the child's ``claude_accounts.KEYCHAIN_TOOL`` at it.
+    For a test whose ``aisquare`` child picks an account, which on a Mac reads the
+    Keychain: without it the guard refuses the real tool and fails the test (#52)."""
+    from tests.test_claude_keychain import FakeKeychain
+
+    fake = FakeKeychain(tmp_path / "keychain-for-children")
+    monkeypatch.setenv(rlx_keychain_guard.FAKE_VAR, str(fake.tool))
+    return fake
+
+
+@pytest.fixture(autouse=True)
+def no_real_keychain(
+    monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest, keychain_guard: Path
+) -> Iterator[None]:
     """Never read the macOS Keychain of the machine the suite runs on.
 
     The credentials are read from the files the tests write, on every platform; a test of
-    the Keychain turns it on itself, with a fake ``security`` (tests/test_claude_keychain.py).
-    Run on a Mac, the plain account's item is the developer's own login.
+    the Keychain turns it on itself, with a fake ``security`` (tests/test_claude_keychain.py),
+    and a test whose child process reads it hands that child the fake through
+    ``RLX_TESTS_KEYCHAIN_TOOL``. Run on a Mac, the plain account's item is the developer's
+    own login. ``KEYCHAIN_TOOL`` points at the guard's sentinel, which the guard refuses
+    like the real tool: a test that reaches either, here or in a child, fails at teardown,
+    named, with what it ran (:func:`keychain_guard`).
     """
     from aisquare.core import claude_accounts as core
 
     monkeypatch.setattr(core, "keychain_platform", lambda: False)
-    monkeypatch.setattr(core, "KEYCHAIN_TOOL", os.devnull)
+    monkeypatch.setattr(core, "KEYCHAIN_TOOL", rlx_keychain_guard.SENTINEL)
     core.forget_keychain_reads()
+    start = keychain_guard.stat().st_size
     yield
     core.forget_keychain_reads()
+    refusals, _ = rlx_keychain_guard.read_log(keychain_guard, start)
+    if refusals:
+        pytest.fail(rlx_keychain_guard.failure(request.node.nodeid, refusals), pytrace=False)
 
 
 @pytest.fixture(autouse=True)
@@ -1432,9 +2176,7 @@ def pytest_configure(config: pytest.Config) -> None:
     )
     # A CI shard notes what it collected and ran, for the `shards` job's check that a
     # leg's shards ran its suite exactly once (tests/shards.py).
-    manifest = config.getoption(shards.OPTION)
-    if manifest:
-        config.pluginmanager.register(shards.plugin(Path(manifest), config), "shard-manifest")
+    shards.register(config)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
@@ -1482,6 +2224,22 @@ def captain_gate_off(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyP
     from aisquare.services.captain import gate
 
     monkeypatch.setattr(gate, "configured", lambda: False)
+
+
+@pytest.fixture(autouse=True)
+def remote_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The suite runs with Remote ON (``AISQUARE_EXPERIMENTAL_REMOTE=1``, #46): every Remote
+    pin was written while Remote was always there, and runs unchanged. Remote's switch has its
+    own pins (``tests/test_remote_flag.py``), which unset or set it themselves, or ask
+    :func:`remote_off`."""
+    monkeypatch.setenv(experimental.REMOTE_ENV, "1")
+
+
+@pytest.fixture
+def remote_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Remote OFF, as a fresh home has it: the variable set to ``0``, which wins over the
+    config and the home's state."""
+    monkeypatch.setenv(experimental.REMOTE_ENV, "0")
 
 
 @pytest.fixture

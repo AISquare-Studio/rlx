@@ -13,9 +13,6 @@ and the ``ci_recall`` tool are as they were.
 
 from __future__ import annotations
 
-import re
-from urllib.parse import urlsplit
-
 from aisquare.models import CheckStatus, DoctorCheck
 from aisquare.services import ci_client, ci_descriptor, ci_override
 from aisquare.services.ci_contract import DeliveryDescriptor
@@ -25,8 +22,9 @@ def _ok(name: str, detail: str) -> DoctorCheck:
     return DoctorCheck(name=name, status=CheckStatus.ok, detail=detail)
 
 
-def _warn(name: str, detail: str, fix: str) -> DoctorCheck:
-    return DoctorCheck(name=name, status=CheckStatus.warn, detail=detail, fix=fix)
+def _warn(name: str, detail: str, fix: str, *, ui_fix: str | None = None) -> DoctorCheck:
+    """A warning; ``ui_fix`` is what the app says in place of a shell's ``export …`` (#82)."""
+    return DoctorCheck(name=name, status=CheckStatus.warn, detail=detail, fix=fix, ui_fix=ui_fix)
 
 
 def checks() -> list[DoctorCheck]:
@@ -54,19 +52,47 @@ def checks() -> list[DoctorCheck]:
                 name,
                 "enabled but no endpoint configured — every prompt records not_configured",
                 "Point it at the server: export AISQUARE_CI_URL=https://…",
+                ui_fix="Set the test bed's server as AISQUARE_CI_URL",
             )
         ]
     base = ci_client.endpoint()
+    if not base and ci_client.url_problem(raw) == ci_client.CREDENTIALS:
+        # Never shown, never sent: not the URL, nor any part of it (#82, reviewer #5246).
+        ci_descriptor.scrub_refusals()
+        return [
+            _warn(
+                name,
+                "enabled, but the test bed's URL can't be used: it holds a user name or "
+                "password — every prompt records not_configured",
+                "Give the URL alone and the token on its own: export AISQUARE_CI_URL=https://… "
+                "and export AISQUARE_CI_KEY=…",
+                ui_fix="Give the test bed's URL without a user name or password, and its token "
+                "as AISQUARE_CI_KEY",
+            )
+        ]
+    if not base and ci_client.url_problem(raw) == ci_client.UNREADABLE:
+        # Worded by its cause (round 4): nothing here was found to be a password.
+        ci_descriptor.scrub_refusals()
+        return [
+            _warn(
+                name,
+                "enabled, but the test bed's URL can't be read as http(s)://host[:port]/… — "
+                "every prompt records not_configured",
+                "Give it as http(s)://host[:port]/…: export AISQUARE_CI_URL=https://…",
+                ui_fix="Give the test bed's URL as http(s)://host[:port]/…",
+            )
+        ]
     if not base:
         return [
             _warn(
                 name,
-                f"enabled, but {_display_url(raw)} is not a usable URL — it needs an "
+                "enabled, but the test bed's URL is not a usable URL — it needs an "
                 "http(s):// scheme; every prompt records not_configured",
                 "Give it a scheme: export AISQUARE_CI_URL=https://…",
+                ui_fix="Give the test bed's URL (AISQUARE_CI_URL) its http(s):// scheme",
             )
         ]
-    shown = _display_url(base)
+    shown = ci_client.host_port(base)  # never the URL itself (round 3 of #82)
     key = ci_client.api_key()
     raw_run = ci_client.raw_run_id()
     run = ci_client.run_id()
@@ -84,6 +110,9 @@ def checks() -> list[DoctorCheck]:
                 "Re-export the token on one line: export AISQUARE_CI_KEY=…"
                 if problem
                 else "Set the experiment token: export AISQUARE_CI_KEY=…",
+                ui_fix="Give the test bed's token (AISQUARE_CI_KEY) on one line"
+                if problem
+                else "Give the test bed its token as AISQUARE_CI_KEY",
             )
         )
     elif not raw_run:
@@ -92,6 +121,7 @@ def checks() -> list[DoctorCheck]:
                 name,
                 f"enabled for {shown}, but no run id — every prompt records no_run",
                 "Export the run the controller published: export AISQUARE_CI_RUN=run_…",
+                ui_fix=RUN_IN_APP,
             )
         )
     elif not run:
@@ -101,6 +131,7 @@ def checks() -> list[DoctorCheck]:
                 f"enabled for {shown}, but {raw_run!r} is not a run id (run_…) — "
                 "every prompt records no_run",
                 "Export the run the controller published: export AISQUARE_CI_RUN=run_…",
+                ui_fix=RUN_IN_APP,
             )
         )
     else:
@@ -120,6 +151,12 @@ def checks() -> list[DoctorCheck]:
         checks.append(override)
     return checks
 
+
+RUN_IN_APP = "Set the run the controller published (run_…) as AISQUARE_CI_RUN"
+"""The run rows' fix where the app shows it: no ``export`` line (#82, reviewer #5246)."""
+
+OFF_IN_APP = "Check the test bed's server is up, or turn the test bed off (AISQUARE_CI=0)"
+"""The server rows' fix where the app shows it."""
 
 _CI_PROBE_MS = 3_000
 """Doctor must stay fast; an unreachable endpoint is the common case here, and
@@ -141,6 +178,7 @@ def _check_ci_endpoint(base: str, shown: str) -> DoctorCheck:
         f"{shown}/ready did not answer ({why}) — prompts still work; whether the hooks can "
         "deliver is what the descriptor line says, not this one",
         "Check the server is up, or turn the test bed off: export AISQUARE_CI=0",
+        ui_fix=OFF_IN_APP,
     )
 
 
@@ -160,6 +198,7 @@ def _check_ci_descriptor(
         # code, a TLS certificate that "has expired") must not pick a fix. The
         # two phrase-based branches match the client's OWN parse details at
         # their start, and nothing else.
+        ui_fix: str | None = None
         if result.status in (401, 403):
             fix = "Check AISQUARE_CI_KEY is the experiment token for this server"
         elif result.status == 404:
@@ -170,11 +209,13 @@ def _check_ci_descriptor(
             fix = "Ask the experiment controller for a fresh run"
         else:
             fix = "Check the server, or turn the test bed off: export AISQUARE_CI=0"
+            ui_fix = OFF_IN_APP
         return (
             _warn(
                 "ci descriptor",
                 f"run {run}: {detail} — every turn records descriptor_unavailable",
                 fix,
+                ui_fix=ui_fix,
             ),
             None,
         )
@@ -238,19 +279,3 @@ def _check_ci_override(descriptor: DeliveryDescriptor | None) -> DoctorCheck | N
             f"Unset {ci_override.ENV_VAR} once the server publishes real delivery modes",
         )
     return _warn("ci delivery override", ruling.detail, f"Fix or unset {ci_override.ENV_VAR}")
-
-
-def _display_url(url: str) -> str:
-    """A URL as ``doctor`` may print it: scheme, host and path, never ``user:secret@``.
-
-    ``doctor`` output is the most pasteable artefact there is, and a credential
-    in the URL would leak by being ordinary. The path stays, so a base URL with
-    one prints the route that was actually probed.
-    """
-    try:
-        parts = urlsplit(url if "://" in url else f"//{url}", scheme="")
-    except ValueError:
-        return re.sub(r"[^@/]*@", "", url)
-    host = parts.netloc.rsplit("@", 1)[-1]
-    path = parts.path.rstrip("/")
-    return f"{parts.scheme}://{host}{path}" if parts.scheme else f"{host}{path}"

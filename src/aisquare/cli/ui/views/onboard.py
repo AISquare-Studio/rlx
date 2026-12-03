@@ -131,6 +131,9 @@ class OnboardView(Vertical):
         self.running = False
         self.reloading = False
         """Whether a reload of the tree is in flight; another asked for meanwhile waits."""
+        self.waiting: list[Path] = []
+        """Folders handed to :meth:`add_folder` while an onboarding ran (a clone that finished
+        meanwhile): each is added in turn, once the one before it has ended."""
         self._reload_wanted = False
         self._reloads: AwaitComplete | None = None
 
@@ -141,13 +144,13 @@ class OnboardView(Vertical):
             yield Button(
                 "↻", id="onboard-reload", compact=True, tooltip="Reload directories (ctrl+r)"
             )
-            yield Static("Onboard a project — type a directory, or browse:", classes="hint")
+            yield Static("Add a project — type a directory, or browse:", classes="hint")
         with Horizontal(id="onboard-body"):
             yield ProjectTree(self.root, show_hidden=self.show_hidden, id="onboard-tree")
             with Vertical(id="onboard-form"):
                 yield Input(placeholder="~/Code/your-repo", id="onboard-path")
                 yield Static(render_verdict(self.verdict), id="onboard-verdict")
-                yield Button("Onboard", variant="primary", id="onboard-run", disabled=True)
+                yield Button("Add a project", variant="primary", id="onboard-run", disabled=True)
                 yield RichLog(id="onboard-log", wrap=True, markup=False, highlight=False)
                 doctor = DoctorView(run=self._run, id="onboard-doctor")
                 doctor.display = False
@@ -252,6 +255,28 @@ class OnboardView(Vertical):
         event.stop()
         self.start()
 
+    def add_folder(self, path: Path) -> bool:
+        """Put ``path`` in the path box and onboard it at once, as typing it and pressing the
+        button does: the last step of the ``+``'s *Clone from GitHub* (``views.clone``).
+
+        While an onboarding runs, ``path`` waits for it to end (:attr:`waiting`; the log says
+        so) and is added then: it was dropped, and the clone sat on disk unadded with nothing
+        said. False when ``path`` is refused: :class:`OnboardFailed` says why, and the path
+        stays in the box, its verdict under it."""
+        if self.running:
+            self.waiting.append(path)
+            self._append_log(f"Next: {path}, once this one is added")
+            return True
+        box = self.query_one("#onboard-path", Input)
+        with box.prevent(Input.Changed):
+            box.value = str(path)
+        self.set_path(str(path))
+        if self.start():
+            return True
+        reason = f"not added as a project: {self.verdict.describe()}"
+        self.post_message(OnboardFailed(path, reason))
+        return False
+
     def start(self) -> bool:
         """Begin onboarding the current path; False when there is nothing valid to run."""
         if self.running or not self.verdict.ok or self.verdict.path is None:
@@ -293,8 +318,10 @@ class OnboardView(Vertical):
         self.query_one("#onboard-run", Button).disabled = not self.verdict.ok
         if outcome.project_id is None:
             self.post_message(OnboardFailed(outcome.path, outcome.reason or "onboarding failed"))
-            return
-        doctor = self.query_one("#onboard-doctor", DoctorView)
-        doctor.show(outcome.checks, cwd=outcome.path)
-        doctor.display = True
-        self.post_message(ProjectOnboarded(outcome.project_id, outcome.path))
+        else:
+            doctor = self.query_one("#onboard-doctor", DoctorView)
+            doctor.show(outcome.checks, cwd=outcome.path)
+            doctor.display = True
+            self.post_message(ProjectOnboarded(outcome.project_id, outcome.path))
+        if self.waiting:
+            self.add_folder(self.waiting.pop(0))

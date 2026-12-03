@@ -10,6 +10,7 @@ import json
 import os
 import shlex
 import sqlite3
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
@@ -223,7 +224,7 @@ def standby(
 ) -> None:
     """Wait on your person: watch's routine lines stop waking you (managers only).
 
-    Until your person's next prompt, --off, or a task going back into flight on your board.
+    Until your person's next prompt or --off: tasks in flight on your board do not end it.
     Results, questions, task moves, notes to you, failures, limits and dialogs still wake you.
     """
     if as_session is None:
@@ -254,8 +255,8 @@ def standby(
     else:
         stdout_console().print(
             f"✓ {who} on standby: watch's routine lines no longer wake you, until your person's "
-            "next prompt, --off, or work back in flight. Results, questions, task moves, notes "
-            "to you, failures, limits and dialogs still do.",
+            "next prompt or --off, with work in flight or not. Results, questions, task moves, "
+            "notes to you, failures, limits and dialogs still do.",
             markup=False,
         )
 
@@ -756,6 +757,11 @@ def spawn(
         if broker_note:
             typer.echo(broker_note, err=True)
         agent_launch.prepare_sandbox(selected, argv)
+        if sys.platform != "win32":
+            # It becomes its agent: recorded, so the home's move does not run under it (#31).
+            from aisquare.core import launchers
+
+            launchers.execing(Path(argv[0]).stem, command="team spawn")
         os.execvpe(argv[0], argv, env)
     if not get_state().json_output:
         stdout_console().print(f"  run it in the role's terminal:\n  {command}", markup=False)

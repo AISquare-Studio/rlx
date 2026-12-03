@@ -15,6 +15,7 @@ import math
 import sys
 import traceback
 from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any
@@ -118,6 +119,11 @@ def _plan_json(plan: lifecycle_service.UpgradePlan) -> dict[str, Any]:
         "tools_regained": list(plan.tools_regained),
         # The settings a move back reads from that release's defaults, not this one's.
         "config_defaults_lost": list(plan.config_defaults_lost),
+        # The move of a home from before 0.10.2 to ~/.rlx the run makes (#31), and why not.
+        "home_move": plan.home_move,
+        "home_refusal": plan.home_refusal,
+        "home_busy": list(plan.home_busy),
+        "home_warning": plan.home_warning,
     }
 
 
@@ -161,6 +167,14 @@ def _emit_check(plan: lifecycle_service.UpgradePlan) -> None:
     _daemon_lines(found)
     if behind is not None:
         _say(behind)
+    if plan.home_move is not None:
+        # The move is said with or without a newer release: on the release that runs,
+        # `rlx upgrade` makes it (#31; the manager's #1937 (A) and #1985 (1)).
+        _say(f"home: laid out before 0.10.2 — `{prog.word()} upgrade` moves it ({plan.home_move})")
+        for line in plan.home_busy:
+            _say(f"  but first: {line}")
+    elif plan.home_refusal is not None:
+        _say(f"home: laid out before 0.10.2, and cannot be moved as it stands: {plan.home_refusal}")
     # A release PyPI does not list may be on an index the command reads and this CLI does
     # not: PIP_INDEX_URL, pip.conf, pipx's default index, uv.toml, UV_INDEX_URL. Every
     # route's, a uv tool's too, whose receipt does not record an index set in uv's own
@@ -174,8 +188,9 @@ def _emit_check(plan: lifecycle_service.UpgradePlan) -> None:
         return
     if plan.runnable:
         if plan.up_to_date:
-            # Not "upgrade with: aisquare upgrade", which answers "nothing to do" (sweep of #257).
-            _say("nothing to upgrade")
+            # Not "upgrade with: aisquare upgrade", which answers "nothing to do" (sweep of #257);
+            # with a home to move, it does that (the line above).
+            _say("nothing newer to install" if plan.home_move is not None else "nothing to upgrade")
             return
         if plan.target is None and plan.update_available is None:
             # Nothing to compare (an index of its own, PyPI out of reach): "upgrade with"
@@ -248,6 +263,7 @@ def _emit_plan(plan: lifecycle_service.UpgradePlan) -> None:
         )
     _say(f"  install: {plan.route.describe()}")
     _say(f"  runs:    {plan.command}")
+    _home_plan_lines(plan)
     for site in plan.refresh:
         label = lifecycle_service.agent_label(site.agent)
         if site.hooks_off is None:
@@ -263,6 +279,44 @@ def _emit_plan(plan: lifecycle_service.UpgradePlan) -> None:
     _fleet_lines(plan)
     if plan.asqs_refusal is not None:
         _say(f"✗ it will not run: {plan.asqs_refusal}")
+
+
+def _home_plan_lines(plan: lifecycle_service.UpgradePlan) -> None:
+    """The home's move in the plan (#31): made before the hooks, only while nothing runs."""
+    if plan.home_move is not None and not plan.backwards:
+        _say(f"  then:    moves the home: {plan.home_move} (once nothing runs on it)")
+        for line in plan.home_busy:
+            _say(f"  but first: {line}")
+    if plan.home_refusal is not None:
+        _say(f"  leaves:  the home where it is — {plan.home_refusal}")
+
+
+def _home_lines(home: lifecycle_service.HomeMove) -> None:
+    """What the home's move did (#31), after the install's own line."""
+    if home.moved:
+        first, *rest = home.lines
+        _say(f"✓ {first}")
+        for line in rest:
+            _say(f"· {line}")
+    elif home.problem is not None:
+        again = f"{prog.word()} upgrade"
+        then = (
+            f"it is as it was: stop what runs, then run {again} again"
+            if home.rolled_back
+            else f"run {again} again to finish it"
+        )
+        _say(f"✗ the home was not moved: {home.problem} — {then}")
+
+
+def _home_json(home: lifecycle_service.HomeMove | None) -> dict[str, Any] | None:
+    if home is None:
+        return None
+    return {
+        **(home.payload or {}),
+        "moved": home.moved,
+        "problem": home.problem,
+        "rolled_back": home.rolled_back if home.problem is not None else None,
+    }
 
 
 def _fleet_lines(plan: lifecycle_service.UpgradePlan, *, one_click: bool = False) -> None:
@@ -289,6 +343,8 @@ def _fleet_lines(plan: lifecycle_service.UpgradePlan, *, one_click: bool = False
         _say(f"⚠ {plan.config_warning}")
     if plan.store_warning is not None:
         _say(f"⚠ {plan.store_warning}")
+    if plan.home_warning is not None:
+        _say(f"⚠ {plan.home_warning}")
 
 
 def _emit_report(report: lifecycle_service.UpgradeReport) -> None:
@@ -324,6 +380,7 @@ def _emit_report(report: lifecycle_service.UpgradeReport) -> None:
                 "tools_regained": list(plan.tools_regained),
                 "config_defaults_lost": list(plan.config_defaults_lost),
                 "notes": list(report.notes),
+                "home": _home_json(report.home),
             }
         )
         return
@@ -334,6 +391,8 @@ def _emit_report(report: lifecycle_service.UpgradeReport) -> None:
         _say(f"✓ rlx {report.version} is the release uv picks for this install")
     else:
         _say(f"✓ rlx {report.version} (was {plan.current}) — checked in a new process")
+    if report.home is not None:
+        _home_lines(report.home)
     for hook in report.hooks:
         where = _place(hook.config_dir, hook.agent)
         if hook.ok and hook.hooks_off is not None:
@@ -375,6 +434,90 @@ def _emit_report(report: lifecycle_service.UpgradeReport) -> None:
         _say(f"· {note}")
 
 
+def _move_the_home(
+    plan: lifecycle_service.UpgradePlan,
+    *,
+    yes: bool,
+    dry_run: bool,
+    reopen: bool,
+    one_click: bool,
+    started: datetime | None,
+) -> None:
+    """``rlx upgrade`` with a home from before 0.10.2 to move and nothing to install (#31): the
+    release is the latest, or rlx does not upgrade this install itself (Homebrew, pipx): the
+    release that moves homes was installed by one that did not (0.10.1's upgrade knows no
+    move), so its own upgrade makes the move. Asked first at a terminal, as an install is;
+    off one, a dry run unless ``--yes``. After it, at a terminal, the cache is offered."""
+    json_output = get_state().json_output
+    where = (
+        f"rlx {plan.current} is up to date"
+        if plan.runnable
+        else f"rlx does not upgrade this install itself ({plan.reason})"
+    )
+    planned = dry_run or (not yes and (json_output or not _stdin_is_a_terminal()))
+    if planned:
+        if json_output:
+            _echo_json({"dry_run": True, "upgraded": False, "up_to_date": True, **_plan_json(plan)})
+            return
+        _say(f"{where}; its home would move: {plan.home_move}")
+        for line in plan.home_busy:
+            _say(f"  but first: {line}")
+        if not dry_run:
+            _say("dry run: nothing moved — re-run with --yes to move it")
+        return
+    if not yes and not typer.confirm(f"{where}. Move its home, {plan.home_move}?", default=False):
+        _say("nothing changed")
+        _reopen(reopen, one_click=one_click, started=started)
+        return
+    home = lifecycle_service.move_home_here()
+    if json_output:
+        _echo_json(
+            {
+                "dry_run": False,
+                "upgraded": False,
+                "up_to_date": True,
+                "previous": plan.current,
+                "version": plan.current,
+                "home": _home_json(home),
+            }
+        )
+    else:
+        _say(where)
+        _home_lines(home)
+        if home.moved and not one_click:
+            _offer_the_cache(yes=yes)
+        if not plan.runnable and plan.command:
+            _say(f"· upgrade this install with: {plan.command}")
+    if _home_not_moved(home):
+        raise _HomeNotMoved()
+    _reopen(reopen, one_click=one_click, installed=True, started=started)
+
+
+def _offer_the_cache(*, yes: bool) -> None:
+    """The home's cache, regenerable, moved with it: at a terminal, asked whether to drop it
+    instead (the owner's brief, must-handle 5); off one, or under ``--yes``, said how."""
+    from aisquare.services import home_migration
+
+    size = home_migration.cache_size()
+    if size <= 0:
+        return
+    shown = home_migration.shown_size(size)
+    if yes or not _stdin_is_a_terminal():
+        _say(
+            f"· its cache ({shown}, regenerable) moved with it: "
+            f"`{prog.word()} move-home --drop-cache` drops it while nothing runs on the home"
+        )
+        return
+    if typer.confirm(f"Drop its cache ({shown})? rlx makes it again as it needs it", default=False):
+        try:
+            home_migration.drop_cache()
+        except home_migration.MigrationRefused as exc:
+            named = "; ".join(exc.running)
+            _say(f"✗ the cache was not dropped: {exc.reason}" + (f": {named}" if named else ""))
+            return
+        _say(f"✓ the cache was dropped ({shown})")
+
+
 def _by_hand(version: str | None) -> str:
     """The command a person runs instead of ``--one-click``: asq's own flag is never told."""
     return install_route.command_line(
@@ -388,6 +531,15 @@ class _HooksFailed(typer.Exit):
 
     def __init__(self) -> None:
         super().__init__(1)
+
+
+class _HomeNotMoved(_HooksFailed):
+    """Exit 1 after an install that worked (or none was needed), whose move of an old home was
+    refused or stopped (#31): the release is in place, the home as the report says."""
+
+
+def _home_not_moved(home: lifecycle_service.HomeMove | None) -> bool:
+    return home is not None and not home.moved and home.problem is not None
 
 
 #: What ``upgrade --one-click`` opens asq as: the asq that reattaches the agents the press
@@ -689,6 +841,13 @@ def _upgrade(
         return
     options = daemons or upgrade_daemons.Options()
     windows = plan.route.facts.platform == "win32"
+    if not plan.runnable and plan.home_move is not None and not plan.backwards:
+        # rlx installs nothing here, but the home's move is its own, on any install (#31): it is
+        # made, and the way this install upgrades is said after (the reviewer's m6).
+        _move_the_home(
+            plan, yes=yes, dry_run=dry_run, reopen=reopen, one_click=one_click, started=started
+        )
+        return
     if not plan.runnable and not (plan.target is not None and plan.up_to_date):
         # The command goes in the MESSAGE: `fail` shows a human nothing else; there is none
         # for a pin the route cannot pick (a later review of #257).
@@ -717,6 +876,11 @@ def _upgrade(
             hint=plan.command or None,
             detail=plan.route.describe(),
         )
+    if plan.up_to_date and plan.home_move is not None:
+        _move_the_home(
+            plan, yes=yes, dry_run=dry_run, reopen=reopen, one_click=one_click, started=started
+        )
+        return
     if plan.up_to_date:
         if json_output:
             # Without --yes, or with --dry-run, this is the plan, as when something is newer:
@@ -834,6 +998,11 @@ def _upgrade(
                 )
             _emit_report(report)
             around.finish(report.hooks)  # the daemons stopped start again (4.2)
+    except lifecycle_service.UpgradeRefused as refused:
+        # Refused at the last moment, before uv ran: the rlx service would not stop (#32).
+        # What the daemons' part stopped runs again (guard_daemons).
+        _reopen(reopen)
+        fail(refused.reason, error="service_running", detail=refused.reason)
     except upgrade_daemons.Refused as stopped:  # a daemon would not stop: nothing installed
         _reopen(reopen)
         fail(stopped.message, error=stopped.code, detail=stopped.detail)
@@ -842,11 +1011,15 @@ def _upgrade(
         fail(
             "the upgrade was ended (SIGTERM); the daemons it stopped run again", error="interrupted"
         )
+    if report.home is not None and report.home.moved and not json_output and not one_click:
+        _offer_the_cache(yes=yes)  # the daemons run again: nothing waits on the question
     if around.failure is not None:
         failure = around.failure
         fail(failure.message, error=failure.code, detail=failure.detail)
     if any(not hook.ok for hook in report.hooks) and not plan.backwards:
         raise _HooksFailed()
+    if _home_not_moved(report.home):
+        raise _HomeNotMoved()
     _reopen(reopen, one_click=one_click, installed=True, started=started)
 
 
@@ -1052,9 +1225,25 @@ def _uninstall_plan_json(plan: lifecycle_service.UninstallPlan) -> dict[str, Any
             "route": plan.route.kind,
             "command": plan.package_command,
             "argv": list(plan.package_argv),
-            "runs": plan.package_reason is None and not plan.blocked,
-            "reason": plan.package_reason or (_blocked_reason(plan) if plan.blocked else None),
+            "runs": plan.removes_package,
+            "reason": _package_left(plan),
         },
+        "scope": {
+            "machine_wide": plan.machine_wide,
+            "home": None if plan.only_home is None else str(plan.only_home),
+        },
+        "login_items": [str(item) for item in plan.login_items],
+        "login_items_kept": [str(item) for item in plan.login_items_kept],
+        "hooks_kept": [
+            {
+                "config_dir": str(site.config_dir),
+                "agent": site.agent,
+                "programs": list(site.programs),
+                "reason": site.reason,
+            }
+            for site in plan.hooks_kept
+        ],
+        "shared_unseen": [str(directory) for directory in plan.shared_unseen],
         "home": {
             "path": str(plan.home),
             "exists": plan.home_exists,
@@ -1101,9 +1290,26 @@ def _blocked_keeps(plan: lifecycle_service.UninstallPlan) -> str:
     )
 
 
+def _kept_for_the_other_homes(plan: lifecycle_service.UninstallPlan) -> str:
+    """Why a run kept to one home leaves the program (``UninstallPlan.only_home``)."""
+    return (
+        f"this run removes only what is {plan.only_home}'s own, the home RLX_HOME or "
+        f"AISQUARE_HOME names: the program stays, as other homes may run it (--all removes it)"
+    )
+
+
+def _package_left(plan: lifecycle_service.UninstallPlan) -> str | None:
+    """Why the plan leaves the package; ``None`` when it removes it."""
+    if not plan.machine_wide:
+        return _kept_for_the_other_homes(plan)
+    return plan.package_reason or (_blocked_reason(plan) if plan.blocked else None)
+
+
 def _package_kept(report: lifecycle_service.UninstallReport) -> str | None:
     """Why the run leaves the package, in the plan's words; ``None`` when it removes it."""
     plan = report.plan
+    if not plan.machine_wide:
+        return _kept_for_the_other_homes(plan)
     if plan.package_reason is not None:
         return plan.package_reason
     if plan.blocked:
@@ -1135,7 +1341,22 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
     if get_state().json_output:
         _echo_json({"dry_run": True, **_uninstall_plan_json(plan)})
         return
-    _say(f"{prog.word()} uninstall would:")
+    if plan.machine_wide:
+        _say(f"{prog.word()} uninstall would:")
+    else:
+        _say(
+            f"{prog.word()} uninstall would, for {plan.only_home} alone (the home RLX_HOME or "
+            "AISQUARE_HOME names; --all removes rlx from every home):"
+        )
+    if plan.login_items:
+        one = len(plan.login_items) == 1
+        whose = "its" if not plan.machine_wide else "the"
+        _say(
+            f"  take away {whose} login item{'' if one else 's'}, which "
+            f"start{'s' if one else ''} rlx at login:"
+        )
+        for item in plan.login_items:
+            _say(f"    {item}")
     if plan.hooks:
         _say("  remove rlx's hooks from:")
         for site in plan.hooks:
@@ -1143,6 +1364,8 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
             _say(f"    {_place(site.config_dir, site.agent)}{runs}")
     elif not plan.unreadable:
         _say("  find no rlx hooks in any Claude Code directory or Codex home")
+    if plan.machine_wide:
+        _say(f"  · {lifecycle_service.hooks_looked_for()}")
     blocking = plan.blocking
     for site in plan.unreadable:
         where = _place(site.config_dir, site.agent)
@@ -1163,6 +1386,8 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
     if plan.blocked:
         # What the run does: a site it cannot clean fails it, and it keeps both.
         _say(f"  then stop: {_blocked_keeps(plan)}, as {_blocked_reason(plan)}")
+    elif not plan.machine_wide:
+        pass  # the program is the other homes' too: said under "keep"
     elif plan.package_reason is None:
         _say(f"  then remove the package: {plan.package_command}")
     else:
@@ -1195,6 +1420,16 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
         _say("  there (through uvx once the package is gone) — remove it with:")
         _say(f"    {plugin.remove}")
     _say(f"  {lifecycle_service.stays_installed(plan)}")
+    if not plan.machine_wide:
+        _say("  for the other homes (--all removes these too):")
+        for item in plan.login_items_kept:
+            _say(f"    the login item {item}")
+        for site in plan.hooks_kept:
+            why = f" ({site.reason})" if site.reason else ""
+            _say(f"    rlx's hooks in {_place(site.config_dir, site.agent)}{why}")
+        _say(f"    the program, which other homes may run (removed with: {plan.package_command})")
+        for directory in plan.shared_unseen:
+            _say(f"⚠ {_unseen(directory)}")
     if plan.fleet_error is not None:
         _say(f"⚠ the fleet's agents could not be counted ({plan.fleet_error}); make sure none run")
     elif plan.unlistened:
@@ -1280,6 +1515,8 @@ def _emit_uninstall_report(report: lifecycle_service.UninstallReport) -> None:
             f"✗ the package was NOT removed, so `{prog.word()} uninstall` can be run again once "
             "the problems above are fixed"
         )
+    elif not plan.machine_wide:
+        _say(f"· kept the program and the other homes' login items and hooks: {_left_out(plan)}")
     elif plan.package_reason is not None:
         _say(f"to finish, remove the package: {plan.package_command}")
     else:
@@ -1296,18 +1533,23 @@ def _uninstall_question(plan: lifecycle_service.UninstallPlan) -> str | None:
     """
     blocked = len(plan.blocking)
     steps: list[str] = []
+    if plan.login_items:
+        # Each named: from the default home, or with --all, every home's (RB3 of 0.10.2).
+        one = len(plan.login_items) == 1
+        named = _listed([str(item) for item in plan.login_items])
+        steps.append(f"take away the login item{'' if one else 's'} {named}")
     if plan.hooks:
-        count = len(plan.hooks)
-        steps.append(f"remove rlx's hooks from {count} director{'ies' if count != 1 else 'y'}")
+        steps.append(f"remove rlx's hooks from {_listed([str(s.config_dir) for s in plan.hooks])}")
     if plan.purges:
         steps.append(f"DELETE {plan.home}")
     if plan.deletes_answers:
         steps.extend(f"DELETE {answers}" for answers in plan.plugin_answers)
-    if plan.package_reason is None and not plan.blocked:
+    if plan.removes_package:
         steps.append("remove the package")
     if not steps:
         return None
-    text = steps[0] if len(steps) == 1 else ", ".join(steps[:-1]) + " and " + steps[-1]
+    # Steps apart with "; ", as a step's own list of names is apart with commas.
+    text = steps[0] if len(steps) == 1 else "; ".join(steps[:-1]) + "; then " + steps[-1]
     if blocked:
         text += (
             f" ({_blocked_keeps(plan)}: the hooks in {blocked} other "
@@ -1319,7 +1561,41 @@ def _uninstall_question(plan: lifecycle_service.UninstallPlan) -> str | None:
             f" (the aisquare plugin stays enabled in {count} "
             f"director{'ies' if count != 1 else 'y'} and keeps running rlx)"
         )
+    if plan.machine_wide:
+        text += f" ({lifecycle_service.hooks_looked_for()})"
+    else:
+        text += f", for {plan.only_home} alone ({_left_out(plan)})"
+    if plan.shared_unseen:
+        text += f" (⚠ {_unseen(*plan.shared_unseen)})"
     return text[0].upper() + text[1:] + "?"
+
+
+def _unseen(*directories: Path) -> str:
+    """The warning for config dirs a run kept to one home unhooks outside it, which a home rlx
+    cannot find may have connected too (``UninstallPlan.shared_unseen``)."""
+    named = _listed([str(directory) for directory in directories])
+    return (
+        f"a home rlx cannot find that also connected {named} loses rlx's hooks there: it "
+        "looked in the default home and every home with a login item, and none did"
+    )
+
+
+def _listed(names: Sequence[str]) -> str:
+    """``a``, ``a and b``, ``a, b and c``."""
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _left_out(plan: lifecycle_service.UninstallPlan) -> str:
+    """What a run kept to one home leaves for the others, counted, and how to remove it."""
+    parts = ["the program (other homes may run it)"]
+    if plan.login_items_kept:
+        count = len(plan.login_items_kept)
+        parts.append(f"{count} other login item{'s' if count != 1 else ''}")
+    if plan.hooks_kept:
+        count = len(plan.hooks_kept)
+        parts.append(f"rlx's hooks in {count} other director{'ies' if count != 1 else 'y'}")
+    stay = "stays: --all removes it too" if len(parts) == 1 else "stay: --all removes them too"
+    return f"{_listed(parts)} {stay}"
 
 
 def uninstall(
@@ -1327,7 +1603,7 @@ def uninstall(
         bool,
         typer.Option(
             "--purge",
-            help="Also delete the rlx home (~/.aisquare): memory, boards, settings, "
+            help="Also delete the rlx home (~/.rlx): memory, boards, settings, "
             "its Claude Code account slots (on macOS their sign-in tokens stay in the Keychain) "
             "and Codex account homes, and the Claude Code plugin's answers about uv "
             "(~/.cache/aisquare).",
@@ -1347,16 +1623,34 @@ def uninstall(
             help="Open rlx again if nothing was removed (rlx's Uninstall button).",
         ),
     ] = False,
+    every: Annotated[
+        bool,
+        typer.Option(
+            "--all",
+            help="From a home RLX_HOME or AISQUARE_HOME names: remove rlx as the default "
+            "home's uninstall does, not only that home's own: every home's login item; rlx's "
+            "hooks in each coding agent's own folders (its ~/ folders and the one its variable "
+            "names), in the folders this home connected and in its account slots; and the "
+            "package. Another home's account slots, and folders only that home connected, are "
+            "not looked at.",
+        ),
+    ] = False,
 ) -> None:
-    """Remove rlx: its Claude Code and Codex hooks, then the package. Keeps ~/.aisquare.
+    """Remove rlx: its login items, its Claude Code and Codex hooks, then the package. Keeps
+    ~/.rlx.
 
-    Takes rlx's hooks out of every Claude Code directory it finds (the ones
-    this machine connected, $CLAUDE_CONFIG_DIR, ~/.claude* and the account
-    slots) and every Codex home ($CODEX_HOME, ~/.codex*, the connected ones and
-    the Codex account homes), leaving every other hook as it was. MCP servers
+    Takes away every home's login item, and rlx's hooks out of every Claude Code
+    directory it finds (the ones this home connected, $CLAUDE_CONFIG_DIR, ~/.claude*
+    and this home's account slots) and every Codex home ($CODEX_HOME, ~/.codex*, the
+    ones this home connected and its Codex account homes), leaving every other hook as
+    it was; another home's account slots, and directories only that home connected,
+    are not looked at. Run for a home RLX_HOME or AISQUARE_HOME names, it takes away
+    only that home's login item and the hooks in the directories that home connected
+    or holds, and keeps the package, which other homes may run; --all removes rlx as
+    the default home's uninstall does from there too. MCP servers
     and plugins that run rlx are named with the `claude` or `codex` command
     that removes each; their files are never rewritten. Refuses while fleet
-    agents are running. ~/.aisquare is kept unless --purge, which waits until an
+    agents are running. ~/.rlx is kept unless --purge, which waits until an
     enabled aisquare plugin is removed (the plan names the command). The package goes
     last: a uv tool install, whatever it was installed from, is removed with
     `uv tool uninstall`; any other install, and any install on native Windows,
@@ -1364,7 +1658,7 @@ def uninstall(
     run unless --yes.
     """
     json_output = get_state().json_output
-    plan = lifecycle_service.uninstall_plan(purge=purge)
+    plan = lifecycle_service.uninstall_plan(purge=purge, every=every)
     refusal = plan.refusal
     if dry_run or not yes:
         _emit_uninstall_plan(plan)
@@ -1395,7 +1689,10 @@ def uninstall(
                 )
                 _reopen(reopen)  # a refusal said in full, nothing removed: asq comes back
                 raise typer.Exit(1)
-            _say(f"nothing for rlx to remove here — remove the package: {plan.package_command}")
+            if not plan.machine_wide:
+                _say(f"nothing of {plan.only_home}'s own for rlx to remove: {_left_out(plan)}")
+            else:
+                _say(f"nothing for rlx to remove here — remove the package: {plan.package_command}")
             _reopen(reopen)
             return
         if not typer.confirm(question, default=False):
@@ -1404,7 +1701,10 @@ def uninstall(
             return
     if refusal is not None:
         fail(str(refusal), error=refusal.error, detail=str(refusal))
-    report = lifecycle_service.uninstall(plan)
+    try:
+        report = lifecycle_service.uninstall(plan)
+    except lifecycle_service.UninstallRefused as refused:  # the rlx service would not stop (#32)
+        fail(str(refused), error=refused.error, detail=str(refused))
     _emit_uninstall_report(report)
     if report.failed:
         raise typer.Exit(1)

@@ -246,7 +246,6 @@ PROJECT_OF: dict[tuple[str, str], str] = {
     ("services/project.py", "_of"): (
         "the project forget refused, or each project whose fleet agents read its board"
     ),
-    ("services/remote_server.py", "_remote_turn_pinned"): "the project the Remote request names",
     ("services/team.py", "fleet_switches"): _ROW_OF_SESSION,
     ("services/team.py", "_limited_text"): _ROW_OF_SESSION,
     ("services/team.py", "_role_cycle"): (
