@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
@@ -191,6 +192,31 @@ def test_bubblewrap_that_cannot_make_the_sandbox_is_no_sandbox_and_says_why() ->
     )
 
 
+def test_where_ubuntu_restricts_user_namespaces_the_fix_is_the_switch_that_lifts_it() -> None:
+    """CI's ubuntu-latest on #772: bubblewrap made its sandbox, and Claude Code's
+    ``apply-seccomp`` inside it could not make its nested user namespace, Ubuntu's AppArmor
+    restriction refusing it. The probe's nested namespace meets the same refusal; with the
+    restriction on, the fix is the sysctl that lifts it, and the reason says whose it is."""
+    nested = "write /proc/self/setgroups: Permission denied"
+    restricted = _files(
+        **{
+            str(claude_sandbox.KERNEL_RELEASE): "6.17.0-1004-azure",
+            str(claude_sandbox.USERNS_RESTRICTION): "1\n",
+        }
+    )
+
+    found = claude_sandbox.support(
+        platform="linux", which=_tools("bwrap", "socat"), read=restricted, probe=lambda _: nested
+    )
+
+    assert found == claude_sandbox.Support(
+        False,
+        f"bubblewrap cannot make a sandbox here: {nested} (Ubuntu restricts unprivileged user "
+        "namespaces)",
+        "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0",
+    )
+
+
 @pytest.mark.skipif(os.name == "nt", reason="a stand-in bwrap is a POSIX shell script")
 def test_bubblewraps_answer_is_read_from_the_sandbox_it_is_asked_to_make(tmp_path: Path) -> None:
     """``_probe`` runs bubblewrap with :data:`claude_sandbox.PROBE_ARGS`: nothing when it makes
@@ -204,8 +230,12 @@ def test_bubblewraps_answer_is_read_from_the_sandbox_it_is_asked_to_make(tmp_pat
         script.chmod(0o755)
         return str(script)
 
-    assert claude_sandbox._probe(stand_in("makes", "exit 0")) is None
-    assert seen.read_text(encoding="utf-8").splitlines() == list(claude_sandbox.PROBE_ARGS)
+    makes = stand_in("makes", "exit 0")
+    assert claude_sandbox._probe(makes) is None
+    asked = claude_sandbox.probe_argv(makes)[1:]
+    assert seen.read_text(encoding="utf-8") == "".join(f"{word}\n" for word in asked)
+    assert asked[: len(claude_sandbox.PROBE_ARGS)] == list(claude_sandbox.PROBE_ARGS)
+    assert asked[-4:] == [sys.executable, "-I", "-c", claude_sandbox.NESTED_USERNS]
     refuses = stand_in("refuses", "echo 'bwrap: setting up uid map: Permission denied' >&2\nexit 1")
     assert claude_sandbox._probe(refuses) == "bwrap: setting up uid map: Permission denied"
     assert claude_sandbox._probe(stand_in("quiet", "exit 3")) == "it exited 3"

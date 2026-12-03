@@ -106,7 +106,11 @@ number is reused by another account.
   Ubuntu). Without them the agent stays in `acceptEdits`, the launch says what to install,
   and so does `rlx doctor`. rlx also checks that bubblewrap can actually make a sandbox,
   because some kernels and security policies refuse it. Where it can't, the agent stays in
-  `acceptEdits`, and the launch and `rlx doctor` show bubblewrap's own error. A mode you name yourself, and a reviewer's read-only seat, are
+  `acceptEdits`, and the launch and `rlx doctor` show the error. On Ubuntu 23.10 and later,
+  AppArmor refuses the nested user namespace Claude Code makes inside bubblewrap. There the
+  fix rlx names is `sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, which lets
+  any program make user namespaces again, as before 23.10. Weigh that before you run it; it
+  lasts until the next reboot unless you also set it in `/etc/sysctl.d/`. A mode you name yourself, and a reviewer's read-only seat, are
   never sandboxed.
 - **Remote Control.** Claude Code turns it on only behind the Anthropic API. A launch on a
   Kimi account leaves it off, with one dim line saying why.

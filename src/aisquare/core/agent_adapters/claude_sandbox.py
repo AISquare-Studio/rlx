@@ -17,8 +17,12 @@ on what Claude Code's own check needs (its sandboxing page): bubblewrap and soca
 WSL 2, nothing on macOS; never on WSL 1 or native Windows. Installed is not enough: where
 bubblewrap cannot make the sandbox (a kernel or policy that refuses it unprivileged
 namespaces), Claude Code still runs each command through it, without asking, and every one
-fails (CI's Ubuntu runner, PR #772): so on Linux bubblewrap is asked to make one first
-(:data:`PROBE_ARGS`), and its own complaint is the reason given.
+fails. Nor is bubblewrap making one: inside it Claude Code's ``apply-seccomp`` makes a nested
+user namespace, which Ubuntu's AppArmor restriction on unprivileged user namespaces refuses
+("write /proc/self/setgroups (nested userns is capability-restricted …): Permission denied",
+CI's ubuntu-latest on PR #772, where bubblewrap alone succeeds). So on Linux bubblewrap is asked
+to make the sandbox and, in it, a plain process to make that nested namespace
+(:data:`PROBE_ARGS`, :data:`NESTED_USERNS`); what refuses is the reason given.
 
 **What a sandboxed command may write** (:func:`writes`): its working directory and the per-user
 temp directory, Claude Code's own grant, which keeps ``.git/hooks``, ``.git/config``, the
@@ -79,10 +83,29 @@ PROBE_ARGS: tuple[str, ...] = (
     "--unshare-pid",
     "--die-with-parent",
     "--",
-    "true",
 )  # fmt: skip
 """bubblewrap's arguments for a sandbox as Claude Code's is made: a read-only root, its own
-network (loopback only) and its own processes; ``true`` run in it."""
+network (loopback only) and its own processes; :data:`NESTED_USERNS` is run in it."""
+
+NESTED_USERNS: Final = """\
+import ctypes, os
+libc = ctypes.CDLL(None, use_errno=True)
+if libc.unshare(0x10000000) != 0:  # CLONE_NEWUSER
+    raise SystemExit("unshare(CLONE_NEWUSER): " + os.strerror(ctypes.get_errno()))
+try:
+    with open("/proc/self/setgroups", "w") as setgroups:
+        setgroups.write("deny")
+except OSError as exc:
+    raise SystemExit(f"write /proc/self/setgroups: {exc.strerror}")
+"""
+"""What Claude Code's ``apply-seccomp`` does first inside bubblewrap, by a process no AppArmor
+profile names, as it is: a user namespace of its own, and its ``setgroups`` written."""
+
+USERNS_RESTRICTION: Final = Path("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+"""Ubuntu's switch (23.10 and later): ``1`` refuses unprivileged user namespaces to every
+program its AppArmor profiles do not name."""
+
+LIFT_RESTRICTION: Final = "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"
 
 OS_RELEASE: Final = Path("/etc/os-release")
 KERNEL_RELEASE: Final = Path("/proc/sys/kernel/osrelease")
@@ -110,12 +133,17 @@ def _read(path: Path) -> str | None:
         return None
 
 
+def probe_argv(bwrap: str) -> list[str]:
+    """``bwrap`` making the sandbox :data:`PROBE_ARGS` names, :data:`NESTED_USERNS` run in it."""
+    return [bwrap, *PROBE_ARGS, sys.executable, "-I", "-c", NESTED_USERNS]
+
+
 def _probe(bwrap: str) -> str | None:
-    """``None`` when ``bwrap`` makes the sandbox :data:`PROBE_ARGS` names; else why not, as it
-    says it (its first line)."""
+    """``None`` when :func:`probe_argv` succeeds; else why not, as bubblewrap or the nested
+    namespace says it (its first line)."""
     try:
         done = subprocess.run(
-            [bwrap, *PROBE_ARGS], capture_output=True, text=True, timeout=10, check=False
+            probe_argv(bwrap), capture_output=True, text=True, timeout=10, check=False
         )
     except (OSError, subprocess.SubprocessError) as exc:
         return str(exc) or type(exc).__name__
@@ -152,9 +180,14 @@ def support(
         )
     bwrap = found["bwrap"]
     refused = probe(bwrap) if bwrap is not None else None
-    if refused is not None:
-        return Support(False, f"bubblewrap cannot make a sandbox here: {refused}")
-    return Support(True)
+    if refused is None:
+        return Support(True)
+    reason = f"bubblewrap cannot make a sandbox here: {refused}"
+    if (read(USERNS_RESTRICTION) or "").strip() == "1":
+        return Support(
+            False, f"{reason} (Ubuntu restricts unprivileged user namespaces)", LIFT_RESTRICTION
+        )
+    return Support(False, reason)
 
 
 def install_line(packages: Sequence[str], read: Read = _read) -> str:

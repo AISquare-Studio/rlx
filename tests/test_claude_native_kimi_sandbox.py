@@ -136,7 +136,15 @@ def unattended(
     with fleet_kit(FAKE_KEY, monkeypatch) as live:
         _board_rules_only(live)
         _committed(live.workspace, "test_probe.py", "def test_probe():\n    assert True\n")
-        yield live
+        try:
+            yield live
+        finally:  # a failed test's agents too: the kit's removal of the slot refuses live ones
+            with store_session() as store:
+                left = [
+                    a.label for a in store.live_fleet_agents() if a.project_id == live.project.id
+                ]
+            for label in left:
+                fleet.stop(live.project, label)
 
 
 @pytest.mark.skipif(

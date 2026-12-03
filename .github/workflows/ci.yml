@@ -708,8 +708,12 @@ jobs:
         run: |
           uv pip install --system --compile-bytecode -c ci/constraints.txt -e ".[dev]"
           # bubblewrap and socat: Claude Code's sandbox on Linux, which a Kimi agent's work runs
-          # in (tests/test_claude_native_kimi_sandbox.py); macOS's is built in.
+          # in (tests/test_claude_native_kimi_sandbox.py); macOS's is built in. Ubuntu's AppArmor
+          # restriction on unprivileged user namespaces refuses the nested one Claude Code makes
+          # inside bubblewrap (apply-seccomp, PR #772), so the runner lifts it, as the doctor's
+          # fix tells an owner to.
           if [ "$RUNNER_OS" = "macOS" ]; then brew install tmux; else sudo apt-get install -y tmux bubblewrap socat; fi
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
           npm install --global --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@2.1.318
           echo "$RUNNER_TEMP/claude/bin" >> "$GITHUB_PATH"
       - name: Launch, hooks, fleet, accounts, transcript and screen on the real claude
@@ -744,6 +748,7 @@ jobs:
         run: |
           python -m pip install -c ci/constraints.txt -e ".[dev]"
           sudo apt-get install -y tmux bubblewrap socat
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
           npm install --global --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@latest
           echo "$RUNNER_TEMP/claude/bin" >> "$GITHUB_PATH"
       - name: Launch, hooks, fleet, accounts, transcript and screen on the latest claude
