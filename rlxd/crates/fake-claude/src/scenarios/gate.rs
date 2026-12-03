@@ -45,6 +45,9 @@
 //!
 //! Each look-alike scenario's init lists its own tool, as Claude Code would.
 //!
+//! With [`DENY_DELAY_ENV`] set, each waits that many milliseconds after a deny before
+//! the call's result, as a model's turn over the denial would.
+//!
 //! Each is a scenario of its own name, and `gate` plays the one its prompt names, so one
 //! home runs any of them. Each starts its hook detached, as Claude Code does.
 
@@ -77,6 +80,11 @@ pub const EXTRA_TOOL: &str = "mcp__claude_ai_Slack__slack_delete_message";
 
 /// `beta-send`'s tool, of the connector `claude.ai Slack (Beta)`.
 pub const BETA_TOOL: &str = "mcp__claude_ai_Slack_Beta__send";
+
+/// Set to a number of milliseconds, every gate scenario waits that long after a deny
+/// before it gives the call's result: a Claude Code whose model takes its time over the
+/// denial, so a stopped run's kill comes before any result (#79).
+pub const DENY_DELAY_ENV: &str = "FAKE_CLAUDE_DENY_DELAY_MS";
 
 /// How long `held-read` waits for `./go`.
 pub const HOLD: std::time::Duration = std::time::Duration::from_secs(120);
@@ -216,8 +224,8 @@ enum Then {
 }
 
 /// Makes call `call_id` as Claude Code does: the tool use, the hook, then the tool, if
-/// allowed, or the hook's denial as the call's result. `Err(code)` when the start ends in
-/// the call.
+/// allowed, or the hook's denial as the call's result, after [`DENY_DELAY_ENV`]'s
+/// milliseconds when it is set. `Err(code)` when the start ends in the call.
 fn call(
     fake: &mut Fake,
     call_id: &str,
@@ -228,6 +236,12 @@ fn call(
     tool_use(fake, call_id, tool, input);
     let answer = fake.ask_hook("call", call_id, tool, input);
     if !answer.allowed() {
+        if let Some(ms) = std::env::var(DENY_DELAY_ENV)
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+        {
+            fake.sleep_ms(ms);
+        }
         let denied = format!("Hook PreToolUse denied this tool: {}", answer.reason);
         tool_result(fake, call_id, &denied, true);
         return Ok(false);
