@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -97,6 +98,14 @@ def ran(monkeypatch: pytest.MonkeyPatch) -> Runs:
     return seen
 
 
+@pytest.fixture(autouse=True)
+def _no_pytest_settings_from_outside(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This run's own ``PYTEST_ADDOPTS`` or xdist setting never reaches a gated command here:
+    each test sets what it reads."""
+    monkeypatch.delenv(fleet_service.PYTEST_ADDOPTS_ENV, raising=False)
+    monkeypatch.delenv(fleet_service.XDIST_AUTO_WORKERS_ENV, raising=False)
+
+
 def _settings(monkeypatch: pytest.MonkeyPatch, **values: object) -> None:
     config = FleetSettings.model_validate(values)
     monkeypatch.setattr(fleet_service, "settings", lambda: config)
@@ -123,8 +132,8 @@ WAITING_BOTH = (
     " it waits up to {bound}, then runs nothing while memory is short"
 )
 TURN = (
-    "… waiting its turn: another gated run started under 5 s ago, and one starts every 5 s"
-    " so each one's load shows before the next"
+    "… waiting its turn: another gated run started under 5 s ago, and the gate starts at most"
+    " one every 5 s"
 )
 ANYWAY = (
     "… running anyway after {bound}: the CPU is still busy"
@@ -558,6 +567,150 @@ def test_the_gate_hands_the_variable_to_the_pytest_it_runs_and_to_nothing_else(
     assert kept is None, "the person's own setting stands"
 
 
+LOWERED_IN_ADDOPTS = (
+    "-n 8 in PYTEST_ADDOPTS lowered to -n 3: the gate runs at most 3 test workers at a time"
+)
+
+
+@pytest.mark.parametrize(
+    ("addopts", "handed", "lowered"),
+    [
+        ("-x -n 8 -k 'a or b'", "-x -n 3 -k 'a or b'", True),
+        ("-vn8 --tb=short", "-vn3 --tb=short", True),
+        ("--numprocesses=auto", "--numprocesses=3", False),
+        ("-n 2", None, False),
+        ("-k '-n 8'", None, False),
+        ("-n 'never closed", None, False),
+    ],
+    ids=["number", "run-together", "auto", "under-the-cap", "an-option-s-value", "unreadable"],
+)
+def test_an_n_in_pytest_addopts_is_capped_in_the_copy_the_run_is_handed(
+    addopts: str, handed: str | None, lowered: bool
+) -> None:
+    """Review of #765, NIT 2: an ``-n`` the person put in ``PYTEST_ADDOPTS`` ran uncapped.
+    pytest reads that variable before the command's own words, so the gate hands the run a
+    copy with its ``-n`` capped as in the command, the same words otherwise. One it can't
+    read (a quote never closed) is left for pytest to refuse."""
+    environ = {"PYTEST_ADDOPTS": addopts}
+    capped = fleet_service.cap_test_workers(["pytest", "tests"], 3, cpus=14, environ=environ)
+    assert capped.command == ["pytest", "tests"]
+    assert capped.env.get("PYTEST_ADDOPTS") == handed
+    assert capped.said == ((LOWERED_IN_ADDOPTS,) if lowered else ())
+    if handed is not None:
+        assert len(shlex.split(handed)) == len(shlex.split(addopts)), "the same words otherwise"
+    for other in (["make", "check"], ["python", "-c", "pass"]):
+        assert fleet_service.cap_test_workers(other, 3, cpus=14, environ=environ).env == {}
+    assert fleet_service.cap_test_workers(["pytest"], 0, cpus=14, environ=environ).env == {}
+
+
+def test_the_gate_hands_pytest_its_capped_addopts_and_says_so_once(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, ran: Runs
+) -> None:
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-p no:randomly -n 8")
+    monkeypatch.setattr(os, "cpu_count", lambda: 14)
+    Machine(monkeypatch, cpu=[CALM])
+    result = _gate(runner, "--", "pytest", "tests")
+    assert result.exit_code == 0, result.output
+    assert ran == [["pytest", "tests"]]
+    [env] = ran.envs
+    assert env is not None and env["PYTEST_ADDOPTS"] == "-p no:randomly -n 3"
+    assert env["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "3"
+    assert result.stderr.splitlines() == [f"… {LOWERED_IN_ADDOPTS}"]
+
+
+def test_the_help_says_exactly_what_the_cap_reaches(runner: CliRunner) -> None:
+    """Review of #765, NIT 2 and MINOR 1: the help said every gated pytest run was capped,
+    and that each start's load shows before the next. It now says what is capped, what is
+    not (a number in a config file), and what the turn does."""
+    result = runner.invoke(app, ["fleet", "gate", "--help"], env={"COLUMNS": "100"})
+    words = " ".join(result.output.replace("│", " ").split())
+    for said in (
+        "It starts at most one gated run every 5 s on this home.",
+        "an -n in the command or in PYTEST_ADDOPTS is lowered to it",
+        "-n auto from a config file is held to it",
+        "A number written after -n in a config file is not changed.",
+    ):
+        assert said in words, words
+    assert "load shows" not in words
+
+
+def _parser_options(config: pytest.Config) -> tuple[set[str], set[str]]:
+    """The options of the parser this suite runs under that take a value, and its short
+    options that take none, as letters (xdist's ``-n`` / ``--numprocesses`` aside)."""
+    takes: set[str] = set()
+    letters: set[str] = set()
+    for action in config._parser.optparser._actions:
+        for option in action.option_strings:
+            if option in ("-n", "--numprocesses"):
+                continue
+            if action.nargs == 0:
+                letters.update(option[1:] if len(option) == 2 else "")
+            elif action.nargs != "?":
+                takes.add(option)
+    return takes, letters
+
+
+def test_the_options_the_cap_steps_over_are_pytest_s_own(pytestconfig: pytest.Config) -> None:
+    """Review of #765, NIT 3: the sets the cap reads are pinned to the parser this suite runs
+    under, so a pytest or plugin that adds an option taking a value, or a short flag, fails
+    here until the set has it. (This pin found two the first measurement missed:
+    cacheprovider's ``--lfnf``, as it ran with ``-p no:cacheprovider``, and this
+    repository's own ``--shard-manifest``.) A plugin the suite runs without only drops out
+    of the parser, so the sets may hold more than it does."""
+    takes, letters = _parser_options(pytestconfig)
+    assert takes, "the parser was read"
+    assert takes <= fleet_service._PYTEST_VALUE_OPTIONS, sorted(
+        takes - fleet_service._PYTEST_VALUE_OPTIONS
+    )
+    assert letters <= set(fleet_service._PYTEST_FLAG_LETTERS), sorted(
+        letters - set(fleet_service._PYTEST_FLAG_LETTERS)
+    )
+    short = {option[1] for option in takes if len(option) == 2}
+    assert short <= set(fleet_service._PYTEST_VALUE_LETTERS), sorted(short)
+    both = fleet_service._PYTEST_FLAG_LETTERS + fleet_service._PYTEST_VALUE_LETTERS
+    assert len(set(both)) == len(both) and "n" not in both, "each letter is one kind, -n neither"
+
+
+@pytest.mark.parametrize(
+    ("words", "capped", "reads", "lowered"),
+    [
+        (["-vn8"], ["-vn3"], 3, True),
+        (["-vn=8"], ["-vn=3"], 3, True),
+        (["-vn", "8", "tests"], ["-vn", "3", "tests"], 3, True),
+        (["-qxn", "auto"], ["-qxn", "3"], 3, False),
+        (["-svn", "logical"], ["-svn", "3"], 3, False),
+        (["-vvn2"], ["-vvn2"], 2, False),
+        (["-vrn8"], ["-vrn8"], None, False),
+        (["-vpn8"], ["-vpn8"], None, False),
+        (["-xvk", "-n8"], ["-xvk", "-n8"], "refused", False),
+    ],
+    ids=["number", "equals", "next-word", "auto", "logical", "under-the-cap",
+         "r-takes-it", "p-takes-it", "k-takes-the-next-word"],
+)  # fmt: skip
+def test_short_flags_run_together_before_n_are_capped_as_pytest_reads_them(
+    pytestconfig: pytest.Config,
+    words: list[str],
+    capped: list[str],
+    reads: int | str | None,
+    lowered: bool,
+) -> None:
+    """Review of #765, NIT 3: ``-vn8`` is ``-v -n 8`` to pytest, and ran uncapped. Letters
+    that take no value may come before ``n``. After one that takes a value (``-r``, ``-p``,
+    ``-k``), the rest of the word, or the next word, is that option's value, never ``-n``.
+    Each row is checked against pytest's own parser: how many workers the capped words ask
+    for (``None``: no ``-n`` at all)."""
+    result = fleet_service.cap_test_workers(["pytest", *words], 3, cpus=14, environ={})
+    assert result.command == ["pytest", *capped]
+    assert len(result.said) == (1 if lowered else 0)
+    if not pytestconfig.pluginmanager.hasplugin("xdist"):
+        return  # no -n to read without xdist
+    try:
+        asked = pytestconfig._parser.parse_known_args(capped).numprocesses
+    except pytest.UsageError:
+        asked = "refused"
+    assert asked == reads
+
+
 @pytest.mark.parametrize(
     ("wait", "said"), [("7", "7s"), ("7s", "7s"), ("2m", "2m"), ("1.5", "1.5s")]
 )
@@ -587,8 +740,9 @@ def test_two_gates_waiting_on_the_cpu_never_start_together_when_it_frees(
     """Review of #765, 5: every gate waiting on a busy machine reads the same lagging load5,
     and when it dipped they all started at once. Two gates wait from the same moment; the
     reading frees for both 5 s later. The first starts then; the second, reading the same
-    calm machine, waits its turn, says so once, and starts one interval later, so the
-    first's load can show before it does."""
+    calm machine, waits its turn, says so once, and starts one interval later. (That spaces
+    the starts; load5 moves little in 5 s, so it is not the herd's whole answer: review of
+    #765, MINOR 1.)"""
     machine = Machine(monkeypatch, cpu=[BUSY, CALM])
     first = _gate(runner, "--", "make", "first")
     first_slept, first_start = list(machine.slept), _stamp()

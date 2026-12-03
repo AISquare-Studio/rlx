@@ -2025,11 +2025,13 @@ def gate(
 
     Reads the machine every 5 s, and says once what it waits for. With enough memory and
     the CPU under spawn admission's load threshold, it runs the command after `--` and
-    exits with its code (with no command, exits 0). At most one gated run starts every 5 s
-    on this home, so each one's load shows before the next. At the deadline, memory still
-    short: it runs nothing and exits 75; only the CPU still busy: it runs the command
-    anyway and says so. A pytest run gets at most \\[fleet] test_gate_workers xdist workers
-    (default 3). With --json the command's output goes to stderr and stdout is one JSON object.
+    exits with its code (with no command, exits 0). It starts at most one gated run every
+    5 s on this home. At the deadline, memory still short: it runs nothing and exits 75;
+    only the CPU still busy: it runs the command anyway and says so. A pytest run gets at
+    most \\[fleet] test_gate_workers xdist workers (default 3): an -n in the command or in
+    PYTEST_ADDOPTS is lowered to it, and -n auto from a config file is held to it. A number
+    written after -n in a config file is not changed. With --json the command's output goes
+    to stderr and stdout is one JSON object.
     """
     config = fleet_service.settings()
     needed = fleet_service.gate_floor(min_free_mb)
