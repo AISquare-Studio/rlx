@@ -44,6 +44,7 @@ from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import needs as needs_model
 from aisquare.services import project as project_service
+from aisquare.services import settings as settings_service
 
 app = typer.Typer(
     help="The fleet: this project's manager and the agents it spawns, each a tmux pane.",
@@ -214,9 +215,13 @@ def agents_json(project: ProjectInfo, agents: list[FleetAgentStatus]) -> dict[st
 
 
 def _emit_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> None:
+    """The rows as ``fleet ls`` and ``fleet status`` print them: in silence mode (OA2, ``[ui]
+    bell`` off) with no needs-you mark (``services.needs.drawn``). ``--json`` is the data, and
+    says each row's derived state as it is."""
     if get_state().json_output:
         typer.echo(json.dumps(agents_json(project, agents)))
         return
+    agents = needs_model.drawn(agents, silenced=settings_service.ui_settings().silenced)
     console = stdout_console()
     title = _display_name(project)
     if project.codename:

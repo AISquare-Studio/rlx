@@ -108,6 +108,10 @@ from aisquare.cli.ui.sidebar import (
     HEADROOM_DOT,
     RED,
     SETTINGS_KEY,
+    SILENCE_OFF_ICON,
+    SILENCE_OFF_SAID,
+    SILENCE_ON_ICON,
+    SILENCE_ON_SAID,
     STATE_CHIP,
     AccountsSelected,
     AddProject,
@@ -132,6 +136,7 @@ from aisquare.cli.ui.sidebar import (
     SettingsRow,
     SettingsSelected,
     Sidebar,
+    SilenceToggled,
     SpawnAgent,
     StopAgent,
     ToggleActiveOnly,
@@ -977,6 +982,12 @@ class HelpScreen(ModalScreen[None]):
         text.append("\nBeside ⚙ Settings\n", style="bold")
         text.append(f"  {'✗ 1  ⚠ 2':<11}", style="bold cyan")
         text.append(" what the doctor's last run found; its page has the report\n")
+        # Silence mode's toggle (OA2), at the row's end: its own icons, as drawn there.
+        icons = f"{SILENCE_OFF_ICON} {SILENCE_ON_ICON}"
+        text.append(f"  {icons}", style="bold cyan")
+        text.append(" " * max(1, 11 - cell_len(icons)))
+        text.append(f" silence, at the row's end: a click turns it on ({SILENCE_ON_ICON}):\n")
+        text.append("              no bell and no needs-you marks anywhere; another click, off\n")
         text.append("\nThe line under ⚙ Settings", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
         # The line's own words (Q8), as the sidebar draws them.
@@ -5046,15 +5057,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def _show_display_on_sidebar(self, ui: UiSettings) -> None:
         self.sidebar.show_display(
-            usage=ui.show_usage, marks=ui.show_agent_marks, live_count=ui.show_live_count
+            usage=ui.show_usage,
+            marks=ui.show_agent_marks,
+            live_count=ui.show_live_count,
+            silence=ui.silenced,
         )
 
     def _show_display(self, ui: UiSettings) -> None:
         """App settings ▸ Display (R17), applied now, each switch only where ``ui`` changed it
         from what the shell last applied: the usage after agents, their marks, the live count,
-        the fade, the bell (read as it rings), the board's autoscroll."""
+        the fade, silence mode (the bell, read as it rings, and every needs-you mark: OA2), the
+        board's autoscroll."""
         before, self.ui_shown = self.ui_shown, ui
         self._show_display_on_sidebar(ui)
+        if ui.silenced != before.silenced:
+            self._show_silence()
         if ui.show_usage != before.show_usage:
             self._show_usage_in_views()
         if ui.fade_unfocused != before.fade_unfocused:
@@ -5064,10 +5081,44 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 if panel.autoscroll != ui.board_autoscroll:
                     panel.action_toggle_autoscroll()
 
+    @property
+    def silenced(self) -> bool:
+        """Silence mode (OA2): ``[ui] bell`` off, the one switch the bottom bar's toggle and
+        App settings ▸ Display both turn. No terminal bell (:meth:`bell`), and no needs-you mark
+        drawn anywhere: each surface asks ``theme.silenced``, which reads this."""
+        return self.ui_shown.silenced
+
     def bell(self) -> None:
-        """The terminal bell, unless Display ▸ *Bell when an agent needs you* is off."""
-        if self.ui_shown.bell:
+        """The terminal bell, unless silence mode is on (:attr:`silenced`). Every bell asq
+        sounds comes through here: the sidebar's for an agent that needs the person, and
+        Textual's own."""
+        if not self.silenced:
             super().bell()
+
+    def _show_silence(self) -> None:
+        """Silence mode turned on or off (OA2): every open view's needs-you marks again, from
+        what each holds; the sidebar's follow :meth:`Sidebar.show_display`. Nothing rings:
+        the bell compares the rows as they are, silence or not, so a need it saw while silent
+        is no new one now."""
+        for agent_view in self.content.query_children(AgentView):
+            agent_view.show_silence()
+        for project_view in self.content.query_children(ProjectView):
+            project_view.show_silence()
+
+    def on_silence_toggled(self, event: SilenceToggled) -> None:
+        """The bottom bar's silence toggle (OA2): ``[ui] bell`` saved the other way, and
+        applied as a Display switch's save is (:meth:`on_ui_settings_changed`), so App settings
+        ▸ Display shows it too. An unreadable file is not written over: nothing changes, and a
+        toast says why."""
+        event.stop()
+        quiet = not self.silenced
+        try:
+            ui = settings_service.set_display_choice("bell", not quiet)
+        except Exception as exc:
+            self.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
+            return
+        self.post_message(UiSettingsChanged(ui))
+        self.notify(SILENCE_ON_SAID if quiet else SILENCE_OFF_SAID, timeout=4, markup=False)
 
     def on_usage_read(self, event: UsageRead) -> None:
         """The Accounts page read usage (a tick, or *↻ Refresh usage*): the dot reads the

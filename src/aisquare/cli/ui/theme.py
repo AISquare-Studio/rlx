@@ -667,6 +667,21 @@ def needs_you_style(app: App[Any]) -> str:
     return needs_you_colour(app.current_theme) or NEEDS_YOU_FALLBACK
 
 
+def silenced(node: App[Any] | Widget) -> bool:
+    """Whether ``node``'s app is in silence mode (OA2): no terminal bell, and no needs-you mark
+    drawn anywhere (``services.needs.drawn``). The mark's render gate: asq and ``board -w`` each
+    say so (their ``silenced``, from ``[ui] bell`` off); any other host, and a widget built
+    before an app runs it, draws the mark."""
+    if isinstance(node, App):
+        app: object = node
+    else:
+        try:
+            app = node.app
+        except RuntimeError:  # Textual's NoActiveAppError: no app runs it yet
+            return False
+    return getattr(app, "silenced", False) is True
+
+
 def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
     """The variables our apps add to every theme: the mark's (:data:`MARK_VARIABLE`, as
     :func:`mark_colour`), the sidebar's highlight while it holds the keyboard

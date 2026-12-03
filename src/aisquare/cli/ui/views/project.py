@@ -40,7 +40,7 @@ from textual.worker import Worker, WorkerState
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.sidebar import CUSTOM_ROLE_ICON, ROLE_ICON, STATE_CHIP, agent_name
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
-from aisquare.cli.ui.theme import needs_you_style
+from aisquare.cli.ui.theme import needs_you_style, silenced
 from aisquare.cli.ui.views.agent import InfoLine, SlotLabels, key_spellings, shown_pane
 from aisquare.cli.ui.views.fleet_bulk import BulkAsked
 from aisquare.cli.ui.views.settings import SettingsView
@@ -48,6 +48,7 @@ from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
+from aisquare.services import needs as needs_model
 
 SPAWN_WORKER = "spawn-manager"
 """Name of the worker that starts the manager; how its result is told apart."""
@@ -274,11 +275,18 @@ class ManagerTab(Vertical):
             header = self.query_one("#manager-header", InfoLine)
             header.show_line(self.status, self.labels.labels, self.usage, named=self.named)
 
+    def show_silence(self) -> None:
+        """Silence mode (OA2) turned on or off: the header's and the strip's mark again."""
+        self.show_team(self._team)
+        self.query_one("#manager-header", InfoLine).show_silence()
+
     def show_team(self, agents: Sequence[FleetAgentStatus]) -> None:
-        """The team strip for the shell's frame: hidden while nobody but the manager runs."""
+        """The team strip for the shell's frame: hidden while nobody but the manager runs. In
+        silence mode (OA2) an agent waiting on the person counts as waiting, with no mark."""
         self._team = agents
         strip = self.query_one("#team-strip", TeamStrip)
-        text = team_strip_text(agents, {"attention": needs_you_style(self.app)})
+        drawn = needs_model.drawn(agents, silenced=silenced(self))
+        text = team_strip_text(drawn, {"attention": needs_you_style(self.app)})
         strip.display = text is not None
         if text is not None:
             strip.update(text)
@@ -490,6 +498,14 @@ class ProjectView(TabbedContent):
         self.project = project
         for settings in self.query(SettingsView):
             settings.show_project(project)
+
+    def show_silence(self) -> None:
+        """Silence mode (OA2) turned on or off: every needs-you mark the view draws again, from
+        what it holds (the Manager tab's header and team strip, the Board). No read, no bell."""
+        for tab in self.query(ManagerTab):
+            tab.show_silence()
+        for board in self.query(BoardPanel):
+            board.show_silence()
 
     def refresh_status(
         self, agents: Sequence[FleetAgentStatus], *, fleet_paused: bool = False

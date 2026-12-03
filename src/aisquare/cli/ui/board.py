@@ -85,6 +85,7 @@ from aisquare.cli.ui.theme import (
     TINT_PREFIX,
     TINTS,
     needs_you_style,
+    silenced,
     text_on,
 )
 from aisquare.cli.ui.ticks import while_running
@@ -447,18 +448,22 @@ def stream_line(
     statuses: Mapping[str, str] | None = None,
     *,
     follows: bool = False,
+    quiet: bool = False,
 ) -> Content:
     """One Stream line (B2), on one row: its time, then a chip for the agent, one for the kind,
     and — for a line about a task — one for that task's status now, then the text. The chips
     are :func:`chip_style`'s, in the active theme's colours. ``follows``, a line that continues
-    its author's run: the agent's chip left blank, its width kept (feedback 2 B2)."""
+    its author's run: the agent's chip left blank, its width kept (feedback 2 B2). ``quiet``:
+    silence mode (OA2), the kind's chip with its words and no needs-you mark."""
     emoji, name, style = watch._who(event, roles, names)
     verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
     parts: list[str | tuple[str, str]] = [(f"{watch.clock(event.created_at)} ", "dim")]
     author = f" {emoji} {name} "
     parts.append(" " * cell_len(author) if follows else (author, chip_style(style)))
     parts.append(" ")
-    if verb_emoji == needs_model.MARK:
+    if verb_emoji == needs_model.MARK and quiet:
+        parts.append((f" {verb} ", chip_style("bold")))  # silence mode (OA2): no mark
+    elif verb_emoji == needs_model.MARK:
         # The needs-you dot in its own ink on the chip (OA3), the words in the chip's.
         parts.append((" ", chip_style("bold")))
         parts.append((verb_emoji, f"${NEEDS_YOU_VARIABLE} on ${CHIP_VARIABLE}"))
@@ -1181,7 +1186,7 @@ class BoardPanel(Vertical):
                 self._labels,
                 switches=self._switches,
                 names=self._names,
-                fleet=self.agents or (),
+                fleet=self._drawn_agents() or (),
                 styles={"attention": needs_you_style(self.app)},
             )
         )
@@ -1201,11 +1206,39 @@ class BoardPanel(Vertical):
         open project's board each frame, and :meth:`on_show` draws a hidden one's on return."""
         self.agents = list(agents)
         if self.standalone:
+            # From the rows as they are, silence mode or not (OA2): the app's bell is silent
+            # while it is on, and turning it off rings for nothing it saw meanwhile.
             after = needs_model.frame(self.agents)
             if needs_model.rings(self._prev_needs, after):
                 self.app.bell()
             self._prev_needs = after
         self._draw_agents()
+
+    def _drawn_agents(self) -> list[FleetAgentStatus] | None:
+        """The fleet rows as the team block and the lane draw them: in silence mode (OA2) with
+        no needs-you mark (``services.needs.drawn``), so the lane lists no agent waiting in its
+        pane; its failed hand-overs (🚫) and questions (❓) stay, being no mark."""
+        if self.agents is None:
+            return None
+        return needs_model.drawn(self.agents, silenced=silenced(self))
+
+    def show_silence(self) -> None:
+        """Silence mode (OA2) turned on or off: every needs-you mark the panel draws again,
+        from what it holds (the team block, the lane, the Stream, select mode's frozen
+        feed). No read, and no bell."""
+        if not self.is_mounted:
+            return
+        self._paint_team()
+        self._update_needs()
+        if self._select_mode:
+            self._paint_select_text()
+            return
+        feed = self.query_one("#feed", OptionList)
+        for event_id in self._feed_order:
+            event = self._events_by_id[event_id]
+            if event.kind in watch.MARKED_KINDS:
+                with contextlib.suppress(OptionDoesNotExist):  # filtered out of the Stream
+                    feed.replace_option_prompt(event_id, self._stream_prompt(event))
 
     def fleet_unread(self) -> None:
         """``board -w``'s read of the fleet failed: the rows the panel held are no longer known,
@@ -1237,7 +1270,7 @@ class BoardPanel(Vertical):
             shown,
             seq=self._last_seq,
             fleet_labels=self._fleet_labels,
-            agents=self.agents,
+            agents=self._drawn_agents(),
         )
         self._show_lane()
 
@@ -1514,7 +1547,9 @@ class BoardPanel(Vertical):
 
     def _stream_prompt(self, event: TeamEvent) -> Content:
         follows = event.id in self._follows
-        return stream_line(event, self._roles, self._names, self._statuses, follows=follows)
+        return stream_line(
+            event, self._roles, self._names, self._statuses, follows=follows, quiet=silenced(self)
+        )
 
     def _restatus(self, tasks: set[str]) -> None:
         """Redraw the Stream lines about ``tasks``, whose status moved: a status chip says the
@@ -1534,7 +1569,7 @@ class BoardPanel(Vertical):
         wanted = self.stream_filter.casefold()
         if not wanted:
             return True
-        line = stream_line(event, self._roles, self._names, self._statuses)
+        line = stream_line(event, self._roles, self._names, self._statuses, quiet=silenced(self))
         return wanted in line.plain.casefold()
 
     def _last_shown(self, feed: OptionList) -> TeamEvent | None:
@@ -2024,13 +2059,19 @@ class BoardPanel(Vertical):
                 feed.scroll_end(animate=False)
 
     def _paint_select_text(self) -> None:
-        """Select mode's frozen copy of the feed, its needs-you mark in the theme's ink (OA3)."""
+        """Select mode's frozen copy of the feed, its needs-you mark in the theme's ink (OA3),
+        or none in silence mode (OA2)."""
         mark_style = needs_you_style(self.app)
+        quiet = silenced(self)
         snapshot = Text()
         for event_id in self._feed_order:
             snapshot.append(
                 watch.feed_line(
-                    self._events_by_id[event_id], self._roles, self._names, mark_style=mark_style
+                    self._events_by_id[event_id],
+                    self._roles,
+                    self._names,
+                    mark_style=mark_style,
+                    quiet=quiet,
                 )
             )
             snapshot.append("\n")

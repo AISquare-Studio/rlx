@@ -38,6 +38,7 @@ markup in data).
 
 from __future__ import annotations
 
+import contextlib
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from pathlib import Path
@@ -78,6 +79,7 @@ from aisquare.cli.ui.theme import (
     MarkStatic,
     needs_you_colour,
     readable_on,
+    silenced,
     state_inks,
     theme_tones,
 )
@@ -339,6 +341,11 @@ class AppSettingsSelected(Message):
 
 class UpdateSelected(Message):
     """The ⬆ row: the dialog that updates aisquare to the release it offers, or says how."""
+
+
+class SilenceToggled(Message):
+    """The bottom bar's silence toggle was clicked (OA2): silence mode on if it was off, off if
+    it was on. The app saves it (``[ui] bell``) and applies it everywhere."""
 
 
 class RenameProject(Message):
@@ -651,18 +658,20 @@ def project_chips_text(
     project: ProjectInfo,
     statuses: list[FleetAgentStatus],
     styles: Mapping[str, str] | None = None,
+    *,
+    quiet: bool = False,
 ) -> Text:
     """``  captured  3 · ● · ⏳2`` — what follows the name: captured, agents alive, the needs-you
     mark while an agent needs the person (one dot, however many: OA3), and the ⏳ count of agents
     at a usage limit (M1 of the UX audit: a limited agent is alive and parked, and the card said
     nothing of it until its row was found). ``styles``, :func:`state_styles`: the mark in its
-    theme's ink, else :data:`STATE_CHIP`'s."""
+    theme's ink, else :data:`STATE_CHIP`'s. ``quiet``: silence mode (OA2), no mark."""
     text = Text(no_wrap=True)
     if project.onboarded_at is None:
         # Listed only while the shell shows captured directories (#139).
         text.append("  captured", style="dim italic")
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
-    bells = sum(1 for s in statuses if rings_the_bell(s))
+    bells = 0 if quiet else sum(1 for s in statuses if rings_the_bell(s))
     limited = sum(1 for s in statuses if s.state == "limited")
     counts: list[tuple[str, str]] = []
     if alive:
@@ -1293,6 +1302,7 @@ class CardChips(Static):
     A widget of its own so the name is what a narrow card cuts, never the chips. A
     click on it is a click on the name. The mark is in its theme's ink, painted again when the
     theme changes, as an agent's row is; its tooltip says it in words (:data:`NEEDS_YOU_TIP`).
+    In silence mode (OA2) neither is drawn.
     """
 
     DEFAULT_CSS = """
@@ -1311,14 +1321,15 @@ class CardChips(Static):
 
     def paint(self, *, layout: bool = True) -> None:
         """Draw the chips in the theme now; nothing when neither they nor the theme changed."""
-        wanted = (*self._shown, self.app.theme)
+        quiet = silenced(self)
+        wanted = (*self._shown, self.app.theme, quiet)
         if wanted == self._painted:
             return
         self._painted = wanted
         project, statuses = self._shown
         styles = state_styles(self.app.current_theme, self.app.ansi_theme)
-        self.update(project_chips_text(project, statuses, styles), layout=layout)
-        needs = any(rings_the_bell(status) for status in statuses)
+        self.update(project_chips_text(project, statuses, styles, quiet=quiet), layout=layout)
+        needs = not quiet and any(rings_the_bell(status) for status in statuses)
         self.tooltip = NEEDS_YOU_TIP if needs else None
 
     def render(self) -> RenderResult:
@@ -1444,9 +1455,9 @@ class AgentRow(Activatable):
         not an ended agent's. ``relabel_refusal``, the one rule a second click and F2 ask too,
         so the tooltip never offers what they refuse — asked again only when the row changed.
         A row whose agent needs the person says so first, in the words its mark has none of
-        (``services.needs.WORDS``, OA3)."""
+        (``services.needs.WORDS``, OA3); in silence mode (OA2) it says neither."""
         agent = self.status.agent
-        needs = self.status.state == "attention"
+        needs = self.drawn().state == "attention"
         if (agent, needs) == self._tipped:
             return
         self._tipped = (agent, needs)
@@ -1456,6 +1467,16 @@ class AgentRow(Activatable):
             tip = f"{needs_model.MARK} {needs_model.WORDS} · {tip}"
         if self.tooltip != tip:
             self.tooltip = tip
+
+    def drawn(self) -> FleetAgentStatus:
+        """The row's status as it is drawn: as it is, or in silence mode (OA2) with no
+        needs-you mark (``services.needs.drawn``)."""
+        return needs_model.drawn([self.status], silenced=silenced(self))[0]
+
+    def repaint_mark(self) -> None:
+        """The row and its tooltip again, for a theme or a silence mode it was not drawn in."""
+        self._tip()
+        self.paint()
 
     # --- the label, renamed in place ---------------------------------------------------
 
@@ -1612,13 +1633,14 @@ class AgentRow(Activatable):
         # :meth:`render` paints: the theme is in the key.
         dark = self.app.current_theme.dark
         selected = self.has_class("selected")
-        wanted = (self.status, percent, width, marked, self.app.theme, shown, menu, selected)
+        status = self.drawn()  # silence mode (OA2) draws no needs-you mark
+        wanted = (status, percent, width, marked, self.app.theme, shown, menu, selected)
         if wanted != self._painted:
             self._painted = wanted
             mark = agent_mark(agent_kind(self.status), dark) if marked else None
             room = width - len(MENU_GLYPH) if menu and width else width
             text = agent_row_text(
-                self.status,
+                status,
                 percent,
                 width=room or None,
                 mark=mark,
@@ -1678,6 +1700,8 @@ def group_header_text(
     agents: Mapping[str, list[FleetAgentStatus]],
     live: Mapping[str, int] | None = None,
     styles: Mapping[str, str] | None = None,
+    *,
+    quiet: bool = False,
 ) -> Text:
     """``▾ 📁 frontend  3 · ●`` — the disclosure, the name, and the roll-up over its members.
 
@@ -1686,7 +1710,8 @@ def group_header_text(
     says something is running in it, and shows the needs-you mark, one dot with no count
     (OA3), while any member's agent needs the person. A member folded away is not read on
     the tick (#83): it counts its live rows from ``live`` instead, and rings no bell until
-    it is unfolded. ``styles``, :func:`state_styles`: the mark in its theme's ink.
+    it is unfolded. ``styles``, :func:`state_styles`: the mark in its theme's ink. ``quiet``:
+    silence mode (OA2), no mark.
     """
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append("▸ " if entry.group.collapsed else "▾ ")
@@ -1697,7 +1722,7 @@ def group_header_text(
     statuses = [s for member in members for s in agents.get(member.id, [])]
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
     alive += sum((live or {}).get(member.id, 0) for member in members if member.id not in agents)
-    bells = sum(1 for s in statuses if rings_the_bell(s))
+    bells = 0 if quiet else sum(1 for s in statuses if rings_the_bell(s))
     if alive or bells:
         text.append("  ")
     if alive:
@@ -1790,8 +1815,9 @@ class GroupHeader(DragHandle):
         self.selection_key = f"group:{entry.group.id}"
         self._shown = (entry, agents, live)
         self._text = text
-        self._styled: str | None = None
-        """The theme :attr:`_text` was drawn in: another one draws it again, its mark in its ink."""
+        self._styled: tuple[str, bool] | None = None
+        """The theme :attr:`_text` was drawn in, and whether in silence mode (OA2): another
+        draws it again, its mark in its ink, or none."""
         self._painted: tuple[Text, int, bool] | None = None
         self._field: GroupNameInput | None = None
         self.tooltip = GROUP_TIP
@@ -1829,13 +1855,16 @@ class GroupHeader(DragHandle):
         """Draw the line for its width: ⋯ in the last two cells while it is hovered or
         highlighted (:attr:`menu_shown`), the name giving way for it, as an agent's row does.
         Its roll-up is drawn again for a frame and for a theme change, the mark in its ink."""
-        if self._styled != self.app.theme:
-            self._styled = self.app.theme
+        quiet = silenced(self)
+        if self._styled != (self.app.theme, quiet):
+            self._styled = (self.app.theme, quiet)
             entry, agents, live = self._shown
             styles = state_styles(self.app.current_theme, self.app.ansi_theme)
-            self._text = group_header_text(entry, agents, live, styles)
+            self._text = group_header_text(entry, agents, live, styles, quiet=quiet)
             members = [*entry.members, *entry.pinned_members]
-            needs = any(rings_the_bell(s) for m in members for s in agents.get(m.id, []))
+            needs = not quiet and any(
+                rings_the_bell(s) for m in members for s in agents.get(m.id, [])
+            )
             self.tooltip = f"{NEEDS_YOU_TIP} · {GROUP_TIP}" if needs else GROUP_TIP
         width = self.content_size.width
         menu = self.menu_shown
@@ -2490,16 +2519,66 @@ class StatusLine(Static):
         self.post_message(AccountsSelected().set_sender(self))
 
 
+SILENCE_OFF_ICON = "🔈"
+"""The silence toggle while silence is off: a quiet speaker (OA2)."""
+SILENCE_ON_ICON = "🔇"
+"""The silence toggle while silence is on: the speaker struck through, so it is plain that it is
+on (OA2)."""
+SILENCE_OFF_TIP = "Silence: off. Click to silence rlx: no bell, and no needs-you marks."
+SILENCE_ON_TIP = (
+    "Silence: on. No bell, and no needs-you marks anywhere in rlx. Click to bring them back."
+)
+"""The toggle's words, said as its tooltip: the icon alone names nothing (OA2)."""
+SILENCE_ON_SAID = "Silence on: no bell, and no needs-you marks"
+SILENCE_OFF_SAID = "Silence off: the bell and the needs-you marks are back"
+"""What a click on the toggle says, for a moment (OA2)."""
+
+
+class SilenceToggle(Static):
+    """Silence mode's one-click toggle, at the end of the *⚙ Settings* row, beside the doctor's
+    ✗/⚠ (OA2): 🔈 while off, 🔇 while on. There it costs no cell of the status line under it,
+    whose figures a narrow sidebar sheds first. A click posts :class:`SilenceToggled`; the app
+    saves ``[ui] bell``, the switch App settings ▸ Display turns too, and repaints the marks.
+    Not a row: the arrows never reach it, and it is never the highlighted row."""
+
+    DEFAULT_CSS = """
+    SilenceToggle { width: auto; height: 1; padding-left: 1; }
+    """
+
+    ALLOW_SELECT = False
+
+    def __init__(self, *, id: str | None = None) -> None:
+        super().__init__(SILENCE_OFF_ICON, id=id)
+        self.on = False
+        """Whether silence is on, as the toggle shows it."""
+        self.tooltip = SILENCE_OFF_TIP
+
+    def show(self, on: bool) -> None:
+        """Show silence ``on`` or off: the icon and the words."""
+        self.on = on
+        self.update(SILENCE_ON_ICON if on else SILENCE_OFF_ICON)
+        self.tooltip = SILENCE_ON_TIP if on else SILENCE_OFF_TIP
+
+    def on_click(self, event: events.Click) -> None:
+        event.stop()
+        self.post_message(SilenceToggled())
+
+
 class OthersSection(Vertical):
-    """Everything that is not a project, under the separator: *⚙ Settings*, the ⬆ row while a
-    release is offered, the status line, and the chip while more than one asq runs (#20)."""
+    """Everything that is not a project, under the separator: *⚙ Settings* with silence mode's
+    toggle at its end (OA2), the ⬆ row while a release is offered, the status line, and the
+    chip while more than one asq runs (#20)."""
 
     DEFAULT_CSS = """
     OthersSection { height: auto; border-top: solid $primary; padding: 0 1; }
+    OthersSection #settings-bar { height: auto; }
+    OthersSection #settings-bar SettingsRow { width: 1fr; }
     """
 
     def compose(self) -> ComposeResult:
-        yield SettingsRow()
+        with Horizontal(id="settings-bar"):
+            yield SettingsRow()
+            yield SilenceToggle(id="silence-toggle")
         yield UpdateRow()
         yield StatusLine(id="status-line")
         yield InstancesChip(id="instances-chip")
@@ -2633,6 +2712,8 @@ class Sidebar(Vertical):
         """Display ▸ *Account usage next to agents* (``[ui] show_usage``): the rows' ``#N·NN%``."""
         self.live_count_shown = True
         """Display ▸ *Live count in the sidebar's title* (``[ui] show_live_count``)."""
+        self.silence_shown = False
+        """Silence mode as the bottom bar's toggle shows it (OA2, ``[ui] bell`` off)."""
         self._prev_needs: dict[str, str | None] = {}
         """The last frame's agents and their needs (``needs.frame``), for the bell."""
         self._anchor_key: str | None = None
@@ -2694,14 +2775,17 @@ class Sidebar(Vertical):
         # board's surfaces are.
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self._repaint_marks())
 
-    def _repaint_marks(self) -> None:
-        """The card chips, the group headers and the rows in the theme now; each paints only
-        when the theme is not the one it was drawn in."""
+    def _repaint_marks(self, *, layout: bool = False) -> None:
+        """The card chips, the group headers and the rows in the theme and the silence mode
+        (OA2) now; each paints only when either is not the one it was drawn in. ``layout``: the
+        chips are measured again, as a silence change adds or takes away the mark's cells (a
+        theme's changes only its colour)."""
         for chips in self.query(CardChips):
-            chips.paint(layout=False)
+            chips.paint(layout=layout)
         for header in self.query(GroupHeader):
             header.paint()
-        self._repaint_rows()
+        for row in self.query(AgentRow):
+            row.repaint_mark()
 
     # --- data in -----------------------------------------------------------------
 
@@ -3380,15 +3464,25 @@ class Sidebar(Vertical):
         """The live count the title shows: none while Display ▸ *Live count* is off."""
         return self.live_total if self.live_count_shown else 0
 
-    def show_display(self, *, usage: bool, marks: bool, live_count: bool) -> None:
+    def show_display(
+        self, *, usage: bool, marks: bool, live_count: bool, silence: bool = False
+    ) -> None:
         """Display's switches for the sidebar (``[ui]``, R17), applied now: the rows'
-        ``#N·NN%``, their agent marks, and the title's live count."""
+        ``#N·NN%``, their agent marks, the title's live count, and silence mode (OA2,
+        ``[ui] bell`` off): the bottom bar's toggle shows it, and every needs-you mark here is
+        drawn again, or taken away. The mark's gate is the app's (``theme.silenced``), which
+        says so before this is called."""
         changed = (usage, marks) != (self.usage_shown, self.marks_shown)
         self.usage_shown, self.marks_shown = usage, marks
         self.agents_marked = self._mixed and marks
         if changed:
             for row in self.query(AgentRow):
                 row.paint()
+        if silence != self.silence_shown:
+            self.silence_shown = silence
+            with contextlib.suppress(NoMatches):  # not composed yet
+                self.query_one(SilenceToggle).show(silence)
+            self._repaint_marks(layout=True)
         if live_count != self.live_count_shown:
             self.live_count_shown = live_count
             try:

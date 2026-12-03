@@ -65,7 +65,7 @@ from aisquare.cli.ui.sidebar import (
     used_percent_text,
 )
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
-from aisquare.cli.ui.theme import needs_you_style
+from aisquare.cli.ui.theme import needs_you_style, silenced
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import harness
 from aisquare.core.agent_adapters import recorded_adapter
@@ -74,6 +74,7 @@ from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent, FleetAgentStatus, TeamTask
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import needs as needs_model
 from aisquare.services import team as team_service
 
 SEPARATOR = "  "
@@ -555,15 +556,22 @@ class InfoLine(Static):
     def on_resize(self) -> None:
         self._paint(layout=False)
 
+    def show_silence(self) -> None:
+        """The line again, for a silence mode (OA2) it was not drawn in."""
+        self._paint(layout=False)
+
     def _paint(self, *, layout: bool = True) -> None:
         if self._line is None:
             return
         width = self.content_size.width or None
         mark_style = needs_you_style(self.app)
-        wanted = (*self._line, width, mark_style)
+        quiet = silenced(self)
+        wanted = (*self._line, width, mark_style, quiet)
         if wanted != self._painted:
             self._painted = wanted
             status, labels, usage, named, task = self._line
+            # Silence mode (OA2): the state it waits at, with no needs-you mark.
+            (status,) = needs_model.drawn([status], silenced=quiet)
             self.update(
                 info_line(
                     status,
@@ -989,6 +997,11 @@ class AgentView(Vertical):
     @property
     def pane(self) -> TerminalPane:
         return self.query_one("#agent-pane", TerminalPane)
+
+    def show_silence(self) -> None:
+        """Silence mode (OA2) turned on or off: the info line's needs-you mark again."""
+        if self.is_mounted:
+            self.query_one("#agent-header", InfoLine).show_silence()
 
     def refresh_status(self, status: FleetAgentStatus) -> None:
         """New facts about the same agent: redraw the info line, re-attach on a new pane.

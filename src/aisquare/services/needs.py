@@ -115,6 +115,20 @@ def session_state(stored: str, status: FleetAgentStatus | None) -> str:
     return "attention" if agent_need(status) == WAITING else status.state
 
 
+def drawn(statuses: Iterable[FleetAgentStatus], *, silenced: bool) -> list[FleetAgentStatus]:
+    """The rows as a surface draws them: as they are, or while silence mode is on (OA2, the
+    bottom bar's toggle, ``[ui] bell`` off) with no :data:`MARK` to draw: a row whose derived
+    state is ``attention`` reads ``waiting``, the state it waits at. For drawing alone. What
+    needs the person is unchanged, and the bell compares the rows as they are (:func:`frame`),
+    so turning silence off brings each mark back without a ring for a flip it already saw."""
+    if not silenced:
+        return list(statuses)
+    return [
+        status.model_copy(update={"state": "waiting"}) if status.state == "attention" else status
+        for status in statuses
+    ]
+
+
 def frame(statuses: Iterable[FleetAgentStatus]) -> dict[str, str | None]:
     """One frame as the bell compares them (:func:`rings`): each row's need, by its agent id,
     ``None`` for a row seen with none."""
