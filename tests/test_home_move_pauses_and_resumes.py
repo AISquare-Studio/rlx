@@ -81,6 +81,9 @@ PERMISSION = "Claude Code 2.1.318's permission chooser in a fleet window, 120 co
 MODEL_PICKER = "Claude Code 2.1.327's /model picker in a fleet window at 120x40"
 RESUME_PICKER = "Claude Code 2.1.327's /resume picker in a fleet window at 120x40"
 DRAFT = "Claude Code 2.1.318 idle in a fleet window with a draft in its box"
+Y_N = "a [y/N] line"
+"""A ``[y/N]`` line at the bottom of Claude Code's pane (a command it ran asks): no dialog of
+its own, so the fleet's reading says only that it is not idle at its prompt."""
 
 
 def _capture(what: str) -> list[str]:
@@ -496,6 +499,48 @@ def test_each_agent_is_paused_at_the_end_of_its_step_or_cut_once_the_wait_runs_o
     assert "pausing manager on alpha" in said and "pausing coder-1 on beta" in said
 
 
+@pytest.mark.parametrize("idle_after", [2, None], ids=["idle-after-two-looks", "never-idle"])
+def test_a_screen_still_in_its_step_after_its_stop_is_waited_for_as_a_step_is(
+    home: Home, idle_after: int | None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's MINOR 3 on #758, round 2: alpha's manager is between two steps by its
+    hooks, but its screen still draws its turn (a spinner just after its Stop). 41cb3cf4 cut it
+    at once, though the confirmation says each agent pauses once its step is over or after the
+    wait. Now it is waited for as one in a step is: paused at its idle, empty prompt once its
+    screen is (``/exit`` typed, nothing cut), or cut where it stands once the wait runs out."""
+    manager = home.agents["alpha/manager"]
+    _draw(home.tmux, manager, MID_TURN)
+    listing = home_migration._turn_states
+    looks: list[int] = []
+
+    def states(agents: Any) -> dict[str, str | None]:
+        found = listing(agents)
+        if manager.id in found:
+            assert found[manager.id] == "waiting", "between two steps by its hooks"
+            looks.append(1)
+            if idle_after is not None and len(looks) > idle_after:
+                _draw(home.tmux, manager, IDLE)
+        return found
+
+    monkeypatch.setattr(home_migration, "_turn_states", states)
+    said: list[str] = []
+
+    moved = home_migration.move_home(pause=True, say=said.append)
+
+    assert moved is not None and paths.home_of() == (home.new, paths.NEW)
+    assert said.count("waiting for manager on alpha to finish its step (up to 2 min)") == 1, said
+    typed = _typed(home.tmux, manager)
+    if idle_after is None:
+        assert home.clock[0] >= home_migration.TURN_WAIT_SECONDS
+        assert "pausing manager on alpha in the middle of its step" in said, said
+        assert typed == [], "cut where it stands: nothing typed"
+        _assert_all_back(home, root=home.new, cut=frozenset({"alpha/manager", "beta/manager"}))
+    else:
+        assert "pausing manager on alpha" in said, said
+        assert typed == EXITED, typed
+        _assert_all_back(home, root=home.new)
+
+
 # --- MAJOR 1 of #758's review: the pause never answers for the person --------------------------
 
 
@@ -506,9 +551,17 @@ def test_each_agent_is_paused_at_the_end_of_its_step_or_cut_once_the_wait_runs_o
         (MODEL_PICKER, "question"),
         (RESUME_PICKER, "question"),
         (DRAFT, "draft"),
+        (Y_N, "question"),
         (IDLE, None),
     ],
-    ids=["permission-prompt", "chooser", "picker-the-person-opened", "draft", "idle-empty-prompt"],
+    ids=[
+        "permission-prompt",
+        "chooser",
+        "picker-the-person-opened",
+        "draft",
+        "y-n-line",
+        "idle-empty-prompt",
+    ],
 )
 def test_only_an_idle_empty_prompt_is_typed_exit_and_a_question_or_a_draft_is_cut_untouched(
     home: Home, what: str, waiting_on: str | None
@@ -594,6 +647,145 @@ def test_a_window_no_agent_runs_in_on_rlx_s_server_refuses_the_move_with_nothing
     assert home_migration.pause_left() is None
 
 
+# --- round 2 (the tester's #7481 at 41cb3cf4): the watcher's window, the fleet's own launches -----
+
+
+def _watcher_in_its_window(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The watcher as ``watch --detach`` runs it, the owner's: in session ``asq-watch`` on rlx's
+    tmux server, its stop killing that session as ``watch.stop_detached`` does, its start
+    opening it again as ``watch.detach`` does."""
+
+    def window() -> None:
+        home.tmux.spawn_window(
+            watch.DETACHED_SESSION, name="watch", cwd=home.user, command=["rlx", "watch"],
+            create=True,
+        )  # fmt: skip
+
+    def start() -> int:
+        pid = home.watcher.start()
+        window()
+        return pid
+
+    def stop() -> int | None:
+        pid = home.watcher.stop()
+        home.tmux.kill_session(watch.DETACHED_SESSION)
+        return pid
+
+    window()
+    monkeypatch.setattr(watch, "stop_detached", stop)
+    monkeypatch.setattr(watch, "detach", start)
+
+
+def _asking_the_fake(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every question to rlx's tmux servers answered by the home's in-memory tmux."""
+    from aisquare.core import tmux as tmux_module
+
+    monkeypatch.setattr(tmux_module, "asking_server", lambda socket="asq": home.tmux)
+    monkeypatch.delenv("TMUX_PANE", raising=False)
+
+
+def test_a_watcher_in_its_own_window_on_rlx_s_server_is_paused_not_a_pane_that_refuses(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails at 41cb3cf4, where the up-front pane check counted the watcher's own window: the
+    owner's watcher runs as ``watch --detach`` does, in ``asq-watch`` on the fleet's server, so
+    the dry run said both "the watcher" pauses and "1 live pane … close them", and every
+    entry (move-home, the app's row, ``rlx upgrade``) refused with nothing paused. The move
+    stops the watcher itself, and its stop kills that window: it is left out as the agents'
+    windows are, and the move goes ahead, the watcher back in its window after it."""
+    _asking_the_fake(home, monkeypatch)
+    _watcher_in_its_window(home, monkeypatch)
+
+    plan = home_migration.what_pauses()
+    moved = home_migration.move_home(pause=True)
+
+    assert plan.blocked == (), plan.blocked
+    assert "· the watcher" in plan.said()
+    assert moved is not None and paths.home_of() == (home.new, paths.NEW)
+    _assert_all_back(home, root=home.new)
+    assert home.watcher.calls == ["start", "stop", "start"]
+    assert [w.name for w in home.tmux.list_windows(watch.DETACHED_SESSION)] == ["watch"]
+
+
+def test_beside_the_watcher_s_window_a_window_no_agent_runs_in_still_refuses_the_move(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The control: only the watcher's own window is left out. A sign-in beside it on the
+    same server is a pane the move cannot pause, and refuses it up front, nothing paused."""
+    _asking_the_fake(home, monkeypatch)
+    _watcher_in_its_window(home, monkeypatch)
+    home.tmux.spawn_window(
+        "sign-in", name="sign-in", cwd=home.user, command=["claude", "/login"], create=True
+    )
+
+    with pytest.raises(home_migration.MigrationRefused) as refused:
+        home_migration.move_home(pause=True)
+
+    assert refused.value.reason == (
+        "1 live pane that no agent the move pauses runs in (a sign-in, an editor, or another "
+        "home's agents) on rlx's tmux server 'asq': close them"
+    )
+    assert home.watcher.calls == ["start"] and home.service.calls == [], "nothing stopped"
+    assert paths.home_of() == (home.old, paths.OLD)
+
+
+def _a_launch_that_became(pid: int) -> int:
+    """An ``rlx launch`` that became its agent as process ``pid`` (``launchers.execing``): its
+    record, and its lock, held here for that process. The descriptor, to close."""
+    from aisquare.core import launchers
+
+    folder = launchers.registry_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = f"{pid:012x}"
+    fd = locking.open_lock_file(folder / f"{stem}.lock")
+    locking.acquire(fd, wait_s=0)
+    body = {
+        "pid": pid,
+        "agent": "claude",
+        "started_at": datetime.now(UTC).isoformat(),
+        "exec": True,
+        "command": "launch",
+    }
+    (folder / f"{stem}.json").write_text(json.dumps(body), encoding="utf-8")
+    return fd
+
+
+def test_the_fleet_s_own_launches_are_agents_it_pauses_never_sessions_it_ends(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails at 41cb3cf4, whose dialog listed every running fleet agent twice: under its
+    project, and again as "N sessions rlx cannot resume: claude started in a terminal (pid …),
+    which end". Every fleet window runs ``rlx launch``, which records itself as the agent it
+    becomes, and those are the agents the move pauses and resumes. Told by the pid tmux
+    started in each agent's pane; a ``claude`` started in a terminal is still said as one
+    that ends. Read only: nothing here is paused, and no process is signalled."""
+    from aisquare.core import procs
+
+    _asking_the_fake(home, monkeypatch)
+    fleet = {key: 81000 + n for n, key in enumerate(RESUMED)}
+    for key, pid in fleet.items():
+        home.tmux.pids[home.agents[key].pane_id] = pid
+    terminal = 82000
+    known = {*fleet.values(), terminal}
+    alive = procs.alive
+    monkeypatch.setattr(procs, "alive", lambda pid: pid in known or alive(pid))
+    held = [_a_launch_that_became(pid) for pid in sorted(known)]
+    try:
+        plan = home_migration.what_pauses()
+    finally:
+        for fd in held:
+            os.close(fd)
+
+    assert plan.sessions == (f"claude started in a terminal (pid {terminal})",), plan.sessions
+    said = plan.said()
+    assert said[:2] == ["· 1 agent on alpha: manager", "· 2 agents on beta: manager, coder-1"]
+    assert (
+        f"· 1 session rlx cannot resume: claude started in a terminal (pid {terminal}), which end"
+        in said
+    ), said
+    assert not [line for line in said for pid in fleet.values() if f"pid {pid}" in line], said
+
+
 def test_a_later_release_s_process_holding_its_lock_on_the_home_refuses_it_with_nothing_paused(
     home: Home,
 ) -> None:
@@ -644,6 +836,53 @@ def test_a_later_release_s_process_holding_its_lock_on_the_home_refuses_it_with_
     ], "its files as they were"  # fmt: skip
 
 
+def test_a_later_release_s_process_that_starts_during_the_pause_refuses_the_move_after_it(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's NIT 5 on #758, round 2: 41cb3cf4 read ``<home>/daemons/`` only up front,
+    so one that began to hold its lock between that read and the move (or a roll-back, or the
+    cache's drop) was moved under. Now the check after the pause reads it too
+    (``running_on_home``): the move is refused there, and everything it paused resumes."""
+    folder = home.old / "daemons"
+    folder.mkdir()
+    record = {"id": "0123456789ab", "kind": "rlxd", "pid": 4343, "version": "0.11.0"}
+    (folder / "0123456789ab.json").write_text(json.dumps(record), encoding="utf-8")
+    holders: list[int] = []
+    end_sessions = home_migration._end_sessions
+
+    def starts_meanwhile() -> list[str]:
+        fd = locking.open_lock_file(folder / "0123456789ab.lock")
+        locking.acquire(fd, wait_s=0)  # as a running rlxd holds its own
+        holders.append(fd)
+        return end_sessions()
+
+    monkeypatch.setattr(home_migration, "_end_sessions", starts_meanwhile)
+    named = "rlxd (pid 4343), an rlx process from rlx 0.11.0 this release does not know, runs on "
+    named += "the home"
+    try:
+        with pytest.raises(home_migration.MigrationRefused) as refused:
+            home_migration.move_home(pause=True)
+        running = home_migration.running_on_home()
+    finally:
+        for fd in holders:
+            os.close(fd)
+
+    assert refused.value.reason == (
+        f"after the pause, this still runs on the home: {named}; "
+        f"the {service_host.SERVICE} runs again (pid 4321)"
+    )
+    assert f"{named}: quit it" in running
+    assert paths.home_of() == (home.old, paths.OLD)
+    assert paths.unfinished_home_move() is None, "no move begun"
+    projects = {"alpha": home.alpha, "beta": home.beta}
+    for key in RESUMED:
+        name, label = key.split("/")
+        row = _rows(projects[name])[label]
+        assert row.id != home.agents[key].id and row.ended_at is None, f"{key} runs again"
+    assert home.watcher.running and home.service.running
+    assert home_migration.pause_left() is None
+
+
 # --- the tester's MAJOR on #758: a lost row is ended by the pause, never found after it --------
 
 
@@ -682,8 +921,9 @@ def test_a_lost_row_is_ended_by_the_pause_and_the_move_goes_ahead_cutting_nothin
     assert "in the middle of its step" not in said, "nothing cut"
     # The plan named it, as what the pause ends, and nothing it could not pause.
     assert planned.blocked == () and [agent.label for agent in planned.lost] == ["tester-1"]
-    ended_line = "Ended, as their windows are gone and they run nothing: tester-1 on beta."
-    assert ended_line in planned.said()
+    # Said before the press, of what the press does (the reviewer's NIT 6 on #758, round 2).
+    ends = "These will be ended, as their windows are gone and they run nothing: tester-1 on beta."
+    assert ends in planned.said()
 
 
 def test_remote_served_by_a_process_the_pause_does_not_stop_refuses_with_nothing_paused(
@@ -829,6 +1069,110 @@ def test_whatever_raises_after_the_first_stop_resumes_everything_on_the_old_home
     assert _states(home.beta)["coder-1"] == "limited"
     assert home.watcher.running and home.service.running
     assert home_migration.pause_left() is None, "nothing is left to resume"
+
+
+def _a_service_that_will_not_start(home: Home, monkeypatch: pytest.MonkeyPatch) -> str:
+    """``start_service`` raising what it may beside ``ServiceError``: its log not opened."""
+
+    def raises(*, timeout: float = 0, argv: Any = None) -> Any:
+        home.service.calls.append("start")
+        raise PermissionError(13, "Permission denied", "service.log")
+
+    monkeypatch.setattr(service_host, "start_service", raises)
+    return f"the {service_host.SERVICE} did not start again (service.log: Permission denied)"
+
+
+def _its_stop_raised(home: Home, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
+    _a_service_whose_stop_raises(home, monkeypatch)
+    with pytest.raises(home_migration.MigrationRefused) as refused:
+        home_migration.move_home(pause=True)
+    return home.old, [refused.value.reason]
+
+
+def _a_step_failed(home: Home, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
+    def fails(journal: home_migration.Journal) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setitem(home_migration._MOVE_STEPS, "rewrite", fails)
+    with pytest.raises(home_migration.MigrationFailed) as failed:
+        home_migration.move_home(pause=True)
+    assert failed.value.rolled_back
+    return home.old, [failed.value.reason]
+
+
+def _refused_after_the_pause(home: Home, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
+    still = "after the pause, this still runs on the home: rlx (pid 99)"
+    monkeypatch.setattr(home_migration, "_what_still_runs", lambda: still)
+    with pytest.raises(home_migration.MigrationRefused) as refused:
+        home_migration.move_home(pause=True)
+    return home.old, [refused.value.reason]
+
+
+def _moved(home: Home, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
+    moved = home_migration.move_home(pause=True)
+    assert moved is not None
+    return home.new, moved.notes
+
+
+def _resumed_by_the_next_run(home: Home, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, list[str]]:
+    real = home_migration._resume_agent
+    resumed: list[str] = []
+
+    def killed_after_one(agent: PausedAgent, line: str) -> str:
+        if resumed:
+            raise Crash
+        resumed.append(agent.label)
+        return real(agent, line)
+
+    with monkeypatch.context() as crash:
+        crash.setattr(home_migration, "_resume_agent", killed_after_one)
+        crash.setattr(service_host, "start_service", home.service.start)
+        with pytest.raises(Crash):
+            home_migration.move_home(pause=True)
+    assert home_migration.pause_left() is not None
+    moved = home_migration.move_home(pause=True)
+    assert moved is not None and moved.finished_earlier
+    return home.new, moved.notes
+
+
+@pytest.mark.parametrize(
+    "path",
+    [_its_stop_raised, _a_step_failed, _refused_after_the_pause, _moved, _resumed_by_the_next_run],
+    ids=[
+        "its-stop-raised",
+        "a-step-failed-rolled-back",
+        "refused-after-the-pause",
+        "moved",
+        "resume-left-by-a-killed-run",
+    ],
+)
+def test_a_service_that_will_not_start_again_never_leaves_the_fleet_paused(
+    home: Home, path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reviewer's MINOR 2 on #758, round 2: each path starts the service again BEFORE it
+    resumes the fleet, and 41cb3cf4 caught only ``ServiceError`` there. ``start_service`` also
+    raises ``OSError`` (its log folder or file not made, its process not started): that raised
+    out of the move, every agent it paused left paused, and on the success and resume-left
+    paths every next press raised first again. Now it is said, and everything resumes."""
+    did_not_start = _a_service_that_will_not_start(home, monkeypatch)
+
+    root, said = path(home, monkeypatch)
+
+    assert any(did_not_start in line for line in said), said
+    assert "start" in home.service.calls
+    projects = {"alpha": home.alpha, "beta": home.beta}
+    for key in RESUMED:
+        name, label = key.split("/")
+        row = _rows(projects[name])[label]
+        assert row.id != home.agents[key].id and row.ended_at is None, f"{key} runs again"
+        assert row.session_id == home.agents[key].session_id, f"{key}: its session resumed"
+        assert row.cwd == home.agents[key].cwd, key
+        [line] = _first_lines(home.tmux, row.pane_id)
+        assert line.startswith(f"You are {label}: rlx paused you at "), line
+    assert _states(home.alpha)["coder-1"] == "paused", "paused before the move, and after it"
+    assert home.watcher.running, "the watcher started again"
+    assert home_migration.pause_left() is None, "nothing is left to resume"
+    assert paths.home_of()[0] == root
 
 
 def _worktree(repo: Path, name: str) -> Path:
@@ -1380,6 +1724,25 @@ def test_the_app_s_dialog_says_the_list_and_names_no_command(home: Home) -> None
 # --- the hub's (c): a Codex agent comes back on its thread, under the new home ----------------
 
 
+_CODEX_SCREENS: dict[str, Any] = json.loads(
+    (Path(__file__).parent / "fixtures" / "agent_screens" / "codex.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+def _codex_capture(what: str) -> list[str]:
+    """The real Codex capture (``tests/fixtures/agent_screens/codex.json``) named ``what``."""
+    [rows] = [
+        shown["rows"]
+        for kind in ("dialogs", "not_dialogs")
+        for shown in _CODEX_SCREENS[kind]
+        if shown["what"] == what
+    ]
+    return list(rows)
+
+
+@pytest.mark.parametrize("drawn", [None, "a draft"], ids=["at-its-prompt", "a-draft"])
 def test_a_codex_agent_is_resumed_on_its_thread_with_its_login_under_the_new_home(
     old_home: Path,  # noqa: F811
     user_home: Path,  # noqa: F811
@@ -1388,7 +1751,13 @@ def test_a_codex_agent_is_resumed_on_its_thread_with_its_login_under_the_new_hom
     codex_on_path: Path,  # noqa: F811
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    drawn: str | None,
 ) -> None:
+    """With ``a-draft``, fails at 41cb3cf4: a Codex agent with the person's draft in its
+    composer was cut with nothing typed (right), but said as "in the middle of its step", and
+    resumed with no word of the message nobody sent (the tester's MINOR A on #758, round 2).
+    The fleet's reading says only that it is not idle at its prompt; the move reads its
+    composer, says the draft, and asks for it again, as for Claude Code's."""
     from aisquare.core import agents as agent_core
     from aisquare.services import team as team_service
     from tests.test_codex_fleet_parity import THREAD_ONE, Codex, _native, _rollout
@@ -1418,8 +1787,12 @@ def test_a_codex_agent_is_resumed_on_its_thread_with_its_login_under_the_new_hom
     with store_session() as store:
         store.touch_session(before, state="waiting")
     assert _states(project) == {"codex-1": "waiting"}
+    if drawn is not None:
+        tmux.set_command(agent.pane_id, "codex")
+        tmux.screens[agent.pane_id] = _codex_capture(drawn)
+    said: list[str] = []
 
-    moved = home_migration.move_home(pause=True)
+    moved = home_migration.move_home(pause=True, say=said.append)
 
     assert moved is not None and paths.home_of() == (user_home / ".rlx", paths.NEW)
     after = _rows(project)["codex-1"]
@@ -1439,12 +1812,58 @@ def test_a_codex_agent_is_resumed_on_its_thread_with_its_login_under_the_new_hom
     assert (home / "auth.json").is_file(), "its login moved"
     [line] = _first_lines(tmux, after.pane_id)
     assert line.startswith("You are codex-1: rlx paused you at ")
+    if drawn is not None:
+        assert [typed for typed in tmux.typed if typed[0] == agent.pane_id] == [], "no keystroke"
+        assert "pausing codex-1 on gamma with a draft in its box, not sent: nothing typed" in said
+        assert "rlx sent nothing" in line and "send their message again" in line, line
     # Codex names its board session by its home and its thread: under the new home, the same
     # thread is a new board session, which its first hook binds, and its claim goes with it.
     resumed = Codex(after, project, home, tmux, monkeypatch)
     resumed.start(THREAD_ONE, source="resume")
     now = resumed.board_id(THREAD_ONE)
     assert now != before and _task(task).claimed_by == now
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        *(shown for kind in ("dialogs", "not_dialogs") for shown in _CODEX_SCREENS[kind]),
+        *(shown for kind in ("dialogs", "not_dialogs") for shown in _SCREENS[kind]),
+    ],
+    ids=lambda shown: str(shown["what"])[:70],
+)
+def test_a_codex_draft_is_read_off_its_composer_and_no_other_screen_reads_as_one(
+    shown: dict[str, Any],
+) -> None:
+    """Each measured Codex screen (both layouts, 0.162.1 to 0.167.0) and each Claude Code one:
+    a draft is a draft (one that starts ``1. `` too), and no dialog, empty prompt, turn,
+    transcript browser or panel is (the move would tell the agent a message was not sent)."""
+    draft = str(shown["what"]).removeprefix("0.167.0: ").startswith("a draft")
+    is_codex = any(shown is item for kind in _CODEX_SCREENS.values() for item in kind)
+    assert home_migration._a_codex_draft(shown["rows"]) is (draft and is_codex), shown["what"]
+
+
+def test_an_agent_with_no_transcript_to_resume_is_told_the_move_s_line_after_its_hand_off(
+    tmux: FakeTmux,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """Fails at 41cb3cf4, where a resume with no transcript on disk fell back to the board's
+    hand-off and dropped the move's own first line (the tester's NIT on #758, round 2): an
+    agent cut at a question or with a draft came back with no word of what was waiting. The
+    line now follows the hand-off, on its own line; one that resumes is given the line alone."""
+    project = _project(tmp_path, "delta")
+    coder = fleet_service.spawn(project, "coder", label="coder-1", worktree=False).agent
+    fleet_service.pause_agent(project, coder.label, agent_id=coder.id)
+    told = "You are coder-1: rlx paused you to move its home. Ask again what you were waiting on."
+
+    receipt = fleet_service.restart(
+        project, "coder-1", agent_id=coder.id, spawned_by="user", verb="resume", first_line=told
+    )
+
+    assert not receipt.resumed, "no transcript on disk: it starts fresh"
+    [prompt] = _first_lines(tmux, receipt.started.pane_id)
+    assert prompt.startswith("You are coder-1, taking over from a previous session"), prompt
+    assert prompt.endswith(f"\n{told}"), prompt
 
 
 def test_a_named_home_is_paused_laid_out_anew_in_place_and_resumed(

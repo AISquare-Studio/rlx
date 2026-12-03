@@ -568,18 +568,27 @@ def running_on_home(*, but_the_service: bool = False) -> list[str]:
     # hooks write into the home and their login is refreshed in the Keychain item step 8
     # deletes (the reviewer's M4 on #31).
     found += [f"{session.label}: end it" for session in launchers.exec_sessions()]
+    # A later release's process holding its lock under the home's `daemons/`: found up front
+    # (`what_pauses`), and here too, for the check after the pause, a roll-back and the cache's
+    # drop, as one may start between them (the reviewer's NIT 5 on #758, round 2).
+    found += _later_daemons(paths.home_of()[0])
     return found
 
 
-def _rlx_server_panes(but: Collection[str] = ()) -> list[str]:
+def _rlx_server_panes(but: Collection[str] = (), *, watcher: bool = False) -> list[str]:
     """The live panes on rlx's tmux server (today's config's socket) and on each server a
     launch record names, but the one this process runs in: anything on rlx's own server may
     run under the home (a fleet window, a sign-in, an editor). And but the windows the launch
     records of the fleet rows ``but`` place, each on its own server: the agents the move
     pauses itself, so what is left is what it cannot pause (:func:`what_pauses`, before it
-    pauses anything; review of #758, MINOR 2)."""
+    pauses anything; review of #758, MINOR 2). And, with ``watcher`` (the move stops the
+    watcher that runs on the home), but the watcher's own window: ``watch --detach`` runs it
+    in session ``asq-watch`` on the fleet's server (``watch.DETACHED_SESSION``), and its stop
+    kills that session, so it is the watcher the move pauses, not a pane it cannot (the
+    tester's MAJOR on #758, round 2: the owner's watcher runs so, and every entry refused)."""
     from aisquare.core import config as config_core
     from aisquare.core.tmux import TmuxError, TmuxUnavailable, asking_server
+    from aisquare.services import watch
 
     servers: dict[tuple[str, str | None], None] = {}
     try:
@@ -623,7 +632,13 @@ def _rlx_server_panes(but: Collection[str] = ()) -> list[str]:
             found.append(f"rlx's tmux server {socket!r}, which did not answer ({exc})")
             continue
         own = _own_pane_on(server)
-        count = sum(len(ids - {own} - paused.get(where, set())) for ids in panes.values())
+        left_out = {own, *paused.get(where, set())}
+        if watcher and panes:
+            # Asked only while a watcher runs, and only of a server that holds panes; a server
+            # that stops answering here leaves the window counted, a refusal before any pause.
+            with contextlib.suppress(TmuxError):
+                left_out |= {w.pane_id for w in server.list_windows(watch.DETACHED_SESSION)}
+        count = sum(len(ids - left_out) for ids in panes.values())
         if count:
             windows = f"{count} live pane{'s' if count != 1 else ''}"
             if but:
@@ -631,6 +646,31 @@ def _rlx_server_panes(but: Collection[str] = ()) -> list[str]:
                 windows += "another home's agents)"
             found.append(f"{windows} on rlx's tmux server {socket!r}: close them")
     return found
+
+
+def _pane_pids_of(agents: Sequence[PausedAgent]) -> set[int]:
+    """The pid tmux started in each of ``agents``' windows, where the window's launch record
+    places it, on its own server: the agent ``rlx launch`` became there
+    (``TmuxServer.pane_pid``: the launch execs the agent, so it is the pid that launch
+    recorded as its session, ``launchers.execing``). A pane that cannot be asked is left out:
+    its session is then said as one the move ends, as before."""
+    from aisquare.core.tmux import TmuxError, asking_server
+
+    wanted = {launch_seal.digest(agent.agent_id) for agent in agents}
+    pids: set[int] = set()
+    for digest, window in launch_seal.recorded_windows():
+        if digest not in wanted:
+            continue
+        server = asking_server(window.tmux_socket)
+        if window.socket_path is not None:
+            server = server.at(Path(window.socket_path))
+        try:
+            pid = server.pane_pid(window.pane_id)
+        except TmuxError:
+            continue
+        if pid is not None:
+            pids.add(pid)
+    return pids
 
 
 LATER_DAEMONS = "daemons"
@@ -920,7 +960,9 @@ class WhatPauses:
             lines.append(f"Paused already, and left paused: {'; '.join(kept)}.")
         if self.lost:
             gone = "; ".join(f"{agent.label} on {agent.project}" for agent in self.lost)
-            lines.append(f"Ended, as their windows are gone and they run nothing: {gone}.")
+            lines.append(
+                f"These will be ended, as their windows are gone and they run nothing: {gone}."
+            )
         if self.to_pause:
             lines.append(
                 f"Each agent pauses once it finishes the step it is on, or in the middle of it "
@@ -998,12 +1040,24 @@ def what_pauses(*, but_the_service: bool = False) -> WhatPauses:
     blocked += _later_daemons(paths.home_of()[0])
     agents, lost, unread_agents = _fleet_agents()
     blocked += unread_agents
-    # Found before anything is paused, as 0.10.2 refused for them, less the agents' own windows:
-    # found only after the pause, they cut the fleet for a move then refused (#758, MINOR 2).
-    blocked += _rlx_server_panes(but=[agent.agent_id for agent in agents if agent.was != "paused"])
+    watcher = watch.running_pid()
+    pausing = [agent for agent in agents if agent.was != "paused"]
+    # Found before anything is paused, as 0.10.2 refused for them, less the agents' own windows
+    # and the watcher's: found only after the pause, they cut the fleet for a move then refused
+    # (#758, MINOR 2), and the watcher's window refused every move it would stop (round 2).
+    blocked += _rlx_server_panes(
+        but=[agent.agent_id for agent in pausing], watcher=watcher is not None
+    )
+    # Every fleet window runs `rlx launch`, which records itself as the agent it becomes
+    # (`launchers.execing`): those are the agents the move pauses and resumes, never a
+    # session it ends for good (the tester's MINOR B on #758, round 2: every agent was listed
+    # twice, the second time as ending).
+    launched = (*launchers.waiting_launchers(), *launchers.exec_sessions())
+    fleet_pids = _pane_pids_of(pausing) if launched else set()
     sessions = [
         f"{session.agent} started in a terminal (pid {session.pid})"
-        for session in (*launchers.waiting_launchers(), *launchers.exec_sessions())
+        for session in launched
+        if session.pid not in fleet_pids
     ]
     remote = lifecycle.running_remote()
     if remote is not None and _remote_runs_on(stopped={instance.pid for instance in roll.live}):
@@ -1013,7 +1067,7 @@ def what_pauses(*, but_the_service: bool = False) -> WhatPauses:
         blocked.append(f"Remote, on in {remote}, which the move cannot pause: turn it off")
     return WhatPauses(
         agents=tuple(agents),
-        watcher=watch.running_pid(),
+        watcher=watcher,
         remote=remote,
         windows=tuple(windows),
         service=service,
@@ -1234,6 +1288,73 @@ def _waiting_on(why: str | None) -> Literal["question", "draft"] | None:
     return None
 
 
+NOT_IDLE = "it is not idle at its prompt"
+"""``fleet.quiet_prompt_refusal``'s word for a screen it read no further than "not its idle
+prompt": a turn under way, and also a prompt or a draft its checks before it do not name."""
+
+
+def _what_waits_on_its_screen(
+    agent: PausedAgent, why: str | None
+) -> Literal["question", "draft"] | None:
+    """What ``agent``'s screen shows that the fleet's reading named only :data:`NOT_IDLE`: a
+    prompt its own agent's reader names (``captain.screen.prompt_showing``: Claude Code's
+    ``[y/N]`` line, a chooser, a trust question) is a question, and a Codex composer that holds
+    text (:func:`_a_codex_draft`) is a draft. Read once more, and only for an agent the pause
+    cuts; a turn under way, or a screen that cannot be read, is neither. Said and resumed as
+    those are, not as a step cut in the middle (the tester's MINOR A on #758, round 2)."""
+    if why != NOT_IDLE:
+        return None
+    from aisquare.core.agent_adapters.codex import CodexAdapter
+    from aisquare.core.store import store_session
+    from aisquare.services import fleet as fleet_service
+    from aisquare.services.captain import screen as pane_screen
+
+    try:
+        with store_session() as store:
+            row = store.get_fleet_agent(agent.agent_id)
+        if row is None:
+            return None
+        placement = fleet_service.resolve_place(row)
+        if not isinstance(placement, fleet_service.Placed):
+            return None
+        lines = placement.pane.captured()
+    except Exception:  # a second reading that failed is no reading: said as the first one was
+        return None
+    if pane_screen.prompt_showing(placement.agent, lines) is not None:
+        return "question"
+    if placement.agent.agent == CodexAdapter.id and _a_codex_draft(
+        pane_screen.strip_escapes(lines)
+    ):
+        return "draft"
+    return None
+
+
+def _a_codex_draft(rows: Sequence[str]) -> bool:
+    """Whether ``rows``, Codex's visible screen, hold a draft in its composer: its last chevron
+    row (U+203A) holds text that is not its empty composer's placeholder, with nothing under
+    it but its footer (indented rows: the model and folder, a warning), as Codex draws a draft
+    in either layout (0.162.1, 0.167.0: ``tests/fixtures/agent_screens/codex.json``). Its
+    transcript browser, panels and dialogs draw other rows under it, or no composer at all."""
+    from aisquare.core.agent_adapters import codex
+
+    lines = [row.rstrip() for row in rows if row.strip()]
+    composer = next(
+        (at for at in range(len(lines) - 1, -1, -1) if lines[at].startswith(codex._CHEVRON)),
+        None,
+    )
+    if composer is None or codex.dialog_on_screen(rows) is not None:
+        return False
+    text = lines[composer][len(codex._CHEVRON) :].strip()
+    footer = lines[composer + 1 :]
+    return (
+        bool(text)
+        and text not in codex._PLACEHOLDERS
+        and 1 <= len(footer) <= 2
+        and all(row.startswith("  ") for row in footer)
+        and not any(row.strip().startswith(codex._IDLE_ENDS) for row in footer)
+    )
+
+
 def _resume_agent(agent: PausedAgent, line: str) -> str:
     """The fleet's own resume of a paused row (``fleet.restart``, as ``fleet resume`` makes
     it): under its label, role, task, account and worktree, its session resumed, launched as
@@ -1392,9 +1513,11 @@ def _pause_the_agents(pause: Pause, root: Path, say: Callable[[str], None]) -> N
     """Pause each agent :func:`_pause_everything` is to pause at the end of the step it is on:
     one between two steps (:data:`BETWEEN_STEPS`) at once, one in a step once it is between
     two, looked at every :data:`TURN_POLL_SECONDS`, and every one still in a step after
-    :data:`TURN_WAIT_SECONDS` in all where it stands (:attr:`PausedAgent.cut`). Each project's
-    manager first, as the record lists them. One gone since it was recorded is left as it is.
-    The record is written after each."""
+    :data:`TURN_WAIT_SECONDS` in all where it stands (:attr:`PausedAgent.cut`). One between two
+    steps by its listing whose screen still draws its step (:data:`NOT_IDLE`, and no question
+    or draft on it) is waited for as one in a step is. Each project's manager first, as the
+    record lists them. One gone since it was recorded is left as it is. The record is written
+    after each."""
     from aisquare.services.fleet import PROCESS_STATES
 
     waiting = [agent for agent in pause.agents if agent.state == "recorded"]
@@ -1420,7 +1543,15 @@ def _pause_the_agents(pause: Pause, root: Path, say: Callable[[str], None]) -> N
             # dialog the person opens between this read and the `/exit` is the one window left,
             # as narrow as `fleet tell`'s.
             why = _what_holds_its_prompt(agent)
-            waiting_on = _waiting_on(why)
+            waiting_on = _waiting_on(why) or _what_waits_on_its_screen(agent, why)
+            if not cut and why == NOT_IDLE and waiting_on is None:
+                # Between two steps by its listing, but its screen still in one (a spinner just
+                # after its Stop): waited for as one in a step is, and cut only once the wait
+                # runs out, as the confirmation says (the reviewer's MINOR 3 on #758, round 2).
+                if agent.agent_id not in told:
+                    told.add(agent.agent_id)
+                    say(f"waiting for {named} to finish its step (up to {_wait_said()})")
+                continue
             say(f"pausing {named}{_how_paused(cut or why is not None, waiting_on)}")
             try:
                 _pause_agent(agent, force=why is not None)
@@ -2147,13 +2278,18 @@ def _stop_the_service() -> bool:
 
 def _start_the_service_again() -> str:
     """Start the rlx service :func:`_stop_the_service` stopped, by this install: what the move
-    says of it."""
+    says of it. It never raises: each caller resumes the fleet after it, and a service that
+    would not start (its log folder or file not made, its process not started: an ``OSError``
+    as well as a ``ServiceError``) is said, never a fleet left paused for it (the reviewer's
+    MINOR 2 on #758, round 2)."""
     from aisquare.services import service_host
 
     try:
         service = service_host.start_service()
     except service_host.ServiceError as exc:
         return f"the {service_host.SERVICE} did not start again: {exc}"
+    except Exception as exc:
+        return f"the {service_host.SERVICE} did not start again ({_why_stopped(exc)})"
     return f"the {service_host.SERVICE} runs again (pid {service.pid})"
 
 

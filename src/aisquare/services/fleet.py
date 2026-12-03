@@ -15446,6 +15446,7 @@ def _respawn(
     spawned_by: str,
     size: tuple[int, int] | None = None,
     resume_prompt: str | None = None,
+    told: str | None = None,
     takes_over: bool = False,
     permission_mode: str | None = None,
     onboard: bool = True,
@@ -15469,6 +15470,11 @@ def _respawn(
 
     ``team_line`` is a restarted manager's (:func:`_dead_team_line`, #38): its dead team and
     their restart commands, ending the first message resumed or fresh.
+
+    ``told`` is the caller's own word to the agent, its ``resume_prompt`` when it resumes, and
+    kept on a fresh start too, on its own line after the hand-off prompt: the home's move says
+    why the agent stopped and what was left on its screen (``home_migration.resume_line``),
+    which a replacement with no transcript to resume lost (the tester's NIT on #758, round 2).
 
     Shared by :func:`switch` (another account) and :func:`restart` (the same
     one). With the session's transcript on disk and ``fresh`` not asked, the
@@ -15536,6 +15542,8 @@ def _respawn(
         prompt = (
             resume_prompt if resume is not None else _handoff_prompt(agent, task, recent, reason)
         )
+        if resume is None and told is not None:
+            prompt = f"{prompt}\n{told}"
     if team_line is not None:
         # Resumed, one line as its prompt is (`_resume_prompt`); fresh, a line of its own.
         prompt = (
@@ -16426,6 +16434,8 @@ def restart(
     ``first_line`` is a resumed replacement's first message in place of the one a restart
     types (:func:`_restart_prompt`): the home's move resumes each agent it paused with its
     own (``services.home_migration.resume_line``), and an agent is given one message, not two.
+    A replacement with no transcript to resume starts fresh with the hand-off prompt, and
+    ``first_line`` after it (:func:`_respawn`'s ``told``).
 
     ``verb`` is the command's word in its refusals: ``resume`` from :func:`bulk`'s resume,
     whose refusal said "cannot restart" of an agent the owner asked to resume
@@ -16792,6 +16802,7 @@ def restart(
             spawned_by=spawned_by,
             size=size,
             resume_prompt=first_line or _restart_prompt(agent),
+            told=first_line,
             takes_over=handed_over is not None or paused,
             # Paused, it has no process whose seat and memory its replacement takes over;
             # and it is what the pause stopped, so auto admission never holds it.
