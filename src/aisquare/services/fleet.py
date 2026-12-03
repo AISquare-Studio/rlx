@@ -5194,9 +5194,29 @@ def _status(
         socket_at=placement.pane.address.path,
         held=held,
         # Its server could not be asked at all (`_observe` gave no view): the fact this read
-        # already holds, so saying tmux is silent costs no tmux call of its own (RA5).
-        unheard=given is None and placement.agent.ended_at is None,
+        # already holds, so saying tmux is silent costs no tmux call of its own (RA5). On a
+        # host that runs no tmux of the fleet's, none was there to fall silent.
+        unheard=given is None
+        and placement.agent.ended_at is None
+        and _runs_the_fleet_s_tmux(placement.pane.server()),
     )
+
+
+def _runs_the_fleet_s_tmux(srv: TmuxServer) -> bool:
+    """Whether this host runs the fleet's tmux at all: a POSIX host, with tmux on PATH.
+
+    The fleet's socket lives in ``tmux-<uid>``. Windows outside WSL has no uid, so its fleet
+    runs in WSL2 (plan §3.9) and ``TmuxServer.socket_path`` refuses. A host with no tmux on
+    PATH runs no server either. A row that no server could be asked about there is no tmux
+    gone silent: nothing of this host's was there to fall silent, and the relax principle
+    makes it no need (CI's windows-py3.12 drew ``tmux isn't answering`` for every live row
+    of a project, run 47182580166). The rows read the board's word, as before RA5.
+
+    A tmux on PATH that cannot run, or is too old, or has no server at the socket, or never
+    answers, is silent, and needs the person (``needs.FLEET_DOWN``). Asked only for a row
+    whose server gave no view: a ``which``, and no process.
+    """
+    return getattr(os, "getuid", None) is not None and srv.available()
 
 
 def _require_tmux(srv: TmuxServer) -> None:

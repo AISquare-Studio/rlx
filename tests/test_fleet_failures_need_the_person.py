@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -31,14 +32,17 @@ import pytest
 from rich.cells import cell_len
 from textual.pilot import Pilot
 
+from aisquare.cli.ui import app as app_mod
 from aisquare.cli.ui.board import NEEDS_YOU, BoardPanel
 from aisquare.cli.ui.board_parts import LABEL_MIN, LaneRow
-from aisquare.cli.ui.sidebar import CardChips, bells_of
+from aisquare.cli.ui.sidebar import CardChips, bells_of, group_header_text
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent, TeamSession
 from aisquare.services import autostop, needs
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
+from aisquare.services.project_groups import arrange
+from tests import windows_timers
 from tests.test_board_needs_you import (  # noqa: F401 - the fixture, by name
     MANAGER,
     Standalone,
@@ -61,7 +65,14 @@ from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     repo,
     tmux,
 )
-from tests.test_the_bell_says_what_needs_you import _alpha_board, _alphas_board, _lane
+from tests.test_the_bell_says_what_needs_you import (  # noqa: F401 - the fixture, by name
+    FAILED_ROW,
+    _alpha_board,
+    _alphas_board,
+    _board_w,
+    _lane,
+    limited_fleet,
+)
 from tests.test_ui_shell import (
     Script,
     card_for,
@@ -76,6 +87,12 @@ from tests.test_ui_shell import (
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
 from tests.test_ui_shell import status as _scripted
+from tests.test_ui_tick_budget import (
+    AGENTS_EACH,
+    fleet,  # noqa: F401 - the fixture, by name
+)
+from tests.test_ui_tick_budget import STARTED as TICK_STARTED
+from tests.test_ui_tick_budget import Panes as TickPanes
 from tests.ui_workers import settle_page
 
 #: Re-exported so pytest collects them here (the guard is autouse there, and here).
@@ -597,6 +614,36 @@ def test_the_fleet_s_read_says_tmux_silent_while_no_server_answers(
     assert _needs_of(project) == []
 
 
+@pytest.mark.parametrize("host", ["windows", "no tmux on PATH"])
+def test_a_host_that_runs_no_tmux_of_the_fleet_s_says_no_tmux_need(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    host: str,
+) -> None:
+    """RA5 under the relax principle: tmux is silent only on a host that runs the fleet's tmux.
+    Windows outside WSL has no uid, so no tmux socket of the fleet's (``TmuxServer.socket_path``
+    refuses there; its fleet runs in WSL2), and a host with no tmux on PATH runs no server
+    either. A live row no server could be asked about there is no ``fleet_down``, and nothing
+    rings: it reads the board's word, as before RA5 (CI's windows-py3.12, run 47182580166).
+    Windows is emulated as no ``os.getuid`` and a read that tmux refuses as unavailable. On a
+    POSIX host that same refusal is ``not runnable`` above, which is a need."""
+    fleet_service.spawn(project, "manager")
+    _coder(project)
+    before = needs.frame(fleet_service.list_agents(project))
+    if host == "windows":
+        monkeypatch.delattr(os, "getuid", raising=False)
+        tmux.exec_unavailable = True
+    else:
+        tmux.installed = False
+
+    listed = fleet_service.list_agents(project)
+    assert listed and not any(status.unheard for status in listed), listed
+    assert [(need.kind, need.subject) for need in needs.project_needs(listed)] == []
+    assert not needs.rings(before, needs.frame(listed))
+
+
 def test_after_tmux_closed_each_agent_s_restart_brings_it_back(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
@@ -989,6 +1036,70 @@ def test_tmux_silent_is_one_row_that_shows_why_and_selects_nobody(
     assert "Doctor says what is missing" in seen["detail"], "what to do (#7523, NIT 5)"
     assert seen["stayed"], "no agent to select"
     assert seen["back"] == [] and seen["after"] == ["rung"], seen
+
+
+@pytest.fixture
+def on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Windows outside WSL, as far as the fleet and asq's timers go, as on CI's windows-py3.12:
+    Textual's timers as they sleep there (``windows_timers.emulate``), no uid (so the real
+    ``TmuxServer.socket_path`` refuses) and no tmux on PATH (so every tmux call the read makes
+    refuses, ``TmuxServer.binary``). Set before the fleet is seeded, as it is there."""
+    windows_timers.emulate(monkeypatch, asq=True)
+    monkeypatch.delattr(os, "getuid", raising=False)
+    which = shutil.which
+    monkeypatch.setattr(
+        shutil, "which", lambda name, *a, **k: None if name == "tmux" else which(name, *a, **k)
+    )
+
+
+def test_on_windows_asq_and_board_w_say_no_tmux_need_and_ring_nothing(
+    on_windows: None,
+    limited_fleet: ProjectInfo,  # noqa: F811
+) -> None:
+    """The run that found it (CI's windows-py3.12, run 47182580166), emulated on this host
+    (:func:`on_windows`): ``board -w`` drew a first lane row ``tmux isn't answering`` over the
+    five limited coders. They read the board's word now: the card's 🔔 counts ``coder-1``'s
+    failed hand-over alone, the lane has its one row, nothing rings over a second frame, and
+    ``board -w`` draws that same one row."""
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        bells: list[str] = []
+        app.bell = lambda: bells.append("rung")  # type: ignore[method-assign]
+        chips = shown(card_for(app, "prj_alpha").query_one(CardChips)).split()
+        panel = await _alphas_board(pilot)
+        await refreshed(app)
+        return {"chips": chips, "lane": _lane(panel), "rung": list(bells)}
+
+    seen = drive(go)
+    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["lane"] == [FAILED_ROW], seen["lane"]
+    assert seen["rung"] == []
+    lane, _detail = _board_w(limited_fleet)
+    assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
+
+
+def test_on_windows_a_folded_group_counts_its_agents_and_no_tmux_need(
+    on_windows: None,
+    fleet: tuple[list[ProjectInfo], TickPanes],  # noqa: F811
+) -> None:
+    """The folded group's header on CI's windows-py3.12 (run 47182580166) ended ``12 · 🔔2``:
+    the two members it reads (one pinned, one open in a view) each counted a ``fleet_down``,
+    their live rows asked of no server. On Windows (emulated, :func:`on_windows`) it counts its
+    agents alone, as ``test_ui_tick_budget`` pins on a POSIX host."""
+    projects, _panes = fleet
+    with store_session() as store:
+        group = store.create_project_group("folded")
+        store.update_project_group(group.id, collapsed=True)
+        for member in projects[:4]:
+            store.update_project_layout(member.id, group_id=group.id)
+        store.update_project_layout(projects[0].id, pinned_at=TICK_STARTED)
+
+    read = app_mod._read_fleet(False, viewed=[projects[1].id])
+
+    entry = next(e for e in arrange(read.projects, read.groups).groups if e.group.id == group.id)
+    header = group_header_text(entry, read.agents, read.live).plain
+    assert header.endswith(f"  {4 * AGENTS_EACH}"), header
 
 
 LONG = ("tester-bell-core-delta-1", "tester-bell-core-delta-2")

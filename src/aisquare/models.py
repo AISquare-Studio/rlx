@@ -2250,7 +2250,8 @@ class FleetAgentStatus(BaseModel):
     view of its address is ``None``): its state is the board's word while that is fresh, else
     ``unknown``. Every live row of a project unheard is tmux not answering for it
     (``services.needs.FLEET_DOWN``, RA5), said the read it happens, not once the board goes
-    stale. Out of every dump, as ``handover_failed`` is."""
+    stale. Never on a host that runs no tmux of the fleet's (Windows outside WSL, no tmux on
+    PATH: ``fleet._runs_the_fleet_s_tmux``). Out of every dump, as ``handover_failed`` is."""
     turn_failed: str | None = Field(default=None, exclude=True)
     """A ``waiting`` row whose turn ended on an API error with no hook since (the session's
     ``turn_failed`` line, ``<error>: <message>``: a login that expired, credit run out, the API
