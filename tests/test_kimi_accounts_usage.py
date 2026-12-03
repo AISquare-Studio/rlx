@@ -1496,6 +1496,128 @@ def test_the_doctor_says_each_way_a_kimi_slot_can_be_broken(fake_home: Path) -> 
     assert gone is not None and not gone.ok and "is missing" in gone.detail
 
 
+_HEAD, _TAIL = "sk-kimi-test-HEAD7q", "TAIL9z"
+"""A fake key's two halves: whatever a malformed key file holds between them, neither half
+may reach any output (tester's S3 on #784)."""
+
+
+def _never_said(*texts: str | bytes) -> None:
+    for text in texts:
+        raw = text if isinstance(text, bytes) else text.encode("utf-8", "replace")
+        for piece in (_HEAD, _TAIL, "HEAD7q", "TAIL9z"):
+            assert piece.encode() not in raw, piece
+
+
+@pytest.mark.parametrize(
+    ("between", "said"),
+    [
+        ("\n", "is not one key"),
+        (" ", "is not one key"),
+        ("\t", "is not one key"),
+        ("\x7f", "is not one key"),
+        ("\u2026", "is not a whole key"),
+    ],
+    ids=["line-break", "space", "tab", "control", "not-ascii"],
+)
+def test_a_key_file_that_is_not_one_key_is_never_sent_and_never_said(
+    fake_home: Path, runner: CliRunner, between: str, said: str
+) -> None:
+    """The tester's S3 on #784 (pre-existing since #744): a hand-edited key file with a line
+    break inside reached the HTTP client, whose "Invalid header value b'Bearer …'" carried the
+    key out of `doctor --live` in a traceback. The reader applies the add's rule
+    (``claude_provider.key_flaw``): such a file holds no key, nothing is sent, and the slot's
+    usage, its doctor row and `rlx doctor --live` say what is wrong with the file, never what
+    is in it. Byte-searched for both halves of the key."""
+    kimi = _kimi_slot("a")
+    provider = claude_provider.provider_of(kimi)
+    assert provider is not None
+    provider.key_path.write_text(f"{_HEAD}{between}{_TAIL}\n", encoding="utf-8")
+    sent: list[str] = []
+
+    def fetch(url: str, headers: Mapping[str, str], timeout: float) -> Any:
+        sent.append(url)
+        raise AssertionError("a key file that is not one key was sent")
+
+    assert claude_provider.read_key(provider) is None
+    reading = claude_kimi.usage(provider, now=NOW, fetch=fetch)
+    rows = claude_kimi.checks(provider, fetch=fetch)
+    result = runner.invoke(app, ["doctor", "--live"])
+
+    assert sent == []
+    assert reading.cause is UsageCause.token_missing and said in (reading.reason or "")
+    assert (rows[-1].name, rows[-1].ok) == ("key file", False) and said in rows[-1].detail
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
+    assert said in " ".join(result.output.split()), result.output
+    _never_said(
+        reading.model_dump_json(),
+        *(f"{row.detail} {row.fix}" for row in rows),
+        result.stdout_bytes,
+        result.stderr_bytes or b"",
+        repr(result.exception),
+    )
+
+
+@pytest.mark.parametrize("error", ["header", "remote-closed", "incomplete"])
+def test_a_request_the_http_client_refuses_or_drops_is_unreadable_and_never_quotes_the_key(
+    fake_home: Path, error: str
+) -> None:
+    """S3's other half: :func:`claude_kimi.ask` reads the HTTP client's ``ValueError`` (a header
+    it will not send, whose words quote the key) as ``unreadable``, under fixed words of its
+    own; and its ``HTTPException`` (a connection dropped mid-answer: tester's KO-8, untested)
+    the same. Through the real GET for the header, which http.client refuses before any
+    socket; through a fetch that raises the client's own words for the key check, the usage
+    read and the doctor, none of which may quote them."""
+    import http.client
+
+    from aisquare.services import kimi_slots
+
+    if error == "header":
+        real = claude_kimi.ask(
+            "https://127.0.0.1:9/coding",
+            claude_kimi.MODELS_PATH,
+            f"{_HEAD}\n{_TAIL}",
+            fetch=service.http_get,
+        )
+        assert real.reading == "unreadable"
+        assert isinstance(real.error, claude_kimi.HeaderRefused)  # not a refused connect
+        _never_said(repr(real), str(real.error))
+    raised: dict[str, BaseException] = {
+        "header": ValueError(f"Invalid header value {f'Bearer {_HEAD}{_TAIL}'.encode()!r}"),
+        # As http.client words them: their own words hold no header.
+        "remote-closed": http.client.RemoteDisconnected(
+            "Remote end closed connection without response"
+        ),
+        "incomplete": http.client.IncompleteRead(b'{"data": ['),
+    }
+
+    def fetch(url: str, headers: Mapping[str, str], timeout: float) -> Any:
+        raise raised[error]
+
+    kimi = _kimi_slot("a")
+    provider = claude_provider.provider_of(kimi)
+    assert provider is not None
+    provider.key_path.write_text(f"{_HEAD}{_TAIL}\n", encoding="utf-8")
+
+    answer = claude_kimi.ask(
+        provider.base_url, claude_kimi.MODELS_PATH, f"{_HEAD}{_TAIL}", fetch=fetch
+    )
+    reading = claude_kimi.usage(provider, now=NOW, fetch=fetch)
+    rows = claude_kimi.checks(provider, fetch=fetch)
+    with pytest.raises(kimi_slots.KimiUnreachable) as checked:
+        kimi_slots.check_key(f"{_HEAD}{_TAIL}", "global", fetch=fetch)
+
+    assert answer.status is None and answer.reading == "unreadable"
+    assert reading.cause is UsageCause.unreachable
+    assert (rows[-1].name, rows[-1].ok) == ("endpoint", False)
+    _never_said(
+        repr(answer),
+        str(answer.error),
+        str(checked.value),
+        reading.model_dump_json(),
+        *(row.detail for row in rows),
+    )
+
+
 def test_a_kimi_session_is_off_no_ladder() -> None:
     """Live, coder-kimi-fleet saw a Kimi session on the board as ``[k3.1-pro] ⚠ off-ladder``:
     on a Kimi slot every rung of every ladder runs the slot's Kimi model, so none is off one."""

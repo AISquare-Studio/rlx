@@ -22,6 +22,7 @@ Every key here is a fake ``sk-kimi-test…`` or ``sk-ant-…-test`` string; none
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -1042,6 +1043,128 @@ def test_a_kimi_row_whose_number_anthropic_retook_crosses_agents_once_its_kimi_s
     kept, whose = target(None)
     assert whose == core.AGENT and kept.account is not None, kept
     assert kept.account.slot == anthropic.slot
+
+
+def _kimi_reports_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Kimi's own endpoint answers no figures (a 404); Anthropic's read as already scripted."""
+    usage = service.http_get
+    monkeypatch.setattr(
+        service,
+        "http_get",
+        lambda url, headers, timeout: (
+            (404, b"", {}) if "kimi" in url else usage(url, headers, timeout)
+        ),
+    )
+
+
+def _nothing_measured(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No account read under the line: ``choose_for_handover`` goes on to the ladder."""
+    real = service.headroom_decision
+    monkeypatch.setattr(
+        service,
+        "headroom_decision",
+        lambda *a, **k: dataclasses.replace(real(*a, **k), account=None),
+    )
+
+
+def test_the_ladder_with_the_number_retaken_goes_to_the_other_kimi_slot(
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tester's KO-2 on #784: SF1's rule on the ladder's branch of ``choose_for_handover``.
+    Kimi slot 2's number retaken by an Anthropic account and nothing measured, the session's
+    record (``ran_on``) says where it runs, read before the slot (``account_provider.runs_on``):
+    the ladder takes Kimi slot 4. Read by the slot, it refused "switch it to another Kimi Code
+    account" with slot 4 free, the very chooser-versus-switch disagreement SF1 was about."""
+    kimi, _anthropic = _kimi_and_anthropic(monkeypatch)
+    other = _kimi(_slot("kimi-two@example.com", "tok-kimi-two"))
+    assert claude_kimi.set_auto(other, True)
+    _kimi_reports_nothing(monkeypatch)
+    _gone_and_retaken(kimi)
+    _nothing_measured(monkeypatch)
+
+    choice = service.choose_for_handover(
+        None,
+        role="coder",
+        project=project,
+        exclude=(kimi.slot,),
+        agent=core.AGENT,
+        ran_on=claude_provider.KIMI,
+    )
+
+    assert choice.account is not None and choice.account.slot == other.slot, choice
+
+
+def test_a_switch_of_a_kimi_row_with_agent_codex_finds_the_codex_account(
+    claude_on_path: Path,  # noqa: F811
+    codex_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tester's KO-4 on #784: ``fleet switch <kimi agent> --agent codex``. The row's record
+    (``ran_on``) is its own agent's session's, so ``_handover_target`` weighs Claude Code's
+    accounts with it and Codex's without: given to Codex's chooser, "kimi" kept every Codex
+    account out ("headroom: no enabled, signed-in account to pick from")."""
+    from tests.test_hand_off_across_agents import _codex_slot
+
+    kimi, _anthropic = _kimi_and_anthropic(monkeypatch)
+    _kimi_reports_nothing(monkeypatch)
+    codex = _codex_slot(10)
+
+    choice, whose = fleet._handover_target(
+        None,
+        "codex",
+        kind=core.AGENT,
+        role="coder",
+        project=project,
+        current=kimi.slot,
+        automatic=False,
+        ran_on=claude_provider.KIMI,
+    )
+
+    assert whose == "codex" and choice.account is not None, choice
+    assert choice.account.slot == codex.slot
+
+
+@pytest.mark.parametrize("case", ["room", "other-marked", "ladder"])
+def test_an_anthropic_only_machine_hands_over_as_before_with_the_record(
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """The contract's "Anthropic-only behaviour unchanged" for the chooser SF1 changed (tester's
+    S2 and KO-15 on #784). Every Claude Code row now passes its record, ``"anthropic"`` for an
+    Anthropic one, where it passed none: on a machine with no Kimi slot, the hook's question
+    and the switch's pick answer the same with it as without it. With account 3 under a limit
+    mark, ``_runs_elsewhere`` read as Kimi's would filter the mark and say nowhere to go."""
+    _two_slots_with_usage(monkeypatch, work=10, personal=10)
+    assert not any(claude_provider.is_kimi(a) for a in core.managed_accounts())
+    if case == "other-marked":
+        service.remember_limit(3, "five_hour", datetime.now(tz=UTC) + timedelta(hours=3))
+    if case == "ladder":
+        _nothing_measured(monkeypatch)
+
+    def asked(ran_on: str | None) -> tuple[Any, ...]:
+        where = service.somewhere_to_hand_over(2, agent=core.AGENT, ran_on=ran_on)
+        choice = service.choose_for_handover(
+            None, role="coder", project=project, exclude=(2,), agent=core.AGENT, ran_on=ran_on
+        )
+        slot = choice.account.slot if choice.account is not None else None
+        return where, slot, choice.source, tuple(choice.notes)
+
+    before, recorded = asked(None), asked(account_provider.OWN_KEY)
+
+    assert recorded == before
+    assert (
+        before[:3]
+        == {
+            "room": (True, 3, "headroom"),
+            "other-marked": (True, None, None),
+            "ladder": (True, 3, "preferred"),
+        }[case]
+    )
 
 
 def _gone_and_retaken(kimi: ClaudeAccount) -> None:

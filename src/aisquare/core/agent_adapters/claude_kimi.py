@@ -61,11 +61,13 @@ from typing import Any, Final, Literal
 from aisquare.core import paths
 from aisquare.core.agent_adapters.claude_provider import (
     CONTEXT_WINDOWS,
+    KEY_FLAW_WORDS,
     LABEL,
     LONG_CONTEXT_MODEL,
     SlotProvider,
     api_base,
     host,
+    key_file_flaw,
     provider_of,
     read_key,
 )
@@ -164,6 +166,16 @@ def request_headers(key: str) -> dict[str, str]:
     }
 
 
+class HeaderRefused(ValueError):
+    """The HTTP client would not put the request's headers on the wire (a key with a line
+    break inside, which :func:`read_key` never returns). Stands in for the
+    client's own error, whose words quote the header, the key with it (tester's S3 on #784):
+    this one's words are fixed and it carries nothing of the original."""
+
+    def __init__(self) -> None:
+        super().__init__("the HTTP client refused a request header (the key's shape)")
+
+
 @dataclass(frozen=True)
 class KimiAnswer:
     """One request to Kimi as :func:`ask` left it: the URL asked, the status and body when Kimi
@@ -218,6 +230,11 @@ def ask(base_url: str, path: str, key: str, *, fetch: UsageFetch) -> KimiAnswer:
         answer = fetch(url, request_headers(key), TIMEOUT_SECONDS)
     except (OSError, http.client.HTTPException) as exc:
         return KimiAnswer(url, None, error=exc)
+    except ValueError:
+        # http.client's "Invalid header value b'Bearer …'": unreadable, and never its words,
+        # which carry the key (UnicodeEncodeError, a ValueError, names the character only, but
+        # is dropped the same). A fresh error, raised nowhere, so nothing chains the original.
+        return KimiAnswer(url, None, error=HeaderRefused())
     return KimiAnswer(url, int(answer[0]), bytes(answer[1]))
 
 
@@ -292,7 +309,15 @@ def usage(provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch) ->
     an edge's 403, a 5xx or no answer is a reading not taken now, said as what it is."""
     key = read_key(provider)
     if key is None:
-        return _unread(UsageCause.token_missing, "no Kimi Code key in the slot", now)
+        flaw = key_file_flaw(provider)
+        if flaw in (None, "missing", "empty"):
+            return _unread(UsageCause.token_missing, "no Kimi Code key in the slot", now)
+        return _unread(
+            UsageCause.token_missing,
+            f"the slot's Kimi Code key file {KEY_FLAW_WORDS[flaw]}: "
+            "nothing was sent — re-add the key",
+            now,
+        )
     answer = ask(provider.base_url, USAGES_PATH, key, fetch=fetch)
     reading, status = answer.reading, answer.status
     if status is None:
@@ -785,7 +810,9 @@ def checks(provider: SlotProvider, *, fetch: UsageFetch | None) -> list[Check]:
         found.append(Check("key file", True, f"{path.name} present, owner-only"))
     key = read_key(provider)
     if key is None:
-        found.append(Check("key file", False, f"{path.name} is empty", "re-add the key"))
+        flaw = key_file_flaw(provider) or "empty"
+        words = KEY_FLAW_WORDS[flaw]
+        found.append(Check("key file", False, f"{path.name} {words}", "re-add the key"))
         return found
     if fetch is None:
         return found

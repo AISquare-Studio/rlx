@@ -70,13 +70,14 @@ def clean_key(raw: str) -> str:
     """The key as typed or read: one token, whitespace around it dropped. :class:`KimiError`
     for an empty one, or one with whitespace or control characters inside: nothing to send."""
     key = raw.strip()
-    if not key:
+    flaw = provider_core.key_flaw(key)  # THE rule, the one the key's reader applies too
+    if flaw == "empty":
         raise KimiError("no key was given — paste the key from the Kimi Code Console")
-    if any(ch.isspace() or not ch.isprintable() for ch in key):
+    if flaw == "split":
         raise KimiError(
             "that is not one key: it has spaces, line breaks or control characters inside"
         )
-    if not key.isascii():
+    if flaw == "not_ascii":
         # A key is ASCII; a pasted one cut short ends in '…'. Said here, not by the HTTP
         # layer, which cannot put it in a header and read as a network failure.
         raise KimiError(

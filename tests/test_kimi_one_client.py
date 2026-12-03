@@ -122,14 +122,49 @@ def _calls(tree: ast.AST) -> list[tuple[str, int]]:
     return found
 
 
+def _region_host_parsers(tree: ast.AST) -> list[str]:
+    """Every function that names Kimi's regions (``REGIONS``) and takes a host out of a URL
+    with ``urlparse``/``urlsplit`` (``.hostname``, ``.netloc``): a host read past
+    ``claude_provider.host``."""
+    found: list[str] = []
+    for fn in ast.walk(tree):
+        if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        inside = list(ast.walk(fn))
+        regions = any(
+            (isinstance(n, ast.Attribute) and n.attr == "REGIONS")
+            or (isinstance(n, ast.Name) and n.id == "REGIONS")
+            for n in inside
+        )
+        parsed = any(
+            isinstance(n, ast.Attribute)
+            and n.attr in ("hostname", "netloc")
+            and isinstance(n.value, ast.Call)
+            and getattr(n.value.func, "id", getattr(n.value.func, "attr", None))
+            in ("urlparse", "urlsplit")
+            for n in inside
+        )
+        if regions and parsed:
+            found.append(fn.name)
+    return found
+
+
 def test_no_second_kimi_header_set_or_host_helper_is_written_anywhere() -> None:
     """The contract's grep, as a test: a Kimi request's key header is written in one place
     (``claude_kimi.request_headers``) and a URL's host is cut out of it in one
     (``claude_provider.host``). A second copy in any module of the package fails here."""
     where: dict[str, list[str]] = {}
+    parsers: list[str] = []
     for path in sorted(SRC.rglob("*.py")):
-        for what, line in _calls(ast.parse(path.read_text(encoding="utf-8"))):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for what, line in _calls(tree):
             where.setdefault(what, []).append(f"{path.relative_to(SRC)}:{line}")
+        parsers += [f"{path.relative_to(SRC)}:{name}" for name in _region_host_parsers(tree)]
+    # One function reads a Kimi host past `host`, on purpose (tester's nit on #784): it MATCHES
+    # a base URL a person or a Kimi session put in an environment, where `urlparse`'s
+    # lowercased host without its port is what matching wants; `host` SAYS where a request of
+    # ours goes, as its URL spells it. Any other reader of a region's host fails here.
+    assert parsers == ["services/account_provider.py:inherited_routing"], parsers
     assert [spot.split(":")[0] for spot in where.get("x-api-key", [])] == [
         "core/agent_adapters/claude_kimi.py"
     ], where

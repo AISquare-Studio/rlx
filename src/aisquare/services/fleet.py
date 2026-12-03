@@ -6372,8 +6372,10 @@ def spawn(
         # refused now, before a window that would only say so in its first line.
         from aisquare.core.agent_adapters import claude_kimi
 
+        # The model it runs (`models.runs`, read off these same arguments) and each fallback
+        # it names: the launch's own rewrite asks the same of the final argv.
         given = [*native, *arguments.argv]
-        asked = [models.runs.model, harness.model_arg(given), *claude_kimi.fallback_models(given)]
+        asked = [models.runs.model, *claude_kimi.fallback_models(given)]
         refused = claude_kimi.refusal(choice.account, asked)
         if refused is not None:
             raise FleetError(refused)

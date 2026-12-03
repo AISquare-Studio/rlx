@@ -268,14 +268,55 @@ def host_agent() -> str:
     return AGENT
 
 
-def read_key(provider: SlotProvider) -> str | None:
-    """The slot's Kimi Code key, stripped; ``None`` when its file is missing or empty. The one
-    reader of the key: what it returns is sent to Kimi and never printed, logged or stored."""
+KeyFlaw = Literal["missing", "empty", "split", "not_ascii"]
+"""Why a slot holds no key to send (:func:`key_file_flaw`): its file is missing or unreadable,
+empty, has spaces, line breaks or control characters inside (``split``), or a character no key
+has (``not_ascii``: a pasted key cut short ends in '…')."""
+
+KEY_FLAW_WORDS: Final[dict[KeyFlaw, str]] = {
+    "missing": "is missing or cannot be read",
+    "empty": "is empty",
+    "split": "is not one key: it has spaces, line breaks or control characters inside",
+    "not_ascii": "is not a whole key: it has a character no key has",
+}
+"""How a key file with each flaw is said, after its name (never with any of its bytes)."""
+
+
+def key_flaw(key: str) -> KeyFlaw | None:
+    """Why ``key`` (already stripped) is not one key a request can carry, else ``None``: THE
+    rule, which the add (``services.kimi_slots.clean_key``) and the reader (:func:`read_key`)
+    both apply. A key with a line break inside put in a request header makes the HTTP client
+    raise an error that quotes the header, the key with it (tester's S3 on #784)."""
+    if not key:
+        return "empty"
+    if any(ch.isspace() or not ch.isprintable() for ch in key):
+        return "split"
+    if not key.isascii():
+        return "not_ascii"
+    return None
+
+
+def _key_text(provider: SlotProvider) -> str | None:
     try:
-        key = provider.key_path.read_text(encoding="utf-8").strip()
+        return provider.key_path.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError):
         return None
-    return key or None
+
+
+def key_file_flaw(provider: SlotProvider) -> KeyFlaw | None:
+    """Why the slot's key file holds no key :func:`read_key` would return, else ``None``. Says
+    which flaw, never the key: for the doctor's row and the usage read's reason."""
+    key = _key_text(provider)
+    return "missing" if key is None else key_flaw(key)
+
+
+def read_key(provider: SlotProvider) -> str | None:
+    """The slot's Kimi Code key, stripped; ``None`` when its file is missing or holds no one key
+    (:func:`key_flaw`: empty, or a hand-edited file with a line break inside), which is then
+    never sent. The one reader of the key: what it returns is sent to Kimi and never printed,
+    logged or stored."""
+    key = _key_text(provider)
+    return key if key is not None and key_flaw(key) is None else None
 
 
 def marker_record(region: str, model: str) -> dict[str, str]:
