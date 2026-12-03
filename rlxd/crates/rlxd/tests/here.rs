@@ -159,7 +159,7 @@ fn without_json_it_describes_and_exits_the_same() {
     );
 }
 
-/// Stops the rlxd of the home `env -i HOME=<dir>` names, `<dir>/.aisquare`, when
+/// Stops the rlxd of the home `env -i HOME=<dir>` names, `<dir>/.rlx` (a new user), when
 /// dropped, for good ([`common::stop_for_good`]).
 #[cfg(unix)]
 struct StopsWithNoEnvironment<'a>(&'a Path);
@@ -181,7 +181,7 @@ impl StopsWithNoEnvironment<'_> {
 #[cfg(unix)]
 impl Drop for StopsWithNoEnvironment<'_> {
     fn drop(&mut self) {
-        let home = Home::at(self.0.join(".aisquare"));
+        let home = Home::at(self.0.join(".rlx"));
         common::stop_for_good(self.command(&["stop"]), &home);
     }
 }
@@ -193,7 +193,7 @@ fn with_only_home_set_it_finds_the_default_home_and_starts_rlxd() {
     // folder as $HOME.
     let user = TestHome::new();
     let session = StopsWithNoEnvironment(user.root());
-    let default_home = user.root().join(".aisquare").display().to_string();
+    let default_home = user.root().join(".rlx").display().to_string();
     let (code, stopped) = answer(&session.rlxd(&["here", "--json"]));
     assert_eq!(code, Some(3), "{stopped}");
     assert_eq!(stopped["home"], default_home);

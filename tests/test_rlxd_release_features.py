@@ -145,9 +145,16 @@ def test_the_build_refuses_a_test_or_dev_feature(
 # --- package checks every binary's --version ---------------------------------------------
 
 
-def _answers(root: Path, version: str, *, odd: dict[tuple[str, str], str] | None = None) -> Path:
+def _answers(
+    root: Path,
+    version: str,
+    *,
+    says: str | None = None,
+    odd: dict[tuple[str, str], str] | None = None,
+) -> Path:
     """``versions/`` as ``package`` downloads it, with the build job's lines (tab-separated
-    binary and answer) for every target; ``odd`` replaces some answers."""
+    binary and answer) for every target, each at ``says`` (``version`` unless given); ``odd``
+    replaces some answers."""
     (root / "pyproject.toml").write_text(f'[project]\nname = "x"\nversion = "{version}"\n')
     versions = root / "versions"
     versions.mkdir()
@@ -155,7 +162,7 @@ def _answers(root: Path, version: str, *, odd: dict[tuple[str, str], str] | None
         exe = ".exe" if target.endswith("-windows-msvc") else ""
         lines = []
         for name in ("rlxd", "rlxd-hook"):
-            answer = (odd or {}).get((target, name), f"{name} {version}")
+            answer = (odd or {}).get((target, name), f"{name} {says or version}")
             lines.append(f"{name}{exe}\t{answer}\n")
         (versions / f"rlxd-version-{target}.txt").write_text("".join(lines))
     return versions
@@ -206,9 +213,81 @@ def test_a_target_whose_answers_are_missing_fails_the_job(tmp_path: Path) -> Non
     assert "expected the answers of 10 binaries (5 targets), got 8" in done.stdout
 
 
+# --- rlxd answers rlx's version by its first three parts (task #78) ------------------------
+
+VERSION_STEP = "Each binary is its target's, and answers rlx's version"
+#: rlx's version, and what its rlxd says: its first three parts, as Cargo holds three, and
+#: any +label. Task #78 sets the rule for four-part versions before 0.11.0 ships.
+AS_RLXD = [
+    ("9.9.9.1", "9.9.9"),
+    ("9.9.9.1+upgrade", "9.9.9+upgrade"),
+    ("9.9.9", "9.9.9"),
+    ("9.9.9rc1", "9.9.9rc1"),
+]
+
+
+@_RUNS_BASH
+@pytest.mark.parametrize(("version", "says"), AS_RLXD)
+def test_package_takes_rlxd_at_rlx_s_first_three_parts(
+    tmp_path: Path, version: str, says: str
+) -> None:
+    _answers(tmp_path, version, says=says)
+    done = _check(tmp_path)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert f"x86_64-pc-windows-msvc rlxd.exe: rlxd {says}" in done.stdout
+
+
+@_RUNS_BASH
+@pytest.mark.parametrize(
+    "answer", ["rlxd 9.9.9.1", "rlxd 9.9.8", "rlxd 9.9.9 (dev: gate-dev-mode)"]
+)
+def test_a_four_part_release_wants_exactly_rlxd_s_three_parts(tmp_path: Path, answer: str) -> None:
+    """A dev build is refused as before, and so is any answer but rlxd's three parts."""
+    _answers(tmp_path, "9.9.9.1", says="9.9.9", odd={("x86_64-apple-darwin", "rlxd"): answer})
+    done = _check(tmp_path)
+    assert done.returncode == 1, done.stdout + done.stderr
+    code = "dev_build" if "(dev:" in answer else "version_mismatch"
+    assert f"::error::{code}: x86_64-apple-darwin's rlxd says '{answer}'" in done.stdout
+
+
+@_RUNS_BASH
+@pytest.mark.parametrize(("version", "says"), [*AS_RLXD, ("9.9.9.1", "9.9.9.1")])
+def test_the_build_s_own_check_takes_rlxd_at_rlx_s_first_three_parts(
+    tmp_path: Path, version: str, says: str
+) -> None:
+    """The build job's step, run in ``rlxd/`` on stand-ins that answer as rlxd does, at the
+    Windows target (whose binaries it checks no architecture of): it passes when they say
+    rlxd's version of ``version``, and fails on any other, the four-part one too."""
+    (tmp_path / "pyproject.toml").write_text(f'[project]\nname = "x"\nversion = "{version}"\n')
+    target = "x86_64-pc-windows-msvc"
+    release = tmp_path / "rlxd" / "target" / target / "release"
+    release.mkdir(parents=True)
+    for name in ("rlxd", "rlxd-hook"):
+        stand_in = release / f"{name}.exe"
+        stand_in.write_text(f"#!/bin/sh\necho '{name} {says}'\n")
+        stand_in.chmod(0o755)
+    runner = tmp_path / "runner"
+    python = Path(sys.executable).parent  # the step's `python`, as setup-python gives one
+    done = _run(
+        _step("build", VERSION_STEP),
+        tmp_path / "rlxd",
+        TARGET=target,
+        RUNNER_TEMP=str(runner),
+        PATH=f"{python}{os.pathsep}{os.environ['PATH']}",
+    )
+    wanted = dict(AS_RLXD)[version]
+    if says != wanted:
+        assert done.returncode == 1, done.stdout + done.stderr
+        assert f"printed 'rlxd {says}', not 'rlxd {wanted}'" in done.stdout
+        return
+    assert done.returncode == 0, done.stdout + done.stderr
+    answers = runner / "versions" / f"rlxd-version-{target}.txt"
+    assert answers.read_text() == f"rlxd.exe\trlxd {says}\nrlxd-hook.exe\trlxd-hook {says}\n"
+
+
 def test_each_build_records_its_answers_for_package() -> None:
     """The build job writes each binary's answer and uploads them; package reads them all."""
-    version_step = _step("build", "Each binary is its target's, and answers rlx's version")
+    version_step = _step("build", VERSION_STEP)
     assert 'printf \'%s\\t%s\\n\' "$b$exe" "$got" >> "$answers"' in str(version_step["run"])
     uploads = [
         step["with"]["name"]

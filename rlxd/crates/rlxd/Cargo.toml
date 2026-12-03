@@ -48,8 +48,10 @@ debug-methods = []
 # --gate-dev-mode flag, ignores gate.dev_mode in its config, and `rlxd --version` says
 # the version alone; with it, `rlxd --version` adds "(dev: gate-dev-mode)" and status
 # lists it in dev_features. Like debug-methods, only the dev-dependency below turns it
-# on, for the tests; tests/release_build.rs checks a release build has none of it.
-gate-dev-mode = []
+# on, for the tests; tests/release_build.rs checks a release build has none of it. It
+# also brings the test client's --as-app and its kept credential (<home>/
+# test-gate-credential, rlxd-client's gate-dev-mode): a release build has neither.
+gate-dev-mode = ["rlxd-client/gate-dev-mode"]
 # Tests only: lets RLXD_TEST_GATE_REQUIREMENT replace the gate peer's compiled-in identity
 # (handoff 0.11.0, 5.1), so the gate_peer_* tests can sign helpers with a test identity.
 # Release builds never enable it, and without it no config, variable or flag changes the

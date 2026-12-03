@@ -5,14 +5,16 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::check::{self, Invalid, drop_null, present};
-use crate::{ErrorBody, PROTOCOL_VERSION};
+use crate::{ErrorBody, GateBuildTrust, GateTrust, PROTOCOL_VERSION};
 
 /// `status`'s reply data.
 ///
 /// ```json
 /// {"version": "0.11.0", "pid": 4242, "platform": "macos", "protocol_version": 1,
 ///  "capabilities": [], "seq": 0, "clients": {"app": 0, "tui": 0, "remote": 0, "cli": 1},
-///  "gate": "signed app only", "brain": {"pid": 4243, "restarts": 0, "handled": 12, "queued": 0},
+///  "gate": "unsigned app at its install path", "gate_trust": "unsigned",
+///  "gate_holder_trust": "unsigned_user",
+///  "brain": {"pid": 4243, "restarts": 0, "handled": 12, "queued": 0},
 ///  "claude": {"installed": true, "version": "2.1.314", "signed_in": true,
 ///             "auth_method": "claude.ai", "account": "…", "plan": "pro"},
 ///  "runs": {"live": 0, "queued": 0}, "jobs": {"count": 0},
@@ -46,10 +48,21 @@ pub struct StatusData {
     /// The connections open now, by the role their `hello` was let in as. A refused
     /// `hello` is never counted.
     pub clients: Clients,
-    /// Who may be the tool-call gate (5.1): `signed app only`, or `dev mode (unsigned
-    /// app accepted)` while rlxd runs in gate dev mode.
+    /// Who may be the tool-call gate (5.1), for people to read: `signed app only` in a
+    /// build that requires rlx's app's signature, `unsigned app at its install path` in
+    /// one that doesn't, or `dev mode (unsigned app accepted)` while rlxd runs in gate dev
+    /// mode.
     #[schemars(length(min = 1))]
     pub gate: String,
+    /// Which build this rlxd is (#57): `signed` when it was built with rlx's app's signer
+    /// (an Apple Team ID, a Windows publisher), whose signature every gate peer then needs;
+    /// `unsigned` when it wasn't, as while rlx's app ships unsigned.
+    pub gate_trust: GateBuildTrust,
+    /// What the app connections holding the gate now rest on, as each one's `hello` was
+    /// checked ([`GateTrust`]): the weakest, when several do. Absent while none does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub gate_holder_trust: Option<GateTrust>,
     /// The resident Python brain (1.6).
     pub brain: Brain,
     /// The Claude Code rlxd runs: `RLXD_CLAUDE_BIN`, or `claude` on `PATH`.
@@ -89,6 +102,13 @@ struct UncheckedStatus {
     seq: u64,
     clients: Clients,
     gate: String,
+    gate_trust: GateBuildTrust,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    gate_holder_trust: Option<GateTrust>,
     brain: Brain,
     claude: Claude,
     runs: Runs,
@@ -287,7 +307,8 @@ pub struct Jobs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[non_exhaustive]
 pub struct Paths {
-    /// The home: `RLX_HOME`, else `AISQUARE_HOME`, else `~/.aisquare`.
+    /// The home: `RLX_HOME`, else `AISQUARE_HOME` (either naming `~/.aisquare` is neither),
+    /// else `~/.rlx` if it exists, else `~/.aisquare` if it exists, else `~/.rlx`.
     pub home: String,
     /// Where clients connect: the socket's path on macOS and Linux, the named pipe's
     /// name on Windows.
@@ -316,8 +337,13 @@ impl Claude {
 }
 
 impl StatusData {
-    /// `gate` outside gate dev mode: only a signed rlxapp may be the gate.
+    /// `gate` outside gate dev mode, in a build with rlx's app's signer: only a signed
+    /// rlxapp may be the gate.
     pub const GATE_SIGNED_APP_ONLY: &str = "signed app only";
+    /// `gate` outside gate dev mode, in a build without rlx's app's signer (#57): rlxapp
+    /// at its install path may be the gate, as its install's permissions and its
+    /// credential allow, the weaker guarantee.
+    pub const GATE_UNSIGNED_APP: &str = "unsigned app at its install path";
     /// `gate` in gate dev mode, for unsigned dev and CI builds.
     pub const GATE_DEV_MODE: &str = "dev mode (unsigned app accepted)";
     /// `pipe_acl` when the pipe's DACL holds one entry, for the user rlxd runs as.
@@ -342,6 +368,8 @@ impl StatusData {
             seq: 0,
             clients: Clients::default(),
             gate: Self::GATE_SIGNED_APP_ONLY.to_owned(),
+            gate_trust: GateBuildTrust::Signed,
+            gate_holder_trust: None,
             brain: Brain::default(),
             claude: Claude::default(),
             runs: Runs::default(),

@@ -436,9 +436,12 @@ jobs:
             echo "::error::the rlxd --start started kept the SSH session's variables"; exit 1
           fi
 
+          # The default home is the one rlxd resolves (#74: ~/.rlx on this fresh runner), in
+          # the user's home, and its socket is its run/rlxd.sock.
           both running 0
           jq -e --argjson pid "$pid" --arg home "$HOME" '.data.running and (.data.started|not)
-            and .data.pid == $pid and .data.socket == ($home + "/.aisquare/run/rlxd.sock")
+            and .data.pid == $pid and (.data.home | startswith($home + "/"))
+            and .data.socket == (.data.home + "/run/rlxd.sock")
             and .data.protocol_versions == [1]' running-ssh.json
 
           # The README's command, as an app sends it, in its three cases. It runs rlxd by
@@ -476,8 +479,9 @@ jobs:
       # here --start --show-token`, run inside the session. Through the forward: `status`,
       # the gate refusing the unsigned test client (its peer is sshd), then an `rlxd
       # events` stream that must live through a quiet wait and take rlxd's stop live.
-      # Two homes: ~/.aisquare, whose socket is its run/rlxd.sock, waiting 60 s, and one
-      # too deep for that, served on its short socket in /tmp/rlxd-<uid>/.
+      # Two homes: the default home, as `rlxd here` resolves it (#74), whose socket is its
+      # run/rlxd.sock, waiting 60 s, and one too deep for that, served on its short socket
+      # in /tmp/rlxd-<uid>/.
       - name: rlxd's socket through an ssh direct-streamlocal forward
         working-directory: .
         run: |
@@ -527,11 +531,11 @@ jobs:
               || fail "$name: status through the forward names another rlxd: $(jq -c .data.paths "$name-status.json")"
             jq -c '.data | {pid, clients, paths}' "$name-status.json"
 
-            # The gate holds through the forward. rlxd runs outside gate dev mode, and the
-            # connection's peer is sshd, not rlx's signed app, so the unsigned test client
-            # can neither pair nor be the gate.
-            for args in "--as-app --gate-credential-file $forwards/$name.credential status" \
-              "--role app --gate-credential made-up status" gate.pair; do
+            # The gate holds through the forward: rlxd runs outside gate dev mode (a build
+            # without it has no test client at all, --as-app included: release_build
+            # checks), and the connection's peer is sshd, so a made-up credential and
+            # gate.pair each get not_gate.
+            for args in "--role app --gate-credential made-up status" gate.pair; do
               code=0
               # shellcheck disable=SC2086 # $args is words
               RLX_HOME="$client_home" "$rlxd" call --socket "$local_sock" \
@@ -583,9 +587,17 @@ jobs:
             rm "$here" "$token_file"
           }
 
-          through_a_forward default "$HOME/.aisquare" 60
-          [ "$(jq -r .data.paths.socket default-status.json)" = "$HOME/.aisquare/run/rlxd.sock" ] \
-            || fail "the default home is not served on its run/rlxd.sock"
+          # The default home, as rlxd resolves it with nothing but HOME (no folder named here:
+          # which one it is, ~/.rlx or ~/.aisquare, is home_rule.rs's to check).
+          code=0
+          env -i HOME="$HOME" "$rlxd" here --json > default-here.json || code=$?
+          [ "$code" = 3 ] || fail "rlxd here before the default home's case exits $code, not 3"
+          default_home=$(jq -er .data.home default-here.json)
+          [ "$default_home" != "$deep" ] || fail "the default home is the deep one"
+          rm default-here.json
+          through_a_forward default "$default_home" 60
+          [ "$(jq -r .data.paths.socket default-status.json)" = "$default_home/run/rlxd.sock" ] \
+            || fail "the default home $default_home is not served on its run/rlxd.sock"
 
           through_a_forward deep "$deep" 2
           short=$(jq -r .data.paths.socket deep-status.json)

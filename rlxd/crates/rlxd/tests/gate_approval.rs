@@ -485,7 +485,7 @@ fn a_paired_app_sees_a_request_approves_it_and_every_paired_app_is_told() {
         assert_eq!(
             paired,
             json!({"device": "c", "route": "local", "approved_by": "a", "re_paired": false,
-                   "request_id": id})
+                   "trust": "dev", "request_id": id})
         );
         for event in &events {
             assert_valid("gate-event.json", event);

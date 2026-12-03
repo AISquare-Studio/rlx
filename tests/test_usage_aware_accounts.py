@@ -21,6 +21,7 @@ The hand-over itself (``fleet switch``) is exercised against the fake tmux in
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sqlite3
@@ -81,6 +82,20 @@ _CLOCK = WEEKLY_LIFTS.strftime("%I:%M%p").lstrip("0").lower()
 WEEKLY_LIMIT_DAYS_OUT = (
     f"You've hit your weekly limit · resets {_WEEKDAY} {_CLOCK} (America/Toronto)"
 )
+#: The session limit's message with its reset three hours out, whatever the clock says:
+#: ``SESSION_LIMIT`` lifts at 12:30am in Toronto, inside ``wait_if_reset_within_minutes`` from
+#: 12:15 every night, so a hook fired with it on the real clock may wait instead (#78).
+SESSION_LIFTS = (datetime.now(ZoneInfo("America/Toronto")) + timedelta(hours=3)).replace(
+    second=0, microsecond=0
+)
+SESSION_LIMIT_HOURS_OUT = (
+    "You've hit your session limit · resets "
+    f"{SESSION_LIFTS.strftime('%I:%M%p').lstrip('0').lower()} (America/Toronto)"
+)
+FIXED_RESETS = frozenset({"WEEKLY_LIMIT", "SESSION_LIMIT"})
+"""The limits whose reset is a fixed wall-clock time: a test that fires the hook on the real
+clock with one fails in the quarter hour before it (#433's CI run; #78's, at 04:47 UTC on a
+Sunday night in Toronto). The parser's tests pass their own ``now`` and keep them."""
 API_KEY_429 = "API Error: Request rejected (429) · this may be a temporary capacity issue."
 #: Claude Code's own limit notices, from the binaries: each version's StopFailure payload for
 #: each window that refused (``limit_notices_<version>.json`` says how they were made).
@@ -418,7 +433,7 @@ def test_a_rate_limit_stop_failure_parks_the_session_limited_once_and_wakes_the_
             "hook_event_name": "StopFailure",
             "error": "rate_limit",
             "error_details": "429 Too Many Requests",
-            "last_assistant_message": SESSION_LIMIT,
+            "last_assistant_message": SESSION_LIMIT_HOURS_OUT,
         }
     )
 
@@ -468,7 +483,7 @@ def test_a_limited_fleet_agent_is_named_by_its_label_with_the_switch_command(
             "session_id": "sess-fleet",
             "cwd": str(work.root),
             "error": "rate_limit",
-            "last_assistant_message": SESSION_LIMIT,
+            "last_assistant_message": SESSION_LIMIT_HOURS_OUT,
         }
     )
 
@@ -549,7 +564,7 @@ def test_a_board_write_that_fails_still_closes_the_turn_and_hands_nothing_over(
 
     with pytest.raises(sqlite3.OperationalError, match="locked"):
         hooks_service.turn_failed(
-            session_id="sess-coder", error="rate_limit", message=SESSION_LIMIT
+            session_id="sess-coder", error="rate_limit", message=SESSION_LIMIT_HOURS_OUT
         )
 
     [turn] = metrics_service.recent(session_id="sess-coder")
@@ -585,7 +600,7 @@ def test_claude_codes_routine_notices_leave_a_parked_or_handed_over_row_as_it_is
     monkeypatch.setattr(team_service, "_nudge_manager", lambda project_id, *, reason, board: None)
     _session(work, "sess-coder")
     team_service.hook_stop_failure(
-        "sess-coder", error="rate_limit", message=SESSION_LIMIT, details=None
+        "sess-coder", error="rate_limit", message=SESSION_LIMIT_HOURS_OUT, details=None
     )
     parked = _state("sess-coder")
     assert parked[0] == "limited" and parked[1] is not None  # control: it is parked
@@ -886,6 +901,11 @@ def test_with_the_registry_unreadable_a_limit_still_reaches_the_worker_that_says
         store.upsert_fleet_agent(row.model_copy(update={"account_slot": mine.slot}))
     unreadable = "accounts registry unreadable (database is locked)"
     monkeypatch.setattr(service, "_read_arranged", lambda: (core.list_accounts(), unreadable))
+    # The pick reads each slot's usage: through the suite's endpoint, never the real one. It
+    # made a real HTTPS request to api.anthropic.com since f2d33811 (tester #5112, #80), and the
+    # endpoint answered these made-up tokens 401, as this does.
+    usage = _Usage({})
+    monkeypatch.setattr(service, "_http_get", usage)
 
     assert service.somewhere_to_hand_over(mine.slot)
     _fire_limit(runner, work, WEEKLY_LIMIT_DAYS_OUT, "sess-fleet")
@@ -894,6 +914,7 @@ def test_with_the_registry_unreadable_a_limit_still_reaches_the_worker_that_says
     hooks_service.hand_over("sess-fleet", reason="weekly limit")
     said = [text for kind, text in _events(work) if "not switched" in text]
     assert said and unreadable in said[0], _events(work)
+    assert set(usage.calls) <= {"tok-work", "tok-home"} and usage.calls, usage.calls
 
 
 def test_with_the_registry_unreadable_and_no_other_slot_a_limit_starts_no_hand_over(
@@ -1501,7 +1522,10 @@ def test_choose_uses_headroom_only_when_configured_and_falls_back_to_rank_1(
     spread = service.choose(role="coder", project=work, fetch=fetch)
     assert spread.source == "headroom" and spread.account is not None
     assert spread.account.slot == 3
-    assert spread.describe() == "account 3 · headroom"
+    # The balanced pick (#35) says why: the launch line names the account and its reason.
+    assert spread.describe() == f"account 3 ({spread.why})"
+    assert spread.why.startswith("fair share 1/1 · resets in ")
+    assert spread.why.endswith(" · normal tier")
 
     # A binding still outranks headroom: explicit beats automatic.
     from aisquare.services import settings as settings_service
@@ -2134,6 +2158,97 @@ def test_a_board_on_one_account_reads_no_labels(
     assert reads == [1] and "[plain claude]" in both and "[account 2]" in both
 
 
+def test_the_board_injected_into_agents_names_accounts_as_before_never_by_email(
+    fake_home: Path, work: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.10.2's Q1 names accounts by their email where a person reads them (the Accounts page,
+    and the agent header after it): ``display_name``. The board the SessionStart hook injects
+    into every agent is not one of those: its account tags stay ``slot_labels``' built-in
+    names and aliases, which an agent names an account by in its commands (``--to "account
+    3"``), and no person's address goes into an agent's prompt. Driven through the hook, as
+    an agent on each slot starts."""
+    two = _slot("work@example.com", "tok-work")
+    three = _slot("personal@example.com", "tok-personal")
+    service.set_alias("3", "personal")
+
+    def transcript(config_dir: Path, session_id: str) -> str:
+        return str(config_dir / "projects" / "-repo" / f"{session_id}.jsonl")
+
+    monkeypatch.setenv("AISQUARE_ROLE", "coder")
+    monkeypatch.setenv(core.CONFIG_DIR_VAR, str(two.config_dir))
+    team_service.hook_session_start(
+        "sess-two", work.root, "startup", transcript_path=transcript(two.config_dir, "two")
+    )
+    monkeypatch.setenv(core.CONFIG_DIR_VAR, str(three.config_dir))
+    board = team_service.hook_session_start(
+        "sess-three", work.root, "startup", transcript_path=transcript(three.config_dir, "three")
+    )
+
+    assert "[account 2]" in board and "[personal]" in board
+    assert "@example.com" not in board  # no email reaches an agent's prompt
+    assert service.slot_labels() == {1: "plain claude", 2: "account 2", 3: "personal"}
+    # What a person reads instead: the email, the alias where one was given.
+    assert service.display_labels() == {1: "plain claude", 2: "work@example.com", 3: "personal"}
+    statuses = service.describe_all(service.list_accounts())  # the page's frame holds these
+    assert service.display_labels(statuses) == service.display_labels()
+
+
+def test_a_limited_agents_move_offer_is_the_account_with_the_most_room(
+    fake_home: Path, work: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#14 (the 0.10.2 UX audit's M1): a limited agent's header and menu offer "Move to
+    <account> (N% left)". The account is the switch's own pick (``choose_for_handover``:
+    headroom first, the one the agent is on left out), named as the Accounts page names it,
+    by its email, or its alias once it has one; the room is that account's, left. *Move*
+    passes it to the switch as ``to``, so the account offered is the one moved to. A row that
+    is not limited is offered nothing."""
+    from aisquare.cli.ui.views.agent import MoveOffer, move_offer
+
+    _slot("work@example.com", "tok-work")  # slot 2: the agent's, at its limit
+    personal = _slot("personal@example.com", "tok-personal")  # slot 3: 20% used
+    _slot("third@example.com", "tok-third")  # slot 4: 60% used
+    fetch = _Usage(
+        {"tok-work": _payload(100), "tok-personal": _payload(20), "tok-third": _payload(60)}
+    )
+    monkeypatch.setattr(service, "_http_get", fetch)
+    agent = FleetAgent(
+        id="agt_1",
+        project_id=work.id,
+        label="coder-1",
+        role="coder",
+        pane_id="%1",
+        cwd=work.root,
+        created_at=datetime.now(tz=UTC),
+        account_slot=2,
+    )
+    limited = FleetAgentStatus(agent=agent, state="limited")
+
+    offer = move_offer(limited)
+
+    assert offer == MoveOffer(ref="claude-code:3", name="personal@example.com", left=80.0)
+    assert offer.words() == "Move to personal@example.com (80% left)"
+    assert move_offer(limited.model_copy(update={"state": "working"})) is None
+    service.set_alias("3", "personal")
+    named = move_offer(limited)
+    assert named is not None and (named.ref, named.name) == ("claude-code:3", "personal")
+    # A row its spawn put on no account leaves the one its session runs under, read as the
+    # switch reads it (``leaving_slot``): never offered that one (#579's tester, note 4).
+    on_three = TeamSession(
+        id="s",
+        project_id=work.id,
+        role="coder",
+        started_at=datetime.now(tz=UTC),
+        last_seen_at=datetime.now(tz=UTC),
+        account=str(personal.config_dir),
+    )
+    no_slot = FleetAgentStatus(
+        agent=agent.model_copy(update={"account_slot": None}), state="limited", session=on_three
+    )
+    assert move_offer(no_slot) == MoveOffer(
+        ref="claude-code:4", name="third@example.com", left=40.0
+    )
+
+
 def test_a_removed_slots_readings_do_not_rate_the_next_occupant(fake_home: Path) -> None:
     """``forget_arrangement`` drops the slot's ``claude_usage`` rows too (third round)."""
     account = _slot("work@example.com", "tok-work")
@@ -2616,3 +2731,51 @@ def test_accounts_usage_json_stays_a_list_and_summary_adds_the_aggregate(
     assert summary.week_resets_soonest is not None and summary.week_resets_soonest.slot == 3
     # An object in the JSON, its fields named (review of #357), not a bare [slot, time] pair.
     assert set(both["summary"]["week_resets_soonest"]) == {"slot", "resets_at"}
+
+
+def _fired_on_the_real_clock(source: str) -> list[tuple[int, str]]:
+    """``(line, name)`` of each limit a hook is fired with in ``source`` whose reset is a fixed
+    wall-clock time (:data:`FIXED_RESETS`): ``_fire_limit``'s message, a hook payload's
+    ``last_assistant_message``, a hook function's ``message=``."""
+    fired: list[ast.expr] = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call):
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+            if name == "_fire_limit" and len(node.args) > 2:
+                fired.append(node.args[2])
+            fired += [kw.value for kw in node.keywords if kw.arg == "message"]
+        elif isinstance(node, ast.Dict):
+            fired += [
+                value
+                for key, value in zip(node.keys, node.values, strict=True)
+                if isinstance(key, ast.Constant) and key.value == "last_assistant_message"
+            ]
+    return sorted(
+        (each.lineno, each.id)
+        for each in fired
+        if isinstance(each, ast.Name) and each.id in FIXED_RESETS
+    )
+
+
+def test_every_hook_this_file_fires_on_the_real_clock_names_a_reset_hours_away() -> None:
+    """#78: a hook fired with a fixed-time reset (``WEEKLY_LIMIT``, ``SESSION_LIMIT``) on the
+    real clock fails in the quarter hour before that reset: one did at 04:47 UTC on a Sunday
+    night (#700's CI, four legs). Each fires ``WEEKLY_LIMIT_DAYS_OUT`` or
+    ``SESSION_LIMIT_HOURS_OUT``, or a reset it builds from the clock itself."""
+    assert _fired_on_the_real_clock(Path(__file__).read_text(encoding="utf-8")) == []
+
+
+def test_the_real_clock_guard_catches_a_fixed_reset_however_it_is_fired() -> None:
+    source = (
+        '_fire_limit(runner, work, WEEKLY_LIMIT, "sess-fleet")\n'
+        'payload = {"last_assistant_message": SESSION_LIMIT}\n'
+        'team_service.hook_stop_failure("s", error="rate_limit", message=SESSION_LIMIT)\n'
+        '_fire_limit(runner, work, WEEKLY_LIMIT_DAYS_OUT, "sess-fleet")\n'
+        "core.parse_limit_notice(WEEKLY_LIMIT, now=SUNDAY)\n"
+    )
+    assert _fired_on_the_real_clock(source) == [
+        (1, "WEEKLY_LIMIT"),
+        (2, "SESSION_LIMIT"),
+        (3, "SESSION_LIMIT"),
+    ], "each way a hook is fired; never a parse that passes its own now"

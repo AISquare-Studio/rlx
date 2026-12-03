@@ -144,8 +144,9 @@ fn append(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// Logs an entry at level `debug`: what shows why something took longer, as a gate's
-/// wait for an attempt's init (#70).
+/// Logs an entry at level `debug`: detail for whoever reads the log after the fact. What
+/// shows why something took longer, as a gate's wait for an attempt's init (#70), or a
+/// second signal a check records but doesn't act on, as macOS's peer check does (#57).
 macro_rules! debug {
     ($($arg:tt)*) => { $crate::log::write("debug", format_args!($($arg)*)) };
 }

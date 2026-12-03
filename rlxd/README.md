@@ -33,9 +33,10 @@ rlxd stop               # stop it, and wait until it has
 rlxd call [--as-app] [--role R] [--client NAME]
           [--gate-credential C | --gate-credential-file F] [--token T | --token-file F]
           [--protocol-version N] [--env JSON] [--socket PATH] [--raw] <method> [<params-json>]
+          # --as-app, --gate-credential-file: gate dev mode builds only
 rlxd events [--as-app] [--topics a,b] [--since SEQ] [--follow] [--until TYPE[,TYPE…]]
             [--limit N] [--timeout S] [--socket PATH] [--token T | --token-file F]
-            [--gate-credential-file F]
+            [--gate-credential-file F]  # --as-app, --gate-credential-file: dev builds only
 rlxd here [--json] [--start] [--show-token] [--protocols VERSIONS]
                         # what is installed and running here: rlx.app's probe over SSH
 rlxd gate devices       # the devices paired as the app gate: route, created, last seen
@@ -43,8 +44,11 @@ rlxd gate pair [--request-id ID [--deny | --force]]  # list or answer pairings: 
 rlxd gate unpair [<device> | --all]      # unpair one device, or every device (the reset)
 ```
 
-- **The home** is `RLX_HOME`, else `AISQUARE_HOME`, else `~/.aisquare`, as rlx resolves
-  it. `rlxd-client`'s `Home` derives every path below from it, in one place.
+- **The home** is where rlx 0.10.2 finds it: `RLX_HOME`, else `AISQUARE_HOME` (either one
+  naming `~/.aisquare` is read as neither), else `~/.rlx` if it exists, else `~/.aisquare`
+  if it exists, else `~/.rlx`. `rlxd-client`'s `Home` resolves it as rlx does, held to the
+  cases in `tests/fixtures/home-rule.json`, and derives every path below from it, in one
+  place. rlx names it to every rlxd it runs, in `RLX_HOME`.
 - **One per home.** `<home>/run/rlxd.lock` is held while rlxd runs, with the lock
   primitive Python's `core.locking` takes: `flock` on POSIX, `LockFileEx` on byte 0 on
   Windows. A second `rlxd serve` exits 1 with `already_running`.
@@ -97,7 +101,8 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
     `cli-reset` (`unpair --all`, and a pairing while none is paired after that) or `cli`
     (one device unpaired). No device may take one of those names, nor one that looks
     like it or differs only in case, spaces, `.`, `_` or `-` (`cli_reset`). A pairing's
-    and an answer's record keeps the process that asked, its pid and binary. It never
+    and an answer's record keeps the process that asked, its pid and binary, and a
+    pairing's its `trust` (below). It never
     holds a credential, a hash or the token, and it outlives `gate.json`. A paired app reads it
     with `gate.audit {limit?}`. The same changes, and the requests as they come and go
     (`gate.pair_requested`, `gate.pair_answered`, `gate.pair_withdrawn`,
@@ -111,16 +116,65 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
     that half-closes its connection still gets every reply; one that goes away entirely
     withdraws its waiting request.
   - **The peer's identity**, checked for a device paired locally, on every gate hello
-    and every `gate.pair`. macOS: the `LOCAL_PEERTOKEN` audit token, checked by
-    Security.framework against a requirement compiled into rlxd (Apple's anchor, the
-    identifier `studio.aisquare.rlx` and the team), plus the hardened runtime and no
-    injection entitlements. Linux: `SO_PEERCRED`'s uid, the process pinned with
-    `SO_PEERPIDFD`, and, where rlx's app is installed from a package, its binary.
-    Windows: the pipe client's process, opened at once and held, its creation time,
-    its image path, and the Authenticode signature (revocation checked, offline from
-    the cache) of the file that image is mapped from, whose signer's full subject and
-    issuer must be rlx's publisher's. **On every OS this is best-effort against code
-    running as the same user, and the credential is the real boundary.** On macOS,
+    and every `gate.pair`. What rlx's app is lives in one table, `APP` in
+    `crates/rlxd/src/peer.rs`, filled from what its installers ship: `rlxapp` on every OS,
+    at `/Applications/rlx.app/Contents/MacOS/rlxapp`, `%LOCALAPPDATA%\rlx\rlxapp.exe`
+    (NSIS, per user), `%ProgramFiles%\rlx\rlxapp.exe` (MSI, per machine) and
+    `/usr/bin/rlxapp` (.deb, .rpm), or an AppImage's `usr/bin/rlxapp`.
+    - **Signed or unsigned is decided when rlxd is built.** rlx's app has no Apple Team
+      ID and no Windows code-signing certificate yet, so it ships **unsigned**, and so do
+      the rlxd builds that pair it. rlx's app's signer is a build-time value:
+      `RLXD_MACOS_TEAM_ID`, and `RLXD_WINDOWS_SIGNER_SUBJECT` with
+      `RLXD_WINDOWS_SIGNER_ISSUER` (both or neither), in `cargo build`'s environment.
+      Nothing at run time names it: not the home, the config or rlxd's environment. With
+      it set, the signature is **required**, and nothing falls back to unsigned. `rlxd
+      status` says which build it is: `gate_trust` is `signed` or `unsigned`.
+    - **Signed.** macOS: the `LOCAL_PEERTOKEN` audit token, checked by Security.framework
+      against the requirement (Apple's anchor, the identifier `studio.aisquare.rlx` and
+      the team), plus the hardened runtime and no injection entitlements. Windows: the
+      pipe client's process, opened at once and held, its creation time, its image path,
+      and the Authenticode signature (revocation checked, offline from the cache) of the
+      file that image is mapped from, whose signer's full subject and issuer must be the
+      publisher's. Linux has no signer.
+    - **Unsigned, the weaker guarantee.** It rests on the install's location and
+      permissions and on the credential, not a signature. Each check must pass, and any
+      it can't make (a path it can't resolve, an owner it can't read) refuses. macOS: the
+      audit-token process runs the file at `/Applications/rlx.app/Contents/MacOS/rlxapp`
+      as it is now (the kernel's code-directory hash of its running code equals the
+      file's), and `rlxapp`, `MacOS`, `Contents` and `rlx.app` are each owned by root or
+      the user, with no group or other write and no ACL entry that allows anything. The
+      signing identifier and the Info.plist prove nothing here and aren't read. The
+      linker's signature has no hardened runtime, so nothing keeps `DYLD_INSERT_LIBRARIES`
+      or a debugger out of the real `rlxapp`: the three refused entitlements are checked,
+      but they only refuse a build that asks for them, and are no injection protection.
+      `unsigned_user`'s guarantee (below) already counts such code as a pass. Windows:
+      the held image is a table executable, and it and each folder up to the install's
+      top let only the user, SYSTEM and Administrators write (per user), or only SYSTEM,
+      Administrators and TrustedInstaller (per machine). Linux: where the package is
+      installed, the process runs `/usr/bin/rlxapp`, which, with every folder up to `/`,
+      is root's, with no group or other write and no ACL write; with no package, an
+      AppImage passes on its uid and its binary's name. Run rlx's app from where it
+      installs: a copy in Downloads, a DMG or App Translocation is refused.
+    - **Each pairing and each app connection says what it rests on**, `trust`:
+      `unsigned_protected` for an install only root or the administrators can write
+      (the MSI, the .deb and .rpm), so a process of the user can't replace the binary;
+      `unsigned_user` for one the user can write (the NSIS install, `/Applications/rlx.app`,
+      the AppImage), whose guarantee is **the user id plus the credential, at the app's
+      path: a process of the same user that replaces the app's binary is not kept out**;
+      `signed`; and `dev`, in gate dev mode only. A protected install that fails its
+      check is refused, never taken as a user install. `gate.paired`, the audit,
+      `gate.pair`'s reply and `gate devices` carry the pairing's; `status`'s
+      `gate_holder_trust` the weakest of the app connections holding the gate now,
+      checked afresh at each hello. Signing is the real fix.
+    - **Linux kernels.** 6.5 and later pin the peer with `SO_PEERPIDFD`; 5.3 to 6.4 with
+      `pidfd_open` at accept, a weaker pin, logged at start. **Below 5.3 local pairing is
+      refused**: "local pairing needs Linux 5.3 or later; connect over SSH instead". The
+      app can't pair there yet: pairing it over SSH is a later item. The
+      command line and the TUI, also over SSH, need no pin and work there; a run's hooks
+      are bound by their pid and its start time, a weaker pin.
+
+    **On every OS this is best-effort against code running as the same user, and the
+    credential is the real boundary.** On macOS,
     `LOCAL_PEERTOKEN` names the last process to act on the client's socket, so same-user
     code can borrow a signed binary's write and pass as it; rlxd refuses a peer holding
     the connection on its fd 0 to 2, but not every borrowing. On Linux and Windows such
@@ -144,8 +198,8 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
     user's could restart rlxd in dev mode and pair. In dev mode it skips only the peer
     identity check; the credential and every pairing rule still hold. rlxd logs it at
     start and on each gate hello, and `status` says `gate: "dev mode (unsigned app
-    accepted)"` instead of `"signed app only"`. No config key, variable or flag changes
-    the identity a release build expects.
+    accepted)"` instead of `"signed app only"` or `"unsigned app at its install path"`.
+    No config key, variable or flag changes the identity a release build expects.
 - **Logs** are `<home>/rlxd/logs/rlxd.log`, rotated at 5 MiB, three kept.
 - **Detached** (`--detach`, and the rlxd `rlxd here --start` starts), rlxd holds nothing
   of the process that started it: its stdin, stdout and stderr are null (it logs to its
@@ -242,6 +296,11 @@ One numbered stream of events per home (1.7, 7.3), the `crate::bus` module:
   4 at `--timeout`. `--until` implies `--follow`. A refusal goes to stderr as its
   envelope. `--as-app` presents the test gate credential that `rlxd call --as-app` kept
   when it paired, and never pairs itself.
+- **The test client** (`--as-app` and `--gate-credential-file`, of `rlxd call` and `rlxd
+  events`, and the credential it keeps in `<home>/test-gate-credential`) exists only in
+  a `gate-dev-mode` build, the tests' and dev builds' (handoff 0.11.0 rev 7, #2284). A
+  release build has neither flag (a usage error, exit 2, and neither is in `--help`) nor
+  the file's name: `tests/release_build.rs` checks both, with `strings`.
 - **The `daemon` topic:** `daemon.started {version, pid}`, `daemon.stopping {reason}`
   and `daemon.gap {from, to}`.
 - **`debug.emit {count}`** publishes `count` events, for tests. It exists only with the
@@ -328,6 +387,7 @@ hands them to rlxd (handoff 0.11.0, 4.3). They decide which `claude` every gated
 starts and where it reads its settings, so only the gate holder sets them.
 
 ```sh
+# In a gate-dev-mode build, as the test client (rlx.app makes the same calls itself):
 rlxd call --as-app env.set '{"CLAUDE_CONFIG_DIR":"/Users/u/.claude-work"}'
 rlxd call --as-app --env '{"PATH":"/opt/homebrew/bin:/usr/bin:/bin"}' status
 rlxd call env.get
@@ -1558,9 +1618,10 @@ brief, §3). Nothing listens on a TCP port, on the host or on the device.
    local home's, and keeps nothing there:
    - the token must be given, with `--token-file` or `--token`: without either,
      `--socket` is a usage error (exit 2), and the home's token file is never read;
-   - `--as-app` needs `--gate-credential-file <file>` (or `--gate-credential`), where
-     the test client keeps its credential for the rlxd at `--socket`: the home's
-     `test-gate-credential` is never sent there, nor that rlxd's credential kept here;
+   - in a gate-dev-mode build, `--as-app` needs `--gate-credential-file <file>` (or
+     `--gate-credential`), where the test client keeps its credential for the rlxd at
+     `--socket`: the home's `test-gate-credential` is never sent there, nor that rlxd's
+     credential kept here;
    - the socket must be a socket, not a link, that this user owns, as ssh makes it, and
      the process listening on it must run as this user, read from the connection
      itself (`getpeereid`, `SO_PEERCRED`): otherwise nothing is sent. A connection to
@@ -1677,16 +1738,21 @@ cargo run -p rlxd-proto --bin gen-schemas -- --check
 cargo deny check            # licences and advisories (deny.toml)
 ```
 
-The gate's peer checks sign or build helpers with a test identity, which only the
-`gate-test-requirement` feature lets rlxd accept, so they are their own runs. Each test
-compiles to nothing on another OS. The Linux other-uid check and the Windows tests need
-`sudo -n` or an administrator: they skip with a note elsewhere, and
-`RLXD_GATE_PEER_REQUIRED=1` (CI) makes them fail instead.
+The gate's peer checks sign or build helpers with a test identity, or install them where
+a test points the table (`RLXD_TEST_GATE_INSTALL`; on Linux `RLXD_TEST_FORCE_PIN` for an
+older kernel's pin; on macOS `RLXD_TEST_NO_CSOPS` for a macOS without `csops_audittoken`),
+which only the `gate-test-requirement` feature lets rlxd accept,
+so they are their own runs. Each test compiles to nothing on another OS. The Linux
+other-uid and root-owned package checks and the Windows signed tests need `sudo -n` or an
+administrator: they skip with a note elsewhere, and `RLXD_GATE_PEER_REQUIRED=1` (CI)
+makes them fail instead. `tests/release_build.rs` pairs an unsigned app with a release
+build (on macOS in `/Applications/rlx.app`, in CI only, when none is there), and builds
+rlxd once more with a test signer, in `target/signer-set`, to see it refuse one.
 
 ```sh
 cargo test -p rlxd --features gate-test-requirement --test gate_peer_macos \
   --test gate_peer_linux --test gate_peer_windows
-cargo test --release -p rlxd --test gate_peer_macos_release   # the compiled-in requirement
+cargo test --release -p rlxd --test gate_peer_macos_release   # a release build's peer check
 ```
 
 Every `cargo test` builds rlxd with the dev-only cargo features `debug-methods` and

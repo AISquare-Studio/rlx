@@ -1,6 +1,7 @@
 //! Windows: the pipe client's process, opened the moment the pipe connected and held for
-//! the whole check, its creation time, its image, and the Authenticode signer of the very
-//! file that image was mapped from.
+//! the whole check, its creation time, its image, and, signed, the Authenticode signer of
+//! the very file that image was mapped from; unsigned (#57), that file's owner and DACL,
+//! and its folders' up to the install's top (`peer::policy`).
 //!
 //! **The file checked is the one the process runs.** The image's path is the one the
 //! process was started from, which Windows keeps, so a same-user process could run an
@@ -39,8 +40,12 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHand
 use std::path::{Path, PathBuf};
 use std::ptr;
 
+use rlxd_client::windows::Sid;
 use windows_sys::Win32::Foundation::{
-    FILETIME, HANDLE, HMODULE, INVALID_HANDLE_VALUE, STILL_ACTIVE,
+    FILETIME, HANDLE, HLOCAL, HMODULE, INVALID_HANDLE_VALUE, LocalFree, STILL_ACTIVE,
+};
+use windows_sys::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, GetNamedSecurityInfoW, GetSecurityInfo, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::Cryptography::{
     CERT_X500_NAME_STR, CertNameToStrW, X509_ASN_ENCODING,
@@ -50,6 +55,10 @@ use windows_sys::Win32::Security::WinTrust::{
     WTD_CACHE_ONLY_URL_RETRIEVAL, WTD_CHOICE_FILE, WTD_REVOCATION_CHECK_CHAIN_EXCLUDE_ROOT,
     WTD_REVOKE_NONE, WTD_REVOKE_WHOLECHAIN, WTD_STATEACTION_CLOSE, WTD_STATEACTION_VERIFY,
     WTD_UI_NONE, WTHelperGetProvSignerFromChain, WTHelperProvDataFromStateData, WinVerifyTrust,
+};
+use windows_sys::Win32::Security::{
+    ACCESS_ALLOWED_ACE, ACL, ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION,
+    GetAce, GetAclInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_ID_INFO, FILE_READ_ATTRIBUTES,
@@ -65,7 +74,8 @@ use windows_sys::Win32::System::Threading::{
     QueryFullProcessImageNameW,
 };
 
-use super::Expected;
+use super::policy::{Ace, AceKind, Who, judge_windows};
+use super::{Expected, Resolved, Trust, Verified};
 
 /// The client of one pipe connection, pinned when it connected.
 pub struct Peer {
@@ -145,7 +155,7 @@ impl Peer {
         Some(image.display().to_string())
     }
 
-    pub fn verify_identity(&self, expected: &Expected) -> Result<String, String> {
+    pub fn verify_identity(&self, expected: &Expected) -> Result<Verified, String> {
         let pinned = self.pinned.as_ref().map_err(Clone::clone)?;
         let pid = self.pid.unwrap_or_default();
         if !created_before(pinned.created, pinned.connected) {
@@ -165,20 +175,36 @@ impl Peer {
         if code != STILL_ACTIVE as u32 {
             return Err(format!("pid {pid} has exited"));
         }
-        let Some((subject, issuer)) = expected.publisher.as_ref() else {
-            return Err(
-                "no Windows publisher is pinned for rlx's app yet, so no peer passes".to_owned(),
-            );
-        };
         let image = image_of(process).map_err(|e| format!("pid {pid}: {e}"))?;
-        let binaries = expected.binaries.as_deref().unwrap_or_default();
-        if !binaries.iter().any(|b| same_path(b, &image)) {
+        let install = expected
+            .installs
+            .iter()
+            .find(|install| install.exe.as_ref().is_ok_and(|exe| same_path(exe, &image)));
+        let Some(install) = install else {
             return Err(format!(
-                "pid {pid} runs {}, which is not rlx's app",
-                image.display()
+                "pid {pid} runs {}, which is not rlx's app at {}",
+                image.display(),
+                expected.install_names()
             ));
-        }
+        };
         let file = held_image(process, &image).map_err(|e| format!("pid {pid}: {e}"))?;
+        let Some((subject, issuer)) = expected.publisher.as_ref() else {
+            let trust = unsigned(&file, &image, install).map_err(|e| format!("pid {pid}: {e}"))?;
+            return Ok(Verified {
+                trust,
+                how: format!(
+                    "GetNamedPipeClientProcessId: pid {pid}, held open since the connection, \
+                     runs {}, unsigned ({}): the install's owner and DACL let only {} write it",
+                    image.display(),
+                    trust.name(),
+                    if trust == Trust::UnsignedProtected {
+                        "SYSTEM, Administrators and TrustedInstaller"
+                    } else {
+                        "the user, SYSTEM and Administrators"
+                    }
+                ),
+            });
+        };
         let signer = authenticode_signer(&file, &image).map_err(|e| {
             format!(
                 "pid {pid}: {}'s signature does not verify: {e}",
@@ -193,19 +219,228 @@ impl Peer {
                 signer.issuer
             ));
         }
-        Ok(format!(
-            "GetNamedPipeClientProcessId: pid {pid}, held open since the connection, runs {}, \
-             signed by {:?}, issued by {:?}{}",
-            image.display(),
-            signer.subject,
-            signer.issuer,
-            if signer.revocation_known {
-                ""
-            } else {
-                "; its revocation status is unknown (nothing cached), allowed"
-            }
-        ))
+        Ok(Verified {
+            trust: Trust::Signed,
+            how: format!(
+                "GetNamedPipeClientProcessId: pid {pid}, held open since the connection, runs \
+                 {}, signed by {:?}, issued by {:?}{}",
+                image.display(),
+                signer.subject,
+                signer.issuer,
+                if signer.revocation_known {
+                    ""
+                } else {
+                    "; its revocation status is unknown (nothing cached), allowed"
+                }
+            ),
+        })
     }
+}
+
+/// The unsigned check (#57) of `install`, whose executable `image` is held as `file`: its
+/// owner and DACL, then its folder's and each above up to the install's top, must let
+/// only those its class allows write them. The level it passes at, or why not.
+fn unsigned(file: &OwnedHandle, image: &Path, install: &Resolved) -> Result<Trust, String> {
+    let walk_from = install.walk_from.as_ref().map_err(Clone::clone)?;
+    let user = Sid::current_user()
+        .and_then(|sid| sid.to_string_form())
+        .map_err(|e| format!("rlxd's own user can't be read: {e}"))?;
+    let (owner, dacl) = security_of_handle(file, &user)
+        .map_err(|e| format!("{}'s security can't be read: {e}", image.display()))?;
+    judge_windows(
+        &image.display().to_string(),
+        &owner,
+        dacl.as_deref(),
+        install.class,
+    )?;
+    let lower = |path: &Path| PathBuf::from(path.to_string_lossy().to_lowercase());
+    let resolve = |path: &Path| {
+        std::fs::canonicalize(path)
+            .map_err(|e| format!("{} can't be resolved: {e}", path.display()))
+    };
+    let (exe, top) = (resolve(image)?, resolve(walk_from)?);
+    if !lower(&exe).starts_with(lower(&top)) {
+        return Err(format!(
+            "{} is not inside {}, where the install's walk starts",
+            exe.display(),
+            top.display()
+        ));
+    }
+    let mut folder = exe.parent();
+    while let Some(at) = folder {
+        let (owner, dacl) = security_of_path(at, &user)
+            .map_err(|e| format!("{}'s security can't be read: {e}", at.display()))?;
+        judge_windows(
+            &at.display().to_string(),
+            &owner,
+            dacl.as_deref(),
+            install.class,
+        )?;
+        if lower(at) == lower(&top) {
+            return Ok(install.class.trust());
+        }
+        folder = at.parent();
+    }
+    Err(format!("{} has no folder {}", exe.display(), top.display()))
+}
+
+/// The owner and DACL of the file `file` is open on (with `READ_CONTROL`).
+fn security_of_handle(file: &OwnedHandle, user: &str) -> Result<(Who, Option<Vec<Ace>>), String> {
+    let (mut owner, mut dacl, mut descriptor): (PSID, *mut ACL, PSECURITY_DESCRIPTOR) =
+        (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    // SAFETY: `file` is open; the call LocalAllocs `descriptor`, into which `owner` and
+    // `dacl` point, freed in `security`.
+    let status = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle() as HANDLE,
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            &mut dacl,
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    // SAFETY: as the call left them.
+    unsafe { security(status, owner, dacl, descriptor, user) }
+}
+
+/// The owner and DACL of the file or folder at `path`.
+fn security_of_path(path: &Path, user: &str) -> Result<(Who, Option<Vec<Ace>>), String> {
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let (mut owner, mut dacl, mut descriptor): (PSID, *mut ACL, PSECURITY_DESCRIPTOR) =
+        (ptr::null_mut(), ptr::null_mut(), ptr::null_mut());
+    // SAFETY: `name` is NUL-terminated; as for `security_of_handle`.
+    let status = unsafe {
+        GetNamedSecurityInfoW(
+            name.as_ptr(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut owner,
+            ptr::null_mut(),
+            &mut dacl,
+            ptr::null_mut(),
+            &mut descriptor,
+        )
+    };
+    // SAFETY: as the call left them.
+    unsafe { security(status, owner, dacl, descriptor, user) }
+}
+
+/// What a `Get…SecurityInfo` call that returned `status` read, freeing its descriptor.
+///
+/// # Safety
+///
+/// `owner` and `dacl` must be null or point into `descriptor`, which must be null or the
+/// call's LocalAlloc'ed descriptor.
+unsafe fn security(
+    status: u32,
+    owner: PSID,
+    dacl: *mut ACL,
+    descriptor: PSECURITY_DESCRIPTOR,
+    user: &str,
+) -> Result<(Who, Option<Vec<Ace>>), String> {
+    let read = if status != 0 {
+        Err(std::io::Error::from_raw_os_error(status as i32).to_string())
+    } else if owner.is_null() {
+        Err("it has no owner".to_owned())
+    } else {
+        // SAFETY: the caller's promise: both point into the live descriptor.
+        unsafe { sid_string(owner) }
+            .and_then(|owner| Ok((Who::of(&owner, user), unsafe { aces(dacl, user) }?)))
+    };
+    if !descriptor.is_null() {
+        // SAFETY: the descriptor was LocalAlloc'ed by the call, and is freed once.
+        unsafe { LocalFree(descriptor as HLOCAL) };
+    }
+    read
+}
+
+/// The entries of `dacl`, or `None` for a null DACL, which lets everyone do anything.
+///
+/// # Safety
+///
+/// `dacl` must be null or point to a valid ACL.
+unsafe fn aces(dacl: *mut ACL, user: &str) -> Result<Option<Vec<Ace>>, String> {
+    /// `ACCESS_ALLOWED_ACE_TYPE`, `ACCESS_DENIED_ACE_TYPE` and `INHERIT_ONLY_ACE`.
+    const ALLOWED: u8 = 0;
+    const DENIED: u8 = 1;
+    const INHERIT_ONLY: u8 = 0x08;
+    if dacl.is_null() {
+        return Ok(None);
+    }
+    let mut size = ACL_SIZE_INFORMATION::default();
+    // SAFETY: `dacl` is valid, and `size` is the struct the class asks for.
+    let read = unsafe {
+        GetAclInformation(
+            dacl,
+            (&mut size as *mut ACL_SIZE_INFORMATION).cast(),
+            mem::size_of::<ACL_SIZE_INFORMATION>() as u32,
+            AclSizeInformation,
+        )
+    };
+    if read == 0 {
+        return Err(format!(
+            "its DACL can't be read: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let mut entries = Vec::new();
+    for index in 0..size.AceCount {
+        let mut ace: *mut core::ffi::c_void = ptr::null_mut();
+        // SAFETY: entry `index` exists, as the count says.
+        if unsafe { GetAce(dacl, index, &mut ace) } == 0 || ace.is_null() {
+            return Err(format!("its DACL's entry {index} can't be read"));
+        }
+        let ace = ace.cast::<ACCESS_ALLOWED_ACE>();
+        // SAFETY: every entry starts with an ACE_HEADER; an allowed or denied one is laid
+        // out as an ACCESS_ALLOWED_ACE, its SID starting at `SidStart`.
+        let (kind, flags) = unsafe { ((*ace).Header.AceType, (*ace).Header.AceFlags) };
+        let kind = match kind {
+            ALLOWED => AceKind::Allow,
+            DENIED => AceKind::Deny,
+            other => AceKind::Other(other),
+        };
+        let (who, mask) = if matches!(kind, AceKind::Other(_)) {
+            (Who::Other(String::new()), 0)
+        } else {
+            // SAFETY: as above.
+            let sid = unsafe { sid_string(ptr::addr_of!((*ace).SidStart).cast_mut().cast()) }?;
+            // SAFETY: as above.
+            (Who::of(&sid, user), unsafe { (*ace).Mask })
+        };
+        entries.push(Ace {
+            kind,
+            who,
+            mask,
+            inherit_only: flags & INHERIT_ONLY != 0,
+        });
+    }
+    Ok(Some(entries))
+}
+
+/// The SID at `sid` in its string form, such as `S-1-5-18`.
+///
+/// # Safety
+///
+/// `sid` must point to a valid SID.
+unsafe fn sid_string(sid: PSID) -> Result<String, String> {
+    let mut text: *mut u16 = ptr::null_mut();
+    // SAFETY: the caller's promise; `text` receives a LocalAlloc'ed string.
+    if unsafe { ConvertSidToStringSidW(sid, &mut text) } == 0 || text.is_null() {
+        return Err(format!(
+            "a SID can't be read: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: the call returned a NUL-terminated wide string at `text`.
+    let length = (0..).take_while(|&i| unsafe { *text.add(i) } != 0).count();
+    // SAFETY: `length` wide chars precede the NUL.
+    let string = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(text, length) });
+    // SAFETY: `text` was LocalAlloc'ed by the call, and is freed once.
+    unsafe { LocalFree(text as HLOCAL) };
+    Ok(string)
 }
 
 impl fmt::Display for Peer {
@@ -556,6 +791,30 @@ mod tests {
         assert!(created_before(100, 100));
         assert!(created_before(99, 100));
         assert!(!created_before(101, 100));
+    }
+
+    #[test]
+    fn a_file_in_a_users_own_folder_walks_as_a_user_install() {
+        // In the temporary folder, which only the user, SYSTEM and Administrators may write.
+        let dir = std::env::temp_dir().join(format!("rlxd-walk-{}", std::process::id()));
+        let folder = dir.join("rlx");
+        std::fs::create_dir_all(&folder).unwrap();
+        let exe = folder.join("rlxapp.exe");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let path: Vec<u16> = exe.as_os_str().encode_wide().collect();
+        let file = open_held(&path, FILE_GENERIC_READ).unwrap();
+        let install = |class| Resolved {
+            exe: Ok(exe.clone()),
+            walk_from: Ok(folder.clone()),
+            class,
+        };
+        let user = unsigned(&file, &exe, &install(super::super::Class::User));
+        let protected = unsigned(&file, &exe, &install(super::super::Class::Protected));
+        drop(file);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(user, Ok(Trust::UnsignedUser));
+        // The user (or, elevated, Administrators) owns it, and the user may write it.
+        assert!(protected.is_err());
     }
 
     #[test]

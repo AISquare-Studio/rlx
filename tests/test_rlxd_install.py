@@ -31,6 +31,7 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core.version import __version__
 from aisquare.services import rlxd_install
+from aisquare.services.upgrade_daemons import as_rlxd_version
 from tests.stub_releases import serving
 
 REPO = Path(__file__).resolve().parents[1]
@@ -53,9 +54,10 @@ packer = _load_packer()
 
 
 def _stand_in(name: str, version: str) -> bytes:
-    """A binary's stand-in: a script that answers ``--version`` as rlxd does, so on macOS
-    and Linux the installed one runs; on Windows only its bytes are compared."""
-    return f"#!/bin/sh\necho '{name.removesuffix('.exe')} {version}'\n".encode()
+    """A binary's stand-in for release ``v<version>``: a script that answers ``--version`` as
+    rlxd does, by the version's first three parts (task #78), so on macOS and Linux the
+    installed one runs; on Windows only its bytes are compared."""
+    return f"#!/bin/sh\necho '{name.removesuffix('.exe')} {as_rlxd_version(version)}'\n".encode()
 
 
 def _publish(root: Path, version: str, *, build: Path) -> Path:
@@ -147,13 +149,14 @@ def test_rm_rlxd_then_daemon_install_leaves_an_executable_rlxd(stub: Stub) -> No
 
 @pytest.mark.skipif(WINDOWS, reason="the stand-in is a shell script; Windows compares bytes")
 def test_the_installed_rlxd_answers_its_version(stub: Stub) -> None:
-    """``test "$(rlxd --version)" = "rlxd $V"`` after an install, $V being rlx's version."""
+    """``test "$(rlxd --version)" = "rlxd $R"`` after an install, $R being rlx's version as
+    rlxd says it: its first three parts (task #78), so rlx 0.10.2.1's rlxd says 0.10.2."""
     assert _daemon_install()[0] == 0
     for name in ("rlxd", "rlxd-hook"):
         answer = subprocess.run(
             [str(stub.bin_dir / name), "--version"], capture_output=True, text=True, check=True
         )
-        assert answer.stdout.strip() == f"{name} {__version__}"
+        assert answer.stdout.strip() == f"{name} {as_rlxd_version(__version__)}"
 
 
 def test_the_installed_bytes_are_the_archives(stub: Stub) -> None:

@@ -1,7 +1,8 @@
 //! One version number: rlxd's is rlx's (handoff 0.11.0, 1.2).
 //!
-//! The workspace's `version` must equal `version` in the repo's pyproject.toml, every
-//! crate must take the workspace's, and rlxd/Cargo.lock must record it for each of them.
+//! The workspace's `version` must equal `version` in the repo's pyproject.toml (its first
+//! three parts: see [`rlx_version`]), every crate must take the workspace's, and
+//! rlxd/Cargo.lock must record it for each of them.
 //! A release bumps three files together: pyproject.toml, rlxd/Cargo.toml, and
 //! rlxd/Cargo.lock (regenerate it with `cargo update --workspace` from rlxd/).
 
@@ -44,12 +45,16 @@ fn crate_manifests() -> Vec<(PathBuf, toml::Table)> {
     manifests
 }
 
+/// rlx's version as rlxd's can say it: pyproject.toml's first three parts, as Cargo holds
+/// three. So rlx 0.10.2.1, a four-part hotfix, is rlxd 0.10.2, as `upgrade --check`'s
+/// `rlxd_behind` reads them. Task #78 sets the rule for four-part versions before 0.11.0
+/// ships (the owner's call).
 fn rlx_version() -> String {
     let pyproject = read_toml(&repo().join("pyproject.toml"));
-    pyproject["project"]["version"]
+    let version = pyproject["project"]["version"]
         .as_str()
-        .expect("pyproject.toml has [project] version")
-        .to_owned()
+        .expect("pyproject.toml has [project] version");
+    version.split('.').take(3).collect::<Vec<_>>().join(".")
 }
 
 #[test]

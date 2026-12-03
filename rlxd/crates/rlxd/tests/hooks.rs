@@ -354,7 +354,16 @@ fn a_session_end_waits_out_a_busy_store_as_rlx_hook_does() {
     let role = [("AISQUARE_ROLE", "coder")];
     let start = seeded.payload("SessionStart", json!({"source": "startup"}));
     seeded.rlxd_hook_with("session-start", &start, &role);
-    let store = seeded.home.root().join("context.db").display().to_string();
+    // The store as rlx lays the home out: `rlx.db` since 0.10.2, `context.db` in a home
+    // from before it (`aisquare.core.paths.db_path`).
+    let root = seeded.home.root();
+    let store = ["rlx.db", "context.db"]
+        .into_iter()
+        .map(|name| root.join(name))
+        .find(|path| path.exists())
+        .unwrap_or_else(|| root.join("rlx.db"))
+        .display()
+        .to_string();
     let ended_at = || {
         let output = python(
             "import sqlite3, sys\n\

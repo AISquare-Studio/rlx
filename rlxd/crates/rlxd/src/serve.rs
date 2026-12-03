@@ -165,10 +165,8 @@ fn open_gate(home: &Home, dev_mode: bool) -> Result<Gate, String> {
              credential is still required, but before the first pairing any local client \
              can pair. It is for development and CI only; never run rlx like this."
         );
-    } else {
-        info!("gate: signed app only");
     }
-    peer::log_test_override();
+    peer::log_start(dev_mode);
     Ok(gate)
 }
 

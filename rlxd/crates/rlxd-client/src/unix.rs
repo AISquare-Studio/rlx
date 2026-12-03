@@ -20,6 +20,45 @@ pub fn uid() -> u32 {
     unsafe { libc::getuid() }
 }
 
+/// The home directory the password database names for the user `name`, as Python's
+/// `pwd.getpwnam(name).pw_dir` reads it; `None` when it has no such user (or `name` holds
+/// a NUL).
+pub fn home_dir_of(name: &str) -> Option<std::path::PathBuf> {
+    use std::ffi::{CStr, CString, OsStr};
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = CString::new(name).ok()?;
+    let mut size = 1024;
+    loop {
+        let mut buffer = vec![0 as libc::c_char; size];
+        // SAFETY: passwd is plain data, for getpwnam_r to fill in.
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: every pointer is to memory of ours that outlives the call: the
+        // NUL-terminated name, the entry, the buffer with its true length, and `found`.
+        let code = unsafe {
+            libc::getpwnam_r(
+                name.as_ptr(),
+                &mut entry,
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut found,
+            )
+        };
+        if code == libc::ERANGE && size < 1 << 20 {
+            size *= 2;
+            continue;
+        }
+        if code != 0 || found.is_null() || entry.pw_dir.is_null() {
+            return None;
+        }
+        // SAFETY: on success pw_dir points to a NUL-terminated string in `buffer`, which
+        // lives until the end of this block.
+        let dir = unsafe { CStr::from_ptr(entry.pw_dir) };
+        return Some(OsStr::from_bytes(dir.to_bytes()).into());
+    }
+}
+
 /// Whether `dir`, read without following a link (`fs::symlink_metadata`), is a folder
 /// that this user owns and no one else may enter: mode 0700 or narrower.
 pub fn is_private_dir(dir: &Metadata) -> bool {
