@@ -55,8 +55,18 @@ def rlxd_program() -> Path | None:
 
 
 def run_rlxd(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    """Runs rlxd's ``argv``, its output captured as text."""
-    return subprocess.run(argv, capture_output=True, text=True, timeout=CALL_TIMEOUT_S, check=False)
+    """Runs rlxd's ``argv``, its output captured as text, told this rlx's home
+    (``core.spawn.rlxd_env``) so it asks the rlxd of the home rlx reads."""
+    from aisquare.core.spawn import rlxd_env
+
+    return subprocess.run(
+        argv,
+        capture_output=True,
+        text=True,
+        timeout=CALL_TIMEOUT_S,
+        check=False,
+        env=rlxd_env(),
+    )
 
 
 def call_rlxd(method: str) -> dict[str, Any]:

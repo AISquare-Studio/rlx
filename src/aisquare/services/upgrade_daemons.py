@@ -65,7 +65,7 @@ from typing import TYPE_CHECKING, Any, TextIO
 from aisquare.core import daemons as daemons_core
 from aisquare.core import locking, procs, registry
 from aisquare.core import program as prog
-from aisquare.core.spawn import untraced_env
+from aisquare.core.spawn import rlxd_env, untraced_env
 from aisquare.core.state import FLAGS, RuntimeState
 from aisquare.core.version import DISTRIBUTION
 from aisquare.services import install_route, rlxd_install
@@ -254,7 +254,8 @@ class Rlxd:
 
     def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
         """A registered spawn seam (``core.spawn.SEAMS``): rlxd's own command line, which
-        talks to the running rlxd of this home. Not a model process."""
+        talks to the running rlxd of this home, which it is told (:func:`rlxd_env`). Not a
+        model process."""
         return subprocess.run(
             [*self.command, *args],
             capture_output=True,
@@ -262,7 +263,7 @@ class Rlxd:
             encoding="utf-8",
             errors="replace",
             stdin=subprocess.DEVNULL,
-            env=untraced_env(),
+            env=rlxd_env(untraced_env()),
             timeout=self.timeout,
             check=False,
         )
@@ -956,10 +957,11 @@ def stop_daemon(daemon: daemons_core.Daemon, rlxd: Rlxd | None) -> None:
     )
 
 
-def spawn_detached(argv: Sequence[str], cwd: str | None) -> None:
+def spawn_detached(argv: Sequence[str], cwd: str | None, *, kind: str | None = None) -> None:
     """Runs ``argv`` detached, as the registry says a daemon is started again: it outlives
     the upgrade, with no stdin, its output to a null device, in ``cwd`` when that is a
-    folder. Never through a shell.
+    folder. Never through a shell. An rlxd (``kind``) is told this rlx's home
+    (:func:`rlxd_env`), so it serves the home rlx reads.
 
     A registered spawn seam (``core.spawn.SEAMS``): one of rlx's own daemons (rlxd,
     ``watch``, ``serve``), or :func:`restart_when_gone`'s helper; not a model process, so
@@ -975,7 +977,7 @@ def spawn_detached(argv: Sequence[str], cwd: str | None) -> None:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        env=untraced_env(),
+        env=rlxd_env(untraced_env()) if kind == "rlxd" else untraced_env(),
         close_fds=True,
         **options,
     )
@@ -1183,7 +1185,7 @@ def _helper(argv: Sequence[str]) -> int:
         if running is not None:
             _say_in_log(log, f"{kind} ended; another runs already (pid {running.pid}): kept")
             return 0
-        spawn_detached(command, payload.get("cwd"))
+        spawn_detached(command, payload.get("cwd"), kind=kind)
         _say_in_log(log, f"{kind} ended; started again: {' '.join(command)}")
         return 0
     finally:
@@ -1526,7 +1528,7 @@ class Around:
 
 def spawn_daemon(daemon: daemons_core.Daemon) -> None:
     """Starts ``daemon`` again from its recorded argv, in its recorded folder, detached."""
-    spawn_detached(daemon.argv, daemon.cwd)
+    spawn_detached(daemon.argv, daemon.cwd, kind=daemon.kind)
 
 
 def _wait_started(
