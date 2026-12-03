@@ -499,13 +499,13 @@ sudo_once() {
     fi
     # Before any prompt: an account sudo will refuse would type its password
     # only to be told "not in the sudoers file".
+    _so_who=$(id -un 2>/dev/null || echo "this account")
     if _not_an_administrator; then
         SUDO_STATE=no
-        _so_who=$(id -un 2>/dev/null || echo "this account")
         if [ "$OS" = macos ]; then
             warn "$_so_who is not an administrator here, so skipping $_so_what"
         else
-            warn "$_so_who cannot install system packages here ($_na_why), so skipping $_so_what"
+            warn "$_so_who cannot install system packages here (sudo refuses it), so skipping $_so_what"
         fi
         return 1
     fi
@@ -515,6 +515,7 @@ sudo_once() {
         return 1
     fi
     say ""
+    [ -z "$_na_doubt" ] || say "  $_so_who $_na_doubt"
     say "  $_so_why"
     # Ctrl-C at sudo's prompt says no to it, and the rest of the install goes on.
     # A trap that only notes it, set for the prompt alone: sudo, a child, gets
@@ -541,20 +542,24 @@ sudo_once() {
         note "no password given, so skipping $_so_what"
         return 1
     fi
-    warn "sudo did not take the password, so skipping $_so_what"
+    warn "sudo did not accept it (a wrong password, or $_so_who may not use sudo here), so skipping $_so_what"
     return 1
 }
 
 # True when sudo will not let this account in whatever password it types, so
 # asking for one would only end in "not in the sudoers file". On macOS that is
 # an account outside the admin group (Homebrew's own test). Elsewhere, sudo saying
-# so without a password, in the words Homebrew's installer reads for it; and where
-# it says only that a password is required, which is all many a sudo tells a
-# non-sudoer until a password is typed (review of #754), an account in none of the
-# groups the distributions grant sudo to: sudo (Debian, Ubuntu), wheel (Fedora,
-# Arch, Alpine) or admin (older Ubuntu). An account granted sudo by name alone is
-# told so too, and installs the packages itself.
+# so without a password, in the words Homebrew's installer reads for it.
+#
+# Where it says only that a password is required, which is all many a sudo tells
+# a non-sudoer until one is typed, nothing tells beforehand (review of #754): sudo
+# may be granted to the account by name, or ask for root's password whoever runs
+# it (openSUSE's targetpw). So the account is asked as any other; but one in none
+# of the groups the distributions grant sudo to (sudo on Debian and Ubuntu, wheel
+# on Fedora, Arch and Alpine, admin on older Ubuntu) is told first, in the line
+# `_na_doubt` holds, that sudo may refuse it.
 _not_an_administrator() {
+    _na_doubt=""
     if [ "$OS" = macos ]; then
         case " $(id -Gn 2>/dev/null) " in
             *" admin "*) return 1 ;;
@@ -564,15 +569,14 @@ _not_an_administrator() {
     _na_said=$(LC_ALL=C sudo -n -l 2>&1) && return 1
     case "$_na_said" in
         *" is not in the sudoers file"* | *" is not allowed to run sudo on "* | *" may not run sudo on "*)
-            _na_why="sudo refuses it"
             return 0
             ;;
     esac
     case " $(id -Gn 2>/dev/null) " in
-        *" sudo "* | *" wheel "* | *" admin "*) return 1 ;;
+        *" sudo "* | *" wheel "* | *" admin "*) ;;
+        *) _na_doubt="is in none of the sudo, wheel or admin groups, so sudo may refuse it" ;;
     esac
-    _na_why="it is in none of the sudo, wheel or admin groups"
-    return 0
+    return 1
 }
 
 # Keep sudo open for the rest of this run, and close it however the run ends:
@@ -594,14 +598,16 @@ _sudo_keep() {
     # and output are /dev/null, and it needs no terminal: sudo finds its cache by the
     # session's.
     #
-    # TIED TO THE INSTALLER ($1, its parent): it stops when `sudo_done` stops it, when
-    # sudo will not refresh, or when its parent is no longer the installer, which then
-    # ran no trap (killed outright): it drops sudo's cache itself first (`sudo -k`). Its
-    # parent, not `kill -0`, which a killed installer passes until whatever started it
-    # reaps it; without /proc or ps to say, `kill -0` all the same. Its sleep is a
-    # child it waits on and stops with it: the trap kills the sleep `$!` names unless
-    # that one has been reaped. It ignores Ctrl-C, as any background job of a script
-    # does; the installer's INT trap stops it.
+    # TIED TO THE INSTALLER ($1, its parent): it stops when `sudo_done` stops it, or
+    # when its parent is no longer the installer, which then ran no trap (killed
+    # outright): it drops sudo's cache itself first (`sudo -k`). Its parent, not
+    # `kill -0`, which a killed installer passes until whatever started it reaps it;
+    # without /proc or ps to say, `kill -0` all the same. A refresh sudo refuses ends
+    # the refreshing, not the keep-alive: one that ended there would be reaped unseen,
+    # and `sudo_done` would signal its PID, by then free for any other program to take
+    # (review of #754). Its sleep is a child it waits on and stops with it: the trap
+    # kills the sleep `$!` names unless that one has been reaped. It ignores Ctrl-C, as
+    # any background job of a script does; the installer's INT trap stops it.
     # shellcheck disable=SC2016 # the keep-alive's own variables, expanded by its sh
     sh -c '
         parent_now() {
@@ -632,6 +638,7 @@ _sudo_keep() {
             exit 0
         }
         reaped=
+        refresh=1
         trap stop TERM HUP
         installer=$1
         every=$2
@@ -641,7 +648,7 @@ _sudo_keep() {
             wait "$!"
             reaped=$!
             still_tied
-            sudo -n -v 2>/dev/null || exit 0
+            [ -z "$refresh" ] || sudo -n -v 2>/dev/null || refresh=
         done
     ' sh "$$" "$SUDO_REFRESH_SECONDS" </dev/null >/dev/null 2>&1 &
     SUDO_KEEPER=$!
@@ -665,19 +672,28 @@ sudo_done() {
 }
 
 # Stop the keep-alive, bounded: TERM, and again every tenth of a second while it is
-# still there, for up to 3 s; then KILL, which nothing can ignore or trap. Never a
-# plain `wait` on it, which hangs for good on a keep-alive the TERM did not end (one
-# started with TERM ignored, say), with sudo open (review of #754). `jobs` reaps one
-# that has ended, so `kill -0` stops finding it.
+# still there, until 3 s have been slept (counted in tenths, so a sleep that takes
+# whole seconds only waits 3 of them, not 30); then KILL, which nothing can ignore or
+# trap. Never a plain `wait` on it, which hangs for good on a keep-alive the TERM did
+# not end (one started with TERM ignored, say), with sudo open (review of #754). `jobs`
+# reaps one that has ended, so `kill -0` stops finding it, and the KILL goes only to
+# one `kill -0` has just found, never to a PID this shell has reaped. A KILLed
+# keep-alive leaves its sleep, which holds nothing, to end by itself.
 _sudo_stop_keeper() {
-    _sk_tries=0
-    while kill "$SUDO_KEEPER" 2>/dev/null && [ "$_sk_tries" -lt 30 ]; do
+    _sk_slept=0
+    while kill "$SUDO_KEEPER" 2>/dev/null; do
         jobs >/dev/null
         kill -0 "$SUDO_KEEPER" 2>/dev/null || return 0
-        sleep 0.1 2>/dev/null || sleep 1
-        _sk_tries=$((_sk_tries + 1))
+        if [ "$_sk_slept" -ge 30 ]; then
+            kill -KILL "$SUDO_KEEPER" 2>/dev/null || true
+            break
+        elif sleep 0.1 2>/dev/null; then
+            _sk_slept=$((_sk_slept + 1))
+        else
+            sleep 1 || true
+            _sk_slept=$((_sk_slept + 10))
+        fi
     done
-    kill -KILL "$SUDO_KEEPER" 2>/dev/null || true
     wait "$SUDO_KEEPER" 2>/dev/null || true
 }
 

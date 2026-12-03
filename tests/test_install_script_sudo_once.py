@@ -107,6 +107,10 @@ ask() {
         printf '\n' >&3
         if [ "$typed" = "$(cat "$state/password")" ]; then
             @STTY@ echo <&3
+            if [ -f "$state/refused-after-password" ]; then
+                printf 'tester is not in the sudoers file.\n' >&3
+                return 1
+            fi
             : >"$state/cached"
             return 0
         fi
@@ -366,8 +370,13 @@ class Terminal:
 
 def _group(pgid: int) -> list[str]:
     """`ps` lines of the processes in process group `pgid`, but for its leader."""
+    # Every process's command line, any of which may not be UTF-8 (#7460 NIT 2).
     listing = subprocess.run(
-        [PS, "-A", "-o", "pid=,pgid=,command="], capture_output=True, text=True, check=False
+        [PS, "-A", "-o", "pid=,pgid=,command="],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        check=False,
     ).stdout
     found = []
     for line in listing.splitlines():
@@ -730,42 +739,76 @@ def test_a_linux_account_sudo_refuses_is_told_so_and_never_asked(tmp_path: Path)
     assert box.calls == ["-n true", "-n -l"], box.calls
 
 
+#: Said before the prompt to an account in none of the groups that grant sudo.
+NO_SUDO_GROUP = "tester is in none of the sudo, wheel or admin groups, so sudo may refuse it"
+#: Said for any password sudo would not take, whichever the reason.
+NOT_ACCEPTED = "sudo did not accept it (a wrong password, or tester may not use sudo here)"
+
+
 @pytest.mark.parametrize(
-    ("groups", "asked"),
-    [("tester users", False), ("tester sudo", True), ("tester wheel", True)],
-    ids=["in-no-sudo-group", "sudo", "wheel"],
+    ("groups", "answer", "taken"),
+    [
+        ("tester users", PASSWORD.encode() + b"\n", True),
+        ("tester users", PASSWORD.encode() + b"\n", False),
+        ("tester users", b"\x03", False),
+        ("tester sudo", PASSWORD.encode() + b"\n", True),
+        ("tester wheel", PASSWORD.encode() + b"\n", True),
+    ],
+    ids=[
+        "in-no-sudo-group-let-in",
+        "in-no-sudo-group-refused",
+        "in-no-sudo-group-ctrl-c",
+        "sudo",
+        "wheel",
+    ],
 )
-def test_a_linux_account_sudo_says_nothing_about_is_judged_by_its_groups_before_any_prompt(
-    tmp_path: Path, groups: str, asked: bool
+def test_a_linux_account_sudo_says_nothing_about_is_asked_once_and_told_first_if_in_no_group(
+    tmp_path: Path, groups: str, answer: bytes, taken: bool
 ) -> None:
     """(e) through apt, where sudo says only that a password is required, as many a sudo
-    tells a non-sudoer until one is typed (review of #754, the tester's #7410 item 4). An
-    account in none of the groups the distributions grant sudo to (sudo, wheel, admin) is
-    told plainly that it cannot install system packages, and the install goes on unasked;
-    one in sudo (Debian, Ubuntu) or wheel (Fedora, Arch, Alpine) is asked once, as before.
-    The first fails on 8de172a2, which asked, was refused, and blamed the password."""
+    tells a non-sudoer until one is typed (review of #754, the tester's #7410 item 4).
+
+    The groups cannot decide it (the manager's ruling on #754, revising #7412 (b)): sudo
+    may be granted to the account by name, or ask for root's password whoever runs it
+    (openSUSE's targetpw). So the account is asked once, as any other. One in none of the
+    groups the distributions grant sudo to (sudo, wheel, admin) is told so first, in one
+    plain line; Ctrl-C still declines; and a password sudo then refuses is said to be
+    either wrong or not one this account may use sudo with. One in sudo (Debian, Ubuntu)
+    or wheel (Fedora, Arch, Alpine) is asked with no such line. The in-no-sudo-group cells
+    fail on 311c1999, which skipped them unasked."""
     box = machine(tmp_path, "linux", groups=groups)
+    in_no_group = "sudo" not in groups.split() and "wheel" not in groups.split()
+    if answer.endswith(b"\n") and not taken:
+        (box.state / "refused-after-password").write_text("", encoding="utf-8")
     run = at_a_terminal(
-        LINUX_SYSTEM,
-        box,
-        answers=[("Password:", PASSWORD.encode() + b"\n")] if asked else [],
-        at_most={"Password:": 1 if asked else 0},
+        LINUX_SYSTEM, box, answers=[("Password:", answer)], at_most={"Password:": 1}
     )
 
+    assert not run.unanswered, run.output
     assert run.status == 0, run.output
-    if asked:
-        assert not run.unanswered, run.output
+    assert box.calls[:2] == ["-n true", "-n -l"], box.calls
+    assert box.asked == ["-v"], box.calls
+    if in_no_group:
+        assert _in_order(run.output, NO_SUDO_GROUP, APT_WHY, "Password:"), run.output
+        assert run.output.count(NO_SUDO_GROUP) == 1, run.output
+    else:
+        assert NO_SUDO_GROUP not in run.output, run.output
+    if taken:
         assert "AFTER state=ok" in run.output, run.output
-        assert box.asked == ["-v"], box.calls
+        # The stand-in sudo records what it is handed, and never runs it.
+        assert "-n apt-get install -y tmux" in box.calls, box.calls
         assert box.calls[-1] == "-k", box.calls
         return
     assert "AFTER state=no" in run.output, run.output
-    assert (
-        "tester cannot install system packages here (it is in none of the sudo, wheel or "
-        "admin groups), so skipping the packages apt would install" in run.output
-    ), run.output
-    assert box.calls == ["-n true", "-n -l"], box.calls
     assert box.lines("apt-calls") == [], "apt ran anyway"
+    assert not [call for call in box.calls if "apt-get" in call], box.calls
+    assert "-k" not in box.calls  # nothing was opened, so nothing to drop
+    if answer == b"\x03":
+        assert "no password given, so skipping the packages apt would install" in run.output
+    else:
+        assert f"{NOT_ACCEPTED}, so skipping the packages apt would install" in run.output, (
+            run.output
+        )
 
 
 @pytest.mark.parametrize("kernel", ["macos", "linux"])
@@ -785,7 +828,7 @@ def test_three_wrong_passwords_skip_what_needed_rights_and_the_install_goes_on(
 
     assert not run.unanswered, run.output
     assert run.status == 0, run.output
-    assert "sudo did not take the password, so skipping" in run.output, run.output
+    assert f"{NOT_ACCEPTED}, so skipping" in run.output, run.output
     assert box.asked == ["-v"], box.calls
     assert "-k" not in box.calls  # nothing was opened, so nothing to drop
     if kernel == "macos":
@@ -1040,6 +1083,148 @@ def test_the_keep_alive_refreshes_and_ends_itself_when_the_installer_is_killed_o
     assert "-n -v" in box.calls, f"the keep-alive never refreshed: {box.calls}"
     assert left == [], "the keep-alive outlived a killed installer"
     assert last == "-k", f"sudo was left open: {box.calls}"
+
+
+@pytest.mark.parametrize("shell", list(SHELLS))
+def test_a_refresh_sudo_refuses_ends_the_refreshing_and_sudo_done_still_ends_the_keep_alive(
+    tmp_path: Path, shell: str
+) -> None:
+    """(i) sudo's cache goes mid-run (its own timeout, or a `sudo -k` elsewhere in the
+    session), so the next refresh is refused. The keep-alive stays, refreshing nothing more
+    and still watching its parent, until `sudo_done` ends it. Had it ended at the refusal,
+    the installer would have reaped it unseen, and `sudo_done` would have signalled its PID,
+    by then free for any other program to take, and KILLed that 3 s later (review of #754,
+    MINOR 1). Fails on 311c1999, where it ended at the refused refresh."""
+    box = machine(tmp_path, "linux", cached=True, shell=_shell(shell))
+    calls = box.state / "sudo-calls"
+    ending = (
+        f"refreshes() {{ grep -c -x -e '-n -v' '{calls}' || true; }}\n"
+        'more_than() { tries=0; while [ "$(refreshes)" -le "$1" ] && [ "$tries" -lt 100 ]; '
+        "do tries=$((tries + 1)); sleep 0.1; done; }\n"
+        "more_than 0\n"
+        # sudo's cache runs out: the stand-in's is a file.
+        f"rm -f '{box.state / 'cached'}'\n"
+        # A refresh that starts after that, so is refused.
+        'more_than "$(refreshes)"\n'
+        "refused=$(refreshes)\n"
+        "sleep 3\n"  # three more of its 1 s rounds
+        "jobs >/dev/null\n"
+        'kill -0 "$SUDO_KEEPER" 2>/dev/null && echo "after-the-refusal=there"\n'
+        'echo "refreshes=$refused,$(refreshes)"\n'
+        "keeper=$SUDO_KEEPER\n"
+        "sudo_done\n"
+        "jobs >/dev/null\n"
+        'kill -0 "$keeper" 2>/dev/null || echo "after-sudo-done=gone"\n'
+    )
+    result, group = _no_terminal_run(box, ending, every=1)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "SURVIVED" in result.stdout, result.stdout + result.stderr
+    counted = re.search(r"refreshes=(\d+),(\d+)", result.stdout)
+    assert counted, result.stdout
+    assert int(counted.group(1)) >= 2, f"no refresh was refused: {box.calls}"
+    assert "after-the-refusal=there" in result.stdout, "it ended at the refused refresh"
+    assert counted.group(1) == counted.group(2), f"it refreshed after a refusal: {box.calls}"
+    assert "after-sudo-done=gone" in result.stdout, result.stdout
+    assert box.calls[-1] == "-k", box.calls
+    assert _left_behind(group, within=2.0) == [], "the keep-alive or its sleep outlived it"
+
+
+#: A sleep that takes whole seconds only, as BusyBox's can be built.
+_WHOLE_SECONDS_SLEEP = """#!/bin/sh
+case "$1" in
+    '' | *[!0-9]*)
+        echo "sleep: invalid number '$1'" >&2
+        exit 1
+        ;;
+esac
+exec '@SLEEP@' "$1"
+"""
+
+
+def _marked(fd: int, markers: Sequence[str], within: float) -> tuple[str, dict[str, float]]:
+    """What `fd` gives until it closes, and when each of `markers` first came through it."""
+    data = b""
+    seen: dict[str, float] = {}
+    deadline = time.monotonic() + within
+    while (left := deadline - time.monotonic()) > 0:
+        ready, _, _ = select.select([fd], [], [], left)
+        if not ready:
+            break
+        chunk = os.read(fd, 4096)
+        now = time.monotonic()
+        if not chunk:
+            break
+        data += chunk
+        text = data.decode(errors="replace")
+        seen.update({marker: now for marker in markers if marker not in seen and marker in text})
+    return data.decode(errors="replace"), seen
+
+
+def _ignore_term() -> None:
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
+
+@pytest.mark.parametrize("sleep", ["fractions", "whole-seconds"])
+@pytest.mark.parametrize("ignored", [False, True], ids=["control", "TERM-ignored"])
+@pytest.mark.parametrize("shell", list(SHELLS))
+def test_sudo_done_ends_a_keep_alive_that_ignores_term_within_5_s_on_any_sleep(
+    tmp_path: Path, shell: str, ignored: bool, sleep: str
+) -> None:
+    """(i) The stop's bound (review of #754: #7448 NIT 2, #7453 NIT 5, the manager's #7454
+    recipe). The installer starts with TERM ignored (SIG_IGN before its exec), which the
+    keep-alive inherits and its trap cannot take back (no shell traps a signal ignored on
+    entry), so `sudo_done`'s TERMs do nothing: once 3 s have been slept it sends KILL, and
+    the install goes on with the keep-alive gone and sudo dropped, in under 5 s. Counted in
+    time slept, so where sleep takes whole seconds only that holds too; on 311c1999 it was
+    30 tries of a second each. The control (TERM heard) ends it at once."""
+    box = machine(tmp_path, "linux", cached=True, shell=_shell(shell))
+    if sleep == "whole-seconds":
+        real = (box.bin / "sleep").resolve()
+        (box.bin / "sleep").unlink()
+        _write(box.bin / "sleep", _WHOLE_SECONDS_SLEEP.replace("@SLEEP@", str(real)))
+    program = (
+        f'. "{SCRIPT}"\n'
+        + _OPENED.format(every=2)
+        + "keeper=$SUDO_KEEPER\n"
+        + "echo STOPPING\n"
+        + "sudo_done\n"
+        + 'echo "STOPPED state=$SUDO_STATE"\n'
+        + 'kill -0 "$keeper" 2>/dev/null || echo "after-sudo-done=gone"\n'
+    )
+    installer = subprocess.Popen(
+        [box.shell, "-c", program],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=_environment(box),
+        start_new_session=True,
+        preexec_fn=_ignore_term if ignored else None,
+    )
+    try:
+        assert installer.stdout is not None
+        output, seen = _marked(installer.stdout.fileno(), ["STOPPING", "STOPPED"], within=60)
+        installer.wait(timeout=10)
+        # A KILLed keep-alive's sleep (2 s here) ends by itself.
+        left = _left_behind(installer.pid, within=4.0)
+    finally:
+        with suppress(ProcessLookupError, PermissionError):
+            os.killpg(installer.pid, signal.SIGKILL)
+        if installer.poll() is None:
+            installer.wait(timeout=10)
+        if installer.stdout is not None:
+            installer.stdout.close()
+
+    assert installer.returncode == 0, output
+    assert "STOPPED state=done" in output, output
+    assert "after-sudo-done=gone" in output, f"sudo_done left the keep-alive running: {output}"
+    assert box.calls[-1] == "-k", box.calls
+    assert left == [], left
+    took = seen["STOPPED"] - seen["STOPPING"]
+    if ignored:
+        assert 2.5 <= took < 5, f"sudo_done took {took:.1f}s, not about 3 s and then KILL"
+    else:
+        assert took < 2.5, f"a keep-alive that heard the TERM took {took:.1f}s to stop"
 
 
 # ---------------------------------------------------------------------------
