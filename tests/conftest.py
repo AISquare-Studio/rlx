@@ -9,6 +9,8 @@ the narrow one nobody selects it with.
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import errno
 import os
 import shlex
 import shutil
@@ -16,12 +18,14 @@ import sqlite3
 import sys
 import sysconfig
 import tempfile
+import urllib.error
 from collections.abc import Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as metadata_version
 from pathlib import Path
 from typing import Any, NoReturn
+from urllib.parse import urlsplit
 
 import pytest
 from typer.testing import CliRunner
@@ -1851,11 +1855,17 @@ def network_guard(tmp_path_factory: pytest.TempPathFactory, keychain_guard: Path
     log.touch()
     rlx_network_guard.install()
     _place_network_guard_pth()
-    names = (rlx_network_guard.LOG_VAR, rlx_network_guard.BOOT_VAR, rlx_network_guard.OPEN_VAR)
+    names = (
+        rlx_network_guard.LOG_VAR,
+        rlx_network_guard.BOOT_VAR,
+        rlx_network_guard.OPEN_VAR,
+        rlx_network_guard.PROXY_PORT_OPEN_VAR,
+    )
     before = {name: os.environ.get(name) for name in names}
     os.environ[rlx_network_guard.LOG_VAR] = str(log)
     os.environ[rlx_network_guard.BOOT_VAR] = "1"
     os.environ.pop(rlx_network_guard.OPEN_VAR, None)
+    os.environ.pop(rlx_network_guard.PROXY_PORT_OPEN_VAR, None)
     _NETWORK_READ_TO[0] = 0
     yield log
     late, _NETWORK_READ_TO[0] = rlx_network_guard.read_log(log, _NETWORK_READ_TO[0])
@@ -1889,6 +1899,71 @@ def no_real_network(
     refusals, _NETWORK_READ_TO[0] = rlx_network_guard.read_log(network_guard, start)
     if refusals:
         pytest.fail(rlx_network_guard.failure(request.node.nodeid, refusals), pytrace=False)
+
+
+PROXY_PORT_MARK = "proxy_port"
+"""The marker of a test that serves its own stand-in on the explainability proxy's port
+(``rlx_network_guard.PROXY_PORT``): :func:`no_real_proxy` and the guard's port rule are lifted
+for it."""
+
+
+def proxy_port_url(url: object) -> bool:
+    """Whether ``url`` (a string or a ``urllib`` request) is the explainability proxy's port on
+    this machine (``rlx_network_guard.PROXY_PORT`` on a loopback address or ``localhost``)."""
+    full = getattr(url, "full_url", url)
+    if not isinstance(full, str):
+        return False
+    try:
+        parts = urlsplit(full)
+        port = parts.port
+    except ValueError:
+        return False
+    return port == rlx_network_guard.PROXY_PORT and rlx_network_guard.local(parts.hostname)
+
+
+WSAECONNREFUSED = 10061
+"""Windows' code for a refused connect, which its sockets raise as ``[WinError 10061]``."""
+
+
+def refused_as_on_ci() -> urllib.error.URLError:
+    """What ``urlopen`` raises for a port of this machine nothing listens on, as on a CI runner
+    with no proxy: the connection refused, in this platform's socket's own words (on Windows,
+    the system's message as CPython words it: its trailing spaces and full stops dropped)."""
+    if sys.platform == "win32":
+        words = ctypes.FormatError(WSAECONNREFUSED).rstrip("".join(map(chr, range(33))) + ".")
+        reason = ConnectionRefusedError(errno.ECONNREFUSED, words, None, WSAECONNREFUSED)
+    else:
+        reason = ConnectionRefusedError(errno.ECONNREFUSED, os.strerror(errno.ECONNREFUSED))
+    return urllib.error.URLError(reason)
+
+
+@pytest.fixture(autouse=True)
+def no_real_proxy(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+    """No test reads the explainability proxy on this machine (CI9).
+
+    ``explainability.proxy_url`` ships as ``http://127.0.0.1:9090``, and a developer who runs
+    the proxy has it there: every health read a run made, by ``probe_proxy`` from the doctor's
+    lane and ``explainability`` commands, read that REAL proxy, so their tests passed or failed
+    by what ran on the machine. ``probe_proxy``'s one way out (``services.explainability.urlopen``)
+    answers for that port as a CI runner does, where nothing listens: connection refused, and no
+    socket. Any other URL is read for real: a stand-in on an ephemeral port
+    (``tests/proxy_stub.py``) is the way to test a healthy proxy. Anything else that reaches the
+    port, here or in a child, the network guard refuses and fails by name
+    (``rlx_network_guard.PROXY_PORT``). A test marked ``proxy_port`` gets neither."""
+    if request.node.get_closest_marker(PROXY_PORT_MARK) is not None:
+        monkeypatch.setenv(rlx_network_guard.PROXY_PORT_OPEN_VAR, "1")
+        return
+    monkeypatch.delenv(rlx_network_guard.PROXY_PORT_OPEN_VAR, raising=False)
+    from aisquare.services import explainability as explainability_service
+
+    real = vars(explainability_service)["urlopen"]  # core.tls's, as the module binds it
+
+    def urlopen(url: Any, *, timeout: float) -> Any:
+        if proxy_port_url(url):
+            raise refused_as_on_ci()
+        return real(url, timeout=timeout)
+
+    monkeypatch.setattr(explainability_service, "urlopen", urlopen)
 
 
 @pytest.fixture
@@ -2236,6 +2311,11 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "e2e: drives a real, signed-in Claude Code (and spends tokens); skipped unless the "
         "test's own variables name what to drive",
+    )
+    config.addinivalue_line(
+        "markers",
+        f"{PROXY_PORT_MARK}: serves its own stand-in on the explainability proxy's port, so "
+        "the proxy's health read is not stubbed and the network guard lets that port through",
     )
     # A CI shard notes what it collected and ran, for the `shards` job's check that a
     # leg's shards ran its suite exactly once (tests/shards.py).
