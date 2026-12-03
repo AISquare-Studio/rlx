@@ -1,0 +1,352 @@
+"""SH5: the project-marker walk tells rlx's own home by its path, before anything asks the disk.
+
+``core.workspace.find_project_root`` walks up from a folder looking for a project's marker
+(``.git``, ``.hg``, a hand-made ``.aisquare``). From any folder under the user's home with no
+marker, it reached the home and ran ``stat`` on ``~/.aisquare`` (rlx's own home before the
+move, a link to ``~/.rlx`` after it) and on files in it, and only then saw it was a home, not
+a marker. Where a sandbox refused that read, the doctor's code-index row said "not evaluated
+(EPERM ~/.aisquare)" (#6723, #6932). Now each ``.aisquare`` the walk meets is first compared,
+by its path, with rlx's own homes (``core.paths.own_homes``: the homes ``$RLX_HOME`` and
+``$AISQUARE_HOME`` name, ``~/.rlx`` and ``~/.aisquare``; and ``core.paths.account_home``'s,
+when ``HOME`` is a scratch folder inside the real one), and one of them is skipped unasked.
+
+Every test runs in a scratch user home of its own, asserted before anything is walked, and
+spies on the ``os`` calls that ask the disk of a path (``stat``, ``lstat``, ``readlink``,
+``scandir``, ``listdir``, ``access``; ``pathlib``'s ``exists``, ``is_dir`` and ``resolve`` go
+through them). CPython has no audit event for ``stat``, so a hook cannot see them.
+"""
+
+from __future__ import annotations
+
+import errno
+import ntpath
+import os
+import posixpath
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from aisquare.core import paths, workspace
+from aisquare.core.workspace import find_project_root, marks_project_root, real_project_root
+from tests.conftest import _DEVELOPERS_HOME
+
+ASKS = ("stat", "lstat", "readlink", "scandir", "listdir", "access")
+"""The ``os`` calls that ask the disk of a path, which the walk's own and ``pathlib``'s reach."""
+OLD_HOME_LAYOUT = ("config.toml", "context.db", "agents.json")
+"""What the old home (``~/.aisquare``) holds at its top, which the walk's structural check reads."""
+
+
+def _scratch(home: Path, tmp_path: Path) -> None:
+    """The SCRATCH-HOME ASSERT: ``~`` is this test's own folder, under its ``tmp_path`` and in
+    no part of the developer's real home (a comparison of paths, never a read of that home)."""
+    assert Path.home() == home, (Path.home(), home)
+    assert home.is_relative_to(tmp_path), (home, tmp_path)
+    resolved = home.resolve()
+    assert _DEVELOPERS_HOME not in (resolved, *resolved.parents), resolved
+    assert paths.account_home() not in (None, _DEVELOPERS_HOME), "the account's home is scratch"
+
+
+def _lay_out(home: Path) -> Path:
+    """A home of the old layout at ``home``, as rlx made it before 0.10.2."""
+    home.mkdir(parents=True)
+    for entry in OLD_HOME_LAYOUT:
+        (home / entry).write_text("", encoding="utf-8")
+    return home
+
+
+def _link(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as exc:  # Windows without the right to make one
+        pytest.skip(f"no symlink here: {exc}")
+
+
+@pytest.fixture
+def user_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A scratch user home, ``HOME`` (and ``USERPROFILE``) naming it and the account's home
+    another scratch folder; no home named by a variable unless a test names one."""
+    home = tmp_path / "home"
+    home.mkdir()
+    for name in ("HOME", "USERPROFILE") if os.name == "nt" else ("HOME",):
+        monkeypatch.setenv(name, str(home))
+    for name in (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(paths, "account_home", lambda: tmp_path / "account", raising=False)
+    _scratch(home, tmp_path)
+    return home
+
+
+@contextmanager
+def _asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Path]]:
+    """Every path the code in the block asks the disk of, as it asked (:data:`ASKS`)."""
+    asked: list[Path] = []
+
+    def spying(real: Callable[..., Any]) -> Callable[..., Any]:
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            path = args[0] if args else kwargs.get("path", ".")
+            if not isinstance(path, int):
+                asked.append(Path(os.fsdecode(path)))
+            return real(*args, **kwargs)
+
+        return spy
+
+    with monkeypatch.context() as patched:
+        for name in ASKS:
+            patched.setattr(os, name, spying(getattr(os, name)))
+        yield asked
+
+
+@contextmanager
+def _refused(monkeypatch: pytest.MonkeyPatch, *roots: Path) -> Iterator[None]:
+    """A sandbox's deny of everything at or under ``roots``: each ask is ``EPERM``."""
+    denied = {*roots, *(root.resolve() for root in roots)}
+
+    def refusing(real: Callable[..., Any]) -> Callable[..., Any]:
+        def refuse(*args: Any, **kwargs: Any) -> Any:
+            path = args[0] if args else kwargs.get("path", ".")
+            if not isinstance(path, int):
+                asked = Path(os.fsdecode(path))
+                if any(root == asked or root in asked.parents for root in denied):
+                    raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), str(asked))
+            return real(*args, **kwargs)
+
+        return refuse
+
+    with monkeypatch.context() as patched:
+        for name in ASKS:
+            patched.setattr(os, name, refusing(getattr(os, name)))
+        yield
+
+
+def _of(asked: list[Path], *roots: Path) -> list[Path]:
+    """What of ``asked`` is one of ``roots`` or under it, as spelt or resolved."""
+    within = {*roots, *(root.resolve() for root in roots)}
+    return [path for path in asked if any(r == path or r in path.parents for r in within)]
+
+
+def _walks(start: Path) -> dict[str, Any]:
+    """Each way the walk is asked of ``start``: its root, its real root, and whether the home
+    marks one (``serve --stdio``'s guard asks that of ``$HOME``)."""
+    return {
+        "find_project_root": find_project_root(start),
+        "real_project_root": real_project_root(start),
+        "marks_project_root(~)": marks_project_root(Path.home()),
+    }
+
+
+# --- the skip: rlx's own home, never asked ------------------------------------------------------
+
+
+@pytest.mark.parametrize("move", ["before the move", "after the move"])
+def test_from_a_folder_under_the_home_with_no_marker_the_walk_never_asks_of_rlx_s_home(
+    user_home: Path, monkeypatch: pytest.MonkeyPatch, move: str
+) -> None:
+    """From ``~/notes/2026``, with no marker on the way up, the walk passes ``~`` and never asks
+    of ``~/.aisquare`` or anything in it: rlx's home before the move, and a link to ``~/.rlx``
+    after it (#6723, #6932). It answers as before: no root but the start, and ``~`` is no
+    project's."""
+    if move == "before the move":
+        _lay_out(user_home / ".aisquare")
+    else:
+        _lay_out(user_home / ".rlx")
+        (user_home / ".rlx" / "rlx.db").write_text("", encoding="utf-8")
+        _link(user_home / ".aisquare", user_home / ".rlx")
+    start = user_home / "notes" / "2026"
+    start.mkdir(parents=True)
+
+    with _asked(monkeypatch) as asked:
+        found = _walks(start)
+
+    assert found == {
+        "find_project_root": start.resolve(),
+        "real_project_root": None,
+        "marks_project_root(~)": False,
+    }
+    assert _of(asked, user_home / ".aisquare", user_home / ".rlx") == []
+    assert _of(asked, start), "the spy saw the walk's own asks"
+
+
+@pytest.mark.parametrize("variable", [paths.RLX_HOME_ENV, paths.HOME_ENV_VAR])
+@pytest.mark.parametrize("spelt", ["as it is", "through a link to its folder"])
+def test_a_home_a_variable_names_elsewhere_is_skipped_by_its_path(
+    user_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, spelt: str
+) -> None:
+    """``$RLX_HOME`` (or ``$AISQUARE_HOME``) naming a ``.aisquare`` outside the user's home: a
+    walk from a folder beside it never asks of it, whether the variable spells it as the walk
+    meets it or through a link to the folder it is in (compared once that folder is resolved,
+    never the home)."""
+    elsewhere = tmp_path / "srv"
+    home = _lay_out(elsewhere / ".aisquare")
+    named = home
+    if spelt != "as it is":
+        _link(tmp_path / "srv-link", elsewhere)
+        named = tmp_path / "srv-link" / ".aisquare"
+    monkeypatch.setenv(variable, str(named))
+    start = elsewhere / "jobs"
+    start.mkdir()
+
+    with _asked(monkeypatch) as asked:
+        found = find_project_root(start)
+        real = real_project_root(start)
+
+    assert (found, real) == (start.resolve(), None)
+    assert _of(asked, home) == []
+
+
+def test_the_account_s_own_home_is_skipped_when_home_is_a_scratch_folder_inside_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#6932's sandbox: ``HOME`` is a scratch folder inside the account's real home
+    (``~/rlx-try/scratch-home``), and the doctor ran from it. Its walk went up past ``HOME``
+    to the account's own ``.aisquare``, which no ``HOME``-relative path names. The account's
+    home, as the system names it (``core.paths.account_home``), is rlx's too: never asked."""
+    account = tmp_path / "account"
+    _lay_out(account / ".aisquare")
+    home = account / "rlx-try" / "scratch-home"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    if os.name == "nt":
+        monkeypatch.setenv("USERPROFILE", str(home))
+    for name in (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(paths, "account_home", lambda: account, raising=False)
+    _scratch(home, tmp_path)
+
+    with _asked(monkeypatch) as asked:
+        found = find_project_root(home)
+
+    assert found == home.resolve()
+    assert _of(asked, account / ".aisquare") == []
+
+
+@pytest.mark.parametrize(
+    ("fold", "unasked"),
+    [
+        pytest.param(ntpath.normcase, True, id="windows-folds-case"),
+        pytest.param(
+            posixpath.normcase,
+            False,
+            id="posix-keeps-case",
+            marks=pytest.mark.skipif(
+                os.name == "nt", reason="Windows resolves a folder to its case on disk"
+            ),
+        ),
+    ],
+)
+def test_the_home_s_spelling_is_compared_as_the_platform_compares_paths(
+    user_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fold: Callable[[str], str],
+    unasked: bool,
+) -> None:
+    """Acceptance 3: ``HOME`` spelt in another case than the folder the walk is in. Where the
+    platform folds case (Windows' ``normcase``) that is the home, skipped unasked; where it
+    keeps case it is not by its spelling, and the home is told by what is in it, as before
+    SH5. Either way the walk answers the same."""
+    real = tmp_path / "Folks"
+    _lay_out(real / ".aisquare")
+    start = real / "notes"
+    start.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "FOLKS"))
+    if os.name == "nt":
+        monkeypatch.setenv("USERPROFILE", str(tmp_path / "FOLKS"))
+    _scratch(tmp_path / "FOLKS", tmp_path)
+    monkeypatch.setattr(
+        workspace, "_case_as_compared", fold, raising=False
+    )  # rc compares no spelling
+
+    with _asked(monkeypatch) as asked:
+        found = find_project_root(start)
+
+    assert found == start.resolve()
+    assert (_of(asked, real / ".aisquare") == []) is unasked
+
+
+# --- the rest answers as before -----------------------------------------------------------------
+
+
+def test_a_project_s_own_marker_under_the_home_is_still_found_with_rlx_s_home_unasked(
+    user_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hand-made ``~/code/app/.aisquare`` is a project's marker, found from ``app/src``. The
+    walk stops there and asks nothing of rlx's home on the way: it no longer asks the home's
+    path of the disk to tell a marker from it (``paths.aisquare_home``)."""
+    _lay_out(user_home / ".aisquare")
+    app = user_home / "code" / "app"
+    (app / ".aisquare").mkdir(parents=True)
+    (app / "src").mkdir()
+
+    with _asked(monkeypatch) as asked:
+        found = find_project_root(app / "src")
+        real = real_project_root(app / "src")
+
+    assert found == real == app.resolve()
+    assert _of(asked, user_home / ".aisquare", user_home / ".rlx") == []
+
+
+@pytest.mark.parametrize("above", [".aisquare", ".git"])
+def test_a_marker_above_the_home_is_still_found_past_it(
+    user_home: Path, tmp_path: Path, above: str
+) -> None:
+    """The walk goes on past rlx's home to a project's marker above ``~`` (a home inside a
+    checkout, or a hand-made marker), as it did."""
+    _lay_out(user_home / ".aisquare")
+    (tmp_path / above).mkdir()
+    start = user_home / "notes"
+    start.mkdir()
+
+    assert find_project_root(start) == tmp_path.resolve()
+
+
+def test_a_folder_laid_out_as_a_home_elsewhere_is_still_no_project_s_marker(
+    user_home: Path, tmp_path: Path
+) -> None:
+    """A ``.aisquare`` that is none of rlx's own by its path but laid out as a home (another
+    rlx's, a copy) is asked of, as before, and is still no project's marker."""
+    other = _lay_out(tmp_path / "copy" / ".aisquare")
+    start = other.parent / "inside"
+    start.mkdir()
+
+    assert find_project_root(start) == start.resolve()
+    assert marks_project_root(other.parent) is False
+
+
+# --- the doctor's code-index row ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("whose", ["HOME's", "the account's"])
+def test_the_doctor_s_code_index_row_from_under_the_home_never_reads_the_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, whose: str
+) -> None:
+    """Acceptance 2 (#6932): a sandbox refuses every read of the user's ``.aisquare``, and the
+    doctor runs from a folder under the home with no marker. Its code-index row said "not
+    evaluated (EPERM ~/.aisquare)": the walk asked of the home. Now it is the project's row
+    (no index yet), whichever home holds the ``.aisquare``: ``HOME``'s own, or the account's,
+    ``HOME`` a scratch folder inside it."""
+    from aisquare.services import diagnostics
+
+    account = tmp_path / "account"
+    home = account if whose == "HOME's" else account / "rlx-try" / "scratch-home"
+    old = _lay_out(account / ".aisquare")
+    home.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    if os.name == "nt":
+        monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv(paths.RLX_HOME_ENV, raising=False)
+    monkeypatch.setattr(paths, "account_home", lambda: account, raising=False)
+    _scratch(home, tmp_path)
+    assert paths.aisquare_home().is_relative_to(tmp_path) and old != paths.aisquare_home()
+    paths.ensure_home()
+    start = home / "notes"
+    start.mkdir()
+
+    with _refused(monkeypatch, old):
+        row = diagnostics._check_code_index(start)
+
+    assert row.status.value == "ok"
+    assert not row.detail.startswith("not evaluated"), row.detail
+    assert row.detail.startswith("none yet"), row.detail
