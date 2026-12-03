@@ -2524,13 +2524,13 @@ SILENCE_OFF_ICON = "🔈"
 SILENCE_ON_ICON = "🔇"
 """The silence toggle while silence is on: the speaker struck through, so it is plain that it is
 on (OA2)."""
-SILENCE_OFF_TIP = "Silence: off. Click to silence rlx: no bell, and no needs-you marks."
-SILENCE_ON_TIP = (
-    "Silence: on. No bell, and no needs-you marks anywhere in rlx. Click to bring them back."
-)
-"""The toggle's words, said as its tooltip: the icon alone names nothing (OA2)."""
-SILENCE_ON_SAID = "Silence on: no bell, and no needs-you marks"
-SILENCE_OFF_SAID = "Silence off: the bell and the needs-you marks are back"
+SILENCE_OFF_TIP = "Silence: off. Click to silence rlx: no bell, and no needs-you dots."
+SILENCE_ON_TIP = "Silence: on. No bell, and no needs-you dots in rlx. Click to bring them back."
+"""The toggle's words, said as its tooltip: the icon alone names nothing (OA2). "Dots", the one
+thing silence hides: the board's lane keeps its 🚫 and ❓ rows, and Display's "Agent marks"
+are another switch's."""
+SILENCE_ON_SAID = "Silence on: no bell, and no needs-you dots"
+SILENCE_OFF_SAID = "Silence off: the bell and the needs-you dots are back"
 """What a click on the toggle says, for a moment (OA2)."""
 
 

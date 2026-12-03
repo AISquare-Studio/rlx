@@ -706,7 +706,8 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
                 return
             if event.state is WorkerState.SUCCESS and isinstance(event.worker.result, tuple):
                 self._fleet_said_unread = False
-                rows, quiet = event.worker.result
+                rows, bell = event.worker.result
+                quiet = self.silenced if bell is None else not bell  # unreadable: as shown
                 if quiet != self.silenced:  # turned on or off in asq, or in the file
                     self.silenced = quiet
                     self.board.show_silence()
@@ -768,12 +769,13 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
 
 def _fleet_and_silence(
     list_agents: Any, project: ProjectInfo
-) -> tuple[list[FleetAgentStatus], bool]:
+) -> tuple[list[FleetAgentStatus], bool | None]:
     """``board -w``'s fleet read (``fleet.list_agents``, passed in as the app reads it), and
-    whether silence mode is on now (OA2, ``[ui] bell`` off): one read of the config file a
-    tick, off the UI thread, beside the fleet's."""
+    ``[ui] bell`` now (OA2: off is silence mode; ``None`` when the file cannot be read, and
+    the board keeps what it shows): one read of the config file a tick, off the UI thread,
+    beside the fleet's (``settings.bell_setting``)."""
     rows = list_agents(project)
-    return rows, settings_service.ui_settings().silenced
+    return rows, settings_service.bell_setting()
 
 
 def _run_tui(interval: float, project: ProjectInfo | None = None) -> None:

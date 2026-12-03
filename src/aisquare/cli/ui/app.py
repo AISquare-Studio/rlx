@@ -595,6 +595,11 @@ class _FleetRead:
     service: service_host.Hosting | None = None
     """The rlx service of this release among :attr:`asqs`, which hosts what this TUI then
     leaves to it (#32, ``cli.ui.service_client``)."""
+    bell: bool | None = None
+    """``[ui] bell`` as the read found the file (``settings.bell_setting``): silence mode (OA2)
+    turned on or off in another asq on this home reaches this one with the frame
+    (``FleetApp._follow_bell``). ``None`` when the file could not be read, or the read did not
+    ask (a read a test builds): the shown state stands."""
 
 
 def _read_frame(
@@ -619,7 +624,7 @@ def _read_frame(
         sweep_folded=sweep_folded,
     )
     read = replace(_read_captain(read), captain_asked=True) if captain else read
-    return replace(read, asqs=asqs, service=service)
+    return replace(read, asqs=asqs, service=service, bell=settings_service.bell_setting())
 
 
 def _live_asqs() -> tuple[instances.Instance, ...] | None:
@@ -987,7 +992,7 @@ class HelpScreen(ModalScreen[None]):
         text.append(f"  {icons}", style="bold cyan")
         text.append(" " * max(1, 11 - cell_len(icons)))
         text.append(f" silence, at the row's end: a click turns it on ({SILENCE_ON_ICON}):\n")
-        text.append("              no bell and no needs-you marks anywhere; another click, off\n")
+        text.append("              no bell and no needs-you dots; another click, off\n")
         text.append("\nThe line under ⚙ Settings", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
         # The line's own words (Q8), as the sidebar draws them.
@@ -2492,6 +2497,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         after a wait (738d5594). ``None`` (the first frame, which no call asked for) asks."""
         sidebar = self.sidebar
         self.capturing = read.capturing
+        self._follow_bell(read.bell)  # before the frame's rows can ring (OA2)
         if read.asqs is not None:  # read beside the store, so said whatever the store said
             mine = instances.this_instance()
             sidebar.show_instances(read.asqs, None if mine is None else mine.id)
@@ -5104,6 +5110,19 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             agent_view.show_silence()
         for project_view in self.content.query_children(ProjectView):
             project_view.show_silence()
+
+    def _follow_bell(self, bell: bool | None) -> None:
+        """``[ui] bell`` as a frame's read found the file (:attr:`_FleetRead.bell`): silence mode
+        turned on or off in another asq on this home (or in the file) is applied here, as this
+        asq's own toggle applies it, before the frame's rows can ring; an open App settings ▸
+        Display shows it too. Only the bell follows: asq's other Display switches change at its
+        own saves, as before. ``None`` (an unreadable file) keeps what is shown."""
+        if bell is None or bell == self.ui_shown.bell:
+            return
+        ui = self.ui_shown.model_copy(update={"bell": bell})
+        for settings in self.query(AppSettingsView):
+            settings.follow_ui(ui)
+        self._show_display(ui)
 
     def on_silence_toggled(self, event: SilenceToggled) -> None:
         """The bottom bar's silence toggle (OA2): ``[ui] bell`` saved the other way, and

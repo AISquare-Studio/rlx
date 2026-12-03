@@ -1243,7 +1243,9 @@ class UiSettings(BaseModel):
     variable. ``asq`` reads it once at start and again when App settings saves, reloads
     or resets, or a box saves *Don't ask again* — not on every refresh tick. Whether an
     action asks is read from the file at each press (``settings.asks_first``), so two asqs
-    on one home agree at once.
+    on one home agree at once. ``bell`` alone is read again with each fleet frame
+    (``settings.bell_setting``): silence turned on in one asq is the other's, and ``board
+    -w``'s, within a tick, before that frame can ring.
     """
 
     always_show_project_path: bool = False

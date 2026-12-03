@@ -89,6 +89,10 @@ _STATE_CHIP = {
     "paused": "⏸ paused",
     "unknown": "· unknown",
 }
+QUIET_ATTENTION_CHIP = "NEEDS YOU"
+"""``attention``'s chip in silence mode (OA2): its words, with no needs-you dot, as the Stream
+and the text board say it. A manager reads ``fleet ls`` for who is blocked, so a row held at a
+prompt never reads as waiting."""
 
 
 def _fail_fleet(exc: Exception) -> NoReturn:
@@ -162,12 +166,19 @@ def agent_words(agents: Sequence[FleetAgentStatus]) -> dict[str, str]:
 
 
 def _agent_line(
-    status: FleetAgentStatus, labels: Mapping[int, str] | None = None, words: str = ""
+    status: FleetAgentStatus,
+    labels: Mapping[int, str] | None = None,
+    words: str = "",
+    *,
+    quiet: bool = False,
 ) -> str:
     """One ``fleet ls`` row; ``words`` is its agent's (:func:`agent_words`), after its role,
-    in a fleet of more than one agent's."""
+    in a fleet of more than one agent's. ``quiet``: silence mode (OA2), where a row that needs
+    the person says so in words alone (:data:`QUIET_ATTENTION_CHIP`)."""
     agent = status.agent
     chip = _STATE_CHIP.get(status.state, status.state)
+    if quiet and status.state == "attention":
+        chip = QUIET_ATTENTION_CHIP
     if status.state == "exited" and agent.exit_status is not None:
         chip = f"{chip}({agent.exit_status})"
     extra = f"  {status.detail}" if status.detail else ""
@@ -216,12 +227,12 @@ def agents_json(project: ProjectInfo, agents: list[FleetAgentStatus]) -> dict[st
 
 def _emit_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> None:
     """The rows as ``fleet ls`` and ``fleet status`` print them: in silence mode (OA2, ``[ui]
-    bell`` off) with no needs-you mark (``services.needs.drawn``). ``--json`` is the data, and
-    says each row's derived state as it is."""
+    bell`` off) with no needs-you dot, a row that needs the person still saying so in words
+    (:func:`_agent_line`). ``--json`` is the data, and says each row's derived state as it is."""
     if get_state().json_output:
         typer.echo(json.dumps(agents_json(project, agents)))
         return
-    agents = needs_model.drawn(agents, silenced=settings_service.ui_settings().silenced)
+    quiet = settings_service.ui_settings().silenced
     console = stdout_console()
     title = _display_name(project)
     if project.codename:
@@ -234,7 +245,7 @@ def _emit_agents(project: ProjectInfo, agents: list[FleetAgentStatus]) -> None:
     labels = accounts_service.slot_labels() if any(s.agent.account_slot for s in agents) else {}
     words = agent_words(agents)
     for status in agents:
-        console.print(_agent_line(status, labels, words.get(status.agent.id, "")))
+        console.print(_agent_line(status, labels, words.get(status.agent.id, ""), quiet=quiet))
 
 
 @app.command(

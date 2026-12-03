@@ -299,7 +299,7 @@ DISPLAY_LABELS = {
     "ui-show-agent-marks": "Agent marks in a mixed fleet",
     "ui-show-live-count": "Live count in the sidebar's title",
     "ui-fade-unfocused": "Fade the side without the keyboard",
-    "ui-bell": "Bell and needs-you marks",
+    "ui-bell": "Bell and needs-you dots",
     "ui-board-autoscroll": "Follow the board's live feed",
     "ui-always-show-path": "Always show project directory",
 }

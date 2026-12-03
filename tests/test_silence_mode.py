@@ -37,6 +37,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli import watch
 from aisquare.cli.app import app as cli_app
+from aisquare.cli.ui import board as board_mod
 from aisquare.cli.ui import sidebar as sidebar_mod
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel
@@ -68,6 +69,7 @@ from tests.test_fleet_cli import resolved as _resolved
 from tests.test_the_bell_says_what_needs_you import CODER, _alphas_board, _lane
 from tests.test_the_bell_says_what_needs_you import alpha_needs_you as _alpha_needs_you
 from tests.test_ui_shell import (
+    SIZE,
     Script,
     card_for,
     composited_text,
@@ -196,7 +198,7 @@ def test_the_toggle_and_the_display_row_are_one_switch(tmp_path: Path, script: S
         return seen
 
     seen = drive(go)
-    assert seen["row"] is True and "needs-you marks" in seen["label"], seen
+    assert seen["row"] is True and "needs-you dots" in seen["label"], seen
     assert seen["row after the toggle"] is False and seen["file after the toggle"] is False
     assert seen["toggle after the row"] == (
         sidebar_mod.SILENCE_OFF_ICON,
@@ -335,6 +337,105 @@ def test_silence_on_draws_no_mark_in_the_sidebar_and_rings_nothing_and_off_rings
     assert seen["rung for a new flip"] == ["FleetApp"], "silence off: one bell per flip"
 
 
+@pytest.mark.usefixtures("needing")
+def test_a_second_asq_on_the_same_home_follows_the_toggle_at_its_next_frame(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two asqs on one home (the instances chip's case), one switch: silence clicked on in one
+    is followed by the other at its next frame, before that frame's rows can ring, so a need
+    that starts then neither rings nor draws a mark there; its open App settings ▸ Display row
+    unticks too. Clicked off in the first, the other's marks come back at its next frame with
+    no ring for that need, and a need after it rings once. Before, the other asq read ``[ui]
+    bell`` only at its start and its own saves: it rang, and drew every mark."""
+    coder = script["prj_alpha"][1]
+    script["prj_alpha"][1] = coder.model_copy(update={"state": "working"})
+    apps: dict[str, App[Any]] = {}
+    bells: list[str] = []
+
+    def spy(self: App[Any]) -> None:
+        bells.append(next((name for name, app in apps.items() if app is self), "?"))
+
+    monkeypatch.setattr(App, "bell", spy)
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        other = apps["other"] = fleet_app(pilot)  # the asq that only follows
+        other.post_message(AppSettingsSelected())
+        await settle(other)
+        other.query_one("#app-settings-tabs", TabbedContent).active = DISPLAY_TAB
+        await settle(other)
+        row = other.query_one("#ui-bell", Checkbox)
+        clicked = apps["clicked"] = FleetApp(refresh_seconds=3600, doctor=lambda: [])
+        seen: dict[str, Any] = {}
+        async with clicked.run_test(size=SIZE) as here:
+            await here.pause()
+            await settle(clicked)
+            await _click_the_toggle(here, clicked)
+            seen["clicked"] = _toggle_seen(clicked)
+            seen["other before its frame"] = _toggle_seen(other)
+            script["prj_alpha"][1] = coder  # coder-1 now needs the person
+            await refreshed(other)
+            seen["other at its frame"] = (*_toggle_seen(other), row.value)
+            seen["other's marks"] = _sidebar_marks(other)
+            seen["rung while silent"] = list(bells)
+            await _click_the_toggle(here, clicked)
+            await refreshed(other)
+            seen["other back"] = (*_toggle_seen(other), row.value)
+            seen["other's marks back"] = _sidebar_marks(other)
+            seen["rung on the way back"] = list(bells)
+            coder_2 = script["prj_alpha"][2]
+            script["prj_alpha"][2] = coder_2.model_copy(update={"state": "attention"})
+            await refreshed(other)
+            seen["rung for a new need"] = list(bells)
+        return seen
+
+    seen = drive(go, headroom=session_use((1, 42.0)))
+    on = (sidebar_mod.SILENCE_ON_ICON, sidebar_mod.SILENCE_ON_TIP, True)
+    off = (sidebar_mod.SILENCE_OFF_ICON, sidebar_mod.SILENCE_OFF_TIP, False)
+    assert seen["clicked"] == on and seen["other before its frame"] == off, seen
+    assert seen["other at its frame"] == (*on, False), seen["other at its frame"]
+    assert not any(seen["other's marks"].values()), seen["other's marks"]
+    assert seen["rung while silent"] == [], "the other asq: silence, so no bell"
+    assert seen["other back"] == (*off, True), seen["other back"]
+    assert all(seen["other's marks back"].values()), seen["other's marks back"]
+    assert seen["rung on the way back"] == [], "no ring for a need it saw while silent"
+    assert seen["rung for a new need"] == ["other"], seen["rung for a new need"]
+
+
+@pytest.mark.usefixtures("needing")
+def test_a_config_file_that_cannot_be_read_keeps_silence_as_shown(
+    script: Script, rung: list[str]
+) -> None:
+    """asq reads ``[ui] bell`` with each frame now; a file it cannot read then (one being edited
+    by hand) keeps what is shown, rather than fall back to the default and ring: no bell and
+    no mark for a need that starts while it is broken. Mended, the next frame reads it again."""
+    settings_service.set_display_choice("bell", False)
+    config = paths.config_path()
+    saved = config.read_text(encoding="utf-8")
+    coder = script["prj_alpha"][1]
+    script["prj_alpha"][1] = coder.model_copy(update={"state": "working"})
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        await settle(app)
+        seen: dict[str, Any] = {"start": app.silenced}
+        config.write_text("[ui\nbell = tru", encoding="utf-8")  # half-way through an edit
+        with pytest.raises(tomllib.TOMLDecodeError):  # the premise: no reader can read it
+            tomllib.loads(config.read_text(encoding="utf-8"))
+        script["prj_alpha"][1] = coder  # coder-1 now needs the person
+        await refreshed(app)
+        seen["broken"] = (app.silenced, _sidebar_marks(app), list(rung))
+        config.write_text(saved.replace("bell = false", "bell = true"), encoding="utf-8")
+        await refreshed(app)
+        seen["mended"] = (app.silenced, list(rung))
+        return seen
+
+    seen = drive(go, headroom=session_use((1, 42.0)))
+    assert seen["start"] is True, seen
+    quiet, marks, bells = seen["broken"]
+    assert quiet is True and not any(marks.values()) and bells == [], seen["broken"]
+    assert seen["mended"] == (False, []), "read again once mended, with no ring for old needs"
+
+
 # --- the board, the Manager tab and the agent's view, in asq -----------------------------
 
 
@@ -421,7 +522,87 @@ def test_the_board_the_manager_tab_and_the_agent_view_draw_no_mark_in_silence(
         assert seen["rung"] == ["FleetApp"], seen["rung"]
 
 
+def _without_questions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The board's read with no question in it: the lane can then list only agents waiting in
+    their panes, the one need silence hides."""
+    read = team_service.board_read
+
+    def no_question(**kwargs: Any) -> team_service.BoardRead:
+        held = read(**kwargs)
+        return held._replace(events=[e for e in held.events if e.kind != "question"])
+
+    monkeypatch.setattr(team_service, "board_read", no_question)
+
+
+@pytest.mark.usefixtures("alpha_needs_you")
+@pytest.mark.parametrize("silence", [True, False], ids=["on", "off"])
+def test_the_lane_in_silence_says_silence_hides_the_waiting_never_that_nothing_needs_you(
+    script: Script, monkeypatch: pytest.MonkeyPatch, silence: bool
+) -> None:
+    """Alpha's coder-1 waits in its pane, and no question is asked. With silence on the lane
+    lists nothing, and says that silence leaves the waiting agents out and where to turn it off:
+    "nothing needs you — the manager is working" would be untrue. Off, as on rc with OA3."""
+    _without_questions(monkeypatch)
+
+    async def go(pilot: Pilot[None]) -> list[str]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        if silence:
+            await _click_the_toggle(pilot, app)
+        panel.query_one("#tasks").focus()
+        await settle(app)
+        return lane_rows(panel)
+
+    lane = drive(go)
+    if silence:
+        assert not any("nothing needs you" in row for row in lane), lane
+        assert lane[0].startswith("silence is on: agents waiting in their panes"), lane
+        assert lane == [board_mod.SILENCED_LANE], lane
+    else:
+        lead, *rows = lane
+        assert lead.startswith("needs you") and len(rows) == 1, lane
+        assert f"{MARK} coder-1 waits for you in its pane" in rows[0], lane
+
+
 # --- board -w: its own bell, its own read of the switch, and its plain frame -------------
+
+
+@pytest.mark.parametrize("silence", [True, False], ids=["on", "off"])
+def test_board_w_lane_in_silence_says_silence_hides_the_waiting_whether_or_not_one_waits(
+    board: dict[str, Any], rung: list[str], silence: bool
+) -> None:
+    """``board -w`` with no question and no failed hand-over: with silence on its lane says that
+    silence leaves the waiting agents out, the same words before and after coder-1 starts to
+    wait (so the line itself is no mark), and nothing rings. Off, as on rc with OA3."""
+    if silence:
+        settings_service.set_display_choice("bell", False)
+    board["agents"] = [_row(BOARD_MANAGER, "working"), _row(BOARD_CODER, "working")]
+
+    async def run() -> dict[str, Any]:
+        app = Standalone()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            await settle_page(app)
+            panel = app.query_one(BoardPanel)
+            seen: dict[str, Any] = {"idle": lane_rows(panel)}
+            board["agents"] = [_row(BOARD_MANAGER, "working"), _row(BOARD_CODER, "attention")]
+            panel.refresh_data()
+            await settle_page(app)
+            seen["waiting"] = lane_rows(panel)
+            seen["rung"] = list(rung)
+            return seen
+
+    seen = asyncio.run(run())
+    if silence:
+        assert not any("nothing needs you" in row for row in seen["idle"]), seen["idle"]
+        assert seen["idle"] == seen["waiting"], "the same line, whether or not one waits"
+        assert seen["idle"] == [board_mod.SILENCED_LANE_ALONE], seen
+        assert seen["rung"] == [], seen["rung"]
+    else:
+        assert seen["idle"] == [board_mod.NOTHING_NEEDS_YOU_ALONE], seen["idle"]
+        lead, *rows = seen["waiting"]
+        assert lead.startswith("needs you") and len(rows) == 1 and MARK in rows[0], seen
+        assert seen["rung"] == ["Standalone"], seen["rung"]
 
 
 def _stream(panel: BoardPanel) -> list[str]:
@@ -523,6 +704,31 @@ def test_board_w_follows_silence_turned_on_and_off_in_asq_at_its_next_read(
     assert seen["rung for a new need"] == ["Standalone"], seen["rung for a new need"]
 
 
+def test_board_w_keeps_silence_while_the_file_cannot_be_read(
+    board: dict[str, Any], rung: list[str]
+) -> None:
+    """``board -w`` reads ``[ui] bell`` with each fleet read; one it cannot make (a file being
+    edited) keeps its silence, rather than fall back to the default and ring for a new need."""
+    settings_service.set_display_choice("bell", False)
+    board["agents"] = [_row(BOARD_MANAGER, "working"), _row(BOARD_CODER, "working")]
+
+    async def run() -> tuple[bool, list[str], list[str]]:
+        app = Standalone()
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            await settle_page(app)
+            panel = app.query_one(BoardPanel)
+            paths.config_path().write_text("[ui\nbell = tru", encoding="utf-8")
+            board["agents"] = [_row(BOARD_MANAGER, "working"), _row(BOARD_CODER, "attention")]
+            panel.refresh_data()
+            await settle_page(app)
+            return app.silenced, lane_rows(panel), list(rung)
+
+    quiet, lane, bells = asyncio.run(run())
+    assert quiet is True and bells == [], (quiet, bells)
+    assert not any(MARK in row for row in lane), lane
+
+
 @pytest.mark.parametrize("silence", [True, False], ids=["on", "off"])
 def test_board_w_plain_frame_draws_no_mark_in_silence(
     board: dict[str, Any], monkeypatch: pytest.MonkeyPatch, silence: bool
@@ -555,11 +761,13 @@ def test_board_w_plain_frame_draws_no_mark_in_silence(
 
 @pytest.mark.usefixtures("resolved")
 @pytest.mark.parametrize("silence", [True, False], ids=["on", "off"])
-def test_fleet_ls_draws_no_mark_in_silence_and_its_json_keeps_the_state(
+def test_fleet_ls_says_needs_you_without_the_dot_in_silence_and_its_json_keeps_the_state(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch, silence: bool
 ) -> None:
     """``fleet ls`` (and ``fleet status``): with silence on, an agent on a permission prompt
-    lists as waiting, no mark; ``--json`` is the data, its derived state as it is."""
+    still says NEEDS YOU, in words with no dot, as the Stream and the text board say it (a
+    manager reads ``fleet ls`` for who is blocked); ``--json`` is the data, its derived state
+    as it is."""
     monkeypatch.setenv("NO_COLOR", "1")
     if silence:
         settings_service.set_display_choice("bell", False)
@@ -573,8 +781,8 @@ def test_fleet_ls_draws_no_mark_in_silence_and_its_json_keeps_the_state(
     assert listed.exit_code == at_a_glance.exit_code == data.exit_code == 0, listed.output
     for out in (_plain(listed.stdout), _plain(at_a_glance.stdout)):
         if silence:
-            assert MARK not in out and "NEEDS YOU" not in out, out
-            assert "tester-py311 tester ◦ waiting permission %9" in out, out
+            assert MARK not in out and "waiting" not in out, out
+            assert "tester-py311 tester NEEDS YOU permission %9" in out, out
         else:
             assert f"tester-py311 tester {MARK} NEEDS YOU permission %9" in out, out
     assert '"state": "attention"' in data.stdout, data.stdout

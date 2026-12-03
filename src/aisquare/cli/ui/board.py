@@ -239,6 +239,18 @@ NOTHING_NEEDS_YOU_ALONE = (
     "nothing needs you — the manager is working; talk to it in rlx, on this project's Manager tab"
 )
 """:data:`NOTHING_NEEDS_YOU` in ``board -w`` (B1 #8)."""
+SILENCED_LANE = (
+    "silence is on: agents waiting in their panes are not listed — "
+    "click 🔇 beside ⚙ Settings to list them"
+)
+"""What the lane says in silence mode (OA2) when it lists nothing: never "nothing needs you",
+which it cannot tell, since an agent waiting in its pane is the one need silence hides. Said
+whether or not one waits, so the line itself is no mark."""
+SILENCED_LANE_ALONE = (
+    "silence is on: agents waiting in their panes are not listed — "
+    "turn it off in rlx, beside ⚙ Settings"
+)
+""":data:`SILENCED_LANE` in ``board -w``, which has no toggle of its own."""
 WHAT_TO_DO_HERE: tuple[tuple[str, str], ...] = (
     (f"{needs_model.MARK}  ❓", "need you: click the agent and answer in its pane"),
     ("👀", "waits for a reviewer agent, or for you on the PR"),
@@ -1433,6 +1445,8 @@ class BoardPanel(Vertical):
         if rows:
             lead = Text("needs you", style="bold")
             lead.append(" — a number or a click acts on its row", style="dim")
+        elif silenced(self):
+            lead = Text(SILENCED_LANE_ALONE if self.standalone else SILENCED_LANE, style="dim")
         else:
             nothing = NOTHING_NEEDS_YOU_ALONE if self.standalone else NOTHING_NEEDS_YOU
             lead = Text(nothing, style="dim")
