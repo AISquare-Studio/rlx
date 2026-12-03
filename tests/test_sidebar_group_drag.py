@@ -37,6 +37,7 @@ from tests.test_ui_shell import (
     fleet_app,
     seed,
     settle,
+    status,
 )
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
@@ -228,3 +229,145 @@ def test_a_group_snaps_back_where_it_would_land_where_it_is_or_in_the_pinned_sec
     assert seen["marked"] == [], seen["marked"]
     assert seen["cards"] == ARRANGED, seen["cards"]
     assert seen["undo"] == 0, "nothing moved: nothing to undo"
+
+
+@pytest.fixture
+def filtered(tmp_path: Path, script: Script, isolated_home: Path) -> None:
+    """Groups fa, fh, fc, fz in that order, one project each, and a loose project; only fh's and
+    fz's projects run no agent, so the active-only filter hides fh between fa and fc, and fz
+    after fc, the last group shown."""
+    seed(
+        tmp_path,
+        ("prj_a", "api", None),
+        ("prj_h", "hid", None),
+        ("prj_c", "cli", None),
+        ("prj_z", "zed", None),
+        ("prj_l", "loose", None),
+    )
+    for project_id in ("prj_a", "prj_c", "prj_l"):
+        script[project_id] = [status(project_id, f"coder-{project_id}", "coder", "working")]
+    with store_session() as store:
+        for name, project_id in (
+            ("fa", "prj_a"),
+            ("fh", "prj_h"),
+            ("fc", "prj_c"),
+            ("fz", "prj_z"),
+        ):
+            groups_service.create_group(store, name, [project_id])
+
+
+def _store_order() -> list[str]:
+    with store_session() as store:
+        return [g.name for g in sorted(store.project_groups(), key=lambda g: g.position)]
+
+
+def _on_screen(app: FleetApp) -> list[str]:
+    """The rows the list shows, as ``_cards`` names them: a header the filter hides is left out
+    (``_cards`` keeps every header)."""
+    holder = app.sidebar.query_one("#projects", VerticalScroll)
+    return [
+        _row(child)
+        for child in holder.children
+        if isinstance(child, ProjectCard | GroupHeader) and child.display
+    ]
+
+
+async def _drag_filtered(pilot: Pilot[None], group: str, where: str) -> dict[str, object]:
+    """:func:`_drag` with the active-only filter on: the rows on screen before it and after."""
+    app = fleet_app(pilot)
+    app.sidebar.set_active_only(True)
+    await settle(app)
+    shown = _on_screen(app)
+    dragged = await _drag(pilot, group, where)
+    return {**dragged, "shown": shown, "after": _on_screen(app)}
+
+
+FILTERED = ["group:fa", "prj_a", "group:fc", "prj_c", "prj_l"]
+"""The filtered list: fh and fz, whose projects run no agent, are hidden."""
+
+
+@pytest.mark.parametrize(
+    ("group", "where"),
+    [
+        pytest.param("fa", "group:fc", id="onto-the-next-header-shown-past-a-hidden-group"),
+        pytest.param("fa", "prj_c", id="onto-the-next-groups-card-past-a-hidden-group"),
+        pytest.param("fc", "prj_l", id="the-last-group-shown-onto-a-loose-card"),
+        pytest.param("fc", "below", id="the-last-group-shown-below-the-list"),
+    ],
+)
+def test_with_the_active_only_filter_a_group_snaps_back_where_it_would_land_where_it_is(
+    group: str, where: str, filtered: None
+) -> None:
+    """MINOR 1 of #793's review: "where it is" is among the groups shown, as
+    ``project_groups.step_group`` steps. fa dropped on fc, the next group shown, would land
+    where it is on screen; so would fc, the last group shown, dropped on a loose card or below
+    the list. No mark, nothing moved, nothing for ``u``, and the store's order as it was: the
+    hidden fh and fz did not let it move past them unseen."""
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        return await _drag_filtered(pilot, group, where)
+
+    seen = drive(go, size=SIZE)
+    assert seen["shown"] == FILTERED, seen["shown"]
+    assert seen["marked"] == [], seen["marked"]
+    assert seen["after"] == FILTERED, seen["after"]
+    assert seen["undo"] == 0, "nothing moved: nothing to undo"
+    assert _store_order() == ["fa", "fh", "fc", "fz"]
+
+
+@pytest.mark.parametrize(
+    ("group", "where", "lands_before", "listed", "stored", "step"),
+    [
+        pytest.param(
+            "fc",
+            "group:fa",
+            "group:fa",
+            ["group:fc", "prj_c", "group:fa", "prj_a", "prj_l"],
+            ["fc", "fa", "fh", "fz"],
+            -1,
+            id="up-onto-the-header-shown-before-it",
+        ),
+        pytest.param(
+            "fa",
+            "prj_l",
+            "prj_l",
+            ["group:fc", "prj_c", "group:fa", "prj_a", "prj_l"],
+            ["fh", "fc", "fa", "fz"],
+            +1,
+            id="down-past-the-last-group-shown",
+        ),
+    ],
+)
+def test_with_the_active_only_filter_a_group_lands_where_a_step_would_put_it(
+    group: str,
+    where: str,
+    lands_before: str,
+    listed: list[str],
+    stored: list[str],
+    step: int,
+    filtered: None,
+) -> None:
+    """Its landing slot is taken from the groups shown, as ``project_groups.step_group`` takes
+    it: up, before the group it is dropped on; down, right after the group shown that it then
+    follows, so the hidden groups keep their place as a step leaves them (fa past fc lands
+    before fz, not after it). The store's order is the step's, checked against the step itself
+    once the drag is undone."""
+
+    async def go(pilot: Pilot[None]) -> dict[str, object]:
+        return await _drag_filtered(pilot, group, where)
+
+    seen = drive(go, size=SIZE)
+    assert seen["shown"] == FILTERED, seen["shown"]
+    assert seen["marked"] == [lands_before], seen["marked"]
+    assert seen["after"] == listed, seen["after"]
+    assert seen["undo"] == 1, "one drag, one step back"
+    assert _store_order() == stored
+    with store_session() as store:
+        for name, position in (("fa", 0), ("fh", 1), ("fc", 2), ("fz", 3)):
+            store.update_project_group(
+                groups_service.resolve_group(store, name).id, position=position
+            )
+        hidden = {groups_service.resolve_group(store, name).id for name in ("fh", "fz")}
+        group_id = groups_service.resolve_group(store, group).id
+        groups_service.step_group(store, group_id, step, hidden=hidden)
+    assert _store_order() == stored, "as the keyboard's step leaves it"

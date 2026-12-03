@@ -1676,10 +1676,6 @@ ways on from it."""
 GROUP_TIP = f"click folds · F2 renames · {MENU_TIP} · drag to reorder"
 """A group header's gestures, on hover."""
 
-# A group's guide line (OA8): the left border of its members' cards and of its empty line, from
-# under its header to its last member, so a glance tells which projects are the group's. Its
-# colour is a soft tint of the theme's own text, one per ground (``theme.guide_colours``).
-
 
 def group_name_refusal(typed: str, group_id: str, taken: Iterable[ProjectGroup]) -> str | None:
     """Why a group header's field does not save ``typed``, in the sidebar's words: no name, or
@@ -3193,7 +3189,11 @@ class Sidebar(Vertical):
         if drag.kind == "group":
             before = target.group.id if isinstance(target, GroupHeader) else None
             if before != drag.ident:  # dropped on itself: snap back
-                self.post_message(DropGroup(drag.ident, before=before))
+                try:
+                    stored = self._stored_before(drag.ident, before)
+                except ValueError:
+                    return True  # a group gone or hidden since the mark: snap back
+                self.post_message(DropGroup(drag.ident, before=stored))
             return True
         if isinstance(target, GroupHeader | GroupEmptyLine):
             scope = target.group.id if isinstance(target, GroupHeader) else target.group_id
@@ -3259,6 +3259,11 @@ class Sidebar(Vertical):
         own rows, or before the group after it), and anywhere in the Pinned section: a pinned
         group's place, and a pinned card's, is the pin order, which is ``p``'s, and a pinned
         group is not dragged (:meth:`GroupHeader.drag_state`).
+
+        "Where it is" is among the groups shown (:meth:`_shown_groups`), as
+        ``project_groups.step_group`` steps: with the active-only filter on, the header after
+        it on screen may follow a group the filter hides, and a drop there showed nothing move
+        while the store's order changed and ``u`` took a step (MINOR 1 of #793's review).
         """
         before: str | None = None  # after the last group
         if widget is not holder:
@@ -3276,14 +3281,14 @@ class Sidebar(Vertical):
                     break
             else:
                 return None  # not a row of the list
-        order = [e.group.id for e in self.arrangement.groups] if self.arrangement else []
-        if ident not in order or (before is not None and before not in order):
-            return None  # a pinned group's rows, or a group gone since the frame
-        rest = [group_id for group_id in order if group_id != ident]
-        if before == ident or order.index(ident) == (
+        shown = self._shown_groups()
+        if ident not in shown or (before is not None and before not in shown):
+            return None  # a pinned group's rows, or a group gone or hidden since the frame
+        rest = [group_id for group_id in shown if group_id != ident]
+        if before == ident or shown.index(ident) == (
             rest.index(before) if before is not None else len(rest)
         ):
-            return None  # it would land where it is
+            return None  # it would land where it is, on screen
         if before is not None:
             return self._group_header(before)
         return next(
@@ -3297,6 +3302,32 @@ class Sidebar(Vertical):
             ),
             holder,
         )
+
+    def _unpinned_groups(self) -> list[str]:
+        """The unpinned groups in the arrangement's order, those the filter hides too."""
+        return [e.group.id for e in self.arrangement.groups] if self.arrangement else []
+
+    def _shown_groups(self) -> list[str]:
+        """The unpinned groups the list shows, in order: the arrangement's, less those the
+        active-only filter hides (``project_groups.step_group``'s ``shown``)."""
+        return [g for g in self._unpinned_groups() if g not in self.hidden_groups]
+
+    def _stored_before(self, ident: str, before: str | None) -> str | None:
+        """The group ``ident`` goes before in the store's order (``None``: the end), dropped
+        before the shown group ``before`` (``None``: after the last group shown), as
+        ``project_groups.step_group`` puts it: up, before ``before``; down, right after the
+        shown group it then follows. A drop that lands where steps would land leaves the
+        store's order as they leave it, the groups the filter hides included. ``ident`` and
+        ``before`` are shown groups (:meth:`_place_for_a_group`); ``ValueError`` where one is
+        gone or hidden since."""
+        shown = self._shown_groups()
+        rest = [group_id for group_id in shown if group_id != ident]
+        landing = rest.index(before) if before is not None else len(rest)
+        if landing <= shown.index(ident):
+            return before  # up
+        order = [group_id for group_id in self._unpinned_groups() if group_id != ident]
+        after = order.index(rest[landing - 1]) + 1  # down: right after the one it follows
+        return order[after] if after < len(order) else None
 
     def _mark_drop(self, target: Widget | None) -> None:
         if self._drop_target is target:
