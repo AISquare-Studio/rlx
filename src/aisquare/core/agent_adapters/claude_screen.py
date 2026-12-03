@@ -444,5 +444,5 @@ def boxed_chooser(rows: Sequence[str]) -> bool:
     highlighted = [match for match in options if match.group(1)]
     if len(highlighted) != 1:
         return False
-    starts = highlighted[0].end()
-    return any(match.end() == starts for match in options if not match.group(1))
+    starts = highlighted[0].span()[1]  # not `.end()`: a remote module's method of that name
+    return any(match.span()[1] == starts for match in options if not match.group(1))
