@@ -91,8 +91,8 @@ number is reused by another account.
   mode and Claude Code's own default, so `rlx launch`, `rlx accounts run` and the fleet start
   Claude Code on a Kimi account in `acceptEdits` mode instead and say so in one dim line. A
   mode you name on the command line (`--permission-mode plan`) is kept. Auto mode is also
-  taken out of the session, so a permission dialog never offers "Yes, and switch to auto
-  mode" and Shift+Tab skips it.
+  turned off in the session (Claude Code's `disableAutoMode` setting), so a permission
+  dialog never offers "Yes, and switch to auto mode".
 - **Claude Code's sandbox, for work without a person.** In `acceptEdits`, file edits in the
   agent's folders run without asking, and a shell command no allow rule covers asks. Where
   your machine can run Claude Code's own sandbox, a fleet agent on a Kimi account runs its

@@ -47,9 +47,10 @@ EDITING_TOOLS: Final = frozenset({"Edit", "Write"})
 spells the denial: the tool policy folds it into one ``--disallowedTools`` with its own."""
 
 GUARD: Final[Mapping[str, Any]] = {"permissions": {"disableAutoMode": "disable"}}
-"""Settings that keep the session out of :data:`SERVER_CHECKED_MODE` whatever a person picks:
-it is not in Shift+Tab's cycle nor offered by a permission dialog, and a launch naming it
-starts in Claude Code's manual mode instead."""
+"""Settings that keep the session out of :data:`SERVER_CHECKED_MODE` whatever a person picks
+(Claude Code: "Disable auto mode"): measured on 2.1.335, a permission dialog no longer offers
+"Yes, and switch to auto mode" (``tests/test_claude_native_kimi_sandbox.py`` proves it on
+every Claude leg of CI)."""
 
 
 def off_server_checks(argv: Sequence[str]) -> tuple[list[str], bool]:
