@@ -31,8 +31,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and `tell`, `stop` and `restart` (which resumes the same session) work on it. `fleet switch`
   moves it to another Kimi account. Switching a Kimi agent to an Anthropic account, or the
   other way, is refused before anything stops, because a conversation can't move between
-  providers. A restart or fork onto the other provider's account starts fresh, with a
-  hand-off prompt. Remote Control, explainability tracing and Claude Code's auto mode stand
+  providers, judged from the provider rlx recorded when it started the agent, so removing
+  its account changes nothing. A restart or fork onto the other provider's account starts
+  fresh, with a hand-off prompt. `rlx accounts remove` refuses a Kimi account a fleet agent
+  still runs on, since the agent's next request needs its key; `--force` removes it anyway
+  and names the agents. Remote Control, explainability tracing and Claude Code's auto mode stand
   aside on a Kimi account, with one dim line each: tracing keeps Kimi's base URL, and the
   agent runs in `acceptEdits` mode, because auto mode's safety check is on Anthropic's
   server. No credential crosses

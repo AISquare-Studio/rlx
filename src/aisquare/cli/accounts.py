@@ -1483,13 +1483,24 @@ def _add_kimi(
 
 
 @app.command("remove", context_settings=SLOT_ARGS)
-def remove(slot: SlotRef) -> None:
+def remove(
+    slot: SlotRef,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Remove a Kimi account even while fleet agents run on it (they lose its key).",
+        ),
+    ] = False,
+) -> None:
     """Forget a managed account: its directory is kept beside itself as <n>.removed-<stamp>."""
     account = _resolve(slot)
     identity = core.identity(account)
     notes: list[str] = []
     try:
-        moved = accounts_service.remove(account, notes=notes)
+        moved = accounts_service.remove(account, notes=notes, force=force)
+    except accounts_service.LiveOnSlot as exc:
+        fail(str(exc), error="agents_on_slot", ref=slot)
     except accounts_service.AccountsError as exc:
         fail(str(exc), error="not_removable", ref=slot)
     if get_state().json_output:

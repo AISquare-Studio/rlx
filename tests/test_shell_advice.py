@@ -66,6 +66,9 @@ DOCTOR_ROWS = frozenset({"_warn", "_fail", "degrade", "DoctorCheck"})
 
 ALLOWED: dict[str, str] = {
     "core/sandbox_roots.py::forget_argv": "data: returns the argv; its callers wrap it",
+    "services/claude_accounts.py::_stop_or_reap": (
+        "data: returns the refusal's stop and reap commands, which remove wraps in shell_advice"
+    ),
     "services/adopt.py::_held_note": (
         "data: the argv that runs an agent in its account, which server_note wraps"
     ),
