@@ -547,10 +547,7 @@ def test_an_overview_sweeps_the_parse_of_a_removed_slot_and_keeps_no_login_file(
     gone = core.claude_json_path(slots[1])
     service.overview()
     names = {path.name for path, _parse in parsed_files._KEPT}
-    # Each slot's identity, and its marker, which says whether a model provider other than
-    # Anthropic backs it (a Kimi-backed slot's `provider`): neither is a login file.
-    assert names <= {".claude.json", core.MARKER} and ".claude.json" in names
-    assert ".credentials.json" not in names
+    assert names == {".claude.json"}
     assert _kept(gone) != []
     core.remove_account(slots[1])
     service.overview()
