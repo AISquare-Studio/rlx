@@ -49,6 +49,10 @@ SHLEX_KEPT: dict[tuple[str, str], tuple[int, str]] = {
     ("services/diagnostics.py", "_trust_fix"): (1, "its POSIX branch; Windows its own"),
     ("cli/ui/attach.py", "compose"): (1, "a binding's args put in the bind form to edit"),
     ("cli/ui/views/app_settings.py", "binding_text"): (1, "a binding's args as shown"),
+    ("core/agent_adapters/claude_provider.py", "key_helper"): (
+        1,
+        "a Kimi slot's apiKeyHelper: a line Claude Code itself runs in its shell, never pasted",
+    ),
 }
 
 
