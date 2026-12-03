@@ -45,6 +45,7 @@ from aisquare.cli.ui.terminal import EscapeToSidebar, TerminalPane
 from aisquare.core import program, selfcli
 from aisquare.core.agent_adapters import stage_mark_of
 from aisquare.core.selfcli import CliResult
+from aisquare.core.version import release_name
 from aisquare.models import CheckStatus, DoctorCheck
 from aisquare.services import install_route, onboarding
 from aisquare.services.onboarding import FixCommand, FixResult, Runner
@@ -309,7 +310,10 @@ class DoctorView(VerticalScroll):
 
     DEFAULT_CSS = """
     DoctorView { padding: 1 2; }
-    DoctorView #doctor-scope { height: auto; margin-bottom: 1; text-style: bold; }
+    DoctorView #doctor-scope {
+        height: auto; margin-bottom: 1; text-style: bold;
+        text-wrap: nowrap; text-overflow: ellipsis;
+    }
     DoctorView #doctor-rerun { margin-bottom: 1; }
     DoctorView #doctor-status { height: auto; margin-top: 1; }
     DoctorView #doctor-fixes { height: auto; }
@@ -373,9 +377,9 @@ class DoctorView(VerticalScroll):
         """Button id → the fix it runs, for the report currently shown."""
         self.busy = False
         self.about: str | None = None
-        """What the report on screen is about — a project's name, or "this machine" — named
-        in the machine Doctor's header (review of #261, m9: nothing on screen said which
-        project the rows described)."""
+        """What the report on screen is about — "the project" and its name, or "this machine"
+        — named in the machine Doctor's header (review of #261, m9: nothing on screen said
+        which project the rows described), after rlx's version (VR1)."""
         self._rerunning = False
         """A run is under way and no report has arrived since: the status line says so."""
 
@@ -500,9 +504,14 @@ class DoctorView(VerticalScroll):
         self.call_later(self._rebuild_fixes)
 
     def _show_about(self) -> None:
+        """The header: rlx's version (``core.version.release_name``), then what the checks are
+        about, the project named as a project: ``rlx 0.10.2.1 · checks for the project rlx
+        0.10.3``, ``rlx 0.10.2.1 · checks for this machine``. The owner read the project
+        ``rlx 0.10.3``'s name, alone after "checks for", as rlx's version (VR1). One row: a name
+        too long for it is cut at its end with ``…``, so the version, first, is never cut."""
         if self.machine:
-            header = Text(f"checks for {self.about}") if self.about else Text("")
-            self.query_one("#doctor-scope", Static).update(header)
+            header = release_name() + (f" · checks for {self.about}" if self.about else "")
+            self.query_one("#doctor-scope", Static).update(Text(header))
 
     async def _rebuild_fixes(self) -> None:
         """Replace the buttons for the report now shown.

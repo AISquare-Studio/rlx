@@ -56,6 +56,7 @@ from aisquare.cli.ui.views.settings_hub import SettingsHubView
 from aisquare.cli.ui.views.tmux_page import ConfirmPaneScreen, TmuxView
 from aisquare.core import claude_accounts as core
 from aisquare.core.store import store_session
+from aisquare.core.version import __version__
 from aisquare.models import (
     AccountsOverview,
     CheckStatus,
@@ -646,7 +647,7 @@ def test_doctor_shows_the_report_from_start_while_it_runs_the_checks_again() -> 
 
     during, runs, after, row = _drive(go, doctor=doctor)
     header, report, status = during
-    assert header == "checks for this machine"
+    assert header == f"rlx {__version__} · checks for this machine"
     assert "⚠ gh: logged out 9 days ago" in report, "the report from start, at once"
     assert status == "… running the checks again"
     assert runs == 2, "start, then the page's own run (still held)"
@@ -660,7 +661,8 @@ def test_the_doctor_page_names_the_project_its_checks_are_about(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Settings → Doctor runs for the project most recently selected, and with *⚙ Settings*
-    highlighted nothing on screen said which: the header names it, by its nickname."""
+    highlighted nothing on screen said which: the header names it, by its nickname, as a
+    project, after rlx's version (VR1)."""
     root = tmp_path / "alpha"
     root.mkdir()
     (tmp_path / "beta").mkdir()
@@ -687,9 +689,10 @@ def test_the_doctor_page_names_the_project_its_checks_are_about(
         return during, _doctor_page(app)
 
     during, after = _drive(go, doctor=doctor)
-    assert during[0] == "checks for beta", "the report on screen is still the one from start"
-    assert during[2] == "… running the checks for Payments [v2]"
-    assert after[0] == "checks for Payments [v2]" and after[2] == ""
+    rlx = f"rlx {__version__}"
+    assert during[0] == f"{rlx} · checks for the project beta", "still the report from start"
+    assert during[2] == "… running the checks for the project Payments [v2]"
+    assert after[0] == f"{rlx} · checks for the project Payments [v2]" and after[2] == ""
 
 
 # --- the status line --------------------------------------------------------------------

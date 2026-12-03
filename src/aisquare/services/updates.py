@@ -35,7 +35,7 @@ from datetime import UTC, datetime, timedelta
 
 from aisquare.core.config import load_config
 from aisquare.core.store import store_session
-from aisquare.core.version import __version__
+from aisquare.core.version import __version__, release_name
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import install_route
@@ -374,9 +374,9 @@ class Reattached:
     def toast(self) -> str:
         """``✓ aisquare 0.8.3 — 2 agents reattached, 1 restarted (coder-1: pane gone)``."""
         head = (
-            f"✓ rlx {self.version}"
+            f"✓ {release_name(self.version)}"
             if self.updated
-            else f"rlx {self.version} is still installed: the update did not move it"
+            else f"{release_name(self.version)} is still installed: the update did not move it"
         )
         count = len(self.kept)
         parts = [f"{count} agent{'' if count == 1 else 's'} reattached"]
