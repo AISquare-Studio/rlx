@@ -36,10 +36,53 @@ _PIN_KEY = "active_project_id"
 _HOME_LAYOUT = ("config.toml", "rlx.db", "context.db", "agents.json")
 
 
-def _is_aisquare_home(candidate: Path) -> bool:
-    """Whether ``candidate`` is an aisquare *home*, not a project marker.
+#: How two spellings of a path are compared: case folded where the platform folds it
+#: (Windows: ``os.path.normcase``), as written elsewhere. Named so a test can compare as either.
+_case_as_compared = os.path.normcase
 
-    Matched structurally rather than by path, because the home that matters is
+
+def _spelling(path: Path) -> str:
+    """``path`` spelt as :func:`_own_homes` keeps its homes, for a comparison with no ``stat``:
+    absolute, ``..`` and doubled separators gone, case folded where the platform folds it."""
+    return _case_as_compared(os.path.normpath(os.path.abspath(path)))
+
+
+def _own_homes() -> frozenset[str]:
+    """rlx's own homes, spelt for :func:`_names_own_home`, taken once a walk with no ``stat`` of
+    any home: those a variable or ``HOME`` names (:func:`paths.own_homes`), each as named and
+    with the folder it is in resolved (``os.path.realpath`` of that folder, never of the home),
+    so a ``HOME`` under a link (``/var`` for ``/private/var``) still names the folder the walk
+    is in; and the account's own (:func:`paths.account_home`), as the system spells it, which
+    is how it is resolved, asked of nothing at all (the account's home is never ``stat``-ed
+    from a scratch ``HOME``)."""
+    spelt: set[str] = set()
+    for home in paths.own_homes():
+        home = Path(os.path.abspath(home))
+        spelt.add(_spelling(home))
+        spelt.add(_spelling(Path(os.path.realpath(home.parent)) / home.name))
+    account = paths.account_home()
+    if account is not None:
+        spelt.update(_spelling(account / name) for name in (paths.HOME_NAME, paths.OLD_HOME_NAME))
+    return frozenset(spelt)
+
+
+def _names_own_home(candidate: Path, homes: frozenset[str], *, resolved: bool) -> bool:
+    """Whether ``candidate`` is one of rlx's own ``homes`` by its path alone, never asked of the
+    disk (SH5): spelt as one, or, its folder not ``resolved`` yet, once that folder is
+    (``os.path.realpath`` of the folder, not of ``candidate``)."""
+    if _spelling(candidate) in homes:
+        return True
+    if resolved:
+        return False
+    return _spelling(Path(os.path.realpath(candidate.parent)) / candidate.name) in homes
+
+
+def _is_aisquare_home(candidate: Path, homes: frozenset[str]) -> bool:
+    """Whether ``candidate``, a ``.aisquare`` that is there and not one of rlx's own homes by
+    its path, is a home anyway, not a project marker: a link to one of ``homes``, or a folder
+    laid out as a home.
+
+    Matched structurally as well as by path, because the home that matters is
     not always the configured one: the test suite redirects ``AISQUARE_HOME``
     into a temp tree while the developer's real ``~/.aisquare`` is still
     sitting above ``tempfile.gettempdir()``, and only a structural check sees
@@ -48,7 +91,7 @@ def _is_aisquare_home(candidate: Path) -> bool:
     if not candidate.is_dir():
         return False
     try:
-        if candidate.resolve() == paths.aisquare_home().resolve():
+        if _spelling(candidate.resolve()) in homes:
             return True
     except OSError:  # pragma: no cover - unresolvable path is not our home
         pass
@@ -113,16 +156,29 @@ def marks_project_root(directory: Path) -> bool:
     and from 3.14 says False for any ``OSError``. On 3.14 the walk went on from a root under
     ``chmod 000`` to the nearest marked ancestor, and a 0.8.0 row was filed under that
     board, whose ``project forget`` was refused (review of #259, round 42, 5/11).
+
+    rlx's own home is told by its path before anything asks the disk (SH5,
+    :func:`_names_own_home`): from a folder under the home with no marker, the walk ran
+    ``stat`` on ``~/.aisquare`` and on files in it, and where a sandbox refused that read the
+    doctor's code-index row said "not evaluated (EPERM ~/.aisquare)" (#6723, #6932).
     """
+    return _marks_project_root(directory, _own_homes(), resolved=False)
+
+
+def _marks_project_root(directory: Path, homes: frozenset[str], *, resolved: bool) -> bool:
+    """:func:`marks_project_root` with rlx's own ``homes`` taken once for a whole walk, and
+    ``directory`` already ``resolved`` there (a resolved start's parents are)."""
     for marker in ROOT_MARKERS:
         candidate = directory / marker
+        if marker == paths.OLD_HOME_NAME and _names_own_home(candidate, homes, resolved=resolved):
+            continue  # rlx's own home, never a project's marker: not asked of the disk at all
         try:
             os.stat(candidate)
         except OSError as exc:
             if _gone(exc):
                 continue
             raise
-        if marker == ".aisquare" and _is_aisquare_home(candidate):
+        if marker == paths.OLD_HOME_NAME and _is_aisquare_home(candidate, homes):
             continue
         return True
     return False
@@ -372,8 +428,9 @@ def find_project_root(start: Path) -> Path:
     common = git_common_root(start)
     if common is not None:
         return common
+    homes = _own_homes()
     for directory in (start, *start.parents):
-        if marks_project_root(directory):
+        if _marks_project_root(directory, homes, resolved=True):
             return directory
     return start
 
@@ -388,7 +445,9 @@ def real_project_root(start: Path) -> Path | None:
         start = start.resolve()
         root = git_common_root(start)
         if root is None:
-            root = next((d for d in (start, *start.parents) if marks_project_root(d)), None)
+            homes = _own_homes()
+            walk = (start, *start.parents)
+            root = next((d for d in walk if _marks_project_root(d, homes, resolved=True)), None)
         if root is None:
             return None
         root = root.resolve()
