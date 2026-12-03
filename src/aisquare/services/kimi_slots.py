@@ -257,8 +257,11 @@ def _merge_plain_permissions(account: ClaudeAccount) -> tuple[str, ...]:
         sharing.merge_permissions(account, source)
     except (sharing.SharingError, OSError) as exc:
         return (
-            f"the plain claude's permissions were not merged into it ({exc}) — "
-            f"fix that, then run: {prog.word()} accounts settings --sync",
+            f"the plain claude's permissions were not merged into it ({exc})"
+            + prog.shell_advice(
+                f" — fix that, then run: {prog.word()} accounts settings --sync",
+                app=" — fix that, then turn on App settings' share settings.json",
+            ),
         )
     return ()
 
