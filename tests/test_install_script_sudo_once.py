@@ -1003,6 +1003,36 @@ def test_however_the_installer_ends_the_keep_alive_stops_and_sudo_is_dropped(
     assert _left_behind(group, within=2.0) == [], "the keep-alive or its sleep outlived it"
 
 
+@pytest.mark.parametrize("shell", list(SHELLS))
+@pytest.mark.parametrize(
+    ("ending", "status"),
+    [("kill -INT $$", 130), ("kill -TERM $$", 143), ("exit 0", 0)],
+    ids=["INT", "TERM", "exit"],
+)
+def test_a_sleep_no_term_reaches_still_ends_with_the_keep_alive(
+    tmp_path: Path, ending: str, status: int, shell: str
+) -> None:
+    """IN1c (CI on #766, [INT-dash]): the keep-alive was gone and its `sleep 5` was not. The
+    keep-alive stopped its sleep with a TERM. One sent as that sleep was being started
+    reached a child that still had the keep-alive's own trap, which swallowed it; the sleep
+    then ran its whole length. Sent at once, about half are lost under dash and bash. That
+    window is a few microseconds wide, so here the sleep is one no TERM reaches (it ignores
+    TERM), every time: the keep-alive must still end it, and not end before it has. It is
+    in its sleep when the installer ends (a second in, at a 5 s cadence), so one left
+    behind is still there 2 s later."""
+    box = machine(tmp_path, "linux", cached=True, shell=_shell(shell))
+    real = (box.bin / "sleep").resolve()
+    (box.bin / "sleep").unlink()
+    _write(box.bin / "sleep", f"#!/bin/sh\ntrap '' TERM\nexec '{real}' \"$@\"\n")
+    result, group = _no_terminal_run(box, f"sleep 1\n{ending}", every=5)
+
+    assert re.search(r"keeper=\d+", result.stdout), result.stdout + result.stderr
+    assert "SURVIVED" not in result.stdout
+    assert result.returncode == status, result.stdout + result.stderr
+    assert box.calls[-1] == "-k", box.calls
+    assert _left_behind(group, within=2.0) == [], "the keep-alive's sleep outlived it"
+
+
 def _environment(box: Machine) -> dict[str, str]:
     """What `sh()` hands install.sh, on this box's PATH and HOME."""
     environment = dict(os.environ)
