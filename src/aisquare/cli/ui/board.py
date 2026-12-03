@@ -248,6 +248,8 @@ class NeedsYou:
 
     agents: dict[str, list[str]] = field(default_factory=dict)
     """Each kind's agents, by the name asq's left pane gives them, in the model's order."""
+    said: dict[tuple[str, str], str] = field(default_factory=dict)
+    """What each agent's row says, by (kind, name): the model's words (``Need.said``)."""
 
     def count(self, kind: str) -> int:
         return len(self.agents.get(kind, ()))
@@ -286,6 +288,8 @@ def needs_you(
         named = found.agents.setdefault(need.kind, [])
         if need.subject not in named:
             named.append(need.subject)
+            if need.said:
+                found.said[(need.kind, need.subject)] = need.said
     return found
 
 
@@ -1366,12 +1370,19 @@ class BoardPanel(Vertical):
             asked = self._question_of(target)
             text.append(f"{target} asks: ", style="bold")
             text.append(watch.one_row(asked.text) if asked else "a question")
-        elif kind == "handover":
-            text.append(team_service.handover_failed_said(target), style="bold")
         else:
-            text.append(f"{target} waits for you in its pane", style="bold")
+            text.append(self._agent_said(kind, target), style="bold")
         text.append("   shows it" if self.standalone else "   selects it", style="dim")
         return text
+
+    def _agent_said(self, kind: str, label: str) -> str:
+        """What an agent's lane row says: the needs model's words for it (``Need.said``)."""
+        said = self.needs.said.get((kind, label))
+        if said:
+            return said
+        if kind == needs_model.HANDOVER:
+            return team_service.handover_failed_said(label)
+        return f"{label} waits for you in its pane"
 
     def _question_of(self, label: str) -> TeamEvent | None:
         """The newest question the agent named ``label`` asked, from the feed."""
@@ -1436,7 +1447,7 @@ class BoardPanel(Vertical):
             self._show_detail(detail)
             return
         else:
-            detail.append(f"🔔 {label} waits for you in its pane", style="bold")
+            detail.append(f"🔔 {self._agent_said(kind, label)}", style="bold")
         detail.append("\nAnswer it in rlx: its row in the left pane opens the pane.", style="dim")
         self.detail_moment = None
         self._show_detail(detail)

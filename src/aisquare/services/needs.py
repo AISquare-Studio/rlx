@@ -14,7 +14,10 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
   Codex approval) or stopped on auto-mode refusals: its fleet row's DERIVED state is
   ``attention`` (``fleet._derive``). That clears the moment the pane moves on after a grant,
   where the stored row stays ``attention`` until the turn ends: rlx installs no PostToolUse
-  hook for Claude Code.
+  hook for Claude Code. So does one held before or outside a turn, where no hook runs (RA8,
+  RA9): Claude Code's folder-trust question or its first-run Security notes, a Codex dialog
+  before its first hook, a first message no turn took (``unsent``), and a Claude Code dialog
+  its screen reader does not know (Teach auto mode). Its row says which (:func:`waiting_said`).
 - ``handover``: an agent at its usage limit whose automatic hand-over failed with no reset to
   resume at (#104, ``FleetAgentStatus.handover_failed``).
 - ``question``: a question for the owner that is still its live asker's last word on the board
@@ -65,6 +68,9 @@ class Need:
     the asker's board name for a question. The lane's row selects the agent by it."""
     agent_id: str | None = None
     """The fleet row's id, for an agent's need (``None`` for a question)."""
+    said: str = ""
+    """What the lane's row says of an agent's need (:func:`agent_said`): what happened, and
+    the one thing to do. Empty for a question, whose row quotes it."""
 
 
 def agent_need(status: FleetAgentStatus) -> str | None:
@@ -78,10 +84,40 @@ def agent_need(status: FleetAgentStatus) -> str | None:
     return None
 
 
+def waiting_said(status: FleetAgentStatus) -> str:
+    """What the lane says of an agent whose need is :data:`WAITING`: what holds it, read off
+    the detail the fleet derived (``fleet._with_trust_prompts``, ``fleet._with_first_prompts``,
+    ``fleet._derive``), and the one thing to do, in plain words and no command (R13). Each is
+    short enough that the lane draws it whole at 60 columns for a label of up to 10
+    characters, and its row whole at 100, its key's words too, for ``coder-1``."""
+    from aisquare.services import fleet as fleet_service  # its constants; nothing is read
+
+    label = status.agent.label
+    detail = status.detail or ""
+    if detail.startswith(fleet_service.TRUST_PROMPT):
+        return f"{label} asks for folder trust: open it to answer"
+    if detail == fleet_service.SECURITY_NOTES_DETAIL:
+        return f"{label} shows Security notes: open it to go on"
+    if detail.startswith(fleet_service.AT_A_DIALOG):
+        return f"{label} is at a dialog: open it to answer"
+    if detail.startswith(fleet_service.UNREAD_DIALOG):
+        return f"{label} is at a dialog rlx doesn't know: open it"
+    if status.agent.first_prompt == "unsent":
+        return f"{label} missed its message: open it to resend"
+    return f"{label} waits for you in its pane"
+
+
+def agent_said(status: FleetAgentStatus, kind: str) -> str:
+    """The lane's words for the need ``kind`` that ``status`` raises (:func:`agent_need`)."""
+    if kind == HANDOVER:
+        return team_service.handover_failed_said(status.agent.label)
+    return waiting_said(status)
+
+
 def agent_needs(statuses: Iterable[FleetAgentStatus]) -> list[Need]:
     """Each row's need, in the rows' order: what the sidebar counts, and the lane's agent rows."""
     return [
-        Need(kind, status.agent.label, agent_id=status.agent.id)
+        Need(kind, status.agent.label, agent_id=status.agent.id, said=agent_said(status, kind))
         for status in statuses
         if (kind := agent_need(status)) is not None
     ]

@@ -1,0 +1,392 @@
+"""A Claude Code dialog the screen reader did not know is read as a dialog: nothing types into
+it, and it needs the person (0.10.3's RA9; #6420).
+
+#6420: a reviewer sat at Claude Code's "Teach auto mode about your environment?", its scan of
+the shell history on. The screen reader knew no such dialog (no footer it reads, no input box
+drawn), so its screen read as no dialog at all: ``fleet tell``, the manager's nudge and the
+quiet compaction would type into it, and an Enter there is its ``Continue``, which starts the
+scan. The owner's standing choice there is Esc; rlx must not press anything itself.
+
+Now ``claude_screen.modal_showing`` (``AgentScreen.modal``, which every typer asks) names the
+form by its title and its ``Continue`` row, never its footer's words, and any chooser drawn in a
+box at the bottom of the pane, one row highlighted. Busy output is no dialog: a turn printing
+the same box, its input box drawn under it, a reply quoting the form, a banner.
+
+And the fleet reads an agent held at such a dialog ``attention`` (``fleet._derive``'s
+``dialog_box``, before its first hook ``fleet._start_dialog``): a need, with its lane row
+(``tests/test_dialogs_need_you.py``).
+
+The 'Teach auto mode' screen is RECONSTRUCTED from Claude Code 2.1.335's own strings, not
+captured (``tests/captain_screens.TEACH_AUTO_MODE``).
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from aisquare.core.agent_adapters import claude_screen, get_adapter
+from aisquare.core.agent_adapters.types import screen_of
+from aisquare.core.tmux import TmuxError
+from aisquare.models import FleetAgent, ProjectInfo
+from aisquare.services import fleet as fleet_service
+from aisquare.services import needs
+from aisquare.services.captain import screen as pane_screen
+from tests import captain_screens as shots
+from tests import test_fleet_service as fleet_suite
+from tests.test_delivery_guards import _deferred, _waiting
+from tests.test_fleet_service import (
+    FakeTmux,
+    _board_session,
+    _coder,
+    _events,
+)
+
+# The fleet suite's fixtures, bound here so pytest finds them for this module's tests.
+tmux = fleet_suite.tmux
+clock = fleet_suite.clock
+claude_on_path = fleet_suite.claude_on_path
+repo = fleet_suite.repo
+project = fleet_suite.project
+
+TEACH = claude_screen.TEACH_AUTO_MODE_SAID
+UNKNOWN = claude_screen.UNKNOWN_DIALOG_SAID
+
+DIALOGS = {
+    "teach-auto-mode": (shots.TEACH_AUTO_MODE, TEACH),
+    "teach-auto-mode-60-columns": (shots.TEACH_AUTO_MODE_60, TEACH),
+    "teach-auto-mode-with-a-footer": (shots.TEACH_AUTO_MODE_FOOTED, TEACH),
+    "a-boxed-chooser": (shots.BOXED_CHOOSER, UNKNOWN),
+}
+"""Each RA9 screen, and what the reader names it."""
+
+BUSY = {
+    "a-turn-printing-a-boxed-chooser": shots.BUSY_BOXED_OUTPUT,
+    "a-reply-quoting-the-form": shots.TEACH_AUTO_MODE_QUOTED,
+    "a-banner-in-a-box": shots.BOXED_BANNER,
+    "working-mid-turn": shots.REAL_WORKING,
+    "a-list-mid-turn": shots.MID_TURN_LIST,
+    "working-quoting-a-chooser": shots.WORKING_QUOTING,
+    "idle": shots.REAL_IDLE,
+}
+"""Screens that are no dialog, however much they look like one."""
+
+TYPED = "please rebase"
+
+
+def _claude() -> FleetAgent:
+    return FleetAgent(
+        id="agt_reader", project_id="prj_alpha", label="coder-1", role="coder", pane_id="%1",
+        cwd=Path("/w"), agent="claude-code", created_at=datetime.now(UTC),
+    )  # fmt: skip
+
+
+# --- the reader ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dialog", sorted(DIALOGS))
+def test_teach_auto_mode_and_an_unknown_boxed_chooser_read_as_dialogs(dialog: str) -> None:
+    """``AgentScreen.modal`` names each, as the captain's reader and every typer ask it, and
+    none reads as a prompt ready for a typed line. Its ``Continue`` row and its title are what
+    is read, so the form reads with or without a footer, wrapped at 60 columns, ``Continue``
+    highlighted or not."""
+    lines, named = DIALOGS[dialog]
+    read = screen_of(get_adapter("claude-code"))
+    assert read.modal(lines) == named
+    assert pane_screen.modal_showing(_claude(), lines) == named
+    assert not pane_screen.ready(_claude(), lines)
+    assert claude_screen.composer_text(lines) is None, "no box: nothing reads it as a draft"
+
+
+@pytest.mark.parametrize("busy", sorted(BUSY))
+def test_busy_output_is_no_dialog_where_its_dialog_is_one(busy: str) -> None:
+    """No false needs: a screen that only shows output is read as no dialog, beside the dialog
+    it looks like, which is (a turn printing the very box the unknown chooser draws, a reply
+    quoting the form's title and its ``Continue``)."""
+    read = screen_of(get_adapter("claude-code"))
+    assert read.modal(BUSY[busy]) is None, busy
+    assert read.modal(shots.BOXED_CHOOSER) == UNKNOWN
+    assert read.modal(shots.TEACH_AUTO_MODE) == TEACH
+
+
+SCREENS = Path(__file__).parent / "fixtures" / "agent_screens" / "claude-code.json"
+
+
+def _captures() -> dict[str, list[str]]:
+    shown = json.loads(SCREENS.read_text(encoding="utf-8"))
+    return {
+        f"{kind}: {s['what']}": s["rows"]
+        for kind in ("dialogs", "not_dialogs")
+        for s in shown[kind]
+    }
+
+
+def test_the_two_new_shapes_add_their_dialogs_and_take_no_real_capture_for_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every real Claude Code screen the suite holds (``fixtures/agent_screens``: its dialogs,
+    its idle and working screens, 2.1.318 to 2.1.332) reads exactly as it does with neither new
+    shape known, while the two RA9 screens read as dialogs only with them."""
+    screens = {
+        **_captures(),
+        "RA9: teach": shots.TEACH_AUTO_MODE,
+        "RA9: boxed chooser": shots.BOXED_CHOOSER,
+    }
+    assert len(screens) >= 40
+    known = {what: claude_screen.modal_showing(rows) for what, rows in screens.items()}
+    monkeypatch.setattr(claude_screen, "teach_auto_mode", lambda _lines: False)
+    monkeypatch.setattr(claude_screen, "boxed_chooser", lambda _rows: False)
+    unknown = {what: claude_screen.modal_showing(rows) for what, rows in screens.items()}
+    changed = {
+        what: (unknown[what], known[what]) for what in screens if known[what] != unknown[what]
+    }
+    assert changed == {"RA9: teach": (None, TEACH), "RA9: boxed chooser": (None, UNKNOWN)}
+
+
+# --- nothing types into it ---------------------------------------------------------------------
+
+TYPED_INTO = ["teach-auto-mode", "teach-auto-mode-60-columns", "a-boxed-chooser"]
+
+
+@pytest.mark.parametrize("dialog", TYPED_INTO)
+def test_a_tell_to_an_agent_at_it_types_nothing_and_says_what_is_open(
+    dialog: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """R6 F5's guard, now for these too: its hooks say ``waiting``, and the tell is a board
+    note whose words say what is open; nothing is pasted, and no Enter is sent for its
+    ``Continue`` to take."""
+    lines, named = DIALOGS[dialog]
+    agent = _coder(project)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = lines
+
+    result = fleet_service.tell(project, "coder-1", TYPED)
+
+    assert not result.delivered and result.typed == "no", result
+    assert tmux.typed == [], "nothing pasted, no Enter"
+    assert f"its pane shows {named}" in result.how, result.how
+    assert _events(project, "note") == [TYPED], "kept as a board note"
+
+
+@pytest.mark.parametrize("dialog", TYPED_INTO)
+def test_a_tell_to_an_agent_the_fleet_reads_held_there_types_nothing(
+    dialog: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same agent once the fleet reads it held at the dialog (its pane drew it after the
+    hook, and has been quiet since): ``attention``, which no tell types into either."""
+    lines, _named = DIALOGS[dialog]
+    agent = _held(tmux, project, lines)
+    _later(monkeypatch, QUIET)
+    assert fleet_service.status_of(agent).state == "attention"
+
+    result = fleet_service.tell(project, "coder-1", TYPED)
+
+    assert not result.delivered and result.typed == "no", result
+    assert tmux.typed == [], "nothing pasted, no Enter"
+
+
+@pytest.mark.parametrize("dialog", TYPED_INTO)
+def test_the_nudge_never_types_into_it_and_waits(
+    dialog: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """R25's guard, for these too: the manager's hooks say waiting, its screen shows the
+    dialog. Nothing is pasted, no key is sent, and the nudge waits for it to close."""
+    manager = _waiting(tmux, project)
+    tmux.screens[manager.pane_id] = DIALOGS[dialog][0]
+
+    assert fleet_service.nudge_manager(project.id, reason="task_done") is False
+
+    assert tmux.typed == [], "nothing pasted, no Enter"
+    assert _deferred(manager) is not None, "the nudge waits for the dialog to close"
+
+
+@pytest.mark.parametrize("dialog", TYPED_INTO)
+def test_the_quiet_compaction_refuses_it(
+    dialog: str, tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """P1 WS-4's ``/compact`` asks the same reader first: the dialog is its refusal."""
+    lines, named = DIALOGS[dialog]
+    agent = _coder(project)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = lines
+
+    assert fleet_service.quiet_prompt_refusal(agent) == f"{named} is showing"
+
+
+# --- it needs the person -----------------------------------------------------------------------
+
+_REAL_NOW = fleet_service._now
+QUIET = timedelta(seconds=30)
+"""How long a held pane has printed nothing when the fleet reads it, past ``ACTIVITY_WINDOW``."""
+
+
+def _later(monkeypatch: pytest.MonkeyPatch, by: timedelta) -> None:
+    """The fleet reads ``by`` after now (``fleet._now``, every listing's time): its rows'
+    hooks and their panes' output that much older, with no wait."""
+    monkeypatch.setattr(fleet_service, "_now", lambda: _REAL_NOW() + by)
+
+
+def _drawn(tmux: FakeTmux, agent: FleetAgent, lines: Sequence[str], *, at: int = 0) -> None:
+    """``agent``'s pane draws ``lines``, ``at`` seconds on from now."""
+    tmux.screens[agent.pane_id] = list(lines)
+    tmux.printed(agent.pane_id, ago=timedelta(seconds=-at))
+
+
+def _held(tmux: FakeTmux, project: ProjectInfo, lines: Sequence[str]) -> FleetAgent:
+    """An agent starts, its turn ends (its Stop: ``waiting``), and its pane then draws
+    ``lines``."""
+    agent = _coder(project)
+    _board_session(agent, "waiting")
+    tmux.set_command(agent.pane_id, "claude")
+    _drawn(tmux, agent, lines)
+    return agent
+
+
+@pytest.mark.parametrize("dialog", sorted(DIALOGS))
+def test_an_agent_held_at_it_after_a_turn_is_a_need_with_its_row(
+    dialog: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Its hooks say ``waiting``, and its pane drew the dialog after the last one and has been
+    quiet since: the listing reads it ``attention``, a need of the one model the lane, the
+    sidebar and both bells read, with its row's words. Answered in its pane (Esc), the pane
+    prints its idle box: it reads ``waiting`` again, and needs nobody."""
+    lines, named = DIALOGS[dialog]
+    agent = _held(tmux, project, lines)
+    _later(monkeypatch, QUIET)
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert (status.state, status.detail) == ("attention", fleet_service.unread_dialog_detail(named))
+    assert needs.agent_need(status) == needs.WAITING
+    said = needs.agent_said(status, needs.WAITING)
+    assert said == "coder-1 is at a dialog rlx doesn't know: open it", said
+    _drawn(tmux, agent, shots.REAL_IDLE, at=10)
+    (status,) = fleet_service.list_agents(project)
+    assert (status.state, needs.agent_need(status)) == ("waiting", None)
+
+
+def test_an_agent_held_at_it_mid_turn_is_a_need(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its hooks say ``working`` (no Stop came), its pane quiet past ``[fleet]
+    busy_quiet_seconds`` and its box not idle: held at the form, it reads ``attention``."""
+    agent = _coder(project)
+    _board_session(agent, "working")
+    tmux.set_command(agent.pane_id, "claude")
+    _drawn(tmux, agent, shots.TEACH_AUTO_MODE)
+    _later(monkeypatch, timedelta(minutes=2))
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert (status.state, status.detail) == ("attention", fleet_service.unread_dialog_detail(TEACH))
+
+
+def test_a_tick_that_could_not_read_the_output_times_reads_no_dialog(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pane's output time is read fail-open (``fleet._activity_times``: a refused or
+    timed-out ``list-panes`` gives none). Without it "quiet" is unknown and the screen may hold
+    a dialog long gone, so on such a tick the row reads as its hooks say, with no need, as
+    ``fleet._prompt_held`` holds no prompt (review of #752 at b5cc800f)."""
+    agent = _coder(project)
+    _board_session(agent, "working")
+    tmux.set_command(agent.pane_id, "claude")
+    _drawn(tmux, agent, shots.TEACH_AUTO_MODE)
+    _later(monkeypatch, timedelta(minutes=2))
+    assert fleet_service.list_agents(project)[0].state == "attention", "the premise"
+    real_run = tmux.run
+
+    def run(*args: str, stdin: bytes | None = None) -> str:
+        if list(args) == ["list-panes", "-a", "-F", fleet_service._ACTIVITY_FORMAT]:
+            raise TmuxError("timed out after 30 s")
+        return real_run(*args, stdin=stdin)
+
+    monkeypatch.setattr(tmux, "run", run)
+
+    (unread,) = fleet_service.list_agents(project)
+
+    assert (unread.state, needs.agent_need(unread)) == ("working", None)
+
+
+def test_an_agent_held_at_it_before_its_first_hook_is_a_need(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
+) -> None:
+    """No hook has spoken for the row since it began (its start is held at the form): read off
+    its screen as the folder-trust question is (``fleet._start_dialog``)."""
+    agent = _coder(project)
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = list(shots.TEACH_AUTO_MODE)
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert (status.state, status.detail) == ("attention", fleet_service.unread_dialog_detail(TEACH))
+    assert needs.agent_need(status) == needs.WAITING
+
+
+@pytest.mark.parametrize("busy", sorted(BUSY))
+def test_busy_output_is_no_need_where_the_dialog_is_one(
+    busy: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No false needs: an agent whose quiet pane shows only output reads as its hooks say,
+    beside one held at the boxed chooser, which needs the person."""
+    agent = _held(tmux, project, BUSY[busy])
+    other = _held(tmux, project, shots.BOXED_CHOOSER)
+    _later(monkeypatch, QUIET)
+
+    statuses = {status.agent.id: status for status in fleet_service.list_agents(project)}
+
+    assert (statuses[agent.id].state, needs.agent_need(statuses[agent.id])) == ("waiting", None)
+    assert needs.agent_need(statuses[other.id]) == needs.WAITING
+
+
+def test_a_pane_still_printing_is_not_read_and_one_read_holds_until_it_prints_again(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The read costs one capture per change of the pane: none while the pane is still
+    printing after the hook (it is drawing, or working), one once it is quiet, none again
+    while it prints nothing, and one more after it prints."""
+    agent = _held(tmux, project, shots.TEACH_AUTO_MODE)
+
+    _later(monkeypatch, timedelta(seconds=2))
+    assert fleet_service.list_agents(project)[0].state == "waiting"
+    assert tmux.captured.count(agent.pane_id) == 0, "still printing: not read"
+    _later(monkeypatch, QUIET)
+    assert fleet_service.list_agents(project)[0].state == "attention"
+    assert fleet_service.list_agents(project)[0].state == "attention"
+    assert tmux.captured.count(agent.pane_id) == 1, "one read while the pane is unchanged"
+    _drawn(tmux, agent, shots.TEACH_AUTO_MODE_60, at=10)
+    assert fleet_service.list_agents(project)[0].state == "attention"
+    assert tmux.captured.count(agent.pane_id) == 2, "read again once it printed"
+
+
+def test_the_session_rating_survey_over_a_ready_box_is_no_need(
+    tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rating survey sits over a box still ready for a typed line: the agent is at its
+    prompt, and nothing holds it."""
+    agent = _held(tmux, project, shots.RATING_ABOVE_BOX)
+    _later(monkeypatch, QUIET)
+    assert claude_screen.modal_showing(shots.RATING_ABOVE_BOX) is not None, "the premise"
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert (status.state, needs.agent_need(status)) == ("waiting", None)
+    assert agent.pane_id in tmux.captured, "read, and found ready"

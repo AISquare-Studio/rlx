@@ -116,3 +116,87 @@ WORKING_QUOTING = [f"Reading coder-1's pane: {MARK} 1. Yes / Esc to cancel", "·
 def pane(*transcript: str, box: bool = True) -> list[str]:
     """A pane: the conversation, then (unless a dialog replaced it) the input box."""
     return [*transcript, *(INPUT_BOX if box else [])]
+
+
+TEACH_AUTO_MODE = [
+    "● Read 4 files; the review starts with the diff.",
+    "",
+    REAL_RULE,
+    " Teach auto mode about your environment?",
+    "",
+    " Claude Code reads this project, your recent Claude sessions, and optionally your shell",
+    " history and other repositories. Claude analyzes this data and customizes auto mode to make",
+    " better decisions.",
+    "",
+    "   How you use Claude here       Mixed",
+    f" {MARK} Also scan shell history       on",
+    "   Also scan your other repos    off",
+    "",
+    "   Continue",
+]
+"""RECONSTRUCTED, not captured (RA9; the manager on #7438: no capture of it exists): Claude
+Code's auto-mode setup, the form #6420's reviewer was held at, its shell-history scan on. Its
+words are Claude Code 2.1.335's own, read off the installed bundle: the title, the paragraph,
+``How you use Claude here`` (Work, Open source, Hobby, Mixed), the toggles ``Also scan shell
+history`` (on by default, and focused: ``confirmFocus`` 1) and ``Also scan your other repos``,
+and ``Continue``. Drawn in the permission dialogs' frame (``color: "permission"``), as
+:data:`REAL_CHOOSER` is, under the transcript: a rule, then the form. How it draws a toggle and
+its footer are not known, so this screen has no footer and the reader keys on the title and the
+``Continue`` row (:data:`TEACH_AUTO_MODE_60`, and with a footer, :data:`TEACH_AUTO_MODE_FOOTED`)."""
+TEACH_AUTO_MODE_60 = [
+    REAL_RULE[:60],
+    " Teach auto mode about your environment?",
+    "",
+    " Claude Code reads this project, your recent Claude",
+    " sessions, and optionally your shell history and other",
+    " repositories. Claude analyzes this data and customizes",
+    " auto mode to make better decisions.",
+    "",
+    "   How you use Claude here       Mixed",
+    f" {MARK} Also scan shell history       on",
+    "   Also scan your other repos    off",
+    "",
+    f" {MARK} Continue",
+]
+""":data:`TEACH_AUTO_MODE` (RECONSTRUCTED) on a 60-column pane, its paragraph wrapped onto four
+rows and ``Continue`` highlighted as it is once the arrows reach it."""
+TEACH_AUTO_MODE_FOOTED = [*TEACH_AUTO_MODE, "", " Enter to continue · Esc to cancel"]
+""":data:`TEACH_AUTO_MODE` (RECONSTRUCTED) with a footer in the frame's usual words."""
+TEACH_AUTO_MODE_QUOTED = pane(
+    "● reviewer-final is held at Claude Code's 'Teach auto mode about your environment?' form.",
+    "  Its rows: How you use Claude here, Also scan shell history, Also scan your other repos,",
+    "  Continue",
+)
+"""A reply that names the form and its ``Continue`` row, above the drawn box: the transcript,
+never a dialog."""
+BOXED_CHOOSER = [
+    "● Working on it.",
+    "",
+    "╭──────────────────────────────────────────────────╮",
+    "│ Resume where you left off?                       │",
+    "│                                                  │",
+    f"│ {MARK} Resume the last session                       │",
+    "│   Start a new one                                │",
+    "╰──────────────────────────────────────────────────╯",
+]
+"""A dialog in a shape the reader knows nothing of (RA9): a chooser drawn in a box at the bottom
+of the pane, in the input box's place, one row highlighted, with no footer. Made up, as the
+unknown dialog of a future Claude Code would be."""
+BOXED_BANNER = [
+    "╭──────────────────────────────────────────────────╮",
+    "│ ✻ Welcome to Claude Code!                        │",
+    "│                                                  │",
+    "│   /help for help, /status for your current setup │",
+    "╰──────────────────────────────────────────────────╯",
+]
+"""A box with no row highlighted in it, alone on the pane (a banner, a tool's panel): no
+chooser, however it is framed."""
+BUSY_BOXED_OUTPUT = pane(
+    "╭──────────────────────────────────────────────────╮",
+    f"│ {MARK} 1. Resume the last session                    │",
+    "│   2. Start a new one                             │",
+    "╰──────────────────────────────────────────────────╯",
+    "✻ Thinking… (esc to interrupt)",
+)
+"""A turn printing a boxed chooser into its transcript, its box drawn and its spinner live:
+busy output, never a dialog (RA9: no false needs)."""

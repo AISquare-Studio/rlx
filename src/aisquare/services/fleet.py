@@ -4553,6 +4553,7 @@ def _derive(
     held: bool = False,
     idle_box: Callable[[], bool] | None = None,
     quiet: timedelta = timedelta(seconds=30),
+    dialog_box: Callable[[], str | None] | None = None,
 ) -> tuple[FleetAgentState, str | None]:
     """State from the board first, tmux second (§5.1) — with two honest exceptions.
 
@@ -4562,6 +4563,14 @@ def _derive(
     idle at its prompt — a turn ended with Esc fires no Stop — and an idle box reads
     ``waiting``, "idle (the board said working)". Only rows in that state are captured;
     without ``idle_box`` the row is trusted as before.
+
+    And one more (RA9): ``dialog_box`` (:func:`_held_at_dialog`, one capture per change of the
+    pane) is asked whether the agent is held at a dialog no hook tells of, for a fresh
+    ``working`` row in that quiet state whose box is not idle, and for a fresh ``waiting`` row
+    whose pane drew something after its last hook and has been quiet since. Held there, the
+    row reads ``attention`` (:func:`unread_dialog_detail`): Claude Code's auto-mode setup
+    (#6420), or a chooser the screen reader knows only by its frame. A pane whose output time
+    this tick did not read is asked nothing (:func:`_held_at_dialog`).
 
     A dead or vanished pane is a hard fact no board row can contradict: a
     process that has exited cannot be waiting, however recently its hooks
@@ -4661,7 +4670,23 @@ def _derive(
             )
             if quiet_pane and idle_box is not None and idle_box():
                 return "waiting", IDLE_SAID_WORKING
+            if quiet_pane and dialog_box is not None and (asking := dialog_box()) is not None:
+                return "attention", unread_dialog_detail(asking)
             return "working", None
+        elif fresh and board_state == "waiting" and dialog_box is not None:
+            # A dialog no hook tells of, drawn after the row's last hook (RA9): Claude Code's
+            # auto-mode setup at its start, or one it puts up after a turn. The pane drew it
+            # at or after the hook's own second and has been quiet since.
+            drawn = (
+                observed
+                and pane is not None
+                and pane.last_output is not None
+                and pane.last_output >= session.last_seen_at.replace(microsecond=0)
+                and now - pane.last_output > ACTIVITY_WINDOW
+            )
+            if drawn and (asking := dialog_box()) is not None:
+                return "attention", unread_dialog_detail(asking)
+            return "waiting", None
         elif fresh and board_state is not None:
             return board_state, None
     if not observed or pane is None:
@@ -4677,6 +4702,63 @@ def _derive(
 
 IDLE_SAID_WORKING = "idle (the board said working)"
 """``_derive``'s detail for a ``working`` row whose quiet pane shows an idle prompt (#123)."""
+
+UNREAD_DIALOG = "at a dialog no hook reported"
+"""How an agent held at a dialog read off its screen reads, the board told of it by no hook
+(RA9, :func:`unread_dialog_detail`): ``attention``, its detail this and the screen reader's
+words for the dialog (``AgentScreen.modal``)."""
+
+
+def unread_dialog_detail(asking: str) -> str:
+    """The detail of an agent held at a dialog no hook reported, ``asking`` the screen reader's
+    words for it (``the 'Teach auto mode' dialog``, ``a dialog rlx doesn't know``…)."""
+    return f"{UNREAD_DIALOG}: {asking}"
+
+
+_DIALOG_READS: dict[tuple[str, str, str], tuple[datetime, str | None]] = {}
+""":func:`_held_at_dialog`'s last read of each agent's pane, by (its server's address, its pane
+id, the agent's id): the pane's ``last_output`` then, and what it read. A pane that has printed
+nothing since shows what it showed, so it is not captured again."""
+_DIALOG_READS_KEPT = 512
+"""How many panes :data:`_DIALOG_READS` remembers before it starts again."""
+
+
+def _dialog_box(placement: Placed, pane: _PaneView | None) -> Callable[[], str | None] | None:
+    """``_derive``'s ``dialog_box`` for ``placement`` (:func:`_held_at_dialog`): none for a
+    pane tmux did not report, or an agent whose screen the fleet cannot read."""
+    if pane is None or recorded_adapter(placement.agent.agent) is None:
+        return None
+    return lambda: _held_at_dialog(placement, pane)
+
+
+def _held_at_dialog(placement: Placed, pane: _PaneView) -> str | None:
+    """The screen reader's words for a dialog ``placement``'s agent is held at, or ``None``
+    (RA9): what ``AgentScreen.modal`` reads on its screen, where its prompt is not ready for
+    a typed line (``AgentScreen.ready``). A survey drawn over a box still ready to type in
+    holds nothing (the session-rating prompt: the agent sits at its prompt). One capture,
+    and none again while the pane has printed nothing since (:data:`_DIALOG_READS`); a
+    screen tmux would not show holds nothing.
+
+    Nor does a pane whose output time this tick did not read, and it is not captured: that
+    read is fail-open (:func:`_activity_times`), so "quiet" there is unknown, and what the
+    screen holds may be long gone (a Codex past its start dialogs). As :func:`_prompt_held`
+    holds nothing without one (review of #752 at b5cc800f)."""
+    if pane.last_output is None:
+        return None
+    key = (str(placement.pane.address), placement.pane.pane_id, placement.agent.id)
+    seen = _DIALOG_READS.get(key)
+    if seen is not None and seen[0] == pane.last_output:
+        return seen[1]
+    try:
+        lines = placement.pane.captured()
+    except TmuxError:
+        return None
+    asking = pane_screen.modal_showing(placement.agent, lines)
+    held = asking if asking is not None and not pane_screen.ready(placement.agent, lines) else None
+    if len(_DIALOG_READS) >= _DIALOG_READS_KEPT:
+        _DIALOG_READS.clear()
+    _DIALOG_READS[key] = (pane.last_output, held)
+    return held
 
 
 def _prompt_held(session: TeamSession, pane: _PaneView | None) -> bool:
@@ -4845,6 +4927,12 @@ def _start_dialog(agent: FleetAgent, pane: PlacedPane) -> str | None:
             # Its only key is Enter, which a spawn presses (#32, L2): still there, it is one
             # nobody typed into — a window the human opened first, or a refused key.
             return SECURITY_NOTES_DETAIL
+        if adapter is not None and not pane_screen.ready(agent, lines):
+            # Any other dialog it holds its start at, which its screen reader names (RA9):
+            # an MCP server's question, its auto-mode setup, one rlx does not know.
+            asking = pane_screen.modal_showing(agent, lines)
+            if asking is not None:
+                return unread_dialog_detail(asking)
         return None
     words = read(lines)
     if words is None:
@@ -5178,6 +5266,7 @@ def _status(
             placement.pane.server(), placement.pane.pane_id, placement.agent
         ),
         quiet=timedelta(seconds=placement.pane.config.busy_quiet_seconds),
+        dialog_box=_dialog_box(placement, pane),
     )
     return FleetAgentStatus(
         agent=placement.agent,
