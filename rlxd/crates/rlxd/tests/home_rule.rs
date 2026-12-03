@@ -121,13 +121,14 @@ fn rlxd_resolves_every_case_to_the_tables_home() {
         for folder in case["made"].as_array().unwrap() {
             std::fs::create_dir_all(scratch.at(folder.as_str().unwrap())).unwrap();
         }
-        for (link, target) in case["links"].as_object().into_iter().flatten() {
-            #[cfg(unix)]
+        let links = case["links"].as_object().into_iter().flatten();
+        #[cfg(unix)]
+        for (link, target) in links {
             std::os::unix::fs::symlink(scratch.at(target.as_str().unwrap()), scratch.at(link))
                 .unwrap();
-            #[cfg(windows)]
-            unreachable!("{name}: links are unix_only ({link} -> {target})");
         }
+        #[cfg(windows)]
+        assert_eq!(links.count(), 0, "{name}: a case with links is unix_only");
         let vars = variables(case, &scratch);
         let var = |name: &str| vars.get(name).map(OsString::from);
         let expected = scratch.expected(case["home"].as_str().unwrap());

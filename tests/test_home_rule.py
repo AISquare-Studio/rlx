@@ -84,6 +84,15 @@ def test_the_table_has_every_kind_of_case() -> None:
         named = [case["env"][name] for case in cases if case["env"].get(name)]
         assert any("{elsewhere}" in value for value in named), name
         assert any(".aisquare" in value for value in named), name
+    # Both set: the first that is not empty is read, even when it names ~/.aisquare.
+    both = [case["env"] for case in cases if all(case["env"].values()) and len(case["env"]) == 2]
+    for name in (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR):
+        assert any(env[name].endswith("/.aisquare") for env in both), name
+    # And each spelling the rule must read as ~/.aisquare.
+    spellings = [value for case in cases for value in case["env"].values()]
+    for spelling in ("~/.aisquare", "{user}/.aisquare/", "{user}/./.aisquare", "/../.aisquare"):
+        assert any(spelling in value for value in spellings), spelling
+    assert any("user/.aisquare" in case.get("links", {}).values() for case in cases), "a link"
 
 
 def test_each_pipe_row_hashes_its_home_as_rlxd_does() -> None:
