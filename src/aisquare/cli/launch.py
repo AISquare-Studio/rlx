@@ -67,6 +67,7 @@ from aisquare.core.config import (
 )
 from aisquare.core.console import stderr_console
 from aisquare.core.store import ContextStore, is_locked_error, store_session
+from aisquare.models import ClaudeAccount
 from aisquare.services import (
     account_provider,
     agent_launch,
@@ -391,6 +392,25 @@ def _role_remote_control(role: str) -> bool:
     except Exception:
         return False
     return settings is not None and settings.remote_control
+
+
+def _on_provider(argv: list[str], account: ClaudeAccount, env: dict[str, str]) -> list[str]:
+    """``argv`` as ``account``'s model provider runs it, when that is not the agent's own: on
+    a Kimi-backed slot every model the launch names is a Kimi id or refused, before anything
+    starts, and every effort on Kimi's scale (``agent_adapters.claude_kimi``). Any other
+    account's launch is left as it is."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    try:
+        mapped = claude_kimi.launch_argv(account, argv[1:], env)
+    except claude_kimi.ModelRefused as exc:
+        fail(str(exc), error="agent_configuration")
+    if mapped is None:
+        return argv
+    args, notes = mapped
+    for note in notes:
+        stderr_console().print(f"accounts: {note}", style="dim", markup=False)
+    return [argv[0], *args]
 
 
 def _exec(binary: str, argv: list[str], env: dict[str, str]) -> None:
@@ -1077,6 +1097,9 @@ def launch(
         stderr_console().print(
             f"accounts: {account_provider.auto_mode_note(routed)}", style="dim", markup=False
         )
+    # Only that provider's model ids reach it, at its effort scale (`claude_kimi`).
+    if choice.account is not None:
+        argv = _on_provider(argv, choice.account, env)
     # The first message (P0-W1a, #122), last: the agent's positional prompt, after `--`
     # (`capabilities.positional_prompt`).
     # Read from a file and the file deleted, so the window's command, which tmux carries and

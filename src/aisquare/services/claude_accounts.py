@@ -1153,7 +1153,7 @@ def choose(
         # agent rung's account (``pick``) is the first of the order under the line: the
         # balanced pick weighs that agent's accounts again, from the readings the rung took.
         depth = PICK_MAX_AGE_SECONDS if max_age is None else max_age
-        own = [a for a in accounts if a.agent == agent]
+        own = auto_pickable([a for a in accounts if a.agent == agent])
         decision = headroom_decision(
             own,
             switch_at=settings.switch_at,
@@ -1248,6 +1248,46 @@ def _binding_names_a_directory(role: str | None, agent: str = AGENT) -> bool:
     )
 
 
+def _pool(account: ClaudeAccount) -> str | None:
+    """The model provider ``account``'s sessions run on (``core.provider_name``): ``None`` for
+    its agent's own, ``kimi`` for a Kimi-backed slot."""
+    return core.provider_name(account)
+
+
+def same_pool(accounts: Sequence[ClaudeAccount], leaving: Iterable[int]) -> list[ClaudeAccount]:
+    """``accounts`` an agent leaving the slot in ``leaving`` may move to: those of that slot's
+    provider (:func:`_pool`) when the slot is one of ``accounts``, so a Kimi-backed session
+    goes only to a Kimi-backed slot and an Anthropic one never to a Kimi-backed slot. A
+    session's thinking blocks are valid only with the provider that wrote them. All of them
+    when the slot is none of theirs: a move across agents starts afresh."""
+    gone = [account for account in accounts if account.slot in set(leaving)]
+    if not gone:
+        return list(accounts)
+    pool = _pool(gone[0])
+    return [account for account in accounts if _pool(account) == pool]
+
+
+def auto_pickable(accounts: Sequence[ClaudeAccount]) -> list[ClaudeAccount]:
+    """``accounts`` an automatic pick may take (``core.auto_selectable``): a Kimi-backed slot
+    the owner has not opted in is left out, as a disabled one is, while a flag, a binding or
+    a default still run it."""
+    return [account for account in accounts if core.auto_selectable(account)]
+
+
+def pool_refusal(target: ClaudeAccount, leaving: ClaudeAccount) -> str:
+    """Why a session on ``leaving`` is not moved to ``target``: their providers differ."""
+
+    def said(account: ClaudeAccount) -> str:
+        name = _pool(account)
+        return "Kimi Code" if name == "kimi" else (name or "Anthropic")
+
+    return (
+        f"{core.label(target)} (slot {target.slot}) runs on {said(target)} and the session is "
+        f"on {said(leaving)} (slot {leaving.slot}): its conversation would not resume there "
+        "(thinking blocks are valid only with the provider that wrote them) — not moved"
+    )
+
+
 def preferred_account(
     accounts: Sequence[ClaudeAccount], skip: Iterable[int] = (), notes: list[str] | None = None
 ) -> ClaudeAccount | None:
@@ -1258,11 +1298,19 @@ def preferred_account(
     login — hands the place to the next. One in ``skip`` (the account a
     hand-over is leaving) is passed over with a note, said as the rungs above
     say it (review of #205, fourth round).
+
+    A Kimi-backed slot the owner has not opted into automatic selection
+    (``core.auto_selectable``) is the default when it is the first such account,
+    and passed over below it: past rank 1 the walk is an automatic pick.
     """
     signed = signed_in_slots(accounts)
+    first = True
     for account in accounts:
         if account.disabled or account.slot not in signed:
             continue
+        if not first and not core.auto_selectable(account):
+            continue
+        first = False
         if account.slot in skip:
             if notes is not None:
                 notes.append(
@@ -1427,9 +1475,18 @@ def set_alias(ref: str, alias: str | None) -> ClaudeAccount:
 
 
 def set_disabled(ref: str, disabled: bool) -> ClaudeAccount:
-    """Take a slot out of (or back into) automatic selection. It stays usable by name."""
+    """Take a slot out of (or back into) automatic selection. It stays usable by name.
+
+    Enabling a Kimi-backed slot is also the owner's opt-in to automatic selection, which a new
+    one is held out of (``core.auto_selectable``); disabling it withdraws that too."""
     account = resolve(ref)
     _take_on(account)
+    from aisquare.core.agent_adapters import claude_kimi
+
+    try:
+        claude_kimi.set_auto(account, not disabled)
+    except (OSError, ValueError) as exc:
+        raise AccountsError(f"slot {account.slot}'s marker cannot be written ({exc})") from exc
     try:
         with store_session() as store:
             _arranged(store)
@@ -1691,6 +1748,8 @@ USAGE_FIXES: dict[UsageCause, str | None] = {
     UsageCause.http_error: None,
     UsageCause.bad_answer: None,
     UsageCause.read_failed: None,
+    # Kimi keeps its figures to its own CLI: limits come from the errors a session hits.
+    UsageCause.not_reported: None,
 }
 """What to do about each cause, ``{slot}``, ``{at}`` and ``{program}`` (the word hints print,
 ``core.program.word``) filled in by :func:`usage_fix`; ``None``
@@ -1805,7 +1864,11 @@ def kept_fix_line(
 
 def explain_usage(reading: ClaudeUsage) -> str:
     """``the stored token has expired; fix: press Log in …``: the reason and its fix in one
-    line, for a surface with no hover (``accounts list --usage``, ``accounts usage``)."""
+    line, for a surface with no hover (``accounts list --usage``, ``accounts usage``). A
+    provider that keeps its figures to its own client (a Kimi-backed slot) is a plain note:
+    nothing is wrong, and nothing here would bring a figure."""
+    if reading.cause is UsageCause.not_reported:
+        return f"{reading.reason}; its limits come from the errors its sessions hit"
     return f"{reading.reason or 'unavailable'}; {fix_line(reading)}"
 
 
@@ -1986,6 +2049,9 @@ def somewhere_to_hand_over(
         if agent is not None and each != agent:
             continue
         own = [account for account in accounts if account.agent == each]
+        if leaving is not None and not across:
+            own = same_pool(own, (leaving,))  # a Kimi-backed session to a Kimi-backed slot
+        own = auto_pickable(own)
         signed = signed_in_slots(own)
         usable += [a.slot for a in own if not a.disabled and a.slot in signed]
     if leaving is None:
@@ -2139,6 +2205,9 @@ def _token_fingerprint(account: ClaudeAccount, now: datetime | None = None) -> s
     accounts = core.kind(account.agent)
     if not accounts.network_usage:
         return None
+    provided = core.provider_fingerprint(account)
+    if provided is not None:
+        return provided  # a Kimi-backed slot's key: no token, no expiry
     creds = core.credentials(account)
     if creds is not None:
         return None if now is not None and creds.expired(now) else _login_digest(creds)
@@ -2397,7 +2466,7 @@ def _logins(accounts: Sequence[ClaudeAccount], now: datetime, *, say: bool = Tru
     locked: list[ClaudeAccount] = []
     say = say and core.keychain_platform()
     for account in accounts:
-        if not core.has_stored_login(account):
+        if not core.has_stored_login(account) or core.provider_fingerprint(account) is not None:
             # A login in no Keychain item its agent names (Codex's is a file): never locked
             # here nor said in a row, and its readings are served for the fingerprint its
             # accounts slot gives (`_token_fingerprint`; none for one read off its own home,
@@ -3902,7 +3971,11 @@ def fleet_headroom(
     ``now``; an older one is not the fleet's room (review of #408, MAJ-1). Its
     windows that have reset are already empty (``_without_reset_windows``).
     """
-    enabled = [account for account in accounts if not account.disabled]
+    enabled = [
+        account
+        for account in accounts
+        if not account.disabled and core.auto_selectable(account)  # a Kimi slot once opted in
+    ]
     read = [readings[account.slot] for account in enabled if account.slot in readings]
     needs_login = sum(1 for reading in read if reading.needs_login)
     if not enabled:
@@ -4383,6 +4456,29 @@ def remember_limit(
         return
     with contextlib.suppress(sqlite3.Error), store_session() as store:
         _write_limit(store, slot, window, until, how="refused", now=now)
+
+
+def provider_limit_notice(
+    slot: int | None, message: str | None, *, now: datetime | None = None
+) -> core.LimitNotice | None:
+    """A Kimi-backed slot's quota message (``core.kimi_limit_notice``) as a notice whose reset
+    is the slot's own reading on record, when one is (no request: a hook's read); ``None`` for
+    any other message, which :func:`core.parse_limit_notice` reads as it always did. A slot
+    that cannot be found, or a store that cannot be read, costs the reading: the reset is
+    then the window's bound."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    if claude_kimi.limit_window(message) is None:
+        return None
+    moment = now or _now()
+    reading: ClaudeUsage | None = None
+    account = core.find_account(slot) if slot is not None else None
+    if account is not None and core.provider_fingerprint(account) is not None:
+        with contextlib.suppress(sqlite3.Error, OSError):
+            reading = _on_record(
+                [account], max_age=LAST_GOOD_LOOKBACK.total_seconds(), now=moment
+            ).get(account.slot)
+    return core.kimi_limit_notice(message, now=moment, reading=reading)
 
 
 def limit_marks(*, now: datetime | None = None) -> dict[int, list[LimitMark]]:
@@ -5290,6 +5386,7 @@ def usable_accounts(
         if not account.disabled
         and account.slot not in skip
         and (allowed is None or account.agent in allowed)
+        and core.auto_selectable(account)
         and on_path(account.agent)
         and core.signed_in(account)
     ]
@@ -5506,14 +5603,17 @@ def choose_for_handover(
     """
     skip = frozenset(exclude)  # read three times below: never an iterator
     if explicit is not None:
-        return choose(explicit, role=role, project=project, exclude=skip, fetch=fetch, agent=agent)
+        named = choose(explicit, role=role, project=project, exclude=skip, fetch=fetch, agent=agent)
+        return _within_pool(named, skip, agent)
     accounts, registry_note = _read_for_handover()
     if registry_note is not None:
         return AccountChoice(None, None, [registry_note])
     assert accounts is not None  # listed, or there is a note
     notes: list[str] = []
     settings = accounts_settings()
-    own = [a for a in accounts if a.agent == agent]
+    # The leaving session's provider's accounts alone (a Kimi-backed session to a Kimi-backed
+    # slot, an Anthropic one never to one), of those an automatic pick may take.
+    own = auto_pickable(same_pool([a for a in accounts if a.agent == agent], skip))
     decision = headroom_decision(
         own,
         switch_at=settings.switch_at,
@@ -5544,6 +5644,7 @@ def choose_for_handover(
     # THIS move, and with every other account marked the machine default moved the agent
     # back onto the account that had just refused it (review of #304, reviewer-a, major 2).
     # Only `--to` (``explicit``, above) may name a marked account.
+    fallback = _within_pool(fallback, skip, agent, accounts)
     if fallback.account is not None:
         moment = _now()
         mark = next(
@@ -5556,6 +5657,26 @@ def choose_for_handover(
                 None, None, [*notes, *fallback.notes, said + mark.describe(now=moment)]
             )
     return AccountChoice(fallback.account, fallback.source, [*notes, *fallback.notes])
+
+
+def _within_pool(
+    choice: AccountChoice,
+    leaving: Iterable[int],
+    agent: str,
+    accounts: Sequence[ClaudeAccount] | None = None,
+) -> AccountChoice:
+    """``choice`` when its account runs on the same provider as the ``agent`` account in
+    ``leaving`` (or that slot is none of ``agent``'s), else no account and why
+    (:func:`pool_refusal`): never a Kimi-backed session onto an Anthropic account, nor the
+    reverse, not even by ``--to``."""
+    target = choice.account
+    if target is None:
+        return choice
+    listed = accounts if accounts is not None else _read_for_handover()[0] or []
+    gone = next((a for a in listed if a.agent == agent and a.slot in set(leaving)), None)
+    if gone is None or _pool(gone) == _pool(target):
+        return choice
+    return AccountChoice(None, None, [*choice.notes, pool_refusal(target, gone)])
 
 
 # --- before the limit (F2 of #400) ---------------------------------------------------------

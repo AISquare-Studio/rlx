@@ -96,6 +96,7 @@ from aisquare.core.config import FleetSettings
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import (
+    MONTH_WINDOW,
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountStatus,
@@ -512,6 +513,7 @@ PROBLEM_WORDS: dict[UsageCause, str] = {
     UsageCause.http_error: "usage server error",
     UsageCause.bad_answer: "unexpected usage answer",
     UsageCause.read_failed: "usage read failed",
+    UsageCause.not_reported: "Kimi: usage in its CLI",
 }
 """Why a row has no usage, in the words its usage cells have room for (the 0.10.2 UX audit's
 Q19: a lone ``!`` said nothing until hovered, and a terminal over SSH or on a phone has no
@@ -704,6 +706,11 @@ def _window_cells(
         return Text("…", style="dim"), Text()
     percent: float | None = getattr(usage, f"{window}_percent")
     resets_at: datetime | None = getattr(usage, f"{window}_resets_at")
+    month = usage.window(MONTH_WINDOW)
+    if window == "week" and usage.window("week") is None and month is not None:
+        # A plan with a month and no week (a Kimi Code plan): its longer window is the month,
+        # shown here, its reset a month's distance (the tooltip names it).
+        percent, resets_at = month.used_percent, month.resets_at
     moment = now or accounts_service._now()
     if usage.available and percent is None and resets_at is not None and resets_at <= moment:
         # A kept reading's window that has reset since: its figure is over (review of #408,

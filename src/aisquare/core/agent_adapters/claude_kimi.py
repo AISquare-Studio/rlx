@@ -1,0 +1,714 @@
+"""Where rlx reasons about quota, models and cost for a Kimi-backed Claude Code slot.
+
+A Kimi-backed slot (``claude_provider``: the marker's ``provider`` field) is a Claude Code slot
+whose requests go to Kimi Code's Anthropic-compatible endpoint and draw on the owner's Kimi Code
+membership. Everything here answers for such a slot what Anthropic's answers would get wrong:
+
+**Usage** (:func:`usage`). Kimi Code's own CLI reads ``GET {base}/coding/v1/usages`` (rolling
+5-hour, weekly on legacy plans, monthly), as ratios used and reset times. Whether that endpoint
+answers a Console key, not only the CLI's OAuth token, is asked of Kimi, never assumed: a refusal
+(401, 403, 404) is the reading :data:`NOT_REPORTED`, which shows as that plain note, ranks the
+slot nowhere and leaves its limits to the errors its sessions hit. Never Anthropic's numbers,
+never a 0 % nobody read.
+
+**Limits** (:func:`limit_window`). A Kimi quota error reaches Claude Code as an HTTP 429 whose
+``error.type`` is ``exceeded_current_quota_error``. Claude Code 2.1.335, run against a stand-in
+answering with Kimi's body (2026-12-02), retried it, then fired ``StopFailure`` with ``error:
+"rate_limit"`` and ``last_assistant_message: "API Error: Request rejected (429) · You've reached
+your 5-hour usage limit. Your quota will reset when the current 5-hour window ends. …"``, and
+wrote the same text to the transcript as an ``isApiErrorMessage`` line with ``error:
+"rate_limit"``. The three wordings are Kimi's error reference's
+(https://www.kimi.com/code/docs/en/kimi-code/error-reference.html). None names a time: the reset
+is the window's own reading when one is on record, else the most the window can still run
+(:data:`WINDOW_BOUNDS`: five hours, seven days); a monthly quota names none, and refreshes with
+the billing cycle, which only the owner knows.
+
+**Models and effort** (:func:`model_for`, :func:`effort_for`). Only Kimi's ids reach Kimi: an id
+it does not know silently falls back to another model without thinking, and K3.1 Pro refuses a
+request with thinking off. rlx's own choices speak in Claude Code's tiers (``opus``, ``sonnet``,
+a ladder's rung), which Kimi's own Claude Code setup pins to the slot's model, and map so; a full
+Anthropic id is a specific model this slot cannot run, and is refused with a plain message.
+
+**Cost** (:data:`INCLUDED`). Requests on a Kimi Code key are billed as "Membership subscription
+(quota included)" (Kimi Code FAQ, https://www.kimi.com/code/docs/en/faq.html, read 2026-12-02),
+and the Kimi Code model ids are not the Open Platform's (``kimi-k3.1-pro``), whose price tables
+render no rows to a reader (platform.kimi.ai/docs/pricing/chat, 2026-12-02). So their tokens are
+never priced, least of all at Claude's prices: they are counted and said to be included in the
+Kimi plan.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import stat
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Final
+
+from aisquare.core.agent_adapters.claude_provider import (
+    CONTEXT_WINDOWS,
+    DEFAULT_MODEL,
+    LONG_CONTEXT_MODEL,
+    SlotProvider,
+    provider_of,
+    read_key,
+)
+from aisquare.models import (
+    MONTH_WINDOW,
+    SESSION_MINUTES,
+    SESSION_WINDOW,
+    WEEK_MINUTES,
+    WEEK_WINDOW,
+    ClaudeAccount,
+    ClaudeUsage,
+    UsageCause,
+    UsageWindow,
+)
+
+LABEL: Final = "Kimi Code"
+"""How a line names the provider."""
+
+
+def _provider(account: ClaudeAccount) -> SlotProvider | None:
+    """:func:`claude_provider.provider_of`, ``None`` without a read for a slot that is not a
+    managed one (the plain slot, or a stand-in that is no account): only a managed slot can be
+    Kimi-backed."""
+    if not getattr(account, "managed", False):
+        return None
+    return provider_of(account)
+
+
+# --- usage -------------------------------------------------------------------------------------
+
+USAGES_PATH: Final = "/usages"
+"""Under :attr:`SlotProvider.api_base`: ``https://api.kimi.ai/coding/v1/usages``."""
+MODELS_PATH: Final = "/models"
+TIMEOUT_SECONDS: Final = 10.0
+
+NOT_REPORTED: Final = "Kimi reports usage to its own CLI only"
+"""What a slot whose key ``/usages`` refuses shows in place of figures: its limits come from the
+errors its sessions hit (a limit mark), never from a number nobody read."""
+
+MONTH_MINUTES: Final = 30 * 24 * 60
+"""Kimi's monthly quota as a window: a billing cycle, about thirty days."""
+
+_WINDOWS: tuple[tuple[tuple[str, ...], str, int], ...] = (
+    (("limit_5h",), SESSION_WINDOW, SESSION_MINUTES),
+    (("limit_7d",), WEEK_WINDOW, WEEK_MINUTES),
+    (("limit_month_total", "limit_month_code"), MONTH_WINDOW, MONTH_MINUTES),
+)
+"""``usages``' keys (Kimi Code CLI's ``packages/oauth/src/managed-usage.ts``) per window, the
+fuller of two keys of one window winning: the month's total quota and its coding share."""
+
+_REFUSED = frozenset({401, 403, 404})
+"""What ``/usages`` answers a key it does not report to: unauthorized, forbidden, or no such
+endpoint for it (the CLI's own reader says "Usage endpoint not available" for a 404)."""
+
+Fetch = Callable[[str, Mapping[str, str], float], tuple[Any, ...]]
+"""The service's GET (``services.claude_accounts._http_get``): ``(status, body[, headers])``."""
+
+
+def _headers(key: str) -> dict[str, str]:
+    from aisquare import __version__
+
+    return {
+        "Authorization": f"Bearer {key}",
+        "Accept": "application/json",
+        "User-Agent": f"aisquare-cli/{__version__}",
+    }
+
+
+def _when(raw: Any) -> datetime | None:
+    """A reset as Kimi sends it: an ISO time, or seconds (or milliseconds) since the epoch."""
+    if isinstance(raw, bool):
+        return None
+    if isinstance(raw, int | float) and raw > 0:
+        seconds = raw / 1000 if raw > 10**11 else raw
+        try:
+            return datetime.fromtimestamp(seconds, tz=UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+    if isinstance(raw, str) and raw.strip():
+        text = raw.strip()
+        if text.isdigit():
+            return _when(int(text))
+        try:
+            when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return when if when.tzinfo is not None else when.replace(tzinfo=UTC)
+    return None
+
+
+def _percent(raw: Any) -> float | None:
+    """``used_ratio`` (0-1) as percent USED, clamped to 0-100."""
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        return None
+    return min(100.0, max(0.0, float(raw) * 100.0))
+
+
+def windows_in(payload: Mapping[str, Any]) -> tuple[UsageWindow, ...]:
+    """The windows a ``/usages`` answer holds, each only where it says something: a legacy
+    plan has a week, a new one none (Kimi Code membership page)."""
+    usages = payload.get("usages")
+    if not isinstance(usages, dict):
+        return ()
+    found: list[UsageWindow] = []
+    for keys, name, minutes in _WINDOWS:
+        percent: float | None = None
+        resets: datetime | None = None
+        for key in keys:
+            raw = usages.get(key)
+            if not isinstance(raw, dict):
+                continue
+            used = _percent(raw.get("used_ratio"))
+            if used is not None and (percent is None or used > percent):
+                percent = used
+                resets = _when(raw.get("reset_time")) or resets
+            elif resets is None:
+                resets = _when(raw.get("reset_time"))
+        if percent is not None or resets is not None:
+            found.append(
+                UsageWindow(name=name, minutes=minutes, used_percent=percent, resets_at=resets)
+            )
+    return tuple(found)
+
+
+def _unread(cause: UsageCause, reason: str, now: datetime | None) -> ClaudeUsage:
+    return ClaudeUsage(available=False, reason=reason, cause=cause, fetched_at=now)
+
+
+def usage(provider: SlotProvider, *, now: datetime | None, fetch: Fetch) -> ClaudeUsage:
+    """The slot's Kimi windows from ``GET {api_base}/usages``, or why there are none.
+
+    The key goes to Kimi's endpoint alone, through ``fetch`` (the service's GET: core opens no
+    socket), and into no reason. A refusal is :data:`NOT_REPORTED` (cause ``not_reported``): the
+    usual answer while Kimi keeps the endpoint for its CLI's OAuth token. A 429 is a wait, as on
+    Anthropic's endpoint; any other failure is said as what it is."""
+    key = read_key(provider)
+    if key is None:
+        return _unread(UsageCause.token_missing, "no Kimi Code key in the slot", now)
+    try:
+        answer = fetch(provider.api_base + USAGES_PATH, _headers(key), TIMEOUT_SECONDS)
+    except OSError as exc:
+        return _unread(
+            UsageCause.unreachable,
+            f"could not reach Kimi's usage endpoint ({type(exc).__name__})",
+            now,
+        )
+    status, body = int(answer[0]), answer[1]
+    if status in _REFUSED:
+        return _unread(UsageCause.not_reported, NOT_REPORTED, now)
+    if status == 429:
+        return ClaudeUsage(
+            available=False,
+            reason="HTTP 429 from Kimi's usage endpoint — rate-limited",
+            cause=UsageCause.rate_limited,
+            rate_limited=True,
+            fetched_at=now,
+        )
+    if status != 200:
+        return _unread(UsageCause.http_error, f"HTTP {status} from Kimi's usage endpoint", now)
+    try:
+        payload = json.loads(body)
+    except ValueError:
+        return _unread(UsageCause.bad_answer, "Kimi's usage endpoint did not answer with JSON", now)
+    found = windows_in(payload) if isinstance(payload, dict) else ()
+    if not found:
+        # An answer with no window this reader knows is no reading: said as the plain note,
+        # never as 0 %.
+        return _unread(UsageCause.not_reported, NOT_REPORTED, now)
+    return ClaudeUsage(available=True, windows=found, fetched_at=now)
+
+
+def key_fingerprint(account: ClaudeAccount) -> str | None:
+    """A digest of a Kimi-backed slot's key, never the key: which login its usage readings
+    belong to (the usage cache's key), as a Claude Code token's digest is. ``None`` for any
+    other slot, or one with no key."""
+    provider = _provider(account)
+    key = read_key(provider) if provider is not None else None
+    if key is None:
+        return None
+    import hashlib
+
+    return hashlib.sha256(f"kimi\0{key}".encode()).hexdigest()
+
+
+def account_usage(
+    account: ClaudeAccount, *, now: datetime | None, fetch: Fetch
+) -> ClaudeUsage | None:
+    """:func:`usage` for a Kimi-backed ``account``; ``None`` for any other, whose reader is its
+    own (``ClaudeCodeAccounts.usage``)."""
+    provider = _provider(account)
+    return None if provider is None else usage(provider, now=now, fetch=fetch)
+
+
+# --- limits ------------------------------------------------------------------------------------
+
+_LIMIT = re.compile(
+    r"reached your\s+(?:(?P<session>5-hour)|(?P<weekly>weekly(?:\s*\(7-day\))?)"
+    r"|(?P<monthly>monthly))\s+usage limit",
+    re.IGNORECASE,
+)
+"""Kimi's three quota messages (error reference): ``You've reached your 5-hour usage limit.``,
+``… weekly (7-day) usage limit.``, ``… monthly usage limit for this billing cycle.``"""
+
+SESSION: Final = "session"
+WEEKLY: Final = "weekly"
+MONTHLY: Final = "monthly"
+"""The windows a Kimi limit names, as a limit mark keeps them (``session`` as Claude Code's
+five-hour window is kept, so a mark of either reads alike)."""
+
+WINDOW_BOUNDS: Mapping[str, timedelta] = {
+    SESSION: timedelta(hours=5),
+    WEEKLY: timedelta(days=7),
+}
+"""The most a window hit now can still run: its own length. Kimi names no reset in the message,
+so with no reading on record the row waits this long at most; a monthly quota has no bound
+here (its billing cycle is the owner's)."""
+
+READING_WINDOWS: Mapping[str, str] = {
+    SESSION: SESSION_WINDOW,
+    WEEKLY: WEEK_WINDOW,
+    MONTHLY: MONTH_WINDOW,
+}
+"""A limit's window → the :class:`UsageWindow` of a reading that says when it resets."""
+
+
+def limit_window(text: str | None) -> str | None:
+    """The window a Kimi quota message names (:data:`SESSION`, :data:`WEEKLY`,
+    :data:`MONTHLY`), or ``None`` for any other text: a concurrency or overload 429 is a
+    throttle Claude Code retries, not a quota."""
+    match = _LIMIT.search(text or "")
+    if match is None:
+        return None
+    return next(name for name in (SESSION, WEEKLY, MONTHLY) if match.group(name))
+
+
+def limit_reset(
+    window: str, *, now: datetime, reading: ClaudeUsage | None = None
+) -> datetime | None:
+    """When a Kimi ``window`` limit hit at ``now`` lifts: the reading's own reset for that window
+    when it is ahead of ``now``, else :data:`WINDOW_BOUNDS`' bound; ``None`` for a monthly
+    limit with no reading to say."""
+    named = READING_WINDOWS.get(window)
+    if reading is not None and named is not None:
+        found = reading.window(named)
+        if found is not None and found.resets_at is not None and found.resets_at > now:
+            return found.resets_at
+    bound = WINDOW_BOUNDS.get(window)
+    return now + bound if bound is not None else None
+
+
+# --- automatic selection ---------------------------------------------------------------------
+
+AUTO_FIELD: Final = "auto"
+"""The marker's ``provider.auto``: ``true`` once the owner opted the slot into automatic
+selection (``accounts enable``). Absent on a new slot, which only a flag, a role binding or a
+default runs: a Kimi plan's quota is no Anthropic plan's, and a pick that does not know it would
+spend it."""
+
+
+def auto_selectable(account: ClaudeAccount) -> bool:
+    """Whether an automatic pick (headroom, rank order, a hand-over) may take ``account``:
+    every Anthropic-backed slot, and a Kimi-backed one the owner opted in."""
+    if _provider(account) is None:
+        return True
+    from aisquare.core.agent_adapters.claude_provider import _marker
+    from aisquare.core.parsed_files import json_object, parsed_or
+
+    def opted(path: Any, text: str) -> bool:
+        found = json_object(path, text).get("provider")
+        return isinstance(found, dict) and found.get(AUTO_FIELD) is True
+
+    return bool(parsed_or(_marker(account), opted, False))
+
+
+def set_auto(account: ClaudeAccount, on: bool) -> bool:
+    """Record the owner's opt-in (``on``) or opt-out on a Kimi-backed slot's marker, in one
+    atomic write; ``False`` (nothing written) for any other slot."""
+    if _provider(account) is None:
+        return False
+    from aisquare.core.agent_adapters.claude_provider import _marker
+    from aisquare.core.atomic import write_replacing
+
+    path = _marker(account)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    record = data.get("provider")
+    if not isinstance(record, dict):
+        return False
+    if on:
+        record[AUTO_FIELD] = True
+    else:
+        record.pop(AUTO_FIELD, None)
+    write_replacing(path, json.dumps(data, indent=2) + "\n")
+    return True
+
+
+def opt_in_hint(account: ClaudeAccount, *, program: str = "rlx") -> str:
+    """What the add command ends with: how to let automatic selection take the new slot."""
+    return (
+        f"Kimi slot {account.slot} is out of automatic selection until you opt in: "
+        f"{program} accounts enable {account.slot}. --account {account.slot}, a role binding "
+        "or a default use it now."
+    )
+
+
+# --- models and effort -------------------------------------------------------------------------
+
+KIMI_IDS: tuple[str, ...] = (
+    "k3.1-pro",
+    "k3.1-pro[1m]",
+    "k3.1-pro-highspeed",
+    "k3",
+    "k3-256k",
+    "kimi-for-coding",
+    "kimi-for-coding-highspeed",
+)
+"""Kimi Code's model ids for third-party tools (https://www.kimi.com/code/docs/en/kimi-code/
+models.html, 2026-12), ``k3.1-pro[1m]`` being Claude Code's spelling of K3.1 Pro at 1M context."""
+
+THINKING_ONLY: frozenset[str] = frozenset({"k3.1-pro", "k3.1-pro[1m]", "k3.1-pro-highspeed"})
+"""K3.1 Pro answers only with thinking on: a request with it off is rejected."""
+
+_CLI_PREFIX: Final = "kimi-code/"
+"""Kimi Code CLI's alias prefix (``kimi-code/k3.1-pro``): the same model."""
+
+_TIERS: frozenset[str] = frozenset(
+    {"default", "best", "fable", "mythos", "opus", "sonnet", "haiku", "opusplan"}
+)
+"""Claude Code's model aliases, a tier rather than a model: what ladders, role pins and the Spawn
+dialog speak in. Kimi's Claude Code setup pins every tier to the slot's model
+(``ANTHROPIC_DEFAULT_*_MODEL``), and so does a launch here."""
+
+_SUFFIX = re.compile(r"\[(?P<size>[^\]]*)\]$")
+
+EFFORTS: Mapping[str, str] = {
+    "low": "low",
+    "medium": "high",
+    "high": "high",
+    "xhigh": "max",
+    "max": "max",
+    "ultracode": "max",
+}
+"""Claude Code's effort scale onto K3.1 Pro's three levels (low, high, max; Kimi Code models
+page): each to the nearest level at or above it, so no choice weakens thinking past what was
+asked, and none turns it off."""
+
+
+class ModelRefused(ValueError):
+    """A model a Kimi-backed slot cannot run, said plainly with what it can."""
+
+
+def _refusal(requested: str, provider: SlotProvider, slot: int | None) -> ModelRefused:
+    where = f"slot {slot}" if slot is not None else "this slot"
+    return ModelRefused(
+        f"{where} runs on {LABEL} ({provider.model}): {requested!r} is not a Kimi model and "
+        "would not run there. Use one of " + ", ".join(KIMI_IDS) + ", or a tier "
+        "(opus, sonnet…) for the slot's own model"
+    )
+
+
+def model_for(requested: str | None, provider: SlotProvider, *, slot: int | None = None) -> str:
+    """The Kimi id a launch on a Kimi-backed slot asks for, given rlx's choice ``requested``.
+
+    Nothing chosen, or a tier (``opus``, ``sonnet[1m]``, a ladder's rung): the slot's model, its
+    1M variant for a ``[1m]`` tier where the slot runs K3.1 Pro. A Kimi id (or the CLI's
+    ``kimi-code/<id>``): itself. Anything else, a full Anthropic id first among them:
+    :class:`ModelRefused`, never sent."""
+    if requested is None or not requested.strip():
+        return provider.model
+    text = requested.strip()
+    lowered = text.lower().removeprefix(_CLI_PREFIX)
+    if lowered in KIMI_IDS:
+        return lowered
+    match = _SUFFIX.search(lowered)
+    bare = _SUFFIX.sub("", lowered)
+    if bare in _TIERS:
+        wants_long = match is not None and match.group("size").lower() == "1m"
+        if wants_long and provider.model in (DEFAULT_MODEL, LONG_CONTEXT_MODEL):
+            return LONG_CONTEXT_MODEL
+        return provider.model
+    raise _refusal(text, provider, slot)
+
+
+def effort_for(requested: str | None) -> str | None:
+    """The effort a Kimi launch passes for rlx's ``requested`` (:data:`EFFORTS`); ``None``
+    (the slot's own, high) for none. An effort no scale knows is the caller's to refuse, as
+    for any slot (``AgentAdapter.validate``)."""
+    if requested is None or not requested.strip():
+        return None
+    return EFFORTS.get(requested.strip().lower())
+
+
+THINKING_OFF_VARS: tuple[str, ...] = ("MAX_THINKING_TOKENS",)
+"""A launching shell's variable that can turn Claude Code's thinking off (``0``)."""
+
+
+def thinking_kept(env: dict[str, str], model: str) -> list[str]:
+    """Drop from ``env`` what would turn thinking off for a thinking-only ``model``; the
+    variables dropped, for a note."""
+    if model not in THINKING_ONLY:
+        return []
+    dropped = []
+    for name in THINKING_OFF_VARS:
+        value = env.get(name)
+        if value is not None and value.strip() in ("0", ""):
+            env.pop(name)
+            dropped.append(name)
+    return dropped
+
+
+@dataclass(frozen=True)
+class LaunchModel:
+    """A Kimi launch's model choice, mapped: the flags' new values and what was changed."""
+
+    model: str
+    effort: str | None
+    notes: tuple[str, ...]
+
+
+def _flag_values(args: list[str], flag: str) -> list[tuple[int, str, bool]]:
+    """``(index, value, joined)`` of each ``flag X`` / ``flag=X`` in ``args``."""
+    found = []
+    for index, arg in enumerate(args):
+        if arg == "--":
+            break  # what follows is the prompt's, never a flag of ours
+        if arg == flag and index + 1 < len(args):
+            found.append((index, args[index + 1], False))
+        elif arg.startswith(f"{flag}="):
+            found.append((index, arg.partition("=")[2], True))
+    return found
+
+
+def _replaced(args: list[str], flag: str, value: str) -> list[str]:
+    out = list(args)
+    for index, _old, joined in _flag_values(args, flag):
+        if joined:
+            out[index] = f"{flag}={value}"
+        else:
+            out[index + 1] = value
+    return out
+
+
+def map_launch_args(
+    args: list[str], provider: SlotProvider, *, slot: int | None = None
+) -> tuple[list[str], LaunchModel]:
+    """``args`` (a Claude Code launch's whole argv after the binary) as a Kimi-backed slot runs
+    them: every ``--model`` the slot's Kimi id (:func:`model_for`; :class:`ModelRefused` for one
+    it cannot run, before anything starts), every ``--effort`` on K3.1 Pro's scale
+    (:func:`effort_for`). ``--model`` is added when none is given, so the session asks for the
+    slot's model whatever a settings file under it says."""
+    notes: list[str] = []
+    models = _flag_values(args, "--model")
+    chosen = provider.model
+    out = list(args)
+    for _index, value, _joined in models:
+        chosen = model_for(value, provider, slot=slot)
+        if chosen != value:
+            notes.append(f"model {value!r} → {chosen!r} ({LABEL})")
+    out = _replaced(out, "--model", chosen) if models else ["--model", chosen, *out]
+    effort: str | None = None
+    for _index, value, _joined in _flag_values(out, "--effort"):
+        mapped = effort_for(value)
+        if mapped is None:
+            continue
+        effort = mapped
+        if mapped != value.strip().lower():
+            notes.append(f"effort {value!r} → {mapped!r} ({LABEL}: low, high or max)")
+    if effort is not None:
+        out = _replaced(out, "--effort", effort)
+    return out, LaunchModel(chosen, effort, tuple(dict.fromkeys(notes)))
+
+
+def launch_argv(
+    account: ClaudeAccount, args: list[str], env: dict[str, str]
+) -> tuple[list[str], tuple[str, ...]] | None:
+    """A launch's ``args`` (its argv after the binary) and ``env`` as a Kimi-backed
+    ``account`` runs them (:func:`map_launch_args`; :class:`ModelRefused` before anything
+    starts), with what the launch says of the change; ``None`` for any other account, whose
+    launch is left as it is. A shell's ``MAX_THINKING_TOKENS=0`` is dropped for a
+    thinking-only model (:func:`thinking_kept`)."""
+    provider = _provider(account)
+    if provider is None:
+        return None
+    out, chosen = map_launch_args(args, provider, slot=account.slot)
+    dropped = thinking_kept(env, chosen.model)
+    notes = (
+        *chosen.notes,
+        *(f"{name} dropped: {chosen.model} answers only with thinking on" for name in dropped),
+    )
+    return out, notes
+
+
+def refusal(account: ClaudeAccount, models: list[str | None]) -> str | None:
+    """Why a Kimi-backed ``account`` cannot run one of ``models`` (:func:`model_for`'s
+    words), asked before a spawn opens its window; ``None`` when each maps to a Kimi id, or
+    for any other account."""
+    provider = _provider(account)
+    if provider is None:
+        return None
+    for model in models:
+        try:
+            model_for(model, provider, slot=account.slot)
+        except ModelRefused as exc:
+            return str(exc)
+    return None
+
+
+# --- cost --------------------------------------------------------------------------------------
+
+INCLUDED: Final = "included in the Kimi plan"
+"""What a Kimi model's cost reads: its tokens are counted, never priced."""
+INCLUDED_AS_OF: Final = "2026-12-02"
+INCLUDED_SOURCE: Final = (
+    "Kimi Code FAQ (https://www.kimi.com/code/docs/en/faq.html): Kimi Code keys are billed as "
+    '"Membership subscription (quota included)"; membership page '
+    "(https://www.kimi.com/code/docs/en/kimi-code/membership.html): API keys share the plan's "
+    "quota. Open Platform list prices (platform.kimi.ai/docs/pricing/chat) are for other model "
+    "ids, and their tables render no rows to a reader on that day"
+)
+
+
+_KIMI_FAMILY = re.compile(r"^(?:kimi-)?k\d+(?:\.\d+)?(?:-[a-z0-9]+)*$|^kimi-")
+"""A Kimi model by its spelling, should Kimi answer with another than the one asked for: the
+Open Platform's ``kimi-k3.1-pro``, a ``kimi-…`` alias, a dated ``k3-…``."""
+
+
+def included_model(model: str | None) -> bool:
+    """Whether ``model`` is a Kimi model (:data:`KIMI_IDS`, any context suffix, the CLI's
+    prefix, or Kimi's spelling of one): its cost is :data:`INCLUDED`, never a price, least of
+    all a Claude one."""
+    if not model:
+        return False
+    lowered = _SUFFIX.sub("", model.strip().lower().removeprefix(_CLI_PREFIX))
+    return lowered in KIMI_IDS or bool(_KIMI_FAMILY.match(lowered))
+
+
+def included_note(model: str) -> str | None:
+    """:data:`INCLUDED` for a Kimi model (:func:`included_model`), else ``None``: the Claude Code
+    price table's ``included``."""
+    return INCLUDED if included_model(model) else None
+
+
+# --- doctor ------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Check:
+    """One line of a Kimi slot's doctor row: ``ok``, its words, and a fix when not ok."""
+
+    name: str
+    ok: bool
+    detail: str
+    fix: str | None = None
+
+
+def checks(provider: SlotProvider, *, fetch: Fetch | None) -> list[Check]:
+    """The doctor's checks of one Kimi slot, in order, stopping where the next cannot be asked:
+    the key file there and 0600; the endpoint answering; the key accepted; the pinned model in
+    ``{api_base}/models``. ``fetch`` ``None`` (a doctor that stays on this machine) stops after
+    the key file. Never says the key."""
+    found: list[Check] = []
+    path = provider.key_path
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        found.append(
+            Check("key file", False, f"{path} is missing", "re-add the key (accounts add)")
+        )
+        return found
+    if mode & 0o077:
+        found.append(Check("key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}"))
+        return found
+    found.append(Check("key file", True, f"{path.name} present, 0600"))
+    key = read_key(provider)
+    if key is None:
+        found.append(Check("key file", False, f"{path.name} is empty", "re-add the key"))
+        return found
+    if fetch is None:
+        return found
+    url = provider.api_base + MODELS_PATH
+    try:
+        answer = fetch(url, _headers(key), TIMEOUT_SECONDS)
+    except OSError as exc:
+        found.append(
+            Check(
+                "endpoint", False, f"{url} unreachable ({type(exc).__name__})", "check the network"
+            )
+        )
+        return found
+    status, body = int(answer[0]), answer[1]
+    found.append(Check("endpoint", True, f"{provider.api_base} answered HTTP {status}"))
+    if status in (401, 403):
+        found.append(
+            Check("key", False, f"Kimi refused the key (HTTP {status})", "re-add a Console key")
+        )
+        return found
+    if status != 200:
+        found.append(Check("key", False, f"HTTP {status} from {url}"))
+        return found
+    found.append(Check("key", True, "accepted"))
+    listed = listed_models(body)
+    pinned = _SUFFIX.sub("", provider.model)
+    if pinned in listed or provider.model in listed:
+        found.append(Check("model", True, f"{provider.model} listed"))
+    else:
+        shown = ", ".join(sorted(listed)[:8]) or "none"
+        found.append(Check("model", False, f"{provider.model} not listed (listed: {shown})"))
+    return found
+
+
+@dataclass(frozen=True)
+class DoctorRow:
+    """One Kimi slot's doctor row: ``ok`` when every check is, its words, and the first fix."""
+
+    name: str
+    ok: bool
+    detail: str
+    fix: str | None
+
+
+def doctor_row(account: ClaudeAccount, *, fetch: Fetch | None) -> DoctorRow | None:
+    """The doctor's row of a Kimi-backed ``account`` (:func:`checks`), ``None`` for any other.
+    Offline (``fetch`` ``None``) it says the network checks are ``--live``'s."""
+    provider = _provider(account)
+    if provider is None:
+        return None
+    found = checks(provider, fetch=fetch)
+    said = "; ".join(f"{check.name} {'✓' if check.ok else '✗'} {check.detail}" for check in found)
+    ok = all(check.ok for check in found)
+    if fetch is None and ok:
+        said += "; endpoint, key and model: checked with --live"
+    head = f"slot {account.slot} · {LABEL} {provider.region} · {provider.model}: "
+    fix = next((check.fix for check in found if not check.ok and check.fix), None)
+    return DoctorRow(f"kimi-slot-{account.slot}", ok, head + said, fix)
+
+
+def listed_models(body: Any) -> set[str]:
+    """The ids an OpenAI-style ``/models`` answer lists (``{"data": [{"id": …}]}``), lowered,
+    the CLI's ``kimi-code/`` prefix dropped."""
+    try:
+        payload = json.loads(body)
+    except (TypeError, ValueError):
+        return set()
+    data = payload.get("data") if isinstance(payload, dict) else payload
+    ids: set[str] = set()
+    for entry in data if isinstance(data, list) else []:
+        name = entry.get("id") if isinstance(entry, dict) else entry
+        if isinstance(name, str):
+            ids.add(name.strip().lower().removeprefix(_CLI_PREFIX))
+    return ids
+
+
+__all__ = [
+    "CONTEXT_WINDOWS",
+    "INCLUDED",
+    "KIMI_IDS",
+    "NOT_REPORTED",
+    "Check",
+    "LaunchModel",
+    "ModelRefused",
+]
