@@ -1838,8 +1838,17 @@ def unreadable_usage(
     )
 
 
+NOT_REPORTED_LINE = "its limits come from the errors its sessions hit"
+"""What :func:`fix_line` says under a provider that keeps its figures to its own client (a
+Kimi-backed slot, ``UsageCause.not_reported``): nothing is wrong, and nothing here would bring
+a figure, so no fix; where its limits come from instead."""
+
+
 def fix_line(reading: ClaudeUsage) -> str:
-    """``fix: press Log in …``, or :data:`NO_FIX` for a reading whose cause has none."""
+    """``fix: press Log in …``, or :data:`NO_FIX` for a reading whose cause has none, or
+    :data:`NOT_REPORTED_LINE` for a provider that reports no usage here."""
+    if reading.cause is UsageCause.not_reported:
+        return NOT_REPORTED_LINE
     return f"fix: {reading.fix}" if reading.fix else NO_FIX
 
 
@@ -1866,9 +1875,7 @@ def explain_usage(reading: ClaudeUsage) -> str:
     """``the stored token has expired; fix: press Log in …``: the reason and its fix in one
     line, for a surface with no hover (``accounts list --usage``, ``accounts usage``). A
     provider that keeps its figures to its own client (a Kimi-backed slot) is a plain note:
-    nothing is wrong, and nothing here would bring a figure."""
-    if reading.cause is UsageCause.not_reported:
-        return f"{reading.reason}; its limits come from the errors its sessions hit"
+    nothing is wrong, and nothing here would bring a figure (:data:`NOT_REPORTED_LINE`)."""
     return f"{reading.reason or 'unavailable'}; {fix_line(reading)}"
 
 

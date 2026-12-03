@@ -109,7 +109,7 @@ Fetch = Callable[[str, Mapping[str, str], float], tuple[Any, ...]]
 
 
 def _headers(key: str) -> dict[str, str]:
-    from aisquare import __version__
+    from aisquare.core.version import __version__
 
     return {
         # Both, as the add command's key check sends them (``services.kimi_slots``) and

@@ -965,8 +965,9 @@ def test_a_reset_reads_as_iso_seconds_or_milliseconds_and_nothing_else() -> None
         float(stamp),
     ):
         assert claude_kimi._when(raw) == at, raw
-    for raw in (None, True, 0, -5, "", "soon", {"t": 1}, 10**20):
-        assert claude_kimi._when(raw) is None, raw
+    nothing: tuple[object, ...] = (None, True, 0, -5, "", "soon", {"t": 1}, 10**20)
+    for bad in nothing:
+        assert claude_kimi._when(bad) is None, bad
     # A ratio that is no number is no window; one past 1 is full, never more.
     windows = claude_kimi.windows_in(
         {"usages": {"limit_5h": {"used_ratio": "half"}, "limit_7d": {"used_ratio": 1.7}}}
