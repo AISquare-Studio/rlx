@@ -89,12 +89,23 @@ number is reused by another account.
   covers to a safety check on Anthropic's own server. Behind Kimi that check never answers,
   and the agent stops on a question only a person can answer. `auto` is every fleet role's
   mode and Claude Code's own default, so `rlx launch`, `rlx accounts run` and the fleet start
-  Claude Code on a Kimi account in `acceptEdits` mode instead and say so in one dim line. A mode you name yourself
-  (`--permission-mode plan`) is kept.
-  File edits in its folders run without asking. A shell command your allow rules don't
-  cover asks you, and the fleet shows the agent as needing you. To let an agent work
-  unattended, allow the commands it runs (for example `Bash(git status:*)`) in the slot's
-  `settings.json`.
+  Claude Code on a Kimi account in `acceptEdits` mode instead and say so in one dim line. A
+  mode you name on the command line (`--permission-mode plan`) is kept. Auto mode is also
+  taken out of the session, so a permission dialog never offers "Yes, and switch to auto
+  mode" and Shift+Tab skips it.
+- **Claude Code's sandbox, for work without a person.** In `acceptEdits`, file edits in the
+  agent's folders run without asking, and a shell command no allow rule covers asks. Where
+  your machine can run Claude Code's own sandbox, a fleet agent on a Kimi account runs its
+  shell commands in it instead, and they run without asking: tests, builds, `git add` and
+  `git commit` in its worktree. The sandbox lets a command write the agent's worktree, the
+  temp directory, and what a commit writes in the repository's `.git` (never its config or
+  hooks), and reach GitHub (`gh`, a push over HTTPS). A command that goes further fails, or
+  asks. rlx's board commands (`rlx task`, `note`, `board`, `team`) run outside the sandbox,
+  allowed by the slot's own rules. The sandbox runs on macOS, and on Linux and WSL 2 with
+  bubblewrap and socat installed (`sudo apt-get install bubblewrap socat` on Debian and
+  Ubuntu). Without them the agent stays in `acceptEdits`, the launch says what to install,
+  and so does `rlx doctor`. A mode you name yourself, and a reviewer's read-only seat, are
+  never sandboxed.
 - **Remote Control.** Claude Code turns it on only behind the Anthropic API. A launch on a
   Kimi account leaves it off, with one dim line saying why.
 - **Explainability tracing.** The tracing proxy forwards to Anthropic, so a Kimi account is

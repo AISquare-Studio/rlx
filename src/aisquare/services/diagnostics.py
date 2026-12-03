@@ -211,6 +211,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             *_optional(_sandboxed_install_check(cwd)),
             *_optional(_sandbox_path_check(cwd)),
             *_optional(_sandbox_hooks_check()),
+            # Only with a Kimi Code-backed slot (#98): whether its agents' shell commands run in
+            # Claude Code's sandbox, unattended, or ask; it can warn, so it waits here too.
+            *_optional(_check_kimi_sandbox()),
             # Only while a role asks for Claude Code's Remote Control (#289): which roles, and
             # what in their launch would make Claude Code refuse it.
             *_optional(_check_remote_control()),
@@ -343,6 +346,34 @@ def _sandboxed_install_check(cwd: Path | None = None) -> DoctorCheck | None:
             "that install",
         )
     return None
+
+
+def _check_kimi_sandbox() -> DoctorCheck | None:
+    """Only on a machine with a Kimi Code-backed slot (task #98): whether Claude Code's own
+    sandbox can run there (``agent_adapters.claude_sandbox.support``). Where it can, a Kimi
+    agent's shell commands run without asking, confined to its worktree; where not, it runs in
+    acceptEdits and asks for each command no rule allows, and the row names the install line."""
+    from aisquare.core.agent_adapters import claude_provider, claude_sandbox
+
+    try:
+        accounts = claude_accounts_core.all_managed_accounts()
+    except OSError:
+        return None
+    if not any(claude_provider.is_kimi(account) for account in accounts):
+        return None
+    found = claude_sandbox.support()
+    if found.ok:
+        return _ok(
+            "kimi sandbox",
+            "Claude Code's sandbox runs here: a Kimi agent's shell commands run without asking, "
+            "confined to its worktree",
+        )
+    return _warn(
+        "kimi sandbox",
+        f"Claude Code's sandbox cannot run here ({found.reason}): a Kimi agent asks for each "
+        "shell command no rule allows",
+        found.fix,
+    )
 
 
 def _sandbox_hooks_check() -> DoctorCheck | None:

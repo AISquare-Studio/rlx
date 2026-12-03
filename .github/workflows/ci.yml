@@ -63,8 +63,10 @@ permissions:
 #            and by hand.
 #   claude   Claude Code's native suite on the pinned CLI, ubuntu and macOS
 #            (tests/run_claude_native.py): launch, every hook, the fleet, accounts,
-#            transcript and screen, on a loopback Messages stub. claude-latest runs it on
-#            the newest release, nightly and by hand.
+#            transcript and screen, on a loopback Messages stub. Ubuntu installs bubblewrap
+#            and socat, what Claude Code's own sandbox runs on there, so a Kimi agent's
+#            sandboxed work is proven (macOS has its sandbox built in). claude-latest runs
+#            it on the newest release, nightly and by hand.
 #   outbox-windows  the outbox's Windows error handling and durable retry receipts,
 #            on the one test file (tests/test_outbox_portability.py).
 #   ci-ok    passes only when every job above did: the one check for branch
@@ -705,7 +707,9 @@ jobs:
       - name: Install the CLI, tmux and Claude Code
         run: |
           uv pip install --system --compile-bytecode -c ci/constraints.txt -e ".[dev]"
-          if [ "$RUNNER_OS" = "macOS" ]; then brew install tmux; else sudo apt-get install -y tmux; fi
+          # bubblewrap and socat: Claude Code's sandbox on Linux, which a Kimi agent's work runs
+          # in (tests/test_claude_native_kimi_sandbox.py); macOS's is built in.
+          if [ "$RUNNER_OS" = "macOS" ]; then brew install tmux; else sudo apt-get install -y tmux bubblewrap socat; fi
           npm install --global --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@2.1.318
           echo "$RUNNER_TEMP/claude/bin" >> "$GITHUB_PATH"
       - name: Launch, hooks, fleet, accounts, transcript and screen on the real claude
@@ -739,7 +743,7 @@ jobs:
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
           python -m pip install -c ci/constraints.txt -e ".[dev]"
-          sudo apt-get install -y tmux
+          sudo apt-get install -y tmux bubblewrap socat
           npm install --global --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@latest
           echo "$RUNNER_TEMP/claude/bin" >> "$GITHUB_PATH"
       - name: Launch, hooks, fleet, accounts, transcript and screen on the latest claude

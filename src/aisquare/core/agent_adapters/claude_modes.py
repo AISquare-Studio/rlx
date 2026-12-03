@@ -15,13 +15,23 @@ shows as needing you. By the flag, not the settings' ``defaultMode``: with that 
 acceptEdits, Claude Code 2.1.335 opens on "Make auto mode your default permission mode?", its
 cursor on Yes, which an unattended agent cannot answer either.
 
+The acceptEdits session's approval dialog still offers "Yes, and switch to auto mode" (H1's live
+check, board #31297): a person who picks it, or Shift+Tab, would put the agent where it stalls.
+:data:`GUARD` takes auto mode away for the session (``permissions.disableAutoMode``): measured on
+2.1.335 from ``--settings``, the dialog then offers Yes, always allow, and No, with no auto-mode
+tip. Claude Code reads one ``--settings``: a second replaces the first, measured the same day
+(the later one won), and rlx's launch already passes one; so :func:`with_settings` merges into
+the one there is.
+
 Whether a launch is on another provider's account is ``services.account_provider``'s to say.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Final
+import json
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, Final
 
 from aisquare.core.agent_adapters.types import option_occurrences
 
@@ -30,6 +40,16 @@ SERVER_CHECKED_MODE: Final = "auto"
 STAND_IN_MODE: Final = "acceptEdits"
 """What runs in its place on another provider's account."""
 MODE_OPTION: Final = "--permission-mode"
+SETTINGS_OPTION: Final = "--settings"
+DENY_OPTIONS: Final = ("--disallowedTools", "--disallowed-tools")
+EDITING_TOOLS: Final = frozenset({"Edit", "Write"})
+"""The tools a read-only seat is denied (``core.config.REVIEWER_ARGS``), however its launch
+spells the denial: the tool policy folds it into one ``--disallowedTools`` with its own."""
+
+GUARD: Final[Mapping[str, Any]] = {"permissions": {"disableAutoMode": "disable"}}
+"""Settings that keep the session out of :data:`SERVER_CHECKED_MODE` whatever a person picks:
+it is not in Shift+Tab's cycle nor offered by a permission dialog, and a launch naming it
+starts in Claude Code's manual mode instead."""
 
 
 def off_server_checks(argv: Sequence[str]) -> tuple[list[str], bool]:
@@ -50,3 +70,66 @@ def off_server_checks(argv: Sequence[str]) -> tuple[list[str], bool]:
             out[found.value_index] = found.prefix + STAND_IN_MODE
             changed = True
     return out, changed
+
+
+def with_settings(argv: Sequence[str], layer: Mapping[str, Any]) -> list[str] | None:
+    """``argv`` (the binary first) with ``layer`` merged into the settings its last
+    ``--settings`` names (:func:`merged`), the one Claude Code reads: inline JSON is merged in
+    place, a file is read and its merge passed inline. With none, ``layer`` is passed after the
+    binary. ``None`` where the last one names a file that holds no JSON object, or cannot be
+    read: nothing could be merged into it, and a second ``--settings`` would replace it."""
+    out = list(argv)
+    named = list(option_occurrences(out, SETTINGS_OPTION))
+    if not named:
+        if out:
+            out[1:1] = [SETTINGS_OPTION, json.dumps(merged({}, layer))]
+        return out
+    last = named[-1]
+    current = _settings_in(last.value)
+    if current is None:
+        return None
+    out[last.value_index] = last.prefix + json.dumps(merged(current, layer))
+    return out
+
+
+def merged(base: Mapping[str, Any], layer: Mapping[str, Any]) -> dict[str, Any]:
+    """``layer`` over ``base``: objects merged key by key, a list given what ``layer`` adds to
+    it (in order, none twice), any other value replaced by ``layer``'s."""
+    out = dict(base)
+    for key, value in layer.items():
+        held = out.get(key)
+        if isinstance(held, Mapping) and isinstance(value, Mapping):
+            out[key] = merged(held, value)
+        elif isinstance(held, list) and isinstance(value, list):
+            out[key] = [*held, *(item for item in value if item not in held)]
+        elif isinstance(value, Mapping):
+            out[key] = merged({}, value)
+        elif isinstance(value, list):
+            out[key] = list(value)
+        else:
+            out[key] = value
+    return out
+
+
+def _settings_in(value: str) -> dict[str, Any] | None:
+    """The JSON object ``--settings value`` names: the value itself where it is one (as
+    Claude Code reads a value that starts with ``{``), else the file at that path."""
+    text = value.strip()
+    try:
+        if not text.startswith("{"):
+            text = Path(text).expanduser().read_text(encoding="utf-8")
+        found = json.loads(text)
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def read_only(argv: Sequence[str]) -> bool:
+    """Whether ``argv`` denies the agent its editing tools (:data:`EDITING_TOOLS`): the
+    reviewer's seat, in one ``--disallowedTools`` or several, space- or comma-separated."""
+    denied = {
+        tool
+        for found in option_occurrences(argv, *DENY_OPTIONS)
+        for tool in found.value.replace(",", " ").split()
+    }
+    return denied >= EDITING_TOOLS
