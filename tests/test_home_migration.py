@@ -36,7 +36,15 @@ from aisquare.core import launch_seal, locking, paths
 from aisquare.core import program as prog
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, LaunchSpec, ProjectInfo, TeamSession
-from aisquare.services import diagnostics, home_migration, install_route, lifecycle, updates, watch
+from aisquare.services import (
+    diagnostics,
+    home_migration,
+    install_route,
+    lifecycle,
+    updates,
+    upgrade_daemons,
+    watch,
+)
 from aisquare.services import fleet as fleet_service
 from aisquare.services.install_route import Captured, Facts, InstallRoute, LatestRelease
 from aisquare.services.lifecycle import UpgradePlan
@@ -1775,6 +1783,36 @@ def test_a_move_still_running_past_the_wait_is_said_unfinished_from_the_home_s_s
     assert "it goes on by itself" in said
     assert f"run {prog.word()} upgrade again to finish it" in said
     assert "it is as it was" not in said
+
+
+def test_the_daemons_the_upgrade_stopped_are_held_while_its_move_goes_on_by_itself(
+    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75: past the wait, the move goes on by itself, so the daemons the upgrade stopped are
+    not started again under it (``Around.hold_for_the_move``); a move that answered in time
+    holds nothing."""
+    installed.latest = "0.10.3"
+    held: list[str] = []
+    monkeypatch.setattr(
+        upgrade_daemons.Around, "hold_for_the_move", lambda self: held.append("held")
+    )
+
+    class Running:
+        returncode = None
+
+        def poll(self) -> None:
+            return None
+
+    clock = iter([0.0, lifecycle.HOME_MOVE_TIMEOUT_SECONDS + 1])
+    monkeypatch.setattr(lifecycle, "_spawn_mover", lambda argv, out: Running())
+    monkeypatch.setattr(lifecycle, "_mover_clock", lambda: next(clock))
+    monkeypatch.setattr(lifecycle, "_mover_sleep", lambda seconds: None)
+
+    result = CliRunner().invoke(app, ["upgrade", "--yes"])
+
+    assert result.exit_code == 1, result.output
+    assert "is still running after 30 minutes" in result.output.replace("\n", " ")
+    assert held == ["held"]
 
 
 def test_after_a_move_at_a_terminal_the_cache_is_offered_and_can_be_dropped(

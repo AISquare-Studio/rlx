@@ -78,3 +78,19 @@ from tests.test_app_contract import (  # noqa: E402, F401 - the rows and their f
     test_p10_rlxd_status_json_is_the_envelope_of_the_running_rlxd,
     test_p10_rlxd_stop_stops_it_and_status_then_says_not_running,
 )
+
+# tests/test_home_move_stops_rlxd.py's real-rlxd rows (#75: the home's move stops rlxd first
+# and starts it again on the new home), imported for the same reason, with their fixtures.
+from tests.test_home_migration import installed  # noqa: E402, F401 - the fixture, by name
+from tests.test_home_move_stops_rlxd import (  # noqa: E402, F401 - the rows and fixtures, by name
+    moving,
+    test_a_move_rolled_back_starts_rlxd_again_on_the_old_home,
+    test_a_running_rlxd_is_stopped_before_the_move_and_runs_again_on_the_new_home,
+    test_an_rlxd_that_does_not_start_again_is_said_plainly_and_the_move_stays_made,
+    test_an_rlxd_that_will_not_stop_refuses_the_move_and_runs_on,
+    test_an_rlxd_the_move_could_not_start_again_refuses_it_with_nothing_stopped,
+    test_rlxd_with_a_run_in_flight_refuses_the_move_even_one_begun_after_the_read,
+    test_the_app_s_move_home_row_stops_rlxd_first_and_starts_it_on_the_new_home,
+    test_whatever_raises_as_rlxd_starts_again_is_said_and_the_move_stays_made,
+    with_rlxd,
+)

@@ -690,6 +690,9 @@ class HomeMove:
     resumed: tuple[str, ...] = ()
     """What the move paused and brought back (0.10.2.1), said once each: after a move, on the
     new home; after one that was refused or rolled back, on the old."""
+    running: bool = False
+    """The detached mover still runs, past :data:`HOME_MOVE_TIMEOUT_SECONDS`: the move goes on
+    by itself, and nothing may start on the home under it (#75)."""
 
 
 @dataclass(frozen=True)
@@ -951,6 +954,7 @@ def _run_the_mover(
                 f"it goes on by itself, and writes what it does to {log}"
             ),
             rolled_back=as_it_was,
+            running=True,
         )
     with contextlib.suppress(OSError):
         log.unlink()
@@ -1646,6 +1650,9 @@ def upgrade(
         # stopped and before any hook is rewritten (#31): the service then starts on the home
         # where it now is, and the sites are read again at their new places.
         home = move_home_in(_new_install_script(plan.route.facts), version=version)
+        if around is not None and home.running:
+            # The daemons the upgrade stopped are not started under a move that goes on (#75).
+            around.hold_for_the_move()
     if version is not None and not lacks_the_service(version):
         # Only ever refreshed, never made (design #1875), by the install now in place, as its
         # hooks are: a new path to rlx, a new PATH, and after the home moved (#31), the home

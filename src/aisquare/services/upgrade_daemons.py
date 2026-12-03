@@ -1455,6 +1455,18 @@ class Around:
             return
         self.failure = Refused("rlxd_install_failed", f"{message}, and runs again.{advice}", code)
 
+    def hold_for_the_move(self) -> None:
+        """The home's move outlasted the upgrade's wait for it and goes on by itself
+        (``lifecycle.HOME_MOVE_TIMEOUT_SECONDS``): no daemon this upgrade stopped is started
+        again under it, rlxd least of all, which would serve a home that moves (#75). Each is
+        said as one that did not start again, for the person to start once the move ends."""
+        for daemon in sorted(self.asked, key=lambda d: d.kind != "rlxd"):
+            if daemon.id not in self._handled:
+                self._handled.add(daemon.id)
+                self._start_failed.append(
+                    f"{daemon.kind}: not started again while the home's move still runs"
+                )
+
     def finish(self, hooks: Sequence[HookRefresh] | None) -> None:
         """After the install: ``refresh_hooks`` (what the install's hook refresh did, when it
         ran), then ``start_daemons``."""
@@ -1538,6 +1550,18 @@ class Around:
 def spawn_daemon(daemon: daemons_core.Daemon) -> None:
     """Starts ``daemon`` again from its recorded argv, in its recorded folder, detached."""
     spawn_detached(daemon.argv, daemon.cwd, kind=daemon.kind)
+
+
+def start_again(daemon: daemons_core.Daemon, rlxd: Rlxd | None) -> str | None:
+    """Starts ``daemon`` again (:func:`spawn_daemon`) and waits for it to come up
+    (:func:`_wait_started`, rlxd answering ``status`` from its new pid): why it did not, or
+    ``None`` once it has. What the home's move does with the rlxd it stopped (#75)."""
+    before = _live_ids()
+    try:
+        spawn_daemon(daemon)
+    except OSError as exc:
+        return str(exc)
+    return _wait_started(daemon, before, rlxd, None, START_TIMEOUT_SECONDS)
 
 
 def _wait_started(

@@ -314,6 +314,32 @@ def test_wait_runs_waits_for_the_runs_to_end_and_refuses_once_its_minutes_pass(
 # --- around the install --------------------------------------------------------------------
 
 
+def test_no_daemon_is_started_again_under_a_home_move_that_outlasts_the_upgrade(
+    fake: Daemons,
+) -> None:
+    """The home's move went on past the upgrade's wait for it (#75): rlxd and the watch the
+    upgrade stopped are not started again under a home that moves. Each is said as not started,
+    for the person to start once the move ends."""
+    fake.start()
+    fake.start("watch")
+    around, out = _around(fake, Options(restart_daemons=True))
+    around.before_install()
+    around.installed("2.0.0", None)
+
+    around.hold_for_the_move()
+    around.finish(())
+
+    assert fake.live("rlxd") == [] and fake.live("watch") == [], "neither started again"
+    assert around.restarted == []
+    assert around.failure is not None and around.failure.code == "daemon_start_failed"
+    assert around.failure.message == (
+        "not every daemon started again: rlxd: not started again while the home's move still "
+        "runs; watch: not started again while the home's move still runs. Start them by hand "
+        "(rlxd serve --detach for rlxd)."
+    )
+    assert _steps(_events(out))[-2:] == [("start_daemons", "started"), ("start_daemons", "failed")]
+
+
 def test_restart_daemons_stops_them_swaps_rlxd_and_starts_them_on_the_new_release(
     fake: Daemons,
 ) -> None:
