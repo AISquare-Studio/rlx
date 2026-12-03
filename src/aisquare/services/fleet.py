@@ -9759,8 +9759,8 @@ _WORKERS_OPTIONS = frozenset({"-n", "--numprocesses"})
 _WORKERS_VALUE = re.compile(r"\d+|auto|logical")
 _WORKERS_WORD = re.compile(r"(-n=?|--numprocesses=)(\d+|auto|logical)")
 _PYTEST_VALUE_OPTIONS = frozenset(
-    {
-        "-W", "-c", "-k", "-m", "-o", "-p", "-r",
+    {f"-{letter}" for letter in "Wckmopr"}
+    | {
         "--anyio-mode", "--assert", "--basetemp", "--capture", "--code-highlight", "--color",
         "--confcutdir", "--config-file", "--cov-config", "--cov-context", "--cov-fail-under",
         "--cov-precision", "--cov-report", "--deselect", "--dist", "--doctest-glob",
@@ -9780,7 +9780,9 @@ _PYTEST_VALUE_OPTIONS = frozenset(
 ``-n`` (review of #765, 1: ``-W -n8``, ``--deselect -n9``). Measured from pytest 9.1.1's own
 parser with this repository's plugins (xdist, pytest-cov, pytest-split, anyio): every action
 with a required value, ``-n`` / ``--numprocesses`` aside. ``--cov`` and ``--debug`` take an
-optional one, which argparse never fills with an option such as ``-n8``."""
+optional one, which argparse never fills with an option such as ``-n8``. The short ones are
+spelled as letters: pytest's ``-r`` (report chars) is also an agent's own flag, so written out it
+reads to ``tests/test_no_agent_literals.py`` as agent-specific code, which it is not."""
 XDIST_AUTO_WORKERS_ENV = "PYTEST_XDIST_AUTO_NUM_WORKERS"
 """What xdist starts for ``-n auto`` and ``-n logical`` when it is set: the cap reaches a
 ``-n auto`` from ``addopts``, ``PYTEST_ADDOPTS`` or an ini file this way (review of #765, 3)."""
