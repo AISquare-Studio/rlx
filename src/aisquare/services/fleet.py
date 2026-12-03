@@ -17706,6 +17706,7 @@ def pause_agent(
     agent_id: str | None = None,
     actor: str | None = None,
     grace: float = 5.0,
+    force: bool = False,
 ) -> StopReceipt:
     """Pause the RUNNING agent ``label``: ``/exit`` it as :func:`stop` does, and keep the rest.
 
@@ -17726,6 +17727,12 @@ def pause_agent(
     ``agent_id`` pins the row, as for :func:`stop`; ``actor`` is who asked. A row a hand-over
     is already moving is refused, as :func:`restart` refuses it. The receipt is the stop's,
     its row as the pause left it, ``withheld`` when a session's claims were parked.
+
+    ``force`` kills its window with nothing typed, as :func:`stop`'s does, and pauses it all
+    the same, its claims parked as above. The home's move pauses this way every agent whose
+    screen is not its idle, empty prompt (:func:`quiet_prompt_refusal`), where ``/exit`` and
+    its Enter would answer a question the person never answered, or send their draft
+    (``services.home_migration``, review of #758).
     """
     with store_session() as store:
         agent = _live_agent(store, project, label, agent_id=agent_id)
@@ -17734,7 +17741,15 @@ def pause_agent(
         # Refused when a hand-over holds it already (the mark is a compare-and-set).
         _mark_handing_over(project, agent, session, "pause", label)
     try:
-        receipt = stop(project, label, handover=True, agent_id=agent.id, grace=grace, paused=True)
+        receipt = stop(
+            project,
+            label,
+            handover=True,
+            agent_id=agent.id,
+            grace=grace,
+            paused=True,
+            force=force,
+        )
     finally:
         # Taken back however the stop ends, as `restart` takes its own: the mark's one
         # reader, the old process's SessionEnd, has run by then or never will. A mark left on
@@ -18936,6 +18951,41 @@ def reap(project: ProjectInfo | None = None, *, server_down: bool = False) -> Re
     with suppress(Exception):
         report.temp_dirs_removed.extend(agent_tmp.sweep_ended())
     return report
+
+
+def end_lost(project: ProjectInfo, agent_id: str) -> FleetAgent | None:
+    """End the live row ``agent_id`` of ``project`` when its own server answers and holds no
+    pane for it, as :func:`reap` ends a lost row: ``died``, what its session held released
+    (``agent lost``), its windows forgotten, nothing announced. The row ended, or ``None``
+    with nothing written: its pane is there (dead or alive: a listing ends a dead one), its
+    server could not be asked or is another than its own (:func:`_view`), a hand-over is
+    moving it, no launch record places it, or it ended meanwhile.
+
+    Reap's rule for one row, and nothing else of reap's: no worktree is removed, no temporary
+    directory swept. The home's move ends a lost row this way as part of its pause, as a row
+    that runs nothing, never to be resumed (review of #758): left live, the check after the
+    pause counted it as running, and refused the move it had just paused the fleet for.
+    """
+    config = settings()
+    with store_session() as store:
+        row = store.get_fleet_agent(agent_id)
+        if row is None or row.ended_at is not None or row.project_id != project.id:
+            return None
+        placed = _placed_only(_resolve_all([row], config))
+        if not placed:
+            return None
+        observed = _view(placed[0], _observe_sockets(placed))
+        if observed is None or _pane_in(row, observed) is not None:
+            return None
+        session = store.get_session(row.session_id) if row.session_id else None
+        if _handed_over(row, session, _now()):
+            return None
+        lost = store.end_fleet_agent_if_live(row.id, exit_status=None, ended_by="died")
+        if lost is None:
+            return None
+        _release_or_say(store, lost, why="agent lost")
+    launch_seal.forget_row_windows(project.id, [lost.id])
+    return lost
 
 
 def _hold_on_absent_server(

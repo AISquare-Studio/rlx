@@ -44,7 +44,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
-from aisquare.services.lifecycle import UpgradePlan, newer_release, taken_refusal
+from aisquare.services.lifecycle import RESUME_LEFT, UpgradePlan, newer_release, taken_refusal
 
 PLAN_WORKER = "update-plan"
 """The read the row starts before the dialog opens: how this install upgrades, and whether
@@ -106,6 +106,15 @@ def home_pause_text(plan: UpgradePlan, live: int) -> Text:
     if plan.home_blocked is not None:
         text.append("⚠ rlx cannot pause everything on this home, so it does not move it: ")
         text.append(plan.home_blocked)
+        return text
+    if plan.home_move is not None and plan.home_move.startswith(RESUME_LEFT):
+        # Moved already by a run that stopped before it resumed: the press resumes, and pauses
+        # and moves nothing (the tester's MINOR on #758).
+        text.append("The home moved, but the run that moved it stopped before it resumed what")
+        text.append(" it paused. rlx resumes:")
+        for line in plan.home_busy:
+            text.append("\n")
+            text.append(line)
         return text
     if not plan.home_busy:
         if live:
@@ -211,7 +220,13 @@ class UpdateScreen(ModalScreen[bool]):
         text = Text()
         move = self.plan.home_move
         if self.moves_home_only and move is not None:
-            text.append(f"rlx closes, moves its home ({move}) and reopens here.\n")
+            if move.startswith(RESUME_LEFT):
+                where = move.rpartition(": ")[2]
+                text.append(
+                    f"rlx closes, finishes the move of its home ({where}) and reopens here.\n"
+                )
+            else:
+                text.append(f"rlx closes, moves its home ({move}) and reopens here.\n")
             text.append(home_pause_text(self.plan, self.live))
             if self.status is not None:
                 text.append("\n")

@@ -63,7 +63,7 @@ import shutil
 import sqlite3
 import stat
 import sys
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -571,10 +571,13 @@ def running_on_home(*, but_the_service: bool = False) -> list[str]:
     return found
 
 
-def _rlx_server_panes() -> list[str]:
+def _rlx_server_panes(but: Collection[str] = ()) -> list[str]:
     """The live panes on rlx's tmux server (today's config's socket) and on each server a
     launch record names, but the one this process runs in: anything on rlx's own server may
-    run under the home (a fleet window, a sign-in, an editor)."""
+    run under the home (a fleet window, a sign-in, an editor). And but the windows the launch
+    records of the fleet rows ``but`` place, each on its own server: the agents the move
+    pauses itself, so what is left is what it cannot pause (:func:`what_pauses`, before it
+    pauses anything; review of #758, MINOR 2)."""
     from aisquare.core import config as config_core
     from aisquare.core.tmux import TmuxError, TmuxUnavailable, asking_server
 
@@ -583,11 +586,14 @@ def _rlx_server_panes() -> list[str]:
         servers[(config_core.load_config().fleet.tmux_socket, None)] = None
     except Exception:  # an unreadable config: ask the default socket
         servers[("asq", None)] = None
-    for _digest, window in launch_seal.recorded_windows():
+    pausing = {launch_seal.digest(agent_id) for agent_id in but}
+    theirs: list[tuple[str, str | None, str]] = []
+    for digest, window in launch_seal.recorded_windows():
         servers[(window.tmux_socket, window.socket_path)] = None
-    found: list[str] = []
-    asked: set[str] = set()
-    for socket, path in servers:
+        if digest in pausing:
+            theirs.append((window.tmux_socket, window.socket_path, window.pane_id))
+
+    def where_is(socket: str, path: str | None) -> tuple[TmuxServer, str]:
         server = asking_server(socket)
         if path is not None:
             server = server.at(Path(path))
@@ -595,9 +601,17 @@ def _rlx_server_panes() -> list[str]:
         # and a launch record by its path, and each of its panes was counted once for each
         # (0.10.2.1: "11 live panes on rlx's tmux server 'asq'", twice).
         try:
-            where = os.path.realpath(server.socket_path())
+            return server, os.path.realpath(server.socket_path())
         except Exception:
-            where = f"{socket}\0{path}"
+            return server, f"{socket}\0{path}"
+
+    paused: dict[str, set[str]] = {}
+    for socket, path, pane_id in theirs:
+        paused.setdefault(where_is(socket, path)[1], set()).add(pane_id)
+    found: list[str] = []
+    asked: set[str] = set()
+    for socket, path in servers:
+        server, where = where_is(socket, path)
         if where in asked:
             continue
         asked.add(where)
@@ -609,11 +623,94 @@ def _rlx_server_panes() -> list[str]:
             found.append(f"rlx's tmux server {socket!r}, which did not answer ({exc})")
             continue
         own = _own_pane_on(server)
-        count = sum(len(ids - {own}) for ids in panes.values())
+        count = sum(len(ids - {own} - paused.get(where, set())) for ids in panes.values())
         if count:
             windows = f"{count} live pane{'s' if count != 1 else ''}"
+            if but:
+                windows += " that no agent the move pauses runs in (a sign-in, an editor, or "
+                windows += "another home's agents)"
             found.append(f"{windows} on rlx's tmux server {socket!r}: close them")
     return found
+
+
+LATER_DAEMONS = "daemons"
+"""The folder under the home where a later release's long-lived rlx processes register (rc/0.11.0's
+``core.daemons``: rlxd, and a watcher or a server of its own), one ``<id>.json`` and one
+``<id>.lock`` each, live while it holds its lock (``core.registry``'s rule)."""
+_DAEMON_ID = re.compile(r"[0-9a-f]{12}")
+_DAEMON_KIND = re.compile(r"[a-z][a-z_]{0,31}")
+
+
+def _later_daemons(root: Path) -> list[str]:
+    """Each rlx process this release does not know that runs on the home at ``root``: one that
+    holds its ``<id>.lock`` under :data:`LATER_DAEMONS`, named in plain words from its
+    ``<id>.json`` where that can be read. What the move would neither pause nor bring back, so
+    it is refused for it, before it pauses anything; it never stops or starts such a process
+    (review of #758, MINOR 7). A lock no process holds is a dead one's, and refuses nothing; one
+    whose holder cannot be told refuses as one held, so a home that cannot be told is not moved.
+    """
+    try:
+        locks = sorted((root / LATER_DAEMONS).glob("*.lock"))
+    except OSError:
+        return []
+    found: list[str] = []
+    for lock in locks:
+        if not _DAEMON_ID.fullmatch(lock.stem):
+            continue  # its `.gate.lock`, held a moment while one registers: no process of its own
+        held = _lock_file_held(lock)
+        if held is False:
+            continue
+        named = _later_daemon_named(lock)
+        if held is None:
+            found.append(f"whether {named} runs on the home could not be told: quit it")
+        else:
+            found.append(f"{named} runs on the home: quit it")
+    return found
+
+
+def _lock_file_held(lock: Path) -> bool | None:
+    """Whether a running process holds ``lock``, as a later release's own reader asks it
+    (``core.registry``'s ``lock_held``): ``None`` when it cannot be told."""
+    try:
+        fd = open_lock_file(lock, create=False)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    try:
+        acquire(fd, wait_s=0)
+    except TimeoutError:
+        return True
+    except OSError:
+        return None
+    else:
+        with contextlib.suppress(OSError):
+            unlock(fd)
+        return False
+    finally:
+        os.close(fd)
+
+
+def _later_daemon_named(lock: Path) -> str:
+    """The process holding ``lock``, in plain words, as the subject of ``… runs on the home``:
+    ``rlxd (pid 4242), an rlx process from rlx 0.11.0 this release does not know,``, from its
+    record where it can be read."""
+    unknown = f"an rlx process this release does not know (it holds {LATER_DAEMONS}/{lock.name})"
+    try:
+        record = json.loads(lock.with_suffix(".json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return unknown
+    if not isinstance(record, dict):
+        return unknown
+    kind, pid, version = record.get("kind"), record.get("pid"), record.get("version")
+    if not isinstance(kind, str) or not _DAEMON_KIND.fullmatch(kind):
+        return unknown
+    said = kind.replace("_", " ")
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+        said += f" (pid {pid})"
+    if isinstance(version, str) and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,31}", version):
+        return f"{said}, an rlx process from rlx {version} this release does not know,"
+    return f"{said}, an rlx process this release does not know,"
 
 
 def _own_pane_on(server: TmuxServer) -> str | None:
@@ -703,7 +800,12 @@ class PausedAgent(BaseModel):
     why: str | None = None
     cut: bool = False
     """Paused in the middle of a step: it did not reach the end of one within
-    :data:`TURN_WAIT_SECONDS`. Its first message after the resume says so."""
+    :data:`TURN_WAIT_SECONDS`, or its screen was not its idle, empty prompt when it was paused
+    (:func:`_what_holds_its_prompt`). Its first message after the resume says so."""
+    waiting_on: Literal["question", "draft"] | None = None
+    """What its screen showed when it was paused, where the pause typed nothing: a ``question``
+    (a permission prompt, a chooser, a menu the person opened) nobody answered, or a ``draft``
+    the person had typed in its box and not sent (review of #758, MAJOR 1)."""
 
 
 class Pause(BaseModel):
@@ -728,6 +830,8 @@ class Pause(BaseModel):
     cleared: list[str] = Field(default_factory=list)
     """What the pause did with git's stale locks in the paused agents' worktrees, said after
     the move (:func:`_clear_stale_index_locks`)."""
+    lost: list[PausedAgent] = Field(default_factory=list)
+    """The fleet's lost rows (:attr:`WhatPauses.lost`): ``left`` once the pause ended them."""
 
     @property
     def at(self) -> str:
@@ -753,6 +857,9 @@ class WhatPauses:
     """The sessions rlx started in a terminal (``rlx launch``): ended, and not resumed."""
     blocked: tuple[str, ...] = ()
     """What the move cannot pause, each in plain words: the move is refused for the first."""
+    lost: tuple[PausedAgent, ...] = ()
+    """The fleet's lost rows: live, their windows gone. They run nothing; the pause ends them,
+    as reap does, and nothing resumes them (:func:`_end_lost`)."""
 
     @property
     def to_pause(self) -> tuple[PausedAgent, ...]:
@@ -811,13 +918,46 @@ class WhatPauses:
         kept = self.paused_already()
         if kept:
             lines.append(f"Paused already, and left paused: {'; '.join(kept)}.")
+        if self.lost:
+            gone = "; ".join(f"{agent.label} on {agent.project}" for agent in self.lost)
+            lines.append(f"Ended, as their windows are gone and they run nothing: {gone}.")
         if self.to_pause:
             lines.append(
                 f"Each agent pauses once it finishes the step it is on, or in the middle of it "
-                f"after {_wait_said()}; its conversation resumes after the move, under its own "
-                "name."
+                f"after {_wait_said()}; one at a question or with a draft in its box pauses at "
+                "once, nothing answered or sent. Its conversation resumes after the move, under "
+                "its own name."
             )
         return lines
+
+
+def resumes_said(pause: Pause) -> list[str]:
+    """What the next run of the move does on a home whose move was made by a run that stopped
+    before it resumed what it paused (``lifecycle.RESUME_LEFT``), line by line, in rlx's words:
+    the agents it RESUMES, by project, and the watcher and the service it starts again. It
+    pauses nothing and moves nothing (:func:`_resume_a_finished_move`; the tester's MINOR on
+    #758, where the dialog said they stay paused and it pauses the watcher and Remote)."""
+    lines: list[str] = []
+    by_project: dict[str, dict[str, None]] = {}
+    for agent in pause.agents:
+        if agent.state == "paused" and agent.was != "paused":
+            by_project.setdefault(agent.project, {})[agent.label] = None
+    for project, labels in by_project.items():
+        lines.append(f"· {_count(len(labels), 'agent')} on {project}: {_listed(list(labels))}")
+    if pause.watcher:
+        lines.append("· the watcher, if it is not running")
+    if pause.service:
+        lines.append("· rlx's service" + (", and Remote with it" if pause.remote else ""))
+    kept = sorted(
+        {f"{agent.label} on {agent.project}" for agent in pause.agents if agent.was == "paused"}
+    )
+    if kept:
+        lines.append(f"Paused before the move, and left paused: {'; '.join(kept)}.")
+    if by_project:
+        lines.append(
+            "Each agent's conversation resumes under its own name, told it was paused for the move."
+        )
+    return lines or ["Nothing is left to resume: the record of the pause is removed."]
 
 
 def _count(n: int, noun: str) -> str:
@@ -855,43 +995,73 @@ def what_pauses(*, but_the_service: bool = False) -> WhatPauses:
     registered = {instance.pid for instance in roll.live}
     for ui in instance_scan.unregistered_uis(registered):
         blocked.append(f"an older rlx (pid {ui.pid}) runs: quit it")
-    agents, unread_agents = _fleet_agents()
+    blocked += _later_daemons(paths.home_of()[0])
+    agents, lost, unread_agents = _fleet_agents()
     blocked += unread_agents
+    # Found before anything is paused, as 0.10.2 refused for them, less the agents' own windows:
+    # found only after the pause, they cut the fleet for a move then refused (#758, MINOR 2).
+    blocked += _rlx_server_panes(but=[agent.agent_id for agent in agents if agent.was != "paused"])
     sessions = [
         f"{session.agent} started in a terminal (pid {session.pid})"
         for session in (*launchers.waiting_launchers(), *launchers.exec_sessions())
     ]
+    remote = lifecycle.running_remote()
+    if remote is not None and _remote_runs_on(stopped={instance.pid for instance in roll.live}):
+        # Served by a process the pause stops neither as a window nor as the service: found
+        # after the pause, it refused the move the fleet was paused for (the manager's ruling
+        # on the tester's MAJOR, #758).
+        blocked.append(f"Remote, on in {remote}, which the move cannot pause: turn it off")
     return WhatPauses(
         agents=tuple(agents),
         watcher=watch.running_pid(),
-        remote=lifecycle.running_remote(),
+        remote=remote,
         windows=tuple(windows),
         service=service,
         sessions=tuple(dict.fromkeys(sessions)),
         blocked=tuple(dict.fromkeys(blocked)),
+        lost=tuple(lost),
     )
 
 
-def _fleet_agents() -> tuple[list[PausedAgent], list[str]]:
+def _remote_runs_on(*, stopped: Collection[int]) -> bool:
+    """Whether the process serving Remote is none of ``stopped`` (the rlx windows the pause
+    asks to quit and the service it stops), by the note it wrote as it claimed the home
+    (``remote_server.SERVE_NOTE_NAME``): a ``remote serve`` in a shell. A note that cannot be
+    read says nothing: the check after the pause still asks."""
+    from aisquare.services import remote_server
+
+    note = paths.remote_state_path().with_name(remote_server.SERVE_NOTE_NAME)
+    try:
+        held = json.loads(note.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return False
+    pid = held.get("pid") if isinstance(held, dict) else None
+    return isinstance(pid, int) and not isinstance(pid, bool) and pid not in stopped
+
+
+def _fleet_agents() -> tuple[list[PausedAgent], list[PausedAgent], list[str]]:
     """Every fleet agent of every project of this home that runs (at its limit or not) or is
     paused, as the fleet's own pause reads them (``fleet.bulk_plan``): each project's manager
-    first. And, in plain words, each one the move could not pause: a project that could not be
-    read, an agent on a server rlx cannot reach, or the one this move runs in."""
+    first. Every lost one (its row live, its window gone: closed by hand, its pane killed),
+    which runs nothing and the pause ends (:func:`_end_lost`). And, in plain words, each one
+    the move could not pause: a project that could not be read, an agent on a server rlx
+    cannot reach, or the one this move runs in."""
     from aisquare.core.store import store_session
     from aisquare.services import fleet as fleet_service
     from aisquare.services import project as project_service
 
     if not paths.db_path().is_file():
-        return [], []
+        return [], [], []
     try:
         plan = fleet_service.bulk_plan("pause")
     except Exception as exc:
-        return [], [f"the fleet could not be read ({_why_stopped(exc)})"]
+        return [], [], [f"the fleet could not be read ({_why_stopped(exc)})"]
     blocked = [
         f"the agents of {project_service.display_name(project)} could not be read ({why})"
         for project, why in plan.unread
     ]
     found: list[PausedAgent] = []
+    lost: list[PausedAgent] = []
     seen: set[str] = set()
     with store_session() as store:
         for row in plan.rows:
@@ -899,10 +1069,27 @@ def _fleet_agents() -> tuple[list[PausedAgent], list[str]]:
             if agent.id in seen:
                 continue
             name = project_service.display_name(row.project)
+            if status.state == "lost" and agent.ended_at is None:
+                # Its window gone, its row live until a reap: it runs nothing, and is never
+                # resumed, but counted as running after the pause it refused the move (the
+                # tester's MAJOR on #758). Ended as part of the pause, as reap ends it.
+                seen.add(agent.id)
+                lost.append(
+                    PausedAgent(
+                        project_id=row.project.id,
+                        project=name,
+                        agent_id=agent.id,
+                        label=agent.label,
+                        role=agent.role,
+                        task_id=agent.task_id,
+                        session_id=agent.session_id,
+                    )
+                )
+                continue
             if status.state == "paused":
                 was: AgentWas = "paused"
             elif status.state not in fleet_service.PROCESS_STATES:
-                continue  # exited, lost: nothing runs
+                continue  # exited: the listing that read it ended it; nothing runs
             elif row.skip is None or fleet_service.is_the_captains_row(agent):
                 was = "limited" if status.state == "limited" else "running"
             elif row.skip == fleet_service.THIS_SESSION:
@@ -932,7 +1119,7 @@ def _fleet_agents() -> tuple[list[PausedAgent], list[str]]:
                     limit_resets_at=session.limit_resets_at if session is not None else None,
                 )
             )
-    return found, blocked
+    return found, lost, blocked
 
 
 def pause_record_path(root: Path) -> Path:
@@ -977,6 +1164,8 @@ def _merged(left: Pause | None, now: WhatPauses, found: Plan) -> Pause:
     )
     known = {agent.agent_id for agent in pause.agents}
     pause.agents += [agent for agent in now.agents if agent.agent_id not in known]
+    gone = {agent.agent_id for agent in pause.lost}
+    pause.lost += [agent for agent in now.lost if agent.agent_id not in gone]
     pause.watcher = pause.watcher or now.watcher is not None
     pause.remote = pause.remote or now.remote
     pause.service = pause.service or now.service
@@ -988,13 +1177,61 @@ def _merged(left: Pause | None, now: WhatPauses, found: Plan) -> Pause:
 # watcher's stop and start, another rlx window's quit, a session's end. The tests replace them.
 
 
-def _pause_agent(agent: PausedAgent) -> None:
+def _pause_agent(agent: PausedAgent, *, force: bool) -> None:
     """The fleet's own pause (``fleet.pause_agent``): ``/exit``, its claims, worktree and
-    session kept, its row ended ``paused``, recorded on the board."""
+    session kept, its row ended ``paused``, recorded on the board. ``force``: its window killed
+    with nothing typed (:func:`_what_holds_its_prompt`)."""
     from aisquare.services import fleet as fleet_service
 
     project = _project(agent.project_id)
-    fleet_service.pause_agent(project, agent.label, agent_id=agent.agent_id, actor="user")
+    fleet_service.pause_agent(
+        project, agent.label, agent_id=agent.agent_id, actor="user", force=force
+    )
+
+
+def _end_lost(agent: PausedAgent) -> bool:
+    """End a lost row as reap ends it (``fleet.end_lost``): whether it is no longer live."""
+    from aisquare.core.store import store_session
+    from aisquare.services import fleet as fleet_service
+
+    if fleet_service.end_lost(_project(agent.project_id), agent.agent_id) is not None:
+        return True
+    with store_session() as store:
+        row = store.get_fleet_agent(agent.agent_id)
+    return row is None or row.ended_at is not None  # ended meanwhile, by a reap or a listing
+
+
+def _what_holds_its_prompt(agent: PausedAgent) -> str | None:
+    """Why typing ``/exit`` and its Enter into ``agent``'s pane now could land anywhere but its
+    idle, empty prompt, or ``None``: the fleet's own reading (``fleet.quiet_prompt_refusal``,
+    what a quiet ``/compact`` asks), its screen read by its own agent. A dialog (a permission
+    prompt, a chooser, a picker the person opened), a draft in its box, someone typing, a step
+    under way, or a pane that cannot be read: each is a reason. The pause then types nothing,
+    not even Esc, and kills its window: it never answers for the person (review of #758)."""
+    from aisquare.core.store import store_session
+    from aisquare.services import fleet as fleet_service
+
+    with store_session() as store:
+        row = store.get_fleet_agent(agent.agent_id)
+    if row is None or row.ended_at is not None:
+        return "its row is no longer live"
+    try:
+        return fleet_service.quiet_prompt_refusal(row)
+    except Exception as exc:  # it never raises, by its word; a reading that did is no reading
+        return f"its screen could not be read ({_why_stopped(exc)})"
+
+
+def _waiting_on(why: str | None) -> Literal["question", "draft"] | None:
+    """What :func:`_what_holds_its_prompt`'s ``why`` says the agent was waiting on: a dialog
+    (``… is showing``) is a question, a draft or someone typing is a draft; anything else (a
+    step under way, a pane not read) neither."""
+    if why is None:
+        return None
+    if why.endswith(" is showing"):
+        return "question"
+    if why in ("a draft is in its input box", "someone is typing in its pane"):
+        return "draft"
+    return None
 
 
 def _resume_agent(agent: PausedAgent, line: str) -> str:
@@ -1118,7 +1355,17 @@ def _pause_everything(pause: Pause, root: Path, say: Callable[[str], None]) -> N
     the other rlx windows asked to quit, the watcher, every running fleet agent paused (each
     project's manager first, so it starts nothing meanwhile), and each session rlx cannot
     resume ended. The service is the move's own step (:func:`_stop_the_service`). Raises
-    :class:`_NotPaused` for the first that will not stop."""
+    :class:`_NotPaused` for the first that will not stop. First, each lost row is ended
+    (:func:`_end_lost`): it runs nothing, and is never resumed."""
+    for agent in pause.lost:
+        if agent.state != "recorded":
+            continue
+        named = f"{agent.label} on {agent.project}"
+        say(f"ending {named}: its window is gone, and it runs nothing")
+        if not _end_lost(agent):
+            raise _NotPaused(f"{named}'s window is gone, and its row could not be ended")
+        agent.state, agent.why = "left", "its window was gone: ended, as a reap ends it"
+        _save_pause(root, pause)
     for label in pause.windows:
         say(f"asking {label} to quit")
         if not _ask_window_to_quit(label):
@@ -1169,16 +1416,30 @@ def _pause_the_agents(pause: Pause, root: Path, say: Callable[[str], None]) -> N
                         told.add(agent.agent_id)
                         say(f"waiting for {named} to finish its step (up to {_wait_said()})")
                     continue
-            say(f"pausing {named}" + (" in the middle of its step" if cut else ""))
+            # Read right before the stop: only an idle, empty prompt is typed `/exit` into. A
+            # dialog the person opens between this read and the `/exit` is the one window left,
+            # as narrow as `fleet tell`'s.
+            why = _what_holds_its_prompt(agent)
+            waiting_on = _waiting_on(why)
+            say(f"pausing {named}{_how_paused(cut or why is not None, waiting_on)}")
             try:
-                _pause_agent(agent)
+                _pause_agent(agent, force=why is not None)
             except Exception as exc:
                 raise _NotPaused(f"{named} did not pause ({_why_stopped(exc)})") from exc
-            agent.state, agent.cut = "paused", cut
+            agent.state, agent.cut, agent.waiting_on = "paused", cut or why is not None, waiting_on
             waiting.remove(agent)
             _save_pause(root, pause)
         if waiting:
             _sleep(TURN_POLL_SECONDS)
+
+
+def _how_paused(cut: bool, waiting_on: Literal["question", "draft"] | None) -> str:
+    """The end of the pause's ``pausing coder-1 on rlxs`` line: where it stood."""
+    if waiting_on == "question":
+        return " at a question on its screen, left unanswered: nothing typed"
+    if waiting_on == "draft":
+        return " with a draft in its box, not sent: nothing typed"
+    return " in the middle of its step" if cut else ""
 
 
 def _wait_said() -> str:
@@ -1277,6 +1538,9 @@ def _clear_stale_index_locks(agents: Sequence[PausedAgent]) -> list[str]:
             why = "a process holds it" if held else "rlx could not tell whether a process holds it"
             said.append(f"kept git's index.lock in {named}: {why} ({lock})")
             continue
+        # Between `_lock_held`'s "no holder" and this unlink a git started in the worktree may
+        # take the lock, and lose it here. Every agent there is paused by now, so only a git the
+        # person starts in that instant can race it: accepted (review of #758, NIT 4).
         try:
             lock.unlink()
         except FileNotFoundError:
@@ -1302,7 +1566,26 @@ class Resumed:
 
 def resume_line(pause: Pause, agent: PausedAgent) -> str:
     """The one first message a resumed agent is given: one line, as a resume types it, saying
-    whether its step was cut (:attr:`PausedAgent.cut`)."""
+    whether its step was cut (:attr:`PausedAgent.cut`), and what it was waiting on when it was
+    (:attr:`PausedAgent.waiting_on`): never "Nothing was cut" for one paused at a question or a
+    draft, which nobody answered and nobody sent."""
+    check = "check it (re-read `aisquare board` and `git status`) and redo it if it did not"
+    if agent.waiting_on == "question":
+        return (
+            f"You are {agent.label}: rlx paused you at {pause.at}, in the middle of a step, to "
+            "move its home, and has resumed your session after the move. A question or a menu "
+            "was open on your screen and nobody answered it: rlx typed nothing into it. That "
+            f"step was cut and may not have finished: {check}, and ask again what you were "
+            "waiting on before you go on."
+        )
+    if agent.waiting_on == "draft":
+        return (
+            f"You are {agent.label}: rlx paused you at {pause.at}, in the middle of a step, to "
+            "move its home, and has resumed your session after the move. A message to you was "
+            "typed in your input box and not sent: rlx sent nothing, so it never reached you. "
+            f"That step was cut and may not have finished: {check}, and ask the person to send "
+            "their message again."
+        )
     if agent.cut:
         return (
             f"You are {agent.label}: rlx paused you at {pause.at}, in the middle of a step, to "
@@ -1325,6 +1608,11 @@ def _resume_everything(pause: Pause, root: Path, say: Callable[[str], None]) -> 
     paused, restartable. The record is written after each, so a run stopped here resumes the
     rest; it is removed once nothing is left to bring back."""
     resumed = Resumed(notes=list(pause.cleared))
+    resumed.notes += [
+        f"ended {agent.label} on {agent.project}, whose window was gone: it ran nothing"
+        for agent in pause.lost
+        if agent.state == "left"
+    ]
     if pause.watcher:
         why = _start_the_watcher()
         if why is not None:
@@ -1727,16 +2015,27 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
             ) from exc
         if found.journal is None:
             say(f"pausing what runs on the home: {found.shown}")
+        # From the first stop on, whatever raises has what was paused resumed, never a fleet left
+        # stopped: a record that cannot be written (a full disk), a watcher whose stop raised,
+        # a service whose stop raised what it does not say (review of #758, MINOR 3).
         try:
             _pause_everything(pause, root, say)
         except _NotPaused as exc:
             _refused_after_pausing(pause, root, say, str(exc))
+        except Exception as exc:
+            _refused_after_pausing(pause, root, say, f"the pause stopped ({_why_stopped(exc)})")
         try:
             # Started again after the move when this run stopped it, or when the record says
             # it ran: a run that stopped part-way stopped it already.
             stopped = _stop_the_service() or pause.service
         except MigrationRefused as exc:
             _refused_after_pausing(pause, root, say, exc.reason)
+        except Exception as exc:
+            # It may have stopped: started again when it ran, as it is only when none runs.
+            why = f"rlx's service did not stop ({_why_stopped(exc)})"
+            if pause.service:
+                why = f"{why}; {_start_the_service_again()}"
+            _refused_after_pausing(pause, root, say, why)
         try:
             still = _what_still_runs()
             if still is not None:

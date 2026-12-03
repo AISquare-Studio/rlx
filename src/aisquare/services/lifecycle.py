@@ -870,6 +870,11 @@ def _running_on_home() -> tuple[tuple[str, ...], str | None]:
     from aisquare.services import home_migration
 
     try:
+        # The move made, its run stopped before it resumed (RESUME_LEFT): the next run pauses
+        # nothing and resumes what that one paused, which is what is said (#758's tester).
+        left = home_migration.pause_left() if home_migration.planned_move() is None else None
+        if left is not None:
+            return tuple(home_migration.resumes_said(left)), None
         found = home_migration.what_pauses(but_the_service=True)
     except Exception as exc:
         return (), f"whether anything runs on the home could not be told ({exc})"

@@ -669,7 +669,8 @@ def test_a_live_instance_watcher_or_pane_refuses_naming_it_and_nothing_moves(
             [*tmux_s, "new-session", "-d", "-s", "t", "sleep 60"], check=True, env=untmuxed
         )
         named = "1 live pane on rlx's tmux server 'asq'"
-        said = f"after the pause, this still runs on the home: {named}"
+        # Found before anything pauses, as 0.10.2 found it (review of #758, MINOR 2).
+        said = f"the home was not moved: {named}: close them"
     before = _tree(old_home)
     try:
         with pytest.raises(home_migration.MigrationRefused) as refused:
