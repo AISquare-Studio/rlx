@@ -27,6 +27,7 @@ from aisquare.cli.app import app
 from aisquare.core import load, memory, paths
 from aisquare.core.config import FleetSettings
 from aisquare.services import fleet as fleet_service
+from tests.rendered import plain
 
 #: 2.1 per CPU on 14 CPUs: the morning of 2026-12-03, busy at the default 1.0.
 BUSY = load.CpuLoad(29.4, 14, None)
@@ -623,7 +624,7 @@ def test_the_help_says_exactly_what_the_cap_reaches(runner: CliRunner) -> None:
     and that each start's load shows before the next. It now says what is capped, what is
     not (a number in a config file), and what the turn does."""
     result = runner.invoke(app, ["fleet", "gate", "--help"], env={"COLUMNS": "100"})
-    words = " ".join(result.output.replace("│", " ").split())
+    words = plain(result.output.replace("│", " "))  # styled and wrapped on GitHub Actions
     for said in (
         "It starts at most one gated run every 5 s on this home.",
         "an -n in the command or in PYTEST_ADDOPTS is lowered to it",

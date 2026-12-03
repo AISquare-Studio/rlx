@@ -49,6 +49,11 @@ SHLEX_KEPT: dict[tuple[str, str], tuple[int, str]] = {
     ("services/diagnostics.py", "_trust_fix"): (1, "its POSIX branch; Windows its own"),
     ("cli/ui/attach.py", "compose"): (1, "a binding's args put in the bind form to edit"),
     ("cli/ui/views/app_settings.py", "binding_text"): (1, "a binding's args as shown"),
+    ("services/fleet.py", "cap_test_workers"): (
+        1,
+        "PYTEST_ADDOPTS handed to a gated run: pytest itself reads it back with shlex.split, "
+        "on every OS, and no person pastes it",
+    ),
 }
 
 
