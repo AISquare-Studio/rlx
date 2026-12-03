@@ -264,3 +264,33 @@ def test_control_a_reopen_on_the_same_release_with_no_tray_is_still_a_warning(
     toasts = _drive(body, offer=None, after_update=True)
 
     assert (outcome.toast(), True) in toasts, toasts
+
+
+@pytest.mark.parametrize(
+    ("added", "said"),
+    [
+        (True, f"the {ICON} was added to rlx 0.9.0, but the home was not moved"),
+        (False, f"the {ICON} was not added and the home was not moved: rlx 0.9.0 runs as it did"),
+    ],
+    ids=["added", "not-added"],
+)
+def test_a_tray_press_that_left_the_home_where_it_was_reopens_as_a_warning(
+    monkeypatch: pytest.MonkeyPatch, added: bool, said: str
+) -> None:
+    """Review of #748, MINOR 4: the move stopped or was refused, which a press for the move
+    always said as a warning; the tray's add, worked or not, no longer hides it."""
+    outcome = updates.Reattached("0.9.0", "0.9.0", tray=ICON, tray_added=added, home_left=True)
+    monkeypatch.setattr(updates, "reattach_after_update", lambda: outcome)
+
+    async def body(pilot: Pilot[None], app: FleetApp) -> list[tuple[str, bool]]:
+        from textual.widgets._toast import Toast
+
+        await _toasts(app)
+        return [
+            (toast.render().plain, toast.has_class("-warning")) for toast in app.screen.query(Toast)
+        ]
+
+    toasts = _drive(body, offer=None, after_update=True)
+
+    assert (f"{said} — 0 agents reattached", True) in toasts, toasts
+    assert "`" not in said and "upgrade" not in said, "no command (R13)"

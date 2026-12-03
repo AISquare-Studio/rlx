@@ -92,8 +92,9 @@ class Offer:
     @property
     def home_only(self) -> bool:
         """Whether the row offers the home's move alone: no newer release is out, and the press
-        runs the same one-click upgrade, which moves the home on the release that runs."""
-        return self.home_move is not None and self.version == self.current
+        runs the same one-click upgrade, which moves the home on the release that runs.
+        Compared as releases, as :attr:`tray_only` is (review of #748, NIT 6)."""
+        return self.home_move is not None and install_route.same_version(self.version, self.current)
 
     @property
     def tray_only(self) -> bool:
@@ -422,6 +423,9 @@ class Reattached:
     (:attr:`Press.tray`), in words; ``None`` when it was to add none."""
     tray_added: bool = False
     """Whether the install that runs now records that extra."""
+    home_left: bool = False
+    """Whether a press for the tray left a home from before 0.10.2 still to move: its move
+    stopped or was refused (review of #748, MINOR 4). Read for such a press only."""
 
     @property
     def updated(self) -> bool:
@@ -437,6 +441,13 @@ class Reattached:
             head = f"✓ rlx {self.version}"
             if self.tray is not None and self.tray_added:
                 head += f" and its {self.tray}"
+        elif self.tray is not None and self.home_left and self.tray_added:
+            head = f"the {self.tray} was added to rlx {self.version}, but the home was not moved"
+        elif self.tray is not None and self.home_left:
+            head = (
+                f"the {self.tray} was not added and the home was not moved: "
+                f"rlx {self.version} runs as it did"
+            )
         elif self.tray is not None and self.tray_added:
             head = f"✓ the {self.tray} was added to rlx {self.version}"
         elif self.tray is not None:
@@ -547,15 +558,27 @@ def reattach_agents(press: Press) -> Reattached:
                 left.append((agent.label, leave))
     tray: str | None = None
     added = False
+    home_left = False
     if press.tray:
-        # The install that runs now, this reopened process's: its receipt says (PL15). One that
-        # cannot be read is said as not added, never as a failure to look at the agents.
-        tray = install_route.tray_icon(sys.platform)
+        # The install that runs now, this reopened process's: its receipt says (PL15), and its
+        # platform names the icon, as the offer and the dialog that asked for it did (review of
+        # #748, MAJOR 1: sys.platform said "tray icon" for a macOS route on Linux and Windows).
+        # A route that cannot be read is said as not added, never as a failure to look at the
+        # agents.
         try:
-            receipt = install_route.detect().receipt
+            route: install_route.InstallRoute | None = install_route.detect()
         except Exception:
-            receipt = None
+            route = None
+        platform = route.facts.platform if route is not None else sys.platform
+        tray = install_route.tray_icon(platform)
+        receipt = route.receipt if route is not None else None
         added = receipt is not None and install_route.TRAY_EXTRA in receipt.extras
+        # A home still to move after the press: its move stopped or was refused, which the
+        # reopen says as a warning, as a press for the move alone always did (MINOR 4).
+        try:
+            home_left = lifecycle_service.planned_home_move()[0] is not None
+        except Exception:
+            home_left = False
     return Reattached(
         previous=press.previous,
         version=__version__,
@@ -565,6 +588,7 @@ def reattach_agents(press: Press) -> Reattached:
         failed=tuple(failed),
         tray=tray,
         tray_added=added,
+        home_left=home_left,
     )
 
 

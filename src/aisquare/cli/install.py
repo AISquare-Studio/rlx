@@ -16,7 +16,7 @@ from collections import Counter
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, NoReturn
 
 import typer
 
@@ -362,11 +362,17 @@ def _emit_report(report: lifecycle_service.UpgradeReport) -> None:
                 "config_defaults_lost": list(plan.config_defaults_lost),
                 "notes": list(report.notes),
                 "home": _home_json(report.home),
+                # The run was to add the tray extra the install lacked, and why it did not
+                # when it did not, the home moved all the same (PL15; review of #748, NIT 7).
+                "adds_tray": plan.tray,
+                "tray_problem": report.tray_problem,
             }
         )
         return
     same = report.version is not None and install_route.same_version(report.version, plan.current)
-    if same and plan.tray_only:
+    if report.tray_problem is not None:
+        pass  # the add that failed is said once, after the move (_the_tray_not_added)
+    elif same and plan.tray_only:
         # The one line that says what the run was for: the receipt now records the extra
         # (lifecycle._verify), and the rlx service, restarted, shows the icon (PL15).
         _say(f"✓ the {_tray_icon(plan)} was added to rlx {report.version} (the tray extra)")
@@ -418,6 +424,32 @@ def _emit_report(report: lifecycle_service.UpgradeReport) -> None:
         _say(f"· {_place(site.config_dir, site.agent)} left as it is: {site.reason}")
     for note in report.notes:
         _say(f"· {note}")
+
+
+def _the_tray_not_added(
+    report: lifecycle_service.UpgradeReport, *, yes: bool, one_click: bool
+) -> NoReturn:
+    """A tray-only run whose add failed, uv's exit or a receipt without the extra, and whose home
+    moved all the same with the release kept (``lifecycle._moves_the_home_anyway``; review of
+    #748, MAJOR 2). The move is said as any move is, and the add once, in plain words, last.
+    Exit 1: what the run was for did not happen, and a one-click run waits for Enter so it is
+    read. A home still where it was after it is remembered, so the next run moves it without
+    reinstalling first (``lifecycle.record_tray_not_added``)."""
+    plan = report.plan
+    moved = report.home is not None and report.home.moved
+    if not moved:
+        lifecycle_service.record_tray_not_added(plan.current)
+    _emit_report(report)
+    if not get_state().json_output:
+        _say(
+            f"✗ the {_tray_icon(plan)} was not added: {report.tray_problem} (its output is "
+            f"above). rlx {report.version} runs as it did. Run it again by hand: {plan.command}"
+        )
+        if moved and not one_click:
+            _offer_the_cache(yes=yes)
+    if _home_not_moved(report.home):
+        raise _HomeNotMoved()
+    raise typer.Exit(1)
 
 
 def _move_the_home(
@@ -882,6 +914,8 @@ def _upgrade(
         # Refused at the last moment, before uv ran: the rlx service would not stop (#32).
         _reopen(reopen)
         fail(refused.reason, error="service_running", detail=refused.reason)
+    if report.tray_problem is not None:
+        _the_tray_not_added(report, yes=yes, one_click=one_click)
     if not report.installed:
         # A run uv could not resolve (a cutoff in its settings that excludes even the release
         # that runs) leaves that release in place. The one-liner's own upgrade asks uv for

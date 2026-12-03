@@ -71,6 +71,17 @@ def no_wsl_here(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def a_tray_could_run_here(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A session the tray would show in once added (``install_route.tray_could_run``, through
+    the real ``service_tray.why_no_tray``), whatever the host: a Linux desktop with a session
+    bus, and the Mac's login session, not SSH. ``[tray] enabled`` is the scratch config's
+    default, on. A test that says otherwise takes one of them away."""
+    monkeypatch.setenv("DISPLAY", ":0")
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "run"))
+    monkeypatch.setattr("aisquare.core.login_session.remote_session", lambda: False)
+
+
 def _requirement(route: str, extras: tuple[str, ...]) -> str:
     listed = f", extras = {json.dumps(list(extras))}" if extras else ""
     source = ', editable = "/src/aisquare-cli"' if route == "editable" else ""
@@ -296,6 +307,18 @@ def test_the_hotfix_s_four_parts_are_one_release_and_newer_than_0_10_2() -> None
     ).tray_only, "control: a newer release is an update"
 
 
+def test_the_home_s_move_alone_is_read_as_one_release_too() -> None:
+    """Review of #748, NIT 6: ``Offer.home_only`` compared the text, ``tray_only`` the
+    releases. ``0.10.3`` and ``0.10.3.0`` are one release."""
+    move = "~/.aisquare → ~/.rlx"
+    assert updates.Offer(
+        "0.10.3.0", "0.10.3", runnable=True, announce=False, home_move=move
+    ).home_only
+    assert not updates.Offer(
+        "0.10.4", "0.10.3", runnable=True, announce=True, home_move=move
+    ).home_only, "control: a newer release is an update"
+
+
 def test_at_a_terminal_the_question_names_the_icon(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -335,6 +358,85 @@ def test_the_app_s_update_adds_it_and_reopens_at_once(
     assert terminal.prompts == [] and terminal.reopened == [["ui", "--after-update"]]
     assert reopened is not None and reopened.tray == "menu bar icon" and reopened.tray_added
     assert reopened.toast() == "✓ the menu bar icon was added to rlx 0.10.3 — 0 agents reattached"
+
+
+@pytest.mark.parametrize(
+    ("platform", "icon"),
+    [("darwin", "menu bar icon"), ("linux", "tray icon")],
+    ids=["macos", "linux"],
+)
+def test_the_reopen_names_the_icon_by_the_install_route_s_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, icon: str
+) -> None:
+    """Review of #748, MAJOR 1: the reopen named the icon by ``sys.platform``, so CI on Linux
+    and Windows read "tray icon" for a macOS route. It reads the route's platform, as the offer
+    and the dialog that asked for it do; on any one host, one of these two failed before."""
+    _running(tmp_path, monkeypatch, extras=("tray",), platform=platform)
+    updates.record_press([], tray=True)
+
+    reopened = updates.reattach_after_update()
+
+    assert reopened is not None and reopened.tray == icon and reopened.tray_added
+
+
+@pytest.mark.parametrize("left", [True, False], ids=["home-left", "home-moved"])
+def test_the_reopen_of_a_tray_press_reads_whether_the_home_still_has_to_move(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: bool
+) -> None:
+    """Review of #748, MINOR 4: a press for the tray and the home whose add worked and whose
+    move stopped reopened as information. It reads the home after the press: one still to move
+    is said, and the app shows it as a warning, as a press for the move always was."""
+    _running(tmp_path, monkeypatch, extras=("tray",))
+    move = "~/.aisquare → ~/.rlx" if left else None
+    monkeypatch.setattr(lifecycle, "planned_home_move", lambda: (move, None))
+    updates.record_press([], tray=True)
+
+    reopened = updates.reattach_after_update()
+
+    assert reopened is not None and reopened.home_left is left and reopened.tray_added
+    assert reopened.toast() == (
+        "the menu bar icon was added to rlx 0.10.3, but the home was not moved — 0 agents"
+        " reattached"
+        if left
+        else "✓ the menu bar icon was added to rlx 0.10.3 — 0 agents reattached"
+    )
+
+
+def test_control_a_press_without_the_tray_never_reads_the_home(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A press for the move alone reopens as it did before PL15 (its own warning)."""
+    _running(tmp_path, monkeypatch, extras=("tray",))
+    monkeypatch.setattr(lifecycle, "planned_home_move", lambda: ("~/.aisquare → ~/.rlx", None))
+    updates.record_press([])
+
+    reopened = updates.reattach_after_update()
+
+    assert reopened is not None and reopened.home_left is False and reopened.tray is None
+    assert (
+        reopened.toast()
+        == "rlx 0.10.3 is still installed: the update did not move it — 0 agents reattached"
+    )
+
+
+def test_the_json_report_says_the_run_was_to_add_the_tray_and_whether_it_did(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: Machine,  # noqa: F811
+    runner: CliRunner,
+) -> None:
+    """Review of #748, NIT 7: the plan's ``--json`` said ``adds_tray``, the report did not."""
+    prefix = _running(tmp_path, monkeypatch)
+    machine.latest = LatestRelease(CURRENT)
+    machine.new_version = CURRENT
+    _uv_writes_its_receipt(monkeypatch, prefix)
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["adds_tray"] is True and report["tray_problem"] is None
+    assert report["upgraded"] is True and report["version"] == CURRENT
 
 
 # --- a failed add (acceptance 3) ---------------------------------------------------------------
@@ -581,6 +683,96 @@ def test_a_check_that_cannot_read_the_install_offers_no_icon(
     monkeypatch.setattr(install_route, "tray_to_add", unreadable)
 
     assert updates.check_for_release(NOW) is None
+
+
+def _offer_plan_and_upgrade(runner: CliRunner) -> tuple[Any, ...]:
+    """The hourly check's offer, the plan, and an ``rlx upgrade --yes``, for the 0.10.1
+    jumper's install (no extra, nothing newer) on the route's platform."""
+    offer = updates.check_for_release(NOW)
+    plan = lifecycle.upgrade_plan()
+    result = runner.invoke(app, ["upgrade", "--yes"])
+    return offer, plan, result
+
+
+def test_a_tray_turned_off_in_app_settings_is_neither_offered_nor_added(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: Machine,  # noqa: F811
+    runner: CliRunner,
+) -> None:
+    """Review of #748, MINOR 2: ``[tray] enabled = false`` (App settings ▸ Tray, which
+    ``service_tray.why_no_tray`` says as "off in App settings") kept a standing *Add rlx's
+    menu bar icon* row, and ``rlx upgrade`` reinstalled for an icon turned off. Now neither:
+    nothing newer is up to date, as before PL15. Turned on again, the add is offered."""
+    _running(tmp_path, monkeypatch)
+    machine.latest = LatestRelease(CURRENT)
+    settings_service.set_value("tray.enabled", "false")
+
+    offer, plan, result = _offer_plan_and_upgrade(runner)
+    settings_service.set_value("tray.enabled", "true")
+    on_again = updates.check_for_release(NOW + timedelta(days=2))
+
+    assert offer is None, offer
+    assert plan.tray is False and plan.up_to_date, plan
+    assert result.exit_code == 0 and "is up to date" in result.output, result.output
+    assert machine.installs == [], "no reinstall for an icon turned off"
+    assert on_again is not None and on_again.tray_only and not on_again.announce, on_again
+
+
+@pytest.mark.parametrize(
+    ("platform", "session"),
+    [
+        ("linux", {"DISPLAY": None}),
+        ("linux", {"XDG_RUNTIME_DIR": None}),
+        ("darwin", {"over_ssh": "yes"}),
+    ],
+    ids=["linux-no-desktop", "linux-no-session-bus", "macos-over-ssh"],
+)
+def test_no_add_where_the_tray_could_not_show_once_added(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: Machine,  # noqa: F811
+    runner: CliRunner,
+    platform: str,
+    session: dict[str, str | None],
+) -> None:
+    """MINOR 2's other half: every other reason ``why_no_tray`` gives but the missing extra
+    itself. A Linux box with no desktop session (or no session bus), and a Mac reached over
+    SSH, whose menu bar is the login session's: no row, and no reinstall."""
+    _running(tmp_path, monkeypatch, platform=platform)
+    machine.latest = LatestRelease(CURRENT)
+    for name, value in session.items():
+        if name == "over_ssh":
+            monkeypatch.setattr("aisquare.core.login_session.remote_session", lambda: True)
+        elif value is None:
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.delenv("DBUS_SESSION_BUS_ADDRESS", raising=False)
+
+    offer, plan, result = _offer_plan_and_upgrade(runner)
+
+    assert install_route.tray_could_run(platform) is False
+    assert install_route.tray_to_add(install_route.detect()) is False
+    assert offer is None, offer
+    assert plan.tray is False and plan.up_to_date, plan
+    assert result.exit_code == 0 and "is up to date" in result.output, result.output
+    assert machine.installs == [], "no reinstall for an icon that could not show"
+
+
+def test_control_the_add_is_offered_where_the_tray_could_show(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: Machine,  # noqa: F811
+) -> None:
+    """The same jumper, on in App settings, in a desktop session: offered, and planned."""
+    _running(tmp_path, monkeypatch, platform="linux")
+    machine.latest = LatestRelease(CURRENT)
+
+    offer = updates.check_for_release(NOW)
+
+    assert install_route.tray_could_run("linux") is True
+    assert offer is not None and offer.tray_only and offer.tray == "tray icon", offer
+    assert lifecycle.upgrade_plan().tray_only
 
 
 # --- the press's record -------------------------------------------------------------------------

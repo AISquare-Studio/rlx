@@ -1141,14 +1141,31 @@ def tray_to_add(route: InstallRoute) -> bool:
     receipt had, so the release it installs has no tray, and that release's own upgrade, with
     nothing newer, installed nothing (PL15). ``lifecycle.upgrade_plan`` reads this as something
     to install: the release that runs, reinstalled with the tray. Never for a receipt that
-    could not be read, which is reported, not run (:func:`not_automated`)."""
+    could not be read, which is reported, not run (:func:`not_automated`), nor where the tray
+    would not show once added (:func:`tray_could_run`)."""
     receipt = route.receipt
     return (
         route.kind == UV_TOOL
         and receipt is not None
         and receipt.unreadable is None
         and _gets_the_tray(route, receipt, receipt.extras)
+        and tray_could_run(route.facts.platform)
     )
+
+
+def tray_could_run(platform: str) -> bool:
+    """Whether the rlx service would show the tray on ``platform`` here once its extra is in:
+    every reason ``service_tray.why_no_tray`` has but the missing extra itself, so on in App
+    settings (``[tray] enabled``) and a session with a place for an icon (a Linux desktop with
+    a session bus; the Mac's login session, not SSH). The add alone is offered and planned only
+    then (review of #748, MINOR 2): never a standing row and a reinstall for an icon turned
+    off, or for a Linux server with no desktop. One that cannot be read says no."""
+    from aisquare.services import service_tray
+
+    try:
+        return service_tray.why_no_tray(platform=platform, has_module=lambda _name: True) is None
+    except Exception:
+        return False
 
 
 def tray_icon(platform: str) -> str:

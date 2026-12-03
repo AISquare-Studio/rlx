@@ -4812,8 +4812,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if not isinstance(outcome, updates_service.Reattached):
             return
         # A press for the tray alone is said calmly whichever way it went: the one line names
-        # it, and the ⬆ row still offers it (PL15).
-        trouble = bool(outcome.failed) or not (outcome.updated or outcome.tray is not None)
+        # it, and the ⬆ row still offers it (PL15). One that left its home still to move is a
+        # warning, as a press for the move always was (review of #748, MINOR 4).
+        trouble = (
+            bool(outcome.failed)
+            or outcome.home_left
+            or not (outcome.updated or outcome.tray is not None)
+        )
         self.notify(
             outcome.toast(),
             severity="warning" if trouble else "information",
