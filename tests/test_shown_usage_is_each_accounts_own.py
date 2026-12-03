@@ -327,8 +327,8 @@ EACH_OWN = {(CLAUDE, 2): (50.0, 30.0), (CODEX, 2): (80.0, 60.0)}
 def test_accounts_list_usage_shows_each_account_in_a_shared_number_its_own_reading(
     shared: Shared,
 ) -> None:
-    """``accounts list --usage``: on rc, number 2's one reading (Claude Code's, the last in it)
-    was every account 2's, so the Codex row read 50 % and 30 %."""
+    """``accounts list --usage``: on rc c21edfec, number 2's one reading was every account 2's,
+    and Claude Code's row read Codex's 80 % and 60 % (measured)."""
     out = _cli("accounts", "list", "--usage")
     claude, codex = " ".join(_cells(out, CLAUDE_EMAIL)), " ".join(_cells(out, CODEX_EMAIL))
     assert "50% · resets in 3h 30m" in claude and "30% · resets in 3d 4h" in claude, claude
@@ -342,9 +342,9 @@ def test_accounts_usage_counts_and_names_each_account_in_a_shared_number_as_its_
     shared: Shared,
 ) -> None:
     """``accounts usage``: each row, the ``all`` row, the line under it, ``--summary`` and the
-    status line's ``fleet.json``. On rc the fleet was ONE usable account 2 (50 % left, Claude
-    Code's week alone, its reset in 3d 4h), and every account 2 had Codex's agents (2), the last
-    agent's share."""
+    status line's ``fleet.json``. On rc c21edfec every account 2 showed number 2's one reading
+    (Claude Code's row read Codex's 80 % and 60 %, measured) and one agent count, the last
+    agent's (Codex's 2), and the fleet counted one usable account 2."""
     service.statusline_dir().mkdir(parents=True, exist_ok=True)  # so `accounts usage` writes one
     out = _cli("accounts", "usage")
 
@@ -391,8 +391,9 @@ def test_the_accounts_page_shows_each_account_in_a_shared_number_its_own_figures
 ) -> None:
     """The page: each row 2 its own bars and its own pace, and the fleet line under them. Number
     2's history is Claude Code's (a Codex reading is never kept as a sample), 20 % half an hour
-    ago: Claude Code's account is "≈ 50 min to the limit" and Codex's has no pace. On rc both
-    rows showed Claude Code's 50 % and its pace, and the line counted one account."""
+    ago: Claude Code's account is "≈ 50 min to the limit" and Codex's has no pace. On rc c21edfec
+    both rows showed number 2's one reading and one pace (Claude Code's row read Codex's 80 %,
+    measured), and the line counted one account."""
     with store_session() as store:
         store.add_usage_sample(
             UsageSample(

@@ -3984,18 +3984,6 @@ def fleet_headroom(
     *,
     now: datetime | None = None,
 ) -> HeadroomSummary:
-    """:func:`fleet_headroom_by_account` from readings by number (:func:`cached_usage`'s): for
-    one agent's accounts, whose numbers are their own (``read_fleet_headroom``)."""
-    keyed = {account_key(a): readings[a.slot] for a in accounts if a.slot in readings}
-    return fleet_headroom_by_account(accounts, keyed, now=now)
-
-
-def fleet_headroom_by_account(
-    accounts: Sequence[ClaudeAccount],
-    readings: Mapping[AccountKey, ClaudeUsage],
-    *,
-    now: datetime | None = None,
-) -> HeadroomSummary:
     """How much room the fleet has LEFT, from readings already taken. Pure: no disk, no network.
 
     The formula, as the help screen quotes it:
@@ -4023,16 +4011,29 @@ def fleet_headroom_by_account(
       account whose week resets first, and when.
 
     ``accounts`` are the accounts to summarise (disabled ones are skipped);
-    ``readings`` is :data:`AccountKey` → reading (:func:`usage_by_account`), and an account
-    without one has not been read yet. Each account counts on its own, two in one number
-    (a 0.9.2 rollback's) too (#106); the per-number fields (``left_by_slot`` and the rest,
-    0.9.2's keys) give such a number's figure as Claude Code's account's (:func:`_by_number`),
-    and :attr:`HeadroomSummary.limit_by_account` and ``week_left_by_account`` each account's.
-    A kept reading (:func:`is_kept`: the last good figure a failed read shows) counts only
-    while it is under :data:`USAGE_MAX_AGE_SECONDS` old at ``now``; an older one is not the
-    fleet's room (review of #408, MAJ-1). Its windows that have reset are already empty
-    (``_without_reset_windows``).
+    ``readings`` is slot → reading (:func:`cached_usage`'s, for one agent's accounts, whose
+    numbers are their own: ``read_fleet_headroom``), and an account without one has not been
+    read yet; :func:`fleet_headroom_by_account` takes readings by agent and number, for every
+    agent's accounts at once. A kept reading (:func:`is_kept`: the last good figure a failed
+    read shows) counts only while it is under :data:`USAGE_MAX_AGE_SECONDS` old at ``now``;
+    an older one is not the fleet's room (review of #408, MAJ-1). Its windows that have reset
+    are already empty (``_without_reset_windows``).
     """
+    keyed = {account_key(a): readings[a.slot] for a in accounts if a.slot in readings}
+    return fleet_headroom_by_account(accounts, keyed, now=now)
+
+
+def fleet_headroom_by_account(
+    accounts: Sequence[ClaudeAccount],
+    readings: Mapping[AccountKey, ClaudeUsage],
+    *,
+    now: datetime | None = None,
+) -> HeadroomSummary:
+    """:func:`fleet_headroom`, from readings by :data:`AccountKey` (:func:`usage_by_account`'s):
+    each account counts on its own, two in one number (a 0.9.2 rollback's) too (#106). The
+    per-number fields (``left_by_slot`` and the rest, 0.9.2's keys) give such a number's figure
+    as Claude Code's account's (:func:`_by_number`); :attr:`HeadroomSummary.limit_by_account`
+    and ``week_left_by_account`` give each account's."""
     enabled = [account for account in accounts if not account.disabled]
     read = [readings[key] for key in map(account_key, enabled) if key in readings]
     needs_login = sum(1 for reading in read if reading.needs_login)

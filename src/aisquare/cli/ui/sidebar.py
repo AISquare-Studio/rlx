@@ -694,8 +694,7 @@ def used_percent_text(percent: float) -> Text:
     there: the one format the sidebar's agent rows and the agent info line share. The
     colour is the shown figure's, so ``70%`` is never green for a 69.6 read. The window
     that limits (``HeadroomSummary.limit_by_slot``, ``claude_accounts.limit_by_account``): the
-    five-hour one unless the week, or
-    another window of the agent's, is fuller.
+    five-hour one unless the week, or another window of the agent's, is fuller.
     """
     shown = round(percent)
     colour = RED if shown >= SESSION_HIGH_FROM else YELLOW if shown >= SESSION_WARN_FROM else GREEN

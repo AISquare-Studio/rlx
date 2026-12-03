@@ -1953,7 +1953,8 @@ class AccountsView(SavesAsYouGo, Vertical):
     def _paint_fleet_summary(self, overview: AccountsOverview | None = None) -> None:
         """The fleet in one line under the usage bar (#287), from the readings this page holds:
         ``Fleet: 58% left now · week: 1.8 of 3 accounts left · next weekly reset …``. Pure
-        arithmetic on what was already read (``fleet_headroom``); empty with no reading."""
+        arithmetic on what was already read (``fleet_headroom_by_account``); empty with no
+        reading."""
         frame = overview if overview is not None else self.overview
         statuses = frame.accounts if frame is not None else []
         summary = accounts_service.fleet_headroom_by_account(
