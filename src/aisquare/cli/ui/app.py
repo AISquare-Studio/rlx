@@ -1681,9 +1681,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._headroom_due = True
         """Read the headroom once the next accounts frame lands: the first frame at start,
         and the one after the Accounts page changed something (``AccountsChanged``)."""
-        self.session_usage: dict[int, float] = {}
-        """Slot → its window that limits, percent USED, from the last headroom read
-        (``HeadroomSummary.limit_by_slot``): what the agent rows and info lines show. It
+        self.session_usage: dict[accounts_service.AccountKey, float] = {}
+        """Agent and number → its window that limits, percent USED, from the last headroom read
+        (``claude_accounts.limit_by_account``): what the agent rows and info lines show. It
         is the slow read's, handed on when it lands — the two-second tick reads no usage."""
         self.agents_named = False
         """Whether the agent info lines name each agent (``views.agent.info_line``'s ``named``):
@@ -2693,17 +2693,20 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         result = event.worker.result
         if event.state is WorkerState.SUCCESS and isinstance(result, list) and result:
             (agent, summary, every_needs_login), *others = result
+            # The per-account session use rides this read to the agent rows and every open
+            # info line, every agent's accounts, each by agent and number (#106: by number
+            # alone, a Codex account in a Claude Code account's number took the other's
+            # figure); the views never read usage themselves, and the two-second tick never
+            # asks for it. Asked of the switcher that holds the views, as `_forget_views` does,
+            # whatever screen is on top (review of #267, 2).
+            self.session_usage = accounts_service.limit_by_account((a, s) for a, s, _ in result)
             self.sidebar.show_headroom(
                 summary,
                 every_needs_login=every_needs_login,
                 name=_binary_of(agent),
                 more=[AgentHeadroom(_binary_of(a), s, every) for a, s, every in others],
+                usage=self.session_usage,
             )
-            # The per-slot session use rides this read to every open info line, every agent's
-            # slots; the views never read usage themselves, and the two-second tick never asks
-            # for it. Asked of the switcher that holds the views, as `_forget_views` does,
-            # whatever screen is on top (review of #267, 2).
-            self.session_usage = accounts_service.limit_by_slot(s for _, s, _ in result)
             self._show_usage_in_views()
         if event.state in (WorkerState.SUCCESS, WorkerState.ERROR) and self._headroom_owed:
             self.refresh_headroom()
@@ -5032,7 +5035,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.check_release()
 
     @property
-    def shown_usage(self) -> Mapping[int, float]:
+    def shown_usage(self) -> Mapping[accounts_service.AccountKey, float]:
         """The accounts' session use the info lines show: none while Display ▸ *Account usage
         next to agents* is off (``[ui] show_usage``)."""
         return self.session_usage if self.ui_shown.show_usage else {}

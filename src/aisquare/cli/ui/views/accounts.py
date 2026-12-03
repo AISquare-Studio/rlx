@@ -112,6 +112,7 @@ from aisquare.services import credits as credits_service
 from aisquare.services import destinations, device_flow, iam
 from aisquare.services import fleet as fleet_service
 from aisquare.services import project as project_service
+from aisquare.services.claude_accounts import AccountKey, account_key
 from aisquare.services.credits import WorkspaceCredits
 
 USAGE_SECONDS = accounts_service.USAGE_MAX_AGE_SECONDS
@@ -986,14 +987,15 @@ def _sign_in_prompt(agent: str) -> str:
 
 def agent_title_text(agent: str, overview: AccountsOverview) -> Text:
     """Another agent's section title: ``Codex 0.162.1 · /path`` (a beta agent's name
-    with its mark, ``types.stage_mark``), or how to install it."""
+    with its mark, ``types.stage_mark``), or how to install it, in the page's own ink: an
+    agent not installed is a fact to read, not an alarm (#6762's AC5)."""
     if core.kind(agent).legacy_slots:
         return claude_title_text(overview)
     found = overview.installs.get(agent)
     name = core.agent_label(agent) + stage_mark_of(agent)
     text = Text()
     if found is None or not found.installed:
-        text.append(f"{name} is not installed", style="bold red")
+        text.append(f"{name} is not installed")
         text.append(f"\n  install it from {get_adapter(agent).install_page}", style="dim")
         return text
     text.append(name, style="bold")
@@ -1022,10 +1024,12 @@ def agent_section_shown(agent: str, overview: AccountsOverview) -> bool:
 
 
 def claude_title_text(overview: AccountsOverview) -> Text:
+    """Claude Code's section title, or how to install it, in the page's own ink as another
+    agent's is (:func:`agent_title_text`)."""
     claude = overview.claude
     text = Text()
     if not claude.installed:
-        text.append("Claude Code is not installed", style="bold red")
+        text.append("Claude Code is not installed")
         text.append(f"\n  install it from {get_adapter(core.AGENT).install_page}", style="dim")
         return text
     text.append("Claude Code", style="bold")
@@ -1633,12 +1637,15 @@ class AccountsView(SavesAsYouGo, Vertical):
         self.session: iam.Session | None = None
         self._credits_for: iam.Session | None = None
         """The session the credits line was drawn (or emptied) for."""
-        self.usage: dict[int, ClaudeUsage] = {}
-        self.trends: dict[int, UsageTrend | None] = {}
-        self._read_at: dict[int, datetime] = {}
-        """When each slot's usage was last READ: a failed try replaces its reading, not this."""
-        self._asked: set[int] = set()
-        """The signed-in slots a usage reading has been started for (``show``)."""
+        self.usage: dict[AccountKey, ClaudeUsage] = {}
+        """Each account's reading, by agent and number: a Codex account in a Claude Code
+        account's number (a 0.9.2 rollback's) shows its own (#106)."""
+        self.trends: dict[AccountKey, UsageTrend | None] = {}
+        self._read_at: dict[AccountKey, datetime] = {}
+        """When each account's usage was last READ: a failed try replaces its reading, not
+        this."""
+        self._asked: set[AccountKey] = set()
+        """The signed-in accounts a usage reading has been started for (``show``)."""
         self.login: _ClaudeLogin | None = None
         self._login_opening: ClaudeAccount | None = None
         """The slot a *Log in* is reading the stored login of, before its window opens."""
@@ -1819,8 +1826,8 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._paint_claude(overview)
         if self.session != previous:
             self.refresh_credits()
-        signed_in = {status.account.slot for status in overview.accounts if status.signed_in}
-        self._asked &= signed_in  # a slot that left or signed out is asked again on its return
+        signed_in = {account_key(each.account) for each in overview.accounts if each.signed_in}
+        self._asked &= signed_in  # one that left or signed out is asked again on its return
         if signed_in - self._asked:
             self.refresh_usage()
 
@@ -1910,13 +1917,14 @@ class AccountsView(SavesAsYouGo, Vertical):
         for index, frame_status in enumerate(statuses):
             status = self._as_saved(frame_status)
             slot = status.account.slot
+            whose = account_key(status.account)
             key = row_key(status.account, shared=slot in shared)
             row = existing.pop(key, None)
             first, last = index == 0, index == count - 1
             if row is None:
                 row = AccountRow(status, shared=slot in shared, id=f"account-row-{key}")
-                row.usage = self.usage.get(slot)
-                row.trend = self.trends.get(slot)
+                row.usage = self.usage.get(whose)
+                row.trend = self.trends.get(whose)
                 row.first, row.last, row.marked = first, last, marked
                 if index < len(holder.children):
                     holder.mount(row, before=index)
@@ -1925,20 +1933,21 @@ class AccountsView(SavesAsYouGo, Vertical):
             else:
                 row.show(
                     status,
-                    self.usage.get(slot),
+                    self.usage.get(whose),
                     first=first,
                     last=last,
-                    trend=self.trends.get(slot),
+                    trend=self.trends.get(whose),
                     marked=marked,
                 )
                 if index < len(holder.children) and holder.children[index] is not row:
                     holder.move_child(row, before=index)
-        listed = {status.account.slot for status in statuses}
+        listed = {account_key(status.account) for status in statuses}
         for stale in existing.values():
-            if stale.slot not in listed:  # a row re-keyed as its number came to be shared
-                self.usage.pop(stale.slot, None)  # keeps the number's readings
-                self.trends.pop(stale.slot, None)  # a re-used slot must not inherit a projection
-                self._read_at.pop(stale.slot, None)
+            gone = account_key(stale.status.account)
+            if gone not in listed:  # a row re-keyed as its number came to be shared keeps them
+                self.usage.pop(gone, None)
+                self.trends.pop(gone, None)  # a re-used slot must not inherit a projection
+                self._read_at.pop(gone, None)
             stale.remove()
 
     def _paint_fleet_summary(self, overview: AccountsOverview | None = None) -> None:
@@ -1947,10 +1956,11 @@ class AccountsView(SavesAsYouGo, Vertical):
         arithmetic on what was already read (``fleet_headroom``); empty with no reading."""
         frame = overview if overview is not None else self.overview
         statuses = frame.accounts if frame is not None else []
-        summary = accounts_service.fleet_headroom(
+        summary = accounts_service.fleet_headroom_by_account(
             [status.account for status in statuses], self.usage
         )
-        labels = accounts_service.display_labels(statuses)  # named as the rows name them
+        # Named as the rows name them, each account its own (#106).
+        labels = accounts_service.display_labels_by_account(statuses)
         sentence = accounts_service.summary_sentence(summary, labels)
         self.query_one("#fleet-summary", Static).update(Text(sentence or "", style="bold"))
 
@@ -2076,7 +2086,7 @@ class AccountsView(SavesAsYouGo, Vertical):
         if not force and self._usage_running():
             self._usage_owed = True
             return
-        self._asked.update(account.slot for account in accounts)
+        self._asked.update(account_key(account) for account in accounts)
         self._usage_forced = force
         # Each reading fetched is RECORDED (#146), and the trends are read from that
         # history in one store open: a store that cannot be written costs the trends;
@@ -2122,24 +2132,26 @@ class AccountsView(SavesAsYouGo, Vertical):
         running = self._usage_running()
         # Only readings taken over the network refresh: a Codex row's is what its sessions
         # recorded, as old as its last turn, and says so on the row (``reading_age``).
-        slots = [
-            row.slot
+        keys = [
+            key
             for row in self.rows()
             if core.kind(row.status.account.agent).network_usage
-            and accounts_service.usage_is_readable(row.status, self.usage.get(row.slot))
+            and accounts_service.usage_is_readable(
+                row.status, self.usage.get(key := account_key(row.status.account))
+            )
         ]
-        read = [self._read_at[slot] for slot in slots if slot in self._read_at]
+        read = [self._read_at[key] for key in keys if key in self._read_at]
         failed = [
             when
-            for slot in slots
-            if (reading := self.usage.get(slot)) is not None
+            for key in keys
+            if (reading := self.usage.get(key)) is not None
             and (when := reading.last_failed_at if reading.available else reading.fetched_at)
             is not None
         ]
         via = [
             when
             for row in self.rows()
-            if (reading := self.usage.get(row.slot)) is not None
+            if (reading := self.usage.get(account_key(row.status.account))) is not None
             and reading.recorded_elsewhere
             and not reading.kept
             and (when := reading.fetched_at) is not None
@@ -2195,15 +2207,15 @@ class AccountsView(SavesAsYouGo, Vertical):
             return  # read for a session that has since gone or changed; not this card's
         self.query_one("#aisquare-credits", Static).update(credits_text(readings))
 
-    def _show_usage(self, fetched: dict[int, tuple[ClaudeUsage, UsageTrend | None]]) -> None:
-        for slot, (usage, trend) in fetched.items():
-            self.usage[slot] = usage
-            self.trends[slot] = trend
+    def _show_usage(self, fetched: dict[AccountKey, tuple[ClaudeUsage, UsageTrend | None]]) -> None:
+        for key, (usage, trend) in fetched.items():
+            self.usage[key] = usage
+            self.trends[key] = trend
             if usage.available and usage.fetched_at is not None:
-                self._read_at[slot] = usage.fetched_at
+                self._read_at[key] = usage.fetched_at
         for row in self.rows():
-            if row.slot in fetched:
-                usage, trend = fetched[row.slot]
+            if (key := account_key(row.status.account)) in fetched:
+                usage, trend = fetched[key]
                 row.show(row.status, usage, trend=trend)
         self._paint_fleet_summary()
 
@@ -2749,8 +2761,8 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._completing = account.agent
         # The reading taken over the old token (expired, rejected) is not this login's:
         # the row says "reading usage…" until the next frame asks again (``show``).
-        self.usage.pop(account.slot, None)
-        self._asked.discard(account.slot)
+        self.usage.pop(account_key(account), None)
+        self._asked.discard(account_key(account))
         row = self.row_for(account)
         if row is not None:
             row.show(row.status, None, trend=row.trend)

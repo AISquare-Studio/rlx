@@ -27,6 +27,9 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -37,13 +40,30 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli_app
 from aisquare.cli.ui.sidebar import AgentRow
+from aisquare.cli.ui.views.agent import info_line
 from aisquare.core.store import store_session
-from aisquare.models import FleetAgentStatus, ProjectInfo
+from aisquare.models import (
+    SESSION_WINDOW,
+    WEEK_WINDOW,
+    ClaudeAccount,
+    ClaudeUsage,
+    FleetAgent,
+    FleetAgentStatus,
+    ProjectInfo,
+    UsageSample,
+    UsageWindow,
+)
 from aisquare.services import claude_accounts as service
+from aisquare.statusline import FLEET_FILE
 from tests.test_a_removed_slots_place_goes_with_it import ticking  # noqa: F401 - fixture
 from tests.test_a_shared_account_number_mixes_no_usage import (  # noqa: F401 - fixtures, by name
+    CLAUDE,
+    CODEX,
     SCENARIOS,
+    _codex,
     _machine,
+    _no_read_mixes_a_number,
+    _shared_with,
     _words,
     installed,
     machine,
@@ -51,7 +71,7 @@ from tests.test_a_shared_account_number_mixes_no_usage import (  # noqa: F401 - 
 )
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
 from tests.test_fleet_service import claude_on_path  # noqa: F401 - fixture, by name
-from tests.test_ui_accounts import line, open_accounts
+from tests.test_ui_accounts import cells, line, open_accounts, row
 from tests.test_ui_shell import Script, card_for, drive, fleet_app, on_screen, settle, shown
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
@@ -96,7 +116,7 @@ def _lines(text: str, tmp: Path) -> list[str]:
 def _fleet_record() -> dict[str, Any] | None:
     """The status line's ``fleet.json`` as ``accounts usage`` wrote it, its moment left out, and
     its labels by what they say (their keys are the scratch home's directories)."""
-    path = service.statusline_dir() / service.STATUSLINE_FLEET_FILE
+    path = service.statusline_dir() / FLEET_FILE
     if not path.is_file():
         return None
     record: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
@@ -178,3 +198,271 @@ def test_with_claude_code_accounts_alone_every_figure_shown_is_rcs(
     assert sorted(shown_now) == sorted(recorded)
     for key, answer in shown_now.items():
         assert answer == recorded[key], key
+
+
+# --------------------------------------------------------------------------- part two: shared
+
+
+#: Number 2's two accounts, a Codex account and the Claude Code account 0.9.2 added in its number
+#: after a rollback (#100's repro): each one's five hours and week, percent USED, and when its
+#: week resets (half an hour past the hour, so a few seconds' run never turns "in 1d 2h" into
+#: "in 1d 1h"). Codex's is the fuller account and its week resets first.
+SESSION_USED = {CLAUDE: 50.0, CODEX: 80.0}
+WEEK_USED = {CLAUDE: 30.0, CODEX: 60.0}
+WEEK_RESETS = {
+    CLAUDE: timedelta(days=3, hours=4, minutes=30),
+    CODEX: timedelta(days=1, hours=2, minutes=30),
+}
+SESSION_RESETS = timedelta(hours=3, minutes=30)
+
+#: The live agents on number 2: one Claude Code agent on Claude Code's account, two Codex agents
+#: on Codex's.
+AGENTS = (("coder-claude", CLAUDE), ("coder-codex", CODEX), ("tester-codex", CODEX))
+
+
+@dataclass(frozen=True)
+class Shared:
+    claude: ClaudeAccount
+    codex: ClaudeAccount
+    now: datetime
+    reads: list[list[tuple[str, int]]]
+    """The accounts of each usage read, by agent and number."""
+
+
+def _reading(agent: str, now: datetime) -> ClaudeUsage:
+    return ClaudeUsage(
+        available=True,
+        fetched_at=now,
+        windows=(
+            UsageWindow(
+                name=SESSION_WINDOW,
+                minutes=300,
+                used_percent=SESSION_USED[agent],
+                resets_at=now + SESSION_RESETS,
+            ),
+            UsageWindow(
+                name=WEEK_WINDOW,
+                minutes=7 * 24 * 60,
+                used_percent=WEEK_USED[agent],
+                resets_at=now + WEEK_RESETS[agent],
+            ),
+        ),
+    )
+
+
+@pytest.fixture
+def shared(
+    machine: Path,  # noqa: F811
+    work: ProjectInfo,  # noqa: F811
+    ticking: None,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> Shared:
+    """Codex's account 2 and Claude Code's account 2, each read as its own: a read answers one
+    reading per NUMBER, the last account's in it, as ``cached_usage`` and ``read_usage`` do
+    (AC1's ``_scripted``). And the live agents of :data:`AGENTS` on them."""
+    codex = _codex()
+    claude = _shared_with(codex)
+    assert (codex.slot, claude.slot) == (2, 2)
+    now = service._now()
+    readings = {(agent, 2): _reading(agent, now) for agent in (CLAUDE, CODEX)}
+    reads: list[list[tuple[str, int]]] = []
+
+    def read(accounts: Iterable[ClaudeAccount], **_: Any) -> dict[int, ClaudeUsage]:
+        listed = list(accounts)
+        reads.append([(a.agent, a.slot) for a in listed])
+        return {a.slot: readings[a.agent, a.slot] for a in listed if (a.agent, a.slot) in readings}
+
+    monkeypatch.setattr(service, "cached_usage", read)
+    monkeypatch.setattr(service, "read_usage", read)
+    with store_session() as store:
+        for n, (label, agent) in enumerate(AGENTS, 1):
+            store.upsert_fleet_agent(
+                FleetAgent(
+                    id=f"agt_{n}",
+                    project_id=work.id,
+                    label=label,
+                    role=label.split("-")[0],
+                    pane_id=f"%{n}",
+                    cwd=work.root,
+                    account_slot=2,
+                    agent=agent,
+                    created_at=datetime.now(tz=UTC),
+                )
+            )
+    return Shared(claude, codex, now, reads)
+
+
+def _cli(*args: str) -> str:
+    """What the command prints, in a terminal wide enough that no row folds."""
+    result = CliRunner().invoke(cli_app, list(args), env={"COLUMNS": "1000"})
+    assert result.exit_code == 0, result.output
+    return result.stdout
+
+
+def _cells(out: str, email: str) -> list[str]:
+    """The cells of the one row signed in as ``email``."""
+    (found,) = [each for each in out.splitlines() if email in each]
+    return _PADDING.split(found.strip())
+
+
+CLAUDE_EMAIL = "slot2@example.com"
+CODEX_EMAIL = "codex2@example.com"
+
+
+def _own(listed: Iterable[dict[str, Any]]) -> dict[tuple[str, int], tuple[float, float]]:
+    """Each read account's five hours and week, percent USED, from a ``--json`` listing."""
+    return {
+        (each["account"]["agent"], each["account"]["slot"]): (
+            each["usage"]["session_percent"],
+            each["usage"]["week_percent"],
+        )
+        for each in listed
+        if each["usage"] is not None and each["usage"]["session_percent"] is not None
+    }
+
+
+EACH_OWN = {(CLAUDE, 2): (50.0, 30.0), (CODEX, 2): (80.0, 60.0)}
+
+
+def test_accounts_list_usage_shows_each_account_in_a_shared_number_its_own_reading(
+    shared: Shared,
+) -> None:
+    """``accounts list --usage``: on rc, number 2's one reading (Claude Code's, the last in it)
+    was every account 2's, so the Codex row read 50 % and 30 %."""
+    out = _cli("accounts", "list", "--usage")
+    claude, codex = " ".join(_cells(out, CLAUDE_EMAIL)), " ".join(_cells(out, CODEX_EMAIL))
+    assert "50% · resets in 3h 30m" in claude and "30% · resets in 3d 4h" in claude, claude
+    assert "80% · resets in 3h 30m" in codex and "60% · resets in 1d 2h" in codex, codex
+    listed = json.loads(_cli("--json", "accounts", "list", "--usage"))["accounts"]
+    assert _own(listed) == EACH_OWN
+    assert _no_read_mixes_a_number(shared.reads), shared.reads
+
+
+def test_accounts_usage_counts_and_names_each_account_in_a_shared_number_as_its_own(
+    shared: Shared,
+) -> None:
+    """``accounts usage``: each row, the ``all`` row, the line under it, ``--summary`` and the
+    status line's ``fleet.json``. On rc the fleet was ONE usable account 2 (50 % left, Claude
+    Code's week alone, its reset in 3d 4h), and every account 2 had Codex's agents (2), the last
+    agent's share."""
+    service.statusline_dir().mkdir(parents=True, exist_ok=True)  # so `accounts usage` writes one
+    out = _cli("accounts", "usage")
+
+    claude, codex = _cells(out, CLAUDE_EMAIL), _cells(out, CODEX_EMAIL)
+    # Each row's five hours, week, live agents and fair share of them.
+    assert (claude[-4].split(" · ")[0], claude[-3].split(" · ")[0], claude[-2:]) == (
+        "50%",
+        "30%",
+        ["1", "1.0"],
+    ), claude
+    assert (codex[-4].split(" · ")[0], codex[-3].split(" · ")[0], codex[-2:]) == (
+        "80%",
+        "60%",
+        ["2", "2.0"],
+    ), codex
+    (fleet,) = [each.strip() for each in out.splitlines() if each.startswith("all")]
+    # The mean of the two five hours (50 and 80) and of the two weeks (30 and 60), and the
+    # three agents.
+    assert _PADDING.split(fleet) == ["all", "2 usable", "65%", "45%", "3"], fleet
+    (said,) = [each for each in out.splitlines() if each.startswith("Fleet:")]
+    # Left: 50 % of Claude Code's and 20 % of Codex's; the weeks 0.7 and 0.4; Codex's resets first.
+    assert said.startswith(
+        "Fleet: 35% left now · week: 1.1 of 2 accounts left · next weekly reset in 1d 2h ("
+    ), said
+    record = _fleet_record()
+    assert record is not None
+    assert (record["percent_left"], record["week_percent_left"], record["accounts"]) == (
+        35.0,
+        55.0,
+        2,
+    ), record
+
+    summary = json.loads(_cli("--json", "accounts", "usage", "--summary"))
+    assert _own(summary["accounts"]) == EACH_OWN
+    assert (summary["summary"]["usable"], summary["summary"]["percent_left"]) == (2, 35.0)
+    assert summary["summary"]["weeks_left"] == pytest.approx(1.1)
+    assert _no_read_mixes_a_number(shared.reads), shared.reads
+
+
+def test_the_accounts_page_shows_each_account_in_a_shared_number_its_own_figures_and_pace(
+    shared: Shared,
+    work: ProjectInfo,  # noqa: F811
+    script: Script,
+) -> None:
+    """The page: each row 2 its own bars and its own pace, and the fleet line under them. Number
+    2's history is Claude Code's (a Codex reading is never kept as a sample), 20 % half an hour
+    ago: Claude Code's account is "≈ 50 min to the limit" and Codex's has no pace. On rc both
+    rows showed Claude Code's 50 % and its pace, and the line counted one account."""
+    with store_session() as store:
+        store.add_usage_sample(
+            UsageSample(
+                slot=2,
+                fetched_at=shared.now - timedelta(minutes=30),
+                session_percent=20.0,
+                session_resets_at=shared.now + SESSION_RESETS,
+            )
+        )
+    script[work.id] = _live_rows()  # the fleet's rows as listed, never a tmux server
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        await settle(app)
+        view = await open_accounts(pilot)
+        await settle(app)
+        keys = {each.status.account.agent: each.key for each in view.rows() if each.slot == 2}
+        return {
+            agent: (
+                cells(view, key)["session"],  # type: ignore[arg-type]
+                cells(view, key)["week"],  # type: ignore[arg-type]
+                str(row(view, key).cell("session").tooltip or ""),  # type: ignore[arg-type]
+            )
+            for agent, key in keys.items()
+        } | {"fleet": shown(view.query_one("#fleet-summary", Static))}
+
+    seen = drive(go)
+
+    claude_session, claude_week, claude_hover = seen[CLAUDE]
+    codex_session, codex_week, codex_hover = seen[CODEX]
+    assert "50%" in claude_session and "30%" in claude_week, seen
+    assert "80%" in codex_session and "60%" in codex_week, seen
+    assert "≈ 50 min to the limit" in claude_hover, claude_hover
+    assert "to the limit" not in codex_hover, codex_hover
+    assert seen["fleet"].startswith(
+        "Fleet: 35% left now · week: 1.1 of 2 accounts left · next weekly reset in 1d 2h ("
+    ), seen["fleet"]
+    assert seen["fleet"].endswith(f"({CODEX_EMAIL})"), seen["fleet"]  # named as its row is
+    assert _no_read_mixes_a_number(shared.reads), shared.reads
+
+
+def test_the_sidebar_and_the_info_line_show_each_agent_its_own_accounts_use_in_a_shared_number(
+    shared: Shared,
+    work: ProjectInfo,  # noqa: F811
+    script: Script,
+) -> None:
+    """The sidebar's ``#2·NN%`` and the agent info line: one map over every agent's summaries.
+    By number, on rc, Codex's summary (read after Claude Code's) wrote its 80 % over Claude Code's
+    50 % in number 2, and the Claude Code agent read 80 %."""
+    script[work.id] = _live_rows()
+
+    async def go(pilot: Pilot[None]) -> tuple[dict[str, str], dict[str, str]]:
+        app = fleet_app(pilot)
+        await settle(app)  # the headroom read follows the first accounts frame
+        rows = {
+            each.status.agent.label: on_screen(each).strip()
+            for each in card_for(app, work.id).query(AgentRow)
+        }
+        lines = {
+            status.agent.label: info_line(status, None, app.shown_usage).plain
+            for status in script[work.id]
+        }
+        return rows, lines
+
+    rows, lines = drive(go)
+
+    assert {label: shown_row.split()[-1] for label, shown_row in rows.items()} == {
+        "coder-claude": "#2·50%",
+        "coder-codex": "#2·80%",
+        "tester-codex": "#2·80%",
+    }, rows
+    assert "· 50%" in lines["coder-claude"] and "80%" not in lines["coder-claude"], lines
+    assert "· 80%" in lines["coder-codex"] and "· 80%" in lines["tester-codex"], lines
