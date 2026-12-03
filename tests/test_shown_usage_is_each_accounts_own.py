@@ -30,7 +30,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 from typing import Any
 
 import pytest
@@ -95,12 +95,51 @@ COMMANDS: tuple[tuple[str, ...], ...] = (
 # --------------------------------------------------------------------------- part one: the table
 
 
-def _masked(text: str, tmp: Path) -> str:
+def _masked(text: str, tmp: PurePath, real: str | None = None) -> str:
     """``text`` with the test's own directory as ``<tmp>``: the scratch home and the stand-in
-    binaries live there, and its name is the test's, not rlx's."""
-    for spelling in sorted({str(tmp), os.path.realpath(tmp)}, key=len, reverse=True):
+    binaries live there, and its name is the test's, not rlx's. Each spelling of it is masked:
+    as the OS spells it, its real path (``real``, read here when not given), and each of those
+    inside a JSON string, where Windows's ``\\`` is written ``\\\\``."""
+    plain = {str(tmp), os.path.realpath(tmp) if real is None else real}
+    spellings = plain | {json.dumps(spelling)[1:-1] for spelling in plain}
+    for spelling in sorted(spellings, key=len, reverse=True):
         text = text.replace(spelling, "<tmp>")
     return text
+
+
+#: A path under the test's directory or the home, as shown: ``<tmp>`` or ``~``, a separator
+#: (``/``, Windows's ``\\``, or that inside a JSON string), and the rest of the path, up to a
+#: space, a quote, a comma or a bracket.
+_SHOWN_PATH = re.compile(r"(?:<tmp>|~)(?:\\\\|\\|/)[^\s\"',()\[\]]*")
+
+#: The suffix Windows finds a program by (``PATHEXT``): the stand-in ``claude`` on ``PATH`` is
+#: ``claude.CMD`` there, so ``shutil.which`` answers with it.
+_WINDOWS_PROGRAM = re.compile(r"\.(?:COM|EXE|BAT|CMD)$", re.IGNORECASE)
+
+
+def _posix_spelt(shown: Any) -> Any:
+    """``shown`` (an answer, or rc's recording of it) with each path under ``<tmp>`` or ``~``
+    spelt as on POSIX, where rc was recorded: ``/`` between its parts, and, for one spelt with
+    Windows's ``\\``, no program suffix on its last part (``claude.CMD`` is ``claude``).
+
+    Spelling only: every other character is compared as it is. A figure, a word, a path
+    anywhere else, a part of a path, or a suffix on a path spelt with ``/`` still differs
+    (``test_the_spelling_hides_no_other_difference`` checks each)."""
+    if isinstance(shown, dict):
+        return {key: _posix_spelt(value) for key, value in shown.items()}
+    if isinstance(shown, list):
+        return [_posix_spelt(value) for value in shown]
+    if not isinstance(shown, str):
+        return shown
+
+    def posix(path: re.Match[str]) -> str:
+        spelt = path.group(0)
+        if "\\" not in spelt:
+            return spelt
+        head, _, last = re.sub(r"\\\\|\\", "/", spelt).rpartition("/")
+        return f"{head}/{_WINDOWS_PROGRAM.sub('', last)}"
+
+    return _SHOWN_PATH.sub(posix, shown)
 
 
 #: A run of spaces: a table pads its columns to their widest cell, and a path's length is the
@@ -108,9 +147,10 @@ def _masked(text: str, tmp: Path) -> str:
 _PADDING = re.compile(r" {2,}")
 
 
-def _lines(text: str, tmp: Path) -> list[str]:
+def _lines(text: str, tmp: PurePath, real: str | None = None) -> list[str]:
     """``text``'s lines as compared: masked, each column gap two spaces, no trailing space."""
-    return _words(_PADDING.sub("  ", line).rstrip() for line in _masked(text, tmp).splitlines())
+    masked = _masked(text, tmp, real)
+    return _words(_PADDING.sub("  ", line).rstrip() for line in masked.splitlines())
 
 
 def _fleet_record() -> dict[str, Any] | None:
@@ -197,7 +237,103 @@ def test_with_claude_code_accounts_alone_every_figure_shown_is_rcs(
     recorded = _recorded()[name]
     assert sorted(shown_now) == sorted(recorded)
     for key, answer in shown_now.items():
-        assert answer == recorded[key], key
+        assert _posix_spelt(answer) == _posix_spelt(recorded[key]), key
+
+
+#: Where a Windows runner's test directory is (windows-py3.12, run 47182580166).
+WINDOWS_TMP = PureWindowsPath(
+    r"C:\rlx-tests\pytest-of-runneradmin\pytest-0\popen-gw2\test_with_claude_code_accounts0"
+)
+
+
+def _as_on_windows(line: str, *, in_json: bool) -> str:
+    """``line`` of rc's recording as a Windows runner prints it, before it is masked: the test's
+    directory as ``WINDOWS_TMP``, ``\\`` between a path's parts (``\\\\`` in a JSON string), and
+    each stand-in program found with the suffix Windows gives it (``bin\\claude.CMD``)."""
+    sep = "\\\\" if in_json else "\\"
+    root = json.dumps(str(WINDOWS_TMP))[1:-1] if in_json else str(WINDOWS_TMP)
+
+    def windows(path: re.Match[str]) -> str:
+        start, _, rest = path.group(0).partition("/")
+        parts = rest.split("/")
+        if len(parts) == 2 and parts[0].endswith("bin"):  # bin/claude, codex-bin/codex
+            parts[-1] += ".CMD"
+        return (root if start == "<tmp>" else start) + sep + sep.join(parts)
+
+    return _SHOWN_PATH.sub(windows, line)
+
+
+def _windows_answers(recorded: dict[str, Any]) -> dict[str, Any]:
+    """Each command's lines in ``recorded`` as Windows prints them, through the test's own
+    ``_lines`` (masking, padding, clocks), as a run there gives them."""
+    spelt = {}
+    for key, answer in recorded.items():
+        if isinstance(answer.get("answer"), dict) and "out" in answer["answer"]:
+            text = "\n".join(
+                _as_on_windows(line, in_json=key.startswith("--json"))
+                for line in answer["answer"]["out"]
+            )
+            out = _lines(text, WINDOWS_TMP, real=str(WINDOWS_TMP))
+            answer = {**answer, "answer": {**answer["answer"], "out": out}}
+        spelt[key] = answer
+    return spelt
+
+
+def test_a_windows_runners_spelling_of_every_recorded_answer_is_rcs() -> None:
+    """Windows prints rc's answers with its own path spelling (windows-py3.12, run 47182580166:
+    ``<tmp>\\bin\\claude.CMD``, ``~\\.claude``, and the directory unmasked inside ``--json``):
+    emulated here on every scenario's every command, each reads as rc's once spelt. The
+    control: the emulation changed the three commands that print a path, in every scenario, so
+    the spelling is what matched."""
+    changed: dict[str, int] = {}
+    for name, recorded in _recorded().items():
+        on_windows = _windows_answers(recorded)
+        for key, answer in recorded.items():
+            if on_windows[key] != answer:
+                changed[key] = changed.get(key, 0) + 1
+            assert _posix_spelt(on_windows[key]) == _posix_spelt(answer), (name, key)
+    assert changed == {
+        "accounts list --usage": len(SCENARIOS),
+        "--json accounts list --usage": len(SCENARIOS),
+        "--json accounts usage --summary": len(SCENARIOS),
+    }
+
+
+@pytest.mark.parametrize(
+    ("recorded", "shown"),
+    [  # windows-py3.12's lines in run 47182580166, as its log prints them, beside rc's
+        ("✓ Claude Code · <tmp>/bin/claude", "✓ Claude Code · <tmp>\\bin\\claude.CMD"),
+        ("✓ Codex · <tmp>/codex-bin/codex", "✓ Codex · <tmp>\\codex-bin\\codex.CMD"),
+        (
+            "(<clock>)  15% · resets in 6d 1h (<clock> <clock>)  ~/.claude",
+            "(<clock>)  15% · resets in 6d 1h (<clock> <clock>)  ~\\.claude",
+        ),
+        ("<tmp>/aisquare-home/accounts/claude/2", "<tmp>\\aisquare-home\\accounts\\claude\\2"),
+    ],
+)
+def test_a_windows_runners_lines_read_as_rcs(recorded: str, shown: str) -> None:
+    assert _posix_spelt(shown) == _posix_spelt(recorded)
+
+
+@pytest.mark.parametrize(
+    ("recorded", "shown"),
+    [
+        # A figure.
+        ("~/.claude  15% · resets", "~\\.claude  16% · resets"),
+        # A part of a path.
+        ("<tmp>/aisquare-home/accounts/claude/2", "<tmp>\\aisquare-home\\accounts\\claude\\3"),
+        # A path outside the test's directory and the home is compared as it is.
+        ("C:/elsewhere/bin/claude", "C:\\elsewhere\\bin\\claude.CMD"),
+        # A program suffix on a path spelt with ``/`` is not Windows's.
+        ("<tmp>/bin/claude", "<tmp>/bin/claude.CMD"),
+        # A suffix only Windows's program lookup adds: any other stays.
+        ("<tmp>/bin/claude", "<tmp>\\bin\\claude.ps1"),
+        # A backslash that is not between a path's parts.
+        ("refreshed at most every 5 min", "refreshed at most every 5\\ min"),
+    ],
+)
+def test_the_spelling_hides_no_other_difference(recorded: str, shown: str) -> None:
+    assert _posix_spelt(shown) != _posix_spelt(recorded)
 
 
 # --------------------------------------------------------------------------- part two: shared
