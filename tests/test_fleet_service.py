@@ -19853,6 +19853,37 @@ def test_a_permission_prompt_nobody_answers_stays_attention_past_the_stale_windo
     assert busy.state == "working"
 
 
+def test_a_failed_activity_read_holds_no_prompt_past_the_stale_window(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #752 at b5cc800f: the hold reads the pane's output time, and the read of
+    it is fail-open (``_activity_times``: a refused or timed-out ``list-panes`` gives none).
+    A prompt the person dismissed with Esc long ago (no hook), past the stale window: a
+    tick whose read fails reads it as no need, and rings no bell, not as held again."""
+    agent = fleet_service.spawn(project, "coder", worktree=False).agent
+    _board_session(agent, "attention")  # the Notification hook, now
+    tmux.printed(agent.pane_id, ago=-timedelta(minutes=10))  # Esc, ten minutes on
+    monkeypatch.setattr(fleet_service, "_now", lambda: datetime.now(tz=UTC) + timedelta(minutes=31))
+    [dismissed] = fleet_service.list_agents(project)
+    assert (dismissed.state, needs_model.agent_need(dismissed)) == ("waiting", None)
+    before = needs_model.frame([dismissed])
+
+    real_run = tmux.run
+
+    def run(*args: str, stdin: bytes | None = None) -> str:
+        if list(args) == ["list-panes", "-a", "-F", fleet_service._ACTIVITY_FORMAT]:
+            raise TmuxError("timed out after 30 s")
+        return real_run(*args, stdin=stdin)
+
+    monkeypatch.setattr(tmux, "run", run)
+    [unread] = fleet_service.list_agents(project)
+    assert (unread.state, needs_model.agent_need(unread)) == ("waiting", None)
+    assert not needs_model.rings(before, needs_model.frame([unread])), "no bell"
+
+
 def test_derive_holds_attention_past_the_stale_window_until_the_pane_prints() -> None:
     """``_derive`` itself (review of #752, finding 1), at 31 min past the notice: the
     read is the pane's ``window_activity`` alone, which the tick's ``list-panes``
@@ -19867,11 +19898,12 @@ def test_derive_holds_attention_past_the_stale_window_until_the_pane_prints() ->
         return fleet_service._derive(agent, session, pane, observed=observed, now=now)
 
     assert now - session.last_seen_at > team_service._STALE_AFTER
-    # Held: the prompt drawn before the notice, in the notice's own second (tmux keeps
-    # whole seconds), or nothing at all on record.
+    # Held: the prompt drawn before the notice, or in the notice's own second (tmux keeps
+    # whole seconds).
     assert derive(noticed - timedelta(seconds=6)) == ("attention", None)
     assert derive(noticed.replace(microsecond=0)) == ("attention", None)
-    assert derive(None) == ("attention", None)
+    # No output time read this tick (a failed `list-panes`): nothing to hold it on.
+    assert derive(None) == ("waiting", None)
     # Moved on: any later second ends it, whether the pane is quiet now or busy.
     assert derive(noticed + timedelta(seconds=2)) == ("waiting", None)
     assert derive(now - timedelta(seconds=1)) == ("working", None)

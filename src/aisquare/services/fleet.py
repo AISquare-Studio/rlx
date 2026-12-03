@@ -4688,10 +4688,15 @@ def _prompt_held(session: TeamSession, pane: _PaneView | None) -> bool:
     in whole seconds and the prompt is drawn before its notice, so output in the notice's
     own second is the drawing, as in :func:`_derive`'s fresh rule. Any later output ends
     the hold for good: an answer, a prompt dismissed with Esc (which fires no hook), or the
-    redraw of an attach. A pane tmux could not be asked about holds nothing (``unknown``).
+    redraw of an attach. A pane tmux could not be asked about holds nothing (``unknown``),
+    and nor does one whose output time this tick did not read: :func:`_activity_times` is
+    fail-open (a refused or timed-out ``list-panes`` gives none), so a prompt dismissed long
+    ago would read held again, and ring, on that one tick (review of #752 at b5cc800f).
     """
-    return pane is not None and (
-        pane.last_output is None or pane.last_output <= session.last_seen_at
+    return (
+        pane is not None
+        and pane.last_output is not None
+        and pane.last_output <= session.last_seen_at
     )
 
 
