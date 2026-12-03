@@ -34,6 +34,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from aisquare.core import paths
 from aisquare.services import brain
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -62,7 +63,11 @@ PAYLOADS: dict[str, dict[str, Any]] = {
 #: slot itself; the plain home is the one the plain copies name (``plain_vars``), so a hook
 #: not sent them records another slot (tester round 3, N2).
 TRANSCRIPT = "transcripts/t1.jsonl"
-SLOT_TRANSCRIPT = "claude-accounts/2/projects/-proj/t1.jsonl"
+#: Slot 2's home and Codex's slot 3, where 0.10.2's layout keeps them in a home made fresh
+#: (``paths.agent_accounts_dir``): an old home's ``claude-accounts/2`` is no slot of a new one.
+CLAUDE_SLOT_2 = "accounts/claude/2"
+CODEX_SLOT_3 = "accounts/codex/3"
+SLOT_TRANSCRIPT = f"{CLAUDE_SLOT_2}/projects/-proj/t1.jsonl"
 PLAIN_HOME = "plain-claude"
 PLAIN_TRANSCRIPT = f"{PLAIN_HOME}/projects/-proj/t1.jsonl"
 
@@ -226,11 +231,17 @@ def _copy(template: Path, to: Path) -> Path:
     return to
 
 
+def _store(home: Path) -> Path:
+    """The store of the home at ``home`` as rlx lays it out (``paths.db_path``): ``rlx.db``
+    since 0.10.2, the old name in a home from before it."""
+    return home / ("rlx.db" if paths.layout_of(home) == paths.NEW else paths.OLD_STORE)
+
+
 def _rows(home: Path) -> dict[str, list[dict[str, Any]]]:
     """Every table's rows, their times and fresh ids masked: the store's whole state, usage
     included (``session_usage``, ``turn_usage``), and the join log
     (``explainability/joins.jsonl``), whose ids and keys are compared as they are."""
-    with sqlite3.connect(home / "context.db") as db:
+    with sqlite3.connect(_store(home)) as db:
         db.row_factory = sqlite3.Row
         dumped: dict[str, list[dict[str, Any]]] = {}
         tables = [
@@ -343,11 +354,11 @@ def _environments(tmp_path: Path) -> dict[str, dict[str, str]]:
             "AISQUARE_PIPELINE_ID": "pl_parity",
             "AISQUARE_TRACE_AGENT_NAME": "agent-parity",
             "AISQUARE_RUN_TRACE_ID": "tr_parity",
-            "CLAUDE_CONFIG_DIR": "{home}/claude-accounts/2",
+            "CLAUDE_CONFIG_DIR": "{home}/" + CLAUDE_SLOT_2,
             "CLAUDE_CODE_TMPDIR": "{home}/cache/claude-accounts/2",
             "AISQUARE_PLAIN_CLAUDE_CONFIG_DIR": "{home}/" + PLAIN_HOME,
             "AISQUARE_PLAIN_CLAUDE_CODE_TMPDIR": "{tmp}/cc-plain-tmp",
-            "CODEX_HOME": "{home}/codex-accounts/3",
+            "CODEX_HOME": "{home}/" + CODEX_SLOT_3,
             "AISQUARE_PLAIN_CODEX_HOME": "{tmp}/codex-plain",
             "TZ": "UTC",
         },
@@ -405,11 +416,17 @@ class Brain:
             # (`os.environ.copy()`, `.items()`), or the brain's own save and restore, reads
             # every variable and names none.
             WHOLE = ("_collections_abc", "<frozen os>", os.sep + "os.py", "brain.py")
+            # The suite's own guard (tests/keychain_guard), in every Python child: not a hook.
+            GUARD = os.sep + "keychain_guard" + os.sep
 
             class Recording(type(os.environ)):
                 def _seen(self, key):
                     caller = sys._getframe(2).f_code.co_filename
-                    if not caller.endswith(WHOLE) and "_collections_abc" not in caller:
+                    if (
+                        not caller.endswith(WHOLE)
+                        and "_collections_abc" not in caller
+                        and GUARD not in caller
+                    ):
                         reads.add(key)
 
                 def __getitem__(self, key):
@@ -784,7 +801,7 @@ def test_a_limit_read_after_its_reset_resolves_alike_in_a_fresh_hook_and_an_olde
         )
         assert brain_rows == fresh_rows, name
         for home in (homes[name], brain_homes[name]):
-            with closing(sqlite3.connect(home / "context.db")) as db:
+            with closing(sqlite3.connect(_store(home))) as db:
                 marks = db.execute(
                     "SELECT limit_resets_at FROM team_session WHERE state = 'limited'"
                 ).fetchall()
