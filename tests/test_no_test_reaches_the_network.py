@@ -18,6 +18,7 @@ fails the test, stays clean.
 
 from __future__ import annotations
 
+import errno
 import os
 import re
 import socket
@@ -343,9 +344,15 @@ def placing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return pth
 
 
-def _refused(pth: Path, monkeypatch: pytest.MonkeyPatch, sibling: str | None) -> None:
-    """Windows' answer to a rename over a file another process has open (#6644): ``WinError 5``.
-    ``sibling`` is what another worker placed at the ``.pth`` just before, if anything."""
+def _refused(
+    pth: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sibling: str | None,
+    error: OSError | None = None,
+) -> None:
+    """Windows' answer to a rename over a file another process has open (#6644): ``WinError 5``,
+    or ``error``. ``sibling`` is what another worker placed at the ``.pth`` just before, if
+    anything."""
     real = os.replace
 
     def replace(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
@@ -354,7 +361,7 @@ def _refused(pth: Path, monkeypatch: pytest.MonkeyPatch, sibling: str | None) ->
             return
         if sibling is not None:
             pth.write_text(sibling, encoding="utf-8")
-        raise PermissionError(13, "Access is denied")
+        raise error if error is not None else PermissionError(13, "Access is denied")
 
     monkeypatch.setattr(os, "replace", replace)
 
@@ -372,23 +379,58 @@ def test_a_worker_refused_the_pth_goes_on_when_another_placed_it_whole(
     assert sorted(path.name for path in placing.parent.iterdir()) == [guard.PTH_NAME]
 
 
-@pytest.mark.parametrize("before", [None, "import os; print('an older run')\n"])
+_LINE = guard.pth_line(NETWORK_GUARD_BOOT)
+#: What a ``.pth`` may hold that is not exactly this run's line. Each still fails the run: the
+#: line is whole or it is not the line (review of #746, minor 1).
+_NOT_THE_LINE = {
+    "an-older-run": "import os; print('an older run')\n",
+    "the-line-then-another": _LINE + "import os\n",
+    "the-line-without-its-newline": _LINE.rstrip("\n"),
+    "empty": "",
+    "another-boots-line": guard.pth_line(str(Path(NETWORK_GUARD_BOOT).with_name("other_boot.py"))),
+}
+
+
+@pytest.mark.parametrize(
+    ("found", "already"),
+    [
+        pytest.param(None, True, id="missing"),
+        *(
+            pytest.param(content, already, id=f"{name}-{'already' if already else 'by-a-sibling'}")
+            for name, content in _NOT_THE_LINE.items()
+            for already in (True, False)
+        ),
+    ],
+)
 def test_a_refused_pth_that_is_missing_or_wrong_still_fails_the_run(
-    before: str | None, placing: Path, monkeypatch: pytest.MonkeyPatch
+    found: str | None, already: bool, placing: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Tolerated only when the line is in place: a ``.pth`` missing, or holding anything else (an
-    older run's), would leave a ``-E`` child unguarded, so the refusal still stands. The staged
-    copy goes all the same."""
-    if before is not None:
-        placing.write_text(before, encoding="utf-8")
-    _refused(placing, monkeypatch, sibling=None)
+    """Tolerated only when the line is in place, whole: a ``.pth`` missing, or holding anything
+    else, would leave a ``-E`` child unguarded, so the refusal still stands. Found there already
+    (the first read), or placed by a sibling just before the refusal (the read after it). The
+    staged copy goes all the same."""
+    if found is not None and already:
+        placing.write_text(found, encoding="utf-8")
+    _refused(placing, monkeypatch, sibling=None if already else found)
     with pytest.raises(PermissionError):
         conftest._place_network_guard_pth()
     assert sorted(path.name for path in placing.parent.iterdir()) == (
-        [] if before is None else [guard.PTH_NAME]
+        [] if found is None else [guard.PTH_NAME]
     )
-    if before is not None:
-        assert placing.read_text(encoding="utf-8") == before
+    if found is not None:
+        assert placing.read_text(encoding="utf-8") == found
+
+
+def test_a_replace_that_fails_otherwise_still_fails_and_leaves_no_staged_copy(
+    placing: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Not a refusal (a disk that failed, a volume gone): the run fails as it always did, and the
+    staged copy goes too (review of #746, nit 3)."""
+    _refused(placing, monkeypatch, sibling=None, error=OSError(errno.EIO, "I/O error"))
+    with pytest.raises(OSError) as failure:
+        conftest._place_network_guard_pth()
+    assert failure.value.errno == errno.EIO
+    assert list(placing.parent.iterdir()) == []
 
 
 # --- the run's own failures ----------------------------------------------------------------------

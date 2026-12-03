@@ -1740,7 +1740,7 @@ def _place_network_guard_pth() -> None:
     sibling's child starting, refused a worker's replace with ``WinError 5`` and errored every
     test of a Windows shard in setup (1654 errors, #6644, #6671). A refused worker goes on when
     the ``.pth`` holds the line by then, which another worker placed whole; any other content
-    still fails the run. Its staged copy goes either way."""
+    still fails the run. Its staged copy goes whatever happened, on any error too."""
     pth = network_guard_pth()
     if not run_owns_the_venv():
         with contextlib.suppress(FileNotFoundError):
@@ -1750,14 +1750,16 @@ def _place_network_guard_pth() -> None:
     if _pth_holds(pth, line):
         return
     temporary = pth.with_name(f".{pth.name}.{os.getpid()}")
-    temporary.write_text(line, encoding="utf-8")
     try:
-        os.replace(temporary, pth)
-    except PermissionError:
-        with contextlib.suppress(OSError):
+        temporary.write_text(line, encoding="utf-8")
+        try:
+            os.replace(temporary, pth)
+        except PermissionError:
+            if not _pth_holds(pth, line):
+                raise
+    finally:
+        with contextlib.suppress(OSError):  # renamed away when the replace worked
             temporary.unlink()
-        if not _pth_holds(pth, line):
-            raise
 
 
 def _pth_holds(pth: Path, line: str) -> bool:
