@@ -565,6 +565,33 @@ def test_a_kimi_slot_allows_rlxs_board_commands_and_nothing_more(
     assert "aisquare" not in plain.read_text() and sharing.settings_path(other).is_symlink()
 
 
+@pytest.mark.parametrize(
+    "permissions",
+    [
+        "Bash(aisquare task:*)",
+        ["Bash(aisquare task:*)"],
+        {"allow": "Bash(aisquare task:*)", "deny": ["Bash(rm:*)"]},
+    ],
+    ids=["a string", "a list", "an allow that is a string"],
+)
+def test_permissions_claude_code_cannot_read_are_left_as_the_slot_has_them(
+    tmp_path: Path, permissions: object
+) -> None:
+    """The board rules go into an ``allow`` list alone: a hand-written ``permissions`` of
+    another shape is the owner's to fix, and a list written over it would hide what they
+    meant. The key helper and Kimi's env are written all the same."""
+    found = provider.SlotProvider(
+        provider.KIMI,
+        "global",
+        provider.REGIONS["global"],
+        provider.DEFAULT_MODEL,
+        tmp_path / provider.KEY_FILE,
+    )
+    merged = provider.apply_settings({"permissions": permissions}, found)
+    assert merged["permissions"] == permissions
+    assert merged[provider.KEY_HELPER] and merged["env"]
+
+
 def test_a_plain_settings_file_that_does_not_read_still_makes_the_slot_and_says_so(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi, key_file: Path
 ) -> None:
