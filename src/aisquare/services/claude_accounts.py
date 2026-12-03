@@ -5689,8 +5689,10 @@ def choose_for_handover(
     """
     skip = frozenset(exclude)  # read three times below: never an iterator
     if explicit is not None:
-        named = choose(explicit, role=role, project=project, exclude=skip, fetch=fetch, agent=agent)
-        return _within_pool(named, skip, agent)
+        # The flag rung, as named: a `--to` across model providers is refused by the switch
+        # itself, before anything stops, in its own words (``fleet.switch``,
+        # ``account_provider.crossing``), which an empty answer here would only blur.
+        return choose(explicit, role=role, project=project, exclude=skip, fetch=fetch, agent=agent)
     accounts, registry_note = _read_for_handover()
     if registry_note is not None:
         return AccountChoice(None, None, [registry_note])
@@ -5773,7 +5775,8 @@ def _within_pool(
     """``choice`` when its account runs on the same provider as the ``agent`` account in
     ``leaving`` (or that slot is none of ``agent``'s), else no account and why
     (:func:`pool_refusal`): never a Kimi-backed session onto an Anthropic account, nor the
-    reverse, not even by ``--to``."""
+    reverse. The ladder's fallback goes through here; ``--to`` is refused by the switch
+    itself (``account_provider.crossing``)."""
     target = choice.account
     if target is None:
         return choice

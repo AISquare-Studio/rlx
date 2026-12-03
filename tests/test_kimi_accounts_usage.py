@@ -451,17 +451,21 @@ def test_an_anthropic_row_never_goes_to_a_kimi_slot_nor_a_kimi_row_to_an_anthrop
     assert anthropic_row.account is not None
     assert anthropic_row.account.slot == anthropic_b.slot  # the least bad of ITS provider
 
-    # Not even by `--to`: the session's thinking blocks would not resume on the other provider.
+    # `--to` names the account (the flag rung); the switch refuses the crossing itself, before
+    # anything stops (A3's `account_provider.crossing`, tests/test_kimi_fleet.py), and says so.
+    from aisquare.services import account_provider
+
     to_kimi = service.choose_for_handover(
         str(kimi_b.slot), role="coder", project=work, exclude=(anthropic_a.slot,), fetch=fetch
     )
-    assert to_kimi.account is None
-    assert any("runs on Kimi Code and the session is on Anthropic" in n for n in to_kimi.notes)
+    assert to_kimi.account is not None and to_kimi.source == "flag"
+    said = account_provider.crossing(anthropic_a.agent, anthropic_a.slot, to_kimi.account)
+    assert said is not None and "cannot move between model providers" in said
     to_anthropic = service.choose_for_handover(
         str(anthropic_b.slot), role="coder", project=work, exclude=(kimi_a.slot,), fetch=fetch
     )
-    assert to_anthropic.account is None
-    assert any("runs on Anthropic and the session is on Kimi Code" in n for n in to_anthropic.notes)
+    assert to_anthropic.account is not None
+    assert account_provider.crossing(kimi_a.agent, kimi_a.slot, to_anthropic.account) is not None
     # The control: `--to` within the provider is the flag rung, as always.
     assert (
         service.choose_for_handover(

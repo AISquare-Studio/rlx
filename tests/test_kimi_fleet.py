@@ -878,6 +878,9 @@ def test_persona_imports_manager_engine_on_a_kimi_slot_runs_its_model_with_no_sh
     goes with it."""
     kimi = _kimi(_claude("kimi@example.com"))
     service.reorder([str(kimi.slot)])
+    # Opted in: a Kimi slot never enabled is picked by nothing automatic, rank 1 included
+    # (manager decision, board seq 31237); the import's engine takes no --account.
+    service.set_disabled(str(kimi.slot), False)
     _usage(monkeypatch, {kimi.slot: 10.0})
     monkeypatch.setenv("ANTHROPIC_API_KEY", SHELL_ANTHROPIC_KEY)
     started: dict[str, Any] = {}
@@ -911,6 +914,9 @@ def test_persona_imports_manager_engine_says_which_provider_failed(
     engine (the Anthropic API, on Anthropic credentials) is read as the fallback it is."""
     kimi = _kimi(_claude("kimi@example.com"))
     service.reorder([str(kimi.slot)])
+    # Opted in: a Kimi slot never enabled is picked by nothing automatic, rank 1 included
+    # (manager decision, board seq 31237); the import's engine takes no --account.
+    service.set_disabled(str(kimi.slot), False)
     _usage(monkeypatch, {kimi.slot: 10.0})
 
     class Failed:
