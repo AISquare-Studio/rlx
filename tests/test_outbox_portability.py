@@ -3,7 +3,6 @@
 import errno
 import os
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -14,14 +13,14 @@ def test_missing_platform_errno_does_not_mask_a_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delattr(errno, "EDQUOT", raising=False)
-    write = Path.write_text
+    create = outbox._owner_only  # the open of every spool file
 
-    def full(path: Path, *args: Any, **kwargs: Any) -> int:
-        if path.parent == outbox.queue_dir():
+    def full(path: str, flags: int) -> int:
+        if Path(path).parent == outbox.queue_dir():
             raise OSError(errno.ENOSPC, "fixture")
-        return write(path, *args, **kwargs)
+        return create(path, flags)
 
-    monkeypatch.setattr(Path, "write_text", full)
+    monkeypatch.setattr(outbox, "_owner_only", full)
     assert outbox.enqueue({"kind": "fixture"}) is None  # primary path remains fail-open
     with pytest.raises(OSError) as failure:
         outbox.enqueue_retryable({"kind": "fixture"})
