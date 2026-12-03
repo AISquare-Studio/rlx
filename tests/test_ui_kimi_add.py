@@ -26,6 +26,7 @@ from aisquare.cli.ui.kimi_dialog import (
 )
 from aisquare.core.agent_adapters import claude_provider
 from aisquare.models import AccountProvider, ClaudeAccount, ClaudeAccountStatus
+from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import kimi_slots
 from tests.test_ui_accounts import (  # noqa: F401 - the two fixtures guard every test here
     drive,
@@ -257,9 +258,9 @@ def test_re_keying_an_account_from_the_box_keeps_its_region_and_1m_pin(
     from tests.test_kimi_slots import FAKE_KEY as FIRST_KEY
 
     _installed(monkeypatch)
-    monkeypatch.setattr(kimi_slots, "_http_get", Kimi(takes={CHINA: FIRST_KEY}))
+    monkeypatch.setattr(accounts_service, "http_get", Kimi(takes={CHINA: FIRST_KEY}))
     account = kimi_slots.add(FIRST_KEY, model="k3.1-pro[1m]").status.account
-    monkeypatch.setattr(kimi_slots, "_http_get", Kimi(takes={CHINA: OTHER_KEY}))
+    monkeypatch.setattr(accounts_service, "http_get", Kimi(takes={CHINA: OTHER_KEY}))
 
     async def run() -> list[object]:
         app = Host()  # the Kimi accounts read from disk, as before the page's first overview

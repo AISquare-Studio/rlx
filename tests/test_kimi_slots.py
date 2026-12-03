@@ -296,10 +296,10 @@ def test_re_adding_with_no_region_asks_the_slots_own_region_first(
     """R1 S2: a re-key keeps the slot's pins unless they are named. Its model was kept; its
     region is now asked first, so a key that both regions take stays where the slot was."""
     _installed(monkeypatch)
-    monkeypatch.setattr(kimi_slots, "_http_get", Kimi(takes={CHINA: FAKE_KEY}))
+    monkeypatch.setattr(service, "http_get", Kimi(takes={CHINA: FAKE_KEY}))
     account = kimi_slots.add(FAKE_KEY, model="k3.1-pro[1m]").status.account
     both = Kimi(takes={CHINA: OTHER_KEY, GLOBAL: OTHER_KEY})
-    monkeypatch.setattr(kimi_slots, "_http_get", both)
+    monkeypatch.setattr(service, "http_get", both)
 
     again = kimi_slots.add(OTHER_KEY)
 
