@@ -205,7 +205,6 @@ from aisquare.models import (
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountStatus,
-    FleetAgentState,
     FleetAgentStatus,
     ProjectInfo,
     TeamTask,
@@ -214,7 +213,6 @@ from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import model_memory
 from aisquare.services import personas as personas_service
-from aisquare.services import team as team_service
 from aisquare.services.project import display_name
 
 SPAWN_WORKER = "spawn-agent"
@@ -351,27 +349,21 @@ def role_choices(bound: Iterable[str]) -> list[str]:
     ]
 
 
-ACTIVE_MANAGER_STATES: frozenset[FleetAgentState] = frozenset(
-    {"working", "waiting", "attention", "limited", "paused", "unknown"}
-)
-"""The states in which a manager row is the project's manager still (OA7): live (working,
-idle, asking), at a usage limit, or paused, which ``fleet resume`` brings back and beside which
-``fleet spawn`` refuses a second. ``unknown`` too: tmux could not say, and a manager nobody
-could see is no manager gone. An ``exited`` (stopped or crashed) or ``lost`` one is not."""
+ACTIVE_MANAGER_STATES: frozenset[str] = frozenset({*fleet_service.PROCESS_STATES, "paused"})
+"""The states in which a manager row is the project's manager still (OA7): the fleet's own
+:data:`~aisquare.services.fleet.PROCESS_STATES`, the ones with a process (working, idle,
+asking, at a usage limit, and ``unknown``: tmux could not say, and a manager nobody could see
+is no manager gone), plus ``paused``, which ``fleet resume`` brings back and beside which
+``fleet spawn`` refuses a second. An ``exited`` (stopped or crashed) or ``lost`` one is not."""
 
 
 def handing_over(status: FleetAgentStatus, now: datetime) -> bool:
-    """Whether ``status`` is the row a hand-over in flight is moving to another account: its
-    session marked ``team.HANDOVER_STATE`` after the row started, within
-    ``fleet.HANDOVER_GRACE`` (the rule the fleet's listing and ``reap`` keep such a row by).
-    Its pane may read dead or gone meanwhile; the agent comes back under the same label."""
-    session = status.session
-    return (
-        session is not None
-        and session.state == team_service.HANDOVER_STATE
-        and status.agent.created_at < session.last_seen_at
-        and now - session.last_seen_at < fleet_service.HANDOVER_GRACE
-    )
+    """Whether ``status`` is the row a hand-over in flight is moving to another account, by the
+    fleet's own rule (``fleet._handed_over``, the one its listing and ``reap`` keep such a row
+    by): its session marked ``team.HANDOVER_STATE`` after the row started, within
+    ``fleet.HANDOVER_GRACE``. Its pane may read dead or gone meanwhile, and the hand-over's stop
+    may have ended the row already; the agent comes back under the same label."""
+    return fleet_service._handed_over(status.agent, status.session, now)
 
 
 def manager_active(status: FleetAgentStatus, now: datetime) -> bool:
@@ -384,24 +376,15 @@ def manager_active(status: FleetAgentStatus, now: datetime) -> bool:
 
 def default_role(statuses: Iterable[FleetAgentStatus], *, now: datetime | None = None) -> str:
     """What the sidebar's *Spawn agent* opens the Role field on, from the project's listing
-    (OA7): ``manager`` when no manager of it is active (:func:`manager_active`), so a project
-    with none, or only an exited or lost one, gets one; else :data:`NO_ROLE`, the
-    general-purpose agent, so the default never adds a second manager beside a live, paused or
-    limited one. The dialog also never opens on a ``manager`` its field greys out
+    (OA7; the sidebar's rows: the live, the paused, the recently ended): ``manager`` when no
+    manager of it is active (:func:`manager_active`), so a project with none, or only an exited
+    or lost one, gets one; else :data:`NO_ROLE`, the general-purpose agent, so the default never
+    adds a second manager beside a live, paused or limited one. The dialog reads the listing
+    once and answers a listing that fails with :data:`NO_ROLE` (a manager it could not see is
+    never answered with a second), and never opens on a ``manager`` its field greys out
     (``SpawnDialog._read_role_default``)."""
     when = now if now is not None else datetime.now(tz=UTC)
     return NO_ROLE if any(manager_active(status, when) for status in statuses) else "manager"
-
-
-def read_default_role(project: ProjectInfo) -> str:
-    """:func:`default_role` for ``project``'s rows as the fleet lists them now (the sidebar's
-    rows: the live, the paused, the recently ended). A listing that fails is :data:`NO_ROLE`:
-    a manager it could not see is never answered with a second."""
-    try:
-        statuses = fleet_service.list_agents(project)
-    except Exception:  # tmux or the store could not be asked: no guess at a manager
-        return NO_ROLE
-    return default_role(statuses)
 
 
 def dice_label(role: str, rng: random.Random | None = None) -> str | None:
@@ -648,17 +631,24 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             [ProjectInfo, str, list[str], str | None, str | None], accounts_service.LaunchDefault
         ]
         | None = read_launch_default,
-        role_default: Callable[[ProjectInfo], str] | None = None,
+        role_default: Callable[[Sequence[FleetAgentStatus]], str] | None = None,
     ) -> None:
         super().__init__()
         self.project = project
         self._role_reader = role_default if role is None else None
-        """What the Role field opens on with no ``role=`` preset, read for the project (the
-        sidebar's *Spawn agent*: :func:`read_default_role`, OA7); ``None``: the preset role,
-        else ``coder``."""
+        """What the Role field opens on with no ``role=`` preset, read from the project's
+        listing (the sidebar's *Spawn agent*: :func:`default_role`, OA7); ``None``: the preset
+        role, else ``coder``."""
         self._manager_live = self._read_manager_live()
         """Whether the project's manager row is live in the store: the Role field greys
         ``manager`` out, so it is no default either (:meth:`_read_role_default`)."""
+        self._listing: list[FleetAgentStatus] | None = None
+        """The fleet's listing of the project, read once per project (:meth:`_read_listing`)
+        when :attr:`_role_reader` needs it, and *Continue from*'s teammates read from it too;
+        ``None``: not read (no reader) or it failed (:attr:`_listing_failed`)."""
+        self._listing_failed: str | None = None
+        """Why that listing failed; ``None`` when it was read or not asked for."""
+        self._read_listing()
         self._role_default = self._read_role_default()
         """The role the form itself put in the Role field (:attr:`_role_reader`), followed to
         another project while the field still shows it; ``None``: no reader, nothing followed."""
@@ -819,10 +809,26 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             return [], f"personas unavailable — {type(exc).__name__}: {exc}"
         return found, None
 
-    def _read_sources(self) -> tuple[list[FleetAgentStatus], str | None]:
-        """The teammates *Continue from* offers (:func:`fleet_service.handoff_sources`)."""
+    def _read_listing(self) -> None:
+        """The fleet's listing of the project the form is on, when the Role field's default
+        reads it (:attr:`_role_reader`): read here, once per project (the open, each project
+        change), and handed to both its readers, the default and *Continue from*'s teammates,
+        so neither lists it again (review of #747, m2). Never per keystroke."""
+        self._listing, self._listing_failed = None, None
+        if self._role_reader is None:
+            return
         try:
-            return fleet_service.handoff_sources(self.project), None
+            self._listing = fleet_service.list_agents(self.project)
+        except Exception as exc:  # tmux or the store could not be asked: both readers say so
+            self._listing_failed = f"{type(exc).__name__}: {exc}"
+
+    def _read_sources(self) -> tuple[list[FleetAgentStatus], str | None]:
+        """The teammates *Continue from* offers (:func:`fleet_service.handoff_sources`), from
+        :meth:`_read_listing`'s listing when there is one."""
+        if self._listing_failed is not None:
+            return [], f"teammates unavailable — {self._listing_failed}"
+        try:
+            return fleet_service.handoff_sources(self.project, listed=self._listing), None
         except Exception as exc:  # tmux or the store could not be asked: no list, still a dialog
             return [], f"teammates unavailable — {type(exc).__name__}: {exc}"
 
@@ -833,9 +839,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             return False
 
     def _read_role_default(self) -> str | None:
-        """The role :attr:`_role_reader` opens the form on for the project it is on now;
-        ``None`` with no reader. A reader that raises is the general-purpose agent: never a
-        guessed manager.
+        """The role :attr:`_role_reader` opens the form on for the project it is on now, from
+        :attr:`_listing`; ``None`` with no reader. A listing that failed, or a reader that
+        raises, is the general-purpose agent: never a guessed manager.
 
         Never an option the field greys out, either: ``manager`` only while it is selectable
         (no live manager row, :attr:`_manager_live`), else the general-purpose agent. A lost
@@ -844,8 +850,10 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         refuses a second beside it."""
         if self._role_reader is None:
             return None
+        if self._listing is None:  # the listing failed: no guess at a manager
+            return NO_ROLE
         try:
-            role = self._role_reader(self.project)
+            role = self._role_reader(self._listing)
         except Exception:  # a default, never a reason to fail the dialog
             return NO_ROLE
         return NO_ROLE if role == "manager" and self._manager_live else role
@@ -1904,6 +1912,7 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         if self._manager_live:
             self.call_after_refresh(self._grey_out_manager)
         self._reset_tasks()
+        self._read_listing()  # the one listing of this project: the source reset and the default
         # A hand-off names a teammate of the OLD project: back to the plain spawn, which also
         # gives Role, Account and Persona back (``_give_back``). After the Role field is
         # rebuilt: the role it gives back is a change the form then follows (``_role_changed``).

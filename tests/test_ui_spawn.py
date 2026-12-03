@@ -2158,10 +2158,17 @@ def test_a_sidebar_agent_row_shows_the_persona_badge_only_when_there_is_one(
 
 @pytest.fixture(autouse=True)
 def teammates(monkeypatch: pytest.MonkeyPatch) -> list[FleetAgentStatus]:
-    """The teammates *Continue from* offers: none, unless a test lists some."""
-    listed: list[FleetAgentStatus] = []
-    monkeypatch.setattr(fleet_service, "handoff_sources", lambda project: list(listed))
-    return listed
+    """The teammates *Continue from* offers: none, unless a test lists some. The dialog's own
+    listing (``listed=``, the one its Role default reads too) is not what they come from."""
+    found: list[FleetAgentStatus] = []
+
+    def sources(
+        project: ProjectInfo, *, listed: Sequence[FleetAgentStatus] | None = None
+    ) -> list[FleetAgentStatus]:
+        return list(found)
+
+    monkeypatch.setattr(fleet_service, "handoff_sources", sources)
+    return found
 
 
 class HandOffRecorder:
@@ -3835,7 +3842,9 @@ def test_a_switch_re_reads_hand_off_sources_and_task_options_and_leaves_none_cho
         git_project.id: [teammate(git_project, role="tester", label="tester-1")],
         other_project.id: [teammate(other_project, label="coder-7", slot=None)],
     }
-    monkeypatch.setattr(fleet_service, "handoff_sources", lambda project: list(listed[project.id]))
+    monkeypatch.setattr(
+        fleet_service, "handoff_sources", lambda project, **_: list(listed[project.id])
+    )
 
     async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
         select(dialog, "from").value = listed[git_project.id][0].agent.id
@@ -4097,7 +4106,9 @@ def test_a_switch_frees_every_field_a_take_over_had_locked(
         git_project.id: [teammate(git_project, task_id=task.id)],
         second_git_project.id: [],
     }
-    monkeypatch.setattr(fleet_service, "handoff_sources", lambda project: list(listed[project.id]))
+    monkeypatch.setattr(
+        fleet_service, "handoff_sources", lambda project, **_: list(listed[project.id])
+    )
     guarded = ("#spawn-binary", "#spawn-permission", "#spawn-args", "#spawn-prompt")
 
     async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
