@@ -2253,6 +2253,16 @@ class FleetAgentStatus(BaseModel):
     """A row whose session is at its usage limit, its automatic hand-over failed and no reset
     to resume at (``team.handover_failed``, #104): it counts in the sidebar's 🔔. Left out of
     every dump, so ``fleet ls --json`` and Remote's payload are what they were."""
+    turn_failed: str | None = Field(default=None, exclude=True)
+    """A ``waiting`` row whose turn ended on an API error with no hook since (the session's
+    ``turn_failed`` line, ``<error>: <message>``: a login that expired, credit run out, the API
+    overloaded), as the phone's rule 10 reads it; ``None`` otherwise. Nothing retries it, so
+    it needs the person (``services.needs``, RA3). Left out of every dump, as above."""
+    not_restarted: bool = Field(default=False, exclude=True)
+    """An ended row a hand-over stopped and whose replacement did not start
+    (``fleet.HANDOVER_FAILED``), with nothing since: no newer row holds its label, its task is
+    open and no live manager takes it. The live listing keeps it while that holds (an hour at
+    most), so Restart has a row (RA6). Left out of every dump, as above."""
 
 
 # --- opt-in anonymous usage sharing ------------------------------------------------------------
