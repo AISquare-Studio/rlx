@@ -24,7 +24,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import paths
-from aisquare.services import service_host
+from aisquare.services import service_host, updates
 from tests.installer_seams import no_real_installer  # noqa: F401 — autouse, applied by import
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401
 from tests.test_fleet_pause_resume import tmux  # noqa: F401
@@ -37,11 +37,29 @@ from tests.test_home_migration import (  # noqa: F401
     old_home,
     user_home,
 )
-from tests.test_home_move_pauses_and_resumes import Home, _assert_all_back, home  # noqa: F401
+from tests.test_home_move_pauses_and_resumes import (  # noqa: F401
+    RESUMED,
+    Home,
+    _assert_all_back,
+    home,
+)
+from tests.test_ui_doctor_handoff import Terminal, terminal  # noqa: F401
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="the fake `security` is a POSIX script, as the real one is"
 )
+
+
+def _restarted_as_the_real_start_answers(busy: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The upgrade stopped the service before its install and starts it again after the move,
+    saying the release it runs on: the real start's answer, the running record (HF1's
+    stand-in answers only the pid its move's resume reads)."""
+
+    def start_service(*, timeout: float = 0, argv: Any = None) -> SimpleNamespace:
+        busy.service.start(timeout=timeout, argv=argv)
+        return SimpleNamespace(pid=4321, version="0.10.3")
+
+    monkeypatch.setattr(service_host, "start_service", start_service)
 
 
 def test_a_mac_jumper_s_add_then_move_pauses_a_busy_home_says_each_step_and_resumes_it(
@@ -50,14 +68,7 @@ def test_a_mac_jumper_s_add_then_move_pauses_a_busy_home_says_each_step_and_resu
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     installs = _a_mac_jumper_to_0_10_3(installed, monkeypatch)
-
-    def start_service(*, timeout: float = 0, argv: Any = None) -> SimpleNamespace:
-        # The upgrade stopped the service before its install and starts it again after the
-        # move, saying the release it runs on: the real start's answer, the running record.
-        home.service.start(timeout=timeout, argv=argv)
-        return SimpleNamespace(pid=4321, version="0.10.3")
-
-    monkeypatch.setattr(service_host, "start_service", start_service)
+    _restarted_as_the_real_start_answers(home, monkeypatch)
 
     result = CliRunner().invoke(app, ["upgrade", "--yes"])
 
@@ -72,4 +83,31 @@ def test_a_mac_jumper_s_add_then_move_pauses_a_busy_home_says_each_step_and_resu
     assert "✓ the home moved: ~/.aisquare → ~/.rlx" in said
     assert "resumed 3 agents" in said
     assert paths.home_of() == (home.new, paths.NEW)
+    _assert_all_back(home, root=home.new)
+
+
+def test_the_app_s_move_press_reads_the_lines_then_reopens_as_itself_with_the_press_dropped(
+    home: Home,  # noqa: F811
+    installed: Installed,  # noqa: F811
+    terminal: Terminal,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tester of #748, MAJOR 1, their probe: the app's Move press (``--one-click``), its 3
+    live agents recorded as the app records them. asq reopened at once over the step lines,
+    "the home moved", what stayed paused and the backup note, and reattached the press: "0
+    agents reattached, 3 left as they were". As after the move alone: one Enter, the press
+    dropped, asq opened as itself, every agent back."""
+    installs = _a_mac_jumper_to_0_10_3(installed, monkeypatch)
+    _restarted_as_the_real_start_answers(home, monkeypatch)
+    updates.record_press([home.agents[key] for key in RESUMED], tray=True)
+
+    result = CliRunner().invoke(app, ["upgrade", "--one-click"])
+
+    assert result.exit_code == 0, result.output
+    assert installs == ["aisquare-cli[tray]>=0.10.3"], installs
+    said = result.output
+    assert "… pausing manager on alpha" in said and "✓ the home moved" in said, said
+    assert terminal.prompts == ["Press Enter to go back to rlx "], "read before rlx reopens"
+    assert terminal.reopened == [["ui"]], "as itself, as after the move alone"
+    assert updates.take_press() is None, "the press is dropped, not reattached"
     _assert_all_back(home, root=home.new)

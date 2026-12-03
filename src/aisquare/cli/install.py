@@ -446,7 +446,8 @@ def _the_tray_not_added(
     moved all the same with the release kept (``lifecycle._moves_the_home_anyway``; review of
     #748, MAJOR 2). The move is said as any move is, and the add once, in plain words, last.
     Exit 1: what the run was for did not happen, and a one-click run waits for Enter so it is
-    read. A home still where it was after it is remembered, so the next run moves it without
+    read; where its home moved, it then opens asq as the move alone does (:class:`_ExitOne`). A
+    home still where it was after it is remembered, so the next run moves it without
     reinstalling first (``lifecycle.record_tray_not_added``)."""
     plan = report.plan
     moved = report.home is not None and report.home.moved
@@ -462,7 +463,7 @@ def _the_tray_not_added(
             _offer_the_cache(yes=yes)
     if _home_not_moved(report.home):
         raise _HomeNotMoved()
-    raise typer.Exit(1)
+    raise _TrayNotAdded(moved_home=moved)
 
 
 def _move_the_home(
@@ -568,12 +569,25 @@ def _by_hand(version: str | None) -> str:
     )
 
 
-class _HooksFailed(typer.Exit):
+class _ExitOne(typer.Exit):
+    """Exit 1, and whether the run moved the home before it ended (``moved_home``): a one-click
+    run that did then reads its lines and drops the press, as the move alone does
+    (:func:`_reopen`; the tester of #748, MAJOR 1)."""
+
+    def __init__(self, *, moved_home: bool = False) -> None:
+        super().__init__(1)
+        self.moved_home = moved_home
+
+
+class _TrayNotAdded(_ExitOne):
+    """Exit 1 after a tray-only run whose add failed, the release kept
+    (:func:`_the_tray_not_added`): nothing was installed, and its home may have moved all the
+    same."""
+
+
+class _HooksFailed(_ExitOne):
     """Exit 1 after an install that worked, whose hooks then failed to re-connect: the update is
     done, which a reopen that cannot start says (review of #301, n5)."""
-
-    def __init__(self) -> None:
-        super().__init__(1)
 
 
 class _HomeNotMoved(_HooksFailed):
@@ -620,9 +634,12 @@ def _reopen(
 ) -> None:
     """Hand the terminal back to asq (``--reopen``: what asq's Update and Uninstall run).
 
-    ``moved_home``: the home's move alone was made (0.10.2.1). It paused every agent and
-    resumed each under its own name, so the press's record of the agents (``updates``) names
-    rows that are history: it is dropped, and asq opens as itself once its lines are read.
+    ``moved_home``: the run moved the home (0.10.2.1): the move alone, or after an upgrade's
+    install, a newer release or the tray's add (PL15), whether what it was for worked or not.
+    The move paused every agent and resumed each under its own name, so the press's record of
+    the agents (``updates``) names rows that are history: it is dropped, and asq opens as
+    itself once its lines are read (the tester of #748, MAJOR 1: a one-click add then move
+    reopened at once over them, and reattached the press).
 
     Only at a terminal, never under ``--json``, and only where the caller says
     nothing failed or was removed. It waits for Enter first: asq opens on the
@@ -641,7 +658,7 @@ def _reopen(
     """
     if not reopen or get_state().json_output or not _stdin_is_a_terminal():
         return
-    if one_click and moved_home and not failed:
+    if one_click and moved_home:
         try:
             input("Press Enter to go back to rlx ")
         except (EOFError, KeyboardInterrupt):
@@ -798,7 +815,15 @@ def upgrade(
     except typer.Exit as exc:
         if exc.exit_code:
             installed = isinstance(exc, _HooksFailed)
-            _reopen(True, one_click=True, failed=True, installed=installed, started=started)
+            moved_home = isinstance(exc, _ExitOne) and exc.moved_home
+            _reopen(
+                True,
+                one_click=True,
+                failed=True,
+                installed=installed,
+                started=started,
+                moved_home=moved_home,
+            )
         raise
     except KeyboardInterrupt:
         stderr_console().print(
@@ -998,13 +1023,16 @@ def _upgrade(
             detail=report.problem,
         )
     _emit_report(report)
-    if report.home is not None and report.home.moved and not json_output and not one_click:
+    moved = report.home is not None and report.home.moved
+    if moved and not json_output and not one_click:
         _offer_the_cache(yes=yes)
     if any(not hook.ok for hook in report.hooks) and not plan.backwards:
-        raise _HooksFailed()
+        raise _HooksFailed(moved_home=moved)
     if _home_not_moved(report.home):
         raise _HomeNotMoved()
-    _reopen(reopen, one_click=one_click, installed=True, started=started)
+    # An upgrade that moved the home (a newer release's, or the tray's add on a jump from 0.10.1)
+    # reopens as the move alone does: its lines read first, the press dropped.
+    _reopen(reopen, one_click=one_click, installed=True, started=started, moved_home=moved)
 
 
 # --- uninstall ---------------------------------------------------------------------------

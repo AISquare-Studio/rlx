@@ -1085,6 +1085,31 @@ def test_a_mac_jump_to_0_10_3_without_the_tray_adds_it_then_moves_the_home_by_th
     assert paths.home_of() == (user_home / ".rlx", paths.NEW)
 
 
+def test_a_one_click_add_then_move_reopens_as_the_move_alone_does(
+    old_home: Path,
+    user_home: Path,
+    installed: Installed,
+    terminal: Terminal,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tester of #748, MAJOR 1: the app's Move press for a Mac jumper runs ``rlx upgrade
+    --one-click``, the add and then the move. asq reopened at once, over the move's lines
+    unread, and reattached the press, whose agents the move had resumed under new rows. As
+    after the move alone: one Enter, the press dropped, asq opened as itself."""
+    installs = _a_mac_jumper_to_0_10_3(installed, monkeypatch)
+    updates.record_press([], tray=True)  # the ⬆ row's press
+
+    result = CliRunner().invoke(app, ["upgrade", "--one-click"])
+
+    assert result.exit_code == 0, result.output
+    assert installs == ["aisquare-cli[tray]>=0.10.3"], installs
+    assert "✓ the menu bar icon was added to rlx 0.10.3 (the tray extra)" in result.output
+    assert "✓ the home moved: ~/.aisquare → ~/.rlx" in result.output
+    assert terminal.prompts == ["Press Enter to go back to rlx "], "read before rlx reopens"
+    assert terminal.reopened == [["ui"]], "as itself, as after the move alone"
+    assert updates.take_press() is None, "the press is dropped, not reattached"
+
+
 def _a_0_10_1_jumper(
     installed: Installed, monkeypatch: pytest.MonkeyPatch, *, exit_code: int, records: bool
 ) -> list[list[str]]:
@@ -1137,7 +1162,9 @@ def test_a_failed_add_still_moves_the_home_with_the_release_kept(
     release that runs is kept, so its move goes ahead; each outcome is said once, the add last;
     nothing reinstalls by itself, and with the home moved the ⬆ row offers the add alone,
     quietly. ``rlx upgrade --yes`` and the ⬆ row's one-click run alike: the one-click run waits
-    for Enter so it is read, and the reopened app says the add in its one line."""
+    for Enter so it is read, then opens asq as itself with the press dropped, as the move alone
+    does, since the move resumed its agents under new rows (the tester of #748, MAJOR 1: it
+    reopened to reattach the press, a toast that said its agents were left as they were)."""
     installs = _a_0_10_1_jumper(installed, monkeypatch, exit_code=exit_code, records=False)
     if how == "--one-click":
         updates.record_press([], tray=True)  # the ⬆ row's Restart & add
@@ -1162,11 +1189,9 @@ def test_a_failed_add_still_moves_the_home_with_the_release_kept(
     assert offer is not None and offer.tray_only and not offer.announce, offer
     assert len(installs) == 1, "nothing reinstalls by itself"
     if how == "--one-click":
-        reopened = updates.reattach_after_update()
         assert terminal.prompts == ["Press Enter to go back to rlx "], "read before rlx reopens"
-        assert terminal.reopened == [["ui", "--after-update"]]
-        assert reopened is not None and not reopened.home_left and not reopened.tray_added
-        assert reopened.toast().startswith("the tray icon was not added: rlx 0.10.2 runs as it did")
+        assert terminal.reopened == [["ui"]], "as itself, as after the move alone"
+        assert updates.take_press() is None, "the press is dropped, not reattached"
     else:
         assert terminal.prompts == [] and terminal.reopened == []
 
