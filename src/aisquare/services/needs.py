@@ -14,7 +14,10 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
   Codex approval) or stopped on auto-mode refusals: its fleet row's DERIVED state is
   ``attention`` (``fleet._derive``). That clears the moment the pane moves on after a grant,
   where the stored row stays ``attention`` until the turn ends: rlx installs no PostToolUse
-  hook for Claude Code.
+  hook for Claude Code. So does one held before or outside a turn, where no hook runs (RA8,
+  RA9): Claude Code's folder-trust question or its first-run Security notes, a Codex dialog
+  before its first hook, a first message no turn took (``unsent``), and a Claude Code dialog
+  its screen reader does not know (Teach auto mode). Its row says which (:func:`waiting_said`).
 - ``failed``: an agent whose turn ended on an API error (a login that expired, credit run out,
   the API overloaded past Claude Code's retries) and that has waited at its prompt since:
   nothing retries it (RA3, ``FleetAgentStatus.turn_failed``). It clears with the next turn's
@@ -45,6 +48,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
+from aisquare.core.agent_adapters import claude_screen
 from aisquare.core.claude_accounts import format_reset
 from aisquare.services import team as team_service
 
@@ -105,6 +109,43 @@ def agent_need(status: FleetAgentStatus) -> str | None:
     if status.not_restarted:
         return NOT_RESTARTED
     return None
+
+
+def waiting_said(status: FleetAgentStatus) -> str:
+    """What the lane says of an agent whose need is :data:`WAITING`: what holds it, read off
+    the detail the fleet derived (``fleet._with_trust_prompts``, ``fleet._with_first_prompts``,
+    ``fleet._derive``), and the one thing to do, in plain words and no command (R13). Each is
+    short enough that the lane draws it whole at 60 columns for a label of up to 10
+    characters, and its row whole at 100, its key's words too, for ``coder-1``; at 70-80
+    columns the lane says its short form (:func:`short_said`, :data:`SHORTER`)."""
+    from aisquare.services import fleet as fleet_service  # its constants; nothing is read
+
+    label = status.agent.label
+    detail = status.detail or ""
+    if detail.startswith(fleet_service.TRUST_PROMPT):
+        return f"{label} asks for folder trust: open it to answer"
+    if detail == fleet_service.SECURITY_NOTES_DETAIL:
+        return f"{label} shows Security notes: open it to go on"
+    if detail.startswith(fleet_service.AT_A_DIALOG):
+        return f"{label} is at a dialog: open it to answer"
+    if detail.startswith(fleet_service.UNREAD_DIALOG):
+        return _unread_dialog_said(label, detail.removeprefix(fleet_service.UNREAD_DIALOG))
+    if status.agent.first_prompt == "unsent":
+        return f"{label} missed its message: open it to resend"
+    return f"{label} waits for you in its pane"
+
+
+def _unread_dialog_said(label: str, asking: str) -> str:
+    """The lane's words for ``label`` at a dialog no hook reported, ``asking`` the screen
+    reader's words for it after the detail's ``": "``: "rlx doesn't know" only for the chooser
+    it reads by its box alone (review of #774, NIT 3). Claude Code's auto-mode setup says what
+    it asks; any other dialog it names (before the first hook) as a Codex dialog does."""
+    asking = asking.removeprefix(": ")
+    if asking == claude_screen.TEACH_AUTO_MODE_SAID:
+        return f"{label} asks to teach auto mode: open it"
+    if asking == claude_screen.UNKNOWN_DIALOG_SAID:
+        return f"{label} is at a dialog rlx doesn't know: open it"
+    return f"{label} is at a dialog: open it to answer"
 
 
 _SIGNED_OUT = re.compile(r"auth|login|unauthori[sz]ed|credential", re.IGNORECASE)
@@ -176,21 +217,41 @@ def agent_said(status: FleetAgentStatus, kind: str, *, now: datetime | None = No
         )
     if kind == NOT_RESTARTED:
         return not_restarted_said(label)
-    return f"{label} waits for you in its pane"
+    return waiting_said(status)
 
 
 ACTION = ": open it"
 """How each need's words ask for the one thing to do, after what happened (R13: plain words,
 no command): ``coder-1 didn't restart: open it to restart it``. What follows says what for."""
 
+SHORTER = {
+    " asks for folder trust": " asks for trust",
+    " shows Security notes": " has notes to read",
+    " missed its message": " missed a message",
+    " asks to teach auto mode": " is at a dialog",
+    " is at a dialog rlx doesn't know": " is at a dialog",
+}
+"""What happened, said shorter in a short form, where the words of :func:`waiting_said` are
+too long for the lane at 70 columns even without what the action is for (RA8, RA9): the
+folder-trust question, the Security notes, a message no turn took, and the dialogs no hook
+reported, each then just a dialog, as a Codex dialog is."""
+
 
 def short_said(said: str) -> str:
     """``said`` without what its action is for: ``coder-1 didn't restart: open it``. The lane
     says this where the whole sentence does not fit even with the name at its fewest cells
     (#7544: asq at 70-80 columns, its sidebar shown, gives the lane 38-47 cells); the action
-    itself always stays. Words with no :data:`ACTION` are their own short form."""
+    itself always stays. What happened is said shorter where :data:`SHORTER` has it
+    (``coder-1 asks for trust: open it``), so each fits 38 cells. Words with no
+    :data:`ACTION` are their own short form."""
     head, action, _ = said.partition(ACTION)
-    return f"{head}{action}" if action else said
+    if not action:
+        return said
+    for whole, shorter in SHORTER.items():
+        if head.endswith(whole):
+            head = head.removesuffix(whole) + shorter
+            break
+    return f"{head}{action}"
 
 
 def agent_needs(statuses: Iterable[FleetAgentStatus], *, now: datetime | None = None) -> list[Need]:
