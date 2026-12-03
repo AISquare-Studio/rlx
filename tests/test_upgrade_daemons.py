@@ -721,6 +721,46 @@ def test_ctrl_c_in_the_installer_starts_what_was_stopped_again(
 
 
 @posix_only
+@pytest.mark.parametrize("json_lines", [True, False])
+def test_an_rlx_service_that_does_not_stop_installs_nothing_and_starts_the_daemons_again(
+    fake: Daemons, tool: Path, monkeypatch: pytest.MonkeyPatch, json_lines: bool
+) -> None:
+    """0.10.2's rlx service (#32) stops after the daemons (4.2) and before uv: when it will not
+    stop, nothing is installed and what the daemons' part stopped runs again (the 0.10.2 sync)."""
+    from aisquare.services import service_host
+
+    old = fake.start()
+    installs: list[Any] = []
+
+    def stop_service(**_: Any) -> bool:
+        raise service_host.ServiceError("the rlx service (pid 7) did not stop within 15 s")
+
+    monkeypatch.setattr(service_host, "stop_service", stop_service)
+    monkeypatch.setattr(install_route, "run_installer", lambda argv, **k: installs.append(argv))
+    argv = (
+        ["upgrade", "--yes", "--restart-daemons", "--json-lines"]
+        if json_lines
+        else ["--json", "upgrade", "--yes", "--restart-daemons"]
+    )
+    result = CliRunner().invoke(app, argv)
+    assert result.exit_code == 1, result.output
+    assert installs == [], "nothing replaced under a running service"
+    new = fake.wait_live("rlxd", not_pid=old.pid)
+    assert fake.rlxd.daemon_status() == {"pid": new.pid, "version": "1.0.0"}
+    if json_lines:
+        lines = _lines(result)
+        assert lines[-1]["type"] == "upgrade.error", lines
+        assert lines[-1]["data"]["code"] == "daemon_stop_failed"
+        assert "did not stop within 15 s" in lines[-1]["data"]["message"]
+        assert lines[-1]["data"]["detail"] == "the rlx service"
+        steps = _steps(lines)
+        assert steps.index(("stop_daemons", "done")) < steps.index(("start_daemons", "started"))
+    else:
+        said = json.loads(result.stdout or result.stderr)
+        assert said["error"] == "service_running" and "did not stop within 15 s" in said["detail"]
+
+
+@posix_only
 def test_sigterm_under_json_lines_starts_what_was_stopped_and_says_interrupted(
     fake: Daemons, tool: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
