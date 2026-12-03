@@ -2406,7 +2406,7 @@ def test_an_account_that_refused_weekly_is_skipped_until_its_reset(
     assert "tok-refused" not in fetch.calls  # a refusal is an answer: not asked again
 
     with store_session() as store:
-        [mark] = store.list_meta("account_limit:2:").values()
+        [mark] = store.list_meta("account_limit:claude-code:2:").values()
     until = datetime.fromisoformat(json.loads(mark)["until"]).astimezone(
         ZoneInfo("America/Toronto")
     )
@@ -2531,7 +2531,9 @@ def test_a_weekly_scoped_limit_is_the_family_week_and_a_spent_one_blocks_a_pick(
     # The live reading left a mark, so a launch picking from the cache (which keeps the two
     # shared windows only) skips slot 2 too…
     with store_session() as store:
-        assert list(store.list_meta("account_limit:2:")) == ["account_limit:2:opus"]
+        assert list(store.list_meta("account_limit:claude-code:2:")) == [
+            "account_limit:claude-code:2:opus"
+        ]
     service.remember_limit(2, "opus", NOW - timedelta(hours=1))  # the mark, lifted
     # …and without the mark, the reading itself rules it out. A switch by hand takes the
     # least bad, but never an account whose family week is spent.

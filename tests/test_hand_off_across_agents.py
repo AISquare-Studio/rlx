@@ -473,7 +473,9 @@ def test_an_own_account_with_a_limit_mark_in_force_counts_as_full(
     full = _codex_slot(100, "full@example.com")
     marked = _codex_slot(10, "marked@example.com")
     claude = _claude_slot(monkeypatch, 20)
-    accounts_service.remember_limit(marked.slot, "weekly", datetime.now(tz=UTC) + timedelta(days=2))
+    accounts_service.remember_limit(
+        marked.slot, "weekly", datetime.now(tz=UTC) + timedelta(days=2), agent="codex"
+    )
     agent = fleet_service.spawn(
         project, "coder", agent="codex", worktree=False, account=str(full.slot)
     ).agent
@@ -536,8 +538,8 @@ def test_either_versions_five_hour_notice_marks_its_account_and_the_hand_over_cr
 
     assert hooked.exit_code == 0, hooked.output
     with store_session() as store:
-        assert list(store.list_meta(f"account_limit:{other.slot}:")) == [
-            f"account_limit:{other.slot}:session"
+        assert list(store.list_meta(f"account_limit:claude-code:{other.slot}:")) == [
+            f"account_limit:claude-code:{other.slot}:session"
         ]
     assert any(
         kind == "limited" and "hit its session limit · resets in " in text
