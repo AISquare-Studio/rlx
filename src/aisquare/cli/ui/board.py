@@ -53,10 +53,13 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 from rich.cells import cell_len
+from rich.terminal_theme import TerminalTheme
 from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
+from textual.color import Color
+from textual.constants import DIM_FACTOR
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.coordinate import Coordinate
@@ -66,6 +69,7 @@ from textual.message import Message
 from textual.screen import ModalScreen
 from textual.strip import Strip
 from textual.style import Style
+from textual.theme import Theme
 from textual.visual import Padding, Visual
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, OptionList, Static, TabbedContent
@@ -77,7 +81,21 @@ from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedRow, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
-from aisquare.cli.ui.theme import CHIP_INK_PREFIX, CHIP_VARIABLE, TINT_PREFIX, TINTS, text_on
+from aisquare.cli.ui.theme import (
+    CHIP_INK_PREFIX,
+    CHIP_VARIABLE,
+    FADED_TEXT_CONTRAST,
+    GROUNDS,
+    TEXT_CONTRAST,
+    TINT_PREFIX,
+    TINTS,
+    contrast_ratio,
+    drawn_ink,
+    faded,
+    readable,
+    text_on,
+    theme_tones,
+)
 from aisquare.cli.ui.ticks import while_running
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
@@ -143,11 +161,13 @@ STATUS_ICONS: dict[str, tuple[str, str, str]] = {
     "doing": ("▶", "green", "doing — claimed and being worked on"),
     "review": ("👀", "cyan", "in review — waiting to be checked"),
     "blocked": ("⛔", "red", "blocked — the detail says on what"),
-    "done": ("✓", "green", "done"),
+    "done": ("✓", "dim green", "done"),
     "dropped": ("✗", "dim", "dropped — no longer worth doing"),
 }
 """status → (glyph, style, what it means): the tasks table's one icon per state, and the
-legend the help screens print from it. Each glyph is one or two cells wide."""
+legend the help screens print from it. Each glyph is one or two cells wide. Done is doing's
+green, dimmer (BF11): finished work steps back from the work going on; under a theme of the
+board's own colours Work draws both from the theme (:func:`work_icon_styles`)."""
 ICON_CELLS = 2
 """The status column's width: the widest glyph, so every row's title starts at one column."""
 TASK_COLUMNS = ("#", "st", "title", "owner", "age")
@@ -199,10 +219,58 @@ def board_keys() -> tuple[tuple[str, str], ...]:
     )
 
 
-def status_icon(status: str, *, waiting: bool = False) -> Text:
-    """The status as its icon, coloured, padded to :data:`ICON_CELLS`."""
-    glyph, style, _meaning = STATUS_ICONS.get(WAITING if waiting else status, ("?", "dim", ""))
+def status_icon(
+    status: str, *, waiting: bool = False, styles: Mapping[str, str] | None = None
+) -> Text:
+    """The status as its icon, coloured, padded to :data:`ICON_CELLS`: in its style under the
+    active theme where ``styles`` (:func:`work_icon_styles`) has one, else in its own."""
+    state = WAITING if waiting else status
+    glyph, style, _meaning = STATUS_ICONS.get(state, ("?", "dim", ""))
+    style = (styles or {}).get(state, style)
     return Text(glyph + " " * max(0, ICON_CELLS - cell_len(glyph)), style=style)
+
+
+_WORK_ICONS: dict[tuple[str, int], dict[str, str]] = {}
+
+
+def work_icon_styles(theme: Theme, terminal: TerminalTheme) -> dict[str, str]:
+    """Doing's and done's icon styles under ``theme`` and the app's ANSI theme (BF11, small
+    call e): done dimmer than doing, theme-derived, in every theme. Worked out once per theme.
+
+    - Doing is its green where that reads (4.5:1 on the theme's ``background`` and
+      ``surface``, 3:1 on the faded side), as the sidebar's marks keep their style (M8,
+      ``theme.state_inks``); else the theme's ``success``, made readable and never under what
+      green read.
+    - Done is doing's ink as it is drawn, blended toward the theme's ``background`` as
+      Textual dims (``DIM_FACTOR``), and brought back to 3:1 where that fell under it: a mark
+      still read, only quieter.
+    - A theme of the terminal's own ANSI colours, whose ratios nobody knows, has none here:
+      :data:`STATUS_ICONS`' ``green`` and ``dim green``, which the terminal draws, done faint.
+
+    The rest of Work's icons keep their own styles."""
+    key = (theme.name, id(terminal))
+    if key in _WORK_ICONS:
+        return _WORK_ICONS[key]
+    tones = theme_tones(theme)
+    if not tones:
+        _WORK_ICONS[key] = {}
+        return _WORK_ICONS[key]
+    colours = theme.to_color_system().generate()
+    grounds = [Color.parse(colours[ground]) for ground in GROUNDS]
+    foreground = Color.parse(colours["foreground"])
+    green = STATUS_ICONS["doing"][1]
+    drawn = [drawn_ink(green, terminal, foreground, ground) for ground in grounds]
+    ratios = [contrast_ratio(ink, ground) for ink, ground in zip(drawn, grounds, strict=True)]
+    stands = all(
+        ratio >= TEXT_CONTRAST and contrast_ratio(faded(ink, ground), ground) >= FADED_TEXT_CONTRAST
+        for ink, ground, ratio in zip(drawn, grounds, ratios, strict=True)
+    )
+    doing = (
+        drawn[0] if stands else readable(Color.parse(tones["success"]), *grounds, at_least=ratios)
+    )
+    done = readable(grounds[0].blend(doing, DIM_FACTOR), *grounds, floor=FADED_TEXT_CONTRAST)
+    _WORK_ICONS[key] = {"doing": green if stands else doing.hex, "done": done.hex}
+    return _WORK_ICONS[key]
 
 
 EMPTY_TASKS = "No open tasks. The manager writes them when you give it a goal on the Manager tab."
@@ -938,6 +1006,14 @@ class BoardPanel(Vertical):
         self._restore_view()
         self.refresh_data()
         self.set_interval(self.interval, self._tick)
+        # Doing's and done's icons are worked out from the theme (BF11): drawn again as it
+        # changes, as a person browses themes, not at the next tick.
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._rework())
+
+    def _rework(self) -> None:
+        """Work again, from the tasks it last showed: its icons in the active theme's styles."""
+        if self.is_mounted:
+            self._refresh_tasks(self._all_tasks)
 
     def _view(self) -> dict[str, object]:
         return {"folds": sorted(self.folds), "filter": self.stream_filter, "pane": self.pane}
@@ -1239,6 +1315,7 @@ class BoardPanel(Vertical):
         table.add_columns(*TASK_COLUMNS)
         self._tasks_by_id = {}
         now = _now()
+        icon_styles = work_icon_styles(self.app.current_theme, self.app.ansi_theme)
         open_count = sum(1 for t in tasks if t.status in OPEN_STATUSES)
         table.border_title = f"work — {open_count} open · f folds, d done"
         rows: list[tuple[str, list[Text]]] = []
@@ -1264,7 +1341,7 @@ class BoardPanel(Vertical):
                 owner = (self._names.get(holder) or team_service.short_id(holder)) if holder else ""
                 cells = [
                     _number_cell(task),
-                    status_icon(task.status, waiting=waiting),
+                    status_icon(task.status, waiting=waiting, styles=icon_styles),
                     Text(task.title, no_wrap=True, overflow="ellipsis"),
                     Text(owner, style="dim", no_wrap=True, overflow="ellipsis"),
                     Text(team_service.age_text(task.updated_at, now), style="dim"),
@@ -1347,7 +1424,7 @@ class BoardPanel(Vertical):
     def _show_lane(self) -> None:
         """The needs-you lane (B2): one row per thing that needs the person, from what this
         tick read (:func:`needs_you` and the panel's caches; no read of its own), each with its
-        text and what its key does."""
+        text; the heading says once what a row's key or a click does (BF8)."""
         try:
             lane = self.query_one(NeedsYouLane)
         except NoMatches:  # not composed yet: the first refresh draws it
@@ -1369,19 +1446,19 @@ class BoardPanel(Vertical):
     def _lane_text(self, kind: str, glyph: str, target: str) -> Text | NeedRow:
         """One lane row's words. An agent's need is drawn to the row's width (``NeedRow``): a
         name too long for it is cut in its middle, never what to do (#7491), and a lane too
-        narrow for the whole sentence says its short form (``needs.short_said``, #7544)."""
-        key = "   shows it" if self.standalone else "   selects it"
+        narrow for the whole sentence says its short form (``needs.short_said``, #7544). What
+        its key does is the heading's to say, once for every row (BF8): a row's own "selects
+        it" (asq) or "shows it" (``board -w``) said it again on each."""
         if kind != "question":
             said = self._agent_said(kind, target)
             if said.startswith(target):
                 short = needs_model.short_said(said).removeprefix(target)
-                return NeedRow(glyph, target, said.removeprefix(target), key, short)
-            return Text.assemble(f"{glyph} ", (said, "bold"), (key, "dim"))
+                return NeedRow(glyph, target, said.removeprefix(target), short)
+            return Text.assemble(f"{glyph} ", (said, "bold"))
         asked = self._question_of(target)
         text = Text(f"{glyph} ")
         text.append(f"{target} asks: ", style="bold")
         text.append(watch.one_row(asked.text) if asked else "a question")
-        text.append(key, style="dim")
         return text
 
     def _agent_said(self, kind: str, label: str) -> str:
@@ -1720,7 +1797,7 @@ class BoardPanel(Vertical):
             # the person closed names none.
             self.detail_moment = (closer, done_event.created_at)
             self._read_on_demand({closer})
-        detail = watch._task_detail(task, self._statuses, self._names, why=why)
+        detail = watch._task_detail(task, self._statuses, self._names, why=why, now=_now())
         if done_event is not None:
             who = (
                 watch._named(done_event.session_id, self._names)
@@ -1830,7 +1907,7 @@ class BoardPanel(Vertical):
 
     def _render_reader(self, task: TeamTask, history: Sequence[TeamEvent] | None) -> None:
         why = team_service.stopped_because(task) if task.status in watch.STOPPED_BECAUSE else None
-        text = watch._task_detail(task, self._statuses, self._names, why=why)
+        text = watch._task_detail(task, self._statuses, self._names, why=why, now=_now())
         text.append("\n\nhistory", style="bold")
         if history is None:
             text.append("\nreading…", style="dim")

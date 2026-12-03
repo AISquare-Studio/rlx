@@ -190,9 +190,9 @@ def test_a_terminal_theme_draws_its_chips_as_text_alone() -> None:
 
 def test_statuses_stay_apart_at_a_glance_in_every_theme() -> None:
     """Acceptance 2: each status keeps its own glyph and word, and todo, waiting, doing, review,
-    blocked and dropped each their own colours, APART or more from one another in every theme
-    (done shares doing's green, as it always has: its ✓ and its word tell it apart, and whether
-    they should differ is the hub's call)."""
+    blocked and dropped each their own colours, APART or more from one another in every theme.
+    Done is no longer doing's green (BF11, the hub's small call e): dimmer, its chip the muted
+    one (``tests/test_the_board_s_next_folds.py`` measures Work's icons)."""
     glyphs = [glyph for glyph, _s, _m in STATUS_ICONS.values()]
     assert len(set(glyphs)) == len(glyphs)
     apart = ["todo", WAITING, "doing", "review", "blocked", "dropped"]
@@ -205,7 +205,7 @@ def test_statuses_stay_apart_at_a_glance_in_every_theme() -> None:
             if gap < APART:
                 close.append(f"{theme}: {one} and {other} dE {gap:.1f}")
     assert not close, close
-    assert STATUS_CHIPS["done"] == STATUS_CHIPS["doing"]
+    assert STATUS_CHIPS["done"] != STATUS_CHIPS["doing"]
 
 
 # --- the board as drawn ---------------------------------------------------------------------------
