@@ -998,6 +998,8 @@ def test_no_start_on_asqs_own_schedule_begins_once_a_hand_over_is_pending(
             accounts_view.SESSIONS_WORKER,
             # The status line's dot, read again from the cache as the page's usage lands.
             ui_app.HEADROOM_WORKER,
+            # Automatic usage management's tick and line (OA10), read again as it lands too.
+            accounts_view.AUTO_USAGE_WORKER,
             accounts_view.CREDITS_WORKER,
             welcome_view.worker_name("look"),
             welcome_view.worker_name("candidates"),
