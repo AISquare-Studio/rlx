@@ -526,8 +526,9 @@ def selected_text_colour(theme: Theme) -> str:
 CHIP_VARIABLE = "rlx-chip"
 """The ground of the Board Stream's neutral chips (#99, the owner's "muted and relative to the
 theme"): the theme's text colour at :data:`NEUTRAL_STRENGTH` over its ``surface``, the Stream's
-own ground. A line's author and its kind sit on it, in an ink of :data:`CHIP_INK_PREFIX`. They
-were reverse video before: the role's colour, or the text colour itself, as a solid fill."""
+own ground. A line's author, its kind and its task's status sit on it, in an ink of
+:data:`CHIP_INK_PREFIX`. They were reverse video before: the role's colour, or the text colour
+itself, as a solid fill."""
 
 CHIP_INK_PREFIX = "rlx-chip-ink-"
 """The ink of each tone of :data:`CHIP_INKS` on the neutral chip: ``$rlx-chip-ink-success`` and
@@ -546,17 +547,6 @@ CHIP_INKS: tuple[str, ...] = (
 """The tones a neutral chip's text is drawn in: the theme's colour of each name, ``foreground``
 its text colour, and ``muted`` that toned down (as :func:`tone_colours`' ``muted``)."""
 
-TINT_PREFIX = "rlx-tint-"
-"""A status chip's ground, ``$rlx-tint-warning``: the tone at :data:`TINT_STRENGTH` over the
-theme's ``surface``; and its ink, ``$rlx-tint-warning-ink``, the tone made :func:`readable` on
-that tint."""
-
-TINTS: tuple[str, ...] = ("primary", "success", "warning", "error")
-"""The tones a chip's ground is tinted with (a status: review, doing and done, waiting, blocked)."""
-
-TINT_STRENGTH = 0.15
-"""How much of its tone a tinted chip lays over the surface: a wash, not a fill."""
-
 NEUTRAL_STRENGTH = 0.08
 """How much of the text colour the neutral chip lays over the surface: enough to read as a chip."""
 
@@ -570,11 +560,10 @@ _CHIPS_BY_THEME: dict[str, dict[str, str]] = {}
 
 
 def chip_colours(theme: Theme) -> dict[str, str]:
-    """The Board's chip variables under ``theme`` (#99): :data:`CHIP_VARIABLE`, each ink of
-    :data:`CHIP_INKS` on it, and each tint of :data:`TINTS` with its ink. Every ink reads at
-    4.5:1 or more on its ground, and at 3:1 with its side faded (:func:`readable`); the text
-    colour's at :data:`TEXT_OVER_MUTED` times the muted's. Worked out once per theme name, as
-    :func:`theme_tones` is.
+    """The Board's chip variables under ``theme`` (#99): :data:`CHIP_VARIABLE` and each ink of
+    :data:`CHIP_INKS` on it. Every ink reads at 4.5:1 or more on its ground, and at 3:1 with its
+    side faded (:func:`readable`); the text colour's at :data:`TEXT_OVER_MUTED` times the
+    muted's. Worked out once per theme name, as :func:`theme_tones` is.
 
     A theme of the terminal's own ANSI colours, whose ratios no one can know, lays the terminal's
     own background (``ansi_default``) as every chip's ground: its chips are the tone's ANSI colour
@@ -585,15 +574,13 @@ def chip_colours(theme: Theme) -> dict[str, str]:
         return chips
     colours = theme.to_color_system().generate()
     surface = Color.parse(colours["surface"])
-    tones = [Color.parse(colours[tone]) for tone in (*TINTS, "foreground")]
+    # Each tone a chip's ink is drawn from (muted is made from the text colour, below).
+    tones = [Color.parse(colours[tone]) for tone in CHIP_INKS if tone != "muted"]
     if theme.ansi or any(colour.ansi is not None for colour in (surface, *tones)):
         inks = {tone: colours[tone] for tone in CHIP_INKS if tone in colours}
         inks["muted"] = "ansi_bright_black"
         chips = {CHIP_VARIABLE: "ansi_default"}
         chips.update({f"{CHIP_INK_PREFIX}{tone}": inks[tone] for tone in CHIP_INKS})
-        for tone in TINTS:
-            chips[f"{TINT_PREFIX}{tone}"] = "ansi_default"
-            chips[f"{TINT_PREFIX}{tone}-ink"] = colours[tone]
     else:
         foreground = Color.parse(colours["foreground"])
         neutral = surface.blend(foreground, NEUTRAL_STRENGTH)
@@ -604,11 +591,6 @@ def chip_colours(theme: Theme) -> dict[str, str]:
         for tone in CHIP_INKS:
             ink = own[tone] if tone in own else readable(Color.parse(colours[tone]), neutral)
             chips[f"{CHIP_INK_PREFIX}{tone}"] = ink.hex
-        for tone in TINTS:
-            ink = Color.parse(colours[tone])
-            ground = surface.blend(ink, TINT_STRENGTH)
-            chips[f"{TINT_PREFIX}{tone}"] = ground.hex
-            chips[f"{TINT_PREFIX}{tone}-ink"] = readable(ink, ground).hex
     _CHIPS_BY_THEME[theme.name] = chips
     return chips
 
