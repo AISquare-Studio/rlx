@@ -175,7 +175,7 @@ def _drive(fn: Callable[[Pilot[None]], Any]) -> Any:
     return asyncio.run(run())
 
 
-def _folding(monkeypatch: pytest.MonkeyPatch, **folded: bool) -> None:
+def _folding(monkeypatch: pytest.MonkeyPatch, **folded: Any) -> None:
     """Every Stream line drawn with ``folded`` left out, as a B3 fold would draw it, through
     the drawn-line seam (``BoardPanel._fold_of``); B2's author fold kept beside it. rc has no
     such seam, and there these tests fail here."""
@@ -196,14 +196,19 @@ def _folding(monkeypatch: pytest.MonkeyPatch, **folded: bool) -> None:
         ({"author": True}, "coder", CODERS, "coder-auth"),
         ({"date": True}, PAST_DAY, ["evt_001", "evt_002", "evt_003", "evt_004"], PAST_DAY),
         ({"status": True}, "blocked", ["evt_001", "evt_003", "evt_004"], "⛔ blocked"),
-        ({"text": True}, "login race", ["evt_001", "evt_003", "evt_004"], "login race"),
+        (
+            {"title": (1, "fix the login race")},
+            "login race",
+            ["evt_001", "evt_003", "evt_004"],
+            "login race",
+        ),
     ],
     ids=["its-author", "a-past-day-s-date", "its-status-chip", "a-task-move-s-title"],
 )
 def test_the_filter_finds_every_line_whose_word_a_fold_leaves_out_as_drawn(
     stream: ProjectInfo,
     monkeypatch: pytest.MonkeyPatch,
-    folded: dict[str, bool],
+    folded: dict[str, Any],
     wanted: str,
     found: list[str],
     left_out: str,
@@ -284,7 +289,9 @@ def test_scrolled_up_under_an_author_filter_a_run_s_later_line_that_comes_in_is_
 def test_a_kept_line_is_drawn_as_it_is_with_no_filter(stream: ProjectInfo) -> None:
     """A filter changes which lines the Stream shows, and where a run starts among them (B2),
     never how a line is drawn: each kept line is the line drawn with no filter, with its
-    author named where its run now starts."""
+    author named where its run now starts, and its task's ``#n`` in its title's place where
+    it now continues a run of that task's moves (BF4): the line between the add and the claim
+    is filtered out."""
 
     async def go(pilot: Pilot[None]) -> tuple[dict[str, str], dict[str, str]]:
         panel = await _board(pilot)
@@ -295,7 +302,11 @@ def test_a_kept_line_is_drawn_as_it_is_with_no_filter(stream: ProjectInfo) -> No
     whole, kept = _drive(go)
 
     assert list(kept) == ["evt_001", "evt_003", "evt_004"]
-    assert kept["evt_001"] == whole["evt_001"] and kept["evt_003"] == whole["evt_003"]
+    assert kept["evt_001"] == whole["evt_001"]
+    assert whole["evt_003"].endswith("🤝 claimed  fix the login race"), "a run's first line"
+    assert kept["evt_003"] == whole["evt_003"].removesuffix("fix the login race") + " #1 ", (
+        "the claim continues the add's run now, as the filter draws it"
+    )
     assert kept["evt_004"] == whole["evt_004"], "it follows the coder's claim, as with no filter"
 
 

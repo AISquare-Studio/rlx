@@ -1908,6 +1908,9 @@ class ContextStore(Protocol):
         self, project_id: str, statuses: Collection[TaskStatus]
     ) -> list[TeamTask]: ...
     def team_task_statuses(self, project_id: str, task_ids: Collection[str]) -> dict[str, str]: ...
+    def team_task_heads(
+        self, project_id: str, task_ids: Collection[str]
+    ) -> dict[str, tuple[int | None, str]]: ...
     def team_task_counts(
         self, project_id: str, statuses: Collection[TaskStatus]
     ) -> dict[str, int]: ...
@@ -4283,6 +4286,24 @@ class SqliteStore:
             ).fetchall()
             statuses.update({row["id"]: row["status"] for row in rows})
         return statuses
+
+    def team_task_heads(
+        self, project_id: str, task_ids: Collection[str]
+    ) -> dict[str, tuple[int | None, str]]:
+        """Each of ``task_ids``' number and title, by id, of those on the board: what a Stream
+        line about a task says in its title's place on a run's later lines (``#12``, BF4),
+        read without the rest of it, as :meth:`team_task_statuses` reads a status (#44)."""
+        named = sorted(set(task_ids))
+        heads: dict[str, tuple[int | None, str]] = {}
+        for start in range(0, len(named), 500):  # well under SQLite's bound on parameters
+            chunk = named[start : start + 500]
+            rows = self._conn.execute(
+                "SELECT id, number, title FROM team_task WHERE project_id = ? "
+                f"AND id IN ({', '.join('?' * len(chunk))})",
+                (project_id, *chunk),
+            ).fetchall()
+            heads.update({row["id"]: (row["number"], row["title"]) for row in rows})
+        return heads
 
     def team_task_counts(self, project_id: str, statuses: Collection[TaskStatus]) -> dict[str, int]:
         """How many of the board's tasks are in each of ``statuses`` (none: left out), counted

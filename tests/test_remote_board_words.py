@@ -1292,7 +1292,8 @@ def test_the_task_reader_says_why_a_correction_reopened_it_in_rlx_s_words(
     said = f"reopened because: {REOPENED_WHY}\n"
     assert said in reader, reader
     assert "brief show" not in reader and PHONE_GUARD.search(reader) is None, reader
-    assert f"bounced back: make the reader say why — {REOPENED_WHY}\n" in reader + "\n", reader
+    # Its history's move without the title the heading says (BF4).
+    assert f"bounced back — {REOPENED_WHY}\n" in reader + "\n", reader
 
     read, _ = list(_served(board_home, monkeypatch))
     lines = [e["payload"]["text"] for e in read["events"] if e["kind"].endswith("task_reopened")]

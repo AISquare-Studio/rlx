@@ -279,7 +279,11 @@ def test_the_stream_is_one_row_a_line_with_chips_for_agent_kind_and_status(
     # The coder's chip on its run's first line; its second line leaves it out (B2's runs).
     assert " 🔨 coder-auth " in claimed and " 🤝 claimed " in claimed
     assert "coder-auth" not in blocked and " 🧱 hit a wall on " in blocked
-    assert " ⛔ blocked " in blocked and "fix the login race — no API key" in blocked
+    # The task's later moves say its #2 in the title's place, its note kept (BF4).
+    assert " ⛔ blocked " in blocked and blocked.endswith(
+        " 🧱 hit a wall on   ⛔ blocked   #2  — no API key"
+    )
+    assert "fix the login race" not in claimed + blocked, (claimed, blocked)
 
 
 @SIZES
@@ -665,10 +669,10 @@ def test_enter_on_a_task_opens_the_reader_full_height_with_its_history(
     history = seen["text"].split("\nhistory\n", 1)[1].splitlines()
     assert seen["text"].startswith("fix the login race\n#2 · blocked")
     assert [line.split("  ", 1)[1] for line in history] == [
-        "🧭 manager 📌 added: fix the login race",
-        "🔨 coder-auth 🤝 claimed: fix the login race",
-        "🔨 coder-auth 🧱 hit a wall on: fix the login race — no API key",
-    ]
+        "🧭 manager 📌 added",
+        "🔨 coder-auth 🤝 claimed",
+        "🔨 coder-auth 🧱 hit a wall — no API key",
+    ], "a move without the title the heading says (BF4)"
     assert seen["main"] is False and seen["height"] >= size[1] - 10, "it takes the board's height"
     assert seen["back"] == (True, "tasks")
 

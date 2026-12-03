@@ -138,7 +138,7 @@ def test_the_board_s_reader_says_neither_a_lapsed_lease_nor_the_key(scripted: An
         app = watch._build_app_class(3600.0, PROJECT)()
         async with app.run_test(size=(140, 40)):
             await settle_page(app)
-            panel = app.query_one(BoardPanel)
+            panel: BoardPanel = app.query_one(BoardPanel)
             panel.open_reader(lapsed.id)
             await settle_page(app)
             return panel.reader_text

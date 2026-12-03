@@ -506,9 +506,10 @@ class StreamFold:
     status: bool = False
     """The task's status chip left out: on every line about a task but its latest (BF3, the B3
     audit's item 2)."""
-    text: bool = False
-    """The line's text left out (a task move's title): the B3 audit's item 3 puts the task's
-    ``#n`` in its place."""
+    title: tuple[int, str] | None = None
+    """A task's number and title, on a run's later task moves (BF4, the B3 audit's item 3): the
+    title the line's text begins with left out and a ``#n`` chip in its place, the rest of the
+    text (``— <note>``) kept. A line whose text does not begin with it is drawn whole."""
     to_role: bool = False
     """Who the line is for left out: an added task's suggested role (``→ coder``), which is not
     an addressee (BF5, the B3 audit's item 4). A note or a question keeps its ``→``."""
@@ -516,6 +517,37 @@ class StreamFold:
 
 UNFOLDED = StreamFold()
 """A line drawn whole: every part of it shown."""
+
+
+def same_task_run(before: TeamEvent | None, event: TeamEvent) -> bool:
+    """Whether ``event``, shown right after ``before``, continues a run of one task's moves on
+    one day (BF4): its title said on the run's first line, a ``#n`` chip in its place on the
+    later ones. Another line between them, about the task or not, or a new day (whose first
+    line is dated, BF2) begins a run again, which says the title again."""
+    return (
+        before is not None
+        and event.task_id is not None
+        and before.task_id == event.task_id
+        and before.kind in team_service.TASK_MOVES
+        and event.kind in team_service.TASK_MOVES
+        and _same_day(before, event)
+    )
+
+
+UNTITLED_VERBS = {"task_blocked": "hit a wall"}
+"""A task move's verb whose object was the title, said without it in the reader's history
+(BF4): "🧱 hit a wall — no API key", where "hit a wall on" would dangle. The Stream keeps the
+verb whole, its ``#n`` the object (``hit a wall on #2``)."""
+
+
+def untitled(text: str, title: str) -> str | None:
+    """A task move's ``text`` without the task's ``title`` it begins with: its note
+    (``" — fixed"``), its why (``" (session pruned)"``) or nothing (``""``); ``None`` when it does
+    not begin with the title (one written under an earlier title), which is then said whole."""
+    if not title or not text.startswith(title):
+        return None
+    rest = text[len(title) :]
+    return rest if not rest or rest.startswith((" — ", " (")) else None
 
 
 def stream_line(
@@ -532,8 +564,9 @@ def stream_line(
     never bold (BF3: it says the task's status now, not when the line was written). ``fold`` is
     what it leaves out as drawn (:class:`StreamFold`): a line that continues its author's run
     leaves the agent's chip blank, its width kept (feedback 2 B2); a past day's later lines,
-    the date (BF2); a task's earlier lines, the chip (BF3); an added task, its role (BF5).
-    Unfolded, it is the whole line, which the filter reads (:func:`stream_filter_text`)."""
+    the date (BF2); a task's earlier lines, the chip (BF3); an added task, its role (BF5); a
+    run's later task moves, the title, a ``#n`` chip in its place (BF4). Unfolded, it is the
+    whole line, which the filter reads (:func:`stream_filter_text`)."""
     emoji, name, style = watch._who(event, roles, names)
     verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
     when = event.created_at
@@ -552,9 +585,17 @@ def stream_line(
         glyph, _style, _meaning = STATUS_ICONS.get(status, ("?", "dim", ""))
         parts.append(" ")
         parts.append((f" {glyph} {status} ", chip_style("dim")))
-    if not fold.text:
-        parts.append(" ")
-        parts.append(watch.one_row(watch.shown_text(event)))
+    text = watch.one_row(watch.shown_text(event))
+    head = fold.title
+    rest = None if head is None else untitled(text, watch.one_row(head[1]))
+    parts.append(" ")
+    if head is None or rest is None:
+        parts.append(text)
+    else:
+        # The task's number in the title's place, in the neutral chip, never beside the title
+        # (the B3 audit's relax principle, item 3): the run's first line said the title.
+        parts.append((f" #{head[0]} ", chip_style("")))
+        parts.append(rest)
     if event.to_role and not fold.to_role:
         # The theme's warning, readable: the terminal palette's yellow was 1.96:1 to 2.69:1 on
         # the light themes (#99's review). A terminal theme's is its own ANSI yellow, as before.
@@ -945,6 +986,12 @@ class BoardPanel(Vertical):
         self._latest: dict[str, str] = {}
         """Each task's latest line among the lines shown: the one line that draws its status
         chip (BF3)."""
+        self._task_follows: set[str] = set()
+        """The Stream lines that continue a run of one task's moves (:func:`same_task_run`):
+        drawn with the task's ``#n`` in its title's place (BF4)."""
+        self._heads: dict[str, tuple[int | None, str]] = {}
+        """Each task's number and title the board read, those of tasks it did not read among
+        them (``BoardRead.heads``): what a run's later lines say in a title's place (BF4)."""
         self._tasks_by_id: dict[str, TeamTask] = {}
         self._roles: dict[str, str] = {}
         self._names: dict[str, str] = {}
@@ -1182,6 +1229,7 @@ class BoardPanel(Vertical):
                 closed=closed,
                 sessions=self._shown_sessions(),
                 task_ids={e.task_id for e in self._events_by_id.values() if e.task_id},
+                known_heads=self._heads.keys(),
             )
             project, sessions, tasks, events, switches = read[:5]
         except team_service.TeamDisabledError:
@@ -1207,6 +1255,9 @@ class BoardPanel(Vertical):
         self._statuses = statuses
         self._restatus(moved)
         self._all_tasks = tasks
+        # Before the lines are drawn: a run's later lines say their task's number (BF4).
+        self._heads.update(read.heads)
+        self._heads.update((task.id, (task.number, task.title)) for task in tasks)
         self._archive_counts = dict(read.closed)
         self._closed_read = closed
         self._refresh_labels(sessions)
@@ -1634,20 +1685,27 @@ class BoardPanel(Vertical):
         """What ``event``'s Stream line leaves out as drawn (BF1): its author on a run's later
         line (B2); a past day's date but on the day's first line shown and the line at the top
         of the view (BF2); its task's status chip but on the task's latest line shown (BF3);
-        an added task's role (BF5). Worked out here, never reaching the filter."""
+        an added task's role (BF5); a task's title on a run's later moves, its number in its
+        place, where the board knows it (BF4). Worked out here, never reaching the filter."""
+        head = self._heads.get(event.task_id or "") if event.id in self._task_follows else None
+        number, title = head if head is not None else (None, "")
         return StreamFold(
             author=event.id in self._follows,
             date=event.id not in self._day_starts and event.id != self._top,
             status=event.task_id is not None and self._latest.get(event.task_id) != event.id,
+            title=None if number is None else (number, title),
             to_role=event.kind == "task_added",
         )
 
     def _place(self, before: TeamEvent | None, event: TeamEvent) -> str | None:
         """Note what ``event``'s line, shown right after ``before``'s, continues or begins: its
-        author's run (B2), its day (BF2), its task's latest line (BF3). The id of the line
-        about its task that was the latest shown, which then draws no chip, or ``None``."""
+        author's run (B2), its day (BF2), its task's latest line (BF3), its task's run (BF4).
+        The id of the line about its task that was the latest shown, which then draws no chip,
+        or ``None``."""
         if watch.same_author_run(before, event):
             self._follows.add(event.id)
+        if same_task_run(before, event):
+            self._task_follows.add(event.id)
         if before is None or not _same_day(before, event):
             self._day_starts.add(event.id)
         if event.task_id is None:
@@ -1709,6 +1767,7 @@ class BoardPanel(Vertical):
         feed = self.query_one("#feed", OptionList)
         feed.clear_options()
         self._follows.clear()
+        self._task_follows.clear()
         self._day_starts.clear()
         self._latest.clear()
         self._top = None
@@ -1868,6 +1927,8 @@ class BoardPanel(Vertical):
         self._events_by_id.clear()
         self._feed_order.clear()
         self._follows.clear()
+        self._task_follows.clear()
+        self._heads.clear()
         self._day_starts.clear()
         self._latest.clear()
         self._top = None
@@ -1891,7 +1952,7 @@ class BoardPanel(Vertical):
         holds the row on screen. A close attribution does NOT come from here
         (``_done_event_for`` asks the store), so an evicted line costs only
         history the user can no longer scroll to. The line left first names its author, whose
-        run's first line may have gone (B2).
+        run's first line may have gone (B2), and says its task's title (BF4), for the same.
         """
         if count <= 0:
             return
@@ -1899,6 +1960,7 @@ class BoardPanel(Vertical):
         for event_id in self._feed_order[:count]:
             self._events_by_id.pop(event_id, None)
             self._follows.discard(event_id)
+            self._task_follows.discard(event_id)
             self._day_starts.discard(event_id)
             with contextlib.suppress(OptionDoesNotExist):  # already gone
                 feed.remove_option(event_id)
@@ -1906,10 +1968,12 @@ class BoardPanel(Vertical):
         # A task's latest line goes only with every line about it: the oldest go first.
         self._latest = {task: line for task, line in self._latest.items() if line not in gone}
         first = feed.get_option_at_index(0).id if feed.option_count else None
-        if first is not None and first in self._follows:
-            # It begins what is shown: its author named (B2). Its day is dated where it can be
-            # seen, at the top of the view, by the top-line rule (_date_the_top, BF2).
+        if first is not None and (first in self._follows or first in self._task_follows):
+            # It begins what is shown: its author named (B2), its task's title said (BF4). Its
+            # day is dated where it can be seen, at the top of the view, by the top-line rule
+            # (_date_the_top, BF2).
             self._follows.discard(first)
+            self._task_follows.discard(first)
             feed.replace_option_prompt(first, self._stream_prompt(self._events_by_id[first]))
 
     # --- the detail pane -----------------------------------------------------------
@@ -2069,9 +2133,16 @@ class BoardPanel(Vertical):
             verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
             text.append(f"\n{watch.clock(event.created_at)}  ", style="dim")
             text.append(f"{emoji} {name} ", style=style)
-            text.append(f"{verb_emoji} {verb}: ", style="bold")
             first, *rest = watch.shown_text(event).split("\n")
-            text.append(first)
+            # A task move without the title the heading says (BF4, the B3 audit's item 3):
+            # "🤝 claimed", "📤 sent to review — <note>". Any other line says its text.
+            moved = untitled(first, task.title) if event.kind in team_service.TASK_MOVES else None
+            if moved is None:
+                text.append(f"{verb_emoji} {verb}: ", style="bold")
+                text.append(first)
+            else:
+                text.append(f"{verb_emoji} {UNTITLED_VERBS.get(event.kind, verb)}", style="bold")
+                text.append(moved)
             for line in rest:
                 text.append(f"\n    {line}")
         self.reader_text = text.plain
