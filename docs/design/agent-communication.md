@@ -142,6 +142,10 @@ broker, which enforces it.
 | The managers chat | Every project's manager | Managers only |
 | Another project's chat | Nobody | Nobody, except that project's parent's manager and the owner |
 
+**The group chat is delivered to managers and readable by all, on purpose.** Only the managers
+are interrupted by it, and any member agent can still look it up. CH6's broker rule follows this
+table.
+
 **A DM goes only to its addressee.** A DM on the board is left out of every other session's
 delta, managers' included. Managers read with board context `all` (`_board_reading`,
 `team.py:3421`), and every coder's DMs would otherwise fill their deltas. A manager can still read
@@ -178,6 +182,14 @@ agent. Chat posts never block a `Stop`: two agents chatting must not keep each o
 going. The guards stay as they are: `stop_hook_active`, and the hourly cap, which DMs share with
 notes.
 
+**Managers take another path.** `_turn_end_delivery` keeps only a non-manager going ("Keep a
+non-manager going", `team.py:4079`). A manager hears at its turn's end through `_wakeup` and
+`wake_class` (`team.py:246`). These wake it for a kind in `MANAGER_WAKE_KINDS`, or for any event
+whose `to_role` is `manager` (`_addressed_to_manager`). So a DM to `manager`, or a `parent` DM
+(stored as `to_role = manager`), already reaches a busy manager at its turn's end. A DM that
+names the manager by any other label doesn't. `wake_class` is extended to read the manager's own
+label, as `addressed()` does for everyone else. OA4's use counts on this (section 4).
+
 ### 3. Waking an idle agent, with no keystrokes
 
 When a DM's write commits, the writer wakes the addressee if it is idle. The wake carries one
@@ -199,20 +211,42 @@ measures both before CH4 builds either.
 - **Cross-session messaging**
   ([cross-session-messaging](https://code.claude.com/docs/en/cross-session-messaging.md),
   Claude Code 2.1.224 and later on macOS and Linux, 2.1.234 on native Windows).
-  - Each session has an inbox on a Unix socket on this machine. The docs say: "When the receiving
-    session is idle, Claude Code starts a new turn with the message." The socket never goes
-    through Anthropic's servers.
-  - Claude Code exports `CLAUDE_CODE_MESSAGING_SOCKET` to the session's hooks, SessionStart
-    included, and a per-session token, `CLAUDE_CODE_MESSAGING_TOKEN`. The docs don't say which
-    hooks see the token. rlx's SessionStart hook keeps both in a 0600 file in the session's run
-    folder, and the writer posts the fixed line to that socket.
-  - rlx launches the session with `"crossSessionInbound": "accept"` in its settings. Without it,
-    a message from a sender in the other permission class (one bypasses prompts, the other
-    doesn't) is held behind an approval dialog.
-  - **Unknowns.** The docs describe only the first, auth line of the wire format,
-    `{"type":"auth","token":"<token>"}`. They don't say whether a process that isn't the
-    session's own child may post with its token. Nor do they say what happens after `--resume`
-    or `/compact`, or with a draft in the input box. CH2 measures each of these.
+  - Each session has an inbox: a Unix socket on macOS and Linux, a named pipe on native Windows.
+    The docs say: "When the receiving session is idle, Claude Code starts a new turn with the
+    message." Claude Code "restricts the socket to your operating-system user" (on Windows, a key
+    only that user can read), so another user on the machine can't deliver to it.
+  - **Where a message travels** (the page's section "Message sessions on other machines"):
+    between two sessions on this machine, "over a per-session socket …, never through Anthropic
+    servers"; from one of the owner's sessions on another machine, or in the cloud, "through
+    Anthropic servers", arriving over the receiving machine's Remote Control connection. So the
+    docs make that promise for this machine's messages, not for the inbox: the same inbox can
+    take messages that came through Anthropic's servers. rlx's own post is a local process
+    writing to a local socket.
+  - Claude Code exports `CLAUDE_CODE_MESSAGING_SOCKET` to hooks and Bash commands, before any
+    hook runs, SessionStart included, and "alongside the socket's path" a per-session token,
+    `CLAUDE_CODE_MESSAGING_TOKEN`. rlx's SessionStart hook keeps both in a 0600 file in the
+    session's run folder, and the writer posts the fixed line to that socket.
+  - **Who is delivered to, by default.** With no `crossSessionInbound` set, Claude Code decides
+    per message from the two sessions' permission classes. A message that asserts no permission
+    class, which is what rlx's writer sends, is delivered to a session that prompts and held for
+    approval by a session that skips permission prompts. A post the session's own child makes
+    (one of its hooks) is delivered either way.
+  - **No `accept` by default.** The docs say `accept` delivers every message "arriving from
+    your other sessions". On an rlx agent it would let **any** of the owner's other Claude Code
+    sessions start turns there: those on this machine and, through Remote Control, those on the
+    owner's other machines and in the cloud, including sessions that skip permission prompts.
+    Only an agent that itself skips permission prompts would need it, because only there would
+    the default hold rlx's wake. CH2 tries the own-child path for those agents first, which needs
+    no `accept`. If `accept` is still needed, rlx sets it in that agent's own `--settings`, never
+    in the owner's user settings, where it "applies to every session you run". The design
+    recommends against `accept` on any other agent (section 6).
+  - **Documented, for CH2 to confirm:** a post from a process that isn't the session's child
+    runs "through the same inbound controls as any other peer message", so it is delivered
+    where those rules allow; and the token is exported alongside the socket's path, to hooks and
+    Bash commands. **Still unknown:** the wire format past the first, auth line
+    (`{"type":"auth","token":"<token>"}`); what happens after `--resume` or `/compact`, or with a
+    draft in the input box; and which senders on other machines `accept` admits. CH2 measures
+    each of these.
   - **No held process.** This path needs none. It is the preferred one if CH2 confirms it.
 - **An `asyncRewake` hook** ([hooks](https://code.claude.com/docs/en/hooks.md)).
   - A command hook with `"asyncRewake": true` runs in the background. When it exits with code 2,
@@ -242,6 +276,23 @@ the app shows them as not yet read until then.
 - The bell carries no data. A woken waiter reads the store itself.
 - Windows has no FIFO. There the bell is a loopback socket per waiter, with its port in the same
   file, and comes in a slice of its own (CH9).
+
+**When no silent wake is possible.** Sometimes an idle agent can't be woken without typing:
+
+- an `asyncRewake` waiter timed out, so the agent is unarmed until its next turn ends;
+- an idle Codex, if CH2 finds that `codex queue` starts no turn there;
+- a Claude Code session that, as the docs put it, "runs without an inbox".
+
+The writer knows which case it is in: the bell's open fails with `ENXIO`, the inbox socket
+refuses or is missing, or the agent is a Codex that CH2 found can't be woken. Then there are two
+choices, and they are the owner's call (open question 6):
+
+- **Type today's one-line nudge** (`NUDGE_TEXT`), with the same debounce and caps, and only for a
+  DM that would have woken the agent. This is what the design does until the owner decides, so
+  an idle manager still hears at once (AC8). The receipt says `(idle: nudged by typing; no
+  silent wake here)`.
+- **Let the DM wait for the agent's next prompt.** Nothing is ever typed, but an idle manager
+  may not hear until someone types to it.
 
 ### 4. Reading on demand
 
@@ -323,7 +374,9 @@ group's parent, so its children follow rule #4421 by hand.
 
 **Acceptance.** A child project in no group links its parent. Its manager's question to `manager`
 reaches the parent manager's next delta, and also reaches it at once when that manager is idle.
-Nothing is typed in either pane: a stand-in tmux records no `send-keys` and no `paste-buffer`.
+Where a silent wake is possible, nothing is typed in either pane: a stand-in tmux records no
+`send-keys` and no `paste-buffer`. Where none is, the owner's answer to question 6 applies
+(section 2, "When no silent wake is possible").
 
 ### OA4: the managers are asked to bring their agents down
 
@@ -368,8 +421,10 @@ tab is hidden, and its line renderer (`stream_line`, `cli/ui/board.py:507`).
   row.
 - The view opens at the newest message. While it is scrolled up, its subtitle says
   `↓ newer below — End shows them`, with no number.
-- An agent's read state shows dimly in the selected message's detail: "read by manager · 14:02"
-  or "not yet read by coder-x". It comes from the cursors.
+- An agent's read state shows dimly in the selected message's detail: "read by manager" or "not
+  yet read by coder-x". It comes from the cursors. A cursor is a bare seq
+  (`team_session.cursor`, `store.py:141`), and the time it passed a message isn't stored, so
+  the detail shows no time.
 - The person's own read position isn't stored, only the scroll, as the board's `VIEW_KEY` keeps
   its folds.
 - A DM to `owner` shows in Chat only. A list of what was asked of the owner is RA7's "asked you"
@@ -408,9 +463,20 @@ tab is hidden, and its line renderer (`stream_line`, `cli/ui/board.py:507`).
 
 ### Security
 
-- **Local only.** The store is SQLite under the rlx home. The bell is a FIFO or a loopback
-  socket and carries nothing. Claude Code's inbox is a Unix socket on this machine, and the docs
-  say it never goes through Anthropic's servers. `codex queue` is a local process.
+- **Local, for rlx's own paths.** The store is SQLite under the rlx home. The bell is a FIFO or
+  a loopback socket and carries nothing. `codex queue` is a local process. rlx's wake is a local
+  process posting to Claude Code's inbox, a socket restricted to the owner's OS user. The docs
+  ([cross-session-messaging](https://code.claude.com/docs/en/cross-session-messaging.md),
+  "Message sessions on other machines") say messages between sessions on one machine go "never
+  through Anthropic servers". Messages from the owner's sessions on other machines or in the
+  cloud go "through Anthropic servers" into that same inbox.
+- **The `accept` trade-off.** `"crossSessionInbound": "accept"` would let any of the owner's
+  other Claude Code sessions start a turn in an rlx agent: on this machine, on other machines
+  and in the cloud, including sessions that skip permission prompts. The default needs no
+  `accept`: rlx's wake, which asserts no permission class, is delivered to every agent that
+  prompts. So rlx sets `accept` on no agent by default. It is set only on an agent that skips
+  permission prompts, only in that agent's `--settings`, and only if CH2 finds that its own
+  child's post can't wake it. The design recommends against `accept` anywhere else.
 - **The Claude Code token** lets its holder start a turn in that session. It lives in a 0600 file
   in the session's run folder and is removed at SessionEnd. It is never put in the store, so
   neither the phone's frames nor the explainability spool can carry it.
@@ -453,10 +519,10 @@ today's nudge until CH4 lands.
 
 | # | Task | Size | Acceptance |
 |---|---|---|---|
-| CH1 | **The `msg` kind on one board:** `chat send` to a label, a role, `owner` or `project`; `chat read`; `chat log`. | S | A DM to a busy agent reaches it at its turn's end with nothing typed. It is in the addressee's delta first and in no other session's delta. It never takes a lane row, rings, makes a phone card or routes up. `team show` and `team verify` work on it. The receipt says what happened. Project posts reach `relevant` agents. |
-| CH2 | **Measure the wakes** (no product code). In the sandbox kit, on Claude Code 2.1.335 and the pinned Codex. | S | A board note, and a section added here, answering for each path: whether it starts a turn in an idle rlx-launched session; with a draft in the input box; after `--resume` and `/compact`; under each account's `CLAUDE_CONFIG_DIR`; and whether a non-child process may post. The paths are cross-session messaging, `asyncRewake` on `Stop`, and `codex queue` into an idle TUI. |
+| CH1 | **The `msg` kind on one board:** `chat send` to a label, a role, `owner` or `project`; `chat read`; `chat log`. | S | A DM to a busy agent reaches it at its turn's end with nothing typed. It is in the addressee's delta first and in no other session's delta. It never takes a lane row, rings, makes a phone card or routes up. `team show` and `team verify` work on it. The receipt says what happened. Project posts reach `relevant` agents. A busy manager hears a DM at its turn's end whether it is addressed to `manager`, to the manager's own label or, from a child, to `parent` (`wake_class` reads the label). |
+| CH2 | **Measure the wakes** (no product code). In the sandbox kit, on Claude Code 2.1.335 and Codex 0.162.1, the version `queue_args`' measurement names (`codex.py:1907`). Codex is not on this Mac's PATH, so the trial installs that version into the kit's own prefix. | S | A board note, and a section added here, answering for each path: whether it starts a turn in an idle rlx-launched session; with a draft in the input box; after `--resume` and `/compact`; under each account's `CLAUDE_CONFIG_DIR`; whether a non-child process may post (the docs say it runs through the inbound controls); whether a post from the session's own child wakes an agent that skips permission prompts with no `accept`; and which senders on other machines `accept` admits. The paths are cross-session messaging, `asyncRewake` on `Stop`, and `codex queue` into an idle TUI. |
 | CH3 | **AC8:** `project parent`, `parent_of` reading it, `chat send parent`, cross-project DMs between parent and child. | M | Section 4's acceptance. A cross-project DM outside the rule is refused with its sentence. |
-| CH4 | **The wake,** by the path CH2 picks per agent, behind Experimental. It replaces `nudge_manager`'s typing and the watcher's nudge where it applies. If CH2 picks `asyncRewake`, the bell (macOS and Linux) comes with it. | M | An idle manager wakes on a DM, and a stand-in tmux records no keystroke. Paused, limited, `attention`, draft and mid-hand-over agents aren't woken. The debounce, the hourly cap and the pair cap hold. |
+| CH4 | **The wake,** by the path CH2 picks per agent, behind Experimental. It replaces `nudge_manager`'s typing and the watcher's nudge where it applies. If CH2 picks `asyncRewake`, the bell (macOS and Linux) comes with it. | M | An idle manager wakes on a DM, and a stand-in tmux records no keystroke. Paused, limited, `attention`, draft and mid-hand-over agents aren't woken. The debounce, the hourly cap and the pair cap hold. With no silent wake possible (`ENXIO` on the bell, an inbox socket refused or missing, a Codex that `codex queue` doesn't start), it does what the owner chose in question 6, with one test per case. No agent gets `crossSessionInbound: accept` unless it skips permission prompts and CH2 found no other way. |
 | CH5 | **`fleet tell` sends a DM by default** (`--type` keeps typing). The captain's `tell`, the doctor's "ask manager" and the phone's Tell `auto` mode send DMs. | S | Every remaining `send_keys`, `paste` and `type_line` call site is on section 3's "stays typed" list (a guard test). The protocol text names `chat send`, not `fleet tell`. |
 | CH6 | **Group and managers chats:** the `channel` column and its migration, `--to group` and `--to managers`, the read rule in the store broker, and OA4's request as a message. | M | A group post reaches the members' managers and the parent's manager, and no worker's delta. The broker refuses another project's chat. Upgrading an old store keeps every row. |
 | CH7 | **The app's Chat view:** the Stream/Chat switch, the top line, the composer and the read-by detail. | M | Headless tests at 80×24 and 120 columns, in light and dark themes. No count, badge, highlight, bell or lane row anywhere. No shell command in the text. `board -w` has it. |
@@ -476,3 +542,7 @@ today's nudge until CH4 lands.
    the owner keep talking in each agent's own terminal, with Chat only for reading?
 5. **Experimental.** Should the wake and `fleet tell`'s new default stay behind Experimental until
    the owner has tried them in the sandbox kit (the design)?
+6. **When no silent wake is possible.** When rlx can't wake an idle agent without typing (an
+   idle Codex, a waiter that timed out, a session with no inbox), should it type its one-line
+   nudge as today, or let the message wait for the agent's next prompt? The design types the
+   nudge, so an idle manager still hears at once (section 2).
