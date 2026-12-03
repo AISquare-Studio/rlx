@@ -16,7 +16,15 @@ import pytest
 from textual.app import App
 from textual.widgets import Button, Input, Select, Static
 
-from aisquare.cli.ui.kimi_dialog import FIND_REGION, KimiAddScreen, added_words
+from aisquare.cli.ui.kimi_dialog import (
+    ADD_ANOTHER,
+    FIND_REGION,
+    KimiAddScreen,
+    KimiSlot,
+    added_words,
+    kimi_slots_listed,
+)
+from aisquare.core.agent_adapters import claude_provider
 from aisquare.models import AccountProvider, ClaudeAccount, ClaudeAccountStatus
 from aisquare.services import kimi_slots
 from tests.test_ui_accounts import (  # noqa: F401 - the two fixtures guard every test here
@@ -46,12 +54,13 @@ def _added(slot: int = 8, *, refreshed: bool = False) -> kimi_slots.KimiAdded:
 
 
 class Host(App[None]):
-    def __init__(self) -> None:
+    def __init__(self, existing: list[KimiSlot] | None = None) -> None:
         super().__init__()
         self.answers: list[object] = []
+        self.existing = existing
 
     def on_mount(self) -> None:
-        self.push_screen(KimiAddScreen(), self.answers.append)
+        self.push_screen(KimiAddScreen(self.existing), self.answers.append)
 
 
 def _shown(widget: Static) -> str:
@@ -75,6 +84,7 @@ def test_a_key_kimi_takes_closes_the_box_with_the_slot(monkeypatch: pytest.Monke
             field = screen.query_one("#kimi-key", Input)
             assert field.password  # typed hidden
             assert screen.query_one("#kimi-region", Select).value == FIND_REGION
+            assert not screen.query("#kimi-target")  # no Kimi account yet: nothing to ask
             screen.query_one("#kimi-model", Select).value = "k3.1-pro[1m]"
             field.value = FAKE_KEY
             await pilot.click("#kimi-add")
@@ -82,7 +92,9 @@ def test_a_key_kimi_takes_closes_the_box_with_the_slot(monkeypatch: pytest.Monke
             return app.answers
 
     answers = asyncio.run(run())
-    assert calls == [{"key": FAKE_KEY, "region": None, "model": "k3.1-pro[1m]"}]
+    assert calls == [
+        {"key": FAKE_KEY, "region": None, "model": "k3.1-pro[1m]", "slot": None, "new": True}
+    ]
     (answer,) = answers
     assert isinstance(answer, kimi_slots.KimiAdded) and answer.status.account.slot == 8
 
@@ -146,3 +158,134 @@ def test_the_accounts_page_offers_it_beside_the_claude_add() -> None:
         return isinstance(pilot.app.screen, KimiAddScreen)
 
     assert drive(run)
+
+
+# --------------------------------------------------------------------- while a Kimi account exists
+
+TWO = [
+    KimiSlot(8, "account 8", "global", "k3.1-pro"),
+    KimiSlot(9, "kimi-b", "china", "k3.1-pro[1m]"),
+]
+
+
+def test_with_kimi_accounts_the_box_asks_what_the_key_is_for_in_words(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R1 S3: the box could not add a second Kimi account, said `--slot` and `--new`, and with
+    one Kimi account replaced its key while it said the key went to "the new account"."""
+    calls: list[dict[str, Any]] = []
+
+    def add(key: str, **kwargs: Any) -> kimi_slots.KimiAdded:
+        calls.append(kwargs)
+        return _added(10)
+
+    monkeypatch.setattr(kimi_slots, "add", add)
+
+    async def run() -> tuple[list[str], str, str]:
+        app = Host(TWO)
+        async with app.run_test() as pilot:
+            screen = app.screen
+            target = screen.query_one("#kimi-target", Select)
+            offered = [str(prompt) for prompt, _value in target._options if _value != Select.NULL]
+            screen.query_one("#kimi-key", Input).value = FAKE_KEY
+            await pilot.click("#kimi-add")  # nothing chosen: nothing done
+            await pilot.pause()
+            unchosen = _shown(screen.query_one("#kimi-status", Static))
+            intro = " ".join(_shown(w) for w in screen.query(".picker-header").results(Static))
+            # The box, its question and an error line fit an 80x24 terminal, *Add* in view.
+            assert screen.query_one("#kimi-add", Button).region.bottom <= app.size.height
+            target.value = ADD_ANOTHER
+            add_button = screen.query_one("#kimi-add", Button)
+            while add_button.has_class("-active"):  # a click during the last one's press
+                await pilot.pause(0.05)  # effect is dropped by the Button, by design
+            await pilot.click("#kimi-add")
+            await settle_page(app)
+            return offered, unchosen, intro
+
+    offered, unchosen, intro = asyncio.run(run())
+    assert offered == [
+        "Replace the key of account 8 · global · k3.1-pro",
+        "Replace the key of account 9 (kimi-b) · china · k3.1-pro[1m]",
+        "Add another Kimi account",
+    ]
+    assert "Choose what this key is for first" in unchosen and "--" not in unchosen
+    assert "new account" not in intro and "--" not in intro
+    assert calls == [
+        {"region": None, "model": claude_provider.DEFAULT_MODEL, "slot": None, "new": True}
+    ]
+
+
+def test_choosing_an_account_shows_its_pins_and_a_change_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        kimi_slots, "add", lambda key, **kwargs: calls.append(kwargs) or _added(9, refreshed=True)
+    )
+
+    async def run() -> tuple[object, object]:
+        app = Host(TWO)
+        async with app.run_test() as pilot:
+            screen = app.screen
+            screen.query_one("#kimi-target", Select).value = "9"
+            await pilot.pause()
+            shown = (
+                screen.query_one("#kimi-region", Select).value,
+                screen.query_one("#kimi-model", Select).value,
+            )
+            screen.query_one("#kimi-model", Select).value = claude_provider.DEFAULT_MODEL
+            screen.query_one("#kimi-key", Input).value = FAKE_KEY
+            await pilot.click("#kimi-add")
+            await settle_page(app)
+            return shown
+
+    assert asyncio.run(run()) == ("china", "k3.1-pro[1m]")
+    assert calls == [
+        {"region": "china", "model": claude_provider.DEFAULT_MODEL, "slot": "9", "new": False}
+    ]
+
+
+def test_re_keying_an_account_from_the_box_keeps_its_region_and_1m_pin(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R1 S2, through the service: the box sent its Model select's default, and a slot pinned
+    at the 1M model was ``k3.1-pro`` after a re-key from the page."""
+    from tests.test_kimi_slots import CHINA, OTHER_KEY, Kimi, _installed
+    from tests.test_kimi_slots import FAKE_KEY as FIRST_KEY
+
+    _installed(monkeypatch)
+    monkeypatch.setattr(kimi_slots, "_http_get", Kimi(takes={CHINA: FIRST_KEY}))
+    account = kimi_slots.add(FIRST_KEY, model="k3.1-pro[1m]").status.account
+    monkeypatch.setattr(kimi_slots, "_http_get", Kimi(takes={CHINA: OTHER_KEY}))
+
+    async def run() -> list[object]:
+        app = Host()  # the Kimi accounts read from disk, as before the page's first overview
+        async with app.run_test() as pilot:
+            screen = app.screen
+            screen.query_one("#kimi-target", Select).value = str(account.slot)
+            await pilot.pause()
+            screen.query_one("#kimi-key", Input).value = OTHER_KEY
+            await pilot.click("#kimi-add")
+            await settle_page(app)
+            return app.answers
+
+    (answer,) = asyncio.run(run())
+    assert isinstance(answer, kimi_slots.KimiAdded) and answer.refreshed
+    found = claude_provider.provider_of(account)
+    assert found is not None and (found.region, found.model) == ("china", "k3.1-pro[1m]")
+    assert (account.config_dir / claude_provider.KEY_FILE).read_text() == OTHER_KEY + "\n"
+
+
+def test_the_page_hands_the_box_its_kimi_rows() -> None:
+    kimi = _added(8).status
+    plain = ClaudeAccountStatus(
+        account=ClaudeAccount(slot=3, config_dir=Path("/x/3"), managed=True), label="account 3"
+    )
+    assert kimi_slots_listed([plain, kimi]) == [KimiSlot(8, "account 8", "global", "k3.1-pro")]
+
+
+def test_the_pages_line_says_what_was_not_done_beside_the_add() -> None:
+    added = kimi_slots.KimiAdded(
+        status=_added(8).status, refreshed=False, notes=("the permissions were not merged",)
+    )
+    assert added_words(added).endswith(" — the permissions were not merged")

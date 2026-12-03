@@ -289,6 +289,28 @@ def test_re_adding_replaces_the_key_in_place(
     assert _settings(first) == settings_before
 
 
+def test_re_adding_with_no_region_asks_the_slots_own_region_first(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R1 S2: a re-key keeps the slot's pins unless they are named. Its model was kept; its
+    region is now asked first, so a key that both regions take stays where the slot was."""
+    _installed(monkeypatch)
+    monkeypatch.setattr(kimi_slots, "_http_get", Kimi(takes={CHINA: FAKE_KEY}))
+    account = kimi_slots.add(FAKE_KEY, model="k3.1-pro[1m]").status.account
+    both = Kimi(takes={CHINA: OTHER_KEY, GLOBAL: OTHER_KEY})
+    monkeypatch.setattr(kimi_slots, "_http_get", both)
+
+    again = kimi_slots.add(OTHER_KEY)
+
+    assert again.refreshed
+    assert [url for url, _ in both.asked] == ["https://api.kimi.com/coding/v1/models"]
+    found = provider.provider_of(account)
+    assert found is not None and (found.region, found.model) == ("china", "k3.1-pro[1m]")
+    # Named, a region is the only one asked, and the slot moves to it.
+    kimi_slots.add(OTHER_KEY, region="global")
+    assert provider.provider_of(account).region == "global"  # type: ignore[union-attr]
+
+
 def test_several_kimi_slots_need_one_named(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
