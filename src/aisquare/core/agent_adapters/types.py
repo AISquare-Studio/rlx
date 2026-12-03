@@ -638,6 +638,15 @@ class AgentScreen:
     just above its box, and any other dialog with an Enter or Esc footer and no box. ``None``
     takes :attr:`dialog_on_screen`'s words (Codex's), else :attr:`screen_prompt`'s
     question."""
+    unhooked_dialog: Callable[[Sequence[str]], str | None] | None = None
+    """What a dialog the agent put up by itself, which no hook tells of, asks, read off its
+    screen (its visible rows) while its hooks say it waits or works, in the owner's words; or
+    ``None`` for a screen with none (RA9). The fleet reads an agent held there as a need
+    (``services.fleet._held_at_dialog``). Claude Code's ``claude_screen.raised_dialog``: its
+    auto-mode setup and a chooser known only by its box, never its own pickers (``/model``,
+    ``/config``…), which the person opened and is at, though :attr:`modal_on_screen` names
+    them. ``None`` for an agent whose screen the fleet does not read for one after its
+    start: Codex's dialogs after a turn reach Remote by :attr:`dialog_on_screen`."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else
