@@ -115,7 +115,8 @@ struct Command {
 
 #[derive(Debug, Subcommand)]
 enum Action {
-    /// Run rlxd for this home: RLX_HOME, else AISQUARE_HOME, else ~/.aisquare.
+    /// Run rlxd for this home: RLX_HOME, else AISQUARE_HOME, else ~/.rlx (or ~/.aisquare
+    /// while it alone exists), as rlx finds it.
     Serve {
         /// Start it in the background, and return once it takes connections.
         #[arg(long)]
