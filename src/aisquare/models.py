@@ -307,6 +307,20 @@ class ClaudeAccountRecord(BaseModel):
     created_at: datetime
 
 
+class AccountProvider(BaseModel):
+    """The model provider behind a Claude Code slot that is not Anthropic's: a Kimi Code-backed
+    slot's (``core.agent_adapters.claude_provider``). Never the key, nor where it is kept."""
+
+    name: str
+    """``kimi``."""
+    region: str
+    """``global`` (kimi.ai) or ``china`` (kimi.com)."""
+    base_url: str
+    """The Anthropic-compatible base URL its sessions use (``ANTHROPIC_BASE_URL``)."""
+    model: str
+    """The model every request asks for (``k3.1-pro``, ``k3.1-pro[1m]``)."""
+
+
 class ClaudeIdentity(BaseModel):
     """Who a Claude Code config directory is signed in as, read from its ``.claude.json``.
 
@@ -793,6 +807,9 @@ class ClaudeAccountStatus(BaseModel):
     hooks_installed: bool = False
     detail: str = ""
     usage: ClaudeUsage | None = None
+    provider: AccountProvider | None = None
+    """The provider behind a Claude Code slot that is not Anthropic's (a Kimi-backed slot);
+    ``None`` for every other slot."""
 
 
 class ClaudeInstall(BaseModel):

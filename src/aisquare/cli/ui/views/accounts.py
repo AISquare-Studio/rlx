@@ -1701,6 +1701,7 @@ class AccountsView(SavesAsYouGo, Vertical):
             )
             with Horizontal(classes="actions", id="claude-actions"):
                 yield Button("+ Add Claude account", id="claude-add", variant="primary")
+                yield Button("+ Add Kimi account", id="claude-add-kimi")
             for agent in other_agents():
                 # One line per other agent, hidden until it is installed or has a slot
                 # (`agent_section_shown`): its install and its Add; its rows are in the
@@ -2331,6 +2332,21 @@ class AccountsView(SavesAsYouGo, Vertical):
     @on(Button.Pressed, "#claude-add")
     def _add_claude_account(self) -> None:
         self.begin_claude_sign_in(None)
+
+    @on(Button.Pressed, "#claude-add-kimi")
+    def _add_kimi_account(self, event: Button.Pressed) -> None:
+        """A Claude Code account on a Kimi Code subscription (``ui.kimi_dialog``): a box for
+        its key, no sign-in window."""
+        event.stop()
+        from aisquare.cli.ui.kimi_dialog import KimiAddScreen, added_words
+
+        def answered(added: object) -> None:
+            if added is None:
+                return
+            self._notice(added_words(added), "ok")  # type: ignore[arg-type]
+            self.post_message(AccountsChanged())
+
+        self.app.push_screen(KimiAddScreen(), answered)
 
     @on(Button.Pressed, ".agent-add")
     def _add_agent_account(self, event: Button.Pressed) -> None:

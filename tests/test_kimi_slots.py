@@ -1,0 +1,548 @@
+"""Kimi Code-backed Claude Code accounts: ``services.kimi_slots`` and ``claude_provider``.
+
+A Kimi slot is a managed Claude Code slot whose marker names Kimi as its provider, whose key
+sits in a 0600 file of its own, and whose settings point Claude Code at Kimi's endpoint through
+a key helper. Every test runs in a redirected home (``fake_home``) and every question to Kimi
+is answered by a scripted fetch: no test sends a key anywhere, and the keys here are fakes.
+
+Every positive claim has its negative beside it: the key Kimi refuses leaves no slot, the
+Anthropic slot is no Kimi slot, the plain slot's launch drops nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from aisquare.cli.app import app
+from aisquare.core import atomic
+from aisquare.core import claude_accounts as core
+from aisquare.core import claude_sharing as sharing
+from aisquare.core.agent_adapters import claude_provider as provider
+from aisquare.services import claude_accounts as service
+from aisquare.services import kimi_slots
+
+FAKE_KEY = "sk-kimi-test-0000-fake-key-AbCdEf12"
+OTHER_KEY = "sk-kimi-test-1111-fake-key-ZyXwVu98"
+
+_REAL_WHICH = shutil.which
+
+
+def _installed(monkeypatch: pytest.MonkeyPatch, path: str | None = "/opt/bin/claude") -> None:
+    monkeypatch.setattr(
+        shutil, "which", lambda name, *a, **k: path if name == "claude" else _REAL_WHICH(name)
+    )
+
+
+class Kimi:
+    """A scripted Kimi: which hosts take which keys, which cannot be reached, and every
+    request it was asked (url and the header NAMES; the key is checked, never kept)."""
+
+    def __init__(
+        self,
+        takes: Mapping[str, str] | None = None,
+        down: tuple[str, ...] = (),
+        status: Mapping[str, int] | None = None,
+    ) -> None:
+        self.takes = dict(takes or {})
+        self.down = down
+        self.status = dict(status or {})
+        self.asked: list[tuple[str, tuple[str, ...]]] = []
+
+    def __call__(
+        self, url: str, headers: Mapping[str, str], timeout: float
+    ) -> tuple[int, bytes, Mapping[str, str]]:
+        self.asked.append((url, tuple(sorted(headers))))
+        host = url.split("//", 1)[1].split("/", 1)[0]
+        if host in self.down:
+            raise OSError("connection refused")
+        if host in self.status:
+            return self.status[host], b"", {}
+        key = headers.get("Authorization", "").removeprefix("Bearer ")
+        if self.takes.get(host) == key and headers.get("x-api-key") == key:
+            return 200, b'{"data": [{"id": "k3.1-pro"}]}', {}
+        return 401, b'{"error": {"message": "Invalid Authentication"}}', {}
+
+
+GLOBAL = "api.kimi.ai"
+CHINA = "api.kimi.com"
+
+
+@pytest.fixture
+def kimi(monkeypatch: pytest.MonkeyPatch) -> Kimi:
+    fake = Kimi(takes={GLOBAL: FAKE_KEY})
+    monkeypatch.setattr(kimi_slots, "_http_get", fake)
+    return fake
+
+
+def _settings(account: Any) -> dict[str, Any]:
+    loaded: dict[str, Any] = json.loads(sharing.settings_path(account).read_text())
+    return loaded
+
+
+# --------------------------------------------------------------------- the key check
+
+
+def test_the_region_is_found_by_trying_global_then_china(kimi: Kimi) -> None:
+    assert kimi_slots.check_key(FAKE_KEY, fetch=kimi) == "global"
+    assert [url for url, _ in kimi.asked] == ["https://api.kimi.ai/coding/v1/models"]
+
+    china = Kimi(takes={CHINA: FAKE_KEY})
+    assert kimi_slots.check_key(FAKE_KEY, fetch=china) == "china"
+    assert [url for url, _ in china.asked] == [
+        "https://api.kimi.ai/coding/v1/models",
+        "https://api.kimi.com/coding/v1/models",
+    ]
+    # Sent as Kimi's Anthropic-compatible endpoint takes it: both headers.
+    assert china.asked[0][1] == ("Accept", "Authorization", "User-Agent", "x-api-key")
+
+
+def test_a_named_region_is_the_only_one_asked() -> None:
+    china = Kimi(takes={CHINA: FAKE_KEY})
+    with pytest.raises(kimi_slots.KeyRejected):
+        kimi_slots.check_key(FAKE_KEY, "global", fetch=china)
+    assert [url for url, _ in china.asked] == ["https://api.kimi.ai/coding/v1/models"]
+    assert kimi_slots.check_key(FAKE_KEY, "china", fetch=china) == "china"
+
+
+def test_a_key_every_region_refuses_is_rejected_without_quoting_it() -> None:
+    nobody = Kimi()
+    with pytest.raises(kimi_slots.KeyRejected) as caught:
+        kimi_slots.check_key(FAKE_KEY, fetch=nobody)
+    said = str(caught.value)
+    assert "Kimi refused the key" in said and "Kimi Code Console" in said
+    assert FAKE_KEY not in said and FAKE_KEY[-8:] not in said
+
+
+def test_kimi_out_of_reach_is_not_a_wrong_key() -> None:
+    down = Kimi(down=(GLOBAL, CHINA))
+    with pytest.raises(kimi_slots.KimiUnreachable, match="could not be checked") as caught:
+        kimi_slots.check_key(FAKE_KEY, fetch=down)
+    assert not isinstance(caught.value, kimi_slots.KeyRejected)
+    # One region refusing and the other down is no verdict on the key either.
+    half = Kimi(down=(CHINA,))
+    with pytest.raises(kimi_slots.KimiUnreachable):
+        kimi_slots.check_key(FAKE_KEY, fetch=half)
+    # A server error is not a refusal.
+    broken = Kimi(status={GLOBAL: 500, CHINA: 502})
+    with pytest.raises(kimi_slots.KimiUnreachable, match="HTTP 500"):
+        kimi_slots.check_key(FAKE_KEY, fetch=broken)
+
+
+@pytest.mark.parametrize("raw", ["", "   \n", "sk-kimi two words", "sk-kimi\x00x"])
+def test_what_is_not_one_key_is_refused_before_anything_is_asked(raw: str, kimi: Kimi) -> None:
+    with pytest.raises(kimi_slots.KimiError):
+        kimi_slots.add(raw)
+    assert kimi.asked == []
+
+
+# --------------------------------------------------------------------- making the slot
+
+
+def test_adding_makes_a_claude_code_slot_on_kimi(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    added = kimi_slots.add(FAKE_KEY + "\n")
+    account = added.status.account
+    assert not added.refreshed and account.managed and account.agent == core.AGENT
+
+    # The marker records the provider; the key file is 0600 and holds the key alone.
+    marker = json.loads((account.config_dir / core.MARKER).read_text())
+    assert marker["provider"] == {
+        "name": "kimi",
+        "region": "global",
+        "base_url": "https://api.kimi.ai/coding/",
+        "model": "k3.1-pro",
+        "key_file": "kimi-code.key",
+    }
+    key_file = account.config_dir / provider.KEY_FILE
+    assert key_file.read_text() == FAKE_KEY + "\n"
+    if sys.platform != "win32":
+        assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
+
+    # The settings: Kimi's Claude Code configuration, the key through the helper only.
+    settings = _settings(account)
+    assert settings["env"] == {
+        "ANTHROPIC_BASE_URL": "https://api.kimi.ai/coding/",
+        "ANTHROPIC_MODEL": "k3.1-pro",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL": "k3.1-pro",
+        "ANTHROPIC_DEFAULT_OPUS_MODEL": "k3.1-pro",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "k3.1-pro",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL": "k3.1-pro",
+        "CLAUDE_CODE_SUBAGENT_MODEL": "k3.1-pro",
+        "CLAUDE_CODE_EFFORT_LEVEL": "high",
+        "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "262144",
+        "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "262144",
+    }
+    assert settings["apiKeyHelper"].startswith("cat ")
+    assert key_file.as_posix() in settings["apiKeyHelper"]
+    assert FAKE_KEY not in sharing.settings_path(account).read_text()
+    assert "ANTHROPIC_API_KEY" not in settings["env"]
+    # rlx's hooks, as in any slot, beside the provider's keys.
+    assert "SessionStart" in settings["hooks"] and added.status.hooks_installed
+
+    # The first-run answers: onboarding done, nothing about a login.
+    first = json.loads(core.claude_json_path(account).read_text())
+    assert first == {"hasCompletedOnboarding": True}
+
+    # It reads as signed in, as Kimi, with no email.
+    status = added.status
+    assert status.signed_in and status.token_state == "ok"
+    assert status.identity is not None and "@" not in status.identity.email
+    assert status.provider is not None and status.provider.model_dump() == {
+        "name": "kimi",
+        "region": "global",
+        "base_url": "https://api.kimi.ai/coding/",
+        "model": "k3.1-pro",
+    }
+    assert status.identity.account_uuid is not None
+    assert FAKE_KEY not in status.model_dump_json()
+
+
+def test_the_long_context_model_and_the_china_region(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _installed(monkeypatch)
+    monkeypatch.setattr(kimi_slots, "_http_get", Kimi(takes={CHINA: FAKE_KEY}))
+    account = kimi_slots.add(FAKE_KEY, model="k3.1-pro[1m]").status.account
+    env = _settings(account)["env"]
+    assert env["ANTHROPIC_BASE_URL"] == "https://api.kimi.com/coding/"
+    assert {env[name] for name in provider.MODEL_VARS} == {"k3.1-pro[1m]"}
+    assert env["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] == "1048576"
+    assert env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "1048576"
+    found = provider.provider_of(account)
+    assert found is not None and found.region == "china" and found.context_window == 1048576
+    assert found.api_base == "https://api.kimi.com/coding/v1"
+
+
+def test_only_kimi_model_ids_are_ever_written(fake_home: Path, kimi: Kimi) -> None:
+    with pytest.raises(kimi_slots.KimiError, match="no Kimi model"):
+        kimi_slots.add(FAKE_KEY, model="claude-opus-5-5")
+    with pytest.raises(kimi_slots.KimiError, match="no Kimi region"):
+        kimi_slots.add(FAKE_KEY, region="europe")
+    assert kimi.asked == [] and core.managed_accounts() == []
+
+
+def test_a_refused_key_leaves_no_slot_behind(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _installed(monkeypatch)
+    monkeypatch.setattr(kimi_slots, "_http_get", Kimi())
+    with pytest.raises(kimi_slots.KeyRejected):
+        kimi_slots.add(FAKE_KEY)
+    assert core.managed_accounts() == []
+    root = core.accounts_root()
+    assert not root.exists() or list(root.iterdir()) == []
+
+
+def test_a_write_that_fails_after_the_slot_was_made_takes_it_away(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+
+    def broken(*args: Any, **kwargs: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(kimi_slots, "write_slot", broken)
+    with pytest.raises(OSError, match="disk full"):
+        kimi_slots.add(FAKE_KEY)
+    assert core.managed_accounts() == []
+
+
+def test_no_claude_code_no_slot(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch, None)
+    with pytest.raises(service.ClaudeNotInstalled):
+        kimi_slots.add(FAKE_KEY)
+    assert core.managed_accounts() == []
+
+
+# --------------------------------------------------------------------- re-adding
+
+
+def test_re_adding_replaces_the_key_in_place(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _installed(monkeypatch)
+    monkeypatch.setattr(kimi_slots, "_http_get", Kimi(takes={GLOBAL: FAKE_KEY}))
+    first = kimi_slots.add(FAKE_KEY, model="k3.1-pro[1m]").status.account
+    settings_before = _settings(first)
+    monkeypatch.setattr(kimi_slots, "_http_get", Kimi(takes={GLOBAL: OTHER_KEY}))
+
+    again = kimi_slots.add(OTHER_KEY)
+
+    assert again.refreshed and again.status.account.slot == first.slot
+    assert [a.slot for a in core.managed_accounts()] == [first.slot]
+    assert (first.config_dir / provider.KEY_FILE).read_text() == OTHER_KEY + "\n"
+    # Its model is kept, and its settings with it: hooks and all.
+    assert _settings(first) == settings_before
+
+
+def test_several_kimi_slots_need_one_named(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    one = kimi_slots.add(FAKE_KEY).status.account
+    two = kimi_slots.add(FAKE_KEY, new=True).status.account
+    assert one.slot != two.slot
+    with pytest.raises(kimi_slots.KimiError, match="several Kimi accounts"):
+        kimi_slots.add(FAKE_KEY)
+    named = kimi_slots.add(FAKE_KEY, slot=str(two.slot))
+    assert named.refreshed and named.status.account.slot == two.slot
+
+
+def test_an_anthropic_slot_is_never_given_a_kimi_key(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    plain = core.create_account()
+    assert provider.provider_of(plain) is None and not provider.is_kimi(plain)
+    with pytest.raises(kimi_slots.KimiError, match="not a Kimi account"):
+        kimi_slots.add(FAKE_KEY, slot=str(plain.slot))
+    assert not (plain.config_dir / provider.KEY_FILE).exists()
+    assert kimi.asked == []
+
+
+# --------------------------------------------------------------------- the seam
+
+
+def test_the_provider_is_read_off_the_marker_alone(fake_home: Path) -> None:
+    account = core.create_account()
+    assert provider.provider_of(account) is None
+    marker = account.config_dir / core.MARKER
+    data = json.loads(marker.read_text())
+    data["provider"] = {"name": "kimi", "region": "global", "model": "k3.1-pro"}
+    marker.write_text(json.dumps(data))
+    found = provider.provider_of(account)
+    assert found is not None and found.key_path == account.config_dir / provider.KEY_FILE
+    # A key file named elsewhere stays in the slot; a URL in the marker is not where the key goes.
+    data["provider"].update(key_file="../../elsewhere.key", base_url="https://example.com/")
+    marker.write_text(json.dumps(data) + " ")
+    found = provider.provider_of(account)
+    assert found is not None and found.key_path.parent == account.config_dir
+    assert found.base_url == "https://api.kimi.ai/coding/"
+    # An unknown model or region is no Kimi slot: nothing would know what to send.
+    data["provider"]["model"] = "claude-opus-5-5"
+    marker.write_text(json.dumps(data) + "  ")
+    assert provider.provider_of(account) is None
+    assert provider.provider_of(core.default_account()) is None
+
+
+def test_a_kimi_slot_without_its_key_reads_signed_out(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    assert core.signed_in(account)
+    (account.config_dir / provider.KEY_FILE).unlink()
+    assert not core.signed_in(account)
+    assert service.describe(account).token_state == "missing"
+
+
+def test_a_launch_on_a_kimi_slot_drops_the_shells_own_login(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    shell = {
+        "PATH": "/usr/bin",
+        "ANTHROPIC_API_KEY": "sk-ant-shell",
+        "ANTHROPIC_AUTH_TOKEN": "tok",
+        "CLAUDE_CODE_OAUTH_TOKEN": "oauth",
+    }
+    env = service.session_env(account, shell)
+    assert env[core.CONFIG_DIR_VAR] == str(account.config_dir)
+    assert not {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} & set(env)
+    assert FAKE_KEY not in json.dumps(env)
+    # The control: an Anthropic slot's launch keeps what the shell had, as it always did.
+    other = core.create_account()
+    kept = service.session_env(other, shell)
+    assert kept["ANTHROPIC_API_KEY"] == "sk-ant-shell"
+
+
+def test_settings_sync_leaves_a_kimi_slots_own_settings(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    (fake_home / ".claude" / "settings.json").write_text('{"model": "opus"}')
+    before = sharing.settings_path(account).read_bytes()
+    _source, changes = service.share_settings()
+    assert not sharing.settings_path(account).is_symlink()
+    assert sharing.settings_path(account).read_bytes() == before
+    (change,) = [c for c in changes if c.account.slot == account.slot]
+    assert "apiKeyHelper" in str(change)
+
+
+def test_removing_a_kimi_slot_deletes_its_key(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    notes: list[str] = []
+    moved = service.remove(account, notes=notes)
+    assert not (moved / provider.KEY_FILE).exists()
+    assert (moved / core.MARKER).is_file()  # the rest is kept, as for any slot
+    assert any("key file was deleted" in note for note in notes)
+    assert core.managed_accounts() == []
+    for path in moved.rglob("*"):
+        if path.is_file():
+            assert FAKE_KEY[-8:] not in path.read_text(errors="replace")
+
+
+# --------------------------------------------------------------------- the commands
+
+
+@pytest.fixture
+def key_file(tmp_path: Path) -> Path:
+    path = tmp_path / "kimi.key"
+    path.write_text(FAKE_KEY + "\n")
+    os.chmod(path, 0o600)
+    return path
+
+
+def test_accounts_add_kimi_names_the_new_slot(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi, key_file: Path
+) -> None:
+    _installed(monkeypatch)
+    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
+    assert result.exit_code == 0, result.output
+    (account,) = core.managed_accounts()
+    assert f"Added Kimi account {account.slot}" in result.output
+    assert FAKE_KEY not in result.output and FAKE_KEY[-8:] not in result.output
+
+    result = CliRunner().invoke(
+        app, ["--json", "accounts", "add", "--kimi", "--key-file", str(key_file)]
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.output)
+    assert payload["refreshed"] == account.slot and payload["added"] is None
+    assert payload["provider"]["region"] == "global"
+
+
+def test_accounts_add_kimi_with_a_wrong_key_exits_non_zero_and_adds_nothing(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, key_file: Path
+) -> None:
+    _installed(monkeypatch)
+    monkeypatch.setattr(kimi_slots, "_http_get", Kimi())
+    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
+    assert result.exit_code != 0
+    assert "Kimi refused the key" in result.output and "Nothing was added" in result.output
+    assert FAKE_KEY[-8:] not in result.output
+    assert core.managed_accounts() == []
+
+
+def test_accounts_add_kimi_reads_the_key_from_stdin(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    result = CliRunner().invoke(
+        app, ["accounts", "add", "--kimi", "--key-file", "-"], input=FAKE_KEY + "\n"
+    )
+    assert result.exit_code == 0, result.output
+    assert len(core.managed_accounts()) == 1
+
+
+def test_the_kimi_flags_go_with_kimi_only(fake_home: Path, key_file: Path) -> None:
+    result = CliRunner().invoke(app, ["accounts", "add", "--key-file", str(key_file)])
+    assert result.exit_code != 0 and "go with --kimi only" in result.output
+    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--agent", "codex"])
+    assert result.exit_code != 0 and "takes no --agent" in result.output
+
+
+def test_accounts_add_kimi_without_a_terminal_asks_for_a_key_file(fake_home: Path) -> None:
+    result = CliRunner().invoke(app, ["accounts", "add", "--kimi"])
+    assert result.exit_code != 0 and "--key-file" in result.output
+
+
+def test_accounts_list_shows_the_provider(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    result = CliRunner().invoke(app, ["accounts", "list"], env={"COLUMNS": "200"})
+    assert result.exit_code == 0, result.output
+    (row,) = [line for line in result.output.splitlines() if line.startswith(str(account.slot))]
+    assert "Kimi · global" in row and "k3.1-pro" in row and "✓" in row
+    assert "not signed in" not in row and "@" not in row
+
+    result = CliRunner().invoke(app, ["--json", "accounts", "list"])
+    assert result.exit_code == 0, result.output
+    rows = json.loads(result.output)["accounts"]
+    (kimi_row,) = [r for r in rows if r["account"]["slot"] == account.slot]
+    assert kimi_row["provider"]["name"] == "kimi" and kimi_row["signed_in"] is True
+    assert kimi_row["hooks_installed"] is True
+    assert all(r["provider"] is None for r in rows if r["account"]["slot"] != account.slot)
+    assert FAKE_KEY not in result.output
+
+
+def test_the_provider_is_found_by_config_dir_and_by_number(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    other = core.create_account()
+    found = provider.provider_for(core.AGENT, account.config_dir)
+    assert found is not None and found.host == "api.kimi.ai" and found.label == "Kimi Code"
+    assert provider.provider_for(core.AGENT, str(account.config_dir)) == found
+    assert provider.provider_for_slot(account.slot) == found
+    # The controls: an Anthropic slot, the plain one, another agent's id, a stray folder.
+    assert provider.provider_for(core.AGENT, other.config_dir) is None
+    assert provider.provider_for_slot(other.slot) is None
+    assert provider.provider_for_slot(core.DEFAULT_SLOT) is None
+    assert provider.provider_for("codex", account.config_dir) is None
+    assert provider.provider_for(core.AGENT, fake_home) is None
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        {"name": "kimi", "region": "europe", "model": "k3.1-pro"},
+        {"name": "kimi", "region": 7, "model": "k3.1-pro"},
+        {"name": "kimi", "region": "global", "model": "k3.1-pro", "key_file": 3},
+        {"name": "other", "region": "global", "model": "k3.1-pro"},
+        "kimi",
+    ],
+)
+def test_a_marker_that_names_no_usable_provider_is_an_anthropic_slot(
+    fake_home: Path, recorded: object
+) -> None:
+    account = core.create_account()
+    marker = account.config_dir / core.MARKER
+    data = json.loads(marker.read_text())
+    data["provider"] = recorded
+    marker.write_text(json.dumps(data))
+    assert provider.provider_of(account) is None
+    assert not provider.forget_key(account)
+
+
+def test_a_key_that_cannot_be_made_owner_only_is_not_left_behind(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(atomic, "write_replacing", lambda *a, **k: False)
+    path = tmp_path / provider.KEY_FILE
+    path.write_text("half")
+    with pytest.raises(OSError, match="owner alone"):
+        provider.write_key(path, FAKE_KEY)
+    assert not path.exists()
+
+
+def test_forgetting_a_key_already_gone_is_no_error(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    assert provider.forget_key(account)
+    assert not provider.forget_key(account)
+    assert provider.read_key(provider.provider_of(account)) is None  # type: ignore[arg-type]

@@ -1,0 +1,335 @@
+"""The model provider behind a Claude Code slot: Anthropic's, or Kimi Code's.
+
+A Kimi-backed account is an ordinary managed Claude Code slot (``core.claude_accounts``) whose
+model backend is Kimi Code's Anthropic-compatible endpoint, authenticated by a Kimi Code Console
+key, so its requests draw on the owner's Kimi Code membership quota. Everything rlx does for a
+Claude Code slot (hooks, folder trust, resume, the fleet) holds for it, because the agent is
+still Claude Code. This module is the one place that says whether an account is such a slot,
+and what its provider is: every other module asks :func:`provider_of` (or :func:`is_kimi`) and
+never reads the marker's ``provider`` field or the slot's key itself.
+
+**The record.** The slot's marker (``core.claude_accounts.MARKER``) carries a ``provider``
+object (:data:`MARKER_FIELD`)::
+
+    "provider": {"name": "kimi", "region": "global",
+                 "base_url": "https://api.kimi.ai/coding/", "model": "k3.1-pro",
+                 "key_file": "kimi-code.key"}
+
+``key_file`` is relative to the slot's directory. A marker without the field is an
+Anthropic-backed slot, as every slot made before this module is.
+
+**The key** sits in the slot alone, in a 0600 file (:data:`KEY_FILE`), and nowhere else: the
+slot's ``settings.json`` names it through ``apiKeyHelper`` (``cat <that file>``), so the key is
+in no settings file, no environment rlx builds and no log. :func:`read_key` is the one reader;
+nothing prints what it returns.
+
+**The settings** (:func:`settings_env`) are Kimi's own Claude Code configuration
+(https://www.kimi.com/code/docs/en/third-party-tools/claude-code.html): the region's base URL,
+the model pinned in ``ANTHROPIC_MODEL``, every ``ANTHROPIC_DEFAULT_*_MODEL`` and the subagents',
+effort high, and the context window. Only Kimi's ids are ever written: an id Kimi does not know
+falls back, silently, to another model without thinking, and K3.1 Pro refuses a request with
+thinking off.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Final, Literal
+
+from aisquare.core import atomic
+from aisquare.core.parsed_files import json_object, parsed_or
+from aisquare.models import AccountProvider, ClaudeAccount
+
+KIMI: Final = "kimi"
+"""The provider name of a Kimi Code-backed slot (``AccountProvider.name``)."""
+
+MARKER_FIELD: Final = "provider"
+"""The marker's field that records a slot's provider; absent on an Anthropic-backed slot."""
+
+KEY_FILE: Final = "kimi-code.key"
+"""The slot's key file, beside its marker, mode 0600."""
+
+Region = Literal["global", "china"]
+
+REGIONS: Mapping[str, str] = MappingProxyType(
+    {
+        "global": "https://api.kimi.ai/coding/",
+        "china": "https://api.kimi.com/coding/",
+    }
+)
+"""Kimi Code's Anthropic-compatible base URL by region (``ANTHROPIC_BASE_URL``): kimi.ai's for
+the global region, kimi.com's for mainland China. Tried in this order when no region is named."""
+
+REGION_LABELS: Mapping[str, str] = MappingProxyType(
+    {"global": "Kimi Code · global (kimi.ai)", "china": "Kimi Code · China (kimi.com)"}
+)
+
+LABEL: Final = "Kimi Code"
+
+IDENTITY: Final = "Kimi Code key"
+"""What a Kimi slot reads as where an Anthropic slot shows its email (``ClaudeIdentity.email``):
+it is signed in by a key, not by a person's login."""
+
+DEFAULT_MODEL: Final = "k3.1-pro"
+LONG_CONTEXT_MODEL: Final = "k3.1-pro[1m]"
+
+CONTEXT_WINDOWS: Mapping[str, int] = MappingProxyType(
+    {DEFAULT_MODEL: 262_144, LONG_CONTEXT_MODEL: 1_048_576}
+)
+"""The models a slot may pin, with the context window Kimi documents for each: K3.1 Pro at
+256K, or its 1M variant (Pro plans and up)."""
+
+KIMI_MODELS: tuple[str, ...] = tuple(CONTEXT_WINDOWS)
+
+MODEL_VARS: tuple[str, ...] = (
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "CLAUDE_CODE_SUBAGENT_MODEL",
+)
+"""Every variable that names a model a Claude Code session asks for: each pinned to the slot's
+Kimi model, so no Anthropic id ever reaches Kimi."""
+
+BASE_URL_VAR: Final = "ANTHROPIC_BASE_URL"
+EFFORT_VAR: Final = "CLAUDE_CODE_EFFORT_LEVEL"
+EFFORT: Final = "high"
+WINDOW_VARS: tuple[str, ...] = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS")
+KEY_HELPER: Final = "apiKeyHelper"
+
+LOGIN_OVERRIDES: tuple[str, ...] = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+)
+"""Variables a launching shell may carry that would reach Kimi in the slot's stead or beside
+its key (a key, a token, a header, a cloud provider): Claude Code sends a shell's
+``ANTHROPIC_API_KEY`` as ``x-api-key`` over the key helper's, and a shell's custom headers to
+whatever base URL the settings name (measured with 2.1.335 by coder-kimi-fleet, board seq
+31220). A launch onto a Kimi slot drops them (:func:`launch_drops`, applied in
+``core.claude_accounts.apply_launch_env``, so every launch path gets it)."""
+
+
+@dataclass(frozen=True)
+class SlotProvider:
+    """What a Kimi-backed slot's marker records, with its key file made absolute."""
+
+    name: str
+    region: str
+    base_url: str
+    model: str
+    key_path: Path
+
+    @property
+    def api_base(self) -> str:
+        """The region's OpenAI-style base (``…/coding/v1``): ``/models``, ``/usages``."""
+        return self.base_url.rstrip("/") + "/v1"
+
+    @property
+    def context_window(self) -> int:
+        return CONTEXT_WINDOWS.get(self.model, CONTEXT_WINDOWS[DEFAULT_MODEL])
+
+    @property
+    def label(self) -> str:
+        """``Kimi Code``: the provider as a person reads it."""
+        return LABEL
+
+    @property
+    def host(self) -> str:
+        """``api.kimi.ai``: where its requests go, for a dim line."""
+        return self.base_url.split("//", 1)[-1].split("/", 1)[0]
+
+    def public(self) -> AccountProvider:
+        """What a listing shows (``ClaudeAccountStatus.provider``): never the key's path."""
+        return AccountProvider(
+            name=self.name, region=self.region, base_url=self.base_url, model=self.model
+        )
+
+
+def _marker(account: ClaudeAccount) -> Path:
+    from aisquare.core.claude_accounts import MARKER  # it imports the adapters
+
+    return account.config_dir / MARKER
+
+
+def _provider_in(path: Path, text: str) -> dict[str, Any] | None:
+    found = json_object(path, text).get(MARKER_FIELD)
+    return found if isinstance(found, dict) else None
+
+
+def provider_of(account: ClaudeAccount) -> SlotProvider | None:
+    """The provider a managed Claude Code slot's marker records; ``None`` for an
+    Anthropic-backed slot (no ``provider`` field), the plain slot, another agent's slot, or a
+    marker that cannot be read. Read again only when the marker's stat changes
+    (``core.parsed_files``)."""
+    if not account.managed or not _claude_code(account.agent):
+        return None
+    recorded = parsed_or(_marker(account), _provider_in, None)
+    if recorded is None or recorded.get("name") != KIMI:
+        return None
+    region = recorded.get("region")
+    model = recorded.get("model")
+    key_file = recorded.get("key_file") or KEY_FILE
+    if not isinstance(region, str) or region not in REGIONS:
+        return None
+    if not isinstance(model, str) or model not in CONTEXT_WINDOWS:
+        return None
+    if not isinstance(key_file, str):
+        return None
+    return SlotProvider(
+        name=KIMI,
+        region=region,
+        # The region's own URL, whatever else the marker says: the key goes to Kimi alone.
+        base_url=REGIONS[region],
+        model=model,
+        key_path=account.config_dir / Path(key_file).name,
+    )
+
+
+def region_label(region: str) -> str:
+    """``Kimi Code · global (kimi.ai)``: the region as a person reads it."""
+    return REGION_LABELS.get(region, f"Kimi Code · {region}")
+
+
+def provider_for(agent: str, config_dir: Path | str) -> SlotProvider | None:
+    """:func:`provider_of` for a caller that holds an agent id and a config dir (an
+    environment's home variable, a session's record) rather than an account: the managed slot
+    of ``agent`` at ``config_dir``, if it is one."""
+    from aisquare.core import claude_accounts
+
+    if not hosts(agent):
+        return None
+    slot = claude_accounts.managed_slot(config_dir, agent)
+    return provider_for_slot(slot) if slot is not None else None
+
+
+def provider_for_slot(slot: int) -> SlotProvider | None:
+    """:func:`provider_of` for an account number (a leaving slot, a pin)."""
+    from aisquare.core import claude_accounts
+
+    if slot < claude_accounts.FIRST_MANAGED_SLOT:
+        return None
+    found = [
+        provider_of(account)
+        for account in claude_accounts.managed_accounts(host_agent())
+        if account.slot == slot
+    ]
+    return found[0] if found else None
+
+
+def is_kimi(account: ClaudeAccount) -> bool:
+    """Whether ``account`` is a Kimi Code-backed Claude Code slot."""
+    return provider_of(account) is not None
+
+
+def _claude_code(agent: str) -> bool:
+    from aisquare.core.claude_accounts import AGENT
+
+    return agent == AGENT
+
+
+def hosts(agent: str) -> bool:
+    """Whether a slot of ``agent`` can be provider-backed: Claude Code's alone."""
+    return _claude_code(agent)
+
+
+def host_agent() -> str:
+    """The agent whose slots a provider backs (``accounts add --kimi`` makes one of its)."""
+    from aisquare.core.claude_accounts import AGENT
+
+    return AGENT
+
+
+def read_key(provider: SlotProvider) -> str | None:
+    """The slot's Kimi Code key, stripped; ``None`` when its file is missing or empty. The one
+    reader of the key: what it returns is sent to Kimi and never printed, logged or stored."""
+    try:
+        key = provider.key_path.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return key or None
+
+
+def marker_record(region: str, model: str) -> dict[str, str]:
+    """The marker's ``provider`` object for a new Kimi slot."""
+    return {
+        "name": KIMI,
+        "region": region,
+        "base_url": REGIONS[region],
+        "model": model,
+        "key_file": KEY_FILE,
+    }
+
+
+def key_helper(key_path: Path) -> str:
+    """The ``apiKeyHelper`` command that prints the slot's key: ``cat '<file>'``. Claude Code
+    runs it in a shell (Git Bash on Windows), so the path is POSIX-spelled and quoted."""
+    return f"cat {shlex.quote(key_path.as_posix())}"
+
+
+def settings_env(model: str, base_url: str) -> dict[str, str]:
+    """The ``env`` block of a Kimi slot's ``settings.json``: Kimi's Claude Code configuration."""
+    window = str(CONTEXT_WINDOWS[model])
+    env = {BASE_URL_VAR: base_url}
+    env.update(dict.fromkeys(MODEL_VARS, model))
+    env[EFFORT_VAR] = EFFORT
+    env.update(dict.fromkeys(WINDOW_VARS, window))
+    return env
+
+
+def apply_settings(settings: Mapping[str, Any], provider: SlotProvider) -> dict[str, Any]:
+    """``settings`` (a slot's parsed ``settings.json``) with the provider's keys set over it:
+    the key helper and :func:`settings_env`; everything else (rlx's hooks among it) kept."""
+    merged = dict(settings)
+    env = merged.get("env")
+    merged["env"] = {
+        **(env if isinstance(env, dict) else {}),
+        **settings_env(provider.model, provider.base_url),
+    }
+    merged[KEY_HELPER] = key_helper(provider.key_path)
+    return merged
+
+
+def launch_drops(account: ClaudeAccount) -> tuple[str, ...]:
+    """The launching shell's variables a session on ``account`` must not inherit: for a Kimi
+    slot, every login Claude Code would prefer to its key helper (:data:`LOGIN_OVERRIDES`)."""
+    return LOGIN_OVERRIDES if is_kimi(account) else ()
+
+
+def write_key(path: Path, key: str) -> None:
+    """Write ``key`` to ``path``, owner-only (0600; an owner-only DACL on Windows) from before
+    the key is in it, replacing one there in one step (``core.atomic``). ``OSError`` when the
+    file is not owner-only after all: a key is never left readable by others."""
+    if not atomic.write_replacing(path, key + "\n", keep_mode=False, owner_only=True):
+        path.unlink(missing_ok=True)
+        raise OSError(f"{path} could not be made readable by its owner alone")
+    if os.name != "nt":
+        os.chmod(path, 0o600)
+
+
+def forget_key(account: ClaudeAccount) -> bool:
+    """Delete a Kimi slot's key file: before its slot is retired (``accounts remove`` keeps
+    the directory beside itself, and the key must not stay there). Whether one was deleted."""
+    provider = provider_of(account)
+    if provider is None:
+        return False
+    try:
+        provider.key_path.unlink()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def dump(data: Mapping[str, Any]) -> str:
+    return json.dumps(data, indent=2) + "\n"
