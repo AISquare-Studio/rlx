@@ -11,6 +11,7 @@ state has moved past is none either (RA2).
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -420,6 +421,205 @@ def test_board_w_reads_its_fleet_rows_once_a_tick_off_the_ui_thread(
     assert reads == ["board_read", "fleet.list_agents"], reads
     assert threads and threading.main_thread().name not in threads, threads
     assert lane[1].startswith("1  🔔 coder-auth waits for you in its pane"), lane
+
+
+CODER_2 = _session("ses_coder_2", "coder", "coder-2")
+BY_HAND = _session("ses_by_hand", "coder", "by-hand", state="attention")
+"""A session started by hand in a terminal: its hooks wrote ``attention``, and no fleet row
+joins it, so the needs model reads no need in it."""
+
+
+def _waiting_rows(lane: list[str]) -> list[str]:
+    """The lane's 🔔 rows, each to its words (the key's dim words after them dropped)."""
+    return [row.split("   ")[0] for row in lane[1:] if "🔔" in row]
+
+
+def _team_row(team: str, label: str) -> str:
+    [row] = [line for line in team.splitlines() if f" {label}  " in line]
+    return row
+
+
+def test_the_team_block_shows_no_stored_bell_for_a_session_with_no_fleet_row(
+    board: dict[str, Any],
+) -> None:
+    """Review of #752, finding 2: one model for every reader. ``by-hand`` is stored
+    ``attention`` with no fleet row: the lane and ``board -w``'s bell leave it out, and so
+    does the team block now (◦ waiting, as stored rows read with no need), where it still
+    showed 🔔 NEEDS YOU. ``coder-auth``, which the fleet derives ``attention``, keeps its 🔔
+    in both."""
+    board["sessions"] = [MANAGER, CODER, BY_HAND]
+
+    async def go(app: Host, panel: BoardPanel) -> tuple[list[str], str]:
+        return lane_rows(panel), _team(panel)
+
+    lane, team = drive(go, agents=FLEET)
+    assert _waiting_rows(lane) == ["1  🔔 coder-auth waits for you in its pane"], lane
+    assert "🔔 NEEDS YOU" in _team_row(team, "coder-auth"), team
+    by_hand = _team_row(team, "by-hand")
+    assert "◦ waiting for input" in by_hand and "🔔" not in by_hand, team
+
+
+def test_board_w_s_plain_frame_takes_its_bells_from_the_needs_model(
+    board: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #752, finding 5: ``board -w`` without Textual (``watch.board_frame``) reads
+    its project's fleet rows, as the Textual board does, and its sessions' 🔔 is the model's:
+    a granted permission (stored ``attention``, derived ``working``) and a session with no
+    fleet row show none. A fleet read that fails leaves every 🔔 out and says so, dimly."""
+    granted = CODER_2.model_copy(update={"state": "attention"})
+    board["sessions"] = [MANAGER, CODER, granted, BY_HAND]
+    board["agents"] = [_row(MANAGER, "working"), _row(CODER, "attention"), _row(granted, "working")]
+
+    frame = watch.board_frame(40, 160, PROJECT).plain
+    assert board["reads"] == ["board_read", "fleet.list_agents"], board["reads"]
+    assert "🔔 NEEDS YOU" in _team_row(frame, "coder-auth"), frame
+    assert "▶ working" in _team_row(frame, "coder-2"), frame
+    assert "◦ waiting for input" in _team_row(frame, "by-hand"), frame
+    assert frame.count("🔔") == 1, frame
+    assert watch.FLEET_UNREAD_PLAIN not in frame
+
+    def unreadable(project: ProjectInfo, *, live_only: bool = True) -> list[FleetAgentStatus]:
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(fleet_service, "list_agents", unreadable)
+    unread = watch.board_frame(40, 160, PROJECT).plain
+    assert "◦ waiting for input" in _team_row(unread, "coder-auth"), unread
+    assert "🔔" not in unread.replace(watch.FLEET_UNREAD_PLAIN, ""), unread
+    assert f"  {watch.FLEET_UNREAD_PLAIN}\n" in unread, unread
+
+
+def test_board_w_says_a_failed_fleet_read_once_and_its_lane_does_not_freeze(
+    board: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #752, finding 3. A fleet read that fails is said once, quietly (a notice: no
+    bell, no lane row of its own), and the lane drops the agents it can no longer vouch for
+    instead of holding the last read's. Each tick reads again: the read that comes back shows
+    the agents, and a need that started while the fleet could not be read rings once. A
+    failure after a good read is said again."""
+    board["sessions"] = [MANAGER, CODER, CODER_2]
+    read = [_row(MANAGER, "working"), _row(CODER, "attention"), _row(CODER_2, "working")]
+    board["agents"] = read
+    failing = {"on": False}
+    listed = fleet_service.list_agents  # the fixture's, which records each read
+
+    def list_agents(project: ProjectInfo, *, live_only: bool = True) -> list[FleetAgentStatus]:
+        if failing["on"]:
+            board["reads"].append("fleet.list_agents (failed)")
+            raise sqlite3.OperationalError("database is locked")
+        return listed(project, live_only=live_only)
+
+    monkeypatch.setattr(fleet_service, "list_agents", list_agents)
+
+    async def run() -> dict[str, Any]:
+        app = Standalone()
+        bells: list[int] = []
+        said: list[str] = []
+        app.bell = lambda: bells.append(1)
+        app.notify = lambda message, **_kw: said.append(str(message))
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            await settle_page(app)
+            panel = app.query_one(BoardPanel)
+            seen: dict[str, Any] = {"read": (lane_rows(panel), _team(panel))}
+            failing["on"] = True
+            before = len(board["reads"])
+            for _ in range(2):
+                panel.refresh_data()
+                await settle_page(app)
+            seen["failed"] = (lane_rows(panel), _team(panel), list(said), len(bells))
+            seen["reads"] = board["reads"][before:]
+            failing["on"] = False
+            board["agents"] = [*read[:2], _row(CODER_2, "attention")]
+            panel.refresh_data()
+            await settle_page(app)
+            seen["back"] = (lane_rows(panel), list(said), len(bells))
+            failing["on"] = True
+            panel.refresh_data()
+            await settle_page(app)
+            seen["again"] = list(said)
+        return seen
+
+    seen = asyncio.run(run())
+    lane, team = seen["read"]
+    assert _waiting_rows(lane) == ["1  🔔 coder-auth waits for you in its pane"], lane
+    assert "🔔" in _team_row(team, "coder-auth"), team
+
+    lane, team, said, bells = seen["failed"]
+    assert seen["reads"] == ["board_read", "fleet.list_agents (failed)"] * 2, seen["reads"]
+    assert _waiting_rows(lane) == [], "the last read's rows are not held as current"
+    assert "🔔" not in team, team
+    assert said == [watch.FLEET_UNREAD], "said once over two failed reads, and nothing else"
+    assert bells == 0, "a failed read rings nothing"
+
+    lane, said, bells = seen["back"]
+    assert _waiting_rows(lane) == [
+        "1  🔔 coder-auth waits for you in its pane",
+        "2  🔔 coder-2 waits for you in its pane",
+    ], lane
+    assert bells == 1, "coder-2's need, new since the last read that worked, rang once"
+    assert said == [watch.FLEET_UNREAD], "nothing more said while it reads"
+    assert seen["again"] == [watch.FLEET_UNREAD] * 2, "a new failure is said again"
+
+
+def test_board_w_reads_its_fleet_one_read_at_a_time_and_the_next_tick_reads_again(
+    board: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``board -w``'s fleet read is one at a time (``BoardApp._read_fleet``): ticks while the
+    last read is still out ask nothing more, and the lane shows what that read brings when it
+    ends. The tick after it reads again, so the lane follows the fleet rather than freeze. The
+    first read is held on an event the test sets (bounded, so a failing test still ends)."""
+    import threading
+
+    release = threading.Event()
+    calls: list[str] = []
+    listed = fleet_service.list_agents
+
+    def held(project: ProjectInfo, *, live_only: bool = True) -> list[FleetAgentStatus]:
+        calls.append(threading.current_thread().name)
+        if len(calls) == 1:
+            release.wait(timeout=60)
+        return listed(project, live_only=live_only)
+
+    monkeypatch.setattr(fleet_service, "list_agents", held)
+    board["sessions"] = [MANAGER, CODER, CODER_2]
+    board["agents"] = [_row(MANAGER, "working"), _row(CODER, "attention"), _row(CODER_2, "working")]
+    not_the_fleet_read = "a group no worker has"  # settle the page around the held read
+
+    async def run() -> dict[str, Any]:
+        app = Standalone()
+        try:
+            async with app.run_test(size=(140, 40)) as pilot:
+                await pilot.pause()
+                await settle_page(app, group=not_the_fleet_read)
+                panel = app.query_one(BoardPanel)
+                for _ in range(2):  # two ticks while the first read is out
+                    panel.refresh_data()
+                    await settle_page(app, group=not_the_fleet_read)
+                seen: dict[str, Any] = {"held": (len(calls), lane_rows(panel))}
+                release.set()
+                await settle_page(app)
+                seen["ended"] = (len(calls), lane_rows(panel))
+                board["agents"] = [*board["agents"][:2], _row(CODER_2, "attention")]
+                panel.refresh_data()
+                await settle_page(app)
+                seen["next"] = (len(calls), lane_rows(panel))
+                return seen
+        finally:
+            release.set()
+
+    seen = asyncio.run(run())
+    calls_held, lane = seen["held"]
+    assert calls_held == 1, "the ticks while the read was out asked nothing"
+    assert _waiting_rows(lane) == [], "no fleet row read yet"
+    calls_ended, lane = seen["ended"]
+    assert calls_ended == 1
+    assert _waiting_rows(lane) == ["1  🔔 coder-auth waits for you in its pane"], lane
+    calls_next, lane = seen["next"]
+    assert calls_next == 2, "the tick after the read ended read again"
+    assert _waiting_rows(lane) == [
+        "1  🔔 coder-auth waits for you in its pane",
+        "2  🔔 coder-2 waits for you in its pane",
+    ], lane
 
 
 def test_the_lane_draws_each_kind_of_the_needs_model_in_its_order() -> None:

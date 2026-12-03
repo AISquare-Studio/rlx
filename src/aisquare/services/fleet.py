@@ -4570,9 +4570,11 @@ def _derive(
     first; then a fresh ``team_session`` row (not ended, seen within
     ``_STALE_AFTER``) decides between working, waiting and attention, and the
     attention of an agent that redraws while it asks (Codex) holds, fresh or not, until
-    ``screen`` (the pane's visible rows, read only then) shows it working again; then
-    recent output (:data:`ACTIVITY_WINDOW`) means working; and when tmux cannot
-    be asked at all the answer is ``unknown``, never a guess.
+    ``screen`` (the pane's visible rows, read only then) shows it working again, and any
+    other agent's attention holds past the stale window while its pane has printed nothing
+    since the notice (:func:`_prompt_held`); then recent output (:data:`ACTIVITY_WINDOW`)
+    means working; and when tmux cannot be asked at all the answer is ``unknown``, never a
+    guess.
 
     A row ``fleet pause`` ended reads ``paused`` (:data:`PAUSED_DETAIL`), never ``exited``:
     it is no agent that finished, and ``fleet resume`` brings it back.
@@ -4620,7 +4622,11 @@ def _derive(
             if _working_on_screen(agent, screen):
                 return "working", None
             return "attention", None
-        elif fresh and board_state == "attention":
+        elif board_state == "attention" and (fresh or _prompt_held(session, pane)):
+            # Past the stale window too, while the pane has printed nothing since the
+            # notice (:func:`_prompt_held`): a permission prompt nobody answered fires
+            # no hook however long it waits, and it still needs the person.
+            #
             # The bell clears when the pane moves on, not only on the next human
             # prompt (#153): a permission that was granted — or an action the
             # classifier approved — produces output after the notification, and
@@ -4671,6 +4677,22 @@ def _derive(
 
 IDLE_SAID_WORKING = "idle (the board said working)"
 """``_derive``'s detail for a ``working`` row whose quiet pane shows an idle prompt (#123)."""
+
+
+def _prompt_held(session: TeamSession, pane: _PaneView | None) -> bool:
+    """Whether a board ``attention`` row past ``_STALE_AFTER`` still holds: its pane, seen
+    this tick, has printed nothing since the notice (review of #752, finding 1).
+
+    The read is the pane's ``window_activity`` (``_PaneView.last_output``), which the
+    tick's one ``list-panes`` already carries: no further tmux or store call. tmux keeps it
+    in whole seconds and the prompt is drawn before its notice, so output in the notice's
+    own second is the drawing, as in :func:`_derive`'s fresh rule. Any later output ends
+    the hold for good: an answer, a prompt dismissed with Esc (which fires no hook), or the
+    redraw of an attach. A pane tmux could not be asked about holds nothing (``unknown``).
+    """
+    return pane is not None and (
+        pane.last_output is None or pane.last_output <= session.last_seen_at
+    )
 
 
 def _redraws_while_asking(agent: FleetAgent) -> bool:

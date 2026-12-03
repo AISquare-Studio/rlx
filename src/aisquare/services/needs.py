@@ -87,6 +87,21 @@ def agent_needs(statuses: Iterable[FleetAgentStatus]) -> list[Need]:
     ]
 
 
+def session_state(stored: str, status: FleetAgentStatus | None) -> str:
+    """The state a board's team block shows for a session row stored ``stored``, whose fleet
+    row is ``status`` (``None``: no fleet row for it was read). Its 🔔 is this model's, as the
+    lane's and the bell's are: a stored ``attention`` shows ``attention`` only while that row's
+    need is :data:`WAITING`. One the fleet derived past (a granted permission: the pane moved
+    on) shows the derived state; one with no fleet row (a session started by hand, or a fleet
+    that could not be read) shows ``waiting``, as the lane and the bell leave it out. Any other
+    stored state shows as stored."""
+    if stored != "attention":
+        return stored
+    if status is None:
+        return "waiting"  # the state at its prompt, not the need
+    return "attention" if agent_need(status) == WAITING else status.state
+
+
 def frame(statuses: Iterable[FleetAgentStatus]) -> dict[str, str | None]:
     """One frame as the bell compares them (:func:`rings`): each row's need, by its agent id,
     ``None`` for a row seen with none."""

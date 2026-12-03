@@ -1126,21 +1126,18 @@ class BoardPanel(Vertical):
                 self._paint_team()
 
     def _paint_team(self) -> None:
-        """The team block, from what the panel holds: a session whose stored ``attention`` the
-        fleet's derived state has moved past (a granted permission: Claude Code fires no hook
-        until the turn's Stop) shows what the fleet derived, as the lane and the sidebar do."""
-        moved_on = {
-            status.agent.session_id: status.state
-            for status in self.agents or ()
-            if status.agent.session_id and needs_model.agent_need(status) != needs_model.WAITING
-        }
+        """The team block, from what the panel holds. Its 🔔 is the needs model's, as the lane's
+        and the sidebar's are (``needs.session_state``): a stored ``attention`` the fleet derived
+        past (a granted permission: Claude Code fires no hook until the turn's Stop) shows what
+        the fleet derived, and one with no fleet row (a session started by hand, no fleet read
+        yet, or one that failed) shows no bell."""
         self.query_one("#sessions", Static).update(
             watch._session_lines(
                 list(self._sessions.values()),
                 self._labels,
                 switches=self._switches,
                 names=self._names,
-                moved_on=moved_on,
+                fleet=self.agents or (),
             )
         )
 
@@ -1163,6 +1160,19 @@ class BoardPanel(Vertical):
             if needs_model.rings(self._prev_needs, after):
                 self.app.bell()
             self._prev_needs = after
+        self._draw_agents()
+
+    def fleet_unread(self) -> None:
+        """``board -w``'s read of the fleet failed: the rows the panel held are no longer known,
+        so the lane drops its agents and the team block its 🔔 (no fleet row, no need), rather
+        than hold the last read's as if they were current. The bell keeps the last frame it
+        compared: no bell for the failure, and a need that started while the fleet could not be
+        read rings once on the read that sees it. The board's own rows, questions among them,
+        stay as its tick read them. Saying so is the host's (``cli.watch``), once."""
+        self.agents = []
+        self._draw_agents()
+
+    def _draw_agents(self) -> None:
         if self.is_mounted and self.is_on_screen:
             if self._sessions:  # before the first read there is no team to draw yet
                 self._paint_team()
