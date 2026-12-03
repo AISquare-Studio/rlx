@@ -99,8 +99,13 @@ class Offer:
     def tray_only(self) -> bool:
         """Whether the row offers the tray extra alone: no newer release is out and no home to
         move, and the press runs the same one-click upgrade, which reinstalls the release that
-        runs with the extra (``lifecycle.UpgradePlan.tray_only``, PL15)."""
-        return self.tray is not None and self.home_move is None and self.version == self.current
+        runs with the extra (``lifecycle.UpgradePlan.tray_only``, PL15). Compared as releases
+        (``install_route.same_version``): a hotfix's four parts, ``0.10.2.1``, are one."""
+        return (
+            self.tray is not None
+            and self.home_move is None
+            and install_route.same_version(self.version, self.current)
+        )
 
 
 def lookup_latest() -> str | None:

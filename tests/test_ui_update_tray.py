@@ -192,6 +192,18 @@ def test_an_old_home_s_move_says_it_adds_the_icon_too() -> None:
     assert "adds" not in control.body().plain, "control: a home that has the extra"
 
 
+def test_the_hotfix_s_four_part_release_is_the_same_release_in_the_dialog() -> None:
+    """0.10.2.1, the hotfix that carries PL15, with PyPI at 0.10.2.1: the add alone."""
+    plan = replace(_tray_plan("0.10.2.1"), current="0.10.2.1")
+
+    screen = UpdateScreen(plan, 0, "0.10.2.1", checking=False)
+
+    assert screen.adds_tray_only and screen.confirm_label == "Restart & add"
+    assert str(screen.heading()) == f"Add rlx's {ICON}"
+    newer = UpdateScreen(plan, 0, "0.10.3", checking=False)
+    assert not newer.adds_tray_only and str(newer.heading()) == "Update rlx 0.10.2.1 → 0.10.3"
+
+
 def test_live_agents_keep_running_through_the_add() -> None:
     screen = UpdateScreen(_tray_plan(), 2, "0.9.0", checking=False)
 

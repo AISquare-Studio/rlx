@@ -249,6 +249,53 @@ def test_a_jump_from_0_10_1_ends_with_an_install_that_adds_the_tray_with_nothing
     assert len(machine.installs) == 1, "once it has the extra, nothing more is installed"
 
 
+@pytest.mark.parametrize(
+    "latest", ["0.10.2.1", "0.10.2"], ids=["pypi-at-the-hotfix", "pypi-behind"]
+)
+def test_a_jump_from_0_10_1_to_the_hotfix_0_10_2_1_gets_the_same_release_offer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: Machine,  # noqa: F811
+    runner: CliRunner,
+    latest: str,
+) -> None:
+    """The 0.10.2.1 hotfix carries this (the manager, after the owner's call): its four-part
+    version is installed by 0.10.1's upgrade (no tray), and PyPI's latest is 0.10.2.1 too, or
+    still 0.10.2. Either is nothing newer: the check offers the icon alone, as the same release,
+    and the upgrade reinstalls 0.10.2.1 with the extra, its floor the four parts."""
+    prefix = _running(tmp_path, monkeypatch, current="0.10.2.1")
+    machine.latest = LatestRelease(latest)
+    machine.new_version = "0.10.2.1"
+    _uv_writes_its_receipt(monkeypatch, prefix)
+
+    offer = updates.check_for_release(NOW)
+    plan = lifecycle.upgrade_plan()
+    result = runner.invoke(app, ["upgrade", "--yes"])
+
+    assert offer == updates.Offer(
+        version="0.10.2.1", current="0.10.2.1", runnable=True, announce=False, tray="menu bar icon"
+    )
+    assert offer.tray_only and not offer.home_only
+    assert plan.update_available is False and plan.tray_only and not plan.up_to_date
+    assert result.exit_code == 0, result.output
+    assert [install[0][-1] for install in machine.installs] == ["aisquare-cli[tray]>=0.10.2.1"]
+    assert "✓ the menu bar icon was added to rlx 0.10.2.1 (the tray extra)" in result.output
+    assert updates.check_for_release(NOW) is None, "once added, no row"
+
+
+def test_the_hotfix_s_four_parts_are_one_release_and_newer_than_0_10_2() -> None:
+    """What the offer and the plan compare with (``install_route.version_key``)."""
+    assert install_route.same_version("0.10.2.1", "0.10.2.1")
+    assert lifecycle.newer_release("0.10.2.1", "0.10.2.1") is False
+    assert lifecycle.newer_release("0.10.2.1", "0.10.2") is True, "control: not 0.10.2"
+    assert lifecycle.newer_release("0.10.3", "0.10.2.1") is True
+    offer = updates.Offer("0.10.2.1", "0.10.2.1", runnable=True, announce=False, tray="tray icon")
+    assert offer.tray_only
+    assert not updates.Offer(
+        "0.10.3", "0.10.2.1", runnable=True, announce=True, tray="tray icon"
+    ).tray_only, "control: a newer release is an update"
+
+
 def test_at_a_terminal_the_question_names_the_icon(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

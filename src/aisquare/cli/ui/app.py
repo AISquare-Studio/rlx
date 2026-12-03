@@ -4619,7 +4619,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if found is not None and current is not None:
             newer = lifecycle_service.newer_release(found, current) is True
             if not newer and (home is not None or tray):
-                if offer is not None and offer.version != offer.current:
+                if offer is not None and not install_route.same_version(
+                    offer.version, offer.current
+                ):
                     self.release = offer = replace(offer, version=current, announce=False)
                     self.sidebar.show_update(
                         current,
