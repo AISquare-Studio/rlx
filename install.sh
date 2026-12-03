@@ -606,8 +606,12 @@ _sudo_keep() {
     # the refreshing, not the keep-alive: one that ended there would be reaped unseen,
     # and `sudo_done` would signal its PID, by then free for any other program to take
     # (review of #754). Its sleep is a child it waits on and stops with it: the trap
-    # kills the sleep `$!` names unless that one has been reaped. It ignores Ctrl-C, as
-    # any background job of a script does; the installer's INT trap stops it.
+    # kills the sleep `$!` names unless that one has been reaped, and waits for it, so
+    # it never ends with its sleep alive. It kills with KILL, which nothing can catch: a
+    # TERM sent as the sleep was being started reached a child that still had this sh's
+    # trap, which swallowed it, and the sleep ran its whole length (IN1c; sent at once,
+    # about half were lost under dash and bash). It ignores Ctrl-C, as any background
+    # job of a script does; the installer's INT trap stops it.
     # shellcheck disable=SC2016 # the keep-alive's own variables, expanded by its sh
     sh -c '
         parent_now() {
@@ -634,7 +638,10 @@ _sudo_keep() {
             fi
         }
         stop() {
-            [ "$!" = "$reaped" ] || kill "$!" 2>/dev/null
+            if [ "$!" != "$reaped" ]; then
+                kill -KILL "$!" 2>/dev/null
+                wait "$!" 2>/dev/null
+            fi
             exit 0
         }
         reaped=
