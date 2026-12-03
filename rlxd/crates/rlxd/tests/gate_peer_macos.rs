@@ -1040,6 +1040,106 @@ fn an_unsigned_user_app_is_pinned_and_a_changed_one_pairs_again_only_by_a_confir
     assert!(!log.contains(&code) && !audit.contains(&code));
 }
 
+/// The macOS twin of `gate_peer_linux.rs`'s `a_pairing_collected_after_its_app_changed_is_refused`
+/// (#82): gate.pair_wait checks the peer again before it mints, and it must pass as it did
+/// when it asked, at the same level and running the same code.
+///
+/// On macOS the code can't change under a live connection. rlxd pins the audit token at
+/// accept, so after an exec the socket names another pid version. A replaced file isn't the
+/// code the kernel runs. The peer check refuses both before it compares. What can change is
+/// the install the same process is matched at, and with it the level and the pin. The app
+/// here is root's `/usr/bin/ruby`, holding the connection and relaying its standard input
+/// and output to it. Ruby, because its only arm64 slice is `arm64e`: rlxd compares the
+/// running code with the file's default code directory, and a binary with an `arm64e.x1`
+/// slice as well, such as `nc` or `perl`, may run the other one (`nc` did, on macOS 27).
+/// The table names two installs of it: a user one, a link the test makes and then removes,
+/// and a protected one, `/usr/bin/ruby` itself. Through the link it asks as
+/// `unsigned_user`, pinned by its cdhash, and waits for a confirm. The link goes, the user
+/// confirms, and it collects as `unsigned_protected` with no pin: `app_changed`, and
+/// nothing is paired.
+#[test]
+fn a_pairing_collected_after_its_apps_install_changed_is_refused() {
+    use std::io::{BufRead, BufReader, Write};
+    let ruby = Path::new("/usr/bin/ruby");
+    let home = TestHome::new();
+    let link = home.root().join("rlxapp");
+    std::os::unix::fs::symlink(ruby, &link).unwrap();
+    let install = format!(
+        "user|{}|/usr/bin\nprotected|{}|/usr/bin",
+        link.display(),
+        ruby.display()
+    );
+    let home = home.with_env("RLXD_TEST_GATE_INSTALL", &install);
+    home.start();
+    // The relay: lines from its standard input to rlxd, and rlxd's to its output.
+    let relay = "require 'socket'; s = UNIXSocket.new(ARGV[0]); $stdout.sync = true; \
+                 Thread.new { while (l = s.gets); $stdout.write(l); end }; \
+                 while (l = $stdin.gets); s.write(l); end";
+    let mut app = Command::new(ruby)
+        .args(["-e", relay])
+        .arg(Home::at(home.root()).socket())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut to_rlxd = app.stdin.take().unwrap();
+    let out = app.stdout.take().unwrap();
+    let (lines, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    // One request on the app's connection, and its reply.
+    let mut ask = |id: u64, method: &str, params: serde_json::Value| {
+        let request = serde_json::json!({"id": id, "method": method, "params": params});
+        writeln!(to_rlxd, "{request}").unwrap();
+        loop {
+            let line = said
+                .recv_timeout(Duration::from_secs(60))
+                .unwrap_or_else(|e| panic!("no reply to {method}: {e}"));
+            let reply: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if reply["id"] == id {
+                break reply;
+            }
+        }
+    };
+    let hello = ask(
+        1,
+        "hello",
+        serde_json::json!({"token": home.token(), "protocol_version": 1,
+            "client": "gate-peer-macos", "client_version": "0", "role": "cli",
+            "capabilities": []}),
+    );
+    assert_eq!(hello["ok"], true, "{hello}");
+    let pending = ask(2, "gate.pair", serde_json::json!({}));
+    assert_eq!(pending["data"]["status"], "pending", "{pending}");
+    assert_eq!(pending["data"]["trust"], "unsigned_user", "{pending}");
+    assert_eq!(pending["data"]["pin"]["kind"], "cdhash", "{pending}");
+    // The same process, now matched at the protected install only.
+    std::fs::remove_file(&link).unwrap();
+    let answer = serde_json::json!({"request_id": pending["data"]["request_id"],
+        "approve": true, "code": pending["data"]["code"]});
+    let confirmed = home.rlxd(&["call", "gate.pair_answer", &answer.to_string()]);
+    assert_eq!(confirmed.code(), Some(0), "{confirmed:?}");
+    let waited = ask(3, "gate.pair_wait", serde_json::json!({}));
+    let _ = app.kill();
+    let _ = app.wait();
+    assert_eq!(waited["error"]["code"], "not_gate", "{waited}");
+    let detail = &waited["error"]["detail"];
+    assert_eq!(detail["reason"], "app_changed", "{waited}");
+    assert_eq!(detail["pinned"], pending["data"]["pin"], "{waited}");
+    assert!(!home.gate_json().exists(), "nothing was paired");
+    assert!(
+        home.log().contains("changed while its pairing waited"),
+        "{}",
+        home.log()
+    );
+}
+
 // --- #57 part 3: never the asking app's own confirm (the security review, #5632) --------
 
 /// Set in the helper: which of its own requests it confirms itself, `connection` (from
