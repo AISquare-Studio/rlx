@@ -294,6 +294,7 @@ windows it holds: REVIEW-485 round 2), so five was too few."""
 #: grace period instant without touching the logic they time.
 _sleep: Callable[[float], None] = time.sleep
 _monotonic: Callable[[], float] = time.monotonic
+_wall: Callable[[], float] = time.time
 
 #: The board states a fresh ``team_session`` row can hand a fleet row (§5.1).
 _BOARD_STATES: dict[str, FleetAgentState] = {
@@ -9620,6 +9621,7 @@ def wait_for_room(
     *,
     bound: str,
     said: Callable[[str], None] | None = None,
+    starts: bool = True,
 ) -> GateResult:
     """Read the machine every :data:`GATE_POLL_SECONDS` until it has room for a heavy run, or
     ``wait_seconds`` (``bound``, in words) have passed. Room is memory and the CPU both:
@@ -9633,9 +9635,19 @@ def wait_for_room(
       (``cpu_busy_at_the_bound``): a slow run beats none, and the caller says so once.
 
     A reading that cannot be taken passes, as it does at admission: the gate cannot hold a
-    run on a number it cannot read (Windows has no load average). ``said`` hears one line
-    for each of the two the first time it holds the run, and nothing more while it waits.
-    Every pause is one sleep up to the next reading, never past the bound: no busy loop."""
+    run on a number it cannot read (Windows has no load average).
+
+    **One start at a time** (review of #765, 5): gates waiting on one home read the same
+    load5, which lags by minutes, so when it dips they would all start at once. A gate with
+    room also takes the home's start slot (:func:`_take_the_start_slot`): at most one gated
+    start per :data:`GATE_POLL_SECONDS`, so each run's load begins to show before the next
+    starts. A gate that finds the slot taken sleeps until it frees and reads the machine
+    again. The bound still wins: at it, the gate runs. ``starts`` false (no command to run)
+    takes no slot.
+
+    ``said`` hears what the gate waits for, once each: memory, the CPU, or its turn. With
+    memory and the CPU both short at once it hears one line, and memory decides (review of
+    #765, 4). Every pause is one sleep up to the next reading, never past the bound."""
     thresholds = busy_thresholds(settings())
     started = _monotonic()
     told: set[str] = set()
@@ -9646,17 +9658,17 @@ def wait_for_room(
         shown = busy or cpu[0]
         enough = head.available_mb is None or head.available_mb >= needed_mb
         memory_ok = enough and head.pressure != "critical"
-        if memory_ok and busy is None:
-            return GateResult(
-                True,
-                head.available_mb,
-                needed_mb,
-                _monotonic() - started,
-                head.pressure,
-                cpu=shown,
-            )
         waited = _monotonic() - started
+        turn = 0.0
+        if memory_ok and busy is None:
+            turn = _take_the_start_slot(cpu) if starts else 0.0
+            if turn <= 0:
+                return GateResult(
+                    True, head.available_mb, needed_mb, waited, head.pressure, cpu=shown
+                )
         if waited >= wait_seconds:
+            if memory_ok and starts:
+                _take_the_start_slot(cpu, at_the_bound=True)
             return GateResult(
                 memory_ok,
                 head.available_mb,
@@ -9664,18 +9676,73 @@ def wait_for_room(
                 waited,
                 head.pressure,
                 cpu=shown,
-                cpu_busy_at_the_bound=memory_ok,
+                cpu_busy_at_the_bound=memory_ok and busy is not None,
             )
-        if said is not None and not memory_ok and "memory" not in told:
-            told.add("memory")
-            said(
-                f"waiting for memory: {_memory_short(head, needed_mb)};"
-                f" it waits up to {bound}, then runs nothing"
-            )
-        if said is not None and busy is not None and "cpu" not in told:
-            told.add("cpu")
-            said(f"waiting for the CPU: {busy.said()}; it waits up to {bound}, then runs anyway")
-        _sleep(min(GATE_POLL_SECONDS, max(wait_seconds - waited, 0.0)))
+        if said is not None:
+            if not memory_ok and "memory" not in told:
+                told.add("memory")
+                if busy is not None and "cpu" not in told:
+                    told.add("cpu")
+                    said(
+                        f"waiting for memory and the CPU: {_memory_short(head, needed_mb)};"
+                        f" {busy.said()}; it waits up to {bound}, then runs nothing while memory"
+                        " is short"
+                    )
+                else:
+                    said(
+                        f"waiting for memory: {_memory_short(head, needed_mb)};"
+                        f" it waits up to {bound}, then runs nothing"
+                    )
+            elif memory_ok and busy is not None and "cpu" not in told:
+                told.add("cpu")
+                said(
+                    f"waiting for the CPU: {busy.said()}; it waits up to {bound}, then runs anyway"
+                )
+            elif turn > 0 and "turn" not in told:
+                told.add("turn")
+                said(
+                    f"waiting its turn: another gated run started under {GATE_POLL_SECONDS:g} s"
+                    f" ago, and one starts every {GATE_POLL_SECONDS:g} s so each one's load"
+                    " shows before the next"
+                )
+        pause = turn if turn > 0 else GATE_POLL_SECONDS
+        _sleep(min(pause, max(wait_seconds - waited, 0.0)))
+
+
+GATE_START_LOCK = "fleet-gate.lock"
+GATE_START_STAMP = "fleet-gate.start"
+"""Under ``<home>/run/locks``: the lock one gate at a time holds to read and write the stamp,
+and the stamp, the wall-clock time of this home's last gated start (review of #765, 5)."""
+_GATE_START_LOCK_WAIT = 1.0
+
+
+def _take_the_start_slot(cpu: Sequence[load_core.Signal], *, at_the_bound: bool = False) -> float:
+    """``0`` once this gate has taken the home's start slot (the stamp written now), else the
+    seconds until the slot frees: under :data:`GATE_POLL_SECONDS` since the last gated start.
+    ``at_the_bound``: it is taken whatever the stamp says, as the bound wins.
+
+    Never holds a run on itself: with every CPU signal turned off there is nothing to stagger
+    on, and a stamp or lock that cannot be read or written (a full disk, a lock another gate
+    keeps past a second) lets the run start."""
+    if all(signal.verdict == "off" for signal in cpu):
+        return 0.0
+    folder = paths.run_dir() / "locks"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with holding(folder / GATE_START_LOCK, wait_s=_GATE_START_LOCK_WAIT):
+            stamp = folder / GATE_START_STAMP
+            now = _wall()
+            try:
+                last: float | None = float(stamp.read_text(encoding="ascii").strip())
+            except (OSError, ValueError):
+                last = None
+            since = now - last if last is not None else None
+            if not at_the_bound and since is not None and 0.0 <= since < GATE_POLL_SECONDS:
+                return GATE_POLL_SECONDS - since
+            stamp.write_text(f"{now:.3f}\n", encoding="ascii")
+            return 0.0
+    except OSError:  # TimeoutError too: the lock another gate kept past its wait
+        return 0.0
 
 
 def _memory_short(head: memory_core.Headroom, needed_mb: int) -> str:
@@ -9687,8 +9754,36 @@ def _memory_short(head: memory_core.Headroom, needed_mb: int) -> str:
 
 _PYTEST_NAMES = frozenset({"pytest", "py.test"})
 _PYTHON_NAME = re.compile(r"python[0-9.]*w?")
-_WORKERS_OPTIONS = ("-n", "--numprocesses")
 _PYTHON_VALUE_OPTIONS = frozenset({"-W", "-X", "-Q"})
+_WORKERS_OPTIONS = frozenset({"-n", "--numprocesses"})
+_WORKERS_VALUE = re.compile(r"\d+|auto|logical")
+_WORKERS_WORD = re.compile(r"(-n=?|--numprocesses=)(\d+|auto|logical)")
+_PYTEST_VALUE_OPTIONS = frozenset(
+    {
+        "-W", "-c", "-k", "-m", "-o", "-p", "-r",
+        "--anyio-mode", "--assert", "--basetemp", "--capture", "--code-highlight", "--color",
+        "--confcutdir", "--config-file", "--cov-config", "--cov-context", "--cov-fail-under",
+        "--cov-precision", "--cov-report", "--deselect", "--dist", "--doctest-glob",
+        "--doctest-report", "--durations", "--durations-min", "--durations-path", "--group",
+        "--ignore", "--ignore-glob", "--import-mode", "--junit-prefix", "--junit-xml",
+        "--junitprefix", "--junitxml", "--log-auto-indent", "--log-cli-date-format",
+        "--log-cli-format", "--log-cli-level", "--log-date-format", "--log-disable",
+        "--log-file", "--log-file-date-format", "--log-file-format", "--log-file-level",
+        "--log-file-mode", "--log-format", "--log-level", "--max-warnings",
+        "--max-worker-restart", "--maxfail", "--maxprocesses", "--maxschedchunk",
+        "--override-ini", "--pastebin", "--pdbcls", "--px", "--pythonwarnings",
+        "--report-chars", "--rootdir", "--rsyncdir", "--rsyncignore", "--show-capture",
+        "--splits", "--splitting-algorithm", "--tb", "--testrunuid", "--tx", "--verbosity",
+    }
+)  # fmt: skip
+"""pytest's options that take their value as the next word, so that word is never read as
+``-n`` (review of #765, 1: ``-W -n8``, ``--deselect -n9``). Measured from pytest 9.1.1's own
+parser with this repository's plugins (xdist, pytest-cov, pytest-split, anyio): every action
+with a required value, ``-n`` / ``--numprocesses`` aside. ``--cov`` and ``--debug`` take an
+optional one, which argparse never fills with an option such as ``-n8``."""
+XDIST_AUTO_WORKERS_ENV = "PYTEST_XDIST_AUTO_NUM_WORKERS"
+"""What xdist starts for ``-n auto`` and ``-n logical`` when it is set: the cap reaches a
+``-n auto`` from ``addopts``, ``PYTEST_ADDOPTS`` or an ini file this way (review of #765, 3)."""
 
 
 @dataclass(frozen=True)
@@ -9700,22 +9795,35 @@ class CappedCommand:
     """The cap it ran under: ``None`` for a command that is not pytest, or no cap."""
     said: tuple[str, ...] = ()
     """One line for each explicit ``-n N`` lowered to the cap."""
+    env: Mapping[str, str] = field(default_factory=dict)
+    """What the run's environment gains: :data:`XDIST_AUTO_WORKERS_ENV`, unless set already."""
 
 
-def cap_test_workers(command: Sequence[str], cap: int, *, cpus: int | None) -> CappedCommand:
+def cap_test_workers(
+    command: Sequence[str],
+    cap: int,
+    *,
+    cpus: int | None,
+    environ: Mapping[str, str] | None = None,
+) -> CappedCommand:
     """``[fleet] test_gate_workers`` on a gated pytest run (PL9): at most ``cap`` xdist workers.
 
     A command is pytest when it is ``pytest`` / ``py.test`` or a Python run with ``-m pytest``,
-    by any path and with ``.exe``. Its ``-n`` / ``--numprocesses`` (``-n 8``, ``-n8``,
-    ``-n=8``, ``--numprocesses=8``) is rewritten in place:
+    by any path and with ``.exe``. Only a word that IS xdist's option is rewritten: ``-n`` or
+    ``--numprocesses`` followed by its value, or one word ``-n8``, ``-n=8``,
+    ``--numprocesses=8``, with ``auto`` or ``logical`` in place of the number. Never the value
+    of another option (:data:`_PYTEST_VALUE_OPTIONS`: ``-k "-n 8"``, ``-W -n8``,
+    ``--deselect -n9``), and nothing after ``--``. In those words:
 
     - ``auto`` / ``logical`` become the cap, or ``cpus`` when fewer, as xdist would never
       start more than the machine has;
     - a number above the cap becomes the cap, with one line saying so;
-    - a number at or below it, or a value xdist itself would refuse, is left as it is.
+    - a number at or below it is left as it is.
 
-    Any other command, or a cap of 0, is returned unchanged. Arguments after ``--`` are
-    pytest's positional ones, never read as options."""
+    The run's environment also gains :data:`XDIST_AUTO_WORKERS_ENV` at that same number,
+    unless ``environ`` (this process's by default) sets it already: a ``-n auto`` that comes
+    from a configuration file is capped too. Any other command, or a cap of 0, is returned
+    unchanged, with nothing added to its environment."""
     if cap <= 0:
         return CappedCommand(list(command), None)
     start = _pytest_arguments(command)
@@ -9731,43 +9839,40 @@ def cap_test_workers(command: Sequence[str], cap: int, *, cpus: int | None) -> C
         if word == "--":
             out.extend(words[index:])
             break
-        value: str | None = None
-        joined: str | None = None
+        if word in _PYTEST_VALUE_OPTIONS:
+            out.extend(words[index : index + 2])  # the option and its value, as they are
+            index += 2
+            continue
+        joined = _WORKERS_WORD.fullmatch(word)
         if word in _WORKERS_OPTIONS and index + 1 < len(words):
             value = words[index + 1]
-        elif word.startswith("--numprocesses="):
-            joined, value = "--numprocesses=", word.removeprefix("--numprocesses=")
-        elif word.startswith("-n=") or (word.startswith("-n") and len(word) > 2 and word[2] != "-"):
-            joined = "-n=" if word.startswith("-n=") else "-n"
-            value = word.removeprefix(joined)
-        if value is None:
+            lowered = _lowered(value, cap, auto) if _WORKERS_VALUE.fullmatch(value) else value
+            out.extend([word, lowered])
+            index += 2
+        elif joined is not None:
+            value = joined.group(2)
+            lowered = _lowered(value, cap, auto)
+            out.append(joined.group(1) + lowered)
+            index += 1
+        else:
             out.append(word)
             index += 1
             continue
-        lowered = _lowered(value, cap, auto)
         if lowered != value and value not in ("auto", "logical"):
             said.append(
-                f"-n {value} lowered to -n {cap}: the gate runs at most {cap} test workers"
-                " ([fleet] test_gate_workers)"
+                f"-n {value} lowered to -n {cap}: the gate runs at most {cap} test workers at"
+                " a time"
             )
-        if joined is None:
-            out.extend([word, lowered])
-            index += 2
-        else:
-            out.append(joined + lowered)
-            index += 1
-    return CappedCommand(out, cap, tuple(said))
+    source = os.environ if environ is None else environ
+    env = {} if XDIST_AUTO_WORKERS_ENV in source else {XDIST_AUTO_WORKERS_ENV: auto}
+    return CappedCommand(out, cap, tuple(said), env)
 
 
 def _lowered(value: str, cap: int, auto: str) -> str:
     """``-n``'s value under the cap: ``auto`` for auto and logical, the cap for more."""
     if value in ("auto", "logical"):
         return auto
-    try:
-        asked = int(value)
-    except ValueError:
-        return value  # xdist refuses it itself, in its own words
-    return str(cap) if asked > cap else value
+    return str(cap) if int(value) > cap else value
 
 
 def _pytest_arguments(command: Sequence[str]) -> int | None:

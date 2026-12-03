@@ -16,14 +16,14 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner, Result
 
 from aisquare.cli.app import app
-from aisquare.core import load, memory
+from aisquare.core import load, memory, paths
 from aisquare.core.config import FleetSettings
 from aisquare.services import fleet as fleet_service
 
@@ -33,6 +33,8 @@ BUSY = load.CpuLoad(29.4, 14, None)
 CALM = load.CpuLoad(1.4, 14, None)
 ROOMY = 8_000
 SHORT = 900
+#: The stubbed wall clock's start: the start stamp's time, moved by the same sleeps.
+WALL0 = 1_764_000_000.0
 
 
 class Machine:
@@ -55,6 +57,7 @@ class Machine:
         monkeypatch.setattr(memory, "headroom", self._memory)
         monkeypatch.setattr(fleet_service, "_sleep", self._sleep)
         monkeypatch.setattr(fleet_service, "_monotonic", lambda: self.clock)
+        monkeypatch.setattr(fleet_service, "_wall", lambda: WALL0 + self.clock)
 
     def _cpu(self) -> load.CpuLoad:
         self.reads += 1
@@ -69,14 +72,25 @@ class Machine:
         self.clock += seconds
 
 
+class Runs(list[list[str]]):
+    """The commands the gate ran, and beside each the environment it was handed (``None``:
+    this process's own, as ``subprocess.run`` reads it)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.envs: list[Mapping[str, str] | None] = []
+
+
 @pytest.fixture
-def ran(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+def ran(monkeypatch: pytest.MonkeyPatch) -> Runs:
     """The commands the gate ran, recorded instead of run: no child process at all, on any OS.
     Each exits 0."""
-    seen: list[list[str]] = []
+    seen = Runs()
 
-    def run(command: Sequence[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+    def run(command: Sequence[str], **kwargs: object) -> subprocess.CompletedProcess[bytes]:
         seen.append(list(command))
+        env = kwargs.get("env")
+        seen.envs.append(dict(env) if isinstance(env, Mapping) else None)
         return subprocess.CompletedProcess(list(command), 0)
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -102,6 +116,15 @@ WAITING_CPU = (
 WAITING_MEMORY = (
     "… waiting for memory: 900 MB available, 2048 MB needed; it waits up to {bound},"
     " then runs nothing"
+)
+WAITING_BOTH = (
+    "… waiting for memory and the CPU: 900 MB available, 2048 MB needed;"
+    " cpu load 2.10 per CPU (load5 29.4 / 14), busy at >= 1 per CPU;"
+    " it waits up to {bound}, then runs nothing while memory is short"
+)
+TURN = (
+    "… waiting its turn: another gated run started under 5 s ago, and one starts every 5 s"
+    " so each one's load shows before the next"
 )
 ANYWAY = (
     "… running anyway after {bound}: the CPU is still busy"
@@ -148,19 +171,45 @@ def test_at_the_bound_a_busy_cpu_runs_the_command_anyway_and_says_so_once(
     ]
 
 
-def test_memory_and_the_cpu_both_hold_and_each_is_said_once(
+def test_memory_and_the_cpu_both_short_say_one_line_and_memory_decides(
     runner: CliRunner, monkeypatch: pytest.MonkeyPatch, ran: list[list[str]]
 ) -> None:
-    """Memory short and the CPU busy, then memory back with the CPU still busy, then both
-    fine: it runs on the third reading. One line for each thing it waited for."""
+    """Review of #765, 4: memory short and the CPU busy at once said "then runs nothing" and
+    "then runs anyway" in two lines. Now one line names both, and says memory decides. Then
+    memory back with the CPU still busy, then both fine: it runs on the fourth reading, with
+    nothing more said."""
     machine = Machine(monkeypatch, cpu=[BUSY, BUSY, BUSY, CALM], free=[SHORT, SHORT, ROOMY])
     result = _gate(runner, "--wait", "15m", "--", "make", "check")
     assert result.exit_code == 0, result.output
     assert ran == [["make", "check"]]
     assert machine.slept == [5.0, 5.0, 5.0]
+    assert result.stderr.splitlines() == [WAITING_BOTH.format(bound="15m")]
+
+
+def test_memory_short_alone_then_the_cpu_says_each_once(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, ran: list[list[str]]
+) -> None:
+    """Control: one after the other, each is new, and each is said once."""
+    machine = Machine(monkeypatch, cpu=[CALM, BUSY, BUSY, CALM], free=[SHORT, ROOMY])
+    result = _gate(runner, "--wait", "15m", "--", "make", "check")
+    assert result.exit_code == 0 and ran == [["make", "check"]]
+    assert machine.slept == [5.0, 5.0, 5.0]
     assert result.stderr.splitlines() == [
         WAITING_MEMORY.format(bound="15m"),
         WAITING_CPU.format(bound="15m"),
+    ]
+
+
+def test_both_short_at_the_bound_runs_nothing_and_says_one_line(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, ran: list[list[str]]
+) -> None:
+    """Memory decides: exit 75, and never a word of running anyway."""
+    Machine(monkeypatch, cpu=[BUSY], free=[SHORT])
+    result = _gate(runner, "--wait", "12s", "--", "make", "check")
+    assert result.exit_code == fleet_service.GATE_EXIT and ran == []
+    assert result.stderr.splitlines() == [
+        WAITING_BOTH.format(bound="12s"),
+        "✗ not run: 900 MB available, 2048 MB needed for 12s",
     ]
 
 
@@ -239,17 +288,18 @@ def test_the_lines_are_plain_words(
 ) -> None:
     """What a person reads: no traceback, no internal name, no JSON, every line one sentence
     a person can act on. Each says what holds the run and what happens next."""
+    monkeypatch.setattr(os, "cpu_count", lambda: 14)
     Machine(monkeypatch, cpu=[BUSY], free=[SHORT, ROOMY])
-    result = _gate(runner, "--wait", "10s", "--", "make", "check")
+    result = _gate(runner, "--wait", "10s", "--", "pytest", "-n", "8")
     lines = result.stderr.splitlines()
     assert lines == [
-        WAITING_MEMORY.format(bound="10s"),
-        WAITING_CPU.format(bound="10s"),
+        WAITING_BOTH.format(bound="10s"),
         ANYWAY.format(bound="10s"),
+        "… -n 8 lowered to -n 3: the gate runs at most 3 test workers at a time",
     ]
     for line in lines:
         assert line.startswith("… ") and "\n" not in line
-        for internal in ("Signal", "verdict", "busy_load_per_cpu", "GateResult", "{", "_"):
+        for internal in ("Signal", "verdict", "GateResult", "{", "_", "[fleet]", "workers ("):
             assert internal not in line, (internal, line)
 
 
@@ -305,6 +355,9 @@ def test_json_says_it_in_its_one_object_and_never_in_prose(
          ["pytest", "-k", "gate", "--", "-n", "8"], False),
         (["pytest", "-n", "eight"], ["pytest", "-n", "eight"], False),
         (["pytest", "-n"], ["pytest", "-n"], False),
+        (["pytest", "-p", "no:randomly", "-n", "8"],
+         ["pytest", "-p", "no:randomly", "-n", "3"], True),
+        (["pytest", "-m", "slow", "-n8"], ["pytest", "-m", "slow", "-n3"], True),
     ],
 )  # fmt: skip
 def test_a_pytest_run_gets_at_most_the_cap(
@@ -316,9 +369,7 @@ def test_a_pytest_run_gets_at_most_the_cap(
     assert len(capped.said) == (1 if lowered else 0)
     if lowered:
         [line] = capped.said
-        assert line.endswith(
-            "lowered to -n 3: the gate runs at most 3 test workers ([fleet] test_gate_workers)"
-        )
+        assert line.endswith("lowered to -n 3: the gate runs at most 3 test workers at a time")
 
 
 @pytest.mark.parametrize(
@@ -334,8 +385,9 @@ def test_a_pytest_run_gets_at_most_the_cap(
     ],
 )
 def test_a_command_that_is_not_pytest_is_untouched(command: list[str]) -> None:
-    capped = fleet_service.cap_test_workers(command, 3, cpus=14)
+    capped = fleet_service.cap_test_workers(command, 3, cpus=14, environ={})
     assert capped.command == command and capped.cap is None and capped.said == ()
+    assert capped.env == {}, "nothing added to its environment either"
 
 
 def test_auto_never_asks_for_more_workers_than_the_machine_has() -> None:
@@ -399,10 +451,7 @@ def test_the_gate_runs_pytest_under_the_configured_cap_and_says_a_lowering_once(
     assert ran == [["pytest", "-n", runs, "tests/test_x.py"]]
     cap = 3 if configured is None else configured
     expected = (
-        [
-            f"… -n {asked} lowered to -n {cap}: the gate runs at most {cap} test workers"
-            " ([fleet] test_gate_workers)"
-        ]
+        [f"… -n {asked} lowered to -n {cap}: the gate runs at most {cap} test workers at a time"]
         if said
         else []
     )
@@ -440,3 +489,172 @@ def test_the_cap_reaches_the_command_the_gate_runs_not_just_the_report(
         _gate(runner, "--", "python", "-m", "pytest", "-n", "auto", str(tmp_path))
         assert ran.pop() == ["python", "-m", "pytest", "-n", runs, str(tmp_path)]
     assert ran == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        ["pytest", "-k", "-n 8"],
+        ["pytest", "-k", "-n8"],
+        ["pytest", "-W", "-n8"],
+        ["pytest", "--deselect", "-n9"],
+        ["python", "-m", "pytest", "-m", "-n=12", "tests"],
+    ],
+    ids=["k-expression", "k-word", "W-value", "deselect-value", "m-value-under-python"],
+)
+def test_an_option_s_value_is_never_read_as_n(command: list[str]) -> None:
+    """Review of #765, 1: ``-k "-n 8"`` came back as ``-k -n3``, which changed what the run
+    selects; ``-W -n8`` and ``--deselect -n9`` were rewritten too. Only a word that IS xdist's
+    option is rewritten, never another option's value: the command runs as written, with no
+    line about it."""
+    capped = fleet_service.cap_test_workers(command, 3, cpus=14, environ={})
+    assert capped.command == command
+    assert capped.said == ()
+
+
+def test_a_value_after_an_option_s_value_is_still_capped() -> None:
+    """Control: the value is stepped over, not the rest of the line."""
+    capped = fleet_service.cap_test_workers(["pytest", "-k", "-n8", "-n", "8"], 3, cpus=14)
+    assert capped.command == ["pytest", "-k", "-n8", "-n", "3"]
+    assert len(capped.said) == 1
+
+
+@pytest.mark.parametrize(
+    ("environ", "cpus", "added"),
+    [
+        ({}, 14, {"PYTEST_XDIST_AUTO_NUM_WORKERS": "3"}),
+        ({}, 2, {"PYTEST_XDIST_AUTO_NUM_WORKERS": "2"}),
+        ({"PYTEST_XDIST_AUTO_NUM_WORKERS": "6"}, 14, {}),
+    ],
+    ids=["the-cap", "fewer-cpus", "the-person-s-own-kept"],
+)
+def test_auto_from_a_config_file_is_capped_through_xdist_s_own_variable(
+    environ: dict[str, str], cpus: int, added: dict[str, str]
+) -> None:
+    """Review of #765, 3: ``-n auto`` in ``addopts``, ``PYTEST_ADDOPTS`` or an ini file never
+    reaches argv, so only xdist's ``PYTEST_XDIST_AUTO_NUM_WORKERS`` can cap it. Set to the cap
+    for a gated pytest, unless the person set it already; never for a cap of 0."""
+    capped = fleet_service.cap_test_workers(["pytest", "tests"], 3, cpus=cpus, environ=environ)
+    assert capped.command == ["pytest", "tests"]
+    assert dict(capped.env) == added
+    assert fleet_service.cap_test_workers(["pytest"], 0, cpus=cpus, environ={}).env == {}
+
+
+def test_the_gate_hands_the_variable_to_the_pytest_it_runs_and_to_nothing_else(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, ran: Runs
+) -> None:
+    monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
+    monkeypatch.setattr(os, "cpu_count", lambda: 14)
+    Machine(monkeypatch, cpu=[CALM])
+    _gate(runner, "--", "pytest", "tests")
+    _gate(runner, "--", "make", "check")
+    monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", "6")
+    _gate(runner, "--", "pytest", "tests")
+    assert ran == [["pytest", "tests"], ["make", "check"], ["pytest", "tests"]]
+    first, other, kept = ran.envs
+    assert first is not None and first["PYTEST_XDIST_AUTO_NUM_WORKERS"] == "3"
+    assert first["PATH"] == os.environ["PATH"], "the rest of the environment as it was"
+    assert other is None, "make runs in the environment it had"
+    assert kept is None, "the person's own setting stands"
+
+
+@pytest.mark.parametrize(
+    ("wait", "said"), [("7", "7s"), ("7s", "7s"), ("2m", "2m"), ("1.5", "1.5s")]
+)
+def test_the_bound_is_said_with_its_unit(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, ran: list[list[str]], wait: str, said: str
+) -> None:
+    """Review of #765, 6: ``--wait 7`` read "it waits up to 7". A bare number is seconds."""
+    Machine(monkeypatch, cpu=[BUSY])
+    result = _gate(runner, "--wait", wait, "--", "make", "check")
+    assert result.stderr.splitlines() == [
+        WAITING_CPU.format(bound=said),
+        ANYWAY.format(bound=said),
+    ]
+
+
+# --- one start at a time (the herd) --------------------------------------------------------------
+
+
+def _stamp() -> float:
+    folder = paths.run_dir() / "locks"
+    return float((folder / fleet_service.GATE_START_STAMP).read_text(encoding="ascii"))
+
+
+def test_two_gates_waiting_on_the_cpu_never_start_together_when_it_frees(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, ran: list[list[str]]
+) -> None:
+    """Review of #765, 5: every gate waiting on a busy machine reads the same lagging load5,
+    and when it dipped they all started at once. Two gates wait from the same moment; the
+    reading frees for both 5 s later. The first starts then; the second, reading the same
+    calm machine, waits its turn, says so once, and starts one interval later, so the
+    first's load can show before it does."""
+    machine = Machine(monkeypatch, cpu=[BUSY, CALM])
+    first = _gate(runner, "--", "make", "first")
+    first_slept, first_start = list(machine.slept), _stamp()
+    machine.clock, machine.slept, machine.cpu = 0.0, [], [BUSY, CALM]  # the same moment
+    second = _gate(runner, "--", "make", "second")
+    assert first.exit_code == 0 and second.exit_code == 0, (first.output, second.output)
+    assert ran == [["make", "first"], ["make", "second"]]
+    assert first_slept == [5.0] and first_start == WALL0 + 5.0
+    assert machine.slept == [5.0, 5.0], "the second's turn came one interval after the first"
+    assert _stamp() - first_start == fleet_service.GATE_POLL_SECONDS
+    assert first.stderr.splitlines() == [WAITING_CPU.format(bound="15m")]
+    assert second.stderr.splitlines() == [WAITING_CPU.format(bound="15m"), TURN]
+
+
+def test_a_gate_waits_its_turn_only_for_what_is_left_of_the_interval(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, ran: list[list[str]]
+) -> None:
+    machine = Machine(monkeypatch, cpu=[CALM])
+    _gate(runner, "--", "make", "first")
+    machine.clock += 1.5
+    second = _gate(runner, "--", "make", "second")
+    assert second.exit_code == 0
+    assert machine.slept == [3.5]
+    assert second.stderr.splitlines() == [TURN]
+
+
+def test_the_bound_wins_over_the_turn(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, ran: list[list[str]]
+) -> None:
+    machine = Machine(monkeypatch, cpu=[CALM])
+    _gate(runner, "--", "make", "first")
+    second = _gate(runner, "--wait", "2s", "--", "make", "second")
+    assert second.exit_code == 0 and ran == [["make", "first"], ["make", "second"]]
+    assert machine.slept == [2.0], "no further than its bound"
+    assert _stamp() == WALL0 + 2.0, "and its start is the one the next gate waits on"
+
+
+def test_a_gate_with_no_command_takes_no_turn(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, ran: list[list[str]]
+) -> None:
+    machine = Machine(monkeypatch, cpu=[CALM])
+    assert _gate(runner).exit_code == 0
+    assert _gate(runner, "--", "make", "check").exit_code == 0
+    assert machine.slept == [], "a check that starts nothing holds nothing back"
+
+
+@pytest.mark.parametrize("why", ["cpu-checks-off", "lock-refused", "stamp-unreadable"])
+def test_the_turn_never_holds_a_run_on_itself(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, ran: list[list[str]], why: str
+) -> None:
+    """With the CPU checks turned off there is nothing to stagger on; a lock or a stamp that
+    cannot be had lets the run start rather than hold it."""
+    machine = Machine(monkeypatch, cpu=[CALM])
+    if why == "cpu-checks-off":
+        _settings(monkeypatch, busy_load_per_cpu=0.0)
+    elif why == "lock-refused":
+
+        def refused(*_args: object, **_kwargs: object) -> object:
+            raise TimeoutError("held by another process")
+
+        monkeypatch.setattr(fleet_service, "holding", refused)
+    _gate(runner, "--", "make", "first")
+    if why == "stamp-unreadable":
+        (paths.run_dir() / "locks" / fleet_service.GATE_START_STAMP).write_text(
+            "not a time", encoding="ascii"
+        )
+    second = _gate(runner, "--", "make", "second")
+    assert second.exit_code == 0 and len(ran) == 2
+    assert machine.slept == [] and second.stderr == ""

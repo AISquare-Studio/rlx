@@ -1981,6 +1981,15 @@ def _seconds(text: str) -> float:
     return float(found.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[found.group(2)]
 
 
+def _bound_said(wait: str | None, seconds: float) -> str:
+    """The gate's bound in words, with its unit: ``--wait 7`` is ``7s``, ``--wait 90s`` and
+    ``--wait 15m`` as typed, and ``test_gate_wait_minutes`` in minutes (review of #765, 6)."""
+    if wait is None:
+        return f"{seconds / 60:g}m"
+    typed = wait.strip()
+    return f"{typed}s" if typed[-1:].isdigit() else typed
+
+
 def _gate_says(line: str) -> None:
     """One line of what ``fleet gate`` waits for or did (PL9), on stderr; none under --json,
     where stdout's one object carries it. Module-level and named for the gate alone, so the
@@ -2016,20 +2025,23 @@ def gate(
 
     Reads the machine every 5 s, and says once what it waits for. With enough memory and
     the CPU under spawn admission's load threshold, it runs the command after `--` and
-    exits with its code (with no command, exits 0). At the deadline, memory still short:
-    it runs nothing and exits 75; only the CPU still busy: it runs the command anyway and
-    says so. A pytest run gets at most \\[fleet] test_gate_workers xdist workers (default 3).
-    With --json the command's output goes to stderr and stdout is one JSON object.
+    exits with its code (with no command, exits 0). At most one gated run starts every 5 s
+    on this home, so each one's load shows before the next. At the deadline, memory still
+    short: it runs nothing and exits 75; only the CPU still busy: it runs the command
+    anyway and says so. A pytest run gets at most \\[fleet] test_gate_workers xdist workers
+    (default 3). With --json the command's output goes to stderr and stdout is one JSON object.
     """
     config = fleet_service.settings()
     needed = fleet_service.gate_floor(min_free_mb)
     seconds = _seconds(wait) if wait is not None else config.test_gate_wait_minutes * 60.0
-    bound = wait or f"{seconds / 60:g}m"
+    bound = _bound_said(wait, seconds)
     as_json = get_state().json_output
-    result = fleet_service.wait_for_room(needed, seconds, bound=bound, said=_gate_says)
     command = list(ctx.args)
     if command and command[0] == "--":
         command = command[1:]
+    result = fleet_service.wait_for_room(
+        needed, seconds, bound=bound, said=_gate_says, starts=bool(command)
+    )
     cpu = result.cpu.as_json() if result.cpu is not None else None
     if not result.passed:
         available = f"{result.available_mb} MB" if result.available_mb is not None else "unknown"
@@ -2070,6 +2082,7 @@ def gate(
                 command,
                 check=False,
                 stdout=2 if as_json else None,  # fd 2: stderr
+                env={**os.environ, **capped.env} if capped.env else None,
             ).returncode
         except OSError as exc:
             fail(f"could not run {command[0]}: {exc}", error="not_run")
