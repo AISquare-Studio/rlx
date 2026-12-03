@@ -307,7 +307,8 @@ pub struct Jobs {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[non_exhaustive]
 pub struct Paths {
-    /// The home: `RLX_HOME`, else `AISQUARE_HOME`, else `~/.aisquare`.
+    /// The home: `RLX_HOME`, else `AISQUARE_HOME` (either naming `~/.aisquare` is neither),
+    /// else `~/.rlx` if it exists, else `~/.aisquare` if it exists, else `~/.rlx`.
     pub home: String,
     /// Where clients connect: the socket's path on macOS and Linux, the named pipe's
     /// name on Windows.
