@@ -301,6 +301,8 @@ def test_auto_mode_off_a_kimi_slot_reads_only_the_agents_own_options(machine: Pa
     )
     plan = ["claude", "--permission-mode", "plan"]
     assert account_provider.off_server_checks(plan, routed) == (plan, False)
+    plan_given = ["claude", "--permission-mode=plan"]
+    assert account_provider.off_server_checks(plan_given, routed) == (plan_given, False)
     assert account_provider.off_server_checks(argv, None) == (argv, False)
     # No mode named: Claude Code's own default is auto, so the stand-in is passed, in front of
     # a prompt after `--`.
