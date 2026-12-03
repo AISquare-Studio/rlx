@@ -483,9 +483,10 @@ def own_accounts_full(agent: str, leaving: int | None, *, family: str | None = N
         # The leaving session's provider's accounts (a Kimi-backed session's are Kimi-backed
         # slots), of those an automatic pick may take: only these could take it on its agent.
         own = claude_accounts_service.auto_pickable(
-            claude_accounts_service.same_pool(
+            claude_accounts_service.same_provider(
                 [a for a in claude_accounts_service.list_accounts() if a.agent == agent],
                 () if leaving is None else (leaving,),
+                agent=agent,
             )
         )
         unmarked = [

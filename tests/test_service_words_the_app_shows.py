@@ -152,6 +152,14 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("services/claude_accounts.py::<module>", "--refresh"): (
         "data: USAGE_FIXES, the shell's; usage_fix says _APP_FIXES' in the app (tested below)"
     ),
+    ("services/claude_accounts.py::<module>", "--kimi"): (
+        "data: USAGE_FIXES' key_refused, the shell's re-add; usage_fix says _APP_FIXES' "
+        "(+ Add Kimi account) in the app (tested below)"
+    ),
+    ("services/claude_accounts.py::<module>", "--slot"): (
+        "data: USAGE_FIXES' key_refused, the shell's re-add; usage_fix says _APP_FIXES' "
+        "(+ Add Kimi account) in the app (tested below)"
+    ),
     ("services/claude_accounts.py::choose", "binding"): (
         "data: the rung's AccountChoice.source, 'role binding', which the Spawn dialog says as "
         "the role's preset (spawn.default_note)"

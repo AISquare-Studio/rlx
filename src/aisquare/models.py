@@ -429,8 +429,12 @@ class UsageCause(StrEnum):
     read_failed = "read_failed"
 
     # the account's provider keeps its figures to its own client (a Kimi-backed slot whose
-    # key Kimi's usage endpoint refuses: ``agent_adapters.claude_kimi.NOT_REPORTED``)
+    # /usages has none for its key: ``agent_adapters.claude_kimi.NOT_REPORTED``)
     not_reported = "not_reported"
+    # the provider refused the slot's key itself (a Kimi-backed slot's 401, or a 403 that is
+    # Kimi's authentication error: ``agent_adapters.claude_kimi.key_refused``): out of every
+    # automatic choice until the key is re-added
+    key_refused = "key_refused"
 
 
 class ClaudeUsage(BaseModel):

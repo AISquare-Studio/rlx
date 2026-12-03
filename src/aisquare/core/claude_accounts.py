@@ -922,20 +922,6 @@ class LoginUnreadable(Exception):
         self.problem = problem
 
 
-def provider_name(account: ClaudeAccount) -> str | None:
-    """The model provider a slot's sessions run on when it is not its agent's own: ``kimi``
-    for a Kimi-backed Claude Code slot (``agent_adapters.claude_provider``), ``None`` for
-    every other. A session's thinking blocks are valid only with the provider that wrote
-    them, so a session is never moved across two answers of this (``services.claude_accounts``
-    ``choose_for_handover``)."""
-    from aisquare.core.agent_adapters.claude_provider import provider_of
-
-    if not getattr(account, "managed", False):  # only a managed slot can be backed by one
-        return None
-    found = provider_of(account)
-    return None if found is None else found.name
-
-
 def auto_selectable(account: ClaudeAccount) -> bool:
     """Whether an automatic pick (headroom, the order past rank 1, a hand-over) may take
     ``account``: every slot of its agent's own provider, and a Kimi-backed one once the owner
@@ -951,8 +937,6 @@ def provider_fingerprint(account: ClaudeAccount) -> str | None:
     Kimi-backed slot's key its accounts slot answers (``login_fingerprint``), which its usage
     readings are cached under as an Anthropic slot's are under its token's. ``None`` for
     every other slot, which :func:`login_digest` and its Keychain item answer as before."""
-    if not getattr(account, "managed", False):  # only a managed slot can be backed by one
-        return None
     provider = _provider(account)
     return _provider_key_digest(provider) if provider is not None else None
 

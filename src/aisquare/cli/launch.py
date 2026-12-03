@@ -67,7 +67,6 @@ from aisquare.core.config import (
 )
 from aisquare.core.console import stderr_console
 from aisquare.core.store import ContextStore, is_locked_error, store_session
-from aisquare.models import ClaudeAccount
 from aisquare.services import (
     account_provider,
     agent_launch,
@@ -394,23 +393,20 @@ def _role_remote_control(role: str) -> bool:
     return settings is not None and settings.remote_control
 
 
-def _on_provider(argv: list[str], account: ClaudeAccount, env: dict[str, str]) -> list[str]:
-    """``argv`` as ``account``'s model provider runs it, when that is not the agent's own: on
-    a Kimi-backed slot every model the launch names is a Kimi id or refused, before anything
-    starts, and every effort on Kimi's scale (``agent_adapters.claude_kimi``). Any other
-    account's launch is left as it is."""
+def _on_provider(
+    argv: list[str], routed: account_provider.Routed | None, env: dict[str, str], agent: str
+) -> list[str]:
+    """``argv`` and ``env`` through the one provider rewrite (``account_provider.on_provider``),
+    its lines said; a model the slot cannot run stops the launch before anything starts."""
     from aisquare.core.agent_adapters import claude_kimi
 
     try:
-        mapped = claude_kimi.launch_argv(account, argv[1:], env)
+        rewritten = account_provider.on_provider(argv, env, routed, agent=agent)
     except claude_kimi.ModelRefused as exc:
         fail(str(exc), error="agent_configuration")
-    if mapped is None:
-        return argv
-    args, notes = mapped
-    for note in notes:
+    for note in rewritten.notes:
         stderr_console().print(f"accounts: {note}", style="dim", markup=False)
-    return [argv[0], *args]
+    return rewritten.argv
 
 
 def _exec(binary: str, argv: list[str], env: dict[str, str]) -> None:
@@ -1091,15 +1087,11 @@ def launch(
             *remote_args,
             *arguments.argv[held:],
         ]
-    # Auto mode stands aside on another provider's account: its safety check is Anthropic's.
-    argv, off_auto = account_provider.off_server_checks(argv, routed)
-    if off_auto and routed is not None:
-        stderr_console().print(
-            f"accounts: {account_provider.auto_mode_note(routed)}", style="dim", markup=False
-        )
-    # Only that provider's model ids reach it, at its effort scale (`claude_kimi`).
-    if choice.account is not None:
-        argv = _on_provider(argv, choice.account, env)
+    # The one provider rewrite, keyed on the slot this launch runs on as its environment says
+    # (`routed`, above), not on an account chosen here, which a launch in a Kimi pane has none
+    # of: auto mode stands aside (its safety check is Anthropic's), only Kimi ids reach Kimi at
+    # its effort scale, and thinking stays on (`account_provider.on_provider`).
+    argv = _on_provider(argv, routed, env, selected.adapter.id)
     # The first message (P0-W1a, #122), last: the agent's positional prompt, after `--`
     # (`capabilities.positional_prompt`).
     # Read from a file and the file deleted, so the window's command, which tmux carries and

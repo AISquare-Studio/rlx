@@ -89,8 +89,14 @@ CAUSES: dict[UsageCause, tuple[str, str | None]] = {
     UsageCause.http_error: ("HTTP 500 from the usage endpoint", None),
     UsageCause.bad_answer: ("the usage endpoint did not answer with JSON", None),
     UsageCause.read_failed: ("usage read failed (RuntimeError)", None),
-    # A Kimi-backed slot whose /usages refuses its Console key: a note, not a fault.
+    # A Kimi-backed slot whose /usages has no figures for its key: a note, not a fault.
     UsageCause.not_reported: ("Kimi reports usage to its own CLI only", None),
+    # A Kimi-backed slot whose key Kimi refuses: revoked or wrong, re-added to fix.
+    UsageCause.key_refused: (
+        "Kimi refused the slot's key (HTTP 401)",
+        "re-add its key: rlx accounts add --kimi --slot 2 (until then no automatic choice "
+        "takes it)",
+    ),
 }
 
 Answer = tuple[int, bytes] | tuple[int, bytes, Mapping[str, str]]
@@ -143,6 +149,9 @@ def _reading(
         _sign_in(account, "two@example.com", expires_in=timedelta(hours=-1))
         return read((200, b"{}"))
     if cause is UsageCause.not_reported:  # a Kimi-backed slot: Kimi keeps its figures to its CLI
+        _kimi_backed(account)
+        return read((404, b'{"error":"not found"}'))
+    if cause is UsageCause.key_refused:  # a Kimi-backed slot whose key Kimi refuses
         _kimi_backed(account)
         return read((401, b'{"error":{"type":"invalid_authentication_error"}}'))
     if cause is UsageCause.token_refreshing:  # a fake Claude Code whose refresh does not take

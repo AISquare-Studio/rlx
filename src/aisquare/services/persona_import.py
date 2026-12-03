@@ -43,6 +43,7 @@ from pydantic import BaseModel, ValidationError
 
 from aisquare.core import harness
 from aisquare.core import program as prog
+from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.paths import aisquare_home
 from aisquare.core.personas import BODY_SOFT_CAP, SKILL_NAME_MAX
 from aisquare.services import account_provider
@@ -204,17 +205,22 @@ def _manager_env(selected: ResolvedAgent) -> tuple[dict[str, str], Path]:
         choice = accounts_service.choose(
             role="manager", agent=selected.adapter.id, pick=selected.pick
         )
+    except accounts_service.HeldOut as exc:  # import has no --account: the binding names it
+        raise EngineUnavailable(f"manager engine: {exc.for_role('manager')}") from None
     except accounts_service.NoSuchAccount as exc:  # WrongAgent too
         raise EngineUnavailable(f"manager engine: {exc}") from None
     if choice.account is not None:
         accounts_core.apply_launch_env(env, choice.account, shell=os.environ)
-    if selected.adapter.capabilities.model_proxy:
-        # As a launch scrubs it (`account_provider.scrub`): onto a Kimi Code-backed slot, no
-        # login of this shell's, which Claude Code would send to Kimi before the slot's own
-        # key; onto an Anthropic account, no Kimi session's routing inherited from its pane.
-        account_provider.scrub(
-            env, account_provider.in_env(env, selected.adapter.id, known=choice.account)
-        )
+    # As a launch rewrites it (`account_provider.on_provider`, here with no argv yet: the
+    # engine's own call is rewritten in `draft_with_manager`): onto a Kimi Code-backed slot,
+    # no login of this shell's, which Claude Code would send to Kimi before the slot's own
+    # key; onto an Anthropic account, no Kimi session's routing inherited from its pane.
+    account_provider.on_provider(
+        [],
+        env,
+        account_provider.in_env(env, selected.adapter.id, known=choice.account),
+        agent=selected.adapter.id,
+    )
     env["AISQUARE_TEAM"] = "0"
     return env, choice.account.config_dir if choice.account is not None else selected.config_dir
 
@@ -255,11 +261,11 @@ def draft_with_manager(
     binary = selected.binary.binary
     model = manager_model(selected)
     env, config_dir = _manager_env(selected)
-    # On a Kimi Code-backed slot the slot's own model, never the ladder's: an id Kimi does not
-    # know falls back, silently, to another model without thinking.
     routed = account_provider.in_env(env, adapter.id)
     if routed is not None:
-        model = routed.provider.model
+        # On a Kimi Code-backed slot the slot's own model, never the ladder's: the rewrite
+        # below names it (`--model`, the slot's pin).
+        model = None
     home = aisquare_home()
     try:
         home.mkdir(parents=True, exist_ok=True)
@@ -288,7 +294,16 @@ def draft_with_manager(
         # bare name, CreateProcess looks for ``claude.exe`` alone, and the engine reported
         # an agent that its name in a shell runs as not on PATH (review of #240, "also
         # confirmed").
-        argv = [shutil.which(binary) or binary, *call]
+        # The one provider rewrite every launch runs through, keyed on the slot this
+        # environment runs on: on a Kimi Code-backed slot the ladder's model is the slot's
+        # Kimi id (an id Kimi does not know falls back, silently, to another model without
+        # thinking), and thinking stays on.
+        try:
+            argv = account_provider.on_provider(
+                [shutil.which(binary) or binary, *call], env, routed, agent=adapter.id
+            ).argv
+        except claude_kimi.ModelRefused as exc:
+            raise EngineUnavailable(f"manager engine: {exc}") from None
         if cancel is not None and cancel.is_set():
             raise ImportCancelled("the import was cancelled before the manager engine started")
         try:

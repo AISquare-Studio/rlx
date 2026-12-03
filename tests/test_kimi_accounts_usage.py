@@ -22,6 +22,7 @@ Keys are fake (``sk-kimi-test-…``); nothing here reaches Kimi.
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -33,10 +34,11 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
-from aisquare.core import harness, pricing
+from aisquare.core import harness, paths, pricing
 from aisquare.core.agent_adapters import claude_kimi, claude_provider
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.claude_usage import scan
+from aisquare.core.agent_adapters.types import option_values
 from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, ClaudeUsage, ProjectInfo, UsageCause
 from aisquare.services import claude_accounts as service
@@ -74,6 +76,13 @@ KIMI_MONTH = (
     "API Error: Request rejected (429) · You've reached your monthly usage limit for this "
     "billing cycle. Your quota will be refreshed in the next cycle." + _TAIL
 )
+#: Kimi's refusals of a key, and the edge's 403 in front of it. The 401 body is the one a fake
+#: key got from /usages (2026-12-03); the Cloudflare body is the shape a request with no
+#: User-Agent got there (hard reviewer, board seq 31307: ``cloudflare_error: true``).
+KIMI_401 = (401, b'{"error":{"type":"invalid_authentication_error","message":"Invalid Auth"}}')
+KIMI_AUTH_403 = (403, b'{"error":{"type":"permission_denied_error","message":"key revoked"}}')
+EDGE_403 = (403, b'{"cloudflare_error":true,"status":403,"title":"Attention Required!"}')
+EDGE_403_HTML = (403, b"<!DOCTYPE html><title>Attention Required! | Cloudflare</title>")
 #: The rest of that run's StopFailure payload, as it came (the error is ``rate_limit``).
 STOP_FAILURE = {
     "hook_event_name": "StopFailure",
@@ -107,20 +116,24 @@ class _Kimi:
 
     def __init__(
         self,
-        usages: Mapping[str, dict[str, Any] | int] | None = None,
-        models: Mapping[str, dict[str, Any] | int] | None = None,
+        usages: Mapping[str, dict[str, Any] | int | tuple[int, bytes]] | None = None,
+        models: Mapping[str, dict[str, Any] | int | tuple[int, bytes]] | None = None,
     ) -> None:
         self.usages = dict(usages or {})
         self.models = dict(models or {})
         self.calls: list[tuple[str, str]] = []
+        self.agents: list[str | None] = []
 
     def __call__(self, url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
         key = headers["Authorization"].removeprefix("Bearer ")
         self.calls.append((url, key))
+        self.agents.append(headers.get("User-Agent"))
         table = self.usages if url.endswith("/usages") else self.models
-        answer = table.get(key, 401)
+        answer = table.get(key, KIMI_401)
+        if isinstance(answer, tuple):
+            return answer
         if isinstance(answer, int):
-            return answer, b'{"error":"unauthorized"}'
+            return KIMI_401 if answer == 401 else (answer, b'{"error":"unavailable"}')
         return 200, json.dumps(answer).encode()
 
 
@@ -187,7 +200,7 @@ def test_usages_reads_the_5_hour_weekly_and_monthly_windows_with_their_resets(
     assert kimi.calls == [("https://api.kimi.ai/coding/v1/usages", "sk-kimi-test-a")]
 
 
-def test_a_new_plan_has_no_week_and_a_refusal_is_the_plain_note_never_a_false_zero(
+def test_a_new_plan_has_no_week_and_no_figures_is_the_plain_note_never_a_false_zero(
     fake_home: Path,
 ) -> None:
     account = _kimi_slot("a")
@@ -197,17 +210,70 @@ def test_a_new_plan_has_no_week_and_a_refusal_is_the_plain_note_never_a_false_ze
     new_plan = claude_kimi.usage(provider, now=NOW, fetch=_Kimi({"sk-kimi-test-a": _usages(0.1)}))
     assert [w.name for w in new_plan.windows] == ["session", "month"]  # no weekly limit
 
-    for status in (401, 403, 404):
-        refused = claude_kimi.usage(provider, now=NOW, fetch=_Kimi({"sk-kimi-test-a": status}))
-        assert not refused.available and refused.windows == ()
-        assert refused.cause is UsageCause.not_reported
-        assert refused.reason == "Kimi reports usage to its own CLI only"
-        assert refused.ranked_percent is None  # ranks nowhere, never as 0 % used
+    # No usage endpoint for the key (the CLI's own reader: "Usage endpoint not available").
+    unreported = claude_kimi.usage(provider, now=NOW, fetch=_Kimi({"sk-kimi-test-a": 404}))
+    assert not unreported.available and unreported.windows == ()
+    assert unreported.cause is UsageCause.not_reported
+    assert unreported.reason == "Kimi reports usage to its own CLI only"
+    assert unreported.ranked_percent is None  # ranks nowhere, never as 0 % used
     # An answer with no window it knows is the same note, not a reading of 0 %.
     empty = claude_kimi.usage(provider, now=NOW, fetch=_Kimi({"sk-kimi-test-a": {"usages": {}}}))
     assert empty.cause is UsageCause.not_reported and empty.windows == ()
     # The control: a reading with a window is one, at its figure.
     assert new_plan.available and new_plan.ranked_percent == pytest.approx(10.0)
+
+
+@pytest.mark.parametrize("answer", [KIMI_401, KIMI_AUTH_403], ids=["401", "kimi-403"])
+def test_a_key_kimi_refuses_is_key_refused_never_the_plain_note(
+    fake_home: Path, answer: tuple[int, bytes]
+) -> None:
+    """R1's B2: a valid Console key is answered (HTTP 200, measured 2026-12-03), so a 401, or a
+    403 whose body is Kimi's own authentication error, is the key itself refused: revoked or
+    wrong. Never "not reported", which counts as room."""
+    provider = claude_provider.provider_of(_kimi_slot("a"))
+    assert provider is not None
+
+    reading = claude_kimi.usage(provider, now=NOW, fetch=_Kimi({"sk-kimi-test-a": answer}))
+
+    assert not reading.available and reading.windows == ()
+    assert reading.cause is UsageCause.key_refused
+    assert reading.reason == f"Kimi refused the slot's key (HTTP {answer[0]})"
+    assert "sk-kimi-test-a" not in (reading.reason or "")
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [EDGE_403, EDGE_403_HTML, (500, b""), (503, b'{"error":"overloaded"}')],
+    ids=["cloudflare-403", "html-403", "500", "503"],
+)
+def test_an_edge_403_or_a_5xx_is_no_reading_now_nothing_said_of_the_key(
+    fake_home: Path, answer: tuple[int, bytes]
+) -> None:
+    """R1's B2, refined (manager, board seq 31309): a 403 from the edge in front of Kimi, or a
+    5xx, says nothing of the key: usage not readable now, the next read asks again."""
+    provider = claude_provider.provider_of(_kimi_slot("a"))
+    assert provider is not None
+    kimi = _Kimi({"sk-kimi-test-a": answer})
+
+    reading = claude_kimi.usage(provider, now=NOW, fetch=kimi)
+
+    assert reading.cause is UsageCause.http_error, reading
+    assert reading.reason == f"HTTP {answer[0]} from Kimi's usage endpoint"
+    # Every request carries a User-Agent: without one, Cloudflare answers 403 itself.
+    assert kimi.agents and all(agent and agent.startswith("aisquare-cli/") for agent in kimi.agents)
+
+
+def test_every_kimi_request_sends_a_user_agent(fake_home: Path) -> None:
+    kimi_slot = _kimi_slot("a")
+    provider = claude_provider.provider_of(kimi_slot)
+    assert provider is not None
+    kimi = _Kimi({"sk-kimi-test-a": _usages(0.1)}, {"sk-kimi-test-a": _models_list("k3.1-pro")})
+
+    claude_kimi.usage(provider, now=NOW, fetch=kimi)
+    claude_kimi.checks(provider, fetch=kimi)
+
+    assert [url.rsplit("/", 1)[-1] for url, _key in kimi.calls] == ["usages", "models"]
+    assert all(agent and agent.startswith("aisquare-cli/") for agent in kimi.agents)
 
 
 def test_the_claude_code_slot_reads_a_kimi_slot_from_kimi_and_an_anthropic_one_as_before(
@@ -236,9 +302,14 @@ def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
 ) -> None:
     _kimi_slot("a")
     _kimi_slot("b")
+    refused = _kimi_slot("c")
     now = datetime.now(tz=UTC)
     kimi = _Kimi(
-        {"sk-kimi-test-a": _usages(0.4, week=0.25, month=0.6, now=now), "sk-kimi-test-b": 401}
+        {
+            "sk-kimi-test-a": _usages(0.4, week=0.25, month=0.6, now=now),
+            "sk-kimi-test-b": 404,
+            "sk-kimi-test-c": KIMI_401,
+        }
     )
     monkeypatch.setattr(service, "_http_get", kimi)
 
@@ -249,6 +320,9 @@ def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
     assert "session 40%" in text and "week 25%" in text and "month 60%" in text
     assert "Kimi reports usage to its own CLI only" in text
     assert "its limits come from the errors its sessions hit" in text
+    # A refused key says so, with the fix: re-add it (R1's B2).
+    assert "Kimi refused the slot's key (HTTP 401)" in text
+    assert f"re-add its key: rlx accounts add --kimi --slot {refused.slot}" in text
     assert "month 60% · resets in 19d" in text and "· limits" in text
     kimi_rows = text[text.index("Kimi Code key") :]
     assert "Log in" not in kimi_rows  # not a login problem: nothing to log in to
@@ -281,16 +355,17 @@ def test_a_kimi_reading_is_cached_under_a_digest_of_its_key_never_the_key(
     [
         (KIMI_5H, "session", timedelta(hours=5)),
         (KIMI_WEEK, "weekly", timedelta(days=7)),
-        (KIMI_MONTH, "monthly", None),
+        (KIMI_MONTH, "monthly", timedelta(days=31)),
     ],
 )
 def test_kimis_three_limit_messages_read_for_their_window_and_reset(
-    message: str, window: str, bound: timedelta | None
+    message: str, window: str, bound: timedelta
 ) -> None:
     notice = core.parse_limit_notice(message, now=NOW)
     assert notice is not None and notice.window == window
-    # The message names no time: the most the window can still run, a month none.
-    assert notice.resets_at == (NOW + bound if bound is not None else None)
+    # The message names no time: the most the window can still run (a month: the longest
+    # billing cycle), so every Kimi limit leaves a mark to wait out.
+    assert notice.resets_at == NOW + bound
 
     # A reading on record says when its window resets: that is the reset.
     reading = ClaudeUsage(
@@ -382,6 +457,36 @@ def test_a_monthly_kimi_limit_parks_the_row_with_no_reset_and_the_reading_gives_
     state, resets = _state("sess-kimi")
     assert state == "limited"
     assert resets is not None and abs(resets - (now + timedelta(days=20))) < timedelta(seconds=5)
+
+
+def test_a_monthly_kimi_limit_with_no_reading_marks_the_slot_and_a_fresh_month_lifts_it(
+    fake_home: Path, work: ProjectInfo, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hard reviewer's early check (board seq 31307): with no reading on record a monthly
+    limit left no mark, so the slot counted as room for the rest of its billing cycle. It is
+    held to the longest cycle now, the line says it resets with the billing cycle, and a
+    reading that shows the month under 100 % lifts the mark."""
+    monkeypatch.setattr(team_service, "_nudge_manager", lambda project_id, *, reason, board: None)
+    monkeypatch.setattr(hooks_service, "_detach", lambda argv: None)
+    kimi_slot = _kimi_slot("a", auto=True)
+    before = datetime.now(tz=UTC)
+
+    _park(work, runner, "sess-month", kimi_slot.slot, KIMI_MONTH)
+
+    state, resets = _state("sess-month")
+    assert state == "limited" and resets is not None
+    assert before + timedelta(days=31) - timedelta(minutes=1) <= resets
+    marks = service.limit_marks(now=before)
+    assert [m.window for m in marks.get(kimi_slot.slot, [])] == ["monthly"]
+    lines = [text for kind, text in _events(work) if kind == "limited"]
+    assert len(lines) == 1 and "hit its monthly limit · resets with the billing cycle" in lines[0]
+    assert "at the latest" in lines[0]
+
+    # A reading of the month still full keeps the mark; one of a fresh month lifts it.
+    service.read_usage([kimi_slot], fetch=_Kimi({"sk-kimi-test-a": _usages(0.2, month=1.0)}))
+    assert service.limit_marks().get(kimi_slot.slot)
+    service.read_usage([kimi_slot], fetch=_Kimi({"sk-kimi-test-a": _usages(0.2, month=0.05)}))
+    assert service.limit_marks().get(kimi_slot.slot) is None
 
 
 def _kimi_and_anthropic(fetch_room: bool = True) -> tuple[ClaudeAccount, ...]:
@@ -500,14 +605,27 @@ def _park(
     assert runner.invoke(app, ["hook", "stop-failure"], input=json.dumps(payload)).exit_code == 0
 
 
-def test_with_usages_refused_an_unmarked_opted_in_kimi_slot_has_room(
-    fake_home: Path, work: ProjectInfo, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    "answer",
+    [(404, b"{}"), EDGE_403, (503, b""), OSError("timed out")],
+    ids=["not-reported-404", "edge-403", "503", "timeout"],
+)
+@pytest.mark.parametrize("message", [KIMI_5H, KIMI_WEEK, KIMI_MONTH], ids=["5h", "week", "month"])
+def test_with_no_kimi_figures_an_unmarked_opted_in_kimi_slot_has_room(
+    fake_home: Path,
+    work: ProjectInfo,
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+    answer: tuple[int, bytes] | OSError,
 ) -> None:
-    """The tester's blocker 2 (board seq 31235): /usages refuses both Kimi keys, so Kimi's
-    limits come from its errors alone. A Kimi row's automatic hand-over and a switch by hand
-    with no --to both take the other opted-in Kimi slot, which has no limit mark, never the
-    whole order's Anthropic rank 1; once that slot is marked too, neither moves it and the hook
-    starts no hand-over that could only refuse."""
+    """The tester's blocker 2 (board seq 31235), with R1's B2 refinement (seq 31309): /usages
+    gives no figures for either Kimi key (none reported, or none readable now: an edge's 403, a
+    5xx, a timeout), so Kimi's limits come from its errors alone. A Kimi row's automatic
+    hand-over and a switch by hand with no --to both take the other opted-in Kimi slot, which
+    has no limit mark, never the whole order's Anthropic rank 1; once that slot is marked by
+    any of Kimi's three limits, neither moves it and the hook starts no hand-over that could
+    only refuse."""
     monkeypatch.setattr(team_service, "_nudge_manager", lambda project_id, *, reason, board: None)
     monkeypatch.setattr(hooks_service, "_detach", lambda argv: None)
     anthropic = _slot("work@example.com", "tok-work")  # rank 1 of the whole order
@@ -517,7 +635,9 @@ def test_with_usages_refused_an_unmarked_opted_in_kimi_slot_has_room(
 
     def refused(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
         if "kimi" in url:
-            return 401, b'{"error":{"type":"invalid_authentication_error"}}'
+            if isinstance(answer, OSError):
+                raise answer
+            return answer
         return anthropic_usage(url, headers, timeout)
 
     for automatic in (True, False):
@@ -528,8 +648,8 @@ def test_with_usages_refused_an_unmarked_opted_in_kimi_slot_has_room(
         assert any("no limit mark: counted as having room" in note for note in choice.notes)
     assert service.somewhere_to_hand_over(kimi_a.slot)
 
-    # kimi_b hits its 5-hour limit: it has a mark, and no room.
-    _park(work, runner, "sess-b", kimi_b.slot)
+    # kimi_b hits a Kimi limit: it has a mark, and no room.
+    _park(work, runner, "sess-b", kimi_b.slot, message)
     for automatic in (True, False):
         none = service.choose_for_handover(
             role="coder", project=work, exclude=(kimi_a.slot,), automatic=automatic, fetch=refused
@@ -539,6 +659,70 @@ def test_with_usages_refused_an_unmarked_opted_in_kimi_slot_has_room(
     assert not service.somewhere_to_hand_over(kimi_a.slot)
     # The control: an Anthropic row's question is as it was.
     assert service.somewhere_to_hand_over(anthropic.slot) is False  # its only other is Kimi
+
+
+@pytest.mark.parametrize("answer", [KIMI_401, KIMI_AUTH_403], ids=["401", "kimi-403"])
+def test_a_slot_whose_key_kimi_refuses_is_out_of_every_automatic_choice_until_re_added(
+    fake_home: Path,
+    work: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+    answer: tuple[int, bytes],
+) -> None:
+    """R1's B2 (blocker): a revoked or wrong key counted as room and was picked automatically.
+    Now no automatic choice takes it: not a hand-over, by itself or by hand, not the hook's
+    question, not a launch's headroom pick or the order's rank 1. A flag still names it, and a
+    re-added key is judged afresh."""
+    anthropic = _slot("work@example.com", "tok-work")
+    kimi_a = _kimi_slot("a", auto=True)
+    kimi_b = _kimi_slot("b", auto=True)  # its key Kimi refuses
+    service.reorder([str(kimi_b.slot), str(anthropic.slot), str(kimi_a.slot)])
+    kimi = _Kimi({"sk-kimi-test-a": _usages(0.9), "sk-kimi-test-b": answer})
+    anthropic_usage = _Usage({"tok-work": _payload(5)})
+
+    def fetch(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
+        return (
+            kimi(url, headers, timeout) if "kimi" in url else anthropic_usage(url, headers, timeout)
+        )
+
+    monkeypatch.setattr(service, "_http_get", fetch)
+    for automatic in (True, False):
+        moved = service.choose_for_handover(
+            role="coder", project=work, exclude=(kimi_a.slot,), automatic=automatic, fetch=fetch
+        )
+        assert moved.account is None, (automatic, moved.notes)  # never the refused slot
+        if automatic:  # the first read found it refused, and said so
+            assert any("Kimi refused the slot's key" in note for note in moved.notes)
+    # The refusal is on record now, so the hook's question (no request) agrees.
+    assert service.key_refused(kimi_b)
+    assert not service.somewhere_to_hand_over(kimi_a.slot)
+    # A launch's headroom pick, and rank 1 by itself, pass over it to the Anthropic account.
+    picked = service.choose(role="coder", project=work, spread=True, fetch=fetch)
+    assert picked.account is not None and picked.account.slot == anthropic.slot
+    _settings(pick="default")
+    ranked = service.choose(role="coder", project=work)
+    assert ranked.account is not None and ranked.account.slot == anthropic.slot
+    assert kimi_b.slot not in [a.slot for a in service.usable_accounts(service.list_accounts())]
+    # Its row says why and what to do.
+    reading = service.usage(kimi_b, fetch=fetch)
+    assert reading.cause is UsageCause.key_refused
+    assert service.explain_usage(reading).endswith(
+        f"re-add its key: rlx accounts add --kimi --slot {kimi_b.slot} (until then no "
+        "automatic choice takes it)"
+    )
+    # A flag still names it: the owner's choice.
+    flagged = service.choose(str(kimi_b.slot), role="coder", project=work)
+    assert flagged.account is not None and flagged.account.slot == kimi_b.slot
+
+    # Its key re-added (another key, so another fingerprint): judged afresh, and answered.
+    claude_provider.write_key(kimi_b.config_dir / claude_provider.KEY_FILE, "sk-kimi-test-b2")
+    assert not service.key_refused(kimi_b)
+    kimi.usages["sk-kimi-test-b2"] = _usages(0.1)
+    _settings()
+    again = service.choose_for_handover(
+        role="coder", project=work, exclude=(kimi_a.slot,), automatic=True, fetch=fetch
+    )
+    assert again.account is not None and again.account.slot == kimi_b.slot, again.notes
+    assert service.refused_keys() == {}  # the answer cleared the record
 
 
 def test_a_kimi_limit_with_another_kimi_slot_starts_the_hand_over_and_with_none_waits(
@@ -607,10 +791,6 @@ def test_a_new_kimi_slot_is_out_of_automatic_selection_until_enabled(
     _settings(pick="default")
     ranked = service.choose(role="coder", project=work)
     assert ranked.account is not None and ranked.account.slot == anthropic.slot
-    # Making it the machine default is refused, saying how to opt it in, as for a disabled one.
-    with pytest.raises(service.AccountsError, match=f"accounts enable {kimi.slot}"):
-        service.set_default(str(kimi.slot))
-
     # `accounts enable` opts it in; then the headroom pick takes it like any (the Anthropic
     # account full, so the Kimi slot is the one under the line).
     _settings()
@@ -622,6 +802,74 @@ def test_a_new_kimi_slot_is_out_of_automatic_selection_until_enabled(
     # And `disable` takes the opt-in back with it.
     service.set_disabled(str(kimi.slot), True)
     assert not core.auto_selectable(service.resolve(str(kimi.slot)))
+
+
+def test_naming_a_kimi_slot_the_machine_default_is_the_owners_opt_in(
+    fake_home: Path, work: ProjectInfo, runner: CliRunner
+) -> None:
+    """The manager's call on the reviewer's nit (board seq 31309): decision 31237 lists an
+    explicit default as a way in, so ``accounts default <kimi>`` (the machine's: rank 1) opts
+    the slot in and says so, where it was refused."""
+    anthropic = _slot("work@example.com", "tok-work")
+    kimi = _kimi_slot("a")
+    _settings(pick="default")
+    assert service.choose(role="coder", project=work).account.slot == anthropic.slot  # type: ignore[union-attr]
+
+    result = runner.invoke(app, ["accounts", "default", str(kimi.slot)])
+
+    assert result.exit_code == 0, result.output
+    said = " ".join(result.output.split())
+    assert "machine default" in said
+    assert "it runs on Kimi Code: as the default it is in automatic selection too" in said
+    assert core.auto_selectable(service.resolve(str(kimi.slot)))
+    chosen = service.choose(role="coder", project=work)
+    assert chosen.account is not None and chosen.account.slot == kimi.slot
+    # The control: an Anthropic account named the default says nothing of it.
+    other = runner.invoke(app, ["accounts", "default", str(anthropic.slot)])
+    assert other.exit_code == 0 and "automatic selection" not in other.output
+
+
+def test_held_out_says_per_surface_how_to_run_there(fake_home: Path, work: ProjectInfo) -> None:
+    """R1's S6: ``HeldOut`` suggested ``--account`` everywhere, persona import included, which has
+    no such flag: there the role's binding names the account."""
+    kimi = _kimi_slot("a")
+    service.reorder([str(kimi.slot)])
+
+    with pytest.raises(service.HeldOut) as held:
+        service.choose(role="manager", project=work, fetch=_Kimi({"sk-kimi-test-a": _usages(0.1)}))
+
+    launch_said = str(held.value)
+    assert f"Name it: --account {kimi.slot}, or opt it in: rlx accounts enable {kimi.slot}" in (
+        launch_said
+    )
+    import_said = held.value.for_role("manager")
+    assert import_said.startswith(
+        f"no account to run on by itself: Kimi Code slot {kimi.slot} is out of automatic "
+        "selection until opted in"
+    )
+    assert (
+        f"Bind manager to it: rlx team bind manager --account {kimi.slot}, or opt it in: "
+        f"rlx accounts enable {kimi.slot}"
+    ) in import_said
+    assert "Name it: --account" not in import_said
+
+
+def test_persona_import_on_a_held_kimi_slot_names_the_binding_not_a_flag(
+    fake_home: Path, work: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from aisquare.services import persona_import
+
+    kimi = _kimi_slot("a")
+    monkeypatch.setattr(service, "_http_get", _Kimi({"sk-kimi-test-a": _usages(0.1)}))
+    selected = persona_import.manager()
+
+    with pytest.raises(persona_import.EngineUnavailable) as stopped:
+        persona_import._manager_env(selected)
+
+    said = str(stopped.value)
+    assert said.startswith("manager engine: no account to run on by itself")
+    assert f"rlx team bind manager --account {kimi.slot}" in said
+    assert "Name it: --account" not in said
 
 
 def test_the_order_passes_over_a_kimi_slot_not_opted_in_wherever_it_stands(
@@ -719,11 +967,19 @@ def test_every_ladder_rung_and_tier_maps_to_the_slots_kimi_model() -> None:
     assert rungs  # the control: the ladders have rungs to map
     for rung in [*rungs, "default", "best", "opusplan", None, ""]:
         assert claude_kimi.model_for(rung, provider) == "k3.1-pro"
-    assert claude_kimi.model_for("opus[1m]", provider) == "k3.1-pro[1m]"
-    assert claude_kimi.model_for("sonnet", _provider("k3.1-pro[1m]")) == "k3.1-pro[1m]"
+    # 1M context is the slot's (R1's S5): a [1m] tier, or the 1M id named outright, never
+    # upgrades a slot pinned at 256K, whose settings cap its window there; on a slot pinned at
+    # 1M every tier is its pin.
+    assert claude_kimi.model_for("opus[1m]", provider) == "k3.1-pro"
+    assert claude_kimi.model_for("k3.1-pro[1m]", provider) == "k3.1-pro"
+    long = _provider("k3.1-pro[1m]")
+    assert claude_kimi.model_for("sonnet", long) == "k3.1-pro[1m]"
+    assert claude_kimi.model_for("opus[1m]", long) == "k3.1-pro[1m]"
     for kimi_id in claude_kimi.KIMI_IDS:
-        assert claude_kimi.model_for(kimi_id, provider) == kimi_id
-        assert claude_kimi.model_for(f"kimi-code/{kimi_id}", provider) == kimi_id
+        expected = "k3.1-pro" if kimi_id == "k3.1-pro[1m]" else kimi_id
+        assert claude_kimi.model_for(kimi_id, provider) == expected
+        assert claude_kimi.model_for(f"kimi-code/{kimi_id}", provider) == expected
+        assert claude_kimi.model_for(kimi_id, long) == kimi_id
 
 
 @pytest.mark.parametrize(
@@ -758,16 +1014,17 @@ def test_a_launch_on_a_kimi_slot_asks_only_kimi_ids_and_refuses_an_anthropic_one
     fake_home: Path,
 ) -> None:
     kimi = _kimi_slot("a")
+    provider = claude_provider.provider_of(kimi)
+    assert provider is not None
     env = {"MAX_THINKING_TOKENS": "0"}
 
-    mapped = claude_kimi.launch_argv(
-        kimi,
+    args, notes = claude_kimi.launch_argv(
+        provider,
         ["--model", "opus", "--effort=xhigh", "--", "--model claude-opus-5-5 in a prompt"],
         env,
+        slot=kimi.slot,
     )
 
-    assert mapped is not None
-    args, notes = mapped
     assert args == [
         "--model",
         "k3.1-pro",
@@ -777,41 +1034,77 @@ def test_a_launch_on_a_kimi_slot_asks_only_kimi_ids_and_refuses_an_anthropic_one
     ]
     assert "MAX_THINKING_TOKENS" not in env
     assert any("'opus' → 'k3.1-pro'" in note for note in notes)
+    # Read as Claude Code reads its options (`types.option_occurrences`): what the rewrite left
+    # is the one --model there is.
+    assert option_values(args, "--model") == ["k3.1-pro"]
+    assert option_values(args, "--effort") == ["max"]
     # No --model given: the slot's model is asked for all the same.
-    bare = claude_kimi.launch_argv(kimi, ["--resume", "abc"], {})
-    assert bare is not None and bare[0] == ["--model", "k3.1-pro", "--resume", "abc"]
+    bare = claude_kimi.launch_argv(provider, ["--resume", "abc"], {})
+    assert bare[0] == ["--model", "k3.1-pro", "--resume", "abc"]
+    joined = claude_kimi.launch_argv(provider, ["--model=sonnet", "-p", "hi"], {})
+    assert joined[0] == ["--model=k3.1-pro", "-p", "hi"]
     with pytest.raises(claude_kimi.ModelRefused):
-        claude_kimi.launch_argv(kimi, ["--model", "claude-opus-5-5"], {})
+        claude_kimi.launch_argv(provider, ["--model", "claude-opus-5-5"], {})
     # The fleet's early refusal says the same, before a window opens.
     refused = claude_kimi.refusal(kimi, ["sonnet", "claude-opus-5-5"])
     assert refused is not None and "'claude-opus-5-5' is not a Kimi model" in refused
     assert claude_kimi.refusal(kimi, ["sonnet", None]) is None
-    # The control: an Anthropic slot's launch is left as it is.
+    # The control: an Anthropic slot is refused nothing.
     anthropic = _slot("work@example.com", "tok-work")
-    assert claude_kimi.launch_argv(anthropic, ["--model", "claude-opus-5-5"], {}) is None
     assert claude_kimi.refusal(anthropic, ["claude-opus-5-5"]) is None
 
 
-def test_the_launch_command_maps_the_argv_for_a_kimi_account(
-    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_one_provider_rewrite_is_keyed_on_the_slot_the_environment_runs_on(
+    fake_home: Path,
 ) -> None:
-    from aisquare.cli import launch as launch_cli
+    """R1's B4: one rewrite of argv and env (``account_provider.on_provider``), keyed on the
+    slot the launch's environment names (``in_env``), never on an account a caller chose."""
+    from aisquare.services import account_provider
 
     kimi = _kimi_slot("a")
-    printed: list[str] = []
-    monkeypatch.setattr(
-        launch_cli,
-        "stderr_console",
-        lambda: type("C", (), {"print": lambda *a, **k: printed.append(str(a[-1]))})(),
-    )
-    argv = launch_cli._on_provider(["claude", "--model", "sonnet"], kimi, {})
-    assert argv == ["claude", "--model", "k3.1-pro"]
     anthropic = _slot("work@example.com", "tok-work")
-    assert launch_cli._on_provider(["claude", "--model", "sonnet"], anthropic, {}) == [
+    env = {
+        "CLAUDE_CONFIG_DIR": str(kimi.config_dir),
+        "MAX_THINKING_TOKENS": "0",
+        "ANTHROPIC_API_KEY": "sk-ant-shell-test",
+    }
+    routed = account_provider.in_env(env, "claude-code")  # no account chosen: the pane's
+    assert routed is not None
+
+    done = account_provider.on_provider(
+        ["claude", "--model", "sonnet", "--effort", "medium", "--permission-mode", "auto"],
+        env,
+        routed,
+        agent="claude-code",
+    )
+
+    assert done.argv == [
         "claude",
         "--model",
-        "sonnet",
+        "k3.1-pro",
+        "--effort",
+        "high",
+        "--permission-mode",
+        "acceptEdits",
     ]
+    assert "MAX_THINKING_TOKENS" not in env and "ANTHROPIC_API_KEY" not in env
+    said = " | ".join(done.notes)
+    assert "not passing ANTHROPIC_API_KEY" in said and "acceptEdits" in said
+    assert "'sonnet' → 'k3.1-pro'" in said and "MAX_THINKING_TOKENS dropped" in said
+    with pytest.raises(claude_kimi.ModelRefused):
+        account_provider.on_provider(
+            ["claude", "--model", "claude-opus-5-5"], {}, routed, agent="claude-code"
+        )
+    # The control: on an Anthropic account nothing of Kimi's is done.
+    plain_env = {"CLAUDE_CONFIG_DIR": str(anthropic.config_dir), "MAX_THINKING_TOKENS": "0"}
+    plain = account_provider.on_provider(
+        ["claude", "--model", "sonnet"],
+        plain_env,
+        account_provider.in_env(plain_env, "claude-code"),
+        agent="claude-code",
+    )
+    assert plain.argv == ["claude", "--model", "sonnet"] and plain.notes == ()
+    assert plain_env["MAX_THINKING_TOKENS"] == "0"
 
 
 # --------------------------------------------------------------------------- cost
@@ -900,21 +1193,72 @@ def test_the_doctor_row_of_a_kimi_slot(fake_home: Path) -> None:
     offline = claude_kimi.doctor_row(kimi, fetch=None)
     assert offline is not None and offline.ok and "checked with --live" in offline.detail
 
-    refused = claude_kimi.doctor_row(kimi, fetch=_Kimi(models={"sk-kimi-test-a": 401}))
-    assert refused is not None and not refused.ok and "Kimi refused the key" in refused.detail
+    for answer in (KIMI_401, KIMI_AUTH_403):
+        refused = claude_kimi.doctor_row(kimi, fetch=_Kimi(models={"sk-kimi-test-a": answer}))
+        assert refused is not None and not refused.ok and "Kimi refused the key" in refused.detail
+        assert refused.fix == "re-add a Console key"
+    # The edge's 403 says nothing of the key: no re-add asked for.
+    edge = claude_kimi.doctor_row(kimi, fetch=_Kimi(models={"sk-kimi-test-a": EDGE_403}))
+    assert edge is not None and not edge.ok and "Kimi refused" not in edge.detail
+    assert "HTTP 403" in edge.detail and "nothing said of the key" in edge.detail
 
     missing = claude_kimi.doctor_row(
         kimi, fetch=_Kimi(models={"sk-kimi-test-a": _models_list("k3")})
     )
     assert missing is not None and not missing.ok and "k3.1-pro not listed" in missing.detail
 
-    (kimi.config_dir / claude_provider.KEY_FILE).chmod(0o644)
-    loose = claude_kimi.doctor_row(kimi, fetch=good)
-    assert loose is not None and not loose.ok and "mode 0644" in loose.detail
-    assert loose.fix is not None and loose.fix.startswith("chmod 600")
-
     anthropic = _slot("work@example.com", "tok-work")
     assert claude_kimi.doctor_row(anthropic, fetch=good) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits; Windows reads the DACL")
+def test_the_doctor_says_a_key_file_others_can_read_on_posix(fake_home: Path) -> None:
+    kimi = _kimi_slot("a")
+    (kimi.config_dir / claude_provider.KEY_FILE).chmod(0o644)
+
+    loose = claude_kimi.doctor_row(kimi, fetch=None)
+
+    assert loose is not None and not loose.ok and "mode 0644" in loose.detail
+    assert loose.fix is not None and loose.fix.startswith("chmod 600")
+    assert paths.owner_only(kimi.config_dir / claude_provider.KEY_FILE) is False
+    (kimi.config_dir / claude_provider.KEY_FILE).chmod(0o600)
+    assert paths.owner_only(kimi.config_dir / claude_provider.KEY_FILE) is True
+
+
+def test_on_windows_the_doctor_reads_the_key_files_dacl_not_its_mode_bits(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R1's S1: on Windows ``st_mode`` says only read-only or not (0o666 for any writable
+    file), so the mode check showed every Kimi slot red with a chmod that does nothing. The
+    doctor asks the DACL there (``paths.owner_only``, read back as ``restrict_to_owner``
+    leaves it). Simulated: the DACL reader is Windows' own API."""
+    kimi = _kimi_slot("a")
+    key = kimi.config_dir / claude_provider.KEY_FILE
+    key.chmod(0o666)  # what Windows' st_mode says of any writable file
+    windows = SimpleNamespace(platform="win32")
+    monkeypatch.setattr(claude_kimi, "sys", windows)
+    monkeypatch.setattr(paths, "sys", windows)
+    monkeypatch.setattr(paths, "_current_user_sid", lambda: "S-1-5-21-1-2-3-1001")
+    monkeypatch.setattr(paths, "_local_account_domain", lambda: None)
+
+    owner = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;0x12019f;;;S-1-5-21-1-2-3-1001)"
+    monkeypatch.setattr(paths, "dacl_sddl", lambda path: owner)
+    ok = claude_kimi.doctor_row(kimi, fetch=None)
+    assert ok is not None and ok.ok, ok
+    assert "key file ✓ kimi-code.key present, owner-only" in ok.detail
+
+    users = owner + "(A;;0x1200a9;;;BU)"  # BUILTIN\Users can read it
+    monkeypatch.setattr(paths, "dacl_sddl", lambda path: users)
+    wide = claude_kimi.doctor_row(kimi, fetch=None)
+    assert wide is not None and not wide.ok
+    assert "readable by other accounts on this machine" in wide.detail
+    assert wide.fix == "re-add the key (accounts add), which writes it owner-only"
+    assert "chmod" not in (wide.fix or "") and "0666" not in wide.detail
+
+    monkeypatch.setattr(paths, "dacl_sddl", lambda path: None)  # Windows would not say
+    unknown = claude_kimi.doctor_row(kimi, fetch=None)
+    assert unknown is not None and unknown.ok
+    assert "owner-only ACL set at add" in unknown.detail
 
 
 def test_doctor_lists_one_row_per_kimi_slot(
@@ -1127,3 +1471,79 @@ def test_a_kimi_session_is_off_no_ladder() -> None:
             assert harness.model_mismatch(role, model, agent="claude-code") is None, (role, model)
     # The control: an Anthropic model off the role's ladder is still said.
     assert harness.model_mismatch("tester", "claude-haiku-5-5", agent="claude-code") is not None
+
+
+# ------------------------------------------------------------- one answer each (R1's fold)
+
+_MODEL_IDS = [
+    *claude_kimi.KIMI_IDS,
+    "kimi-code/k3.1-pro",
+    "kimi-k3.1-pro",  # the Open Platform's spelling
+    "k2.8-preview",  # what Kimi falls back to, silently, for an id it does not know
+    "K3.1-PRO",
+    "claude-opus-5-5",
+    "claude-sonnet-5-5[1m]",
+    "us.anthropic.claude-haiku-4-5",
+    "opus",
+    "sonnet[1m]",
+    "gpt-6",
+]
+
+
+@pytest.mark.parametrize("model", _MODEL_IDS)
+def test_one_kimi_model_predicate_answers_routing_pricing_and_the_ladder_alike(model: str) -> None:
+    """R1's fold, row 4: five answers to "is this model Kimi's" disagreed (``k3.1-pro-highspeed``
+    was Kimi's to three and not to the seam; ``k2.8-preview`` was priced as included and not
+    routed as Kimi). Now one (``claude_kimi.is_kimi_model``), and this fails if any of them
+    comes apart from it again."""
+    from aisquare.services import account_provider
+
+    kimi = claude_kimi.is_kimi_model(model)
+    pane = {name: model for name in claude_provider.MODEL_VARS}  # a pane's model pins
+    assert bool(account_provider.inherited_routing(pane)) is kimi
+    assert (claude_kimi.included_note(model) is not None) is kimi
+    assert (pricing.included_in_plan(model) is not None) is kimi
+    if kimi:  # a Kimi model is off no ladder
+        assert harness.model_mismatch("tester", model, agent="claude-code") is None
+
+
+def test_the_models_a_slot_may_pin_are_kimi_ids_by_the_one_predicate() -> None:
+    assert claude_provider.KIMI_MODELS  # the control: the seam has models to check
+    for pinned in claude_provider.KIMI_MODELS:
+        assert pinned in claude_kimi.KIMI_IDS and claude_kimi.is_kimi_model(pinned)
+    assert not claude_kimi.is_kimi_model("") and not claude_kimi.is_kimi_model(None)
+
+
+def test_the_hand_over_crosses_providers_by_the_one_rule_and_says_its_one_message(
+    fake_home: Path, work: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R1's B3: the chooser had its own crossing rule and its own refusal (``pool_refusal``),
+    beside A3's (``account_provider.crosses``/``crossing``), so ``fleet switch`` and a hand-over
+    said two things. Now the chooser asks A3's rule and says A3's message; with that rule
+    knocked out the crossing goes through, so the chooser cannot have a second rule left."""
+    from aisquare.services import account_provider
+
+    anthropic = _slot("work@example.com", "tok-work")  # the row leaving it
+    kimi = _kimi_slot("b", auto=True)
+    service.set_default(str(kimi.slot), project=work)  # the ladder's fallback would take it
+    fetch = _room(**{"tok-work": 99, "kimi_b": 1})
+
+    by_hand = service.choose_for_handover(
+        role="coder", project=work, exclude=(anthropic.slot,), fetch=fetch
+    )
+
+    assert by_hand.account is None, by_hand.notes
+    said = account_provider.crossing(anthropic.agent, anthropic.slot, kimi)
+    assert said is not None and said in by_hand.notes  # A3's words, the ones the switch says
+    assert "cannot move between model providers" in said
+    assert [
+        a.slot
+        for a in service.same_provider([anthropic, kimi], (anthropic.slot,), agent=anthropic.agent)
+    ] == [anthropic.slot]
+
+    # Knocked out, the one rule lets it through: nothing else in the chooser holds it back.
+    monkeypatch.setattr(account_provider, "crosses", lambda *a, **k: False)
+    crossed = service.choose_for_handover(
+        role="coder", project=work, exclude=(anthropic.slot,), fetch=fetch
+    )
+    assert crossed.account is not None and crossed.account.slot == kimi.slot

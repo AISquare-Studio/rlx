@@ -380,10 +380,19 @@ def test_accounts_run_on_a_kimi_slot_passes_accept_edits_and_keeps_a_named_mode(
 
     for result in (on_kimi, subcommand, named, on_anthropic):
         assert result.exit_code == 0, _said(result)
+    # The one provider rewrite (R1's B4) names the slot's Kimi model too, as `rlx launch` does.
     assert execs == [
-        ["/opt/bin/claude", "--permission-mode", "acceptEdits"],
-        ["/opt/bin/claude", "--permission-mode", "acceptEdits", "mcp", "list"],
-        ["/opt/bin/claude", "--permission-mode", "plan"],
+        ["/opt/bin/claude", "--model", "k3.1-pro", "--permission-mode", "acceptEdits"],
+        [
+            "/opt/bin/claude",
+            "--model",
+            "k3.1-pro",
+            "--permission-mode",
+            "acceptEdits",
+            "mcp",
+            "list",
+        ],
+        ["/opt/bin/claude", "--model", "k3.1-pro", "--permission-mode", "plan"],
         ["/opt/bin/claude"],
     ]
     assert (

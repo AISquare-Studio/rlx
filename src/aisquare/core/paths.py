@@ -77,6 +77,22 @@ OLD_ACCOUNTS_SUFFIX = "-accounts"
 its adapter's to say (``AgentAccounts.dir_name``), the suffix is the old layout's."""
 
 
+def owner_only(path: Path) -> bool | None:
+    """Whether ``path`` is readable and writable by its owner only, as
+    :func:`restrict_to_owner` leaves it: its mode's group and other bits on POSIX; on Windows,
+    whose mode bits say nothing of that, its DACL read back as that function reads it.
+    ``None`` when Windows will not say (no SID for this account, a DACL that cannot be read).
+    ``OSError`` when ``path`` is not there."""
+    mode = stat.S_IMODE(path.stat().st_mode)
+    if sys.platform != "win32":
+        return not mode & 0o077
+    sid = _current_user_sid()
+    sddl = dacl_sddl(path)
+    if sid is None or sddl is None:
+        return None
+    return _grants_only_owner(sddl, sid, _local_account_domain())
+
+
 def restrict_to_owner(path: Path) -> bool:
     """Make ``path`` readable and writable by its owner only. True when enforced.
 
