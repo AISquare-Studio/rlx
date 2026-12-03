@@ -1600,8 +1600,6 @@ def upgrade(plan: UpgradePlan, *, to_stderr: bool = False) -> UpgradeReport:
         if taken is not None and (kept is None or not lacks_the_service(kept)):
             # The move did not happen: what was taken away for it comes back as it was.
             item_said = _put_the_login_items_back(service_login, taken) or item_said
-        # A failed install starts again only the service it stopped (#2927), whatever its item
-        # says: the upgrade did not happen.
         service_said = _start_the_service_again(service_host, plan, kept) if service_ran else None
         return UpgradeReport(
             plan,
@@ -1639,7 +1637,10 @@ def upgrade(plan: UpgradePlan, *, to_stderr: bool = False) -> UpgradeReport:
         # hooks are: a new path to rlx, a new PATH, and after the home moved (#31), the home
         # where it now is.
         _refresh_the_login_item(plan)
-    service_said = _start_as_set(service_host, plan, version, ran=service_ran, at_login=at_login)
+    moved = home is not None and home.moved
+    service_said = _start_as_set(
+        service_host, plan, version, ran=service_ran, at_login=at_login, moved=moved
+    )
     notes: list[str] = [note for note in (item_said, service_said) if note]
     latest = plan.latest_version
     moved_elsewhere = latest is not None and not install_route.same_version(version or "", latest)
@@ -1746,13 +1747,22 @@ def _start_as_set(
     *,
     ran: bool,
     at_login: bool,
+    moved: bool = False,
 ) -> str | None:
     """The service after an upgrade that put a release in place (SV1): started again when it ran
     before (``ran``), and started now when it did not but starts at login (``at_login``, read
     before the installer), as the next login would start it, so the tray shows now. One that
     did not run is started only into a release told to have the service: where the release in
     place has none, or could not be told, nothing is said of it. ``None`` when nothing was to
-    do; a service the person turned off stays off."""
+    do; a service the person turned off stays off. A failed install never asks: it starts again
+    only the service it stopped (#2927), whatever its item says, as the upgrade did not happen.
+
+    After the home's move (``moved``), a service that runs was started by the new install's
+    mover, which said so: the upgrade stopped it before the installer, and the mover, finding
+    none, starts one that starts at login (``home_migration``). Said once, by the move, not again
+    here of the same process (coder-tray-extra's #7950)."""
+    if moved and service_host.running_service() is not None:
+        return None
     if ran:
         return _start_the_service_again(service_host, plan, version)
     if not at_login or version is None or lacks_the_service(version):

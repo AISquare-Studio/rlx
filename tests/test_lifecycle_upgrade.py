@@ -4623,6 +4623,134 @@ def test_a_service_that_did_not_run_but_starts_at_login_runs_after_the_upgrade(
     assert said in notes, notes
 
 
+@pytest.mark.parametrize("ran", [True, False], ids=["it-ran", "it-starts-at-login"])
+def test_the_service_starts_after_the_installer_from_the_install_with_its_tray(
+    runner: CliRunner, tool: Tool, machine: Machine, monkeypatch: pytest.MonkeyPatch, ran: bool
+) -> None:
+    """SV1 with PL15 (#748): the ``tray`` extra is added by the installer's own run (with a newer
+    release, as every upgrade of a PyPI uv tool adds it, or alone, #748's reinstall). The service
+    is stopped before that run and starts only after it, as a new process of the install it put
+    in place: after that install's own step (``service refresh``, which may start it first),
+    on that install's interpreter. So the service that starts has the tray the run added,
+    whether it ran before or starts at login; none starts from the install that lacked it."""
+    from aisquare.services import service_host, service_login
+
+    machine.latest = LatestRelease("0.10.2")  # a release with the service
+    machine.new_version = "0.10.2"
+    service_login.register_at_login()
+    order: list[str] = []
+    started: list[list[str]] = []
+    install = install_route.run_installer
+    answer = install_route.run_captured
+    with_the_tray = _receipt('{ name = "aisquare-cli", extras = ["serve", "tray"] }')
+
+    def adds_the_tray(argv: Any, **kw: Any) -> int:
+        order.append("installer")
+        (tool.prefix / install_route.RECEIPT_NAME).write_text(with_the_tray, encoding="utf-8")
+        return install(argv, **kw)
+
+    def captured(argv: Any, *, timeout: float) -> Captured:
+        if list(argv[-2:]) == ["service", "refresh"]:
+            order.append("refresh")
+        return answer(argv, timeout=timeout)
+
+    def start_service(*, argv: list[str], **_: Any) -> Any:
+        receipt = install_route.read_receipt(tool.prefix)
+        has = receipt is not None and install_route.TRAY_EXTRA in receipt.extras
+        order.append("start, with the tray" if has else "start, without it")
+        started.append(argv)
+        return _a_service(4242, machine.new_version)
+
+    monkeypatch.setattr(install_route, "run_installer", adds_the_tray)
+    monkeypatch.setattr(install_route, "run_captured", captured)
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: ran)
+    monkeypatch.setattr(service_host, "start_service", start_service)
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == 0, result.output
+    assert order == ["installer", "refresh", "start, with the tray"], order
+    python = str(tool.facts.executable)
+    assert started == [[python, "-P", "-m", "aisquare", "service", "run"]], started
+
+
+@pytest.mark.parametrize(
+    ("ran", "by_the_mover", "refused"),
+    [(True, True, False), (False, True, False), (True, False, False), (True, False, True)],
+    ids=[
+        "it-ran-the-mover-started-it",
+        "it-starts-at-login",
+        "it-ran-the-upgrade-starts-it",
+        "a-refused-move-the-refresh-started-it",
+    ],
+)
+def test_an_upgrade_that_moves_the_home_says_the_service_once(
+    runner: CliRunner,
+    tool: Tool,
+    machine: Machine,
+    monkeypatch: pytest.MonkeyPatch,
+    ran: bool,
+    by_the_mover: bool,
+    refused: bool,
+) -> None:
+    """coder-tray-extra's #7950: the upgrade stops the service before uv, so the new install's
+    mover finds none running and starts one that starts at login, and says so; the upgrade
+    then found it running and said it again, of the same process. Said once now, by the move.
+    One the mover left (it does not start at login) is the upgrade's to start, and to say; and
+    after a move that did not happen, one the new install's refresh started, which says
+    nothing to the person, is the upgrade's to say."""
+    from aisquare.services import service_host, service_login
+
+    machine.latest = LatestRelease("0.10.2")  # a release with the service
+    machine.new_version = "0.10.2"
+    running: list[Any] = []
+    starts: list[str] = []
+    said = "the rlx service runs now (pid 4242), as it starts at login"
+
+    def moves(script: Any, *, version: Any = None, progress: Any = None) -> Any:
+        if refused:
+            return lifecycle.HomeMove(False, problem="the home was not moved: a stand-in")
+        lines = ["✓ the home moved: ~/.aisquare → ~/.rlx"]
+        if by_the_mover:
+            running.append(_a_service(4242, machine.new_version))
+            lines.append(said)
+        return lifecycle.HomeMove(True, lines=tuple(lines))
+
+    answer = install_route.run_captured
+
+    def captured(argv: Any, *, timeout: float) -> Captured:
+        if refused and list(argv[-2:]) == ["service", "refresh"]:
+            running.append(_a_service(4242, machine.new_version))  # it starts at login
+        return answer(argv, timeout=timeout)
+
+    def start_service(**_: Any) -> Any:
+        starts.append("start")
+        running.append(_a_service(4242, machine.new_version))
+        return running[-1]
+
+    monkeypatch.setattr(lifecycle, "planned_home_move", lambda: ("~/.aisquare → ~/.rlx", None))
+    monkeypatch.setattr(lifecycle, "_running_on_home", lambda: ((), None))
+    monkeypatch.setattr(lifecycle, "move_home_in", moves)
+    monkeypatch.setattr(install_route, "run_captured", captured)
+    monkeypatch.setattr(service_host, "stop_service", lambda **_: ran)
+    monkeypatch.setattr(
+        service_host, "running_service", lambda **_: running[-1] if running else None
+    )
+    monkeypatch.setattr(service_host, "start_service", start_service)
+    monkeypatch.setattr(service_login, "starts_at_login", lambda: by_the_mover)
+
+    result = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    assert result.exit_code == (1 if refused else 0), result.output  # a home not moved: exit 1
+    notes = _one_object(result.stdout)["notes"]
+    if by_the_mover:
+        assert starts == [], "the move started it"
+        assert not any("rlx service" in note for note in notes), notes
+    else:
+        assert starts == ["start"]
+        assert f"the rlx service runs again (pid 4242), on {machine.new_version}" in notes, notes
+
+
 @pytest.mark.parametrize("how", ["off-in-rlx", "off-in-login-items", "item-removed"])
 def test_the_upgrade_never_starts_a_service_the_person_turned_off(
     runner: CliRunner,
