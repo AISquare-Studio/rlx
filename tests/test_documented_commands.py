@@ -121,6 +121,9 @@ DOCUMENTED = (
     # The Codex plugin's own README (the owner's decision of 2026-10-27: the pages of this line
     # that `docs/` held back move into code): its commands are steps a reader types.
     "plugins/codex/README.md",
+    # Kimi Code-backed Claude Code accounts (task #94): adding the account, opting it into
+    # automatic selection, spawning on it and removing it are steps a reader types.
+    "docs/kimi-code.md",
 )
 
 #: Directories the staleness sweep never enters. Everything else under the repo
@@ -812,6 +815,10 @@ CENSUS = {
     # (`aisquare-cli` and `aisquare@aisquare-cli` in the `codex plugin` and `uv tool
     # install` lines).
     "plugins/codex/README.md": (3, 6),
+    # Kimi Code accounts (task #94), measured 2026-12-03 on the day the page was written: eight
+    # fenced commands (`accounts add --kimi`, `list`, `run`, `fleet spawn`, `launch`, `team
+    # bind`, `accounts enable`, `accounts remove`) and no other mention.
+    "docs/kimi-code.md": (8, 0),
 }
 
 
