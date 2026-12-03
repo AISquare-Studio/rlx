@@ -335,6 +335,7 @@ def test_redaction_cannot_blow_up_on_the_primary_path() -> None:
 
 def test_consent_line_states_that_shipping_is_scrubbed() -> None:
     """Whoever says yes at init must learn what leaves the machine."""
-    from aisquare.services.explainability import ShippingOffer
+    from aisquare.services.explainability import what_ships
 
-    assert "redact" in ShippingOffer.CAPTURES.lower()
+    for level in (RedactionLevel.standard, RedactionLevel.strict):
+        assert "redact" in what_ships(level).lower()

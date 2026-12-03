@@ -4,28 +4,38 @@ With redaction off, a prompt is spooled for the explainability gateway as typed,
 password or key pasted into it goes with it: ``core.redaction.redact`` returns the text
 untouched at that level, by design ("someone who sets this has decided"). Only an explicit
 opt-out gets there, but nothing said what it meant. The setting was changed in silence, and
-the status and doctor rows read "insights leave this machine exactly as typed".
+the status and doctor rows read "insights leave this machine exactly as typed". And the offer
+to ship at ``init``, its question and its receipt said "credentials redacted at
+config.redaction.level" whatever the level: at the moment of consent, to someone whose
+credentials were about to leave as typed.
 
 The choice (option b of the task): ``off`` keeps doing what it says, and it is now said
-plainly where it is set and where it is checked. The default level, ``standard``, spools
-exactly what it spooled before. A spool and an outbox only in the test's own home.
+plainly where it is set, where it is agreed to and where it is checked. The default level,
+``standard``, spools exactly what it spooled before. A spool and an outbox only in the test's
+own home.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import typer
 from typer.testing import CliRunner
 
+from aisquare.cli import root as root_cli
 from aisquare.cli.app import app
 from aisquare.core import insights, outbox
+from aisquare.core import program as prog
 from aisquare.core.config import AppConfig, ExplainabilityTarget, load_config, save_config
 from aisquare.core.redaction import MARKER
 from aisquare.models import CheckStatus, RedactionLevel
+from aisquare.services import explainability as explainability_service
 from aisquare.services import explainability_ops as ops
 from aisquare.services import hooks as hooks_service
+from aisquare.services import lifecycle
 
 # A prompt recorded in a directory nobody added (``tmp_path``), as the shipping tests record.
 pytestmark = pytest.mark.usefixtures("project_capture")
@@ -169,3 +179,96 @@ def test_off_still_spools_the_prompt_as_typed_as_it_says(
 
     [record] = _spooled(isolated_home)
     assert record["text"] == typed
+
+
+# --- where it is agreed to: the offer at init, its question and its receipt ------------------
+
+GATEWAY = "https://gateway.example"
+WHAT = (
+    "your prompts, board notes, task claims and session events (no file contents, no model traffic)"
+)
+WAS = f"{WHAT}, credentials redacted at config.redaction.level"
+"""What the offer said at every level until SH2's fold (rc, e8a401a2)."""
+
+
+def _offered(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The explainability step can be taken here (a gateway found, the extra installed), and
+    the person at the terminal is asked."""
+    monkeypatch.setattr(
+        explainability_service,
+        "shipping_offer",
+        lambda: explainability_service.ShippingOffer(
+            available=True, reason="", gateway_url=GATEWAY
+        ),
+    )
+    monkeypatch.setattr(
+        explainability_service,
+        "configure_shipping",
+        lambda: SimpleNamespace(configured=True, gateway_url=GATEWAY, reason=""),
+    )
+    terminal = SimpleNamespace(stdin=SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(root_cli, "sys", terminal)
+
+
+def _said(where: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """What ``init`` shows a person about shipping: the offer when it is not asked, the
+    question at a terminal, the receipt once they said yes."""
+    if where == "offer":
+        [line] = lifecycle._explainability_step(None)
+        return line
+    if where == "receipt":
+        [line] = lifecycle._explainability_step(True)
+        return line
+    asked: list[str] = []
+
+    def confirm(text: str, default: bool = False) -> bool:
+        asked.append(text)
+        return False
+
+    monkeypatch.setattr(typer, "confirm", confirm)
+    assert root_cli._explainability_decision(None) is False
+    [question] = asked
+    return question
+
+
+WHERE = ["offer", "question", "receipt"]
+
+
+@pytest.mark.parametrize("where", WHERE)
+def test_with_redaction_off_the_offer_to_ship_says_a_pasted_key_leaves_as_typed(
+    monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    _configure(RedactionLevel.off, ship=False)
+    _offered(monkeypatch)
+
+    said = _said(where, monkeypatch)
+
+    _says_plainly(said)
+    assert "credentials redacted" not in said, "never promised where it is not done"
+    assert WHAT in said
+
+
+@pytest.mark.parametrize("level", [RedactionLevel.standard, RedactionLevel.strict])
+@pytest.mark.parametrize("where", WHERE)
+def test_at_any_other_level_the_offer_says_what_it_said_less_the_setting_s_key(
+    monkeypatch: pytest.MonkeyPatch, where: str, level: RedactionLevel
+) -> None:
+    """Byte for byte as before, but for the key it ended on (R13): the level by its name."""
+    _configure(level, ship=False)
+    _offered(monkeypatch)
+    now = WAS.replace("config.redaction.level", f"the {level.value} level")
+
+    said = _said(where, monkeypatch)
+
+    expected = {
+        "offer": (
+            f"Explainability: this machine can ship {now} to {GATEWAY}. "
+            "Off until you ask for it" + prog.shell_advice(": aisquare init --explainability")
+        ),
+        "question": f"Ship {now} to the explainability gateway?",
+        "receipt": (
+            f"Explainability on: shipping {now} to {GATEWAY}."
+            + prog.shell_advice(" Drain with: aisquare explainability ship")
+        ),
+    }
+    assert said == expected[where]

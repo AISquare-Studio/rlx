@@ -176,7 +176,7 @@ def what_it_changes(key: str, stored: str) -> str | None:
             "updates and the CI experiment, if you turned it on, carry on."
         )
     if key == "redaction.level" and stored == RedactionLevel.off.value:
-        from aisquare.services.explainability_ops import REDACTION_OFF_LEAVES
+        from aisquare.services.explainability import REDACTION_OFF_LEAVES
 
         return (
             "Whenever this machine ships to the explainability gateway, "

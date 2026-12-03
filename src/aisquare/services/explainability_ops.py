@@ -75,6 +75,7 @@ from aisquare.services.explainability import (
     EDITABLE_INSTALL_HINT,
     FALLBACK_ROLE,
     KEY_ENV_VAR,
+    REDACTION_OFF_LEAVES,
     ProxyProbe,
     ShippingState,
     clear_project_api_key,
@@ -1772,15 +1773,6 @@ def _check_config(target: ResolvedTarget, *, on: bool) -> DoctorCheck:
         f"key from {target.key_origin}, identities: {identities}",
     )
 
-
-#: What leaves with redaction off, in plain words (SH2): the status row, the doctor row and
-#: the note the setting prints when it is turned off (``services.settings.what_it_changes``)
-#: all say it this way. "Exactly as typed" did not say that a key pasted into a prompt goes
-#: with it, and off is the one level where it does (``core.redaction.redact``).
-REDACTION_OFF_LEAVES = (
-    "prompts and board notes leave this machine as typed, with any password, key or token "
-    "pasted into them"
-)
 
 #: One sentence per level, written for someone about to point this at prod.
 #: Each says what LEAVES and, where it matters, what does not — the two are

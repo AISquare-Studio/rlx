@@ -88,6 +88,7 @@ from aisquare.core.config import (
 )
 from aisquare.core.store import store_session
 from aisquare.core.tls import urlopen
+from aisquare.models import RedactionLevel
 
 #: Vars the wiring wants to set. If the user's environment already defines one
 #: they are routing Anthropic traffic deliberately (custom gateway, another
@@ -2128,17 +2129,55 @@ class ShippingOffer:
     has_key: bool = False
     sdk_installed: bool = False
 
-    #: One line, shown before anyone opts in. #50 asks for this explicitly:
-    #: a person must be able to read what leaves their machine BEFORE they
-    #: agree to it, not discover it in a dashboard afterwards. It names the
-    #: redaction level rather than promising safety, because the level is the
-    #: thing they can change and "we redact secrets" is a claim no pattern list
-    #: can honestly make.
-    CAPTURES = (
-        "your prompts, board notes, task claims and session events "
-        "(no file contents, no model traffic), credentials redacted at "
-        "config.redaction.level"
-    )
+
+#: What leaves with redaction off, in plain words (SH2): the offer to ship and its receipts
+#: (:func:`redaction_off_said`), the status and doctor rows
+#: (``explainability_ops.redaction_summary``) and the note the setting prints when it is
+#: turned off (``services.settings.what_it_changes``) all say it this way. "Exactly as
+#: typed" did not say that a key pasted into a prompt goes with it, and off is the one level
+#: where it does (``core.redaction.redact``).
+REDACTION_OFF_LEAVES = (
+    "prompts and board notes leave this machine as typed, with any password, key or token "
+    "pasted into them"
+)
+
+#: What shipping sends, whatever the level: what the offer at ``init`` and its receipts put
+#: after "ship" (:func:`what_ships`).
+SHIPPED = (
+    "your prompts, board notes, task claims and session events (no file contents, no model traffic)"
+)
+
+
+def redaction_now() -> RedactionLevel:
+    """The level a prompt would ship at now: the config's, or the default where the config
+    cannot be read, as ``core.insights`` falls back."""
+    try:
+        return load_config().redaction.level
+    except Exception:
+        return RedactionLevel.standard
+
+
+def what_ships(level: RedactionLevel) -> str:
+    """What shipping sends at ``level``, as the offer at ``init`` and its receipts put it
+    after "ship". #50 asks for this explicitly: a person must be able to read what leaves
+    their machine BEFORE they agree to it, not discover it in a dashboard afterwards. It
+    names the redaction level rather than promising safety, because the level is the thing
+    they can change and "we redact secrets" is a claim no pattern list can honestly make:
+    by its name, not the setting's key it used to end on (R13; SH2). ``off`` names what is
+    sent and no more, and :func:`redaction_off_said` says what that carries, in a sentence
+    of its own: it said "credentials redacted" there too, at the moment of consent, to
+    someone whose credentials were about to leave as typed."""
+    if level is RedactionLevel.off:
+        return SHIPPED
+    return f"{SHIPPED}, credentials redacted at the {level.value} level"
+
+
+def redaction_off_said(level: RedactionLevel) -> str | None:
+    """With redaction off, the sentence the offer and its receipts add to :func:`what_ships`
+    (:data:`REDACTION_OFF_LEAVES`); ``None`` at any other level."""
+    if level is not RedactionLevel.off:
+        return None
+    return f"With redaction off, {REDACTION_OFF_LEAVES}."
 
 
 def shipping_offer() -> ShippingOffer:
