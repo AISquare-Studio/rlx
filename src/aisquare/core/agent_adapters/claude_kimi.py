@@ -5,11 +5,15 @@ whose requests go to Kimi Code's Anthropic-compatible endpoint and draw on the o
 membership. Everything here answers for such a slot what Anthropic's answers would get wrong:
 
 **Usage** (:func:`usage`). Kimi Code's own CLI reads ``GET {base}/coding/v1/usages`` (rolling
-5-hour, weekly on legacy plans, monthly), as ratios used and reset times. Whether that endpoint
-answers a Console key, not only the CLI's OAuth token, is asked of Kimi, never assumed: a refusal
-(401, 403, 404) is the reading :data:`NOT_REPORTED`, which shows as that plain note, ranks the
-slot nowhere and leaves its limits to the errors its sessions hit. Never Anthropic's numbers,
-never a 0 % nobody read.
+5-hour, weekly on legacy plans, monthly), as ratios used and reset times. It answers a Kimi Code
+Console key too: measured 2026-12-03 with the owner's dev key (global region), HTTP 200 with
+``usages.limit_5h``, ``limit_month_total`` and ``limit_month_code`` (``used_ratio``,
+``reset_time``), no ``limit_7d`` on that plan, beside a ``limits`` list this reader leaves alone.
+Should Kimi stop answering a key there, the refusal (401, 403, 404) is the reading
+:data:`NOT_REPORTED`, which shows as that plain note and leaves the slot's limits to the errors
+its sessions hit: an opted-in slot with none in force still counts as having room
+(``services.claude_accounts.headroom_decision``). Never Anthropic's numbers, never a 0 % nobody
+read.
 
 **Limits** (:func:`limit_window`). A Kimi quota error reaches Claude Code as an HTTP 429 whose
 ``error.type`` is ``exceeded_current_quota_error``. Claude Code 2.1.335, run against a stand-in
@@ -185,9 +189,10 @@ def usage(provider: SlotProvider, *, now: datetime | None, fetch: Fetch) -> Clau
     """The slot's Kimi windows from ``GET {api_base}/usages``, or why there are none.
 
     The key goes to Kimi's endpoint alone, through ``fetch`` (the service's GET: core opens no
-    socket), and into no reason. A refusal is :data:`NOT_REPORTED` (cause ``not_reported``): the
-    usual answer while Kimi keeps the endpoint for its CLI's OAuth token. A 429 is a wait, as on
-    Anthropic's endpoint; any other failure is said as what it is."""
+    socket), and into no reason. A refusal is :data:`NOT_REPORTED` (cause ``not_reported``): a
+    Console key is answered (HTTP 200, measured 2026-12-03), so that is the fallback should Kimi
+    stop. A 429 is a wait, as on Anthropic's endpoint; any other failure is said as what it
+    is."""
     key = read_key(provider)
     if key is None:
         return _unread(UsageCause.token_missing, "no Kimi Code key in the slot", now)
