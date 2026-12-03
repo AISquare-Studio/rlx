@@ -14,7 +14,9 @@ from __future__ import annotations
 import io
 import json
 import os
+import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -181,6 +183,61 @@ def test_an_asq_whose_home_names_an_unknown_user_costs_the_scan_nothing(
     assert [ui.pid for ui in instance_scan.unregistered_uis(set())] == [4242, 4243]
 
 
+ELSEWHERE = os.path.abspath("/tmp/rlx-ph1-another-home")
+"""Another home, absolute and never made: only a process's environment names it."""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the scan is skipped on Windows")
+@pytest.mark.parametrize(
+    ("variables", "on_this_home"),
+    [
+        pytest.param({paths.RLX_HOME_ENV: ELSEWHERE}, False, id="RLX_HOME-elsewhere"),
+        pytest.param(
+            {paths.RLX_HOME_ENV: AS_WRITTEN, paths.HOME_ENV_VAR: ELSEWHERE},
+            True,
+            id="RLX_HOME-names-an-unknown-user",
+        ),
+    ],
+)
+def test_another_process_s_rlx_home_is_read_before_its_aisquare_home_and_home(
+    variables: dict[str, str], on_this_home: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live process's own environment, read as ``named_home`` reads it: ``RLX_HOME`` first.
+
+    macOS's ``ps -E`` read took only ``AISQUARE_HOME`` and ``HOME``, so an asq on
+    ``RLX_HOME=<elsewhere>`` beside this home's ``AISQUARE_HOME`` was judged on this home: the
+    instance gate refused beside it, and a home move waited on it. ``RLX_HOME=~nosuchuser/x``
+    was never read there: judged by its ``AISQUARE_HOME``, it counted as another home's, where
+    such a home cannot be told apart from this one (it is relative to a working directory not
+    ours to read). Linux's ``/proc`` read had all three."""
+    monkeypatch.delenv(paths.RLX_HOME_ENV, raising=False)
+    assert os.environ.get(paths.HOME_ENV_VAR), "the suite names this home by AISQUARE_HOME"
+    environment = {k: v for k, v in os.environ.items() if k != paths.RLX_HOME_ENV}
+    environment.update(variables)
+
+    def as_ps_says(pid: int) -> instance_scan._Process:
+        command = subprocess.run(
+            ["ps", "-ww", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        return instance_scan._Process(pid, 1, timedelta(minutes=5), None, command)
+
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], env=environment)
+    try:
+        process = as_ps_says(other.pid)
+        assert instance_scan._on_this_home(process) is on_this_home
+        assert instance_scan._environment(process) == {
+            key: environment[key]
+            for key in (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR, "HOME")
+            if key in environment
+        }
+    finally:
+        other.kill()
+        other.wait()
+
+
 def test_the_service_reads_an_unknown_users_home_as_a_named_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -220,10 +277,12 @@ def test_a_team_hub_naming_an_unknown_user_is_ignored_with_its_warning(
 
     assert orchestrator.team_hub() is None
     assert orchestrator.team_project(here) == unhubbed
+    said = " ".join(capsys.readouterr().err.split())
     assert (
-        f"AISQUARE_TEAM_HUB={hub!r} names a user this machine does not have, so it is a "
-        "RELATIVE path"
-    ) in capsys.readouterr().err
+        f"⚠ AISQUARE_TEAM_HUB={hub!r} names a user this machine does not have. Read as a "
+        "RELATIVE path, it resolves to whatever directory each command runs in"
+    ) in said
+    assert " so " not in said.split(" — ")[0], "one plain sentence, no chain of so's"
 
 
 def test_doctor_reads_an_unknown_users_hub_and_gh_folder_as_written(

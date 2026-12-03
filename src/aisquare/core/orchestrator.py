@@ -224,12 +224,12 @@ def team_project(cwd: Path | None = None) -> ProjectInfo:
         if hub not in _WARNED_HUBS:
             _WARNED_HUBS.add(hub)
             what = (
-                "names a user this machine does not have, so it is a RELATIVE path"
+                "names a user this machine does not have. Read as a RELATIVE path, it"
                 if paths.names_no_home(Path(hub))
-                else "is a RELATIVE path"
+                else "is a RELATIVE path, so it"
             )
             print(
-                f"⚠ AISQUARE_TEAM_HUB={hub!r} {what}, so it resolves to "
+                f"⚠ AISQUARE_TEAM_HUB={hub!r} {what} resolves to "
                 "whatever directory each command runs in — the opposite of one shared "
                 "board. Ignoring it and resolving from the checkout instead; set an "
                 "absolute path to pin a hub.",
