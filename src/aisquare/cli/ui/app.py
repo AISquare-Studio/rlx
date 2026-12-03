@@ -196,6 +196,7 @@ from aisquare.cli.ui.views.agent import (
 )
 from aisquare.cli.ui.views.app_settings import AppSettingsView, UiSettingsChanged
 from aisquare.cli.ui.views.doctor import (
+    A_PROJECT,
     ASK_WORKER,
     DoctorRefreshed,
     DoctorView,
@@ -2934,7 +2935,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         snapshot = self.snapshot
         project = next((p for p in snapshot.projects if p.root == root), None) if snapshot else None
         name = project_service.display_name(project) if project is not None else root.name
-        return f"the project {name}"
+        return f"{A_PROJECT}{name}"
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         """Paint what the app's own workers answered: the accounts read and the doctor.

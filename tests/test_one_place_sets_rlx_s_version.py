@@ -19,7 +19,9 @@ name>", and the project was named "rlx 0.10.3".
     are ``tests/test_claude_plugin.py``'s).
 - The Doctor page's header names rlx's version from that helper, then the project AS a
   project: "rlx 0.10.2.1 · checks for the project rlx 0.10.3". One row: a long name is cut
-  at its end with "…", so the version, first, never is.
+  at its end with "…", so the version, first, never is; where the long form would leave the
+  name too few cells (asq at 70 to 84 columns), the short form, "rlx 0.10.2.1 · project rlx
+  0.10.3", so some of the name always shows.
 """
 
 from __future__ import annotations
@@ -40,12 +42,14 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli
 from aisquare.cli.ui.app import FleetApp
+from aisquare.cli.ui.sidebar import DoctorSelected
+from aisquare.cli.ui.views.doctor import NAME_CELLS, scope_line
 from aisquare.core import version as version_mod
 from aisquare.core.store import store_session
 from aisquare.core.version import __version__
 from aisquare.models import DoctorCheck, ProjectInfo
 from tests.conftest import _DEVELOPERS_HOME
-from tests.test_ui_settings_hub import GOOD, PASSING, _open_doctor
+from tests.test_ui_settings_hub import GOOD, PASSING
 from tests.ui_workers import settle_page
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -66,10 +70,31 @@ def _sources() -> Iterator[tuple[str, ast.Module]]:
         yield path.relative_to(SRC).as_posix(), ast.parse(path.read_text(encoding="utf-8"))
 
 
-def _called(call: ast.Call) -> str | None:
-    """The name a call calls: ``version`` for ``version(…)`` and ``metadata.version(…)``."""
+def _called(call: ast.Call, aliases: dict[str, str] | None = None) -> str | None:
+    """The name a call calls: ``version`` for ``version(…)`` and ``metadata.version(…)``, and
+    for ``v(…)`` after ``from importlib.metadata import version as v`` (``aliases``)."""
     func = call.func
-    return func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+    if isinstance(func, ast.Name):
+        return (aliases or {}).get(func.id, func.id)
+    return getattr(func, "attr", None)
+
+
+METADATA_MODULES = frozenset({"importlib.metadata", "importlib_metadata"})
+"""The modules a distribution's version is read from."""
+
+
+def _aliases(tree: ast.Module) -> dict[str, str]:
+    """``{alias: name}`` for each of :data:`METADATA_MODULES`' functions imported under another
+    name: ``from importlib.metadata import version as v`` is ``{"v": "version"}``. A module
+    imported under another name (``import importlib.metadata as md``) needs none: its
+    ``md.version(…)`` is read by the attribute's name."""
+    return {
+        alias.asname: alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module in METADATA_MODULES
+        for alias in node.names
+        if alias.asname
+    }
 
 
 def _ours(call: ast.Call) -> bool:
@@ -93,27 +118,30 @@ HOLDS = frozenset({"distribution", "get_distribution", "require"})
 that is no read of the version, and is allowed."""
 
 
-def _holds_ours(node: ast.expr | None) -> bool:
+def _holds_ours(node: ast.expr | None, aliases: dict[str, str] | None = None) -> bool:
     """Whether ``node`` hands back our distribution: ``distribution(DISTRIBUTION)``."""
-    return isinstance(node, ast.Call) and _called(node) in HOLDS and _ours(node)
+    return isinstance(node, ast.Call) and _called(node, aliases) in HOLDS and _ours(node)
 
 
 def version_reads(tree: ast.Module) -> list[int]:
     """The lines that read our distribution's version: ``version(…)`` or ``metadata(…)`` of it,
     or ``.version`` or ``.metadata`` of a distribution of it, taken there or through a name it
-    was assigned to."""
+    was assigned to; any of those functions imported under another name too. Our distribution's
+    name passed through a variable (``name = "aisquare-cli"``; ``version(name)``) is not
+    followed: the scan reads each call, not where its values came from."""
+    aliases = _aliases(tree)
     held: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.Assign | ast.AnnAssign) and _holds_ours(node.value):
+        if isinstance(node, ast.Assign | ast.AnnAssign) and _holds_ours(node.value, aliases):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             held.update(target.id for target in targets if isinstance(target, ast.Name))
     lines: list[int] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and _called(node) in READS and _ours(node):
+        if isinstance(node, ast.Call) and _called(node, aliases) in READS and _ours(node):
             lines.append(node.lineno)
         elif isinstance(node, ast.Attribute) and node.attr in READS:
             base = node.value
-            if _holds_ours(base) or (isinstance(base, ast.Name) and base.id in held):
+            if _holds_ours(base, aliases) or (isinstance(base, ast.Name) and base.id in held):
                 lines.append(node.lineno)
     return sorted(lines)
 
@@ -172,23 +200,122 @@ NOT_A_RELEASE = {
 """The f-strings that write "rlx " and then a value that is no release, with what they say."""
 
 
+PRODUCT = "PRODUCT_NAME"
+"""``core.version.PRODUCT_NAME``, "rlx": a string that puts it together with a value names rlx
+as the literal does."""
+RLX_BEFORE = re.compile(r"(?:^|\W)rlx v?$")
+"""A string's text that ends where a release would follow "rlx": ``rlx ``, ``rlx v``."""
+RLX_PLACEHOLDER = re.compile(
+    r"(?:^|\W)rlx v?(?:%(?:\([^)]*\))?[-#0 +]*\d*(?:\.\d+)?[sdr]|\{[^}]*\})"
+)
+""""rlx " and then a placeholder: ``rlx %s``, ``rlx v%(version)s``, ``rlx {}``, ``rlx {0}``."""
+
+
+def _product_names(tree: ast.Module) -> frozenset[str]:
+    """The names rlx's name goes by in a module: ``PRODUCT_NAME``, and what it is imported as
+    (``from aisquare.core.version import PRODUCT_NAME as name``)."""
+    return frozenset(
+        {PRODUCT}
+        | {
+            alias.asname
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+            if alias.name == PRODUCT and alias.asname
+        }
+    )
+
+
+def _product(node: ast.expr, names: frozenset[str] = frozenset({PRODUCT})) -> bool:
+    """Whether ``node`` is rlx's name by its constant: ``PRODUCT_NAME``,
+    ``version.PRODUCT_NAME``, or a name it was imported as (``names``)."""
+    if isinstance(node, ast.Name):
+        return node.id in names
+    return getattr(node, "attr", None) == PRODUCT
+
+
+def _pieces(
+    node: ast.expr, names: frozenset[str] = frozenset({PRODUCT})
+) -> list[str | ast.expr] | None:
+    """A string's pieces, in order, as an f-string or a ``+`` chain puts it together: each
+    piece's text, rlx's name by its constant read as "rlx", or the value it puts in; adjacent
+    texts joined. ``None`` for an expression that puts no string together."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if _product(node, names):
+        return ["rlx"]
+    parts: list[str | ast.expr] = []
+    if isinstance(node, ast.JoinedStr):
+        for part in node.values:
+            if isinstance(part, ast.Constant) and isinstance(part.value, str):
+                parts.append(part.value)
+            elif isinstance(part, ast.FormattedValue):
+                parts.append("rlx" if _product(part.value, names) else part.value)
+    elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _pieces(node.left, names), _pieces(node.right, names)
+        if left is None and right is None:
+            return None
+        parts = [
+            *(left if left is not None else [node.left]),
+            *(right if right is not None else [node.right]),
+        ]
+    else:
+        return None
+    pieces: list[str | ast.expr] = []
+    for piece in parts:
+        if isinstance(piece, str) and pieces and isinstance(pieces[-1], str):
+            pieces[-1] += piece
+        else:
+            pieces.append(piece)
+    return pieces
+
+
+def _template(node: ast.expr) -> tuple[str, list[ast.expr]] | None:
+    """A ``%`` format's or a ``str.format`` call's template and the values it puts in."""
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mod):
+        if isinstance(node.left, ast.Constant) and isinstance(node.left.value, str):
+            return node.left.value, [node.right]
+    elif (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "format"
+        and isinstance(node.func.value, ast.Constant)
+        and isinstance(node.func.value.value, str)
+    ):
+        return node.func.value.value, [*node.args, *(kw.value for kw in node.keywords)]
+    return None
+
+
 def hand_named_releases(tree: ast.Module, path: str = "") -> list[tuple[int, str]]:
-    """``(line, the value)`` for each f-string that writes "rlx " (or "rlx v") and then a value
-    of its own, but those :data:`NOT_A_RELEASE` names: a release is named by
-    ``release_name``, never by hand."""
-    found: list[tuple[int, str]] = []
+    """``(line, the value)`` for each string that writes "rlx " (or "rlx v") and then a value
+    of its own, however it is put together: an f-string (``f"rlx {v}"``,
+    ``f"{PRODUCT_NAME} {v}"``), a ``+`` chain (``"rlx " + v``), a ``%`` format
+    (``"rlx %s" % v``) or ``str.format`` (``"rlx {}".format(v)``); but those
+    :data:`NOT_A_RELEASE` names: a release is named by ``release_name``, never by hand. Text
+    passed through a variable first (``said = "rlx "``; ``said + v``) is not followed: the scan
+    reads each expression, not where its values came from."""
+    names = _product_names(tree)
+    found: set[tuple[int, str]] = set()
     for node in ast.walk(tree):
-        if not isinstance(node, ast.JoinedStr):
+        if not isinstance(node, ast.expr):
             continue
-        for before, value in zip(node.values, node.values[1:], strict=False):
+        template = _template(node)
+        if template is not None:
+            text, values = template
+            if RLX_PLACEHOLDER.search(text):
+                found.add((node.lineno, ", ".join(ast.unparse(value) for value in values)))
+            continue
+        if not isinstance(node, ast.JoinedStr | ast.BinOp):
+            continue
+        pieces = _pieces(node, names)
+        for before, value in zip(pieces or [], (pieces or [])[1:], strict=False):
             if (
-                isinstance(before, ast.Constant)
-                and isinstance(before.value, str)
-                and re.search(r"(?:^|\W)rlx v?$", before.value)
-                and isinstance(value, ast.FormattedValue)
-                and (path, ast.unparse(value.value)) not in NOT_A_RELEASE
+                isinstance(before, str)
+                and RLX_BEFORE.search(before)
+                and isinstance(value, ast.expr)
+                and (path, ast.unparse(value)) not in NOT_A_RELEASE
             ):
-                found.append((node.lineno, ast.unparse(value.value)))
+                found.add((node.lineno, ast.unparse(value)))
     return sorted(found)
 
 
@@ -228,9 +355,12 @@ def test_rlx_names_its_releases_through_one_helper() -> None:
     found = {
         f"{path}:{line}: rlx {{{value}}}"
         for path, tree in _sources()
+        if SRC / path != THE_ONE_READER
         for line, value in hand_named_releases(tree, path)
     }
     assert not found, f"say it with core.version.release_name(…): {sorted(found)}"
+    helper = ast.parse(THE_ONE_READER.read_text(encoding="utf-8"))
+    assert hand_named_releases(helper), 'the helper\'s own f"{PRODUCT_NAME} {…}": the one'
 
 
 def test_the_helper_names_this_release_and_any_other() -> None:
@@ -261,6 +391,22 @@ held = importlib.metadata.distribution(DISTRIBUTION)
 e = held.version
 """
     assert version_reads(ast.parse(second_reads)) == [5, 6, 7, 8, 10]
+    aliased = """
+from importlib.metadata import version as v, distribution as dist
+from importlib_metadata import metadata as meta
+a = v("aisquare-cli")
+b = dist(DISTRIBUTION).version
+c = meta("AISquare_CLI")["Version"]
+"""
+    assert version_reads(ast.parse(aliased)) == [4, 5, 6], "a function imported as another name"
+    by_a_variable = """
+from importlib.metadata import version
+name = "aisquare-cli"
+a = version(name)
+"""
+    assert version_reads(ast.parse(by_a_variable)) == [], (
+        "the name passed through a variable is not followed: the scan reads each call alone"
+    )
     allowed = """
 import importlib.metadata
 mcp = importlib.metadata.version("mcp")
@@ -297,6 +443,40 @@ e = f"the {SERVICE} runs: {release_name(found.version)}"
         (3, "report.version"),
         (4, "other.version"),
     ]
+    put_together = """
+a = f"{PRODUCT_NAME} {__version__}"
+from aisquare.core.version import PRODUCT_NAME as product
+b = f"{product} {found.version}"
+c = f"{version.PRODUCT_NAME} v{found.version} is running"
+d = "rlx " + other.version
+e = "asking " + PRODUCT_NAME + " " + found.version + " to quit"
+f = "rlx %s" % __version__
+g = "rlx v%(v)s is up to date" % {"v": found.version}
+h = "rlx {}".format(plan.latest)
+"""
+    assert hand_named_releases(ast.parse(put_together)) == [
+        (2, "__version__"),
+        (4, "found.version"),
+        (5, "found.version"),
+        (6, "other.version"),
+        (7, "found.version"),
+        (8, "__version__"),
+        (9, "{'v': found.version}"),
+        (10, "plan.latest"),
+    ], "PRODUCT_NAME (imported as another name too) in an f-string, a + chain, % and .format"
+    not_a_release = """
+a = "rlx " + "doctor"
+b = f"{PRODUCT_NAME} doctor --fix"
+c = "%s, then rlx" % step
+d = "rlx: {}".format(error)
+e = release_name(found.version) + " is up to date"
+said = "rlx "
+f = said + found.version
+"""
+    assert hand_named_releases(ast.parse(not_a_release)) == [], (
+        "no value after rlx, or none put in by hand; a text passed through a variable first "
+        "(said + …) is not followed"
+    )
     allowed_values = "a = f'✓ rlx {verb} at {home}'\nb = f\"rlx {' '.join(argv)}\""
     assert hand_named_releases(ast.parse(allowed_values), "cli/common.py") == [
         (2, "' '.join(argv)")
@@ -349,7 +529,10 @@ class Header:
 
 
 def _header(size: tuple[int, int] = (140, 40), theme: str = "textual-dark") -> Header:
-    """The Doctor page for the selected project, its header as drawn."""
+    """The Doctor page for the selected project, its header as drawn. Opened by the message the
+    settings hub's Doctor link posts (``tests/test_ui_settings_hub.py`` clicks it), which a
+    narrow terminal's layout has no room to click, and the page focused, as the click leaves
+    it: an unfocused side is faded (``Panes``)."""
 
     async def run() -> Header:
         app = FleetApp(
@@ -359,11 +542,14 @@ def _header(size: tuple[int, int] = (140, 40), theme: str = "textual-dark") -> H
             headroom=lambda accounts: GOOD,
             headroom_seconds=3600,
         )
-        async with app.run_test(size=size) as pilot:
+        async with app.run_test(size=size):
             app.theme = theme
             await settle_page(app)
             app.doctor_scope = "prj_v"
-            await _open_doctor(pilot)
+            app.post_message(DoctorSelected(None))
+            await settle_page(app)
+            app.query_one("#doctor-rerun").focus()  # the page in use, as the click leaves it
+            await settle_page(app)
             header = app.query_one("#doctor-scope", Static)
             text = str(getattr(header.visual, "plain", ""))
             rows = header.render_lines(Region(0, 0, header.size.width, header.size.height))
@@ -408,33 +594,63 @@ def test_rlx_version_and_the_doctor_header_say_one_version(tmp_path: Path) -> No
 
 
 def test_the_machine_s_checks_name_rlx_s_version_and_this_machine(tmp_path: Path) -> None:
-    """No project: the header names rlx's version and "this machine"."""
+    """No project: the header names rlx's version and "this machine"; at 70 columns, where the
+    long form does not fit, the short form, whole."""
     _scratch()
 
     assert _header().text == f"{RLX} · checks for this machine"
+    assert _header((70, 40)).row.rstrip() == f"{RLX} · this machine"
+
+
+@pytest.mark.parametrize(
+    ("room", "form"),
+    [(NAME_CELLS + 5, "long"), (NAME_CELLS, "long"), (NAME_CELLS - 1, "short"), (0, "short")],
+)
+def test_the_long_form_holds_while_it_leaves_the_name_its_fewest_cells(
+    room: int, form: str
+) -> None:
+    """``scope_line``'s rule: the long form while it leaves the project's name at least
+    ``NAME_CELLS`` cells (or the whole line fits), else the short form, the project still named
+    as a project. The version is first in both."""
+    about = f"the project {LONG}"
+    width = len(f"{RLX} · checks for the project ") + room
+
+    said = scope_line(RLX, about, width)
+
+    assert said == (
+        f"{RLX} · checks for {about}" if form == "long" else f"{RLX} · project {LONG}"
+    ), said
+    assert (
+        scope_line(RLX, "the project rlx 9.9.9", 10_000)
+        == f"{RLX} · checks for the project rlx 9.9.9"
+    )
 
 
 @pytest.mark.parametrize("theme", ["textual-dark", "textual-light"])
-@pytest.mark.parametrize("columns", [80, 120])
+@pytest.mark.parametrize("columns", [70, 74, 80, 120])
 @pytest.mark.parametrize("name", [LIKE_A_RELEASE, LONG], ids=["like-a-release", "long"])
-def test_the_header_is_one_row_in_the_theme_s_ink_and_a_long_name_is_cut_at_its_end(
+def test_the_header_is_one_row_in_the_theme_s_ink_and_always_shows_some_of_the_name(
     tmp_path: Path, theme: str, columns: int, name: str
 ) -> None:
-    """Acceptance 2, a headless ``FleetApp`` at 80 and 120 columns, dark and light: the
-    header is one row, drawn in the theme's own foreground; a name too long for the row is cut
-    at its end with "…", and rlx's version, first, is whole."""
+    """Acceptance 2, a headless ``FleetApp`` at 70, 74, 80 and 120 columns, dark and light: the
+    header is one row, drawn in the theme's own foreground, rlx's version first and whole. At
+    120 the long form; narrower, where it would leave the name too few cells (at 70 to 73 it
+    showed none, for every project: m1 of the review), the short form. A name too long for
+    the row is cut at its end with "…", and at least ``NAME_CELLS`` cells of it show."""
     _seed(tmp_path, name)
 
     header = _header((columns, 40), theme)
 
     assert header.height == 1, "one row"
     shown = header.row.rstrip()
-    assert shown.startswith(f"{RLX} · checks for the project ")
-    whole = f"{RLX} · checks for the project {name}"
-    if len(whole) <= header.width:
-        assert shown == whole
+    prefix = f"{RLX} · checks for the project " if columns >= 120 else f"{RLX} · project "
+    assert shown.startswith(prefix), shown
+    part = shown.removeprefix(prefix)
+    if part.endswith("…"):
+        assert len(shown) == header.width and name.startswith(part[:-1]), "cut at its end"
+        assert len(part) >= NAME_CELLS, f"some of the name shows: {shown!r}"
     else:
-        assert shown.endswith("…") and len(shown) == header.width, shown
-        assert whole.startswith(shown[:-1]), "cut at its end, nowhere else"
-    assert header.text == whole, "the header holds the whole name; the row cuts it as drawn"
+        assert part == name, shown
+    whole = f"{RLX} · checks for the project {name}"
+    assert header.text == whole, "the header holds the whole line; the row says what fits"
     assert header.ink == header.foreground, f"{theme}: {header.ink.hex}, not the foreground"
