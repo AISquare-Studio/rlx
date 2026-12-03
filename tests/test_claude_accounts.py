@@ -657,7 +657,7 @@ def test_the_default_fetch_is_urllib_and_is_imported_lazily() -> None:
         alias.name for node in tree.body if isinstance(node, ast.Import) for alias in node.names
     }
     assert "urllib.request" not in module_level  # tests/test_iam_single_reader.py's ratchet
-    assert service._http_get.__name__ == "_http_get"
+    assert service.http_get.__name__ == "http_get"
 
 
 def test_the_suite_never_sends_a_login_in_the_developers_own_home(
@@ -694,7 +694,7 @@ def test_the_suite_never_sends_a_login_in_the_developers_own_home(
         sent.append(headers.get("Authorization", ""))
         return 401, b""
 
-    monkeypatch.setattr(service, "_http_get", record)
+    monkeypatch.setattr(service, "http_get", record)
     service.list_accounts()  # the registry exists, as on any machine that has used accounts
 
     diagnostics._claude_account_headroom_check()
@@ -967,7 +967,7 @@ def test_accounts_lists_offline_and_as_json(
     second = core.create_account()
     _sign_in(second, "two@example.com")
     fetch = _Fetch()
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
 
     plain = runner.invoke(app, ["accounts"])
     assert plain.exit_code == 0, plain.output
@@ -1011,7 +1011,7 @@ def test_accounts_usage_renders_the_windows_and_the_reasons(
     third = core.create_account()
     _sign_in(second, "two@example.com")
     _sign_in(third, "three@example.com", expires_in=timedelta(hours=-1))
-    monkeypatch.setattr(service, "_http_get", _Fetch())
+    monkeypatch.setattr(service, "http_get", _Fetch())
 
     result = runner.invoke(app, ["accounts", "usage"], env={"COLUMNS": "400"})
     assert result.exit_code == 0, result.output
@@ -1063,7 +1063,7 @@ def test_the_usage_summary_keeps_0_9_2s_keys_and_their_meaning(
     ``limit_by_slot`` the window that limits: here the week's 7 % over the five hours' 3 %."""
     second = core.create_account()
     _sign_in(second, "two@example.com")
-    monkeypatch.setattr(service, "_http_get", _Fetch())
+    monkeypatch.setattr(service, "http_get", _Fetch())
     result = runner.invoke(app, ["--json", "accounts", "usage", "--summary"])
     assert result.exit_code == 0, result.output
     summary = json.loads(result.stdout)["summary"]
@@ -1109,7 +1109,7 @@ def test_accounts_usage_says_why_a_signed_out_slot_reads_nothing_and_the_fix(
     third = core.create_account()
     _sign_in(third, "three@example.com", credentials=False)  # signed in once, token gone
     fetch = _Fetch()
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
     never = "not signed in; fix: press Log in (in a terminal: rlx accounts run 2, then /login)"
     gone = (
         "no credentials file — not signed in; fix: press Log in (in a terminal: "

@@ -124,7 +124,7 @@ Fetch = Callable[
 ]
 """``(url, headers, timeout) -> (status, body[, headers])``: how :func:`usage` reaches the
 network. The answer's headers are optional, so a fetch that has none to give (a test's
-fake) still works; :func:`_http_get` gives them, for ``Retry-After``."""
+fake) still works; :func:`http_get` gives them, for ``Retry-After``."""
 
 
 class AccountsError(RuntimeError):
@@ -1769,11 +1769,14 @@ def forget_arrangement(slot: int, account: ClaudeAccount | None = None) -> None:
 # --- usage ------------------------------------------------------------------------------
 
 
-def _http_get(
+def http_get(
     url: str, headers: Mapping[str, str], timeout: float
 ) -> tuple[int, bytes, Mapping[str, str]]:
-    """One GET; an HTTP error status is an answer, not an exception. The answer's headers
-    come back too: a 429's ``Retry-After`` says how long to wait (F1 of #400)."""
+    """THE GET an account's provider is asked with: Anthropic's usage endpoint, and Kimi's
+    (``claude_kimi.ask``: its usage read, the doctor's ``--live`` and the add command's key
+    check). An HTTP error status is an answer, not an exception; the network's and TLS's
+    failures raise (``OSError``). The answer's headers come back too: a 429's ``Retry-After``
+    says how long to wait (F1 of #400). A test stubs this one name."""
     import urllib.error
     import urllib.request
 
@@ -2066,7 +2069,7 @@ def usage(
     Claude Code's are read from the endpoint (``core.endpoint_usage``): the token,
     from where Claude Code keeps it (``core.stored_login``: the credentials file,
     or on macOS the login Keychain), goes to ``core.USAGE_URL`` only, through
-    ``fetch`` (:func:`_http_get` unless given); a token that has already expired
+    ``fetch`` (:func:`http_get` unless given); a token that has already expired
     is not sent at all: only Claude Code refreshes it, on the account's next
     session or when :func:`read_usage` has it do so. A Keychain that would not show
     the token says why (locked, refused), and asks for no log-in. No reason ever
@@ -2085,7 +2088,7 @@ def usage(
     # a 429's wait, a token's expiry and a rollout's age against it, not against its own.
     moment = now or _now()
     reading = core.kind(account.agent).usage(
-        account, now=moment, fetch=fetch or _http_get, fresh=fresh
+        account, now=moment, fetch=fetch or http_get, fresh=fresh
     )
     if reading.available and reading.fetched_at is None:
         reading = reading.model_copy(update={"fetched_at": moment})

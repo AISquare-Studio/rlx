@@ -764,6 +764,46 @@ def test_removing_a_kimi_slot_a_fleet_agent_runs_on_is_refused_unless_forced(
     assert "ran on it" not in _said(plain)
 
 
+def test_the_removal_refusal_gives_its_fleet_commands_at_a_shell_and_none_in_the_app(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The H2 tester's nit on #771, folded into N1 (manager, board seq 31354): the refusal's
+    ``fleet stop``/``fleet reap`` commands and its ``--force`` are a shell's
+    (``program.shell_advice``). In asq, whose Remove button has no flag to add and whose user
+    types no command, the same refusal says what is wrong and what to do, and no command:
+    nothing of the shell's tail is left behind."""
+    kimi, _anthropic = _kimi_and_anthropic(monkeypatch)
+    agent, _ = _running(project, kimi.slot, tmp_path)
+    word = program.word()
+
+    with pytest.raises(service.LiveOnSlot) as shell:
+        service.remove(kimi)
+    program.enter_app()
+    try:
+        with pytest.raises(service.LiveOnSlot) as in_app:
+            service.remove(kimi)
+    finally:
+        program.leave_app()
+
+    shell_said, app_said = str(shell.value), str(in_app.value)
+    refusal = (
+        f"the fleet's agent {agent.label} still runs on it: removing it deletes its key, so "
+        "their next request fails — stop them first, or reap them if their window is gone"
+    )
+    assert refusal in shell_said and refusal in app_said
+    assert f"`{word} fleet stop --project " in shell_said, shell_said
+    assert f"`{word} fleet reap --project " in shell_said, shell_said
+    assert shell_said.endswith(", or remove it anyway with --force"), shell_said
+    assert app_said.endswith(refusal), app_said
+    for shell_only in ("fleet stop", "fleet reap", "--force", "--project", "`"):
+        assert shell_only not in app_said, (shell_only, app_said)
+    assert (kimi.config_dir / claude_provider.KEY_FILE).is_file()  # refused both times
+
+
 def test_fleet_switch_from_an_anthropic_slot_to_a_kimi_one_is_refused(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811

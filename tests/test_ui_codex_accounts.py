@@ -5,7 +5,7 @@ fixture is imported, so no window here reaches a real fleet). The Codex slots ar
 REAL directories under the suite's own home, with a synthetic ``auth.json`` (an
 unsigned token whose payload carries only identity claims) and a synthetic
 rollout: the page reads them through the real service, which never asks the
-network for a Codex account — ``_http_get`` raises here if anything does.
+network for a Codex account — ``http_get`` raises here if anything does.
 """
 
 from __future__ import annotations
@@ -160,7 +160,7 @@ def offline(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         asked.append(url)
         raise AssertionError(f"a Codex account's usage must never be fetched: {url}")
 
-    monkeypatch.setattr(accounts_service, "_http_get", no_request)
+    monkeypatch.setattr(accounts_service, "http_get", no_request)
     monkeypatch.setattr(iam, "current_session", lambda api_url=None: None)
     return asked
 

@@ -124,7 +124,7 @@ def _accounts(
     _slot("work@example.com", "tok-work")
     _slot("home@example.com", "tok-home")
     endpoint = _Usage({"tok-work": work, "tok-home": home})
-    monkeypatch.setattr(service, "_http_get", endpoint)
+    monkeypatch.setattr(service, "http_get", endpoint)
     return endpoint
 
 

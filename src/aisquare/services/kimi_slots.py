@@ -25,19 +25,18 @@ the same transcripts.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
 from aisquare.core import atomic
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
+from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.agent_adapters import claude_provider as provider_core
+from aisquare.core.agent_adapters.types import UsageFetch
 from aisquare.models import ClaudeAccount, ClaudeAccountStatus
 from aisquare.services import claude_accounts as accounts_service
-
-CHECK_TIMEOUT_SECONDS = 15.0
-"""How long one region's key check may take."""
 
 ONBOARDED: Mapping[str, Any] = {"hasCompletedOnboarding": True}
 """What a Kimi slot's first ``.claude.json`` says: onboarding done, so Claude Code opens at its
@@ -45,8 +44,6 @@ prompt. Measured with Claude Code 2.1.335 (2026-12-03) in a scratch config dir: 
 first session opens on the theme picker; with it and the key helper, straight at the prompt
 (no API-key or login question). Folder trust is asked as on any slot, and shared to it as to
 any slot (``core.claude_sharing``)."""
-
-Fetch = Callable[[str, Mapping[str, str], float], tuple[int, bytes, Mapping[str, str]]]
 
 
 class KimiError(accounts_service.AccountsError):
@@ -69,10 +66,6 @@ class KimiAdded:
     refreshed: bool
 
 
-def _http_get(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes, Any]:
-    return accounts_service._http_get(url, headers, timeout)
-
-
 def clean_key(raw: str) -> str:
     """The key as typed or read: one token, whitespace around it dropped. :class:`KimiError`
     for an empty one, or one with whitespace or control characters inside: nothing to send."""
@@ -93,36 +86,31 @@ def clean_key(raw: str) -> str:
     return key
 
 
-def check_key(key: str, region: str | None = None, *, fetch: Fetch | None = None) -> str:
+def check_key(key: str, region: str | None = None, *, fetch: UsageFetch | None = None) -> str:
     """The region whose Kimi Code endpoint takes ``key``: ``region`` alone when named, else
     the global one, then China's (``claude_provider.REGIONS``). One authenticated
-    ``GET {base}/v1/models`` each. :class:`KeyRejected` when every region asked refuses it
-    (401 or 403), :class:`KimiUnreachable` when none could say. The key is sent and never
-    said: no message here quotes it."""
-    get = fetch or _http_get
+    ``GET {base}/v1/models`` each, the request every read of Kimi makes
+    (``claude_kimi.ask``), read as each of them reads it (``KimiAnswer.reading``).
+    :class:`KeyRejected` when every region asked refuses the key itself (a 401, or a 403 that
+    is Kimi's own authentication error), :class:`KimiUnreachable` when none could say: no
+    answer, an edge's 403, a 5xx. The key is sent and never said: no message here quotes it."""
+    get = fetch or accounts_service.http_get
     regions = [region] if region is not None else list(provider_core.REGIONS)
     refused: list[str] = []
     failed: list[str] = []
     for name in regions:
-        base = provider_core.REGIONS[name]
-        url = base.rstrip("/") + "/v1/models"
-        headers = {
-            "Authorization": f"Bearer {key}",
-            "x-api-key": key,
-            "Accept": "application/json",
-            "User-Agent": "rlx-accounts",
-        }
-        try:
-            status, _body, _headers = get(url, headers, CHECK_TIMEOUT_SECONDS)
-        except Exception as exc:  # urllib's URLError, a timeout, TLS: Kimi was not asked
-            failed.append(f"{_host(base)}: {_reason(exc)}")
-            continue
-        if 200 <= status < 300:
+        answer = claude_kimi.ask(
+            provider_core.REGIONS[name], claude_kimi.MODELS_PATH, key, fetch=get
+        )
+        reading = answer.reading
+        if reading == "answered":
             return name
-        if status in (401, 403):
-            refused.append(_host(base))
+        if reading == "refused":
+            refused.append(answer.host)
+        elif answer.error is not None:  # the network, a timeout, TLS: Kimi was not asked
+            failed.append(f"{answer.host}: {_reason(answer.error)}")
         else:
-            failed.append(f"{_host(base)}: HTTP {status}")
+            failed.append(f"{answer.host}: HTTP {answer.status}")
     if refused and not failed:
         where = " and ".join(refused)
         raise KeyRejected(
@@ -134,11 +122,7 @@ def check_key(key: str, region: str | None = None, *, fetch: Fetch | None = None
     raise KimiUnreachable(f"the key could not be checked with Kimi ({said}) — nothing was added")
 
 
-def _host(base: str) -> str:
-    return base.split("//", 1)[-1].split("/", 1)[0]
-
-
-def _reason(exc: Exception) -> str:
+def _reason(exc: BaseException) -> str:
     reason = getattr(exc, "reason", None)
     return str(reason if reason is not None else exc) or type(exc).__name__
 
@@ -179,7 +163,7 @@ def add(
     model: str | None = None,
     slot: str | None = None,
     new: bool = False,
-    fetch: Fetch | None = None,
+    fetch: UsageFetch | None = None,
 ) -> KimiAdded:
     """Add a Kimi-backed Claude Code account from ``key``, or refresh one's key in place.
 
@@ -221,10 +205,7 @@ def write_slot(
     record = provider_core.marker_record(region, model)
     key_path = account.config_dir / record["key_file"]
     provider_core.write_key(key_path, key)
-    marker = account.config_dir / core.MARKER
-    data = _json_object(marker)
-    data[provider_core.MARKER_FIELD] = record
-    atomic.write_replacing(marker, provider_core.dump(data))
+    provider_core.update_marker(account, lambda data: _record(data, record), load=_json_object)
     provider = provider_core.provider_of(account)
     if provider is None:  # just written: only a marker that cannot be read again
         raise KimiError(f"slot {account.slot}'s marker could not be read back after writing")
@@ -237,6 +218,12 @@ def write_slot(
         first = core.claude_json_path(account)
         answers = {**_json_object(first), **ONBOARDED}
         atomic.write_replacing(first, json.dumps(answers, indent=2) + "\n", owner_only=True)
+
+
+def _record(data: dict[str, Any], record: dict[str, str]) -> bool:
+    """The marker ``data`` with the provider ``record`` in it: always something to write."""
+    data[provider_core.MARKER_FIELD] = record
+    return True
 
 
 def _json_object(path: Any) -> dict[str, Any]:

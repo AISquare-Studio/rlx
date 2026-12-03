@@ -514,7 +514,7 @@ def _accounts(
             "limits": [{"kind": "session", "percent": session, "severity": "normal"}],
         }
         made[slot] = account
-    monkeypatch.setattr(service, "_http_get", _Usage(answers))
+    monkeypatch.setattr(service, "http_get", _Usage(answers))
     return made
 
 

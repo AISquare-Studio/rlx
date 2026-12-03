@@ -430,7 +430,7 @@ def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
         accounts = claude_accounts_core.all_managed_accounts()
     except OSError:
         return []
-    fetch = claude_accounts_service._http_get if live else None
+    fetch = claude_accounts_service.http_get if live else None
     rows: list[DoctorCheck] = []
     for account in accounts:
         row = claude_kimi.doctor_row(account, fetch=fetch)

@@ -166,7 +166,7 @@ def test_accounts_usage_never_says_expired_when_the_refresh_takes(
 ) -> None:
     _expired()
     FakeClaude(monkeypatch, True)
-    monkeypatch.setattr(service, "_http_get", _Usage({"tok-renewed-1": _payload(55)}))
+    monkeypatch.setattr(service, "http_get", _Usage({"tok-renewed-1": _payload(55)}))
 
     shown = runner.invoke(app, ["accounts", "usage"])
 

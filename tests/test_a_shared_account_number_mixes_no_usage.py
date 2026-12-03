@@ -289,7 +289,7 @@ def _machine(scenario: Scenario, of: ProjectInfo, monkeypatch: pytest.MonkeyPatc
                 )
     _settings(pick=scenario.pick, prefer=scenario.prefer, switch_at=SWITCH_AT)
     endpoint = _Usage(answers)
-    monkeypatch.setattr(service, "_http_get", endpoint)
+    monkeypatch.setattr(service, "http_get", endpoint)
     return endpoint
 
 
@@ -583,7 +583,7 @@ def test_the_before_limit_move_reads_the_agents_own_account_in_a_shared_number(
     order = _order()
     assert order.index((CODEX, 2)) < order.index((CLAUDE, 2)), "Codex 2 first in its number"
     endpoint = _Usage({"tok-work": _payload("~95%", 2), "tok-home": _payload("low", 3)})
-    monkeypatch.setattr(service, "_http_get", endpoint)
+    monkeypatch.setattr(service, "http_get", endpoint)
     _settings(before_limit="switch", switch_at=SWITCH_AT)
     _agent(work)  # Claude Code's, on account 2
 
@@ -620,7 +620,7 @@ def test_the_before_limit_hook_decides_a_codex_agent_by_its_own_reading_in_a_sha
     _at_its_prompt(tmux, row.pane, monkeypatch)
     roomy = _codex_slot("roomy@example.com", 15)
     payload = _payload("low", 2, now=datetime.now(tz=UTC))
-    monkeypatch.setattr(service, "_http_get", _Usage({"tok-claude": payload}))
+    monkeypatch.setattr(service, "http_get", _Usage({"tok-claude": payload}))
     on_record = service.cached_usage([claude])[claude.slot]  # on record, under the line
     assert on_record.available and (service.headroom_percent(on_record) or 100) < SWITCH_AT
     first = service.line_reading(claude.slot, switch_at=SWITCH_AT, on_record=True)
@@ -645,7 +645,7 @@ def test_an_agent_with_no_account_in_its_number_has_no_reading_there(
     another agent's added in the number) reads nothing, where the first account in the number
     gave it another agent's figure. Without an agent named, the first account, as before."""
     claude = _claude(token="tok-2")
-    monkeypatch.setattr(service, "_http_get", _Usage({"tok-2": _payload("~95%", claude.slot)}))
+    monkeypatch.setattr(service, "http_get", _Usage({"tok-2": _payload("~95%", claude.slot)}))
 
     assert service.line_reading(claude.slot, switch_at=SWITCH_AT, agent=CODEX) is None
     line = service.line_reading(claude.slot, switch_at=SWITCH_AT, agent=CLAUDE)

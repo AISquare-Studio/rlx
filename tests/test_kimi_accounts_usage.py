@@ -311,7 +311,7 @@ def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
             "sk-kimi-test-c": KIMI_401,
         }
     )
-    monkeypatch.setattr(service, "_http_get", kimi)
+    monkeypatch.setattr(service, "http_get", kimi)
 
     result = runner.invoke(app, ["accounts", "usage", "--refresh"])
 
@@ -684,7 +684,7 @@ def test_a_slot_whose_key_kimi_refuses_is_out_of_every_automatic_choice_until_re
             kimi(url, headers, timeout) if "kimi" in url else anthropic_usage(url, headers, timeout)
         )
 
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
     for automatic in (True, False):
         moved = service.choose_for_handover(
             role="coder", project=work, exclude=(kimi_a.slot,), automatic=automatic, fetch=fetch
@@ -860,7 +860,7 @@ def test_persona_import_on_a_held_kimi_slot_names_the_binding_not_a_flag(
     from aisquare.services import persona_import
 
     kimi = _kimi_slot("a")
-    monkeypatch.setattr(service, "_http_get", _Kimi({"sk-kimi-test-a": _usages(0.1)}))
+    monkeypatch.setattr(service, "http_get", _Kimi({"sk-kimi-test-a": _usages(0.1)}))
     selected = persona_import.manager()
 
     with pytest.raises(persona_import.EngineUnavailable) as stopped:
@@ -898,7 +898,7 @@ def test_a_launch_with_only_a_kimi_slot_not_opted_in_fails_plainly(
     """The tester's case A (board seq 31235): the plain ~/.claude is not signed in and the only
     managed slot is a Kimi slot never enabled. The launch runs on neither by itself; it stops
     and says how to run there."""
-    monkeypatch.setattr(service, "_http_get", _Kimi({"sk-kimi-test-a": _usages(0.1)}))
+    monkeypatch.setattr(service, "http_get", _Kimi({"sk-kimi-test-a": _usages(0.1)}))
     kimi = _kimi_slot("a")
     _settings(pick=pick)
 
@@ -1271,7 +1271,7 @@ def test_doctor_lists_one_row_per_kimi_slot(
     _slot("work@example.com", "tok-work")
     monkeypatch.setattr(
         service,
-        "_http_get",
+        "http_get",
         _Kimi(
             models={
                 "sk-kimi-test-a": _models_list("k3.1-pro"),
@@ -1309,9 +1309,7 @@ class _KimiCheck:
 def test_the_add_command_says_how_to_opt_in_and_a_new_key_keeps_the_choice(
     fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from aisquare.services import kimi_slots
-
-    monkeypatch.setattr(kimi_slots, "_http_get", _KimiCheck())
+    monkeypatch.setattr(service, "http_get", _KimiCheck())
     key = tmp_path / "key"
     key.write_text("sk-kimi-test-add\n", encoding="utf-8")
     key.chmod(0o600)
@@ -1349,7 +1347,7 @@ def test_the_page_offers_enable_on_a_kimi_slot_not_opted_in_and_it_opts_it_in(
     from tests.test_ui_accounts import drive_registry, fleet_app, open_accounts, press, row, settle
 
     kimi = _kimi_slot("a")
-    monkeypatch.setattr(service, "_http_get", _Kimi({"sk-kimi-test-a": _usages(0.2)}))
+    monkeypatch.setattr(service, "http_get", _Kimi({"sk-kimi-test-a": _usages(0.2)}))
 
     async def go(pilot: Pilot[None]) -> tuple[str, str]:
         app = fleet_app(pilot)
