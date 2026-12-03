@@ -71,6 +71,8 @@ def sh(
     cwd: Path | None = None,
     path: str | None = None,
     no_terminal: bool = False,
+    shell: str | None = None,
+    timeout: float = 120,
 ) -> subprocess.CompletedProcess[str]:
     """Source install.sh as a library, run `snippet`, return the result.
 
@@ -85,6 +87,9 @@ def sh(
     §0.9 is about (CI, a Dockerfile, a provisioner). It found a fatal bug in
     `tty_available`, so it is a first-class option here rather than a trick
     inside one test.
+
+    `shell` runs it under another sh than this machine's (`SH`): dash, Ubuntu's
+    /bin/sh, behaves where macOS's does not (review of #754).
     """
     environment = dict(os.environ)
     # The hand-off to the release's own installer is
@@ -101,12 +106,12 @@ def sh(
     if env:
         environment.update(env)
     return subprocess.run(
-        [SH, "-c", f'. "{SCRIPT}"\n{snippet}\n'],
+        [shell or SH, "-c", f'. "{SCRIPT}"\n{snippet}\n'],
         capture_output=True,
         text=True,
         env=environment,
         cwd=cwd,
-        timeout=120,
+        timeout=timeout,
         # setsid(2). Without it the child inherits the session's terminal, so a
         # test of the no-terminal path would silently test the other one.
         start_new_session=no_terminal,
@@ -449,7 +454,7 @@ def test_the_dnf_major_is_read_because_the_repo_syntax_differs(
 
 
 def test_sudo_is_not_used_when_already_root(tmp_path: Path) -> None:
-    """§3.7: sudo for one command, and never when it would be pointless."""
+    """§3.7: one password, then sudo for each command, and never when it would be pointless."""
     stubs = stub_dir(tmp_path, "bin", "apt-get", "sudo")
     fake_id = stub_dir(tmp_path, "idbin", "id", body='[ "$1" = -u ] && echo 0 || echo root')
     result = sh(
