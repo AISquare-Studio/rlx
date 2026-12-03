@@ -637,6 +637,8 @@ def test_a_live_instance_watcher_or_pane_refuses_naming_it_and_nothing_moves(
     old_home: Path, user_home: Path, keychain: FakeSecurity, what: str
 ) -> None:
     held: list[int] = []
+    held_server: list[list[str]] = []
+    untmuxed = {key: value for key, value in os.environ.items() if key != "TMUX"}
     if what == "instance":
         named = _an_instance(old_home)
         said = f"{named} is a release that cannot be asked to quit"
@@ -652,11 +654,19 @@ def test_a_live_instance_watcher_or_pane_refuses_naming_it_and_nothing_moves(
         tmux = shutil.which("tmux")
         if tmux is None:
             pytest.skip("no tmux here")
-        import subprocess
+        from aisquare.core.tmux import TmuxServer
 
+        # A tmux of the test's own at an explicit socket (`-S`, without TMUX), never by name:
+        # the path rlx's server 'asq' takes under this test's private TMUX_TMPDIR (conftest's
+        # no_real_fleet), asserted to be there and not in the owner's socket folder.
+        socket = TmuxServer().socket_path()
+        private = Path(os.environ["TMUX_TMPDIR"]).resolve()
+        assert socket.parent.resolve().parent == private and private != Path("/tmp").resolve()
+        socket.parent.mkdir(mode=0o700, exist_ok=True)  # what `-L` makes, and `-S` does not
+        tmux_s = [tmux, "-S", str(socket), "-f", os.devnull]
+        held_server.append(tmux_s)
         subprocess.run(
-            [tmux, "-L", "asq", "-f", os.devnull, "new-session", "-d", "-s", "t", "sleep 60"],
-            check=True,
+            [*tmux_s, "new-session", "-d", "-s", "t", "sleep 60"], check=True, env=untmuxed
         )
         named = "1 live pane on rlx's tmux server 'asq'"
         said = f"after the pause, this still runs on the home: {named}"
@@ -673,6 +683,8 @@ def test_a_live_instance_watcher_or_pane_refuses_naming_it_and_nothing_moves(
     finally:
         for fd in held:
             os.close(fd)
+        for tmux_s in held_server:
+            subprocess.run([*tmux_s, "kill-server"], check=False, env=untmuxed)
     assert _tree(old_home) == before
     assert not os.path.lexists(user_home / ".rlx")
     assert len(keychain.items()) == 2
