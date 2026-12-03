@@ -30,6 +30,7 @@ import os
 import sys
 from pathlib import Path
 
+from aisquare.core import paths
 from aisquare.core.workspace import _resolved_or_spelled, find_project_root, project_id_for
 from aisquare.models import ProjectInfo
 
@@ -173,7 +174,7 @@ def team_hub() -> Path | None:
     UI's Explainability view (parked), whose key then belongs to the hub project.
     """
     hub = os.environ.get(TEAM_HUB_ENV_VAR, "").strip()
-    if not hub or not Path(hub).expanduser().is_absolute():
+    if not hub or not paths.expand_user(Path(hub)).is_absolute():
         return None
     return _hub_root(hub)
 
@@ -187,7 +188,7 @@ def _hub_root(hub: str) -> Path:
     reach was a 500; from 3.13 ``resolve`` handed back the path as far as it got. A hub is a
     board's name, and one that does not exist names it too: like a relative one, a bad hub
     costs no command (review of #259, round 42, 6/11)."""
-    return _resolved_or_spelled(Path(hub).expanduser())
+    return _resolved_or_spelled(paths.expand_user(Path(hub)))
 
 
 #: Relative hub values already reported, so a command that resolves the board
@@ -206,7 +207,7 @@ def team_project(cwd: Path | None = None) -> ProjectInfo:
     regardless of which worktree a session sits in.
     """
     hub = os.environ.get(TEAM_HUB_ENV_VAR, "").strip()
-    if hub and not Path(hub).expanduser().is_absolute():
+    if hub and not paths.expand_user(Path(hub)).is_absolute():
         # A RELATIVE hub inverts the feature. `Path('./').resolve()` is the
         # process cwd, so "one board for sessions in several repositories"
         # becomes "a different board per directory" — and it overrides even the
@@ -222,8 +223,13 @@ def team_project(cwd: Path | None = None) -> ProjectInfo:
         # is untouched: a bad hub costs a warning, never a command.
         if hub not in _WARNED_HUBS:
             _WARNED_HUBS.add(hub)
+            what = (
+                "names a user this machine does not have, so it is a RELATIVE path"
+                if paths.names_no_home(Path(hub))
+                else "is a RELATIVE path"
+            )
             print(
-                f"⚠ AISQUARE_TEAM_HUB={hub!r} is a RELATIVE path, so it resolves to "
+                f"⚠ AISQUARE_TEAM_HUB={hub!r} {what}, so it resolves to "
                 "whatever directory each command runs in — the opposite of one shared "
                 "board. Ignoring it and resolving from the checkout instead; set an "
                 "absolute path to pin a hub.",

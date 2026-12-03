@@ -1,0 +1,239 @@
+"""PH1: a home variable naming a user this machine does not have (``RLX_HOME=~nosuchuser/x``)
+no longer raises.
+
+``Path.expanduser`` raises RuntimeError for such a ``~user``, so ``paths.named_home`` did too:
+every ``rlx`` command ended in a traceback, the status line printed nothing, and one such
+variable in another process's environment cost the instance scan its whole look. The value is
+now kept as written (``paths.expand_user``). Read as written it is a relative path, which a
+command would make in its working directory, so whatever would use it says in one line that it
+cannot, and makes nothing.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from aisquare import statusline
+from aisquare.cli.app import app
+from aisquare.core import instance_scan, orchestrator, paths
+from aisquare.services import diagnostics, service_login
+
+NO_USER = "rlx-ph1-nosuchuser"
+AS_WRITTEN = f"~{NO_USER}/x"
+
+VARIABLES = pytest.mark.parametrize("variable", [paths.RLX_HOME_ENV, paths.HOME_ENV_VAR])
+"""Each case for ``RLX_HOME`` and for its twin, ``AISQUARE_HOME``, the name before it."""
+
+REFUSAL = (
+    "✗ cannot use the rlx home: {variable} is " + AS_WRITTEN + ", which names a user this "
+    "machine does not have; set {variable} to ~/… for your own home, or to a full path"
+)
+
+
+@pytest.fixture(autouse=True)
+def _pathlib_cannot_expand_it() -> None:
+    """The premise, checked rather than assumed: pathlib raises for this ``~user``. Every POSIX
+    system without the user does; Windows may guess a sibling of the user's own folder."""
+    try:
+        expanded = Path(AS_WRITTEN).expanduser()
+    except RuntimeError:
+        return
+    pytest.skip(f"this machine expands {AS_WRITTEN} to {expanded}")
+
+
+@pytest.fixture
+def cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An empty working directory, where a home read as written would be made."""
+    here = tmp_path / "cwd"
+    here.mkdir()
+    monkeypatch.chdir(here)
+    return here
+
+
+@pytest.fixture
+def named(variable: str, monkeypatch: pytest.MonkeyPatch) -> str:
+    """This process's home named ``~nosuchuser/x`` by ``variable`` alone."""
+    monkeypatch.delenv(paths.RLX_HOME_ENV, raising=False)
+    monkeypatch.setenv(variable, AS_WRITTEN)
+    return variable
+
+
+# --- the reading -------------------------------------------------------------------------------
+
+
+@VARIABLES
+def test_a_home_variable_naming_an_unknown_user_is_kept_as_written(variable: str) -> None:
+    assert paths.named_home({variable: AS_WRITTEN}) == Path(AS_WRITTEN)
+
+
+@VARIABLES
+def test_a_home_variable_naming_your_own_home_or_a_full_path_reads_as_before(
+    variable: str, tmp_path: Path
+) -> None:
+    assert paths.named_home({variable: "~/x"}) == Path.home() / "x"
+    assert paths.named_home({variable: str(tmp_path / "x")}) == tmp_path / "x"
+
+
+def test_the_variable_that_names_the_home_is_read_as_named_home_reads_them() -> None:
+    assert paths.home_variable({}) is None
+    assert paths.home_variable({paths.HOME_ENV_VAR: "/a"}) == paths.HOME_ENV_VAR
+    both = {paths.RLX_HOME_ENV: "/b", paths.HOME_ENV_VAR: "/a"}
+    assert paths.home_variable(both) == paths.RLX_HOME_ENV
+    assert paths.home_variable({paths.RLX_HOME_ENV: "", paths.HOME_ENV_VAR: "/a"}) == (
+        paths.HOME_ENV_VAR
+    )
+
+
+@VARIABLES
+def test_this_process_s_home_reads_as_written_and_ensure_home_makes_nothing(
+    named: str, cwd: Path
+) -> None:
+    assert paths.aisquare_home() == Path(AS_WRITTEN)
+    with pytest.raises(paths.NoSuchUsersHome) as raised:
+        paths.ensure_home()
+    assert raised.value.filename == AS_WRITTEN
+    assert list(cwd.iterdir()) == []
+
+
+# --- the first caller: rlx's CLI ---------------------------------------------------------------
+
+
+@VARIABLES
+def test_rlx_says_in_one_line_that_it_cannot_use_the_home_and_makes_nothing(
+    named: str, cwd: Path, runner: CliRunner
+) -> None:
+    """``config set`` writes its file under the home without ``ensure_home``: refused only
+    there, it would make ``./~nosuchuser/x/config.toml``."""
+    result = runner.invoke(
+        app, ["config", "set", "explainability.proxy_url", "http://127.0.0.1:9191"]
+    )
+
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 1
+    assert result.stdout == ""
+    assert result.stderr.splitlines() == [REFUSAL.format(variable=named)]
+    assert list(cwd.iterdir()) == []
+
+
+@pytest.mark.parametrize("variable", [paths.RLX_HOME_ENV])
+def test_under_json_the_refusal_is_home_not_creatable(
+    named: str, cwd: Path, runner: CliRunner
+) -> None:
+    result = runner.invoke(app, ["--json", "config", "list"])
+
+    assert isinstance(result.exception, SystemExit), result.exception
+    assert result.exit_code == 1
+    assert json.loads(result.stdout) == {
+        "error": "home_not_creatable",
+        "hint": f"set {named} to ~/… for your own home, or to a full path",
+        "detail": "names a user this machine does not have",
+    }
+    assert list(cwd.iterdir()) == []
+
+
+@pytest.mark.parametrize("variable", [paths.RLX_HOME_ENV])
+def test_a_hook_does_nothing_and_says_nothing(named: str, cwd: Path, runner: CliRunner) -> None:
+    """As on a home part-way through its move: no agent is held up by its hook."""
+    result = runner.invoke(app, ["hook", "session-start"], input="{}")
+
+    assert (result.exit_code, result.output) == (0, ""), result.exception
+    assert list(cwd.iterdir()) == []
+
+
+@pytest.mark.parametrize("variable", [paths.RLX_HOME_ENV])
+def test_a_help_page_is_still_read(named: str, cwd: Path, runner: CliRunner) -> None:
+    result = runner.invoke(app, ["config", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert "Usage" in result.output
+    assert list(cwd.iterdir()) == []
+
+
+# --- the other readers of a home variable ------------------------------------------------------
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the scan is skipped on Windows")
+def test_an_asq_whose_home_names_an_unknown_user_costs_the_scan_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Another process's environment: the asq on ``~nosuchuser/x`` cannot be told apart from
+    this home's (its home is relative to a working directory not ours to read), so it counts as
+    this home's, and the other one is still found. It raised, and the look found neither."""
+    asq = "/Users/u/.local/share/uv/tools/aisquare-cli/bin/python /Users/u/.local/bin/asq"
+    lines = [
+        f"{4242:>7} {1:>6} {'02:00:00':>11} {'ttys004':<8} {asq}",
+        f"{4243:>7} {1:>6} {'01:00:00':>11} {'ttys005':<8} {asq}",
+    ]
+    monkeypatch.setattr(instance_scan, "_ps", lambda: "\n".join(lines) + "\n")
+    monkeypatch.setattr(
+        instance_scan,
+        "_environment",
+        lambda process: {"AISQUARE_HOME": AS_WRITTEN} if process.pid == 4243 else None,
+    )
+
+    assert [ui.pid for ui in instance_scan.unregistered_uis(set())] == [4242, 4243]
+
+
+def test_the_service_reads_an_unknown_users_home_as_a_named_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv(paths.RLX_HOME_ENV, AS_WRITTEN)
+
+    assert service_login.named_home() == Path(AS_WRITTEN)
+
+
+def test_the_status_line_prints_its_line_and_keeps_no_record_there(
+    monkeypatch: pytest.MonkeyPatch, cwd: Path
+) -> None:
+    """The status line reads the variables itself (it may not import ``core.paths``)."""
+    monkeypatch.setenv(paths.RLX_HOME_ENV, AS_WRITTEN)
+    payload = {"session_id": "s1", "cwd": os.fspath(cwd), "model": {"id": "claude-opus-5-5"}}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    out = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", out)
+
+    assert statusline.home() == Path(AS_WRITTEN)
+    assert statusline.main([]) == 0
+    assert out.getvalue().strip()
+    assert list(cwd.iterdir()) == []
+
+
+def test_a_team_hub_naming_an_unknown_user_is_ignored_with_its_warning(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``AISQUARE_TEAM_HUB``, read by every team command: kept as written it is a relative hub,
+    ignored with its one warning, as any relative hub is. It raised in every one of them."""
+    monkeypatch.setattr(orchestrator, "_WARNED_HUBS", set())
+    here = tmp_path / "project"
+    here.mkdir()
+    monkeypatch.delenv(orchestrator.TEAM_HUB_ENV_VAR, raising=False)
+    unhubbed = orchestrator.team_project(here)
+    hub = f"~{NO_USER}/hub"
+    monkeypatch.setenv(orchestrator.TEAM_HUB_ENV_VAR, hub)
+
+    assert orchestrator.team_hub() is None
+    assert orchestrator.team_project(here) == unhubbed
+    assert (
+        f"AISQUARE_TEAM_HUB={hub!r} names a user this machine does not have, so it is a "
+        "RELATIVE path"
+    ) in capsys.readouterr().err
+
+
+def test_doctor_reads_an_unknown_users_hub_and_gh_folder_as_written(
+    monkeypatch: pytest.MonkeyPatch, cwd: Path
+) -> None:
+    """The fleet server's environment (another process's) may pin such a hub, and this one's
+    may name ``gh``'s folder so: each is read as written, where doctor ended in a traceback."""
+    assert diagnostics._resolved(Path(f"~{NO_USER}/hub")) == cwd.resolve() / f"~{NO_USER}" / "hub"
+    monkeypatch.setenv("GH_CONFIG_DIR", f"~{NO_USER}/gh")
+    assert diagnostics._gh_config_dir() == Path(f"~{NO_USER}/gh")
+    monkeypatch.delenv("GH_CONFIG_DIR")
+    monkeypatch.setenv("XDG_CONFIG_HOME", f"~{NO_USER}/config")
+    assert diagnostics._gh_config_dir() == Path(f"~{NO_USER}/config/gh")
