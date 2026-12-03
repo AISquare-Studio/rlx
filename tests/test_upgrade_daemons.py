@@ -338,6 +338,29 @@ def test_no_daemon_is_started_again_under_a_home_move_that_outlasts_the_upgrade(
         "(rlxd serve --detach for rlxd)."
     )
     assert _steps(_events(out))[-2:] == [("start_daemons", "started"), ("start_daemons", "failed")]
+    assert around.held == ["rlxd", "watch"]
+    assert around.said_once_ended() == (
+        "not every daemon it stopped runs again: rlxd: not started again while the home's move "
+        "still runs; watch: not started again while the home's move still runs. Start them by "
+        "hand once the home's move ends (rlxd serve --detach for rlxd)"
+    )
+
+
+def test_an_upgrade_s_end_says_its_daemons_run_again_only_when_they_do(fake: Daemons) -> None:
+    """#75's MINOR B: what the end of an upgrade SIGTERM or Ctrl-C ended says of the daemons it
+    stopped, once they were started again: that they run again only when each does (rlxd held
+    for the home's move is the other test's), and nothing of a stop when there was none."""
+    fake.start()
+    stopped, _ = _around(fake, Options(restart_daemons=True))
+    stopped.before_install()
+    stopped.start_again()
+    none, _ = _around(fake, Options(restart_daemons=False))
+    none.before_install()
+    none.start_again()
+
+    assert stopped.restarted == ["rlxd"] and fake.live("rlxd") != []
+    assert stopped.said_once_ended() == "the daemons it stopped run again"
+    assert none.said_once_ended() == "it had stopped no daemon"
 
 
 def test_restart_daemons_stops_them_swaps_rlxd_and_starts_them_on_the_new_release(

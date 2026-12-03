@@ -1350,6 +1350,8 @@ class Around:
     restarted: list[str] = field(default_factory=list)
     later: list[str] = field(default_factory=list)
     """Daemons still stopping when the upgrade gave up on them: a helper starts them."""
+    held: list[str] = field(default_factory=list)
+    """Daemons not started again while the home's move runs (:meth:`hold_for_the_move`)."""
     failure: Refused | None = None
     rlxd_before: str | None = None
     """The version rlxd reported before it was stopped: what a rollback must come back at."""
@@ -1518,9 +1520,32 @@ class Around:
         for daemon in sorted(self.asked, key=lambda d: d.kind != "rlxd"):
             if daemon.id not in self._handled:
                 self._handled.add(daemon.id)
+                self.held.append(daemon.kind)
                 self._start_failed.append(
                     f"{daemon.kind}: not started again while the home's move still runs"
                 )
+
+    def said_once_ended(self) -> str:
+        """What became of the daemons this upgrade stopped, once SIGTERM or Ctrl-C ended it
+        and :func:`guard_daemons` ran :meth:`start_again`, for the end's message. They are
+        said to run again only when each does: one held for the home's move is said held, and
+        when to start it (#75's MINOR B: "the daemons it stopped run again" came right after
+        rlxd was said held)."""
+        if not self.asked:
+            return "it had stopped no daemon"
+        if not self._start_failed and not self.later:
+            return "the daemons it stopped run again"
+        said = [f"started again: {', '.join(self.restarted)}"] if self.restarted else []
+        if self.later:
+            said.append(f"still stopping, started again once ended: {', '.join(self.later)}")
+        if self._start_failed:
+            when = " once the home's move ends" if self.held else ""
+            said.append(
+                f"not every daemon it stopped runs again: {'; '.join(self._start_failed)}. Start "
+                f"{'it' if len(self._start_failed) == 1 else 'them'} by hand{when} "
+                "(rlxd serve --detach for rlxd)"
+            )
+        return "; ".join(said)
 
     def finish(self, hooks: Sequence[HookRefresh] | None) -> None:
         """After the install: ``refresh_hooks`` (what the install's hook refresh did, when it

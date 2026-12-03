@@ -142,6 +142,15 @@ the new layout: the connected agents' directories, the accounts' and roles' dire
 config."""
 
 
+NOT_MOVED = "the home was not moved: "
+"""How ``rlx move-home`` begins a refusal that left the home as it was."""
+
+STILL_PART_WAY = "the home's move is still part-way: "
+"""How ``rlx move-home`` begins a refusal of a run that took up a move left part-way and could
+not finish it (#75's MINOR C): the home is half moved, never "not moved", and the next run of
+the move finishes it. ``services.lifecycle`` takes either off what the mover said."""
+
+
 class MigrationRefused(Exception):
     """The move would not start: the home is not quiet, or it cannot be moved as it stands.
     Nothing was touched."""
@@ -152,6 +161,9 @@ class MigrationRefused(Exception):
         self.running = tuple(running)
         self.resumed: list[str] = []
         """What a move that paused brought back before it refused."""
+        self.part_way = False
+        """The home's move was part-way and still is (:func:`_hold_part_way`): the home is
+        not as it was, and the next run of the move finishes it (#75's MINOR C)."""
 
 
 class MigrationFailed(Exception):
@@ -164,6 +176,9 @@ class MigrationFailed(Exception):
         self.rolled_back = rolled_back
         self.resumed: list[str] = []
         """What a move that paused brought back on the home as the failure left it."""
+        self.part_way = False
+        """Left part-way and held so (:func:`_hold_part_way`): its reason says what stays
+        stopped until the next run of the move finishes it."""
 
 
 # --- the journal -------------------------------------------------------------------------------
@@ -2454,12 +2469,15 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
                 raise MigrationRefused(still)
             moved = _move_locked(found, drop_cache=drop_cache, say=say)
         except MigrationFailed as exc:
+            if not exc.rolled_back:
+                # Left part-way: nothing is started on a home half moved, rlx's service no
+                # more than rlxd or an agent; the record keeps its stop (#75's MINOR D).
+                _hold_part_way(pause, found, exc, service=stopped)
+                raise
             if stopped:
                 exc.reason = f"{exc.reason}; {_start_the_service_again()}"
                 exc.args = (exc.reason,)
-            if exc.rolled_back:
-                home = Path(pause.old_root)
-                exc.resumed = said_of_resume(_resume_everything(pause, home, say))
+            exc.resumed = said_of_resume(_resume_everything(pause, Path(pause.old_root), say))
             raise
         except MigrationRefused as exc:
             if _part_way(found):
@@ -2498,12 +2516,15 @@ def _part_way(found: Plan) -> bool:
     return any(paths.unfinished_home_move_at(root) is not None for root in roots)
 
 
-def _hold_part_way(pause: Pause, found: Plan, refused: MigrationRefused, *, service: bool) -> None:
-    """A refusal that leaves the home's move part-way, its journal unfinished (#75's B1): on
-    a home half moved, where every command is refused, nothing is brought back or started
-    (no agent, not the watcher, not rlxd, not the service), and the record of what was paused
-    is kept, rlxd's stop and the service's in it, so the next run of the move finishes it and
-    brings all of it back. The refusal says so."""
+def _hold_part_way(
+    pause: Pause, found: Plan, refused: MigrationRefused | MigrationFailed, *, service: bool
+) -> None:
+    """A refusal that leaves the home's move part-way, its journal unfinished (#75's B1), or
+    a failure that does (one not rolled back, MINOR D): on a home half moved, where every
+    command is refused, nothing is brought back or started (no agent, not the watcher, not
+    rlxd, not the service), and the record of what was paused is kept, rlxd's stop and the
+    service's in it, so the next run of the move finishes it and brings all of it back. The
+    exception says so, and is marked part-way (MINOR C)."""
     pause.service = pause.service or service
     with contextlib.suppress(OSError):
         _save_pause(_home_now(found), pause)
@@ -2520,6 +2541,7 @@ def _hold_part_way(pause: Pause, found: Plan, refused: MigrationRefused, *, serv
         "which finishes it and brings everything back"
     )
     refused.args = (refused.reason,)
+    refused.part_way = True
 
 
 def _refused_after_pausing(

@@ -27,6 +27,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field, replace
@@ -40,8 +41,9 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.cli.ui.app import UPDATE_HAND_OFF
 from aisquare.core import daemons, locking, paths, procs
+from aisquare.core import program as prog
 from aisquare.core.store import store_session
-from aisquare.services import home_migration, upgrade_daemons, watch
+from aisquare.services import home_migration, lifecycle, upgrade_daemons, watch
 from tests.installer_seams import no_real_installer  # noqa: F401 — autouse, applied by import
 from tests.old_home import make_old_home
 from tests.real_rlxd import _rlxd, rlx_program
@@ -335,6 +337,96 @@ def test_a_refusal_with_the_move_part_way_resumes_nothing_and_keeps_the_record(
     moved = moving.move()
     assert moved is not None and [_same(root, moving.new) for root in resumed] == [True]
     assert home_migration.pause_left() is None and paths.unfinished_home_move() is None
+
+
+def test_a_part_way_refusal_is_said_part_way_by_move_home_its_json_and_upgrade(
+    moving: Moving,
+    installed: Installed,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#75's MINOR C: a run that takes up a move left part-way and is refused (its journal
+    cannot be written: a full disk) leaves the home half moved. ``rlx move-home`` says the
+    move is still part-way, never "the home was not moved"; its JSON says ``rolled_back``
+    false and ``part_way`` true; and ``rlx upgrade``, which reads that answer back from the
+    mover, says the move is part-way and to run it again, in its JSON too."""
+    rewrite = home_migration._MOVE_STEPS["rewrite"]
+    monkeypatch.setitem(home_migration._MOVE_STEPS, "rewrite", _killed)
+    with pytest.raises(_Killed):
+        moving.move()
+    monkeypatch.setitem(home_migration._MOVE_STEPS, "rewrite", rewrite)
+    save = home_migration._save_move_journal
+    monkeypatch.setattr(home_migration, "_save_move_journal", _no_space)
+    runner = CliRunner()
+
+    said = runner.invoke(app, ["move-home", "--yes"])
+    answered = runner.invoke(app, ["--json", "move-home", "--yes"])
+    upgraded = runner.invoke(app, ["upgrade", "--yes"])
+    upgraded_json = runner.invoke(app, ["--json", "upgrade", "--yes"])
+
+    text = said.output.replace("\n", " ")
+    assert said.exit_code == 1 and "the home's move is still part-way: " in text, text
+    assert "No space left on device" in text and "the home was not moved" not in text
+    answer = json.loads(answered.stdout.strip().splitlines()[-1])
+    assert answered.exit_code == 1 and answer["error"] == "home_move_refused", answer
+    assert answer["message"].startswith(home_migration.STILL_PART_WAY), answer
+    assert answer["rolled_back"] is False and answer["part_way"] is True
+    up = upgraded.output.replace("\n", " ")
+    assert upgraded.exit_code == 1 and "✗ the home's move is part-way: " in up, up
+    assert f"run {prog.word()} upgrade again to finish it" in up, up
+    assert "the home was not moved" not in up and "still part-way" not in up, up
+    home = json.loads(upgraded_json.stdout.strip().splitlines()[-1])["home"]
+    assert home["rolled_back"] is False and home["part_way"] is True, home
+    assert "No space left on device" in home["problem"]
+    assert paths.unfinished_home_move() is not None
+    monkeypatch.setattr(home_migration, "_save_move_journal", save)
+    done = runner.invoke(app, ["--json", "move-home", "--yes"])
+    assert done.exit_code == 0, done.output
+    assert paths.home_of() == (moving.new, paths.NEW)
+
+
+def test_a_failure_that_leaves_the_move_part_way_starts_no_service_and_the_next_run_does(
+    moving: Moving, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75's MINOR D: a step that fails once the move can only go forward (its Keychain
+    logins being deleted) leaves it part-way, not rolled back. rlx's service, which the move
+    stopped, is not started on the home half moved, as rlxd and the agents are not: the record
+    keeps its stop, the failure says so, and the next run finishes the move and starts it."""
+    ran = [True]  # the service runs as the first move begins; never again
+    started: list[str | None] = []
+    monkeypatch.setattr(home_migration, "_stop_the_service", lambda: ran.pop() if ran else False)
+
+    def start() -> str:
+        unfinished = paths.unfinished_home_move()
+        started.append(None if unfinished is None else str(unfinished))
+        return "the rlx service runs again (pid 1)"
+
+    monkeypatch.setattr(home_migration, "_start_the_service_again", start)
+    forget = home_migration._MOVE_STEPS["forget"]
+
+    def forget_fails(journal: home_migration.Journal) -> None:
+        journal.forgetting = True
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setitem(home_migration._MOVE_STEPS, "forget", forget_fails)
+
+    with pytest.raises(home_migration.MigrationFailed) as failed:
+        moving.move()
+
+    assert not failed.value.rolled_back and failed.value.part_way
+    assert started == [] and failed.value.resumed == []
+    assert failed.value.reason.endswith(
+        "The home's move is part-way: rlx's service stays stopped until the move is run again, "
+        "which finishes it and brings everything back"
+    )
+    left = home_migration.pause_left()
+    assert left is not None and left.service and paths.unfinished_home_move() is not None
+    monkeypatch.setitem(home_migration._MOVE_STEPS, "forget", forget)
+
+    moved = moving.move()
+
+    assert moved is not None and paths.unfinished_home_move() is None
+    assert started == [None] and "the rlx service runs again (pid 1)" in moved.notes
+    assert home_migration.pause_left() is None
 
 
 def test_rlxd_is_stopped_before_anything_pauses_and_started_before_anything_resumes(
@@ -783,6 +875,187 @@ def test_a_move_left_part_way_and_refused_again_starts_no_rlxd_on_the_half_moved
     assert after is not None and after["pid"] != pid
     assert _same(after["paths"]["home"], moving.new)
     assert home_migration.pause_left() is None
+
+
+def test_a_move_left_part_way_and_refused_at_rlxd_s_stop_resumes_and_starts_nothing(
+    with_rlxd: Moving, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75's F1 (tester-pr783b): :func:`home_migration._refused_after_pausing`'s own part-way
+    hold. rlxd runs; the move is killed before its ``check``, rlxd stopped and the record
+    saying so; the next run is refused at rlxd's stop, as an rlxd of another host runs on the
+    home, which no move here can stop. On the home half moved it resumes nothing, starts no
+    rlxd and keeps the record; once that rlxd is gone, the next run finishes the move and
+    starts rlxd on ~/.rlx."""
+    moving = with_rlxd
+    pid = moving.start()
+    check = home_migration._MOVE_STEPS["check"]
+    monkeypatch.setitem(home_migration._MOVE_STEPS, "check", _killed)
+    with pytest.raises(_Killed):
+        moving.move()
+    monkeypatch.setitem(home_migration._MOVE_STEPS, "check", check)
+    assert moving.status() is None and paths.unfinished_home_move() is not None
+    resumed: list[Path] = []
+    resume = home_migration._resume_everything
+
+    def noted(pause: home_migration.Pause, root: Path, say: Callable[[str], None]) -> Any:
+        resumed.append(root)
+        return resume(pause, root, say)
+
+    monkeypatch.setattr(home_migration, "_resume_everything", noted)
+    other = _registered("rlxd", restartable=True, host="elsewhere")
+    moving.said.clear()
+    try:
+        with pytest.raises(home_migration.MigrationRefused) as refused:
+            moving.move()
+    finally:
+        _end(other)
+
+    assert resumed == [] and refused.value.resumed == [] and refused.value.part_way
+    assert "starting rlxd again" not in moving.said
+    assert refused.value.reason == (
+        f"rlxd runs on the home from elsewhere (pid {other.pid}), where the move cannot stop "
+        "it: stop it there. The home's move is part-way: rlxd stays stopped until the move is "
+        "run again, which finishes it and brings everything back"
+    )
+    assert moving.status() is None and [kind for kind, _ in _live()] == []
+    left = home_migration.pause_left()
+    assert left is not None and left.rlxd_stopped and paths.unfinished_home_move() is not None
+
+    moved = moving.move()
+
+    assert moved is not None and paths.home_of() == (moving.new, paths.NEW)
+    assert [_same(root, moving.new) for root in resumed] == [True]
+    assert f"rlxd runs again, on {paths.shown(moving.new)}" in moved.resumed
+    after = moving.status()
+    assert after is not None and after["pid"] != pid
+    assert _same(after["paths"]["home"], moving.new)
+    assert home_migration.pause_left() is None
+
+
+@pytest.mark.parametrize("ended_by", ["Ctrl-C", "SIGTERM", "SIGTERM, --json-lines"])
+def test_an_upgrade_ended_before_its_mover_s_record_starts_no_rlxd_under_the_move(
+    with_rlxd: Moving,
+    installed: Installed,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    ended_by: str,
+) -> None:
+    """#75's MINOR A, the tester's repro: ``rlx upgrade --restart-daemons`` stops rlxd,
+    installs, and follows the detached mover; Ctrl-C or SIGTERM lands in the mover's first
+    second, before it writes the record that holds the home. Here the mover is held just
+    before that write, and goes on as rlxd is spawned (or, with none spawned, once the upgrade
+    has ended); rlxd's exec is delayed past the move's one check that nothing runs on the home
+    (a just-swapped binary's first launch, a loaded machine: 0.5 s and 1.5 s did it in the
+    tester's runs); the backup takes 3 s. rlxd was started again on ~/.aisquare and ran under
+    the move from its backup on. Now the upgrade holds rlxd for the mover it started, and its
+    end says so (MINOR B: never "the daemons it stopped run again"): no rlxd runs at any step,
+    and the move is made."""
+    moving = with_rlxd
+    moving.start()
+    installed.latest = "0.10.3"
+    # rlxd is kept, not swapped: started again, it reports the version it had.
+    monkeypatch.setattr(upgrade_daemons.Around, "swap_rlxd", lambda self: None)
+    going_on = threading.Event()
+    checked = threading.Event()
+    save_pause = home_migration._save_pause
+    writes: list[Path] = []
+
+    def held_before_the_record(root: Path, pause: home_migration.Pause) -> None:
+        if not writes:
+            assert going_on.wait(60), "the mover was never let go"
+        writes.append(root)
+        save_pause(root, pause)
+
+    monkeypatch.setattr(home_migration, "_save_pause", held_before_the_record)
+    what_still_runs = home_migration._what_still_runs
+
+    def the_one_check() -> str | None:
+        try:
+            return what_still_runs()
+        finally:
+            checked.set()
+
+    monkeypatch.setattr(home_migration, "_what_still_runs", the_one_check)
+    spawn = upgrade_daemons.spawn_daemon
+
+    def exec_delayed(daemon: daemons.Daemon) -> None:
+        going_on.set()
+        if daemon.kind != "rlxd":
+            spawn(daemon)
+            return
+
+        def later() -> None:
+            checked.wait(60)
+            spawn(daemon)
+
+        threading.Thread(target=later, daemon=True).start()
+
+    monkeypatch.setattr(upgrade_daemons, "spawn_daemon", exec_delayed)
+    seen: list[tuple[str, list[int]]] = []
+    for name, run in dict(home_migration._MOVE_STEPS).items():
+
+        def slow(journal: home_migration.Journal, name: str = name, run: Any = run) -> None:
+            seen.append((name, [pid for kind, pid in _live() if kind == "rlxd"]))
+            if name == "backup":
+                time.sleep(3)
+            run(journal)
+
+        monkeypatch.setitem(home_migration._MOVE_STEPS, name, slow)
+    failed: list[BaseException] = []
+
+    def the_mover() -> None:
+        try:
+            moving.move()
+        except BaseException as exc:
+            failed.append(exc)
+
+    mover = threading.Thread(target=the_mover)
+
+    class Detached:
+        """The mover, a thread here (a real one is a process of its own): it runs on after the
+        upgrade that started it ends."""
+
+        returncode = None
+
+        def poll(self) -> int | None:
+            return None if mover.is_alive() else 0
+
+    def spawn_mover(argv: Any, out: Any) -> Detached:
+        mover.start()
+        return Detached()
+
+    monkeypatch.setattr(lifecycle, "_spawn_mover", spawn_mover)
+    signal_ = KeyboardInterrupt if ended_by == "Ctrl-C" else upgrade_daemons.Interrupted
+
+    def interrupted(seconds: float) -> None:
+        raise signal_
+
+    monkeypatch.setattr(lifecycle, "_mover_sleep", interrupted)
+    lines = ["--json-lines"] if ended_by.endswith("--json-lines") else []
+
+    result = CliRunner().invoke(app, ["upgrade", "--yes", "--restart-daemons", *lines])
+    going_on.set()
+    mover.join(120)
+
+    assert result.exit_code != 0 and not mover.is_alive() and failed == [], failed
+    assert [name for name, _ in seen] == list(home_migration._MOVE_STEPS)
+    assert all(rlxds == [] for _, rlxds in seen), seen
+    assert paths.home_of() == (moving.new, paths.NEW)
+    assert moving.status() is None and [kind for kind, _ in _live()] == []
+    held = "rlxd: not started again while the home's move still runs"
+    if lines:
+        events = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+        ended = [e["data"]["message"] for e in events if e["type"] == "upgrade.error"]
+        assert ended == [
+            f"the upgrade was ended (SIGTERM); not every daemon it stopped runs again: {held}. "
+            "Start it by hand once the home's move ends (rlxd serve --detach for rlxd)"
+        ], events
+        return
+    said = result.output.replace("\n", " ")
+    assert f"✗ start_daemons: {held}" in said, said
+    if ended_by == "SIGTERM":
+        assert "the upgrade was ended (SIGTERM); not every daemon it stopped runs again" in said
+        assert "Start it by hand once the home's move ends" in said
+        assert "run again" not in said, said
 
 
 def test_a_helper_a_refused_move_left_never_starts_rlxd_under_the_next_move(

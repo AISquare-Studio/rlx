@@ -311,9 +311,12 @@ def _home_lines(home: lifecycle_service.HomeMove) -> None:
     elif home.problem is not None:
         for line in home.resumed:
             _say(f"· {line}")
-        again = f"{prog.word()} upgrade"
-        then = "it is as it was" if home.rolled_back else f"run {again} again to finish it"
-        _say(f"✗ the home was not moved: {home.problem} — {then}")
+        if home.rolled_back:
+            _say(f"✗ the home was not moved: {home.problem} — it is as it was")
+        else:
+            # Half moved, by the home's journal: never "not moved" (#75's MINOR C).
+            again = f"{prog.word()} upgrade"
+            _say(f"✗ the home's move is part-way: {home.problem} — run {again} again to finish it")
 
 
 def _moving(line: str) -> None:
@@ -322,13 +325,17 @@ def _moving(line: str) -> None:
 
 
 def _home_json(home: lifecycle_service.HomeMove | None) -> dict[str, Any] | None:
+    """``upgrade --json``'s ``home``: what the mover answered, and whether the home is as it
+    was or its move part-way, both read from the home (its journal), never from the answer."""
     if home is None:
         return None
+    stopped = home.problem is not None
     return {
         **(home.payload or {}),
         "moved": home.moved,
         "problem": home.problem,
-        "rolled_back": home.rolled_back if home.problem is not None else None,
+        "rolled_back": home.rolled_back if stopped else None,
+        "part_way": not home.rolled_back if stopped else None,
     }
 
 
@@ -1053,10 +1060,10 @@ def _upgrade(
         _reopen(reopen)
         fail(stopped.message, error=stopped.code, detail=stopped.detail)
     except upgrade_daemons.Interrupted:
+        # What the guard brought back, as it is: rlxd held for a move that goes on is said
+        # held (#75's MINOR B). rlx.app ends an upgrade this way.
         _reopen(reopen)
-        fail(
-            "the upgrade was ended (SIGTERM); the daemons it stopped run again", error="interrupted"
-        )
+        fail(f"the upgrade was ended (SIGTERM); {around.said_once_ended()}", error="interrupted")
     if report.home is not None and report.home.moved and not json_output and not one_click:
         _offer_the_cache(yes=yes)  # the daemons run again: nothing waits on the question
     if around.failure is not None:
@@ -1097,20 +1104,21 @@ def _upgrade_json_lines(version: str | None, options: upgrade_daemons.Options) -
     anything unexpected as ``internal``, after what was stopped started again."""
     events = upgrade_daemons.Events(json_lines=True, out=sys.stdout)
     events.step("check", "started")
+    ran: list[upgrade_daemons.Around] = []
     with upgrade_daemons.terminating():
         try:
             with contextlib.redirect_stdout(sys.stderr):
                 plan, wheel = _json_lines_plan(version)
-                report, around = _json_lines_run(plan, options, events, wheel)
+                report, around = _json_lines_run(plan, options, events, wheel, ran)
         except upgrade_daemons.Refused as refused:
             return _json_lines_error(events, refused)
         except (KeyboardInterrupt, upgrade_daemons.Interrupted) as exc:
             said = "SIGTERM" if isinstance(exc, upgrade_daemons.Interrupted) else "Ctrl-C"
+            # What the guard brought back, as it is (#75's MINOR B), rlxd held for the move.
+            became = ran[0].said_once_ended() if ran else "it had stopped no daemon"
             return _json_lines_error(
                 events,
-                upgrade_daemons.Refused(
-                    "interrupted", f"the upgrade was ended ({said}); what it stopped runs again"
-                ),
+                upgrade_daemons.Refused("interrupted", f"the upgrade was ended ({said}); {became}"),
             )
         except Exception as exc:
             traceback.print_exc(file=sys.stderr)
@@ -1166,10 +1174,12 @@ def _json_lines_run(
     options: upgrade_daemons.Options,
     events: upgrade_daemons.Events,
     wheel: Path | None,
+    ran: list[upgrade_daemons.Around],
 ) -> tuple[lifecycle_service.UpgradeReport | None, upgrade_daemons.Around | None]:
     """:func:`_upgrade_json_lines`' run: ``(report, around)``, ``around`` ``None`` when nothing
     is newer. The route, up-to-date, asq and network checks first; the daemons only for an
-    upgrade that runs. :class:`upgrade_daemons.Refused` for anything that stops it."""
+    upgrade that runs. :class:`upgrade_daemons.Refused` for anything that stops it. ``around``
+    is put in ``ran`` once made, for an end that raised to say what became of its daemons."""
     windows = plan.route.facts.platform == "win32"
     if not plan.runnable and not (plan.target is not None and plan.up_to_date):
         held = upgrade_daemons.windows_refusal(options, plan.command or None) if windows else None
@@ -1201,6 +1211,7 @@ def _json_lines_run(
         raise offline
     source = f"installing from {wheel} ({upgrade_daemons.PACKAGE_ENV})" if wheel else None
     around = upgrade_daemons.prepare(plan, options, events, windows=windows, said=(source,))
+    ran.append(around)
     with upgrade_daemons.guard_daemons(around, sigterm=False):  # SIGTERM: _upgrade_json_lines'
         try:
             report = lifecycle_service.upgrade(plan, to_stderr=True, around=around)

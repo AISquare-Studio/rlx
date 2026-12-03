@@ -1815,36 +1815,52 @@ def test_the_daemons_the_upgrade_stopped_are_held_while_its_move_goes_on_by_itse
     assert held == ["held"]
 
 
-@pytest.mark.parametrize(("holds", "wanted"), [("paused", ["held"]), (None, [])])
+@pytest.mark.parametrize(
+    ("landed", "holds", "wanted"),
+    [
+        ("following", "paused", ["held"]),
+        ("following", None, ["held"]),
+        ("after it ended", "part-way", ["held"]),
+        ("after it ended", None, []),
+        ("before its start", None, []),
+    ],
+)
 def test_an_upgrade_interrupted_as_it_follows_the_move_holds_what_it_stopped_for_it(
     old_home: Path,
     user_home: Path,
     installed: Installed,
     monkeypatch: pytest.MonkeyPatch,
+    landed: str,
     holds: str | None,
     wanted: list[str],
 ) -> None:
-    """#75's MINOR 2: Ctrl-C (or SIGTERM) while the upgrade follows the detached mover, which
-    goes on: what the upgrade stopped is held for the move while it holds the home (its pause
-    record, its journal), never started under it; with no move holding the home, none is."""
+    """#75's MINOR 2 and MINOR A: Ctrl-C (or SIGTERM) while the upgrade follows the detached
+    mover, which goes on: what the upgrade stopped is held for the move, never started under
+    it, whether or not the mover has written its record yet (in its first second it has not:
+    MINOR A). Once the mover is seen to end, it is held only while a move holds the home (its
+    pause record, its journal); with no mover started, nothing is held."""
     installed.latest = "0.10.3"
     held: list[str] = []
     monkeypatch.setattr(
         upgrade_daemons.Around, "hold_for_the_move", lambda self: held.append("held")
     )
 
-    class Running:
-        returncode = None
+    class Mover:
+        returncode: int | None = None if landed == "following" else 0
 
-        def poll(self) -> None:
-            return None
+        def poll(self) -> int | None:
+            return self.returncode
 
-    def interrupted(seconds: float) -> None:
+    def interrupted(*args: Any) -> None:
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(lifecycle, "_spawn_mover", lambda argv, out: Running())
+    monkeypatch.setattr(lifecycle, "_spawn_mover", lambda argv, out: Mover())
     monkeypatch.setattr(lifecycle, "_mover_clock", lambda: 0.0)
     monkeypatch.setattr(lifecycle, "_mover_sleep", interrupted)
+    if landed == "after it ended":
+        monkeypatch.setattr(lifecycle, "_last_json_object", interrupted)
+    if landed == "before its start":
+        monkeypatch.setattr(home_migration, "mover_log_path", interrupted)
     monkeypatch.setattr(home_migration, "move_holds_the_home", lambda: holds)
 
     result = CliRunner().invoke(app, ["upgrade", "--yes"])
@@ -1867,7 +1883,7 @@ def test_what_the_upgrade_stopped_is_held_when_its_move_is_left_part_way(
     part_way = lifecycle.HomeMove(
         moved=False, problem="its journal could not be written", rolled_back=False
     )
-    monkeypatch.setattr(lifecycle, "move_home_in", lambda script, version=None: part_way)
+    monkeypatch.setattr(lifecycle, "move_home_in", lambda script, **kwargs: part_way)
     monkeypatch.setattr(home_migration, "move_holds_the_home", lambda: "part-way")
 
     CliRunner().invoke(app, ["upgrade", "--yes"])
