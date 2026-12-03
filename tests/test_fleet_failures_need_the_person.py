@@ -1102,3 +1102,47 @@ def test_board_w_draws_each_row_s_action_whole_at_60_and_100_columns(
     seen = asyncio.run(run())
     assert len(seen["rows"]) == (2 if case == "lost and crashed" else 1), seen
     assert seen["cut"] == [], seen
+
+
+NARROW = {"crashed": 46, "held": 50}
+"""``board -w``'s columns where the manager's whole sentence is a few cells too long for its
+lane row, and its name cut in its middle is short enough: 44 and 48 cells of row."""
+
+
+@pytest.mark.parametrize("how", NARROW)
+def test_a_narrow_lane_cuts_the_manager_down_row_s_subject_never_its_action(
+    board: dict[str, Any],  # noqa: F811
+    how: str,
+) -> None:
+    """``manager_down``'s row is fitted as an agent's is (review of #769, MINOR 3): in a lane
+    too narrow for its whole sentence, the key's words go, then ``the manager`` is cut in its
+    middle; what to do stays whole."""
+    sessions = [MANAGER, CODER_2]
+    working = [_board_row(session, "working") for session in sessions]
+    board["sessions"] = sessions
+    board["agents"] = working
+    if how == "crashed":
+        manager = _crashed(working[0], 137)
+        action = " is down: open it to restart it"
+    else:
+        held = {"state": "unknown", "held": True, "detail": "another tmux server on its socket"}
+        manager = working[0].model_copy(update=held)
+        action = " is out of reach: open it to see why"
+
+    async def run() -> list[str]:
+        app = Standalone()
+        app.bell = lambda: None
+        async with app.run_test(size=(NARROW[how], 24)) as pilot:
+            await pilot.pause()
+            await settle_page(app)
+            panel = app.query_one(BoardPanel)
+            board["agents"] = [manager, working[1]]
+            panel.refresh_data()
+            await settle_page(app)
+            return _rows_on_screen(app, panel)
+
+    rows = asyncio.run(run())
+    assert len(rows) == 1, rows
+    (row,) = rows
+    assert action in row, rows
+    assert "the manager" not in row and "…" in row[: row.find(action)], rows

@@ -110,7 +110,12 @@ PROJECT_KEY = "project:"
 """What a project's need is keyed by in a :func:`frame`, before its id: no agent id starts so."""
 
 FLEET_SUBJECT = "tmux"
-"""The subject of a ``fleet_down`` need: no agent, since none of them could be seen."""
+"""The subject of a ``fleet_down`` need: no agent, since none of them could be seen. Its words
+start with it."""
+
+MANAGER_SUBJECT = "the manager"
+"""What a ``manager_down`` need's words start with, whichever agent held the seat: the lane cuts
+it in its middle when the row is too narrow, as it cuts an agent's name (:func:`named`)."""
 
 
 @dataclass(frozen=True)
@@ -126,15 +131,23 @@ class Need:
     """The fleet row's id, for an agent's need (``None`` for a question)."""
     said: str = ""
     """What the lane's row says of an agent's or a project's need (:func:`agent_said`): what
-    happened, then the one thing to do. An agent's starts with its name, which the lane cuts in
-    its middle when the row is too narrow, never the rest (``board_parts.fit_need``). Empty for
-    a question, whose row quotes it."""
+    happened, then the one thing to do. It starts with its name (:func:`named`), which the lane
+    cuts in its middle when the row is too narrow, never the rest (``board_parts.fit_need``).
+    Empty for a question, whose row quotes it."""
 
 
-MANAGER_DOWN_SAID = "the manager is down: open it to restart it"
-MANAGER_AWAY_SAID = "the manager is out of reach: open it to see why"
+MANAGER_DOWN_SAID = f"{MANAGER_SUBJECT} is down: open it to restart it"
+MANAGER_AWAY_SAID = f"{MANAGER_SUBJECT} is out of reach: open it to see why"
 """``manager_down`` for a manager held as another tmux server's (out of reach, not gone)."""
-FLEET_DOWN_SAID = "tmux isn't answering: open it to see what to do"
+FLEET_DOWN_SAID = f"{FLEET_SUBJECT} isn't answering: open it to see what to do"
+
+
+def named(kind: str, subject: str) -> str:
+    """The name a need's words (:attr:`Need.said`) start with, for the lane to cut in its middle
+    when its row is too narrow, never what to do: the agent's label for an agent's need,
+    :data:`MANAGER_SUBJECT` for ``manager_down`` (whose subject is the manager's label, the row
+    it selects), :data:`FLEET_SUBJECT` for ``fleet_down``."""
+    return MANAGER_SUBJECT if kind == MANAGER_DOWN else subject
 
 
 def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str | None:
