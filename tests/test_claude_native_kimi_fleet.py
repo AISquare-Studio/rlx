@@ -443,13 +443,16 @@ def _ran_unasked(live: Live, pane: str, session_id: str | None, before: int, wha
     live.until(lambda: live.state(session_id) == "waiting", 120, f"idle after {what}", pane)
 
 
-def _told_board(live: Live, label: str, pane: str, session_id: str | None, what: str) -> None:
-    """:data:`BOARD_TOLD` typed into ``label`` once it waits at its prompt, and run unasked."""
+def _told_board(
+    live: Live, label: str, pane: str, session_id: str | None, what: str, told: str = BOARD_TOLD
+) -> None:
+    """``told`` (:data:`BOARD_TOLD`) typed into ``label`` once it waits at its prompt, and its
+    Bash call run unasked."""
     live.ready(pane, 120)
     live.until(lambda: live.state(session_id) == "waiting", 120, f"waiting before {what}", pane)
     before = _result_count(live.transcript(session_id))
     live.until(
-        lambda: fleet.tell(live.project, label, BOARD_TOLD, note=False).delivered,
+        lambda: fleet.tell(live.project, label, told, note=False).delivered,
         60,
         f"{what}: the told line typed",
         pane,
@@ -495,6 +498,11 @@ def test_a_kimi_slot_made_before_the_board_rules_runs_them_after_spawn_switch_an
         moved = switched.started
         _told_board(live, moved.label, moved.pane_id, row.session_id, "switch: aisquare board")
         assert _allow(second) == claude_provider.board_rules()
+        # git status needs no rule in acceptEdits (read-only); one command line that joins it
+        # to a board command runs too, now that the board command has its rule (#31396: a
+        # resumed coder waited on 'aisquare board and git status').
+        for told in ("[[bash git status]]", "[[bash git status && aisquare board]]"):
+            _told_board(live, moved.label, moved.pane_id, row.session_id, f"switch: {told}", told)
 
         # A restart on the second, its rules taken out again first: the launch writes them.
         fleet.stop(live.project, moved.label)
