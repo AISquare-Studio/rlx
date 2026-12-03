@@ -262,6 +262,9 @@ def test_the_spawn_dialogs_new_account_comes_back_as_it_was_typed(
         await settle_page(app)
         dialog = app.screen
         assert isinstance(dialog, SpawnDialog)
+        # A coder's label is typed; the manager it opens on here (no manager yet, OA7) locks it.
+        dialog.query_one("#spawn-role", Select).value = "coder"
+        await settle_page(app)
         dialog.query_one("#spawn-label", Input).value = "coder-auth"
         dialog.query_one("#spawn-persona", Select).value = "skeptic"
         await settle_page(app)
@@ -303,6 +306,9 @@ def test_the_spawn_dialogs_project_field_comes_back_on_the_project_it_was_on(
         dialog = app.screen
         assert isinstance(dialog, SpawnDialog)
         dialog.query_one("#spawn-project", Select).value = beta.id
+        await settle_page(app)
+        # A coder's label is typed; the manager it opens on here (no manager yet, OA7) locks it.
+        dialog.query_one("#spawn-role", Select).value = "coder"
         await settle_page(app)
         dialog.query_one("#spawn-label", Input).value = "coder-auth"
         dialog.query_one("#spawn-pick", Button).press()

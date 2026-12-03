@@ -23,7 +23,7 @@
 #      install` puts it, or ~/.cargo/bin (a session started from a desktop app may
 #      lack them on PATH).
 #   3. Else run the pinned release with uvx, so a machine with only uv has memory
-#      without an installer.
+#      without an installer; until PyPI serves that release, the newest uvx can get.
 #   4. Else do nothing, and say so once, at session start.
 #
 # It never reads stdin, so the child gets the hook payload untouched, and it always
@@ -35,8 +35,10 @@
 
 # The aisquare-cli release uvx runs. The release commit bumps it together with
 # pyproject.toml and both plugins' plugin.json; tests/test_claude_plugin.py and
-# tests/test_codex_plugin.py fail when they disagree. AISQUARE_PLUGIN_FROM replaces
-# the whole requirement (a wheel, a path) for testing a build that is not on PyPI yet.
+# tests/test_codex_plugin.py fail when they disagree. From that commit's merge until
+# PyPI serves the release, uvx cannot get it, and the newest it can runs (_served).
+# AISQUARE_PLUGIN_FROM replaces the whole requirement (a wheel, a path) for testing a
+# build that is not on PyPI yet.
 AISQUARE_PLUGIN_VERSION=0.10.2
 
 # The event, and the one a session starts with: Claude Code's are the `aisquare hook`
@@ -284,8 +286,10 @@ _find() {
 # The Pythons CI tests aisquare on, as uv reads a request.
 _tested='>=3.11,<3.14'
 
-# Where the answers below are kept between events: one line each, `ranged` or `plain`,
-# when it was asked (seconds since 1970), then what it was asked under (_key). Under
+# Where the answers below are kept between events: one line each, `ranged` or `plain`
+# (_has_tested_python) or `served` or `unserved` (_served), when it was asked (seconds
+# since 1970), then what it was asked under (_key). One file, which `aisquare uninstall
+# --purge` deletes (lifecycle.plugin_answers), so it keeps both kinds. Under
 # XDG_CACHE_HOME, unless it is relative, which the XDG spec says to ignore, as uv does
 # and `aisquare uninstall --purge` reads it (core.agents.xdg_cache_home).
 case ${XDG_CACHE_HOME:-} in
@@ -296,9 +300,9 @@ _answer_file=$_answers/plugin-tested-python
 # Seconds a `plain` answer stands. It may be a moment's: no network, so no fetch.
 _plain_for=300
 
-# The answer kept for $_key into _kept_answer (`ranged` or `plain`), else return 1. A
-# `plain` one older than $_plain_for is no answer. The file is read with builtins, so
-# a `ranged` answer costs no process, and a `plain` one costs one `date`.
+# The answer kept for $_key into _kept_answer, else return 1. A `plain` or `unserved`
+# one older than $_plain_for is no answer. The file is read with builtins, so a
+# `ranged` or `served` answer costs no process, and the others one `date`.
 _kept() {
     [ -f "$_answer_file" ] || return 1
     while IFS= read -r _line; do
@@ -307,8 +311,8 @@ _kept() {
         _kept_answer=${_line%% *}
         _asked=${_rest%% *}
         case $_kept_answer in
-            ranged) return 0 ;;
-            plain)
+            ranged | served) return 0 ;;
+            plain | unserved)
                 _now=$(date +%s 2>/dev/null) || return 1
                 case $_asked$_now in
                     '' | *[!0-9]*) return 1 ;;
@@ -346,6 +350,13 @@ _keep() {
         mv -f "$_fresh" "$_answer_file" 2>/dev/null && return
     fi
     rm -f "$_fresh" 2>/dev/null
+}
+
+# Whether _keep could keep an answer: its folder is there, or can be made, and can be
+# written. `test -w` sees the folder's bits and a read-only mount, not a full disk.
+_can_keep() {
+    [ -d "$_answers" ] || mkdir -p "$_answers" 2>/dev/null || return 1
+    [ -w "$_answers" ]
 }
 
 # Whether uv has a Python in $_tested, or may fetch one: `uv python find` answers
@@ -397,6 +408,50 @@ _has_tested_python() {
     return 1
 }
 
+# Whether uvx can get the pinned release, $_from. From the release commit's merge into
+# main (the marketplace serves this launcher from main) until PyPI serves the release,
+# it cannot: uvx failed every event, and session start said the hook failed (PL16).
+# Asked BEFORE the one run, as a retry cannot be (see below): of the same uvx, by
+# running that release's `aisquare --version` as the hook would run it, with nothing on
+# stdin, so the payload stays the hook's. Kept `served` for good, since a release stays
+# on PyPI once there (a yanked one still installs pinned), so it is asked once per
+# release; `unserved` for five minutes, like `plain`. Kept per uvx, release and the uv
+# settings that choose the index. `unserved` can also mean uvx could not reach the
+# index (offline) or met a passing error there while PyPI serves the pin. That is
+# harmless: the run is then the newest release uvx can get, which may be newer than the
+# pin, and only until the pin is asked again five minutes later; offline, the pinned run
+# could have fetched nothing either; and no event runs twice. Asked when no answer is
+# kept, but on an event other than session start only where its answer can be kept
+# (_can_keep): where it cannot (a read-only cache, a sandboxed HOME), every prompt paid
+# for a start of that release (review of #764). There session start alone asks, and the
+# other events run the pin as they did before PL16. $1 is the Python range uvx is
+# given, or empty.
+_served() {
+    _key="$_runner $_from|${UV_INDEX_URL-}|${UV_DEFAULT_INDEX-}|${UV_INDEX-}|${UV_EXTRA_INDEX_URL-}|${UV_FIND_LINKS-}|${UV_NO_INDEX-}|${UV_OFFLINE-}|${UV_CONFIG_FILE-}|${UV_NO_CONFIG-}"
+    case $_key in
+        *"$_nl"*) _key= ;; # not one line: kept, it could never be read back
+    esac
+    if [ -n "$_key" ] && _kept; then
+        [ "$_kept_answer" = served ]
+        return
+    fi
+    if [ "$event" != "$_start" ] && { [ -z "$_key" ] || ! _can_keep; }; then
+        return 0
+    fi
+    if [ -n "$1" ]; then
+        "$_runner" --python "$1" --from "$_from" aisquare --version </dev/null >/dev/null 2>&1
+    else
+        "$_runner" --from "$_from" aisquare --version </dev/null >/dev/null 2>&1
+    fi
+    _got=$?
+    if [ "$_got" -eq 0 ]; then
+        [ -z "$_key" ] || _keep served
+        return 0
+    fi
+    [ -z "$_key" ] || _keep unserved
+    return 1
+}
+
 # What `aisquare hook` is run with: the event, or for Codex `codex`, told the Codex home
 # this copy was installed in, which keys its sessions as the hooks.json route's
 # --config-dir does.
@@ -418,13 +473,23 @@ if _runner=$(_find aisquare); then
     "$_runner" hook "$@"
     _status=$?
 elif _runner=$(_find uvx); then
-    _from=${AISQUARE_PLUGIN_FROM:-aisquare-cli==$AISQUARE_PLUGIN_VERSION}
     # A Python CI tests where uv has one or may fetch one, else whatever uv has:
     # asked for the range with neither, uvx fails. Decided BEFORE the one run, as a
     # retry cannot be: a run that failed may be aisquare's own, which has read the
     # payload and may have printed, so a second would get no payload and print twice.
+    _range=
     if _has_tested_python; then
-        "$_runner" --python "$_tested" --from "$_from" aisquare hook "$@"
+        _range=$_tested
+    fi
+    # The pinned release, else, until PyPI serves it, the newest uvx can get (an older
+    # release, quietly), decided before the run the same way.
+    _from=${AISQUARE_PLUGIN_FROM:-}
+    if [ -z "$_from" ]; then
+        _from=aisquare-cli==$AISQUARE_PLUGIN_VERSION
+        _served "$_range" || _from=aisquare-cli
+    fi
+    if [ -n "$_range" ]; then
+        "$_runner" --python "$_range" --from "$_from" aisquare hook "$@"
     else
         "$_runner" --from "$_from" aisquare hook "$@"
     fi

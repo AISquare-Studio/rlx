@@ -1003,14 +1003,14 @@ def test_receiver_distinguishes_permanent_and_temporary_spool_failures(
     cfg = load_config()
     cfg.explainability.enabled = cfg.explainability.ship = True
     save_config(cfg)
-    original = Path.write_text
+    original = outbox.owner_only  # the open of every spool file
 
-    def write(path: Path, *args: object, **kwargs: object) -> int:
-        if path.parent == outbox.queue_dir():
+    def write(path: str, flags: int) -> int:
+        if Path(path).parent == outbox.queue_dir():
             raise OSError(failure, "fixture spool failure")
-        return original(path, *args, **kwargs)  # type: ignore[arg-type]
+        return original(path, flags)
 
-    monkeypatch.setattr(Path, "write_text", write)
+    monkeypatch.setattr(outbox, "owner_only", write)
     stop = threading.Event()
     directory = tmp_path / "http"
     directory.mkdir()
