@@ -389,6 +389,20 @@ TEACH_AUTO_MODE_SAID = "the 'Teach auto mode' dialog"
 """:func:`modal_showing`'s words for :data:`TEACH_AUTO_MODE`."""
 UNKNOWN_DIALOG_SAID = "a dialog rlx doesn't know"
 """:func:`modal_showing`'s words for a chooser it reads only by its box (:func:`boxed_chooser`)."""
+RAISED_ITSELF = frozenset({TEACH_AUTO_MODE_SAID, UNKNOWN_DIALOG_SAID})
+"""The dialogs :func:`modal_showing` names that Claude Code puts up by itself, which no hook
+tells of (RA9): its auto-mode setup, and a chooser rlx knows only by its box."""
+
+
+def raised_dialog(lines: Sequence[str]) -> str | None:
+    """:func:`modal_showing`'s words for a dialog Claude Code put up by itself, no hook telling
+    of it (:data:`RAISED_ITSELF`), or ``None``. Not its pickers: ``/model``'s numbered models,
+    and ``/config``, ``/resume``, ``/permissions``, ``/hooks``, ``/memory``, ``/status``,
+    ``/theme`` and ``/help`` with their Enter/Esc footers. The person opened those, and is
+    there; :func:`modal_showing` names them, as a line must not go into them, but nothing
+    needs the person (review of #774). Its permission chooser has its ``Notification``."""
+    asking = modal_showing(lines)
+    return asking if asking in RAISED_ITSELF else None
 
 
 def teach_auto_mode(lines: Sequence[str]) -> bool:

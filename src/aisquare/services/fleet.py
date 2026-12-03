@@ -4725,17 +4725,20 @@ _DIALOG_READS_KEPT = 512
 
 def _dialog_box(placement: Placed, pane: _PaneView | None) -> Callable[[], str | None] | None:
     """``_derive``'s ``dialog_box`` for ``placement`` (:func:`_held_at_dialog`): none for a
-    pane tmux did not report, or an agent whose screen the fleet cannot read."""
-    if pane is None or recorded_adapter(placement.agent.agent) is None:
+    pane tmux did not report, or an agent whose screen is not read for a dialog it put up
+    by itself (``AgentScreen.unhooked_dialog``)."""
+    if pane is None or not pane_screen.reads_unhooked_dialogs(placement.agent):
         return None
     return lambda: _held_at_dialog(placement, pane)
 
 
 def _held_at_dialog(placement: Placed, pane: _PaneView) -> str | None:
-    """The screen reader's words for a dialog ``placement``'s agent is held at, or ``None``
-    (RA9): what ``AgentScreen.modal`` reads on its screen, where its prompt is not ready for
-    a typed line (``AgentScreen.ready``). A survey drawn over a box still ready to type in
-    holds nothing (the session-rating prompt: the agent sits at its prompt). One capture,
+    """The screen reader's words for a dialog ``placement``'s agent put up by itself and is
+    held at, or ``None`` (RA9): ``AgentScreen.unhooked_dialog``, Claude Code's auto-mode
+    setup or a chooser rlx knows only by its box. Never a picker the person opened
+    (``/model``, ``/config``, ``/resume``…), though ``AgentScreen.modal`` names it: the
+    person is at it, and nothing needs them (review of #774). Nor a survey drawn over a box
+    still ready to type in (the session-rating prompt: the agent sits at its prompt). One capture,
     and none again while the pane has printed nothing since (:data:`_DIALOG_READS`); a
     screen tmux would not show holds nothing.
 
@@ -4753,8 +4756,7 @@ def _held_at_dialog(placement: Placed, pane: _PaneView) -> str | None:
         lines = placement.pane.captured()
     except TmuxError:
         return None
-    asking = pane_screen.modal_showing(placement.agent, lines)
-    held = asking if asking is not None and not pane_screen.ready(placement.agent, lines) else None
+    held = pane_screen.unhooked_dialog(placement.agent, lines)
     if len(_DIALOG_READS) >= _DIALOG_READS_KEPT:
         _DIALOG_READS.clear()
     _DIALOG_READS[key] = (pane.last_output, held)

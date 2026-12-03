@@ -23,6 +23,7 @@ captured (``tests/captain_screens.TEACH_AUTO_MODE``).
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -375,6 +376,68 @@ def test_a_pane_still_printing_is_not_read_and_one_read_holds_until_it_prints_ag
     _drawn(tmux, agent, shots.TEACH_AUTO_MODE_60, at=10)
     assert fleet_service.list_agents(project)[0].state == "attention"
     assert tmux.captured.count(agent.pane_id) == 2, "read again once it printed"
+
+
+def _pickers() -> dict[str, list[str]]:
+    """Every real capture of a Claude Code picker the suite holds (``fixtures/agent_screens``:
+    ``/model``, ``/config``, ``/resume``, ``/permissions``, ``/hooks``, ``/memory``,
+    ``/status``, ``/theme`` and ``/help``, 2.1.318 and 2.1.327, 50x12 to 120x40), by a short
+    id: what the person opens with a slash command."""
+    found: dict[str, list[str]] = {}
+    for n, (what, rows) in enumerate(_captures().items(), start=1):
+        command = re.search(r"'s (/\w+) ", what)
+        if command or "picker" in what:
+            found[f"{n:02d}-{command.group(1) if command else '/model'}"] = rows
+    return found
+
+
+PICKERS = _pickers()
+
+
+def test_the_suite_holds_29_real_picker_captures_and_the_reader_names_each() -> None:
+    """The premise of the two below (review of #774: 29 of 29 flipped): each picker is a
+    dialog a typed line must not go into, and none is one Claude Code put up by itself."""
+    assert len(PICKERS) == 29
+    for rows in PICKERS.values():
+        assert claude_screen.modal_showing(rows) is not None
+        assert claude_screen.raised_dialog(rows) is None
+
+
+def test_only_the_two_new_shapes_are_dialogs_claude_code_put_up_by_itself() -> None:
+    """``claude_screen.raised_dialog``, the fleet's read (``AgentScreen.unhooked_dialog``):
+    the auto-mode setup and a chooser known only by its box, and no real capture at all, its
+    permission chooser, trust dialog, rating survey and pickers included."""
+    for name, (rows, said) in DIALOGS.items():
+        assert claude_screen.raised_dialog(rows) == said, name
+    for name, rows in _captures().items():
+        assert claude_screen.raised_dialog(rows) is None, name
+
+
+@pytest.mark.parametrize("state", ["waiting", "working"], ids=["after-a-turn", "mid-turn"])
+@pytest.mark.parametrize("picker", list(PICKERS))
+def test_a_picker_the_person_opened_is_no_need_and_rings_no_bell(
+    picker: str,
+    state: str,
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Review of #774 (MAJOR): after a turn (its Stop: ``waiting``), or while a turn's hooks
+    say ``working``, the person opens a picker in the agent's pane, and it sits there quiet.
+    The person is at it, and nothing failed: the row reads as its hooks say, with no need and
+    no bell, as at rc. Only a dialog Claude Code put up by itself is one."""
+    agent = _coder(project)
+    _board_session(agent, state)
+    tmux.set_command(agent.pane_id, "claude")
+    (before,) = fleet_service.list_agents(project)
+    _drawn(tmux, agent, PICKERS[picker])
+    _later(monkeypatch, timedelta(minutes=2))
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert (status.state, needs.agent_need(status)) == (state, None), status.detail
+    assert not needs.rings(needs.frame([before]), needs.frame([status])), "no bell"
 
 
 def test_the_session_rating_survey_over_a_ready_box_is_no_need(
