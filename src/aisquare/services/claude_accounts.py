@@ -67,7 +67,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
@@ -121,6 +121,49 @@ Fetch = Callable[
 """``(url, headers, timeout) -> (status, body[, headers])``: how :func:`usage` reaches the
 network. The answer's headers are optional, so a fetch that has none to give (a test's
 fake) still works; :func:`_http_get` gives them, for ``Retry-After``."""
+
+_T = TypeVar("_T")
+
+AccountKey = tuple[str, int]
+"""Which account a reading, a pick, a hold, a fair-share count, a signed-in answer or a limit
+mark is about: its agent and its number. One ladder numbers every agent's accounts, but a
+rollback to 0.9.2 can add a Claude Code account in a Codex account's number
+(``shared_numbers``), and by the number alone either one answered for the other (#106)."""
+
+
+def account_key(account: ClaudeAccount) -> AccountKey:
+    """``account``'s :data:`AccountKey`: its agent and its number."""
+    return (account.agent, account.slot)
+
+
+def _apart(accounts: Sequence[ClaudeAccount]) -> list[list[ClaudeAccount]]:
+    """``accounts`` as reads each of whose accounts has a number of its own: every one in one
+    read where no two share a number (every machine but a 0.9.2 rollback's: one round, as
+    always), else one read per agent, each in the order given. One agent's accounts never
+    share a number."""
+    listed = list(accounts)
+    if len({account.slot for account in listed}) == len(listed):
+        return [listed] if listed else []
+    agents = dict.fromkeys(account.agent for account in listed)
+    return [[account for account in listed if account.agent == agent] for agent in agents]
+
+
+def by_account(
+    accounts: Sequence[ClaudeAccount], read: Callable[[Sequence[ClaudeAccount]], Mapping[int, _T]]
+) -> dict[AccountKey, _T]:
+    """What ``read`` answers for each of ``accounts``, by its :data:`AccountKey`.
+
+    ``read`` answers by number (``cached_usage``, ``read_usage`` and the cache beneath them,
+    one reading per number), so it is given reads in which each number is one account's
+    (:func:`_apart`): within one, the number IS the account. An account it gives no answer
+    for has none here."""
+    found: dict[AccountKey, _T] = {}
+    for batch in _apart(accounts):
+        answers = read(batch)
+        for account in batch:
+            if account.slot in answers:
+                found[account_key(account)] = answers[account.slot]
+    return found
 
 
 class AccountsError(RuntimeError):
@@ -217,7 +260,12 @@ def describe_all(
     (``core.kind``: its adapter's accounts slot)."""
     from aisquare.core import agents as agent_core
 
-    signed, logins = _signed_logins(accounts, say=True, store=store)
+    signed: set[AccountKey] = set()
+    expired: set[AccountKey] = set()
+    for batch in _apart(accounts):  # each account by its own login, not its number's (#106)
+        slots, logins = _signed_logins(batch, say=True, store=store)
+        signed |= {account_key(account) for account in batch if account.slot in slots}
+        expired |= {account_key(account) for account in batch if account.slot in logins.expired}
     statuses: list[ClaudeAccountStatus] = []
     for account in accounts:
         home = core.agent_config_dir(account)
@@ -227,16 +275,17 @@ def describe_all(
         login = core.stored_login(account)
         identity = core.identity(account)
         state = kind.token_state(account)
-        if identity is not None and login.problem == "locked" and account.slot not in signed:
+        key = account_key(account)
+        if identity is not None and login.problem == "locked" and key not in signed:
             state = "missing"  # locked here, and seen signed out by the Mac's asq
-        elif account.slot in logins.expired:
+        elif key in expired:
             state = "expired"  # locked here, and the token the Mac saw has expired
         statuses.append(
             ClaudeAccountStatus(
                 account=account,
                 label=core.label(account),
                 identity=identity,
-                signed_in=account.slot in signed,
+                signed_in=key in signed,
                 token_state=state,
                 subscription=kind.subscription(account),
                 hooks_installed=_hooks_installed(account),
@@ -1249,9 +1298,9 @@ def preferred_account(
     hand-over is leaving) is passed over with a note, said as the rungs above
     say it (review of #205, fourth round).
     """
-    signed = signed_in_slots(accounts)
+    signed = signed_in_keys(accounts)
     for account in accounts:
-        if account.disabled or account.slot not in signed:
+        if account.disabled or account_key(account) not in signed:
             continue
         if account.slot in skip:
             if notes is not None:
@@ -1936,7 +1985,10 @@ def accounts_settings() -> AccountsSettings:
 
 
 def somewhere_to_hand_over(
-    leaving: int | None = None, *, agent: str | None = None, across: bool = False
+    leaving: int | None = None,
+    *,
+    agent: str | None = None,
+    leaving_agent: str | None = None,
 ) -> bool:
     """Whether a hand-over of an agent on slot ``leaving`` has an account to go to: an
     enabled, signed-in one other than ``leaving``. Not knowing which slot the agent is on
@@ -1944,9 +1996,11 @@ def somewhere_to_hand_over(
     row's), only that agent's accounts count, as :func:`choose_for_handover` picks only
     among them: a Codex agent's limit is no hand-over to a Claude Code account.
 
-    ``across`` asks it of ANOTHER agent than the one leaving (``handoff.somewhere_across``):
-    ``leaving`` is none of ``agent``'s accounts, so none is excluded by its number (#106:
-    excluded so, it dropped another agent's account that shares the number).
+    ``leaving`` is an account of ``leaving_agent``: ``agent``'s unless said (Claude Code's
+    when neither is, as a row that names no agent is), and only that account is left out,
+    by its agent and number. Another agent's account in the same number (a 0.9.2
+    rollback's) is somewhere to go, and is signed in or not by its own login (#106):
+    ``handoff.somewhere_across`` asks another agent's accounts this way.
 
     Where the registry cannot be read, the answer comes from the slot directories it falls
     back to: which accounts are enabled is not known, but a disabled flag only takes an
@@ -1967,22 +2021,17 @@ def somewhere_to_hand_over(
     accounts, _note = _read_for_handover()
     if accounts is None:
         return True
-    # Stop-gap (#106) until 0.10.3 keys every account by agent and number: each agent's
-    # accounts are asked apart, as a set of numbers over both agents read a signed-out Codex
-    # account signed in where a Claude Code account shares its number (a 0.9.2 rollback's).
-    # One agent's accounts are the one call they always were.
-    usable: list[int] = []
-    for each in dict.fromkeys(account.agent for account in accounts):
-        if agent is not None and each != agent:
-            continue
-        own = [account for account in accounts if account.agent == each]
-        signed = signed_in_slots(own)
-        usable += [a.slot for a in own if not a.disabled and a.slot in signed]
+    listed = [account for account in accounts if agent is None or account.agent == agent]
+    signed = signed_in_keys(listed)
+    usable = [
+        account_key(account)
+        for account in listed
+        if not account.disabled and account_key(account) in signed
+    ]
     if leaving is None:
         return len(usable) >= 2
-    if across:
-        return bool(usable)
-    return any(slot != leaving for slot in usable)
+    left = (leaving_agent or agent or AGENT, leaving)
+    return any(key != left for key in usable)
 
 
 def leaving_slot(account_slot: int | None, account: str | None) -> int | None:
@@ -2042,7 +2091,9 @@ def _record_sample(
     for family, percent in result.family_week_percent.items():
         resets = result.family_week_resets_at.get(family)
         if percent >= 100 and resets is not None:
-            _write_limit(store, account.slot, family, resets, how="read", now=now)
+            _write_limit(
+                store, account.slot, family, resets, how="read", now=now, agent=account.agent
+            )
     sample = UsageSample(
         slot=account.slot,
         fetched_at=result.fetched_at or now or _now(),
@@ -2472,6 +2523,19 @@ def signed_in_slots(
     every slot does (:func:`describe_all`); a hook's or a pick's look opens no store for it
     (review of #461, item 3)."""
     return _signed_logins(accounts, now=now, say=say)[0]
+
+
+def signed_in_keys(
+    accounts: Sequence[ClaudeAccount], *, now: datetime | None = None, say: bool = False
+) -> set[AccountKey]:
+    """:func:`signed_in_slots` by agent and number: each account by its own login. A set of
+    numbers read an account signed in where another agent's account in its number was
+    (#106). One read, as :func:`signed_in_slots`, where no two accounts share a number."""
+    signed: set[AccountKey] = set()
+    for batch in _apart(accounts):
+        slots = signed_in_slots(batch, now=now, say=say)
+        signed |= {account_key(account) for account in batch if account.slot in slots}
+    return signed
 
 
 def is_signed_in(account: ClaudeAccount) -> bool:
@@ -4306,14 +4370,20 @@ def write_statusline_fleet(
 #
 # A 429 is an answer the usage endpoint may not give: a family week it does not send, a
 # window it reads under the line while the account refuses. So every ``rate_limit``
-# StopFailure leaves a mark in ``team_meta`` — ``account_limit:<slot>:<window>`` = the reset
-# the message named — and :func:`headroom_choice` skips an account whose mark is still in
+# StopFailure leaves a mark in ``team_meta`` — ``account_limit:<agent>:<slot>:<window>`` = the
+# reset the message named — and :func:`headroom_choice` skips an account whose mark is still in
 # the future: always for the windows every model shares (``session``, ``weekly``), and for a
 # family's (``opus``, ``sonnet``) when the agent is of that family. No migration: a mark is
 # a ``team_meta`` row, and one whose reset has passed is simply not read.
+#
+# A mark is its account's, by agent and number (#106): a Claude Code account and a Codex account
+# in one number (a 0.9.2 rollback's) each have their own. A mark from before 0.10.3,
+# ``account_limit:<slot>:<window>``, names no agent and is read as Claude Code's; Claude Code's
+# next mark in that window replaces it, as one key replaced the last before. Nothing is rewritten.
 
 LIMIT_MARK_PREFIX = "account_limit:"
-"""``team_meta`` key prefix of a limit mark: ``account_limit:<slot>:<window>``."""
+"""``team_meta`` key prefix of a limit mark: ``account_limit:<agent>:<slot>:<window>``, or, from
+before 0.10.3, ``account_limit:<slot>:<window>`` (Claude Code's)."""
 
 
 @dataclass(frozen=True)
@@ -4326,6 +4396,8 @@ class LimitMark:
     until: datetime
     at: datetime
     how: str = "refused"
+    agent: str = AGENT
+    """Whose account it is: with ``slot``, its :data:`AccountKey`."""
 
     def blocks(self, family: str | None) -> bool:
         """Whether it shuts the account to an agent of ``family``: a window every model
@@ -4350,9 +4422,12 @@ def _write_limit(
     *,
     how: str,
     now: datetime | None = None,
+    agent: str = AGENT,
 ) -> None:
     value = {"until": until.isoformat(), "at": (now or _now()).isoformat(), "how": how}
-    store.set_meta(f"{LIMIT_MARK_PREFIX}{slot}:{window.lower()}", json.dumps(value))
+    store.set_meta(f"{LIMIT_MARK_PREFIX}{agent}:{slot}:{window.lower()}", json.dumps(value))
+    if agent == _unnamed_marks_agent():  # it replaces its mark from before 0.10.3 there, if any
+        store.delete_meta(f"{LIMIT_MARK_PREFIX}{slot}:{window.lower()}")
 
 
 def remember_limit(
@@ -4361,32 +4436,52 @@ def remember_limit(
     until: datetime | None,
     *,
     now: datetime | None = None,
+    agent: str = AGENT,
 ) -> None:
-    """Remember that account ``slot`` refused with a ``window`` limit lifting at ``until``.
+    """Remember that ``agent``'s account ``slot`` refused with a ``window`` limit lifting at
+    ``until``.
 
-    Called on every ``rate_limit`` StopFailure (``services.hooks.turn_failed``). Nothing
-    to remember without all three: a 429 that names no reset (an API key's throttle)
-    leaves no mark, as it leaves no reset on the row. Best effort: a store that cannot be
-    written costs the memory, never the hook.
+    Called on every ``rate_limit`` StopFailure (``services.hooks.turn_failed``), with the
+    agent the session runs. Nothing to remember without all three: a 429 that names no reset
+    (an API key's throttle) leaves no mark, as it leaves no reset on the row. Best effort: a
+    store that cannot be written costs the memory, never the hook.
     """
     if slot is None or not window or until is None:
         return
     with contextlib.suppress(sqlite3.Error), store_session() as store:
-        _write_limit(store, slot, window, until, how="refused", now=now)
+        _write_limit(store, slot, window, until, how="refused", now=now, agent=agent)
 
 
-def limit_marks(*, now: datetime | None = None) -> dict[int, list[LimitMark]]:
-    """Every limit mark still in force at ``now``, by slot; ``{}`` when the store cannot be
-    read (a pick then reads usage as it did before #277)."""
+def _unnamed_marks_agent() -> str:
+    """Whose a mark from before 0.10.3 is: the agent whose slots aisquare kept before any other
+    agent had slots (``AgentAccounts.legacy_slots``, Claude Code's), as every other record from
+    then that names no agent is read."""
+    return next((agent for agent in core.account_agents() if core.kind(agent).legacy_slots), AGENT)
+
+
+def _mark_key(key: str) -> tuple[str, str, str]:
+    """A mark's row key read as (agent, number, window): one from before 0.10.3 names no agent
+    (``account_limit:<slot>:<window>``) and is Claude Code's (:func:`_unnamed_marks_agent`)."""
+    rest = key.removeprefix(LIMIT_MARK_PREFIX)
+    first, _, after = rest.partition(":")
+    if first.isdigit():
+        return _unnamed_marks_agent(), first, after
+    slot_text, _, window = after.partition(":")
+    return first, slot_text, window
+
+
+def limit_marks(*, now: datetime | None = None) -> dict[AccountKey, list[LimitMark]]:
+    """Every limit mark still in force at ``now``, by its account's agent and number; ``{}``
+    when the store cannot be read (a pick then reads usage as it did before #277)."""
     moment = now or _now()
     try:
         with store_session() as store:
             rows = store.list_meta(LIMIT_MARK_PREFIX)
     except sqlite3.Error:
         return {}
-    marks: dict[int, list[LimitMark]] = {}
+    marks: dict[AccountKey, list[LimitMark]] = {}
     for key, raw in rows.items():
-        slot_text, _, window = key.removeprefix(LIMIT_MARK_PREFIX).partition(":")
+        agent, slot_text, window = _mark_key(key)
         try:
             data = json.loads(raw)
             mark = LimitMark(
@@ -4395,12 +4490,21 @@ def limit_marks(*, now: datetime | None = None) -> dict[int, list[LimitMark]]:
                 until=datetime.fromisoformat(data["until"]),
                 at=datetime.fromisoformat(data["at"]),
                 how=str(data.get("how", "refused")),
+                agent=agent,
             )
         except (ValueError, KeyError, TypeError):
             continue
         if mark.until > moment:
-            marks.setdefault(mark.slot, []).append(mark)
+            marks.setdefault((mark.agent, mark.slot), []).append(mark)
     return marks
+
+
+def marks_on(
+    account: ClaudeAccount, marks: Mapping[AccountKey, Sequence[LimitMark]]
+) -> Sequence[LimitMark]:
+    """``account``'s own marks among ``marks`` (:func:`limit_marks`): never another agent's
+    account's in its number."""
+    return marks.get(account_key(account), ())
 
 
 _NOTHING_TO_PICK = "headroom: no enabled, signed-in account to pick from"
@@ -4434,9 +4538,9 @@ class HeadroomDecision:
     why: str = ""
     """What put the agent there when the balanced pick chose (:func:`balanced_pick`):
     ``fair share 3/5 · resets Sat · low tier``; ``""`` for any other answer."""
-    readings: Mapping[int, ClaudeUsage] = field(default_factory=dict)
-    """The readings it decided by, as read (slot → reading): what the launch's account rung
-    decides by again, with no second read (:attr:`AgentPick.readings`)."""
+    readings: Mapping[AccountKey, ClaudeUsage] = field(default_factory=dict)
+    """The readings it decided by, as read (agent and number → reading): what the launch's
+    account rung decides by again, with no second read (:attr:`AgentPick.readings`)."""
 
 
 def headroom_choice(
@@ -4482,7 +4586,7 @@ def headroom_decision(
     prefer: str = "priority",
     unread_keeps_place: bool = False,
     balance: Balance | None = None,
-    known: Mapping[int, ClaudeUsage] | None = None,
+    known: Mapping[AccountKey, ClaudeUsage] | None = None,
 ) -> HeadroomDecision:
     """The account with headroom, and the notes that say how it was picked.
 
@@ -4527,6 +4631,11 @@ def headroom_decision(
     an AGENT by the order, do not. ``known`` is readings already taken for every candidate
     (the agent rung's, :attr:`AgentPick.readings`): decided by, with no read of its own.
 
+    Every account is weighed by its own reading, signed-in answer and limit marks, by its agent
+    and number (:data:`AccountKey`): a Claude Code account and a Codex account in one number (a
+    0.9.2 rollback's) are read apart (:func:`by_account`), so each is measured (#106).
+    ``exclude`` names numbers of ``accounts``' one agent (a hand-over's own accounts).
+
     ``unread_keeps_place`` is the launch's AGENT rung's rule (:func:`agent_pick`, review
     of #14, M1): an account that could not be read is *unmeasured*, not *full*, so it keeps
     its place in the order and only an account measured over the line, or one a limit mark
@@ -4551,11 +4660,11 @@ def headroom_decision(
     it counts as full the same way.
     """
     skip = set(exclude)
-    signed = signed_in_slots(accounts, now=now)
+    signed = signed_in_keys(accounts, now=now)
     candidates = [
         account
         for account in accounts
-        if not account.disabled and account.slot not in skip and account.slot in signed
+        if not account.disabled and account.slot not in skip and account_key(account) in signed
     ]
     if not candidates:
         return HeadroomDecision(None, [_NOTHING_TO_PICK])
@@ -4564,7 +4673,7 @@ def headroom_decision(
     notes: list[str] = []
     open_ones: list[ClaudeAccount] = []
     for account in candidates:
-        mark = next((m for m in marks.get(account.slot, []) if m.blocks(family)), None)
+        mark = next((m for m in marks_on(account, marks) if m.blocks(family)), None)
         if mark is None:
             open_ones.append(account)
         else:
@@ -4576,24 +4685,30 @@ def headroom_decision(
     # Never waiting on a stale token's refresh, nor on a fetch lock another call holds
     # (``refresh=False``): the launch, spawn or hand-over behind the pick would, up to a
     # minute and saying nothing (review of #485: m1, rounds 2 and 3).
-    if known is not None and all(account.slot in known for account in candidates):
-        readings = {account.slot: known[account.slot] for account in candidates}
+    readings: dict[AccountKey, ClaudeUsage]
+    if known is not None and all(account_key(account) in known for account in candidates):
+        readings = {account_key(account): known[account_key(account)] for account in candidates}
     elif max_age is None:
-        readings = read_usage(candidates, now=now, fetch=fetch, refresh=False)
+        readings = by_account(
+            candidates, lambda batch: read_usage(batch, now=now, fetch=fetch, refresh=False)
+        )
     elif len(candidates) == 1 and least_bad:
         return HeadroomDecision(
             candidates[0], [*notes, *_over_the_line(candidates[0], switch_at, now=now)]
         )
     else:
-        readings = cached_usage(candidates, max_age=max_age, now=now, fetch=fetch, refresh=False)
+        readings = by_account(
+            candidates,
+            lambda batch: cached_usage(batch, max_age=max_age, now=now, fetch=fetch, refresh=False),
+        )
     read = dict(readings)
     readings = dict(readings)
     window = timedelta(seconds=max_age if max_age is not None else USAGE_MAX_AGE_SECONDS)
-    full_by_age: set[int] = set()
+    full_by_age: set[AccountKey] = set()
     # The accounts counted as full by a reading too old to be the figure now (a kept reading's
     # floor, an offline reading past the window, `full_by_age` the first kind): at least that
     # used, not exactly, which the every-account-is-over-the-line answer must not forget.
-    floors: set[int] = set()
+    floors: set[AccountKey] = set()
     # A kept reading — the last good figure a failed read shows (F1 of #400), or a slot the
     # endpoint asked to wait — is never taken for a live one: the pick decides by it only
     # while it is inside the pick's own window and neither window has reset since, and
@@ -4603,29 +4718,35 @@ def headroom_decision(
     kept = [
         account
         for account in candidates
-        if is_kept(readings[account.slot])
-        or not (readings[account.slot].available or readings[account.slot].needs_login)
+        if is_kept(readings[account_key(account)])
+        or not (
+            readings[account_key(account)].available or readings[account_key(account)].needs_login
+        )
     ]
-    said: set[int] = set()  # slots whose one note is the kept rule's below
+    said: set[AccountKey] = set()  # accounts whose one note is the kept rule's below
     if kept:
         moment = now or _now()
         # A slot whose Keychain is locked here is picked by what the Mac's asq recorded for
         # its login (`_logins`), by the same rule: only inside the pick's own window.
-        on_record = _recorded_usage(
+        on_record = by_account(
             kept,
-            _logins(kept, moment),
-            since=moment - LAST_GOOD_LOOKBACK,
-            now=moment,
-            current=False,
+            lambda batch: _recorded_usage(
+                batch,
+                _logins(batch, moment),
+                since=moment - LAST_GOOD_LOOKBACK,
+                now=moment,
+                current=False,
+            ),
         )
         for account in kept:
-            reading = readings[account.slot]
+            key = account_key(account)
+            reading = readings[key]
             why = (
                 rate_limited_until_text(reading.rate_limited_until)
                 if reading.rate_limited
                 else reading.last_failed_reason or reading.reason or "the last read failed"
             )
-            last = on_record.get(account.slot)
+            last = on_record.get(key)
             taken = last.fetched_at if last is not None else None
             if (
                 last is not None
@@ -4633,13 +4754,13 @@ def headroom_decision(
                 and taken >= moment - window
                 and not (_has_reset(last, moment))
             ):
-                readings[account.slot] = last
+                readings[key] = last
                 whose = f", {VIA_THE_MAC}" if last.recorded_elsewhere else ""
                 notes.append(
                     f"headroom: {core.label(account)} {why} — picked by its reading from "
                     f"{describe_age(taken, now=moment)}{whose}"
                 )
-                said.add(account.slot)  # its one note: no "read via the Mac's asq" beside it
+                said.add(key)  # its one note: no "read via the Mac's asq" beside it
                 continue
             bound = _floor(last, moment) if last is not None else None
             at_least = headroom_percent(bound, family) if bound is not None else None
@@ -4649,8 +4770,8 @@ def headroom_decision(
                 # now, however old the reading (a floor is no live figure, but it is enough to
                 # know the account is full). An older reading UNDER the line says nothing of
                 # now, and falls to the rule below: unread.
-                readings[account.slot] = bound
-                full_by_age.add(account.slot)
+                readings[key] = bound
+                full_by_age.add(key)
                 notes.append(
                     f"headroom: {core.label(account)} {why} — its reading from "
                     f"{describe_age(taken, now=moment)} is over the {switch_at}%-used line "
@@ -4671,7 +4792,7 @@ def headroom_decision(
                     f"its last reading is from {describe_age(taken, now=moment)}, "
                     "too old to pick by"
                 )
-            readings[account.slot] = ClaudeUsage(
+            readings[key] = ClaudeUsage(
                 available=False,
                 reason=f"{why}; {age}",
                 cause=reading.cause,
@@ -4681,7 +4802,8 @@ def headroom_decision(
             )
     measured: list[tuple[ClaudeAccount, float | None]] = []
     for account in candidates:
-        reading = readings[account.slot]
+        key = account_key(account)
+        reading = readings[key]
         percent = headroom_percent(reading, family)
         own = reading.family_week_percent.get(family) if family is not None else None
         if own is not None and own >= 100:
@@ -4691,7 +4813,7 @@ def headroom_decision(
         elif percent is not None:
             measured.append((account, percent))
             if (
-                account.slot not in said
+                key not in said
                 and not is_kept(reading)
                 and (via := describe_via(reading, now=now)) is not None
             ):
@@ -4701,12 +4823,12 @@ def headroom_decision(
                 percent >= switch_at
                 and recorded is not None
                 and recorded < moment - window
-                and account.slot not in full_by_age
+                and key not in full_by_age
             ):
                 # An agent that reads its usage offline (Codex: its rollout's newest record)
                 # has no live figure to wait for: a window that has not reset since is a
                 # floor under the account now, whatever the age the reading says.
-                floors.add(account.slot)
+                floors.add(key)
                 notes.append(
                     f"headroom: {core.label(account)} — its reading from "
                     f"{describe_age(recorded, now=moment)} is over the {switch_at}%-used line "
@@ -4726,7 +4848,7 @@ def headroom_decision(
         notes.append("headroom: no account's usage could be read — the default decides")
         return HeadroomDecision(None, notes, readings=read)
     summary = " · ".join(
-        describe_headroom(a, readings[a.slot], family)
+        describe_headroom(a, readings[account_key(a)], family)
         if pct is not None
         else f"{core.label(a)} unread"
         for a, pct in measured
@@ -4735,9 +4857,10 @@ def headroom_decision(
     first_under = under_line[0] if under_line else None
     read_under = [a for a, pct in under_line if pct is not None]
     if balance is not None and read_under and not unread_keeps_place:
-        # The balanced pick (#35), where fill-first took the first account under the line.
+        # The balanced pick (#35), where fill-first took the first account under the line. A
+        # balance is one agent's (:func:`balance_for`), so its seats' numbers are their own.
         seats = [
-            seat_of(a, readings[a.slot], balance=balance, family=family, plan=_plan_of(a))
+            seat_of(a, readings[account_key(a)], balance=balance, family=family, plan=_plan_of(a))
             for a in read_under
         ]
         placed = balanced_pick(seats, balance.tier, now=moment, soonest=prefer == "reset-soonest")
@@ -4751,7 +4874,7 @@ def headroom_decision(
         and first_under[1] is not None
     ):
         never = datetime.max.replace(tzinfo=UTC)
-        soonest = min(read_under, key=lambda a: readings[a.slot].week_resets_at or never)
+        soonest = min(read_under, key=lambda a: readings[account_key(a)].week_resets_at or never)
         if soonest is not first_under[0]:
             notes.append(
                 f"headroom: {summary} — {core.label(soonest)}'s week resets first of those "
@@ -4783,11 +4906,11 @@ def headroom_decision(
     # tester-23's observation i).
     floors |= full_by_age
     over = [(a, p) for a, p in measured if p is not None]
-    live = [(a, p) for a, p in over if a.slot not in floors]
+    live = [(a, p) for a, p in over if account_key(a) not in floors]
     least, pct = min(live or over, key=lambda pair: pair[1])
     left = max(0, 100 - pct)
-    taken_at = readings[least.slot].fetched_at
-    if least.slot in floors and taken_at is not None:
+    taken_at = readings[account_key(least)].fetched_at
+    if account_key(least) in floors and taken_at is not None:
         age = describe_age(taken_at, now=moment)
         room = f"has the most room by its reading from {age} ({left:.0f}% left at most)"
     else:
@@ -5068,10 +5191,12 @@ class Balance:
 
     tier: Tier = "normal"
     """The tier of the agent being placed."""
-    live: Mapping[int, Mapping[Tier, int]] = field(default_factory=dict)
-    """Slot → its live fleet agents by tier, every project's."""
+    live: Mapping[AccountKey, Mapping[Tier, int]] = field(default_factory=dict)
+    """Account (agent and number) → its live fleet agents by tier, every project's: an agent
+    is load on its own agent's account, never on another agent's in the same number (#106)."""
     human: int | None = None
-    """The slot the person uses themselves (:func:`human_slot`)."""
+    """The slot the person uses themselves (:func:`human_slot`), an account of an agent that
+    keeps a reserve for them (``reserves_for_person``)."""
 
 
 def balance_for(
@@ -5105,19 +5230,13 @@ def balance_for(
         except Exception:  # a store that cannot be read costs the balance, never the launch
             rows, tasks = [], []
     critical = critical_tasks(tasks)
-    live: dict[int, dict[Tier, int]] = {}
-    # Stop-gap (#106) until 0.10.3 keys every account by agent and number: only the rows of
-    # the agent of ``accounts`` count, as another agent's account can share a number (a 0.9.2
-    # rollback's) and its agents are no load on this one. Every row of a one-agent fleet counts.
-    placed = {account.agent for account in accounts}
+    live: dict[AccountKey, dict[Tier, int]] = {}
     for row in rows:
         if row.account_slot is None:
             continue
         adapter = recorded_adapter(row.agent)  # a row that names none is the default agent's
-        if len(placed) == 1 and (adapter.id if adapter else row.agent) not in placed:
-            continue
         tier = agent_tier(row.role, critical=row.task_id in critical)
-        counts = live.setdefault(row.account_slot, {})
+        counts = live.setdefault((adapter.id if adapter else str(row.agent), row.account_slot), {})
         counts[tier] = counts.get(tier, 0) + 1
     try:
         sessions = _read_statusline_records(now or _now())
@@ -5172,8 +5291,8 @@ def seat_of(
         week_used=used,
         week_resets_at=resets,
         session_used=reading.session_percent,
-        live=balance.live.get(account.slot, {}),
-        human=account.slot == balance.human,
+        live=balance.live.get(account_key(account), {}),
+        human=account.slot == balance.human and core.kind(account.agent).reserves_for_person,
     )
 
 
@@ -5209,7 +5328,7 @@ def account_shares(
     shares = fair_shares(seats_units(seats), sum(seat.agents for seat in seats))
     return {
         account.slot: (
-            sum(balance.live.get(account.slot, {}).values()),
+            sum(balance.live.get(account_key(account), {}).values()),
             shares.get(account.slot),
         )
         for account in accounts
@@ -5248,22 +5367,22 @@ class AgentPick:
     agent: str | None
     account: ClaudeAccount | None
     notes: tuple[str, ...] = ()
-    readings: Mapping[int, ClaudeUsage] = field(default_factory=dict)
-    """The readings the agent rung decided by (slot → reading), which :func:`choose`'s
-    balanced pick weighs again rather than read a second time."""
+    readings: Mapping[AccountKey, ClaudeUsage] = field(default_factory=dict)
+    """The readings the agent rung decided by (agent and number → reading), which
+    :func:`choose`'s balanced pick weighs again rather than read a second time."""
 
 
 def usable_accounts(
     accounts: Sequence[ClaudeAccount],
     *,
-    exclude: Iterable[int] = (),
+    exclude: Iterable[AccountKey] = (),
     agents: Iterable[str] | None = None,
     which: Callable[[str], str | None] | None = None,
 ) -> list[ClaudeAccount]:
     """``accounts``, in their order, that a launch could run on: enabled, signed in, not in
-    ``exclude``, of an agent in ``agents`` (every agent with account slots when ``None``)
-    whose binary is on ``PATH`` (``which``, ``shutil.which`` by default, asked once per
-    agent)."""
+    ``exclude`` (accounts by agent and number: another agent's account in an excluded number
+    stays), of an agent in ``agents`` (every agent with account slots when ``None``) whose
+    binary is on ``PATH`` (``which``, ``shutil.which`` by default, asked once per agent)."""
     find = which if which is not None else shutil.which
     skip = set(exclude)
     allowed = None if agents is None else set(agents)
@@ -5278,7 +5397,7 @@ def usable_accounts(
         account
         for account in accounts
         if not account.disabled
-        and account.slot not in skip
+        and account_key(account) not in skip
         and (allowed is None or account.agent in allowed)
         and on_path(account.agent)
         and core.signed_in(account)
@@ -5287,7 +5406,7 @@ def usable_accounts(
 
 def choose_any(
     *,
-    exclude: Iterable[int] = (),
+    exclude: Iterable[AccountKey] = (),
     agents: Iterable[str] | None = None,
     live: bool = False,
     least_bad: bool = True,
@@ -5297,8 +5416,8 @@ def choose_any(
 ) -> AgentPick:
     """The best account of ANY agent: the first in the one priority order with headroom.
 
-    Candidates are :func:`usable_accounts` (``exclude`` a hand-over's account, ``agents``
-    the agents allowed); the rule is :func:`headroom_choice`'s, with ``[accounts]
+    Candidates are :func:`usable_accounts` (``exclude`` a hand-over's account, by its agent and
+    number, ``agents`` the agents allowed); the rule is :func:`headroom_choice`'s, with ``[accounts]
     switch_at`` and ``prefer`` (#295: ``reset-soonest`` takes, of those under the line,
     the one whose week resets first): the first under the line, else the least used when
     ``least_bad``, read in one round for every candidate, now when ``live`` (a hand-over)
@@ -5408,33 +5527,17 @@ def agent_pick(
     settings = accounts_settings()
     if not measure or settings.pick != "headroom":
         return AgentPick(first.agent, None, (f"{core.label(first)} is first in the order",))
-    # Stop-gap (#106) until 0.10.3 keys every reading by agent and number: a Claude Code
-    # account and a Codex account that share a number (a 0.9.2 rollback's) read one figure
-    # between them, so neither is measured. The first of them is unmeasured, and keeps its
-    # place as an unread account does: only the accounts ahead of it are read. With no
-    # number shared, which is every one-ladder machine, this is the rung it always was.
-    numbers = [account.slot for account in candidates]
-    shared = next((a for a in candidates if numbers.count(a.slot) > 1), None)
-    ahead = candidates if shared is None else candidates[: candidates.index(shared)]
-    if not ahead:
-        decision = HeadroomDecision(None, [])
-    else:
-        decision = headroom_decision(
-            ahead,
-            switch_at=settings.switch_at,
-            fetch=fetch,
-            max_age=PICK_MAX_AGE_SECONDS,
-            family=family,
-            prefer=settings.prefer,
-            unread_keeps_place=True,
-            least_bad=shared is None,
-        )
-    if shared is not None and decision.account is None:
-        said = (
-            f"headroom: {core.label(shared)} not measured — another agent's account has the "
-            "same number, so the order decides"
-        )
-        return AgentPick(shared.agent, None, (*decision.notes, said))
+    # Each account by its own reading (#106): a Claude Code account and a Codex account in one
+    # number (a 0.9.2 rollback's) are both measured, each by its agent's figure.
+    decision = headroom_decision(
+        candidates,
+        switch_at=settings.switch_at,
+        fetch=fetch,
+        max_age=PICK_MAX_AGE_SECONDS,
+        family=family,
+        prefer=settings.prefer,
+        unread_keeps_place=True,
+    )
     picked, notes = decision.account, decision.notes
     if picked is None:
         return AgentPick(first.agent, None, (*notes, f"{core.label(first)} is first in the order"))
@@ -5537,7 +5640,7 @@ def choose_for_handover(
     if fallback.account is not None:
         moment = _now()
         mark = next(
-            (m for m in limit_marks(now=moment).get(fallback.account.slot, []) if m.blocks(family)),
+            (m for m in marks_on(fallback.account, limit_marks(now=moment)) if m.blocks(family)),
             None,
         )
         if mark is not None:
@@ -5605,7 +5708,7 @@ def line_reading(
     on_record: bool = False,
     fetch: Fetch | None = None,
     now: datetime | None = None,
-    agent: str | None = None,
+    agent: str = AGENT,
 ) -> LineReading | None:
     """Account ``slot`` against ``switch_at`` for an agent of ``family``, by a LIVE reading;
     ``None`` when there is none: the account cannot be read, or the reading is a kept one (the
@@ -5615,21 +5718,14 @@ def line_reading(
     ``on_record`` reads what the cache holds and asks nothing: a hook's read. Otherwise it is
     read through :func:`cached_usage`, :data:`USAGE_MAX_AGE_SECONDS` deep: the worker's.
 
-    ``agent`` is the agent running on ``slot`` (the fleet row's): its account is read, never
-    another agent's account in the same number, and ``None`` when it has none there (#106).
+    ``agent`` is the agent running on ``slot`` (the fleet row's; Claude Code's for a row that
+    names none): the account is ``agent``'s in that number, never another agent's account in
+    the same number (a 0.9.2 rollback's), and ``None`` when it has none there (#106).
     """
     accounts, note = _read_for_handover()
     if accounts is None or note is not None:
         return None
-    # Stop-gap (#106) until 0.10.3 keys every account by its agent and number: a Claude Code
-    # account and a Codex account can share a number (a 0.9.2 rollback's), and the first of
-    # the two held or moved the other's agent by its own reading. So ``agent``'s own account
-    # in the number, and no reading where the agent has none there: another agent's account
-    # is never the agent's figure. An agent always has its own account in its row's number
-    # on a machine of one agent's accounts, so there nothing changes.
-    account = next(
-        (a for a in accounts if a.slot == slot and (agent is None or a.agent == agent)), None
-    )
+    account = next((a for a in accounts if account_key(a) == (agent, slot)), None)
     if account is None or account.slot not in signed_in_slots([account], now=now):
         return None
     if on_record:
@@ -5680,19 +5776,22 @@ def room_on_record(
         return False
     moment = now or _now()
     marks = limit_marks(now=moment)
-    signed = signed_in_slots(accounts, now=moment)
+    theirs = [account for account in accounts if account.agent == agent]
+    signed = signed_in_keys(theirs, now=moment)
     candidates = [
         account
-        for account in accounts
-        if account.agent == agent
-        and not account.disabled
+        for account in theirs
+        if not account.disabled
         and account.slot != leaving
-        and account.slot in signed
-        and not any(mark.blocks(family) for mark in marks.get(account.slot, []))
+        and account_key(account) in signed
+        and not any(mark.blocks(family) for mark in marks_on(account, marks))
     ]
-    readings = _on_record(candidates, max_age=USAGE_MAX_AGE_SECONDS, now=moment)
+    readings = by_account(
+        candidates,
+        lambda batch: _on_record(batch, max_age=USAGE_MAX_AGE_SECONDS, now=moment),
+    )
     for account in candidates:
-        reading = readings.get(account.slot)
+        reading = readings.get(account_key(account))
         if reading is None or not reading.available or is_kept(reading):
             return True
         own = reading.family_week_percent.get(family) if family is not None else None

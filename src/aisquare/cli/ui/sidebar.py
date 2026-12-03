@@ -40,6 +40,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
@@ -2633,8 +2634,8 @@ class Sidebar(Vertical):
         """Display ▸ *Account usage next to agents* (``[ui] show_usage``): the rows' ``#N·NN%``."""
         self.live_count_shown = True
         """Display ▸ *Live count in the sidebar's title* (``[ui] show_live_count``)."""
-        self._prev_needs: dict[str, str | None] = {}
-        """The last frame's agents and their needs (``needs.frame``), for the bell."""
+        self._bell = needs_model.Bell()
+        """What the bell has seen of each agent (``needs.Bell``)."""
         self._anchor_key: str | None = None
         """The last row highlighted: where the arrows go on from while none is. Clearing the
         highlight (the Welcome page, onboarding) leaves the place it was."""
@@ -3483,14 +3484,13 @@ class Sidebar(Vertical):
 
     def _ring_on_attention(self, statuses: Iterable[FleetAgentStatus]) -> None:
         """Terminal bell when an agent newly needs the person, by the needs model's rule
-        (``needs.rings``): one bell per frame, only for an agent the last frame saw — never on
-        the first frame (nothing changed; the user just opened the UI) and never while its need
-        stays. The board rings from the same rule only in ``board -w``, where no sidebar is: in
-        asq this bell is the one for every project (RA14)."""
-        after = needs_model.frame(statuses)
-        if needs_model.rings(self._prev_needs, after):
+        (``needs.rings``): one bell per frame, only for an agent an earlier frame saw
+        (``needs.Bell``: a row a failed hand-over took out of the listing comes back as one
+        seen) — never on the first frame (nothing changed; the user just opened the UI) and
+        never while its need stays. The board rings from the same rule only in ``board -w``,
+        where no sidebar is: in asq this bell is the one for every project (RA14)."""
+        if self._bell.ring(needs_model.frame(statuses), datetime.now(UTC)):
             self.app.bell()
-        self._prev_needs = after
 
     # --- keyboard -------------------------------------------------------------------
 

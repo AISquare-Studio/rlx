@@ -75,6 +75,7 @@ from aisquare.services import team as team_service
 from aisquare.services.project_groups import GroupEntry
 from tests.test_the_bell_says_what_needs_you import _alphas_board
 from tests.test_the_bell_says_what_needs_you import alpha_needs_you as _alpha_needs_you
+from tests.test_the_bell_says_what_needs_you import now as _now
 from tests.test_ui_shell import (
     Script,
     card_for,
@@ -91,10 +92,12 @@ from tests.test_ui_shell import (
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
 
-#: Re-exported so pytest collects them here (the guard is autouse there, and here).
+#: Re-exported so pytest collects them here (the guard is autouse there, and here), and
+#: ``alpha_needs_you``'s own time (``now``: read as each test starts, #766's per-test clock).
 no_real_tmux = _no_real_tmux
 script = _script
 alpha_needs_you = _alpha_needs_you
+now = _now
 
 MARK = needs_model.MARK
 BELL = "\U0001f514"

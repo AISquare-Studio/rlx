@@ -621,8 +621,16 @@ def _plan_hand_over(
     leaving = claude_accounts_service.leaving_slot(
         agent.account_slot if agent is not None else None, session.account
     )
+    from aisquare.core.agent_adapters import DEFAULT_AGENT
+
+    # The agent the session runs, the row's, else the session's own (the default agent's for
+    # a record that names none): its mark is that agent's account's, never another agent's
+    # account in the same number (#106).
+    whose = (agent.agent if agent is not None else session.agent) or DEFAULT_AGENT
     if notice is not None:
-        claude_accounts_service.remember_limit(leaving, notice.window, notice.resets_at)
+        claude_accounts_service.remember_limit(
+            leaving, notice.window, notice.resets_at, agent=whose
+        )
     if agent is None or project is None:
         return None  # a hand-typed session is the operator's to move
     if session.state in ("limited", team_service.HANDOVER_STATE):
@@ -648,12 +656,10 @@ def _plan_hand_over(
                 "of switching",
             )
     # A row with no agent recorded is Claude Code's, as its launch record says
-    # (`recorded_adapter`): asked of every agent's accounts, a signed-in Codex one started a
-    # worker that could only refuse (review r16 of #113, 3/8).
-    from aisquare.core.agent_adapters import DEFAULT_AGENT
+    # (`recorded_adapter`, `whose` above): asked of every agent's accounts, a signed-in Codex
+    # one started a worker that could only refuse (review r16 of #113, 3/8).
     from aisquare.services import handoff  # lazy: only a limit reads it, never every hook
 
-    whose = agent.agent or DEFAULT_AGENT
     # One account: `wait`, with no board note on every limit that it is. A registry
     # that cannot be read is no answer, and goes on to the worker, which says so. An
     # account of another installed agent is one to go to while `cross_agent_handover`
@@ -1087,8 +1093,7 @@ def _worth_a_look(
         warned = store.ui_state(_key(_WARNED_KEY, agent))
     if _cooling(agent, stamp, now):
         return None
-    # The agent's own account in the number, not another agent's sharing it (#106; 0.10.3
-    # keys every account by agent and number).
+    # The agent's own account in the number, not another agent's sharing it (#106).
     line = claude_accounts_service.line_reading(
         found.slot,
         switch_at=settings.switch_at,
@@ -1177,7 +1182,7 @@ def before_limit_worker(session_id: str) -> None:
     if _background_work(found.reader, found.transcript, agent.created_at):
         _give_back(agent)
         return
-    line = claude_accounts_service.line_reading(  # its own account's reading (#106), as above
+    line = claude_accounts_service.line_reading(  # its own account's reading, as above
         found.slot, switch_at=settings.switch_at, family=found.family, agent=_agent_of(agent)
     )
     if line is None:

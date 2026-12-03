@@ -35,6 +35,7 @@ import json
 import math
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -294,6 +295,7 @@ windows it holds: REVIEW-485 round 2), so five was too few."""
 #: grace period instant without touching the logic they time.
 _sleep: Callable[[float], None] = time.sleep
 _monotonic: Callable[[], float] = time.monotonic
+_wall: Callable[[], float] = time.time
 
 #: The board states a fresh ``team_session`` row can hand a fleet row (§5.1).
 _BOARD_STATES: dict[str, FleetAgentState] = {
@@ -9627,6 +9629,10 @@ class GateResult:
     needed_mb: int
     waited_seconds: float
     pressure: str
+    cpu: load_core.Signal | None = None
+    """The CPU at the last reading (PL9): the signal that read busy, else the load per CPU."""
+    cpu_busy_at_the_bound: bool = False
+    """Passed at the bound with the CPU still busy: the run goes ahead anyway, said once."""
 
 
 def gate_floor(min_free_mb: int | None = None) -> int:
@@ -9637,22 +9643,371 @@ def gate_floor(min_free_mb: int | None = None) -> int:
     return config.test_gate_mb or config.min_free_mb
 
 
-def wait_for_memory(needed_mb: int, wait_seconds: float) -> GateResult:
-    """Poll the headroom every 5 s until ``needed_mb`` is available (and pressure is not
-    critical), or ``wait_seconds`` have passed. Unknown headroom passes: the gate cannot
-    hold a run on a number it cannot read."""
+def wait_for_room(
+    needed_mb: int,
+    wait_seconds: float,
+    *,
+    bound: str,
+    said: Callable[[str], None] | None = None,
+    starts: bool = True,
+) -> GateResult:
+    """Read the machine every :data:`GATE_POLL_SECONDS` until it has room for a heavy run, or
+    ``wait_seconds`` (``bound``, in words) have passed. Room is memory and the CPU both:
+
+    - **Memory**: ``needed_mb`` available and pressure not critical. Still short at the
+      bound, the gate fails (``passed`` false): ``fleet gate`` runs nothing and exits 75.
+    - **The CPU** (PL9): no CPU signal busy at spawn admission's own thresholds
+      (:func:`busy_thresholds`: the 5-minute load per CPU at ``busy_load_per_cpu``, and
+      Linux's CPU pressure at ``busy_cpu_psi``; :func:`aisquare.core.load.cpu_signals`).
+      Still busy at the bound, with memory enough, the gate passes anyway
+      (``cpu_busy_at_the_bound``): a slow run beats none, and the caller says so once.
+
+    A reading that cannot be taken passes, as it does at admission: the gate cannot hold a
+    run on a number it cannot read (Windows has no load average).
+
+    **One start at a time** (review of #765, 5): gates waiting on one home read the same
+    load5, which lags by minutes, so when it dips they would all start at once. A gate with
+    room also takes the home's start slot (:func:`_take_the_start_slot`): at most one gated
+    start per :data:`GATE_POLL_SECONDS`. That only spaces the starts out: load5 moves little
+    in 5 s, so it does not wait for a run's load to show, and N gates freed together still
+    all start within 5(N - 1) s (review of #765, MINOR 1; the herd itself is a follow-up).
+    A gate that finds the slot taken sleeps until it frees and reads the machine again.
+    The bound still wins: at it, the gate runs. ``starts`` false (no command to run) takes
+    no slot.
+
+    ``said`` hears what the gate waits for, once each: memory, the CPU, or its turn. With
+    memory and the CPU both short at once it hears one line, and memory decides (review of
+    #765, 4). Every pause is one sleep up to the next reading, never past the bound."""
+    thresholds = busy_thresholds(settings())
     started = _monotonic()
+    told: set[str] = set()
     while True:
         head = memory_core.headroom()
+        cpu = load_core.cpu_signals(load_core.cpu_load(), thresholds)
+        busy = next((signal for signal in cpu if signal.busy), None)
+        shown = busy or cpu[0]
         enough = head.available_mb is None or head.available_mb >= needed_mb
-        if enough and head.pressure != "critical":
-            return GateResult(
-                True, head.available_mb, needed_mb, _monotonic() - started, head.pressure
-            )
+        memory_ok = enough and head.pressure != "critical"
         waited = _monotonic() - started
+        turn = 0.0
+        if memory_ok and busy is None:
+            turn = _take_the_start_slot(cpu) if starts else 0.0
+            if turn <= 0:
+                return GateResult(
+                    True, head.available_mb, needed_mb, waited, head.pressure, cpu=shown
+                )
         if waited >= wait_seconds:
-            return GateResult(False, head.available_mb, needed_mb, waited, head.pressure)
-        _sleep(min(GATE_POLL_SECONDS, max(wait_seconds - waited, 0.0)))
+            if memory_ok and starts:
+                _take_the_start_slot(cpu, at_the_bound=True)
+            return GateResult(
+                memory_ok,
+                head.available_mb,
+                needed_mb,
+                waited,
+                head.pressure,
+                cpu=shown,
+                cpu_busy_at_the_bound=memory_ok and busy is not None,
+            )
+        if said is not None:
+            if not memory_ok and "memory" not in told:
+                told.add("memory")
+                if busy is not None and "cpu" not in told:
+                    told.add("cpu")
+                    said(
+                        f"waiting for memory and the CPU: {_memory_short(head, needed_mb)};"
+                        f" {busy.said()}; it waits up to {bound}, then runs nothing while memory"
+                        " is short"
+                    )
+                else:
+                    said(
+                        f"waiting for memory: {_memory_short(head, needed_mb)};"
+                        f" it waits up to {bound}, then runs nothing"
+                    )
+            elif memory_ok and busy is not None and "cpu" not in told:
+                told.add("cpu")
+                said(
+                    f"waiting for the CPU: {busy.said()}; it waits up to {bound}, then runs anyway"
+                )
+            elif turn > 0 and "turn" not in told:
+                told.add("turn")
+                said(
+                    f"waiting its turn: another gated run started under {GATE_POLL_SECONDS:g} s"
+                    f" ago, and the gate starts at most one every {GATE_POLL_SECONDS:g} s"
+                )
+        pause = turn if turn > 0 else GATE_POLL_SECONDS
+        _sleep(min(pause, max(wait_seconds - waited, 0.0)))
+
+
+GATE_START_LOCK = "fleet-gate.lock"
+GATE_START_STAMP = "fleet-gate.start"
+"""Under ``<home>/run/locks``: the lock one gate at a time holds to read and write the stamp,
+and the stamp, the wall-clock time of this home's last gated start (review of #765, 5)."""
+_GATE_START_LOCK_WAIT = 1.0
+
+
+def _take_the_start_slot(cpu: Sequence[load_core.Signal], *, at_the_bound: bool = False) -> float:
+    """``0`` once this gate has taken the home's start slot (the stamp written now), else the
+    seconds until the slot frees: under :data:`GATE_POLL_SECONDS` since the last gated start.
+    ``at_the_bound``: it is taken whatever the stamp says, as the bound wins.
+
+    Never holds a run on itself: with every CPU signal turned off there is nothing to stagger
+    on, and a stamp or lock that cannot be read or written (a full disk, a lock another gate
+    keeps past a second) lets the run start."""
+    if all(signal.verdict == "off" for signal in cpu):
+        return 0.0
+    folder = paths.run_dir() / "locks"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with holding(folder / GATE_START_LOCK, wait_s=_GATE_START_LOCK_WAIT):
+            stamp = folder / GATE_START_STAMP
+            now = _wall()
+            try:
+                last: float | None = float(stamp.read_text(encoding="ascii").strip())
+            except (OSError, ValueError):
+                last = None
+            since = now - last if last is not None else None
+            if not at_the_bound and since is not None and 0.0 <= since < GATE_POLL_SECONDS:
+                return GATE_POLL_SECONDS - since
+            stamp.write_text(f"{now:.3f}\n", encoding="ascii")
+            return 0.0
+    except OSError:  # TimeoutError too: the lock another gate kept past its wait
+        return 0.0
+
+
+def _memory_short(head: memory_core.Headroom, needed_mb: int) -> str:
+    """``900 MB available, 2048 MB needed``: what memory holds a gated run on."""
+    available = f"{head.available_mb} MB" if head.available_mb is not None else "unknown"
+    words = f"{available} available, {needed_mb} MB needed"
+    return words + (", memory pressure critical" if head.pressure == "critical" else "")
+
+
+_PYTEST_NAMES = frozenset({"pytest", "py.test"})
+_PYTHON_NAME = re.compile(r"python[0-9.]*w?")
+_PYTHON_VALUE_OPTIONS = frozenset({"-W", "-X", "-Q"})
+_WORKERS_VALUE = re.compile(r"\d+|auto|logical")
+_PYTEST_FLAG_LETTERS = "Vdfhlqsvx"
+"""pytest's short options that take no value, which a word may run together before ``-n``:
+``-vn8`` is ``-v -n 8`` (review of #765, NIT 3). Measured, and pinned in the tests, with
+:data:`_PYTEST_VALUE_OPTIONS`."""
+_PYTEST_VALUE_LETTERS = "Wckmopr"
+"""pytest's short options that take a value. In a run of letters, what follows one is its
+value (``-vrn8`` is ``-v -r n8``: no ``-n`` at all), and one that ends the word takes the
+next word (``-vk -n8``)."""
+_WORKERS_SHORT = re.compile(rf"(-[{_PYTEST_FLAG_LETTERS}]*n=?)(.*)", re.DOTALL)
+"""xdist's ``-n``, alone or after letters that take no value: the word up to its value, then
+what is left of the word (``-n8``, ``-n=8``, ``-vn8``; empty for ``-n`` and ``-vn``, whose
+value is the next word)."""
+_TAKES_THE_NEXT_WORD = re.compile(rf"-[{_PYTEST_FLAG_LETTERS}]*[{_PYTEST_VALUE_LETTERS}]")
+"""A word whose last letter is a short option that takes a value, so the next word is that
+value (``-k``, ``-vk``)."""
+_PYTEST_VALUE_OPTIONS = frozenset(
+    {f"-{letter}" for letter in _PYTEST_VALUE_LETTERS}
+    | {
+        "--anyio-mode", "--assert", "--basetemp", "--capture", "--code-highlight", "--color",
+        "--confcutdir", "--config-file", "--cov-config", "--cov-context", "--cov-fail-under",
+        "--cov-precision", "--cov-report", "--deselect", "--dist", "--doctest-glob",
+        "--doctest-report", "--durations", "--durations-min", "--durations-path", "--group",
+        "--ignore", "--ignore-glob", "--import-mode", "--junit-prefix", "--junit-xml",
+        "--junitprefix", "--junitxml", "--last-failed-no-failures", "--lfnf",
+        "--log-auto-indent", "--log-cli-date-format", "--log-cli-format", "--log-cli-level",
+        "--log-date-format", "--log-disable", "--log-file", "--log-file-date-format",
+        "--log-file-format", "--log-file-level", "--log-file-mode", "--log-format",
+        "--log-level", "--max-warnings", "--max-worker-restart", "--maxfail",
+        "--maxprocesses", "--maxschedchunk", "--override-ini", "--pastebin", "--pdbcls", "--px",
+        "--pythonwarnings", "--report-chars", "--rootdir", "--rsyncdir", "--rsyncignore",
+        "--shard-manifest", "--show-capture", "--splits", "--splitting-algorithm", "--tb",
+        "--testrunuid", "--tx", "--verbosity",
+    }
+)  # fmt: skip
+"""pytest's options that take their value as the next word, so that word is never read as
+``-n`` (review of #765, 1: ``-W -n8``, ``--deselect -n9``). Measured from pytest 9.1.1's own
+parser with this repository's plugins (cacheprovider, xdist, pytest-cov, pytest-split,
+anyio) and its own ``--shard-manifest`` (tests/shards.py): every action with a required
+value, ``-n`` / ``--numprocesses`` aside.
+``tests/test_fleet_gate_cpu.py`` pins it to the parser the suite runs under, so a pytest or
+plugin that adds one fails there (review of #765, NIT 3). ``--cov``, ``--debug`` and
+``--cache-show`` take an optional one, which argparse never fills with an option such as
+``-n8``. The short ones are spelled as letters: pytest's ``-r`` (report chars) is also an
+agent's own flag, so written out it reads to ``tests/test_no_agent_literals.py`` as
+agent-specific code, which it is not."""
+XDIST_AUTO_WORKERS_ENV = "PYTEST_XDIST_AUTO_NUM_WORKERS"
+"""What xdist starts for ``-n auto`` and ``-n logical`` when it is set: the cap reaches a
+``-n auto`` from ``addopts``, ``PYTEST_ADDOPTS`` or an ini file this way (review of #765, 3)."""
+PYTEST_ADDOPTS_ENV = "PYTEST_ADDOPTS"
+"""Options pytest reads from the environment before the command's own: an ``-n`` there is
+capped as in the command, in the copy the run is handed (review of #765, NIT 2)."""
+
+
+@dataclass(frozen=True)
+class CappedCommand:
+    """A gated command after the test-worker cap (PL9)."""
+
+    command: list[str]
+    cap: int | None
+    """The cap it ran under: ``None`` for a command that is not pytest, or no cap."""
+    said: tuple[str, ...] = ()
+    """One line for each explicit ``-n N`` lowered to the cap."""
+    env: Mapping[str, str] = field(default_factory=dict)
+    """What the run's environment gains: :data:`XDIST_AUTO_WORKERS_ENV`, unless set already,
+    and :data:`PYTEST_ADDOPTS_ENV` with its ``-n`` capped, when that changed it."""
+
+
+def cap_test_workers(
+    command: Sequence[str],
+    cap: int,
+    *,
+    cpus: int | None,
+    environ: Mapping[str, str] | None = None,
+) -> CappedCommand:
+    """``[fleet] test_gate_workers`` on a gated pytest run (PL9): at most ``cap`` xdist workers.
+
+    A command is pytest when it is ``pytest`` / ``py.test`` or a Python run with ``-m pytest``,
+    by any path and with ``.exe``. Only a word that IS xdist's option is rewritten: ``-n`` or
+    ``--numprocesses`` followed by its value, or one word ``-n8``, ``-n=8``,
+    ``--numprocesses=8``, or ``-n`` after short options that take no value (``-vn8``,
+    ``-xvn 8``), with ``auto`` or ``logical`` in place of the number. Never the value of
+    another option (:data:`_PYTEST_VALUE_OPTIONS`: ``-k "-n 8"``, ``-W -n8``,
+    ``--deselect -n9``, ``-vrn8``), and nothing after ``--``. In those words:
+
+    - ``auto`` / ``logical`` become the cap, or ``cpus`` when fewer, as xdist would never
+      start more than the machine has;
+    - a number above the cap becomes the cap, with one line saying so;
+    - a number at or below it is left as it is.
+
+    ``environ`` is this process's environment by default. An ``-n`` in its
+    :data:`PYTEST_ADDOPTS_ENV` is capped the same way, in the copy the run is handed. The
+    run's environment also gains :data:`XDIST_AUTO_WORKERS_ENV` at the ``auto`` number,
+    unless ``environ`` sets it already, so a ``-n auto`` from a configuration file's
+    ``addopts`` is capped too. A number written in a configuration file is not: nothing the
+    gate hands the run can reach it. Any other command, or a cap of 0, is returned
+    unchanged, with nothing added to its environment."""
+    if cap <= 0:
+        return CappedCommand(list(command), None)
+    start = _pytest_arguments(command)
+    if start is None:
+        return CappedCommand(list(command), None)
+    auto = str(min(cap, cpus)) if cpus else str(cap)
+    words, lowered = _capped_words(command[start:], cap, auto)
+    said = [_lowered_line(value, cap) for value in lowered]
+    source = os.environ if environ is None else environ
+    env = {} if XDIST_AUTO_WORKERS_ENV in source else {XDIST_AUTO_WORKERS_ENV: auto}
+    addopts = source.get(PYTEST_ADDOPTS_ENV)
+    if addopts:
+        try:
+            given = shlex.split(addopts)
+        except ValueError:  # quotes that never close: pytest refuses it as it is
+            given = []
+        capped, from_addopts = _capped_words(given, cap, auto)
+        if capped != given:
+            env[PYTEST_ADDOPTS_ENV] = shlex.join(capped)
+            said += [
+                _lowered_line(value, cap, f" in {PYTEST_ADDOPTS_ENV}") for value in from_addopts
+            ]
+    return CappedCommand([*command[:start], *words], cap, tuple(said), env)
+
+
+def _capped_words(words: Sequence[str], cap: int, auto: str) -> tuple[list[str], list[str]]:
+    """pytest's ``words`` with xdist's ``-n`` under the cap (:func:`cap_test_workers`), and
+    the explicit numbers that were lowered."""
+    out: list[str] = []
+    lowered: list[str] = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            out.extend(words[index:])
+            break
+        if word in _PYTEST_VALUE_OPTIONS or _TAKES_THE_NEXT_WORD.fullmatch(word):
+            out.extend(words[index : index + 2])  # the option and its value, as they are
+            index += 2
+            continue
+        found = _workers_option(word)
+        if found is None:
+            out.append(word)
+            index += 1
+            continue
+        head, value = found
+        if value is not None:
+            new = _lowered(value, cap, auto)
+            out.append(head + new)
+            index += 1
+        elif index + 1 < len(words) and _WORKERS_VALUE.fullmatch(words[index + 1]):
+            value = words[index + 1]
+            new = _lowered(value, cap, auto)
+            out.extend([word, new])
+            index += 2
+        else:  # a value xdist refuses, or none: the run says so itself
+            out.extend(words[index : index + 2])
+            index += 2
+            continue
+        if new != value and value not in ("auto", "logical"):
+            lowered.append(value)
+    return out, lowered
+
+
+def _workers_option(word: str) -> tuple[str, str | None] | None:
+    """Where ``word`` is xdist's ``-n``: the word up to its value, and the value when the word
+    holds one (``None``: the next word is the value). ``None`` for any other word, and for a
+    value in the word that xdist would refuse."""
+    if word == "--numprocesses":
+        return word, None
+    if word.startswith("--numprocesses="):
+        head, value = "--numprocesses=", word.removeprefix("--numprocesses=")
+    else:
+        short = _WORKERS_SHORT.fullmatch(word)
+        if short is None:
+            return None
+        head, value = short.group(1), short.group(2)
+        if not value and not head.endswith("="):
+            return head, None
+    return (head, value) if _WORKERS_VALUE.fullmatch(value) else None
+
+
+def _lowered_line(value: str, cap: int, where: str = "") -> str:
+    """The line for an explicit ``-n`` lowered to the cap: plain words, no setting's name."""
+    return (
+        f"-n {value}{where} lowered to -n {cap}: the gate runs at most {cap} test workers at a time"
+    )
+
+
+def _lowered(value: str, cap: int, auto: str) -> str:
+    """``-n``'s value under the cap: ``auto`` for auto and logical, the cap for more."""
+    if value in ("auto", "logical"):
+        return auto
+    return str(cap) if int(value) > cap else value
+
+
+def _pytest_arguments(command: Sequence[str]) -> int | None:
+    """Where pytest's own arguments start in ``command``, or ``None`` when it is not pytest:
+    ``pytest …`` (1), ``python -m pytest …`` (after ``pytest``)."""
+    if not command:
+        return None
+    name = _program_name(command[0])
+    if name in _PYTEST_NAMES:
+        return 1
+    if _PYTHON_NAME.fullmatch(name) is None:
+        return None
+    index = 1
+    while index < len(command):
+        word = command[index]
+        if word == "-m":
+            follows = command[index + 1] if index + 1 < len(command) else ""
+            return index + 2 if follows in _PYTEST_NAMES else None
+        if word.startswith("-m"):
+            return index + 1 if word[2:] in _PYTEST_NAMES else None
+        if word in _PYTHON_VALUE_OPTIONS:
+            index += 2
+            continue
+        if not word.startswith("-") or word == "-c" or word == "-":
+            return None  # a script, ``-c`` code or stdin: not pytest's own command line
+        index += 1
+    return None
+
+
+def _program_name(word: str) -> str:
+    """``pytest`` of ``/x/.venv/bin/pytest`` and ``C:\\x\\Scripts\\pytest.exe``, any case."""
+    name = re.split(r"[\\/]", word)[-1].lower()
+    return name.removesuffix(".exe")
 
 
 def _type_prompt(
@@ -10487,6 +10842,97 @@ class _Listing:
     by_id: dict[str, TeamSession | None]
     failed: frozenset[str] = frozenset()
     """The live rows' sessions whose usage-limit hand-over failed (``team.handover_failed``)."""
+    failed_turns: Mapping[str, str] = field(default_factory=dict)
+    """The live rows' ``waiting`` sessions whose turn ended on an API error with no hook since,
+    each with its ``turn_failed`` line (:func:`_failed_turns`)."""
+    not_restarted: frozenset[str] = frozenset()
+    """The ended rows a hand-over stopped and could not replace, by row id
+    (:func:`_not_restarted`)."""
+
+
+NOT_RESTARTED_WINDOW = timedelta(hours=1)
+"""How long after its end a row whose hand-over could not start its replacement stays in the
+live listing as a need (:func:`_not_restarted`): the phone's ``remote_needs.CRASH_WINDOW``."""
+
+
+def _failed_turns(
+    store: ContextStore,
+    agents: Iterable[FleetAgent],
+    sessions: Mapping[str, TeamSession | None],
+) -> dict[str, str]:
+    """Each live row's session that waits since its turn ended on an API error, with its
+    ``turn_failed`` line (``team.hook_stop_failure``: a login that expired, credit run out,
+    the API overloaded past Claude Code's retries; Codex's, through ``agent_events``).
+
+    The phone's rule 10 (``remote_needs.needs_from_agent``): the session reads ``waiting``
+    and its newest ``turn_failed`` is no older than its last hook nor its row. The failure
+    stamps ``last_seen_at`` just before it writes the line, so any hook since (the next
+    prompt above all) is later than it, and ends the need. A session another board keeps
+    has the line on that board, where its hooks wrote it. One read per waiting session, of
+    the lines since its last hook."""
+    found: dict[str, str] = {}
+    for agent in agents:
+        session = sessions.get(agent.session_id) if agent.session_id else None
+        if (
+            agent.ended_at is not None
+            or session is None
+            or session.ended_at is not None
+            or session.state != "waiting"
+        ):
+            continue
+        since = max(agent.created_at, session.last_seen_at)
+        failed = store.newest_session_event(
+            session.project_id, session.id, "turn_failed", since=since
+        )
+        if failed is not None:
+            found[session.id] = failed.text
+    return found
+
+
+def _not_restarted(
+    store: ContextStore, agents: Sequence[FleetAgent], now: datetime
+) -> frozenset[str]:
+    """The ended rows a hand-over (``switch``, or the ``restart`` of a running agent) stopped
+    and then could not start the replacement of (:func:`_abandon_handover`), by row id.
+
+    The phone's ``crashed`` rule for them (``remote_needs._needs_crashed``): ended within
+    :data:`NOT_RESTARTED_WINDOW`, not paused, not the ``manager`` (whose own fall is
+    ``manager_down``), a clean exit whose announcement ends in :data:`HANDOVER_FAILED`, still
+    its label's newest row (a newer one is the replacement that started after all, or a
+    restart since), and its task not closed. Whether a live manager takes it is
+    :func:`_statuses`'s to say, from the rows it derived. The exit is announced on the row's
+    board after the stop ended it, so only the lines since its end are read, and only for a
+    row the store's columns leave in."""
+    newest: dict[str, FleetAgent] = {}
+    for row in agents:
+        if row.label not in newest or row.created_at > newest[row.label].created_at:
+            newest[row.label] = row
+    found: set[str] = set()
+    for row in agents:
+        if (
+            row.ended_at is None
+            or now - row.ended_at > NOT_RESTARTED_WINDOW
+            or row.paused_at is not None
+            or row.label == MANAGER_LABEL
+            or row.exit_status not in (0, None)
+            or row.session_id is None
+            or newest[row.label] is not row
+        ):
+            continue
+        exit_line = store.newest_session_event(
+            _board_of_row(row), row.session_id, "agent_exited", since=row.ended_at
+        )
+        if exit_line is None or not exit_line.text.endswith(HANDOVER_FAILED):
+            continue
+        if row.task_id is not None:
+            try:
+                task = store.get_task(row.task_id)
+            except AmbiguousIdError:
+                task = None
+            if task is not None and task.status in CLOSED_STATUSES:
+                continue
+        found.add(row.id)
+    return frozenset(found)
 
 
 def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
@@ -10511,7 +10957,17 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         for session in [sessions.get(agent.session_id) or by_id.get(agent.session_id)]
         if session is not None
     ]
-    return _Listing(current, agents, sessions, by_id, _team().handover_failures(store, live))
+    # What else needs the person on a row (RA3, RA6): a turn that failed on an API error, and a
+    # hand-over that stopped its agent and could not start the replacement.
+    return _Listing(
+        current,
+        agents,
+        sessions,
+        by_id,
+        _team().handover_failures(store, live),
+        _failed_turns(store, agents, {**by_id, **sessions}),
+        _not_restarted(store, agents, _now()),
+    )
 
 
 def _statuses(
@@ -10561,8 +11017,18 @@ def _statuses(
     }
     if ended:
         placements = [ended.get(placement.row.id, placement) for placement in placements]
+    needed: frozenset[str] = frozenset()
     if live_only:
-        placements = _with_lingering_windows(placements, views, running, keep=paused)
+        listed = _with_lingering_windows(placements, views, running, keep=paused)
+        # And each row a hand-over stopped and could not replace (RA6): its window went with
+        # the stop, and its row is where the person restarts it. Kept for that alone, it
+        # leaves again when a live manager takes it (`_with_session_failures`), as before.
+        kept = {placement.row.id for placement in listed}
+        needed = listing.not_restarted - kept
+        placements = [
+            placement for placement in placements
+            if placement.row.id in kept or placement.row.id in needed
+        ]  # fmt: skip
     reached = {placement.row.id for placement in placements if _view(placement, views) is not None}
     # A live row's session on another board, read by its id (`_listing`): a hub's, or the
     # principal checkout's for a project rooted in a sub-folder or at a linked worktree,
@@ -10603,9 +11069,75 @@ def _statuses(
         else status
         for status in statuses
     ]
+    statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
     return _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
     )
+
+
+_NOT_TAKING: frozenset[str] = frozenset({"exited", "lost", "limited", "paused", "unknown"})
+"""A manager's states in which it takes nothing it is told of (the phone's
+``remote_needs._NEEDS_NOT_ACTING``)."""
+_MANAGER_STARTING = timedelta(seconds=60)
+"""How long a manager row whose session has not registered yet counts as one starting, which
+takes what it is told (the phone's ``remote_needs._NEEDS_STARTING``)."""
+
+
+def _taking_manager(statuses: Sequence[FleetAgentStatus], now: datetime) -> FleetAgent | None:
+    """The ``manager`` that takes what the fleet wakes it for (an agent's exit above all):
+    the label's newest live row, in none of :data:`_NOT_TAKING`, on a board session not
+    ended or younger than :data:`_MANAGER_STARTING` (``remote_needs._needs_nudged``)."""
+    seats = [
+        status
+        for status in statuses
+        if status.agent.label == MANAGER_LABEL and status.agent.ended_at is None
+    ]
+    if not seats:
+        return None
+    manager = max(seats, key=lambda status: status.agent.created_at)
+    if manager.state in _NOT_TAKING:
+        return None
+    woken = manager.session is not None and manager.session.ended_at is None
+    starting = abs(now - manager.agent.created_at) < _MANAGER_STARTING
+    return manager.agent if woken or starting else None
+
+
+def _with_session_failures(
+    statuses: list[FleetAgentStatus],
+    listing: _Listing,
+    now: datetime,
+    *,
+    only_needed: Collection[str] = (),
+) -> list[FleetAgentStatus]:
+    """``statuses`` with what else needs the person on a row flagged (``services.needs``).
+
+    - ``turn_failed`` (RA3): a row that derives ``waiting`` on a session that reads it, whose
+      turn ended on an API error with no hook since (``_Listing.failed_turns``).
+    - ``not_restarted`` (RA6): an ended row a hand-over could not replace
+      (``_Listing.not_restarted``), unless a live manager on its board takes it: the fleet
+      woke that manager for it (:func:`_abandon_handover`). Then a row the live listing kept
+      for this alone (``only_needed``) leaves it, as before RA6; any other stays, unflagged.
+      The phone flags the same rows (``crashed``), on the same rule.
+    """
+    taking = _taking_manager(statuses, now)
+    hears = _board_of_row(taking) if taking is not None else None
+    flagged: list[FleetAgentStatus] = []
+    for status in statuses:
+        agent, session = status.agent, status.session
+        if agent.id in listing.not_restarted and agent.ended_at is not None:
+            if _board_of_row(agent) != hears:
+                status = status.model_copy(update={"not_restarted": True})
+            elif agent.id in only_needed:
+                continue
+        elif (
+            status.state == "waiting"
+            and session is not None
+            and session.state == "waiting"
+            and session.id in listing.failed_turns
+        ):
+            status = status.model_copy(update={"turn_failed": listing.failed_turns[session.id]})
+        flagged.append(status)
+    return flagged
 
 
 @dataclass(frozen=True)
@@ -16966,7 +17498,9 @@ class HandoffReceipt:
     failures: list[str] = field(default_factory=list)
 
 
-def handoff_sources(project: ProjectInfo) -> list[FleetAgentStatus]:
+def handoff_sources(
+    project: ProjectInfo, *, listed: Sequence[FleetAgentStatus] | None = None
+) -> list[FleetAgentStatus]:
     """The teammates a spawn can hand off from: the project's listed rows, less the lost.
 
     The owner's words: "any current running or stopped but still open/attached
@@ -16974,8 +17508,12 @@ def handoff_sources(project: ProjectInfo) -> list[FleetAgentStatus]:
     waiting and asking agents, and the exited ones whose dead window tmux still keeps.
     A ``lost`` row's window is gone, so it is nobody to hand off from. The captain
     lives on the home board, so no project lists it.
+
+    ``listed``: the project's :func:`list_agents` a caller has read already (the Spawn
+    dialog's, whose Role default reads it too), so the project is not listed twice.
     """
-    return [status for status in list_agents(project) if status.state != "lost"]
+    rows = list_agents(project) if listed is None else listed
+    return [status for status in rows if status.state != "lost"]
 
 
 def hand_off(

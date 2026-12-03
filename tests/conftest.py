@@ -1733,19 +1733,40 @@ def run_owns_the_venv(
 def _place_network_guard_pth() -> None:
     """Put the ``.pth`` in a run-owned venv, whole, once (runs in parallel may each write it); in
     any other, take away one an older run left. It runs the bootstrap at its literal path
-    (:data:`NETWORK_GUARD_BOOT`), and only while :data:`rlx_network_guard.BOOT_VAR` is ``1``."""
+    (:data:`NETWORK_GUARD_BOOT`), and only while :data:`rlx_network_guard.BOOT_VAR` is ``1``.
+
+    Windows refuses a rename over a file another process has open, and every interpreter that
+    starts opens each ``.pth`` in ``site-packages``: xdist's workers placing it at once, or a
+    sibling's child starting, refused a worker's replace with ``WinError 5`` and errored every
+    test of a Windows shard in setup (1654 errors, #6644, #6671). A refused worker goes on when
+    the ``.pth`` holds the line by then, which another worker placed whole; any other content
+    still fails the run. Its staged copy goes whatever happened, on any error too."""
     pth = network_guard_pth()
     if not run_owns_the_venv():
         with contextlib.suppress(FileNotFoundError):
             pth.unlink()
         return
     line = rlx_network_guard.pth_line(NETWORK_GUARD_BOOT)
-    with contextlib.suppress(OSError):
-        if pth.read_text(encoding="utf-8") == line:
-            return
+    if _pth_holds(pth, line):
+        return
     temporary = pth.with_name(f".{pth.name}.{os.getpid()}")
-    temporary.write_text(line, encoding="utf-8")
-    os.replace(temporary, pth)
+    try:
+        temporary.write_text(line, encoding="utf-8")
+        try:
+            os.replace(temporary, pth)
+        except PermissionError:
+            if not _pth_holds(pth, line):
+                raise
+    finally:
+        with contextlib.suppress(OSError):  # renamed away when the replace worked
+            temporary.unlink()
+
+
+def _pth_holds(pth: Path, line: str) -> bool:
+    """Whether ``pth`` reads back as exactly ``line``: one that cannot be read does not."""
+    with contextlib.suppress(OSError):
+        return pth.read_text(encoding="utf-8") == line
+    return False
 
 
 #: How far this process has read the network guard's log: every line after it was written

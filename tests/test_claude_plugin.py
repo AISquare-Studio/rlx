@@ -279,11 +279,14 @@ class Machine:
         exit_code: int = 0,
         no_python: int | None = None,
         prints: bool | None = None,
+        refuses: str | None = None,
     ) -> Path:
         """An executable ``name`` that records its argv and stdin, prints a line, and exits.
 
         ``no_python`` is how a uvx that finds no interpreter for ``--python`` behaves:
-        it exits with that code BEFORE anything reads stdin. The line is printed when
+        it exits with that code BEFORE anything reads stdin. ``refuses`` is a requirement
+        it cannot get, as PyPI before it serves a release: asked ``--from`` it, it says so
+        on stderr and exits 1, BEFORE anything reads stdin. The line is printed when
         ``prints`` says so, else when it exits 0.
         """
         if prints is None:
@@ -296,6 +299,13 @@ class Machine:
             if no_python is not None
             else ""
         )
+        if refuses is not None:
+            refuse += (
+                f"case \" $* \" in *' --from {refuses} '*)\n"
+                f"    echo 'No solution found: there is no version of {refuses}' >&2\n"
+                "    exit 1 ;;\n"
+                "esac\n"
+            )
         script = directory / name
         script.write_text(
             "#!/bin/sh\n"
@@ -967,7 +977,10 @@ def test_where_uv_has_no_tested_python_it_runs_on_what_uv_has(machine: Machine) 
         "python find --system >=3.11,<3.14",
         "run --no-project --python >=3.11,<3.14 python -c ",
     ]
-    assert machine.calls("uvx") == [f"--from {pin} aisquare hook session-start"]
+    assert machine.calls("uvx") == [
+        f"--from {pin} aisquare --version",  # whether PyPI serves the pin, on that Python
+        f"--from {pin} aisquare hook session-start",
+    ]
     assert machine.stdin_of("uvx") == b'{"cwd": "/tmp/x"}', "uv's questions left the payload"
     assert result.stdout == b"context from the cli\n", "no failure message"
 
@@ -1027,7 +1040,8 @@ def test_uv_is_asked_at_session_start_and_the_events_after_read_its_answer(
 
     assert machine.calls("uv") == asked, "asked at session start alone"
     assert ranged == [installed] * 4, "every event runs as session start decided"
-    assert len(machine.calls("uvx")) == 4
+    assert len(_hook_runs(machine)) == 4
+    assert len(machine.calls("uvx")) == 5, "and whether PyPI serves the pin, asked once"
     assert machine.stdin_of("uvx") == b'{"cwd": "/tmp/x"}', "the payload, each time"
 
 
@@ -1068,10 +1082,18 @@ def _answer_file(machine: Machine) -> Path:
     return machine.home / ".cache" / "aisquare" / "plugin-tested-python"
 
 
-def _answers(machine: Machine) -> list[list[str]]:
-    """The kept answers, newest first: each its answer, when it was asked, and its key."""
+def _answers(machine: Machine, kinds: tuple[str, ...] = ("ranged", "plain")) -> list[list[str]]:
+    """The kept answers of ``kinds``, newest first: each its answer, when it was asked, and
+    its key. uv's by default; whether PyPI serves the pin (``served``, ``unserved``) is
+    kept in the same file, the one ``uninstall --purge`` deletes."""
     text = _answer_file(machine).read_text(encoding="utf-8")
-    return [line.split(" ", 2) for line in text.splitlines()]
+    lines = [line.split(" ", 2) for line in text.splitlines()]
+    return [line for line in lines if line[0] in kinds]
+
+
+def _hook_runs(machine: Machine) -> list[str]:
+    """The runs of ``aisquare hook`` through uvx, oldest first, its questions left out."""
+    return [call for call in machine.calls("uvx") if " aisquare hook " in f" {call} "]
 
 
 @posix_only
@@ -1202,7 +1224,7 @@ def test_an_aisquare_that_prints_then_fails_under_uvx_runs_once(
     result = machine.run("session-start", stdin=b'{"cwd": "/tmp/x"}')
 
     assert result.returncode == 0
-    assert len(machine.calls("uvx")) == 1, machine.calls("uvx")
+    assert len(_hook_runs(machine)) == 1, machine.calls("uvx")
     assert machine.stdin_of("uvx") == b'{"cwd": "/tmp/x"}'
     printed, message = result.stdout.decode().splitlines()
     assert printed == "context from the cli", "its output, once"
@@ -1211,14 +1233,164 @@ def test_an_aisquare_that_prints_then_fails_under_uvx_runs_once(
 
 @posix_only
 def test_when_uvx_cannot_run_it_at_all_session_start_says_so(machine: Machine) -> None:
-    """The pinned release not on PyPI yet, or no network on a cold cache: one message."""
+    """No network on a cold cache: neither the pin nor any other release. One message.
+    (The pinned release alone not on PyPI yet runs the newest uvx can get, below.)"""
     machine.fake("uvx", exit_code=1)
 
     result = machine.run("session-start")
 
     assert result.returncode == 0
-    assert len(machine.calls("uvx")) == 1
+    assert machine.calls("uvx") == [
+        f"--python >=3.11,<3.14 --from aisquare-cli=={_release()} aisquare --version",
+        "--python >=3.11,<3.14 --from aisquare-cli aisquare hook session-start",
+    ]
     assert "exit 1" in json.loads(result.stdout)["systemMessage"]
+
+
+#: The requirement the launcher pins, which uvx cannot get from the release commit's
+#: merge into main until PyPI serves the release (PL16).
+_PINNED = f"aisquare-cli=={_release()}"
+
+
+@posix_only
+@pytest.mark.parametrize("has_python", [True, False], ids=["tested-python", "what-uv-has"])
+def test_until_pypi_serves_the_pinned_release_the_newest_uvx_can_get_runs_once(
+    machine: Machine, has_python: bool
+) -> None:
+    """PL16: the release commit's merge puts the new pin on main, which the marketplace
+    serves, minutes before PyPI serves the release. Every uv-only session in that gap
+    failed every event, and its start said "hook failed". Asked first, with nothing on
+    stdin, whether uvx can get the pin, the launcher runs the newest release it can get,
+    once, with the payload, and says nothing; the next event reads that answer."""
+    machine.fake("uvx", refuses=_PINNED)
+    machine.fake_uv(installed=has_python)
+    python = "--python >=3.11,<3.14 " if has_python else ""
+
+    started = machine.run("session-start", stdin=b'{"cwd": "/tmp/x"}')
+    prompted = machine.run("user-prompt-submit", stdin=b'{"prompt": "hi"}')
+
+    assert machine.calls("uvx") == [
+        f"{python}--from {_PINNED} aisquare --version",
+        f"{python}--from aisquare-cli aisquare hook session-start",
+        f"{python}--from aisquare-cli aisquare hook user-prompt-submit",
+    ], "asked once; each event runs once"
+    assert (started.returncode, started.stdout, started.stderr) == (
+        0,
+        b"context from the cli\n",
+        b"",
+    ), "no hook failed, and uvx's refusal is not shown"
+    assert (prompted.returncode, prompted.stderr) == (0, b"")
+    assert machine.stdin_of("uvx") == b'{"prompt": "hi"}', "the payload, untouched"
+    [[answer, _, key]] = _answers(machine, ("served", "unserved"))
+    assert answer == "unserved" and key.startswith(f"{machine.bin / 'uvx'} {_PINNED}|"), key
+
+
+@posix_only
+def test_once_pypi_serves_the_pinned_release_it_runs_that_unchanged(machine: Machine) -> None:
+    """Asked once per release, and kept for good: a release stays on PyPI once there. Each
+    run is the pinned one, as before, and the question never takes the payload."""
+    machine.fake("uvx")
+
+    for event in ("session-start", "user-prompt-submit", "stop", "session-start"):
+        result = machine.run(event, stdin=b'{"cwd": "/tmp/x"}')
+        assert (result.returncode, result.stderr) == (0, b""), result.stderr
+
+    pinned = f"--python >=3.11,<3.14 --from {_PINNED} aisquare"
+    assert machine.calls("uvx") == [
+        f"{pinned} --version",
+        f"{pinned} hook session-start",
+        f"{pinned} hook user-prompt-submit",
+        f"{pinned} hook stop",
+        f"{pinned} hook session-start",
+    ]
+    assert machine.stdin_of("uvx") == b'{"cwd": "/tmp/x"}'
+    assert [answer for answer, _, _ in _answers(machine, ("served", "unserved"))] == ["served"]
+
+
+@posix_only
+def test_the_pin_is_asked_again_five_minutes_after_pypi_did_not_serve_it(
+    machine: Machine,
+) -> None:
+    """An `unserved` answer stands five minutes, like a `plain` one: PyPI serves the
+    release within minutes of the publish, and the pinned release runs from the next
+    question on."""
+    machine.fake("uvx", refuses=_PINNED)
+    machine.run("session-start")
+    machine.fake("uvx")  # PyPI serves it now
+
+    machine.run("stop")
+    within = machine.calls("uvx")[-1]
+    lines = _answer_file(machine).read_text(encoding="utf-8").splitlines()
+    aged = []
+    for line in lines:
+        answer, asked, key = line.split(" ", 2)
+        aged.append(f"{answer} {int(asked) - 301} {key}" if answer == "unserved" else line)
+    _answer_file(machine).write_text("\n".join(aged) + "\n", encoding="utf-8")
+    machine.run("stop")
+    machine.run("stop")
+
+    assert within == "--python >=3.11,<3.14 --from aisquare-cli aisquare hook stop", "read"
+    assert machine.calls("uvx")[-3:] == [
+        f"--python >=3.11,<3.14 --from {_PINNED} aisquare --version",
+        f"--python >=3.11,<3.14 --from {_PINNED} aisquare hook stop",
+        f"--python >=3.11,<3.14 --from {_PINNED} aisquare hook stop",
+    ], "asked again, then kept"
+
+
+def _as_root() -> bool:
+    """Whether this suite runs as root, which writes a read-only folder anyway."""
+    if sys.platform == "win32":  # mypy narrows on this: no geteuid there
+        return False
+    return os.geteuid() == 0
+
+
+@posix_only
+@pytest.mark.skipif(_as_root(), reason="root writes a read-only folder anyway")
+@pytest.mark.parametrize("served", [True, False], ids=["served", "not-yet"])
+@pytest.mark.parametrize("cache", ["read-only", "cannot-be-made"])
+def test_where_no_answer_can_be_kept_only_session_start_asks_for_the_pin(
+    machine: Machine, tmp_path: Path, cache: str, served: bool
+) -> None:
+    """Review of #764, MINOR 1: with nowhere to keep its answer (a read-only cache, a
+    sandboxed HOME), each event found none and asked again, a start of the pinned release
+    on every prompt. Session start asks, as it may run the newest release instead; the
+    events after it run the pin as they did before PL16, and in the gap fail quietly as
+    they did then."""
+    caches = tmp_path / "caches"
+    answers = caches / "aisquare"
+    if cache == "read-only":
+        answers.mkdir(parents=True)
+        answers.chmod(0o555)
+    else:  # no folder for the answers, and none can be made
+        caches.mkdir()
+        caches.chmod(0o555)
+    machine.fake("uvx", refuses=None if served else _PINNED)
+    machine.fake_uv(installed=True)
+    events = ("session-start", "user-prompt-submit", "stop", "session-end")
+    try:
+        results = [
+            machine.run(event, stdin=b'{"cwd": "/tmp/x"}', env={"XDG_CACHE_HOME": str(caches)})
+            for event in events
+        ]
+    finally:
+        for folder in (answers, caches):
+            if folder.is_dir():
+                folder.chmod(0o755)
+
+    pinned = f"--python >=3.11,<3.14 --from {_PINNED} aisquare"
+    newest = "--python >=3.11,<3.14 --from aisquare-cli aisquare"
+    assert machine.calls("uvx") == [
+        f"{pinned} --version",
+        f"{pinned if served else newest} hook session-start",
+        f"{pinned} hook user-prompt-submit",
+        f"{pinned} hook stop",
+        f"{pinned} hook session-end",
+    ]
+    asked = [call for call in machine.calls("uvx") if call.endswith(" aisquare --version")]
+    assert len(asked) == 1, "one question over four events"
+    assert [result.returncode for result in results] == [0, 0, 0, 0]
+    assert results[0].stdout == b"context from the cli\n", "session start: no hook failed"
+    assert not (answers / "plugin-tested-python").exists(), "the premise: nothing was kept"
 
 
 @posix_only
@@ -1230,6 +1402,7 @@ def test_a_build_that_is_not_on_pypi_can_stand_in_for_the_pin(machine: Machine) 
 
     argv = machine.ran("uvx") or []
     assert argv[argv.index("--from") + 1] == wheel
+    assert len(machine.calls("uvx")) == 1, "a stand-in is run as given, never asked about"
 
 
 @posix_only
