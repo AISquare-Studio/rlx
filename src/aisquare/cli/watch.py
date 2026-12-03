@@ -235,18 +235,21 @@ def feed_line(
     names: Mapping[str, str] | None = None,
     *,
     follows: bool = False,
+    mark_style: str | None = None,
 ) -> Text:
     """One bot-style feed line: ``🔨 coder-auth 🤝 claimed: wire auth``, on one row (its text's
     lines joined, :func:`one_row`), its time dated when it is not today's (:func:`clock`);
     ``follows``, a line that continues its author's run, with the author left blank
-    (:func:`author_cell`)."""
+    (:func:`author_cell`). ``mark_style``: the needs-you mark's ink, as the app's theme draws it
+    (``cli.ui.theme.needs_you_style``, the board's select mode); none, :func:`state_chip`'s
+    (the terminal's red, for the plain board)."""
     emoji, name, style = _who(event, roles, names)
     verb_emoji, verb = _KIND_VERB.get(event.kind, ("•", event.kind))
     line = Text(no_wrap=True, overflow="ellipsis")
     line.append(f"{clock(event.created_at)} ", style="dim")
     line.append(author_cell(f"{emoji} {name} ", style, follows=follows))
     if verb_emoji == needs_model.MARK:  # the needs-you dot in its colour, as the team block's
-        line.append(verb_emoji, style=state_chip("attention")[1])
+        line.append(verb_emoji, style=mark_style or state_chip("attention")[1])
         verb_emoji = ""
     line.append(f"{verb_emoji} {verb}: ", style="bold")
     line.append(one_row(shown_text(event)))

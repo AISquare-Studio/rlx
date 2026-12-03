@@ -967,9 +967,12 @@ class BoardPanel(Vertical):
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self._recolour())
 
     def _recolour(self) -> None:
-        """The team block and the lane in the theme now, from what the panel holds."""
+        """The team block, the lane and select mode's frozen feed in the theme now, from what
+        the panel holds (the frozen feed's lines as they were frozen)."""
         self._paint_team()
         self._show_lane()
+        if self._select_mode:
+            self._paint_select_text()
 
     def _view(self) -> dict[str, object]:
         return {"folds": sorted(self.folds), "filter": self.stream_filter, "pane": self.pane}
@@ -2007,13 +2010,7 @@ class BoardPanel(Vertical):
         feed = self.query_one("#feed", OptionList)
         wrap = self.query_one("#feedtext", VerticalScroll)
         if self._select_mode:
-            snapshot = Text()
-            for event_id in self._feed_order:
-                snapshot.append(
-                    watch.feed_line(self._events_by_id[event_id], self._roles, self._names)
-                )
-                snapshot.append("\n")
-            self.query_one("#feedstatic", Static).update(snapshot)
+            self._paint_select_text()
             feed.add_class("hidden")
             wrap.add_class("active")
             wrap.border_title = self._feed_title()
@@ -2025,6 +2022,19 @@ class BoardPanel(Vertical):
             self.refresh_data()  # apply the backlog accumulated while frozen
             if self.autoscroll:
                 feed.scroll_end(animate=False)
+
+    def _paint_select_text(self) -> None:
+        """Select mode's frozen copy of the feed, its needs-you mark in the theme's ink (OA3)."""
+        mark_style = needs_you_style(self.app)
+        snapshot = Text()
+        for event_id in self._feed_order:
+            snapshot.append(
+                watch.feed_line(
+                    self._events_by_id[event_id], self._roles, self._names, mark_style=mark_style
+                )
+            )
+            snapshot.append("\n")
+        self.query_one("#feedstatic", Static).update(snapshot)
 
     def action_copy_selection(self) -> None:
         """Copy the mouse-selected text (select mode) to the clipboard."""

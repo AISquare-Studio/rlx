@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import colorsys
+import dataclasses
 import math
 from datetime import UTC, datetime
 from pathlib import Path
@@ -70,6 +71,7 @@ from aisquare.core.store import store_session
 from aisquare.models import FleetAgentStatus, ProjectInfo, TeamEvent
 from aisquare.services import needs as needs_model
 from aisquare.services import project_groups as groups_service
+from aisquare.services import team as team_service
 from aisquare.services.project_groups import GroupEntry
 from tests.test_the_bell_says_what_needs_you import _alphas_board
 from tests.test_the_bell_says_what_needs_you import alpha_needs_you as _alpha_needs_you
@@ -523,3 +525,123 @@ def test_the_rows_tooltip_says_it_only_while_the_agent_needs_you() -> None:
 
     first, then = asyncio.run(run())
     assert first.startswith(f"{MARK} {needs_model.WORDS}") and MARK not in then, (first, then)
+
+
+# --- the fold of #7518: select mode, and a change of the error colour alone ----------------
+
+
+@pytest.mark.usefixtures("alpha_needs_you")
+def test_select_mode_draws_the_feeds_mark_in_the_themes_ink_in_every_theme(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The board's select mode (``v``): its frozen copy of the feed draws an ``attention``
+    line's dot in the theme's ink, as the Stream does, never Rich's named red (under 3:1 in
+    nord and catppuccin-frappe); and in the new theme's once the theme changes while it is on.
+    Under a theme of the terminal's own colours, the terminal's red."""
+    read = team_service.board_read
+    asked = TeamEvent(
+        seq=2, id="evt_alpha2", project_id="prj_alpha", session_id="ses_coder", kind="attention",
+        text="Claude needs your permission", created_at=datetime.now(UTC),
+    )  # fmt: skip
+
+    def with_a_need(**kwargs: Any) -> team_service.BoardRead:
+        shown = read(**kwargs)
+        return shown._replace(events=[*shown.events, asked])
+
+    monkeypatch.setattr(team_service, "board_read", with_a_need)
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        if not panel._wide():
+            await pilot.press("b")  # the Stream in sight
+        await pilot.press("v")
+        await settle(app)
+        frozen = panel.query_one("#feedtext")
+        seen: dict[str, Any] = {"select mode": panel._select_mode, "region": frozen.region}
+        for name in (*THEMES, *sorted(TERMINALS)):
+            app.theme = name
+            await settle(app)
+            seen[name] = [
+                (cell.style.color, cell.style.bold)
+                for cell in _mark_cells_in(app, frozen)
+                if cell.style is not None and cell.style.color is not None
+            ]
+            seen[f"{name} inks"] = [ink for row in _rows_with(app, frozen, MARK) for ink in row]
+        return seen
+
+    seen = drive(go, size=(120, 36))
+    assert seen["select mode"] and seen["region"].area, "v froze the feed, and it is in sight"
+    for name in THEMES:
+        inks = seen[f"{name} inks"]
+        want = needs_you_colour(_theme(name))
+        assert len(inks) == 1, (name, inks)
+        ((ink, ratio, bold),) = inks
+        assert ink == want and ratio >= MARK_CONTRAST and not bold, (name, inks, want)
+    for name in TERMINALS:
+        ((colour, bold),) = seen[name]
+        assert colour.number == 1 and not bold, (name, colour)  # the terminal's red
+
+
+def _mark_cells_in(app: FleetApp, widget: Widget) -> list[Segment]:
+    """Each cell drawn as the mark in ``widget``'s rows, its style as composited."""
+    region = widget.region
+    full = app.screen._compositor.render_full_update(simplify=True)
+    cells = []
+    for y in range(region.y, region.bottom):
+        x = 0
+        (strip,) = full.strips[y]
+        for segment in strip:
+            for char in segment.text:
+                if region.x <= x < region.right and char == MARK:
+                    cells.append(Segment(char, segment.style))
+                x += cell_len(char)
+    return cells
+
+
+TWINS = ("twin-calm", "twin-loud")
+"""Two copies of textual-dark that differ in their error colour alone: a change between them
+restyles no widget, so a mark that waits for a restyle keeps the last one's ink."""
+
+
+@pytest.mark.usefixtures("needing")
+def test_a_change_of_the_error_colour_alone_paints_the_sidebars_marks_again() -> None:
+    """The card's chips, the group header and the agent's row each draw the mark again on a
+    theme change whose only difference is the error colour, keyboard on the sidebar or on no
+    side: the colour a fresh start in that theme draws, never the last one's."""
+
+    async def go(pilot: Pilot[None]) -> dict[Any, Any]:
+        app = fleet_app(pilot)
+        base = app.get_theme("textual-dark")
+        assert base is not None
+        for name, error in zip(TWINS, ("#b04040", "#ff2a6d"), strict=True):
+            app.register_theme(dataclasses.replace(base, name=name, error=error))
+        card = card_for(app, "prj_alpha")
+        widgets = (
+            card.query_one(CardChips),
+            next(h for h in app.sidebar.query(GroupHeader) if h.group.name == "tools"),
+            row_for(app, "agt_alpha_coder-1"),
+        )
+        seen: dict[Any, Any] = {"themes": {name: app.get_theme(name) for name in TWINS}}
+        for side in ("sidebar", "nothing"):
+            if side == "sidebar":
+                app.sidebar.focus()
+            else:
+                app.screen.set_focus(None)  # drawn as the keyboard's side is
+            for name in (*TWINS, TWINS[0]):
+                app.theme = name
+                await settle(app)
+                seen[(side, name)] = [_drawn_against(app, widget) for widget in widgets]
+        return seen
+
+    seen = drive(go, headroom=session_use((1, 42.0)))
+    calm, loud = (needs_you_colour(seen["themes"][name]) for name in TWINS)
+    assert calm is not None and loud is not None and calm != loud, "the twins' marks differ"
+    for side in ("sidebar", "nothing"):
+        for name, want in zip(TWINS, (calm, loud), strict=True):
+            assert seen[(side, name)] == [[want]] * 3, (side, name, seen[(side, name)], want)
+
+
+def _drawn_against(app: FleetApp, widget: Widget) -> list[str]:
+    """Each mark cell's ink in ``widget``'s first row, as composited."""
+    return [ink for ink, _ratio, _bold in _inks(app, widget)]

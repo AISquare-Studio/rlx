@@ -2687,6 +2687,22 @@ class Sidebar(Vertical):
         for row in self.query(AgentRow):
             row.paint()
 
+    def on_mount(self) -> None:
+        # The needs-you mark is in its theme's ink (OA3). A theme change restyles a widget only
+        # where its CSS changed, and two themes may differ in their error colour alone: the
+        # card's chips, the group headers and the rows are drawn again on every change, as the
+        # board's surfaces are.
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._repaint_marks())
+
+    def _repaint_marks(self) -> None:
+        """The card chips, the group headers and the rows in the theme now; each paints only
+        when the theme is not the one it was drawn in."""
+        for chips in self.query(CardChips):
+            chips.paint(layout=False)
+        for header in self.query(GroupHeader):
+            header.paint()
+        self._repaint_rows()
+
     # --- data in -----------------------------------------------------------------
 
     def show_captain(self, status: FleetAgentStatus | None, *, notice: str | None = None) -> None:
