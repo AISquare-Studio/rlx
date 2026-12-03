@@ -465,7 +465,10 @@ def test_a_new_day_names_the_author_again(
     days = [when.astimezone().date() for when in times]
     assert days[0] == days[1] != days[2] == days[3], "the premise: the run straddles midnight"
     assert len({when.date() for when in times}) == 1, "the premise: one UTC day for all four"
-    assert watch.clock(times[1]) in lines["evt_2"], "the premise: yesterday's lines are dated"
+    assert watch.clock(times[0]) in lines["evt_1"], "the premise: yesterday's first line is dated"
+    # Its later line keeps its time, the date's width left blank (BF2).
+    assert watch.clock(times[1]) not in lines["evt_2"]
+    assert watch.clock(times[1], now=times[1]) in lines["evt_2"]
     assert _authors(lines) == [
         ("evt_1", "coder-auth"),
         ("evt_2", None),

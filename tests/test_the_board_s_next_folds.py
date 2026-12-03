@@ -29,7 +29,7 @@ from textual.widgets import DataTable
 
 from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
-from aisquare.cli.ui.board import STATUS_ICONS, BoardPanel
+from aisquare.cli.ui.board import STATUS_ICONS, BoardPanel, StreamFold
 from aisquare.cli.ui.sidebar import CUSTOM_ROLE_ICON, ROLE_ICON
 from aisquare.cli.ui.theme import (
     FADED_TEXT_CONTRAST,
@@ -189,7 +189,8 @@ def test_a_coder_s_sent_to_review_line_in_its_run_leads_with_no_reviewer_s_icon(
     event = _sent_to_review()
     roles = {CODER.id: "coder", REVIEWER.id: "reviewer"}
     clock = watch.clock(event.created_at, now=NOW)
-    stream = board_mod.stream_line(event, roles, {CODER.id: "coder"}, follows=True).plain
+    run = StreamFold(author=True)
+    stream = board_mod.stream_line(event, roles, {CODER.id: "coder"}, fold=run).plain
     selected = watch.feed_line(event, roles, {CODER.id: "coder"}, follows=True).plain
 
     for line in (stream, selected):
