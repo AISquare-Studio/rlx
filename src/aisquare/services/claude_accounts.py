@@ -1216,8 +1216,11 @@ def _refuse_held_only(accounts: Sequence[ClaudeAccount], agent: str, skip: Itera
     first = ref_for(held[0])
     raise HeldOut(
         f"no account to run on by itself: Kimi slot {slots} "
-        f"{'is' if len(held) == 1 else 'are'} out of automatic selection until opted in. "
-        f"Name it: --account {first}, or opt it in: {prog.word()} accounts enable {first}"
+        f"{'is' if len(held) == 1 else 'are'} out of automatic selection until opted in"
+        + prog.shell_advice(
+            f". Name it: --account {first}, or opt it in: {prog.word()} accounts enable {first}",
+            app=". Choose it as the Account, or press Enable on its row on the Accounts page",
+        )
     )
 
 
