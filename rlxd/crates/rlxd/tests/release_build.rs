@@ -586,9 +586,12 @@ fn pairs_as_a_user_install(home: &TestHome, app: &Path) {
         "{status}"
     );
     assert_eq!(status["gate_trust"], "unsigned", "{status}");
-    let run = home.run_of(app, &["call", "gate.pair"]);
+    // A first unsigned_user pairing waits for a confirm from outside the app: the user on
+    // the host's, with the code it shows; it is pinned by its file's SHA-256 (#57 part 3).
+    let run = home.pair_confirmed(app, &["call", "gate.pair"]);
     assert_eq!(run.code(), Some(0), "{run:?}");
     assert_eq!(run.data()["trust"], "unsigned_user", "{run:?}");
+    assert_eq!(run.data()["pin"]["kind"], "sha256", "{run:?}");
     let credential = run.data()["gate_credential"].as_str().unwrap().to_owned();
     let hello = [
         "call",
@@ -722,6 +725,14 @@ fn a_build_given_a_signer_refuses_an_unsigned_app() {
     assert_eq!(status["gate_trust"], "signed", "{status}");
     let run = home.run_of(&app, &["call", "gate.pair"]);
     assert_eq!(run.error_code(), "not_gate", "{run:?}");
+    // No hash pin in such a build (#57 part 3): the refusal says a signature is required,
+    // and nothing was left pending for a confirm.
+    assert_eq!(
+        run.json()["error"]["detail"]["reason"],
+        "signature_required",
+        "{run:?}"
+    );
+    assert!(!run.stderr.contains("pending request"), "{run:?}");
     let log = home.log();
     let why = if cfg!(windows) {
         "signature does not verify"

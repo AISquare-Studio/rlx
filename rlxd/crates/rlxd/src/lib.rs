@@ -234,10 +234,11 @@ enum GateAction {
     /// List the paired devices, with each one's route, when it was last seen, and what
     /// the peer check that let it pair rested on (its trust).
     Devices,
-    /// List the waiting pairing requests, or answer one, on this host: only while no
-    /// device is paired. Once one is, rlx's app on a paired device answers them. Without
-    /// --request-id it lists them (id, device, the asking process and its binary) and
-    /// approves nothing.
+    /// List the waiting pairing requests, or answer one, on this host: any while no
+    /// device is paired. Once one is, rlx's app on a paired device answers them, and this
+    /// host only an unsigned app's pin requests, typing the code the app shows, at a
+    /// terminal. Without --request-id it lists them (id, device, the asking process and
+    /// its binary) and approves nothing.
     Pair {
         /// The request to approve, as the list names it.
         #[arg(long, value_name = "ID")]
@@ -248,6 +249,22 @@ enum GateAction {
         /// Approve a request for the name of a device you unpaired.
         #[arg(long, requires = "request_id", conflicts_with = "deny")]
         force: bool,
+    },
+    /// List the pairing requests this host may answer: `rlxd gate pair` without an id.
+    Requests,
+    /// Confirm a pairing request on this host. An unsigned app's (its trust
+    /// "unsigned (weaker)") needs the code the app shows, typed at a terminal.
+    Approve {
+        /// The request, as the app or `rlxd gate requests` names it.
+        request_id: String,
+        /// Approve a request for the name of a device you unpaired.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Deny a pairing request on this host, as `rlxd gate approve` would confirm it.
+    Deny {
+        /// The request, as the app or `rlxd gate requests` names it.
+        request_id: String,
     },
     /// Unpair a device, or every device, and drop its app connections. Unpairing every
     /// device is the reset: the next device pairs on trust, approved on this host.
@@ -434,6 +451,13 @@ pub fn main() -> ExitCode {
             deny,
             force,
         }) => cli::gate_pair(request_id, !deny, force),
+        Action::Gate(GateAction::Requests) => cli::gate_pair(None, true, false),
+        Action::Gate(GateAction::Approve { request_id, force }) => {
+            cli::gate_pair(Some(request_id), true, force)
+        }
+        Action::Gate(GateAction::Deny { request_id }) => {
+            cli::gate_pair(Some(request_id), false, false)
+        }
         Action::Gate(GateAction::Unpair { device, all }) => cli::gate_unpair(device, all),
         #[cfg(windows)]
         Action::PtyShim { job, argv } => pty::shim(&job, &argv),

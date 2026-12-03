@@ -21,7 +21,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 
-use super::{Expected, MACOS_REFUSED_ENTITLEMENTS, Trust, Verified, walk};
+use super::{CodeHash, Expected, MACOS_REFUSED_ENTITLEMENTS, Trust, Verified, walk};
 
 type CFTypeRef = *const c_void;
 type CFIndex = isize;
@@ -410,6 +410,7 @@ impl Peer {
                 "LOCAL_PEERTOKEN audit token of pid {pid}: signed to the gate's requirement, \
                  hardened runtime, no injection entitlements"
             ),
+            code: None,
         })
     }
 }
@@ -459,8 +460,12 @@ fn unsigned(token: &AuditToken, guest: &Owned, expected: &Expected) -> Result<Ve
         walk::walk(exe, walk_from, install.class)?;
         signing_checks(guest, false)?;
         let trust = install.class.trust();
+        // An unsigned_user pairing pins the code the kernel runs (#57 part 3).
+        let code = (trust == Trust::UnsignedUser)
+            .then(|| CodeHash::new(rlxd_proto::GatePinKind::Cdhash, running.clone()));
         return Ok(Verified {
             trust,
+            code,
             how: format!(
                 "LOCAL_PEERTOKEN audit token of pid {}: unsigned ({}), runs {} as that file is \
                  now (code-directory hash), the install owned by root or the user with \

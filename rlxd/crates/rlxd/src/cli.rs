@@ -313,10 +313,54 @@ pub fn call(args: CallArgs) -> ExitCode {
     if STREAMING.contains(&method) {
         return print_stream(connection, method, params);
     }
-    match connection.request(method, params) {
+    let reply = match connection.request(method, params) {
+        Ok(reply) => reply,
+        Err(e) => return report(call_error(e)),
+    };
+    if method != methods::GATE_PAIR {
+        return out::print_reply(&reply);
+    }
+    match collect_pending(&mut connection, reply) {
         Ok(reply) => out::print_reply(&reply),
         Err(e) => report(call_error(e)),
     }
+}
+
+/// `gate.pair`'s `reply`, or, when it left the pairing pending (#57 part 3), what
+/// `gate.pair_wait` on the same `connection` gives once it is confirmed or refused. The
+/// request and its code are said on stderr first, as rlx's app shows them: the user types
+/// the code at `rlxd gate approve`.
+fn collect_pending(connection: &mut Connection, reply: Reply) -> Result<Reply, CallError> {
+    let pending = reply
+        .data()
+        .filter(|data| data.get("status").and_then(Value::as_str) == Some("pending"));
+    let Some(pending) = pending else {
+        return Ok(reply);
+    };
+    let field = |name: &str| {
+        pending
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let request_id = field("request_id").to_owned();
+    let by_host = pending
+        .get("confirm")
+        .and_then(Value::as_array)
+        .is_some_and(|by| by.iter().any(|who| who == "host"));
+    let how = if by_host {
+        format!("in rlx's app on another paired device, or with `rlxd gate approve {request_id}`")
+    } else {
+        "in rlx's app on another paired device".to_owned()
+    };
+    eprintln!(
+        "gate.pair: pending request {request_id}, code {}: confirm it {how} before {}",
+        field("code"),
+        field("expires_at")
+    );
+    let mut wait = Data::new();
+    wait.insert("request_id".to_owned(), Value::String(request_id));
+    connection.request(methods::GATE_PAIR_WAIT, wait)
 }
 
 /// The test client's first pairing (gate dev mode builds only): `gate.pair` as `cli`,
@@ -341,6 +385,7 @@ fn pair_test_client(
     }
     let reply = connection
         .request(methods::GATE_PAIR, Data::new())
+        .and_then(|reply| collect_pending(&mut connection, reply))
         .map_err(|e| report(call_error(e)))?;
     let credential = reply
         .data()
@@ -381,10 +426,13 @@ pub fn gate_devices() -> ExitCode {
     }
 }
 
-/// `rlxd gate pair [--request-id ID [--deny | --force]]`, as the user on this host:
-/// without an id, the waiting requests, each with the process that asked; with one, its
-/// answer. A request is never approved without its id. rlxd allows both only while no
-/// device is paired; once one is, they get `not_gate`, and a paired app answers.
+/// `rlxd gate pair [--request-id ID [--deny | --force]]`, `rlxd gate requests`, `rlxd
+/// gate approve ID` and `rlxd gate deny ID`, as the user on this host: without an id, the
+/// waiting requests this host may answer, each with the process that asked; with one,
+/// its answer. A request is never approved without its id. rlxd lets the host answer any
+/// request while no device is paired, and once one is, an unsigned_user app's pin
+/// requests alone, each with its code (#57 part 3), which needs a terminal here: it is
+/// typed, never passed as an argument.
 pub fn gate_pair(request_id: Option<String>, approve: bool, force: bool) -> ExitCode {
     let home = match Home::from_env() {
         Ok(home) => home,
@@ -397,12 +445,232 @@ pub fn gate_pair(request_id: Option<String>, approve: bool, force: bool) -> Exit
         };
     };
     let mut params = Data::new();
-    params.insert("request_id".to_owned(), Value::String(request_id));
+    params.insert("request_id".to_owned(), Value::String(request_id.clone()));
     params.insert("approve".to_owned(), Value::Bool(approve));
     params.insert("force".to_owned(), Value::Bool(force));
+    if let Some(request) = pin_request(&home, &request_id) {
+        match ask_code(&request) {
+            Ok(code) => {
+                params.insert("code".to_owned(), Value::String(code));
+            }
+            Err(exit) => return exit,
+        }
+    }
     match ask_with(&home, methods::GATE_PAIR_ANSWER, params) {
         Ok(reply) => out::print_reply(&reply),
         Err(error) => report(error),
+    }
+}
+
+/// Request `request_id`, as this host lists it, when it is a pin request: an
+/// unsigned_user app's, which the host confirms with its code.
+fn pin_request(home: &Home, request_id: &str) -> Option<Data> {
+    let reply = ask(home, methods::GATE_PAIR_REQUESTS).ok()?;
+    let requests = reply.data()?.get("requests")?.as_array()?;
+    requests
+        .iter()
+        .filter_map(Value::as_object)
+        .find(|request| {
+            request.get("request_id").and_then(Value::as_str) == Some(request_id)
+                && request.get("trust").and_then(Value::as_str) == Some("unsigned_user")
+        })
+        .cloned()
+}
+
+/// The code of the pin request `request`, which the user types at this terminal, as rlx's
+/// app shows it. Refused when stdin is no terminal: a script can't answer blindly (the
+/// hub's #5572).
+fn ask_code(request: &Data) -> Result<String, ExitCode> {
+    use std::io::IsTerminal;
+    if !io::stdin().is_terminal() {
+        let message = "confirming an unsigned app's pairing takes the code it shows, typed at a \
+                       terminal, and stdin is not one";
+        return Err(out::fail(codes::NOT_GATE, message, None));
+    }
+    let field = |name: &str| {
+        request
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let pin = request
+        .get("pin")
+        .and_then(Value::as_object)
+        .map(|pin| {
+            let field = |name: &str| pin.get(name).and_then(Value::as_str).unwrap_or_default();
+            format!(", pin {} {}", field("kind"), field("short"))
+        })
+        .unwrap_or_default();
+    let again = if request.get("re_pair").and_then(Value::as_bool) == Some(true) {
+        ", pairing again"
+    } else {
+        ""
+    };
+    let prompt = format!(
+        "Pairing request {}: device {:?}, {}{pin}{again}.\nType the code rlx's app shows: ",
+        field("request_id"),
+        field("device"),
+        field("label"),
+    );
+    let code = hidden_line(&prompt)
+        .map_err(|e| out::fail(codes::INTERNAL, &format!("cannot read the code: {e}"), None))?;
+    Ok(code.trim().to_owned())
+}
+
+/// A line typed at the terminal on stdin after `prompt`, with its echo off while it is
+/// typed, as a password prompt reads (#5632 M3): the code never shows on the screen. The
+/// echo goes off before the prompt shows, so nothing typed after it is echoed.
+fn hidden_line(prompt: &str) -> io::Result<String> {
+    use std::io::{BufRead, Write};
+    let _quiet = Quiet::on()?;
+    eprint!("{prompt}");
+    let _ = io::stderr().flush();
+    let mut line = String::new();
+    io::stdin().lock().read_line(&mut line)?;
+    // The Enter the user typed wasn't echoed either.
+    eprintln!();
+    Ok(line)
+}
+
+/// The terminal on stdin with its echo off, until dropped, or until a signal ends the
+/// process at the prompt: a Ctrl-C there (SIGINT; SIGQUIT, SIGTERM and SIGHUP too) puts
+/// the echo back before the process ends as the signal says (#5657). On Windows a console
+/// control handler (Ctrl-C, Ctrl-Break, the window closing) does the same before the
+/// default handler ends the process.
+struct Quiet {
+    #[cfg(unix)]
+    was: libc::termios,
+    #[cfg(unix)]
+    handlers: Vec<(libc::c_int, libc::sighandler_t)>,
+    #[cfg(windows)]
+    was: u32,
+}
+
+/// The terminal's settings before the echo went off, for the signal handler: set once,
+/// before the handler is installed, and only read there (no lock, no allocation).
+#[cfg(unix)]
+static ECHOING: std::sync::OnceLock<libc::termios> = std::sync::OnceLock::new();
+
+/// The signals that end a process at the prompt.
+#[cfg(unix)]
+const ENDING: [libc::c_int; 4] = [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP];
+
+/// A signal at the prompt: the echo back on, then the signal's own default action.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+extern "C" fn echo_back_and_end(signal: libc::c_int) {
+    if let Some(was) = ECHOING.get() {
+        // SAFETY: tcsetattr is async-signal-safe, and `was` is stdin's own settings.
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, was) };
+    }
+    // SAFETY: signal and raise are async-signal-safe: the default action, then the signal.
+    unsafe {
+        libc::signal(signal, libc::SIG_DFL);
+        libc::raise(signal);
+    }
+}
+
+/// The console's mode before the echo went off, for the control handler.
+#[cfg(windows)]
+static ECHOING: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// A Ctrl-C, Ctrl-Break or close at the prompt: the echo back on, then the next handler
+/// (the default one ends the process).
+#[cfg(windows)]
+#[allow(unsafe_code)]
+unsafe extern "system" fn echo_back(_event: u32) -> windows_sys::core::BOOL {
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, SetConsoleMode};
+    let was = ECHOING.load(std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: restores the mode read from this process's own standard input.
+    unsafe { SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), was) };
+    0
+}
+
+impl Quiet {
+    /// Turns the echo off.
+    #[cfg(unix)]
+    #[allow(unsafe_code)]
+    fn on() -> io::Result<Self> {
+        use std::os::fd::AsRawFd;
+        let fd = io::stdin().as_raw_fd();
+        // SAFETY: tcgetattr fills `was` before it is read.
+        let mut was: libc::termios = unsafe { std::mem::zeroed() };
+        // SAFETY: `fd` is stdin, and `was` a termios to fill.
+        if unsafe { libc::tcgetattr(fd, &mut was) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let _ = ECHOING.set(was);
+        let handler = echo_back_and_end as extern "C" fn(libc::c_int) as libc::sighandler_t;
+        // SAFETY: installs a handler that does async-signal-safe calls alone; the previous
+        // ones are put back on drop.
+        let handlers = ENDING
+            .iter()
+            .map(|&signal| (signal, unsafe { libc::signal(signal, handler) }))
+            .collect();
+        let mut quiet = was;
+        quiet.c_lflag &= !libc::ECHO;
+        let guard = Self { was, handlers };
+        // SAFETY: `quiet` is the terminal's own settings, echo cleared.
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(guard)
+    }
+
+    /// Turns the echo off.
+    #[cfg(windows)]
+    #[allow(unsafe_code)]
+    fn on() -> io::Result<Self> {
+        use windows_sys::Win32::System::Console::{
+            ENABLE_ECHO_INPUT, GetConsoleMode, GetStdHandle, STD_INPUT_HANDLE,
+            SetConsoleCtrlHandler, SetConsoleMode,
+        };
+        // SAFETY: plain calls on this process's standard input handle, and a control
+        // handler that only restores its mode, removed on drop.
+        unsafe {
+            let input = GetStdHandle(STD_INPUT_HANDLE);
+            let mut was = 0;
+            if GetConsoleMode(input, &mut was) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            ECHOING.store(was, std::sync::atomic::Ordering::SeqCst);
+            SetConsoleCtrlHandler(Some(echo_back), 1);
+            let guard = Self { was };
+            if SetConsoleMode(input, was & !ENABLE_ECHO_INPUT) == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(guard)
+        }
+    }
+}
+
+impl Drop for Quiet {
+    /// Turns the echo back on, as it was, and takes the signal handling back.
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            // SAFETY: restores the settings read from this same stdin, then the handlers
+            // that were there before.
+            unsafe {
+                libc::tcsetattr(io::stdin().as_raw_fd(), libc::TCSANOW, &self.was);
+                for &(signal, previous) in &self.handlers {
+                    libc::signal(signal, previous);
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::Console::{
+                GetStdHandle, STD_INPUT_HANDLE, SetConsoleCtrlHandler, SetConsoleMode,
+            };
+            // SAFETY: restores the mode read from this same handle, and removes the handler.
+            unsafe {
+                SetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), self.was);
+                SetConsoleCtrlHandler(Some(echo_back), 0);
+            }
+        }
     }
 }
 

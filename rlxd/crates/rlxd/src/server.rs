@@ -40,7 +40,7 @@
 //!   `unknown_method`.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -48,13 +48,14 @@ use rlxd_client::Home;
 use rlxd_proto::{
     Claude, Clients, ConnectorsCallParams, ConnectorsListParams, ConnectorsLoginParams, Data,
     EnvRefusal, EnvRequest, EnvValues, Envelope, ErrorBody, Event, GateAuditData, GateAuditParams,
-    GatePairData, HelloData, HelloParams, JobListParams, JobPutParams, JobRef, PROTOCOL_VERSION,
-    PROTOCOL_VERSIONS, Params, Paths, PtyKillParams, PtyResizeParams, PtyScreenParams,
-    PtySpawnParams, PtySubscribeParams, PtyWriteParams, Request, RequestId, Role, RouteBy,
-    RunAccount, RunDecideParams, RunEventsParams, RunListParams, RunRef, RunResumeParams,
-    RunStartParams, SettingsDeleteParams, SettingsGetParams, SettingsListParams, SettingsSetParams,
-    SpaceEnsureData, SpaceParams, StatusData, SubscribeData, SubscribeParams, VERSION, codes,
-    event_types, methods, routing::keys as routing_keys, setting_keys, topics,
+    GatePairData, GatePairPending, HelloData, HelloParams, JobListParams, JobPutParams, JobRef,
+    NotGateDetail, NotGateReason, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Params, Paths,
+    PtyKillParams, PtyResizeParams, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
+    PtyWriteParams, Request, RequestId, Role, RouteBy, RunAccount, RunDecideParams,
+    RunEventsParams, RunListParams, RunRef, RunResumeParams, RunStartParams, SettingsDeleteParams,
+    SettingsGetParams, SettingsListParams, SettingsSetParams, SpaceEnsureData, SpaceParams,
+    StatusData, SubscribeData, SubscribeParams, VERSION, codes, event_types, methods,
+    routing::keys as routing_keys, setting_keys, topics,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -69,7 +70,7 @@ use crate::env::Env;
 use crate::gate::{self, AnswerError, Approver, Gate, Hold, Refused, Route, UnpairError};
 use crate::listener::Hangup;
 use crate::log::{info, warning};
-use crate::peer::{self, Peer, Trust, Verified};
+use crate::peer::{self, CodeHash, Peer, Trust, Verified};
 use crate::pty::{self, Host};
 use crate::route::Router;
 use crate::runner::{Replay, Runner};
@@ -146,6 +147,43 @@ struct Session {
     _counted: Option<Counted>,
     /// The PTY this connection's stream watches, and whether read-only, while it does.
     watching: Mutex<Option<(String, bool)>>,
+    /// This connection, among every connection rlxd served: a pairing request it made is
+    /// never confirmed from it (#57 part 3).
+    id: u64,
+    /// The pairing `gate.pair` left pending on this connection, which `gate.pair_wait`
+    /// collects: withdrawn when the connection closes.
+    waiting: Mutex<Option<Waiting>>,
+}
+
+/// The next connection's [`Session::id`].
+static SESSIONS: AtomicU64 = AtomicU64::new(1);
+
+/// A pairing request waiting for its confirm, as the connection that made it holds it
+/// (#57 part 3).
+struct Waiting {
+    request_id: String,
+    device: String,
+    answer: tokio::sync::oneshot::Receiver<gate::Answer>,
+    /// The asking app's peer check, as at the request: `gate.pair_wait` mints only for the
+    /// same level and code.
+    trust: Trust,
+    code: Option<CodeHash>,
+    re_pair: bool,
+    asker: rlxd_proto::GatePeer,
+    deadline: tokio::time::Instant,
+    _withdraw: Withdrawn,
+}
+
+/// Withdraws a pairing request when dropped, however its wait ends.
+struct Withdrawn {
+    gate: Arc<Gate>,
+    request_id: String,
+}
+
+impl Drop for Withdrawn {
+    fn drop(&mut self) {
+        self.gate.withdraw(&self.request_id);
+    }
 }
 
 /// A connection counted in `status`'s `clients` while it is open.
@@ -179,7 +217,7 @@ enum Answer {
 struct Minted {
     device: String,
     sha256: String,
-    replaced: Option<(String, String)>,
+    replaced: Option<gate::Replaced>,
     close: bool,
 }
 
@@ -465,17 +503,29 @@ impl Daemon {
         }
         let mut env_change = None;
         let (app, counted) = if hello.role == Role::App {
-            let not_gate = |message: &str| {
+            let not_gate = |message: &str, detail: Option<NotGateDetail>| {
                 info!(
                     "hello refused: role app, from {} ({peer}): {message} (not_gate)",
                     hello.client
                 );
-                let error = error(codes::NOT_GATE, message).with_hint(NOT_GATE_HINT);
+                let hint = if detail
+                    .as_ref()
+                    .is_some_and(|d| d.reason == NotGateReason::AppChanged)
+                {
+                    APP_CHANGED_HINT
+                } else {
+                    NOT_GATE_HINT
+                };
+                let error = error(codes::NOT_GATE, message).with_hint(hint);
+                let error = match detail {
+                    Some(detail) => error.clone().with_detail(detail).unwrap_or(error),
+                    None => error,
+                };
                 Err(Envelope::err(error).with_optional_id(id))
             };
             let (credential, trust) = match self.vet_app(&hello, &peer).await {
                 Ok(vetted) => vetted,
-                Err(message) => return not_gate(&message),
+                Err((message, detail)) => return not_gate(&message, detail.map(|d| *d)),
             };
             if let Some(env) = &hello.env {
                 match EnvValues::from_map(env) {
@@ -488,7 +538,12 @@ impl Daemon {
             }
             match self.gate.attach_as(credential, trust) {
                 Some(hold) => (Some(hold), None),
-                None => return not_gate("the gate_credential was replaced or unpaired meanwhile"),
+                None => {
+                    return not_gate(
+                        "the gate_credential was replaced or unpaired meanwhile",
+                        None,
+                    );
+                }
             }
         } else {
             let Some(counted) = Counted::new(self, hello.role) else {
@@ -523,6 +578,8 @@ impl Daemon {
             app,
             _counted: counted,
             watching: Mutex::new(None),
+            id: SESSIONS.fetch_add(1, Ordering::Relaxed),
+            waiting: Mutex::new(None),
         };
         Ok((session, reply))
     }
@@ -536,24 +593,27 @@ impl Daemon {
         &self,
         hello: &'a HelloParams,
         peer: &Arc<Peer>,
-    ) -> Result<(&'a str, Trust), String> {
+    ) -> Result<(&'a str, Trust), (String, Option<Box<NotGateDetail>>)> {
+        let plain = |message: String| (message, None);
         let Some(credential) = hello.gate_credential.as_deref() else {
-            return Err("role app needs a gate_credential, which gate.pair mints".to_owned());
+            return Err(plain(
+                "role app needs a gate_credential, which gate.pair mints".to_owned(),
+            ));
         };
         let Some((device, route)) = self.gate.device_of(credential) else {
-            return Err(
+            return Err(plain(
                 "the gate_credential is not one this rlxd paired: it is wrong, was \
                         replaced, or its device was unpaired"
                     .to_owned(),
-            );
+            ));
         };
-        peer.same_user()?;
+        peer.same_user().map_err(plain)?;
         let trust = match route {
             // A device paired over SSH would be admitted on its credential alone, its peer
             // being sshd. SSH pairing isn't built (hub q1), so rlxd never minted one, and
             // such an entry in gate.json was written by something else: fail closed. It is
             // refused before any peer check, so it needs no pin (Linux below 5.3 too).
-            Route::Ssh => return Err(gate::ssh_refused(&device)),
+            Route::Ssh => return Err(plain(gate::ssh_refused(&device))),
             Route::Local if self.gate.dev_mode() => {
                 warning!(
                     "gate dev mode: hello role app from device {device:?} ({peer}) let in \
@@ -562,8 +622,31 @@ impl Daemon {
                 Trust::Dev
             }
             Route::Local => {
-                let verified = verify(peer).await?;
+                let verified = verify(peer).await.map_err(|message| {
+                    let (message, detail) = refusal_of(message);
+                    (message, detail.map(Box::new))
+                })?;
                 info!("gate: device {device:?}: {}", verified.how);
+                // An unsigned_user app holds the gate only while it runs its device's pinned
+                // code (#57 part 3): a changed app, or one paired with no pin, pairs again.
+                if verified.trust == Trust::UnsignedUser
+                    && let Err(pinned) = self.gate.pinned(credential, verified.code.as_ref())
+                {
+                    let now = verified.code.as_ref().map(CodeHash::pin);
+                    let shown = |pin: Option<&rlxd_proto::GatePin>| {
+                        pin.map_or_else(|| "none".to_owned(), |pin| pin.short.clone())
+                    };
+                    let message = format!(
+                        "device {device:?}'s app is not the one that paired (pinned {}, now \
+                         {}): it must pair again, confirmed outside the app",
+                        shown(pinned.as_ref()),
+                        shown(now.as_ref())
+                    );
+                    let detail = NotGateDetail::new(NotGateReason::AppChanged)
+                        .of_device(&device)
+                        .with_pins(pinned, now);
+                    return Err((message, Some(Box::new(detail))));
+                }
                 verified.trust
             }
         };
@@ -690,6 +773,13 @@ impl Daemon {
             | methods::PTY_KILL
             | methods::PTY_LIST => self.pty_call(session, &request.method, request.params),
             methods::GATE_PAIR => match self.gate_pair(session, &request.params).await {
+                Ok((data, Some(minted))) => {
+                    return Answer::Paired(Envelope::ok(data).with_id(id), minted);
+                }
+                Ok((data, None)) => Ok(data),
+                Err(error) => Err(error),
+            },
+            methods::GATE_PAIR_WAIT => match self.gate_pair_wait(session, &request.params).await {
                 Ok((data, minted)) => {
                     return Answer::Paired(Envelope::ok(data).with_id(id), minted);
                 }
@@ -1103,7 +1193,12 @@ impl Daemon {
         if self.gate.dev_mode() {
             StatusData::GATE_DEV_MODE.clone_into(&mut status.gate);
         } else if status.gate_trust == rlxd_proto::GateBuildTrust::Unsigned {
-            StatusData::GATE_UNSIGNED_APP.clone_into(&mut status.gate);
+            let text = if status.gate_holder_trust == Some(Trust::UnsignedUser) {
+                StatusData::GATE_UNSIGNED_WEAKER
+            } else {
+                StatusData::GATE_UNSIGNED_APP
+            };
+            text.clone_into(&mut status.gate);
         }
         status.dev_features = crate::dev_features();
         status.claude = self.claude().await;
@@ -1400,18 +1495,17 @@ struct AnswerParams {
     /// Approve a request for a name the user revoked.
     #[serde(default)]
     force: bool,
+    /// The request's code, which the user on the host types (#57 part 3).
+    #[serde(default)]
+    code: Option<String>,
 }
 
-/// Withdraws a pairing request when dropped: when its wait ends, however it ends.
-struct Withdraw<'a> {
-    gate: &'a Gate,
-    request_id: &'a str,
-}
-
-impl Drop for Withdraw<'_> {
-    fn drop(&mut self) {
-        self.gate.withdraw(self.request_id);
-    }
+/// What `gate.pair_wait` takes: the request, or none for this connection's own (so a
+/// client may send it right after its `gate.pair`, before reading the reply).
+#[derive(Deserialize)]
+struct WaitParams {
+    #[serde(default)]
+    request_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1431,26 +1525,67 @@ const NOT_GATE_HINT: &str = "Only rlx's app holds the gate. A paired app present
 const HOST_NOT_GATE_HINT: &str = "Approve the new device in rlx's app on a paired device. To \
     start over instead, run `rlxd gate unpair --all` on this host, then pair again.";
 
+/// What an app whose executable isn't its pin is told (#57 part 3).
+const APP_CHANGED_HINT: &str = "Pair again: gate.pair with this device's gate_credential \
+    asks for a confirm, on rlx's app on another paired device or with `rlxd gate approve` in \
+    a terminal, typing the code the app shows.";
+
+/// What a host's answer to a pin request without its code is told (#57 part 3).
+const CODE_HINT: &str = "Run `rlxd gate approve <request_id>` in a terminal and type the code \
+    rlx's app shows for the request.";
+
+/// `not_gate`, saying `message` and `hint`, with `detail` when it names a reason.
+fn not_gate_with(message: &str, hint: &str, detail: Option<NotGateDetail>) -> ErrorBody {
+    let error = error(codes::NOT_GATE, message).with_hint(hint);
+    match detail {
+        Some(detail) => error.clone().with_detail(detail).unwrap_or(error),
+        None => error,
+    }
+}
+
+/// A peer check's refusal, with its reason: in a build that requires a signed app, any
+/// peer that fails the check needs one (#57 part 3: no unsigned pairing, and no hash pin,
+/// exists in such a build).
+fn refusal_of(message: String) -> (String, Option<NotGateDetail>) {
+    let detail = (peer::build_trust() == rlxd_proto::GateBuildTrust::Signed)
+        .then(|| NotGateDetail::new(NotGateReason::SignatureRequired));
+    (message, detail)
+}
+
+/// `mutex`, even if a holder panicked.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 impl Daemon {
     /// `gate.pair` (5.1): mints a device's credential, for a peer that passes the
-    /// identity check (any peer of rlxd's user, in dev mode).
+    /// identity check (any peer of rlxd's user, in dev mode). A pairing that needs a
+    /// confirm (a new device once one is paired; an `unsigned_user` app's first pairing,
+    /// and its re-pairing after its executable changed) is left pending on this
+    /// connection, and replies [`GatePairPending`] at once: `gate.pair_wait` collects it
+    /// (#57 part 3).
     async fn gate_pair(
         &self,
         session: &Session,
         params: &Data,
-    ) -> Result<(Data, Minted), ErrorBody> {
+    ) -> Result<(Data, Option<Minted>), ErrorBody> {
         let params: PairParams = parse(params)?;
-        let refuse = |message: String| {
+        let refuse = |message: String, detail: Option<NotGateDetail>| {
             info!("gate.pair refused ({}): {message} (not_gate)", session.peer);
-            Err(error(codes::NOT_GATE, &message).with_hint(NOT_GATE_HINT))
+            Err(not_gate_with(&message, NOT_GATE_HINT, detail))
         };
         if let Some(route) = params.route.as_deref()
             && route != Route::Local.name()
         {
-            return refuse(format!(
-                "a connection to rlxd's socket pairs only route local, not {route:?}: an \
-                 SSH device pairs from inside its SSH session, never through the socket"
-            ));
+            return refuse(
+                format!(
+                    "a connection to rlxd's socket pairs only route local, not {route:?}: an \
+                     SSH device pairs from inside its SSH session, never through the socket"
+                ),
+                None,
+            );
         }
         let device = match params.device.as_deref().map(gate::device_name) {
             None => None,
@@ -1458,21 +1593,24 @@ impl Daemon {
             Some(Err(message)) => return Err(error(codes::INVALID_PARAMS, &message)),
         };
         if let Err(message) = session.peer.same_user() {
-            return refuse(message);
+            return refuse(message, None);
         }
-        let mut trust = if self.gate.dev_mode() {
+        let (trust, code) = if self.gate.dev_mode() {
             warning!(
                 "gate dev mode: gate.pair from {} without the peer identity check",
                 session.peer
             );
-            Trust::Dev
+            (Trust::Dev, None)
         } else {
             match verify(&session.peer).await {
                 Ok(verified) => {
                     info!("gate.pair: {}", verified.how);
-                    verified.trust
+                    (verified.trust, verified.code)
                 }
-                Err(message) => return refuse(message),
+                Err(message) => {
+                    let (message, detail) = refusal_of(message);
+                    return refuse(message, detail);
+                }
             }
         };
         let caller = session.app.as_ref().map(Hold::id);
@@ -1485,44 +1623,262 @@ impl Daemon {
             caller,
             asker.clone(),
             trust,
+            code.as_ref(),
         );
-        let paired = match result {
-            Ok(paired) => paired,
-            Err(Refused::NeedsApproval(device)) => {
-                let (approver, request_id) = match self.await_approval(&device, &session.peer).await
-                {
-                    Ok(approved) => approved,
-                    Err(message) => return refuse(message),
-                };
-                // The wait can be long: check the peer again before minting, and pair at
-                // the level it passes at now.
-                if !self.gate.dev_mode() {
-                    match verify(&session.peer).await {
-                        Ok(verified) => trust = verified.trust,
-                        Err(message) => return refuse(format!("after the approval, {message}")),
-                    }
-                }
-                match self
-                    .gate
-                    .pair_approved_as(&device, &approver, &request_id, asker, trust)
-                {
-                    Ok(paired) => paired,
-                    Err(Refused::NotGate(message) | Refused::Failed(message)) => {
-                        return refuse(message);
-                    }
-                    Err(Refused::NeedsApproval(_)) => {
-                        return refuse("it needs another approval".to_owned());
-                    }
-                }
+        match result {
+            Ok(paired) => {
+                let (data, minted) = self.paired_reply(paired, params.gate_credential.is_some());
+                Ok((data, Some(minted)))
             }
-            Err(Refused::NotGate(message)) => return refuse(message),
+            Err(Refused::NeedsApproval { device, re_pair }) => self
+                .pend(session, &device, trust, code, re_pair, asker)
+                .map(|data| (data, None)),
+            Err(Refused::NotGate(message)) => refuse(message, None),
             Err(Refused::Failed(message)) => {
                 warning!("gate.pair failed: {message}");
-                return Err(error(codes::INTERNAL, &message));
+                Err(error(codes::INTERNAL, &message))
+            }
+        }
+    }
+
+    /// Leaves `device`'s pairing pending on `session`'s connection: a request a paired
+    /// device, or the user on the host, confirms, which `gate.pair_wait` collects. It
+    /// expires unconfirmed after [`gate::pair_wait`], and is withdrawn when the connection
+    /// closes. Its code goes to this connection alone, and never to the log.
+    fn pend(
+        &self,
+        session: &Session,
+        device: &str,
+        trust: Trust,
+        code: Option<CodeHash>,
+        re_pair: bool,
+        asker: rlxd_proto::GatePeer,
+    ) -> Result<Data, ErrorBody> {
+        let mut waiting = lock(&session.waiting);
+        if let Some(other) = waiting.as_ref() {
+            let message = format!(
+                "this connection waits for pairing request {} already: gate.pair_wait \
+                 collects it",
+                other.request_id
+            );
+            return Err(error(codes::NOT_GATE, &message).with_hint(NOT_GATE_HINT));
+        }
+        let request = self
+            .gate
+            .request_as(
+                device,
+                session.peer.pid(),
+                session.peer.image(),
+                trust,
+                code.as_ref(),
+                re_pair,
+                session.id,
+            )
+            .map_err(|refused| match refused {
+                Refused::NotGate(message) | Refused::Failed(message) => {
+                    error(codes::NOT_GATE, &message).with_hint(NOT_GATE_HINT)
+                }
+                Refused::NeedsApproval { .. } => unreachable!("a request never needs another"),
+            })?;
+        let request_id = request.request_id.clone();
+        let gate = Arc::clone(&self.gate);
+        let expiring = request_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(gate::pair_wait()).await;
+            gate.expire(&expiring);
+        });
+        warning!(
+            "gate: device {device:?} ({}) asks to pair{} as request {request_id}, {}{}; it \
+             waits {} s for a confirm",
+            session.peer,
+            if re_pair { " again" } else { "" },
+            trust.name(),
+            code.as_ref()
+                .map(|code| format!(", pin {code}"))
+                .unwrap_or_default(),
+            gate::pair_wait().as_secs()
+        );
+        let pending = GatePairPending::new(
+            request_id.clone(),
+            request.code,
+            request.expires_at,
+            device,
+            trust,
+            code.as_ref().map(CodeHash::pin),
+            re_pair,
+            request.confirm,
+        );
+        *waiting = Some(Waiting {
+            request_id: request_id.clone(),
+            device: device.to_owned(),
+            answer: request.answer,
+            trust,
+            code,
+            re_pair,
+            asker,
+            deadline: tokio::time::Instant::now() + gate::pair_wait(),
+            _withdraw: Withdrawn {
+                gate: Arc::clone(&self.gate),
+                request_id,
+            },
+        });
+        Ok(object(&pending))
+    }
+
+    /// `gate.pair_wait` (#57 part 3): on the connection whose `gate.pair` left it pending,
+    /// waits for its confirm, checks the peer again (the same level, running the same
+    /// code), and mints the credential. Or `not_gate`, saying why in `detail.reason`.
+    async fn gate_pair_wait(
+        &self,
+        session: &Session,
+        params: &Data,
+    ) -> Result<(Data, Minted), ErrorBody> {
+        let params: WaitParams = parse(params)?;
+        let refuse = |message: String, reason: NotGateReason| {
+            info!(
+                "gate.pair_wait refused ({}): {message} (not_gate)",
+                session.peer
+            );
+            Err(not_gate_with(
+                &message,
+                NOT_GATE_HINT,
+                Some(NotGateDetail::new(reason)),
+            ))
+        };
+        let waiting = {
+            let mut slot = lock(&session.waiting);
+            match slot.take() {
+                Some(waiting)
+                    if params
+                        .request_id
+                        .as_ref()
+                        .is_none_or(|id| *id == waiting.request_id) =>
+                {
+                    waiting
+                }
+                other => {
+                    *slot = other;
+                    let which = params.request_id.as_ref().map_or_else(
+                        || "no pairing request waits on this connection".to_owned(),
+                        |id| format!("pairing request {id:?} is not this connection's"),
+                    );
+                    return refuse(
+                        format!("{which}: only the connection whose gate.pair made it collects it"),
+                        NotGateReason::NotTheRequester,
+                    );
+                }
             }
         };
+        let Waiting {
+            request_id,
+            device,
+            answer,
+            trust,
+            code,
+            re_pair,
+            asker,
+            deadline,
+            _withdraw,
+        } = waiting;
+        let answered = tokio::select! {
+            answered = tokio::time::timeout_at(deadline, answer) => Some(answered),
+            () = self.stopped() => None,
+        };
+        let approver = match answered {
+            // gate.pair_answer logged who confirmed it.
+            Some(Ok(Ok(gate::Answer::Approved(approver)))) => approver,
+            Some(Ok(Ok(gate::Answer::Denied(by)))) => {
+                return refuse(
+                    format!("pairing device {device:?} was denied by {by}"),
+                    NotGateReason::Denied,
+                );
+            }
+            Some(Ok(Ok(gate::Answer::Cancelled))) => {
+                return refuse(
+                    format!(
+                        "pairing device {device:?} ended: {} wrong codes",
+                        gate::CODE_TRIES
+                    ),
+                    NotGateReason::TooManyTries,
+                );
+            }
+            None => return refuse("rlxd is stopping".to_owned(), NotGateReason::Expired),
+            Some(Ok(Err(_)) | Err(_)) => {
+                self.gate.expire(&request_id);
+                return refuse(
+                    format!(
+                        "pairing device {device:?} needs a confirm from rlx's app on another \
+                         paired device, or `rlxd gate approve {request_id}` in a terminal, \
+                         within {} s, and none came",
+                        gate::pair_wait().as_secs()
+                    ),
+                    NotGateReason::Expired,
+                );
+            }
+        };
+        // The wait can be long: the peer is checked again before minting, and must pass
+        // as it did when it asked, running the same code.
+        if !self.gate.dev_mode() {
+            let verified = match verify(&session.peer).await {
+                Ok(verified) => verified,
+                Err(message) => {
+                    let (message, detail) = refusal_of(format!("after the confirm, {message}"));
+                    info!(
+                        "gate.pair_wait refused ({}): {message} (not_gate)",
+                        session.peer
+                    );
+                    return Err(not_gate_with(&message, NOT_GATE_HINT, detail));
+                }
+            };
+            if verified.trust != trust || verified.code != code {
+                let detail = NotGateDetail::new(NotGateReason::AppChanged)
+                    .of_device(&device)
+                    .with_pins(
+                        code.as_ref().map(CodeHash::pin),
+                        verified.code.as_ref().map(CodeHash::pin),
+                    );
+                let message = format!(
+                    "device {device:?}'s app changed while its pairing waited: it must ask again"
+                );
+                info!(
+                    "gate.pair_wait refused ({}): {message} (not_gate)",
+                    session.peer
+                );
+                return Err(not_gate_with(&message, APP_CHANGED_HINT, Some(detail)));
+            }
+        }
+        match self.gate.pair_approved_as(
+            &device,
+            &approver,
+            &request_id,
+            asker,
+            trust,
+            code.as_ref(),
+            re_pair,
+        ) {
+            Ok(paired) => Ok(self.paired_reply(paired, re_pair)),
+            Err(Refused::NotGate(message)) => {
+                info!(
+                    "gate.pair_wait refused ({}): {message} (not_gate)",
+                    session.peer
+                );
+                Err(error(codes::NOT_GATE, &message).with_hint(NOT_GATE_HINT))
+            }
+            Err(Refused::Failed(message)) => {
+                warning!("gate.pair_wait failed: {message}");
+                Err(error(codes::INTERNAL, &message))
+            }
+            Err(Refused::NeedsApproval { .. }) => {
+                Err(error(codes::NOT_GATE, "it needs another confirm").with_hint(NOT_GATE_HINT))
+            }
+        }
+    }
+
+    /// The reply to a pairing that minted `paired`, logged (`re_paired`: a device paired
+    /// again), and what undoes it if the reply is never delivered.
+    fn paired_reply(&self, paired: gate::Paired, re_paired: bool) -> (Data, Minted) {
         // The pairing is in the audit, and on the gate topic, before its reply.
-        if params.gate_credential.is_some() {
+        if re_paired {
             warning!(
                 "gate: device {:?} paired again; its old credential is refused from now on, \
                  and {} app connection(s) that used it were dropped",
@@ -1542,66 +1898,24 @@ impl Daemon {
             paired.device.clone(),
             paired.route,
             paired.trust,
-        );
+        )
+        .with_pin(paired.pin);
         let minted = Minted {
             device: paired.device,
             sha256: paired.sha256,
             replaced: paired.replaced,
             close: paired.drop_caller,
         };
-        Ok((object(&data), minted))
-    }
-
-    /// Waits for a paired device's app (or, while none is paired, the user on the host)
-    /// to approve a new device's pairing: who did, and the request's id. The request is
-    /// withdrawn however the wait ends, also when this future is dropped because the
-    /// requester left, and expires when no answer comes in time.
-    async fn await_approval(
-        &self,
-        device: &str,
-        peer: &Peer,
-    ) -> Result<(Approver, String), String> {
-        let request = match self.gate.request(device, peer.pid(), peer.image()) {
-            Ok(request) => request,
-            Err(Refused::NotGate(message) | Refused::Failed(message)) => return Err(message),
-            Err(Refused::NeedsApproval(_)) => unreachable!("a request never needs another"),
-        };
-        let id = request.request_id.clone();
-        let _withdraw = Withdraw {
-            gate: &self.gate,
-            request_id: &id,
-        };
-        warning!(
-            "gate: device {device:?} ({peer}) asks to pair as request {id}; rlx's app on a \
-             paired device approves it within {} s",
-            gate::pair_wait().as_secs()
-        );
-        let answered = tokio::select! {
-            answered = tokio::time::timeout(gate::pair_wait(), request.answer) => Some(answered),
-            () = self.stopped() => None,
-        };
-        match answered {
-            // gate.pair_answer logged who approved it.
-            Some(Ok(Ok(gate::Answer::Approved(approver)))) => Ok((approver, id.clone())),
-            Some(Ok(Ok(gate::Answer::Denied(by)))) => {
-                Err(format!("pairing device {device:?} was denied by {by}"))
-            }
-            Some(Ok(Err(_))) | None => Err("rlxd is stopping".to_owned()),
-            Some(Err(_)) => {
-                self.gate.expire(&id);
-                Err(format!(
-                    "pairing device {device:?} needs an approval from rlx's app on a paired \
-                     device, within {} s, and none came",
-                    gate::pair_wait().as_secs()
-                ))
-            }
-        }
+        (object(&data), minted)
     }
 
     /// `gate.pair_requests`: for whoever may answer them ([`Daemon::may_answer`]).
     fn gate_pair_requests(&self, session: &Session) -> Result<Data, ErrorBody> {
-        self.may_answer(session, methods::GATE_PAIR_REQUESTS)?;
-        Ok(object(&json!({"requests": self.gate.requests()})))
+        let approver = self.may_answer(session, methods::GATE_PAIR_REQUESTS)?;
+        // Once a device is paired, the user on the host sees only the pin requests, which
+        // it confirms with their code (#57 part 3).
+        let pins_only = approver == Approver::Host && !self.gate.host_may_answer();
+        Ok(object(&json!({"requests": self.gate.requests(pins_only)})))
     }
 
     /// `gate.pair_answer`: a paired app approves or denies a waiting request; the user on
@@ -1612,7 +1926,15 @@ impl Daemon {
         let request_id = params.request_id;
         let (device, by) = self
             .gate
-            .answer(&request_id, params.approve, params.force, &approver)
+            .answer_as(
+                &request_id,
+                params.approve,
+                params.force,
+                &approver,
+                params.code.as_deref(),
+                Some(session.id),
+                session.peer.pid(),
+            )
             .map_err(|e| match e {
                 AnswerError::NotGate(message) => {
                     info!(
@@ -1632,8 +1954,32 @@ impl Daemon {
                     warning!("gate.pair_answer failed: {message}");
                     error(codes::INTERNAL, &message)
                 }
+                AnswerError::SelfConfirm => not_gate_with(
+                    "a pairing request is never confirmed by the app that asked: not from its \
+                     own connection, nor from its own device",
+                    NOT_GATE_HINT,
+                    Some(NotGateDetail::new(NotGateReason::SelfConfirm)),
+                ),
+                AnswerError::CodeRequired => not_gate_with(
+                    "the user on the host confirms this request with its code",
+                    CODE_HINT,
+                    Some(NotGateDetail::new(NotGateReason::CodeRequired)),
+                ),
+                AnswerError::WrongCode(left) => not_gate_with(
+                    &format!("that is not the request's code: {left} tries left"),
+                    CODE_HINT,
+                    Some(NotGateDetail::new(NotGateReason::WrongCode).with_tries_left(left.into())),
+                ),
+                AnswerError::TooManyTries => not_gate_with(
+                    &format!(
+                        "that is not the request's code, and {} wrong codes ended the request",
+                        gate::CODE_TRIES
+                    ),
+                    "The app asks again: gate.pair.",
+                    Some(NotGateDetail::new(NotGateReason::TooManyTries)),
+                ),
                 AnswerError::NoRequest => {
-                    let waiting = self.gate.requests().len();
+                    let waiting = self.gate.requests(false).len();
                     error(
                         codes::NO_PAIR_REQUEST,
                         &format!("no pairing request {request_id:?} waits ({waiting} wait)"),
@@ -1683,12 +2029,9 @@ impl Daemon {
             Err(error(codes::NOT_GATE, message).with_hint(hint))
         };
         match session.role {
-            Role::Cli | Role::Tui if self.gate.host_may_answer() => Ok(Approver::Host),
-            Role::Cli | Role::Tui => refused(
-                "a device is paired, so only rlx's app on a paired device lists and answers \
-                 pairing requests; the user on this host does only while no device is paired",
-                HOST_NOT_GATE_HINT,
-            ),
+            // The gate decides per request: any while no device is paired; once one is, a
+            // pin request alone, with its code (#57 part 3).
+            Role::Cli | Role::Tui => Ok(Approver::Host),
             _ => refused(
                 "only rlx's app on a paired device, or the user on this host while no device \
                  is paired, answers pairing requests",
@@ -2939,6 +3282,7 @@ fn served() -> Vec<&'static str> {
         methods::GATE_PAIR,
         methods::GATE_PAIR_REQUESTS,
         methods::GATE_PAIR_ANSWER,
+        methods::GATE_PAIR_WAIT,
         methods::GATE_DEVICES,
         methods::GATE_UNPAIR,
         methods::GATE_AUDIT,

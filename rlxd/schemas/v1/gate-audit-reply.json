@@ -210,6 +210,10 @@
           "description": "The process that paired, as the peer check saw it, when the OS gave anything of it:\nits pid and binary, never its credential.",
           "$ref": "#/$defs/GatePeer"
         },
+        "pin": {
+          "description": "For `unsigned_user`, the executable's pinned hash (#57 part 3).",
+          "$ref": "#/$defs/GatePin"
+        },
         "re_paired": {
           "description": "Whether the device replaced its own credential.",
           "type": "boolean"
@@ -255,6 +259,41 @@
           "minimum": 1
         }
       }
+    },
+    "GatePin": {
+      "title": "GatePin",
+      "description": "An `unsigned_user` device's pin as the wire shows it (#57 part 3): its kind and the\nfirst [`GatePin::SHORT`] hex digits of its hash. The full hash is kept in gate.json\nalone: no reply, event, audit record or log line carries it.\n\n```json\n{\"kind\": \"cdhash\", \"short\": \"3f9a0c1d2e4b\"}\n```",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "description": "What the hash is.",
+          "$ref": "#/$defs/GatePinKind"
+        },
+        "short": {
+          "description": "The hash's first 12 hex digits.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{12}$"
+        }
+      },
+      "required": [
+        "kind",
+        "short"
+      ]
+    },
+    "GatePinKind": {
+      "description": "What a pin's hash is (#57 part 3).",
+      "oneOf": [
+        {
+          "description": "macOS: the kernel's code-directory hash of the running code.",
+          "type": "string",
+          "const": "cdhash"
+        },
+        {
+          "description": "Windows and the Linux AppImage: the SHA-256 of the executable file the process\nruns, read through the pinned process.",
+          "type": "string",
+          "const": "sha256"
+        }
+      ]
     },
     "GateTrust": {
       "description": "What a gate peer's identity check rests on (5.1; #57): the guarantee behind a pairing,\nor behind an app connection's `hello`, from the strongest to the weakest.\n\nrlx's app ships unsigned until it has an Apple Team ID and a Windows code-signing\ncertificate. Each is a build-time value of rlxd's: once set, the signature is required\nand no peer passes unsigned.",

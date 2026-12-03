@@ -91,11 +91,28 @@ fn call(connection: &mut Connection, method: &str, params: Value) -> Value {
     serde_json::from_str(&reply.line).unwrap()
 }
 
+/// `reply`, `gate.pair`'s on `connection`, or, when it waits for a confirm (an
+/// unsigned_user app's first pairing, #57 part 3), what `gate.pair_wait` there gives once
+/// the user on the host confirms it, on a connection of its own, with its code.
+fn confirmed(root: &Path, connection: &mut Connection, reply: Value) -> Value {
+    if reply["data"]["status"] != "pending" {
+        return reply;
+    }
+    let (mut host, hello) = connect(root, Role::Cli, None);
+    assert_eq!(hello["ok"], true, "{hello}");
+    let answer = json!({"request_id": reply["data"]["request_id"], "approve": true,
+        "code": reply["data"]["code"]});
+    let answered = call(&mut host, "gate.pair_answer", answer);
+    assert_eq!(answered["ok"], true, "{answered}");
+    call(connection, "gate.pair_wait", json!({}))
+}
+
 /// Pairs this process (the expected binary): its credential.
 fn pair(root: &Path) -> String {
     let (mut connection, hello) = connect(root, Role::Cli, None);
     assert_eq!(hello["ok"], true, "{hello}");
     let reply = call(&mut connection, "gate.pair", json!({}));
+    let reply = confirmed(root, &mut connection, reply);
     assert_eq!(reply["ok"], true, "{reply}");
     reply["data"]["gate_credential"]
         .as_str()
@@ -189,7 +206,7 @@ fn without_a_packaged_install_the_uid_and_the_binarys_name_are_checked() {
     home.start();
     let run = home.rlxd(&["call", "gate.pair"]);
     assert_eq!(run.error_code(), "not_gate", "rlxd's own client: {run:?}");
-    let run = home.run_of(&app, &["call", "gate.pair"]);
+    let run = home.pair_confirmed(&app, &["call", "gate.pair"]);
     assert_eq!(run.code(), Some(0), "{run:?}");
     assert_eq!(run.data()["trust"], "unsigned_user", "{run:?}");
     let credential = run.data()["gate_credential"].as_str().unwrap().to_owned();
@@ -203,6 +220,17 @@ fn without_a_packaged_install_the_uid_and_the_binarys_name_are_checked() {
     ];
     assert_eq!(home.run_of(&app, &app_hello).code(), Some(0));
     assert_eq!(home.rlxd(&app_hello).error_code(), "not_gate");
+    // #57 part 3: the pin is the SHA-256 of the binary it runs; a byte more is another
+    // app, refused at its hello until it pairs again.
+    assert_eq!(run.data()["pin"]["kind"], "sha256", "{run:?}");
+    common::append_a_byte(&app);
+    let changed = home.run_of(&app, &app_hello);
+    assert_eq!(changed.error_code(), "not_gate", "{changed:?}");
+    assert_eq!(
+        changed.json()["error"]["detail"]["reason"],
+        "app_changed",
+        "{changed:?}"
+    );
     assert!(
         home.log().contains("Linux's weaker guarantee"),
         "{}",
@@ -558,4 +586,145 @@ fn below_linux_5_3_a_runs_hook_is_still_bound_to_its_run_through_its_pid_and_sta
         !log.contains("the process that asked is not inside the run"),
         "the hook was bound to its run: {log}"
     );
+}
+
+// --- #57 part 3: gate.pair_wait checks the peer again (the security review, #5632 M2) ----
+
+/// Set in the exec helper: `ask:<path>` asks to pair, then execs `<path>` keeping its
+/// connection; `wait:<fd>` is the new image, collecting the pairing on connection `fd`.
+const HELPER_EXEC_WAIT: &str = "RLXD_GATE_HELPER_EXEC_WAIT";
+/// What the exec helper prints: `<what> <reply>`.
+const HELPER_SAID: &str = "RLXD_GATE_HELPER said ";
+
+/// Not a test of its own: the helper of the test below, run from its install path.
+#[test]
+fn helper_asks_then_execs_and_waits() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::fd::FromRawFd;
+    use std::os::unix::process::CommandExt;
+    let Ok(mode) = std::env::var(HELPER_EXEC_WAIT) else {
+        return;
+    };
+    if let Some(fd) = mode.strip_prefix("wait:") {
+        // The new image, on the connection it was exec'd holding.
+        let fd: RawFd = fd.parse().unwrap();
+        // SAFETY: the descriptor this process inherited across its exec, its own alone.
+        let stream = unsafe { UnixStream::from_raw_fd(fd) };
+        let wait = json!({"id": 3, "method": "gate.pair_wait", "params": {}});
+        (&stream).write_all(format!("{wait}\n").as_bytes()).unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        println!("\n{HELPER_SAID}waited {}", line.trim());
+        return;
+    }
+    let next = mode.strip_prefix("ask:").unwrap();
+    let home = Home::from_env().unwrap();
+    let stream = UnixStream::connect(home.socket()).unwrap();
+    let token = std::fs::read_to_string(home.token()).unwrap();
+    let hello = json!({"id": 1, "method": "hello", "params": {"token": token.trim(),
+        "protocol_version": 1, "client": "gate-peer-linux", "client_version": "0",
+        "role": "cli", "capabilities": []}});
+    let pair = json!({"id": 2, "method": "gate.pair", "params": {}});
+    (&stream)
+        .write_all(format!("{hello}\n{pair}\n").as_bytes())
+        .unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let (mut hello, mut pending) = (String::new(), String::new());
+    reader.read_line(&mut hello).unwrap();
+    reader.read_line(&mut pending).unwrap();
+    println!("\n{HELPER_SAID}pending {}", pending.trim());
+    let mut go = String::new();
+    std::io::stdin().read_line(&mut go).unwrap();
+    // SAFETY: clears FD_CLOEXEC on this process's own descriptor, so the exec keeps it.
+    assert_eq!(
+        unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_SETFD, 0) },
+        0
+    );
+    let error = std::process::Command::new(next)
+        .args([
+            "--exact",
+            "helper_asks_then_execs_and_waits",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(HELPER_EXEC_WAIT, format!("wait:{}", stream.as_raw_fd()))
+        .exec();
+    panic!("exec {next}: {error}");
+}
+
+#[test]
+fn a_pairing_collected_after_its_app_changed_is_refused() {
+    // gate.pair_wait checks the peer again before it mints: the same level, running the
+    // same code. The app at its install path asks to pair; the file there is then
+    // replaced by one byte more, the pairing confirmed, and the app execs the new file on
+    // the connection that asked, which collects: app_changed, and nothing is paired.
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::fs::PermissionsExt;
+    let home = TestHome::new();
+    let dir = home.root().join("app");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let app = dir.join(rlxd::peer::APP.linux_exe_name);
+    let me = std::env::current_exe().unwrap();
+    common::copy_executable(&me, &app);
+    let install = format!("user|{}|{}", app.display(), dir.display());
+    let home = home.with_env("RLXD_TEST_GATE_INSTALL", &install);
+    home.start();
+    let mut helper = home
+        .command_of(
+            &app,
+            &[
+                "--exact",
+                "helper_asks_then_execs_and_waits",
+                "--nocapture",
+                "--test-threads=1",
+            ],
+        )
+        .env(HELPER_EXEC_WAIT, format!("ask:{}", app.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let out = helper.stdout.take().unwrap();
+    let (lines, said) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).lines().map_while(Result::ok) {
+            if lines.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let next = |what: &str| loop {
+        let line = said
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap_or_else(|e| panic!("the helper said no {what}: {e}"));
+        if let Some(reply) = line
+            .split_once(HELPER_SAID)
+            .and_then(|(_, said)| said.strip_prefix(what))
+        {
+            break serde_json::from_str::<Value>(reply.trim()).unwrap();
+        }
+    };
+    let pending = next("pending ");
+    assert_eq!(pending["data"]["status"], "pending", "{pending}");
+    assert_eq!(pending["data"]["trust"], "unsigned_user", "{pending}");
+    // Another app at the install path: one byte more, put in its place.
+    let changed = dir.join("rlxapp.new");
+    common::copy_executable(&me, &changed);
+    common::append_a_byte(&changed);
+    std::fs::rename(&changed, &app).unwrap();
+    let answer = json!({"request_id": pending["data"]["request_id"], "approve": true,
+        "code": pending["data"]["code"]});
+    let confirmed = home.rlxd(&["call", "gate.pair_answer", &answer.to_string()]);
+    assert_eq!(confirmed.code(), Some(0), "{confirmed:?}");
+    helper.stdin.as_mut().unwrap().write_all(b"go\n").unwrap();
+    let waited = next("waited ");
+    let _ = helper.wait();
+    assert_eq!(waited["error"]["code"], "not_gate", "{waited}");
+    assert_eq!(
+        waited["error"]["detail"]["reason"], "app_changed",
+        "{waited}"
+    );
+    assert!(!home.gate_json().exists(), "nothing was paired");
 }
