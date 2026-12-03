@@ -37,8 +37,6 @@ from aisquare.core import spawn
 from aisquare.core.agent_adapters import claude_provider
 from aisquare.models import ClaudeAccount
 
-PROVIDER_LABELS: Mapping[str, str] = {claude_provider.KIMI: "Kimi Code"}
-"""What prose calls each provider a slot may be backed by."""
 AGENT_OWN_PROVIDER = "Anthropic"
 """What prose calls the provider of every other Claude Code account."""
 
@@ -52,13 +50,13 @@ class Routed:
 
     @property
     def label(self) -> str:
-        """``Kimi Code``."""
-        return PROVIDER_LABELS.get(self.provider.name, self.provider.name)
+        """``Kimi Code`` (the seam's ``SlotProvider.label``)."""
+        return self.provider.label
 
     @property
     def host(self) -> str:
-        """The base URL's host alone (a URL can carry credentials in its user part)."""
-        return urlparse(self.provider.base_url).hostname or self.label
+        """``api.kimi.ai`` (the seam's ``SlotProvider.host``)."""
+        return self.provider.host
 
     @property
     def name(self) -> str:
@@ -207,7 +205,7 @@ def scrub_note(routed: Routed | None, dropped: list[str]) -> str:
     if routed is not None:
         return f"{routed.where()} — not passing {names} from this environment to it"
     return (
-        f"this environment carries a {PROVIDER_LABELS[claude_provider.KIMI]} session's routing "
+        f"this environment carries a {claude_provider.LABEL} session's routing "
         f"— not passing {names} to an {AGENT_OWN_PROVIDER} account"
     )
 
