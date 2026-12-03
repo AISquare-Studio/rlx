@@ -168,9 +168,12 @@ fn rlxd_resolves_every_case_to_the_tables_home() {
             Home::at(&expected).pipe_name(),
             "{name}: Windows' pipe is the expected home's"
         );
+        // rlxd prints the home with this OS's separators, as Python's str(Path) does:
+        // the table's `{elsewhere}/h` is `...\elsewhere\h` on Windows.
+        let native: PathBuf = expected.components().collect();
         assert_eq!(
             rlxd_here(&scratch.user(), &cwd, &vars),
-            expected.display().to_string(),
+            native.display().to_string(),
             "{name}: rlxd here"
         );
         ran += 1;
@@ -182,14 +185,22 @@ fn rlxd_resolves_every_case_to_the_tables_home() {
 fn each_pipe_row_is_the_name_its_home_gives() {
     let table = table();
     let pipes = table["pipes"].as_array().unwrap();
-    assert!(!pipes.is_empty());
+    let mut checked = 0;
     for row in pipes {
         let home = row["home"].as_str().unwrap();
         assert!(!Path::new(home).exists(), "{home} is hashed as written");
+        // A home is hashed as it resolves, which is as written only where it is a whole
+        // path: `/...` on macOS and Linux, `C:\...` on Windows (where `/...` takes the
+        // working directory's drive).
+        if !Path::new(home).is_absolute() {
+            continue;
+        }
         assert_eq!(
             Home::at(home).pipe_name(),
             row["pipe"].as_str().unwrap(),
             "{home}"
         );
+        checked += 1;
     }
+    assert!(checked > 0, "a row is a whole path here");
 }

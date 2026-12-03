@@ -14,7 +14,10 @@
     "`elsewhere`), so a relative home is read from it. `unix_only` cases make a loop of links;",
     "`min_python` cases hold from that Python on (3.13 follows a link after a loop of links,",
     "3.11 and 3.12 do not).",
-    "`pipes` are homes that are not there, hashed as written: each one's pipe name."
+    "`pipes` are homes that are not there, hashed as written: each one's pipe name. rlxd hashes",
+    "a home as it resolves (Python's str(Path(home).resolve())), which is as written where the",
+    "row is a whole path, so home_rule.rs checks the `/` rows on macOS and Linux and the `C:\\`",
+    "row on Windows."
   ],
   "cases": [
     {"name": "a fresh machine is ~/.rlx", "made": [], "env": {}, "home": "~/.rlx"},

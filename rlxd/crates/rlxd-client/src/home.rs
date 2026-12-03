@@ -251,17 +251,20 @@ impl Home {
     /// `\\.\pipe\rlxd-<hash>`: where clients connect on Windows.
     ///
     /// The hash is the first 16 hex digits of the SHA-256 of the home's path, as UTF-8.
-    /// The path is the home's canonical one when it exists, without Windows' `\\?\`
-    /// prefix (Python's `str(Path(home).resolve())`), so two spellings of one home name
-    /// one pipe. A home that does not exist is hashed as written: no rlxd serves it.
+    /// The path is the home's as Python's `str(Path(home).resolve())` spells it
+    /// (`real_path`): its final path, without Windows' `\\?\` prefix, or, while it is
+    /// not there, its longest part that is there resolved and the rest normalized. So
+    /// every spelling of one home names one pipe, there or not (`C:\h/x` and `C:\h\x`
+    /// alike). rlxd makes its home before it names its pipe, so the pipe it serves is the
+    /// one its final path names.
     pub fn pipe_name(&self) -> String {
         format!(r"\\.\pipe\rlxd-{}", self.hash())
     }
 
-    /// The first 16 hex digits of the SHA-256 of the home's canonical path, as UTF-8, as
+    /// The first 16 hex digits of the SHA-256 of the home's resolved path, as UTF-8, as
     /// Python hashes it: the pipe's name carries it.
     fn hash(&self) -> String {
-        let path = canonical(&self.root);
+        let path = real_path(&self.root);
         hex16(&Sha256::digest(path.to_string_lossy().as_bytes()))
     }
 
@@ -883,6 +886,14 @@ mod tests {
         assert_eq!(a.len(), r"\\.\pipe\rlxd-".len() + 16, "{a}");
         assert_eq!(Home::at(dir.join(".")).pipe_name(), a);
         assert_ne!(Home::at(dir.join("another")).pipe_name(), a);
+        // A home that is not there: every spelling of it, `/` or `\` (#762's Windows run).
+        let gone = Home::at(dir.join("rlxd-no-such-home").join("h")).pipe_name();
+        assert_eq!(Home::at(dir.join("rlxd-no-such-home/h")).pipe_name(), gone);
+        assert_eq!(
+            Home::at(dir.join("rlxd-no-such-home/./h/")).pipe_name(),
+            gone
+        );
+        assert_ne!(gone, a);
     }
 
     #[test]
