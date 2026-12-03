@@ -10,15 +10,18 @@ import tomllib
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from datetime import datetime
+from itertools import takewhile
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
 from aisquare.core import harness
+from aisquare.core import program as prog
 from aisquare.core.agent_adapters import codex_config
 from aisquare.core.agent_adapters.codex_shared import SHARE_PARTS
 from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_NAME, DEVTOOLS_PACKAGE, CodexMcp
 from aisquare.core.agent_adapters.types import (
+    ROLES_IN_SETTINGS,
     AgentCapabilities,
     AgentEvent,
     AgentMark,
@@ -49,11 +52,13 @@ from aisquare.core.agent_adapters.types import (
     TelemetryReader,
     Vocabulary,
     WriteScope,
+    _before_separator,
     block_reply,
     command_entry,
     config_assignment,
     config_home,
     executable_name,
+    is_config_assignment,
     option_occurrences,
     option_values,
     package_version,
@@ -84,6 +89,98 @@ APPROVAL_POLICIES = ("on-request", "never")
 _APPROVAL_SWITCHES = frozenset(
     {"--approve-for-me", "--dangerously-bypass-approvals-and-sandbox", "--yolo"}
 )
+#: rlx's own effort flag (Claude Code's), which Codex takes as ``-c model_reasoning_effort``
+#: (:meth:`CodexAdapter.native_args`).
+EFFORT_FLAG = harness.EFFORT_FLAG
+_NO_TOOL_LISTS = "Codex has no tool lists; its sandbox and approvals decide what its tools may do"
+_BROWSER = "Codex's browser is its own browser_use feature, not Chrome"
+_SESSIONS = "Codex resumes and forks with its own commands, which rlx's Restart and Fork give it"
+_SYSTEM_PROMPT = (
+    "Codex's developer_instructions replace its instructions, rlx's persona among them, rather "
+    "than add to them"
+)
+_MCP_SERVERS = "Codex's MCP servers are its config's mcp_servers table"
+_REMOTE_CONTROL = "Codex has no Remote Control"
+_SETTINGS = "Codex's settings are its config.toml, a --profile and -c key=value"
+_PRINT_MODE = (
+    "Codex runs without a window only as its exec command, which a fleet window never runs"
+)
+#: Claude Code's flags (its adapter's ``capabilities``) that Codex has no equivalent for, or
+#: one it reads differently, each with why (:meth:`CodexAdapter.args_refusal`). Its
+#: ``--effort`` is mapped (:data:`EFFORT_FLAG`); ``--model``/``-m`` and one ``--add-dir``
+#: folder are Codex's too, with the same meaning; ``-c`` and ``-p`` are :data:`SHARED_SHORT`.
+FOREIGN_FLAGS: Mapping[str, str] = MappingProxyType(
+    {
+        "--allowedTools": _NO_TOOL_LISTS,
+        "--allowed-tools": _NO_TOOL_LISTS,
+        "--disallowedTools": _NO_TOOL_LISTS,
+        "--disallowed-tools": _NO_TOOL_LISTS,
+        "--tools": _NO_TOOL_LISTS,
+        "--permission-mode": (
+            "Codex's permissions are the role's sandbox and approval_policy settings"
+        ),
+        "--dangerously-skip-permissions": (
+            "Codex's nearest, --dangerously-bypass-approvals-and-sandbox, drops its sandbox too; "
+            "choose that in the role's sandbox and approval_policy settings"
+        ),
+        "--chrome": _BROWSER,
+        "--no-chrome": _BROWSER,
+        "--resume": _SESSIONS,
+        "-r": _SESSIONS,
+        "--continue": _SESSIONS,
+        "--session-id": _SESSIONS,
+        "--fork-session": _SESSIONS,
+        "--append-system-prompt": _SYSTEM_PROMPT,
+        "--append-system-prompt-file": _SYSTEM_PROMPT,
+        "--system-prompt": _SYSTEM_PROMPT,
+        "--mcp-config": _MCP_SERVERS,
+        "--strict-mcp-config": _MCP_SERVERS,
+        "--settings": _SETTINGS,
+        "--setting-sources": _SETTINGS,
+        "--name": "Codex shows no session name",
+        "--remote-control": _REMOTE_CONTROL,
+        "--rc": _REMOTE_CONTROL,
+        "--verbose": "Codex has no verbose switch",
+        "--print": _PRINT_MODE,
+        "--output-format": _PRINT_MODE,
+        "--input-format": _PRINT_MODE,
+        "--json-schema": _PRINT_MODE,
+        "--max-turns": _PRINT_MODE,
+        "--no-session-persistence": _PRINT_MODE,
+        "--bare": _PRINT_MODE,
+    }
+)
+#: Where the app chooses what Codex's permissions are: the role's Sandbox and Approval rows.
+IN_THE_ROLES = f"choose the role's sandbox and approval in {ROLES_IN_SETTINGS}"
+#: Each reason of :data:`FOREIGN_FLAGS` as the app and the phone say it (R13; validator #5592,
+#: gap 3): the flag the person typed is named, Codex's own flags and its settings' keys never
+#: are, and the permission flags say where in rlx the sandbox and approval are chosen.
+APP_REASONS: Mapping[str, str] = MappingProxyType(
+    {
+        _NO_TOOL_LISTS: f"Codex has no tool lists; its sandbox and approval decide what its "
+        f"tools may do: {IN_THE_ROLES}",
+        FOREIGN_FLAGS["--permission-mode"]: "Codex has a sandbox and an approval policy "
+        f"instead: {IN_THE_ROLES}",
+        FOREIGN_FLAGS["--dangerously-skip-permissions"]: "Codex's nearest, a full-access sandbox "
+        f"that never asks, drops its sandbox too: {IN_THE_ROLES}",
+        _BROWSER: "Codex has a browser of its own, not Chrome",
+        _SESSIONS: "Codex resumes and forks its own way, which rlx's Restart and Fork do for it",
+        _SYSTEM_PROMPT: "a system prompt replaces Codex's instructions, rlx's persona among "
+        "them, rather than adding to them",
+        _MCP_SERVERS: "Codex's MCP servers are set in Codex's own settings",
+        _SETTINGS: "Codex's settings are its own config and profiles",
+        _REMOTE_CONTROL: _REMOTE_CONTROL,
+        FOREIGN_FLAGS["--name"]: FOREIGN_FLAGS["--name"],
+        FOREIGN_FLAGS["--verbose"]: FOREIGN_FLAGS["--verbose"],
+        _PRINT_MODE: "Codex answers without a window only in a way a fleet window never runs",
+    }
+)
+#: The short spellings Claude Code and Codex share, each Claude Code's switch and the value that
+#: makes it Codex's option: ``-c key=value`` is Codex's config and ``-p <name>`` its profile;
+#: given none, the word is Claude Code's ``--continue`` or ``--print``.
+SHARED_SHORT: Mapping[str, str] = MappingProxyType({"-c": "--continue", "-p": "--print"})
+#: A Codex profile's name: a word after ``-p`` with spaces or quotes is a prompt, a flag none.
+_PROFILE_NAME = re.compile(r"\w[\w.-]*")
 #: Its model option's spellings (``CodexAdapter.model_flags``).
 MODEL_FLAGS = ("--model", "-m")
 #: The options with a value Codex refuses given twice, each with its spellings: 0.164.0 does
@@ -290,14 +387,15 @@ def _filesystem_table(value: object) -> dict[str, str]:
 #: recorded as this one).
 REVIEWERS = {"ask": "user", "auto": "auto_review"}
 #: The hook events AISquare installs (``capabilities.hooks``) and decodes.
-#: OpenAI's Standard-tier list prices for the models Codex runs, read 2026-11-17 off
+#: OpenAI's Standard-tier list prices for the models Codex runs, read 2026-12-01 off
 #: https://developers.openai.com/api/docs/pricing (:func:`_openai`): every row again, the day
-#: Codex 0.169.1 made gpt-6.2-sol its default. gpt-6.2-sol, gpt-6.2-astra and gpt-6.1-terra,
-#: in 0.169.1's catalog, joined; the rows read on 2026-10-24 were unchanged.
-PRICES_AS_OF = "2026-11-17"
+#: after gpt-5.6-sol's promotional price ended (2026-11-30). gpt-5.6-sol went from $4.00 in,
+#: $20.00 out ($8.00, $30.00 long) to $5.00, $30.00 ($10.00, $45.00 long); every other row
+#: was as read on 2026-11-17.
+PRICES_AS_OF = "2026-12-01"
 PRICES_SOURCE = (
     "OpenAI API list prices, Standard tier: https://developers.openai.com/api/docs/pricing "
-    "(read 2026-11-17)"
+    "(read 2026-12-01)"
 )
 #: The page's short context: ≤272K input tokens.
 _SHORT_CONTEXT = 272_000
@@ -337,7 +435,7 @@ PRICES: Mapping[str, Price] = MappingProxyType(
         "gpt-6-luna": _openai(0.10, 0.50, 0.01, (0.20, 0.75)),
         "gpt-6-sol": _openai(2.00, 10.00, 0.20, (4.00, 15.00)),
         "gpt-6-astra": _openai(10.00, 50.00, 1.00, (20.00, 75.00)),
-        "gpt-5.6-sol": _openai(4.00, 20.00, 0.40, (8.00, 30.00)),
+        "gpt-5.6-sol": _openai(5.00, 30.00, 0.50, (10.00, 45.00)),
         "gpt-5.6-terra": _openai(2.00, 12.00, 0.20, (4.00, 18.00)),
         "gpt-5.6-luna": _openai(0.20, 1.20, 0.02, (0.40, 1.80)),
         "gpt-5.5": _openai(5.00, 30.00, 0.50, (10.00, 45.00), writes=False),
@@ -1080,9 +1178,14 @@ class CodexAdapter:
 
     def native_choice(self, args: Sequence[str]) -> NativeChoice:
         """``-c model=…``/``-c model_reasoning_effort=…``, and ``--model``/``-m`` over both.
-        The effort is a native config value, Codex's to validate: no ``effort_index``."""
+        The effort is a native config value, Codex's to validate: no ``effort_index``. rlx's
+        ``--effort`` is read as the ``-c model_reasoning_effort`` it becomes (:meth:`native_args`),
+        the last of the two winning."""
         model = effort = None
-        for item in option_occurrences(args, "-c", "--config"):
+        for item in option_occurrences(args, "-c", "--config", EFFORT_FLAG):
+            if args[item.index].partition("=")[0] == EFFORT_FLAG:
+                effort = item.value.strip().lower()
+                continue
             parsed = config_assignment(item.value)
             if parsed is None:
                 continue
@@ -1095,6 +1198,27 @@ class CodexAdapter:
         return NativeChoice(models[-1] if models else model, effort)
 
     def native_args(self, args: list[str]) -> list[str]:
+        """``args`` with each rlx ``--effort <level>`` before Codex's ``--`` (a Claude Code
+        binding's, a role's) as Codex's ``-c model_reasoning_effort="<level>"`` in its place,
+        the level through :meth:`reasoning_effort` (``ultracode`` is ``max``; a value that is
+        no level name raises :class:`BadEffortError`), and an effort alias given natively made
+        native."""
+
+        def level(value: str) -> str:
+            native = self.reasoning_effort(value)
+            if native is None:
+                raise BadEffortError(
+                    f"{EFFORT_FLAG} requires a reasoning level, not an empty value"
+                )
+            return native
+
+        args = list(args)
+        for item in reversed(list(option_occurrences(args, EFFORT_FLAG))):
+            args[item.index : item.value_index + 1] = [
+                "-c",
+                f'model_reasoning_effort="{level(item.value)}"',
+            ]
+
         def config(value: str) -> str:
             parsed = config_assignment(value)
             if parsed is not None:
@@ -1343,9 +1467,30 @@ class CodexAdapter:
         answer (``approvals_reviewer="user"``). What the ``native`` arguments already
         choose is not given a second time.
         """
-        # Native modes are deliberately distinct from Claude's approval vocabulary.
+        # Native modes are deliberately distinct from Claude's approval vocabulary. In the app
+        # and on the phone, each refusal says where in rlx to choose, never a flag or a key
+        # (R13; manager #5646 on #86).
         if sandbox is not None and permission_mode is not None:
-            raise ValueError("Use --sandbox for Codex, without --permission-mode")
+            # Where the app or the phone meets it, a Restart replayed the mode the agent was
+            # started with (``LaunchSpec.permission_mode``), and its role has a sandbox since:
+            # the Spawn dialog never passes a mode for Codex (tester #5701).
+            # A Restart, Fresh or not, replays that mode; the phone has no Spawn (manager #5876,
+            # nit 4).
+            role_sandbox = f" ({sandbox})" if sandbox else ""
+            together = (
+                f"this agent was started with a permission of its own ({permission_mode}), and "
+                f"its role now has a sandbox{role_sandbox}, which Codex cannot take together: to "
+                "restart it as it was, set the role's sandbox back to Role default in "
+                f"{ROLES_IN_SETTINGS}, which changes it for every agent of the role; to run it "
+                "on the role's sandbox, stop it and spawn it again"
+            )
+            raise ValueError(
+                prog.shell_advice(
+                    "Use --sandbox for Codex, without --permission-mode",
+                    app=f"{together} (that starts a new conversation)",
+                    phone=f"{together} on the machine (that starts a new conversation)",
+                )
+            )
         sandbox = sandbox if sandbox is not None else permission_mode
         if sandbox is not None and sandbox not in {
             "",
@@ -1354,12 +1499,17 @@ class CodexAdapter:
             "danger-full-access",
         }:
             raise ValueError(
-                "Codex permission mode must be read-only, workspace-write, or "
-                "danger-full-access; Claude permission modes cannot be reused"
+                prog.shell_advice(
+                    "Codex permission mode must be read-only, workspace-write, or "
+                    "danger-full-access; Claude permission modes cannot be reused",
+                    app="Codex's sandbox is read-only, workspace-write or danger-full-access, "
+                    f"never a Claude Code permission mode: {IN_THE_ROLES}",
+                )
             )
         if approval is not None and approval not in APPROVAL_POLICIES:
             raise ValueError(
                 f"Codex approval policy must be {' or '.join(APPROVAL_POLICIES)}, not {approval!r}"
+                + prog.shell_advice("", app=f": {IN_THE_ROLES}")
             )
         if approve_for_me is None and sandbox is None and approval is None:
             return list(self.permission_args(PermissionIntent.for_role(role), role, native).args)
@@ -1374,10 +1524,22 @@ class CodexAdapter:
                 else native_sandbox or native_approval
             )
             if clash is not None:
+                chosen = (
+                    f"the {sandbox} sandbox"
+                    if sandbox not in (None, "", "workspace-write")
+                    else f"approval {approval}"
+                    if approval is not None
+                    else "the sandbox or approval its own args give"
+                )
                 raise ValueError(
-                    f"Codex --approve-for-me reviews approvals in the workspace-write sandbox "
-                    f"and cannot run with {clash}; set fleet.roles.{role}.approve_for_me = "
-                    "false to use it"
+                    prog.shell_advice(
+                        f"Codex --approve-for-me reviews approvals in the workspace-write sandbox "
+                        f"and cannot run with {clash}; set fleet.roles.{role}.approve_for_me = "
+                        "false to use it",
+                        app="Codex's approve for me reviews approvals only in the workspace-write "
+                        f"sandbox, so it cannot run with {chosen}: turn approve for me off for "
+                        f"{role}, or choose another sandbox and approval, in {ROLES_IN_SETTINGS}",
+                    )
                 )
             return ["--approve-for-me", *self._sandbox("workspace", native)]
         if sandbox is None:
@@ -1389,6 +1551,85 @@ class CodexAdapter:
             *(self._reviewer("ask", native) if approval != "never" else []),
             *(self._sandbox(_SCOPES.get(sandbox, "full"), native) if sandbox else []),
         ]
+
+    def args_refusal(
+        self, args: Sequence[str], *, may_prompt: bool, home: Path | None = None
+    ) -> str | None:
+        """Up to Codex's ``--``: a flag of :data:`FOREIGN_FLAGS`, with why, and a short one of
+        :data:`SHARED_SHORT` without Codex's value (Claude Code's), ``-p <name>`` included where
+        ``home`` holds no ``<name>.config.toml`` (none asked while ``home`` is ``None``); an
+        ``--effort``
+        :meth:`native_args` cannot make Codex's (no level, or no level name); an ``--add-dir``
+        with no folder, and unless ``may_prompt`` a word after its folder, which Codex would
+        read as its prompt. Every other option is Codex's to refuse.
+
+        In the app and on the phone (``prog.shell_advice``), a Claude Code flag's refusal names
+        the flag given and why in :data:`APP_REASONS`' words: no flag of Codex's, no key of a
+        setting (R13; validator #5592, gap 3). At a shell, byte for byte what it was."""
+        head = _before_separator(args)
+        for at, arg in enumerate(head):
+            name, inline, folder = arg.partition("=")
+            if arg in SHARED_SHORT:
+                given = head[at + 1] if at + 1 < len(head) else None
+                if arg == "-c" and (given is None or not is_config_assignment(given)):
+                    return prog.shell_advice(
+                        "-c without key=value is Claude Code's --continue, which Codex has no "
+                        f"equivalent for: {FOREIGN_FLAGS['--continue']}",
+                        app="-c with no setting after it is Claude Code's continue, which Codex "
+                        f"has no equivalent for: {APP_REASONS[FOREIGN_FLAGS['--continue']]}",
+                    )
+                if arg == "-p" and (given is None or not _PROFILE_NAME.fullmatch(given)):
+                    return prog.shell_advice(
+                        "-p without a profile name is Claude Code's --print, which Codex has no "
+                        f"equivalent for: {FOREIGN_FLAGS['--print']}; Codex's is "
+                        "--profile <name>",
+                        app="-p with no profile name is Claude Code's print mode, which Codex "
+                        f"has no equivalent for: {APP_REASONS[FOREIGN_FLAGS['--print']]}",
+                    )
+                if (
+                    arg == "-p"
+                    and home is not None
+                    and not (home / f"{given}.config.toml").is_file()
+                ):
+                    return prog.shell_advice(
+                        f"-p {given} names no Codex profile (no {given}.config.toml in its Codex "
+                        "home), so it is Claude Code's --print, which Codex has no equivalent "
+                        f"for: {FOREIGN_FLAGS['--print']}; Codex's is --profile <name>",
+                        app=f"-p {given} names no profile in its Codex home, so it is Claude "
+                        "Code's print mode, which Codex has no equivalent for: "
+                        f"{APP_REASONS[FOREIGN_FLAGS['--print']]}",
+                    )
+                continue
+            if name in FOREIGN_FLAGS:
+                why = FOREIGN_FLAGS[name]
+                return prog.shell_advice(
+                    f"{name} is a Claude Code flag Codex has no equivalent for: {why}",
+                    app=f"{name} is a Claude Code flag Codex has no equivalent for: "
+                    f"{APP_REASONS[why]}",
+                )
+            if name == EFFORT_FLAG:
+                given = folder if inline else head[at + 1] if at + 1 < len(head) else ""
+                try:
+                    if self.reasoning_effort("" if given.startswith("-") else given) is None:
+                        return f"{EFFORT_FLAG} is given no level"
+                except BadEffortError as exc:
+                    return str(exc)
+                continue
+            if name != "--add-dir":
+                continue
+            if not inline:
+                folder = head[at + 1] if at + 1 < len(head) else "-"
+            if not folder or (folder.startswith("-") and not inline):
+                return "--add-dir is given no folder"
+            following = head[at + 1 :] if inline else head[at + 2 :]
+            more_folders = list(takewhile(lambda word: not word.startswith("-"), following))
+            if more_folders and not may_prompt:
+                one_each = " ".join(f"--add-dir {path}" for path in (folder, *more_folders))
+                return (
+                    f"--add-dir takes one folder, and Codex would read {more_folders[0]!r} as "
+                    f"its prompt: write {one_each}"
+                )
+        return None
 
     def permission_args(
         self, intent: PermissionIntent, role: str, native: Sequence[str] = ()
@@ -1421,7 +1662,11 @@ class CodexAdapter:
         if intent.approvals == "auto" and intent.write == "full":
             raise ValueError(
                 "Codex reviews approvals automatically only in the workspace-write sandbox; "
-                "use full:ask or full:never"
+                + prog.shell_advice(
+                    "use full:ask or full:never",
+                    app=f"choose full:ask or full:never as the role's permission in "
+                    f"{ROLES_IN_SETTINGS}",
+                )
             )
         native_sandbox, native_approval = _native_approvals(native)
         sandbox = self._sandbox(intent.write, native)
@@ -1562,7 +1807,7 @@ class CodexAdapter:
         whatever a recorded launch spec said (one from before it had the store writable).
         ``None`` when ``args`` set no such table: the session runs unsandboxed or in a
         sandbox the operator chose. One ``-c`` cannot add a path to the table: Codex
-        splits a ``-c`` key on every dot, and a home's path has them (``~/.aisquare``).
+        splits a ``-c`` key on every dot, and a home's path has them (``~/.rlx``).
 
         Measured on 0.162.1: a ``read`` path inside the writable workspace (or ``/tmp``)
         refuses every write under it, a path that does not exist yet included, which

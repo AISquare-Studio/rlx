@@ -1007,24 +1007,60 @@ _RGB = re.compile(r"rgb\((\d{1,3}), (\d{1,3}), (\d{1,3})\)")
 _BIDI = "؜‎‏‪‫‬‭‮⁦⁧⁨⁩"
 
 
-def _node_report(harness: Path, cards: list[dict[str, object]] | None = None) -> dict[str, Any]:
-    """The harness's report; ``cards``, items the server built, go to it as ``ASQ_CARDS``."""
+NODE_TIMEOUT_S = 120
+"""Each harness runs in well under a second; this is the ceiling for a runner that is slow."""
+
+
+def _node_report(
+    harness: Path,
+    cards: list[dict[str, object]] | None = None,
+    *,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """The harness's report; ``cards``, items the server built, go to it as ``ASQ_CARDS``, and
+    ``env`` as it is (what else the server built, for a scenario to draw).
+
+    node's stdin is the null device, never this process's: under pytest-xdist on Windows that
+    is the worker's execnet channel, a pipe the worker keeps a blocking read on. Windows
+    serves one call at a time on such a pipe, so node, which inherited it, could wait at
+    start for the controller's next message to the worker, and a busy shard sends none for
+    minutes. Both harnesses, on one worker, ran out their 120 s with no output (run
+    44072523971, windows-py3.12 shard 10/10, attempt 1), where each takes under a second.
+    ``test_mcp_own_row_processes`` (#397) detached its children the same way."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("node is not on PATH; the page's runtime checks need it")
     # node writes UTF-8 to a pipe whatever the locale; Windows' cp1252 would garble it.
-    result = subprocess.run(
-        [node, str(harness)],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=120,
-        check=False,
-        env=None if cards is None else {**os.environ, "ASQ_CARDS": json.dumps(cards)},
-    )
+    try:
+        result = subprocess.run(
+            [node, str(harness)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=NODE_TIMEOUT_S,
+            check=False,
+            env=_node_env(cards, env),
+        )
+    except subprocess.TimeoutExpired as exc:  # what it said before it stopped, if anything
+        said = exc.stderr if isinstance(exc.stderr, str) else (exc.stderr or b"").decode()
+        pytest.fail(f"{harness.name} ran {NODE_TIMEOUT_S} s; its stderr: {said!r}")
     assert result.returncode == 0, result.stderr
     report: dict[str, Any] = json.loads(result.stdout)
     return report
+
+
+def _node_env(
+    cards: list[dict[str, object]] | None, env: dict[str, str] | None
+) -> dict[str, str] | None:
+    """node's environment: this process's, with ``ASQ_CARDS`` and ``env`` added; ``None``, this
+    process's as it is, when neither is sent."""
+    if cards is None and env is None:
+        return None
+    added = dict(env or {})
+    if cards is not None:
+        added["ASQ_CARDS"] = json.dumps(cards)
+    return {**os.environ, **added}
 
 
 @pytest.fixture(scope="module")
@@ -1383,9 +1419,11 @@ def test_every_agent_state_has_its_own_badge_and_sentence(node_report: dict[str,
     """Review of the #457 fold, m3: a state the fleet derives that the page's tables lack is
     drawn as ``unknown``, "in a state tmux does not say" — a paused manager was, on the phone.
     Each of ``FleetAgentState`` has a badge with a class of its own and a sentence; a paused
-    one says paused, as the sidebar's ``⏯ paused`` does."""
+    one says paused, as the sidebar's ``⏸ paused`` does: the sidebar's own mark (Q4, one
+    meaning per mark; the page drew ``⏯``, a mark nothing else in asq uses)."""
     from typing import get_args
 
+    from aisquare.cli.ui.sidebar import STATE_CHIP
     from aisquare.models import FleetAgentState
 
     badges, sentences = node_report["states"]["badges"], node_report["states"]["sentences"]
@@ -1393,17 +1431,82 @@ def test_every_agent_state_has_its_own_badge_and_sentence(node_report: dict[str,
     assert states <= set(badges), states - set(badges)
     assert states <= set(sentences), states - set(sentences)
     assert len({cls for _, cls in badges.values()}) == len(badges), "one class a state"
-    assert badges["paused"] == ["paused ⏯", "s-paused"]
-    assert sentences["paused"].startswith("paused") and "fleet resume" in sentences["paused"]
+    assert badges["paused"] == ["paused ⏸", "s-paused"]
+    assert STATE_CHIP["paused"][0] == "⏸", "the sidebar's own paused mark"
+    assert "⏯" not in _text("app.js")
+    # A person's page names no command (R13, finding 3 of #4295): it was "… wait for fleet
+    # resume", the shell's words; it is rlx's Resume, where a person finds it.
+    assert sentences["paused"].startswith("paused") and "Resume in rlx" in sentences["paused"]
     assert ".s-paused" in _text("app.css")
 
 
 # --- the page booted in a fake browser (node) ----------------------------------------------
 
 
+def _paused_fleet() -> dict[str, object]:
+    """``GET api/fleet``'s body as the server builds it (``cli.fleet.agents_json``, which it
+    serves verbatim), for a paused coder, its detail the fleet's ``PAUSED_DETAIL``, and an
+    exited one: the boot harness's ``pausedRows`` draws it."""
+    from datetime import UTC, datetime
+
+    from aisquare.cli.fleet import agents_json
+    from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
+    from aisquare.services import fleet as fleet_service
+
+    def row(label: str, exit_status: int | None = None) -> FleetAgent:
+        return FleetAgent(
+            id=f"agt_{label}",
+            project_id="prj_x",  # the harness's project
+            label=label,
+            role="coder",
+            pane_id="%1",
+            cwd=Path("work"),
+            created_at=datetime(2026, 11, 28, tzinfo=UTC),
+            exit_status=exit_status,
+        )
+
+    statuses = [
+        FleetAgentStatus(agent=row("coder-1"), state="paused", detail=fleet_service.PAUSED_DETAIL),
+        FleetAgentStatus(agent=row("coder-2", 0), state="exited", detail="exit 0"),
+    ]
+    return agents_json(ProjectInfo(id="prj_x", root=Path("work")), statuses)
+
+
+def _limited_lines() -> list[tuple[str, str]]:
+    """Three ``limited`` lines as rlx stores them (``team._limited_text``, which names the
+    ``fleet switch`` that moves the agent) and as the server sends them to the phone
+    (``remote_server.remote_board_text``), oldest first: coder-1's limit two days off, coder-2's
+    twelve minutes off, coder-1's newest. The boot harness's ``boardLimitTimes`` draws them."""
+    from datetime import UTC, datetime, timedelta
+
+    from aisquare.core.claude_accounts import LimitNotice
+    from aisquare.models import ProjectInfo
+    from aisquare.services import team as team_service
+
+    project = ProjectInfo(id="prj_x", root=Path("work"))  # the harness's project
+    now = datetime.now(UTC)
+    lines = []
+    for label, after in (
+        ("coder-1", timedelta(days=2, hours=4)),
+        ("coder-2", timedelta(minutes=12)),
+        ("coder-1", timedelta(hours=3, minutes=10)),
+    ):
+        notice = LimitNotice(window="session", resets_at=now + after)
+        stored = team_service._limited_text(label, "", notice, project=project)
+        lines.append((stored, remote_server.remote_board_text("limited", stored)))
+    return lines
+
+
 @pytest.fixture(scope="module")
 def boot_report() -> dict[str, Any]:
-    return _node_report(BOOT_HARNESS)
+    return _node_report(
+        BOOT_HARNESS,
+        env={
+            "ASQ_PAUSED_FLEET": json.dumps(_paused_fleet()),
+            "ASQ_UNSAVED_REVOKE": remote_server.revoke_unsaved(),
+            "ASQ_BOARD_LIMITED": json.dumps([sent for _, sent in _limited_lines()]),
+        },
+    )
 
 
 def test_a_page_opened_at_unlock_without_a_sign_in_draws_the_unlock_form(
@@ -1942,6 +2045,26 @@ def test_a_usage_limits_reset_is_told_by_the_phones_own_clock(
     assert "13:10" not in rows[1]
 
 
+def test_the_fleet_tab_says_a_paused_row_in_the_persons_words_not_the_machines_detail(
+    boot_report: dict[str, Any],
+) -> None:
+    """R13 on the phone (reviewer #4318, manager #4320 on #71): the Fleet tab drew a paused
+    row's detail as the machine sent it, ``fleet.PAUSED_DETAIL``, "… wait for fleet resume",
+    the shell's command. Drawn from the server's own ``agents_json``, a paused row says the
+    page's own sentence for it, as rlx's agent view says its own (``views.agent``'s
+    ``PAUSED_WORDS``): Resume in rlx brings it back. Every other row keeps the detail it was
+    sent. (The page's whole budget left room for these words alone, not a sentence more.)"""
+    from aisquare.services import fleet as fleet_service
+
+    rows = boot_report["pausedRows"]
+    assert rows == [
+        "coder · paused: Resume in rlx brings it back",
+        "coder · exit 0",
+    ]
+    assert "fleet resume" in fleet_service.PAUSED_DETAIL, "the premise: what the machine sends"
+    assert fleet_service.PAUSED_DETAIL not in rows[0]
+
+
 def test_the_board_tab_leaves_out_a_limits_reset_the_machines_clock_told(
     boot_report: dict[str, Any],
 ) -> None:
@@ -1950,16 +2073,24 @@ def test_the_board_tab_leaves_out_a_limits_reset_the_machines_clock_told(
     the limit lifts this evening beside a card that says 06:10, and a distance that never
     moved. The tab cuts it from every limited line, and only from those, the same whether
     ``GET api/board`` drew the board or the frame that follows, whose sessions say no state
-    and no reset; the card and the Fleet row tell the reset by the phone's clock."""
-    switch_it = " — `aisquare fleet switch {}` moves it to the account with the most headroom"
+    and no reset; the card and the Fleet row tell the reset by the phone's clock.
+
+    The lines are the server's, and name no command (R13). The tab drew "— `rlx fleet switch
+    --project prj_x coder-1` moves it to the account with the most headroom", the stored line's
+    own, which this test pinned (validator #5592, gap 1)."""
+    from tests.test_asq_names_no_command import PHONE_GUARD
+
     report = boot_report["boardLimitTimes"]
     quoted, newest, coder_2, older = report["read"]
     assert quoted == "coder-1 said: hit its session limit · resets in 3h 10m (18:40)"
-    wait = " (or wait for the reset)"
-    assert newest == "coder-1 hit its session limit" + switch_it.format("coder-1") + wait
-    assert older.startswith("coder-1 hit its session limit" + switch_it.format("coder-1"))
-    assert coder_2.startswith("coder-2 hit its session limit" + switch_it.format("coder-2"))
+    assert newest == "coder-1 hit its session limit"
+    assert older == "coder-1 hit its session limit"
+    assert coder_2 == "coder-2 hit its session limit"
+    assert [line for line in report["read"] if PHONE_GUARD.search(line)] == []
     assert report["framed"] == ["after", *report["read"]]
+    for stored, sent in _limited_lines():
+        assert "fleet switch" in stored, "the premise: the stored line names its switch"
+        assert remote_needs._NEEDS_RESET_SAID.search(sent), "the server sends the reset"
 
 
 def test_the_page_finds_a_limits_reset_in_a_board_line_as_the_card_does() -> None:
@@ -3096,25 +3227,68 @@ def test_each_refusal_is_said_in_the_sentence_the_spec_gives_it(
     }
 
 
+THEIR_READ_ONLY = (
+    "writes are off — on the machine run `aisquare remote allow-write on`, or switch Allow write"
+    " actions in the R panel"
+)
+"""The machine's own refusal, for an install whose command is ``aisquare``: what the page
+says, not ``rlx remote …`` of its own (the harness's ``THEIR_READ_ONLY``)."""
+
+
+def test_writes_off_is_said_in_the_machines_own_words_wherever_the_page_says_it(
+    boot_report: dict[str, Any],
+) -> None:
+    """0.10.1's final review: the page hard-coded ``rlx remote allow-write on`` where the
+    server words its 403 with its own program's name (``read_only_reason``, ``prog.word()``):
+    a card's note, and the note under another device's Revoke, said it before any refusal.
+    GET api/remote says the server's sentence now, and a 403 ``read_only``'s own text is kept
+    for every place that says it; an older machine that gives neither gets words that name no
+    command."""
+    told, older = boot_report["serverReadOnly"]["told"], boot_report["serverReadOnly"]["older"]
+    assert told["card"] == [f"Read-only: {THEIR_READ_ONLY}"]
+    assert told["sheet"] == f"Read-onlyThis page can watch but not act: {THEIR_READ_ONLY}.Close"
+    assert told["devices"] == [f"Revoking another device is a write: {THEIR_READ_ONLY}."]
+    assert older["before"] == "writes are off on the machine", "no command of the page's own"
+    assert older["refused"] == {
+        "sheet": f"Read-onlyThis page can watch but not act: {THEIR_READ_ONLY}.Close",
+        "said": THEIR_READ_ONLY,
+    }
+    assert older["devices"] == [f"Revoking another device is a write: {THEIR_READ_ONLY}."]
+
+
+def test_the_page_names_no_command_of_its_own() -> None:
+    """The page says what the machine says, in its program's name; ``rlx remote …`` of its own
+    was wrong for an install whose command is ``aisquare`` (0.10.1's final review)."""
+    assert "rlx remote" not in _text("app.js")
+
+
+def test_the_top_left_is_the_rlx_logo(boot_report: dict[str, Any]) -> None:
+    """The owner's Q3 (0.10.2): the phone page's top-left is ``r\\x``, as the app's is."""
+    assert boot_report["topLeft"] == "where: r\\x"
+
+
 def test_a_503_says_the_machines_reason_and_a_revoke_it_holds_unsaved_leaves_the_list(
     boot_report: dict[str, Any],
 ) -> None:
     """Every 503 said "try again in a moment", whatever the machine said: Tasks with Team
     off, a store that would not open, tmux missing, all for good. A revoke the running Remote
-    held but could not save (remote.json would not write) is answered 503 with the command that
-    saves it, and the phone said to try again while the device stayed listed; tapped again it
+    held but could not save (remote.json would not write) is answered 503 with how to make it
+    hold, and the phone said to try again while the device stayed listed; tapped again it
     answered 404, which looked like success, and a later change to remote.json from a shell
-    signed the stolen phone back in. The page says the machine's sentence, reads the list
-    again (as after a 404: another tab had revoked it), and a sign-out held that way goes to
-    unlock."""
+    signed the stolen phone back in. The page says the machine's sentence, the server's own
+    here, which names Revoke selected in rlx rather than a command (reviewer #4442 on #71),
+    reads the list again (as after a 404: another tab had revoked it), and a sign-out held that
+    way goes to unlock."""
     given = boot_report["reasonsGiven"]
     revoked = given["revoked"]
-    assert "run  aisquare remote revoke dev_4e5f6a7b  on the machine" in revoked["toast"]
+    assert remote_server.revoke_unsaved().format(device="dev_4e5f6a7b") in revoked["toast"]
     assert revoked["toast"].startswith("revoked on the running Remote, but")
+    assert "if dev_4e5f6a7b is there, select it and press Revoke selected" in revoked["toast"]
+    assert "remote revoke" not in revoked["toast"]
     assert revoked["rows"] == ["This device"] and revoked["reads"] == 2
     signed_out = given["signedOut"]
     assert signed_out["hash"] == "#/unlock"
-    assert "aisquare remote revoke dev_0a1b2c3d" in signed_out["toast"]
+    assert remote_server.revoke_unsaved().format(device="dev_0a1b2c3d") in signed_out["toast"]
     assert given["revokedElsewhere"] == {"toast": "no such device", "rows": ["This device"]}
     assert given["tasks"] == [
         "The machine could not answer: the agent orchestrator is disabled (AISQUARE_TEAM=0)"
