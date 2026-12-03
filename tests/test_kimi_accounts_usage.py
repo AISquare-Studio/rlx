@@ -1113,3 +1113,13 @@ def test_the_doctor_says_each_way_a_kimi_slot_can_be_broken(fake_home: Path) -> 
     provider.key_path.unlink()
     gone = claude_kimi.doctor_row(kimi, fetch=_unreachable)
     assert gone is not None and not gone.ok and "is missing" in gone.detail
+
+
+def test_a_kimi_session_is_off_no_ladder() -> None:
+    """Live, coder-kimi-fleet saw a Kimi session on the board as ``[k3.1-pro] ⚠ off-ladder``:
+    on a Kimi slot every rung of every ladder runs the slot's Kimi model, so none is off one."""
+    for role in harness.ROLE_PROFILES:
+        for model in (*claude_kimi.KIMI_IDS, "kimi-code/k3.1-pro"):
+            assert harness.model_mismatch(role, model, agent="claude-code") is None, (role, model)
+    # The control: an Anthropic model off the role's ladder is still said.
+    assert harness.model_mismatch("tester", "claude-haiku-5-5", agent="claude-code") is not None

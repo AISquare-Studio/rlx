@@ -1192,6 +1192,8 @@ def model_mismatch(
     profile = ROLE_PROFILES.get(base_role(role))
     if profile is None:
         return None
+    if _provider_model(model):
+        return None
     if any(
         same_reading(model, one)
         or model_family(model) == _MODEL_SUFFIX.sub("", one.strip().lower())
@@ -1206,6 +1208,15 @@ def model_mismatch(
         return None
     ladder = "→".join(profile.ladder)
     return f"model {model} outside the {role} ladder ({ladder})"
+
+
+def _provider_model(model: str) -> bool:
+    """Whether ``model`` is a Kimi model, which a Kimi-backed slot runs for every rung of every
+    ladder (``agent_adapters.claude_kimi.model_for``): it is off no ladder, because on that slot
+    there is no other model to be on (coder-kimi-fleet saw a live Kimi session flagged)."""
+    from aisquare.core.agent_adapters.claude_kimi import included_model  # it imports this
+
+    return included_model(model)
 
 
 #: Model ids are ``claude-<family>-<version>``-shaped; anything else is untrusted
