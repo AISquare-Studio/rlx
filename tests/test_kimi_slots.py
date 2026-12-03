@@ -728,6 +728,151 @@ def test_reading_the_provider_keeps_no_parse_in_the_shared_cache(fake_home: Path
     assert not {key for key in set(parsed_files._KEPT) - before if key[0].name == core.MARKER}
 
 
+# --------------------------------------------------------------------- what a lookup costs
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """``parsed_files``' clock, five seconds ahead of the files' times: every marker here has
+    settled, as on a machine whose slots were made before today. Move it on by adding to it."""
+    import time
+
+    from aisquare.core import parsed_files
+
+    skew = [5_000_000_000]
+    monkeypatch.setattr(parsed_files, "_clock", lambda: time.time_ns() + skew[0])
+    return skew
+
+
+def _marker_stats(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every ``os.stat`` of a slot's marker from now on."""
+    seen: list[str] = []
+    real = os.stat
+
+    def counting(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        if os.fspath(path).endswith(core.MARKER):
+            seen.append(os.fspath(path))
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", counting)
+    return seen
+
+
+def test_an_anthropic_only_pass_stats_each_marker_once_for_its_provider(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, clock: list[int], tmp_path: Path
+) -> None:
+    """R1 (4): on a machine with no Kimi account, the provider lookup took an overview, a
+    choice, a usage read and a launch's environment from 43 marker stats to 206. Each
+    marker's "no provider" answer is now stat'ed once a pass: the pass costs at most one stat
+    a slot more than the same pass with no lookup at all, and its questions asked again
+    within the second cost none."""
+    from aisquare.core.orchestrator import team_project
+    from aisquare.core.store import store_session
+    from tests.test_usage_aware_accounts import _payload, _slot, _Usage
+
+    accounts = [_slot(f"u{n}@example.com", f"tok-{n}") for n in range(7)]
+    fetch = _Usage({f"tok-{n}": _payload(10 + n) for n in range(7)})
+    root = tmp_path / "repo"
+    root.mkdir()
+    monkeypatch.chdir(root)
+    project = team_project(root)
+    with store_session() as store:
+        store.onboard_project(project)
+
+    def one_pass() -> int:
+        clock[0] += 2_000_000_000  # asq's next tick: past what was fresh
+        with monkeypatch.context() as scoped:
+            seen = _marker_stats(scoped)
+            service.overview()
+            service.choose(role="coder", project=project, fetch=fetch)
+            service.read_usage(accounts, fetch=fetch)
+            service.session_env(accounts[0])
+            return len(seen)
+
+    one_pass()  # warm: the parse caches and the markers' answers
+    with_lookup = one_pass()
+    with monkeypatch.context() as no_lookup:
+        no_lookup.setattr(provider, "_recorded", lambda marker: None)
+        without = one_pass()
+    assert with_lookup - without <= len(accounts), (with_lookup, without)
+    assert all(not provider.is_kimi(account) for account in accounts)
+    # The same questions again within the second: no marker stat for the provider at all.
+    seen = _marker_stats(monkeypatch)
+    for account in accounts:
+        assert provider.provider_of(account) is None and not provider.launch_drops(account)
+    assert seen == []
+
+
+def test_a_marker_rewritten_within_its_timestamp_granularity_is_read_again(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Board #31249: the marker cache kept a read with no racy-window guard, so a same-size
+    write inside one timestamp tick read stale. A fresh marker's answer is not kept."""
+    from aisquare.core import parsed_files
+
+    monkeypatch.setattr(parsed_files, "CTIME_IN_SIGNATURE", False)  # as on Windows
+    account = core.create_account()
+    marker = account.config_dir / core.MARKER
+    before = os.stat(marker)
+    plain = json.loads(marker.read_text())
+    assert provider.provider_of(account) is None
+    kimi = {**plain, "provider": {"name": "kimi", "region": "global", "model": "k3.1-pro"}}
+    body = json.dumps(kimi)
+    padded = json.dumps(plain).ljust(len(body))
+    assert provider.provider_of(account) is None
+    # Same inode, size and modification time: a write a coarse clock and no ctime cannot see.
+    marker.write_text(padded)
+    with marker.open("r+", encoding="utf-8") as handle:
+        handle.write(body.ljust(len(padded)))
+    os.utime(marker, ns=(before.st_atime_ns, before.st_mtime_ns))
+    after = os.stat(marker)
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (
+        before.st_ino,
+        len(padded),
+        before.st_mtime_ns,
+    )
+    found = provider.provider_of(account)
+    assert found is not None and found.region == "global"
+
+
+def test_a_settled_marker_is_read_once_and_a_change_is_read_at_once(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, clock: list[int], kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    plain = core.create_account()
+    reads: list[Path] = []
+    real_read = provider.parsed_files.read_signed
+
+    def counting(path: Path) -> Any:
+        reads.append(path)
+        return real_read(path)
+
+    monkeypatch.setattr(provider.parsed_files, "read_signed", counting)
+    assert provider.provider_of(plain) is None and provider.provider_of(plain) is None
+    clock[0] += 2_000_000_000
+    assert provider.provider_of(plain) is None  # stat'ed again, not read again
+    assert reads == [plain.config_dir / core.MARKER]
+    # A Kimi answer is stat'ed at every call: a re-key's model is read at once.
+    account = kimi_slots.add(FAKE_KEY).status.account
+    assert provider.provider_of(account).model == "k3.1-pro"  # type: ignore[union-attr]
+    kimi_slots.add(FAKE_KEY, model="k3.1-pro[1m]")
+    assert provider.provider_of(account).model == "k3.1-pro[1m]"  # type: ignore[union-attr]
+
+
+def test_a_slot_number_reused_for_a_kimi_account_is_read_as_one_at_once(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, clock: list[int], kimi: Kimi
+) -> None:
+    """Within the second an Anthropic slot's "no provider" is handed out without a stat, a
+    Kimi slot made at its number in this process is read as Kimi: its writer forgets it."""
+    _installed(monkeypatch)
+    anthropic = core.create_account()
+    assert provider.provider_of(anthropic) is None
+    service.remove(anthropic)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    assert account.slot == anthropic.slot
+    assert provider.is_kimi(account)
+
+
 def test_a_key_cut_short_is_refused_before_anything_is_asked(kimi: Kimi) -> None:
     with pytest.raises(kimi_slots.KimiError, match="not a whole key"):
         kimi_slots.add("sk-kimi-test-0000…")
