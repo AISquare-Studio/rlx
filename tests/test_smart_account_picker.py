@@ -334,9 +334,9 @@ def test_a_coder_whose_task_another_open_task_needs_is_high(
     assert tier("coder", done_need.id) == "normal"
     assert tier("manager") == "high"
     assert tier("tester") == tier("reviewer") == tier("validator") == "low"
-    assert service.balance_for("coder").live == {
-        2: {"high": 2},
-        3: {"normal": 1, "low": 2},
+    assert service.balance_for("coder").live == {  # by agent and number (#106)
+        (core.AGENT, 2): {"high": 2},
+        (core.AGENT, 3): {"normal": 1, "low": 2},
     }
 
 

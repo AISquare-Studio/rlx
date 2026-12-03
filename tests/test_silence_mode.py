@@ -68,6 +68,7 @@ from tests.test_fleet_cli import _agent, _install, _status
 from tests.test_fleet_cli import resolved as _resolved
 from tests.test_the_bell_says_what_needs_you import CODER, _alphas_board, _lane
 from tests.test_the_bell_says_what_needs_you import alpha_needs_you as _alpha_needs_you
+from tests.test_the_bell_says_what_needs_you import now as _now
 from tests.test_ui_shell import (
     SIZE,
     Script,
@@ -92,6 +93,7 @@ no_real_tmux = _no_real_tmux
 script = _script
 needing = _needing
 alpha_needs_you = _alpha_needs_you
+now = _now  # alpha_needs_you's own time, read as each test starts (#766)
 board = _board
 resolved = _resolved
 
@@ -562,6 +564,44 @@ def test_the_lane_in_silence_says_silence_hides_the_waiting_never_that_nothing_n
         lead, *rows = lane
         assert lead.startswith("needs you") and len(rows) == 1, lane
         assert f"{MARK} coder-1 waits for you in its pane" in rows[0], lane
+
+
+@pytest.mark.usefixtures("alpha_needs_you")
+def test_in_silence_a_failed_turn_keeps_its_lane_row_draws_no_dot_and_rings_nothing(
+    script: Script, monkeypatch: pytest.MonkeyPatch, rung: list[str]
+) -> None:
+    """#766's failed turn (RA3) with silence on: its ❗ row stays on the lane, as the 🚫 and ❓
+    rows do, being no dot; alpha's card draws no dot, and the failure rings nothing. Turned
+    off, the card's dot is back and nothing rings for the flip silence saw."""
+    _without_questions(monkeypatch)
+    coder = script["prj_alpha"][1]
+    script["prj_alpha"][1] = coder.model_copy(update={"state": "working"})
+
+    def card_dot(app: FleetApp) -> bool:
+        chips = card_for(app, "prj_alpha").query_one(CardChips)
+        return MARK in composited_text(app, chips) or MARK in str(chips.tooltip or "")
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        await _click_the_toggle(pilot, app)
+        failed = {"state": "waiting", "turn_failed": "server_error: Overloaded"}
+        script["prj_alpha"][1] = coder.model_copy(update=failed)
+        await refreshed(app)
+        panel.query_one("#tasks").focus()
+        await settle(app)
+        seen: dict[str, Any] = {"lane": lane_rows(panel), "dot": card_dot(app), "rung": list(rung)}
+        await _click_the_toggle(pilot, app)
+        await refreshed(app)
+        seen["dot back"], seen["rung back"] = card_dot(app), list(rung)
+        return seen
+
+    seen = drive(go)
+    lead, *rows = seen["lane"]
+    assert lead.startswith("needs you") and len(rows) == 1, seen["lane"]
+    assert "❗ coder-1's turn failed: open it to retry" in rows[0], rows
+    assert seen["dot"] is False and seen["rung"] == [], seen
+    assert seen["dot back"] is True and seen["rung back"] == [], seen
 
 
 # --- board -w: its own bell, its own read of the switch, and its plain frame -------------

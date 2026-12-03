@@ -71,7 +71,9 @@ def test_the_pick_across_never_takes_an_account_over_the_line_for_want_of_a_bett
     pick = handoff.pick_across("codex", full.slot)
 
     assert pick.account is None and pick.agent is None
-    least_bad = accounts_service.choose_any(exclude=(full.slot,), live=True, least_bad=True)
+    least_bad = accounts_service.choose_any(
+        exclude=(("codex", full.slot),), live=True, least_bad=True
+    )
     assert least_bad.account is not None and least_bad.account.slot == claude.slot
 
 

@@ -41,6 +41,7 @@ from __future__ import annotations
 import contextlib
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
@@ -2527,8 +2528,8 @@ on (OA2)."""
 SILENCE_OFF_TIP = "Silence: off. Click to silence rlx: no bell, and no needs-you dots."
 SILENCE_ON_TIP = "Silence: on. No bell, and no needs-you dots in rlx. Click to bring them back."
 """The toggle's words, said as its tooltip: the icon alone names nothing (OA2). "Dots", the one
-thing silence hides: the board's lane keeps its 🚫 and ❓ rows, and Display's "Agent marks"
-are another switch's."""
+thing silence hides: the board's lane keeps its ❗, 🚫, 💤 and ❓ rows, and Display's "Agent
+marks" are another switch's."""
 SILENCE_ON_SAID = "Silence on: no bell, and no needs-you dots"
 SILENCE_OFF_SAID = "Silence off: the bell and the needs-you dots are back"
 """What a click on the toggle says, for a moment (OA2)."""
@@ -2714,8 +2715,8 @@ class Sidebar(Vertical):
         """Display ▸ *Live count in the sidebar's title* (``[ui] show_live_count``)."""
         self.silence_shown = False
         """Silence mode as the bottom bar's toggle shows it (OA2, ``[ui] bell`` off)."""
-        self._prev_needs: dict[str, str | None] = {}
-        """The last frame's agents and their needs (``needs.frame``), for the bell."""
+        self._bell = needs_model.Bell()
+        """What the bell has seen of each agent (``needs.Bell``)."""
         self._anchor_key: str | None = None
         """The last row highlighted: where the arrows go on from while none is. Clearing the
         highlight (the Welcome page, onboarding) leaves the place it was."""
@@ -3577,14 +3578,13 @@ class Sidebar(Vertical):
 
     def _ring_on_attention(self, statuses: Iterable[FleetAgentStatus]) -> None:
         """Terminal bell when an agent newly needs the person, by the needs model's rule
-        (``needs.rings``): one bell per frame, only for an agent the last frame saw — never on
-        the first frame (nothing changed; the user just opened the UI) and never while its need
-        stays. The board rings from the same rule only in ``board -w``, where no sidebar is: in
-        asq this bell is the one for every project (RA14)."""
-        after = needs_model.frame(statuses)
-        if needs_model.rings(self._prev_needs, after):
+        (``needs.rings``): one bell per frame, only for an agent an earlier frame saw
+        (``needs.Bell``: a row a failed hand-over took out of the listing comes back as one
+        seen) — never on the first frame (nothing changed; the user just opened the UI) and
+        never while its need stays. The board rings from the same rule only in ``board -w``,
+        where no sidebar is: in asq this bell is the one for every project (RA14)."""
+        if self._bell.ring(needs_model.frame(statuses), datetime.now(UTC)):
             self.app.bell()
-        self._prev_needs = after
 
     # --- keyboard -------------------------------------------------------------------
 

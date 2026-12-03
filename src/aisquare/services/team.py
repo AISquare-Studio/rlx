@@ -1405,17 +1405,9 @@ def session_account(
     if row is not None and row.account_slot is not None:
         from aisquare.core import claude_accounts as accounts_core  # lazy: no import cycle
 
-        # Stop-gap (#106) until 0.10.3 keys every account by agent and number: the row's own
-        # agent's account in the number first, as a Claude Code and a Codex account can share
-        # one (a 0.9.2 rollback's); else the account in it, as it always was.
-        account = next(
-            (
-                each
-                for each in accounts_core.list_accounts()
-                if each.slot == row.account_slot and each.agent == adapter.id
-            ),
-            None,
-        ) or accounts_core.find_account(row.account_slot)
+        # The row's own agent's account in its number: a Claude Code and a Codex account can
+        # share one (a 0.9.2 rollback's), and the other agent's is never this session's (#106).
+        account = accounts_core.find_account(row.account_slot, agent=adapter.id)
         if account is not None:
             return str(account.config_dir)
     env = os.environ.get(adapter.home_env, "").strip()

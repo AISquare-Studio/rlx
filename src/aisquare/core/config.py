@@ -843,7 +843,10 @@ class FleetSettings(BaseModel):
     the captain excluded (``0``: no budget); ``min_free_mb`` refuses a spawn below that
     much available memory, or at critical memory pressure (``0``: off);
     ``test_gate_mb`` is ``fleet gate``'s floor (``0``: ``min_free_mb``) and
-    ``test_gate_wait_minutes`` how long the gate waits for it.
+    ``test_gate_wait_minutes`` how long the gate waits for it. The gate also waits for the
+    CPU, at ``busy_load_per_cpu`` and ``busy_cpu_psi`` below, and runs anyway when it is still
+    busy at that bound (PL9); ``test_gate_workers`` caps a gated pytest's xdist workers
+    (``-n auto`` and ``-n N`` above it; ``0``: no cap).
 
     ``max_agents_per_project`` is a number of at least 1, refused at as it always was, or
     ``"auto"`` (in any case), the default: a spawn is admitted unless the machine is busy,
@@ -922,6 +925,7 @@ class FleetSettings(BaseModel):
     min_free_mb: int = 2048
     test_gate_mb: int = 0
     test_gate_wait_minutes: int = 15
+    test_gate_workers: int = Field(default=3, ge=0)
     busy_floor: int = Field(default=3, ge=1, le=BUSY_FLOOR_MAX)
     busy_burst: int = Field(default=2, ge=0, le=BUSY_FLOOR_MAX)
     busy_load_per_cpu: float = Field(
