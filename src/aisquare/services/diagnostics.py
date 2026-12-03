@@ -3693,19 +3693,24 @@ def _fleet_boards(socket: str, cwd: Path | None) -> list[Path]:
 
 
 def _resolved(path: Path) -> Path:
+    """``path`` resolved, ``~`` expanded by ``paths.expand_user``: a hub the fleet server's
+    environment names as ``~nosuchuser/hub`` is kept as written, where ``Path.expanduser``
+    raised and doctor ended in a traceback (PH1)."""
+    path = paths.expand_user(path)
     try:
-        return path.expanduser().resolve()
+        return path.resolve()
     except OSError:
         return path
 
 
 def _gh_config_dir() -> Path:
-    """Where ``gh`` keeps ``hosts.yml`` — its own precedence, mirrored so we read the right one."""
+    """Where ``gh`` keeps ``hosts.yml`` — its own precedence, mirrored so we read the right one.
+    A ``~nosuchuser`` value is kept as written (``paths.expand_user``, PH1): no file is there."""
     explicit = os.environ.get("GH_CONFIG_DIR", "").strip()
     if explicit:
-        return Path(explicit).expanduser()
+        return paths.expand_user(Path(explicit))
     xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    base = paths.expand_user(Path(xdg)) if xdg else Path.home() / ".config"
     return base / "gh"
 
 

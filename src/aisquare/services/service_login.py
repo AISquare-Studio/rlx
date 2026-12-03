@@ -201,10 +201,13 @@ def _named_home() -> Path | None:
 
 
 def _same_path(one: Path, other: Path) -> bool:
+    """Whether ``one`` and ``other`` are one folder, ``~`` expanded by ``paths.expand_user``: a
+    ``~nosuchuser/x`` home is kept as written, where ``Path.expanduser`` raised (PH1)."""
+    one, other = paths.expand_user(one), paths.expand_user(other)
     try:
-        return one.expanduser().resolve() == other.expanduser().resolve()
+        return one.resolve() == other.resolve()
     except OSError:
-        return one.expanduser().absolute() == other.expanduser().absolute()
+        return one.absolute() == other.absolute()
 
 
 def _named_by() -> str:

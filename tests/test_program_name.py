@@ -398,6 +398,9 @@ _KEEP_FUNCS: dict[tuple[str, str], str] = {
         for name in ("_fork_prompt", "_handoff_prompt", "_restart_prompt", "_resume_prompt")
     },
     ("services/handoff.py", "HandoffBrief._tail"): "an agent's hand-off brief (Q9)",
+    ("services/home_migration.py", "resume_line"): (
+        "the first prompt of an agent the home's move paused and resumed (Q9, 0.10.2.1)"
+    ),
     ("services/captain/actions.py", "_wololo"): "what the captain tells an agent (Q9)",
     ("services/watch.py", "event_text"): "the watch line a manager runs through its broker",
     **{
