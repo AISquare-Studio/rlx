@@ -216,6 +216,16 @@ SKIPPED_LIST=""
 WARNINGS=0
 UNEXPECTED=0
 
+# Administrator rights, asked for once (`sudo_once`). SUDO_STATE is "" until a
+# step needs them; then ok (sudo is open and kept so), root (none needed), dry
+# (--dry-run said it would ask), no (not given, and never asked again) or done
+# (`sudo_done` closed it).
+SUDO_STATE=""
+SUDO_KEEPER=""          # the PID of the loop keeping sudo open, while it runs
+SUDO_REFRESH_SECONDS=60 # how often it refreshes; sudo forgets in 5 (macOS) to 15 minutes
+#: Where Homebrew's installer puts `brew`: Apple silicon, then Intel.
+BREW_PREFIXES="/opt/homebrew /usr/local"
+
 # ---------------------------------------------------------------------------
 # Output
 # ---------------------------------------------------------------------------
@@ -418,23 +428,189 @@ run() {
     fi
 }
 
-# The System class's only elevation (§3.7): sudo for ONE command, visibly, never
-# by re-executing this script as root.
+# The System class's only elevation (§3.7): ONE password, then sudo for each
+# command, visibly ("(sudo) <command>"), never by re-executing this script as
+# root. The password is asked for once, before the first of them (`sudo_once`),
+# and every command after it runs with `sudo -n`, which never asks: a fresh
+# Linux machine used to ask again whenever sudo's cache ran out mid-install.
 sudo_run() {
     if [ "$PKG_SUDO" = "" ]; then
         run "$@"
         return $?
     fi
+    sudo_once "$PKG needs your password once to install packages. rlx never sees or keeps it." \
+        "the packages $PKG would install" || return 1
     if [ "$DRY_RUN" = 1 ]; then
         printf '  %swould run:%s sudo %s\n' "$C_DIM" "$C_RESET" "$*"
         return 0
     fi
     printf '  %s(sudo)%s %s\n' "$C_DIM" "$C_RESET" "$*"
     if [ "$VERBOSE" = 1 ]; then
-        sudo "$@"
+        sudo -n "$@"
     else
-        sudo "$@" >/dev/null 2>&1
+        sudo -n "$@" >/dev/null 2>&1
     fi
+}
+
+# Get administrator rights for the rest of this run, asking for the password at
+# most ONCE. $1 is the one plain line that says why, shown before sudo's own
+# prompt; $2 names what is skipped without them. True when sudo is open (and is
+# kept open until `sudo_done`); false, having said why in plain words, when it
+# is not, and every later call then answers the same without asking again.
+#
+# THE PASSWORD NEVER PASSES THROUGH THIS SCRIPT. `sudo -v` asks for it on the
+# terminal itself, with echo off (and with Touch ID where it is set up for
+# sudo), and keeps it: there is no `read` of it, no `sudo -S`, nothing on
+# stdin, in a variable, in the environment, in a log or in a file. All this
+# script ever learns is sudo's exit status.
+#
+# Asked only when it has to be: not as root, not when sudo is already open (a
+# cache from a moment ago, or NOPASSWD as on CI), never under --dry-run, and
+# never where nobody could answer: with no terminal, or for an account that may
+# not use sudo at all, it says so and skips instead.
+sudo_once() {
+    case "$SUDO_STATE" in
+        ok | root | dry) return 0 ;;
+        no | done) return 1 ;;
+    esac
+    _so_why=$1
+    _so_what=$2
+    if [ "$DRY_RUN" = 1 ]; then
+        SUDO_STATE=dry
+        printf '  %swould ask:%s once for your password, at sudo%ss own prompt, saying: %s\n' \
+            "$C_DIM" "$C_RESET" "'" "$_so_why"
+        return 0
+    fi
+    if [ "$(id -u)" = 0 ]; then
+        SUDO_STATE=root
+        return 0
+    fi
+    if ! have sudo; then
+        SUDO_STATE=no
+        warn "no sudo here, so skipping $_so_what"
+        return 1
+    fi
+    # Open already: nothing to ask. Kept open all the same, because a cache can
+    # run out halfway through Homebrew's Command Line Tools.
+    if sudo -n true 2>/dev/null; then
+        debug "sudo is already open here"
+        _sudo_keep
+        return 0
+    fi
+    # Before any prompt: an account sudo will refuse would type its password
+    # only to be told "not in the sudoers file".
+    if _not_an_administrator; then
+        SUDO_STATE=no
+        warn "$(id -un 2>/dev/null || echo "this account") is not an administrator here, so skipping $_so_what"
+        return 1
+    fi
+    if ! tty_available; then
+        SUDO_STATE=no
+        warn "no terminal to ask for your password on, so skipping $_so_what"
+        return 1
+    fi
+    say ""
+    say "  $_so_why"
+    # Ctrl-C at sudo's prompt says no to it, and the rest of the install goes on.
+    # A trap that only notes it, set for the prompt alone: sudo, a child, gets
+    # Ctrl-C's default (traps are reset across exec), and this shell runs the
+    # trap once sudo has gone, rather than dying with it.
+    _so_declined=0
+    trap '_so_declined=1' INT
+    if sudo -v </dev/tty; then
+        _so_valid=1
+    else
+        _so_valid=0
+    fi
+    if [ "$_so_valid" = 1 ] && [ "$_so_declined" = 0 ]; then
+        _sudo_keep # its traps take over from the prompt's at once
+        return 0
+    fi
+    trap - INT
+    SUDO_STATE=no
+    if [ "$_so_declined" = 1 ]; then
+        # Ctrl-C as sudo took the password still means no: drop what it opened.
+        [ "$_so_valid" = 0 ] || sudo -k 2>/dev/null || true
+        say ""
+        note "no password given, so skipping $_so_what"
+        return 1
+    fi
+    warn "sudo did not take the password, so skipping $_so_what"
+    return 1
+}
+
+# True when sudo will not let this account in whatever password it types, so
+# asking for one would only end in "not in the sudoers file". On macOS that is
+# an account outside the admin group (Homebrew's own test); elsewhere, sudo saying
+# so without a password, in the words Homebrew's installer reads for it.
+_not_an_administrator() {
+    if [ "$OS" = macos ]; then
+        case " $(id -Gn 2>/dev/null) " in
+            *" admin "*) return 1 ;;
+        esac
+        return 0
+    fi
+    _na_said=$(LC_ALL=C sudo -n -l 2>&1) && return 1
+    case "$_na_said" in
+        *" is not in the sudoers file"* | *" is not allowed to run sudo on "* | *" may not run sudo on "*)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+# Keep sudo open for the rest of this run, and close it however the run ends:
+# the EXIT trap covers the end, `die` and `set -e`; the signal traps turn Ctrl-C,
+# TERM and a closed terminal into an exit, so the EXIT trap runs for those too.
+_sudo_keep() {
+    SUDO_STATE=ok
+    trap 'sudo_done' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    # Detached from the terminal's output, so it can hold no pipe open; and it
+    # needs no terminal, because sudo finds its cache by the session's.
+    _sudo_refresh "$$" </dev/null >/dev/null 2>&1 &
+    SUDO_KEEPER=$!
+    debug "keeping sudo open for this run (pid $SUDO_KEEPER)"
+}
+
+# The loop that keeps sudo open: `sudo -n -v` every SUDO_REFRESH_SECONDS, which
+# never asks. TIED TO THE INSTALLER ($1): it stops when `sudo_done` stops it,
+# when the installer is gone (killed outright, with no trap to run), or when
+# sudo will not refresh. Its sleep is a child it waits on, so stopping the loop
+# stops the sleep too rather than leaving it behind. It ignores Ctrl-C, as any
+# background job of a script does; the installer's INT trap stops it.
+_sudo_refresh() {
+    _sr_installer=$1
+    _sr_sleep=""
+    # The sleep's PID is held only while it runs, so the trap never signals a
+    # PID the system has since given to something else.
+    trap '[ -z "$_sr_sleep" ] || { kill "$_sr_sleep" 2>/dev/null; wait "$_sr_sleep" 2>/dev/null || true; }; exit 0' TERM HUP
+    while :; do
+        sleep "$SUDO_REFRESH_SECONDS" &
+        _sr_sleep=$!
+        wait "$_sr_sleep" || true
+        _sr_sleep=""
+        kill -0 "$_sr_installer" 2>/dev/null || exit 0
+        sudo -n -v 2>/dev/null || exit 0
+    done
+}
+
+# Close what `sudo_once` opened: stop the loop and drop sudo's cache (`sudo -k`),
+# so nothing this run leaves behind can use it. Called once the last step that
+# could need it is over, and by the EXIT trap whatever happens first.
+sudo_done() {
+    [ "$SUDO_STATE" = ok ] || return 0
+    SUDO_STATE=done
+    trap - EXIT HUP INT TERM
+    if [ -n "$SUDO_KEEPER" ]; then
+        kill "$SUDO_KEEPER" 2>/dev/null || true
+        wait "$SUDO_KEEPER" 2>/dev/null || true
+        SUDO_KEEPER=""
+    fi
+    sudo -k 2>/dev/null || true
+    debug "sudo closed again"
 }
 
 # stdout <- URL. curl preferred, wget the fallback; -fsSL deliberately (§7.2):
@@ -1721,20 +1897,44 @@ ensure_pkg_manager() {
         note "leaving Homebrew alone — rlx works; its UI will not"
         return 1
     fi
+    # The password first, once, and only now that Homebrew is wanted. Under
+    # `curl … | sh` Homebrew's installer has the pipe for its stdin, not a
+    # terminal, so it runs NONINTERACTIVE: it then checks sudo with `sudo -n`
+    # alone, never asks, and with nothing cached it stops ("Insufficient
+    # permissions to install Homebrew to /opt/homebrew"; "Need sudo access" in
+    # its older releases). So sudo is opened here, in sudo's own hidden prompt,
+    # and kept open while Homebrew, its Command Line Tools and the brew installs
+    # after it run.
+    if ! sudo_once "Homebrew needs your Mac password once to install. rlx never sees or keeps it." \
+        Homebrew; then
+        _brew_unavailable=1
+        note "leaving Homebrew out — rlx works; its UI will not (tmux, gh, git and Node come from Homebrew)"
+        return 1
+    fi
     step "Installing Homebrew"
     if [ "$DRY_RUN" = 1 ]; then
         printf '  %swould run:%s the Homebrew installer\n' "$C_DIM" "$C_RESET"
         _brew_unavailable=1
         return 1
     fi
-    if ! fetch_into_shell \
-        "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh" bash; then
+    # NONINTERACTIVE said rather than left to stdin, so Homebrew never stops to
+    # ask either ("Press RETURN") when this script is run from a file at a
+    # terminal; INTERACTIVE emptied, because Homebrew refuses both at once. In a
+    # subshell, so neither outlives the step.
+    if ! (
+        NONINTERACTIVE=1
+        INTERACTIVE=""
+        export NONINTERACTIVE INTERACTIVE
+        fetch_into_shell \
+            "https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh" bash
+    ); then
         _brew_unavailable=1
         warn "the Homebrew installer failed — skipping tmux, gh, git and Node"
         return 1
     fi
     # Apple silicon puts it in /opt/homebrew, Intel in /usr/local.
-    for _prefix in /opt/homebrew /usr/local; do
+    # shellcheck disable=SC2086  # a list of prefixes, split on purpose.
+    for _prefix in $BREW_PREFIXES; do
         if [ -x "$_prefix/bin/brew" ]; then
             PATH="$_prefix/bin:$PATH"
             export PATH
@@ -1918,7 +2118,7 @@ _gh_add_apt_repo() {
     _arch=$(dpkg --print-architecture 2>/dev/null || echo amd64)
     printf 'deb [arch=%s signed-by=%s] https://cli.github.com/packages stable main\n' \
         "$_arch" "$_key" |
-        ${PKG_SUDO:+sudo }tee /etc/apt/sources.list.d/github-cli.list >/dev/null || return 1
+        ${PKG_SUDO:+sudo -n }tee /etc/apt/sources.list.d/github-cli.list >/dev/null || return 1
     # Unconditional, and NOT `pkg_refresh`: a brand-new source has to be read
     # whether or not the database was refreshed earlier in this run.
     sudo_run apt-get update || true
@@ -3604,6 +3804,10 @@ main() {
     install_extras
     install_agent
     register_devtools_mcp
+    # The last step that could need sudo is over: close it now rather than at
+    # exit, so it is not open while the UI runs (`handoff` execs it, and an
+    # exec runs no EXIT trap).
+    sudo_done
     init_home
     run_doctor
     summary

@@ -449,7 +449,7 @@ def test_the_dnf_major_is_read_because_the_repo_syntax_differs(
 
 
 def test_sudo_is_not_used_when_already_root(tmp_path: Path) -> None:
-    """§3.7: sudo for one command, and never when it would be pointless."""
+    """§3.7: one password, then sudo for each command, and never when it would be pointless."""
     stubs = stub_dir(tmp_path, "bin", "apt-get", "sudo")
     fake_id = stub_dir(tmp_path, "idbin", "id", body='[ "$1" = -u ] && echo 0 || echo root')
     result = sh(
