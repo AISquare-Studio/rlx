@@ -104,7 +104,9 @@ number is reused by another account.
   allowed by the slot's own rules. The sandbox runs on macOS, and on Linux and WSL 2 with
   bubblewrap and socat installed (`sudo apt-get install bubblewrap socat` on Debian and
   Ubuntu). Without them the agent stays in `acceptEdits`, the launch says what to install,
-  and so does `rlx doctor`. A mode you name yourself, and a reviewer's read-only seat, are
+  and so does `rlx doctor`. rlx also checks that bubblewrap can actually make a sandbox,
+  because some kernels and security policies refuse it. Where it can't, the agent stays in
+  `acceptEdits`, and the launch and `rlx doctor` show bubblewrap's own error. A mode you name yourself, and a reviewer's read-only seat, are
   never sandboxed.
 - **Remote Control.** Claude Code turns it on only behind the Anthropic API. A launch on a
   Kimi account leaves it off, with one dim line saying why.

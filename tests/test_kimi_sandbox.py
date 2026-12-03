@@ -14,6 +14,7 @@ The real Claude Code in that sandbox: ``tests/test_claude_native_kimi_fleet.py``
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -151,14 +152,65 @@ def test_the_sandbox_runs_where_claude_codes_own_check_would(
     expected: claude_sandbox.Support,
 ) -> None:
     """macOS always (Seatbelt); Linux and WSL 2 with bubblewrap and socat, the line that
-    installs what is missing by the distribution's family; never WSL 1 or native Windows."""
+    installs what is missing by the distribution's family; never WSL 1 or native Windows.
+    bubblewrap is asked to make a sandbox only where it is all that is left to know."""
     read = _files(
         **{
             str(claude_sandbox.KERNEL_RELEASE): kernel or "",
             str(claude_sandbox.OS_RELEASE): release or "",
         }
     )
-    assert claude_sandbox.support(platform=platform, which=_tools(*present), read=read) == expected
+    asked: list[str] = []
+
+    def makes_one(bwrap: str) -> None:
+        asked.append(bwrap)
+
+    found = claude_sandbox.support(
+        platform=platform, which=_tools(*present), read=read, probe=makes_one
+    )
+
+    assert found == expected
+    assert asked == (["/usr/bin/bwrap"] if expected.ok and platform == "linux" else [])
+
+
+def test_bubblewrap_that_cannot_make_the_sandbox_is_no_sandbox_and_says_why() -> None:
+    """Installed is not enough: where bubblewrap cannot make the sandbox, Claude Code would
+    still run every command through it, unasked, and each would fail (CI's Ubuntu runner on
+    #772). Its own complaint is the reason; there is no line to name as the fix."""
+    found = claude_sandbox.support(
+        platform="linux",
+        which=_tools("bwrap", "socat"),
+        read=_files(**{str(claude_sandbox.KERNEL_RELEASE): "6.8.0-1017-azure"}),
+        probe=lambda bwrap: "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted",
+    )
+
+    assert found == claude_sandbox.Support(
+        False,
+        "bubblewrap cannot make a sandbox here: bwrap: loopback: Failed RTM_NEWADDR: "
+        "Operation not permitted",
+    )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a stand-in bwrap is a POSIX shell script")
+def test_bubblewraps_answer_is_read_from_the_sandbox_it_is_asked_to_make(tmp_path: Path) -> None:
+    """``_probe`` runs bubblewrap with :data:`claude_sandbox.PROBE_ARGS`: nothing when it makes
+    the sandbox; else its first line, its exit status when it says nothing, and the error
+    when it cannot be run at all."""
+    seen = tmp_path / "argv"
+
+    def stand_in(name: str, body: str) -> str:
+        script = tmp_path / name
+        script.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{seen}"\n{body}\n', encoding="utf-8")
+        script.chmod(0o755)
+        return str(script)
+
+    assert claude_sandbox._probe(stand_in("makes", "exit 0")) is None
+    assert seen.read_text(encoding="utf-8").splitlines() == list(claude_sandbox.PROBE_ARGS)
+    refuses = stand_in("refuses", "echo 'bwrap: setting up uid map: Permission denied' >&2\nexit 1")
+    assert claude_sandbox._probe(refuses) == "bwrap: setting up uid map: Permission denied"
+    assert claude_sandbox._probe(stand_in("quiet", "exit 3")) == "it exited 3"
+    gone = claude_sandbox._probe(str(tmp_path / "no-such-bwrap"))
+    assert gone is not None and "no-such-bwrap" in gone
 
 
 # --- what a sandboxed command may write -------------------------------------------------
@@ -490,11 +542,16 @@ def test_the_doctor_says_whether_kimi_agents_run_sandboxed_only_where_there_is_a
 
     _kimi(_claude("kimi@example.com"))
     warned = diagnostics._check_kimi_sandbox()
+    refused = "bubblewrap cannot make a sandbox here: bwrap: setting up uid map: Permission denied"
+    _sandbox_here(monkeypatch, claude_sandbox.Support(False, refused))
+    unmade = diagnostics._check_kimi_sandbox()
     _sandbox_here(monkeypatch, claude_sandbox.Support(True))
     fine = diagnostics._check_kimi_sandbox()
 
     assert warned is not None and warned.status is CheckStatus.warn
     assert warned.fix == "sudo apt-get install -y bubblewrap socat"
     assert "bubblewrap and socat are not installed" in warned.detail
+    assert unmade is not None and unmade.status is CheckStatus.warn
+    assert refused in unmade.detail and unmade.fix is None
     assert fine is not None and fine.status is CheckStatus.ok
     assert "confined to its worktree" in fine.detail

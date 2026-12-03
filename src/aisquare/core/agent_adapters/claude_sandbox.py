@@ -14,7 +14,11 @@ command requires approval"): auto-allow approves no command the sandbox does not
 fallback is the acceptEdits the session would run anyway. ``failIfUnavailable`` there makes
 Claude Code exit at startup, so it is left off and :func:`support` decides before the launch,
 on what Claude Code's own check needs (its sandboxing page): bubblewrap and socat on Linux and
-WSL 2, nothing on macOS; never on WSL 1 or native Windows.
+WSL 2, nothing on macOS; never on WSL 1 or native Windows. Installed is not enough: where
+bubblewrap cannot make the sandbox (a kernel or policy that refuses it unprivileged
+namespaces), Claude Code still runs each command through it, without asking, and every one
+fails (CI's Ubuntu runner, PR #772): so on Linux bubblewrap is asked to make one first
+(:data:`PROBE_ARGS`), and its own complaint is the reason given.
 
 **What a sandboxed command may write** (:func:`writes`): its working directory and the per-user
 temp directory, Claude Code's own grant, which keeps ``.git/hooks``, ``.git/config``, the
@@ -67,12 +71,26 @@ INSTALLERS: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 """Each family of Linux (``/etc/os-release``'s ``ID`` and ``ID_LIKE``) and its install line."""
 
+PROBE_ARGS: tuple[str, ...] = (
+    "--ro-bind", "/", "/",
+    "--dev", "/dev",
+    "--proc", "/proc",
+    "--unshare-net",
+    "--unshare-pid",
+    "--die-with-parent",
+    "--",
+    "true",
+)  # fmt: skip
+"""bubblewrap's arguments for a sandbox as Claude Code's is made: a read-only root, its own
+network (loopback only) and its own processes; ``true`` run in it."""
+
 OS_RELEASE: Final = Path("/etc/os-release")
 KERNEL_RELEASE: Final = Path("/proc/sys/kernel/osrelease")
 
 Which = Callable[[str], str | None]
 Read = Callable[[Path], str | None]
 Git = Callable[[Sequence[str], Path], str | None]
+Probe = Callable[[str], str | None]
 
 
 @dataclass(frozen=True)
@@ -92,8 +110,27 @@ def _read(path: Path) -> str | None:
         return None
 
 
+def _probe(bwrap: str) -> str | None:
+    """``None`` when ``bwrap`` makes the sandbox :data:`PROBE_ARGS` names; else why not, as it
+    says it (its first line)."""
+    try:
+        done = subprocess.run(
+            [bwrap, *PROBE_ARGS], capture_output=True, text=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return str(exc) or type(exc).__name__
+    if done.returncode == 0:
+        return None
+    said = (done.stderr or done.stdout).strip().splitlines()
+    return said[0].strip() if said else f"it exited {done.returncode}"
+
+
 def support(
-    *, platform: str | None = None, which: Which = shutil.which, read: Read = _read
+    *,
+    platform: str | None = None,
+    which: Which = shutil.which,
+    read: Read = _read,
+    probe: Probe = _probe,
 ) -> Support:
     """Whether Claude Code's sandbox can run on this machine (:class:`Support`)."""
     system = sys.platform if platform is None else platform
@@ -106,13 +143,18 @@ def support(
     kernel = read(KERNEL_RELEASE) or ""
     if "Microsoft" in kernel and "WSL2" not in kernel:
         return Support(False, "WSL 1 has no sandbox for Claude Code", "run rlx in WSL 2")
-    missing = [package for command, package in LINUX_TOOLS if which(command) is None]
-    if not missing:
-        return Support(True)
-    are = "is" if len(missing) == 1 else "are"
-    return Support(
-        False, f"{' and '.join(missing)} {are} not installed", install_line(missing, read)
-    )
+    found = {command: which(command) for command, _ in LINUX_TOOLS}
+    missing = [package for command, package in LINUX_TOOLS if found[command] is None]
+    if missing:
+        are = "is" if len(missing) == 1 else "are"
+        return Support(
+            False, f"{' and '.join(missing)} {are} not installed", install_line(missing, read)
+        )
+    bwrap = found["bwrap"]
+    refused = probe(bwrap) if bwrap is not None else None
+    if refused is not None:
+        return Support(False, f"bubblewrap cannot make a sandbox here: {refused}")
+    return Support(True)
 
 
 def install_line(packages: Sequence[str], read: Read = _read) -> str:
@@ -130,11 +172,18 @@ def install_line(packages: Sequence[str], read: Read = _read) -> str:
 
 
 def _git(args: Sequence[str], cwd: Path) -> str | None:
+    from aisquare.core.spawn import git_env
     from aisquare.core.workspace import git_argv
 
     try:
         done = subprocess.run(
-            git_argv(*args), cwd=cwd, capture_output=True, text=True, timeout=10, check=False
+            git_argv(*args),
+            cwd=cwd,
+            env=git_env(),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -150,7 +199,8 @@ def writes(cwd: Path, *, git: Git = _git) -> tuple[list[str], list[str]]:
     lines = (found or "").splitlines()
     if len(lines) != 2:
         return [], []
-    own, common = (Path(line) for line in lines)
+    # Real paths: on macOS /var/tmp is /private/var/tmp, and a rule may be matched on either.
+    own, common = (Path(line).resolve() for line in lines)
     if own == common:
         return [], []
     allow = [common / "objects", own]

@@ -352,7 +352,9 @@ def _check_kimi_sandbox() -> DoctorCheck | None:
     """Only on a machine with a Kimi Code-backed slot (task #98): whether Claude Code's own
     sandbox can run there (``agent_adapters.claude_sandbox.support``). Where it can, a Kimi
     agent's shell commands run without asking, confined to its worktree; where not, it runs in
-    acceptEdits and asks for each command no rule allows, and the row names the install line."""
+    acceptEdits and asks for each command no rule allows, and the row names the install line,
+    where one is the fix; where bubblewrap is installed and cannot make the sandbox, its own
+    complaint is the detail, with no fix to name."""
     from aisquare.core.agent_adapters import claude_provider, claude_sandbox
 
     try:
@@ -368,11 +370,12 @@ def _check_kimi_sandbox() -> DoctorCheck | None:
             "Claude Code's sandbox runs here: a Kimi agent's shell commands run without asking, "
             "confined to its worktree",
         )
-    return _warn(
-        "kimi sandbox",
-        f"Claude Code's sandbox cannot run here ({found.reason}): a Kimi agent asks for each "
-        "shell command no rule allows",
-        found.fix,
+    return DoctorCheck(
+        name="kimi sandbox",
+        status=CheckStatus.warn,
+        detail=f"Claude Code's sandbox cannot run here ({found.reason}): a Kimi agent asks for "
+        "each shell command no rule allows",
+        fix=found.fix or None,
     )
 
 

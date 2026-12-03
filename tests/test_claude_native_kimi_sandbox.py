@@ -19,9 +19,9 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import pytest
 
@@ -42,11 +42,14 @@ from tests.test_claude_native_kimi_fleet import (
 )
 
 pytestmark = native_mark
+T = TypeVar("T")
 __all__ = ["kimi"]  # the fixture, by name
 
 SANDBOX = claude_sandbox.support()
 DIALOG = "Do you want to proceed"
-IDENTITY = ("-c", "user.email=fleet@test", "-c", "user.name=fleet")
+IDENTITY = {"user.email": "fleet@test", "user.name": "fleet"}
+"""The repository's own identity, as a person's checkout has one: a ``git -c`` on the agent's
+line is a command Claude Code asks about in its sandbox too (it can name what git runs)."""
 
 
 def _board_rules_only(live: Live) -> None:
@@ -59,11 +62,11 @@ def _board_rules_only(live: Live) -> None:
 
 
 def _committed(workspace: Path, name: str, text: str) -> None:
+    for key, value in IDENTITY.items():
+        subprocess.run(["git", "-C", str(workspace), "config", key, value], check=True)
     (workspace / name).write_text(text, encoding="utf-8")
     subprocess.run(["git", "-C", str(workspace), "add", name], check=True)
-    subprocess.run(
-        ["git", "-C", str(workspace), *IDENTITY, "commit", "-qm", f"add {name}"], check=True
-    )
+    subprocess.run(["git", "-C", str(workspace), "commit", "-qm", f"add {name}"], check=True)
 
 
 def _subject(tree: Path) -> str:
@@ -95,6 +98,18 @@ def _stopped(live: Live, row: FleetAgent) -> None:
     )
 
 
+def _until(
+    live: Live, row: FleetAgent, check: Callable[[], T | None], seconds: float, what: str
+) -> T:
+    """:meth:`Live.until`, whose failure says what ``row``'s tool calls returned besides its
+    screen: a sandboxed command that failed shows only "Ran 1 shell command" there."""
+    try:
+        return live.until(check, seconds, what, row.pane_id)
+    except AssertionError as failed:
+        returned = _results(live, row) or "(no tool result)"
+        raise AssertionError(f"{failed}\n--- what its tool calls returned:\n{returned}") from None
+
+
 def _turn(live: Live, row: FleetAgent, line: str, seconds: float = 180) -> str:
     """``line`` told to ``row``'s session, its one tool call run and answered with nobody at
     the keyboard: a dialog would hold the turn, and the wait would fail showing it. What the
@@ -106,8 +121,8 @@ def _turn(live: Live, row: FleetAgent, line: str, seconds: float = 180) -> str:
         return now if now != before else None
 
     fleet.tell(live.project, row.label, line)
-    found = live.until(
-        answered, seconds, f"the result of {line!r} (a dialog on screen holds it)", row.pane_id
+    found = _until(
+        live, row, answered, seconds, f"the result of {line!r} (a dialog on screen holds it)"
     )
     live.until(lambda: live.state(row.session_id) == "waiting", seconds, "idle", row.pane_id)
     assert DIALOG not in live.screen(row.pane_id)
@@ -146,7 +161,7 @@ def test_a_kimi_coder_works_unattended_in_its_worktree_in_claude_codes_sandbox(
     assert row.worktree and tree != live.workspace.resolve()
 
     # pytest, in the worktree, with nobody answering.
-    live.until(lambda: "1 passed" in _results(live, row), 240, "pytest's result", row.pane_id)
+    _until(live, row, lambda: "1 passed" in _results(live, row), 240, "pytest's result")
     live.until(lambda: live.state(row.session_id) == "waiting", 240, "idle", row.pane_id)
     assert DIALOG not in live.screen(row.pane_id)
 
@@ -155,9 +170,7 @@ def test_a_kimi_coder_works_unattended_in_its_worktree_in_claude_codes_sandbox(
     _turn(
         live,
         row,
-        "[[bash echo made > made.txt && git add made.txt && git "
-        + " ".join(IDENTITY)
-        + " commit -qm made-in-the-sandbox]]",
+        "[[bash echo made > made.txt && git add made.txt && git commit -qm made-in-the-sandbox]]",
     )
     assert _subject(tree) == "made-in-the-sandbox"
     assert _subject(live.workspace) == "add test_probe.py", "the principal checkout untouched"
