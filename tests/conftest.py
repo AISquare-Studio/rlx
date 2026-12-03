@@ -585,6 +585,7 @@ NETWORK_FILES = frozenset(
         "test_claude_native.py",
         "test_claude_native_accounts.py",
         "test_claude_native_fleet.py",
+        "test_claude_native_kimi_fleet.py",
         "test_claude_native_transcript.py",
         "test_codex_native.py",
         "test_codex_native_295_296.py",
