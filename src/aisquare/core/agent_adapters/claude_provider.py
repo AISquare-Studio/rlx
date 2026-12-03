@@ -43,7 +43,7 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from aisquare.core import atomic, locking
+from aisquare.core import atomic, locking, parsed_files
 from aisquare.models import AccountProvider, ClaudeAccount
 
 KIMI: Final = "kimi"
@@ -103,6 +103,17 @@ EFFORT_VAR: Final = "CLAUDE_CODE_EFFORT_LEVEL"
 EFFORT: Final = "high"
 WINDOW_VARS: tuple[str, ...] = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS")
 KEY_HELPER: Final = "apiKeyHelper"
+
+BOARD_COMMANDS: tuple[str, ...] = ("task", "note", "board", "team")
+"""rlx's commands a fleet agent runs to take part in its team: claim, show, review and finish a
+task, leave a note, read the board and a teammate's update. A Kimi slot's own ``settings.json``
+allows them (:func:`board_rules`), under every name a printed command starts with: its
+sessions run in acceptEdits, with no reviewer to approve a command (Claude Code's auto mode
+is Anthropic's), so the kickoff's first ``aisquare task claim`` waited for a person, and the
+plain claude's rules may allow nothing (the owner's: board #31290). Narrowly these four: a
+test run, a commit or any other real work is not allowed by rlx (board #31291). Written at the
+add and a re-key, and made sure of at every launch onto the slot and at ``accounts settings
+--sync``, so a slot made before they were (the owner's slot 8) has them too (board #31421)."""
 
 LOGIN_OVERRIDES: tuple[str, ...] = (
     "ANTHROPIC_API_KEY",
@@ -175,39 +186,76 @@ def _marker(account: ClaudeAccount) -> Path:
     return account.config_dir / MARKER
 
 
-_RECORDS: dict[str, tuple[tuple[int, int, int], dict[str, Any] | None]] = {}
-"""Each marker's ``provider`` record as last read, by the marker's path, with its stat
-(``st_ino``, ``st_mtime_ns``, ``st_size``: a write replaces it by rename): read again only
-when the marker changed. Its own, never
-``core.parsed_files``' LRU, which every overview fills with the slots' ``.claude.json``
-parses: a marker kept there doubled each Anthropic slot's share of it (the A1 tester's
-blocker on #742)."""
+@dataclass(frozen=True)
+class _Kept:
+    signature: parsed_files.Signature
+    record: dict[str, Any] | None
+    checked: int
+    """When the marker last had :attr:`signature`, on ``parsed_files``' clock."""
+
+
+_RECORDS: dict[str, _Kept] = {}
+"""Each marker's ``provider`` record as last read, by the marker's path, under the stat
+signature of the bytes it came from (``core.parsed_files.signature``: modification and
+status-change times, size, inode); read again only when the marker changed. Kept only once
+the marker has settled (``parsed_files.settled``: written :data:`parsed_files.RACY_NS` or more
+before it was read, and unchanged while read), the rule the parse cache keeps: a write within
+the filesystem's timestamp granularity at the same size is no change a stat can see, so a
+fresh marker is read at every call (the A1 tester's note on #742, board #31249).
+
+Its own, never ``core.parsed_files``' LRU, which every overview fills with the slots'
+``.claude.json`` parses: a marker kept there doubled each Anthropic slot's share of it (the A1
+tester's blocker on #742). Bounded by the slots there are, as it is keyed by their paths."""
 _RECORDS_LOCK = threading.Lock()
+
+NOT_KIMI_FRESH_NS: Final = 1_000_000_000
+"""How long a settled marker's "no provider" answer is handed out without a stat: one second.
+Asked by every account question (an identity, a sign-in, a token, a launch's drops), one
+overview of Anthropic slots stat'ed each marker five times over (R1: 43 marker stats per
+overview, choose, usage and launch before Kimi, 206 after); now once a second. Only that
+answer: an existing slot is never made Kimi in place (``services.kimi_slots`` adds a new
+slot, and refreshes only a Kimi one, then forgets what was kept of it), and a Kimi answer,
+whose key and model a re-key changes, is checked at every call."""
 
 
 def _recorded(marker: Path) -> dict[str, Any] | None:
     """The marker's ``provider`` object, or ``None`` (no marker, no field, not JSON)."""
     key = str(marker)
-    try:
-        st = marker.stat()
-    except OSError:
-        with _RECORDS_LOCK:
-            _RECORDS.pop(key, None)
-        return None
+    now = parsed_files.now_ns()
     with _RECORDS_LOCK:
         kept = _RECORDS.get(key)
-    stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
-    if kept is not None and kept[0] == stamp:
-        return kept[1]
+    if kept is not None and kept.record is None and 0 <= now - kept.checked < NOT_KIMI_FRESH_NS:
+        return None
     try:
-        found = json.loads(marker.read_text(encoding="utf-8"))
+        current = parsed_files.signature(marker)
+    except OSError:
+        forget(marker)
+        return None
+    if kept is not None and kept.signature == current:
+        with _RECORDS_LOCK:
+            _RECORDS[key] = _Kept(current, kept.record, now)
+        return kept.record
+    try:
+        read, body = parsed_files.read_signed(marker)
+        found: Any = json.loads(body.decode("utf-8"))
+        after = parsed_files.signature(marker)
     except (OSError, ValueError):
-        found = None
+        forget(marker)
+        return None
     field = found.get(MARKER_FIELD) if isinstance(found, dict) else None
     record = field if isinstance(field, dict) else None
     with _RECORDS_LOCK:
-        _RECORDS[key] = (stamp, record)
+        if parsed_files.settled(read, after, now):
+            _RECORDS[key] = _Kept(read, record, now)
+        else:
+            _RECORDS.pop(key, None)  # written while read, or too fresh: read at the next call
     return record
+
+
+def forget(marker: Path) -> None:
+    """Drop what is kept of ``marker``: its writer in this process, after writing it."""
+    with _RECORDS_LOCK:
+        _RECORDS.pop(str(marker), None)
 
 
 def provider_of(account: ClaudeAccount) -> SlotProvider | None:
@@ -346,9 +394,20 @@ def settings_env(model: str, base_url: str) -> dict[str, str]:
     return env
 
 
+def board_rules() -> list[str]:
+    """``Bash(aisquare task:*)`` and the like: :data:`BOARD_COMMANDS` as Claude Code permission
+    rules, for each word a printed command starts with (``core.program.PRINTED``)."""
+    from aisquare.core import program
+
+    return [f"Bash({word} {command}:*)" for word in program.PRINTED for command in BOARD_COMMANDS]
+
+
 def apply_settings(settings: Mapping[str, Any], provider: SlotProvider) -> dict[str, Any]:
     """``settings`` (a slot's parsed ``settings.json``) with the provider's keys set over it:
-    the key helper and :func:`settings_env`; everything else (rlx's hooks among it) kept."""
+    the key helper and :func:`settings_env`, and rlx's board commands added to its own
+    ``permissions.allow`` (:func:`board_rules`) where it lacks them; everything else (rlx's
+    hooks among it, its other rules) kept. A ``permissions`` or ``allow`` that is not what
+    Claude Code reads is left as it is."""
     merged = dict(settings)
     env = merged.get("env")
     merged["env"] = {
@@ -356,7 +415,9 @@ def apply_settings(settings: Mapping[str, Any], provider: SlotProvider) -> dict[
         **settings_env(provider.model, provider.base_url),
     }
     merged[KEY_HELPER] = key_helper(provider.key_path)
-    return merged
+    from aisquare.core.claude_sharing import with_allowed
+
+    return with_allowed(merged, board_rules())
 
 
 def launch_drops(account: ClaudeAccount) -> tuple[str, ...]:
@@ -425,7 +486,8 @@ def update_marker(
     (the provider a key's add or re-key records): one in the Accounts page and one in a shell
     can run at once, and each read the marker before the other wrote it, so a re-key racing an
     enable lost one of the two (R1 hard review, nits). Now the second waits for the first and
-    reads what it wrote. ``TimeoutError`` (an ``OSError``) past
+    reads what it wrote. What :func:`_recorded` kept of the marker is forgotten with the
+    write. ``TimeoutError`` (an ``OSError``) past
     :data:`MARKER_LOCK_WAIT_SECONDS`; ``load``'s errors as it raises them."""
     marker = _marker(account)
     with locking.holding(account.config_dir / MARKER_LOCK, wait_s=MARKER_LOCK_WAIT_SECONDS):
@@ -433,4 +495,5 @@ def update_marker(
         if not change(data):
             return False
         atomic.write_replacing(marker, dump(data))
+        forget(marker)  # this process's kept answer is the old bytes' (a number reused, too)
     return True

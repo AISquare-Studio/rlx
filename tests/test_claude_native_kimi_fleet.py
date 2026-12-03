@@ -72,10 +72,11 @@ LIVE_FIRST = (
     f"Use the Bash tool to run exactly `echo {TOOL_WORD}`. Then reply with the single word: done"
 )
 LIVE_TOLD = "Reply with the single word: back"
-RESUME_COMMANDS = ("Bash(aisquare:*)", "Bash(rlx:*)", "Bash(git status:*)", "Bash(git log:*)")
-"""What a restarted agent's hand-off line has it run (the board, ``git status``), allowed as a
-person would allow it: on a Kimi slot the agent runs in acceptEdits (auto mode's check is
-Anthropic's), where a command no rule allows asks."""
+BOARD_TOLD = "[[bash aisquare board]]"
+"""The stub's told line: a board command, run as the restarted agent's Bash call. On a Kimi slot
+the agent runs in acceptEdits (auto mode's check is Anthropic's), where a command no rule allows
+waits for a person: it runs on the rule ``accounts add --kimi`` wrote (R1 B1), and on nothing
+the test allowed by hand."""
 
 
 # --- the stub as Kimi Code's endpoint ------------------------------------------------------
@@ -129,18 +130,21 @@ class KimiStub(Stub):
 # --- the fleet's kit and its round trip ---------------------------------------------------
 
 
-def kimi_slot(workspace: Path, key: str, region: str | None = None) -> ClaudeAccount:
+def kimi_slot(
+    workspace: Path, key: str, region: str | None = None, *, new: bool = False
+) -> ClaudeAccount:
     """A throwaway Kimi-backed slot under the test's own home, made the way ``rlx accounts add
-    --kimi --key-file`` makes it (``services.kimi_slots.add``), then ``workspace`` trusted, the
-    one Bash call allowed and Claude Code's own side traffic off, as the native suites' config
-    dirs have it. ``key`` is held in memory only to hand to the slot's creation."""
-    added = kimi_slots.add(key, region=region)
+    --kimi --key-file`` makes it (``services.kimi_slots.add``), then ``workspace`` trusted and
+    Claude Code's own side traffic off, as the native suites' config dirs have it. Its
+    permissions are what the add wrote, nothing more (R1 B1: the round trip passed on rules the
+    test seeded by hand, which no slot had). ``key`` is held in memory only to hand to the
+    slot's creation."""
+    added = kimi_slots.add(key, region=region, new=new)
     account = next(a for a in core.managed_accounts() if a.slot == added.status.account.slot)
-    _merge(
-        account.config_dir / "settings.json",
-        env=dict(QUIET_ENV),
-        permissions={"allow": [f"Bash(echo {TOOL_WORD})", *RESUME_COMMANDS]},
-    )
+    settings = account.config_dir / "settings.json"
+    written = json.loads(settings.read_text(encoding="utf-8")).get("permissions", {})
+    assert written.get("allow") == claude_provider.board_rules(), written
+    _merge(settings, env=dict(QUIET_ENV))
     _merge(
         core.claude_json_path(account),
         projects={str(workspace): {"hasTrustDialogAccepted": True, "allowedTools": []}},
@@ -373,7 +377,7 @@ def test_a_kimi_slot_spawns_joins_runs_a_tool_stops_and_resumes_its_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with fleet_kit(FAKE_KEY, monkeypatch) as live:
-        round_trip(live, f"[[bash echo {TOOL_WORD}]]", "back")
+        round_trip(live, f"[[bash echo {TOOL_WORD}]]", BOARD_TOLD)
 
     # Every turn went to the slot's base URL, on the slot's model, whatever the fleet's window
     # asked for (the settings' model pins map Claude Code's aliases onto it).
@@ -382,9 +386,199 @@ def test_a_kimi_slot_spawns_joins_runs_a_tool_stops_and_resumes_its_session(
     assert {turn.model for turn in kimi.turns} == {claude_provider.DEFAULT_MODEL}
     # The restart resumed the conversation: the told turn carries the first one's tool result.
     assert TOOL_WORD in kimi.turns[-1].everything
+    # The told board command ran with no dialog, on the rule the add wrote: its result came
+    # back (a dialog no one answers sends none, and the wait above times out).
+    assert kimi.turns[-1].tool_results, "the board command's result"
     # Signed by the slot's key helper alone: the key check and every turn carry the slot's
     # key, as x-api-key and, where sent, as a bearer token; nothing else.
     assert kimi.signed[0][0] == "/coding/v1/models"
     for path, api_key, bearer in kimi.signed:
         assert api_key == FAKE_KEY, path
         assert bearer in (None, f"Bearer {FAKE_KEY}"), path
+
+
+# --- a slot made before the board rules: spawn, switch and restart onto it ------------------
+
+DIALOG = ("requires approval", "Do you want to proceed")
+"""What Claude Code's permission dialog says: a Kimi session waiting for a person."""
+
+
+def _as_made_before_board_rules(account: ClaudeAccount) -> None:
+    """``account`` as rlx wrote a Kimi slot before the board rules (rc/kimi 10c64569d, the
+    owner's slot 8): no permissions block, no merge record."""
+    from aisquare.core import claude_sharing
+
+    path = account.config_dir / "settings.json"
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    settings.pop("permissions", None)
+    path.write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    (account.config_dir / claude_sharing.MERGED_RECORD).unlink(missing_ok=True)
+
+
+def _allow(account: ClaudeAccount) -> Any:
+    settings = json.loads((account.config_dir / "settings.json").read_text(encoding="utf-8"))
+    return settings.get("permissions", {}).get("allow")
+
+
+def _result_count(records: list[dict[str, Any]]) -> int:
+    return sum(
+        1
+        for record in records
+        for block in ((record.get("message") or {}).get("content") or [])
+        if isinstance(block, dict) and block.get("type") == "tool_result"
+    )
+
+
+def _ran_unasked(live: Live, pane: str, session_id: str | None, before: int, what: str) -> None:
+    """The told Bash call ran: its result is in the transcript, and no permission dialog came
+    first (one is a failure at once: no one answers it, and the agent waits for good)."""
+
+    def ran() -> bool:
+        screen = live.screen(pane)
+        if any(word in screen for word in DIALOG):
+            raise AssertionError(f"{what}: a permission dialog\n{screen}")
+        return _result_count(live.transcript(session_id)) > before
+
+    live.until(ran, 120, what, pane)
+    live.until(lambda: live.state(session_id) == "waiting", 120, f"idle after {what}", pane)
+
+
+def _told_board(
+    live: Live, label: str, pane: str, session_id: str | None, what: str, told: str = BOARD_TOLD
+) -> None:
+    """``told`` (:data:`BOARD_TOLD`) typed into ``label`` once it waits at its prompt, and its
+    Bash call run unasked."""
+    live.ready(pane, 120)
+    live.until(lambda: live.state(session_id) == "waiting", 120, f"waiting before {what}", pane)
+    before = _result_count(live.transcript(session_id))
+    live.until(
+        lambda: fleet.tell(live.project, label, told, note=False).delivered,
+        60,
+        f"{what}: the told line typed",
+        pane,
+    )
+    _ran_unasked(live, pane, session_id, before, what)
+
+
+def test_a_kimi_slot_made_before_the_board_rules_runs_them_after_spawn_switch_and_restart(
+    kimi: KimiStub,
+    keychain_fake_for_children: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Board #31421: the board rules were written at the add alone, so a slot made before
+    them (the owner's slot 8) never got them, and its agent waited at its first ``aisquare
+    board`` after a spawn, a switch onto it and a restart alike. Every launch onto a Kimi slot
+    now makes sure of them, with ``[accounts] share_settings`` off (its default)."""
+    with fleet_kit(FAKE_KEY, monkeypatch) as live:
+        first = live.account
+        second = kimi_slot(live.workspace, FAKE_KEY, new=True)
+        for account in (first, second):
+            _as_made_before_board_rules(account)
+            assert _allow(account) is None
+        assert not load_config().accounts.share_settings
+
+        # Spawn onto the first, its first message the board command.
+        receipt = fleet.spawn(
+            live.project,
+            "coder",
+            agent=AGENT,
+            worktree=False,
+            account=str(first.slot),
+            prompt=BOARD_TOLD,
+        )
+        row = receipt.agent
+        live.until(lambda: live.session(row.session_id), 90, "on the board", row.pane_id)
+        _ran_unasked(live, row.pane_id, row.session_id, 0, "spawn: aisquare board")
+        assert _allow(first) == claude_provider.board_rules()
+
+        # A switch Kimi to Kimi onto the second, resumed, and the board command told.
+        assert _allow(second) is None
+        switched = fleet.switch(live.project, row.label, to=str(second.slot))
+        assert switched.resumed and switched.to_slot == second.slot, switched.notes
+        moved = switched.started
+        _told_board(live, moved.label, moved.pane_id, row.session_id, "switch: aisquare board")
+        assert _allow(second) == claude_provider.board_rules()
+        # git status needs no rule in acceptEdits (read-only); one command line that joins it
+        # to a board command runs too, now that the board command has its rule (#31396: a
+        # resumed coder waited on 'aisquare board and git status').
+        for told in ("[[bash git status]]", "[[bash git status && aisquare board]]"):
+            _told_board(live, moved.label, moved.pane_id, row.session_id, f"switch: {told}", told)
+
+        # A restart on the second, its rules taken out again first: the launch writes them.
+        fleet.stop(live.project, moved.label)
+        live.until(
+            lambda: (s := live.session(row.session_id)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            moved.pane_id,
+        )
+        _as_made_before_board_rules(second)
+        restarted = fleet.restart(live.project, moved.label)
+        assert restarted.resumed, restarted.notes
+        back = restarted.started
+        _told_board(live, back.label, back.pane_id, row.session_id, "restart: aisquare board")
+        assert _allow(second) == claude_provider.board_rules()
+        fleet.stop(live.project, back.label)
+        live.until(
+            lambda: (s := live.session(row.session_id)) is not None and s.ended_at is not None,
+            60,
+            "its last SessionEnd",
+            back.pane_id,
+        )
+
+
+def test_the_plain_claudes_deny_on_a_board_command_is_kept_and_claude_code_refuses_it(
+    kimi: KimiStub,
+    keychain_fake_for_children: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Board #31436 and #31441: the plain claude's deny of ``Bash(aisquare task done:*)``, and
+    one equal to a board rule (``Bash(aisquare note:*)``), were dropped from the Kimi slot, and
+    its agent ran them unprompted. A deny is merged whatever it catches: Claude Code refuses
+    the command, with no dialog. An ask broader than the board rules (``Bash(aisquare:*)``) is
+    not merged: ``aisquare board`` runs unasked."""
+    plain = accounts_service.settings_source()  # the test's own home (isolated_agent_home)
+    plain.parent.mkdir(parents=True, exist_ok=True)
+    plain.write_text(
+        json.dumps(
+            {
+                "permissions": {
+                    "ask": ["Bash(aisquare:*)"],
+                    "deny": ["Bash(aisquare task done:*)", "Bash(aisquare note:*)"],
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    with fleet_kit(FAKE_KEY, monkeypatch) as live:
+        written = json.loads((live.account.config_dir / "settings.json").read_text())
+        assert written["permissions"]["deny"] == [
+            "Bash(aisquare task done:*)",
+            "Bash(aisquare note:*)",
+        ]
+        assert "ask" not in written["permissions"] or not written["permissions"]["ask"]
+
+        receipt = fleet.spawn(
+            live.project,
+            "coder",
+            agent=AGENT,
+            worktree=False,
+            account=str(live.account.slot),
+            prompt=BOARD_TOLD,
+        )
+        row = receipt.agent
+        live.until(lambda: live.session(row.session_id), 90, "on the board", row.pane_id)
+        _ran_unasked(live, row.pane_id, row.session_id, 0, "spawn: aisquare board")
+
+        for told in ("[[bash aisquare task done 1]]", "[[bash aisquare note hi]]"):
+            before = _tool_results(live.transcript(row.session_id))
+            _told_board(live, row.label, row.pane_id, row.session_id, f"told: {told}", told)
+            refused = _tool_results(live.transcript(row.session_id))[len(before) :]
+            assert "denied" in refused, (told, refused)
+        fleet.stop(live.project, row.label)
+        live.until(
+            lambda: (s := live.session(row.session_id)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            row.pane_id,
+        )

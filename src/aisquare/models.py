@@ -319,6 +319,10 @@ class AccountProvider(BaseModel):
     """The Anthropic-compatible base URL its sessions use (``ANTHROPIC_BASE_URL``)."""
     model: str
     """The model every request asks for (``k3.1-pro``, ``k3.1-pro[1m]``)."""
+    automatic: bool = False
+    """Whether an automatic pick (headroom, the order past rank 1, a hand-over) may take the
+    slot: false until the owner opts it in (``accounts enable``; ``core.auto_selectable``). A
+    flag, a role binding and a default take it either way (R1 S10)."""
 
 
 class ClaudeIdentity(BaseModel):

@@ -12,6 +12,12 @@ makes a slot. Then, in the new slot alone:
 - ``.claude.json`` answers Claude Code's first-run questions (its onboarding), so the first
   session starts at the prompt: with a key helper and no ``ANTHROPIC_API_KEY`` there is no
   "use this API key?" question to answer, and no login screen;
+- the plain claude's permissions (``allow``, ``ask``, ``deny``, ``additionalDirectories``)
+  are merged into its ``settings.json`` (``core.claude_sharing.merge_permissions``): its
+  sessions run in acceptEdits, so a shell command no rule covers would wait for a person,
+  and its settings can never link to the plain claude's as an Anthropic slot's can, since
+  they decide its login. ``accounts settings --sync`` and ``[accounts] share_settings`` merge
+  them again;
 - rlx's hooks are installed, as in any slot (``complete_sign_in``).
 
 Anything that fails after the slot was made takes the slot away again: a refused key, or a
@@ -19,7 +25,8 @@ write that failed, leaves no slot behind.
 
 Re-adding (``accounts add --kimi`` while a Kimi slot exists) or naming a slot refreshes that
 slot's key, and its region or model when given, in place: the same number, the same hooks,
-the same transcripts.
+the same transcripts. A region or model not given is the slot's own: its region is the one
+asked first, and its model is kept.
 """
 
 from __future__ import annotations
@@ -32,6 +39,7 @@ from typing import Any
 from aisquare.core import atomic
 from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
+from aisquare.core import program as prog
 from aisquare.core.agent_adapters import claude_kimi
 from aisquare.core.agent_adapters import claude_provider as provider_core
 from aisquare.core.agent_adapters.types import UsageFetch
@@ -60,10 +68,12 @@ class KimiUnreachable(KimiError):
 
 @dataclass(frozen=True)
 class KimiAdded:
-    """What :func:`add` did: the slot's status, and whether it was an existing slot refreshed."""
+    """What :func:`add` did: the slot's status, whether it was an existing slot refreshed, and
+    what could not be done beside it (the plain claude's permissions not merged in)."""
 
     status: ClaudeAccountStatus
     refreshed: bool
+    notes: tuple[str, ...] = ()
 
 
 def clean_key(raw: str) -> str:
@@ -87,16 +97,27 @@ def clean_key(raw: str) -> str:
     return key
 
 
-def check_key(key: str, region: str | None = None, *, fetch: UsageFetch | None = None) -> str:
+def check_key(
+    key: str,
+    region: str | None = None,
+    *,
+    fetch: UsageFetch | None = None,
+    first: str | None = None,
+) -> str:
     """The region whose Kimi Code endpoint takes ``key``: ``region`` alone when named, else
-    the global one, then China's (``claude_provider.REGIONS``). One authenticated
-    ``GET {base}/v1/models`` each, the request every read of Kimi makes
-    (``claude_kimi.ask``), read as each of them reads it (``KimiAnswer.reading``).
-    :class:`KeyRejected` when every region asked refuses the key itself (a 401, or a 403 that
-    is Kimi's own authentication error), :class:`KimiUnreachable` when none could say: no
-    answer, an edge's 403, a 5xx. The key is sent and never said: no message here quotes it."""
+    ``first`` (a refreshed slot's own region), then the others in their order, the global one
+    before China's (``claude_provider.REGIONS``). One authenticated ``GET {base}/v1/models``
+    each, the request every read of Kimi makes (``claude_kimi.ask``), read as each of them
+    reads it (``KimiAnswer.reading``). :class:`KeyRejected` when every region asked refuses
+    the key itself (a 401, or a 403 that is Kimi's own authentication error),
+    :class:`KimiUnreachable` when none could say: no answer, an edge's 403, a 5xx. The key is
+    sent and never said: no message here quotes it."""
     get = fetch or accounts_service.http_get
-    regions = [region] if region is not None else list(provider_core.REGIONS)
+    regions = (
+        [region]
+        if region is not None
+        else sorted(provider_core.REGIONS, key=lambda name: name != first)
+    )
     refused: list[str] = []
     failed: list[str] = []
     for name in regions:
@@ -177,32 +198,35 @@ def add(
     if model is not None and model not in provider_core.CONTEXT_WINDOWS:
         raise KimiError(f"no Kimi model {model!r} — {' or '.join(provider_core.KIMI_MODELS)}")
     target = _target(slot, new=new)
-    found = check_key(key, region, fetch=fetch)
+    current = provider_core.provider_of(target) if target is not None else None
+    found = check_key(key, region, fetch=fetch, first=current.region if current else None)
     if target is not None:
-        current = provider_core.provider_of(target)
         kept = model or (current.model if current is not None else provider_core.DEFAULT_MODEL)
-        write_slot(target, key, region=found, model=kept, onboard=False)
-        return KimiAdded(status=accounts_service.complete_sign_in(target), refreshed=True)
+        notes = write_slot(target, key, region=found, model=kept, onboard=False)
+        return KimiAdded(
+            status=accounts_service.complete_sign_in(target), refreshed=True, notes=notes
+        )
     agent = provider_core.host_agent()
     if not accounts_service.install(agent).installed:
         raise accounts_service.not_installed(agent)
     account = core.create_account(agent)
     try:
-        write_slot(account, key, region=found, model=model or provider_core.DEFAULT_MODEL)
+        notes = write_slot(account, key, region=found, model=model or provider_core.DEFAULT_MODEL)
         status = accounts_service.complete_sign_in(account)
     except BaseException:
         core.discard_account(account)
         raise
-    return KimiAdded(status=status, refreshed=False)
+    return KimiAdded(status=status, refreshed=False, notes=notes)
 
 
 def write_slot(
     account: ClaudeAccount, key: str, *, region: str, model: str, onboard: bool = True
-) -> None:
+) -> tuple[str, ...]:
     """Make ``account`` a Kimi slot, or bring one up to date: the key's file, the marker's
-    provider, its settings (everything else in them kept, rlx's hooks among it) and, for a
-    new slot (``onboard``), its first-run answers. The key first: a slot whose marker says
-    Kimi always has its key."""
+    provider, its settings (everything else in them kept, rlx's hooks among it) with the
+    plain claude's permissions merged in, and, for a new slot (``onboard``), its first-run
+    answers. The key first: a slot whose marker says Kimi always has its key. What could not
+    be done beside it, in words (the permissions not merged: the slot is made all the same)."""
     record = provider_core.marker_record(region, model)
     key_path = account.config_dir / record["key_file"]
     provider_core.write_key(key_path, key)
@@ -215,10 +239,31 @@ def write_slot(
         settings.unlink()  # never write the key helper through a link into another file
     merged = provider_core.apply_settings(_json_object(settings), provider)
     atomic.write_replacing(settings, provider_core.dump(merged), keep_mode=False)
+    notes = _merge_plain_permissions(account)
     if onboard:
         first = core.claude_json_path(account)
         answers = {**_json_object(first), **ONBOARDED}
         atomic.write_replacing(first, json.dumps(answers, indent=2) + "\n", owner_only=True)
+    return notes
+
+
+def _merge_plain_permissions(account: ClaudeAccount) -> tuple[str, ...]:
+    """The plain claude's permissions merged into ``account``'s settings.json; nothing to
+    say when it has none to give (no settings.json), a note when its file cannot be read."""
+    source = accounts_service.settings_source()
+    if not source.is_file():
+        return ()
+    try:
+        sharing.merge_permissions(account, source, own_rules=provider_core.board_rules())
+    except (sharing.SharingError, OSError) as exc:
+        return (
+            f"the plain claude's permissions were not merged into it ({exc})"
+            + prog.shell_advice(
+                f" — fix that, then run: {prog.word()} accounts settings --sync",
+                app=" — fix that, then turn on App settings' share settings.json",
+            ),
+        )
+    return ()
 
 
 def _record(data: dict[str, Any], record: dict[str, str]) -> bool:
