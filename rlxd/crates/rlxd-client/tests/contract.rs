@@ -1443,8 +1443,8 @@ fn the_held_set_is_the_handoffs() {
             {
                 assert!(
                     reason.starts_with(NOT_BUILT) && reason.contains(" #"),
-                    "{name} is held without \"{NOT_BUILT}<what>; 0.10.2's #<PR> ...\" as its \
-                     #[ignore]'s reason (a bare #[ignore] drops its row): {reason:?}"
+                    "{name} is held without \"{NOT_BUILT}<what>; 0.10.2's #<PR> ...\" as the \
+                     reason its #[ignore] gives (a bare #[ignore] drops its row): {reason:?}"
                 );
                 held.insert(row.id);
             }
