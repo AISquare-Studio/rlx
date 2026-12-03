@@ -202,8 +202,9 @@ def provider_of(account: ClaudeAccount) -> SlotProvider | None:
     """The provider a managed Claude Code slot's marker records; ``None`` for an
     Anthropic-backed slot (no ``provider`` field), the plain slot, another agent's slot, or a
     marker that cannot be read. Read again only when the marker's stat changes
-    (:data:`_RECORDS`)."""
-    if not account.managed or not _claude_code(account.agent):
+    (:data:`_RECORDS`). The one answer to "is this slot another provider's" (the R1 fold):
+    a stand-in that is no managed account (no ``managed``) is no slot of one."""
+    if not getattr(account, "managed", False) or not _claude_code(account.agent):
         return None
     recorded = _recorded(_marker(account))
     if recorded is None or recorded.get("name") != KIMI:

@@ -4647,8 +4647,18 @@ def _limited_text(
     if notice is None:
         head = f"{label} is rate limited: {message}"
     else:
+        from aisquare.core.agent_adapters import claude_kimi
+
         head = f"{label} hit its {notice.window} limit"
-        if notice.resets_at is not None:
+        if notice.window == claude_kimi.MONTHLY:
+            # A Kimi plan's month, which ends with its billing cycle: Kimi's message names no
+            # date, so the line says the cycle, then the latest it can be (a reading's reset,
+            # else the bound the limit mark keeps: `claude_kimi.WINDOW_BOUNDS`).
+            head += f" · {claude_kimi.BILLING_CYCLE}"
+            if notice.resets_at is not None:
+                latest = claude_accounts_core.format_reset(notice.resets_at, now=_now())
+                head += f", {latest} at the latest"
+        elif notice.resets_at is not None:
             # The one formatter (#152; review of #205, finding 9).
             head += f" · resets {claude_accounts_core.format_reset(notice.resets_at, now=_now())}"
     if handing_over:

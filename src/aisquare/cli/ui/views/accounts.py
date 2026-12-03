@@ -96,6 +96,7 @@ from aisquare.core.config import FleetSettings
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import (
+    MONTH_WINDOW,
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountStatus,
@@ -512,6 +513,8 @@ PROBLEM_WORDS: dict[UsageCause, str] = {
     UsageCause.http_error: "usage server error",
     UsageCause.bad_answer: "unexpected usage answer",
     UsageCause.read_failed: "usage read failed",
+    UsageCause.not_reported: "Kimi: usage in its CLI",
+    UsageCause.key_refused: "Kimi refused the key",
 }
 """Why a row has no usage, in the words its usage cells have room for (the 0.10.2 UX audit's
 Q19: a lone ``!`` said nothing until hovered, and a terminal over SSH or on a phone has no
@@ -704,6 +707,11 @@ def _window_cells(
         return Text("…", style="dim"), Text()
     percent: float | None = getattr(usage, f"{window}_percent")
     resets_at: datetime | None = getattr(usage, f"{window}_resets_at")
+    month = usage.window(MONTH_WINDOW)
+    if window == "week" and usage.window("week") is None and month is not None:
+        # A plan with a month and no week (a Kimi Code plan): its longer window is the month,
+        # shown here, its reset a month's distance (the tooltip names it).
+        percent, resets_at = month.used_percent, month.resets_at
     moment = now or accounts_service._now()
     if usage.available and percent is None and resets_at is not None and resets_at <= moment:
         # A kept reading's window that has reset since: its figure is over (review of #408,
@@ -1545,8 +1553,11 @@ class AccountRow(Vertical, can_focus=True):
         self.query_one(f"#account-up-{self.key}", Button).disabled = self.first
         self.query_one(f"#account-down-{self.key}", Button).disabled = self.last
         toggle = self.query_one(f"#account-toggle-{self.key}", Button)
-        toggle.label = "Enable" if account.disabled else "Disable"
-        toggle.variant = "warning" if account.disabled else "default"
+        # A Kimi-backed slot not yet opted in is held out as a disabled one is: Enable lets
+        # the automatic pick take it (`core.auto_selectable`).
+        held = account.disabled or not core.auto_selectable(account)
+        toggle.label = "Enable" if held else "Disable"
+        toggle.variant = "warning" if held else "default"
         self._offer(self.query_one(f"#account-remove-{self.key}", Button), account.managed)
 
     def _cell_tooltip(self, key: str, text: Text) -> str | None:
@@ -1554,8 +1565,13 @@ class AccountRow(Vertical, can_focus=True):
         (:data:`NARROW_HIDDEN`): the number and the plan on the name's, each window's reset
         on its usage cell's."""
         if key == "name":
+            account = self.status.account
             disabled = (
-                " (disabled: never picked automatically)" if self.status.account.disabled else ""
+                " (disabled: never picked automatically)"
+                if account.disabled
+                else " (Kimi: picked only by --account, a preset or a default until enabled)"
+                if not core.auto_selectable(account)
+                else ""
             )
             said = f"{text.plain}{disabled} — double-click (or Enter / F2) to rename"
             plan = f" · {self.status.subscription}" if self.status.subscription else ""
@@ -2377,7 +2393,8 @@ class AccountsView(SavesAsYouGo, Vertical):
             )
         elif button_id.startswith("account-toggle-"):
             event.stop()
-            disabling = not row.status.account.disabled
+            held = row.status.account.disabled or not core.auto_selectable(row.status.account)
+            disabling = not held
             outcome = "disabled — never picked automatically" if disabling else "enabled"
             self.arrange_accounts(
                 lambda: accounts_service.set_disabled(ref, disabling),

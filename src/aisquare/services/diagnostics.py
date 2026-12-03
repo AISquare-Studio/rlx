@@ -245,6 +245,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             *_other_accounts_headroom_checks(live),
             # Leaves the machine (one usage request per account), so --live only (#146).
             *_live_only(live, _claude_account_headroom_check),
+            # One row per slot whose model provider is not Anthropic (a Kimi-backed slot): its
+            # key file offline, its endpoint, key and model --live (one GET of /models).
+            *_provider_slot_checks(live),
             # One balance request per destination workspace (#143), so --live only.
             *_live_only(live, _workspace_credits_check),
         ]
@@ -415,6 +418,29 @@ def _sandbox_path_check(cwd: Path | None = None) -> DoctorCheck | None:
         f"launch {labels} agents from a shell whose PATH names nothing in the project "
         "(deactivate its virtualenv)",
     )
+
+
+def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
+    """A Kimi-backed slot's row (``agent_adapters.claude_kimi.doctor_row``): key file present
+    and 0600, and with ``live`` the endpoint reachable, the key accepted and the pinned model
+    listed by its ``/models``. Nothing for a machine with none; never the key."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    try:
+        accounts = claude_accounts_core.all_managed_accounts()
+    except OSError:
+        return []
+    fetch = claude_accounts_service._http_get if live else None
+    rows: list[DoctorCheck] = []
+    for account in accounts:
+        row = claude_kimi.doctor_row(account, fetch=fetch)
+        if row is None:
+            continue
+        if row.ok:
+            rows.append(_ok(row.name, row.detail))
+        else:
+            rows.append(_fail(row.name, row.detail, row.fix or "see the detail"))
+    return rows
 
 
 def _optional(check: DoctorCheck | None) -> list[DoctorCheck]:

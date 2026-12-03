@@ -342,6 +342,8 @@ SESSION_WINDOW = "session"
 primary rate limit: what the Accounts page's ``session`` columns show."""
 WEEK_WINDOW = "week"
 """The longer (seven days), and Codex's secondary: the Accounts page's ``week`` columns."""
+MONTH_WINDOW = "month"
+"""A monthly quota (a Kimi Code plan's): about thirty days, shown where a plan has no week."""
 SESSION_MINUTES = 5 * 60
 WEEK_MINUTES = 7 * 24 * 60
 
@@ -425,6 +427,14 @@ class UsageCause(StrEnum):
     http_error = "http_error"
     bad_answer = "bad_answer"
     read_failed = "read_failed"
+
+    # the account's provider keeps its figures to its own client (a Kimi-backed slot whose
+    # /usages has none for its key: ``agent_adapters.claude_kimi.NOT_REPORTED``)
+    not_reported = "not_reported"
+    # the provider refused the slot's key itself (a Kimi-backed slot's 401, or a 403 that is
+    # Kimi's authentication error: ``agent_adapters.claude_kimi.key_refused``): out of every
+    # automatic choice until the key is re-added
+    key_refused = "key_refused"
 
 
 class ClaudeUsage(BaseModel):
@@ -1119,6 +1129,10 @@ class TokenSummary(BaseModel):
     """List price over the priced models only."""
     unpriced_models: list[str] = Field(default_factory=list)
     unpriced_tokens: int = 0
+    included_models: dict[str, str] = Field(default_factory=dict)
+    """Models a plan includes rather than prices (a Kimi-backed slot's), by name: what their
+    cost reads (``included in the Kimi plan``). Not priced, and not in ``unpriced_models``."""
+    included_tokens: int = 0
     models: dict[str, dict[str, Any]] = Field(default_factory=dict)
     tool_calls: int = 0
     tools: dict[str, int] = Field(default_factory=dict)
@@ -1447,6 +1461,9 @@ class OutcomeEffort(BaseModel):
     cost_usd: float = 0.0
     cost_per_merged_pr: float | None = None
     cost_per_done_task: float | None = None
+    included: dict[str, int] = Field(default_factory=dict)
+    """Tokens a plan includes rather than prices (a Kimi-backed slot's models), by what their
+    cost reads (``included in the Kimi plan``): in ``tokens``, never in ``cost_usd``."""
 
 
 class OutcomeDirection(BaseModel):

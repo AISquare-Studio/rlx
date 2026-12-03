@@ -899,6 +899,13 @@ def emit_token_summary(summary: TokenSummary) -> None:
             f"⚠ {summary.unpriced_tokens:,} tokens on unpriced models "
             f"({', '.join(summary.unpriced_models)}) are in the raw totals only"
         )
+    for note in sorted(set(summary.included_models.values())):
+        names = sorted(name for name, said in summary.included_models.items() if said == note)
+        console.print(
+            f"{summary.included_tokens:,} tokens on {', '.join(names)}: {note}, not priced"
+            if len(summary.included_models) == len(names)
+            else f"tokens on {', '.join(names)}: {note}, not priced"
+        )
 
 
 def _counts(bucket: dict[str, int]) -> str:

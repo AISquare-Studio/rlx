@@ -12,6 +12,7 @@ and read back as the page's tooltip and as ``accounts usage``'s cell say it.
 
 from __future__ import annotations
 
+import json
 import ssl
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
@@ -88,6 +89,14 @@ CAUSES: dict[UsageCause, tuple[str, str | None]] = {
     UsageCause.http_error: ("HTTP 500 from the usage endpoint", None),
     UsageCause.bad_answer: ("the usage endpoint did not answer with JSON", None),
     UsageCause.read_failed: ("usage read failed (RuntimeError)", None),
+    # A Kimi-backed slot whose /usages has no figures for its key: a note, not a fault.
+    UsageCause.not_reported: ("Kimi reports usage to its own CLI only", None),
+    # A Kimi-backed slot whose key Kimi refuses: revoked or wrong, re-added to fix.
+    UsageCause.key_refused: (
+        "Kimi refused the slot's key (HTTP 401)",
+        "re-add its key: rlx accounts add --kimi --slot 2 (until then no automatic choice "
+        "takes it)",
+    ),
 }
 
 Answer = tuple[int, bytes] | tuple[int, bytes, Mapping[str, str]]
@@ -109,6 +118,18 @@ def _keychain(monkeypatch: pytest.MonkeyPatch, problem: core.KeychainProblem, sa
     )
 
 
+def _kimi_backed(account: ClaudeAccount) -> None:
+    """``account`` made a Kimi-backed slot, as ``accounts add --kimi`` leaves one: the marker's
+    provider and a 0600 key file holding a fake key."""
+    from aisquare.core.agent_adapters import claude_provider
+
+    marker = account.config_dir / core.MARKER
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    data[claude_provider.MARKER_FIELD] = claude_provider.marker_record("global", "k3.1-pro")
+    marker.write_text(json.dumps(data), encoding="utf-8")
+    claude_provider.write_key(account.config_dir / claude_provider.KEY_FILE, "sk-kimi-test-causes")
+
+
 def _reading(
     cause: UsageCause, account: ClaudeAccount, monkeypatch: pytest.MonkeyPatch
 ) -> ClaudeUsage:
@@ -127,6 +148,12 @@ def _reading(
     if cause is UsageCause.token_expired:
         _sign_in(account, "two@example.com", expires_in=timedelta(hours=-1))
         return read((200, b"{}"))
+    if cause is UsageCause.not_reported:  # a Kimi-backed slot: Kimi keeps its figures to its CLI
+        _kimi_backed(account)
+        return read((404, b'{"error":"not found"}'))
+    if cause is UsageCause.key_refused:  # a Kimi-backed slot whose key Kimi refuses
+        _kimi_backed(account)
+        return read((401, b'{"error":{"type":"invalid_authentication_error"}}'))
     if cause is UsageCause.token_refreshing:  # a fake Claude Code whose refresh does not take
         _sign_in(account, "two@example.com", expires_in=timedelta(hours=-1))
         monkeypatch.setattr(service, "_token_refresh_command", lambda _agent: ["claude"])
@@ -179,7 +206,10 @@ def test_every_cause_reads_with_its_reason_and_its_fix_or_says_there_is_none(
     assert not reading.available
     assert (reading.cause, reading.reason, reading.fix) == (cause, reason, fix)
     said = f"fix: {fix}" if fix is not None else service.NO_FIX
-    assert said.startswith("fix: ")
+    if cause is UsageCause.not_reported:  # nothing is wrong: where its limits come from instead
+        said = service.NOT_REPORTED_LINE
+    else:
+        assert said.startswith("fix: ")
     # The Accounts page's '!', on hover: what is wrong, then what to do (or that nothing does).
     status = service.describe(account)
     # A rate limit names its wait as of the paint, not the reason frozen at the read (#401 m1).
