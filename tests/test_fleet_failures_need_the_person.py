@@ -31,8 +31,8 @@ import pytest
 from rich.cells import cell_len
 from textual.pilot import Pilot
 
-from aisquare.cli.ui.board import BoardPanel
-from aisquare.cli.ui.board_parts import LaneRow
+from aisquare.cli.ui.board import NEEDS_YOU, BoardPanel
+from aisquare.cli.ui.board_parts import LABEL_MIN, LaneRow
 from aisquare.cli.ui.sidebar import CardChips, bells_of
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent, TeamSession
@@ -57,7 +57,17 @@ from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     tmux,
 )
 from tests.test_the_bell_says_what_needs_you import _alpha_board, _alphas_board, _lane
-from tests.test_ui_shell import Script, card_for, drive, fleet_app, refreshed, seed, settle, shown
+from tests.test_ui_shell import (
+    Script,
+    card_for,
+    composited_text,
+    drive,
+    fleet_app,
+    refreshed,
+    seed,
+    settle,
+    shown,
+)
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
 from tests.test_ui_shell import status as _scripted
@@ -877,7 +887,7 @@ LONG = ("tester-bell-core-delta-1", "tester-bell-core-delta-2")
 """Two of spawn's longest labels (24 characters), as #7491 and #7523 measured the lane with."""
 
 FIT_CASES = ["lost and crashed", "out of reach", "the manager down", "tmux silent"]
-SIZES = [(60, 24), (100, 30)]
+SIZES = [(60, 24), (70, 24), (80, 24), (100, 30)]
 
 
 def _failed(rows: list[FleetAgentStatus], case: str) -> list[FleetAgentStatus]:
@@ -893,39 +903,62 @@ def _failed(rows: list[FleetAgentStatus], case: str) -> list[FleetAgentStatus]:
     return [row.model_copy(update={"unheard": True, "state": "unknown"}) for row in rows]
 
 
-def _rows_on_screen(app: Any, panel: BoardPanel) -> list[str]:
-    """Each lane row as the screen draws it, read off the compositor: the cut a row takes."""
-    lines = [strip.text for strip in app.screen._compositor.render_strips()]
-    return [lines[row.region.y] for row in panel.query(LaneRow) if row.display]
+GLYPHS = {kind: glyph for kind, glyph, _one, _many in NEEDS_YOU}
+KEYS = ("   selects it", "   shows it", "   shows why")
+"""What a lane row's key does, after its words: all a row may draw after them, or its start."""
+
+
+def _rows_on_screen(app: Any, panel: BoardPanel) -> list[tuple[str, int]]:
+    """Each lane row as the screen draws it, read off the compositor by cells, and the row's
+    width: the cut a row takes."""
+    rows = [row for row in panel.query(LaneRow) if row.display]
+    return [(composited_text(app, row), row.region.width) for row in rows]
 
 
 def _cut(app: Any, panel: BoardPanel) -> dict[str, list[str]]:
-    """The lane's rows on the screen, and each row's words (the model's ``said``) whose part
-    after the agent's name the screen does NOT show whole, or whose name is gone rather than
-    cut in its middle."""
+    """The lane's rows on the screen, and each row's words (the model's ``said``) that the screen
+    does not draw as #766's fit says: the part after its name whole, or, where even a name of
+    ``LABEL_MIN`` cells leaves no room for that (asq at 70 and 80 columns), its short form
+    (``needs.short_said``), which ends at the action; its name whole or cut in its middle; the
+    row within its width."""
     on_screen = _rows_on_screen(app, panel)
     cut = []
-    for (_kind, name), said in panel.needs.said.items():
-        rest = said.removeprefix(name)
-        line = next((line for line in on_screen if rest in line), "")
-        named = name in line or (rest != said and "…" in line[: line.find(rest)])
-        if not line or not named:
+    for (kind, name), said in panel.needs.said.items():
+        subject = needs.named(kind, name)
+        rest = said.removeprefix(subject)
+        short = needs.short_said(said).removeprefix(subject)
+        found = [(line, width) for line, width in on_screen if short in line]
+        if len(found) != 1:
             cut.append(said)
-    return {"rows": on_screen, "cut": cut}
+            continue
+        ((line, width),) = found
+        head = f"{line.split()[0]}  {GLYPHS[kind]} "
+        fewest = cell_len(head) + min(cell_len(subject), LABEL_MIN)
+        words = short if fewest + cell_len(rest) > width else rest
+        at = line.find(words)
+        named = subject in line or (at >= 0 and "…" in line[:at])
+        after = line[at + len(words) :].rstrip().removesuffix("…") if at >= 0 else ""
+        keyed = any(key.startswith(after) for key in KEYS)  # the words end the sentence
+        if at < 0 or not named or not keyed or cell_len(line.rstrip()) > width:
+            cut.append(said)
+    return {"rows": [line for line, _width in on_screen], "cut": cut}
 
 
 @pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
 @pytest.mark.parametrize("case", FIT_CASES)
-def test_asq_draws_each_row_s_action_whole_at_60_and_100_columns(
+def test_asq_draws_each_row_s_action_whole_at_60_70_80_and_100_columns(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     script: Script,
     case: str,
     size: tuple[int, int],
 ) -> None:
-    """asq's lane at 60 and 100 columns, two agents with 24-character labels: each row's
-    one thing to do is on the screen whole (review of #769, MINOR 3), its name whole or cut in
-    its middle (#766's ``fit_need``). Only that, and the key's words after it, may give."""
+    """asq's lane at 60, 70, 80 and 100 columns (58, 38, 47 and 67 cells: the sidebar shows
+    from 70), two agents with 24-character labels: each row's one thing to do is on the screen
+    whole (review of #769, MINOR 3; #7547), its name whole or cut in its middle (#766's
+    ``fit_need``). Where even a 5-cell name leaves no room for the whole sentence, at 70 and
+    80, the row says its short form, which ends at the action (``is lost: open it``). Only the
+    name, and the key's words after the sentence, may give."""
     seed(tmp_path, ("prj_alpha", "alpha", None), ("prj_beta", "beta", None))
     _alpha_board(monkeypatch, [], [], [])
     working = [
@@ -1072,13 +1105,14 @@ def test_board_w_says_tmux_silent_once_and_clears_it_without_a_bell(
 
 @pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
 @pytest.mark.parametrize("case", FIT_CASES)
-def test_board_w_draws_each_row_s_action_whole_at_60_and_100_columns(
+def test_board_w_draws_each_row_s_action_whole_at_60_70_80_and_100_columns(
     board: dict[str, Any],  # noqa: F811
     case: str,
     size: tuple[int, int],
 ) -> None:
-    """``board -w``'s lane at 60 and 100 columns, two agents with 24-character labels: each
-    row's one thing to do is on the screen whole, its name whole or cut in its middle."""
+    """``board -w``'s lane at 60, 70, 80 and 100 columns, two agents with 24-character labels:
+    each row's one thing to do is on the screen whole, its name whole or cut in its middle
+    (``board -w`` has no sidebar, so its lane is wide enough for the whole sentence at each)."""
     sessions = [
         MANAGER,
         *(_session(f"ses_long_{n}", "tester", label) for n, label in enumerate(LONG)),
@@ -1139,7 +1173,7 @@ def test_a_narrow_lane_cuts_the_manager_down_row_s_subject_never_its_action(
             board["agents"] = [manager, working[1]]
             panel.refresh_data()
             await settle_page(app)
-            return _rows_on_screen(app, panel)
+            return [line for line, _width in _rows_on_screen(app, panel)]
 
     rows = asyncio.run(run())
     assert len(rows) == 1, rows
