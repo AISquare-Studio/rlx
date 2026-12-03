@@ -217,24 +217,42 @@ measures both before CH4 builds either.
     only that user can read), so another user on the machine can't deliver to it.
   - **Where a message travels** (the page's section "Message sessions on other machines"):
     between two sessions on this machine, "over a per-session socket …, never through Anthropic
-    servers"; from one of the owner's sessions on another machine, or in the cloud, "through
-    Anthropic servers", arriving over the receiving machine's Remote Control connection. So the
-    docs make that promise for this machine's messages, not for the inbox: the same inbox can
-    take messages that came through Anthropic's servers. rlx's own post is a local process
-    writing to a local socket.
+    servers"; to a session on another of the owner's machines, "through Anthropic servers,
+    arriving over that machine's Remote Control connection". So a message from the owner's other
+    machines reaches an rlx agent only through Anthropic's servers, over the Remote Control
+    connection of the agent's machine: only an agent that runs with Remote Control can be reached
+    that way (the page: such a session "appears only when it runs with Remote Control"). The
+    page shows cloud sessions only as targets, reached "through Anthropic servers, straight to
+    the cloud session", and says a cloud session "can't use `SendMessage` to answer a message
+    from another machine". Whether a cloud session can send to an rlx agent at all is not on the
+    page; CH2 finds out. So the docs make that promise for this machine's messages, not for the
+    inbox: the same inbox can take messages that came through Anthropic's servers. rlx's own
+    post is a local process writing to a local socket.
   - Claude Code exports `CLAUDE_CODE_MESSAGING_SOCKET` to hooks and Bash commands, before any
-    hook runs, SessionStart included, and "alongside the socket's path" a per-session token,
-    `CLAUDE_CODE_MESSAGING_TOKEN`. rlx's SessionStart hook keeps both in a 0600 file in the
-    session's run folder, and the writer posts the fixed line to that socket.
+    hook runs, SessionStart included. "Alongside the socket's path, Claude Code exports a
+    per-session token", `CLAUDE_CODE_MESSAGING_TOKEN`. The page doesn't say to whom; that the
+    token reaches hooks and Bash commands too is our inference from that sentence, for CH2 to
+    confirm. rlx's SessionStart hook keeps both in a 0600 file in the session's run folder, and
+    the writer posts the fixed line to that socket.
   - **Who is delivered to, by default.** With no `crossSessionInbound` set, Claude Code decides
     per message from the two sessions' permission classes. A message that asserts no permission
     class, which is what rlx's writer sends, is delivered to a session that prompts and held for
-    approval by a session that skips permission prompts. A post the session's own child makes
-    (one of its hooks) is delivered either way.
+    approval by a session that skips permission prompts.
+    - **Held for approval**, in an interactive terminal session such as an rlx agent's pane,
+      means an approval dialog in that pane, showing the sender and a preview. Unanswered past
+      `dialogExpiry` (five minutes by default), it closes and drops the message.
+    - **Own-child posts.** A post that Claude Code *verifies* came from the session's own child
+      (one of its hooks) is delivered either way. It verifies by process evidence (on Linux; on
+      macOS only while the poster still runs), or by the session's token in the auth line that
+      opens the connection (on macOS once the poster has exited, in a container where Claude
+      Code is process 1, and on native Windows, where it is the only way). "When Claude Code can
+      verify neither way", a session that skips permission prompts holds the post. So the
+      own-child post opens with the auth line, `{"type":"auth","token":"<token>"}`.
   - **No `accept` by default.** The docs say `accept` delivers every message "arriving from
     your other sessions". On an rlx agent it would let **any** of the owner's other Claude Code
-    sessions start turns there: those on this machine and, through Remote Control, those on the
-    owner's other machines and in the cloud, including sessions that skip permission prompts.
+    sessions start turns there: those on this machine and, if the agent runs with Remote
+    Control, those on the owner's other machines (and cloud sessions, if one can send at all:
+    CH2), including sessions that skip permission prompts.
     Only an agent that itself skips permission prompts would need it, because only there would
     the default hold rlx's wake. CH2 tries the own-child path for those agents first, which needs
     no `accept`. If `accept` is still needed, rlx sets it in that agent's own `--settings`, never
@@ -242,11 +260,13 @@ measures both before CH4 builds either.
     recommends against `accept` on any other agent (section 6).
   - **Documented, for CH2 to confirm:** a post from a process that isn't the session's child
     runs "through the same inbound controls as any other peer message", so it is delivered
-    where those rules allow; and the token is exported alongside the socket's path, to hooks and
-    Bash commands. **Still unknown:** the wire format past the first, auth line
-    (`{"type":"auth","token":"<token>"}`); what happens after `--resume` or `/compact`, or with a
-    draft in the input box; and which senders on other machines `accept` admits. CH2 measures
-    each of these.
+    where those rules allow; and an own-child post is verified by process evidence or by its
+    auth line, as above. **Inferred, for CH2 to confirm:** the token reaches hooks and Bash
+    commands, as the socket's path does. **Still unknown:** the wire format past the first, auth
+    line (`{"type":"auth","token":"<token>"}`); what happens after `--resume` or `/compact`, or
+    with a draft in the input box; and which senders beyond this machine `accept` admits:
+    sessions on the owner's other machines, over Remote Control, and cloud sessions, which the
+    page shows only as targets. CH2 measures each of these.
   - **No held process.** This path needs none. It is the preferred one if CH2 confirms it.
 - **An `asyncRewake` hook** ([hooks](https://code.claude.com/docs/en/hooks.md)).
   - A command hook with `"asyncRewake": true` runs in the background. When it exits with code 2,
@@ -468,11 +488,15 @@ tab is hidden, and its line renderer (`stream_line`, `cli/ui/board.py:507`).
   process posting to Claude Code's inbox, a socket restricted to the owner's OS user. The docs
   ([cross-session-messaging](https://code.claude.com/docs/en/cross-session-messaging.md),
   "Message sessions on other machines") say messages between sessions on one machine go "never
-  through Anthropic servers". Messages from the owner's sessions on other machines or in the
-  cloud go "through Anthropic servers" into that same inbox.
+  through Anthropic servers". Messages from the owner's sessions on other machines go "through
+  Anthropic servers" into that same inbox, over the machine's Remote Control connection. The
+  page shows cloud sessions only as targets; whether one can send to an rlx agent is CH2's to
+  find.
 - **The `accept` trade-off.** `"crossSessionInbound": "accept"` would let any of the owner's
   other Claude Code sessions start a turn in an rlx agent: on this machine, on other machines
-  and in the cloud, including sessions that skip permission prompts. The default needs no
+  over Remote Control (and in the cloud, if a cloud session can send at all), including
+  sessions that skip permission prompts. A wake held without it is a dialog in the agent's pane,
+  dropped after `dialogExpiry` (section 2, path 3). The default needs no
   `accept`: rlx's wake, which asserts no permission class, is delivered to every agent that
   prompts. So rlx sets `accept` on no agent by default. It is set only on an agent that skips
   permission prompts, only in that agent's `--settings`, and only if CH2 finds that its own
@@ -520,7 +544,7 @@ today's nudge until CH4 lands.
 | # | Task | Size | Acceptance |
 |---|---|---|---|
 | CH1 | **The `msg` kind on one board:** `chat send` to a label, a role, `owner` or `project`; `chat read`; `chat log`. | S | A DM to a busy agent reaches it at its turn's end with nothing typed. It is in the addressee's delta first and in no other session's delta. It never takes a lane row, rings, makes a phone card or routes up. `team show` and `team verify` work on it. The receipt says what happened. Project posts reach `relevant` agents. A busy manager hears a DM at its turn's end whether it is addressed to `manager`, to the manager's own label or, from a child, to `parent` (`wake_class` reads the label). |
-| CH2 | **Measure the wakes** (no product code). In the sandbox kit, on Claude Code 2.1.335 and Codex 0.162.1, the version `queue_args`' measurement names (`codex.py:1907`). Codex is not on this Mac's PATH, so the trial installs that version into the kit's own prefix. | S | A board note, and a section added here, answering for each path: whether it starts a turn in an idle rlx-launched session; with a draft in the input box; after `--resume` and `/compact`; under each account's `CLAUDE_CONFIG_DIR`; whether a non-child process may post (the docs say it runs through the inbound controls); whether a post from the session's own child wakes an agent that skips permission prompts with no `accept`; and which senders on other machines `accept` admits. The paths are cross-session messaging, `asyncRewake` on `Stop`, and `codex queue` into an idle TUI. |
+| CH2 | **Measure the wakes** (no product code). In the sandbox kit, on Claude Code 2.1.335 and Codex 0.162.1, the version `queue_args`' measurement names (`codex.py:1907`). Codex is not on this Mac's PATH, so the trial installs that version into the kit's own prefix. | S | A board note, and a section added here, answering for each path: whether it starts a turn in an idle rlx-launched session; with a draft in the input box; after `--resume` and `/compact`; under each account's `CLAUDE_CONFIG_DIR`; whether a non-child process may post (the docs say it runs through the inbound controls); whether a post from the session's own child, opened with the auth line (`{"type":"auth","token":"<token>"}`, since on macOS Claude Code verifies a child that has exited only by its token), wakes an agent that skips permission prompts with no `accept`; whether the token reaches hooks and Bash commands, as the socket's path does (inferred, not on the page); and which senders beyond this machine `accept` admits: sessions on the owner's other machines, which arrive only over the receiving machine's Remote Control connection, and cloud sessions, which the page shows only as targets. The paths are cross-session messaging, `asyncRewake` on `Stop`, and `codex queue` into an idle TUI. |
 | CH3 | **AC8:** `project parent`, `parent_of` reading it, `chat send parent`, cross-project DMs between parent and child. | M | Section 4's acceptance. A cross-project DM outside the rule is refused with its sentence. |
 | CH4 | **The wake,** by the path CH2 picks per agent, behind Experimental. It replaces `nudge_manager`'s typing and the watcher's nudge where it applies. If CH2 picks `asyncRewake`, the bell (macOS and Linux) comes with it. | M | An idle manager wakes on a DM, and a stand-in tmux records no keystroke. Paused, limited, `attention`, draft and mid-hand-over agents aren't woken. The debounce, the hourly cap and the pair cap hold. With no silent wake possible (`ENXIO` on the bell, an inbox socket refused or missing, a Codex that `codex queue` doesn't start), it does what the owner chose in question 6, with one test per case. No agent gets `crossSessionInbound: accept` unless it skips permission prompts and CH2 found no other way. |
 | CH5 | **`fleet tell` sends a DM by default** (`--type` keeps typing). The captain's `tell`, the doctor's "ask manager" and the phone's Tell `auto` mode send DMs. | S | Every remaining `send_keys`, `paste` and `type_line` call site is on section 3's "stays typed" list (a guard test). The protocol text names `chat send`, not `fleet tell`. |
