@@ -1718,6 +1718,19 @@ def test_check_flags_an_rlxd_of_another_version_and_says_what_installs_it(
     assert "daemon install" in said
 
 
+def test_a_four_part_rlx_and_rlxd_at_its_first_three_parts_are_one_release() -> None:
+    """rlx 0.10.2.1 (main's hotfix, in rc by the sync) beside rlxd 0.10.2, which is as far as
+    Cargo's three parts go: the check says nothing, so an rc build never tells the owner rlxd
+    lags. An rlxd of another release still lags. Task #78 sets the rule before 0.11.0 ships."""
+    said = upgrade_daemons.Census
+    assert upgrade_daemons.rlxd_behind(said(rlxd_version="0.10.2"), "0.10.2.1") is None
+    assert upgrade_daemons.rlxd_behind(said(rlxd_version="0.10.2"), "0.10.2") is None
+    assert upgrade_daemons.rlxd_behind(said(rlxd_version="0.10.1"), "0.10.2.1") == (
+        "rlxd runs 0.10.1, not rlx's 0.10.2.1: install it with rlx daemon install"
+    )
+    assert upgrade_daemons.rlxd_behind(said(rlxd_version="0.10.2"), "0.10.3") is not None
+
+
 @posix_only
 def test_an_upgrade_with_nothing_to_install_says_rlxd_lags(
     fake: Daemons, tool: Path, monkeypatch: pytest.MonkeyPatch
