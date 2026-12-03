@@ -72,10 +72,11 @@ LIVE_FIRST = (
     f"Use the Bash tool to run exactly `echo {TOOL_WORD}`. Then reply with the single word: done"
 )
 LIVE_TOLD = "Reply with the single word: back"
-RESUME_COMMANDS = ("Bash(aisquare:*)", "Bash(rlx:*)", "Bash(git status:*)", "Bash(git log:*)")
-"""What a restarted agent's hand-off line has it run (the board, ``git status``), allowed as a
-person would allow it: on a Kimi slot the agent runs in acceptEdits (auto mode's check is
-Anthropic's), where a command no rule allows asks."""
+BOARD_TOLD = "[[bash aisquare board]]"
+"""The stub's told line: a board command, run as the restarted agent's Bash call. On a Kimi slot
+the agent runs in acceptEdits (auto mode's check is Anthropic's), where a command no rule allows
+waits for a person: it runs on the rule ``accounts add --kimi`` wrote (R1 B1), and on nothing
+the test allowed by hand."""
 
 
 # --- the stub as Kimi Code's endpoint ------------------------------------------------------
@@ -131,16 +132,17 @@ class KimiStub(Stub):
 
 def kimi_slot(workspace: Path, key: str, region: str | None = None) -> ClaudeAccount:
     """A throwaway Kimi-backed slot under the test's own home, made the way ``rlx accounts add
-    --kimi --key-file`` makes it (``services.kimi_slots.add``), then ``workspace`` trusted, the
-    one Bash call allowed and Claude Code's own side traffic off, as the native suites' config
-    dirs have it. ``key`` is held in memory only to hand to the slot's creation."""
+    --kimi --key-file`` makes it (``services.kimi_slots.add``), then ``workspace`` trusted and
+    Claude Code's own side traffic off, as the native suites' config dirs have it. Its
+    permissions are what the add wrote, nothing more (R1 B1: the round trip passed on rules the
+    test seeded by hand, which no slot had). ``key`` is held in memory only to hand to the
+    slot's creation."""
     added = kimi_slots.add(key, region=region)
     account = next(a for a in core.managed_accounts() if a.slot == added.status.account.slot)
-    _merge(
-        account.config_dir / "settings.json",
-        env=dict(QUIET_ENV),
-        permissions={"allow": [f"Bash(echo {TOOL_WORD})", *RESUME_COMMANDS]},
-    )
+    settings = account.config_dir / "settings.json"
+    written = json.loads(settings.read_text(encoding="utf-8")).get("permissions", {})
+    assert written.get("allow") == claude_provider.board_rules(), written
+    _merge(settings, env=dict(QUIET_ENV))
     _merge(
         core.claude_json_path(account),
         projects={str(workspace): {"hasTrustDialogAccepted": True, "allowedTools": []}},
@@ -373,7 +375,7 @@ def test_a_kimi_slot_spawns_joins_runs_a_tool_stops_and_resumes_its_session(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     with fleet_kit(FAKE_KEY, monkeypatch) as live:
-        round_trip(live, f"[[bash echo {TOOL_WORD}]]", "back")
+        round_trip(live, f"[[bash echo {TOOL_WORD}]]", BOARD_TOLD)
 
     # Every turn went to the slot's base URL, on the slot's model, whatever the fleet's window
     # asked for (the settings' model pins map Claude Code's aliases onto it).
@@ -382,6 +384,9 @@ def test_a_kimi_slot_spawns_joins_runs_a_tool_stops_and_resumes_its_session(
     assert {turn.model for turn in kimi.turns} == {claude_provider.DEFAULT_MODEL}
     # The restart resumed the conversation: the told turn carries the first one's tool result.
     assert TOOL_WORD in kimi.turns[-1].everything
+    # The told board command ran with no dialog, on the rule the add wrote: its result came
+    # back (a dialog no one answers sends none, and the wait above times out).
+    assert kimi.turns[-1].tool_results, "the board command's result"
     # Signed by the slot's key helper alone: the key check and every turn carry the slot's
     # key, as x-api-key and, where sent, as a bearer token; nothing else.
     assert kimi.signed[0][0] == "/coding/v1/models"
