@@ -60,11 +60,17 @@ TIMES = "\N{MULTIPLICATION SIGN}"
 def home() -> Path:
     """rlx's home, as ``core.paths.aisquare_home`` finds it, without importing it: ``$RLX_HOME``,
     else ``$AISQUARE_HOME``, else ``~/.rlx`` if it is there, else ``~/.aisquare`` if it is,
-    else ``~/.rlx``. Its cache is ``cache/`` in either layout (``core.paths``)."""
+    else ``~/.rlx``. Its cache is ``cache/`` in either layout (``core.paths``). A variable naming
+    a user this machine does not have (``~nosuchuser/x``) is kept as written, as
+    ``core.paths.expand_user`` keeps it, where ``Path.expanduser`` raised (PH1): the status
+    line then keeps no record (:func:`main`) and prints its line without the fleet's share."""
     for variable in ("RLX_HOME", "AISQUARE_HOME"):
         override = os.environ.get(variable)
         if override:
-            return Path(override).expanduser()
+            try:
+                return Path(override).expanduser()
+            except RuntimeError:
+                return Path(override)
     new = Path.home() / ".rlx"
     if new.exists():
         return new
@@ -74,6 +80,13 @@ def home() -> Path:
 
 def record_dir() -> Path:
     return home().joinpath(*RECORD_DIR)
+
+
+def _names_no_home(path: Path) -> bool:
+    """Whether ``path`` still starts with a ``~user`` this machine does not have, as
+    ``core.paths.names_no_home`` reads it: a relative path, where a record would make its folder
+    in the session's working directory (PH1). Nothing is written under it."""
+    return bool(path.parts) and path.parts[0].startswith("~") and not path.is_absolute()
 
 
 def _number(value: Any) -> float | None:
@@ -269,8 +282,9 @@ def main(argv: list[str] | None = None) -> int:
     record = record_of(payload, os.environ, time.time())
     directory = record_dir()
     if record is not None:
-        with contextlib.suppress(OSError):  # the line still prints; the record is a bonus
-            write_record(directory, record)
+        if not _names_no_home(directory):
+            with contextlib.suppress(OSError):  # the line still prints; the record is a bonus
+                write_record(directory, record)
         out.append(line(record, read_fleet(directory), _columns(os.environ)))
     if out:
         sys.stdout.write("\n".join(out) + "\n")
