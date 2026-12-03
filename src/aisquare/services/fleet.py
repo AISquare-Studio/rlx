@@ -9600,6 +9600,10 @@ class GateResult:
     needed_mb: int
     waited_seconds: float
     pressure: str
+    cpu: load_core.Signal | None = None
+    """The CPU at the last reading (PL9): the signal that read busy, else the load per CPU."""
+    cpu_busy_at_the_bound: bool = False
+    """Passed at the bound with the CPU still busy: the run goes ahead anyway, said once."""
 
 
 def gate_floor(min_free_mb: int | None = None) -> int:
@@ -9610,22 +9614,193 @@ def gate_floor(min_free_mb: int | None = None) -> int:
     return config.test_gate_mb or config.min_free_mb
 
 
-def wait_for_memory(needed_mb: int, wait_seconds: float) -> GateResult:
-    """Poll the headroom every 5 s until ``needed_mb`` is available (and pressure is not
-    critical), or ``wait_seconds`` have passed. Unknown headroom passes: the gate cannot
-    hold a run on a number it cannot read."""
+def wait_for_room(
+    needed_mb: int,
+    wait_seconds: float,
+    *,
+    bound: str,
+    said: Callable[[str], None] | None = None,
+) -> GateResult:
+    """Read the machine every :data:`GATE_POLL_SECONDS` until it has room for a heavy run, or
+    ``wait_seconds`` (``bound``, in words) have passed. Room is memory and the CPU both:
+
+    - **Memory**: ``needed_mb`` available and pressure not critical. Still short at the
+      bound, the gate fails (``passed`` false): ``fleet gate`` runs nothing and exits 75.
+    - **The CPU** (PL9): no CPU signal busy at spawn admission's own thresholds
+      (:func:`busy_thresholds`: the 5-minute load per CPU at ``busy_load_per_cpu``, and
+      Linux's CPU pressure at ``busy_cpu_psi``; :func:`aisquare.core.load.cpu_signals`).
+      Still busy at the bound, with memory enough, the gate passes anyway
+      (``cpu_busy_at_the_bound``): a slow run beats none, and the caller says so once.
+
+    A reading that cannot be taken passes, as it does at admission: the gate cannot hold a
+    run on a number it cannot read (Windows has no load average). ``said`` hears one line
+    for each of the two the first time it holds the run, and nothing more while it waits.
+    Every pause is one sleep up to the next reading, never past the bound: no busy loop."""
+    thresholds = busy_thresholds(settings())
     started = _monotonic()
+    told: set[str] = set()
     while True:
         head = memory_core.headroom()
+        cpu = load_core.cpu_signals(load_core.cpu_load(), thresholds)
+        busy = next((signal for signal in cpu if signal.busy), None)
+        shown = busy or cpu[0]
         enough = head.available_mb is None or head.available_mb >= needed_mb
-        if enough and head.pressure != "critical":
+        memory_ok = enough and head.pressure != "critical"
+        if memory_ok and busy is None:
             return GateResult(
-                True, head.available_mb, needed_mb, _monotonic() - started, head.pressure
+                True,
+                head.available_mb,
+                needed_mb,
+                _monotonic() - started,
+                head.pressure,
+                cpu=shown,
             )
         waited = _monotonic() - started
         if waited >= wait_seconds:
-            return GateResult(False, head.available_mb, needed_mb, waited, head.pressure)
+            return GateResult(
+                memory_ok,
+                head.available_mb,
+                needed_mb,
+                waited,
+                head.pressure,
+                cpu=shown,
+                cpu_busy_at_the_bound=memory_ok,
+            )
+        if said is not None and not memory_ok and "memory" not in told:
+            told.add("memory")
+            said(
+                f"waiting for memory: {_memory_short(head, needed_mb)};"
+                f" it waits up to {bound}, then runs nothing"
+            )
+        if said is not None and busy is not None and "cpu" not in told:
+            told.add("cpu")
+            said(f"waiting for the CPU: {busy.said()}; it waits up to {bound}, then runs anyway")
         _sleep(min(GATE_POLL_SECONDS, max(wait_seconds - waited, 0.0)))
+
+
+def _memory_short(head: memory_core.Headroom, needed_mb: int) -> str:
+    """``900 MB available, 2048 MB needed``: what memory holds a gated run on."""
+    available = f"{head.available_mb} MB" if head.available_mb is not None else "unknown"
+    words = f"{available} available, {needed_mb} MB needed"
+    return words + (", memory pressure critical" if head.pressure == "critical" else "")
+
+
+_PYTEST_NAMES = frozenset({"pytest", "py.test"})
+_PYTHON_NAME = re.compile(r"python[0-9.]*w?")
+_WORKERS_OPTIONS = ("-n", "--numprocesses")
+_PYTHON_VALUE_OPTIONS = frozenset({"-W", "-X", "-Q"})
+
+
+@dataclass(frozen=True)
+class CappedCommand:
+    """A gated command after the test-worker cap (PL9)."""
+
+    command: list[str]
+    cap: int | None
+    """The cap it ran under: ``None`` for a command that is not pytest, or no cap."""
+    said: tuple[str, ...] = ()
+    """One line for each explicit ``-n N`` lowered to the cap."""
+
+
+def cap_test_workers(command: Sequence[str], cap: int, *, cpus: int | None) -> CappedCommand:
+    """``[fleet] test_gate_workers`` on a gated pytest run (PL9): at most ``cap`` xdist workers.
+
+    A command is pytest when it is ``pytest`` / ``py.test`` or a Python run with ``-m pytest``,
+    by any path and with ``.exe``. Its ``-n`` / ``--numprocesses`` (``-n 8``, ``-n8``,
+    ``-n=8``, ``--numprocesses=8``) is rewritten in place:
+
+    - ``auto`` / ``logical`` become the cap, or ``cpus`` when fewer, as xdist would never
+      start more than the machine has;
+    - a number above the cap becomes the cap, with one line saying so;
+    - a number at or below it, or a value xdist itself would refuse, is left as it is.
+
+    Any other command, or a cap of 0, is returned unchanged. Arguments after ``--`` are
+    pytest's positional ones, never read as options."""
+    if cap <= 0:
+        return CappedCommand(list(command), None)
+    start = _pytest_arguments(command)
+    if start is None:
+        return CappedCommand(list(command), None)
+    auto = str(min(cap, cpus)) if cpus else str(cap)
+    out = list(command[:start])
+    said: list[str] = []
+    words = list(command[start:])
+    index = 0
+    while index < len(words):
+        word = words[index]
+        if word == "--":
+            out.extend(words[index:])
+            break
+        value: str | None = None
+        joined: str | None = None
+        if word in _WORKERS_OPTIONS and index + 1 < len(words):
+            value = words[index + 1]
+        elif word.startswith("--numprocesses="):
+            joined, value = "--numprocesses=", word.removeprefix("--numprocesses=")
+        elif word.startswith("-n=") or (word.startswith("-n") and len(word) > 2 and word[2] != "-"):
+            joined = "-n=" if word.startswith("-n=") else "-n"
+            value = word.removeprefix(joined)
+        if value is None:
+            out.append(word)
+            index += 1
+            continue
+        lowered = _lowered(value, cap, auto)
+        if lowered != value and value not in ("auto", "logical"):
+            said.append(
+                f"-n {value} lowered to -n {cap}: the gate runs at most {cap} test workers"
+                " ([fleet] test_gate_workers)"
+            )
+        if joined is None:
+            out.extend([word, lowered])
+            index += 2
+        else:
+            out.append(joined + lowered)
+            index += 1
+    return CappedCommand(out, cap, tuple(said))
+
+
+def _lowered(value: str, cap: int, auto: str) -> str:
+    """``-n``'s value under the cap: ``auto`` for auto and logical, the cap for more."""
+    if value in ("auto", "logical"):
+        return auto
+    try:
+        asked = int(value)
+    except ValueError:
+        return value  # xdist refuses it itself, in its own words
+    return str(cap) if asked > cap else value
+
+
+def _pytest_arguments(command: Sequence[str]) -> int | None:
+    """Where pytest's own arguments start in ``command``, or ``None`` when it is not pytest:
+    ``pytest …`` (1), ``python -m pytest …`` (after ``pytest``)."""
+    if not command:
+        return None
+    name = _program_name(command[0])
+    if name in _PYTEST_NAMES:
+        return 1
+    if _PYTHON_NAME.fullmatch(name) is None:
+        return None
+    index = 1
+    while index < len(command):
+        word = command[index]
+        if word == "-m":
+            follows = command[index + 1] if index + 1 < len(command) else ""
+            return index + 2 if follows in _PYTEST_NAMES else None
+        if word.startswith("-m"):
+            return index + 1 if word[2:] in _PYTEST_NAMES else None
+        if word in _PYTHON_VALUE_OPTIONS:
+            index += 2
+            continue
+        if not word.startswith("-") or word == "-c" or word == "-":
+            return None  # a script, ``-c`` code or stdin: not pytest's own command line
+        index += 1
+    return None
+
+
+def _program_name(word: str) -> str:
+    """``pytest`` of ``/x/.venv/bin/pytest`` and ``C:\\x\\Scripts\\pytest.exe``, any case."""
+    name = re.split(r"[\\/]", word)[-1].lower()
+    return name.removesuffix(".exe")
 
 
 def _type_prompt(
