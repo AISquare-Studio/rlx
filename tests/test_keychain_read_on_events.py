@@ -1,0 +1,441 @@
+"""Each account's Keychain item is read when something can have changed it, never on a tick (AC4).
+
+rc b545777b kept a read for ten seconds (``KEYCHAIN_MEMO_SECONDS``), and the shell reads every
+account on its two-second frame, whatever page is open: ``security`` ran once per account every
+ten seconds, six times a minute each, for a value that changes only when the person signs in or
+out, Claude Code renews the token, or rlx moves or removes the slot.
+
+A read now stands until something can have changed the item:
+
+- the app starts (a new process: nothing is kept);
+- the app gains focus (the person was elsewhere, maybe signing in), or the Accounts page opens;
+- *↻ Refresh usage*, and the home's move (``home_migration``);
+- rlx's own sign-in on a slot (its window reads that slot afresh), or its removal of the slot;
+- a token the item gave that cannot be used: one found expired (Claude Code may have renewed
+  it) or refused (a 401) is read once more, and a renewed token is sent once. One re-read, not
+  a loop: a second failure stands until the next of the above.
+
+A CLI command reads each item once, however long it runs.
+
+Counted through the ``security`` stand-in (``FakeKeychain``, tests/test_claude_keychain.py), the
+clock in-process: nothing sleeps, and nothing reads the login Keychain.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Mapping
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from textual import events
+from typer.testing import CliRunner
+
+from aisquare.cli.app import app as cli_app
+from aisquare.cli.ui.app import FleetApp
+from aisquare.cli.ui.views.accounts import AccountsView
+from aisquare.core import claude_accounts as core
+from aisquare.models import ClaudeAccount, UsageCause
+from aisquare.services import claude_accounts as service
+from tests.test_claude_accounts import NOW, _installed
+from tests.test_claude_keychain import (  # noqa: F401 - the fixture, by name
+    POSIX_ONLY,
+    FakeKeychain,
+    _identity,
+    keychain,
+)
+from tests.test_ui_accounts import accounts_read, open_accounts, settle
+from tests.test_usage_aware_accounts import _payload, _Usage
+
+pytestmark = POSIX_ONLY  # the stand-in is a POSIX script, as /usr/bin/security is a program
+
+
+@pytest.fixture
+def security(keychain: FakeKeychain) -> FakeKeychain:  # noqa: F811 - the fixture imported above
+    """macOS, as far as the logins go: ``security`` is the stand-in, which logs each read."""
+    return keychain
+
+
+def _clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """The memo's clock, in-process: rc's read stood while it said under ten seconds."""
+    clock = [1000.0]
+    monkeypatch.setattr(core, "_monotonic", lambda: clock[0], raising=False)
+    return clock
+
+
+def _signed_in(security: FakeKeychain, count: int) -> list[ClaudeAccount]:
+    """``count`` Claude Code accounts signed in, the plain one first, each login in its item."""
+    accounts = [core.default_account()] + [core.create_account() for _ in range(count - 1)]
+    for account in accounts:
+        _identity(account, f"slot{account.slot}@example.com")
+        security.login(account, f"sk-ant-oat01-{account.slot}")
+    return accounts
+
+
+def _endpoint(monkeypatch: pytest.MonkeyPatch, accounts: list[ClaudeAccount]) -> _Usage:
+    """The usage endpoint, scripted: each account's token answers with its own figure."""
+    endpoint = _Usage({f"sk-ant-oat01-{a.slot}": _payload(10.0 * a.slot) for a in accounts})
+    monkeypatch.setattr(service, "_http_get", endpoint)
+    return endpoint
+
+
+def _reads(security: FakeKeychain, accounts: list[ClaudeAccount]) -> dict[int, int]:
+    """How many times ``security`` was asked for each account's item, by number."""
+    names = {core.keychain_service(account): account.slot for account in accounts}
+    counts = dict.fromkeys(sorted(names.values()), 0)
+    for call in security.calls():
+        slot = names.get(call[call.index("-s") + 1])
+        if slot is not None:
+            counts[slot] += 1
+    return counts
+
+
+def _plus(counts: Mapping[int, int], more: int, *, only: int | None = None) -> dict[int, int]:
+    return {slot: n + (more if only in (None, slot) else 0) for slot, n in counts.items()}
+
+
+def _app() -> FleetApp:
+    """The shell, its own timers off: the test is the clock (:func:`_a_minute`)."""
+    return FleetApp(
+        refresh_seconds=3600,
+        headroom_seconds=3600,
+        doctor=lambda: [],
+        accounts=service.overview,
+    )
+
+
+def _signed_in_shown(app: FleetApp) -> dict[int, bool]:
+    """Whether the shell's last accounts frame shows each account signed in, by number."""
+    overview = app.accounts_overview
+    assert overview is not None
+    return {status.account.slot: status.signed_in for status in overview.accounts}
+
+
+async def _a_minute(app: FleetApp, clock: list[float], view: AccountsView | None = None) -> None:
+    """A minute of the shell's ticks, nothing else: thirty two-second frames, each reading the
+    accounts (``refresh_data`` → ``refresh_accounts``), then the minute's headroom read and, with
+    the Accounts page open, its usage tick (``refresh_readings``)."""
+    for _ in range(30):
+        clock[0] += 2
+        app.refresh_accounts()
+        await accounts_read(app)
+    app.refresh_headroom()
+    if view is not None:
+        view.refresh_readings()
+    await settle(app)
+
+
+# --------------------------------------------------------------------------- the shell
+
+
+@pytest.mark.parametrize("count", [1, 4])
+def test_with_accounts_open_a_minute_of_ticks_reads_no_item(
+    count: int, security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """THE COUNT: one read per account at start, one more as the Accounts page opens, and none
+    over a minute of ticks with it open (rc: six a minute per account)."""
+    clock = _clock(monkeypatch)
+    accounts = _signed_in(security, count)
+    endpoint = _endpoint(monkeypatch, accounts)
+
+    async def run() -> list[dict[int, int]]:
+        app = _app()
+        async with app.run_test(size=(240, 40)) as pilot:
+            await settle(app)
+            start = _reads(security, accounts)
+            view = await open_accounts(pilot)
+            await settle(app)
+            opened = _reads(security, accounts)
+            await _a_minute(app, clock, view)
+            ticked = _reads(security, accounts)
+            await _a_minute(app, clock, view)
+            return [start, opened, ticked, _reads(security, accounts)]
+
+    start, opened, ticked, again = asyncio.run(run())
+
+    assert start == dict.fromkeys(start, 1), "at start: one read per account"
+    assert opened == _plus(start, 1), "the page opened: one read per account more"
+    assert (ticked, again) == (opened, opened), "a minute of ticks alone reads no item"
+    assert sorted(endpoint.calls) == sorted(f"sk-ant-oat01-{a.slot}" for a in accounts)
+
+
+def test_the_app_gaining_focus_reads_each_item_once_and_shows_a_sign_in_done_elsewhere(
+    security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Account 2 signed in from another terminal while asq was in the background: its frame
+    shows it once asq has focus again, by one read of each item (rc: the next ten seconds')."""
+    _clock(monkeypatch)
+    plain, two = core.default_account(), core.create_account()
+    _identity(plain, "one@example.com")
+    security.login(plain, "sk-ant-oat01-1")
+    _identity(two, "two@example.com")  # an identity, no login: signed out
+    _endpoint(monkeypatch, [plain, two])
+
+    async def run() -> list[Any]:
+        app = _app()
+        async with app.run_test(size=(240, 40)) as pilot:
+            await settle(app)
+            start, shown = _reads(security, [plain, two]), _signed_in_shown(app)
+            app.post_message(events.AppBlur())  # the person went to another terminal
+            await pilot.pause()
+            security.login(two, "sk-ant-oat01-2")  # ... and signed account 2 in there
+            app.refresh_accounts()  # a frame while away: what it shows is what asq read
+            await accounts_read(app)
+            away, still = _reads(security, [plain, two]), _signed_in_shown(app)
+            app.post_message(events.AppFocus())  # back to asq
+            await pilot.pause()
+            await accounts_read(app)
+            await settle(app)
+            back = _reads(security, [plain, two])
+            return [start, shown, away, still, back, _signed_in_shown(app)]
+
+    start, shown, away, still, back, now_shown = asyncio.run(run())
+
+    assert (start, shown) == ({1: 1, 2: 1}, {1: True, 2: False})
+    assert (away, still) == (start, shown), "away, nothing is read again"
+    assert back == {1: 2, 2: 2}, "focus: one read per account"
+    assert now_shown == {1: True, 2: True}
+
+
+def test_a_signed_out_slot_is_read_once_per_start_and_focus_and_the_page_shows_a_sign_in(
+    security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The manager's pins (#7882). A missing token is the signed-out state the start, focus or
+    page read just saw, not a read that failed: it is not read again for it. Account 2 signed
+    out (``/logout`` kept its identity) and account 3, never signed in, are read once at
+    start, never on a tick, once per focus. And where asq gets no focus events (a terminal
+    outside rlx's tmux that sends none), opening the Accounts page reads every item: a
+    sign-in done elsewhere shows there, by the frame after it."""
+    clock = _clock(monkeypatch)
+    plain, two, three = core.default_account(), core.create_account(), core.create_account()
+    _identity(plain, "one@example.com")
+    security.login(plain, "sk-ant-oat01-1")
+    _identity(two, "two@example.com")
+    accounts = [plain, two, three]
+    _endpoint(monkeypatch, accounts)
+
+    async def run() -> list[dict[int, Any]]:
+        app = _app()
+        async with app.run_test(size=(240, 40)) as pilot:
+            await settle(app)
+            start = _reads(security, accounts)
+            await _a_minute(app, clock)
+            ticked = _reads(security, accounts)
+            app.post_message(events.AppBlur())
+            await pilot.pause()
+            app.post_message(events.AppFocus())
+            await pilot.pause()
+            await accounts_read(app)
+            await settle(app)
+            focused = _reads(security, accounts)
+            security.login(two, "sk-ant-oat01-2")  # signed in elsewhere; no focus event comes
+            await _a_minute(app, clock)
+            unseen = _signed_in_shown(app)
+            await open_accounts(pilot)
+            app.refresh_accounts()  # the shell's next two-second frame
+            await accounts_read(app)
+            await settle(app)
+            opened = _reads(security, accounts)
+            return [start, ticked, focused, unseen, opened, _signed_in_shown(app)]
+
+    start, ticked, focused, unseen, opened, shown = asyncio.run(run())
+
+    assert start == {1: 1, 2: 1, 3: 1}, "at start: one read each, signed in or out"
+    assert ticked == start, "a minute of ticks: none, and none again for a missing token"
+    assert focused == {1: 2, 2: 2, 3: 2}, "focus: one read each"
+    assert unseen == {1: True, 2: False, 3: False}, "no focus event: the frame shows what it read"
+    assert opened == {1: 3, 2: 3, 3: 3}, "the page opened: one read each"
+    assert shown == {1: True, 2: True, 3: False}
+
+
+# --------------------------------------------------------------------------- rlx's own sign-in
+
+
+def test_a_sign_in_through_rlx_reads_that_account_only(
+    security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Account 3 signed in again through rlx's window (``login_fingerprint`` as it opens, then
+    ``sign_in_landed`` each second, then ``complete_sign_in``), over half a minute of the
+    shell's frames: the window reads account 3, and nothing reads the others."""
+    clock = _clock(monkeypatch)
+    accounts = _signed_in(security, 4)
+    three = accounts[2]
+    _endpoint(monkeypatch, accounts)
+    service.overview()  # the frame at start: one read each
+    start = _reads(security, accounts)
+
+    since = service.login_fingerprint(three)  # the window opens over account 3's login
+    for second in range(30):  # the person signs in, in the window
+        clock[0] += 1
+        if second == 20:
+            security.login(three, "sk-ant-oat01-3b")
+        landed = service.sign_in_landed(three, since=since)
+        if second % 2:
+            service.overview()  # the shell's frame
+        if landed is not None:
+            break
+    assert landed is not None and landed.email == "slot3@example.com"
+    service.complete_sign_in(three)
+    service.overview()  # the frame after the page's AccountsChanged
+    service.cached_usage(accounts)  # and the usage read it triggers
+    end = _reads(security, accounts)
+
+    assert {slot: n for slot, n in end.items() if slot != 3} == {
+        slot: n for slot, n in start.items() if slot != 3
+    }, "a sign-in on account 3 reads no other account"
+    assert end[3] > start[3], "the window reads account 3 afresh"
+    creds = core.credentials(three)
+    assert creds is not None and creds.access_token == "sk-ant-oat01-3b"
+
+
+def test_a_slot_removed_through_rlx_leaves_no_read_for_the_next_one_on_its_number(
+    security: FakeKeychain,
+) -> None:
+    """A removal is a change to the item (the next slot on the number has the same one): the
+    slot's read is dropped with it, and its number's next login is read, not the last one's.
+    Another account's read stands."""
+    plain, two = core.default_account(), core.create_account()
+    for account in (plain, two):
+        _identity(account, f"slot{account.slot}@example.com")
+        security.login(account, f"sk-ant-oat01-{account.slot}")
+        assert core.credentials(account) is not None
+    core.remove_account(two)
+    security.login(two, "sk-ant-oat01-2-next")  # the next login on number 2's item
+
+    creds = core.credentials(two)
+
+    assert creds is not None and creds.access_token == "sk-ant-oat01-2-next"
+    assert core.credentials(plain) is not None
+    assert _reads(security, [plain, two]) == {1: 1, 2: 2}, "the plain account's read stands"
+
+
+def test_a_slot_added_on_a_number_another_process_freed_reads_its_own_login(
+    security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Account 2 was read here, then removed by another rlx (a CLI in another terminal), which
+    this process's reads were not told of: the slot this one adds on number 2 reads its item,
+    not the read kept for the last one."""
+    two = core.create_account()
+    _identity(two, "two@example.com")
+    security.login(two, "sk-ant-oat01-2")
+    assert core.credentials(two) is not None
+    with monkeypatch.context() as elsewhere:
+        elsewhere.setattr(core, "forget_keychain_reads", lambda account=None: None)
+        core.remove_account(two)  # in another process: nothing here is forgotten
+    security.login(two, "sk-ant-oat01-2-next")
+
+    again = core.create_account()
+    _identity(again, "next@example.com")
+
+    assert again.slot == 2
+    creds = core.credentials(again)
+    assert creds is not None and creds.access_token == "sk-ant-oat01-2-next"
+
+
+# --------------------------------------------------------------------------- a failed read
+
+
+def test_a_refused_token_reads_the_item_once_more_and_sends_the_renewed_one(
+    security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code renewed account 2's token and the old one is refused (a 401): the item is
+    read once more and the request sent once more, with the new token (rc: refused, for as
+    long as its read stood)."""
+    _clock(monkeypatch)
+    two = core.create_account()
+    _identity(two, "two@example.com")
+    security.login(two, "sk-ant-oat01-old")
+    endpoint = _Usage({"sk-ant-oat01-new": _payload(42.0)})  # the old one: 401
+    monkeypatch.setattr(service, "_http_get", endpoint)
+    service.overview()
+    security.login(two, "sk-ant-oat01-new")  # renewed by Claude Code, in another process
+
+    reading = service.usage(two)
+
+    assert reading.available and reading.session_percent == 42
+    assert endpoint.calls == ["sk-ant-oat01-old", "sk-ant-oat01-new"]
+    assert _reads(security, [two]) == {2: 2}
+
+
+def test_a_refused_token_the_item_still_holds_is_read_once_more_not_in_a_loop(
+    security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The item still holds the refused token: one re-read, one request, and the refusal stands
+    (no read on the next try, nor on a minute of ticks) until something can have changed it."""
+    _clock(monkeypatch)
+    two = core.create_account()
+    _identity(two, "two@example.com")
+    security.login(two, "sk-ant-oat01-refused")
+    endpoint = _Usage({})  # every token: 401
+    monkeypatch.setattr(service, "_http_get", endpoint)
+    service.overview()
+
+    first = service.usage(two)
+    second = service.usage(two)
+
+    assert first.cause is second.cause is UsageCause.token_rejected
+    assert endpoint.calls == ["sk-ant-oat01-refused"] * 2
+    assert _reads(security, [two]) == {2: 2}, "one re-read, then the refusal stands"
+    core.forget_keychain_reads()  # an event: focus, the page opened, ↻ Refresh usage
+    service.usage(two)
+    assert _reads(security, [two]) == {2: 4}, "after an event: read, and once more on refusal"
+
+
+def test_a_token_found_expired_reads_the_item_once_more(
+    security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Account 2's token expired while its read stood; Claude Code had renewed it: the next
+    reader reads the item once more and has the new one. Expired again, it is not asked
+    again until something can have changed it."""
+    _clock(monkeypatch)
+    now = [NOW]
+    monkeypatch.setattr(core, "_now", lambda: now[0])
+    monkeypatch.setattr(service, "_now", lambda: now[0])
+    two = core.create_account()
+    _identity(two, "two@example.com")
+    security.login(two, "sk-ant-oat01-first")  # expires at NOW + 7 h
+    assert service.describe(two).token_state == "ok"
+    security.login(two, "sk-ant-oat01-renewed", expires_in=timedelta(hours=15))
+    now[0] = NOW + timedelta(hours=8)  # the first has expired
+
+    assert service.describe(two).token_state == "ok"
+    creds = core.credentials(two)
+    assert creds is not None and creds.access_token == "sk-ant-oat01-renewed"
+    assert _reads(security, [two]) == {2: 2}
+    now[0] = NOW + timedelta(hours=16)  # the renewed one has expired too, and was not renewed
+    assert service.describe(two).token_state == "expired"
+    assert service.describe(two).token_state == "expired"
+    assert _reads(security, [two]) == {2: 3}, "one re-read for its expiry, not one per look"
+
+
+# --------------------------------------------------------------------------- the CLI
+
+
+@pytest.mark.parametrize(
+    "command",
+    [("accounts", "list", "--usage"), ("accounts", "usage"), ("--json", "accounts", "usage")],
+    ids=" ".join,
+)
+def test_a_cli_command_reads_each_item_once(
+    command: tuple[str, ...], security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """However long the command runs: here each request takes eleven seconds (rc read the
+    items again once its reads were ten seconds old)."""
+    clock = _clock(monkeypatch)
+    _installed(monkeypatch)
+    accounts = _signed_in(security, 4)
+    endpoint = _endpoint(monkeypatch, accounts)
+    answer = endpoint.__call__
+
+    def slow(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
+        clock[0] += 11
+        return answer(url, headers, timeout)
+
+    monkeypatch.setattr(service, "_http_get", slow)
+
+    result = CliRunner().invoke(cli_app, list(command))
+
+    assert result.exit_code == 0, result.output
+    assert len(endpoint.calls) == 4
+    assert _reads(security, accounts) == {1: 1, 2: 1, 3: 1, 4: 1}

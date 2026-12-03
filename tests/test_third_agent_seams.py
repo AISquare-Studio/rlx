@@ -787,11 +787,10 @@ def test_its_keychain_login_is_read_through_claude_codes_memo_on_the_tick(
     """r37 finding 7: the rows' look at an agent whose login is a Keychain item it names
     (``keychain_item``) asked its ``login_fingerprint`` on every tick (10 reads over 10 cached
     ticks), where Claude Code's goes through the Keychain memo. It goes through that memo now,
-    by the item: one read per ``KEYCHAIN_MEMO_SECONDS``, a locked answer kept until a forced
-    refresh forgets it, and a ``fresh`` look asks again."""
+    by the item: one read, kept until something can have changed the item (AC4: focus, the
+    Accounts page opened, a forced refresh, ``forget_keychain_reads``), a locked answer too,
+    and a ``fresh`` look asks again."""
     monkeypatch.setattr(accounts_core, "keychain_platform", lambda: True)  # the Mac's rows
-    clock = [1000.0]
-    monkeypatch.setattr(accounts_core, "_monotonic", lambda: clock[0])
     adapter = GeminiShapedAdapter()
     slot_answers = _Fingerprinted()
     adapter.accounts = slot_answers
@@ -809,15 +808,13 @@ def test_its_keychain_login_is_read_through_claude_codes_memo_on_the_tick(
             reads.append(slot_answers.reads)
 
         ticks(10)
-        clock[0] += accounts_core.KEYCHAIN_MEMO_SECONDS - 0.5
+        ticks(10)  # however long they take: a tick alone asks nothing
+        accounts_core.forget_keychain_reads()  # the app gained focus
         ticks(1)
-        clock[0] += 0.5  # the read is KEYCHAIN_MEMO_SECONDS old: asked again
-        ticks(10)
         slot_answers.locked = True
-        clock[0] += accounts_core.KEYCHAIN_MEMO_SECONDS
+        accounts_core.forget_keychain_reads()  # the Accounts page opened
         ticks(10)  # locked once, and kept: no unlock dialog per tick
-        clock[0] += 10 * accounts_core.KEYCHAIN_MEMO_SECONDS
-        ticks(1)
+        ticks(10)
         accounts_core.forget_keychain_reads()  # a forced refresh
         ticks(1)
         slot_answers.locked = False

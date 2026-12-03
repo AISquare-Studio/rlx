@@ -2621,8 +2621,9 @@ class AgentAccounts(Protocol):
         when the store would not say (a locked Keychain, its ``problem`` ``"locked"``):
         ``None`` there would let the login already stored land. For an agent of
         :attr:`keychain_login`, the rows' look on every tick asks it through Claude Code's
-        Keychain memo, by :meth:`keychain_item` (``core.claude_accounts.item_login``): once
-        per ``KEYCHAIN_MEMO_SECONDS``, a refusal until the next forced refresh. Its row
+        Keychain memo, by :meth:`keychain_item` (``core.claude_accounts.item_login``): once,
+        and again only once something can have changed the item (focus, the Accounts page
+        opened, a forced refresh: ``forget_keychain_reads``). Its row
         carries no expiry, so a locked process serves that login's readings until the row
         names another."""
         ...

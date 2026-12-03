@@ -79,7 +79,6 @@ import re
 import shutil
 import sys
 import threading
-import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -648,6 +647,7 @@ def create_account(agent: str = AGENT) -> ClaudeAccount:
         marker["agent"] = agent  # Claude Code's slots' markers have always gone without
     (account.config_dir / MARKER).write_text(json.dumps(marker, indent=2) + "\n", encoding="utf-8")
     reserve_number(account)
+    forget_keychain_reads(account)  # a read kept for a slot on this number before it
     return account
 
 
@@ -718,6 +718,7 @@ def remove_account(account: ClaudeAccount) -> Path:
     """
     if not account.managed:
         raise ValueError("the default account is not a directory of ours to remove")
+    forget_keychain_reads(account)  # the next slot on its number has the same item
     stamp = _now().strftime(_REMOVED_STAMP)
     target = account.config_dir.with_name(f"{account.slot}.removed-{stamp}")
     counter = 1
@@ -735,6 +736,7 @@ def discard_account(account: ClaudeAccount) -> None:
     """Delete a managed slot that never signed in — an abandoned add leaves no trace."""
     if not account.managed:
         raise ValueError("the default account is not a directory of ours to discard")
+    forget_keychain_reads(account)  # the next slot on its number has the same item
     shutil.rmtree(account.config_dir, ignore_errors=True)
     if account.tmp_dir is not None:
         shutil.rmtree(account.tmp_dir, ignore_errors=True)
@@ -860,8 +862,7 @@ def credentials(account: ClaudeAccount, *, fresh: bool = False) -> ClaudeCredent
     """The stored OAuth credentials, or ``None`` when none are stored or they cannot be read.
 
     :func:`stored_login`'s credentials, for a reader that needs no reason when there are
-    none. ``fresh`` reads the Keychain again rather than take a read from the last
-    :data:`KEYCHAIN_MEMO_SECONDS`.
+    none. ``fresh`` reads the Keychain again rather than take the read this process kept.
     """
     return stored_login(account, fresh=fresh).credentials
 
@@ -933,7 +934,9 @@ def login_digest(creds: ClaudeCredentials) -> str:
     return hashlib.sha256(f"{creds.access_token}\0{stamp}".encode()).hexdigest()
 
 
-def stored_login(account: ClaudeAccount, *, fresh: bool = False) -> StoredLogin:
+def stored_login(
+    account: ClaudeAccount, *, fresh: bool = False, again: str | None = None
+) -> StoredLogin:
     """The ONE credential source: the account's login where Claude Code keeps it.
 
     On macOS that is the login Keychain, in the item :func:`keychain_service` names for
@@ -943,13 +946,22 @@ def stored_login(account: ClaudeAccount, *, fresh: bool = False) -> StoredLogin:
     (:func:`plaintext_credentials_path`), as on Linux, where Claude Code writes it (0600)
     into the config dir and nothing else. ``fresh`` is :func:`credentials`'.
 
+    The item's read is the one this process kept until something could have changed it
+    (:func:`forget_keychain_reads`). A token it holds that has expired since is read once
+    more: Claude Code renews it in the item, and the token renewed is the one to use.
+    ``again`` is a login that could not be used otherwise, by its :func:`login_digest` (the
+    endpoint refused it): read once more too (:func:`_remembered`).
+
     Another agent's account keeps no Claude Code login: none is read for it, from the
     Keychain or a file (its adapter's accounts slot reads its own).
     """
     if not _claude_codes(account):
         return StoredLogin(None)
     if keychain_platform():
-        read = read_keychain(keychain_service(account), keychain_account(), fresh=fresh)
+        service, user = keychain_service(account), keychain_account()
+        read = read_keychain(service, user, fresh=fresh, again=again)
+        if not fresh and read.credentials is not None and read.credentials.expired():
+            read = read_keychain(service, user, again=login_digest(read.credentials))
         if read.found or read.unreadable is not None:
             return StoredLogin(read.credentials, read.unreadable, read.problem)
         return StoredLogin(credentials_in(_read_json(plaintext_credentials_path(account))))
@@ -998,8 +1010,8 @@ def item_login(account: ClaudeAccount, *, fresh: bool = False) -> ItemLogin:
     fingerprint its accounts slot answers (``AgentAccounts.login_fingerprint``), a
     ``LoginUnreadable`` it raises being the store that would not say. That fingerprint goes
     through the same memo, by the item its slot names (:func:`keychain_item`), for this
-    store: asked once per :data:`KEYCHAIN_MEMO_SECONDS`, a refusal until
-    :func:`forget_keychain_reads`, unless ``fresh``. Before, it was asked on every two-second
+    store: asked once, and again only once something can have changed the item
+    (:func:`forget_keychain_reads`), or ``fresh``. Before, it was asked on every two-second
     tick of every slot, a Keychain read each (r37 finding 7 of #113). It carries no expiry:
     the slot says none, so the row a locked process serves by holds none either. Asked only
     of a slot that names an item."""
@@ -1099,13 +1111,6 @@ KEYCHAIN_TOOL = "/usr/bin/security"
 """The program that reads the item: never a shell, always this path, never one on PATH."""
 KEYCHAIN_TIMEOUT_SECONDS = 5.0
 """How long a read may take: a locked Keychain in a desktop session asks to be unlocked."""
-KEYCHAIN_MEMO_SECONDS = 10.0
-"""How long a read that answered (the item, or none) stands for the next readers in this
-process: the Accounts page reads each slot every two seconds, and one usage round read each
-token three times over (the cache's key, the request, the reading's record). A read the
-Keychain refused (locked, an unlock cancelled, no answer) stands until someone asks again
-(:func:`forget_keychain_reads`): asked by itself, a locked Keychain in a desktop session
-puts its unlock dialog up for every read, which every tick of asq's would repeat."""
 SECURE_STORAGE_VAR = "CLAUDE_SECURESTORAGE_CONFIG_DIR"
 """Claude Code's override of the directory its secure storage is keyed on: it wins."""
 KEYCHAIN_ACCOUNT_FALLBACK = "claude-code-user"
@@ -1214,18 +1219,25 @@ class KeychainRead:
     """The kind of :attr:`unreadable`, when it is set."""
 
 
-_KEYCHAIN_READS: dict[tuple[str, ...], tuple[float, KeychainRead]] = {}
-"""The last read of each (service, account), with when it was taken (``time.monotonic``)."""
+_KEYCHAIN_READS: dict[tuple[str, ...], tuple[KeychainRead, str | None]] = {}
+"""The last read of each (service, account), kept until something can have changed the item
+(:func:`forget_keychain_reads`), with the login it was asked again for, if it was
+(``again``: :func:`_remembered`)."""
 _KEYCHAIN_READS_LOCK = threading.Lock()
 _KEYCHAIN_GENERATION = [0]
-"""Bumped by each :func:`forget_keychain_reads`: a read that began before one is not kept,
-or a refusal from before an unlock would stand after the refresh that asked again."""
+"""Bumped by each :func:`forget_keychain_reads`: a read that began before one that covers its
+item is not kept, or a refusal from before an unlock would stand after the refresh that asked
+again."""
+_FORGOTTEN_ALL = [0]
+"""The :data:`_KEYCHAIN_GENERATION` of the last forget of every item."""
+_FORGOTTEN: dict[tuple[str, ...], int] = {}
+"""The :data:`_KEYCHAIN_GENERATION` of the last forget of each item alone, by its key."""
 _KEYCHAIN_ASKING: dict[tuple[str, ...], threading.Lock] = {}
 """One lock per (service, account), held from the look at the memo to the keeping of the
 answer (:func:`read_keychain`); made under ``_KEYCHAIN_READS_LOCK``."""
-_ITEM_LOGINS: dict[tuple[str, ...], tuple[float, ItemLogin]] = {}
-"""The last :func:`item_login` of another agent's Keychain item, by (store, item, account),
-with when it was taken: its slot's ``login_fingerprint``, kept as Claude Code's read is."""
+_ITEM_LOGINS: dict[tuple[str, ...], tuple[ItemLogin, str | None]] = {}
+"""The last :func:`item_login` of another agent's Keychain item, by (store, item, account): its
+slot's ``login_fingerprint``, kept as Claude Code's read is."""
 _ITEM_ASKING: dict[tuple[str, ...], threading.Lock] = {}
 """:data:`_KEYCHAIN_ASKING` for :data:`_ITEM_LOGINS`, apart from it: a slot that reads its
 item through :func:`read_keychain` takes that item's lock inside this one."""
@@ -1233,32 +1245,62 @@ item through :func:`read_keychain` takes that item's lock inside this one."""
 _Read = TypeVar("_Read", KeychainRead, ItemLogin)
 
 
-def _monotonic() -> float:
-    return time.monotonic()
+def forget_keychain_reads(account: ClaudeAccount | None = None) -> None:
+    """Drop the remembered Keychain reads, so the next reader asks the Keychain: every item's,
+    or ``account``'s alone. A read stands until something can have changed its item, and
+    these are those things (AC4), never a timer:
 
+    - the app gains focus, or the Accounts page opens: the person may have signed in or out
+      elsewhere meanwhile, unlocked the Keychain, or allowed rlx in at the row's word;
+    - *↻ Refresh usage* (``cached_usage(force=True)``), and the home's move;
+    - rlx adding or removing a slot (``account``'s alone): the next slot on its number has
+      the same item. rlx's own sign-in reads its slot afresh (``fresh``) as its window waits.
 
-def forget_keychain_reads() -> None:
-    """Drop every remembered Keychain read, so the next asks the Keychain: a forced refresh,
-    after someone unlocked the Keychain or allowed aisquare in at the row's word. Another
-    agent's item logins (:func:`item_login`) are dropped with them."""
+    A process starts with nothing kept, and a token that cannot be used is read once more
+    (``again``, :func:`stored_login`). Another agent's item logins (:func:`item_login`) are
+    dropped with them."""
+    keys = None if account is None else _memo_keys(account)
     with _KEYCHAIN_READS_LOCK:
-        _KEYCHAIN_READS.clear()
-        _ITEM_LOGINS.clear()
         _KEYCHAIN_GENERATION[0] += 1
+        if keys is None:
+            _KEYCHAIN_READS.clear()
+            _ITEM_LOGINS.clear()
+            _FORGOTTEN_ALL[0] = _KEYCHAIN_GENERATION[0]
+            return
+        for key in keys:
+            _KEYCHAIN_READS.pop(key, None)
+            _ITEM_LOGINS.pop(key, None)
+            _FORGOTTEN[key] = _KEYCHAIN_GENERATION[0]
+
+
+def _memo_keys(account: ClaudeAccount) -> list[tuple[str, ...]]:
+    """The keys ``account``'s item is remembered by: Claude Code's (service, account), another
+    agent's (store, item, account), as :func:`read_keychain` and :func:`item_login` keep it."""
+    user = keychain_account()
+    if _claude_codes(account):
+        return [(keychain_service(account), user)]
+    item = keychain_item(account)
+    return [] if item is None else [(str(paths.db_path()), item, user)]
 
 
 def _remembered(
-    reads: dict[tuple[str, ...], tuple[float, _Read]],
+    reads: dict[tuple[str, ...], tuple[_Read, str | None]],
     asking: dict[tuple[str, ...], threading.Lock],
     key: tuple[str, ...],
     ask: Callable[[], _Read],
     *,
     fresh: bool,
+    again: str | None = None,
 ) -> _Read:
-    """``ask()``'s answer for ``key``, through ``reads``: the last one while it is under
-    :data:`KEYCHAIN_MEMO_SECONDS` old, a refusal (``unreadable``) until
-    :func:`forget_keychain_reads`, unless ``fresh``; else asked, under ``key``'s own lock in
-    ``asking``, and kept unless a forget came meanwhile (:func:`read_keychain`)."""
+    """``ask()``'s answer for ``key``, through ``reads``: the last one, whatever its age, until
+    :func:`forget_keychain_reads` drops it, unless ``fresh``; else asked, under ``key``'s own
+    lock in ``asking``, and kept unless a forget of its item came meanwhile.
+
+    ``again`` is a login the last answer gave that could not be used (expired, refused), by
+    its :func:`login_digest`: the item is asked once more, unless the last answer is already
+    what asking again for that login answered. One re-read per login that failed, not a
+    loop: a renewed login that fails in its turn is asked again once, and one the item still
+    holds stands until something can have changed it."""
     with _KEYCHAIN_READS_LOCK:
         lock = asking.setdefault(key, threading.Lock())
     with lock:
@@ -1266,25 +1308,28 @@ def _remembered(
             remembered = None if fresh else reads.get(key)
             generation = _KEYCHAIN_GENERATION[0]
         if remembered is not None:
-            taken, read = remembered
-            if read.unreadable is not None or 0 <= _monotonic() - taken < KEYCHAIN_MEMO_SECONDS:
+            read, asked_again_for = remembered
+            if again is None or asked_again_for == again:
                 return read
         read = ask()
         with _KEYCHAIN_READS_LOCK:
-            if _KEYCHAIN_GENERATION[0] == generation:
-                reads[key] = (_monotonic(), read)
+            if max(_FORGOTTEN_ALL[0], _FORGOTTEN.get(key, 0)) <= generation:
+                reads[key] = (read, again if remembered is not None else None)
         return read
 
 
-def read_keychain(service: str, account: str, *, fresh: bool = False) -> KeychainRead:
+def read_keychain(
+    service: str, account: str, *, fresh: bool = False, again: str | None = None
+) -> KeychainRead:
     """The item ``service``/``account`` of the login Keychain, read through ``security``.
 
     ``security find-generic-password -a <account> -w -s <service>``, run as an argument
     list (never a shell) under :data:`KEYCHAIN_TIMEOUT_SECONDS`, prints the item's text,
     the same JSON as ``.credentials.json``. Nothing it prints is logged, kept or put into
     a reason or an exception; the credentials lifted out of it are kept in this process
-    for :data:`KEYCHAIN_MEMO_SECONDS` (a refusal: until :func:`forget_keychain_reads`)
-    unless ``fresh``. A read is a subprocess, which callers run off the UI thread.
+    until something can have changed the item (:func:`forget_keychain_reads`), unless
+    ``fresh``; ``again`` asks once more for a login that could not be used
+    (:func:`_remembered`). A read is a subprocess, which callers run off the UI thread.
 
     No item (exit 44), or no login Keychain at all (37, 50), is ``found=False``; a locked
     Keychain, one that refused, a timeout and anything else is ``unreadable``, in words.
@@ -1302,6 +1347,7 @@ def read_keychain(service: str, account: str, *, fresh: bool = False) -> Keychai
         (service, account),
         lambda: _ask_keychain(service, account),
         fresh=fresh,
+        again=again,
     )
 
 
@@ -2198,9 +2244,13 @@ def endpoint_usage(
     ``read_usage`` has it do so. A Keychain that would not show the token says why
     (locked, refused; locked in an SSH login, :func:`keychain_cause`), and asks for
     no log-in. No reason ever carries the token. ``fresh`` reads the login again
-    rather than take a Keychain read from the last :data:`KEYCHAIN_MEMO_SECONDS`:
-    after a refresh, the token it left. ``fetched_at`` is left for the caller to
-    stamp.
+    rather than take the read this process kept: after a refresh, the token it left.
+    ``fetched_at`` is left for the caller to stamp.
+
+    A token the endpoint refused (a 401) may be one Claude Code has renewed since this
+    process read the item: the item is read once more (``again``, :func:`stored_login`),
+    and a token it holds now, another, is sent once. One the item still holds is refused
+    as it stands, and not read again for it until something can have changed the item.
 
     Every window the endpoint sends is read (#277): the per-family weeks
     (``seven_day_opus``, ``seven_day_sonnet``: :attr:`ClaudeUsage.family_week_percent`),
@@ -2212,6 +2262,18 @@ def endpoint_usage(
     window is no reading.
     """
     login = stored_login(account, fresh=fresh)
+    reading = _usage_of(login, now=now, fetch=fetch)
+    creds = login.credentials
+    if not fresh and creds is not None and reading.cause is UsageCause.token_rejected:
+        renewed = stored_login(account, again=login_digest(creds))
+        if renewed.credentials is not None and renewed.credentials != creds:
+            reading = _usage_of(renewed, now=now, fetch=fetch)
+    return reading
+
+
+def _usage_of(login: StoredLogin, *, now: datetime | None, fetch: UsageFetch) -> ClaudeUsage:
+    """:func:`endpoint_usage` of the login ``login`` holds: the endpoint's answer to its
+    token, or why it was not asked."""
     creds = login.credentials
     if creds is None:
         if login.unreadable is None:

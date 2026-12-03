@@ -1744,8 +1744,9 @@ class AccountsView(SavesAsYouGo, Vertical):
         self._usage_timer = self.set_interval(TICK_SECONDS, self.refresh_readings)
 
     def on_show(self) -> None:
-        """The page is opened: read it, and ask a Keychain that refused (locked, an unlock
-        cancelled) once more, which no tick does by itself (``core.read_keychain``)."""
+        """The page is opened: read it, and each account's Keychain item once more, which no
+        tick does by itself (``core.forget_keychain_reads``): a login signed in or out
+        elsewhere, or a Keychain unlocked since the last read, shows here."""
         self._on_screen = True
         core.forget_keychain_reads()
         self.refresh_readings()
