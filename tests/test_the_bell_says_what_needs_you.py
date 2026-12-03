@@ -507,8 +507,9 @@ def test_a_failed_hand_over_rings_the_bell_once_and_its_lane_row_selects_the_age
     limited_fleet: ProjectInfo,
 ) -> None:
     """Five limited coders: the card's 🔔 counts ``coder-1`` alone, once, and its ⏳ the four
-    others, as their rows draw it (``coder-1``'s draws 🚫, RA11); the lane has one row, ``coder-1``'s, and ``1`` opens ``coder-1``'s view (where
-    its pane is, and its Move). ``coder-2``, still on its way, ``coder-3``, moved on, and
+    others, as their rows draw it (``coder-1``'s draws 🚫, RA11); the lane has one row,
+    ``coder-1``'s, and ``1`` opens ``coder-1``'s view (where its pane is, and why it cannot be
+    moved). ``coder-2``, still on its way, ``coder-3``, moved on, and
     ``coder-4`` (errored) and ``coder-5`` (no account with room), each waiting for its reset,
     have no row and no bell."""
 
