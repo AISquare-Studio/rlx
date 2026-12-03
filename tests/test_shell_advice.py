@@ -295,6 +295,9 @@ ALLOWED: dict[str, str] = {
         "agent: a stored board event (agent_paused); asq's board drops its tail (watch.shown_text)"
     ),
     "services/handoff.py::HandoffBrief._tail": "agent: the brief the agent taking over reads",
+    "services/home_migration.py::resume_line": (
+        "agent: the first prompt of an agent the home's move paused and resumed (0.10.2.1)"
+    ),
     "services/hooks.py::_warn": (
         "agent: a stored board event agents act on; asq's board drops its tail "
         "(watch.drop_switch_tail)"

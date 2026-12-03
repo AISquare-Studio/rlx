@@ -19,9 +19,10 @@ fleet's own listing over a fake tmux server.
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
+import sys
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 from textual.pilot import Pilot
@@ -60,19 +61,69 @@ from tests.test_ui_tick_budget import Panes as FakeServer
 no_real_tmux = _no_real_tmux
 script = _script
 
-NOW = datetime.now(UTC).replace(microsecond=0)
-"""A question counts for a day (``queue.QUESTION_HORIZON``): the board reads the real clock."""
 CODER = "agt_alpha_coder-1"
 BLOCKED = "tsk_alpha0001"
 
 
+def _move_the_clock(monkeypatch: pytest.MonkeyPatch, by: timedelta) -> None:
+    """Every reader of time in rlx and in the tests (each module's ``datetime``) sees the clock
+    ``by`` past the real one, as a suite that runs that long after it collected this file."""
+
+    class Later(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return super().now(tz) + by
+
+    moved = []
+    for name, module in list(sys.modules.items()):
+        if (
+            name.startswith(("aisquare.", "tests."))
+            and getattr(module, "datetime", None) is datetime
+        ):
+            monkeypatch.setattr(module, "datetime", Later)
+            moved.append(name)
+    # The board's windows are read there: a run 3 h on that moved neither would prove nothing.
+    assert {"aisquare.services.team", "aisquare.services.fleet", __name__} <= set(moved), moved
+
+
 @pytest.fixture
-def alpha_needs_you(tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch) -> None:
+def now(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> datetime:
+    """This test's time, read as it starts, never this file's import: a suite can run long after
+    it collected the file, and the board reads the real clock (a question counts for a day,
+    ``queue.QUESTION_HORIZON``; a limit with no reset for half an hour, ``team._STALE_AFTER``).
+    A test parametrized with hours (:data:`LATER`) runs that many hours after the import."""
+    hours = getattr(request, "param", 0)
+    if hours:
+        _move_the_clock(monkeypatch, timedelta(hours=hours))
+    return datetime.now(UTC).replace(microsecond=0)
+
+
+LATER = pytest.mark.parametrize(
+    "now", [0, 3], indirect=True, ids=["at the import", "3 h after the import"]
+)
+"""Runs a test as at this file's import and again 3 hours on, past every window the board keeps.
+A time taken once at the import read a limited coder as waiting about 20 minutes into a long
+local run (task #21)."""
+
+
+def test_this_file_keeps_no_time_of_its_own_import() -> None:
+    """Every case takes its time from :func:`now`: a time held from the import goes stale as a
+    long suite runs, and the board's windows then read the store's rows otherwise."""
+    held = [
+        name for name, value in vars(sys.modules[__name__]).items() if isinstance(value, datetime)
+    ]
+    assert held == []
+
+
+@pytest.fixture
+def alpha_needs_you(
+    tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch, now: datetime
+) -> None:
     """Alpha and beta in the sidebar. On alpha's board, ``coder-1`` waits in its pane (its
     fleet row ``attention``), the manager asks a question, and card #1 is blocked; beta has
     nothing that needs the person."""
     alpha, _beta = seed(tmp_path, ("prj_alpha", "alpha", None), ("prj_beta", "beta", None))
-    seen = {"started_at": NOW - timedelta(minutes=20), "last_seen_at": NOW - timedelta(minutes=1)}
+    seen = {"started_at": now - timedelta(minutes=20), "last_seen_at": now - timedelta(minutes=1)}
     manager = TeamSession(
         id="ses_manager", project_id=alpha.id, role="manager", label="manager", **seen
     )
@@ -86,11 +137,11 @@ def alpha_needs_you(tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPa
     )
     blocked = TeamTask(
         id=BLOCKED, project_id=alpha.id, number=1, key="task-1", title="wire the auth",
-        status="blocked", created_at=NOW - timedelta(hours=1), updated_at=NOW,
+        status="blocked", created_at=now - timedelta(hours=1), updated_at=now,
     )  # fmt: skip
     asked = TeamEvent(
         seq=1, id="evt_alpha1", project_id=alpha.id, session_id=manager.id, kind="question",
-        text="staging or prod first?", created_at=NOW - timedelta(minutes=3),
+        text="staging or prod first?", created_at=now - timedelta(minutes=3),
     )  # fmt: skip
     frames = {alpha.id: ([manager, coder], [blocked], [asked])}
 
@@ -196,8 +247,9 @@ def test_the_bell_counts_what_needs_you_and_the_lane_opens_it() -> None:
 
 # --- #104: a failed hand-over with no reset rings the bell and has its row; one that waits not
 
-RESETS = NOW + timedelta(hours=2)
-"""When a coder's limit resets, as its limit named it (``limit_resets_at``)."""
+RESET_IN = timedelta(hours=2)
+"""How long after a test's time a coder's limit resets, as its limit named it
+(``limit_resets_at``)."""
 ERRORED = (
     "coder-1: not switched — hand-over worker failed (OperationalError: database is locked); "
     "it moves by hand"
@@ -210,18 +262,20 @@ NO_ROOM = (
 """A ``handover_failed`` line of one that found no account with room (``fleet.switch``'s)."""
 
 
-def _line(store: ContextStore, session_id: str, kind: str, text: str, minutes_ago: int) -> None:
+def _line(
+    store: ContextStore, session_id: str, kind: str, text: str, minutes_ago: int, now: datetime
+) -> None:
     store.add_team_event(
         TeamEvent(
             id=f"evt_{session_id}_{kind}_{minutes_ago}", project_id="prj_alpha",
             session_id=session_id, kind=kind, text=text,
-            created_at=NOW - timedelta(minutes=minutes_ago),
+            created_at=now - timedelta(minutes=minutes_ago),
         )
     )  # fmt: skip
 
 
 @pytest.fixture
-def limited_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectInfo:
+def limited_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: datetime) -> ProjectInfo:
     """Alpha's five coders at their usage limit, in the store and on a fake tmux server:
     ``coder-1``'s hand-over failed and its limit named NO reset (its last line), ``coder-2``'s is
     still on its way (its last line ``limited``), ``coder-3``'s failed with no reset and it said
@@ -238,25 +292,31 @@ def limited_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectInf
             store.upsert_session(
                 TeamSession(
                     id=sid, project_id=alpha.id, role="coder", label=f"coder-{n}",
-                    started_at=NOW - timedelta(minutes=40),
-                    last_seen_at=NOW - timedelta(minutes=10), state="limited",
-                    limit_resets_at=None if n in (1, 3) else RESETS,
+                    started_at=now - timedelta(minutes=40),
+                    last_seen_at=now - timedelta(minutes=10), state="limited",
+                    limit_resets_at=None if n in (1, 3) else now + RESET_IN,
                 )
             )  # fmt: skip
             store.upsert_fleet_agent(
                 FleetAgent(
                     id=f"agt_coder_{n}", project_id=alpha.id, label=f"coder-{n}", role="coder",
                     pane_id=f"%{n}", session_id=sid, cwd=alpha.root,
-                    created_at=NOW - timedelta(minutes=40),
+                    created_at=now - timedelta(minutes=40),
                 )
             )  # fmt: skip
             server.add(fleet_service.session_name("amber-otter"), f"%{n}")
-            _line(store, sid, "limited", f"coder-{n} hit its usage limit", 10)
-        _line(store, "ses_coder_1", "handover_failed", ERRORED, 9)
-        _line(store, "ses_coder_3", "handover_failed", ERRORED.replace("coder-1", "coder-3"), 9)
-        _line(store, "ses_coder_3", "note", "coder-3 moved to another account", 8)
-        _line(store, "ses_coder_4", "handover_failed", ERRORED.replace("coder-1", "coder-4"), 9)
-        _line(store, "ses_coder_5", "handover_failed", NO_ROOM.replace("coder-4", "coder-5"), 9)
+            _line(store, sid, "limited", f"coder-{n} hit its usage limit", 10, now)
+        _line(store, "ses_coder_1", "handover_failed", ERRORED, 9, now)
+        _line(
+            store, "ses_coder_3", "handover_failed", ERRORED.replace("coder-1", "coder-3"), 9, now
+        )
+        _line(store, "ses_coder_3", "note", "coder-3 moved to another account", 8, now)
+        _line(
+            store, "ses_coder_4", "handover_failed", ERRORED.replace("coder-1", "coder-4"), 9, now
+        )
+        _line(
+            store, "ses_coder_5", "handover_failed", NO_ROOM.replace("coder-4", "coder-5"), 9, now
+        )
     fleet_service.take_census()  # each row's launch record, as a machine's first read makes it
     return alpha
 
@@ -269,6 +329,7 @@ def _lane(panel: BoardPanel) -> list[str]:
 
 
 @TMUX_ONLY
+@LATER
 def test_a_failed_hand_over_rings_the_bell_once_and_its_lane_row_selects_the_agent(
     limited_fleet: ProjectInfo,
 ) -> None:
@@ -296,22 +357,22 @@ def test_a_failed_hand_over_rings_the_bell_once_and_its_lane_row_selects_the_age
     assert seen["opened"] == "agent-agt_coder_1"
 
 
-def _moved(store: ContextStore) -> None:
-    _line(store, "ses_coder_1", "note", "coder-1 moved to another account", 1)
+def _moved(store: ContextStore, now: datetime) -> None:
+    _line(store, "ses_coder_1", "note", "coder-1 moved to another account", 1, now)
 
 
-def _resumed(store: ContextStore) -> None:
+def _resumed(store: ContextStore, now: datetime) -> None:
     store.touch_session("ses_coder_1", state="working")
 
 
-def _ended(store: ContextStore) -> None:
+def _ended(store: ContextStore, now: datetime) -> None:
     store.end_session("ses_coder_1")
 
 
 @TMUX_ONLY
 @pytest.mark.parametrize("then", [_moved, _resumed, _ended], ids=["moved", "resumed", "ended"])
 def test_the_bell_and_the_row_clear_once_the_agent_moves_resumes_or_ends(
-    limited_fleet: ProjectInfo, then: Any
+    limited_fleet: ProjectInfo, then: Any, now: datetime
 ) -> None:
     """``coder-1``'s failed hand-over rings and has its row; then it says a later line of its
     own (moved), works again (resumed) or ends: the next reads ring no bell and draw no row."""
@@ -321,7 +382,7 @@ def test_the_bell_and_the_row_clear_once_the_agent_moves_resumes_or_ends(
         panel = await _alphas_board(pilot)
         before = (shown(card_for(app, "prj_alpha").query_one(CardChips)), _lane(panel))
         with store_session() as store:
-            then(store)
+            then(store, now)
         await refreshed(app)
         panel.refresh_data()
         await settle(app)
@@ -372,13 +433,13 @@ def test_board_w_draws_the_same_row_and_its_pick_says_what_it_is(
     assert detail.splitlines()[0] == FAILED_ROW.removeprefix("1  ").split("   ")[0], detail
 
 
-def _manager_lines(project: ProjectInfo, count: int, *, first: int = 0) -> None:
+def _manager_lines(project: ProjectInfo, count: int, now: datetime, *, first: int = 0) -> None:
     """``count`` lines from alpha's manager, each newer than every coder's."""
     with store_session() as store:
         store.upsert_session(
             TeamSession(
                 id="ses_manager", project_id=project.id, role="manager", label="manager",
-                started_at=NOW - timedelta(minutes=40), last_seen_at=NOW,
+                started_at=now - timedelta(minutes=40), last_seen_at=now,
             )
         )  # fmt: skip
         for n in range(first, first + count):
@@ -386,20 +447,21 @@ def _manager_lines(project: ProjectInfo, count: int, *, first: int = 0) -> None:
                 TeamEvent(
                     id=f"evt_manager_{n}", project_id=project.id, session_id="ses_manager",
                     kind="note", text=f"manager: round {n} noted",
-                    created_at=NOW - timedelta(seconds=1000 - n),
+                    created_at=now - timedelta(seconds=1000 - n),
                 )
             )  # fmt: skip
 
 
 @TMUX_ONLY
+@LATER
 def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
-    limited_fleet: ProjectInfo,
+    limited_fleet: ProjectInfo, now: datetime
 ) -> None:
     """The board's first read holds its newest 400 lines; a failed agent with no reset stays
     parked while the rest of the fleet writes. With 450 lines from the manager after
     ``coder-1``'s failure, the card's 🔔 and the lane still name it, once, in asq and in
     ``board -w``: both read it from the store, not from the lines the feed holds."""
-    _manager_lines(limited_fleet, 450)
+    _manager_lines(limited_fleet, 450, now)
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -417,8 +479,9 @@ def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
 
 
 @TMUX_ONLY
+@LATER
 def test_the_bell_and_the_lane_agree_once_an_open_board_drops_the_failure_from_its_feed(
-    limited_fleet: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+    limited_fleet: ProjectInfo, monkeypatch: pytest.MonkeyPatch, now: datetime
 ) -> None:
     """The second way the line leaves a board: one left open keeps its last ``FEED_LIMIT``
     lines (2000; 20 here). ``coder-1``'s failure is on the feed at first; 30 manager lines
@@ -431,7 +494,7 @@ def test_the_bell_and_the_lane_agree_once_an_open_board_drops_the_failure_from_i
         panel = await _alphas_board(pilot)
         seen: dict[str, Any] = {"on the feed at first": failure in panel._feed_order}
         seen["lane at first"] = _lane(panel)
-        _manager_lines(limited_fleet, 30)
+        _manager_lines(limited_fleet, 30, now)
         await refreshed(app)
         panel.refresh_data()
         await settle(app)
@@ -464,6 +527,7 @@ def test_the_row_shows_whole_at_100_columns(limited_fleet: ProjectInfo) -> None:
 
 
 @TMUX_ONLY
+@LATER
 def test_the_listing_flags_the_failed_one_and_fleet_json_says_what_it_said(
     limited_fleet: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -514,23 +578,25 @@ def test_a_failed_agent_whose_pane_died_with_no_session_end_rings_no_bell(
     assert "🔔" not in project_chips_text(limited_fleet, statuses).plain
 
 
-def test_the_rule_needs_a_live_limited_agent_whose_failed_hand_over_has_no_reset() -> None:
+def test_the_rule_needs_a_live_limited_agent_whose_failed_hand_over_has_no_reset(
+    now: datetime,
+) -> None:
     """With a reset to resume at, a failed hand-over is waiting, whatever stopped it (an error,
     no account with room, the cool-down): no need. With none known, each is a need, and its one
     thing to do is the same."""
     session = TeamSession(
-        id="ses_x", project_id="prj_x", role="coder", label="coder-x", started_at=NOW,
-        last_seen_at=NOW, state="limited", limit_resets_at=None,
+        id="ses_x", project_id="prj_x", role="coder", label="coder-x", started_at=now,
+        last_seen_at=now, state="limited", limit_resets_at=None,
     )  # fmt: skip
     errored = TeamEvent(
         seq=2, id="evt_x", project_id="prj_x", session_id="ses_x", kind="handover_failed",
-        text=ERRORED.replace("coder-1", "coder-x"), created_at=NOW,
+        text=ERRORED.replace("coder-1", "coder-x"), created_at=now,
     )  # fmt: skip
     cooling = errored.model_copy(
         update={"text": "coder-x: not switched — moved 3 min ago; waiting for the reset instead"}
     )
     no_room = errored.model_copy(update={"text": NO_ROOM.replace("coder-4", "coder-x")})
-    resets = session.model_copy(update={"limit_resets_at": RESETS})
+    resets = session.model_copy(update={"limit_resets_at": now + RESET_IN})
 
     for failed in (errored, cooling, no_room):
         assert team_service.handover_failed(session, failed), failed.text
@@ -542,7 +608,7 @@ def test_the_rule_needs_a_live_limited_agent_whose_failed_hand_over_has_no_reset
         assert not team_service.handover_failed(
             session.model_copy(update={"state": state}), errored
         )
-    assert not team_service.handover_failed(session.model_copy(update={"ended_at": NOW}), errored)
+    assert not team_service.handover_failed(session.model_copy(update={"ended_at": now}), errored)
     assert team_service.handover_failed_said("coder-x") == (
         "coder-x couldn't be moved: open it to move it"
     )

@@ -133,6 +133,12 @@ narrowing their environment would be change without a reason:
   * ``services/install_route.py::run_captured`` — the NEW install after an
     upgrade, asked ``--version``, ``agents refresh-hooks`` and ``daemon install``.
     Our own CLI, like ``core/selfcli.py::run`` below.
+  * ``services/lifecycle.py::_spawn_mover`` — ``rlx --json move-home --yes``, the home's
+    mover, started detached by ``rlx upgrade`` (0.10.2.1): it pauses the fleet it may run
+    beside, so it outlives the terminal that started it. Stripped, its fleet row too.
+  * ``services/home_migration.py::_lock_held`` — ``lsof -w -t -- <index.lock>``: whether a
+    live process holds git's lock in a worktree the home's move paused an agent in, before
+    the move removes a stale one (0.10.2.1). Pids, no model.
   * ``services/install_route.py::exec_replace`` — ``uv tool uninstall``, the
     last step of ``aisquare uninstall``, which this process becomes.
   * ``core/selfcli.py::exec_self`` — asq handing its terminal to ``aisquare
@@ -414,6 +420,21 @@ SEAMS: dict[str, Seam] = {
         "a detached `aisquare metrics ship` of ours — the opt-in usage shipper, started from a "
         "command at most every half hour; a worker, not an agent session, and it outlives the "
         "command that started it",
+        strips_identity=True,
+    ),
+    "aisquare/services/lifecycle.py::_spawn_mover": Seam(
+        EXCLUDED,
+        "`rlx --json move-home --yes` of ours, DETACHED (0.10.2.1): the home's mover, which "
+        "pauses every agent, the watcher and the other rlx windows, moves the home and resumes "
+        "them, so it outlives the terminal, pane or tmux server of the upgrade that started it; "
+        "a worker, not an agent session, its fleet row dropped too",
+        strips_identity=True,
+    ),
+    "aisquare/services/home_migration.py::_lock_held": Seam(
+        EXCLUDED,
+        "`lsof -w -t -- <index.lock>`: whether a live process holds git's lock in a worktree "
+        "the home's move paused an agent in, before it removes a stale one (0.10.2.1). Pids, "
+        "no model",
         strips_identity=True,
     ),
     "aisquare/services/service_host.py::_spawn_service": Seam(
