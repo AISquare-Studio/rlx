@@ -41,14 +41,18 @@ the base install must stay unchanged and this path has to work without the
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import re
 import threading
 import time
+import unicodedata
 import urllib.error
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any
+from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from aisquare.core import tls
@@ -110,15 +114,144 @@ def raw_endpoint() -> str:
 
 
 def endpoint() -> str:
-    """The base URL requests go to, or ``""`` when there is no usable one.
+    """The base URL requests go to, or ``""`` when there is no usable one
+    (:func:`url_problem`).
 
     ``http(s)://`` only. A scheme-less ``example.com`` used to raise out of the
     request constructor, past every reason the ladder knows — and a hook that
     raises loses its whole output, saved context included. It is now simply
     "not configured", and ``doctor`` names the missing scheme.
+
+    Nor one holding a user name or password, however spelt, nor one that cannot
+    be read (#82): urllib took ``user:secret@host`` for the host name and looked
+    it up, so the credential went to the machine's resolver in a DNS query, and
+    a URL it could not read raised an error quoting part of it. The test bed
+    authenticates with its bearer token alone (:func:`api_key`); there is no
+    Basic auth to hand them to, so the URL is refused, never taken apart, and
+    nothing says what it held.
     """
     url = raw_endpoint().rstrip("/")
-    return url if url.lower().startswith(("http://", "https://")) else ""
+    return "" if url_problem(url) else url
+
+
+CREDENTIALS_REFUSED = (
+    f"the test bed's URL can't be used: it holds a user name or password (its token is "
+    f"{KEY_ENV_VAR})"
+)
+"""Why a URL with an ``@`` in it is not asked: never what it holds."""
+
+UNREADABLE_REFUSED = "the test bed's URL can't be used: it can't be read as http(s)://host[:port]/…"
+"""Why a URL that cannot be read is not asked (round 4 of #82: worded by its cause, so a
+``ci_bed`` or a ``:08080`` is never said to hold a password): never what it holds."""
+
+CREDENTIALS = "credentials"
+UNREADABLE = "unreadable"
+NO_SCHEME = "scheme"
+
+_MOST_DECODINGS = 8
+"""How many times a URL is decoded before it counts as one that never settles: unreadable."""
+
+_HOST = re.compile(r"[a-z0-9_](?:[a-z0-9_.-]*[a-z0-9_])?")
+"""A host name or an IPv4 address, as ``urlsplit`` lowercases it: nothing else is a host. An
+``_`` too, as docker-compose names a service ``ci_bed`` (round 4 of #82)."""
+
+_BLANK = re.compile(r"[\x00-\x20\x7f]")
+"""A space or a control character, which http.client refuses in a URL with an ``InvalidURL``
+quoting the whole path (round 4 of #82, reviewer #5360)."""
+
+
+def _settled(text: str) -> str | None:
+    """``text`` NFKC-folded and percent-decoded again and again until neither changes it; ``None``
+    when it never settles. A client decodes what it is handed once more than whoever checked it
+    (round 3 of #82: a twice-encoded ``%2540`` was one ``@`` to urllib)."""
+    for _ in range(_MOST_DECODINGS):
+        folded = unicodedata.normalize("NFKC", unquote(unicodedata.normalize("NFKC", text)))
+        if folded == text:
+            return text
+        text = folded
+    return None
+
+
+def url_problem(url: str) -> str:
+    """Why ``url`` cannot be the test bed's endpoint, or ``""``: :data:`CREDENTIALS` (an ``@``
+    in it anywhere), :data:`UNREADABLE` (anything but ``http(s)://host[:port]/…``, as read),
+    :data:`NO_SCHEME` (not ``http(s)://``). Never what the URL holds.
+
+    The robust rule of round 3 (manager on tester #5322), after two rounds of special cases a
+    shape got past each time (a ``/`` before the password, so an empty port; a twice-encoded
+    ``@``; ``us/secret@host``): a test bed's URL never needs an ``@``, so one ANYWHERE, scheme
+    to end, once the URL is decoded until it stops changing (:func:`_settled`: NFKC and
+    percent-decoding, as often as it takes), refuses it. Then its authority is exactly a host
+    (a name, an IPv4 or a bracketed IPv6 address) and an optional numeric port: no ``%``, no
+    user, no empty port, no character a host cannot hold."""
+    settled = _settled(url)
+    if settled is None:
+        return UNREADABLE
+    if "@" in settled:
+        return CREDENTIALS
+    if _BLANK.search(url) or _BLANK.search(unicodedata.normalize("NFKC", url)):
+        # As written and as NFKC folds it, which is what urllib hands http.client. One
+        # percent-encoded in the path (%20) urllib sends on encoded, never quoting it.
+        return UNREADABLE
+    if not url.lower().startswith(("http://", "https://")):
+        return NO_SCHEME
+    try:
+        parts = urlsplit(url)
+        port = parts.port
+        host = parts.hostname or ""
+    except ValueError:
+        return UNREADABLE
+    if "%" in parts.netloc or not (_HOST.fullmatch(host) or _ipv6(host)):
+        return UNREADABLE
+    exact = (f"[{host}]" if ":" in host else host) + ("" if port is None else f":{port}")
+    return "" if parts.netloc.lower() == exact else UNREADABLE
+
+
+def _ipv6(host: str) -> bool:
+    try:
+        ipaddress.IPv6Address(host)
+    except ValueError:
+        return False
+    return True
+
+
+def refusal(url: str) -> str:
+    """What a refused URL is said to be, by its cause (:func:`url_problem`); ``""`` for one that
+    is not refused for what it holds. Never anything of the URL."""
+    problem = url_problem(url)
+    if problem == CREDENTIALS:
+        return CREDENTIALS_REFUSED
+    return UNREADABLE_REFUSED if problem == UNREADABLE else ""
+
+
+def carries_userinfo(url: str) -> bool:
+    """Whether ``url`` is refused for what it may hold (:func:`url_problem`): an ``@``, or a URL
+    that cannot be read as ``http(s)://host[:port]``. Says nothing of what it is."""
+    return url_problem(url) in (CREDENTIALS, UNREADABLE)
+
+
+def host_port(url: str) -> str:
+    """``host:port`` of a URL :func:`url_problem` passes, its default port named; ``""`` for any
+    other. All of the test bed's URL that rlx ever shows or keeps (round 3 of #82): never the
+    URL itself, nor any part of one it refused."""
+    if url_problem(url):
+        return ""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    port = (
+        parts.port if parts.port is not None else (443 if parts.scheme.lower() == "https" else 80)
+    )
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def is_host_port(text: str) -> bool:
+    """Whether ``text`` is a ``host:port`` as :func:`host_port` writes it, and nothing more."""
+    host, colon, port = text.rpartition(":")
+    if not colon or not port.isdigit():
+        return False
+    if host.startswith("[") and host.endswith("]"):
+        return _ipv6(host[1:-1])
+    return bool(_HOST.fullmatch(host))
 
 
 def api_key() -> str:
@@ -253,6 +386,16 @@ def exchange(
     hook has already waited too long, and counting it would hide exactly the
     latency being measured.
     """
+    # Never to urllib, which looks the whole authority up and quotes what it cannot read
+    # (#82); a scheme it does not know it refuses by itself, asking no one.
+    if carries_userinfo(url):
+        return Exchange(
+            status=None,
+            body="",
+            elapsed_ms=0,
+            reason=ClientReason.not_configured,
+            detail=refusal(url),
+        )
     # The opener is built once per process before the clock (on 3.12+ HTTPSHandler builds a
     # ~3 ms default context of its own). The verified context is the exchange thread's own,
     # built at its first https request: one per thread, as truststore holds a context's lock

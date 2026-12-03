@@ -40,6 +40,338 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Claude Code soon after such a deny. When that came before Claude Code had answered
   the deny, rlx reported the run as failed instead of as waiting for you.
 
+## [0.10.2.1] - 2026-12-03
+
+### Fixed
+
+- **Move rlx's home no longer refuses a busy home.** After one confirmation that says what
+  will pause, it pauses every agent (each at the end of its step, or after 2 min), the
+  watcher, Remote, other rlx windows and rlx's service. It then moves the home and resumes
+  everything, each agent under its own name with its conversation and one message that it
+  was paused.
+
+### For contributors
+
+- **The bell's tests read the clock as each test starts, not once at import,** so a long
+  local run no longer finds their limited coders waiting and fails four of them.
+
+## [0.10.2] - 2026-12-03
+
+### Added
+
+- **`rlx service` keeps rlx's background work going with no rlx window open** (`rlx service
+  start | stop | status`): the accounts' usage reads, the fleet's held-back nudges, and
+  Remote while it is on. An rlx window that finds it running leaves them to it, and takes
+  them back if it stops. It runs on macOS and Linux, and on Windows inside WSL, where the
+  fleet runs; native Windows refuses it.
+- **rlx's background service now starts when you log in, on by default for a new install:**
+  the installers and `rlx init` add a LaunchAgent on macOS, or a systemd user unit on Linux
+  and in WSL (there it starts with WSL). `rlx upgrade` and the app's Update never add one,
+  so after upgrading from 0.10.1, turn it on with App settings ▸ User preferences ▸ Start
+  rlx at login or `rlx service install`. Turn it off there, with `rlx service uninstall`, or
+  in your OS's startup settings, and rlx won't turn it back on.
+- **The rlx service shows rlx's `\` in the macOS menu bar or the Linux tray** (Open rlx,
+  Restart rlx, Quit rlx, the agents and accounts at a glance), with the `tray` extra the
+  installer adds. App settings ▸ User preferences ▸ Tray switches it and picks its icon (the
+  `\`, or the whole `r\x` mark, drawn smaller with its proportions exact, to sit like other
+  menu bar icons) and its colour (rlx's blue, white or black, or on macOS Match the menu
+  bar); a new icon or colour shows at once, in place, with no restart.
+- **The tray's Open rlx opens rlx in your own terminal app,** found as you click while you
+  have picked none: on macOS the one you last opened rlx in, else the first installed of
+  Ghostty, iTerm2, WezTerm, kitty, Alacritty and Warp, then Terminal; on Linux `$TERMINAL`,
+  `xdg-terminal-exec`, `x-terminal-emulator`, your desktop's default terminal, then the
+  first common one. Settings shows it as "Your default terminal", with "Detected: <app>"
+  under it, and a terminal you pick there wins. On macOS, rlx opens Ghostty, kitty, WezTerm
+  and Alacritty itself, so none asks before it runs rlx: Ghostty, kitty and Alacritty as a
+  new copy of the app on each click, WezTerm as a window in the one already open, or by
+  starting it.
+- **A named home's rlx service (a home `RLX_HOME` names) keeps that home's tmux server and
+  accounts:** its login item carries `TMUX_TMPDIR`, `CLAUDE_CONFIG_DIR`,
+  `CLAUDE_CODE_TMPDIR`, `CLAUDE_SECURESTORAGE_CONFIG_DIR` and `CODEX_HOME` where they are
+  set, and its tray's *Open rlx* opens rlx with them, not on the default home's. The item
+  keeps them when `rlx service start`, `rlx upgrade` or `rlx init` runs from a shell that
+  sets none of them; `rlx service install` records the shell's own and says which it no
+  longer sets.
+- **`rlx tidy` frees the disk rlx's ended agents and sessions left** (their worktrees, temp
+  files and build output, by the CACHEDIR.TAG standard). A worktree goes, by `git worktree
+  remove` and with its git-ignored files, only when it holds no uncommitted change and every
+  commit in it is on the default branch or a remote one; any other is kept and named with
+  why, and a clone or any other standalone git repository is never deleted. `--dry-run`
+  lists every path with its size and why. A real run also deletes the build output in a live
+  coder's worktree once that coder has waited 24 hours with no task in progress (`[tidy]
+  idle_build_hours = 24`; 0 turns it off); its next build is slower, not wrong. On native
+  Windows it only reports in 0.10.2; the fleet runs in WSL, where it frees.
+- **The watcher runs `rlx tidy`'s rules on its own every hour** (`[tidy] every_minutes`),
+  idle coders' build output included, one pass at a time and never during a home move, and
+  says so on a board only when it frees 1 GB or more. On native Windows, where tidy only
+  reports in 0.10.2, the watcher runs no pass; the fleet runs in WSL, where it does.
+- **`rlx doctor` gains a disk row:** what rlx's worktrees, build caches and temp take, and
+  what `rlx tidy` would free, warning when that is 1 GB or more.
+- **On macOS, rlx names the file-event service (fseventsd) when it holds 2 GB or more of
+  memory,** which it keeps until it restarts: the Doctor's *file events* row warns, with the
+  fix for the Mac's administrator (at a shell, `sudo killall fseventsd`; in the app, that it
+  takes the Mac's administrator, or a restart of the Mac), a spawn held back for memory
+  pressure names it, and the watcher says so on the busiest board at most once a day.
+- **Settings has a tmux page:** every window on rlx's tmux server and whose it is, with
+  Open, Stop for windows no agent owns, and Adopt for a Claude Code or Codex left running
+  outside the fleet; other tmux servers are listed read-only.
+- **A fleet's manager can be woken on a schedule** (`rlx fleet manager-policy manager_wake
+  schedule`): urgent news at once, routine news at most every `manager_pass_minutes` (15 by
+  default), read in one turn; `rlx team standby` now holds while tasks are in flight, until
+  the person's next prompt or `--off`, and its help says so. Thanks to Arbind (arbind-ais).
+- **Sidebar groups can now be renamed, deleted, pinned, collapsed and moved from their own
+  menu** (⋯, right-click or `.`), and an empty group says so.
+- **Below 70 columns (SSH, phones) rlx shows the sidebar or the open view, one at a time;**
+  F12 or the bar on top switches between them.
+- **A usage-limited agent's view and ⋯ menu offer "Move to `<account>` (N% left)" or
+  "Wait",** and Move hands it to the account with the most room. The Agent view's header
+  shows the task the agent is on (#N and title) and names its account by its alias or email,
+  with no tmux pane id. The spawn picker says Presets.
+- **rlx sends one anonymous daily active ping on each day you use it** (date, version, OS,
+  CPU type, install method; no id), whether usage sharing is on or off, with its own switch
+  under "Daily active ping" in Settings ▸ Usage & stats; the sharing question now shows your
+  own last 30 days first.
+- **The README shows how agents on different accounts reach each other:** `rlx --json fleet
+  top` to find one, and `rlx fleet tell -P <project_id> <label> "<message>"` to message it.
+  Claude Code's own `/peers` and `SendMessage` reach only one account. Thanks to Vaibhav
+  (VBajaj113).
+
+### Changed
+
+- **rlx's home is now `~/.rlx`** (set `RLX_HOME` to put it elsewhere; `AISQUARE_HOME` still
+  works), laid out as docs/home-layout.md describes; an existing `~/.aisquare` keeps working
+  as it is until it is migrated.
+- **`rlx upgrade`, and the app's ⬆ Move rlx's home, now move a home from before 0.10.2
+  (`~/.aisquare`) to `~/.rlx`** in the new layout, only while nothing runs on it, and leave
+  `~/.aisquare` as a link for one release (from 0.10.1, run `rlx upgrade` twice; do not move
+  back to a release before 0.10.2 afterwards).
+- **`rlx uninstall` run for a named home now removes only that home's own:** its login item,
+  and rlx's hooks in the folders it connected and in its account slots. It keeps the
+  program, which other homes may run, and the hooks in a folder another home connected too.
+  `--all` removes rlx from every home (see Known limits), as the default home's uninstall
+  does; both take away every home's login item, and their plan and question name each login
+  item and hook folder.
+- **Each agent now runs with a temporary folder of its own** under rlx's home (`TMPDIR`),
+  kept while it restarts or is paused and removed after it ends, so the test files and build
+  scraps agents leave behind no longer pile up on disk. A `TMPDIR` the role's preset sets is
+  used instead; a home whose path would make the folder's too long for a socket leaves the
+  agent the `TMPDIR` it inherits; and an ended agent's folder that holds a git repository is
+  kept, and `rlx tidy` names it.
+- **rlx opens on your last-used project's Manager tab instead of Welcome,** and the logo and
+  the Home key take you back there; `w` still opens Welcome.
+- **The board is laid out as what needs you, the work and the stream:** a "needs you" lane
+  you can act on by number, Work grouped by status with Done folded, a Stream with agent,
+  kind and status chips and a `/` filter, a full-height task reader with its history, one
+  column at a time on narrow screens, a key for every click, and folds and filters
+  remembered per project.
+- **The board's colour coding is calmer and follows your theme:** the Stream's agent, kind
+  and status chips are a light wash of the theme's own colours instead of bright solid
+  fills, the highlighted line is one plain bar, and every chip and pane title, and a
+  manager's or reviewer's name, stays readable in every theme.
+- **The board answers its keys as soon as its tab opens,** dates every time that is not
+  today's, keeps your place when you scroll up (with a "↓ N new" count), names every event
+  kind, shows why a task is blocked or done, fits a 90-column footer, and `rlx board` prints
+  a readable text board.
+- **The board's stream names each author once per run of lines:** the lines after it by the
+  same author leave the name out and stay in line, and a line's detail always names who
+  wrote it.
+- **A usage-limited agent that rlx couldn't move to another account, with no reset time to
+  wait for, now rings the 🔔 and has a row in the board's needs-you lane,** saying what to
+  do: open it to move it. An agent that is only waiting for its reset does not.
+- **Settings save as you change them.** A switch or a pick is kept at once, and a text field
+  when you press Enter or leave it; a "Saved … · Undo: ctrl+z" notification says so, and
+  `ctrl+z` on the page takes the last change back. A value rlx refuses is said beside its
+  field, and nothing is written. The settings pages have no Save, Apply or Reload button
+  now; the dialogs that create something, the Edit preset dialog, the SKILL.md editor and
+  the boxes that ask before an action keep theirs.
+- **Agents now spread across your Claude accounts** by each account's plan, weekly room and
+  reset day, with managers on the longest runway and testers on the soonest reset, and 20%
+  kept free on the account you use yourself; the spawn line says why, and `rlx accounts
+  usage` shows each account's agents and fair share.
+- **The Doctor shows what is wrong first** and folds the passing checks into one line; it
+  can move a usage-limited agent to an account with room in one click, and restart a stale
+  watcher with two (Stop the watcher, then Start the watcher); and it speaks of rlx's agent
+  server, naming its tmux socket only when the socket's path is too long for it to start.
+- **Welcome's Start fleet opens the manager to answer its folder question** and starts the
+  coders once it is answered; Sign in opens Claude Code's login directly; finished steps
+  fold to one line; and the usage-sharing question waits until your fleet is up.
+- **Settings has an Experimental section with Captain and Remote, both off by default;** a
+  home where Remote was already set up keeps it on, and Remote off loads nothing of it.
+- **With Remote on, its settings are one page,** opened by `R`, Settings ▸ Remote control
+  and App settings alike; New link and Regenerate ask first; the phone page says why writes
+  are off in the machine's own words and shows the `r\x` logo.
+- **Settings ▸ Accounts names each account by its alias, else its email,** says why a row
+  has no usage in words, and fits a 120-column terminal; the AISquare sign-in's outcome
+  shows beside its button, and `aisquare login` keeps "The code expired before it was
+  approved" on screen.
+- **The sidebar uses ⏸ only for paused and a muted ◦ for waiting,** says your accounts in
+  words ("Claude: 2 accounts · 58% left"), counts usage-limited agents on each card, groups
+  the card menu, drops the codename, shows ✓ in ticked checkboxes, and reads at 4.5:1 on
+  every theme. Its + offers two ways to add a project: *From this computer*, the folder
+  picker the `+` key still opens at once, or *Clone from GitHub*, which clones a pasted
+  `owner/repo` or link into a folder you pick and adds it, over SSH and then HTTPS, with
+  git's progress and Cancel. A clone never waits on a prompt and leaves host-key checks as
+  your ssh has them; one that fails both ways says so with one tip. Adopt a conversation is
+  on the Accounts page, on Settings ▸ tmux and in `rlx fleet adopt`.
+- **Personas are yours alone:** rlx copies each project's own personas to yours once
+  (keeping yours where the names clash), keeps none in a project any more (`persona new`,
+  `import` and `rm` retire `--project`; `persona export --skill --project` still writes one
+  into the project's own skill folder when you ask), and the Personas page has a title and
+  no layer checkboxes.
+- **The footer now starts with `?` help** and shows `w` welcome and `+` add project; the
+  help explains every agent mark and the agent menu; quitting says how many agents keep
+  running; Resume's toast says resumed; the spawn toast drops tmux ids; and restarting an
+  agent no longer warns that its pane is gone.
+- **Dialogs speak plainly:** Stop says an agent is asked to quit and then closed, Pause of
+  several agents that each is asked to quit as a stop does, and Pause of one that it exits
+  and keeps its task, worktree and session; the pause toast no longer lists agents you
+  unticked, internal issue numbers are gone from the restart notes, and the spawn and
+  add-project screens say "Continue from", "Preset" and "Add a project".
+- **rlx's own words replace leftover command-line and internal names:** what rlx itself says
+  on the phone page names no command, whichever process serves it (the rlx app, `rlx remote
+  serve` or the rlx service), the refusals it relays included, while an agent's own notes
+  and pane show what the agent wrote; its writes-off note and its device-limit and
+  unsaved-revoke messages say where in rlx to act; the Start manager toast names the manager
+  as the Spawn dialog does; presets are called presets in the Spawn dialog and its account
+  notes, App settings, Settings ▸ Accounts and the Doctor; the Spawn dialog and the board
+  name accounts by alias or email; and the board's help says a click on a task opens its
+  reader.
+- **rlx's own board lines no longer show a command on the phone or in the rlx app:** its
+  lines on usage limits, switches and hand-overs (and why one failed), pauses and fleet
+  shutdowns, the watcher, auto mode, a line routed from another project and a brief's
+  correction that reopened a task say what happened, and where in the rlx app to act when
+  rlx knows (the phone names those pages too), on the phone's Board tab and usage-limit card
+  and in the app's board stream and task reader. The agents, and `rlx board` and `rlx task
+  show` at a shell, still get them whole.
+- **The Remote's explainability reply (`/api/explainability/<agent>`) names no install
+  command:** with the explainability extra missing, it says the machine needs rlx's
+  explainability extra rather than a pip command, and when its doctor finds no workspace
+  key, it says the key's variable is not set "where rlx runs" rather than "in this shell";
+  the CLI's wording is unchanged.
+- **The installer and the WSL installer name the command you will actually type,** rlx's
+  Update says up front when another program's rlx is in the way, and copies made inside tmux
+  no longer stay on its paste-buffer list.
+- **`rlx doctor` tells a terminal whose Shift+Enter it cannot prove to use Ctrl+J for a
+  newline in an agent pane, rather than to try Shift+Enter.** kitty, WezTerm, foot,
+  alacritty, iTerm2, Windows Terminal and the VS Code terminal are now read as unknown.
+  Thanks to Vaibhav (VBajaj113).
+- **An agent's pane keeps far fewer rendered rows in memory:** four screens' worth (512 rows
+  at least), and none while it is hidden. Long-running rlx windows stay much smaller, and
+  scrolling looks and feels the same.
+- **rlx now drops a stopped agent's view once it is off screen,** freeing its pane, and
+  builds it again when the agent is opened; a long-running rlx window no longer grows with
+  every agent ever opened.
+- **The rlx app starts lighter:** Welcome, the Settings hub, the spawn, stop, agent-menu and
+  persona dialogs, and the Personas, Resources, tmux, Captain, onboarding and usage pages
+  load when first opened; the board and the Accounts, Agent, App settings, Doctor and
+  Project views still load at start.
+- **The board reads only what it shows at each tick** (its open tasks, and the sessions its
+  lines and cards name), so rlx stays lighter and quicker with a long board history.
+- **rlx reads each account's identity file only when it has changed,** and of a collapsed
+  group's projects refreshes only the one whose view is on screen (each folded project is
+  still checked for exited agents every 30 s), so rlx does less work at every refresh.
+  Thanks to Vaibhav (VBajaj113).
+- **rlx now runs on typer 0.29** (the cap moves from below 0.29 to below 0.30). On typer
+  0.29, which a fresh install gets, help pages show each option's type (`<bool>` on every
+  flag, `<list[str]>` and `...` on repeatable options and arguments, `<Path>` in place of
+  `<file>`/`<path>`, `[x>=0]` on bounded options), and usage errors, `--json` messages
+  included, use typer's new pydantic wording ("Input should be less than or equal to 65535",
+  "Input should be a valid integer…" without the value given, "Value error, 'x' is not one
+  of …").
+- **Codex usage prices gpt-5.6-sol at OpenAI's list price now that its promotion has
+  ended:** $5 in and $30 out per million tokens (up from the promotional $4 and $20), and
+  $10 and $45 over 272K input tokens. Codex's usage is priced at OpenAI's list prices as of
+  2026-12-01.
+
+### Fixed
+
+- **rlx no longer types into Claude Code's session-rating survey** when an effort row sits
+  between it and the input box (Claude Code 2.1.318 and later).
+- **On Windows, rlx's hooks no longer fail on a session's start or a prompt with characters
+  outside the system code page,** so a session there starts with its rlx context; commands
+  piped to a file or another program no longer fail on their first ✓.
+- **On Windows, answering yes to quit another rlx no longer fails with "has not quit within
+  15 s"** when that rlx's registry record could not be deleted as it quit.
+- **A notification redrawn just as it was being dismissed no longer crashes rlx.**
+- **`ctrl+q` now quits from the board, every view and Settings pages,** not only from the
+  sidebar; in an agent's pane every key is still the agent's.
+- **The Doctor's tmux row warns when the fleet's tmux socket path is too long for the fleet
+  to start,** and names the fix (a shorter `TMUX_TMPDIR`, or none, when one is set;
+  otherwise a shorter `[fleet] tmux_socket`), instead of saying the fleet is available.
+- **When attaching a persona can't be confirmed, the rlx app no longer tells you to run
+  `aisquare log`.**
+- **The app's Doctor, Spawn dialog, Restart and Stop now say "preset" and point to where in
+  rlx to act,** naming no command-line flag but one you gave yourself; the CLI's wording is
+  unchanged. In the app and on the phone, a Codex launch refused for a Claude Code flag, or
+  for a sandbox and approval Codex cannot take together, names no flag of Codex's own and no
+  setting's key, and says where to choose instead: the role's preset, or Roles in App
+  settings (the phone names that page too, though only the rlx app on the machine has it).
+  In the app, a Codex restart's note that its conversation keeps the persona it began with
+  says to stop and spawn the agent again to drop it (the phone shows no restart notes).
+- **A Codex role's sandbox or approval set blank by hand in rlx's config now counts as
+  unset (Role default),** as App settings shows it, where before a spawn or restart with it
+  clashed or was refused.
+- **In the app, the persona Import dialog's refusal when no import engine can run now says
+  "preset" and where in rlx to act,** and Welcome's agent step says "preset"; neither names
+  a command, a pip extra or a binding, and the CLI's wording is unchanged.
+- **A CI test bed URL that carries a user name or password is now refused before any network
+  call,** so they never reach a DNS lookup or anything else, and are never shown. So is a
+  URL with an `@` anywhere in it, its path included, and one that can't be read as
+  `http(s)://host[:port]/…` (a space or a control character, or a host ending in a dot); rlx
+  treats a refused URL as no test bed configured. Give the test bed its token as
+  `AISQUARE_CI_KEY`.
+- **A Codex agent spawned with Claude Code flags now starts.** `--effort` reaches Codex as
+  its reasoning effort, `--model` and `--add-dir` pass as they are, and any flag Codex has
+  no equivalent for is refused before its window opens, with the setting it came from and
+  why. Thanks to Vaibhav (VBajaj113).
+- **A paste holding a raw Escape (from coloured log output, say) now arrives as one paste,**
+  Escape included; none of it reaches rlx as keystrokes, so an Enter in it no longer sends
+  half a prompt. rlx pins Textual to 8.2.8 until
+  [textual#6802](https://github.com/Textualize/textual/issues/6802) is fixed upstream.
+  Thanks to Vaibhav (VBajaj113).
+- **A named home no longer offers to connect another rlx home's Claude Code or Codex
+  folder,** such as the `~/.claude` the default home connected, whose rlx hooks would then
+  run the named home's install in every session started there, the default home's too. A
+  folder outside this home that holds rlx's hooks is another home's when the default home
+  connected it, or when this home never did and its hooks run another rlx install that still
+  starts. The Doctor and Welcome say whose it is and offer adding an account of this home's
+  own instead, and a sign-in on the Accounts page leaves its hooks alone and says so. `rlx
+  agents connect` refuses it, and connects it on purpose with `--take-over`, warning which
+  home it belonged to.
+- **Known limits.**
+  - A named home shares this computer's plain Claude Code and Codex logins (`~/.claude`,
+    `~/.codex`) with your other rlx homes unless `CLAUDE_CONFIG_DIR` or `CODEX_HOME` points
+    elsewhere. In a named home that shares them, the Accounts page's *Log in* and Welcome's
+    *Sign in* say so; docs/home-layout.md says how to give a named home logins of its own.
+  - `rlx uninstall --all`, and the default home's uninstall, look for rlx's hooks in each
+    agent's own folders (`~/.claude*`, `~/.codex*`, and the ones `CLAUDE_CONFIG_DIR` and
+    `CODEX_HOME` name) and in the folders and account slots of the home they run from, not
+    in another home's: run `rlx uninstall` in each named home first. A named home with no
+    login item cannot be found, so a named home's uninstall names each folder it takes rlx's
+    hooks from that such a home may have connected too.
+  - If you use both Claude Code and Codex accounts and one of each has the same account number,
+    rlx can mix up their usage: the Accounts page and the sidebar can show one's usage for the
+    other, and a limit one of them hits can keep agents off the other. Only an account added
+    while you had gone back to rlx 0.9.2 can share a number. You can't pick an account's number,
+    so remove one of the two and add it again: it gets a number of its own.
+
+### For contributors
+
+- **The test suite can no longer reach your real home or your macOS Keychain:** every test
+  runs in a home of its own, and a guard refuses the real home, `/usr/bin/security` and real
+  agents in each pytest process and in each Python child that keeps the suite's
+  environment, so none of those reads or writes your Claude Code, Codex or rlx state. A
+  `python -E` or `-I` child skips that environment: of the two guards, it gets only the
+  network one below.
+- **The test suite can no longer reach the network:** outside the native Claude Code and
+  Codex suites and the real-account end-to-end tests, a connection to anything but this
+  machine, or a lookup of any name but `localhost`, is refused before any DNS query or
+  packet, in the pytest process and in each Python child that keeps the suite's environment,
+  and fails the test that tried, even when the code swallows the error. The Keychain guard
+  still installs first. A `python -E` or `-I` child is guarded only in a venv the run owns
+  (CI's, or a scratch one), never the project's `.venv`. What the guard cannot see is listed
+  in its `KNOWN_LIMITS` (`tests/keychain_guard/rlx_network_guard.py`).
+
 ## [0.10.1] - 2026-11-18
 
 ### Added
@@ -7238,7 +7570,9 @@ First release — a portable memory layer for coding agents.
 - **Diagnostics & config** — `status`, `doctor` (dependency + setup health with
   fixes), the `config` group, and `log` (captured prompt history).
 
-[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.1...HEAD
+[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2.1...HEAD
+[0.10.2.1]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2...v0.10.2.1
+[0.10.2]: https://github.com/AISquare-Studio/rlx/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/AISquare-Studio/rlx/compare/v0.10.0...v0.10.1
 [0.10.0]: https://github.com/AISquare-Studio/rlx/compare/v0.9.2...v0.10.0
 [0.9.2]: https://github.com/AISquare-Studio/rlx/compare/v0.9.1...v0.9.2

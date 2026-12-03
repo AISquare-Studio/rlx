@@ -82,6 +82,16 @@ DRAFT_SCHEMA: dict[str, object] = {
 _OPEN = "<<<SOURCE"
 _CLOSE = "SOURCE>>>"
 
+NO_ENGINE_IN_APP = (
+    "install the manager's agent and sign it in on the Accounts page, or change the manager's "
+    "preset in Settings ▸ App settings; the api engine needs Anthropic credentials set in the "
+    "environment rlx runs in"
+)
+"""What the Import dialog says to do when no import engine could run: where in rlx the
+manager engine's agent is chosen and signed in, and what the api engine needs (R13, Q15;
+tester #5278 on #26, #83). A shell is told the CLI's way, byte for byte: a binding, ``ant auth
+login`` and the ``llm`` extra."""
+
 
 class PersonaDraft(BaseModel):
     """The structured output both engines must produce (§5)."""
@@ -391,7 +401,8 @@ def draft_with_api(
         )
     except anthropic.AuthenticationError:
         raise EngineUnavailable(
-            "api engine: no usable credentials — set ANTHROPIC_API_KEY or run `ant auth login`"
+            "api engine: no usable credentials"
+            + prog.shell_advice(" — set ANTHROPIC_API_KEY or run `ant auth login`")
         ) from None
     except TypeError as exc:
         # With no credentials anywhere, the SDK raises a bare TypeError ("Could not
@@ -399,7 +410,8 @@ def draft_with_api(
         # escaped the ladder as a traceback (review of #240, "also confirmed").
         if "authentication" in str(exc).lower():
             raise EngineUnavailable(
-                "api engine: no usable credentials — set ANTHROPIC_API_KEY or run `ant auth login`"
+                "api engine: no usable credentials"
+                + prog.shell_advice(" — set ANTHROPIC_API_KEY or run `ant auth login`")
             ) from None
         raise EngineUnavailable(f"api engine: TypeError: {_first_line(str(exc))}") from None
     except anthropic.AnthropicError as exc:
@@ -496,9 +508,10 @@ def draft(
             return drafted, "api", model
         except EngineUnavailable as exc:
             reasons.append(str(exc))
-    fixes = (
+    fixes = prog.shell_advice(
         "start or bind a manager (its agent on PATH and signed in), or install "
-        "aisquare-cli[llm] and provide Anthropic credentials"
+        "aisquare-cli[llm] and provide Anthropic credentials",
+        app=NO_ENGINE_IN_APP,
     )
     raise ImportRefused(
         f"no import engine could run ({'; '.join(reasons)}) — {fixes}",

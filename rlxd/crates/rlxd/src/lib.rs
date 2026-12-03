@@ -115,7 +115,8 @@ struct Command {
 
 #[derive(Debug, Subcommand)]
 enum Action {
-    /// Run rlxd for this home: RLX_HOME, else AISQUARE_HOME, else ~/.aisquare.
+    /// Run rlxd for this home: RLX_HOME, else AISQUARE_HOME, else ~/.rlx (or ~/.aisquare
+    /// while it alone exists), as rlx finds it.
     Serve {
         /// Start it in the background, and return once it takes connections.
         #[arg(long)]
@@ -261,6 +262,8 @@ enum GateAction {
 #[derive(Debug, Args)]
 struct EventsOptions {
     /// Say hello as the app (role app), with the test gate credential when there is one.
+    /// Gate dev mode builds only (rev 7, #2284).
+    #[cfg(feature = "gate-dev-mode")]
     #[arg(long)]
     as_app: bool,
     /// Only these topics, comma-separated, such as run,needs_you. Every topic otherwise.
@@ -284,7 +287,7 @@ struct EventsOptions {
     timeout: Option<f64>,
     /// Connect to this socket (a named pipe on Windows) instead of the home's, such as
     /// the local end of `ssh -N -L <PATH>:<host's socket> host`. Needs --token-file or
-    /// --token, and with --as-app --gate-credential-file: this home's are never sent.
+    /// --token: this home's token is never sent there.
     #[arg(long, value_name = "PATH")]
     socket: Option<std::path::PathBuf>,
     /// The token to send, instead of the one in <home>/rlxd/token. Prefer --token-file:
@@ -294,7 +297,9 @@ struct EventsOptions {
     /// Read the token to send from this file.
     #[arg(long, value_name = "F", conflicts_with = "token")]
     token_file: Option<std::path::PathBuf>,
-    /// Where --as-app finds its gate credential, instead of <home>/test-gate-credential.
+    /// Where --as-app finds its gate credential, instead of <home>/test-gate-credential;
+    /// with --socket, --as-app needs it, as this home's is never sent there.
+    #[cfg(feature = "gate-dev-mode")]
     #[arg(long, value_name = "F")]
     gate_credential_file: Option<std::path::PathBuf>,
 }
@@ -302,6 +307,8 @@ struct EventsOptions {
 #[derive(Debug, Args)]
 struct CallOptions {
     /// Say hello as the app (role app), with the test gate credential when there is one.
+    /// Gate dev mode builds only (rev 7, #2284).
+    #[cfg(feature = "gate-dev-mode")]
     #[arg(long, conflicts_with = "role")]
     as_app: bool,
     /// The hello's role: app, tui, remote or cli (the default).
@@ -322,10 +329,12 @@ struct CallOptions {
     token_file: Option<std::path::PathBuf>,
     /// Connect to this socket (a named pipe on Windows) instead of the home's, such as
     /// the local end of `ssh -N -L <PATH>:<host's socket> host`. Needs --token-file or
-    /// --token, and with --as-app --gate-credential-file: this home's are never sent.
+    /// --token: this home's token is never sent there.
     #[arg(long, value_name = "PATH")]
     socket: Option<std::path::PathBuf>,
-    /// Where --as-app keeps its gate credential, instead of <home>/test-gate-credential.
+    /// Where --as-app keeps its gate credential, instead of <home>/test-gate-credential;
+    /// with --socket, --as-app needs it, as this home's is never sent there.
+    #[cfg(feature = "gate-dev-mode")]
     #[arg(long, value_name = "F", conflicts_with = "gate_credential")]
     gate_credential_file: Option<std::path::PathBuf>,
     /// The hello's protocol version.
@@ -344,6 +353,28 @@ struct CallOptions {
     #[arg(value_name = "PARAMS_JSON")]
     params: Option<String>,
 }
+
+/// The test client's options, `--as-app` and `--gate-credential-file`: gate dev mode
+/// builds only (handoff 0.11.0 rev 7, #2284). A release build has neither flag, so it is
+/// never the app nor keeps a test credential.
+macro_rules! dev_options {
+    ($options:ty) => {
+        impl $options {
+            #[cfg(feature = "gate-dev-mode")]
+            fn dev(&self) -> (bool, Option<std::path::PathBuf>) {
+                (self.as_app, self.gate_credential_file.clone())
+            }
+
+            #[cfg(not(feature = "gate-dev-mode"))]
+            fn dev(&self) -> (bool, Option<std::path::PathBuf>) {
+                (false, None)
+            }
+        }
+    };
+}
+
+dev_options!(CallOptions);
+dev_options!(EventsOptions);
 
 /// `rlxd`, as its command line says.
 pub fn main() -> ExitCode {
@@ -376,23 +407,26 @@ pub fn main() -> ExitCode {
             show_token,
             protocols,
         }),
-        Action::Call(options) => cli::call(cli::CallArgs {
-            as_app: options.as_app,
-            role: options.role,
-            client: options.client,
-            gate_credential: options.gate_credential,
-            target: cli::Target {
-                socket: options.socket,
-                token: options.token,
-                token_file: options.token_file,
-                gate_credential_file: options.gate_credential_file,
-            },
-            protocol_version: options.protocol_version,
-            env: options.env,
-            raw: options.raw,
-            method: options.method,
-            params: options.params,
-        }),
+        Action::Call(options) => {
+            let (as_app, gate_credential_file) = options.dev();
+            cli::call(cli::CallArgs {
+                as_app,
+                role: options.role,
+                client: options.client,
+                gate_credential: options.gate_credential,
+                target: cli::Target {
+                    socket: options.socket,
+                    token: options.token,
+                    token_file: options.token_file,
+                    gate_credential_file,
+                },
+                protocol_version: options.protocol_version,
+                env: options.env,
+                raw: options.raw,
+                method: options.method,
+                params: options.params,
+            })
+        }
         Action::Gate(GateAction::Devices) => cli::gate_devices(),
         Action::Gate(GateAction::Pair {
             request_id,
@@ -416,20 +450,23 @@ pub fn main() -> ExitCode {
         Action::RunGuard { argv } => runner::guard::main(&argv),
         #[cfg(not(unix))]
         Action::RunGuard { .. } => ExitCode::from(2),
-        Action::Events(options) => events::events(events::EventsArgs {
-            as_app: options.as_app,
-            topics: options.topics,
-            since: options.since,
-            follow: options.follow,
-            until: options.until,
-            limit: options.limit,
-            timeout: options.timeout,
-            target: cli::Target {
-                socket: options.socket,
-                token: options.token,
-                token_file: options.token_file,
-                gate_credential_file: options.gate_credential_file,
-            },
-        }),
+        Action::Events(options) => {
+            let (as_app, gate_credential_file) = options.dev();
+            events::events(events::EventsArgs {
+                as_app,
+                topics: options.topics,
+                since: options.since,
+                follow: options.follow,
+                until: options.until,
+                limit: options.limit,
+                timeout: options.timeout,
+                target: cli::Target {
+                    socket: options.socket,
+                    token: options.token,
+                    token_file: options.token_file,
+                    gate_credential_file,
+                },
+            })
+        }
     }
 }

@@ -59,7 +59,8 @@ pub struct HereData {
     /// on Windows. The running rlxd's own, as `status` reports it, when it runs.
     #[schemars(length(min = 1))]
     pub socket: String,
-    /// The home: `RLX_HOME`, else `AISQUARE_HOME`, else `~/.aisquare`.
+    /// The home: `RLX_HOME`, else `AISQUARE_HOME` (either naming `~/.aisquare` is neither),
+    /// else `~/.rlx` if it exists, else `~/.aisquare` if it exists, else `~/.rlx`.
     #[schemars(length(min = 1))]
     pub home: String,
     /// The OS, as Rust's `std::env::consts::OS` names it: `macos`, `linux` or `windows`

@@ -29,6 +29,13 @@ windows-sys = { workspace = true, features = [
 # test harness (crates/rlxd/tests/common), which reads rlxd's registry and validates
 # against the v1 schemas: rlxd, with the features its own tests turn on, and the JSON
 # Schema validator rlxd's tests use (MIT; dev-dependencies ship in nothing).
+[features]
+# Development and CI builds only (handoff 0.11.0 rev 7, #2284): the test client's kept
+# gate credential, `<home>/test-gate-credential`, which only `rlxd call --as-app` uses.
+# rlxd's own gate-dev-mode feature turns it on; a release build has neither the path nor
+# its name (rlxd's tests/release_build.rs checks).
+gate-dev-mode = []
+
 [dev-dependencies]
 jsonschema = { version = "0.63", default-features = false }
 rlxd = { path = "../rlxd", features = ["debug-methods", "gate-dev-mode", "fake-claude"] }

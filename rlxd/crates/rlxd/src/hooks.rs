@@ -190,11 +190,17 @@ fn test_hold() -> Option<Duration> {
 }
 
 /// Whether the hook's own rlx home, by `rlxd_client::Home`'s rules on the variables
-/// rlxd-hook sent (`RLX_HOME`, else `AISQUARE_HOME`, else `.aisquare` in its user's home;
-/// a relative one taken from its directory), is the home this rlxd serves. Else why not:
-/// its brain would act on another home than `rlx hook` would. So is a hook whose
-/// `RLX_HOME` and `AISQUARE_HOME` name different homes: rlx reads `AISQUARE_HOME` alone
-/// before 0.10.2's sync, `RLX_HOME` first after it.
+/// rlxd-hook sent (`RLX_HOME`, else `AISQUARE_HOME`, else `.rlx` or `.aisquare` in its
+/// user's home, as rlx 0.10.2 finds it), is the home this rlxd serves. Else why not: its
+/// brain would act on another home than `rlx hook` would. So is a hook whose `RLX_HOME`
+/// and `AISQUARE_HOME` name different homes: rlx reads `AISQUARE_HOME` alone before
+/// 0.10.2's sync, `RLX_HOME` first after it.
+///
+/// A relative home is read from the hook's folder, as `rlx hook` reads it there, never
+/// from rlxd's: whether it names `~/.aisquare`, and so the default home, depends on where
+/// it is read from. A hook that names one but sent no folder is refused, and so is one
+/// that sent a relative folder: rlxd-hook sends its whole working directory, and a
+/// relative one would itself be read from rlxd's.
 fn same_home(own: &Home, params: &HookParams) -> Result<(), String> {
     let var = |name: &str| {
         params
@@ -205,9 +211,25 @@ fn same_home(own: &Home, params: &HookParams) -> Result<(), String> {
     };
     let user = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let user_home = var(user).map(PathBuf::from).or_else(std::env::home_dir);
-    let cwd = params.cwd.as_deref().map(Path::new);
+    let cwd = params
+        .cwd
+        .as_deref()
+        .map(Path::new)
+        .filter(|dir| dir.is_absolute());
+    let relative = |name: &str| {
+        var(name).is_some_and(|value| {
+            Home::named_path(&value, user_home.as_deref()).is_ok_and(|path| path.is_relative())
+        })
+    };
+    if cwd.is_none() && (relative("RLX_HOME") || relative("AISQUARE_HOME")) {
+        return Err(
+            "the hook names its rlx home by a relative path but sent no folder to read it \
+             from (or a relative one): run as `rlx hook`, which reads it where it runs"
+                .to_owned(),
+        );
+    }
     let resolve = |rlx: Option<OsString>, legacy: Option<OsString>| {
-        Home::from_values(rlx, legacy, user_home.clone())
+        Home::from_values(rlx, legacy, user_home.clone(), cwd)
             .map(|home| real(home.root(), cwd))
             .map_err(|e| e.to_string())
     };
@@ -359,5 +381,78 @@ mod tests {
         ] {
             assert!(same_start(&theirs, own).is_err(), "{theirs:?}");
         }
+    }
+
+    /// A hook from `cwd` (none: it sent none) with `HOME` (`USERPROFILE` on Windows)
+    /// `user` and `AISQUARE_HOME=.aisquare`.
+    fn hook_naming(user: &Path, home: &str, cwd: Option<&Path>) -> HookParams {
+        let user_var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+        let mut params = serde_json::json!({
+            "event": "session-start",
+            "stdin_b64": "",
+            "env": {user_var: user.to_string_lossy(), "AISQUARE_HOME": home},
+        });
+        if let Some(cwd) = cwd {
+            params["cwd"] = cwd.to_string_lossy().into();
+        }
+        serde_json::from_value(params).unwrap()
+    }
+
+    #[test]
+    fn a_relative_home_is_read_from_the_hooks_folder_not_rlxds() {
+        // The tester's cases (#762, B1), with ~/.rlx and ~/.aisquare both there and this
+        // rlxd on ~/.rlx. A: from another folder, `.aisquare` is that folder's, a home of
+        // its own, so the hook is refused (rlx hook would act there, not on ~/.rlx). B: from
+        // ~ it is ~/.aisquare, the default, so ~/.rlx, this rlxd's. Neither depends on the
+        // folder rlxd runs in.
+        let scratch = std::env::temp_dir().join(format!("rlxd-same-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        let user = scratch.join("user");
+        let proj = scratch.join("proj");
+        for dir in [user.join(".rlx"), user.join(".aisquare"), proj.clone()] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let own = Home::at(user.join(".rlx"));
+
+        let a = same_home(&own, &hook_naming(&user, ".aisquare", Some(&proj)));
+        let refused = a.expect_err("A: the hook's home is proj/.aisquare");
+        assert!(refused.contains("proj"), "{refused}");
+        let b = same_home(&own, &hook_naming(&user, ".aisquare", Some(&user)));
+        assert_eq!(b, Ok(()), "B: the hook's home is ~/.rlx");
+
+        // With no folder, a relative home is refused, a ~ of no user too (it stays
+        // relative), while ~/.aisquare needs none.
+        let mut unplaced = vec![".aisquare"];
+        if cfg!(unix) {
+            unplaced.push("~no-such-user-rlxd/.aisquare");
+        }
+        for home in unplaced {
+            let refused = same_home(&own, &hook_naming(&user, home, None));
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|why| why.contains("sent no folder")),
+                "{home}: {refused:?}"
+            );
+        }
+        assert_eq!(
+            same_home(&own, &hook_naming(&user, "~/.aisquare", None)),
+            Ok(())
+        );
+
+        // A relative folder is no folder (the tester's F, #762): it would be read from
+        // rlxd's own. A home that is not relative needs none.
+        for cwd in [".", "proj"] {
+            let refused = same_home(&own, &hook_naming(&user, ".aisquare", Some(Path::new(cwd))));
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|why| why.contains("sent no folder")),
+                "cwd {cwd}: {refused:?}"
+            );
+        }
+        let placed = hook_naming(&user, "~/.aisquare", Some(Path::new(".")));
+        assert_eq!(same_home(&own, &placed), Ok(()));
+        let _ = std::fs::remove_dir_all(&scratch);
     }
 }

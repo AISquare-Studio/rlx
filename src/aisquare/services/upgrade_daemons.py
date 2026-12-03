@@ -65,7 +65,7 @@ from typing import TYPE_CHECKING, Any, TextIO
 from aisquare.core import daemons as daemons_core
 from aisquare.core import locking, procs, registry
 from aisquare.core import program as prog
-from aisquare.core.spawn import untraced_env
+from aisquare.core.spawn import rlxd_env, untraced_env
 from aisquare.core.state import FLAGS, RuntimeState
 from aisquare.core.version import DISTRIBUTION
 from aisquare.services import install_route, rlxd_install
@@ -254,7 +254,8 @@ class Rlxd:
 
     def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
         """A registered spawn seam (``core.spawn.SEAMS``): rlxd's own command line, which
-        talks to the running rlxd of this home. Not a model process."""
+        talks to the running rlxd of this home, which it is told (:func:`rlxd_env`). Not a
+        model process."""
         return subprocess.run(
             [*self.command, *args],
             capture_output=True,
@@ -262,7 +263,7 @@ class Rlxd:
             encoding="utf-8",
             errors="replace",
             stdin=subprocess.DEVNULL,
-            env=untraced_env(),
+            env=rlxd_env(untraced_env()),
             timeout=self.timeout,
             check=False,
         )
@@ -481,12 +482,23 @@ def rlxd_lags(current: str) -> str | None:
     return rlxd_behind(Census(rlxd_version=version if isinstance(version, str) else None), current)
 
 
+def as_rlxd_version(version: str) -> str:
+    """A version as rlxd's can say it: its first three parts, as Cargo holds three, and its
+    local label if any. So rlx 0.10.2.1, a four-part hotfix, is the release of rlxd 0.10.2,
+    and 0.10.2.1+upgrade of 0.10.2+upgrade. Task #78 sets the rule for four-part versions
+    before 0.11.0 ships (the owner's call)."""
+    public, plus, local = version.partition("+")
+    return ".".join(public.split(".")[:3]) + plus + local
+
+
 def rlxd_behind(found: Census, current: str) -> str | None:
     """What to do when this host's rlxd runs another version than rlx's ``current`` (after
     a swap that failed, say: rlx moved on and rlxd did not), or ``None`` when it doesn't,
-    or doesn't say."""
+    or doesn't say. Compared by :func:`as_rlxd_version` (task #78)."""
     version = found.rlxd_version
-    if version is None or install_route.same_version(version, current):
+    if version is None or install_route.same_version(
+        as_rlxd_version(version), as_rlxd_version(current)
+    ):
         return None
     install = prog.shell_advice(f": install it with {prog.words('daemon', 'install')}")
     return f"rlxd runs {version}, not rlx's {current}{install}"
@@ -956,10 +968,11 @@ def stop_daemon(daemon: daemons_core.Daemon, rlxd: Rlxd | None) -> None:
     )
 
 
-def spawn_detached(argv: Sequence[str], cwd: str | None) -> None:
+def spawn_detached(argv: Sequence[str], cwd: str | None, *, kind: str | None = None) -> None:
     """Runs ``argv`` detached, as the registry says a daemon is started again: it outlives
     the upgrade, with no stdin, its output to a null device, in ``cwd`` when that is a
-    folder. Never through a shell.
+    folder. Never through a shell. An rlxd (``kind``) is told this rlx's home
+    (:func:`rlxd_env`), so it serves the home rlx reads.
 
     A registered spawn seam (``core.spawn.SEAMS``): one of rlx's own daemons (rlxd,
     ``watch``, ``serve``), or :func:`restart_when_gone`'s helper; not a model process, so
@@ -975,7 +988,7 @@ def spawn_detached(argv: Sequence[str], cwd: str | None) -> None:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
-        env=untraced_env(),
+        env=rlxd_env(untraced_env()) if kind == "rlxd" else untraced_env(),
         close_fds=True,
         **options,
     )
@@ -1183,7 +1196,7 @@ def _helper(argv: Sequence[str]) -> int:
         if running is not None:
             _say_in_log(log, f"{kind} ended; another runs already (pid {running.pid}): kept")
             return 0
-        spawn_detached(command, payload.get("cwd"))
+        spawn_detached(command, payload.get("cwd"), kind=kind)
         _say_in_log(log, f"{kind} ended; started again: {' '.join(command)}")
         return 0
     finally:
@@ -1457,10 +1470,13 @@ class Around:
 
     def _expected(self, daemon: daemons_core.Daemon) -> str | None:
         """The version ``daemon`` must report once started again: rlxd's, the new one when
-        swapped, else the one it had; ``None`` for a daemon whose version isn't asked."""
+        swapped, else the one it had; ``None`` for a daemon whose version isn't asked. The
+        new one as rlxd says it (:func:`as_rlxd_version`, task #78)."""
         if daemon.kind != "rlxd":
             return None
-        return self.to_version if self.rlxd_swapped else self.rlxd_before
+        if self.rlxd_swapped:
+            return None if self.to_version is None else as_rlxd_version(self.to_version)
+        return self.rlxd_before
 
     def start_again(self) -> None:
         """``start_daemons``: each daemon asked to stop, rlxd first, from its recorded argv;
@@ -1526,7 +1542,7 @@ class Around:
 
 def spawn_daemon(daemon: daemons_core.Daemon) -> None:
     """Starts ``daemon`` again from its recorded argv, in its recorded folder, detached."""
-    spawn_detached(daemon.argv, daemon.cwd)
+    spawn_detached(daemon.argv, daemon.cwd, kind=daemon.kind)
 
 
 def _wait_started(

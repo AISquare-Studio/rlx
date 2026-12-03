@@ -257,16 +257,50 @@ fn a_release_build_has_no_gate_dev_mode() {
     assert_eq!(run.error_code(), "not_gate");
     assert!(!release.gate_json().exists(), "nothing was paired");
 
-    // Not even the feature's name is in the binary (`strings rlxd | grep -cF ...`).
+    // No test client either (rev 7, #2284): --as-app is no flag of call or events, a
+    // usage error, and --help names neither it nor --gate-credential-file.
+    for args in [
+        &["call", "--as-app", "status"][..],
+        &["events", "--as-app"][..],
+    ] {
+        let run = release.rlxd(args);
+        assert_eq!(run.code(), Some(2), "{args:?}: {run:?}");
+    }
+    for args in [
+        &["--help"][..],
+        &["call", "--help"][..],
+        &["events", "--help"][..],
+    ] {
+        let help = release.rlxd(args);
+        assert_eq!(help.code(), Some(0), "{args:?}: {help:?}");
+        for flag in ["--as-app", "--gate-credential-file"] {
+            assert!(
+                !help.stdout.contains(flag),
+                "{args:?} names {flag}: {help:?}"
+            );
+        }
+    }
+
+    // Not even the feature's name, nor the test credential's file, is in the binary
+    // (`strings rlxd | grep -cF ...`).
     let bytes = std::fs::read(&binary).unwrap();
-    let needle = b"gate-dev-mode";
-    assert_eq!(
-        bytes.windows(needle.len()).filter(|w| w == needle).count(),
-        0
-    );
+    for needle in [
+        &b"gate-dev-mode"[..],
+        &b"test-gate-credential"[..],
+        &b"--as-app"[..],
+    ] {
+        assert_eq!(
+            bytes.windows(needle.len()).filter(|w| *w == needle).count(),
+            0,
+            "{}",
+            String::from_utf8_lossy(needle)
+        );
+    }
 
     // The test build has it all, and says so.
     let test_build = TestHome::new();
+    let help = test_build.rlxd(&["call", "--help"]);
+    assert!(help.stdout.contains("--as-app"), "{help:?}");
     let run = test_build.rlxd(&["--version"]);
     assert_eq!(
         run.stdout.trim_end(),

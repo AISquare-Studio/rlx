@@ -13,8 +13,10 @@
 //!   the suite when one is missing ([`every_row_has_a_test`]), or when the held tests
 //!   aren't exactly the rows §7.1 tags `needs 0.10.2` ([`the_held_set_is_the_handoffs`]):
 //!   none of the socket rows, so none is held. Two parts of rows, the fleet and board
-//!   topics (3.3) and the fleet's panes (1.8), wait for 0.10.2 and are held as tests of
-//!   their own ([`HELD_PARTS`]), outside that set.
+//!   topics (3.3) and the fleet's panes (1.8), wait for 1.8, the fleet on rlxd, and are
+//!   held as tests of their own ([`HELD_PARTS`]), outside that set. Since the 0.10.2 sync
+//!   the 0.10.2 PRs they waited for are on rc/0.11.0, and a hold's reason says what is
+//!   not built yet ([`NOT_BUILT`]).
 //! - **The real entry point.** Each test opens rlxd's socket with
 //!   [`rlxd_client::Connection`], says `hello` as rlxapp does, and calls the row's method.
 //!   It calls no function of rlxd's.
@@ -221,18 +223,23 @@ const SUPPORT: &[Method] = &[
     method("pty.kill", Some("pty-kill.json"), "pty-ref.json"),
 ];
 
-/// The parts of rows that wait for 0.10.2, each held as a test of its own: its name, and
-/// the reason its `#[ignore]` gives.
+/// The parts of rows that wait for 1.8, the fleet on rlxd, each held as a test of its own:
+/// its name, and the reason its `#[ignore]` gives ([`NOT_BUILT`]). The 0.10.2 PRs they
+/// waited for are on rc/0.11.0 since the 0.10.2 sync.
 const HELD_PARTS: &[(&str, &str)] = &[
     (
         "r4_events_subscribe_fleet_and_board_topics",
-        "needs 0.10.2: #562, #554, #573 (3.3: the fleet and board topics)",
+        "not built yet: the fleet and board topics (3.3, after 1.8: the fleet on rlxd; no board task yet); 0.10.2's #562, #554 and #573 are on rc",
     ),
     (
         "r9_pty_list_fleet_panes",
-        "after 1.8: the fleet's panes (needs 0.10.2: #562, #563, #565)",
+        "not built yet: the fleet's panes (1.8: the fleet on rlxd; no board task yet); 0.10.2's #562, #563 and #565 are on rc",
     ),
 ];
+
+/// How a hold's reason starts since the 0.10.2 sync, which put every 0.10.2 PR §7.1 waits
+/// for on rc/0.11.0: what of 0.11.0 it waits for, then those PRs, on rc now.
+const NOT_BUILT: &str = "not built yet: ";
 
 /// The method `name`, from [`ROWS`] or [`SUPPORT`].
 fn schemas_of(name: &str) -> &'static Method {
@@ -792,7 +799,7 @@ fn r4_events_subscribe() {
 }
 
 #[test]
-#[ignore = "needs 0.10.2: #562, #554, #573 (3.3: the fleet and board topics)"]
+#[ignore = "not built yet: the fleet and board topics (3.3, after 1.8: the fleet on rlxd; no board task yet); 0.10.2's #562, #554 and #573 are on rc"]
 fn r4_events_subscribe_fleet_and_board_topics() {
     // Un-holding this: make a fleet agent and a board change here (1.8, 3.3), and check
     // that their events come, each valid against the schemas 3.3 adds.
@@ -1238,7 +1245,7 @@ fn r9_pty_subscribe() {
 }
 
 #[test]
-#[ignore = "after 1.8: the fleet's panes (needs 0.10.2: #562, #563, #565)"]
+#[ignore = "not built yet: the fleet's panes (1.8: the fleet on rlxd; no board task yet); 0.10.2's #562, #563 and #565 are on rc"]
 fn r9_pty_list_fleet_panes() {
     // Un-holding this: start a fleet agent here (1.8), and check that pty.list lists its
     // pane and that the app can watch it read-only.
@@ -1416,9 +1423,10 @@ fn every_row_has_a_test() {
 
 #[test]
 fn the_held_set_is_the_handoffs() {
-    // §7.1 tags a row held with "needs 0.10.2": its tests are held, with the reason and
-    // the 0.10.2 PR, and no other row's are. Of the socket rows, none is. Any attribute
-    // that ignores a test is a hold, so a bare #[ignore] can't drop a row unseen.
+    // §7.1 tags a row held with "needs 0.10.2": its tests are held, with a reason that says
+    // what of 0.11.0 is not built yet and names the 0.10.2 PR, on rc since the 0.10.2 sync,
+    // and no other row's are. Of the socket rows, none is. Any attribute that ignores a
+    // test is a hold, so a bare #[ignore] can't drop a row unseen.
     let tagged: BTreeSet<&str> = ROWS
         .iter()
         .filter(|row| row.tag.starts_with("needs 0.10.2"))
@@ -1434,9 +1442,9 @@ fn the_held_set_is_the_handoffs() {
             }) = tests.get(&name)
             {
                 assert!(
-                    reason.starts_with("needs 0.10.2: #"),
-                    "{name} is held without \"needs 0.10.2: #<PR>\" as its #[ignore]'s \
-                     reason (a bare #[ignore] drops its row): {reason:?}"
+                    reason.starts_with(NOT_BUILT) && reason.contains(" #"),
+                    "{name} is held without \"{NOT_BUILT}<what>; 0.10.2's #<PR> ...\" as the \
+                     reason its #[ignore] gives (a bare #[ignore] drops its row): {reason:?}"
                 );
                 held.insert(row.id);
             }
@@ -1454,6 +1462,12 @@ fn the_held_set_is_the_handoffs() {
         .filter_map(|(name, test)| Some((name.as_str(), test.held.as_deref()?)))
         .collect();
     assert_eq!(parts, HELD_PARTS.iter().copied().collect());
+    for (name, reason) in HELD_PARTS {
+        assert!(
+            reason.starts_with(NOT_BUILT) && reason.contains(" #"),
+            "{name}: {reason:?}"
+        );
+    }
 }
 
 #[test]
