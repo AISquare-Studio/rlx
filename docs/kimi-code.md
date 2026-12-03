@@ -69,7 +69,9 @@ rlx accounts enable <slot>
 ## Moving an agent between accounts
 
 A conversation stays on the provider that wrote it. Its thinking is signed by that provider
-and its model names are that provider's, so the other one would refuse it.
+and its model names are that provider's, so the other one would refuse it. rlx records the
+provider when it starts the agent, so this still holds after its account is removed, or its
+number is reused by another account.
 
 - `rlx fleet switch <label> --to <slot>` moves an agent from one Kimi account to another
   and resumes its session there. From a Kimi account to an Anthropic one, or back, it's
@@ -129,5 +131,7 @@ and its model names are that provider's, so the other one would refuse it.
 rlx accounts remove <slot>
 ```
 
-This removes the slot, with its key file. To revoke the key itself, delete it in the Kimi
-Code Console.
+This removes the slot, with its key file. While a fleet agent still runs on the account, the
+removal is refused, because the agent's next request needs that key. Stop the agent first
+(`rlx fleet stop <label>`), or pass `--force` to remove it anyway: the removal then names
+the agents left without a key. To revoke the key itself, delete it in the Kimi Code Console.

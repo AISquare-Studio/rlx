@@ -38,10 +38,13 @@ from urllib.parse import urlparse
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import spawn
 from aisquare.core.agent_adapters import claude_modes, claude_provider
-from aisquare.models import ClaudeAccount
+from aisquare.models import ClaudeAccount, LaunchSpec
 
 AGENT_OWN_PROVIDER = "Anthropic"
 """What prose calls the provider of every other Claude Code account."""
+OWN_KEY = "anthropic"
+"""What a session on its agent's own provider is recorded as (``LaunchSpec.provider``), beside
+another provider's ``SlotProvider.name`` (``kimi``)."""
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,14 @@ def in_env(
     if known is not None and known.agent == each and known.slot == slot:
         return of_account(known)
     return of_slot(each, slot)
+
+
+def of_home(agent: str, home: Path) -> Routed | None:
+    """The other provider of ``agent``'s managed slot whose home is ``home``; ``None`` for any
+    other home (the plain one, a folder of the user's) and for an agent no provider backs."""
+    if not claude_provider.hosts(agent):
+        return None
+    return of_slot(agent, accounts_core.managed_slot(home.expanduser(), agent))
 
 
 def of_slot(agent: str, slot: int | None) -> Routed | None:
@@ -241,41 +252,71 @@ def scrub_note(routed: Routed | None, dropped: list[str]) -> str:
     )
 
 
-def crosses(agent: str, leaving: int | None, target: ClaudeAccount | None) -> bool:
-    """Whether a session of ``agent`` on slot ``leaving`` would move to another model provider
-    on ``target`` (``None``: the plain home)."""
-    source = of_slot(agent, leaving)
-    destination = of_account(target)
-    return _provider_key(source) != _provider_key(destination)
-
-
-def crossing(agent: str, leaving: int | None, target: ClaudeAccount) -> str | None:
-    """Why a session of ``agent`` on slot ``leaving`` cannot be switched to ``target``: another
-    model provider's account. ``None`` when both are one provider's."""
-    if not crosses(agent, leaving, target):
+def recorded(agent: str, routed: Routed | None) -> str | None:
+    """What a launch of ``agent`` on ``routed`` records as its session's provider
+    (``LaunchSpec.provider``): another provider's name (``kimi``), :data:`OWN_KEY` on its
+    agent's own, ``None`` for an agent no provider backs."""
+    if not claude_provider.hosts(agent):
         return None
-    source = of_slot(agent, leaving)
-    destination = of_account(target)
-    target_name = accounts_core.label(target)
-    if source is not None:
-        on = f"it runs on {source.label} ({source.name})"
-        other = f"another {source.label} account"
-    else:
+    return _provider_key(routed)
+
+
+def ran_on(spec: LaunchSpec | None) -> str | None:
+    """The provider ``spec`` recorded for its session (:func:`recorded`); ``None`` when it
+    recorded none (an agent no provider backs, a spec from before), so its slot answers."""
+    return None if spec is None else spec.provider
+
+
+def crosses(
+    agent: str,
+    leaving: int | None,
+    target: ClaudeAccount | None,
+    *,
+    ran_on: str | None = None,
+) -> bool:
+    """Whether a session of ``agent`` on slot ``leaving`` would move to another model provider
+    on ``target`` (``None``: the plain home). ``ran_on``, the provider its spawn recorded
+    (:func:`ran_on`), answers for the session over its slot: a Kimi slot removed since, or
+    its number taken by another account, leaves a Kimi-written session Kimi's."""
+    return _source_key(agent, leaving, ran_on) != _provider_key(of_account(target))
+
+
+def crossing(
+    agent: str, leaving: int | None, target: ClaudeAccount, *, ran_on: str | None = None
+) -> str | None:
+    """Why a session of ``agent`` on slot ``leaving`` cannot be switched to ``target``: another
+    model provider's account. ``None`` when both are one provider's (``ran_on`` as for
+    :func:`crosses`)."""
+    if not crosses(agent, leaving, target, ran_on=ran_on):
+        return None
+    source_key = _source_key(agent, leaving, ran_on)
+    label = _label(source_key)
+    if source_key == OWN_KEY:
         on = f"it runs on an {AGENT_OWN_PROVIDER} account"
-        other = f"another {AGENT_OWN_PROVIDER} account"
+    else:
+        source = of_slot(agent, leaving)
+        still = source is not None and _provider_key(source) == source_key
+        on = f"it runs on {label} ({source.name if still and source else _gone(leaving)})"
+    target_name = accounts_core.label(target)
     return (
-        f"{on} and {target_name} is {_article(provider_name(destination))} account: a session "
-        "cannot move between model providers — its thinking is signed by the provider that "
-        f"wrote it and its model ids are that provider's. Switch it to {other}, or stop it and "
-        f"spawn a new agent on {target_name} for its task"
+        f"{on} and {target_name} is {_article(provider_name(of_account(target)))} account: a "
+        "session cannot move between model providers — its thinking is signed by the provider "
+        "that wrote it and its model ids are that provider's. Switch it to another "
+        f"{label} account, or stop it and spawn a new agent on {target_name} for its task"
     )
 
 
 def crossing_note(
-    agent: str, leaving: int | None, target: ClaudeAccount | None, *, who: str = "the replacement"
+    agent: str,
+    leaving: int | None,
+    target: ClaudeAccount | None,
+    *,
+    who: str = "the replacement",
+    ran_on: str | None = None,
 ) -> str:
-    """What a restart or a fork onto another provider's account says: ``who`` starts fresh."""
-    source = provider_name(of_slot(agent, leaving))
+    """What a restart or a fork onto another provider's account says: ``who`` starts fresh
+    (``ran_on`` as for :func:`crosses`)."""
+    source = _label(_source_key(agent, leaving, ran_on))
     destination = provider_name(of_account(target))
     return (
         f"the session ran on {source} and the account it moves to is {destination}'s: a "
@@ -284,8 +325,22 @@ def crossing_note(
     )
 
 
-def _provider_key(routed: Routed | None) -> str | None:
-    return None if routed is None else routed.provider.name
+def _source_key(agent: str, leaving: int | None, ran_on: str | None) -> str:
+    """The provider a session ran on: the one its spawn recorded, else its slot's."""
+    return ran_on if ran_on is not None else _provider_key(of_slot(agent, leaving))
+
+
+def _provider_key(routed: Routed | None) -> str:
+    return OWN_KEY if routed is None else routed.provider.name
+
+
+def _label(key: str) -> str:
+    """``Kimi Code`` for Kimi's key, else the agent's own provider as prose names it."""
+    return claude_provider.LABEL if key == claude_provider.KIMI else AGENT_OWN_PROVIDER
+
+
+def _gone(slot: int | None) -> str:
+    return f"slot {slot}, since removed" if slot is not None else "a slot since removed"
 
 
 def _article(word: str) -> str:

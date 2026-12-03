@@ -93,6 +93,7 @@ from aisquare.models import (
     ClaudeIdentity,
     ClaudeInstall,
     ClaudeUsage,
+    FleetAgent,
     HeadroomLevel,
     HeadroomSummary,
     ProjectInfo,
@@ -6064,17 +6065,76 @@ def settle_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus | bool:
 # --- removing -------------------------------------------------------------------------------
 
 
-def remove(account: ClaudeAccount, *, notes: list[str] | None = None) -> Path:
+class LiveOnSlot(AccountsError):
+    """A removal refused: fleet agents still run on a Kimi Code-backed slot, whose key the
+    removal deletes."""
+
+
+def _live_on(account: ClaudeAccount) -> list[FleetAgent]:
+    """The fleet rows not ended, in any project, whose agent runs on ``account``."""
+    with store_session() as store:
+        return [
+            row
+            for row in store.live_fleet_agents()
+            if (row.agent or core.AGENT) == account.agent and row.account_slot == account.slot
+        ]
+
+
+def _stop_or_reap(rows: Sequence[FleetAgent]) -> str:
+    """`` (`rlx fleet stop --project <p> <label>`, …, `rlx fleet reap --project <p>`)``: each
+    row's own stop, and a reap for each project they run in, every command naming its project
+    (``project_service.fleet_command``). The rows are from every project, and a fleet command
+    without ``--project`` acts on the active one. Empty when no row's project is known."""
+    from aisquare.services import project as project_service
+
+    with store_session() as store:
+        projects = {
+            row.project_id: store.get_project(row.project_id, include_forgotten=True)
+            for row in rows
+        }
+    groups = []
+    for project_id, project in projects.items():
+        if project is None:
+            continue
+        stops = [
+            project_service.fleet_command("stop", project, row.label)
+            for row in rows
+            if row.project_id == project_id
+        ]
+        commands = [*stops, project_service.fleet_command("reap", project)]
+        groups.append(", ".join(f"`{command}`" for command in commands))
+    return f" ({'; '.join(groups)})" if groups else ""
+
+
+def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: bool = False) -> Path:
     """Forget a managed slot: hooks out of its settings, the directory renamed beside itself.
 
     ``notes`` collects what happened to role bindings that named the slot by
     number (see :func:`_retarget_bindings`), for the caller to show.
+
+    A Kimi Code-backed slot that fleet agents still run on is refused (:class:`LiveOnSlot`)
+    unless ``force``: the removal deletes its key, which their next request reads
+    (``apiKeyHelper``). Forced, ``notes`` names them. Any other slot is removed as before.
     """
     if not account.managed:
         raise AccountsError(
             f"slot {account.slot} is the {core.label(account)} of this machine, not an "
             f"account rlx added — sign out of it {core.kind(account.agent).sign_out} instead"
         )
+    live = _live_on(account) if claude_provider.is_kimi(account) else []
+    if live:
+        who = ", ".join(row.label for row in live)
+        agents, run = (f"agent {who}", "runs") if len(live) == 1 else (f"agents {who}", "run")
+        if not force:
+            raise LiveOnSlot(
+                f"{core.label(account)} (slot {account.slot}) runs on {claude_provider.LABEL} "
+                f"and the fleet's {agents} still {run} on it: removing it deletes its key, so "
+                "their next request fails — stop them first, or reap them if their window is "
+                "gone"
+                + prog.shell_advice(f"{_stop_or_reap(live)}, or remove it anyway with --force")
+            )
+        if notes is not None:
+            notes.append(f"removed while the fleet's {agents} ran on it: their next request fails")
     identity = core.identity(account)  # read before the rename moves the directory
     # The alias too, from the registry itself: a caller holding a plain
     # directory record (``core.create_account`` hands one out) knows none.

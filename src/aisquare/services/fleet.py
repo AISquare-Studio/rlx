@@ -6779,6 +6779,18 @@ def spawn(
             permission_mode=native_mode,
             extra_args=recorded_args,
             account_slot=choice.account.slot if choice.account is not None else None,
+            # Its session's provider, so a move is judged by what wrote it even once its
+            # slot is gone (`account_provider.crosses`): the chosen account's, else, when
+            # nothing chose one, that of the home the window runs under, this process's
+            # (`selected.config_dir`, as every check above asks it): from a Kimi pane, its
+            # slot. The window's own `env` never names Claude Code's home, which is not
+            # exported (`exports_home_env`).
+            provider=account_provider.recorded(
+                selected.adapter.id,
+                account_provider.of_account(choice.account)
+                if choice.account is not None
+                else account_provider.of_home(selected.adapter.id, selected.config_dir),
+            ),
             account_pinned=(
                 account_pinned
                 if account_pinned is not None
@@ -15098,7 +15110,9 @@ def switch(
             )
         # Never between model providers (a Kimi Code-backed slot and an Anthropic account),
         # fresh or resumed, by hand or by the hand-over: refused before anything is stopped.
-        across = account_provider.crossing(kind, current, target)
+        across = account_provider.crossing(
+            kind, current, target, ran_on=account_provider.ran_on(record.spec)
+        )
         if across is not None:
             raise FleetError(f"cannot switch {label!r}: {across} — nothing was changed")
         if (
@@ -16672,11 +16686,17 @@ def restart(
     if onto is not None:
         fresh = True
         notes.append(_crossing_note(record.agent, onto))
-    elif not fresh and account_provider.crosses(whose, slot, choice.account):
+    elif not fresh and account_provider.crosses(
+        whose, slot, choice.account, ran_on=account_provider.ran_on(record.spec)
+    ):
         # A take-over onto another model provider's account (a Kimi Code-backed slot and an
         # Anthropic one): no conversation moves between providers, so it starts fresh.
         fresh = True
-        notes.append(account_provider.crossing_note(whose, slot, choice.account))
+        notes.append(
+            account_provider.crossing_note(
+                whose, slot, choice.account, ran_on=account_provider.ran_on(record.spec)
+            )
+        )
     elif (
         replays is not None
         and not replays.capabilities.resumes_across_homes
@@ -17240,10 +17260,11 @@ def _forkable(
         except claude_accounts_service.NoSuchAccount:
             onto = None  # the spawn refuses it, with its own words
         else:
-            if account_provider.crosses(forks.id, record.account_slot, onto):
+            ran_on = account_provider.ran_on(record.spec)
+            if account_provider.crosses(forks.id, record.account_slot, onto, ran_on=ran_on):
                 notes.append(
                     account_provider.crossing_note(
-                        forks.id, record.account_slot, onto, who="the new agent"
+                        forks.id, record.account_slot, onto, who="the new agent", ran_on=ran_on
                     )
                 )
                 return None, wanted

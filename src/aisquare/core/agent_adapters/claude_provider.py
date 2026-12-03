@@ -232,32 +232,6 @@ def region_label(region: str) -> str:
     return REGION_LABELS.get(region, f"Kimi Code · {region}")
 
 
-def provider_for(agent: str, config_dir: Path | str) -> SlotProvider | None:
-    """:func:`provider_of` for a caller that holds an agent id and a config dir (an
-    environment's home variable, a session's record) rather than an account: the managed slot
-    of ``agent`` at ``config_dir``, if it is one."""
-    from aisquare.core import claude_accounts
-
-    if not hosts(agent):
-        return None
-    slot = claude_accounts.managed_slot(config_dir, agent)
-    return provider_for_slot(slot) if slot is not None else None
-
-
-def provider_for_slot(slot: int) -> SlotProvider | None:
-    """:func:`provider_of` for an account number (a leaving slot, a pin)."""
-    from aisquare.core import claude_accounts
-
-    if slot < claude_accounts.FIRST_MANAGED_SLOT:
-        return None
-    found = [
-        provider_of(account)
-        for account in claude_accounts.managed_accounts(host_agent())
-        if account.slot == slot
-    ]
-    return found[0] if found else None
-
-
 def is_kimi(account: ClaudeAccount) -> bool:
     """Whether ``account`` is a Kimi Code-backed Claude Code slot."""
     return provider_of(account) is not None
