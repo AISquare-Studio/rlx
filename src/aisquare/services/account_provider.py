@@ -1,0 +1,263 @@
+"""Where a launch's model traffic goes when its account is another provider's: a Kimi Code-backed
+Claude Code slot in the fleet (task #94).
+
+A Kimi slot is an ordinary Claude Code slot (``core.agent_adapters.claude_provider`` is the one
+place that says a slot is Kimi-backed): the agent is still Claude Code, so spawn, tell, stop,
+restart and resume, the hooks, the board and the captain hold on it unchanged. Three things do
+not come with it, and this module answers each, for every launching seam alike:
+
+- **Explainability tracing.** The proxy forwards to the Anthropic API. Measured on Claude Code
+  2.1.335 against two local capture servers: the slot's ``settings.json`` ``env`` wins over
+  the process environment's ``ANTHROPIC_BASE_URL``, so traffic still went to the slot's host,
+  while the process environment's ``ANTHROPIC_CUSTOM_HEADERS`` was sent there too: tracing
+  wired on a Kimi slot would hand the workspace key to Kimi. And a shell's ``ANTHROPIC_API_KEY``
+  went to the slot's host as ``x-api-key``, beside the slot's own key. So tracing stands aside
+  (:func:`tracing_refusal`, asked by ``explainability.wire_session``) and a launch onto a Kimi
+  slot carries none of those variables (:func:`scrub`).
+- **Remote Control**, which Claude Code refuses behind any host but the Anthropic API
+  (:func:`remote_control_refusal`).
+- **Moving a session between providers.** A conversation's thinking is signed by the provider
+  that wrote it and its model ids are that provider's: Kimi's would be refused by Anthropic,
+  and an Anthropic id sent to Kimi falls back silently to another model. ``fleet switch`` is
+  refused across providers (:func:`crossing`); a restart or a fork onto another provider's
+  account starts fresh with a hand-off prompt (:func:`crosses`).
+
+No value of a key, a token or a header is ever read into a message here: names and hosts only.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from urllib.parse import urlparse
+
+from aisquare.core import claude_accounts as accounts_core
+from aisquare.core import spawn
+from aisquare.core.agent_adapters import claude_provider
+from aisquare.models import ClaudeAccount
+
+PROVIDER_LABELS: Mapping[str, str] = {claude_provider.KIMI: "Kimi Code"}
+"""What prose calls each provider a slot may be backed by."""
+AGENT_OWN_PROVIDER = "Anthropic"
+"""What prose calls the provider of every other Claude Code account."""
+
+
+@dataclass(frozen=True)
+class Routed:
+    """An account whose model traffic goes to another provider than its agent's own."""
+
+    account: ClaudeAccount
+    provider: claude_provider.SlotProvider
+
+    @property
+    def label(self) -> str:
+        """``Kimi Code``."""
+        return PROVIDER_LABELS.get(self.provider.name, self.provider.name)
+
+    @property
+    def host(self) -> str:
+        """The base URL's host alone (a URL can carry credentials in its user part)."""
+        return urlparse(self.provider.base_url).hostname or self.label
+
+    @property
+    def name(self) -> str:
+        """The account as the board names it (its alias, else ``account N``)."""
+        return accounts_core.label(self.account)
+
+    def where(self) -> str:
+        """``account 8 runs on Kimi Code (api.kimi.ai)``."""
+        return f"{self.name} runs on {self.label} ({self.host})"
+
+
+def of_account(account: ClaudeAccount | None) -> Routed | None:
+    """``account``'s other provider, or ``None`` for an account of its agent's own provider."""
+    if account is None:
+        return None
+    provider = claude_provider.provider_of(account)
+    return None if provider is None else Routed(account, provider)
+
+
+def in_env(
+    env: Mapping[str, str], agent: str | None = None, *, known: ClaudeAccount | None = None
+) -> Routed | None:
+    """The other provider of the account a launch with ``env`` runs on: the managed slot its
+    agent's home variable names there (``agent``'s, every account agent's for ``None``).
+    ``known``, the account a caller already chose, answers for itself when it is that slot,
+    so its alias names it."""
+    for each in accounts_core.account_agents() if agent is None else (agent,):
+        try:
+            home_env = accounts_core.kind(each).home_env
+        except ValueError:  # an agent with no account slots
+            continue
+        home = env.get(home_env, "").strip()
+        if not home:
+            continue
+        slot = accounts_core.managed_slot(Path(home).expanduser(), each)
+        if slot is None:
+            continue
+        if known is not None and known.agent == each and known.slot == slot:
+            return of_account(known)
+        found = next((a for a in accounts_core.managed_accounts(each) if a.slot == slot), None)
+        routed = of_account(found)
+        if routed is not None:
+            return routed
+    return None
+
+
+def of_slot(agent: str, slot: int | None) -> Routed | None:
+    """The other provider of ``agent``'s slot ``slot``; ``None`` for its plain home (``None``
+    or its plain slot) and for a slot that is not there."""
+    if slot is None:
+        return None
+    found = next((a for a in accounts_core.managed_accounts(agent) if a.slot == slot), None)
+    return of_account(found)
+
+
+def provider_name(routed: Routed | None) -> str:
+    """``Kimi Code`` for a routed account, ``Anthropic`` for the agent's own provider's."""
+    return AGENT_OWN_PROVIDER if routed is None else routed.label
+
+
+def tracing_refusal(env: Mapping[str, str] | None) -> str | None:
+    """Why a launch with ``env`` is not traced, when its account is another provider's: the
+    explainability proxy forwards to Anthropic, and the slot sends its traffic to its own host.
+    ``None`` for every other launch, which the wiring judges as before."""
+    routed = in_env(env) if env else None
+    if routed is None:
+        return None
+    return (
+        f"tracing is not on a {routed.label} account — {routed.where()}, not through the "
+        "proxy; launching untraced"
+    )
+
+
+def remote_control_refusal(routed: Routed | None) -> str | None:
+    """Why Remote Control is not turned on for a launch on ``routed``; ``None`` for a launch on
+    the agent's own provider, which the launch judges as before."""
+    if routed is None:
+        return None
+    return (
+        f"{routed.where()}, and Claude Code refuses Remote Control behind any host but the "
+        "Anthropic API"
+    )
+
+
+def scrub(env: dict[str, str], routed: Routed | None) -> list[str]:
+    """Drop from ``env``, in place, what a launch on ``routed`` must not carry, and return the
+    names dropped (never their values). Both ways, as a launch's agent would otherwise send one
+    provider's credential to the other's host:
+
+    - onto another provider's account (``routed``): the tracing routing and headers
+      (``core.spawn.TRACING_ENV_VARS``), whose headers Claude Code sends to the slot's host,
+      and every login Claude Code would prefer to the slot's own key
+      (``claude_provider.launch_drops``);
+    - onto the agent's own provider's (``None``): what a session on such a slot handed its
+      children (:func:`inherited_routing`), so a launch from inside a Kimi pane, or in a tmux
+      server one started, does not send an Anthropic login to Kimi or a Kimi id to Anthropic.
+    """
+    if routed is None:
+        names: tuple[str, ...] = inherited_routing(env)
+    else:
+        names = (*spawn.TRACING_ENV_VARS, *claude_provider.launch_drops(routed.account))
+    dropped: list[str] = []
+    for name in names:
+        if name in env:
+            del env[name]
+            if name not in dropped:
+                dropped.append(name)
+    return dropped
+
+
+def inherited_routing(env: Mapping[str, str]) -> tuple[str, ...]:
+    """The variables in ``env`` a session on another provider's slot handed its children: Claude
+    Code puts its settings' ``env`` into its own environment, so every process a Kimi-backed
+    session starts (a tool's shell, a hook, an ``rlx launch`` typed in its pane) carries the
+    slot's base URL and model pins (measured on 2.1.335). Named when the base URL is a Kimi
+    host's or a model variable names a Kimi id; then the slot's whole settings block goes:
+    base URL, model pins, effort and context window, and every login variable beside them
+    (``claude_provider.LOGIN_OVERRIDES``), which in such an environment is meant for Kimi (a
+    shell set up by hand from Kimi's own guide exports a Kimi key as ``ANTHROPIC_API_KEY``) and
+    would otherwise reach the Anthropic API. Empty for any other environment."""
+    base_url = env.get(claude_provider.BASE_URL_VAR, "").strip()
+    kimi_hosts = {urlparse(url).hostname for url in claude_provider.REGIONS.values()}
+    routed_url = bool(base_url) and urlparse(base_url).hostname in kimi_hosts
+    kimi_model = any(_kimi_model(env.get(name, "")) for name in claude_provider.MODEL_VARS)
+    if not (routed_url or kimi_model):
+        return ()
+    return (
+        claude_provider.BASE_URL_VAR,
+        *claude_provider.MODEL_VARS,
+        claude_provider.EFFORT_VAR,
+        *claude_provider.WINDOW_VARS,
+        *claude_provider.LOGIN_OVERRIDES,
+    )
+
+
+def _kimi_model(value: str) -> bool:
+    """Whether ``value`` is a Kimi model id (``k3.1-pro``, ``k3``, ``kimi-for-coding``…): never
+    an Anthropic one, whose ids start ``claude-`` or are an alias (``opus``)."""
+    model = value.strip().lower()
+    return model in claude_provider.KIMI_MODELS or model.startswith(("k3", "kimi-"))
+
+
+def scrub_note(routed: Routed | None, dropped: list[str]) -> str:
+    """The one line a launch says for what :func:`scrub` dropped."""
+    names = ", ".join(dropped)
+    if routed is not None:
+        return f"{routed.where()} — not passing {names} from this environment to it"
+    return (
+        f"this environment carries a {PROVIDER_LABELS[claude_provider.KIMI]} session's routing "
+        f"— not passing {names} to an {AGENT_OWN_PROVIDER} account"
+    )
+
+
+def crosses(agent: str, leaving: int | None, target: ClaudeAccount | None) -> bool:
+    """Whether a session of ``agent`` on slot ``leaving`` would move to another model provider
+    on ``target`` (``None``: the plain home)."""
+    source = of_slot(agent, leaving)
+    destination = of_account(target)
+    return _provider_key(source) != _provider_key(destination)
+
+
+def crossing(agent: str, leaving: int | None, target: ClaudeAccount) -> str | None:
+    """Why a session of ``agent`` on slot ``leaving`` cannot be switched to ``target``: another
+    model provider's account. ``None`` when both are one provider's."""
+    if not crosses(agent, leaving, target):
+        return None
+    source = of_slot(agent, leaving)
+    destination = of_account(target)
+    target_name = accounts_core.label(target)
+    if source is not None:
+        on = f"it runs on {source.label} ({source.name})"
+        other = f"another {source.label} account"
+    else:
+        on = f"it runs on an {AGENT_OWN_PROVIDER} account"
+        other = f"another {AGENT_OWN_PROVIDER} account"
+    return (
+        f"{on} and {target_name} is {_article(provider_name(destination))} account: a session "
+        "cannot move between model providers — its thinking is signed by the provider that "
+        f"wrote it and its model ids are that provider's. Switch it to {other}, or stop it and "
+        f"spawn a new agent on {target_name} for its task"
+    )
+
+
+def crossing_note(
+    agent: str, leaving: int | None, target: ClaudeAccount | None, *, who: str = "the replacement"
+) -> str:
+    """What a restart or a fork onto another provider's account says: ``who`` starts fresh."""
+    source = provider_name(of_slot(agent, leaving))
+    destination = provider_name(of_account(target))
+    return (
+        f"the session ran on {source} and the account it moves to is {destination}'s: a "
+        f"session does not move between model providers — {who} starts fresh with a hand-off "
+        "prompt"
+    )
+
+
+def _provider_key(routed: Routed | None) -> str | None:
+    return None if routed is None else routed.provider.name
+
+
+def _article(word: str) -> str:
+    return f"an {word}" if word[:1].lower() in "aeiou" else f"a {word}"

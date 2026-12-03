@@ -896,7 +896,10 @@ def wire_session(
     ``session_id`` becomes the run's ``X-Pipeline-Id`` when given — pass the
     agent session id so board rows and dashboard Runs share a key; otherwise a
     fresh UUID keeps concurrent sessions from merging into one Run. ``base_env``
-    is consulted (never mutated) for vars the user already owns.
+    is consulted (never mutated) for vars the user already owns, and for the
+    account the launch runs on: one of another model provider's (a Kimi
+    Code-backed slot, ``services.account_provider``) is never traced, before any
+    other check.
 
     ``api_key`` is the ACTIVE TARGET's resolved workspace key, or None. Supplied
     by the caller because only the caller knows which variable the target names;
@@ -915,6 +918,16 @@ def wire_session(
     ask = prober or probe_proxy
     if not settings.enabled:
         return SessionWiring(traced=False, reason="explainability is disabled (config default)")
+
+    # An account of another model provider (a Kimi Code-backed slot) sends its traffic to its
+    # own host, whatever this would set: its settings' base URL wins over ours, while our
+    # headers, the workspace key among them, would still reach that host. Asked first, so no
+    # proxy, key or probe is judged for a launch that never goes through the proxy.
+    from aisquare.services import account_provider  # lazy: it reads the accounts core
+
+    routed_away = account_provider.tracing_refusal(base_env)
+    if routed_away is not None:
+        return SessionWiring(traced=False, reason=routed_away)
 
     if not _SAFE_ROLE.match(role or ""):
         return SessionWiring(

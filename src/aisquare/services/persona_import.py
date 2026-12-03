@@ -45,6 +45,7 @@ from aisquare.core import harness
 from aisquare.core import program as prog
 from aisquare.core.paths import aisquare_home
 from aisquare.core.personas import BODY_SOFT_CAP, SKILL_NAME_MAX
+from aisquare.services import account_provider
 
 if TYPE_CHECKING:
     from aisquare.services.agent_launch import ResolvedAgent
@@ -207,6 +208,13 @@ def _manager_env(selected: ResolvedAgent) -> tuple[dict[str, str], Path]:
         raise EngineUnavailable(f"manager engine: {exc}") from None
     if choice.account is not None:
         accounts_core.apply_launch_env(env, choice.account, shell=os.environ)
+    if selected.adapter.capabilities.model_proxy:
+        # As a launch scrubs it (`account_provider.scrub`): onto a Kimi Code-backed slot, no
+        # login of this shell's, which Claude Code would send to Kimi before the slot's own
+        # key; onto an Anthropic account, no Kimi session's routing inherited from its pane.
+        account_provider.scrub(
+            env, account_provider.in_env(env, selected.adapter.id, known=choice.account)
+        )
     env["AISQUARE_TEAM"] = "0"
     return env, choice.account.config_dir if choice.account is not None else selected.config_dir
 
@@ -247,6 +255,11 @@ def draft_with_manager(
     binary = selected.binary.binary
     model = manager_model(selected)
     env, config_dir = _manager_env(selected)
+    # On a Kimi Code-backed slot the slot's own model, never the ladder's: an id Kimi does not
+    # know falls back, silently, to another model without thinking.
+    routed = account_provider.in_env(env, adapter.id)
+    if routed is not None:
+        model = routed.provider.model
     home = aisquare_home()
     try:
         home.mkdir(parents=True, exist_ok=True)
@@ -315,15 +328,18 @@ def draft_with_manager(
         except BaseException:
             _stop(process)
             raise
+        on = f" on {routed.where()}" if routed is not None else ""
         if process.returncode != 0:
             detail = _first_line(stderr) or _envelope_result(stdout)
             tail = f" — {detail}" if detail else ""
-            raise EngineUnavailable(f"manager engine: {binary} exited {process.returncode}{tail}")
+            raise EngineUnavailable(
+                f"manager engine: {binary} exited {process.returncode}{on}{tail}"
+            )
         answer = adapter.headless_answer(stdout, out)
     if answer is None:
         detail = _envelope_result(stdout)
         tail = f" — {detail}" if detail else ""
-        raise EngineUnavailable(f"manager engine: {adapter.label} gave no JSON answer{tail}")
+        raise EngineUnavailable(f"manager engine: {adapter.label} gave no JSON answer{on}{tail}")
     try:
         return PersonaDraft.model_validate(answer)
     except ValidationError:
