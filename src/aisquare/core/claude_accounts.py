@@ -48,8 +48,11 @@ login Keychain item Claude Code keeps them in, :func:`read_keychain`) are read t
 describe an account; nothing here writes either. Claude Code refreshes its own
 tokens — a token found expired is reported as such, never refreshed, because a
 second writer racing the agent for that file is how a login gets corrupted. The
-one write into ``.claude.json`` is ``core.claude_sharing``'s: a folder's trust,
-copied from another account under Claude Code's own lock, and nothing else.
+one write into an existing ``.claude.json`` is ``core.claude_sharing``'s: a folder's trust,
+copied from another account under Claude Code's own lock, and nothing else. A Kimi-backed
+slot's (``services.kimi_slots``) is the one ``.claude.json`` rlx creates: in the new slot,
+before Claude Code ever ran there, saying onboarding is done; its key is a file of the slot's
+own (``agent_adapters.claude_provider``), never a login of Claude Code's.
 
 **Codex logins are slots too.** Every agent whose adapter has an accounts
 slot (``core.agent_adapters.types.AgentAccounts``) keeps its managed homes the
@@ -102,6 +105,7 @@ from aisquare.models import (
 )
 
 if TYPE_CHECKING:
+    from aisquare.core.agent_adapters.claude_provider import SlotProvider
     from aisquare.core.agent_adapters.types import (
         AgentAccounts,
         SharedMemory,
@@ -718,6 +722,7 @@ def remove_account(account: ClaudeAccount) -> Path:
     """
     if not account.managed:
         raise ValueError("the default account is not a directory of ours to remove")
+    _forget_provider_key(account)  # a Kimi slot's key does not stay in the kept directory
     stamp = _now().strftime(_REMOVED_STAMP)
     target = account.config_dir.with_name(f"{account.slot}.removed-{stamp}")
     counter = 1
@@ -1995,6 +2000,9 @@ def apply_launch_env(
     if account.managed:
         env.update(launch_env(account))
         wanted = {kept: plain.get(var) for var, kept in plain_vars.items()}
+        # A Kimi-backed slot signs in by its key helper alone: a key or token the shell
+        # carries would win over it in Claude Code, and send Kimi's requests elsewhere.
+        wanted.update(dict.fromkeys(_launch_drops(account)))
     else:
         wanted = {var: plain.get(var) for var in launch_vars}
         wanted.update(dict.fromkeys(plain_vars.values()))  # restored in place: no copy to go stale
@@ -2004,6 +2012,18 @@ def apply_launch_env(
         else:
             env[var] = value
     return env
+
+
+def _forget_provider_key(account: ClaudeAccount) -> None:
+    from aisquare.core.agent_adapters import claude_provider
+
+    claude_provider.forget_key(account)
+
+
+def _launch_drops(account: ClaudeAccount) -> tuple[str, ...]:
+    from aisquare.core.agent_adapters import claude_provider
+
+    return claude_provider.launch_drops(account)
 
 
 # --- Claude Code's accounts slot (core.agent_adapters.types.AgentAccounts) ---------------
@@ -2298,6 +2318,43 @@ class ClaudeFolderTrust:
         return claude_sharing.grant_trust(claude_json_path(account), *keys)
 
 
+# --- a slot whose model provider is not Anthropic (agent_adapters.claude_provider) ----------
+#
+# A Kimi Code-backed slot is a Claude Code slot signed in by a key file of its own, not an
+# OAuth login: no `.claude.json` identity, no credentials file, no Keychain item. Its
+# provider says who it is and whether it is signed in; every other answer is as for any slot.
+
+
+def _provider(account: ClaudeAccount) -> SlotProvider | None:
+    from aisquare.core.agent_adapters import claude_provider  # it imports this module
+
+    return claude_provider.provider_of(account)
+
+
+def _provider_identity(provider: SlotProvider) -> ClaudeIdentity:
+    """What a provider-backed slot reads as where an email would be: ``Kimi Code key``, its
+    region as the organisation, and a digest of its key as the account id (two slots with
+    one key are one login), never the key."""
+    from aisquare.core.agent_adapters import claude_provider
+
+    return ClaudeIdentity(
+        email=claude_provider.IDENTITY,
+        organization=claude_provider.region_label(provider.region),
+        account_uuid=_provider_key_digest(provider),
+    )
+
+
+def _provider_key_digest(provider: SlotProvider) -> str | None:
+    """A digest of the slot's key (its login's fingerprint), never the key; ``None`` with no
+    key in its file."""
+    from aisquare.core.agent_adapters import claude_provider
+
+    key = claude_provider.read_key(provider)
+    if key is None:
+        return None
+    return f"{provider.name}:" + hashlib.sha256(key.encode()).hexdigest()[:24]
+
+
 # --- a stale token, refreshed quietly ----------------------------------------------------------
 #
 # Claude Code's, never ours: exchanging the refresh token here would rotate it under every
@@ -2348,6 +2405,8 @@ class ClaudeCodeAccounts:
         self.memory = memory
 
     def keychain_item(self, account: ClaudeAccount) -> str | None:
+        if _provider(account) is not None:
+            return None  # a key file in the slot, no Keychain item (`_provider`)
         return keychain_service(account)  # hashed from the dir its launch is given
 
     def sign_in_args(self) -> tuple[str, ...]:
@@ -2390,15 +2449,26 @@ class ClaudeCodeAccounts:
     def identity(
         self, account: ClaudeAccount, *, env: Mapping[str, str] | None = None
     ) -> ClaudeIdentity | None:
+        provider = _provider(account)
+        if provider is not None:
+            return _provider_identity(provider)
         return read_identity(claude_json_path(account, env=env))
 
     def signed_in(self, account: ClaudeAccount, *, fresh: bool = False) -> bool:
+        provider = _provider(account)
+        if provider is not None:
+            return _provider_key_digest(provider) is not None
         return _claude_signed_in(account, fresh=fresh)
 
     def subscription(self, account: ClaudeAccount) -> str | None:
+        if _provider(account) is not None:
+            return None  # no Anthropic plan; the provider's is its own (`_provider`)
         return subscription_label(credentials(account))
 
     def token_state(self, account: ClaudeAccount) -> str:
+        provider = _provider(account)
+        if provider is not None:
+            return "ok" if _provider_key_digest(provider) is not None else "missing"
         login = stored_login(account)
         return "unreadable" if login.unreadable is not None else token_state(login.credentials)
 
@@ -2423,6 +2493,9 @@ class ClaudeCodeAccounts:
         return None
 
     def login_fingerprint(self, account: ClaudeAccount) -> str | None:
+        provider = _provider(account)
+        if provider is not None:
+            return _provider_key_digest(provider)
         login = stored_login(account, fresh=True)
         if login.unreadable is not None:
             raise LoginUnreadable(login.unreadable, problem=login.problem)

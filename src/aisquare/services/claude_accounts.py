@@ -74,7 +74,7 @@ from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core import paths, tls
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import get_adapter, recorded_adapter
+from aisquare.core.agent_adapters import claude_provider, get_adapter, recorded_adapter
 from aisquare.core.agent_adapters.types import FolderTrust, SharePart, trusted_by
 from aisquare.core.config import AccountsSettings, FleetSettings, load_config, save_config
 from aisquare.core.names import name_key
@@ -85,6 +85,7 @@ from aisquare.models import (
     CLOSED_STATUSES,
     SESSION_WINDOW,
     WEEK_WINDOW,
+    AccountProvider,
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountRecord,
@@ -312,9 +313,17 @@ def describe_all(
                 subscription=kind.subscription(account),
                 hooks_installed=_hooks_installed(account),
                 detail=" ".join(filter(None, [detail, *context.notes])),
+                provider=_provider_shown(account),
             )
         )
     return statuses
+
+
+def _provider_shown(account: ClaudeAccount) -> AccountProvider | None:
+    """A Kimi-backed slot's provider, as a listing shows it (``claude_provider``); ``None``
+    for every other slot."""
+    provider = claude_provider.provider_of(account)
+    return provider.public() if provider is not None else None
 
 
 def _hooks_installed(account: ClaudeAccount) -> bool:
@@ -6280,6 +6289,11 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None) -> Path:
     # The directory is leaving either way; a settings.json we cannot parse is not a stop.
     with contextlib.suppress(Exception):
         agents_service.disconnect(account.agent, core.agent_config_dir(account))
+    if claude_provider.forget_key(account) and notes is not None:
+        notes.append(
+            "its Kimi Code key file was deleted (the key itself stays valid in the "
+            "Kimi Code Console until you revoke it there)"
+        )
     moved = core.remove_account(account)
     # After the rename, never before: the number is free again the moment the
     # directory moves, and a default or alias left behind would be inherited by

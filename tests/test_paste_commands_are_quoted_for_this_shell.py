@@ -54,6 +54,10 @@ SHLEX_KEPT: dict[tuple[str, str], tuple[int, str]] = {
         "PYTEST_ADDOPTS handed to a gated run: pytest itself reads it back with shlex.split, "
         "on every OS, and no person pastes it",
     ),
+    ("core/agent_adapters/claude_provider.py", "key_helper"): (
+        1,
+        "a Kimi slot's apiKeyHelper: a line Claude Code itself runs in its shell, never pasted",
+    ),
 }
 
 

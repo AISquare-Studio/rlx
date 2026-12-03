@@ -5505,7 +5505,7 @@ def _writing_workers() -> dict[str, str]:
     (``FleetApp._holding_the_quit``), so a writer missing here is still never cut off;
     listed, it is refused with its name, before asq stops starting its reads.
     """
-    from aisquare.cli.ui import persona_dialogs, remote_workers, spawn, stop
+    from aisquare.cli.ui import kimi_dialog, persona_dialogs, remote_workers, spawn, stop
     from aisquare.cli.ui.views import (
         accounts,
         agent,
@@ -5557,6 +5557,7 @@ def _writing_workers() -> dict[str, str]:
         accounts.ARRANGE_WORKER: "an account change",
         accounts.RENAME_WORKER: "an account's rename",
         accounts.ADOPT_WORKER: "a conversation's adoption",
+        kimi_dialog.ADD_WORKER: "a Kimi account's add",
         usage_sharing.SHARE_WORKER: "the usage-sharing switch",
         usage_sharing.PING_WORKER: "the daily active ping's switch",
         CONSENT_WORKER: "the answer to the usage-sharing question",

@@ -42,6 +42,8 @@ FLOORS: Mapping[str, tuple[float, float]] = {
     f"{PACKAGE}/core/agent_adapters/claude_code.py": (95.1, 93.7),
     f"{PACKAGE}/core/agent_adapters/claude_installs.py": (94.2, 85.1),
     f"{PACKAGE}/core/agent_adapters/claude_ledger.py": (91.8, 84.7),
+    # Kimi-backed slots' seam (rc/kimi A1): measured locally on its own suites, 100.0 / 95.0.
+    f"{PACKAGE}/core/agent_adapters/claude_provider.py": (99.0, 94.0),
     f"{PACKAGE}/core/agent_adapters/claude_screen.py": (97.7, 91.6),
     f"{PACKAGE}/core/agent_adapters/claude_shared.py": (99.0, 99.0),
     f"{PACKAGE}/core/agent_adapters/claude_transcript.py": (94.2, 88.0),

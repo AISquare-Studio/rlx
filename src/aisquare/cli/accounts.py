@@ -134,6 +134,53 @@ BrowserOpt = Annotated[
     ),
 ]
 
+KimiOpt = Annotated[
+    bool,
+    typer.Option(
+        "--kimi",
+        help="A Claude Code account backed by your Kimi Code subscription: asks for the Kimi "
+        "Code Console key (hidden), checks it with Kimi, and makes a slot whose Claude Code "
+        "runs on Kimi. Again later: replaces that slot's key in place.",
+    ),
+]
+KeyFileOpt = Annotated[
+    Path | None,
+    typer.Option(
+        "--key-file",
+        help="--kimi: read the key from this file (`-`: from stdin) instead of asking.",
+        metavar="PATH",
+    ),
+]
+RegionOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--region",
+        help="--kimi: global (kimi.ai) or china (kimi.com). Found by trying both when not given.",
+        metavar="REGION",
+    ),
+]
+KimiModelOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--model",
+        help="--kimi: the model the slot pins: k3.1-pro (the default, 256K context) or "
+        "k3.1-pro[1m] (1M context, Pro plans and up).",
+        metavar="MODEL",
+    ),
+]
+KimiSlotOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--slot",
+        help="--kimi: the Kimi account whose key (and region or model) to replace in place.",
+        metavar="SLOT",
+    ),
+]
+KimiNewOpt = Annotated[
+    bool,
+    typer.Option("--new", help="--kimi: add another Kimi account beside the one there is."),
+]
+
 BROWSER_STEPS = "finish the sign-in in the browser it opens"
 """What ``accounts add --browser`` asks of the human: the agent's browser sign-in
 (``AgentAccounts.browser_sign_in_args``) opens a browser on this machine."""
@@ -334,6 +381,11 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         who = Text(status.identity.email) if status.identity else Text("not signed in", style="dim")
         if status.identity and not status.signed_in:
             who = Text(f"{status.identity.email} (token missing)", style="yellow")
+        provider = status.provider
+        if provider is not None:  # a Kimi-backed slot: its region where an email would be
+            who = Text(f"Kimi · {provider.region}")
+            if not status.signed_in:
+                who.append(" (key missing)", style="yellow")
         label = Text(status.label)
         if status.account.disabled:
             label.append(" (disabled)", style="dim")
@@ -348,7 +400,7 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             ),
             label,
             who,
-            status.subscription or _DASH,
+            provider.model if provider is not None else (status.subscription or _DASH),
             Text("✓", style="green") if status.hooks_installed else Text("✗", style="red"),
         ]
         if with_usage:
@@ -1206,12 +1258,36 @@ def enable(ref: SlotRef) -> None:
 
 
 @app.command("add")
-def add(agent: AgentOpt = None, browser: BrowserOpt = False) -> None:
+def add(
+    agent: AgentOpt = None,
+    browser: BrowserOpt = False,
+    kimi: KimiOpt = False,
+    key_file: KeyFileOpt = None,
+    region: RegionOpt = None,
+    model: KimiModelOpt = None,
+    slot: KimiSlotOpt = None,
+    new: KimiNewOpt = False,
+) -> None:
     """Add an account: a fresh slot, signed in through the agent's own login.
 
     Claude Code's first session signs in; ``--agent codex`` runs ``codex login``
     in the slot's own ``CODEX_HOME``. Either way the slot's hooks are connected after.
+    ``--kimi`` makes a Claude Code slot that runs on a Kimi Code subscription instead,
+    from its Console key: no session is opened, and ``--json`` is honoured.
     """
+    kimi_only = {
+        "--key-file": key_file is not None,
+        "--region": region is not None,
+        "--model": model is not None,
+        "--slot": slot is not None,
+        "--new": new,
+    }
+    if kimi:
+        _add_kimi(agent, browser, key_file=key_file, region=region, model=model, slot=slot, new=new)
+        return
+    stray = [flag for flag, given in kimi_only.items() if given]
+    if stray:
+        fail(f"{', '.join(stray)} go with --kimi only", error="usage")
     whose = _agent(agent)
     slots = core.kind(whose)
     if browser and not slots.browser_sign_in_args():
@@ -1299,6 +1375,108 @@ def add(agent: AgentOpt = None, browser: BrowserOpt = False) -> None:
     console.print(
         f"  open it: {prog.word()} accounts run {account.slot} · "
         f"as a role: {prog.word()} launch {as_role} --account {account.slot}",
+        style="dim",
+    )
+
+
+def _read_key(key_file: Path | None) -> str:
+    """The Kimi key: from ``key_file`` (``-``: stdin), else asked for with hidden input on a
+    terminal. Never echoed, never printed."""
+    if key_file is not None:
+        if str(key_file) == "-":
+            return sys.stdin.read()
+        try:
+            return key_file.expanduser().read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            fail(f"the key file {key_file} cannot be read ({exc})", error="key_file")
+    reason = not_interactive_reason()
+    if reason is not None:
+        fail(
+            f"accounts add --kimi asks for the key in a terminal ({reason}) — give it with "
+            "--key-file PATH (or --key-file - on stdin)",
+            error="not_a_tty",
+            detail=reason,
+        )
+    import getpass
+
+    try:
+        return getpass.getpass("Kimi Code key (from the Kimi Code Console; input hidden): ")
+    except (EOFError, KeyboardInterrupt):
+        fail("No key given. Nothing was added.", error="cancelled", exit_code=130)
+
+
+def _add_kimi(
+    agent: str | None,
+    browser: bool,
+    *,
+    key_file: Path | None,
+    region: str | None,
+    model: str | None,
+    slot: str | None,
+    new: bool,
+) -> None:
+    """``accounts add --kimi``: a Claude Code slot on Kimi Code (``services.kimi_slots``)."""
+    from aisquare.core.agent_adapters import claude_provider
+    from aisquare.services import kimi_slots
+
+    if agent is not None and not claude_provider.hosts(_agent(agent)):
+        fail("--kimi makes a Claude Code account: it takes no --agent", error="usage")
+    if browser:
+        fail("--browser is for a Codex sign-in; --kimi signs in with a key", error="usage")
+    if slot is not None and new:
+        fail(
+            "--slot replaces a Kimi account's key; --new adds another: one or the other",
+            error="usage",
+        )
+    key = _read_key(key_file)
+    console = stderr_console()
+    if not get_state().json_output:
+        console.print("Checking the key with Kimi…", style="dim")
+    try:
+        added = kimi_slots.add(key, region=region, model=model, slot=slot, new=new)
+    except accounts_service.ClaudeNotInstalled as exc:
+        _fail_not_installed(exc)
+    except kimi_slots.KeyRejected as exc:
+        fail(f"{exc}. Nothing was added.", error="key_rejected")
+    except accounts_service.NoSuchAccount as exc:
+        fail(str(exc), error="not_found", ref=slot)
+    except (kimi_slots.KimiError, OSError) as exc:
+        fail(str(exc), error="kimi_failed")
+    status = added.status
+    account = status.account
+    provider = status.provider
+    if get_state().json_output:
+        typer.echo(
+            json.dumps(
+                {
+                    "added": None if added.refreshed else account.slot,
+                    "refreshed": account.slot if added.refreshed else None,
+                    "slot": account.slot,
+                    "config_dir": str(account.config_dir),
+                    "provider": provider.model_dump() if provider is not None else None,
+                    "hooks_installed": status.hooks_installed,
+                }
+            )
+        )
+        return
+    where = (
+        f"{provider.region} · {provider.model} · {provider.base_url}"
+        if provider is not None
+        else ""
+    )
+    did = "Replaced the key of" if added.refreshed else "Added"
+    console.print(Text.assemble(("✓ ", "green"), f"{did} Kimi account {account.slot} ({where})"))
+    if status.detail:
+        console.print(status.detail, markup=False, style="yellow")
+    if not status.hooks_installed:
+        console.print(
+            "  ⚠ rlx's hooks did not install into it — run: "
+            + agents_service.config_dir_command("connect", account.agent, account.config_dir),
+            style="yellow",
+        )
+    console.print(
+        f"  open it: {prog.word()} accounts run {account.slot} · "
+        f"as a role: {prog.word()} launch coder --account {account.slot}",
         style="dim",
     )
 
