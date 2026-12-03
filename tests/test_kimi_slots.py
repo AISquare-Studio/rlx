@@ -371,18 +371,148 @@ def test_a_launch_on_a_kimi_slot_drops_the_shells_own_login(
     assert kept["ANTHROPIC_API_KEY"] == "sk-ant-shell"
 
 
-def test_settings_sync_leaves_a_kimi_slots_own_settings(
+# --------------------------------------------------------------------- the plain claude's rules
+#
+# A Kimi session runs in acceptEdits, so a shell command no rule covers waits for a person:
+# without the plain claude's rules a fleet agent stalled on its first ``git status`` (R1 B1).
+
+PLAIN_RULES: dict[str, Any] = {
+    "allow": ["Bash(git status:*)", "Bash(pytest:*)", "Bash(git push:*)"],
+    "ask": ["Bash(git commit:*)"],
+    "deny": ["Read(./.env)"],
+    "additionalDirectories": ["/srv/shared"],
+}
+
+
+def _plain_settings(home: Path, data: dict[str, Any]) -> Path:
+    path = home / ".claude" / "settings.json"
+    path.write_text(json.dumps(data))
+    return path
+
+
+def _rules(account: Any) -> dict[str, list[str]]:
+    permissions = _settings(account).get("permissions", {})
+    return {name: permissions.get(name, []) for name in sharing.PERMISSION_LISTS}
+
+
+def test_a_kimi_slot_takes_the_plain_claudes_rules_at_add_and_never_its_login(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
     _installed(monkeypatch)
+    _plain_settings(
+        fake_home,
+        {
+            "permissions": {**PLAIN_RULES, "defaultMode": "bypassPermissions"},
+            "apiKeyHelper": "echo plain-helper",
+            "env": {"ANTHROPIC_API_KEY": "sk-ant-plain", "ANTHROPIC_BASE_URL": "https://p.example"},
+            "model": "opus",
+        },
+    )
     account = kimi_slots.add(FAKE_KEY).status.account
-    (fake_home / ".claude" / "settings.json").write_text('{"model": "opus"}')
-    before = sharing.settings_path(account).read_bytes()
-    _source, changes = service.share_settings()
-    assert not sharing.settings_path(account).is_symlink()
-    assert sharing.settings_path(account).read_bytes() == before
-    (change,) = [c for c in changes if c.account.slot == account.slot]
-    assert "apiKeyHelper" in str(change)
+    settings = _settings(account)
+
+    assert _rules(account) == PLAIN_RULES
+    # Only the four lists: the plain claude's mode, model and login are not the slot's.
+    assert "defaultMode" not in settings["permissions"] and "model" not in settings
+    assert settings["apiKeyHelper"] == provider.key_helper(account.config_dir / provider.KEY_FILE)
+    assert settings["env"]["ANTHROPIC_BASE_URL"] == "https://api.kimi.ai/coding/"
+    assert "ANTHROPIC_API_KEY" not in settings["env"]
+    assert "sk-ant-plain" not in sharing.settings_path(account).read_text()
+    assert "SessionStart" in settings["hooks"]  # rlx's hooks, beside the rules
+    # The control: an Anthropic slot made beside it has no rules written into it.
+    other = core.create_account()
+    assert not sharing.settings_path(other).exists()
+
+
+def test_settings_sync_merges_the_plain_claudes_rules_and_the_slots_own_win(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    _installed(monkeypatch)
+    _plain_settings(fake_home, {"permissions": PLAIN_RULES})
+    account = kimi_slots.add(FAKE_KEY).status.account
+    anthropic = core.create_account()
+    # The owner edits the slot's own rules: one of its own, and git push moved to ask.
+    path = sharing.settings_path(account)
+    own = json.loads(path.read_text())
+    own["permissions"]["allow"] = ["Bash(make lint)", "Bash(git status:*)", "Bash(pytest:*)"]
+    own["permissions"]["ask"].append("Bash(git push:*)")
+    own["model"] = "k3.1-pro"
+    path.write_text(json.dumps(own))
+    # The plain claude's change: pytest dropped, a deny added, git push still allowed there.
+    _plain_settings(
+        fake_home,
+        {
+            "permissions": {
+                **PLAIN_RULES,
+                "allow": ["Bash(git status:*)", "Bash(git push:*)"],
+                "deny": ["Read(./.env)", "Bash(rm -rf:*)"],
+            },
+            "model": "opus",
+        },
+    )
+
+    result = CliRunner().invoke(app, ["accounts", "settings", "--sync"])
+
+    assert result.exit_code == 0, result.output
+    assert f"account {account.slot} has its own, with the plain claude's permissions" in (
+        result.output
+    )
+    assert _rules(account) == {
+        # Its own first; pytest gone with the plain claude's; git push stays its own ask.
+        "allow": ["Bash(make lint)", "Bash(git status:*)"],
+        "ask": ["Bash(git push:*)", "Bash(git commit:*)"],
+        "deny": ["Read(./.env)", "Bash(rm -rf:*)"],
+        "additionalDirectories": ["/srv/shared"],
+    }
+    after = _settings(account)
+    assert not path.is_symlink() and after["model"] == "k3.1-pro"  # its own model kept
+    assert after["apiKeyHelper"].startswith("cat ") and FAKE_KEY not in path.read_text()
+    assert after["env"]["ANTHROPIC_MODEL"] == "k3.1-pro"
+    # The Anthropic slot beside it is linked, as it always was.
+    assert sharing.settings_path(anthropic).is_symlink()
+    assert not (anthropic.config_dir / sharing.MERGED_RECORD).exists()
+
+    # Asked again with nothing changed: the same file, byte for byte.
+    before = path.read_bytes()
+    service.share_settings()
+    assert path.read_bytes() == before
+    # The listing says what it holds.
+    _source, _refusal, held = service.settings_overview()
+    assert {c.account.slot: c.outcome for c in held}[account.slot] == "merged"
+
+
+def test_share_settings_merges_at_a_launch_on_a_kimi_slot_and_says_so_once(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi, tmp_path: Path
+) -> None:
+    from aisquare.core.config import load_config, save_config
+
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    assert _rules(account)["allow"] == []  # the plain claude had no settings at the add
+    _plain_settings(fake_home, {"permissions": PLAIN_RULES})
+    config = load_config()
+    config.accounts.share_settings = True
+    save_config(config)
+
+    notes = service.share_for_launch(tmp_path, account=account)
+
+    assert notes == [f"account {account.slot} now holds the plain claude's permissions"]
+    assert isinstance(notes[0], service.SharedNote)
+    assert _rules(account) == PLAIN_RULES
+    assert service.share_for_launch(tmp_path, account=account) == []  # nothing new
+
+
+def test_a_plain_settings_file_that_does_not_read_still_makes_the_slot_and_says_so(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi, key_file: Path
+) -> None:
+    _installed(monkeypatch)
+    (fake_home / ".claude" / "settings.json").write_text("{not json")
+    result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
+    assert result.exit_code == 0, result.output
+    assert "permissions were not merged into it" in result.output
+    assert "accounts settings --sync" in result.output
+    (account,) = core.managed_accounts()
+    assert provider.is_kimi(account) and "permissions" not in _settings(account)
 
 
 def test_removing_a_kimi_slot_deletes_its_key(

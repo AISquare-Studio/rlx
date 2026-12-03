@@ -43,7 +43,7 @@ import os
 import re
 import shutil
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -668,6 +668,125 @@ def unlink_settings(account: ClaudeAccount, source: Path) -> bool:
         return False
     atomic.write_replacing(settings_path(account), Path(source).read_bytes())
     return True
+
+
+# --- the plain claude's permissions, merged into a settings.json that cannot be linked ----
+#
+# A slot whose own settings.json decides its login (a Kimi-backed slot's ``apiKeyHelper`` and
+# ``env``: ``agent_adapters.claude_provider``) can never link to the plain claude's, so it
+# would never see the rules the human gave every account. Its session runs in acceptEdits
+# (Kimi has no reviewer for auto mode), so every shell command no rule covers would wait for a
+# person: a fleet agent stalled on its first ``git status``. The plain claude's ``permissions``
+# lists are merged into its own file instead (:func:`merge_permissions`), and nothing else:
+# never a login key, an ``env`` or a mode, which are the slot's.
+
+PERMISSION_LISTS = ("allow", "ask", "deny", "additionalDirectories")
+"""The ``permissions`` lists merged from the plain claude's: the rules and the folders."""
+_RULE_LISTS = ("allow", "ask", "deny")
+
+MERGED_RECORD = ".aisquare-merged-permissions.json"
+"""Beside a slot's settings.json: the entries the last merge added (``{"added": {list:
+[entry, …]}}``), so the next one tells the plain claude's from the slot's own. Without it a
+rule dropped from the plain claude's stayed in the slot for good, or the slot's own were
+taken for the plain claude's and dropped with them."""
+
+
+def _entries(permissions: Mapping[str, Any], name: str) -> list[Any] | None:
+    """``permissions[name]`` when it is a list; ``None`` when it is something else."""
+    value = permissions.get(name, [])
+    return value if isinstance(value, list) else None
+
+
+def merged_permissions(
+    own: Mapping[str, Any],
+    shared: Mapping[str, Any],
+    added_before: Mapping[str, Sequence[str]],
+) -> tuple[dict[str, Any], dict[str, list[str]]]:
+    """``own`` (a slot's parsed settings) with ``shared``'s (the plain claude's)
+    :data:`PERMISSION_LISTS` merged in, and what this merge added, per list.
+
+    The slot's own entries are what its lists hold less what the last merge added
+    (``added_before``); they are kept first, as they are. Each of the plain claude's entries
+    follows unless the slot already holds it, and a rule the slot itself puts in any of
+    ``allow``, ``ask`` or ``deny`` is never added to another of them: the slot's own decision
+    wins over the plain claude's. An entry the last merge added that the plain claude's no
+    longer has is dropped. A ``permissions`` that is not an object, or a list in it that is
+    not a list, is left as the slot has it. Every other key of ``own``, inside
+    ``permissions`` and out, is kept as it is."""
+    mine = own.get("permissions", {})
+    if not isinstance(mine, dict):
+        return dict(own), {name: list(entries) for name, entries in added_before.items()}
+    theirs = shared.get("permissions")
+    theirs = theirs if isinstance(theirs, dict) else {}
+    kept: dict[str, list[Any]] = {}
+    for name in PERMISSION_LISTS:
+        current = _entries(mine, name)
+        if current is None:
+            continue
+        before = set(added_before.get(name, ()))
+        kept[name] = [e for e in current if not (isinstance(e, str) and e in before)]
+    decided = {e for name in _RULE_LISTS for e in kept.get(name, ()) if isinstance(e, str)}
+    lists: dict[str, list[Any]] = {}
+    added: dict[str, list[str]] = {}
+    for name, entries in kept.items():
+        taken = decided if name in _RULE_LISTS else {e for e in entries if isinstance(e, str)}
+        offered = [e for e in _entries(theirs, name) or [] if isinstance(e, str)]
+        new = [e for e in dict.fromkeys(offered) if e not in taken]
+        if new:
+            added[name] = new
+        if entries or new or name in mine:
+            lists[name] = [*entries, *new]
+    merged = dict(own)
+    if lists or "permissions" in own:
+        merged["permissions"] = {**mine, **lists}
+    return merged, added
+
+
+def _added_before(record: Path) -> dict[str, list[str]]:
+    """What the last merge into a slot added (:data:`MERGED_RECORD`); nothing when it has
+    none, or none that reads."""
+    try:
+        loaded: Any = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    added = loaded.get("added") if isinstance(loaded, dict) else None
+    if not isinstance(added, dict):
+        return {}
+    return {
+        name: [entry for entry in entries if isinstance(entry, str)]
+        for name, entries in added.items()
+        if name in PERMISSION_LISTS and isinstance(entries, list)
+    }
+
+
+def merge_permissions(account: ClaudeAccount, source: Path) -> bool:
+    """Merge the permissions of ``source`` (the plain claude's settings.json) into
+    ``account``'s own settings.json (:func:`merged_permissions`), and record what was added
+    (:data:`MERGED_RECORD`); whether the file changed. Nothing else in it is touched, and
+    nothing of ``source`` but its permission lists is read into it.
+
+    :class:`SharingError` when ``source`` cannot be read or holds no JSON object, when the
+    account's own cannot, and when the account's is a link (whatever it points to is not the
+    slot's to write)."""
+    shared = read_settings(source, "the plain claude's settings.json")
+    target = settings_path(account)
+    if target.is_symlink():
+        raise SharingError("its settings.json is a link, not a file of its own")
+    own = read_settings(target, "its own settings.json") if target.exists() else {}
+    record = account.config_dir / MERGED_RECORD
+    before = _added_before(record)
+    merged, added = merged_permissions(own, shared, before)
+    if merged == own and added == before:
+        return False
+    if merged != own:
+        atomic.write_replacing(target, json.dumps(merged, indent=2) + "\n")
+    atomic.write_replacing(record, json.dumps({"added": added}, indent=2) + "\n")
+    return merged != own
+
+
+def merged_into(account: ClaudeAccount) -> bool:
+    """Whether the plain claude's permissions were ever merged into ``account``'s settings."""
+    return (account.config_dir / MERGED_RECORD).is_file()
 
 
 # --- skills, agents, commands, CLAUDE.md, plugins: one copy, linked (P2-W7, #198) ---------

@@ -1467,6 +1467,7 @@ def _add_kimi(
                     "config_dir": str(account.config_dir),
                     "provider": provider.model_dump() if provider is not None else None,
                     "hooks_installed": status.hooks_installed,
+                    "notes": list(added.notes),
                 }
             )
         )
@@ -1480,6 +1481,8 @@ def _add_kimi(
     console.print(Text.assemble(("✓ ", "green"), f"{did} Kimi account {account.slot} ({where})"))
     if status.detail:
         console.print(status.detail, markup=False, style="yellow")
+    for note in added.notes:
+        console.print(f"  ⚠ {note}", markup=False, style="yellow")
     if not status.hooks_installed:
         console.print(
             "  ⚠ rlx's hooks did not install into it — run: "
@@ -1644,6 +1647,7 @@ def _trust_report(
 _SETTINGS_WORDS = {
     "shared": "shares it now",
     "already": "shares it",
+    "merged": "has its own, with the plain claude's permissions merged in",
     "kept": "keeps its own",
     "unshared": "has its own copy now",
     "own": "has its own",
@@ -1659,7 +1663,8 @@ def settings(
         typer.Option(
             "--sync",
             help="Link every managed account's settings.json to the plain claude's now "
-            "(each one's own is kept beside it as settings.json.own-<stamp>).",
+            "(each one's own is kept beside it as settings.json.own-<stamp>); a Kimi "
+            "account takes the plain claude's permissions into its own instead.",
         ),
     ] = False,
     unshare: Annotated[
@@ -1676,7 +1681,10 @@ def settings(
     the model and the status line then change once for all; the logins stay apart —
     .claude.json and .credentials.json are never shared, and a settings.json that sets
     what decides a login (an API key, a token, a cloud provider) is never shared or
-    replaced. `rlx config set accounts.share_settings true` relinks at each launch.
+    replaced. A Kimi account's own settings.json is one of those: it takes the plain
+    claude's permissions (allow, ask, deny, additionalDirectories) into its own instead,
+    its own rules winning, and nothing else. `rlx config set accounts.share_settings true`
+    relinks (and merges) at each launch.
     """
     if sync and unshare:
         fail("pass --sync or --unshare — not both", error="usage")
