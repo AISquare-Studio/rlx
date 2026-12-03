@@ -92,29 +92,9 @@ number is reused by another account.
   Claude Code on a Kimi account in `acceptEdits` mode instead and say so in one dim line. A
   mode you name on the command line (`--permission-mode plan`) is kept. Auto mode is also
   turned off in the session (Claude Code's `disableAutoMode` setting), so a permission
-  dialog never offers "Yes, and switch to auto mode".
-- **Claude Code's sandbox, for work without a person.** In `acceptEdits`, file edits in the
-  agent's folders run without asking, and a shell command no allow rule covers asks. Where
-  your machine can run Claude Code's own sandbox, a fleet agent on a Kimi account runs its
-  shell commands in it instead, and they run without asking: tests, builds, `git add` and
-  `git commit` in its worktree. The sandbox lets a command write the agent's worktree, the
-  temp directory, and what a commit writes in the repository's `.git` (never its config or
-  hooks), and reach GitHub (`gh`, a push over HTTPS). A command that goes further fails, or
-  asks. rlx's board commands (`rlx task`, `note`, `board`, `team`) run outside the sandbox,
-  allowed by the slot's own rules. The sandbox runs on macOS, and on Linux and WSL 2 with
-  bubblewrap and socat installed (`sudo apt-get install bubblewrap socat` on Debian and
-  Ubuntu). Without them the agent stays in `acceptEdits`, the launch says what to install,
-  and so does `rlx doctor`. rlx also checks that bubblewrap can actually make a sandbox,
-  because some kernels and security policies refuse it. Where it can't, the agent stays in
-  `acceptEdits`, and the launch and `rlx doctor` show the error. On recent Ubuntu, AppArmor
-  refuses the nested user namespace Claude Code makes inside bubblewrap. There the fix rlx
-  names lifts what your machine has on: `sudo sysctl -w
-  kernel.apparmor_restrict_unprivileged_userns=0`, and `sudo apparmor_parser -R
-  /etc/apparmor.d/bwrap-userns-restrict`, which unloads Ubuntu's profile for bubblewrap. On
-  CI's Ubuntu runner it took both. Together they let programs make user namespaces as they
-  could before Ubuntu restricted them, so weigh that before you run them. Both last until the
-  next reboot. A mode you name yourself, and a reviewer's read-only seat, are
-  never sandboxed.
+  dialog never offers "Yes, and switch to auto mode". Where your machine can run Claude
+  Code's own sandbox, an agent's shell commands run there without asking instead: see
+  [Claude Code's sandbox](#claude-codes-sandbox).
 - **Remote Control.** Claude Code turns it on only behind the Anthropic API. A launch on a
   Kimi account leaves it off, with one dim line saying why.
 - **Explainability tracing.** The tracing proxy forwards to Anthropic, so a Kimi account is
@@ -129,6 +109,67 @@ number is reused by another account.
   call ran on Kimi, and the next engine runs on Anthropic credentials, as it would with no
   manager. That next engine, the Anthropic API, doesn't run from a shell in a Kimi agent's
   pane: see below.
+
+## Claude Code's sandbox
+
+In `acceptEdits`, file edits in the agent's folders run without asking, and a shell command
+no allow rule covers asks. Where your machine can run Claude Code's own sandbox, a fleet agent
+on a Kimi account runs its shell commands in it instead, and they run without asking: tests,
+builds, linters. What a sandboxed command can do:
+
+- **Write** the agent's worktree and the temp directory, and nothing in the repository's
+  `.git`. Every agent's branches and every commit live there, so a command that could write it
+  could move another agent's branch or delete a commit. `git add`, `git commit`, a branch move
+  and a fetch fail in the sandbox, and when the agent retries one outside it, it asks you.
+- **Read** your files, except where a login or a key is kept: every Claude Code and Codex
+  home (`~/.claude`, `~/.codex`, and every rlx account, each Kimi account's key with it),
+  rlx's own credentials, `~/.config/rlx-dev`, `~/.kimi`, `~/.kimi-code`, `~/.config/gh`,
+  `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`,
+  `~/.docker/config.json`, `~/.netrc`, git's credential files, `~/.npmrc` and `~/.pypirc`.
+  The variables that carry a token (`GH_TOKEN`, `GITHUB_TOKEN`, `ANTHROPIC_API_KEY`,
+  `OPENAI_API_KEY`, the AWS keys and others) are unset for it. Claude Code itself still signs
+  in with the account's key: it reads the key outside the sandbox.
+- **Reach** no network. A push, a `gh` call, a fetch or an install fails in the sandbox, and
+  its retry outside it asks you, unless a rule of yours allows it.
+
+rlx's board commands (`rlx task`, `note`, `board`, `team`) run outside the sandbox, allowed by
+the account's own rules. Run one alone: chained with another command it stays inside, where the
+board is read-only. Outside, `rlx task add --detail-file` reads only a file in the agent's
+worktree.
+
+**These always ask on a Kimi account**, in the sandbox or not, even where your own rules allow
+`git push` or `gh`: a force push (`--force`, `--force-with-lease`, `-f`, a `+` refspec), a
+push that deletes (`--delete`, `-d`), `--mirror` and `--prune`, `gh pr merge`,
+`gh repo delete`, `gh release delete`, and `gh api` with `DELETE`. On an Anthropic account auto
+mode's check weighs these; on Kimi nothing does. A deletion written as
+`git push origin :branch` has no rule of its own (Claude Code reads a rule's trailing `:*` as
+"any arguments"): in the sandbox it fails, with no network, and outside it, it asks unless
+your rules allow `git push`.
+
+The sandbox runs on macOS, and on Linux and WSL 2 with bubblewrap and socat installed
+(`sudo apt-get install bubblewrap socat` on Debian and Ubuntu). Without them the agent stays
+in `acceptEdits`, and the launch and `rlx doctor` say what to install. rlx also checks that
+socat starts and that bubblewrap can make a sandbox; where either can't, the agent stays in
+`acceptEdits`, and the launch and `rlx doctor` show the error. A mode you name yourself, and a
+reviewer's read-only seat, are never sandboxed.
+
+### Ubuntu's AppArmor restriction
+
+On Ubuntu 23.10 and later, AppArmor refuses unprivileged user namespaces to programs it has no
+profile for, and Claude Code makes one inside bubblewrap. There the launch and `rlx doctor` say
+which switch your machine has on, and rlx leaves it on. Lifting it is yours to decide:
+
+- **What it protects.** Not Claude Code alone: every program on the machine. An unprivileged
+  user namespace hands a program, one an attacker runs as you included, kernel interfaces that
+  are otherwise root's, a common route for kernel privilege-escalation exploits. Lifting the
+  restriction takes that protection away from every program until the next reboot.
+- **What it takes**, if you decide to: `sudo sysctl -w
+  kernel.apparmor_restrict_unprivileged_userns=0`, and on Ubuntu 25.04 and later also
+  `sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict`, which unloads Ubuntu's
+  profile for bubblewrap. CI's throwaway Ubuntu runner needs both. Both last until the next
+  reboot.
+- **Without it**, nothing breaks: the agent runs in `acceptEdits` and asks you before each
+  shell command no rule allows.
 
 ## Credentials stay with their provider
 

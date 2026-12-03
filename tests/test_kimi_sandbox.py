@@ -2,11 +2,15 @@
 
 On a Kimi Code-backed slot Claude Code's auto mode stalls (its check is Anthropic's server), so
 a launch runs in acceptEdits (``claude_modes``). The ``workspace:auto`` intent there is Claude
-Code's own Bash sandbox (``claude_sandbox``): its commands run without asking, confined to the
-worktree, the git metadata a commit writes and GitHub; rlx's board commands run outside it,
-allowed by the slot's own rules. Where the sandbox cannot run, the launch stays in acceptEdits
-and says why with the install line, and so does the doctor. Every launch on the slot has auto
-mode locked away (``claude_modes.GUARD``). An Anthropic slot's launch is as it was.
+Code's own Bash sandbox (``claude_sandbox``): its commands run without asking, writing only the
+worktree and the temp directory (never the repository's git directory, which every agent
+shares), reading no credential store, with no token in their environment and no network; rlx's
+board commands run outside it, allowed by the slot's own rules, and read a file a person names
+only in the tree. Where the sandbox cannot run, the launch stays in acceptEdits and says why
+with the install line, and so does the doctor; where Ubuntu's AppArmor refuses it, neither
+hands out the line that lowers it. Every launch on the slot has auto mode locked away and the
+remote's destructive commands asked first (``claude_modes.GUARD``). An Anthropic slot's launch
+is as it was.
 
 The real Claude Code in that sandbox: ``tests/test_claude_native_kimi_fleet.py``.
 """
@@ -29,6 +33,7 @@ from aisquare.core import claude_accounts as core
 from aisquare.core import program
 from aisquare.core.agent_adapters import claude_modes, claude_provider, claude_sandbox
 from aisquare.core.config import REVIEWER_ARGS
+from aisquare.core.store import store_session
 from aisquare.models import CheckStatus
 from aisquare.services import account_provider, diagnostics
 from tests.test_kimi_fleet import (  # noqa: F401 - fixtures, by name
@@ -41,7 +46,10 @@ from tests.test_one_priority_order_across_agents import (  # noqa: F401 - fixtur
     _claude,
     machine,
 )
+from tests.test_store_broker import work  # noqa: F401 - fixture, by name
 
+SUPPORT = claude_sandbox.support
+"""The real check, kept before a test stands in for it."""
 MISSING = claude_sandbox.Support(
     False, "bubblewrap and socat are not installed", "sudo apt-get install -y bubblewrap socat"
 )
@@ -166,12 +174,40 @@ def test_the_sandbox_runs_where_claude_codes_own_check_would(
     def makes_one(bwrap: str) -> None:
         asked.append(bwrap)
 
+    started: list[str] = []
+
+    def starts(socat: str) -> None:
+        started.append(socat)
+
     found = claude_sandbox.support(
-        platform=platform, which=_tools(*present), read=read, probe=makes_one
+        platform=platform, which=_tools(*present), read=read, probe=makes_one, runs=starts
     )
 
     assert found == expected
     assert asked == (["/usr/bin/bwrap"] if expected.ok and platform == "linux" else [])
+    assert started == (["/usr/bin/socat"] if expected.ok and platform == "linux" else [])
+
+
+def test_a_socat_that_cannot_start_is_no_sandbox_and_says_why() -> None:
+    """Found is not enough (the tester's S3 on #772): a socat whose library is missing is on
+    the PATH and cannot start, and Claude Code's sandbox then cannot make its bridge, so every
+    command would ask. Its own complaint is the reason, reinstalling it the fix; bubblewrap is
+    not asked."""
+    asked: list[str] = []
+    broken = "socat: error while loading shared libraries: libwrap.so.0: cannot open shared object"
+
+    found = claude_sandbox.support(
+        platform="linux",
+        which=_tools("bwrap", "socat"),
+        read=_files(**{str(claude_sandbox.OS_RELEASE): "ID=ubuntu\n"}),
+        probe=lambda bwrap: asked.append(bwrap),
+        runs=lambda socat: broken,
+    )
+
+    assert found == claude_sandbox.Support(
+        False, f"socat is installed and cannot run: {broken}", "sudo apt-get install -y socat"
+    )
+    assert asked == []
 
 
 def test_bubblewrap_that_cannot_make_the_sandbox_is_no_sandbox_and_says_why() -> None:
@@ -183,6 +219,7 @@ def test_bubblewrap_that_cannot_make_the_sandbox_is_no_sandbox_and_says_why() ->
         which=_tools("bwrap", "socat"),
         read=_files(**{str(claude_sandbox.KERNEL_RELEASE): "6.8.0-1017-azure"}),
         probe=lambda bwrap: "bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted",
+        runs=lambda socat: None,
     )
 
     assert found == claude_sandbox.Support(
@@ -193,30 +230,26 @@ def test_bubblewrap_that_cannot_make_the_sandbox_is_no_sandbox_and_says_why() ->
 
 
 @pytest.mark.parametrize(
-    ("restricted", "profile", "fix"),
+    ("restricted", "profile", "switches"),
     [
         (
             "1\n",
             "profile bwrap /usr/bin/bwrap {}",
-            "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 && "
-            "sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict",
+            "kernel.apparmor_restrict_unprivileged_userns=1 and the bwrap-userns-restrict profile",
         ),
-        ("1\n", None, "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"),
-        (
-            "0\n",
-            "profile bwrap /usr/bin/bwrap {}",
-            "sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict",
-        ),
+        ("1\n", None, "kernel.apparmor_restrict_unprivileged_userns=1"),
+        ("0\n", "profile bwrap /usr/bin/bwrap {}", "the bwrap-userns-restrict profile"),
     ],
     ids=["both", "sysctl-only", "profile-only"],
 )
-def test_where_ubuntu_restricts_user_namespaces_the_fix_lifts_what_this_machine_has(
-    restricted: str, profile: str | None, fix: str
+def test_where_ubuntus_apparmor_refuses_the_sandbox_the_owner_is_told_the_risk_not_a_command(
+    restricted: str, profile: str | None, switches: str
 ) -> None:
     """CI's ubuntu-latest on #772: bubblewrap made its sandbox, and Claude Code's
-    ``apply-seccomp`` inside it could not make its nested user namespace. It took both of
-    Ubuntu's switches to run there: the sysctl alone left the nested namespace refused, by
-    AppArmor's profile for bubblewrap. The fix names each this machine has on."""
+    ``apply-seccomp`` inside it could not make its nested user namespace; it took both of
+    Ubuntu's switches to run there. Lifting them lowers a protection of the whole machine, so
+    rlx names each switch this machine has on, says what lifting costs and where the docs set
+    it out, and gives no command to run (the tester's S2): no fix, no ``sudo``."""
     nested = "write /proc/self/setgroups: Permission denied"
     files = {
         str(claude_sandbox.KERNEL_RELEASE): "6.17.0-1004-azure",
@@ -230,14 +263,17 @@ def test_where_ubuntu_restricts_user_namespaces_the_fix_lifts_what_this_machine_
         which=_tools("bwrap", "socat"),
         read=_files(**files),
         probe=lambda _: nested,
+        runs=lambda _: None,
     )
 
     assert found == claude_sandbox.Support(
         False,
         f"bubblewrap cannot make a sandbox here: {nested} (Ubuntu's AppArmor restricts user "
-        "namespaces)",
-        fix,
+        f"namespaces: {switches}; {claude_sandbox.APPARMOR_CAUTION})",
     )
+    assert "sudo" not in found.reason and not found.fix
+    assert "protection against kernel exploits" in found.reason
+    assert claude_sandbox.SANDBOX_DOCS in found.reason
 
 
 @pytest.mark.skipif(os.name == "nt", reason="a stand-in bwrap is a POSIX shell script")
@@ -264,6 +300,15 @@ def test_bubblewraps_answer_is_read_from_the_sandbox_it_is_asked_to_make(tmp_pat
     assert claude_sandbox._probe(stand_in("quiet", "exit 3")) == "it exited 3"
     gone = claude_sandbox._probe(str(tmp_path / "no-such-bwrap"))
     assert gone is not None and "no-such-bwrap" in gone
+    socat = stand_in("socat", "exit 0")
+    assert claude_sandbox._socat_runs(socat) is None
+    assert seen.read_text(encoding="utf-8") == "".join(
+        f"{word}\n" for word in claude_sandbox.SOCAT_ARGS
+    )
+    unlinked = "socat: error while loading shared libraries: libwrap.so.0"
+    assert claude_sandbox._socat_runs(stand_in("unlinked", f"echo '{unlinked}' >&2\nexit 127")) == (
+        unlinked
+    )
 
 
 # --- what a sandboxed command may write -------------------------------------------------
@@ -295,74 +340,88 @@ def worktree(tmp_path: Path) -> tuple[Path, Path, Path]:
     return repo, tree, Path(_git("rev-parse", "--path-format=absolute", "--git-dir", cwd=tree))
 
 
-def test_a_linked_worktree_may_write_what_a_commit_writes_and_not_what_chooses_what_git_runs(
-    worktree: tuple[Path, Path, Path],
-) -> None:
-    """The object store, its own git directory, and its branch's ref and reflog directories;
-    never the repository's config or hooks (not named), nor its pointers and own config."""
-    repo, tree, own = worktree
-    common = repo / ".git"
-
-    allow, deny = claude_sandbox.writes(tree)
-
-    assert allow == [
-        str(common / "objects"),
-        str(own),
-        str(common / "refs" / "heads" / "fleet" / "codename"),
-        str(common / "logs" / "refs" / "heads" / "fleet" / "codename"),
-    ]
-    assert deny == [str(own / "commondir"), str(own / "gitdir"), str(own / "config.worktree")]
-    assert not any(
-        path in (str(common), str(common / "config"), str(common / "hooks")) for path in allow
-    )
-
-
-def test_a_main_checkout_a_detached_head_and_no_repository_add_only_what_they_need(
+def test_no_sandboxed_command_writes_the_repositorys_git_directory(
     worktree: tuple[Path, Path, Path], tmp_path: Path
 ) -> None:
-    """A main checkout's git directory is in its tree, which Claude Code's own grant covers
-    (and keeps its hooks and config from); a detached worktree moves no branch; outside a
-    repository there is nothing to add."""
+    """Every agent's branches sit together in it (``refs/heads/fleet/<codename>``, ``main``
+    beside them) and its objects are every commit: a grant of the branch's ref directory moved
+    a sibling's branch, one of ``objects`` let a commit be deleted (the tester's B1). So the
+    common git directory is denied by name, from a linked worktree and a main checkout alike
+    (whose tree, Claude Code's own grant, holds it), and nothing in it is allowed; a detached
+    worktree the same. Outside a repository, or where git cannot answer, there is nothing to
+    deny and the layer is the sandbox with Claude Code's own grant."""
     repo, tree, own = worktree
-    assert claude_sandbox.writes(repo) == ([], [])
+    common = str(repo / ".git")
+    stores: list[str] = []
+
+    linked = claude_sandbox.settings(tree, stores=stores)["sandbox"]
+    main = claude_sandbox.settings(repo, stores=stores)["sandbox"]
     _git("checkout", "-q", "--detach", cwd=tree)
-    allow, _ = claude_sandbox.writes(tree)
-    assert allow == [str(repo / ".git" / "objects"), str(own)]
+    detached = claude_sandbox.settings(tree, stores=stores)["sandbox"]
     loose = tmp_path / "loose"
     loose.mkdir()
-    assert claude_sandbox.writes(loose) == ([], [])
+    outside = claude_sandbox.settings(loose, stores=stores)["sandbox"]
+    unanswered = claude_sandbox.settings(repo, git=lambda args, cwd: None, stores=stores)["sandbox"]
 
-
-def test_a_branch_directory_that_is_not_there_is_not_named(
-    worktree: tuple[Path, Path, Path],
-) -> None:
-    """Claude Code ignores a path that does not exist (on Linux), so naming one grants nothing
-    and says something false: a branch whose refs are packed commits by asking instead."""
-    repo, tree, own = worktree
-    _git("pack-refs", "--all", cwd=repo)  # its loose ref, and the directory, pruned
-    gone = repo / ".git" / "refs" / "heads" / "fleet" / "codename"
-    assert not gone.exists()
-
-    allow, _ = claude_sandbox.writes(tree)
-
-    assert str(gone) not in allow and str(own) in allow
-
-
-def test_where_git_cannot_answer_the_sandbox_is_given_its_tree_and_nothing_more(
-    tmp_path: Path,
-) -> None:
-    """Outside a repository, or where git cannot run there at all, no git path is named and the
-    layer is the sandbox with Claude Code's own grant alone; a file that cannot be read is
-    read as nothing, so the machine is judged on what it does have."""
-    loose = tmp_path / "loose"
-    loose.mkdir()
-
-    assert claude_sandbox.writes(tmp_path / "gone") == ([], [])
-    layer = claude_sandbox.settings(loose)
-    assert "filesystem" not in layer["sandbox"] and layer["sandbox"]["enabled"] is True
+    for layer in (linked, main, detached):
+        assert layer["filesystem"] == {"denyWrite": [common]}
+    assert own.is_relative_to(Path(common))
+    assert "filesystem" not in outside and "filesystem" not in unanswered
+    assert claude_sandbox.git_dir(tmp_path / "gone") is None
     assert claude_sandbox._read(tmp_path / "gone") is None
     (loose / "release").write_text("ID=debian\n", encoding="utf-8")
     assert claude_sandbox._read(loose / "release") == "ID=debian\n"
+
+
+def test_every_credential_store_that_exists_is_unreadable_and_no_token_is_handed_on(
+    machine: Path,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    """The tester's B2: a sandboxed ``cat`` read a slot's ``kimi-code.key`` and the plain
+    claude's ``.credentials.json``. Every store of a login that exists is denied to read, as a
+    real path, once: the home's well-known ones, every agent's plain home and the root of its
+    slots (a slot added later is under it), rlx's own credentials and keys. One that is not
+    there is not named (Claude Code would make it). And the variables that carry a token are
+    unset for sandboxed commands."""
+    home = (tmp_path / "home").resolve()
+    for place in (".ssh", ".config/gh", ".config/rlx-dev", ".aws", ".docker"):
+        (home / place).mkdir(parents=True)
+    (home / ".docker" / "config.json").write_text("{}", encoding="utf-8")
+    (home / ".netrc").write_text("machine x\n", encoding="utf-8")
+    (home / ".kimi-code").symlink_to(home / ".config" / "rlx-dev")  # a link: its target, once
+    slot = _kimi(_claude("kimi@example.com"))
+
+    found = claude_sandbox.credential_stores(home)
+
+    assert len(found) == len(set(found))
+    for place in (".ssh", ".config/gh", ".config/rlx-dev", ".aws", ".docker/config.json", ".netrc"):
+        assert str(home / place) in found, place
+    assert str(home / ".kimi-code") not in found, "named by what it is"
+    assert str(home / ".codex") not in found and str(home / ".gnupg") not in found, "not there"
+    slots = core.accounts_root().resolve()
+    assert str(slots) in found
+    assert (slot.config_dir / claude_provider.KEY_FILE).resolve().is_relative_to(slots)
+
+    layer = claude_sandbox.settings(tmp_path, git=lambda args, cwd: None, stores=found)["sandbox"]
+    assert layer["filesystem"] == {"denyRead": found}
+    assert layer["credentials"] == {
+        "envVars": [{"name": name, "mode": "deny"} for name in claude_sandbox.CREDENTIAL_VARS]
+    }
+    assert {"GH_TOKEN", "GITHUB_TOKEN", "ANTHROPIC_API_KEY"} <= set(claude_sandbox.CREDENTIAL_VARS)
+    assert layer["network"] == {"allowedDomains": []}
+
+
+def test_a_store_that_holds_the_working_tree_is_not_denied_to_it(tmp_path: Path) -> None:
+    """A project kept under a store (``~/.claude/…``) would lose its own tree: that store is
+    left out, every other kept."""
+    store = (tmp_path / "store").resolve()
+    tree = store / "project"
+    tree.mkdir(parents=True)
+    other = str((tmp_path / "other").resolve())
+
+    layer = claude_sandbox.settings(tree, git=lambda args, cwd: None, stores=[str(store), other])
+
+    assert layer["sandbox"]["filesystem"] == {"denyRead": [other]}
 
 
 def test_the_commands_left_out_of_the_sandbox_are_exactly_those_the_slots_rules_allow() -> None:
@@ -432,6 +491,10 @@ def _settings_of(argv: list[str]) -> dict[str, Any]:
     return found
 
 
+GUARDED = {"disableAutoMode": "disable", "ask": list(claude_modes.ASKED_FIRST)}
+"""The permissions every launch on a Kimi slot carries (``claude_modes.GUARD``)."""
+
+
 def _sandbox_here(monkeypatch: pytest.MonkeyPatch, answer: claude_sandbox.Support) -> None:
     monkeypatch.setattr(claude_sandbox, "support", lambda: answer)
 
@@ -442,33 +505,51 @@ def test_a_kimi_coder_in_its_worktree_runs_its_shell_commands_in_claude_codes_sa
     worktree: tuple[Path, Path, Path],
 ) -> None:
     """``workspace:auto`` on a Kimi slot, where the machine can sandbox: acceptEdits, auto
-    mode locked away, and the sandbox, in the one ``--settings`` the launch passes (rlx's own
-    keys kept in it): auto-allow on, the board commands outside it, GitHub's hosts, the
-    worktree's git paths. One dim line says so."""
+    mode locked away and the remote's destructive commands asked, and the sandbox, in the one
+    ``--settings`` the launch passes (rlx's own keys kept in it): auto-allow on, the board
+    commands outside it, no network, the repository's git directory never written, the
+    credential stores never read (the slot's own key among them), no token handed on. The
+    session's environment names its tree, for the board commands run outside it. One dim line
+    says so, and claims no more than that."""
     _sandbox_here(monkeypatch, claude_sandbox.Support(True))
     kimi = _kimi(_claude("kimi@example.com"))
-    _, tree, own = worktree
+    repo, tree, _ = worktree
     monkeypatch.chdir(tree)
 
     result = _launch(kimi)
 
     assert result.exit_code == 0, _said(result)
-    argv = launched.call_args.args[1]
+    argv, env = launched.call_args.args[1], launched.call_args.args[2]
     assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
     settings = _settings_of(argv)
     assert settings["skillListingMaxDescChars"] == 1, "rlx's own key, kept in the one settings"
-    assert settings["permissions"] == {"disableAutoMode": "disable"}
+    assert settings["permissions"] == GUARDED
     sandbox = settings["sandbox"]
     assert sandbox["enabled"] is True and sandbox["autoAllowBashIfSandboxed"] is True
     assert "failIfUnavailable" not in sandbox and "allowUnsandboxedCommands" not in sandbox
     assert sandbox["excludedCommands"] == claude_sandbox.excluded_commands()
-    assert sandbox["network"] == {"allowedDomains": ["github.com", "api.github.com"]}
-    assert sandbox["filesystem"]["allowWrite"] == claude_sandbox.writes(tree)[0]
-    assert str(own) in sandbox["filesystem"]["allowWrite"]
+    assert sandbox["network"] == {"allowedDomains": []}
+    assert sandbox["filesystem"]["denyWrite"] == [str(repo / ".git")]
+    assert "allowWrite" not in sandbox["filesystem"]
+    unread = sandbox["filesystem"]["denyRead"]
+    assert str(core.accounts_root().resolve()) in unread
+    assert (
+        (kimi.config_dir / claude_provider.KEY_FILE)
+        .resolve()
+        .is_relative_to(core.accounts_root().resolve())
+    )
+    assert [v["name"] for v in sandbox["credentials"]["envVars"]] == list(
+        claude_sandbox.CREDENTIAL_VARS
+    )
+    assert env[claude_sandbox.TREE_ENV] == str(tree.resolve())
+    said = " ".join(_said(result).split())
     assert (
         "launching in acceptEdits mode instead, its shell commands in Claude Code's sandbox: "
-        "they run without asking, confined to this worktree"
-    ) in " ".join(_said(result).split())
+        "they run without asking, writing only this worktree and the temp directory, reading "
+        "none of your credentials and reaching no network; a commit, a push or anything else "
+        "asks"
+    ) in said
+    assert "confined" not in said
 
 
 def test_where_the_sandbox_cannot_run_the_launch_stays_in_accept_edits_and_says_how_to_get_it(
@@ -486,7 +567,8 @@ def test_where_the_sandbox_cannot_run_the_launch_stays_in_accept_edits_and_says_
     argv = launched.call_args.args[1]
     assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
     settings = _settings_of(argv)
-    assert "sandbox" not in settings and settings["permissions"] == {"disableAutoMode": "disable"}
+    assert "sandbox" not in settings and settings["permissions"] == GUARDED
+    assert claude_sandbox.TREE_ENV not in launched.call_args.args[2]
     said = " ".join(_said(result).split())
     assert (
         "launching in acceptEdits mode instead; Claude Code's sandbox cannot run here (bubblewrap "
@@ -535,7 +617,7 @@ def test_only_workspace_auto_is_sandboxed_a_named_mode_and_the_reviewers_seat_ar
     assert named.exit_code == 0 and reviewer.exit_code == 0, _said(named) + _said(reviewer)
     assert named_argv[named_argv.index("--permission-mode") + 1] == "plan"
     assert "sandbox" not in _settings_of(named_argv)
-    assert _settings_of(named_argv)["permissions"] == {"disableAutoMode": "disable"}
+    assert _settings_of(named_argv)["permissions"] == GUARDED
     assert "sandbox" not in _settings_of(reviewer_argv)
     assert reviewer_argv[reviewer_argv.index("--permission-mode") + 1] == "acceptEdits"
     assert claude_modes.read_only(reviewer_argv) and not claude_modes.read_only(named_argv)
@@ -576,10 +658,11 @@ def test_a_settings_file_rlx_cannot_merge_into_is_kept_and_said(
     odd.write_text("[]", encoding="utf-8")
     argv = ["claude", "--settings", str(odd)]
 
-    out, note = account_provider.off_server_checks(argv, routed, cwd=tmp_path)
+    off = account_provider.off_server_checks(argv, routed, cwd=tmp_path)
 
-    assert out == ["claude", "--permission-mode", "acceptEdits", "--settings", str(odd)]
-    assert note is not None and "holds no JSON object rlx can add to" in note
+    assert off.argv == ["claude", "--permission-mode", "acceptEdits", "--settings", str(odd)]
+    assert off.said is not None and "holds no JSON object rlx can add to" in off.said
+    assert off.sandboxed is None
 
 
 # --- the doctor -------------------------------------------------------------------------
@@ -598,6 +681,15 @@ def test_the_doctor_says_whether_kimi_agents_run_sandboxed_only_where_there_is_a
     refused = "bubblewrap cannot make a sandbox here: bwrap: setting up uid map: Permission denied"
     _sandbox_here(monkeypatch, claude_sandbox.Support(False, refused))
     unmade = diagnostics._check_kimi_sandbox()
+    ubuntu = SUPPORT(
+        platform="linux",
+        which=_tools("bwrap", "socat"),
+        read=_files(**{str(claude_sandbox.USERNS_RESTRICTION): "1"}),
+        probe=lambda _: "write /proc/self/setgroups: Permission denied",
+        runs=lambda _: None,
+    )
+    _sandbox_here(monkeypatch, ubuntu)
+    apparmor = diagnostics._check_kimi_sandbox()
     _sandbox_here(monkeypatch, claude_sandbox.Support(True))
     fine = diagnostics._check_kimi_sandbox()
 
@@ -606,5 +698,71 @@ def test_the_doctor_says_whether_kimi_agents_run_sandboxed_only_where_there_is_a
     assert "bubblewrap and socat are not installed" in warned.detail
     assert unmade is not None and unmade.status is CheckStatus.warn
     assert refused in unmade.detail and unmade.fix is None
+    # Ubuntu's restriction: the risk named and the docs pointed to, no command handed out.
+    assert apparmor is not None and apparmor.status is CheckStatus.warn and apparmor.fix is None
+    assert "sudo" not in apparmor.detail and "sysctl -w" not in apparmor.detail
+    assert claude_sandbox.APPARMOR_CAUTION in apparmor.detail
     assert fine is not None and fine.status is CheckStatus.ok
-    assert "confined to its worktree" in fine.detail
+    assert (
+        "writing only its worktree and the temp directory, reading none of your credentials "
+        "and reaching no network (a commit or a push asks)"
+    ) in fine.detail
+    assert "confined" not in fine.detail
+
+
+# --- a board command run outside the sandbox --------------------------------------------
+
+
+def test_a_board_command_of_a_sandboxed_session_reads_a_named_file_only_in_its_tree(
+    work: Path,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Board commands run outside the sandbox, allowed by the slot's own rule; the tester's
+    reopen of #98 found ``task add --detail-file <a slot's key>`` put the key on the board,
+    where ``task show`` reads it back. With the session's tree named (``TREE_ENV``, the
+    launch's), a file outside it is refused, with none of it said and no task made, as a
+    broker's command refuses it; a file in the tree is read. Without it, as before."""
+    secret = tmp_path / "slot" / claude_provider.KEY_FILE
+    secret.parent.mkdir()
+    secret.write_text("sk-kimi-test-not-for-the-board\n", encoding="utf-8")
+    brief = work / "brief.md"
+    brief.write_text("objective: x\n", encoding="utf-8")
+    monkeypatch.setenv(claude_sandbox.TREE_ENV, str(work.resolve()))
+
+    refused = CliRunner().invoke(app, ["task", "add", "leak", "--detail-file", str(secret)])
+    read = CliRunner().invoke(app, ["--json", "task", "add", "fine", "--detail-file", str(brief)])
+    with store_session() as store:
+        titles = [task.title for task in store.team_tasks(store.list_projects()[0].id)]
+
+    assert refused.exit_code != 0
+    assert "is outside this agent's tree" in _said(refused)
+    assert "sk-kimi-test" not in _said(refused) and "leak" not in titles
+    assert read.exit_code == 0, _said(read)
+    assert json.loads(read.stdout)["detail"].strip() == "objective: x"
+    monkeypatch.delenv(claude_sandbox.TREE_ENV)
+    before = CliRunner().invoke(
+        app, ["--json", "task", "add", "theirs", "--detail-file", str(secret)]
+    )
+    assert before.exit_code == 0, "a person's own command reads the path as it always did"
+
+
+def test_a_store_out_of_reach_in_claude_codes_sandbox_says_how_a_board_command_gets_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Claude Code's sandbox has no broker: a board command chained with another stays in it,
+    where the store is read-only. The advice there says to run it alone, not to restart a
+    broker that does not exist (the tester's nit on #772)."""
+    import sqlite3
+
+    from aisquare.core.store import store_recovery
+
+    failed = sqlite3.OperationalError("attempt to write a readonly database")
+    monkeypatch.setenv(claude_sandbox.TREE_ENV, "/var/tmp/tree")
+    in_sandbox = store_recovery(failed)
+    monkeypatch.delenv(claude_sandbox.TREE_ENV)
+    elsewhere = store_recovery(failed)
+
+    assert "Claude Code's sandbox" in in_sandbox and "not chained" in in_sandbox
+    assert "broker" not in in_sandbox
+    assert "broker" in elsewhere

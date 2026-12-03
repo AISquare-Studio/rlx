@@ -46,11 +46,43 @@ EDITING_TOOLS: Final = frozenset({"Edit", "Write"})
 """The tools a read-only seat is denied (``core.config.REVIEWER_ARGS``), however its launch
 spells the denial: the tool policy folds it into one ``--disallowedTools`` with its own."""
 
-GUARD: Final[Mapping[str, Any]] = {"permissions": {"disableAutoMode": "disable"}}
-"""Settings that keep the session out of :data:`SERVER_CHECKED_MODE` whatever a person picks
-(Claude Code: "Disable auto mode"): measured on 2.1.335, a permission dialog no longer offers
-"Yes, and switch to auto mode" (``tests/test_claude_native_kimi_sandbox.py`` proves it on
-every Claude leg of CI)."""
+ASKED_FIRST: tuple[str, ...] = (
+    "Bash(git push *--force*)",
+    "Bash(git push -f:*)",
+    "Bash(git push * -f *)",
+    "Bash(git push * -f)",
+    "Bash(git push *--delete*)",
+    "Bash(git push -d:*)",
+    "Bash(git push * -d *)",
+    "Bash(git push * -d)",
+    "Bash(git push *--mirror*)",
+    "Bash(git push *--prune*)",
+    "Bash(git push * +*)",
+    "Bash(gh pr merge:*)",
+    "Bash(gh repo delete:*)",
+    "Bash(gh release delete:*)",
+    "Bash(gh api *DELETE*)",
+    "Bash(gh api *delete*)",
+)
+"""What on an Anthropic account auto mode's reviewer would weigh, and on another provider's
+nothing does: a push that overwrites or deletes the remote's branches (a force, ``-f``, a ``+``
+refspec, ``--delete``, ``-d``, ``--mirror``, ``--prune``), a merge, a repository's or release's
+deletion, and a DELETE through ``gh api``. An ask rule wins over an allow rule, the owner's
+merged in among them, and holds inside Claude Code's sandbox too. Each form measured on Claude
+Code 2.1.336 (2026-12-03), its dialog naming the rule: a flag at the start (``-f:*``), between
+(``* -f *``) and at the end (``* -f``). A delete written as ``:branch`` is not caught: Claude Code
+reads a rule's trailing ``:*`` as its prefix form, and ``Bash(git push * :*)`` let ``git push
+nowhere :x`` run; a sandboxed command reaches no network, so it asks there unless a rule of the
+owner's allows ``git push`` (``agent_adapters.claude_sandbox``)."""
+
+GUARD: Final[Mapping[str, Any]] = {
+    "permissions": {"disableAutoMode": "disable", "ask": list(ASKED_FIRST)}
+}
+"""Settings every launch on another provider's account carries. Its session kept out of
+:data:`SERVER_CHECKED_MODE` whatever a person picks (Claude Code: "Disable auto mode"): measured
+on 2.1.335, a permission dialog no longer offers "Yes, and switch to auto mode"
+(``tests/test_claude_native_kimi_sandbox.py`` proves it on every Claude leg of CI). And the
+remote's destructive commands asked first (:data:`ASKED_FIRST`)."""
 
 
 def off_server_checks(argv: Sequence[str]) -> tuple[list[str], bool]:

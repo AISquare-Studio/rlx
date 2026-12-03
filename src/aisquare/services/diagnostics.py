@@ -351,10 +351,12 @@ def _sandboxed_install_check(cwd: Path | None = None) -> DoctorCheck | None:
 def _check_kimi_sandbox() -> DoctorCheck | None:
     """Only on a machine with a Kimi Code-backed slot (task #98): whether Claude Code's own
     sandbox can run there (``agent_adapters.claude_sandbox.support``). Where it can, a Kimi
-    agent's shell commands run without asking, confined to its worktree; where not, it runs in
+    agent's shell commands run without asking, writing only its worktree and the temp
+    directory, reading no credential store and reaching no network; where not, it runs in
     acceptEdits and asks for each command no rule allows, and the row names the install line,
-    where one is the fix; where bubblewrap is installed and cannot make the sandbox, its own
-    complaint is the detail, with no fix to name."""
+    where one is the fix. Where bubblewrap is installed and cannot make the sandbox, its own
+    complaint is the detail, with no fix to name: on Ubuntu the lift lowers a protection of the
+    whole machine, so the detail says so and points to the docs, and leaves it to the owner."""
     from aisquare.core.agent_adapters import claude_provider, claude_sandbox
 
     try:
@@ -368,7 +370,8 @@ def _check_kimi_sandbox() -> DoctorCheck | None:
         return _ok(
             "kimi sandbox",
             "Claude Code's sandbox runs here: a Kimi agent's shell commands run without asking, "
-            "confined to its worktree",
+            "writing only its worktree and the temp directory, reading none of your credentials "
+            "and reaching no network (a commit or a push asks)",
         )
     return DoctorCheck(
         name="kimi sandbox",

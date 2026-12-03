@@ -23,9 +23,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   agent runs in `acceptEdits` mode, because auto mode's safety check is on Anthropic's
   server; auto mode is taken out of its session, so no dialog offers it. Where the machine
   can run Claude Code's own sandbox (macOS; Linux and WSL 2 with bubblewrap and socat), a
-  fleet agent on a Kimi account runs its shell commands there without asking, confined to
-  its worktree, the commit's git paths and GitHub; elsewhere it asks, and the launch and
-  `rlx doctor` name what to install. No credential crosses
+  fleet agent on a Kimi account runs its shell commands there without asking. They write
+  only its worktree and the temp directory, never the repository's `.git` (so a commit asks),
+  read none of your credential stores, get no token in their environment, and reach no
+  network (so a push asks). A force push, a remote branch's deletion, `gh pr merge`,
+  `gh repo delete` and a `gh api` DELETE always ask on a Kimi account, even where your
+  rules allow `git push` or `gh`. Where the sandbox can't run, the agent asks, and the launch
+  and `rlx doctor` name what to install; on Ubuntu, where AppArmor refuses it, they name the
+  restriction and its risk and leave lifting it to you. No credential crosses
   providers: a launch on a Kimi account drops your shell's Anthropic login and tracing's
   headers, and a launch from a Kimi agent's pane onto an Anthropic account drops the Kimi
   base URL and model names it inherited. `rlx accounts run` does the same both ways. Persona

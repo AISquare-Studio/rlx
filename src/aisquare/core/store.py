@@ -7840,6 +7840,15 @@ def store_recovery(exc: BaseException) -> str:
     unless the store was out of reach rather than damaged (:func:`is_unreachable_error`)."""
     if not is_unreachable_error(exc):
         return damaged_store_recovery()
+    from aisquare.core.agent_adapters.claude_sandbox import TREE_ENV
+
+    if os.environ.get(TREE_ENV):  # a Claude Code session's sandbox, which no broker serves
+        return (
+            f"Leave it where it is: nothing in it is damaged. This ran in Claude Code's "
+            f"sandbox, where the store is read-only, and a board command runs outside it only "
+            f"on its own: run `{prog.word()} task …`, `note`, `board` or `team` alone, not "
+            f"chained, piped or redirected"
+        )
     return (
         f"Leave it where it is: nothing in it is damaged, and this process may not write "
         f"{paths.db_path().parent}. Inside an agent's sandbox, where the store is read-only, "

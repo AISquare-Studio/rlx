@@ -335,8 +335,9 @@ def test_a_kimi_launch_that_names_no_mode_is_given_accept_edits(
     assert "--permission-mode" not in anthropic_argv
 
 
-GUARDED = ["--settings", json.dumps(claude_modes.GUARD)]
-"""What every launch on a Kimi slot is given after the binary: auto mode locked away."""
+GUARDED = ["--settings", json.dumps(claude_modes.merged({}, claude_modes.GUARD))]
+"""What every launch on a Kimi slot is given after the binary: auto mode locked away, the
+remote's destructive commands asked first."""
 
 
 def test_auto_mode_off_a_kimi_slot_reads_only_the_agents_own_options(machine: Path) -> None:  # noqa: F811
@@ -348,31 +349,30 @@ def test_auto_mode_off_a_kimi_slot_reads_only_the_agents_own_options(machine: Pa
     note = account_provider.auto_mode_note(routed)
     argv = ["claude", "--permission-mode=auto", "--", "--permission-mode", "auto"]
 
-    assert account_provider.off_server_checks(argv, routed) == (
+    off = account_provider.OffServer
+
+    assert account_provider.off_server_checks(argv, routed) == off(
         ["claude", *GUARDED, "--permission-mode=acceptEdits", "--", "--permission-mode", "auto"],
         note,
     )
     plan = ["claude", "--permission-mode", "plan"]
-    assert account_provider.off_server_checks(plan, routed) == (
-        ["claude", *GUARDED, "--permission-mode", "plan"],
-        None,
+    assert account_provider.off_server_checks(plan, routed) == off(
+        ["claude", *GUARDED, "--permission-mode", "plan"]
     )
     plan_given = ["claude", "--permission-mode=plan"]
-    assert account_provider.off_server_checks(plan_given, routed) == (
-        ["claude", *GUARDED, "--permission-mode=plan"],
-        None,
+    assert account_provider.off_server_checks(plan_given, routed) == off(
+        ["claude", *GUARDED, "--permission-mode=plan"]
     )
-    assert account_provider.off_server_checks(argv, None) == (argv, None)
+    assert account_provider.off_server_checks(argv, None) == off(argv)
     # No mode named: Claude Code's own default is auto, so the stand-in is passed, in front of
     # a prompt after `--`.
     bare = ["claude", "--name", "coder", "--", "--permission-mode", "auto"]
     given = ["claude", *GUARDED, "--permission-mode", "acceptEdits", "--name", "coder", "--"]
-    assert account_provider.off_server_checks(bare, routed) == (
-        [*given, "--permission-mode", "auto"],
-        note,
+    assert account_provider.off_server_checks(bare, routed) == off(
+        [*given, "--permission-mode", "auto"], note
     )
-    assert account_provider.off_server_checks(bare, None) == (bare, None)
-    assert account_provider.off_server_checks([], routed) == ([], None)
+    assert account_provider.off_server_checks(bare, None) == off(bare)
+    assert account_provider.off_server_checks([], routed) == off([])
 
 
 def test_an_account_no_provider_backs_answers_none_everywhere(
