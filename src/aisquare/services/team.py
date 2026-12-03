@@ -194,7 +194,7 @@ HANDING_OVER_SAID = "moving it to another account automatically"
 
 WakeClass = Literal["own", "wake", "info"]
 
-#: Event kinds written for the HUMAN board only: the 🔔 transition and a Claude
+#: Event kinds written for the HUMAN board only: the ● transition and a Claude
 #: Code notification's feed line (#153). They never reach a teammate's prompt
 #: delta or a manager's wake-up reason — no agent can answer another's permission
 #: prompt, and each one would take a ``_DELTA_LIMIT`` slot from the real news.
@@ -1753,7 +1753,7 @@ class BoardRead(NamedTuple):
     closed: dict[str, int] = {}  # noqa: RUF012 — a NamedTuple default, never mutated
     failed: frozenset[str] = frozenset()
     """The live sessions whose failed hand-over needs the person (:func:`handover_failures`),
-    read from the store, as the fleet's 🔔 reads them, not from the lines the read holds."""
+    read from the store, as the fleet's ● reads them, not from the lines the read holds."""
 
 
 def board_read(
@@ -4664,7 +4664,7 @@ def handover_failed(session: TeamSession, last: TeamEvent | None) -> bool:
     error), so only one with no reset known is a need (the hub's ruling (a), #6683).
 
     A later line of its own (a move, a resumed turn), another state (``switching``, back at
-    work) or its end clears it. The 🔔 count (``fleet``'s listing,
+    work) or its end clears it. The needs-you mark (``fleet``'s listing,
     ``FleetAgentStatus.handover_failed``) and the board's needs-you lane both read it through
     :func:`handover_failures`."""
     if (
@@ -4680,7 +4680,7 @@ def handover_failed(session: TeamSession, last: TeamEvent | None) -> bool:
 
 def handover_failures(store: ContextStore, sessions: Iterable[TeamSession]) -> frozenset[str]:
     """The ids of ``sessions`` that :func:`handover_failed` names, each judged by its own
-    newest line in the store, not by the lines a board's feed still holds: the one set the 🔔
+    newest line in the store, not by the lines a board's feed still holds: the one set the ●
     (``fleet``'s listing) and the needs-you lane (:func:`board_read`) both read (#104). Only a
     live limited session with no reset is read, one indexed query each; the rest need none."""
     return frozenset(

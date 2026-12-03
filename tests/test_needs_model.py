@@ -1,5 +1,5 @@
 """The needs model (``services.needs``): the one rule the board's lane, its bell and the
-sidebar's 🔔 read (0.10.3's bell core, RA1 and RA2).
+sidebar's ● read (0.10.3's bell core, RA1 and RA2).
 
 The UI tests (``test_the_bell_says_what_needs_you``, ``test_board_needs_you``) pin what each
 place shows; these pin the rule itself: what one fleet row raises, read off its DERIVED state;
@@ -62,7 +62,7 @@ def test_a_row_s_need_is_read_off_its_derived_state_never_its_stored_one() -> No
 
 def test_the_bell_sounds_once_for_an_agent_seen_before_that_newly_waits() -> None:
     """``rings``: never on the first frame, nor for an agent first seen; once when a seen agent
-    starts to wait; not again while it waits. A failed hand-over counts in the 🔔 but has never
+    starts to wait; not again while it waits. A failed hand-over counts in the ● but has never
     sounded the bell, and a question is no agent's."""
     quiet = {"agt_a": None, "agt_b": None}
     waits = {"agt_a": needs.WAITING, "agt_b": None}

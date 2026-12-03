@@ -65,6 +65,7 @@ from aisquare.cli.ui.sidebar import (
     used_percent_text,
 )
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
+from aisquare.cli.ui.theme import needs_you_style
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import harness
 from aisquare.core.agent_adapters import recorded_adapter
@@ -140,6 +141,7 @@ def info_line(
     width: int | None = None,
     named: bool = False,
     task: str | None = None,
+    mark_style: str | None = None,
 ) -> Text:
     """``🔨 coder-auth  ▶ working  dev · 87%  #14 Agent view…  claude-opus-5-5 high · skeptic``
     — one agent at a glance.
@@ -185,10 +187,11 @@ def info_line(
     its whole label.
 
     Each field is a style of its own and no two neighbours share one, so each reads apart
-    at a glance; every one is appended as data.
+    at a glance; every one is appended as data. ``mark_style``: the needs-you mark's, in its
+    theme's ink (``theme.needs_you_style``, OA3), else the sidebar's ``STATE_CHIP`` style.
     """
     label = Text(status.agent.label, style=LABEL_STYLE)
-    text, essential = _info_line(status, label, labels, usage, named, task)
+    text, essential = _info_line(status, label, labels, usage, named, task, mark_style)
     badge = persona_badge(status)
     if width is None or text.cell_len + badge.cell_len <= width:
         text.append_text(badge)
@@ -206,7 +209,7 @@ def info_line(
     room = width - rest - (essential - label.cell_len)
     if label.cell_len > room:
         label.truncate(max(room, LABEL_KEEP + 1), overflow="ellipsis")
-        text, _ = _info_line(status, label, labels, usage, named, task)
+        text, _ = _info_line(status, label, labels, usage, named, task, mark_style)
     return text
 
 
@@ -217,6 +220,7 @@ def _info_line(
     usage: Mapping[int, float] | None,
     named: bool = False,
     task: str | None = None,
+    mark_style: str | None = None,
 ) -> tuple[Text, int]:
     """:func:`info_line` with ``label`` as given, and the cells up to the end of what a narrow
     row keeps whole: the label, the state, and the account with its use. The task, and the
@@ -224,6 +228,8 @@ def _info_line(
     agent = status.agent
     session = status.session
     chip, chip_style = STATE_CHIP.get(status.state, ("·", "dim"))
+    if status.state == "attention" and mark_style is not None:
+        chip_style = mark_style
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append(f"{ROLE_ICON.get(agent.role, '🤖')} ")
     text.append_text(label)
@@ -523,6 +529,10 @@ class InfoLine(Static):
         ) = None
         self._painted: tuple[object, ...] | None = None
 
+    def on_mount(self) -> None:
+        # The needs-you mark is in its theme's ink (OA3): a theme change paints the line again.
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._paint(layout=False))
+
     def show_line(
         self,
         status: FleetAgentStatus,
@@ -549,12 +559,21 @@ class InfoLine(Static):
         if self._line is None:
             return
         width = self.content_size.width or None
-        wanted = (*self._line, width)
+        mark_style = needs_you_style(self.app)
+        wanted = (*self._line, width, mark_style)
         if wanted != self._painted:
             self._painted = wanted
             status, labels, usage, named, task = self._line
             self.update(
-                info_line(status, labels, usage, width=width, named=named, task=task),
+                info_line(
+                    status,
+                    labels,
+                    usage,
+                    width=width,
+                    named=named,
+                    task=task,
+                    mark_style=mark_style,
+                ),
                 layout=layout,
             )
 

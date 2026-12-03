@@ -155,8 +155,10 @@ from aisquare.cli.ui.theme import (
     HIGHLIGHT_TEXT_VARIABLE,
     HIGHLIGHT_VARIABLE,
     KEYBOARD_CLASS,
+    NEEDS_YOU_FALLBACK,
     RLX_CSS,
     ThemePicker,
+    needs_you_style,
     register_themes,
     restore_theme,
     theme_autosave,
@@ -877,10 +879,11 @@ class HelpScreen(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="helpbox"):
-            yield Static(self.keys_text())
+            yield Static(self.keys_text(mark_style=needs_you_style(self.app)))
 
-    def keys_text(self) -> Text:
-        """What the help says: the fleet's keys, the board's, and the legends."""
+    def keys_text(self, *, mark_style: str = NEEDS_YOU_FALLBACK) -> Text:
+        """What the help says: the fleet's keys, the board's, and the legends. ``mark_style``:
+        the needs-you mark's, as the sidebar draws it in the app's theme (OA3)."""
         text = Text()
         text.append("rlx — keys\n\n", style="bold")
         for key, what in (
@@ -962,12 +965,12 @@ class HelpScreen(ModalScreen[None]):
         # The sidebar's own marks, read here, so a mark changed there is the one explained.
         for state, (mark, style) in STATE_CHIP.items():
             text.append("  ")
-            text.append(mark, style=style)
-            # By cells, as the keys above line up: 🔔 and 💤 take two.
+            text.append(mark, style=mark_style if state == "attention" else style)
+            # By cells, as the keys above line up: ⏳ and 💤 take two.
             text.append(" " * max(1, 11 - cell_len(mark)))
             text.append(f" {AGENT_STATE_WORDS.get(state, state)}\n")
         text.append(f"\n{self.board_heading()}\n", style="bold")
-        text.append_text(board_help())
+        text.append_text(board_help(mark_style=mark_style))
         text.append("\nAccounts (⚙ Settings ▸ Accounts)\n", style="bold")
         text.append(f"  {'F2 dblclick':<11}", style="bold cyan")
         text.append(" rename an account in place; Enter on its row does too\n")
@@ -4388,7 +4391,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         await self.action_welcome()
 
     def on_board_panel_agent_wanted(self, event: BoardPanel.AgentWanted) -> None:
-        """The board's 🔔 or ❓ count: the live agent it names, selected in the sidebar."""
+        """The board's needs-you or ❓ count: the live agent it names, selected in the sidebar."""
         rows = self.snapshot.agents.get(event.project_id, []) if self.snapshot else []
         agent = next(
             (s.agent for s in rows if s.agent.label == event.label and s.agent.ended_at is None),
