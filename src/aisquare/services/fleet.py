@@ -16419,8 +16419,13 @@ def restart(
     model: str | None = None,
     effort: str | None = None,
     verb: str = "restart",
+    first_line: str | None = None,
 ) -> RestartReceipt:
     """Start an agent again under its own label — the **Restart** of #138.
+
+    ``first_line`` is a resumed replacement's first message in place of the one a restart
+    types (:func:`_restart_prompt`): the home's move resumes each agent it paused with its
+    own (``services.home_migration.resume_line``), and an agent is given one message, not two.
 
     ``verb`` is the command's word in its refusals: ``resume`` from :func:`bulk`'s resume,
     whose refusal said "cannot restart" of an agent the owner asked to resume
@@ -16786,7 +16791,7 @@ def restart(
             reason="resumed after a pause" if paused else "restarted",
             spawned_by=spawned_by,
             size=size,
-            resume_prompt=_restart_prompt(agent),
+            resume_prompt=first_line or _restart_prompt(agent),
             takes_over=handed_over is not None or paused,
             # Paused, it has no process whose seat and memory its replacement takes over;
             # and it is what the pause stopped, so auto admission never holds it.

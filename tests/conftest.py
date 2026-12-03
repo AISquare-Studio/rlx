@@ -1285,6 +1285,63 @@ def no_real_service(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(service_host, "_spawn_service", refuse)
 
 
+class InProcessMover:
+    """The home's mover as the suite runs it: ``rlx upgrade`` starts it detached
+    (``lifecycle._spawn_mover``); here its ``move-home`` runs in this process, at once, on the
+    CLI's own app, its output written where the detached one writes it. A real one would be
+    another process, outside every monkeypatch: the real Keychain, the real tmux, the real
+    service (0.10.2.1)."""
+
+    def __init__(self, real: Any) -> None:
+        self.argvs: list[list[str]] = []
+        self.real = real
+        """The real ``lifecycle._spawn_mover``, for a test that reads how it starts one, its
+        ``subprocess.Popen`` replaced."""
+        self.__wrapped__ = real
+        """What ``inspect`` reads for its source: a guard reading each spawn seam's source
+        (``tests/test_spawn_seams.py``) reads the real one's."""
+
+    def __call__(self, argv: Any, out: Any) -> Any:
+        from typer.testing import CliRunner
+
+        from aisquare.cli.app import app
+        from aisquare.core.state import get_state, set_state
+
+        self.argvs.append([str(arg) for arg in argv])
+        words = [str(arg) for arg in argv]
+        args = words[words.index("--json") :]
+        outer = get_state()
+        try:
+            done = CliRunner().invoke(app, args)
+        finally:
+            set_state(outer)
+        out.write(done.output.encode("utf-8"))
+        out.flush()
+        return _Ended(done.exit_code)
+
+
+class _Ended:
+    """A process that has ended, as :class:`InProcessMover` hands it back."""
+
+    def __init__(self, code: int) -> None:
+        self.returncode = code
+
+    def poll(self) -> int:
+        return self.returncode
+
+
+@pytest.fixture(autouse=True)
+def no_real_mover(monkeypatch: pytest.MonkeyPatch) -> InProcessMover:
+    """No test starts a REAL detached mover of the home (``lifecycle._spawn_mover``): it runs in
+    this process instead (:class:`InProcessMover`), whose argv lists a test reads by asking for
+    this fixture."""
+    from aisquare.services import lifecycle
+
+    mover = InProcessMover(lifecycle._spawn_mover)
+    monkeypatch.setattr(lifecycle, "_spawn_mover", mover)
+    return mover
+
+
 @pytest.fixture(autouse=True)
 def no_real_tray(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
     """No test starts a REAL tray (#34): no ``rlx service tray`` child, no terminal, no

@@ -67,7 +67,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -149,6 +149,8 @@ class MigrationRefused(Exception):
         super().__init__(reason)
         self.reason = reason
         self.running = tuple(running)
+        self.resumed: list[str] = []
+        """What a move that paused brought back before it refused."""
 
 
 class MigrationFailed(Exception):
@@ -159,6 +161,8 @@ class MigrationFailed(Exception):
         super().__init__(reason)
         self.reason = reason
         self.rolled_back = rolled_back
+        self.resumed: list[str] = []
+        """What a move that paused brought back on the home as the failure left it."""
 
 
 # --- the journal -------------------------------------------------------------------------------
@@ -582,10 +586,21 @@ def _rlx_server_panes() -> list[str]:
     for _digest, window in launch_seal.recorded_windows():
         servers[(window.tmux_socket, window.socket_path)] = None
     found: list[str] = []
+    asked: set[str] = set()
     for socket, path in servers:
         server = asking_server(socket)
         if path is not None:
             server = server.at(Path(path))
+        # One server, however it is spelled: today's config names it by its socket's name,
+        # and a launch record by its path, and each of its panes was counted once for each
+        # (0.10.2.1: "11 live panes on rlx's tmux server 'asq'", twice).
+        try:
+            where = os.path.realpath(server.socket_path())
+        except Exception:
+            where = f"{socket}\0{path}"
+        if where in asked:
+            continue
+        asked.add(where)
         try:
             panes = server.live_panes_or_raise()
         except TmuxUnavailable:
@@ -612,6 +627,773 @@ def _own_pane_on(server: TmuxServer) -> str | None:
     except Exception:
         return None
     return pane if same else None
+
+
+# --- what the move pauses, and how it brings it back (0.10.2.1) -------------------------------
+#
+# A busy home is no longer refused: after one confirmation that says what will pause, the move
+# pauses everything that runs on the home, moves it with the steps above, and resumes it all,
+# every agent under its own label with its conversation resumed. Work in progress is cut
+# mid-step: the owner's choice over "move when quiet" (the 0.10.2.1 hotfix).
+
+PAUSE_RECORD = "home-move-pause.json"
+"""The move's record of what it paused, in the home's ``run/`` folder (``paths.run_dir``):
+written before anything is stopped, kept through the move, and removed once everything it
+names is back.
+
+Not in the move's journal, which is written once the pause is done: while that journal is open
+every command but the move is refused and every hook does nothing, so a paused agent's own
+``SessionEnd`` hook could not park its claims; and a roll-back takes the journal's folder away,
+where the record must outlive it to resume the agents on the old home. ``run/`` is the same
+folder in both layouts and goes with the home's rename, so the next run of the move finds it
+wherever the move left the home (:func:`pause_left`)."""
+PAUSE_VERSION = 1
+WINDOW_QUIT_SECONDS = 20.0
+"""How long another rlx window may take to quit when the move asks it to."""
+STOP_WAIT_SECONDS = 10.0
+"""How long the watcher, or a session rlx cannot resume, may take to end once told to."""
+TURN_WAIT_SECONDS = 120.0
+"""How long the pause waits, in all, for the agents in the middle of a step to reach the end of
+it (:data:`BETWEEN_STEPS`) before it pauses the rest where they stand (the hub's condition (b)
+on 0.10.2.1). One wait for the whole fleet, not one each, so the person who pressed Move waits
+two minutes at most however many agents run. 120 s is Claude Code's own default limit on one
+Bash tool call: the step an agent is on, a command it runs, usually ends within it. A step
+longer than that (a long test run) is cut and the agent told so: the owner's choice over a move
+that waits on a fleet with no end."""
+TURN_POLL_SECONDS = 2.0
+"""How often the pause looks again at the agents it waits for: the fleet's listing, as the app
+reads it every second or two."""
+BETWEEN_STEPS = frozenset({"waiting", "attention", "limited"})
+"""The fleet's states (``fleet.list_agents``) in which an agent is between two steps: idle at its
+prompt, waiting on the person, or at its usage limit. ``working`` is in a step; ``unknown`` may
+be, so it is waited for as one."""
+
+AgentWas = Literal["running", "limited", "paused"]
+
+
+class PausedAgent(BaseModel):
+    """One fleet agent of the home, as the move found it before it stopped anything."""
+
+    project_id: str
+    project: str
+    """The project's name, as a person reads it."""
+    agent_id: str
+    """Its fleet row: the one the pause ends and the resume starts again."""
+    label: str
+    role: str
+    task_id: str | None = None
+    account_slot: int | None = None
+    agent: str | None = None
+    """The coding agent it runs (``claude-code``, ``codex``)."""
+    worktree: str | None = None
+    """The folder it runs in (``FleetAgent.cwd``)."""
+    own_worktree: bool = False
+    """Whether that folder is a git worktree of its own, whose stale ``index.lock`` the pause
+    clears (:func:`_clear_stale_index_locks`)."""
+    session_id: str | None = None
+    was: AgentWas = "running"
+    """``paused`` before the move: left paused, as it was. ``limited``: at its usage limit,
+    which it is said to be again once it is back (its limit's reset kept)."""
+    limit_resets_at: datetime | None = None
+    state: Literal["recorded", "paused", "resumed", "left", "failed"] = "recorded"
+    """``paused`` by the move; ``resumed`` after it; ``left`` (paused before the move, or gone
+    since); ``failed``: it did not come back, and its row stays paused, restartable."""
+    resumed_as: str | None = None
+    """The row it came back as."""
+    why: str | None = None
+    cut: bool = False
+    """Paused in the middle of a step: it did not reach the end of one within
+    :data:`TURN_WAIT_SECONDS`. Its first message after the resume says so."""
+
+
+class Pause(BaseModel):
+    """What the move paused (:data:`PAUSE_RECORD`), so a run that stops part-way is finished,
+    the agents brought back, by the next run of the move (:func:`move_home`)."""
+
+    version: int = PAUSE_VERSION
+    paused_at: datetime
+    old_root: str
+    new_root: str
+    named: bool
+    agents: list[PausedAgent] = Field(default_factory=list)
+    watcher: bool = False
+    """The watcher ran: it is started again."""
+    remote: str | None = None
+    """Remote was on, served by this: it comes back with what serves it."""
+    service: bool = False
+    windows: list[str] = Field(default_factory=list)
+    """The other rlx windows asked to quit, by name."""
+    ended: list[str] = Field(default_factory=list)
+    """The sessions rlx cannot resume that were ended, by name."""
+    cleared: list[str] = Field(default_factory=list)
+    """What the pause did with git's stale locks in the paused agents' worktrees, said after
+    the move (:func:`_clear_stale_index_locks`)."""
+
+    @property
+    def at(self) -> str:
+        """When it paused, as a person's clock reads it: ``14:02``."""
+        from aisquare.core.event_time import clock_minute
+
+        return clock_minute(self.paused_at)
+
+
+@dataclass(frozen=True)
+class WhatPauses:
+    """Everything that runs on the home, as the move pauses it (:func:`what_pauses`)."""
+
+    agents: tuple[PausedAgent, ...] = ()
+    """Every fleet agent of every project of the home: running, at its limit, or paused."""
+    watcher: int | None = None
+    """The watcher's pid (``-1`` unknown), when one runs."""
+    remote: str | None = None
+    windows: tuple[str, ...] = ()
+    """The other rlx windows, by name: asked to quit."""
+    service: bool = False
+    sessions: tuple[str, ...] = ()
+    """The sessions rlx started in a terminal (``rlx launch``): ended, and not resumed."""
+    blocked: tuple[str, ...] = ()
+    """What the move cannot pause, each in plain words: the move is refused for the first."""
+
+    @property
+    def to_pause(self) -> tuple[PausedAgent, ...]:
+        """The agents the move pauses: every one not paused already."""
+        return tuple(agent for agent in self.agents if agent.was != "paused")
+
+    @property
+    def anything(self) -> bool:
+        """Whether there is anything to pause that a person is asked about first: the service
+        alone is not, as every move stops it and starts it again (#31)."""
+        return bool(
+            self.to_pause
+            or self.watcher is not None
+            or self.remote
+            or self.windows
+            or self.sessions
+        )
+
+    def lines(self) -> list[str]:
+        """What will pause, grouped and de-duplicated, in rlx's words: no command to type."""
+        found: list[str] = []
+        by_project: dict[str, dict[str, None]] = {}
+        for agent in self.to_pause:
+            by_project.setdefault(agent.project, {})[agent.label] = None
+        for project, labels in by_project.items():
+            found.append(f"{_count(len(labels), 'agent')} on {project}: {_listed(list(labels))}")
+        if self.watcher is not None:
+            found.append("the watcher")
+        if self.remote:
+            found.append(f"Remote ({self.remote})")
+        if self.windows:
+            found.append(
+                f"{_count(len(self.windows), 'other rlx window')}: "
+                f"{_listed(list(self.windows))}, which quit and stay closed"
+            )
+        if self.service:
+            found.append("rlx's service")  # not "rlx service", which reads as a command (R13)
+        if self.sessions:
+            found.append(
+                f"{_count(len(self.sessions), 'session')} rlx cannot resume: "
+                f"{_listed(list(self.sessions))}, which end"
+            )
+        return list(dict.fromkeys(found))
+
+    def paused_already(self) -> list[str]:
+        """The agents paused before the move, by project: they stay paused."""
+        by_project: dict[str, dict[str, None]] = {}
+        for agent in self.agents:
+            if agent.was == "paused":
+                by_project.setdefault(agent.project, {})[agent.label] = None
+        return [f"{_listed(list(labels))} on {project}" for project, labels in by_project.items()]
+
+    def said(self) -> list[str]:
+        """The confirmation, line by line: what pauses, what stays paused, and what it costs."""
+        lines = [f"· {line}" for line in self.lines()]
+        kept = self.paused_already()
+        if kept:
+            lines.append(f"Paused already, and left paused: {'; '.join(kept)}.")
+        if self.to_pause:
+            lines.append(
+                f"Each agent pauses once it finishes the step it is on, or in the middle of it "
+                f"after {_wait_said()}; its conversation resumes after the move, under its own "
+                "name."
+            )
+        return lines
+
+
+def _count(n: int, noun: str) -> str:
+    return f"{n} {noun}{'' if n == 1 else 's'}"
+
+
+def _listed(names: list[str], shown: int = 6) -> str:
+    if len(names) <= shown:
+        return ", ".join(names)
+    return f"{', '.join(names[:shown])} and {len(names) - shown} more"
+
+
+def what_pauses(*, but_the_service: bool = False) -> WhatPauses:
+    """Everything that runs on this home, as the move pauses it: reads only. What cannot be
+    read is :attr:`WhatPauses.blocked`, so a home that cannot be told is not moved."""
+    from aisquare.core import instance_scan, instances, launchers
+    from aisquare.services import lifecycle, watch
+
+    blocked: list[str] = []
+    roll = instances.roll(prune=False)
+    mine = instances.this_instance()
+    windows: list[str] = []
+    service = False
+    for instance in roll.live:
+        if mine is not None and instance.id == mine.id:
+            continue
+        if instance.kind == "service":
+            service = not but_the_service
+            continue
+        windows.append(instance.label)
+        if not instance.askable:
+            blocked.append(f"{instance.label} is a release that cannot be asked to quit: quit it")
+    for unread in roll.unreadable:
+        blocked.append(f"an rlx this release cannot read (pid {unread.pid or '?'}) runs: quit it")
+    registered = {instance.pid for instance in roll.live}
+    for ui in instance_scan.unregistered_uis(registered):
+        blocked.append(f"an older rlx (pid {ui.pid}) runs: quit it")
+    agents, unread_agents = _fleet_agents()
+    blocked += unread_agents
+    sessions = [
+        f"{session.agent} started in a terminal (pid {session.pid})"
+        for session in (*launchers.waiting_launchers(), *launchers.exec_sessions())
+    ]
+    return WhatPauses(
+        agents=tuple(agents),
+        watcher=watch.running_pid(),
+        remote=lifecycle.running_remote(),
+        windows=tuple(windows),
+        service=service,
+        sessions=tuple(dict.fromkeys(sessions)),
+        blocked=tuple(dict.fromkeys(blocked)),
+    )
+
+
+def _fleet_agents() -> tuple[list[PausedAgent], list[str]]:
+    """Every fleet agent of every project of this home that runs (at its limit or not) or is
+    paused, as the fleet's own pause reads them (``fleet.bulk_plan``): each project's manager
+    first. And, in plain words, each one the move could not pause: a project that could not be
+    read, an agent on a server rlx cannot reach, or the one this move runs in."""
+    from aisquare.core.store import store_session
+    from aisquare.services import fleet as fleet_service
+    from aisquare.services import project as project_service
+
+    if not paths.db_path().is_file():
+        return [], []
+    try:
+        plan = fleet_service.bulk_plan("pause")
+    except Exception as exc:
+        return [], [f"the fleet could not be read ({_why_stopped(exc)})"]
+    blocked = [
+        f"the agents of {project_service.display_name(project)} could not be read ({why})"
+        for project, why in plan.unread
+    ]
+    found: list[PausedAgent] = []
+    seen: set[str] = set()
+    with store_session() as store:
+        for row in plan.rows:
+            agent, status = row.agent, row.status
+            if agent.id in seen:
+                continue
+            name = project_service.display_name(row.project)
+            if status.state == "paused":
+                was: AgentWas = "paused"
+            elif status.state not in fleet_service.PROCESS_STATES:
+                continue  # exited, lost: nothing runs
+            elif row.skip is None or fleet_service.is_the_captains_row(agent):
+                was = "limited" if status.state == "limited" else "running"
+            elif row.skip == fleet_service.THIS_SESSION:
+                blocked.append(f"the move runs in {agent.label}'s own window on {name}")
+                continue
+            elif status.held:
+                blocked.append(f"{agent.label} on {name} runs on a tmux server rlx cannot reach")
+                continue
+            else:
+                continue
+            seen.add(agent.id)
+            session = store.get_session(agent.session_id) if agent.session_id else None
+            found.append(
+                PausedAgent(
+                    project_id=row.project.id,
+                    project=name,
+                    agent_id=agent.id,
+                    label=agent.label,
+                    role=agent.role,
+                    task_id=agent.task_id,
+                    account_slot=agent.account_slot,
+                    agent=agent.agent,
+                    worktree=str(agent.cwd),
+                    own_worktree=agent.worktree,
+                    session_id=agent.session_id,
+                    was=was,
+                    limit_resets_at=session.limit_resets_at if session is not None else None,
+                )
+            )
+    return found, blocked
+
+
+def pause_record_path(root: Path) -> Path:
+    """Where the move keeps its record of what it paused, in the home at ``root``."""
+    return root / "run" / PAUSE_RECORD
+
+
+def _read_pause(root: Path) -> Pause | None:
+    try:
+        pause = Pause.model_validate_json(paths.read_regular_text(pause_record_path(root)))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return None if pause.version > PAUSE_VERSION else pause
+
+
+def _save_pause(root: Path, pause: Pause) -> None:
+    path = pause_record_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_replacing(path, pause.model_dump_json(indent=1) + "\n", keep_mode=False)
+
+
+def _forget_pause(root: Path) -> None:
+    with contextlib.suppress(FileNotFoundError):
+        pause_record_path(root).unlink()
+
+
+def pause_left() -> Pause | None:
+    """The record a run of the move left of what it paused and did not bring back (it
+    stopped part-way), in this process's home: the next run of the move brings it back."""
+    with _as_the_default_home():
+        return _read_pause(paths.home_of()[0])
+
+
+def _merged(left: Pause | None, now: WhatPauses, found: Plan) -> Pause:
+    """The record of what this run pauses: a record a stopped run left, with what runs now
+    added to it (an agent started since), each agent as the first run found it."""
+    pause = left or Pause(
+        paused_at=datetime.now(UTC),
+        old_root=str(found.old_root),
+        new_root=str(found.new_root),
+        named=found.named,
+    )
+    known = {agent.agent_id for agent in pause.agents}
+    pause.agents += [agent for agent in now.agents if agent.agent_id not in known]
+    pause.watcher = pause.watcher or now.watcher is not None
+    pause.remote = pause.remote or now.remote
+    pause.service = pause.service or now.service
+    pause.windows = list(dict.fromkeys([*pause.windows, *now.windows]))
+    return pause
+
+
+# The seams the pause and the resume go through: the fleet's own pause and resume, the
+# watcher's stop and start, another rlx window's quit, a session's end. The tests replace them.
+
+
+def _pause_agent(agent: PausedAgent) -> None:
+    """The fleet's own pause (``fleet.pause_agent``): ``/exit``, its claims, worktree and
+    session kept, its row ended ``paused``, recorded on the board."""
+    from aisquare.services import fleet as fleet_service
+
+    project = _project(agent.project_id)
+    fleet_service.pause_agent(project, agent.label, agent_id=agent.agent_id, actor="user")
+
+
+def _resume_agent(agent: PausedAgent, line: str) -> str:
+    """The fleet's own resume of a paused row (``fleet.restart``, as ``fleet resume`` makes
+    it): under its label, role, task, account and worktree, its session resumed, launched as
+    its record (re-issued by the move with the new home's paths) says, and ``line`` its first
+    message. The row it came back as."""
+    from aisquare.services import fleet as fleet_service
+
+    project = _project(agent.project_id)
+    receipt = fleet_service.restart(
+        project,
+        agent.label,
+        agent_id=agent.agent_id,
+        spawned_by="user",
+        verb="resume",
+        first_line=line,
+    )
+    return receipt.started.id
+
+
+def _project(project_id: str) -> Any:
+    from aisquare.core.store import store_session
+
+    with store_session() as store:
+        project = store.get_project(project_id)
+    if project is None:
+        raise MigrationFailed(f"its project ({project_id}) is gone", rolled_back=False)
+    return project
+
+
+def _limited_again(session_id: str | None, resets_at: datetime | None) -> None:
+    """A resumed agent that was at its usage limit said so again, with its limit's reset."""
+    from aisquare.core.store import store_session
+
+    if session_id is None or resets_at is None or resets_at <= datetime.now(UTC):
+        return
+    with store_session() as store:
+        store.mark_limited(session_id, resets_at)
+
+
+def _ask_window_to_quit(label: str) -> bool:
+    """Ask the rlx window named ``label`` to quit, as another rlx's gate asks (``core.instances``),
+    and wait for it: whether it is gone."""
+    from aisquare.core import instances
+
+    me = instances.this_instance() or instances.describe_this_process()
+    for instance in instances.other_instances(prune=False):
+        if instance.label != label:
+            continue
+        try:
+            instances.request_quit(instance, by=me)
+        except OSError:
+            return False
+        return instances.wait_gone(instance, WINDOW_QUIT_SECONDS)
+    return True  # gone already
+
+
+def _stop_the_watcher() -> bool:
+    """Stop the watcher (``watch.stop_detached``) and wait for it: whether it is gone."""
+    from aisquare.services import watch
+
+    watch.stop_detached()
+    return _waited(lambda: watch.running_pid() is None, STOP_WAIT_SECONDS)
+
+
+def _start_the_watcher() -> str | None:
+    """Start the watcher again, as ``watch --detach`` starts it; why not, or ``None``."""
+    from aisquare.services import watch
+
+    if watch.running_pid() is not None:
+        return None
+    try:
+        watch.detach()
+    except Exception as exc:
+        return _why_stopped(exc)
+    return None
+
+
+def _end_sessions() -> list[str]:
+    """End each session rlx started in a terminal and cannot resume (``rlx launch``): asked to
+    end as a closed terminal asks it, and waited for. The ones that would not end, named."""
+    import signal
+
+    from aisquare.core import launchers
+
+    sessions = (*launchers.waiting_launchers(), *launchers.exec_sessions())
+    for session in sessions:
+        with contextlib.suppress(OSError):
+            os.kill(session.pid, signal.SIGTERM)
+    if not sessions:
+        return []
+    _waited(lambda: not (launchers.waiting_launchers() or launchers.exec_sessions()), 10.0)
+    return [
+        f"{session.agent} started in a terminal (pid {session.pid})"
+        for session in (*launchers.waiting_launchers(), *launchers.exec_sessions())
+    ]
+
+
+def _sleep(seconds: float) -> None:
+    import time
+
+    time.sleep(seconds)
+
+
+def _waited(done: Callable[[], bool], seconds: float) -> bool:
+    """Whether ``done`` came true within ``seconds``, looked at every tenth of a second."""
+    for _ in range(max(1, int(seconds * 10))):
+        if done():
+            return True
+        _sleep(0.1)
+    return done()
+
+
+class _NotPaused(Exception):
+    """One thing would not pause: the move resumes what it paused and refuses, saying it."""
+
+
+def _pause_everything(pause: Pause, root: Path, say: Callable[[str], None]) -> None:
+    """Stop what runs on the home, through the normal paths, the record written after each:
+    the other rlx windows asked to quit, the watcher, every running fleet agent paused (each
+    project's manager first, so it starts nothing meanwhile), and each session rlx cannot
+    resume ended. The service is the move's own step (:func:`_stop_the_service`). Raises
+    :class:`_NotPaused` for the first that will not stop."""
+    for label in pause.windows:
+        say(f"asking {label} to quit")
+        if not _ask_window_to_quit(label):
+            raise _NotPaused(f"{label} did not quit when asked")
+    if pause.watcher:
+        say("stopping the watcher")
+        if not _stop_the_watcher():
+            raise _NotPaused("the watcher did not stop")
+    for agent in pause.agents:
+        if agent.state == "recorded" and agent.was == "paused":
+            agent.state = "left"
+    _pause_the_agents(pause, root, say)
+    paused = [agent for agent in pause.agents if agent.state == "paused"]
+    for line in _clear_stale_index_locks(paused):
+        say(line)
+        pause.cleared.append(line)
+    _save_pause(root, pause)
+    left = _end_sessions()
+    if left:
+        raise _NotPaused(f"{left[0]} did not end")
+
+
+def _pause_the_agents(pause: Pause, root: Path, say: Callable[[str], None]) -> None:
+    """Pause each agent :func:`_pause_everything` is to pause at the end of the step it is on:
+    one between two steps (:data:`BETWEEN_STEPS`) at once, one in a step once it is between
+    two, looked at every :data:`TURN_POLL_SECONDS`, and every one still in a step after
+    :data:`TURN_WAIT_SECONDS` in all where it stands (:attr:`PausedAgent.cut`). Each project's
+    manager first, as the record lists them. One gone since it was recorded is left as it is.
+    The record is written after each."""
+    from aisquare.services.fleet import PROCESS_STATES
+
+    waiting = [agent for agent in pause.agents if agent.state == "recorded"]
+    deadline = _clock() + TURN_WAIT_SECONDS
+    told: set[str] = set()
+    while waiting:
+        cut = _clock() >= deadline
+        states = {} if cut else _turn_states(waiting)
+        for agent in list(waiting):
+            named = f"{agent.label} on {agent.project}"
+            if not cut:
+                state = states.get(agent.agent_id, "unread")
+                if state is None or state == "paused" or state not in (*PROCESS_STATES, "unread"):
+                    agent.state, agent.why = "left", "it was not running when the move paused"
+                    waiting.remove(agent)
+                    continue
+                if state not in BETWEEN_STEPS:
+                    if agent.agent_id not in told:
+                        told.add(agent.agent_id)
+                        say(f"waiting for {named} to finish its step (up to {_wait_said()})")
+                    continue
+            say(f"pausing {named}" + (" in the middle of its step" if cut else ""))
+            try:
+                _pause_agent(agent)
+            except Exception as exc:
+                raise _NotPaused(f"{named} did not pause ({_why_stopped(exc)})") from exc
+            agent.state, agent.cut = "paused", cut
+            waiting.remove(agent)
+            _save_pause(root, pause)
+        if waiting:
+            _sleep(TURN_POLL_SECONDS)
+
+
+def _wait_said() -> str:
+    minutes, seconds = divmod(int(TURN_WAIT_SECONDS), 60)
+    return f"{minutes} min" if not seconds else f"{int(TURN_WAIT_SECONDS)} s"
+
+
+def _turn_states(agents: Sequence[PausedAgent]) -> dict[str, str | None]:
+    """Where each of ``agents`` is, as the fleet's listing reads it now (``fleet.list_agents``,
+    one listing a project): ``{agent_id: state}``, ``None`` for one its listing no longer
+    shows, and none for an agent of a project that could not be listed (waited for)."""
+    from aisquare.services import fleet as fleet_service
+
+    states: dict[str, str | None] = {}
+    for project_id in dict.fromkeys(agent.project_id for agent in agents):
+        try:
+            statuses = fleet_service.list_agents(_project(project_id))
+        except Exception:
+            continue
+        shown = {status.agent.id: status.state for status in statuses}
+        for agent in agents:
+            if agent.project_id == project_id:
+                states[agent.agent_id] = shown.get(agent.agent_id)
+    return states
+
+
+def _clock() -> float:
+    import time
+
+    return time.monotonic()
+
+
+def _git_dir(folder: Path) -> Path | None:
+    """The git directory of the worktree at ``folder``: its ``.git`` folder, or the one its
+    ``.git`` file names (``gitdir: …``, as ``git worktree add`` writes it)."""
+    dot = folder / ".git"
+    if dot.is_dir():
+        return dot
+    try:
+        text = dot.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if not text.startswith("gitdir:"):
+        return None
+    named = Path(text.removeprefix("gitdir:").strip())
+    return named if named.is_absolute() else (folder / named).resolve()
+
+
+def _lock_held(lock: Path) -> bool | None:
+    """Whether a live process holds ``lock`` open: git holds its ``index.lock`` open from the
+    moment it takes it to the moment it lets go of it, so one no process holds was left by a
+    git that died mid-step. ``None`` when that cannot be told (no ``lsof``, a timeout, an
+    error), which keeps the lock. On Windows a held file cannot be removed, so the removal
+    itself tells, and nothing is asked."""
+    import subprocess
+
+    if sys.platform == "win32":
+        return False
+    from aisquare.core import spawn
+
+    try:
+        done = subprocess.run(
+            ["lsof", "-w", "-t", "--", str(lock)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            env={**spawn.untraced_env(), "LC_ALL": "C"},
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.stdout.strip():
+        return True
+    if done.returncode == 1 and not done.stderr.strip():
+        return False  # nobody has it open
+    return None
+
+
+def _clear_stale_index_locks(agents: Sequence[PausedAgent]) -> list[str]:
+    """Remove git's ``index.lock`` from each paused agent's own worktree when no process holds
+    it, as a git cut short by the pause (or before it) leaves it, and the agent's first
+    ``git`` after the resume would stop on it. A lock a live process holds is kept, and one
+    whose holder cannot be told too. What was done, a line each."""
+    said: list[str] = []
+    for agent in agents:
+        if not agent.own_worktree or agent.worktree is None:
+            continue
+        git_dir = _git_dir(Path(agent.worktree))
+        lock = git_dir / "index.lock" if git_dir is not None else None
+        if lock is None or not lock.is_file():
+            continue
+        named = f"{agent.label}'s worktree on {agent.project}"
+        held = _lock_held(lock)
+        if held is not False:
+            why = "a process holds it" if held else "rlx could not tell whether a process holds it"
+            said.append(f"kept git's index.lock in {named}: {why} ({lock})")
+            continue
+        try:
+            lock.unlink()
+        except FileNotFoundError:
+            continue  # let go of meanwhile
+        except OSError as exc:
+            said.append(f"kept git's index.lock in {named}: {_why_stopped(exc)}")
+            continue
+        said.append(f"removed git's stale index.lock in {named}, which no process held ({lock})")
+    return said
+
+
+@dataclass
+class Resumed:
+    """What the resume brought back, said once each (:func:`said_of_resume`)."""
+
+    agents: list[str] = field(default_factory=list)
+    """``coder-1 on rlxs``, each resumed."""
+    left_paused: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+    """``coder-1 on rlxs: why``: its row stays paused, and can be restarted."""
+    notes: list[str] = field(default_factory=list)
+
+
+def resume_line(pause: Pause, agent: PausedAgent) -> str:
+    """The one first message a resumed agent is given: one line, as a resume types it, saying
+    whether its step was cut (:attr:`PausedAgent.cut`)."""
+    if agent.cut:
+        return (
+            f"You are {agent.label}: rlx paused you at {pause.at}, in the middle of a step, to "
+            "move its home, and has resumed your session after the move. That step may not "
+            "have finished: check it (re-read `aisquare board` and `git status`) and redo it "
+            "if it did not, then carry on where you left off."
+        )
+    return (
+        f"You are {agent.label}: rlx paused you at {pause.at}, between two steps, to move its "
+        "home, and has resumed your session after the move. Nothing was cut: carry on where "
+        "you left off, and ask again anything you were waiting on an answer to."
+    )
+
+
+def _resume_everything(pause: Pause, root: Path, say: Callable[[str], None]) -> Resumed:
+    """Bring back what :func:`_pause_everything` paused, on the home at ``root`` as the move
+    left it: the watcher, and every agent it paused under its own label (each project's manager
+    last, as a resume brings it back), each given :func:`resume_line` once. An agent paused
+    before the move stays paused. One that does not come back is said, and its row stays
+    paused, restartable. The record is written after each, so a run stopped here resumes the
+    rest; it is removed once nothing is left to bring back."""
+    resumed = Resumed(notes=list(pause.cleared))
+    if pause.watcher:
+        why = _start_the_watcher()
+        if why is not None:
+            resumed.notes.append(f"the watcher did not start again: {why}")
+    for agent in sorted(pause.agents, key=lambda one: one.role == "manager"):
+        named = f"{agent.label} on {agent.project}"
+        if agent.was == "paused" or agent.state == "left":
+            if agent.was == "paused":
+                resumed.left_paused.append(named)
+            continue
+        if agent.state == "resumed":
+            resumed.agents.append(named)
+            continue
+        if agent.state == "failed":
+            resumed.failed.append(f"{named}: {agent.why}")
+            continue
+        if agent.state != "paused":
+            continue  # never paused: the run stopped before it got to it, and it still runs
+        say(f"resuming {named}")
+        try:
+            agent.resumed_as = _resume_agent(agent, resume_line(pause, agent))
+        except Exception as exc:
+            agent.state, agent.why = "failed", _why_stopped(exc)
+            resumed.failed.append(f"{named}: {agent.why}")
+        else:
+            agent.state = "resumed"
+            resumed.agents.append(named)
+            if agent.was == "limited":
+                with contextlib.suppress(Exception):
+                    _limited_again(_session_of(agent.resumed_as), agent.limit_resets_at)
+        with contextlib.suppress(OSError):
+            _save_pause(root, pause)
+    if pause.remote:
+        resumed.notes.append(
+            "Remote comes back with rlx's service"
+            if pause.service
+            else "Remote comes back once rlx is open again"
+        )
+    if pause.windows:
+        resumed.notes.append(
+            f"{_count(len(pause.windows), 'other rlx window')} quit for the move: open "
+            f"{'it' if len(pause.windows) == 1 else 'them'} again"
+        )
+    _forget_pause(root)
+    return resumed
+
+
+def _session_of(agent_id: str | None) -> str | None:
+    from aisquare.core.store import store_session
+
+    if agent_id is None:
+        return None
+    with store_session() as store:
+        row = store.get_fleet_agent(agent_id)
+    return row.session_id if row is not None else None
+
+
+def said_of_resume(resumed: Resumed) -> list[str]:
+    """What the resume did, line by line, for a person."""
+    lines: list[str] = []
+    if resumed.agents:
+        lines.append(f"resumed {_count(len(resumed.agents), 'agent')}: {', '.join(resumed.agents)}")
+    if resumed.left_paused:
+        lines.append(f"left paused, as before the move: {', '.join(resumed.left_paused)}")
+    for failed in resumed.failed:
+        lines.append(
+            f"did not come back: {failed}; it stays paused: open it in rlx and press Resume"
+        )
+    return lines + resumed.notes
 
 
 # --- moving the paths a file holds -------------------------------------------------------------
@@ -713,6 +1495,11 @@ class Moved:
     """What still names the old home, left as written (``team_event.text: 3``)."""
     linked: bool = False
     cache_dropped: bool = False
+    resumed: list[str] = field(default_factory=list)
+    """What the move paused and brought back after it (:func:`said_of_resume`)."""
+    finished_earlier: bool = False
+    """The home had moved already: a run before this one moved it and stopped before it
+    brought back what it paused, which this run did."""
 
     def as_json(self) -> dict[str, Any]:
         """The move as ``--json`` reports it (``rlx upgrade`` reads it back from the new
@@ -730,6 +1517,8 @@ class Moved:
             "notes": list(self.notes),
             "cache_dropped": self.cache_dropped,
             "downgrade": DOWNGRADE_GAP,
+            "resumed": list(self.resumed),
+            "finished_earlier": self.finished_earlier,
         }
 
 
@@ -871,15 +1660,159 @@ def _as_the_default_home() -> Iterator[None]:
 
 
 def move_home(
-    *, drop_cache: bool = False, say: Callable[[str], None] = lambda line: None
+    *,
+    drop_cache: bool = False,
+    say: Callable[[str], None] = lambda line: None,
+    pause: bool = False,
 ) -> Moved | None:
     """Move this process's home to the new layout, or resume a move a crash left: the steps
     of the module's docstring. ``None`` when the home needs no move. Raises
     :class:`MigrationRefused` (nothing touched) while the home is not quiet or cannot be moved,
     and :class:`MigrationFailed` when a step fails: rolled back before
-    :data:`FORWARD_ONLY`, else left for the next run to finish."""
+    :data:`FORWARD_ONLY`, else left for the next run to finish.
+
+    With ``pause`` (0.10.2.1), a busy home is not refused: what runs on it is paused, the home
+    moved, and all of it resumed (:func:`_pause_move_resume`); the caller asked first."""
     with _as_the_default_home():
+        if pause:
+            return _pause_move_resume(drop_cache=drop_cache, say=say)
         return _move_home(drop_cache=drop_cache, say=say)
+
+
+def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved | None:
+    """:func:`move_home` with ``pause``, holding the home's move lock throughout, so a second
+    run (another click) is refused while this one pauses, moves or resumes:
+
+    1. what runs on the home is read (:func:`what_pauses`) and recorded (:data:`PAUSE_RECORD`)
+       before anything is stopped; the move is refused, nothing stopped, for what it cannot
+       pause;
+    2. it is paused (:func:`_pause_everything`), and the service stopped as every move stops
+       it: what will not stop has what was stopped resumed, and the move refused for it;
+    3. the home is moved by the steps of the module's docstring, unchanged;
+    4. everything is resumed (:func:`_resume_everything`): on the new home after the move, on
+       the old one after a move that was rolled back. A move left part-way (it failed after
+       :data:`FORWARD_ONLY`, or its roll-back stopped) resumes nothing: every command is
+       refused on such a home, and the next run finishes it and resumes them.
+
+    A run that stopped part-way (a crash, a kill) left the record: the next run takes it up,
+    finishes the move as :func:`_unfinished_move` has it, and resumes what it names; one that
+    stopped after the move, before the resume, has the resume made by the next run alone."""
+    found = planned_move()
+    left = _read_pause(paths.home_of()[0])
+    if found is None:
+        if left is None:
+            return None
+        return _resume_a_finished_move(left, say)
+    with _one_at_a_time(str(found.old_root), named=found.named):
+        root = found.journal.root if found.journal is not None else found.old_root
+        try:
+            # A move part-way is read no further than its journal: nothing can have started on
+            # such a home (every command is refused on it), and its store is not opened where
+            # it may be in neither layout's place.
+            now = what_pauses() if found.journal is None else WhatPauses()
+        except Exception as exc:
+            raise MigrationRefused(
+                f"whether anything runs on the home could not be told ({_why_stopped(exc)})"
+            ) from exc
+        if now.blocked:
+            if left is not None:
+                _refused_after_pausing(left, root, say, now.blocked[0])
+            raise MigrationRefused(now.blocked[0])
+        pause = _merged(left, now, found)
+        try:
+            _save_pause(root, pause)
+        except OSError as exc:
+            raise MigrationRefused(
+                f"its record of what it pauses could not be written ({_why_stopped(exc)})"
+            ) from exc
+        if found.journal is None:
+            say(f"pausing what runs on the home: {found.shown}")
+        try:
+            _pause_everything(pause, root, say)
+        except _NotPaused as exc:
+            _refused_after_pausing(pause, root, say, str(exc))
+        try:
+            # Started again after the move when this run stopped it, or when the record says
+            # it ran: a run that stopped part-way stopped it already.
+            stopped = _stop_the_service() or pause.service
+        except MigrationRefused as exc:
+            _refused_after_pausing(pause, root, say, exc.reason)
+        try:
+            still = _what_still_runs()
+            if still is not None:
+                raise MigrationRefused(still)
+            moved = _move_locked(found, drop_cache=drop_cache, say=say)
+        except MigrationFailed as exc:
+            if stopped:
+                exc.reason = f"{exc.reason}; {_start_the_service_again()}"
+                exc.args = (exc.reason,)
+            if exc.rolled_back:
+                home = Path(pause.old_root)
+                exc.resumed = said_of_resume(_resume_everything(pause, home, say))
+            raise
+        except MigrationRefused as exc:
+            if stopped:
+                exc.reason = f"{exc.reason}; {_start_the_service_again()}"
+                exc.args = (exc.reason,)
+            exc.resumed = said_of_resume(_resume_everything(pause, _home_now(found), say))
+            raise
+        if stopped:
+            moved.notes.append(_start_the_service_again())
+        say("resuming what the move paused")
+        moved.resumed = said_of_resume(_resume_everything(pause, moved.new_root, say))
+        return moved
+
+
+def _home_now(found: Plan) -> Path:
+    """Where the home is now, by what is on disk: the new root once the default home's root
+    was renamed, else the old."""
+    if not found.named and os.path.lexists(found.new_root) and not os.path.lexists(found.old_root):
+        return found.new_root
+    return found.old_root
+
+
+def _refused_after_pausing(
+    pause: Pause, root: Path, say: Callable[[str], None], reason: str
+) -> NoReturn:
+    """What was paused resumed, on the home as it stands, and the move refused for ``reason``:
+    nothing of the home was moved."""
+    refused = MigrationRefused(reason)
+    refused.resumed = said_of_resume(_resume_everything(pause, root, say))
+    raise refused
+
+
+def _resume_a_finished_move(pause: Pause, say: Callable[[str], None]) -> Moved:
+    """The home moved, and the run that moved it stopped before it brought back what it paused:
+    brought back now, under the move's lock."""
+    with _one_at_a_time(pause.old_root, named=pause.named):
+        root = paths.home_of()[0]
+        # The service, which the run stopped and may not have started again (it is started
+        # again only when none runs).
+        notes = [_start_the_service_again()] if pause.service else []
+        say("resuming what the move paused")
+        resumed = said_of_resume(_resume_everything(pause, root, say))
+    return Moved(
+        Path(pause.old_root),
+        root,
+        pause.named,
+        _move_folder(root) / paths.OLD_STORE,
+        notes=notes,
+        resumed=resumed,
+        finished_earlier=True,
+    )
+
+
+def _what_still_runs() -> str | None:
+    """What still runs on the home once everything was paused and the service stopped, in one
+    plain line, or ``None``: the move is made only on a quiet home, as ever."""
+    try:
+        running = running_on_home()
+    except Exception as exc:  # a home that cannot be told quiet is not moved
+        return f"whether anything runs on the home could not be told ({_why_stopped(exc)})"
+    if not running:
+        return None
+    first = re.sub(r":\s*(stop it|close them|quit it|end it|turn it off)\b.*$", "", running[0])
+    return f"after the pause, this still runs on the home: {first}"
 
 
 def _move_home(*, drop_cache: bool, say: Callable[[str], None]) -> Moved | None:
@@ -936,77 +1869,78 @@ def _move_quiet_home(found: Plan, *, drop_cache: bool, say: Callable[[str], None
     if running:
         raise MigrationRefused(f"{len(running)} thing(s) run on this home", running)
     with _one_at_a_time(str(found.old_root), named=found.named):
-        journal = found.journal
-        if journal is None:
-            journal = Journal(
-                old_root=str(found.old_root),
-                new_root=str(found.new_root),
-                named=found.named,
-                spellings=_home_spellings(found.old_root),
-                started_at=datetime.now(UTC),
-            )
-            try:
-                _save_move_journal(journal)
-            except OSError as exc:
-                _forget_a_journal_never_begun(journal)
-                raise MigrationRefused(
-                    f"its journal could not be written ({_why_stopped(exc)})"
-                ) from exc
-            say(f"moving the home: {found.shown}")
-        elif journal.rolling_back:
-            _roll_back_or_refuse(journal)
-            raise MigrationFailed("a roll-back a crash stopped was finished", rolled_back=True)
-        else:
-            # Written again first: one taken up from its copy has its journal whole again, even
-            # when every step is done and no step writes it (:data:`JOURNAL_COPY`).
-            try:
-                _save_move_journal(journal)
-            except OSError as exc:
-                raise MigrationRefused(
-                    _stopped_writing(exc, journal, "run the move again")
-                ) from exc
-            say(f"resuming the home's move: {found.shown}")
-        try:
-            _run_move_steps(journal, say)
-        except MigrationRefused:
-            raise
-        except Exception as exc:
-            if journal.forgetting:
-                raise MigrationFailed(_why_stopped(exc), rolled_back=False) from exc
-            say(f"the move stopped ({_why_stopped(exc)}): rolling it back")
-            try:
-                _roll_back_move(journal)
-            except Exception as undo:
-                raise MigrationFailed(
-                    f"{_why_stopped(exc)}; and its roll-back stopped too "
-                    f"({_why_stopped(undo)}): run it again to finish the roll-back",
-                    rolled_back=False,
-                ) from undo
-            raise MigrationFailed(_why_stopped(exc), rolled_back=True) from exc
-        moved = Moved(
-            Path(journal.old_root),
-            Path(journal.new_root),
-            journal.named,
-            _move_folder(journal.root) / paths.OLD_STORE,
-            copied=[
-                f"{item.agent} {item.slot}"
-                for item in journal.items
-                if item.state in ("copied", "forgotten")
-            ],
-            pinned=[
-                f"{item.agent} {item.slot}" for item in journal.items if item.state == "pinned"
-            ],
-            notes=list(journal.notes),
-            left=list(journal.left),
-            linked=journal.linked,
+        return _move_locked(found, drop_cache=drop_cache, say=say)
+
+
+def _move_locked(found: Plan, *, drop_cache: bool, say: Callable[[str], None]) -> Moved:
+    """The move's steps, the home quiet and its move lock held by the caller."""
+    journal = found.journal
+    if journal is None:
+        journal = Journal(
+            old_root=str(found.old_root),
+            new_root=str(found.new_root),
+            named=found.named,
+            spellings=_home_spellings(found.old_root),
+            started_at=datetime.now(UTC),
         )
-        if drop_cache:
-            try:
-                _drop_the_cache()
-                moved.cache_dropped = True
-            except MigrationRefused as exc:
-                moved.notes.append(f"the cache was not dropped: {exc.reason}")
-        return moved
+        try:
+            _save_move_journal(journal)
+        except OSError as exc:
+            _forget_a_journal_never_begun(journal)
+            raise MigrationRefused(
+                f"its journal could not be written ({_why_stopped(exc)})"
+            ) from exc
+        say(f"moving the home: {found.shown}")
+    elif journal.rolling_back:
+        _roll_back_or_refuse(journal)
+        raise MigrationFailed("a roll-back a crash stopped was finished", rolled_back=True)
+    else:
+        # Written again first: one taken up from its copy has its journal whole again, even
+        # when every step is done and no step writes it (:data:`JOURNAL_COPY`).
+        try:
+            _save_move_journal(journal)
+        except OSError as exc:
+            raise MigrationRefused(_stopped_writing(exc, journal, "run the move again")) from exc
+        say(f"resuming the home's move: {found.shown}")
+    try:
+        _run_move_steps(journal, say)
+    except MigrationRefused:
+        raise
+    except Exception as exc:
+        if journal.forgetting:
+            raise MigrationFailed(_why_stopped(exc), rolled_back=False) from exc
+        say(f"the move stopped ({_why_stopped(exc)}): rolling it back")
+        try:
+            _roll_back_move(journal)
+        except Exception as undo:
+            raise MigrationFailed(
+                f"{_why_stopped(exc)}; and its roll-back stopped too "
+                f"({_why_stopped(undo)}): run it again to finish the roll-back",
+                rolled_back=False,
+            ) from undo
+        raise MigrationFailed(_why_stopped(exc), rolled_back=True) from exc
+    moved = Moved(
+        Path(journal.old_root),
+        Path(journal.new_root),
+        journal.named,
+        _move_folder(journal.root) / paths.OLD_STORE,
+        copied=[
+            f"{item.agent} {item.slot}"
+            for item in journal.items
+            if item.state in ("copied", "forgotten")
+        ],
+        pinned=[f"{item.agent} {item.slot}" for item in journal.items if item.state == "pinned"],
+        notes=list(journal.notes),
+        left=list(journal.left),
+        linked=journal.linked,
+    )
+    if drop_cache:
+        try:
+            _drop_the_cache()
+            moved.cache_dropped = True
+        except MigrationRefused as exc:
+            moved.notes.append(f"the cache was not dropped: {exc.reason}")
+    return moved
 
 
 def _why_stopped(exc: BaseException) -> str:
@@ -1798,6 +2732,16 @@ def drop_cache() -> None:
         _drop_the_cache()
 
 
+def mover_log_path(pid: int) -> Path:
+    """Where ``rlx upgrade`` has the detached mover (``services.lifecycle``) write what it
+    does, ``pid`` the upgrade's own: beside the move lock (:func:`move_lock_path`), outside
+    the tree the move renames and the same path for both processes, never the temp folder,
+    which can be another for each (#57). Removed once read."""
+    key, named = _move_lock_key()
+    lock = move_lock_path(key, named=named)
+    return lock.with_name(f"{lock.stem}-{pid}.log")
+
+
 def _move_lock_key() -> tuple[str, bool]:
     """What a move of this process's home holds its lock by (:func:`_one_at_a_time`), and
     whether a variable names it: the home's root before any move, ``~/.aisquare`` for the
@@ -1852,6 +2796,13 @@ def _remove_the_cache(cache: Path) -> None:
 
 def said_of_move(moved: Moved) -> list[str]:
     """What a move did, line by line, for a person (``rlx upgrade``, ``rlx move-home``)."""
+    if moved.finished_earlier:
+        return [
+            f"the home had moved already ({paths.shown(moved.new_root)}), and what its move "
+            "paused is back",
+            *moved.notes,
+            *moved.resumed,
+        ]
     lines = [f"the home moved: {paths.shown(moved.old_root)} → {paths.shown(moved.new_root)}"]
     if moved.named:
         lines = [f"the home was laid out anew, in place: {paths.shown(moved.new_root)}"]
@@ -1877,5 +2828,6 @@ def said_of_move(moved: Moved) -> list[str]:
     if moved.cache_dropped:
         lines.append("the cache was dropped: rlx makes it again as it needs it")
     lines += moved.notes
+    lines += moved.resumed
     lines.append(DOWNGRADE_GAP)
     return lines

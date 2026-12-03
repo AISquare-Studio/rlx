@@ -96,31 +96,31 @@ def taken_line(plan: UpgradePlan) -> str | None:
     return taken_refusal("upgrade", plan.commands_taken, again=TAKEN_AGAIN)
 
 
-def home_busy_line(busy: tuple[str, ...], live: int) -> str:
-    """What the home's move waits for: each thing that runs on the home, as the plan read it
-    (``UpgradePlan.home_busy``: an rlx, a fleet agent, a window on rlx's tmux server, the
-    watcher, Remote served elsewhere, an ``rlx launch``), or the agents the frame shows when
-    the plan read none (the reviewer's m7 on #31)."""
-    if not busy:
-        return home_agents_line(live)
-    shown = "; ".join(busy[:3]) + (f"; and {len(busy) - 3} more" if len(busy) > 3 else "")
-    return (
-        f"⚠ {len(busy)} thing{'s run' if len(busy) != 1 else ' runs'} on this home ({shown}): "
-        "the home moves only once nothing does, so stop them first. Otherwise rlx reopens on "
-        "the old home and says what still runs."
-    )
-
-
-def home_agents_line(live: int) -> str:
-    """What the home's move asks of the ``live`` agents: it runs only once nothing runs on the
-    home (``services.home_migration``), so they are stopped first; asq names no command."""
-    if live == 0:
-        return "No agent is running."
-    agents = "1 agent is" if live == 1 else f"{live} agents are"
-    return (
-        f"⚠ {agents} running: the home moves only once nothing runs on it, so stop them "
-        "first. Otherwise rlx reopens on the old home and says what still runs."
-    )
+def home_pause_text(plan: UpgradePlan, live: int) -> Text:
+    """What the home's move pauses and resumes after it (0.10.2.1), as the plan read it
+    (``UpgradePlan.home_busy``: ``home_migration.WhatPauses.said``): the agents by project,
+    the watcher, Remote, the other rlx windows, the service and any session rlx cannot resume,
+    each once, in rlx's words, and what that costs each agent; or the ``live`` agents the frame
+    shows when the plan read none (the reviewer's m7 on #31). asq names no command (R13)."""
+    text = Text()
+    if plan.home_blocked is not None:
+        text.append("⚠ rlx cannot pause everything on this home, so it does not move it: ")
+        text.append(plan.home_blocked)
+        return text
+    if not plan.home_busy:
+        if live:
+            agents = "the running agent" if live == 1 else f"the {live} running agents"
+            text.append(
+                f"To move it, rlx pauses {agents} and resumes each after it, under its own name."
+            )
+        else:
+            text.append("Nothing runs on this home: nothing is paused.")
+        return text
+    text.append("To move it, rlx pauses everything that runs on it and resumes it all after:")
+    for line in plan.home_busy:
+        text.append("\n")
+        text.append(line)
+    return text
 
 
 def remote_line(plan: UpgradePlan) -> str | None:
@@ -200,9 +200,10 @@ class UpdateScreen(ModalScreen[bool]):
     def offers_update(self) -> bool:
         """Whether *Restart & update* is offered: an install asq updates, with nothing of
         another program's in the way (:func:`taken_line`); or the home's move alone, which is
-        rlx's own on any install (#31)."""
+        rlx's own on any install (#31), unless there is something on the home rlx cannot pause
+        (``UpgradePlan.home_blocked``), which the dialog says instead."""
         if self.moves_home_only:
-            return True
+            return self.plan.home_blocked is None
         return self.plan.runnable and taken_line(self.plan) is None
 
     def body(self) -> Text:
@@ -211,7 +212,7 @@ class UpdateScreen(ModalScreen[bool]):
         move = self.plan.home_move
         if self.moves_home_only and move is not None:
             text.append(f"rlx closes, moves its home ({move}) and reopens here.\n")
-            text.append(home_busy_line(self.plan.home_busy, self.live))
+            text.append(home_pause_text(self.plan, self.live))
             if self.status is not None:
                 text.append("\n")
                 text.append(self.status, style="dim")
@@ -246,7 +247,10 @@ class UpdateScreen(ModalScreen[bool]):
             )
             text.append(agents_line(self.live))
         if move is not None and not self.moves_home_only:
-            text.append(f"\nIt also moves rlx's home ({move}), once nothing runs on it.")
+            text.append(
+                f"\nIt also moves rlx's home ({move}): it pauses every agent for the move and "
+                "resumes each after it."
+            )
         remote = remote_line(self.plan)
         if remote is not None:
             text.append("\n")
