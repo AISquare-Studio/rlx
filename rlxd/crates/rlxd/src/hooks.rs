@@ -202,7 +202,9 @@ fn test_hold() -> Option<Duration> {
 ///
 /// A relative home is read from the hook's folder, as `rlx hook` reads it there, never
 /// from rlxd's: whether it names `~/.aisquare`, and so the default home, depends on where
-/// it is read from. A hook that names one but sent no folder is refused.
+/// it is read from. A hook that names one but sent no folder is refused, and so is one
+/// that sent a relative folder: rlxd-hook sends its whole working directory, and a
+/// relative one would itself be read from rlxd's.
 fn same_home(own: &Home, params: &HookParams) -> Result<(), String> {
     let var = |name: &str| {
         params
@@ -213,7 +215,11 @@ fn same_home(own: &Home, params: &HookParams) -> Result<(), String> {
     };
     let user = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     let user_home = var(user).map(PathBuf::from).or_else(std::env::home_dir);
-    let cwd = params.cwd.as_deref().map(Path::new);
+    let cwd = params
+        .cwd
+        .as_deref()
+        .map(Path::new)
+        .filter(|dir| dir.is_absolute());
     let relative = |name: &str| {
         var(name).is_some_and(|value| {
             Home::named_path(&value, user_home.as_deref()).is_ok_and(|path| path.is_relative())
@@ -222,7 +228,7 @@ fn same_home(own: &Home, params: &HookParams) -> Result<(), String> {
     if cwd.is_none() && (relative("RLX_HOME") || relative("AISQUARE_HOME")) {
         return Err(
             "the hook names its rlx home by a relative path but sent no folder to read it \
-             from: run as `rlx hook`, which reads it where it runs"
+             from (or a relative one): run as `rlx hook`, which reads it where it runs"
                 .to_owned(),
         );
     }
@@ -437,6 +443,20 @@ mod tests {
             same_home(&own, &hook_naming(&user, "~/.aisquare", None)),
             Ok(())
         );
+
+        // A relative folder is no folder (the tester's F, #762): it would be read from
+        // rlxd's own. A home that is not relative needs none.
+        for cwd in [".", "proj"] {
+            let refused = same_home(&own, &hook_naming(&user, ".aisquare", Some(Path::new(cwd))));
+            assert!(
+                refused
+                    .as_ref()
+                    .is_err_and(|why| why.contains("sent no folder")),
+                "cwd {cwd}: {refused:?}"
+            );
+        }
+        let placed = hook_naming(&user, "~/.aisquare", Some(Path::new(".")));
+        assert_eq!(same_home(&own, &placed), Ok(()));
         let _ = std::fs::remove_dir_all(&scratch);
     }
 }
