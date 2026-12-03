@@ -589,6 +589,9 @@ def test_opening_and_closing_the_dialog_leaves_the_app_keys_as_they_were(
         dialog = app.screen
         assert isinstance(dialog, SpawnDialog)
         dialog_keys = set(dialog._bindings.key_to_bindings) - screen_keys
+        # A coder's label takes typing; the manager the sidebar opens on here (OA7) locks it.
+        select(dialog, "role").value = "coder"
+        await settle(pilot)
         label_input(dialog).focus()
         await pilot.press("q")  # typed into the form, not the app's quit
         await pilot.pause()
@@ -1633,7 +1636,8 @@ def test_a_receipt_dismisses_toasts_it_and_its_notes_refreshes_and_opens_the_new
     assert all(message.startswith("%9:") for message, _ in notices[3:]), notices[3:]
     assert refreshes >= 1
     assert current == f"agent-{agent.id}"  # the new agent's live pane is what shows next
-    assert [call[1] for call in spawns.calls] == ["coder"]
+    # The sidebar's default for a project with no manager (OA7); the receipt is scripted.
+    assert [call[1] for call in spawns.calls] == ["manager"]
 
 
 async def _first_frame(app: RecordingFleetApp) -> None:
