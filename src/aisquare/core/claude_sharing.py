@@ -793,6 +793,23 @@ def widens(rule: str, allowed: Sequence[str]) -> bool:
     )
 
 
+def overlaps(ask: str, allow: str) -> bool:
+    """Whether a command ``allow`` lets through may be one the open Bash rule ``ask`` asks
+    about: at the plain claude the ask wins for it. On the safe side: a command head that is a
+    string prefix counts (``Bash(rlx *)`` over ``Bash(rlx fleet ls:*)``), and so does a Bash
+    allow whose command cannot be read (one that opens with ``*``). Another tool's allow never
+    does."""
+    shape = _bash_command(ask)
+    if shape is None or _BASH_RULE.fullmatch(allow) is None:
+        return False
+    allowing = _bash_command(allow)
+    if allowing is None:
+        return True
+    head, _ = shape
+    theirs, opened = allowing
+    return not head or theirs.startswith(head) or (opened and head.startswith(theirs))
+
+
 def denying(account: ClaudeAccount, rules: Sequence[str]) -> list[str]:
     """The entries of ``account``'s own ``deny`` that :func:`catches` a command one of
     ``rules`` allows: what Claude Code refuses there whatever the allow says. Nothing when its
@@ -829,16 +846,22 @@ def merged_permissions(
 
     That holds for a rule as written, string for string. Claude Code ranks deny over ask over
     allow whatever file a rule comes from, so a broader rule of the plain claude's still beats
-    the slot's own narrower allow. ``clear_of`` are the slot's own allow rules (a Kimi slot's
-    ``claude_provider.board_rules()``):
+    the slot's own narrower allow. ``clear_of`` are rlx's own allow rules in the slot (a Kimi
+    slot's ``claude_provider.board_rules()``), which are rlx's, not the owner's decision:
 
+    - they never count as decided against a plain ``deny`` or ``ask``: one string-equal to
+      them (``Bash(aisquare task:*)``) is merged like any other;
+    - a plain ``deny`` is always merged, whatever it catches: what the owner denied stays
+      denied (Claude Code refuses it over the allow), and a launch says which board commands
+      it stops (``account_provider``);
+    - a plain ``ask`` on one board command or part of one (``Bash(aisquare task:*)``,
+      ``Bash(aisquare task done:*)``) is merged: the owner asked to be asked about it;
     - a plain ``ask`` broader than one of them (:func:`widens`: ``Bash``, ``Bash(*)``,
       ``Bash(aisquare:*)``, ``Bash(rlx *)``) is not merged: it was written for a person at
-      the plain claude, and would stop every board command an unattended agent runs;
-    - a plain ``ask`` on one board command or part of one (``Bash(aisquare task done:*)``) is
-      merged: the owner asked to be asked about that command;
-    - a plain ``deny`` is always merged, whatever it catches: what the owner denied stays
-      denied, and a launch says which board commands it stops (``account_provider``)."""
+      the plain claude, and would stop every board command an unattended agent runs. Nor is
+      a plain ``allow`` it was overriding there (:func:`overlaps`, rlx's own rules aside): a
+      command like ``rlx fleet ls`` then has no rule on the slot and asks, as it does at the
+      plain claude, rather than running on an allow the ask had held back."""
     mine = own.get("permissions", {})
     if not isinstance(mine, dict):
         return dict(own), {name: list(entries) for name, entries in added_before.items()}
@@ -851,14 +874,34 @@ def merged_permissions(
             continue
         before = set(added_before.get(name, ()))
         kept[name] = [e for e in current if not (isinstance(e, str) and e in before)]
+    rlx_own = set(clear_of)
     decided = {e for name in _RULE_LISTS for e in kept.get(name, ()) if isinstance(e, str)}
+    # What the owner decided in the slot: rlx's own allow rules are not that, so a plain deny
+    # or ask equal to one is merged (Claude Code then refuses it, or asks, over the allow).
+    by_owner = {
+        e
+        for name in _RULE_LISTS
+        for e in kept.get(name, ())
+        if isinstance(e, str) and not (name == "allow" and e in rlx_own)
+    }
+    asked = [e for e in _entries(theirs, "ask") or [] if isinstance(e, str)]
+    too_broad = [e for e in asked if widens(e, clear_of)] if clear_of else []
     lists: dict[str, list[Any]] = {}
     added: dict[str, list[str]] = {}
     for name, entries in kept.items():
-        taken = decided if name in _RULE_LISTS else {e for e in entries if isinstance(e, str)}
+        if name in ("ask", "deny"):
+            taken = by_owner
+        elif name == "allow":
+            taken = decided
+        else:
+            taken = {e for e in entries if isinstance(e, str)}
         offered = [e for e in _entries(theirs, name) or [] if isinstance(e, str)]
-        if clear_of and name == "ask":
-            offered = [e for e in offered if not widens(e, clear_of)]
+        if name == "ask":
+            offered = [e for e in offered if e not in too_broad]
+        elif name == "allow" and too_broad:
+            offered = [
+                e for e in offered if e in rlx_own or not any(overlaps(ask, e) for ask in too_broad)
+            ]
         new = [e for e in dict.fromkeys(offered) if e not in taken]
         if new:
             added[name] = new
@@ -897,8 +940,9 @@ def merge_permissions(
 
     ``own_rules`` are rules the slot allows itself (a Kimi slot's
     ``claude_provider.board_rules()``): made sure of in its own allow first, so they are never
-    taken for the plain claude's, and kept clear of a plain ask broader than they are
-    (``clear_of``). A plain deny is merged whatever it catches.
+    taken for the plain claude's, and kept clear of a plain ask broader than they are and of
+    the plain allows that ask overrode (``clear_of``). A plain deny, or a narrower ask, is
+    merged whatever it catches, one equal to a rule of theirs too.
 
     :class:`SharingError` when ``source`` cannot be read or holds no JSON object, when the
     account's own cannot, and when the account's is a link (whatever it points to is not the

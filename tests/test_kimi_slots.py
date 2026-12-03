@@ -717,6 +717,94 @@ def test_a_plain_deny_is_always_merged_and_a_launch_says_what_it_stops(
     assert not any("denies" in note for note in notes)
 
 
+def test_a_plain_deny_or_ask_equal_to_a_board_rule_is_merged_and_said(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31441: rlx's own board rules in the slot's allow counted as the slot's decision,
+    so a plain deny string-equal to one (``Bash(aisquare task:*)``) was dropped with no word,
+    and the Kimi agent ran 'aisquare task claim 1' unprompted. They are rlx's, not the
+    owner's: the deny is merged (Claude Code refuses over the allow), and so is an equal ask."""
+    _installed(monkeypatch)
+    denied = ["Bash(aisquare task:*)", "Bash(rlx board:*)"]
+    _plain_settings(fake_home, {"permissions": {"deny": denied, "ask": ["Bash(aisquare note:*)"]}})
+    account = kimi_slots.add(FAKE_KEY).status.account
+
+    rules = _rules(account)
+    assert rules["deny"] == denied and rules["ask"] == ["Bash(aisquare note:*)"]
+    assert rules["allow"] == provider.board_rules()  # rlx's, and still there under the deny
+    routed = account_provider.of_account(account)
+    assert routed is not None
+    notes = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT).notes
+    assert [note for note in notes if "denies" in note] == [
+        f"account {account.slot}'s settings.json denies Bash(aisquare task:*), "
+        "Bash(rlx board:*): its agent will not run what that covers of rlx's board commands "
+        "(task, board)"
+    ]
+    # A sync, and a launch that makes sure of the board rules again, keep them all.
+    service.share_settings()
+    assert _rules(account) == rules
+
+
+def test_a_dropped_broad_ask_takes_the_plain_allows_it_overrode_with_it(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31441: with the plain claude's ask of ``Bash(rlx *)`` dropped, its allow of
+    ``Bash(rlx fleet ls:*)`` was merged, and 'rlx fleet ls' ran on the Kimi slot with no
+    dialog, where the plain claude asks (ask beats allow). The allows that ask overrode are
+    not merged; rlx's own rules and other tools' allows are."""
+    _installed(monkeypatch)
+    _plain_settings(
+        fake_home,
+        {
+            "permissions": {
+                "allow": [
+                    "Bash(rlx fleet ls:*)",
+                    "Bash(rlx)",
+                    "Bash(git push:*)",
+                    "Bash(aisquare task:*)",
+                    "Read(./src/**)",
+                ],
+                "ask": ["Bash(rlx *)"],
+            }
+        },
+    )
+    account = kimi_slots.add(FAKE_KEY).status.account
+
+    rules = _rules(account)
+    assert rules["ask"] == []
+    assert rules["allow"] == [*provider.board_rules(), "Bash(git push:*)", "Read(./src/**)"]
+
+    # Bash asked of everything at the plain claude: no Bash allow of its comes along.
+    merged, added = sharing.merged_permissions(
+        {},
+        {
+            "permissions": {
+                "ask": ["Bash"],
+                "allow": ["Bash(git push:*)", "Bash(* --help)", "Read(x)"],
+            }
+        },
+        {},
+        clear_of=provider.board_rules(),
+    )
+    assert merged["permissions"]["allow"] == ["Read(x)"] and "ask" not in added
+
+
+@pytest.mark.parametrize(
+    ("ask", "allow", "overrode"),
+    [
+        ("Bash", "Bash(git push:*)", True),
+        ("Bash(rlx *)", "Bash(rlx fleet ls:*)", True),
+        ("Bash(rlx *)", "Bash(rlx)", True),
+        ("Bash(aisquare:*)", "Bash(aisquare fleet top)", True),
+        ("Bash(rlx *)", "Bash(* --help)", True),
+        ("Bash(rlx *)", "Bash(git push:*)", False),
+        ("Bash(aisquare:*)", "Read(./src/**)", False),
+    ],
+)
+def test_which_plain_allows_a_broad_ask_overrode(ask: str, allow: str, overrode: bool) -> None:
+    assert sharing.overlaps(ask, allow) is overrode
+
+
 @pytest.mark.parametrize(
     ("rule", "wider"),
     [
