@@ -138,12 +138,11 @@ def test_every_rlxd_rlx_runs_is_told_its_home(
     def popen(argv: list[str], **kwargs: Any) -> None:
         envs.append((argv[0], kwargs["env"]))
 
-    monkeypatch.setattr(upgrade_daemons.subprocess, "run", run)
-    monkeypatch.setattr(upgrade_daemons.subprocess, "Popen", popen)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     upgrade_daemons.Rlxd(("rlxd",))._run("status")
     upgrade_daemons.spawn_detached(["rlxd", "serve", "--detach"], None, kind="rlxd")
     upgrade_daemons.spawn_detached(["rlx", "watch"], None, kind="watch")
-    monkeypatch.setattr(connectors_cli.subprocess, "run", run)
     connectors_cli.run_rlxd(["rlxd", "call", "connectors.list"])
 
     told = {what: env.get(paths.RLX_HOME_ENV) for what, env in envs}
