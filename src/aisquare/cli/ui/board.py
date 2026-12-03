@@ -1499,7 +1499,7 @@ class BoardPanel(Vertical):
             self._show_detail(detail)
             return
         else:
-            detail.append(f"🔔 {label} waits for you in its pane", style="bold")
+            detail.append(f"🔔 {self._agent_said(kind, label)}", style="bold")
         detail.append("\nAnswer it in rlx: its row in the left pane opens the pane.", style="dim")
         self.detail_moment = None
         self._show_detail(detail)
