@@ -580,6 +580,10 @@ USER_HOME_VARS = ("HOME", "USERPROFILE") if os.name == "nt" else ("HOME",)
 NATIVE_SUITES = ("test_claude_native", "test_codex_native")
 #: The one test file that may ask for :func:`real_home`: the opt-in real-account e2e.
 REAL_HOME_FILES = frozenset({"test_cross_account_e2e.py"})
+#: The opt-in live tests on another model provider's account, which run the real ``claude``
+#: against that provider beside the native suites, not among them: a native module that skips
+#: fails CI (``tests/run_claude_native.py``), and these skip without their key. Each by name.
+LIVE_PROVIDER_FILES = frozenset({"test_kimi_live_e2e.py"})
 #: The test files whose tests, and their children, may reach the network (#80), each by its
 #: exact name: the native suites, which drive the real Claude Code and Codex, and the opt-in
 #: real-account e2e. A new file is added here on purpose, never let in by a prefix (reviewer
@@ -589,6 +593,7 @@ NETWORK_FILES = frozenset(
         "test_claude_native.py",
         "test_claude_native_accounts.py",
         "test_claude_native_fleet.py",
+        "test_claude_native_kimi_fleet.py",
         "test_claude_native_transcript.py",
         "test_codex_native.py",
         "test_codex_native_295_296.py",
@@ -596,6 +601,7 @@ NETWORK_FILES = frozenset(
         "test_codex_native_sharing.py",
         "test_codex_native_spawn_args.py",
         *REAL_HOME_FILES,
+        *LIVE_PROVIDER_FILES,
     }
 )
 
@@ -612,7 +618,9 @@ def _may_ask(request: pytest.FixtureRequest, fixture: str, allowed: bool) -> Non
         return
     who = ", ".join(sorted(REAL_HOME_FILES))
     if fixture != "real_home":
-        who = f"the native suites' files (test_claude_native*, test_codex_native*) and {who}"
+        live = ", ".join(sorted(LIVE_PROVIDER_FILES))
+        native = "the native suites' files (test_claude_native*, test_codex_native*)"
+        who = f"{native}, {live} and {who}"
     pytest.fail(
         f"{request.node.nodeid} may not ask for {fixture}: only {who} may (tests/conftest.py)",
         pytrace=False,
@@ -779,7 +787,9 @@ def real_agent_binaries(
     run's own roots (``tests/keychain_guard/rlx_keychain_guard.py``)."""
     name = request.node.path.name
     _may_ask(
-        request, "real_agent_binaries", name.startswith(NATIVE_SUITES) or name in REAL_HOME_FILES
+        request,
+        "real_agent_binaries",
+        name.startswith(NATIVE_SUITES) or name in REAL_HOME_FILES or name in LIVE_PROVIDER_FILES,
     )
     monkeypatch.setenv(rlx_keychain_guard.AGENTS_VAR, "1")
     before, _ = rlx_keychain_guard.lift(agents=True)

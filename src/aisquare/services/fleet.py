@@ -159,6 +159,7 @@ from aisquare.models import (
     TeamTask,
 )
 from aisquare.services import (
+    account_provider,
     agent_events,
     agent_launch,
     agent_tmp,
@@ -15765,6 +15766,11 @@ def switch(
                 f"{label!r} already runs on {claude_accounts_core.label(target)} "
                 f"(slot {target.slot})"
             )
+        # Never between model providers (a Kimi Code-backed slot and an Anthropic account),
+        # fresh or resumed, by hand or by the hand-over: refused before anything is stopped.
+        across = account_provider.crossing(kind, current, target)
+        if across is not None:
+            raise FleetError(f"cannot switch {label!r}: {across} — nothing was changed")
         if (
             adapter is not None
             and not adapter.capabilities.resumes_across_homes
@@ -17351,6 +17357,11 @@ def restart(
     if onto is not None:
         fresh = True
         notes.append(_crossing_note(record.agent, onto))
+    elif not fresh and account_provider.crosses(whose, slot, choice.account):
+        # A take-over onto another model provider's account (a Kimi Code-backed slot and an
+        # Anthropic one): no conversation moves between providers, so it starts fresh.
+        fresh = True
+        notes.append(account_provider.crossing_note(whose, slot, choice.account))
     elif (
         replays is not None
         and not replays.capabilities.resumes_across_homes
@@ -17911,6 +17922,23 @@ def _forkable(
                 "starts fresh with a hand-off prompt"
             )
             return None, wanted
+    elif forks.accounts is not None:
+        # Never forked onto another model provider's account (a Kimi Code-backed slot and an
+        # Anthropic one): its thinking and model ids are the provider's that wrote them.
+        try:
+            onto = claude_accounts_service.choose(
+                wanted, role=role, project=project, agent=forks.id
+            ).account
+        except claude_accounts_service.NoSuchAccount:
+            onto = None  # the spawn refuses it, with its own words
+        else:
+            if account_provider.crosses(forks.id, record.account_slot, onto):
+                notes.append(
+                    account_provider.crossing_note(
+                        forks.id, record.account_slot, onto, who="the new agent"
+                    )
+                )
+                return None, wanted
     notes.append(f"forked as {named} forks a session: `{install_route.command_line(fork.args)}`")
     return replace(found, fork=True), wanted
 

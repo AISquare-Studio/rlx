@@ -6289,6 +6289,9 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None) -> Path:
     # The directory is leaving either way; a settings.json we cannot parse is not a stop.
     with contextlib.suppress(Exception):
         agents_service.disconnect(account.agent, core.agent_config_dir(account))
+    # Read before the key goes: a key-signed slot (Kimi Code) is no "slot that had no login".
+    provider = claude_provider.provider_of(account)
+    signed_by = f"a {provider.label} key account" if provider is not None else None
     if claude_provider.forget_key(account) and notes is not None:
         notes.append(
             "its Kimi Code key file was deleted (the key itself stays valid in the "
@@ -6301,12 +6304,17 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None) -> Path:
     forget_arrangement(account.slot, account)
     # Only an email can stand in for the slot: an API-key login reads `API key`.
     email = identity.email if identity is not None and "@" in identity.email else None
-    _retarget_bindings(account.slot, alias, email, notes)
+    _retarget_bindings(account.slot, alias, email, notes, signed_by=signed_by)
     return moved
 
 
 def _retarget_bindings(
-    slot: int, alias: str | None, email: str | None, notes: list[str] | None
+    slot: int,
+    alias: str | None,
+    email: str | None,
+    notes: list[str] | None,
+    *,
+    signed_by: str | None = None,
 ) -> None:
     """Role bindings that named the removed slot by NUMBER or ALIAS now name its email, or nothing.
 
@@ -6319,9 +6327,9 @@ def _retarget_bindings(
     ``work`` again is the ordinary thing to do (second round). The email keeps
     the operator's intent and dangles honestly: ``launch`` refuses with the
     rung named, ``doctor`` flags it, and it resolves again the day that person
-    signs back in. With no email to name (a slot that never signed in), the
-    binding's account is cleared instead. Both go through the one config
-    writer, ``bind_role``.
+    signs back in. With no email to name (a slot that never signed in, or one signed by a
+    key: ``signed_by`` says which, ``a Kimi Code key account``), the binding's account is
+    cleared instead. Both go through the one config writer, ``bind_role``.
     """
     # The notes, where asq shows them (Settings > Accounts' Remove notice), say *preset*, as
     # its Spawn dialog and App settings do (Q15; tester #4949); a shell's are as they were.
@@ -6350,12 +6358,12 @@ def _retarget_bindings(
                 )
             else:
                 settings_service.bind_role(role, clear_account=True)
+                what = signed_by or "which had no login"
                 note = (
-                    f"{role}'s preset named {named}, which had no login — the preset's "
-                    "account is cleared"
+                    f"{role}'s preset named {named}, {what} — the preset's account is cleared"
                     if app
-                    else f"role {role} was bound to {named}, which had no login — the account "
-                    "binding is cleared"
+                    else f"role {role} was bound to {named}, {what} — the account binding is "
+                    "cleared"
                 )
         except Exception as exc:
             whose = f"{role}'s preset" if app else f"role {role}"
