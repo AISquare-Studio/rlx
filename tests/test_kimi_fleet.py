@@ -242,7 +242,9 @@ def test_a_kimi_launch_carries_no_shell_login_and_no_tracing_header(
 ) -> None:
     """Measured on Claude Code 2.1.335: a shell's ANTHROPIC_API_KEY goes to the slot's host as
     x-api-key, and its ANTHROPIC_CUSTOM_HEADERS go there too. Neither reaches a Kimi launch,
-    tracing off as on, and the line names them without their values."""
+    tracing off as on: the account's own launch environment drops the logins and the headers
+    (``claude_accounts.apply_launch_env``), and the scrub what routing is left, naming it
+    without its value."""
     kimi = _kimi(_claude("kimi@example.com"))
     _usage(monkeypatch, {kimi.slot: 10.0})
     monkeypatch.setenv("ANTHROPIC_API_KEY", SHELL_ANTHROPIC_KEY)
@@ -256,9 +258,31 @@ def test_a_kimi_launch_carries_no_shell_login_and_no_tracing_header(
     for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_BASE_URL"):
         assert name not in env, f"{name} reached a Kimi launch"
     said = _said(result)
-    assert f"accounts: account {kimi.slot} runs on Kimi Code (api.kimi.ai) — not passing " in said
-    assert "ANTHROPIC_API_KEY" in said and "ANTHROPIC_CUSTOM_HEADERS" in said
+    assert (
+        f"accounts: account {kimi.slot} runs on Kimi Code (api.kimi.ai) — not passing "
+        "ANTHROPIC_BASE_URL from this environment to it"
+    ) in said
     assert SHELL_ANTHROPIC_KEY not in said and "ws-test-secret" not in said
+    assert "gateway.example" not in said
+
+
+def test_the_scrub_drops_every_login_and_header_onto_a_kimi_slot_by_itself(
+    machine: Path,  # noqa: F811
+) -> None:
+    """The scrub is a backstop of its own: whatever reaches it on a Kimi launch, the tracing
+    routing and every login the seam names go, by name."""
+    kimi = _kimi(core.create_account())
+    env = {
+        "ANTHROPIC_API_KEY": SHELL_ANTHROPIC_KEY,
+        "ANTHROPIC_CUSTOM_HEADERS": WORKSPACE_HEADER,
+        "ANTHROPIC_BASE_URL": "http://127.0.0.1:9",
+        "PATH": "/usr/bin",
+    }
+
+    dropped = account_provider.scrub(env, account_provider.of_account(kimi))
+
+    assert env == {"PATH": "/usr/bin"}
+    assert set(dropped) == {"ANTHROPIC_API_KEY", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_BASE_URL"}
 
 
 def test_a_launch_from_a_kimi_pane_onto_an_anthropic_account_drops_kimis_routing(

@@ -9,16 +9,16 @@ What it does, through the fleet path a user takes (the ``native`` kit of
 ``tests/test_claude_native.py``: a home, a project and a tmux server of their own, all
 removed after):
 
-1. Makes a throwaway Kimi-backed slot from the key file (read by path, copied into the slot's
-   own 0600 key file, never printed): the marker's ``provider`` object, Kimi's settings and an
-   ``apiKeyHelper``, rlx's hooks, the workspace trusted.
+1. Makes a throwaway Kimi-backed slot from the key file (read by path, never printed) as
+   ``rlx accounts add --kimi --key-file`` does (``services.kimi_slots.add``), the workspace
+   trusted.
 2. ``fleet spawn coder --account <slot>`` with a first message that asks for one Bash call.
    The pane reaches the prompt with no dialog; the session joins the board; the tool runs;
    the answer comes from ``k3.1-pro``.
 3. ``fleet stop``: the session ends through its own ``SessionEnd``.
 4. ``fleet restart``: the same session id resumes, on the Kimi slot; ``/status`` names Kimi's
    base URL; ``fleet tell`` reaches it and it answers.
-5. The slot is removed with the home.
+5. The slot is removed as ``rlx accounts remove`` removes it, its key file with it.
 
 The key never reaches an assertion message, a log or the board: what is checked is read from
 the screen, the transcript and the store, and none of them holds it (``apiKeyHelper``).
@@ -33,8 +33,6 @@ import shutil
 import subprocess
 import tempfile
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -51,7 +49,8 @@ from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import ClaudeAccount, FleetAgent, ProjectInfo, TeamSession
-from aisquare.services import fleet, team
+from aisquare.services import claude_accounts as accounts_service
+from aisquare.services import fleet, kimi_slots, team
 from tests.test_claude_native import (
     AGENT,
     QUIET_ENV,
@@ -78,72 +77,37 @@ TOLD = "Reply with the single word: back"
 
 
 def _key() -> str:
-    """The dev key, stripped. Held in memory for the region probe and the slot's file only."""
+    """The dev key, stripped. Held in memory only to hand to the slot's creation."""
     return KEY_FILE.read_text(encoding="utf-8").strip()
 
 
-def _region(key: str) -> str:
-    """The region whose ``/v1/models`` accepts the key: global first, then China, as A1's
-    slot creation detects it. ``AISQUARE_TEST_KIMI_REGION`` names it outright."""
-    named = os.environ.get("AISQUARE_TEST_KIMI_REGION")
-    if named:
-        return named
-    for region, base in claude_provider.REGIONS.items():
-        request = urllib.request.Request(
-            base.rstrip("/") + "/v1/models", headers={"Authorization": f"Bearer {key}"}
-        )
-        try:
-            with urllib.request.urlopen(request, timeout=15) as answer:
-                if answer.status == 200:
-                    return region
-        except (urllib.error.URLError, TimeoutError):
-            continue
-    pytest.fail("the dev key is accepted by neither Kimi region's /v1/models")
-
-
 def kimi_slot(workspace: Path) -> ClaudeAccount:
-    """A throwaway Kimi-backed slot under the test's own home, as A1's ``accounts add`` leaves
-    one: marker, 0600 key file, Kimi's Claude Code settings, onboarding done, ``workspace``
-    trusted, rlx's hooks installed."""
-    key = _key()
-    region = _region(key)
-    account = core.create_account()
-    marker = account.config_dir / core.MARKER
-    data = json.loads(marker.read_text(encoding="utf-8"))
-    data[claude_provider.MARKER_FIELD] = claude_provider.marker_record(
-        region, claude_provider.DEFAULT_MODEL
+    """A throwaway Kimi-backed slot under the test's own home, made the way ``rlx accounts add
+    --kimi --key-file`` makes it (``services.kimi_slots.add``: the key checked with Kimi, the
+    region found, the 0600 key file, Kimi's settings, the first-run answers, rlx's hooks),
+    then ``workspace`` trusted, the one Bash call allowed and Claude Code's own side traffic
+    off, as the native suites' config dirs have it."""
+    added = kimi_slots.add(_key(), region=os.environ.get("AISQUARE_TEST_KIMI_REGION"))
+    account = next(a for a in core.managed_accounts() if a.slot == added.status.account.slot)
+    _merge(
+        account.config_dir / "settings.json",
+        env=dict(QUIET_ENV),
+        permissions={"allow": [f"Bash(echo {TOOL_WORD})"]},
     )
-    marker.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    key_path = account.config_dir / claude_provider.KEY_FILE
-    fd = os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(key + "\n")
-    del key
-    model = claude_provider.DEFAULT_MODEL
-    window = str(claude_provider.CONTEXT_WINDOWS[model])
-    env = {
-        claude_provider.BASE_URL_VAR: claude_provider.REGIONS[region],
-        **dict.fromkeys(claude_provider.MODEL_VARS, model),
-        claude_provider.EFFORT_VAR: "high",
-        **dict.fromkeys(claude_provider.WINDOW_VARS, window),
-        **QUIET_ENV,
-    }
-    settings = {
-        "env": env,
-        "apiKeyHelper": f"cat {shlex.quote(key_path.as_posix())}",
-        "permissions": {"allow": [f"Bash(echo {TOOL_WORD})"]},
-    }
-    (account.config_dir / "settings.json").write_text(json.dumps(settings, indent=2))
-    state = {
-        "hasCompletedOnboarding": True,
-        "lastOnboardingVersion": "2.1.335",
-        "theme": "dark",
-        "projects": {str(workspace): {"hasTrustDialogAccepted": True, "allowedTools": []}},
-    }
-    (account.config_dir / ".claude.json").write_text(json.dumps(state), encoding="utf-8")
-    agents.install_hooks(AGENT, account.config_dir)
-    assert claude_provider.is_kimi(account)
+    _merge(
+        core.claude_json_path(account),
+        projects={str(workspace): {"hasTrustDialogAccepted": True, "allowedTools": []}},
+    )
+    assert claude_provider.is_kimi(account) and core.hooks_in(account)
     return account
+
+
+def _merge(path: Path, **fields: Any) -> None:
+    """``fields`` into the JSON object in ``path``, a mapping merged into its own."""
+    data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    for name, value in fields.items():
+        data[name] = {**data.get(name, {}), **value} if isinstance(value, dict) else value
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
 @dataclass
@@ -251,6 +215,8 @@ def live(
         project = team.activate(workspace)
         srv = fleet.server(config.fleet)
         yield Live(project, srv, account, workspace)
+        accounts_service.remove(account)  # `rlx accounts remove <slot>`: the slot and its key
+        assert not (account.config_dir / claude_provider.KEY_FILE).exists()
     finally:
         if srv is not None:
             end_server(srv)
