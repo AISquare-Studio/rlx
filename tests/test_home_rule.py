@@ -159,9 +159,11 @@ def test_every_rlxd_rlx_runs_is_told_its_home(
     home = str(user / ".rlx")
     envs: list[tuple[str, dict[str, str]]] = []
 
-    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def run(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
         envs.append((argv[1], kwargs["env"]))
-        return subprocess.CompletedProcess(argv, 0, "{}", "")
+        if kwargs.get("text"):
+            return subprocess.CompletedProcess(argv, 0, "{}", "")
+        return subprocess.CompletedProcess(argv, 0, b"{}", b"")  # connectors' reads bytes (#777)
 
     def popen(argv: list[str], **kwargs: Any) -> None:
         envs.append((argv[0], kwargs["env"]))
