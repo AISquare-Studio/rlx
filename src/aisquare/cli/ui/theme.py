@@ -613,12 +613,44 @@ def chip_colours(theme: Theme) -> dict[str, str]:
     return chips
 
 
+GUIDE_PREFIX = "rlx-guide-"
+"""A sidebar group's guide line (OA8), one per ground it is drawn on: ``$rlx-guide-surface`` and
+``$rlx-guide-panel``, a member card's two stripes, and ``$rlx-guide-background``, an empty group's
+line, on the list's own ground."""
+
+GUIDE_GROUNDS: tuple[str, ...] = ("background", "surface", "panel")
+
+GUIDE_STRENGTH = 0.25
+"""How much of the text colour the guide line lays over its ground: 1.37:1 to 2.23:1 there in
+every theme of known colours, visible, and well below text (4.5:1)."""
+
+
+def guide_colours(theme: Theme) -> dict[str, str]:
+    """The guide line's colour on each of :data:`GUIDE_GROUNDS` under ``theme`` (OA8): the theme's
+    text at :data:`GUIDE_STRENGTH` over that ground, worked out here and opaque. Textual lays a
+    translucent border colour over the PARENT's ground, never the card's own stripe, so one
+    ``$foreground 25%`` measured 1.00:1 on a stripe in catppuccin-mocha and atom-one-light.
+
+    A theme of the terminal's own ANSI colours, whose ratios no one can know, draws it in the
+    terminal's own dim grey, ``ansi_bright_black``, as the Board's muted ink is there."""
+    colours = theme.to_color_system().generate()
+    grounds = {ground: Color.parse(colours[ground]) for ground in GUIDE_GROUNDS}
+    foreground = Color.parse(colours["foreground"])
+    if theme.ansi or any(c.ansi is not None for c in (foreground, *grounds.values())):
+        return {f"{GUIDE_PREFIX}{ground}": "ansi_bright_black" for ground in GUIDE_GROUNDS}
+    return {
+        f"{GUIDE_PREFIX}{ground}": colour.blend(foreground, GUIDE_STRENGTH).hex
+        for ground, colour in grounds.items()
+    }
+
+
 def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
     """The variables our apps add to every theme: the mark's (:data:`MARK_VARIABLE`, as
     :func:`mark_colour`), the sidebar's highlight while it holds the keyboard
     (:data:`HIGHLIGHT_VARIABLE`, :data:`HIGHLIGHT_TEXT_VARIABLE`, as :func:`highlight_colours`),
     each state's tone (:data:`TONE_PREFIX`, as :func:`tone_colours`), the sidebar actions'
-    ink (:data:`ACTION_VARIABLE`) and the Board's chips (:func:`chip_colours`).
+    ink (:data:`ACTION_VARIABLE`), the Board's chips (:func:`chip_colours`) and the sidebar
+    groups' guide line (:func:`guide_colours`).
 
     Merge it into the app's ``get_theme_variable_defaults``, Textual's place for an app's
     own variables. A theme that sets one (``rlx`` sets the first three) overrides it there.
@@ -634,6 +666,7 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
         **{f"{LABEL_PREFIX}{fill}": colour for fill, colour in label_colours(theme).items()},
         SELECTED_TEXT_VARIABLE: selected_text_colour(theme),
         **chip_colours(theme),
+        **guide_colours(theme),
     }
 
 

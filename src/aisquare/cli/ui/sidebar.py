@@ -1676,6 +1676,10 @@ ways on from it."""
 GROUP_TIP = f"click folds · F2 renames · {MENU_TIP} · drag to reorder"
 """A group header's gestures, on hover."""
 
+# A group's guide line (OA8): the left border of its members' cards and of its empty line, from
+# under its header to its last member, so a glance tells which projects are the group's. Its
+# colour is a soft tint of the theme's own text, one per ground (``theme.guide_colours``).
+
 
 def group_name_refusal(typed: str, group_id: str, taken: Iterable[ProjectGroup]) -> str | None:
     """Why a group header's field does not save ``typed``, in the sidebar's words: no name, or
@@ -1893,11 +1897,17 @@ class GroupHeader(DragHandle):
 
 class GroupEmptyLine(Static):
     """Under an expanded group with no project (#39): :data:`GROUP_EMPTY`, dim. Not a row the
-    arrows stop on; a card dropped on it goes into its group, as one dropped on the header."""
+    arrows stop on; a card dropped on it goes into its group, as one dropped on the header, and
+    a group dropped on it lands before its group (OA1)."""
 
-    # Wrapped, not cut: the narrowest sidebar keeps both ways on (two lines at 30 columns).
+    # Wrapped, not cut: the narrowest sidebar keeps both ways on (two lines at 30 columns). Its
+    # group's guide line (OA8) in its first column, as a member card's, on the list's own ground;
+    # its words where they were.
     DEFAULT_CSS = """
-    GroupEmptyLine { height: auto; padding: 0 1 0 4; color: $text-muted; }
+    GroupEmptyLine {
+        height: auto; padding: 0 1 0 3; color: $text-muted;
+        border-left: solid $rlx-guide-background;
+    }
     GroupEmptyLine.-drop-before { border-top: solid $accent; }
     """
 
@@ -1929,11 +1939,16 @@ class ProjectCard(Vertical):
     it and says so if the store refused, reopening the field with what was typed.
     """
 
+    # A group's member: its guide line (OA8) in the first of its two indent cells, so the indent
+    # keeps its width, in its stripe's colour (``theme.guide_colours``); the members' lines join
+    # into one from under the header to the last member shown, and it stops by itself at the
+    # next header or loose card.
     DEFAULT_CSS = """
     ProjectCard { height: auto; padding: 0 1; }
     ProjectCard.even { background: $surface; }
     ProjectCard.odd { background: $panel; }
-    ProjectCard.grouped { padding-left: 2; }
+    ProjectCard.grouped { padding-left: 1; border-left: solid $rlx-guide-surface; }
+    ProjectCard.grouped.odd { border-left: solid $rlx-guide-panel; }
     ProjectCard.marked #card-header { background: $secondary 30%; }
     ProjectCard.-dragging { opacity: 60%; }
     ProjectCard.-drop-before { border-top: solid $accent; }
@@ -3197,15 +3212,14 @@ class Sidebar(Vertical):
         """What a release here would drop onto, or ``None`` where it would snap back.
 
         A project drops onto a card (before it, in its scope) or a group header
-        (into that group, last); a group, onto an unpinned group's header (before
-        it). The list's own empty space below the last row is the end: the top
-        level for a project, the last group for a group. Nothing else is a place
-        — the main pane, the header, Settings and its status, the Pinned label, a
-        pinned card (pin order is ``p``'s), a card for a group, the rows being
-        dragged — and a release there changes nothing. Read as "below the list",
-        a drag abandoned over the main pane ungrouped its project and moved it
-        last, and one onto a pinned card took a pinned member out of its group
-        (review of #171).
+        (into that group, last); the list's own empty space below the last row is
+        the top level's end. A group lands anywhere in the list (OA1,
+        :meth:`_place_for_a_group`). Nothing else is a place — the main pane, the
+        header, Settings and its status, the Pinned label, a pinned card (pin
+        order is ``p``'s), the rows being dragged — and a release there changes
+        nothing. Read as "below the list", a drag abandoned over the main pane
+        ungrouped its project and moved it last, and one onto a pinned card took a
+        pinned member out of its group (review of #171).
         """
         drag = self._drag
         try:
@@ -3215,27 +3229,74 @@ class Sidebar(Vertical):
         if drag is None:
             return None
         holder = self.query_one("#projects", VerticalScroll)
+        if drag.kind == "group":
+            return self._place_for_a_group(widget, holder, drag.ident)
         if widget is holder:
             return holder
         for node in (widget, *widget.ancestors):
             if isinstance(node, GroupEmptyLine):
-                # Into its group, as onto the header; never a place for a group (#39).
-                return None if drag.kind == "group" else node
+                return node  # into its group, as onto the header
             if isinstance(node, GroupHeader):
-                if drag.kind == "group" and (
-                    node.group.pinned_at is not None or node.group.id == drag.ident
-                ):
-                    return None
                 return node
             if isinstance(node, ProjectCard):
-                if (
-                    drag.kind == "group"
-                    or node.project.pinned_at is not None
-                    or node.project.id in drag.project_ids
-                ):
+                if node.project.pinned_at is not None or node.project.id in drag.project_ids:
                     return None
                 return node
         return None
+
+    def _place_for_a_group(
+        self, widget: Widget, holder: VerticalScroll, ident: str
+    ) -> Widget | None:
+        """Where group ``ident``, dragged over ``widget``, would land (OA1): the row its drop mark
+        goes on, the same mark as a project's, or ``None`` where it snaps back.
+
+        Every row of the list is a place, as it is for a project: a group's header, its
+        members' cards and its empty line put it before that group; a loose card, or the
+        list's own empty space below the last row, after the last group, where the loose
+        projects start (groups are listed before them, ``project_groups.arrange``). The mark
+        is on the row it lands before: the group's header, or the first loose card shown (none
+        while no loose card shows). It snaps back where it would land where it is (onto its
+        own rows, or before the group after it), and anywhere in the Pinned section: a pinned
+        group's place, and a pinned card's, is the pin order, which is ``p``'s, and a pinned
+        group is not dragged (:meth:`GroupHeader.drag_state`).
+        """
+        before: str | None = None  # after the last group
+        if widget is not holder:
+            for node in (widget, *widget.ancestors):
+                if isinstance(node, GroupHeader):
+                    before = node.group.id
+                    break
+                if isinstance(node, GroupEmptyLine):
+                    before = node.group_id
+                    break
+                if isinstance(node, ProjectCard):
+                    if node.project.pinned_at is not None:
+                        return None
+                    before = node.scope  # its group's; a loose card's is None
+                    break
+            else:
+                return None  # not a row of the list
+        order = [e.group.id for e in self.arrangement.groups] if self.arrangement else []
+        if ident not in order or (before is not None and before not in order):
+            return None  # a pinned group's rows, or a group gone since the frame
+        rest = [group_id for group_id in order if group_id != ident]
+        if before == ident or order.index(ident) == (
+            rest.index(before) if before is not None else len(rest)
+        ):
+            return None  # it would land where it is
+        if before is not None:
+            return self._group_header(before)
+        return next(
+            (
+                card
+                for card in holder.children
+                if isinstance(card, ProjectCard)
+                and card.display
+                and card.scope is None
+                and card.project.pinned_at is None
+            ),
+            holder,
+        )
 
     def _mark_drop(self, target: Widget | None) -> None:
         if self._drop_target is target:
