@@ -114,6 +114,23 @@ to the first such account and resumes its session there, unless the limit
 lifts within 15 minutes. When all of its own agent's accounts are full, it can
 start fresh on the other agent's, with a brief of the work.
 
+### Run Claude Code on your Kimi Code subscription
+
+A Kimi account is a Claude Code account whose model is Kimi's (K3.1 Pro). Its agents work
+in the fleet like any other, and their requests draw on your Kimi Code membership quota,
+not an Anthropic plan:
+
+```sh
+rlx accounts add --kimi                          # asks for your Kimi Code Console key
+rlx fleet spawn coder --account <slot> --task <n>
+rlx accounts enable <slot>                       # let rlx pick it automatically too
+```
+
+An agent never moves between Kimi and Anthropic accounts mid-conversation. Remote Control
+and explainability tracing stand aside on a Kimi account.
+[Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) has the
+quota, what stands aside and why, and how to remove it.
+
 ## Over SSH
 
 You can open `rlx` over SSH into the same Mac while the Mac's own is open: both
@@ -191,6 +208,7 @@ turn ends or at its next prompt.
 
 | Page | What is in it |
 | --- | --- |
+| [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) | Run Claude Code on your Kimi Code subscription: the quota, adding the account, opting it into automatic selection, what stands aside (Remote Control, tracing, Anthropic's web tools), and removing it |
 | [Usage sharing](https://github.com/AISquare-Studio/rlx/blob/main/docs/usage-telemetry.md) | Opt-in, anonymous daily counts of how rlx is used: what is collected, what never is, how to see exactly what would be sent, and how to turn it off |
 
 ## Community
