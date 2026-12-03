@@ -306,6 +306,8 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "min_free_mb": 2048,
             "test_gate_mb": 0,
             "test_gate_wait_minutes": 15,
+            # The gate's cap on a pytest run's xdist workers (PL9).
+            "test_gate_workers": 3,
             # Auto admission by the machine's load, the default since it came (#12).
             "max_agents_per_project": "auto",
             "busy_floor": 3,
