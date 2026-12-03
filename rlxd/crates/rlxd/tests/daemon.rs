@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{TestHome, assert_valid, eventually, fake_claude, kill_hard};
+use common::{TestHome, assert_valid, eventually, fake_claude, kill_hard, lock_held};
 use rlxd_client::proto::{HelloParams, Role};
 use rlxd_client::{Connection, Home};
 use serde_json::{Value, json};
@@ -317,9 +317,7 @@ fn a_killed_rlxd_leaves_nothing_that_stops_the_next_start() {
     let home = TestHome::new();
     let pid = home.start()["pid"].as_u64().unwrap();
     kill_hard(pid);
-    eventually("the killed rlxd is not running", || {
-        home.rlxd(&["status", "--json"]).code() == Some(3)
-    });
+    home.wait_until_gone();
     let again = home.start();
     assert_ne!(again["pid"], pid);
 }
@@ -376,24 +374,6 @@ fn records(home: &TestHome) -> Vec<(String, Value)> {
         }
     }
     found
-}
-
-/// Whether another process holds the lock file at `path`, probed as Python's registry
-/// probes it: taken without waiting, and let go at once.
-fn lock_held(path: &std::path::Path) -> bool {
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(path)
-        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    match file.try_lock() {
-        Ok(()) => {
-            file.unlock().unwrap();
-            false
-        }
-        Err(std::fs::TryLockError::WouldBlock) => true,
-        Err(std::fs::TryLockError::Error(e)) => panic!("{}: {e}", path.display()),
-    }
 }
 
 #[test]
