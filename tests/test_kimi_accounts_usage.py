@@ -481,6 +481,62 @@ def test_an_anthropic_row_never_goes_to_a_kimi_slot_nor_a_kimi_row_to_an_anthrop
     assert blind.account is None or claude_provider.is_kimi(blind.account)
 
 
+def _park(
+    work: ProjectInfo, runner: CliRunner, session: str, slot: int, message: str = KIMI_5H
+) -> None:
+    """A session on ``slot`` that hit Kimi's limit, through the hook: the slot's limit mark."""
+    _session(work, session)
+    _fleet_row(work, f"agt_{session}", f"coder-{session}", session)
+    with store_session() as store:
+        row = store.fleet_agent_for_session(session)
+        assert row is not None
+        store.upsert_fleet_agent(row.model_copy(update={"account_slot": slot}))
+    payload = {**STOP_FAILURE, "session_id": session, "cwd": str(work.root)}
+    payload["last_assistant_message"] = message
+    assert runner.invoke(app, ["hook", "stop-failure"], input=json.dumps(payload)).exit_code == 0
+
+
+def test_with_usages_refused_an_unmarked_opted_in_kimi_slot_has_room(
+    fake_home: Path, work: ProjectInfo, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tester's blocker 2 (board seq 31235): /usages refuses both Kimi keys, so Kimi's
+    limits come from its errors alone. A Kimi row's automatic hand-over and a switch by hand
+    with no --to both take the other opted-in Kimi slot, which has no limit mark, never the
+    whole order's Anthropic rank 1; once that slot is marked too, neither moves it and the hook
+    starts no hand-over that could only refuse."""
+    monkeypatch.setattr(team_service, "_nudge_manager", lambda project_id, *, reason, board: None)
+    monkeypatch.setattr(hooks_service, "_detach", lambda argv: None)
+    anthropic = _slot("work@example.com", "tok-work")  # rank 1 of the whole order
+    kimi_a = _kimi_slot("a", auto=True)
+    kimi_b = _kimi_slot("b", auto=True)
+    anthropic_usage = _Usage({"tok-work": _payload(5)})
+
+    def refused(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
+        if "kimi" in url:
+            return 401, b'{"error":{"type":"invalid_authentication_error"}}'
+        return anthropic_usage(url, headers, timeout)
+
+    for automatic in (True, False):
+        choice = service.choose_for_handover(
+            role="coder", project=work, exclude=(kimi_a.slot,), automatic=automatic, fetch=refused
+        )
+        assert choice.account is not None and choice.account.slot == kimi_b.slot, choice.notes
+        assert any("no limit mark: counted as having room" in note for note in choice.notes)
+    assert service.somewhere_to_hand_over(kimi_a.slot)
+
+    # kimi_b hits its 5-hour limit: it has a mark, and no room.
+    _park(work, runner, "sess-b", kimi_b.slot)
+    for automatic in (True, False):
+        none = service.choose_for_handover(
+            role="coder", project=work, exclude=(kimi_a.slot,), automatic=automatic, fetch=refused
+        )
+        assert none.account is None, (automatic, none.notes)  # not the Anthropic rank 1
+    # The hook agrees with the chooser: nowhere to go, so no worker starts.
+    assert not service.somewhere_to_hand_over(kimi_a.slot)
+    # The control: an Anthropic row's question is as it was.
+    assert service.somewhere_to_hand_over(anthropic.slot) is False  # its only other is Kimi
+
+
 def test_a_kimi_limit_with_another_kimi_slot_starts_the_hand_over_and_with_none_waits(
     fake_home: Path, work: ProjectInfo, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -542,10 +598,14 @@ def test_a_new_kimi_slot_is_out_of_automatic_selection_until_enabled(
     by_default = service.choose(role="coder", project=work, fetch=fetch)
     assert by_default.account is not None and by_default.account.slot == kimi.slot
     service.set_default(None, project=work)
-    # Rank 1 is the machine default: with the headroom pick off, it runs there.
+    # Rank 1 by itself is no choice of the owner's: with the headroom pick off, the order
+    # passes over it to the Anthropic account (manager's decision, board seq 31237).
     _settings(pick="default")
     ranked = service.choose(role="coder", project=work)
-    assert ranked.account is not None and ranked.account.slot == kimi.slot
+    assert ranked.account is not None and ranked.account.slot == anthropic.slot
+    # Making it the machine default is refused, saying how to opt it in, as for a disabled one.
+    with pytest.raises(service.AccountsError, match=f"accounts enable {kimi.slot}"):
+        service.set_default(str(kimi.slot))
 
     # `accounts enable` opts it in; then the headroom pick takes it like any (the Anthropic
     # account full, so the Kimi slot is the one under the line).
@@ -560,20 +620,64 @@ def test_a_new_kimi_slot_is_out_of_automatic_selection_until_enabled(
     assert not core.auto_selectable(service.resolve(str(kimi.slot)))
 
 
-def test_below_rank_1_the_order_passes_over_a_kimi_slot_not_opted_in(fake_home: Path) -> None:
+def test_the_order_passes_over_a_kimi_slot_not_opted_in_wherever_it_stands(
+    fake_home: Path,
+) -> None:
     anthropic = _slot("work@example.com", "tok-work")
     kimi = _kimi_slot("a")
     other = _slot("home@example.com", "tok-home")
-    service.reorder([str(anthropic.slot), str(kimi.slot), str(other.slot)])
+    service.reorder([str(kimi.slot), str(anthropic.slot), str(other.slot)])
 
-    # Rank 1 is the default; a hand-over leaving it walks on, past the Kimi slot.
-    assert service.preferred_account(service.list_accounts()).slot == anthropic.slot  # type: ignore[union-attr]
+    # Rank 1 included: the walk starts past it.
+    first = service.preferred_account(service.list_accounts())
+    assert first is not None and first.slot == anthropic.slot
     walked = service.preferred_account(service.list_accounts(), skip=(anthropic.slot,))
     assert walked is not None and walked.slot == other.slot
     # Opted in, it is the next in the order like any.
     service.set_disabled(str(kimi.slot), False)
     walked = service.preferred_account(service.list_accounts(), skip=(anthropic.slot,))
     assert walked is not None and walked.slot == kimi.slot
+
+
+@pytest.mark.parametrize("pick", ["headroom", "default"])
+def test_a_launch_with_only_a_kimi_slot_not_opted_in_fails_plainly(
+    fake_home: Path, work: ProjectInfo, monkeypatch: pytest.MonkeyPatch, pick: str
+) -> None:
+    """The tester's case A (board seq 31235): the plain ~/.claude is not signed in and the only
+    managed slot is a Kimi slot never enabled. The launch runs on neither by itself; it stops
+    and says how to run there."""
+    monkeypatch.setattr(service, "_http_get", _Kimi({"sk-kimi-test-a": _usages(0.1)}))
+    kimi = _kimi_slot("a")
+    _settings(pick=pick)
+
+    with pytest.raises(service.HeldOut) as held:
+        service.choose(role="coder", project=work)
+
+    said = str(held.value)
+    assert f"--account {kimi.slot}" in said and f"rlx accounts enable {kimi.slot}" in said
+    with pytest.raises(service.NoSuchAccount):  # every caller that stops a launch stops it
+        service.launch_default("coder", project=work)
+    # The control: named, bound or opted in, it runs.
+    assert service.choose(str(kimi.slot), role="coder", project=work).account is not None
+    service.set_disabled(str(kimi.slot), False)
+    opted = service.choose(role="coder", project=work)
+    assert opted.account is not None and opted.account.slot == kimi.slot
+
+
+def test_a_kimi_slot_made_first_is_not_the_default_for_being_first(
+    fake_home: Path, work: ProjectInfo
+) -> None:
+    """The tester's case B (board seq 31235): the Kimi slot was made before an Anthropic one,
+    so creation order put it first; with ``pick = "default"`` the launch takes the Anthropic
+    account."""
+    kimi = _kimi_slot("a")
+    anthropic = _slot("work@example.com", "tok-work")
+    _settings(pick="default")
+    assert next(a.slot for a in service.list_accounts() if a.managed) == kimi.slot
+
+    chosen = service.choose(role="coder", project=work)
+
+    assert chosen.account is not None and chosen.account.slot == anthropic.slot
 
 
 def test_the_opt_in_hint_names_the_command(fake_home: Path) -> None:

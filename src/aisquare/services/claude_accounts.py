@@ -137,6 +137,13 @@ class ClaudeNotInstalled(AccountsError):
     """The agent the account belongs to is not installed (Claude Code, or Codex)."""
 
 
+class HeldOut(NoSuchAccount):
+    """No account a launch may take by itself, while a Kimi-backed slot the owner has not opted
+    into automatic selection could run it: the message names ``--account`` and ``accounts
+    enable``. A :class:`NoSuchAccount`, so every caller that stops a launch on a missing
+    account stops this one the same way."""
+
+
 class WrongAgent(NoSuchAccount):
     """A reference names an account of another agent than the one launching: ``account``."""
 
@@ -1181,7 +1188,37 @@ def choose(
     preferred = preferred_account([a for a in accounts if a.agent == agent], skip, notes)
     if preferred is not None:
         return AccountChoice(preferred, "preferred", notes)
+    if spread is None:  # a launch, not a hand-over's fallback, which says "not moved" itself
+        _refuse_held_only(accounts, agent, skip)
     return AccountChoice(None, None, notes)
+
+
+def _refuse_held_only(accounts: Sequence[ClaudeAccount], agent: str, skip: Iterable[int]) -> None:
+    """Raise :class:`HeldOut` when the only accounts of ``agent`` that could run this launch
+    are Kimi-backed slots out of automatic selection: the launch would otherwise run on this
+    shell's own login, which no one chose either. Nothing when there is none."""
+    left = set(skip)
+    held = [
+        account
+        for account in accounts
+        if account.agent == agent
+        and not account.disabled
+        and account.slot not in left
+        and not core.auto_selectable(account)
+    ]
+    if not held:
+        return
+    signed = signed_in_slots(held)
+    held = [account for account in held if account.slot in signed]
+    if not held:
+        return
+    slots = ", ".join(str(account.slot) for account in held)
+    first = ref_for(held[0])
+    raise HeldOut(
+        f"no account to run on by itself: Kimi slot {slots} "
+        f"{'is' if len(held) == 1 else 'are'} out of automatic selection until opted in. "
+        f"Name it: --account {first}, or opt it in: {prog.word()} accounts enable {first}"
+    )
 
 
 @dataclass(frozen=True)
@@ -1300,17 +1337,17 @@ def preferred_account(
     say it (review of #205, fourth round).
 
     A Kimi-backed slot the owner has not opted into automatic selection
-    (``core.auto_selectable``) is the default when it is the first such account,
-    and passed over below it: past rank 1 the walk is an automatic pick.
+    (``core.auto_selectable``) is passed over as a disabled one is, rank 1 included: an
+    order that came from creation is no choice of the owner's (manager's decision, board
+    seq 31237). ``--account``, a role binding, a project default or ``accounts enable`` run
+    it.
     """
     signed = signed_in_slots(accounts)
-    first = True
     for account in accounts:
         if account.disabled or account.slot not in signed:
             continue
-        if not first and not core.auto_selectable(account):
+        if not core.auto_selectable(account):
             continue
-        first = False
         if account.slot in skip:
             if notes is not None:
                 notes.append(
@@ -1362,6 +1399,17 @@ def set_default(
             f"{core.label(account)} (slot {account.slot}) is disabled, so no launch would "
             "pick it — enable it first"
             + prog.shell_advice(f": {prog.word()} accounts enable {ref_for(account)}")
+        )
+    if account is not None and project is None and not core.auto_selectable(account):
+        # Rank 1 is an automatic pick, which a Kimi-backed slot not opted in never is; a
+        # project's default is a choice, and runs it.
+        raise AccountsError(
+            f"{core.label(account)} (slot {account.slot}) runs on Kimi Code and is out of "
+            "automatic selection, so rank 1 would not pick it — opt it in first"
+            + prog.shell_advice(
+                f": {prog.word()} accounts enable {ref_for(account)} (or make it a project's "
+                f"default: {prog.word()} accounts default {ref_for(account)} --project)"
+            )
         )
     try:
         with store_session() as store:
@@ -2058,6 +2106,10 @@ def somewhere_to_hand_over(
         own = [account for account in accounts if account.agent == each]
         if leaving is not None and not across:
             own = same_pool(own, (leaving,))  # a Kimi-backed session to a Kimi-backed slot
+            if _leaving_pool(own, (leaving,), each) is not None:
+                # Its provider's limits are known only from the errors its sessions hit,
+                # which the chooser reads as marks: one in force is no room, there as here.
+                own = _unmarked(own)
         own = auto_pickable(own)
         signed = signed_in_slots(own)
         usable += [a.slot for a in own if not a.disabled and a.slot in signed]
@@ -2066,6 +2118,20 @@ def somewhere_to_hand_over(
     if across:
         return bool(usable)
     return any(slot != leaving for slot in usable)
+
+
+def _unmarked(accounts: Sequence[ClaudeAccount]) -> list[ClaudeAccount]:
+    """``accounts`` with no limit mark in force that shuts them to everyone; a store that
+    cannot be read marks none (the chooser then decides)."""
+    try:
+        marks = limit_marks()
+    except (sqlite3.Error, OSError):
+        return list(accounts)
+    return [
+        account
+        for account in accounts
+        if not any(mark.blocks(None) for mark in marks.get(account.slot, []))
+    ]
 
 
 def leaving_slot(account_slot: int | None, account: str | None) -> int | None:
@@ -4825,6 +4891,16 @@ def headroom_decision(
                     f"{describe_age(recorded, now=moment)} is over the {switch_at}%-used line "
                     f"{_floor_words(reading, family, moment)}, so it counts as full"
                 )
+        elif reading.cause is UsageCause.not_reported:
+            # A provider that keeps its figures to its own client (a Kimi-backed slot whose
+            # /usages refuses its key): its limits come from the errors its sessions hit, and
+            # an account with one in force was passed over above, so it has room. Unmeasured,
+            # it keeps its place in the order (manager's decision, board seq 31237).
+            measured.append((account, None))
+            notes.append(
+                f"headroom: {core.label(account)} — {reading.reason or 'no reading'}, and no "
+                "limit mark: counted as having room"
+            )
         elif unread_keeps_place:
             measured.append((account, None))
             notes.append(
@@ -5637,16 +5713,25 @@ def choose_for_handover(
         return AccountChoice(decision.account, "headroom", notes, why=decision.why)
     if automatic:
         return AccountChoice(None, None, notes)
-    fallback = choose(
-        None,
-        role=role,
-        project=project,
-        exclude=skip,
-        spread=False,
-        fetch=fetch,
-        agent=agent,
-        family=family,
-    )
+    leaving_pool = _leaving_pool(accounts, skip, agent)
+    if leaving_pool is None:
+        fallback = choose(
+            None,
+            role=role,
+            project=project,
+            exclude=skip,
+            spread=False,
+            fetch=fetch,
+            agent=agent,
+            family=family,
+        )
+    else:
+        # A session on another provider (a Kimi-backed slot's) moves only among that
+        # provider's slots opted in (``own``): the whole order's rank 1 is an Anthropic
+        # account its conversation would not resume on.
+        walked: list[str] = []
+        first = preferred_account(_unmarked(own), skip, walked)
+        fallback = AccountChoice(first, "preferred" if first is not None else None, walked)
     # The ladder's rungs read no marks: on a hand-over they are not a choice someone made for
     # THIS move, and with every other account marked the machine default moved the agent
     # back onto the account that had just refused it (review of #304, reviewer-a, major 2).
@@ -5664,6 +5749,16 @@ def choose_for_handover(
                 None, None, [*notes, *fallback.notes, said + mark.describe(now=moment)]
             )
     return AccountChoice(fallback.account, fallback.source, [*notes, *fallback.notes])
+
+
+def _leaving_pool(
+    accounts: Sequence[ClaudeAccount], leaving: Iterable[int], agent: str
+) -> str | None:
+    """The provider (:func:`_pool`) of the ``agent`` account in ``leaving``; ``None`` for the
+    agent's own provider, or when that slot is none of ``agent``'s."""
+    left = set(leaving)
+    gone = next((a for a in accounts if a.agent == agent and a.slot in left), None)
+    return _pool(gone) if gone is not None else None
 
 
 def _within_pool(
