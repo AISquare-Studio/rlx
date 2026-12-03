@@ -94,8 +94,11 @@ def test_the_tick_is_off_by_default_and_a_file_without_it_leaves_it_off(fake_hom
     """A config file 0.10.2 saved has no ``auto_usage``: off, and ``pick`` and ``prefer`` as
     stored decide everything, as on rc."""
     assert AccountsSettings().auto_usage is False
-    paths.config_path().write_text(
-        '[accounts]\npick = "default"\nprefer = "reset-soonest"\n', encoding="utf-8"
+    written = paths.config_path()
+    written.parent.mkdir(parents=True, exist_ok=True)
+    written.write_text(  # as 0.10.2 writes it: its version (3, as now) and the user's choices
+        'config_version = 3\n\n[accounts]\npick = "default"\nprefer = "reset-soonest"\n',
+        encoding="utf-8",
     )
     accounts = load_config().accounts
     assert (accounts.auto_usage, accounts.order, accounts.by_room) == (
