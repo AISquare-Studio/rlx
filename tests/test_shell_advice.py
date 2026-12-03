@@ -74,8 +74,8 @@ ALLOWED: dict[str, str] = {
     ),
     "services/diagnostics.py::_check_role_bindings": "doctor-fix: the connect its fix names",
     "core/agent_adapters/claude_sandbox.py::<module>": (
-        "data: each Linux family's install line, which install_line returns, and the sysctl "
-        "that lifts Ubuntu's user-namespace restriction: the doctor's kimi sandbox fix, and the "
+        "data: each Linux family's install line, which install_line returns, and the lines that "
+        "lift Ubuntu's user-namespace restrictions: the doctor's kimi sandbox fix, and the "
         "launch's note wraps it in shell_advice"
     ),
     "core/agent_adapters/claude_code.py::<module>": (

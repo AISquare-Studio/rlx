@@ -22,7 +22,12 @@ user namespace, which Ubuntu's AppArmor restriction on unprivileged user namespa
 ("write /proc/self/setgroups (nested userns is capability-restricted …): Permission denied",
 CI's ubuntu-latest on PR #772, where bubblewrap alone succeeds). So on Linux bubblewrap is asked
 to make the sandbox and, in it, a plain process to make that nested namespace
-(:data:`PROBE_ARGS`, :data:`NESTED_USERNS`); what refuses is the reason given.
+(:data:`PROBE_ARGS`, :data:`NESTED_USERNS`); what refuses is the reason given. On Ubuntu it
+takes two switches, measured there: the sysctl that restricts unprivileged user namespaces
+(:data:`USERNS_RESTRICTION`), and AppArmor's ``bwrap-userns-restrict`` profile
+(:data:`BWRAP_PROFILE`), which confines what bubblewrap starts to a profile with no
+capabilities whatever the sysctl says. With both lifted Claude Code's sandbox ran the native
+test there; with the sysctl alone the nested namespace was still refused.
 
 **What a sandboxed command may write** (:func:`writes`): its working directory and the per-user
 temp directory, Claude Code's own grant, which keeps ``.git/hooks``, ``.git/config``, the
@@ -107,6 +112,12 @@ program its AppArmor profiles do not name."""
 
 LIFT_RESTRICTION: Final = "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"
 
+BWRAP_PROFILE: Final = Path("/etc/apparmor.d/bwrap-userns-restrict")
+"""Ubuntu's AppArmor profile for bubblewrap (25.04 and later): what bubblewrap starts runs
+under a profile with no capabilities, so no nested user namespace can be set up in it."""
+
+UNLOAD_BWRAP_PROFILE: Final = f"sudo apparmor_parser -R {BWRAP_PROFILE}"
+
 OS_RELEASE: Final = Path("/etc/os-release")
 KERNEL_RELEASE: Final = Path("/proc/sys/kernel/osrelease")
 
@@ -183,9 +194,17 @@ def support(
     if refused is None:
         return Support(True)
     reason = f"bubblewrap cannot make a sandbox here: {refused}"
-    if (read(USERNS_RESTRICTION) or "").strip() == "1":
+    lifts = [
+        line
+        for applies, line in (
+            ((read(USERNS_RESTRICTION) or "").strip() == "1", LIFT_RESTRICTION),
+            (read(BWRAP_PROFILE) is not None, UNLOAD_BWRAP_PROFILE),
+        )
+        if applies
+    ]
+    if lifts:
         return Support(
-            False, f"{reason} (Ubuntu restricts unprivileged user namespaces)", LIFT_RESTRICTION
+            False, f"{reason} (Ubuntu's AppArmor restricts user namespaces)", " && ".join(lifts)
         )
     return Support(False, reason)
 

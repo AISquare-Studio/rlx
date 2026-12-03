@@ -192,28 +192,51 @@ def test_bubblewrap_that_cannot_make_the_sandbox_is_no_sandbox_and_says_why() ->
     )
 
 
-def test_where_ubuntu_restricts_user_namespaces_the_fix_is_the_switch_that_lifts_it() -> None:
+@pytest.mark.parametrize(
+    ("restricted", "profile", "fix"),
+    [
+        (
+            "1\n",
+            "profile bwrap /usr/bin/bwrap {}",
+            "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 && "
+            "sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict",
+        ),
+        ("1\n", None, "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0"),
+        (
+            "0\n",
+            "profile bwrap /usr/bin/bwrap {}",
+            "sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict",
+        ),
+    ],
+    ids=["both", "sysctl-only", "profile-only"],
+)
+def test_where_ubuntu_restricts_user_namespaces_the_fix_lifts_what_this_machine_has(
+    restricted: str, profile: str | None, fix: str
+) -> None:
     """CI's ubuntu-latest on #772: bubblewrap made its sandbox, and Claude Code's
-    ``apply-seccomp`` inside it could not make its nested user namespace, Ubuntu's AppArmor
-    restriction refusing it. The probe's nested namespace meets the same refusal; with the
-    restriction on, the fix is the sysctl that lifts it, and the reason says whose it is."""
+    ``apply-seccomp`` inside it could not make its nested user namespace. It took both of
+    Ubuntu's switches to run there: the sysctl alone left the nested namespace refused, by
+    AppArmor's profile for bubblewrap. The fix names each this machine has on."""
     nested = "write /proc/self/setgroups: Permission denied"
-    restricted = _files(
-        **{
-            str(claude_sandbox.KERNEL_RELEASE): "6.17.0-1004-azure",
-            str(claude_sandbox.USERNS_RESTRICTION): "1\n",
-        }
-    )
+    files = {
+        str(claude_sandbox.KERNEL_RELEASE): "6.17.0-1004-azure",
+        str(claude_sandbox.USERNS_RESTRICTION): restricted,
+    }
+    if profile is not None:
+        files[str(claude_sandbox.BWRAP_PROFILE)] = profile
 
     found = claude_sandbox.support(
-        platform="linux", which=_tools("bwrap", "socat"), read=restricted, probe=lambda _: nested
+        platform="linux",
+        which=_tools("bwrap", "socat"),
+        read=_files(**files),
+        probe=lambda _: nested,
     )
 
     assert found == claude_sandbox.Support(
         False,
-        f"bubblewrap cannot make a sandbox here: {nested} (Ubuntu restricts unprivileged user "
+        f"bubblewrap cannot make a sandbox here: {nested} (Ubuntu's AppArmor restricts user "
         "namespaces)",
-        "sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0",
+        fix,
     )
 
 
