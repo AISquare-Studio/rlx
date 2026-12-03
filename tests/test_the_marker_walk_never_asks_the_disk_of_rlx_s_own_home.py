@@ -509,7 +509,7 @@ def test_a_variable_naming_a_loop_of_links_ends_and_the_walk_answers_as_before(
     start.mkdir()
 
     assert find_project_root(start) == start.resolve()
-    assert len(paths.where_it_links(user_home / "a")) == paths._LINK_HOPS
+    assert len(paths.LinkReader().where_it_links(user_home / "a")) == paths._LINK_HOPS
 
 
 def test_a_project_s_aisquare_that_links_elsewhere_is_its_marker_as_before(

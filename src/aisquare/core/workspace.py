@@ -85,6 +85,7 @@ class _OwnHomes:
         self._unread = frozenset(unread)
         self._linked_to: dict[str, Path] | None = None
         self._by_case: dict[str, list[Path]] | None = None
+        self._links = paths.LinkReader()  # each folder listed once a walk
 
     def __contains__(self, spelling: object) -> bool:
         """Whether ``spelling`` (a :func:`_spelling`) is one of the homes, or where a link among
@@ -99,14 +100,14 @@ class _OwnHomes:
     def lead_to(self, link: Path) -> bool:
         """Whether ``link``, a ``.aisquare`` the walk meets that ``lstat`` says is a link, leads
         to one of the homes, by its text and the text of each link after it
-        (:func:`paths.where_it_links`), never by a ``stat`` that follows it into the home: a
-        project that committed its ``.aisquare`` as a link to ``../.aisquare`` (SH5b). Only to
-        a home: a link into a folder inside one is asked of, as before, to say whether it
-        marks the project."""
-        hop = paths.link_leads_to(link)
+        (:meth:`paths.LinkReader.where_it_links`), never by a ``stat`` that follows it into
+        the home: a project that committed its ``.aisquare`` as a link to ``../.aisquare``
+        (SH5b). Only to a home: a link into a folder inside one is asked of, as before, to say
+        whether it marks the project."""
+        hop = self._links.leads_to(link)
         if hop is None:
             return False
-        hops = (hop, *paths.where_it_links(hop, leave=self._is_place))
+        hops = (hop, *self._links.where_it_links(hop, leave=self._is_place))
         return any(self._is_place(place) for place in hops)
 
     def _is_place(self, place: Path) -> bool:
@@ -135,8 +136,8 @@ class _OwnHomes:
 
     def _linked(self) -> dict[str, Path]:
         """Where the homes a variable names lead, by :func:`_spelling`, when they are links
-        (:func:`paths.where_it_links`: told from the folder each is in, as it lists them, and
-        read only when one is a link), taken once a walk needs them. ``RLX_HOME=~/lh``,
+        (:meth:`paths.LinkReader.where_it_links`: told from the folder each is in, as it lists
+        them, and read only when one is a link), taken once a walk needs them. ``RLX_HOME=~/lh``,
         ``~/lh`` a link to ``/srv/.aisquare``, is ``/srv/.aisquare``'s home too, which the walk
         asked four times (SH5b). Never the links at ``HOME``'s or the account's ``.rlx`` and
         ``.aisquare``, which the walk leaves unasked, link or folder (SH5)."""
@@ -145,7 +146,7 @@ class _OwnHomes:
             for home in self._named:
                 home = Path(os.path.abspath(home))
                 if not self._left_unread(home):
-                    for hop in paths.where_it_links(home, leave=self._left_unread):
+                    for hop in self._links.where_it_links(home, leave=self._left_unread):
                         linked.update(_ways(hop, resolved=True))
             self._linked_to = linked
         return self._linked_to
