@@ -22,7 +22,7 @@ import sys
 import tempfile
 import uuid
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -34,7 +34,6 @@ from aisquare.cli.app import app
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import launch_seal, locking, paths
 from aisquare.core import program as prog
-from aisquare.core.state import get_state, set_state
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, LaunchSpec, ProjectInfo, TeamSession
 from aisquare.services import diagnostics, home_migration, install_route, lifecycle, updates, watch
@@ -190,6 +189,9 @@ def keychain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeSe
 
 
 MOVE = "~/.aisquare → ~/.rlx"
+PAUSING_MOVE = ["--json", "move-home", "--yes", "--progress"]
+"""How ``rlx upgrade`` asks an install of 0.10.2.1 or later to move the home: it was asked
+already, and the move pauses what runs and resumes it (0.10.2.1)."""
 UI_FACTS = Facts(
     prefix=Path("/tools/aisquare-cli"),
     base_prefix=Path("/usr"),
@@ -635,8 +637,11 @@ def test_a_live_instance_watcher_or_pane_refuses_naming_it_and_nothing_moves(
     old_home: Path, user_home: Path, keychain: FakeSecurity, what: str
 ) -> None:
     held: list[int] = []
+    held_server: list[list[str]] = []
+    untmuxed = {key: value for key, value in os.environ.items() if key != "TMUX"}
     if what == "instance":
         named = _an_instance(old_home)
+        said = f"{named} is a release that cannot be asked to quit"
     elif what == "watcher":
         watch.watch_dir().mkdir(parents=True, exist_ok=True)
         fd = locking.open_lock_file(watch.lock_path())
@@ -644,27 +649,43 @@ def test_a_live_instance_watcher_or_pane_refuses_naming_it_and_nothing_moves(
         held.append(fd)
         watch.pid_path().write_text("777", encoding="utf-8")
         named = "the watcher (pid 777)"
+        said = "rlx pauses what runs on it for the move (the watcher), and asks first"
     else:
         tmux = shutil.which("tmux")
         if tmux is None:
             pytest.skip("no tmux here")
-        import subprocess
+        from aisquare.core.tmux import TmuxServer
 
+        # A tmux of the test's own at an explicit socket (`-S`, without TMUX), never by name:
+        # the path rlx's server 'asq' takes under this test's private TMUX_TMPDIR (conftest's
+        # no_real_fleet), asserted to be there and not in the owner's socket folder.
+        socket = TmuxServer().socket_path()
+        private = Path(os.environ["TMUX_TMPDIR"]).resolve()
+        assert socket.parent.resolve().parent == private and private != Path("/tmp").resolve()
+        socket.parent.mkdir(mode=0o700, exist_ok=True)  # what `-L` makes, and `-S` does not
+        tmux_s = [tmux, "-S", str(socket), "-f", os.devnull]
+        held_server.append(tmux_s)
         subprocess.run(
-            [tmux, "-L", "asq", "-f", os.devnull, "new-session", "-d", "-s", "t", "sleep 60"],
-            check=True,
+            [*tmux_s, "new-session", "-d", "-s", "t", "sleep 60"], check=True, env=untmuxed
         )
         named = "1 live pane on rlx's tmux server 'asq'"
+        # Found before anything pauses, as 0.10.2 found it (review of #758, MINOR 2).
+        said = f"the home was not moved: {named}: close them"
     before = _tree(old_home)
     try:
         with pytest.raises(home_migration.MigrationRefused) as refused:
             home_migration.move_home()
         assert any(named in line for line in refused.value.running), refused.value.running
+        # rlx move-home pauses what runs (0.10.2.1), but never what it cannot: an rlx that
+        # takes no request to quit, or a window it did not open, which it names; and off a
+        # terminal, without --yes, it pauses nothing, naming what it would pause.
         result = CliRunner().invoke(app, ["move-home"])
-        assert result.exit_code == 1 and named in result.output.replace("\n", " ")
+        assert result.exit_code == 1 and said in result.output.replace("\n", " ")
     finally:
         for fd in held:
             os.close(fd)
+        for tmux_s in held_server:
+            subprocess.run([*tmux_s, "kill-server"], check=False, env=untmuxed)
     assert _tree(old_home) == before
     assert not os.path.lexists(user_home / ".rlx")
     assert len(keychain.items()) == 2
@@ -933,13 +954,17 @@ def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Insta
         world.captured.append(list(argv))
         if argv[-1] == "--version":
             return Captured(0, f"aisquare {world.latest}\n")
-        if list(argv[1:]) == ["--json", "move-home"]:
-            # A process of its own in a real upgrade: here, the CLI's state put back after it.
-            outer = get_state()
-            done = CliRunner().invoke(app, list(argv[1:]))
-            set_state(outer)
-            return Captured(done.exit_code, done.stdout, "")
         return Captured(0, "connected\n")
+
+    # The new install's `move-home`, a detached process of its own in a real upgrade
+    # (0.10.2.1): here this one's, run in this process (tests/conftest.py::no_real_mover).
+    mover = lifecycle._spawn_mover
+
+    def spawn_mover(argv: Any, out: Any) -> Any:
+        world.captured.append([str(arg) for arg in argv])
+        return mover(argv, out)
+
+    monkeypatch.setattr(lifecycle, "_spawn_mover", spawn_mover)
 
     monkeypatch.setattr(install_route, "facts", lambda: found)
     monkeypatch.setattr(install_route, "find_uv", lambda: "/usr/bin/uv")
@@ -1099,7 +1124,7 @@ def test_a_failed_add_whose_home_did_not_move_moves_it_next_time_without_reinsta
     installs = _a_0_10_1_jumper(installed, monkeypatch, exit_code=1, records=False)
     stopped = lifecycle.HomeMove(False, problem="a file of the home was busy", rolled_back=True)
     with monkeypatch.context() as first_run:
-        first_run.setattr(lifecycle, "move_home_in", lambda _script: stopped)
+        first_run.setattr(lifecycle, "move_home_in", lambda _script, **_kw: stopped)
         first = CliRunner().invoke(app, ["upgrade", "--yes"])
     planned = lifecycle.upgrade_plan()
     again = CliRunner().invoke(app, ["upgrade", "--yes"])
@@ -1134,7 +1159,7 @@ def test_an_upgrade_moves_the_home_in_the_new_install_then_rewrites_its_hooks_th
 
     assert result.exit_code == 0, result.output
     verbs = [argv[1:] for argv in installed.captured]
-    moved_at = verbs.index(["--json", "move-home"])
+    moved_at = verbs.index(PAUSING_MOVE)
     assert verbs[moved_at - 1] == ["--version"] or verbs[moved_at - 1][-1] == "--version"
     refreshes = [argv for argv in verbs[moved_at + 1 :] if "refresh-hooks" in argv]
     assert refreshes, verbs
@@ -1216,7 +1241,11 @@ def test_one_click_on_the_latest_release_moves_the_home_and_reopens(
     assert machine.installs == [], "nothing newer: nothing installed"
     assert "✓ the home moved: ~/.aisquare → ~/.rlx" in result.output
     assert paths.home_of() == (user_home / ".rlx", paths.NEW)
-    assert terminal.prompts == [] and terminal.reopened == [["ui", "--after-update"]]
+    # Its lines are read before rlx opens again (0.10.2.1), as itself: the press's record names
+    # agents the move paused and resumed under new rows, so it is dropped, not reattached.
+    assert terminal.prompts == ["Press Enter to go back to rlx "]
+    assert terminal.reopened == [["ui"]]
+    assert updates.take_press() is None
 
 
 def test_one_click_on_a_busy_home_says_what_runs_and_reopens_after_enter(
@@ -1470,7 +1499,7 @@ def test_an_upgrade_starts_the_service_again_only_once_the_home_has_moved(
 
     assert result.exit_code == 0, result.output
     verbs = [argv[1:] for argv in installed.captured]
-    assert verbs.index(["--json", "move-home"]) < verbs.index(["service", "start"]), verbs
+    assert verbs.index(PAUSING_MOVE) < verbs.index(["service", "start"]), verbs
     assert "✓ the home moved" in result.output
 
 
@@ -1865,29 +1894,38 @@ def test_a_roll_back_takes_the_lock_and_refuses_a_busy_home(
     assert not os.path.lexists(user_home / ".rlx")
 
 
-def test_a_move_killed_at_its_timeout_is_said_unfinished_from_the_home_s_state(
+def test_a_move_still_running_past_the_wait_is_said_unfinished_from_the_home_s_state(
     old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """m2: a run killed at the 600 s timeout said nothing, and was said rolled back."""
+    """m2: a run that did not answer in time was said rolled back. Since 0.10.2.1 the mover is
+    detached and never killed: past the wait it goes on by itself, and the home's state says
+    where it stands."""
     installed.latest = "0.10.3"
-    real = install_route.run_captured
 
-    def killed(argv: Any, *, timeout: float) -> Captured:
-        if list(argv[1:]) == ["--json", "move-home"]:
-            with pytest.MonkeyPatch.context() as crash:
-                _crash_in(crash, "rewrite", "before")
-                with contextlib.suppress(Crash):
-                    home_migration.move_home()
-            return Captured(None, error="no answer in 600 s")
-        return real(argv, timeout=timeout)
+    class Running:
+        returncode = None
 
-    monkeypatch.setattr(install_route, "run_captured", killed)
+        def poll(self) -> None:
+            return None
+
+    def stopped_part_way(argv: Any, out: Any) -> Any:
+        with pytest.MonkeyPatch.context() as crash:
+            _crash_in(crash, "rewrite", "before")
+            with contextlib.suppress(Crash):
+                home_migration.move_home()
+        return Running()
+
+    clock = iter([0.0, lifecycle.HOME_MOVE_TIMEOUT_SECONDS + 1])
+    monkeypatch.setattr(lifecycle, "_spawn_mover", stopped_part_way)
+    monkeypatch.setattr(lifecycle, "_mover_clock", lambda: next(clock))
+    monkeypatch.setattr(lifecycle, "_mover_sleep", lambda seconds: None)
 
     result = CliRunner().invoke(app, ["upgrade", "--yes"])
 
     assert result.exit_code == 1
     said = result.output.replace("\n", " ")
-    assert "the new install's move did not finish (no answer in 600 s)" in said
+    assert "the new install's move is still running after 30 minutes" in said
+    assert "it goes on by itself" in said
     assert f"run {prog.word()} upgrade again to finish it" in said
     assert "it is as it was" not in said
 
@@ -1957,9 +1995,9 @@ def test_the_move_renames_and_never_copies(old_home: Path, user_home: Path) -> N
         assert (os.stat(path).st_dev, os.stat(path).st_ino) == before[name], name
 
 
-def test_the_dialog_names_everything_the_move_waits_for() -> None:
-    """m7: the dialog counted the frame's fleet agents only; it says what the move's quiet
-    check would name, from the plan."""
+def test_the_dialog_says_what_the_move_pauses_and_names_no_command() -> None:
+    """m7, then 0.10.2.1: the dialog says what the move pauses and resumes, from the plan, each
+    once and in rlx's words; what it cannot pause takes its button away."""
     from aisquare.cli.ui.update import UpdateScreen
 
     plan = UpgradePlan(
@@ -1971,21 +2009,36 @@ def test_the_dialog_names_everything_the_move_waits_for() -> None:
         env={},
         reason=None,
         home_move=MOVE,
-        home_busy=("the watcher (pid 7)", "1 live pane on rlx's tmux server 'asq'"),
+        home_busy=("· 2 agents on rlxs: manager, coder-1", "· the watcher"),
     )
-    said = UpdateScreen(plan, 0, "0.9.0", checking=False).body().plain
+    screen = UpdateScreen(plan, 0, "0.9.0", checking=False)
+    said = screen.body().plain
 
-    assert "2 things run on this home (the watcher (pid 7); 1 live pane" in said
-    assert "the home moves only once nothing does" in said
+    assert "pauses everything that runs on it and resumes it all after" in said
+    assert "· 2 agents on rlxs: manager, coder-1\n· the watcher" in said
+    assert "stop them first" not in said and screen.offers_update
+
+    blocked = replace(plan, home_blocked="an older rlx (pid 9) runs: quit it")
+    screen = UpdateScreen(blocked, 0, "0.9.0", checking=False)
+    assert "an older rlx (pid 9) runs: quit it" in screen.body().plain
+    assert not screen.offers_update
 
 
-def test_the_plan_reads_what_runs_but_the_service(
+def test_the_plan_reads_what_the_move_pauses_but_the_service(
     old_home: Path, user_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     named = _an_instance(old_home)
-    assert any(named in line for line in lifecycle._running_on_home())
-    monkeypatch.setattr(home_migration, "running_on_home", lambda **k: ["x"] if k else ["y"])
-    assert lifecycle._running_on_home() == ("x",), "asked with the service left out"
+    _busy, blocked = lifecycle._running_on_home()
+    assert blocked is not None and named in blocked
+    asked: list[dict[str, Any]] = []
+
+    def what_pauses(**kwargs: Any) -> home_migration.WhatPauses:
+        asked.append(kwargs)
+        return home_migration.WhatPauses(watcher=7)
+
+    monkeypatch.setattr(home_migration, "what_pauses", what_pauses)
+    assert lifecycle._running_on_home() == (("· the watcher",), None)
+    assert asked == [{"but_the_service": True}], "asked with the service left out"
 
 
 # --- round 4 (the tester's #2271) ----------------------------------------------------------

@@ -487,21 +487,22 @@ def own_accounts_full(agent: str, leaving: int | None, *, family: str | None = N
             and not account.disabled
             and account.slot != leaving
             and claude_accounts_core.signed_in(account)
-            and not any(mark.blocks(family) for mark in marks.get(account.slot, []))
-        ]
-        readings = (
-            claude_accounts_service.cached_usage(
-                unmarked, max_age=claude_accounts_service.PICK_MAX_AGE_SECONDS
+            and not any(
+                mark.blocks(family) for mark in claude_accounts_service.marks_on(account, marks)
             )
-            if unmarked
-            else {}
+        ]
+        readings = claude_accounts_service.by_account(
+            unmarked,
+            lambda batch: claude_accounts_service.cached_usage(
+                batch, max_age=claude_accounts_service.PICK_MAX_AGE_SECONDS
+            ),
         )
     except Exception:
         # Slots that cannot be listed, or a reading that raised: no evidence the agent is
         # full, so the hand-over stays on it and its own pick says what it could not read.
         return False
     for account in unmarked:
-        reading = readings.get(account.slot)
+        reading = readings.get(claude_accounts_service.account_key(account))
         used = (
             claude_accounts_service.headroom_percent(reading, family)
             if reading is not None
@@ -519,11 +520,9 @@ def somewhere_across(leaving: int | None, agent: str) -> bool:
     accounts starts no worker that can only refuse."""
     if not crossing_on():
         return False
-    # Stop-gap (#106) until 0.10.3 keys every account by agent and number: ``across``, as
-    # ``leaving`` is one of ``agent``'s accounts and none of another agent's, as
-    # ``pick_across`` picks. Excluded by its number, it dropped another agent's account in it.
+    # ``leaving`` is ``agent``'s account: another agent's account in its number stays (#106).
     return any(
-        claude_accounts_service.somewhere_to_hand_over(leaving, agent=other, across=True)
+        claude_accounts_service.somewhere_to_hand_over(leaving, agent=other, leaving_agent=agent)
         for other in other_agents(agent)
     )
 
@@ -537,10 +536,14 @@ def pick_across(agent: str, leaving: int | None) -> claude_accounts_service.Agen
         return claude_accounts_service.AgentPick(
             None, None, ("across agents: no other agent with accounts is installed",)
         )
-    # Stop-gap (#106) until 0.10.3 keys every account by agent and number: no ``exclude`` of
-    # ``leaving``, an account of ``agent`` and so never one of ``others``. Excluded by its
-    # number, it dropped another agent's account that shares it (a 0.9.2 rollback's).
-    return claude_accounts_service.choose_any(agents=others, live=True, least_bad=False)
+    # The account left is ``agent``'s, by agent and number: another agent's account in its
+    # number (a 0.9.2 rollback's) is still one to cross to (#106).
+    return claude_accounts_service.choose_any(
+        exclude=() if leaving is None else ((agent, leaving),),
+        agents=others,
+        live=True,
+        least_bad=False,
+    )
 
 
 def crosses(record: LaunchRecord, target_agent: str | None) -> bool:

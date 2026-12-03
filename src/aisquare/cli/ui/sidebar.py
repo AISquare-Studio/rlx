@@ -40,6 +40,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar, NamedTuple
 
@@ -85,6 +86,7 @@ from aisquare.models import (
 )
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import needs as needs_model
 from aisquare.services.project import NICKNAME_MAX, display_name
 from aisquare.services.project_groups import Arrangement, GroupEntry, arrange
 
@@ -620,11 +622,11 @@ def project_title_text(project: ProjectInfo) -> Text:
 
 
 def rings_the_bell(status: FleetAgentStatus) -> bool:
-    """Whether ``status`` counts in the 🔔: an agent waiting on the person (``attention``), or
-    one at its usage limit whose automatic hand-over failed with no reset to resume at (#104,
-    ``FleetAgentStatus.handover_failed``). Once per agent; its ⏳ is counted as before, not in
-    the bell."""
-    return status.state == "attention" or status.handover_failed
+    """Whether ``status`` counts in the 🔔: whether the needs model (``services.needs``, the
+    rule the board's lane reads too) finds a need in it — an agent waiting on the person
+    (``attention``), or one at its usage limit whose automatic hand-over failed with no reset to
+    resume at (#104). Once per agent; its ⏳ is counted as before, not in the bell."""
+    return needs_model.agent_need(status) is not None
 
 
 def project_chips_text(project: ProjectInfo, statuses: list[FleetAgentStatus]) -> Text:
@@ -2564,7 +2566,8 @@ class Sidebar(Vertical):
         """Display ▸ *Account usage next to agents* (``[ui] show_usage``): the rows' ``#N·NN%``."""
         self.live_count_shown = True
         """Display ▸ *Live count in the sidebar's title* (``[ui] show_live_count``)."""
-        self._prev_states: dict[str, str] = {}
+        self._bell = needs_model.Bell()
+        """What the bell has seen of each agent (``needs.Bell``)."""
         self._anchor_key: str | None = None
         """The last row highlighted: where the arrows go on from while none is. Clearing the
         highlight (the Welcome page, onboarding) leaves the place it was."""
@@ -3402,20 +3405,14 @@ class Sidebar(Vertical):
     # --- bell -----------------------------------------------------------------------
 
     def _ring_on_attention(self, statuses: Iterable[FleetAgentStatus]) -> None:
-        """Terminal bell when an agent newly flips to needing the user.
-
-        Mirrors ``cli.ui.board.BoardPanel._ring_on_attention``: one bell per frame, only on a
-        transition INTO attention from a known other state — never on the first
-        frame (nothing changed; the user just opened the UI) and never while it
-        stays there.
-        """
-        states: dict[str, str] = {s.agent.id: s.state for s in statuses}
-        for agent_id, state in states.items():
-            previous = self._prev_states.get(agent_id)
-            if state == "attention" and previous not in (None, "attention"):
-                self.app.bell()
-                break
-        self._prev_states = states
+        """Terminal bell when an agent newly needs the person, by the needs model's rule
+        (``needs.rings``): one bell per frame, only for an agent an earlier frame saw
+        (``needs.Bell``: a row a failed hand-over took out of the listing comes back as one
+        seen) — never on the first frame (nothing changed; the user just opened the UI) and
+        never while its need stays. The board rings from the same rule only in ``board -w``,
+        where no sidebar is: in asq this bell is the one for every project (RA14)."""
+        if self._bell.ring(needs_model.frame(statuses), datetime.now(UTC)):
+            self.app.bell()
 
     # --- keyboard -------------------------------------------------------------------
 

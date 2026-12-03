@@ -61,10 +61,19 @@ jobs:
           # dash and busybox are the two /bin/sh implementations this script has
           # to survive; shellcheck and shfmt are its linter and formatter.
           sudo apt-get install -y -qq shellcheck dash busybox
-          # shfmt is not in apt on this runner image; the release binary is.
+          # shfmt is not in apt on this runner image.
+          # The release binary, checked against the sha256 mvdan/sh publishes for it
+          # (sha256sums.txt on the same release), so a new SHFMT takes its hash from
+          # there. GitHub's release downloads fail now and then (`curl: (22)`, twice
+          # in the 0.10.2 train), so the fetch is tried 4 times in all, 5 s apart.
           SHFMT=v3.10.0
-          curl -fsSL -o /tmp/shfmt \
+          SHFMT_SHA256=1f57a384d59542f8fac5f503da1f3ea44242f46dff969569e80b524d64b71dbc
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 -o /tmp/shfmt \
             "https://github.com/mvdan/sh/releases/download/${SHFMT}/shfmt_${SHFMT}_linux_amd64"
+          if ! echo "${SHFMT_SHA256}  /tmp/shfmt" | sha256sum --check --quiet -; then
+            echo "::error::shfmt ${SHFMT} as downloaded is not the file its release lists (sha256 ${SHFMT_SHA256}), so it was not installed"
+            exit 1
+          fi
           chmod +x /tmp/shfmt
           sudo mv /tmp/shfmt /usr/local/bin/shfmt
           shellcheck --version | head -2

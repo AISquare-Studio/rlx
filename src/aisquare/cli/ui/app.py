@@ -1666,6 +1666,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._press_worker: Worker[updates_service.Press] | None = None
         """*Restart & update*'s read and record of the agents alive at the press: only its
         answer hands over (:meth:`_update_pressed`)."""
+        self._update_screen: UpdateScreen | None = None
+        """The ⬆ dialog last opened, read as it closes."""
+        self._moving_home_only = False
+        """Whether the last ⬆ press was *Restart & move*: the home's move alone (0.10.2.1),
+        which pauses every other rlx window itself, so none refuses its hand-over."""
         self._accounts = accounts
         self.accounts_overview: AccountsOverview | None = None
         """The last Accounts frame that was read; ``None`` before the first or when disabled."""
@@ -4171,10 +4176,16 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if project is None:
             self.notify("that project is no longer listed", severity="warning", timeout=4)
             return
-        from aisquare.cli.ui.spawn import SpawnDialog
+        from aisquare.cli.ui.spawn import SpawnDialog, default_role
 
+        # Role opens on manager for a project with no active manager, else on (none) (OA7).
         self.push_screen(
-            SpawnDialog(project, projects=listed, accounts=self._accounts),
+            SpawnDialog(
+                project,
+                projects=listed,
+                accounts=self._accounts,
+                role_default=default_role,
+            ),
             callback=self.spawn_finished,
         )
 
@@ -4387,11 +4398,13 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         await self.action_welcome()
 
     def on_board_panel_agent_wanted(self, event: BoardPanel.AgentWanted) -> None:
-        """The board's 🔔 or ❓ count: the live agent it names, selected in the sidebar."""
+        """The board's 🔔 or ❓ count: the live agent it names, selected in the sidebar. Else the
+        label's newest ended row the frame keeps, which a need may name: a hand-over that could
+        not start its replacement (RA6), whose row is where Restart is."""
         rows = self.snapshot.agents.get(event.project_id, []) if self.snapshot else []
-        agent = next(
-            (s.agent for s in rows if s.agent.label == event.label and s.agent.ended_at is None),
-            None,
+        named = [s.agent for s in rows if s.agent.label == event.label]
+        agent = next((a for a in named if a.ended_at is None), None) or max(
+            named, key=lambda a: a.created_at, default=None
         )
         if agent is None:
             self.notify(f"no live agent is labelled {event.label}", timeout=4, markup=False)
@@ -4693,6 +4706,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 offer.version, runnable=plan.runnable, home=offer.home_only, tray=_tray_row(offer)
             )
         screen = UpdateScreen(plan, len(self._live_agents()), offer.version)
+        self._update_screen = screen
         if self._refreshed is not None:
             screen.show_latest(self._refreshed[0])  # PyPI answered before the plan was read
             self._announced(self._refreshed[0])
@@ -4717,10 +4731,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         Closed either way, the dialog's ask is let go: its answer, landing later, is dropped.
         """
         self._let_go_of_refresh()
+        screen, self._update_screen = self._update_screen, None
         if not confirmed or any(
             worker.name == PRESS_WORKER and not worker.is_finished for worker in self.workers
         ):
             return
+        self._moving_home_only = screen is not None and screen.moves_home_only
         snapshot = self.snapshot
         project_ids: set[str] = set()
         if snapshot is not None:
@@ -5340,6 +5356,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         others = (
             ()
             if registration is None
+            # The home's move alone asks every other rlx window to quit itself, and says so in
+            # its dialog (0.10.2.1): refused here, it was refused for what it pauses.
+            or (event.args == UPDATE_HAND_OFF and self._moving_home_only)
             # Not the rlx service: the command stops it, and the upgrade starts it again, itself
             # (``lifecycle.running_asqs`` leaves it out the same way; #32, #1743).
             else tuple(i.label for i in registration.others if i.kind != "service")
