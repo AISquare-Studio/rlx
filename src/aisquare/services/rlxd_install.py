@@ -1,8 +1,10 @@
 """rlxd and rlxd-hook from the release that matches this rlx (handoff 0.11.0, 1.2).
 
-rlxd's version is rlx's, and it lives in uv's tool bin directory beside ``rlx``. The
-installers put it there and ``rlx upgrade`` replaces it; someone who installed with plain
-``uv tool install`` runs ``rlx daemon install``, which is :func:`install`:
+rlxd's version is rlx's (by its first three parts, as Cargo holds three: rlx 0.10.2.1's
+release ships rlxd 0.10.2; task #78 sets the rule for four-part versions), and it lives in
+uv's tool bin directory beside ``rlx``. The installers put it there and ``rlx upgrade``
+replaces it; someone who installed with plain ``uv tool install`` runs ``rlx daemon
+install``, which is :func:`install`:
 
 1. It names this machine's target (:func:`host_target`) and its archive,
    ``rlxd-<target>.tar.gz`` or ``rlxd-x86_64-pc-windows-msvc.zip``.
