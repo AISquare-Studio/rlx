@@ -347,6 +347,21 @@ def test_restart_daemons_stops_them_swaps_rlxd_and_starts_them_on_the_new_releas
     ]
 
 
+def test_a_four_part_rlx_s_rlxd_is_started_again_at_its_first_three_parts(fake: Daemons) -> None:
+    """rlx upgraded to 2.0.0.1, a four-part hotfix, swaps in its release's rlxd, which says
+    2.0.0 as far as Cargo's three parts go: it started again, at the version it must (#78)."""
+    old = fake.start()
+    around, _ = _around(fake, Options(restart_daemons=True))
+
+    around.before_install()
+    around.installed("2.0.0.1", None)
+    around.finish(())
+
+    new = fake.wait_live("rlxd", not_pid=old.pid)
+    assert fake.rlxd.daemon_status() == {"pid": new.pid, "version": "2.0.0"}
+    assert around.restarted == ["rlxd"] and around.failure is None
+
+
 def test_end_ptys_ends_each_live_pty_before_rlxd_stops(fake: Daemons) -> None:
     fake.start()
     fake.state(ptys=[{"pty_id": "p1", "exited": False}, {"pty_id": "p2", "exited": False}])
@@ -1729,6 +1744,11 @@ def test_a_four_part_rlx_and_rlxd_at_its_first_three_parts_are_one_release() -> 
         "rlxd runs 0.10.1, not rlx's 0.10.2.1: install it with rlx daemon install"
     )
     assert upgrade_daemons.rlxd_behind(said(rlxd_version="0.10.2"), "0.10.3") is not None
+    assert (
+        upgrade_daemons.rlxd_behind(said(rlxd_version="0.10.2+upgrade"), "0.10.2.1+upgrade") is None
+    )
+    assert upgrade_daemons.as_rlxd_version("0.10.2.1+upgrade") == "0.10.2+upgrade"
+    assert upgrade_daemons.as_rlxd_version("0.11.0rc1") == "0.11.0rc1"
 
 
 @posix_only
