@@ -1923,10 +1923,10 @@ class UninstallPlan:
     it keeps running aisquare there: through uvx once the package is gone, which makes the
     home again (review of #257)."""
     plugin_answers: tuple[Path, ...] = ()
-    """The files the plugin's launcher keeps uv's answers in (:func:`plugin_answers`), each
-    where it or what a launcher cut short left beside it is there
-    (:func:`_plugin_answers_there`): outside the home, so named beside it, and deleted
-    with --purge (:attr:`deletes_answers`)."""
+    """The files the plugin's launcher keeps its answers about uv and PyPI in
+    (:func:`plugin_answers`), each where it or what a launcher cut short left beside it is
+    there (:func:`_plugin_answers_there`): outside the home, so named beside it, and
+    deleted with --purge (:attr:`deletes_answers`)."""
     account_homes: tuple[tuple[str, Path], ...] = ()
     """``(agent, home)`` for every account home inside the home whose login :attr:`accounts`
     does not describe (:func:`_account_homes`: a Codex slot's), each with its sign-in: a
@@ -2786,14 +2786,17 @@ def taken_refusal(command: str, taken: Sequence[Path], *, again: str | None = No
 
 
 def plugin_answers(cache: str | None = None) -> Path:
-    """The file the Claude Code plugin's launcher keeps uv's answers in.
+    """The file the plugins' launcher keeps its answers about uv and PyPI in.
 
     ``${XDG_CACHE_HOME:-~/.cache}/aisquare/plugin-tested-python``, as
-    plugins/claude-code/scripts/aisquare-hook names it, ``cache`` standing for
-    ``XDG_CACHE_HOME`` (this shell's when ``None``; :func:`agent_core.xdg_cache_home`):
-    whether uv has a Python aisquare is tested on, per uv and its settings. The one file
-    aisquare writes outside the home, so ``--purge`` would have left it, holding a uv
-    path (round 20 of #257).
+    plugins/claude-code/scripts/aisquare-hook names it (plugins/codex's is the same file),
+    ``cache`` standing for ``XDG_CACHE_HOME`` (this shell's when ``None``;
+    :func:`agent_core.xdg_cache_home`). Two kinds of answer, one line each: whether uv has
+    a Python aisquare is tested on, per uv and its settings (``ranged`` or ``plain``), the
+    kind the file is named for; and whether uvx can get the release the plugin pins, per
+    uvx, release and the uv settings that choose the index (``served`` or ``unserved``,
+    PL16). The one file aisquare writes outside the home, so ``--purge`` would have left
+    it, holding a uv path (round 20 of #257).
     """
     return agent_core.xdg_cache_home(cache) / "aisquare" / "plugin-tested-python"
 
@@ -2801,8 +2804,8 @@ def plugin_answers(cache: str | None = None) -> Path:
 #: Where a purge looks for the plugin's answers, and what it cannot see: said with every
 #: purge, in its plan and its report (round 27 of #257).
 ANSWERS_LOOKED_FOR = (
-    "the plugin's answers about uv are looked for under $XDG_CACHE_HOME, ~/.cache and each "
-    "Flatpak app's cache (~/.var/app/*/cache); a Claude Code run under any other "
+    "the plugin's answers about uv and PyPI are looked for under $XDG_CACHE_HOME, ~/.cache "
+    "and each Flatpak app's cache (~/.var/app/*/cache); a Claude Code run under any other "
     "XDG_CACHE_HOME keeps them in aisquare/plugin-tested-python there, to delete by hand"
 )
 
@@ -3178,10 +3181,10 @@ def _inside(path: Path, home: Path) -> bool:
 
 
 def _delete_plugin_answers(answers: Path) -> str | None:
-    """Delete the plugin's answers about uv, with any a launcher stopped while writing them
-    left beside the file (:func:`_answers_cut_short`), and the folder its launcher made for
-    them when nothing else is in it; why not, when it could not. A link is unlinked, never
-    followed."""
+    """Delete the plugin's answers about uv and PyPI, with any a launcher stopped while
+    writing them left beside the file (:func:`_answers_cut_short`), and the folder its
+    launcher made for them when nothing else is in it; why not, when it could not. A link
+    is unlinked, never followed."""
     try:
         for found in (answers, *_answers_cut_short(answers)):
             found.unlink(missing_ok=True)
