@@ -204,6 +204,7 @@ def test_adding_makes_a_claude_code_slot_on_kimi(
         "region": "global",
         "base_url": "https://api.kimi.ai/coding/",
         "model": "k3.1-pro",
+        "automatic": False,  # out of automatic selection until opted in (decision #31237)
     }
     assert status.identity.account_uuid is not None
     assert FAKE_KEY not in status.model_dump_json()
@@ -705,6 +706,71 @@ def test_accounts_list_shows_the_provider(
     assert kimi_row["hooks_installed"] is True
     assert all(r["provider"] is None for r in rows if r["account"]["slot"] != account.slot)
     assert FAKE_KEY not in result.output
+
+
+def test_accounts_list_says_a_kimi_slot_is_out_of_automatic_selection_and_how_to_opt_it_in(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """R1 S10: a new Kimi slot is out of automatic selection until the owner opts it in
+    (decision #31237), and the list read as if a launch could pick it."""
+    from aisquare.core import program
+
+    _installed(monkeypatch)
+    account = kimi_slots.add(FAKE_KEY).status.account
+    core.create_account()  # an Anthropic slot beside it: never marked
+    enable = program.words("accounts", "enable", str(account.slot))
+
+    def listed() -> tuple[str, str, dict[str, Any]]:
+        shown = CliRunner().invoke(app, ["accounts", "list"], env={"COLUMNS": "200"})
+        assert shown.exit_code == 0, shown.output
+        (row,) = [line for line in shown.output.splitlines() if line.startswith(str(account.slot))]
+        read = CliRunner().invoke(app, ["--json", "accounts", "list"])
+        assert read.exit_code == 0, read.output
+        rows = json.loads(read.output)["accounts"]
+        assert all(r["provider"] is None for r in rows if r["account"]["slot"] != account.slot)
+        (kimi_row,) = [r for r in rows if r["account"]["slot"] == account.slot]
+        return shown.output, row, kimi_row["provider"]
+
+    output, row, shown = listed()
+    assert "(auto off)" in row and output.count("(auto off)") == 1
+    assert f"is out of automatic selection until you opt it in: {enable};" in output
+    assert shown["automatic"] is False and shown["enable"] == enable
+
+    result = CliRunner().invoke(app, ["accounts", "enable", str(account.slot)])
+    assert result.exit_code == 0, result.output
+    output, row, shown = listed()
+    assert "(auto off)" not in output and "out of automatic selection" not in output
+    assert shown["automatic"] is True and "enable" not in shown
+
+
+def test_the_opt_in_command_names_a_number_two_agents_hold_as_the_table_does() -> None:
+    """A bare number another agent's account holds too is refused (#100's reopen): the
+    command says ``claude-code:8``, as the table's slot column does."""
+    from aisquare.cli import accounts as accounts_cli
+    from aisquare.models import (
+        AccountProvider,
+        AccountsOverview,
+        ClaudeAccount,
+        ClaudeAccountStatus,
+        ClaudeInstall,
+    )
+
+    held = AccountProvider(
+        name="kimi", region="global", base_url=provider.REGIONS["global"], model="k3.1-pro"
+    )
+    kimi = ClaudeAccount(slot=8, config_dir=Path("/x/8"), managed=True)
+    codex = ClaudeAccount(agent="codex", slot=8, config_dir=Path("/x/c8"), managed=True)
+    overview = AccountsOverview(
+        claude=ClaudeInstall(installed=True),
+        accounts=[
+            ClaudeAccountStatus(account=kimi, label="account 8", provider=held),
+            ClaudeAccountStatus(account=codex, label="codex 8"),
+        ],
+    )
+    (kimi_row, codex_row) = json.loads(accounts_cli._overview_json(overview))["accounts"]
+    assert kimi_row["provider"]["enable"].endswith(f" accounts enable {core.qualified_ref(kimi)}")
+    assert core.qualified_ref(kimi) != "8"
+    assert codex_row["provider"] is None
 
 
 def test_the_provider_is_found_by_config_dir_and_by_number(

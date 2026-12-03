@@ -330,7 +330,25 @@ def _short(path: object) -> str:
 
 
 def _overview_json(overview: AccountsOverview) -> str:
-    return json.dumps(overview.model_dump(mode="json"))
+    """The overview as JSON; a Kimi-backed slot out of automatic selection carries the
+    command that opts it in (``provider.enable``), as the table's line says it (R1 S10)."""
+    data = overview.model_dump(mode="json")
+    for row, ref in zip(data["accounts"], _held_out_refs(overview), strict=True):
+        if ref is not None:
+            row["provider"]["enable"] = prog.words("accounts", "enable", ref)
+    return json.dumps(data)
+
+
+def _held_out_refs(overview: AccountsOverview) -> list[str | None]:
+    """Per row, how a command names a Kimi-backed slot no automatic pick takes (its number, or
+    ``claude-code:8`` where another agent holds 8, as the table does); ``None`` for every other."""
+    listed = [status.account for status in overview.accounts]
+    return [
+        core.ref_among(status.account, listed)
+        if status.provider is not None and not status.provider.automatic
+        else None
+        for status in overview.accounts
+    ]
 
 
 def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
@@ -396,6 +414,8 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
         label = Text(status.label)
         if status.account.disabled:
             label.append(" (disabled)", style="dim")
+        elif provider is not None and not provider.automatic:
+            label.append(" (auto off)", style="dim")
         cells: list[Text | str] = [
             # `codex:5` where two agents' accounts hold 5, as every command names it (#100's
             # reopen 2); a number of one account's reads as it always did.
@@ -432,6 +452,15 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
     for status in overview.accounts:
         if status.detail:
             console.print(f"{status.label}: {status.detail}", markup=False, style="yellow")
+    for status, ref in zip(overview.accounts, _held_out_refs(overview), strict=True):
+        if ref is not None:
+            console.print(
+                f"{status.label} (Kimi) is out of automatic selection until you opt it in: "
+                f"{prog.words('accounts', 'enable', ref)}; --account {ref}, a role binding or "
+                "a default use it now",
+                markup=False,
+                style="dim",
+            )
     console.print(
         Text(
             f"add one: {prog.word()} accounts add{_other_agents_choice()} · open one: "

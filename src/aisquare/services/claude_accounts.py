@@ -291,10 +291,13 @@ def describe_all(
 
 
 def _provider_shown(account: ClaudeAccount) -> AccountProvider | None:
-    """A Kimi-backed slot's provider, as a listing shows it (``claude_provider``); ``None``
-    for every other slot."""
+    """A Kimi-backed slot's provider, as a listing shows it (``claude_provider``), with whether
+    an automatic pick may take it (``core.auto_selectable``); ``None`` for every other slot,
+    which costs no read past the provider's."""
     provider = claude_provider.provider_of(account)
-    return provider.public() if provider is not None else None
+    if provider is None:
+        return None
+    return provider.public().model_copy(update={"automatic": core.auto_selectable(account)})
 
 
 def _hooks_installed(account: ClaudeAccount) -> bool:
