@@ -335,7 +335,7 @@ class DoctorScope(Static):
         self.release = ""
         self.about: str | None = None
 
-    def say(self, release: str, about: str | None) -> None:
+    def show_scope(self, release: str, about: str | None) -> None:
         self.release, self.about = release, about
         self.update(Text(scope_line(release, about, width=10_000)))
 
@@ -559,7 +559,7 @@ class DoctorView(VerticalScroll):
         to its width (:func:`scope_line`): narrow, ``rlx 0.10.2.1 · project rlx 0.10.3``; a name
         too long for it is cut at its end with ``…``, so the version, first, is never cut."""
         if self.machine:
-            self.query_one(DoctorScope).say(release_name(), self.about)
+            self.query_one(DoctorScope).show_scope(release_name(), self.about)
 
     async def _rebuild_fixes(self) -> None:
         """Replace the buttons for the report now shown.
