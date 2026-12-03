@@ -1337,6 +1337,62 @@ def test_the_pin_is_asked_again_five_minutes_after_pypi_did_not_serve_it(
     ], "asked again, then kept"
 
 
+def _as_root() -> bool:
+    """Whether this suite runs as root, which writes a read-only folder anyway."""
+    if sys.platform == "win32":  # mypy narrows on this: no geteuid there
+        return False
+    return os.geteuid() == 0
+
+
+@posix_only
+@pytest.mark.skipif(_as_root(), reason="root writes a read-only folder anyway")
+@pytest.mark.parametrize("served", [True, False], ids=["served", "not-yet"])
+@pytest.mark.parametrize("cache", ["read-only", "cannot-be-made"])
+def test_where_no_answer_can_be_kept_only_session_start_asks_for_the_pin(
+    machine: Machine, tmp_path: Path, cache: str, served: bool
+) -> None:
+    """Review of #764, MINOR 1: with nowhere to keep its answer (a read-only cache, a
+    sandboxed HOME), each event found none and asked again, a start of the pinned release
+    on every prompt. Session start asks, as it may run the newest release instead; the
+    events after it run the pin as they did before PL16, and in the gap fail quietly as
+    they did then."""
+    caches = tmp_path / "caches"
+    answers = caches / "aisquare"
+    if cache == "read-only":
+        answers.mkdir(parents=True)
+        answers.chmod(0o555)
+    else:  # no folder for the answers, and none can be made
+        caches.mkdir()
+        caches.chmod(0o555)
+    machine.fake("uvx", refuses=None if served else _PINNED)
+    machine.fake_uv(installed=True)
+    events = ("session-start", "user-prompt-submit", "stop", "session-end")
+    try:
+        results = [
+            machine.run(event, stdin=b'{"cwd": "/tmp/x"}', env={"XDG_CACHE_HOME": str(caches)})
+            for event in events
+        ]
+    finally:
+        for folder in (answers, caches):
+            if folder.is_dir():
+                folder.chmod(0o755)
+
+    pinned = f"--python >=3.11,<3.14 --from {_PINNED} aisquare"
+    newest = "--python >=3.11,<3.14 --from aisquare-cli aisquare"
+    assert machine.calls("uvx") == [
+        f"{pinned} --version",
+        f"{pinned if served else newest} hook session-start",
+        f"{pinned} hook user-prompt-submit",
+        f"{pinned} hook stop",
+        f"{pinned} hook session-end",
+    ]
+    asked = [call for call in machine.calls("uvx") if call.endswith(" aisquare --version")]
+    assert len(asked) == 1, "one question over four events"
+    assert [result.returncode for result in results] == [0, 0, 0, 0]
+    assert results[0].stdout == b"context from the cli\n", "session start: no hook failed"
+    assert not (answers / "plugin-tested-python").exists(), "the premise: nothing was kept"
+
+
 @posix_only
 def test_a_build_that_is_not_on_pypi_can_stand_in_for_the_pin(machine: Machine) -> None:
     machine.fake("uvx")

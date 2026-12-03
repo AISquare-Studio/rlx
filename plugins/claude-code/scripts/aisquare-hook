@@ -352,6 +352,13 @@ _keep() {
     rm -f "$_fresh" 2>/dev/null
 }
 
+# Whether _keep could keep an answer: its folder is there, or can be made, and can be
+# written. `test -w` sees the folder's bits and a read-only mount, not a full disk.
+_can_keep() {
+    [ -d "$_answers" ] || mkdir -p "$_answers" 2>/dev/null || return 1
+    [ -w "$_answers" ]
+}
+
 # Whether uv has a Python in $_tested, or may fetch one: `uv python find` answers
 # for the installed ones, and `uv run` fetches one wherever uv's python-downloads
 # allows it (Fedora's packaged uv sets "manual"). Asked of the uv beside uvx, else
@@ -409,7 +416,16 @@ _has_tested_python() {
 # stdin, so the payload stays the hook's. Kept `served` for good, since a release stays
 # on PyPI once there (a yanked one still installs pinned), so it is asked once per
 # release; `unserved` for five minutes, like `plain`. Kept per uvx, release and the uv
-# settings that choose the index. $1 is the Python range uvx is given, or empty.
+# settings that choose the index. `unserved` can also mean uvx could not reach the
+# index (offline) or met a passing error there while PyPI serves the pin. That is
+# harmless: the run is then the newest release uvx can get, which may be newer than the
+# pin, and only until the pin is asked again five minutes later; offline, the pinned run
+# could have fetched nothing either; and no event runs twice. Asked when no answer is
+# kept, but on an event other than session start only where its answer can be kept
+# (_can_keep): where it cannot (a read-only cache, a sandboxed HOME), every prompt paid
+# for a start of that release (review of #764). There session start alone asks, and the
+# other events run the pin as they did before PL16. $1 is the Python range uvx is
+# given, or empty.
 _served() {
     _key="$_runner $_from|${UV_INDEX_URL-}|${UV_DEFAULT_INDEX-}|${UV_INDEX-}|${UV_EXTRA_INDEX_URL-}|${UV_FIND_LINKS-}|${UV_NO_INDEX-}|${UV_OFFLINE-}|${UV_CONFIG_FILE-}|${UV_NO_CONFIG-}"
     case $_key in
@@ -418,6 +434,9 @@ _served() {
     if [ -n "$_key" ] && _kept; then
         [ "$_kept_answer" = served ]
         return
+    fi
+    if [ "$event" != "$_start" ] && { [ -z "$_key" ] || ! _can_keep; }; then
+        return 0
     fi
     if [ -n "$1" ]; then
         "$_runner" --python "$1" --from "$_from" aisquare --version </dev/null >/dev/null 2>&1
