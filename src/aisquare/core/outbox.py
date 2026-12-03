@@ -112,7 +112,7 @@ def temporary_write_error(exc: OSError) -> bool:
 def report_failure(exc: BaseException) -> None:
     """Persist a bounded, non-sensitive diagnostic for the next doctor run."""
     with contextlib.suppress(OSError):
-        _make_folder(root())
+        make_folder(root())
         _write_owner_only(
             root() / "last-error.json",
             json.dumps(
@@ -153,7 +153,7 @@ def enqueue_retryable(record: dict[str, object], *, filename: str | None = None)
 def _spool(record: dict[str, object], *, filename: str | None = None) -> Path:
     """Write one record into the queue, raising whatever the write raised."""
     directory = queue_dir()
-    _make_folder(directory)
+    make_folder(directory)
     # Time-ordered name so a drain delivers roughly in the order the user
     # acted, with a uuid tail because two hooks can fire in the same
     # nanosecond bucket on different processes.
@@ -162,8 +162,9 @@ def _spool(record: dict[str, object], *, filename: str | None = None) -> Path:
     return target
 
 
-def _owner_only(path: str, flags: int) -> int:
-    """``open``'s opener: a file it creates is 0600 from the ``open`` that makes it.
+def owner_only(path: str, flags: int) -> int:
+    """``open``'s opener: a file it creates is 0600 from the ``open`` that makes it. Every
+    file written under :func:`root` opens through it, the board's join log too.
 
     The umask can only narrow those bits. On Windows they mean only "not
     read-only", as for every file ``open`` makes there: the file takes the
@@ -174,8 +175,10 @@ def _owner_only(path: str, flags: int) -> int:
     return os.open(path, flags, _FILE_MODE)
 
 
-def _make_folder(directory: Path) -> None:
-    """Create ``directory`` (the root or a folder in it) and the root, each 0700.
+def make_folder(directory: Path) -> None:
+    """Create ``directory`` (the root or a folder in it) and the root, each 0700: every
+    folder made under :func:`root`, the doctor's probe of the queue and the SDK's inbox
+    folder among them.
 
     Only the folders this creates: one that exists keeps the bits it has. The
     home above the root is created as every other writer of the home creates it.
@@ -187,13 +190,25 @@ def _make_folder(directory: Path) -> None:
         directory.mkdir(mode=_FOLDER_MODE, exist_ok=True)
 
 
+def create_owner_only(database: Path) -> None:
+    """Create ``database`` empty and 0600 unless it exists, for SQLite to open next.
+
+    ``sqlite3.connect`` creates a missing file at the umask default, and SQLite gives
+    the journal, WAL and shared-memory files it writes beside it the database file's
+    bits; an empty file is an empty database to it. The receipts here, and the SDK's
+    inbox (``services.explainability``), which holds the spans on their way out.
+    """
+    with contextlib.suppress(FileExistsError):
+        os.close(owner_only(str(database), os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+
+
 def _write_owner_only(target: Path, text: str) -> None:
     """Put ``text`` at ``target`` by write-then-rename, 0600 from its first byte.
 
     Write-then-rename: a sweeper listing the queue must never find a
     half-written record and dead-letter it as corrupt, nor the doctor half a
     ``last-error.json``. The staging file is created by the ``open`` that writes
-    it, exclusively and 0600 (:func:`_owner_only`), so it never holds a byte
+    it, exclusively and 0600 (:func:`owner_only`), so it never holds a byte
     under wider bits, and nothing chmods it afterwards; the rename keeps the
     bits. Its name is this write's own: a writer killed before its rename
     leaves a ``.partial`` no later write opens, and two writers of one target
@@ -201,7 +216,7 @@ def _write_owner_only(target: Path, text: str) -> None:
     """
     staging = target.with_name(f".{target.name}.{uuid.uuid4().hex[:8]}.partial")
     try:
-        with open(staging, "x", encoding="utf-8", opener=_owner_only) as handle:
+        with open(staging, "x", encoding="utf-8", opener=owner_only) as handle:
             handle.write(text)
         # NTFS refuses a rename over a file another process has open, even to
         # read: the doctor reading ``last-error.json`` while a receiver rewrites it.
@@ -220,12 +235,9 @@ def _receipts() -> Iterator[sqlite3.Connection]:
     Claimers take the same lock and commit receipts before shipping, so a retry
     also remains a no-op after the queue file has been delivered and removed.
     """
-    _make_folder(root())
+    make_folder(root())
     database = root() / "native-receipts.sqlite"
-    # Created empty and 0600 before SQLite opens it, which would create it at the
-    # umask default; SQLite gives the journal it writes beside it the same bits.
-    with contextlib.suppress(FileExistsError):
-        os.close(_owner_only(str(database), os.O_WRONLY | os.O_CREAT | os.O_EXCL))
+    create_owner_only(database)
     connection = sqlite3.connect(database, timeout=2)
     try:
         connection.execute("BEGIN IMMEDIATE")
@@ -413,7 +425,7 @@ def mark_dead(claimed: Path, reason: str) -> Path | None:
     """
     try:
         directory = dead_dir()
-        _make_folder(directory)
+        make_folder(directory)
         body = _read_record(claimed) or {}
         body["dead_letter_reason"] = reason
         target = directory / claimed.name.replace(_CLAIMED_SUFFIX, "")
@@ -459,8 +471,8 @@ def _bump_counter() -> None:
     """
     try:
         path = sent_counter_path()
-        _make_folder(path.parent)
-        with open(path, "a+", encoding="utf-8", opener=_owner_only) as fh:  # need a+ handle
+        make_folder(path.parent)
+        with open(path, "a+", encoding="utf-8", opener=owner_only) as fh:  # need a+ handle
             fh.seek(0)
             try:
                 current = int(fh.read().strip() or 0)

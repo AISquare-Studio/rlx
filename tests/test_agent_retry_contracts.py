@@ -542,7 +542,7 @@ def test_a_primary_path_spool_failure_is_not_a_receiver_failure(
     """Only a native capture clears last-error.json, so only the receiver may leave it:
     a Claude prompt capture's one ENOSPC warned about a Codex receiver forever."""
     record: dict[str, object] = {"kind": "prompt"}
-    create = outbox._owner_only  # the open of every spool file
+    create = outbox.owner_only  # the open of every spool file
 
     def full(path: str, flags: int) -> int:
         if Path(path).parent == outbox.queue_dir():
@@ -553,7 +553,7 @@ def test_a_primary_path_spool_failure_is_not_a_receiver_failure(
         if failure == "unserialisable":
             record["self"] = record  # json.dumps: ValueError, circular reference
         else:
-            patch.setattr(outbox, "_owner_only", full)
+            patch.setattr(outbox, "owner_only", full)
         assert outbox.enqueue(record) is None
     assert explainability_ops._check_outbox().status == "ok"
     # Control: the receiver's own write still reports its failure.
@@ -748,7 +748,7 @@ def test_permanent_spool_failure_costs_one_attempt_per_request_and_is_diagnosed(
     receiver: Callable[[dict[str, Any]], int],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    create = outbox._owner_only  # the open of every spool file
+    create = outbox.owner_only  # the open of every spool file
     attempts = 0
 
     def fail(path: str, flags: int) -> int:
@@ -758,7 +758,7 @@ def test_permanent_spool_failure_costs_one_attempt_per_request_and_is_diagnosed(
             raise OSError(failure, "fixture permanent spool failure")
         return create(path, flags)
 
-    monkeypatch.setattr(outbox, "_owner_only", fail)
+    monkeypatch.setattr(outbox, "owner_only", fail)
     for _ in range(3):
         assert receiver(_payload(512)) == 200
     assert attempts == 3 and not outbox.pending()

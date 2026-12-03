@@ -13,14 +13,14 @@ def test_missing_platform_errno_does_not_mask_a_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.delattr(errno, "EDQUOT", raising=False)
-    create = outbox._owner_only  # the open of every spool file
+    create = outbox.owner_only  # the open of every spool file
 
     def full(path: str, flags: int) -> int:
         if Path(path).parent == outbox.queue_dir():
             raise OSError(errno.ENOSPC, "fixture")
         return create(path, flags)
 
-    monkeypatch.setattr(outbox, "_owner_only", full)
+    monkeypatch.setattr(outbox, "owner_only", full)
     assert outbox.enqueue({"kind": "fixture"}) is None  # primary path remains fail-open
     with pytest.raises(OSError) as failure:
         outbox.enqueue_retryable({"kind": "fixture"})

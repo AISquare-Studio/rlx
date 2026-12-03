@@ -13,15 +13,19 @@ from __future__ import annotations
 
 import errno
 import os
+import sqlite3
 import stat
 import sys
+import types
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from aisquare.core import outbox
+from aisquare.core import outbox, paths
+from aisquare.core.config import ExplainabilitySettings
+from aisquare.services import explainability, explainability_ops
 
 
 def _bits(path: Path) -> int:
@@ -70,12 +74,57 @@ def _last_error() -> None:
     assert (outbox.root() / "last-error.json").is_file()
 
 
+def _join_log() -> None:
+    """The board-session-to-Run join log, appended under the outbox's root."""
+    for n in range(2):  # the first creates the log, the second appends to it
+        assert explainability.record_join(session_id=f"board-{n}", pipeline_id=f"run-{n}") is None
+    assert len(explainability.join_records()) == 2
+    assert paths.explainability_joins_path().parent == outbox.root()
+
+
+def _sdk_inbox() -> None:
+    """The SDK's inbox, opened as its ``InboxWriter`` opens it (PyPI ``aisquare`` 1.3.0,
+    ``aisquare/explainability/inbox.py``): ``sqlite3.connect`` where the variable says, WAL,
+    ``CREATE TABLE IF NOT EXISTS``. It holds the spans on their way to the gateway."""
+    sidecars: dict[str, int] = {}
+
+    def init_from_env(**_: object) -> None:
+        database = Path(os.environ[explainability.SDK_INBOX_ENV_VAR])
+        connection = sqlite3.connect(database)
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("CREATE TABLE IF NOT EXISTS inbox (trace_id TEXT, payload TEXT)")
+            connection.execute("INSERT INTO inbox VALUES ('trace-1', 'a span')")
+            connection.commit()
+            for sidecar in database.parent.glob(f"{database.name}-*"):  # the WAL and its index
+                sidecars[sidecar.name] = _bits(sidecar)
+        finally:
+            connection.close()
+
+    sdk = types.ModuleType(explainability.SDK_MODULE)
+    sdk.init_from_env = init_from_env  # type: ignore[attr-defined]
+    with pytest.MonkeyPatch.context() as patch:
+        for name in (
+            explainability.SDK_INBOX_ENV_VAR,
+            explainability.GATEWAY_ENV_VAR,
+            explainability.KEY_ENV_VAR,
+        ):
+            patch.setenv(name, "")  # so each is put back as it was, unset
+        patch.delenv(explainability.SDK_INBOX_ENV_VAR)
+        patch.setitem(sys.modules, explainability.SDK_MODULE, sdk)
+        explainability._init_sdk("https://g.example", "fixture-key")
+    assert sidecars and sidecars == {name: 0o600 for name in sidecars}
+    assert (outbox.root() / "inbox.db").is_file()
+
+
 WRITERS: dict[str, Callable[[], None]] = {
     "spool": _spool,
     "native-receipts": _native,
     "dead-letter": _dead_letter,
     "sent-counter": _sent_counter,
     "last-error": _last_error,
+    "join-log": _join_log,
+    "sdk-inbox": _sdk_inbox,
 }
 
 
@@ -154,6 +203,20 @@ def test_each_outbox_file_is_owner_only_before_its_first_byte(
         name: oct(0o600) for name in creations
     }
     assert chmods == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_the_doctors_probe_of_the_queue_leaves_its_folders_owner_only(umask_022: None) -> None:
+    """``aisquare explainability doctor`` probes the queue with a write and a rename, and on
+    a home no record was spooled to yet it is what creates the root and ``queue/``. They
+    are 0700 as the spool's own writes make them, and the probe leaves nothing behind."""
+    check = explainability_ops._check_outbox(ExplainabilitySettings(enabled=True, ship=True))
+    assert check.status == "ok", check
+    top = outbox.root()
+    assert {str(path.relative_to(top)): oct(_bits(path)) for path in [top, *top.rglob("*")]} == {
+        ".": oct(0o700),
+        "queue": oct(0o700),
+    }
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
