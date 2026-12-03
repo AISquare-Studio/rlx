@@ -1558,6 +1558,41 @@ def test_the_page_offers_enable_on_a_kimi_slot_not_opted_in_and_it_opts_it_in(
     assert said == f"✓ slot {kimi.slot} enabled — {claude_kimi.ENABLED_NOTE}", said
 
 
+def test_the_pages_enable_on_an_anthropic_slot_says_what_it_always_said(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """N2's tester (#31473 S1): the control for the notice above. An Anthropic slot's Enable
+    reads as it did before Kimi, with nothing about Kimi Code or automatic selection."""
+    from textual.pilot import Pilot
+
+    from tests.test_ui_accounts import (
+        drive_registry,
+        fleet_app,
+        notice,
+        open_accounts,
+        press,
+        settle,
+    )
+
+    work = _slot("work@example.com", "tok-work")
+    service.set_disabled(str(work.slot), True)
+
+    def fetch(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
+        return 200, json.dumps(_payload(20)).encode()
+
+    monkeypatch.setattr(service, "http_get", fetch)
+
+    async def go(pilot: Pilot[None]) -> str:
+        app = fleet_app(pilot)
+        view = await open_accounts(pilot)
+        await press(pilot, f"#account-toggle-{work.slot}")
+        await settle(app)
+        await pilot.pause()
+        return notice(view)
+
+    assert drive_registry(go) == f"✓ slot {work.slot} enabled"
+
+
 # ------------------------------------------------------------- what goes wrong, said as itself
 
 
@@ -1803,6 +1838,19 @@ def test_the_doctors_routing_row_names_a_kimi_slots_endpoint_as_kimi_codes(
         f"{kimi.config_dir / 'settings.json'} (the slot's own endpoint)"
     ) in both.detail
     assert both.detail.count("your own gateway") == 1
+
+    # N2's tester (#31473 S2): a global slot whose settings were hand-edited to China's URL
+    # is not on its own endpoint: the row names the URL as Kimi's, not as the slot's.
+    settings = kimi.config_dir / "settings.json"
+    edited = json.loads(settings.read_text(encoding="utf-8"))
+    edited["env"][claude_provider.BASE_URL_VAR] = claude_provider.REGIONS["china"]
+    settings.write_text(json.dumps(edited), encoding="utf-8")
+    moved = _row()
+    assert (
+        f"Kimi Code · China (kimi.com): {claude_provider.REGIONS['china']} in {settings} "
+        "(Kimi's endpoint)"
+    ) in moved.detail
+    assert f"for {core.label(kimi)}" not in moved.detail, moved.detail
 
     monkeypatch.setenv("ANTHROPIC_BASE_URL", claude_provider.REGIONS["china"])
     shell = _row()
