@@ -85,3 +85,18 @@ def modal_showing(agent: FleetAgent, lines: Sequence[str]) -> str | None:
     (``AgentScreen.modal``), or ``None``."""
     screen = _screen(agent)
     return screen.modal(strip_escapes(lines)) if screen is not None else None
+
+
+def reads_unhooked_dialogs(agent: FleetAgent) -> bool:
+    """Whether ``agent``'s screen is read for a dialog it put up by itself, which no hook tells
+    of (``AgentScreen.unhooked_dialog``)."""
+    screen = _screen(agent)
+    return screen is not None and screen.unhooked_dialog is not None
+
+
+def unhooked_dialog(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """What a dialog ``agent`` put up by itself, which no hook tells of, asks, in the owner's
+    words (``AgentScreen.unhooked_dialog``), or ``None``."""
+    screen = _screen(agent)
+    read = screen.unhooked_dialog if screen is not None else None
+    return read(strip_escapes(lines)) if read is not None else None
