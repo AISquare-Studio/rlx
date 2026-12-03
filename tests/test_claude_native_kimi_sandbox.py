@@ -83,6 +83,18 @@ def _results(live: Live, row: FleetAgent) -> str:
     return _tool_results(live.transcript(row.session_id))
 
 
+def _stopped(live: Live, row: FleetAgent) -> None:
+    """``row`` stopped, and its process gone through its own SessionEnd before the kit ends: a
+    session killed with the kit's tmux server would run that hook after the home is removed."""
+    fleet.stop(live.project, row.label)
+    live.until(
+        lambda: (s := live.session(row.session_id)) is not None and s.ended_at is not None,
+        60,
+        "its SessionEnd",
+        row.pane_id,
+    )
+
+
 def _turn(live: Live, row: FleetAgent, line: str, seconds: float = 180) -> str:
     """``line`` told to ``row``'s session, its one tool call run and answered with nobody at
     the keyboard: a dialog would hold the turn, and the wait would fail showing it. What the
@@ -161,7 +173,7 @@ def test_a_kimi_coder_works_unattended_in_its_worktree_in_claude_codes_sandbox(
     said = _turn(live, row, f"[[bash touch {escaped}]]")
     assert not escaped.exists(), said
 
-    fleet.stop(live.project, row.label)
+    _stopped(live, row)
 
 
 def test_a_kimi_session_is_never_offered_auto_mode(unattended: Live) -> None:
@@ -189,4 +201,7 @@ def test_a_kimi_session_is_never_offered_auto_mode(unattended: Live) -> None:
     assert "switch to auto mode" not in shown.lower(), shown
     assert not target.exists()
 
-    fleet.stop(live.project, row.label)
+    live.srv.send_keys(row.pane_id, "Escape")  # No: the turn ends at the prompt
+    live.until(lambda: DIALOG not in live.screen(row.pane_id), 30, "No taken", row.pane_id)
+    live.ready(row.pane_id, 60)
+    _stopped(live, row)
