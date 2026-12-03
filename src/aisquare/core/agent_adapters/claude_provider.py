@@ -104,6 +104,15 @@ EFFORT: Final = "high"
 WINDOW_VARS: tuple[str, ...] = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS")
 KEY_HELPER: Final = "apiKeyHelper"
 
+BOARD_COMMANDS: tuple[str, ...] = ("task", "note", "board", "team")
+"""rlx's commands a fleet agent runs to take part in its team: claim, show, review and finish a
+task, leave a note, read the board and a teammate's update. A Kimi slot's own ``settings.json``
+allows them (:func:`board_rules`), under every name a printed command starts with: its
+sessions run in acceptEdits, with no reviewer to approve a command (Claude Code's auto mode
+is Anthropic's), so the kickoff's first ``aisquare task claim`` waited for a person, and the
+plain claude's rules may allow nothing (the owner's: board #31290). Narrowly these four: a
+test run, a commit or any other real work is not allowed by rlx (board #31291)."""
+
 LOGIN_OVERRIDES: tuple[str, ...] = (
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -383,9 +392,20 @@ def settings_env(model: str, base_url: str) -> dict[str, str]:
     return env
 
 
+def board_rules() -> list[str]:
+    """``Bash(aisquare task:*)`` and the like: :data:`BOARD_COMMANDS` as Claude Code permission
+    rules, for each word a printed command starts with (``core.program.PRINTED``)."""
+    from aisquare.core import program
+
+    return [f"Bash({word} {command}:*)" for word in program.PRINTED for command in BOARD_COMMANDS]
+
+
 def apply_settings(settings: Mapping[str, Any], provider: SlotProvider) -> dict[str, Any]:
     """``settings`` (a slot's parsed ``settings.json``) with the provider's keys set over it:
-    the key helper and :func:`settings_env`; everything else (rlx's hooks among it) kept."""
+    the key helper and :func:`settings_env`, and rlx's board commands added to its own
+    ``permissions.allow`` (:func:`board_rules`) where it lacks them; everything else (rlx's
+    hooks among it, its other rules) kept. A ``permissions`` or ``allow`` that is not what
+    Claude Code reads is left as it is."""
     merged = dict(settings)
     env = merged.get("env")
     merged["env"] = {
@@ -393,6 +413,11 @@ def apply_settings(settings: Mapping[str, Any], provider: SlotProvider) -> dict[
         **settings_env(provider.model, provider.base_url),
     }
     merged[KEY_HELPER] = key_helper(provider.key_path)
+    permissions = merged.get("permissions", {})
+    allow = permissions.get("allow", []) if isinstance(permissions, dict) else None
+    if isinstance(allow, list):
+        missing = [rule for rule in board_rules() if rule not in allow]
+        merged["permissions"] = {**permissions, "allow": [*allow, *missing]}
     return merged
 
 

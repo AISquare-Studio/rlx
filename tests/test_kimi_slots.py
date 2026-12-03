@@ -433,7 +433,10 @@ def test_a_kimi_slot_takes_the_plain_claudes_rules_at_add_and_never_its_login(
     account = kimi_slots.add(FAKE_KEY).status.account
     settings = _settings(account)
 
-    assert _rules(account) == PLAIN_RULES
+    assert _rules(account) == {
+        **PLAIN_RULES,
+        "allow": [*provider.board_rules(), *PLAIN_RULES["allow"]],  # rlx's own, then the plain's
+    }
     # Only the four lists: the plain claude's mode, model and login are not the slot's.
     assert "defaultMode" not in settings["permissions"] and "model" not in settings
     assert settings["apiKeyHelper"] == provider.key_helper(account.config_dir / provider.KEY_FILE)
@@ -510,7 +513,7 @@ def test_share_settings_merges_at_a_launch_on_a_kimi_slot_and_says_so_once(
 
     _installed(monkeypatch)
     account = kimi_slots.add(FAKE_KEY).status.account
-    assert _rules(account)["allow"] == []  # the plain claude had no settings at the add
+    assert _rules(account)["allow"] == provider.board_rules()  # no plain settings at the add
     _plain_settings(fake_home, {"permissions": PLAIN_RULES})
     config = load_config()
     config.accounts.share_settings = True
@@ -520,8 +523,46 @@ def test_share_settings_merges_at_a_launch_on_a_kimi_slot_and_says_so_once(
 
     assert notes == [f"account {account.slot} now holds the plain claude's permissions"]
     assert isinstance(notes[0], service.SharedNote)
-    assert _rules(account) == PLAIN_RULES
+    assert _rules(account) == {
+        **PLAIN_RULES,
+        "allow": [*provider.board_rules(), *PLAIN_RULES["allow"]],
+    }
     assert service.share_for_launch(tmp_path, account=account) == []  # nothing new
+
+
+def test_a_kimi_slot_allows_rlxs_board_commands_and_nothing_more(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31290/#31291: the owner's plain claude allows nothing, so with the merge alone a
+    Kimi agent still waited for a person at the kickoff's ``aisquare task claim``."""
+    _installed(monkeypatch)
+    plain = _plain_settings(fake_home, {"permissions": {"allow": []}})
+    account = kimi_slots.add(FAKE_KEY).status.account
+
+    allow = _rules(account)["allow"]
+    assert allow == [
+        f"Bash({word} {command}:*)"
+        for word in ("rlx", "aisquare")
+        for command in ("task", "note", "board", "team")
+    ]
+    # Only the board's commands: no test runner, no commit, no mode that skips the asking.
+    assert not any("pytest" in rule or "commit" in rule or rule == "Bash" for rule in allow)
+    assert "defaultMode" not in _settings(account)["permissions"]
+    # The slot's own rules: a sync of a plain claude without them keeps them.
+    service.share_settings()
+    assert _rules(account)["allow"] == allow
+    # A re-key adds one the owner took out back, and none twice; its own rules stay.
+    path = sharing.settings_path(account)
+    own = json.loads(path.read_text())
+    own["permissions"]["allow"] = ["Bash(make lint)", *allow[1:]]
+    path.write_text(json.dumps(own))
+    kimi_slots.add(FAKE_KEY)
+    assert _rules(account)["allow"] == ["Bash(make lint)", *allow[1:], allow[0]]
+    # Never into the plain claude's or an Anthropic slot's.
+    assert json.loads(plain.read_text()) == {"permissions": {"allow": []}}
+    other = core.create_account()
+    service.share_settings()
+    assert "aisquare" not in plain.read_text() and sharing.settings_path(other).is_symlink()
 
 
 def test_a_plain_settings_file_that_does_not_read_still_makes_the_slot_and_says_so(
@@ -534,7 +575,7 @@ def test_a_plain_settings_file_that_does_not_read_still_makes_the_slot_and_says_
     assert "permissions were not merged into it" in result.output
     assert "accounts settings --sync" in result.output
     (account,) = core.managed_accounts()
-    assert provider.is_kimi(account) and "permissions" not in _settings(account)
+    assert provider.is_kimi(account) and _rules(account)["allow"] == provider.board_rules()
 
 
 def test_removing_a_kimi_slot_deletes_its_key(
