@@ -9572,7 +9572,8 @@ def capacity() -> CapacityReport:
     )
     admits, reason = True, "a spawn would be admitted"
     if config.max_agents_total > 0 and total >= config.max_agents_total:
-        admits, reason = False, f"the fleet is at max_agents_total = {config.max_agents_total}"
+        most = config.max_agents_total
+        admits, reason = False, f"the fleet is at its limit of {most} agent{'s' * (most != 1)}"
     elif config.min_free_mb > 0 and head.pressure == "critical":
         admits, reason = False, "memory pressure is critical"
     elif config.min_free_mb > 0 and head.available_mb is not None and head.available_mb < floor:
@@ -9586,10 +9587,10 @@ def capacity() -> CapacityReport:
                 f"running fewer than {busy_floor} agents, held in {', '.join(held)}"
             )
         else:
-            reason = (
+            reason = (  # words, not settings: the Doctor's row says it in the app (R13)
                 f"a spawn would be admitted, held in {', '.join(held)}: {burst} agents "
-                f"started above busy_floor = {busy_floor} in the last {minutes:g} min "
-                f"(busy_burst = {burst})"
+                f"started in the last {minutes:g} min with {busy_floor} or more running, the "
+                "most a project may start in that time"
             )
     elif report.auto and report.busy is not None:
         reason = (

@@ -88,7 +88,16 @@ def emit_usage_stats(stats: UsageStats) -> None:
             f"\n⚠ no list price for {', '.join(stats.unpriced_models)}: in the token totals, "
             "not in the cost"
         )
-    console.print(Text(f"\ncost at list prices as of {stats.prices_as_of}", style="dim"))
+    console.print(Text(f"\n{_prices_dated(stats)}", style="dim"))
+
+
+def _prices_dated(stats: UsageStats) -> str:
+    """The date of the prices the cost is at: one when one agent's list priced it all (or none
+    did), else each agent's own list's, as ``metrics tokens`` names them."""
+    if len(stats.price_lists) < 2:
+        return f"cost at list prices as of {stats.prices_as_of}"
+    each = ", ".join(f"{listed['agent']}'s as of {listed['as_of']}" for listed in stats.price_lists)
+    return f"cost at list prices: {each}"
 
 
 def _repos(stats: UsageStats) -> None:

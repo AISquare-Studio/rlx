@@ -3279,10 +3279,11 @@ def _check_fleet_capacity() -> DoctorCheck:
         f"{head.available_mb} MB available" if head.available_mb is not None else "memory unread"
     )
     budget = f" of {report.max_agents_total}" if report.max_agents_total else ""
-    burst = (
-        f"busy_burst {report.busy_burst} per {report.busy_hold_minutes:g} min"
+    burst = (  # in words, never the setting's name (R13): the app's Doctor shows this row
+        f"at most {report.busy_burst} new agents per {report.busy_hold_minutes:g} min in a "
+        f"project running {report.busy_floor} or more"
         if report.busy_burst
-        else "busy_burst off"
+        else "no limit on new agents in a project while the machine is calm"
     )
     mode = f"auto, {burst}" if report.auto else f"max {report.max_agents_per_project} per project"
     signals = "; ".join(
@@ -3539,8 +3540,12 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
             live = [source for source in sources if source.verdict == "ours-live"]
             if live:
                 return _ok(name, f"the tracing proxy, set in {len(live)} place(s) while on")
-            return _ok(name, "no ANTHROPIC_BASE_URL set anywhere an agent here reads")
-        said = "; ".join(f"{s.base_url or 'headers only'} in {s.where}" for s in foreign)
+            return _ok(
+                name,
+                "no gateway address or extra headers for Anthropic set anywhere an agent here "
+                "reads, so they reach Anthropic directly",
+            )
+        said = "; ".join(f"{s.base_url or 'headers only'} in {_place(s)}" for s in foreign)
         return _ok(name, f"your own gateway, left as it is: {said}")
     why = {"unparsable": "not a usable URL", "ours-stale": "a proxy of ours tracing is not using"}
     said = "; ".join(
@@ -3556,6 +3561,19 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
         f"{said} — agents launched with it fail at their first model call once that proxy is gone",
         "; ".join(dict.fromkeys(fixes)),
     )
+
+
+def _place(source: explainability_ops.RoutingSource) -> str:
+    """Where ``source`` sets Anthropic's address, said in words for the ok row (R13): a role's
+    environment or its environment file, never its config table; the fleet's tmux server, never
+    a command. A settings file is its path, and this process is said as it is."""
+    if source.kind == "binding":
+        return f"the {source.role} role's environment"
+    if source.kind == "env-file":
+        return f"the {source.role} role's environment file {source.path}"
+    if source.kind == "tmux":
+        return "the fleet tmux server's environment"
+    return source.where
 
 
 def _check_fleet_server_env(
