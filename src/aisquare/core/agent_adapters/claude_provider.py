@@ -36,6 +36,7 @@ from __future__ import annotations
 import json
 import os
 import shlex
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,7 +44,6 @@ from types import MappingProxyType
 from typing import Any, Final, Literal
 
 from aisquare.core import atomic
-from aisquare.core.parsed_files import json_object, parsed_or
 from aisquare.models import AccountProvider, ClaudeAccount
 
 KIMI: Final = "kimi"
@@ -163,19 +163,49 @@ def _marker(account: ClaudeAccount) -> Path:
     return account.config_dir / MARKER
 
 
-def _provider_in(path: Path, text: str) -> dict[str, Any] | None:
-    found = json_object(path, text).get(MARKER_FIELD)
-    return found if isinstance(found, dict) else None
+_RECORDS: dict[str, tuple[tuple[int, int, int], dict[str, Any] | None]] = {}
+"""Each marker's ``provider`` record as last read, by the marker's path, with its stat
+(``st_ino``, ``st_mtime_ns``, ``st_size``: a write replaces it by rename): read again only
+when the marker changed. Its own, never
+``core.parsed_files``' LRU, which every overview fills with the slots' ``.claude.json``
+parses: a marker kept there doubled each Anthropic slot's share of it (the A1 tester's
+blocker on #742)."""
+_RECORDS_LOCK = threading.Lock()
+
+
+def _recorded(marker: Path) -> dict[str, Any] | None:
+    """The marker's ``provider`` object, or ``None`` (no marker, no field, not JSON)."""
+    key = str(marker)
+    try:
+        st = marker.stat()
+    except OSError:
+        with _RECORDS_LOCK:
+            _RECORDS.pop(key, None)
+        return None
+    with _RECORDS_LOCK:
+        kept = _RECORDS.get(key)
+    stamp = (st.st_ino, st.st_mtime_ns, st.st_size)
+    if kept is not None and kept[0] == stamp:
+        return kept[1]
+    try:
+        found = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        found = None
+    field = found.get(MARKER_FIELD) if isinstance(found, dict) else None
+    record = field if isinstance(field, dict) else None
+    with _RECORDS_LOCK:
+        _RECORDS[key] = (stamp, record)
+    return record
 
 
 def provider_of(account: ClaudeAccount) -> SlotProvider | None:
     """The provider a managed Claude Code slot's marker records; ``None`` for an
     Anthropic-backed slot (no ``provider`` field), the plain slot, another agent's slot, or a
     marker that cannot be read. Read again only when the marker's stat changes
-    (``core.parsed_files``)."""
+    (:data:`_RECORDS`)."""
     if not account.managed or not _claude_code(account.agent):
         return None
-    recorded = parsed_or(_marker(account), _provider_in, None)
+    recorded = _recorded(_marker(account))
     if recorded is None or recorded.get("name") != KIMI:
         return None
     region = recorded.get("region")

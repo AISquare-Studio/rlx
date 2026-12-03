@@ -546,3 +546,30 @@ def test_forgetting_a_key_already_gone_is_no_error(
     assert provider.forget_key(account)
     assert not provider.forget_key(account)
     assert provider.read_key(provider.provider_of(account)) is None  # type: ignore[arg-type]
+
+
+def test_reading_the_provider_keeps_no_parse_in_the_shared_cache(fake_home: Path) -> None:
+    """The A1 tester's blocker on #742: read through ``core.parsed_files``, every Anthropic
+    slot's marker took a place in the LRU the overview keeps for ``.claude.json``."""
+    from aisquare.core import parsed_files
+
+    account = core.create_account()
+    before = set(parsed_files._KEPT)
+    assert provider.provider_of(account) is None
+    assert provider.is_kimi(account) is False
+    assert not {key for key in set(parsed_files._KEPT) - before if key[0].name == core.MARKER}
+
+
+def test_a_key_cut_short_is_refused_before_anything_is_asked(kimi: Kimi) -> None:
+    with pytest.raises(kimi_slots.KimiError, match="not a whole key"):
+        kimi_slots.add("sk-kimi-test-0000…")
+    assert kimi.asked == []
+
+
+def test_a_marker_gone_or_not_json_names_no_provider(fake_home: Path) -> None:
+    account = core.create_account()
+    marker = account.config_dir / core.MARKER
+    marker.write_text("{not json")
+    assert provider.provider_of(account) is None
+    marker.unlink()
+    assert provider.provider_of(account) is None

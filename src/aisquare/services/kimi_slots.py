@@ -83,6 +83,13 @@ def clean_key(raw: str) -> str:
         raise KimiError(
             "that is not one key: it has spaces, line breaks or control characters inside"
         )
+    if not key.isascii():
+        # A key is ASCII; a pasted one cut short ends in '…'. Said here, not by the HTTP
+        # layer, which cannot put it in a header and read as a network failure.
+        raise KimiError(
+            "that is not a whole key: it has a character no key has (a '…' where it was "
+            "cut short?) — copy it again from the Kimi Code Console"
+        )
     return key
 
 
