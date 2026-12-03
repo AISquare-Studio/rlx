@@ -21,6 +21,12 @@
 //! `/tmp/rlxd-<uid>/<hash of home>.sock` instead ([`Home::short_socket`]), in a folder
 //! only its user may enter. [`Home::socket`] says which one a home uses, so rlxd and every
 //! client agree, and `status` and `rlxd here` report it.
+//!
+//! Where the home is follows rlx's own rule, `aisquare.core.paths.home_of` since 0.10.2,
+//! step for step ([`Home::from_env`]), so rlx, rlxd and the app name one home, and on
+//! Windows one pipe. `rlxd/tests/fixtures/home-rule.json` is the cases both are held to:
+//! `tests/test_home_rule.py` runs it on Python's rule, and `crates/rlxd/tests/home_rule.rs`
+//! on this one and on the real `rlxd here`.
 
 use std::env;
 use std::ffi::OsString;
@@ -36,9 +42,14 @@ pub const HOME_ENV: &str = "RLX_HOME";
 /// 0.11.0 sandbox set it.
 pub const LEGACY_HOME_ENV: &str = "AISQUARE_HOME";
 
-/// The home's folder under the user's home directory when neither variable is set, as
-/// `aisquare.core.paths.aisquare_home` makes it.
-pub const DEFAULT_HOME_DIR: &str = ".aisquare";
+/// The home's folder under the user's home directory since rlx 0.10.2: the default home
+/// when it exists, or when [`OLD_HOME_DIR`] doesn't ([`Home::from_env`]), as
+/// `aisquare.core.paths.HOME_NAME` names it.
+pub const DEFAULT_HOME_DIR: &str = ".rlx";
+
+/// The home's folder before rlx 0.10.2: the default home while it exists and
+/// [`DEFAULT_HOME_DIR`] doesn't, until rlx moves it (`aisquare.core.paths.OLD_HOME_NAME`).
+pub const OLD_HOME_DIR: &str = ".aisquare";
 
 /// The longest socket path the OS takes, in bytes: `sockaddr_un`'s `sun_path` holds 108
 /// on Linux and 104 on macOS and the BSDs, its terminating NUL included.
@@ -71,17 +82,22 @@ impl fmt::Display for NoHome {
 impl std::error::Error for NoHome {}
 
 impl Home {
-    /// The home this process's environment names, resolved as Python's
-    /// `aisquare.core.paths.aisquare_home` resolves it, with `RLX_HOME` first:
+    /// The home this process's environment names, resolved as rlx 0.10.2's
+    /// `aisquare.core.paths.home_of` resolves it:
     ///
     /// - `RLX_HOME`, when it is set and not empty;
     /// - else `AISQUARE_HOME`, likewise;
-    /// - else `.aisquare` in the user's home directory (`$HOME`, or `%USERPROFILE%` on
-    ///   Windows).
+    /// - but a variable naming `~/.aisquare` itself, by any spelling, is read as no
+    ///   variable: the same folder when both are there (a link to it, a trailing slash,
+    ///   `..`), else the same path once each link that is there is followed;
+    /// - with no variable, `~/.rlx` if it exists, else `~/.aisquare` if it exists, else
+    ///   `~/.rlx` (a new user), in the user's home directory (`$HOME`, or `%USERPROFILE%`
+    ///   on Windows).
     ///
-    /// A variable's value is taken as written, but a leading `~` is the user's home
-    /// directory, as `Path.expanduser` reads it. `~name`, another user's home, is left as
-    /// written. Nothing is created.
+    /// A variable's value is read as `pathlib.Path` reads it (`.` parts and a trailing
+    /// separator dropped), and a leading `~` is the user's home directory, as
+    /// `Path.expanduser` reads it. `~name`, another user's home, is left as written.
+    /// Nothing is created.
     pub fn from_env() -> Result<Self, NoHome> {
         Self::from_vars(
             env::var_os(HOME_ENV),
@@ -112,10 +128,23 @@ impl Home {
             .into_iter()
             .flatten()
             .find(|value| !value.is_empty());
-        let root = match named {
-            Some(value) => expand_user(PathBuf::from(value), user_home.as_deref())?,
-            None => user_home.ok_or(NoHome)?.join(DEFAULT_HOME_DIR),
-        };
+        if let Some(value) = named {
+            let named = expand_user(as_pathlib_reads(Path::new(&value)), user_home.as_deref())?;
+            // With no user's home there is no ~/.aisquare for it to name.
+            let default = user_home
+                .as_deref()
+                .filter(|base| names_the_old_default(&named, base));
+            if default.is_none() {
+                return Ok(Self { root: named });
+            }
+        }
+        let base = user_home.ok_or(NoHome)?;
+        let new = base.join(DEFAULT_HOME_DIR);
+        if new.exists() {
+            return Ok(Self { root: new });
+        }
+        let old = base.join(OLD_HOME_DIR);
+        let root = if old.exists() { old } else { new };
         Ok(Self { root })
     }
 
@@ -289,6 +318,185 @@ fn expand_user(path: PathBuf, user_home: Option<&Path>) -> Result<PathBuf, NoHom
     }
 }
 
+/// `path` as `pathlib.Path` spells it: its parts again, without `.` parts, repeated
+/// separators or a trailing one (`..` is kept). An empty path is `.`.
+fn as_pathlib_reads(path: &Path) -> PathBuf {
+    let parts: PathBuf = path
+        .components()
+        .filter(|part| !matches!(part, Component::CurDir))
+        .collect();
+    if parts.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        parts
+    }
+}
+
+/// Whether `named` is `base`'s `~/.aisquare`, as `aisquare.core.paths._names_the_old_default`
+/// decides it: the same folder when both are there (links followed, so a link to it, an
+/// alias or a trailing slash is it, and so is `~/.rlx` once `~/.aisquare` links to it),
+/// else the same path, each link that is there followed ([`real_path`]).
+fn names_the_old_default(named: &Path, base: &Path) -> bool {
+    let old = base.join(OLD_HOME_DIR);
+    match (std::fs::metadata(named), std::fs::metadata(&old)) {
+        (Ok(one), Ok(other)) => same_folder(named, &one, &old, &other),
+        _ => real_path(named).as_os_str() == real_path(&old).as_os_str(),
+    }
+}
+
+/// Whether two paths that are both there are one folder: one device and inode, as
+/// Python's two `os.stat`s compare them.
+#[cfg(unix)]
+fn same_folder(_: &Path, one: &std::fs::Metadata, _: &Path, other: &std::fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    (one.dev(), one.ino()) == (other.dev(), other.ino())
+}
+
+/// Whether two paths that are both there are one folder. Python compares the volume and
+/// file index `os.stat` reads; stable Rust has no file index, and a folder has one final
+/// path (no folder is hard-linked on Windows), so its final path is compared instead.
+#[cfg(windows)]
+fn same_folder(one: &Path, _: &std::fs::Metadata, other: &Path, _: &std::fs::Metadata) -> bool {
+    canonical(one) == canonical(other)
+}
+
+/// `os.path.realpath(path)`, not strict, as POSIX Python reads it: each part in turn, each
+/// link that is there followed (a link to nothing too: its target is read), `..` taken
+/// after the links before it, and the result made absolute. A path that is not there is
+/// spelled as written from where it stops being there. A loop of links stops at the link
+/// that starts it.
+#[cfg(unix)]
+fn real_path(path: &Path) -> PathBuf {
+    let mut seen = std::collections::HashMap::new();
+    let (resolved, _) = join_real(PathBuf::new(), path.as_os_str(), &mut seen);
+    let absolute = std::path::absolute(&resolved).unwrap_or(resolved);
+    normalized(&absolute)
+}
+
+/// Python's `posixpath._joinrealpath`: `rest`'s parts joined to `path`, each link
+/// followed. `false` when a loop of links stopped it.
+#[cfg(unix)]
+fn join_real(
+    mut path: PathBuf,
+    rest: &std::ffi::OsStr,
+    seen: &mut std::collections::HashMap<PathBuf, Option<PathBuf>>,
+) -> (PathBuf, bool) {
+    use std::os::unix::ffi::OsStrExt;
+    let mut rest = rest.as_bytes();
+    if let Some(relative) = rest.strip_prefix(b"/") {
+        rest = relative;
+        path = PathBuf::from("/");
+    }
+    while !rest.is_empty() {
+        let (name, tail) = match rest.iter().position(|&b| b == b'/') {
+            Some(at) => (&rest[..at], &rest[at + 1..]),
+            None => (rest, &b""[..]),
+        };
+        rest = tail;
+        if name.is_empty() || name == b"." {
+            continue;
+        }
+        if name == b".." {
+            if path.as_os_str().is_empty() {
+                path = PathBuf::from("..");
+            } else {
+                let (head, last) = split(&path);
+                path = if last == ".." {
+                    head.join("..").join("..")
+                } else {
+                    head
+                };
+            }
+            continue;
+        }
+        let next = path.join(std::ffi::OsStr::from_bytes(name));
+        let is_link = std::fs::symlink_metadata(&next).is_ok_and(|m| m.file_type().is_symlink());
+        let target = match is_link.then(|| std::fs::read_link(&next)) {
+            Some(Ok(target)) => target,
+            _ => {
+                path = next;
+                continue;
+            }
+        };
+        match seen.get(&next) {
+            Some(Some(resolved)) => {
+                path = resolved.clone();
+                continue;
+            }
+            Some(None) => return (next.join(std::ffi::OsStr::from_bytes(rest)), false),
+            None => {}
+        }
+        seen.insert(next.clone(), None);
+        let (resolved, finished) = join_real(path, target.as_os_str(), seen);
+        if !finished {
+            return (resolved.join(std::ffi::OsStr::from_bytes(rest)), false);
+        }
+        seen.insert(next, Some(resolved.clone()));
+        path = resolved;
+    }
+    (path, true)
+}
+
+/// Python's `posixpath.split`: the path before its last separator (that separator
+/// dropped, unless it is the root) and the part after it.
+#[cfg(unix)]
+fn split(path: &Path) -> (PathBuf, std::ffi::OsString) {
+    use std::os::unix::ffi::OsStrExt;
+    let bytes = path.as_os_str().as_bytes();
+    let Some(at) = bytes.iter().rposition(|&b| b == b'/') else {
+        return (PathBuf::new(), path.as_os_str().to_owned());
+    };
+    let mut head = &bytes[..=at];
+    if head.iter().any(|&b| b != b'/') {
+        while let Some(shorter) = head.strip_suffix(b"/") {
+            head = shorter;
+        }
+    }
+    let tail = std::ffi::OsStr::from_bytes(&bytes[at + 1..]).to_owned();
+    (PathBuf::from(std::ffi::OsStr::from_bytes(head)), tail)
+}
+
+/// `os.path.realpath(path)`, not strict, as Windows Python reads it: the path made
+/// absolute and normalized as written (`.` and `..` taken by their spelling), its longest
+/// part that is there resolved to its final path, the rest as written.
+#[cfg(windows)]
+fn real_path(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut there = absolute.clone();
+    let mut rest = Vec::new();
+    loop {
+        if std::fs::metadata(&there).is_ok() {
+            let mut resolved = canonical(&there);
+            resolved.extend(rest.iter().rev());
+            return resolved;
+        }
+        match (there.parent(), there.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name.to_owned());
+                there = parent.to_path_buf();
+            }
+            _ => return absolute,
+        }
+    }
+}
+
+/// An absolute `path` with `.` and `..` taken by their spelling (`..` at the root stays at
+/// the root), as `os.path.normpath` takes them.
+#[cfg(unix)]
+fn normalized(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 /// `path`'s canonical form when it exists, without Windows' verbatim prefix: `\\?\C:\x`
 /// is `C:\x`, and `\\?\UNC\server\share` is `\\server\share`. As written otherwise.
 fn canonical(path: &Path) -> PathBuf {
@@ -326,7 +534,11 @@ mod tests {
         let legacy = Home::from_vars(None, os("/b"), user.clone()).unwrap();
         assert_eq!(legacy.root(), Path::new("/b"));
         let default = Home::from_vars(None, None, user.clone()).unwrap();
-        assert_eq!(default.root(), Path::new("/u").join(".aisquare"));
+        assert_eq!(
+            default.root(),
+            Path::new("/u").join(".rlx"),
+            "a new user: ~/.rlx"
+        );
     }
 
     #[test]
@@ -335,7 +547,7 @@ mod tests {
         let home = Home::from_vars(os(""), os("/b"), user.clone()).unwrap();
         assert_eq!(home.root(), Path::new("/b"));
         let home = Home::from_vars(os(""), os(""), user).unwrap();
-        assert_eq!(home.root(), Path::new("/u").join(".aisquare"));
+        assert_eq!(home.root(), Path::new("/u").join(".rlx"));
     }
 
     #[test]

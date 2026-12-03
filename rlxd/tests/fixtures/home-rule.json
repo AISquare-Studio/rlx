@@ -1,0 +1,48 @@
+{
+  "about": [
+    "Where the rlx home is: the cases rlx (Python, aisquare.core.paths.home_of) and rlxd",
+    "(rlxd_client::Home, and the real `rlxd here`) must both resolve to `home` (#74).",
+    "tests/test_home_rule.py runs them on Python's rule; rlxd/crates/rlxd/tests/home_rule.rs on",
+    "rlxd's, and checks that Windows' pipe name is the one the expected home names.",
+    "Each case runs in a fresh folder holding `user` (the user's home directory: $HOME, or",
+    "%USERPROFILE% on Windows) and `elsewhere`. `made` are folders made in it, `links` are",
+    "symbolic links made in it (link: target, both under it; the target need not be there),",
+    "and `env` is RLX_HOME and AISQUARE_HOME, absent unless named. In `env` and `home`,",
+    "{user} and {elsewhere} are those folders' paths; in `home`, a leading ~ is {user}.",
+    "`unix_only` cases make links, which Windows lets only some users make.",
+    "`pipes` are homes that are not there, hashed as written: each one's pipe name."
+  ],
+  "cases": [
+    {"name": "a fresh machine is ~/.rlx", "made": [], "env": {}, "home": "~/.rlx"},
+    {"name": "only ~/.aisquare, a home from before 0.10.2, is it", "made": ["user/.aisquare"], "env": {}, "home": "~/.aisquare"},
+    {"name": "only ~/.rlx is it", "made": ["user/.rlx"], "env": {}, "home": "~/.rlx"},
+    {"name": "with both ~/.rlx wins", "made": ["user/.rlx", "user/.aisquare"], "env": {}, "home": "~/.rlx"},
+    {"name": "RLX_HOME names another home, there or not", "made": ["user/.aisquare"], "env": {"RLX_HOME": "{elsewhere}/h"}, "home": "{elsewhere}/h"},
+    {"name": "AISQUARE_HOME names another home", "made": ["user/.rlx"], "env": {"AISQUARE_HOME": "{elsewhere}/h"}, "home": "{elsewhere}/h"},
+    {"name": "RLX_HOME before AISQUARE_HOME", "made": [], "env": {"RLX_HOME": "{elsewhere}/a", "AISQUARE_HOME": "{elsewhere}/b"}, "home": "{elsewhere}/a"},
+    {"name": "an empty RLX_HOME is no variable", "made": [], "env": {"RLX_HOME": "", "AISQUARE_HOME": "{elsewhere}/b"}, "home": "{elsewhere}/b"},
+    {"name": "both empty is the default", "made": ["user/.aisquare"], "env": {"RLX_HOME": "", "AISQUARE_HOME": ""}, "home": "~/.aisquare"},
+    {"name": "AISQUARE_HOME naming ~/.aisquare on a fresh machine is the default, ~/.rlx", "made": [], "env": {"AISQUARE_HOME": "{user}/.aisquare"}, "home": "~/.rlx"},
+    {"name": "AISQUARE_HOME naming ~/.aisquare, there alone, is it", "made": ["user/.aisquare"], "env": {"AISQUARE_HOME": "{user}/.aisquare"}, "home": "~/.aisquare"},
+    {"name": "RLX_HOME naming ~/.aisquare with both there is ~/.rlx", "made": ["user/.rlx", "user/.aisquare"], "env": {"RLX_HOME": "{user}/.aisquare"}, "home": "~/.rlx"},
+    {"name": "~/.aisquare spelled with ~ is the default", "made": ["user/.rlx", "user/.aisquare"], "env": {"AISQUARE_HOME": "~/.aisquare"}, "home": "~/.rlx"},
+    {"name": "~/.aisquare spelled with a trailing separator is the default", "made": ["user/.rlx", "user/.aisquare"], "env": {"RLX_HOME": "{user}/.aisquare/"}, "home": "~/.rlx"},
+    {"name": "~/.aisquare spelled through a folder that is not there and .. is the default", "made": ["user/.rlx", "user/.aisquare"], "env": {"RLX_HOME": "{user}/gone/../.aisquare"}, "home": "~/.rlx"},
+    {"name": "~/.aisquare spelled with . parts is the default", "made": ["user/.rlx", "user/.aisquare"], "env": {"AISQUARE_HOME": "{user}/./.aisquare"}, "home": "~/.rlx"},
+    {"name": "~/.aisquare spelled through .. on a fresh machine is the default", "made": [], "env": {"AISQUARE_HOME": "{user}/gone/../.aisquare"}, "home": "~/.rlx"},
+    {"name": "RLX_HOME naming ~/.rlx is that home, there or not", "made": ["user/.aisquare"], "env": {"RLX_HOME": "{user}/.rlx"}, "home": "~/.rlx"},
+    {"name": "a named home is read without its trailing separator", "made": [], "env": {"RLX_HOME": "{elsewhere}/h/"}, "home": "{elsewhere}/h"},
+    {"name": "a named home under ~ is under the user's home", "made": ["user/.aisquare"], "env": {"RLX_HOME": "~/h"}, "home": "~/h"},
+    {"name": "a link to ~/.aisquare is ~/.aisquare", "unix_only": true, "made": ["user/.rlx", "user/.aisquare"], "links": {"user/alias": "user/.aisquare"}, "env": {"RLX_HOME": "{user}/alias"}, "home": "~/.rlx"},
+    {"name": "after the move, ~/.aisquare a link to ~/.rlx, it is the default", "unix_only": true, "made": ["user/.rlx"], "links": {"user/.aisquare": "user/.rlx"}, "env": {"AISQUARE_HOME": "{user}/.aisquare"}, "home": "~/.rlx"},
+    {"name": "after the move, ~/.rlx named while ~/.aisquare links to it is the default", "unix_only": true, "made": ["user/.rlx"], "links": {"user/.aisquare": "user/.rlx"}, "env": {"RLX_HOME": "{user}/.rlx"}, "home": "~/.rlx"},
+    {"name": "~/.aisquare a link to nothing (uninstall --purge) named is the default, ~/.rlx", "unix_only": true, "made": [], "links": {"user/.aisquare": "user/gone"}, "env": {"AISQUARE_HOME": "{user}/.aisquare"}, "home": "~/.rlx"},
+    {"name": "a link to ~/.aisquare while it is not there is the default", "unix_only": true, "made": [], "links": {"user/alias": "user/.aisquare"}, "env": {"RLX_HOME": "{user}/alias"}, "home": "~/.rlx"},
+    {"name": "a named link to another folder is the link, as named", "unix_only": true, "made": ["elsewhere/real", "user/.aisquare"], "links": {"elsewhere/alias": "elsewhere/real"}, "env": {"RLX_HOME": "{elsewhere}/alias"}, "home": "{elsewhere}/alias"}
+  ],
+  "pipes": [
+    {"home": "/nonexistent-rlx-home/u/.rlx", "pipe": "\\\\.\\pipe\\rlxd-8deb8952cd0ec82c"},
+    {"home": "/nonexistent-rlx-home/u/.aisquare", "pipe": "\\\\.\\pipe\\rlxd-e206a28c999c8a06"},
+    {"home": "C:\\Users\\me\\.rlx", "pipe": "\\\\.\\pipe\\rlxd-a0f9a6266526024c"}
+  ]
+}

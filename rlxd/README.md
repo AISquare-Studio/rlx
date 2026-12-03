@@ -43,8 +43,11 @@ rlxd gate pair [--request-id ID [--deny | --force]]  # list or answer pairings: 
 rlxd gate unpair [<device> | --all]      # unpair one device, or every device (the reset)
 ```
 
-- **The home** is `RLX_HOME`, else `AISQUARE_HOME`, else `~/.aisquare`, as rlx resolves
-  it. `rlxd-client`'s `Home` derives every path below from it, in one place.
+- **The home** is where rlx 0.10.2 finds it: `RLX_HOME`, else `AISQUARE_HOME` (either one
+  naming `~/.aisquare` is read as neither), else `~/.rlx` if it exists, else `~/.aisquare`
+  if it exists, else `~/.rlx`. `rlxd-client`'s `Home` resolves it as rlx does, held to the
+  cases in `tests/fixtures/home-rule.json`, and derives every path below from it, in one
+  place. rlx names it to every rlxd it runs, in `RLX_HOME`.
 - **One per home.** `<home>/run/rlxd.lock` is held while rlxd runs, with the lock
   primitive Python's `core.locking` takes: `flock` on POSIX, `LockFileEx` on byte 0 on
   Windows. A second `rlxd serve` exits 1 with `already_running`.

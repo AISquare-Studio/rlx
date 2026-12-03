@@ -27,7 +27,7 @@
 //!
 //! Every child also gets the home this rlxd serves, as `RLX_HOME` and as `AISQUARE_HOME`,
 //! set by rlxd and never inherited ([`init`]): the brain and `rlxd-hook` find this rlxd by
-//! them (rlx's Python reads `AISQUARE_HOME` on this release, `RLX_HOME` first from 0.10.2).
+//! them (rlx's Python reads `RLX_HOME` first, then `AISQUARE_HOME`, since 0.10.2).
 //!
 //! The names of rlxd's variables no child gets are logged once, as rlxd starts, sorted;
 //! never their values.

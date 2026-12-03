@@ -194,8 +194,9 @@ fn test_hold() -> Option<Duration> {
 }
 
 /// Whether the hook's own rlx home, by `rlxd_client::Home`'s rules on the variables
-/// rlxd-hook sent (`RLX_HOME`, else `AISQUARE_HOME`, else `.aisquare` in its user's home;
-/// a relative one taken from its directory), is the home this rlxd serves. Else why not:
+/// rlxd-hook sent (`RLX_HOME`, else `AISQUARE_HOME`, else `.rlx` or `.aisquare` in its
+/// user's home, as rlx 0.10.2 finds it; a relative one taken from its directory), is the
+/// home this rlxd serves. Else why not:
 /// its brain would act on another home than `rlx hook` would. So is a hook whose
 /// `RLX_HOME` and `AISQUARE_HOME` name different homes: rlx reads `AISQUARE_HOME` alone
 /// before 0.10.2's sync, `RLX_HOME` first after it.
