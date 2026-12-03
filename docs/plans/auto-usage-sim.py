@@ -241,15 +241,18 @@ def seats_for(
                 session_used=account.session_pct(),
                 live=dict(live[account.slot]),  # type: ignore[arg-type]
                 human=account.human,
+                session_resets_at=(
+                    _at(account.session_ends) if account.session_ends is not None else None
+                ),
             )
         )
         session_resets[account.slot] = account.session_ends
     return seats, session_resets
 
 
-def rc_policy(soonest: bool):
+def rc_policy(soonest: bool, *, auto: bool = False):
     def pick(seats, session_resets, tier, now):
-        return balanced_pick(seats, tier, now=_at(now), soonest=soonest).slot
+        return balanced_pick(seats, tier, now=_at(now), soonest=soonest, auto=auto).slot
 
     return pick
 
@@ -334,10 +337,11 @@ def auto_policy(
 POLICIES = {
     "priority (rc)": rc_policy(False),
     "reset-soonest (rc)": rc_policy(True),
-    # The rule the note proposes: soonest week first for every tier, among plans at least a
-    # quarter of the biggest candidate's; a five-hour window past 60% used, or filling faster
-    # than it resets, last; then today's score; then the order.
-    "auto": auto_policy(10_000.0, session_pace=True, sessions=False, plan_from=0.25),
+    # The rule the note proposes, as rlx ships it (``balanced_pick(..., auto=True)``): soonest
+    # week first for every tier, among plans at least a quarter of the biggest candidate's; a
+    # five-hour window past 60% used, or filling faster than it resets, last; then today's
+    # score; then the order. ``C6`` below is the prototype it was measured as.
+    "auto": rc_policy(False, auto=True),
 }
 VARIANTS = {
     "A1 the contract's start: 48 h horizon, then the open 5h window": auto_policy(48.0),
@@ -366,6 +370,9 @@ VARIANTS = {
     ),
     "C5 C3 with three quarters of an agent of slack": auto_policy(
         10_000.0, session_pace=True, sessions=False, seat_room=0.75
+    ),
+    "C6 C2, soonest only for a plan at least a quarter of the biggest (auto's prototype)": (
+        auto_policy(10_000.0, session_pace=True, sessions=False, plan_from=0.25)
     ),
 }
 

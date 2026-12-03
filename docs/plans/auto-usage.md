@@ -299,17 +299,22 @@ in the lost model).
 ## 5. The tick and the existing settings: one source of truth
 
 - **One new field:** `[accounts] auto_usage = false`.
-  - **On:** it takes the place of `prefer` for every choice in section 4, and launches pick by
-    room. Ticking it on while `pick = "default"` also sets `pick = "headroom"`, and the save's
-    note says so, because a launch by the default account spends nothing by reset.
-  - **Off:** everything is as on rc, by `prefer` and `pick` as stored. `prefer` is never
-    rewritten by the tick, so turning it off returns to what it was. A `pick` the tick set to
-    headroom stays so.
+  - **On:** it takes the place of `prefer` for every choice in section 4
+    (`AccountsSettings.order`), and launches pick by room whatever `pick` holds
+    (`AccountsSettings.by_room`), because a launch by the default account spends nothing by
+    reset.
+  - **Off:** everything is as on rc, by `prefer` and `pick` as stored. Neither is ever
+    rewritten by the tick, so turning it off returns to both as they were. (This note first
+    had ticking on set `pick = "headroom"`; as built, the tick reads `pick` as room while on
+    instead, so nothing changed is left behind when it goes off.)
 - **App settings shows what really happens** (ruling #7190: never a greyed default):
-  - *Under the line, prefer* gains a third option, "spend first what resets soonest
-    (automatic)". It is selected while the tick is on. Choosing either of the other two turns
-    the tick off, saved, with Undo.
-  - *How launches pick*: choosing "the default account" turns the tick off.
+  - *Under the line, prefer* gains a third option, "automatic usage management", shown while
+    the tick is on. Choosing it turns the tick on, the stored `prefer` kept for when it goes
+    off. Choosing either of the other two turns the tick off.
+  - *Launches pick* shows "the account with the most room left" while the tick is on.
+    Choosing "the default account" turns the tick off.
+  - Each is saved at once, with Undo, and Undo puts `pick`, `prefer` and the tick back as
+    they were.
   - The Accounts page's tick and App settings read and write the one field, so they cannot
     disagree.
 - **Old and older files.**
@@ -350,15 +355,22 @@ So:
 ## 7. Words
 
 All the words are plain, with no config keys and no commands (R13). Accounts are named as the
-rest of the page names them: "account 3", or its alias.
+rest of the page names them: its alias, else its email, else "account 3". A built-in name
+opening a sentence is capitalised.
 
 **The line under the tick, while on.** The same function as a normal agent's launch, on the
-readings the page shows:
-- "Using account 3 first: its week resets in 5 h with 40% left."
-- "Using account 2 first: its week resets Friday with 55% left." (a reset more than a day away)
+readings the page shows (`auto_usage_line`). Resets are said in the one reset formatter's
+words, as the spawn line says them:
+- "Using account 3 first: its week resets in 5h with 40% left."
+- "Using account 2 first: its week resets Fri with 55% left." (a reset more than a day away)
 - "Account 3's week resets first, but its five hours are nearly used until 14:30: using
-  account 2 meanwhile."
-- "Every week resets at about the same time, so agents spread by the room each account has."
+  account 2 meanwhile." (no "until" when the five hours' reset was not read)
+- "Every week resets at the same time, so agents spread by the room each account has." (the
+  same moment: only then does room decide)
+- "Using account 3 first: it has the most room for another agent." (no week's reset known, or
+  every plan too small to rank by it)
+- "Using account 3 first, though its five hours are nearly used." (every account with room is
+  stalling)
 - "Every account is nearly full: launches take the one with the most room left."
 - "No account's usage could be read just now, so launches take the first account in your order."
 
@@ -371,12 +383,16 @@ readings the page shows:
 **While off, the line says what happens instead:**
 - "Off: launches spread agents by the room each account has, your order breaking ties."
 - With `prefer = reset-soonest`: "Off: launches take the week that resets soonest."
+- With `pick = default`: "Off: launches take the default account."
 
 **The spawn receipt and hand-over notes give the same reason.**
 - The balanced pick's reason (`Placement.reason`, shown after the account on the spawn line
-  and in the hand-over note) becomes "its week resets in 5 h with 40% left · fair share 2/3",
+  and in the hand-over note) becomes "its week resets in 5h with 40% left · fair share 2/3",
   where rc says "fair share 2/3 · resets Sat · normal tier".
-- A stall-guarded pick says "account 3's five hours are nearly used · fair share 1/2".
+- A stall-guarded pick says "account 3's five hours are nearly used · its week resets Fri with
+  55% left · fair share 1/2".
+- The agent rung and the cross-agent hand-off (no balance to weigh) order as `reset-soonest`
+  does, and their note names the tick: "(automatic usage management)" in the app.
 
 ## What gets built after the go
 

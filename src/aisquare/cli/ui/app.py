@@ -5570,6 +5570,7 @@ def _waited_reads() -> dict[str, str]:
         accounts.USAGE_WORKER: "the accounts' usage",
         accounts.CREDITS_WORKER: "the workspaces' credits",
         accounts.SESSIONS_WORKER: "the sessions on this machine",
+        accounts.AUTO_USAGE_WORKER: "automatic usage management's line",
         accounts.ADOPT_LIST_WORKER: "the conversations to adopt",
         accounts.LOGIN_OPEN_WORKER: "a Claude log-in's stored login",
         accounts.LOGIN_POLL_WORKER: "a Claude sign-in's check",
