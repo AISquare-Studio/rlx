@@ -2836,9 +2836,17 @@ impl Runner {
                         tree.kill();
                         status = tree.reap(&mut child, None).await;
                     }
-                    let ending = run.inner().ending;
+                    let (ending, stopped) = {
+                        let mut inner = run.inner();
+                        (inner.ending, inner.stopped.take())
+                    };
                     if let Some(reason) = ending {
                         break 'ran Tried::End(ended_early(run, reason));
+                    }
+                    // The app stopped the run as it denied a call, and rlxd's kill came
+                    // before Claude Code's result: the user is wanted all the same (5.1).
+                    if let Some(call_id) = stopped {
+                        break 'ran Tried::End(stopped_by_the_app(run, call_id));
                     }
                     let said = stderr.await.unwrap_or_default();
                     let how = how_it_ended(status, &tree);
@@ -2860,15 +2868,7 @@ impl Runner {
                     ended_early(run, reason)
                 }
                 // The app ended the run as it denied a call: the user is wanted (5.1).
-                None if stopped.is_some() => {
-                    let call_id = stopped.unwrap_or_default();
-                    let session = params.persists().then(|| params.run_id.to_string());
-                    let mut done = RunDoneData::new(session, "", rlxd_proto::Usage::default());
-                    done.loud = run.loud;
-                    let mut needs = RunNeedsYouData::denied(call_id);
-                    needs.loud = run.loud;
-                    End::NeedsYou(needs, done)
-                }
+                None if stopped.is_some() => stopped_by_the_app(run, stopped.unwrap_or_default()),
                 _ => end,
             })
         };
@@ -3864,6 +3864,19 @@ fn how_it_ended(status: Option<std::process::ExitStatus>, tree: &process::Tree) 
         Some(status) => format!("exited ({status})"),
         None => "closed its output".to_owned(),
     }
+}
+
+/// How a run ends that the app stopped as it denied `call_id` (`run.decide` with `stop:
+/// true`): `run.needs_you {reason: "denied"}` (5.1), its session kept when the run's
+/// persists. Whether Claude Code's result came first or rlxd's kill of its tree did.
+fn stopped_by_the_app(run: &Run, call_id: String) -> End {
+    let params = &run.params;
+    let session = params.persists().then(|| params.run_id.to_string());
+    let mut done = RunDoneData::new(session, "", rlxd_proto::Usage::default());
+    done.loud = run.loud;
+    let mut needs = RunNeedsYouData::denied(call_id);
+    needs.loud = run.loud;
+    End::NeedsYou(needs, done)
 }
 
 /// The end of an attempt rlxd ended itself, for `reason`.
