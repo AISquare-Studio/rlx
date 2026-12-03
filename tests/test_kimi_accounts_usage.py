@@ -40,7 +40,7 @@ from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.claude_usage import scan
 from aisquare.core.agent_adapters.types import option_values
 from aisquare.core.store import store_session
-from aisquare.models import ClaudeAccount, ClaudeUsage, ProjectInfo, UsageCause
+from aisquare.models import CheckStatus, ClaudeAccount, ClaudeUsage, ProjectInfo, UsageCause
 from aisquare.services import claude_accounts as service
 from aisquare.services import hooks as hooks_service
 from aisquare.services import team as team_service
@@ -1179,6 +1179,105 @@ def _kimi_transcript(path: Path) -> Path:
     return path
 
 
+PLAN = "included in the Kimi plan"
+
+
+def _use(label: str, cost: float, *, priced: bool = True, included: str | None = None) -> Any:
+    from aisquare.services import fleet_top
+
+    return fleet_top.AgentUse(
+        agent_id=f"agt_{label}",
+        project_id="prj_shop",
+        project="shop",
+        codename=None,
+        label=label,
+        role="coder",
+        account=None,
+        account_slot=None,
+        session_id=None,
+        pane_id="%1",
+        state="running",
+        cpu=1.0,
+        rss_kb=1024,
+        processes=1,
+        uptime=60,
+        tokens=1000,
+        cost_usd=cost,
+        priced=priced,
+        included=included,
+    )
+
+
+def _top(*agents: Any) -> tuple[str, list[str], dict[str, Any]]:
+    """The totals row as `rlx fleet top` (and asq's Agent resources page) draws it, the
+    notes under the table, and the totals of `--json`."""
+    from rich.console import Console
+
+    from aisquare.cli import fleet_top_render
+    from aisquare.services import fleet_top
+
+    report = fleet_top.TopReport(agents=list(agents), sampled_at=NOW, took_ms=12.0)
+    console = Console(width=200, record=True, color_system=None)
+    console.print(fleet_top_render.top_table(report))
+    total = next(line for line in console.export_text().splitlines() if line.startswith("total"))
+    return " ".join(total.split()), fleet_top_render.notes(report), report.as_json()["totals"]
+
+
+def test_fleet_tops_total_says_plan_as_its_kimi_rows_do_and_adds_up_the_priced_ones() -> None:
+    """The docs walk (#31392): with only plan-included agents the total read "$0.00*" and the
+    "no list price" footnote, while each row read "plan". The total says what the rows say;
+    a mixed fleet totals its priced rows and names the plan beside them."""
+    from aisquare.cli import fleet_top_render
+    from aisquare.cli import usage_format as fmt
+
+    plan_note = f"plan: tokens on models {PLAN}, not priced"
+    unpriced = fleet_top_render.UNPRICED_NOTE
+
+    kimi_only, notes, totals = _top(
+        _use("kimi-1", 0.0, priced=False, included=PLAN),
+        _use("kimi-2", 0.0, priced=False, included=PLAN),
+    )
+    assert kimi_only.endswith(" plan") and "$" not in kimi_only, kimi_only
+    assert plan_note in notes and unpriced not in notes
+    assert totals["included"] == PLAN and totals["cost_usd"] == 0.0
+
+    mixed, notes, totals = _top(_use("claude", 1.2), _use("kimi", 0.0, priced=False, included=PLAN))
+    assert mixed.endswith(f" {fmt.money(1.2)} + plan"), mixed
+    assert plan_note in notes and unpriced not in notes
+    assert totals["included"] == PLAN and totals["cost_usd"] == 1.2
+
+    # Tokens no plan covers beside it: the footnote is theirs, as before.
+    odd, notes, totals = _top(
+        _use("claude", 1.2),
+        _use("kimi", 0.0, priced=False, included=PLAN),
+        _use("unlisted", 0.5, priced=False),
+    )
+    assert odd.endswith(f" {fmt.money(1.7)}*"), odd
+    assert unpriced in notes and plan_note in notes and "included" not in totals
+
+
+def test_an_anthropic_only_fleet_tops_total_reads_as_it_always_has() -> None:
+    """The control: no plan-included agent, and the total row, the notes and the totals of
+    `--json` are what they were (no ``included`` key, no plan word)."""
+    from aisquare.cli import usage_format as fmt
+
+    total, notes, totals = _top(_use("a", 1.2), _use("b", 0.3))
+
+    assert total.endswith(f" {fmt.money(1.5)}") and "plan" not in total, total
+    assert len(notes) == 1 and "list prices" in notes[0]
+    assert set(totals) == {
+        "agents",
+        "running",
+        "cpu_percent",
+        "rss_kb",
+        "processes",
+        "tokens",
+        "cost_usd",
+        "priced",
+    }
+    assert totals["priced"] is True and totals["cost_usd"] == 1.5
+
+
 def test_a_kimi_transcript_is_counted_not_priced_and_said_to_be_in_the_plan(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1373,18 +1472,73 @@ def test_the_add_command_says_how_to_opt_in_and_a_new_key_keeps_the_choice(
     assert "out of automatic selection" not in again.output
 
 
+def test_a_kimi_add_names_its_slot_as_commands_take_it_and_enable_says_it_is_now_selectable(
+    fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """H1's tester (#31413, #31421). With a Codex account holding the same number, the add's
+    `open it:` line and its opt-in hint named the bare number, which every command refuses
+    there: they name ``claude-code:N`` (``ref_for``), and what they say runs. `accounts enable`
+    said only "enabled": on a Kimi slot it is also the opt-in, and says so
+    (``claude_kimi.ENABLED_NOTE``). An Anthropic account's enable reads as before."""
+    from tests.test_two_agents_accounts_in_one_number import _add_on_092, _drop_the_reserve
+
+    monkeypatch.setattr(service, "http_get", _KimiCheck())
+    # A number two agents hold, as an earlier build left one (#100's reopen): a Codex account
+    # made before the reserve, and a Claude Code slot 0.9.2 then added in its number, which
+    # A1's add made Kimi-backed (the marker's provider and its key).
+    codex = core.create_account("codex")
+    _drop_the_reserve(codex)
+    shared = _add_on_092()
+    assert shared.slot == codex.slot  # one number, two agents
+    marker = shared.config_dir / core.MARKER
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    data[claude_provider.MARKER_FIELD] = claude_provider.marker_record("global", "k3.1-pro")
+    marker.write_text(json.dumps(data), encoding="utf-8")
+    ref = f"claude-code:{shared.slot}"
+    key = tmp_path / "key"
+    key.write_text("sk-kimi-test-shared\n", encoding="utf-8")
+    key.chmod(0o600)
+
+    added = runner.invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key), "--slot", ref])
+
+    assert added.exit_code == 0, added.output
+    kimi = service.resolve(ref)
+    assert claude_provider.is_kimi(kimi) and not core.auto_selectable(kimi)
+    said = " ".join(added.output.split())
+    assert f"open it: rlx accounts run {ref} · as a role: rlx launch coder --account {ref}" in said
+    assert f"opt in: rlx accounts enable {ref}. --account {ref}, a role binding" in said
+    assert f"accounts enable {kimi.slot}." not in said and f"run {kimi.slot} " not in said
+
+    enabled = runner.invoke(app, ["accounts", "enable", ref])
+
+    assert enabled.exit_code == 0, enabled.output
+    assert " ".join(enabled.output.split()).endswith(f"is enabled — {claude_kimi.ENABLED_NOTE}")
+    assert core.auto_selectable(service.resolve(ref))
+    work = _slot("work@example.com", "tok-work")
+    plain = runner.invoke(app, ["accounts", "enable", str(work.slot)])
+    assert plain.output.strip().endswith("(work@example.com) is enabled"), plain.output
+
+
 def test_the_page_offers_enable_on_a_kimi_slot_not_opted_in_and_it_opts_it_in(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from textual.pilot import Pilot
     from textual.widgets import Button
 
-    from tests.test_ui_accounts import drive_registry, fleet_app, open_accounts, press, row, settle
+    from tests.test_ui_accounts import (
+        drive_registry,
+        fleet_app,
+        notice,
+        open_accounts,
+        press,
+        row,
+        settle,
+    )
 
     kimi = _kimi_slot("a")
     monkeypatch.setattr(service, "http_get", _Kimi({"sk-kimi-test-a": _usages(0.2)}))
 
-    async def go(pilot: Pilot[None]) -> tuple[str, str]:
+    async def go(pilot: Pilot[None]) -> tuple[str, str, str]:
         app = fleet_app(pilot)
         view = await open_accounts(pilot)
         before = str(row(view, kimi.slot).query_one(f"#account-toggle-{kimi.slot}", Button).label)
@@ -1392,14 +1546,16 @@ def test_the_page_offers_enable_on_a_kimi_slot_not_opted_in_and_it_opts_it_in(
         await settle(app)
         await pilot.pause()
         after = str(row(view, kimi.slot).query_one(f"#account-toggle-{kimi.slot}", Button).label)
-        return before, after
+        return before, after, notice(view)
 
-    before, after = drive_registry(go)
+    before, after, said = drive_registry(go)
 
     assert before == "Enable"  # held out, as a disabled slot is
     assert core.auto_selectable(service.resolve(str(kimi.slot)))  # the press opted it in
     assert not service.resolve(str(kimi.slot)).disabled
     assert after == "Disable"
+    # H1's tester (R1 S10, #31421): the notice says what the press also did, as the CLI does.
+    assert said == f"✓ slot {kimi.slot} enabled — {claude_kimi.ENABLED_NOTE}", said
 
 
 # ------------------------------------------------------------- what goes wrong, said as itself
@@ -1618,6 +1774,42 @@ def test_a_request_the_http_client_refuses_or_drops_is_unreadable_and_never_quot
     )
 
 
+def test_the_doctors_routing_row_names_a_kimi_slots_endpoint_as_kimi_codes(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The docs walk (#31392): `rlx doctor`'s "anthropic routing" row called a Kimi slot's
+    base URL "your own gateway, left as it is". It names it as Kimi Code's endpoint for that
+    slot and its region (``claude_provider.kimi_region``); a Kimi URL anywhere else (a shell a
+    Kimi session started) as Kimi's endpoint; an operator's own gateway as before."""
+    from aisquare.services import kimi_slots
+    from tests.test_explainability_routing import FOREIGN, _configure, _row, _slot_settings
+
+    _configure(enabled=False)
+    monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+    _slot_settings({"ANTHROPIC_BASE_URL": FOREIGN})
+    gateway = _row()
+    assert gateway.status is CheckStatus.ok
+    assert gateway.detail.startswith(f"your own gateway, left as it is: {FOREIGN} in ")
+    assert "Kimi" not in gateway.detail and " · " not in gateway.detail  # as it always read
+
+    added = kimi_slots.add("sk-kimi-test-route", region="global", fetch=_KimiCheck())
+    kimi = service.resolve(str(added.status.account.slot))
+    both = _row()
+    endpoint = claude_provider.REGIONS["global"]
+    assert both.status is CheckStatus.ok
+    assert both.detail.startswith(gateway.detail + " · "), both.detail  # the gateway's, as is
+    assert (
+        f"Kimi Code · global (kimi.ai) for {core.label(kimi)}: {endpoint} in "
+        f"{kimi.config_dir / 'settings.json'} (the slot's own endpoint)"
+    ) in both.detail
+    assert both.detail.count("your own gateway") == 1
+
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", claude_provider.REGIONS["china"])
+    shell = _row()
+    assert "Kimi Code · China (kimi.com): https://api.kimi.com/coding/ in " in shell.detail
+    assert "(Kimi's endpoint)" in shell.detail and shell.detail.count("your own gateway") == 1
+
+
 def test_a_kimi_session_is_off_no_ladder() -> None:
     """Live, coder-kimi-fleet saw a Kimi session on the board as ``[k3.1-pro] ⚠ off-ladder``:
     on a Kimi slot every rung of every ladder runs the slot's Kimi model, so none is off one."""
@@ -1643,6 +1835,31 @@ _MODEL_IDS = [
     "sonnet[1m]",
     "gpt-6",
 ]
+
+
+@pytest.mark.parametrize(
+    ("url", "region"),
+    [
+        ("https://api.kimi.ai/coding/", "global"),
+        ("https://API.Kimi.ai:443/coding", "global"),  # a host as typed: case and port aside
+        ("https://api.kimi.ai/v1", "global"),  # any path on its host
+        ("https://api.kimi.com/coding/", "china"),
+        ("https://api.kimi.ai.gateway.example/coding/", None),  # a look-alike host
+        ("https://llm-gateway.corp.example", None),  # an operator's own gateway
+        ("api.kimi.ai/coding", None),  # no scheme: no host to read
+    ],
+)
+def test_one_recogniser_of_a_kimi_url_answers_launch_routing_and_the_doctor_alike(
+    url: str, region: str | None
+) -> None:
+    """N2: the doctor's routing row needed to know a Kimi URL, which launch's inherited routing
+    already did by its host. One answer, ``claude_provider.kimi_region``, serves both; this
+    pins it, and that a base URL alone (no Kimi model pinned beside it) is routing."""
+    from aisquare.services import account_provider
+
+    assert claude_provider.kimi_region(url) == region
+    routed = account_provider.inherited_routing({claude_provider.BASE_URL_VAR: url})
+    assert bool(routed) is (region is not None)
 
 
 @pytest.mark.parametrize("model", _MODEL_IDS)

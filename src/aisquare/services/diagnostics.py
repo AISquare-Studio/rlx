@@ -3566,8 +3566,15 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
             if live:
                 return _ok(name, f"the tracing proxy, set in {len(live)} place(s) while on")
             return _ok(name, "no ANTHROPIC_BASE_URL set anywhere an agent here reads")
-        said = "; ".join(f"{s.base_url or 'headers only'} in {s.where}" for s in foreign)
-        return _ok(name, f"your own gateway, left as it is: {said}")
+        kimi = {id(s): said for s in foreign if (said := _kimi_endpoint(s)) is not None}
+        parts: list[str] = []
+        gateways = [s for s in foreign if id(s) not in kimi]
+        if gateways:
+            said = "; ".join(f"{s.base_url or 'headers only'} in {s.where}" for s in gateways)
+            parts.append(f"your own gateway, left as it is: {said}")
+        if kimi:
+            parts.append("; ".join(kimi.values()))
+        return _ok(name, " · ".join(parts))
     why = {"unparsable": "not a usable URL", "ours-stale": "a proxy of ours tracing is not using"}
     said = "; ".join(
         f"{s.where}: {s.base_url or 'our identity headers'} ({why[s.verdict]})" for s in stale
@@ -3582,6 +3589,27 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
         f"{said} — agents launched with it fail at their first model call once that proxy is gone",
         "; ".join(dict.fromkeys(fixes)),
     )
+
+
+def _kimi_endpoint(source: explainability_ops.RoutingSource) -> str | None:
+    """How the routing row names a URL that is Kimi Code's endpoint, never an operator's
+    gateway (docs walk, #31392): ``Kimi Code · global (kimi.ai) for account 8:
+    https://api.kimi.ai/coding/ in <its settings.json> (the slot's own endpoint)`` for a
+    Kimi-backed slot's own settings; anywhere else (a Kimi session's environment handed to a
+    shell) without an account, as ``Kimi's endpoint``. ``None`` for any other URL
+    (``claude_provider.kimi_region``)."""
+    from aisquare.core.agent_adapters import claude_provider
+    from aisquare.services import account_provider
+
+    region = claude_provider.kimi_region(source.base_url) if source.base_url else None
+    if region is None:
+        return None
+    label, at = claude_provider.region_label(region), f"{source.base_url} in {source.where}"
+    if source.kind == "settings" and source.path is not None:
+        routed = account_provider.of_home(claude_accounts_core.AGENT, source.path.parent)
+        if routed is not None and routed.provider.region == region:
+            return f"{label} for {routed.name}: {at} (the slot's own endpoint)"
+    return f"{label}: {at} (Kimi's endpoint)"
 
 
 def _check_fleet_server_env(

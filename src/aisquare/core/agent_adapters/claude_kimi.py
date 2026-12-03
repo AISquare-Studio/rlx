@@ -493,11 +493,20 @@ def set_auto(account: ClaudeAccount, on: bool) -> bool:
         return False
 
 
-def opt_in_hint(account: ClaudeAccount, *, program: str = "rlx") -> str:
-    """What the add command ends with: how to let automatic selection take the new slot."""
+ENABLED_NOTE: Final = "it runs on Kimi Code, and is now in automatic selection"
+"""What enabling a Kimi-backed slot also did, said after "enabled" by `accounts enable` and
+asq's Enable (H1 tester's R1 S10, #31421): the enable is the owner's opt-in."""
+
+
+def opt_in_hint(account: ClaudeAccount, *, program: str = "rlx", ref: str | None = None) -> str:
+    """What the add command ends with: how to let automatic selection take the new slot.
+    ``ref`` is how a command names it (``services.claude_accounts.ref_for``:
+    ``claude-code:5`` where a Codex account holds 5 too, and the bare number is refused);
+    its number when not given."""
+    name = ref if ref is not None else str(account.slot)
     return (
         f"Kimi slot {account.slot} is out of automatic selection until you opt in: "
-        f"{program} accounts enable {account.slot}. --account {account.slot}, a role binding "
+        f"{program} accounts enable {name}. --account {name}, a role binding "
         "or a default use it now."
     )
 

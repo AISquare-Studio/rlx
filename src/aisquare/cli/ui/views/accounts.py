@@ -2397,6 +2397,11 @@ class AccountsView(SavesAsYouGo, Vertical):
             held = row.status.account.disabled or not core.auto_selectable(row.status.account)
             disabling = not held
             outcome = "disabled — never picked automatically" if disabling else "enabled"
+            if not disabling:
+                from aisquare.core.agent_adapters import claude_kimi, claude_provider
+
+                if claude_provider.is_kimi(row.status.account):
+                    outcome += f" — {claude_kimi.ENABLED_NOTE}"  # as `accounts enable` says
             self.arrange_accounts(
                 lambda: accounts_service.set_disabled(ref, disabling),
                 done=f"✓ slot {ref} {outcome}",
