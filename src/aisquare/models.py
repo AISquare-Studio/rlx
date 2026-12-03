@@ -2254,6 +2254,12 @@ class FleetAgentStatus(BaseModel):
     """A row whose session is at its usage limit, its automatic hand-over failed and no reset
     to resume at (``team.handover_failed``, #104): it counts in the sidebar's 🔔. Left out of
     every dump, so ``fleet ls --json`` and Remote's payload are what they were."""
+    unheard: bool = Field(default=False, exclude=True)
+    """A live row whose tmux server could not be asked at all on this read (``services.fleet``'s
+    view of its address is ``None``): its state is the board's word while that is fresh, else
+    ``unknown``. Every live row of a project unheard is tmux not answering for it
+    (``services.needs.FLEET_DOWN``, RA5), said the read it happens, not once the board goes
+    stale. Out of every dump, as ``handover_failed`` is."""
     turn_failed: str | None = Field(default=None, exclude=True)
     """A ``waiting`` row whose turn ended on an API error with no hook since (the session's
     ``turn_failed`` line, ``<error>: <message>``: a login that expired, credit run out, the API

@@ -622,11 +622,19 @@ def project_title_text(project: ProjectInfo) -> Text:
 
 
 def rings_the_bell(status: FleetAgentStatus) -> bool:
-    """Whether ``status`` counts in the 🔔: whether the needs model (``services.needs``, the
-    rule the board's lane reads too) finds a need in it — an agent waiting on the person
-    (``attention``), or one at its usage limit whose automatic hand-over failed with no reset to
-    resume at (#104). Once per agent; its ⏳ is counted as before, not in the bell."""
+    """Whether ``status`` alone raises a need: whether the needs model (``services.needs``, the
+    rule the board's lane reads too) finds one in it — an agent waiting on the person
+    (``attention``), one at its usage limit whose automatic hand-over failed with no reset to
+    resume at (#104), or one lost or crashed (RA4). Its ⏳ is counted as before, not in the
+    bell. The 🔔 counts :func:`bells_of`, which reads the rows together."""
     return needs_model.agent_need(status) is not None
+
+
+def bells_of(statuses: Iterable[FleetAgentStatus]) -> int:
+    """The 🔔 count of ``statuses``: the needs model's, one per need. A row's, and a project's
+    once (RA5: a manager down with none to replace it, tmux not answering), so the count is
+    the lane's rows that are not questions, and a crash a restart took on counts no more."""
+    return len(needs_model.agent_needs(statuses))
 
 
 def project_chips_text(project: ProjectInfo, statuses: list[FleetAgentStatus]) -> Text:
@@ -638,7 +646,7 @@ def project_chips_text(project: ProjectInfo, statuses: list[FleetAgentStatus]) -
         # Listed only while the shell shows captured directories (#139).
         text.append("  captured", style="dim italic")
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
-    bells = sum(1 for s in statuses if rings_the_bell(s))
+    bells = bells_of(statuses)
     limited = sum(1 for s in statuses if s.state == "limited")
     counts: list[tuple[str, str]] = []
     if alive:
@@ -1632,7 +1640,7 @@ def group_header_text(
     statuses = [s for member in members for s in agents.get(member.id, [])]
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
     alive += sum((live or {}).get(member.id, 0) for member in members if member.id not in agents)
-    bells = sum(1 for s in statuses if rings_the_bell(s))
+    bells = bells_of(statuses)
     if alive or bells:
         text.append("  ")
     if alive:
