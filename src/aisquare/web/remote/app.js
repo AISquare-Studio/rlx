@@ -278,7 +278,6 @@ function ansiToRuns(row) {
   return runs;
 }
 
-/* The cursor cell, inverted: the run at column x is split around one "cur" cell. */
 function markCursor(runs, x) {
   const column = Math.min(toInt(x), 1000);
   if (column < 0) return runs;
@@ -387,7 +386,6 @@ function mk(doc, tag, cls, text) {
   return node;
 }
 
-/* How long ago (or how long until) an ISO time, in words; "" for nonsense. */
 function ago(iso, now) {
   const then = typeof iso === "string" ? Date.parse(iso) : NaN;
   if (!Number.isFinite(then)) return "";
@@ -672,7 +670,6 @@ function clock(iso) {
   return new Date(when).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-/* When a limit lifts, by the phone's clock (and weekday, if not today), from the instant sent. */
 function resetClock(iso, now) {
   const at = new Date(typeof iso === "string" ? Date.parse(iso) : NaN);
   if (!Number.isFinite(at.getTime())) return "";
@@ -684,7 +681,6 @@ function resetClock(iso, now) {
  * it, as the card's text is cut (remote_needs._NEEDS_RESET_SAID); the card tells it. */
 const RESET_SAID = / · resets (?:now|in \d+[dhm](?: \d+[hm])?)(?: \([^()]*\))?/;
 
-/* A fleet row's detail; a limited row's reset as resetClock tells it. */
 function rowDetail(row, now) {
   const at = row.state === "limited" && row.session ? row.session.limit_resets_at : null;
   const shown = resetClock(at, now);
@@ -711,8 +707,6 @@ const STATE_SENTENCES = {
   paused: "paused: Resume in rlx brings it back", unknown: "in a state tmux does not say",
 };
 
-/* The state badge, and a NEEDS YOU badge beside it when the feed has an item for this
- * agent; just once when the state badge already says so. */
 function stateBadges(state, needed) {
   const look = Object.prototype.hasOwnProperty.call(STATES, state) ? STATES[state] : STATES.unknown;
   const badges = [el("span", "badge " + look[1], look[0])];
@@ -1149,7 +1143,6 @@ function noteScan(ts, payload) {
   viewCall("needs");
 }
 
-/* Watch one agent's pane; the returned function stops watching. */
 function paneWatch(pid, label, fn) {
   if (!REF.test(pid || "") || !REF.test(label || "")) return () => {};
   const key = pid + "\n" + label;
@@ -1576,7 +1569,6 @@ function landFocus(from, route) {
   target.focus({ preventScroll: true });
 }
 
-/* Drawn anew, box keeps focus on the button with the same rowKey, else the screen. */
 function keepFocus(box, fill) {
   const had = document.activeElement;
   const key = had && box.contains(had) ? had.rowKey : undefined;
@@ -1797,7 +1789,6 @@ function drawStrip(pre, payload) {
   for (const row of rows.slice(-STRIP_ROWS)) pre.appendChild(renderRuns(ansiToRuns(row), document));
 }
 
-/* A card on screen, with its pane strip when it gets one. */
 function cardEntry(item, withStrip) {
   let unwatch = null;
   const node = renderNeedsCard(item, document, {
@@ -2886,7 +2877,6 @@ function madeWithKey(sub, vapid) {
   return mine.length === key.length && mine.every((byte, i) => byte === key[i]);
 }
 
-/* This browser's subscription for the machine's key: the one it has, or a new one. */
 async function subscribeFor(reg, vapid) {
   let sub = await reg.pushManager.getSubscription();
   if (sub && !madeWithKey(sub, vapid)) {
