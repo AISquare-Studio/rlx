@@ -21,6 +21,8 @@ its row is live, ``fleet stop``, and the stop of a paused agent. Over the fleet'
 from __future__ import annotations
 
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -241,6 +243,34 @@ def test_the_old_process_s_late_end_after_a_resume_leaves_the_resumed_session_it
     assert _row(started.id).ended_at is None
 
 
+def test_the_first_process_s_late_end_after_its_resumed_row_was_paused_keeps_the_claim(
+    fleet: Fleet,  # noqa: F811
+    tmux: FakeTmux,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A restart that resumes the session gives the agent a new row, and the process it
+    stopped still names the first in its window. Its end, landing once the new row is
+    paused, is still one the fleet caused: any row of the session counts, not only its
+    newest, or a pause's claims went with it."""
+    coder = fleet.agents[_coder_label(fleet, "alpha")]
+    _resumable(coder, tmp_path)
+    tmux.honours_exit = False
+    receipt = fleet_service.restart(fleet.alpha, coder.label)
+    started = receipt.started
+    assert receipt.resumed and started.id != coder.id and started.session_id == coder.session_id
+    fleet_service.pause_agent(fleet.alpha, coder.label, agent_id=started.id)
+
+    _late_end(coder, monkeypatch)  # the first process: its window names the first row
+    _late_end(started, monkeypatch)  # the resumed one's, as its pause left it
+
+    _held(fleet.tasks["alpha"], coder.session_id)
+    assert _released_why(fleet.alpha) == []
+    report = fleet_service.bulk("resume", projects=[fleet.alpha])
+    assert report.ok, report.summary()
+    _held(fleet.tasks["alpha"], coder.session_id)
+
+
 # --- Codex: its pause, and its resume, with its hooks as 0.162.1 sends them -------------------
 
 
@@ -332,3 +362,58 @@ def test_a_paused_agent_its_owner_stops_gives_its_claim_back(
 
     _released(fleet.tasks["alpha"])
     assert _row(coder.id).paused_at is None
+
+
+# --- a session the fleet ended, then resumed by hand: its end is the person's ----------------
+
+HAND_PID = 27182
+"""A process the person started: ``claude --resume <id>`` in a terminal of their own."""
+
+
+@contextmanager
+def _by_hand(monkeypatch: pytest.MonkeyPatch, window: str | None) -> Iterator[None]:
+    """Run as a process the person started: its own pid, and no fleet window, or the one
+    of another agent (a shell in its pane)."""
+    with monkeypatch.context() as env:
+        env.delenv("AISQUARE_FLEET_AGENT", raising=False)
+        env.setenv("CLAUDE_PID", str(HAND_PID))
+        if window is not None:
+            env.setenv("AISQUARE_FLEET_AGENT", window)
+        yield
+
+
+@pytest.mark.parametrize("ended", ["stopped", "paused"])
+@pytest.mark.parametrize("where", ["a-terminal", "another-agent-s-window"])
+def test_a_session_the_fleet_ended_then_resumed_by_hand_releases_its_claim_at_its_end(
+    fleet: Fleet,  # noqa: F811
+    tmux: FakeTmux,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    ended: str,
+    where: str,
+) -> None:
+    """Review of #792, MAJOR 1: the person runs the session again outside the fleet
+    (``claude --resume <id>``, ``claude -c``), it works a task, and they end it. Its end
+    found the row the fleet had ended and parked the claim: ``doing``, on an ended session
+    that prune skips and nothing shows. It is a real end, and releases, as it did before."""
+    coder = fleet.agents[_coder_label(fleet, "alpha")]
+    session = coder.session_id
+    assert session is not None
+    task = fleet.tasks["alpha"]
+    tmux.honours_exit = False
+    if ended == "stopped":
+        fleet_service.stop(fleet.alpha, coder.label, agent_id=coder.id)
+        _released(task)
+    else:
+        fleet_service.pause_agent(fleet.alpha, coder.label, agent_id=coder.id)
+        _held(task, session)
+    window = None if where == "a-terminal" else fleet.agents["alpha/manager"].id
+
+    with _by_hand(monkeypatch, window):
+        team_service.hook_session_start(session, coder.cwd, "resume")
+        if ended == "stopped":
+            team_service.claim_task(task.id, session_ref=session)
+        _held(task, session)
+        team_service.hook_session_end(session, coder.cwd, reason="prompt_input_exit")
+
+    _released(task)
+    assert any("session ended" in text for text in _released_why(fleet.alpha))

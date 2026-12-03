@@ -4893,8 +4893,10 @@ def hook_session_end(session_id: str, cwd: Path | None, *, reason: str | None = 
     this hook. A window killed outright, or a hook slower than the exit, landed after the
     hand-over's mark was taken back and released every ``doing`` claim as "session
     ended" (the owner's move, 2026-12-03: three agents' claims). An end that lands after
-    the fleet stopped its row parks the claims, as that stop left them. One from a
-    process the row no longer runs, its session resumed in a new one, changes nothing.
+    the fleet stopped its row, from a process the fleet started for that session, parks
+    the claims, as that stop left them; one the person resumed by hand still releases.
+    One from a process the row no longer runs, its session resumed in a new one, changes
+    nothing.
     """
     if not orchestrator.team_enabled():
         return
@@ -6072,9 +6074,15 @@ def _a_late_end(
 ) -> Literal["parked", "predecessor"] | None:
     """What a ``SessionEnd`` is that landed after its row moved on (HM3), else ``None``.
 
-    ``parked``: the row recorded against the session has ended, and the fleet stopped it
+    ``parked``: the row recorded against the session has ended, the fleet stopped it
     (``ended_by`` ``stopped``), paused it (``FleetAgent.paused_at``), or holds the
-    hand-over's mark on its session. Each such end has dealt with the claims itself, in
+    hand-over's mark on its session, and the process ending runs in a window the fleet
+    started for this session (:func:`_window_row_of`): the one it stopped, or an earlier
+    one of the same session. A session the person runs again by hand once its row has
+    ended (``claude --resume <id>``, ``claude -c`` in its worktree) carries no such
+    window, and its end is theirs: it releases, as it did before HM3. Parked there, a
+    claim it took stayed ``doing`` on an ended session that prune skips and nothing
+    shows (review of #792, MAJOR 1). Each such end has dealt with the claims itself, in
     the store session that ended the row: a pause, by hand or for the home's move, keeps
     them; a hand-over (``fleet switch``, the restart of a running agent) keeps them for
     its replacement, the same id resumed or a fresh one that takes them over, and gives
@@ -6101,6 +6109,8 @@ def _a_late_end(
             if _from_an_earlier_window(store, row, session.id):
                 return "predecessor"
             return "predecessor" if _pane_holds(row, session.agent) is False else None
+        if _window_row_of(store, session.id) is None:
+            return None  # not a process the fleet started for this session: a real end
         if (
             row.ended_by == "stopped"
             or row.paused_at is not None
@@ -6123,16 +6133,27 @@ def _from_an_earlier_window(store: ContextStore, live: FleetAgent, session_id: s
     outside any tool shell in either process, so :func:`_pane_holds` says ``True`` of
     both). Never read as a claim to a row (rule 1): it only spares a live session an end
     that is not its own, at worst until the row's own end releases."""
+    earlier = _window_row_of(store, session_id)
+    return earlier is not None and earlier.id != live.id and earlier.ended_at is not None
+
+
+def _window_row_of(store: ContextStore, session_id: str) -> FleetAgent | None:
+    """The fleet row this hook's window names (``AISQUARE_FLEET_AGENT``), when it is one
+    recorded against ``session_id``, live or ended; else ``None``.
+
+    Every window the fleet starts carries its row's id, and every process in it inherits
+    it, the agent's hooks included: so a hook that names a row of its own session runs in
+    a process the fleet started for that session. ANY row of it, not only the newest: a
+    restart that resumes the session gives the agent a new row, and the process it
+    stopped still names the earlier one. A process the person started by hand names none,
+    or another session's row when it runs under another agent's window. The variable
+    names a row; it does not prove the reader is that row's agent (rule 1), and it is
+    read here only to tell an end the fleet caused from one it did not."""
     named = orchestrator.env_fleet_agent()
-    if named is None or named == live.id:
-        return False
-    earlier = store.get_fleet_agent(named)
-    return (
-        earlier is not None
-        and earlier.id != live.id
-        and earlier.session_id == session_id
-        and earlier.ended_at is not None
-    )
+    if named is None:
+        return None
+    row = store.get_fleet_agent(named)
+    return row if row is not None and row.session_id == session_id else None
 
 
 def _clearing_its_own_pane(store: ContextStore, session: TeamSession) -> bool:
