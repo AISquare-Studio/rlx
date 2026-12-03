@@ -391,6 +391,25 @@ def test_where_the_sandbox_cannot_run_the_launch_stays_in_accept_edits_and_says_
     assert str(result.output).count("Claude Code's sandbox") == 1, "one line"
 
 
+def test_the_launchs_install_line_is_shell_advice() -> None:
+    """The note's command is a shell's: with asq up it says why, and names nothing to type."""
+    routed = Mock(spec=account_provider.Routed)
+    routed.where.return_value = "account 8 runs on Kimi Code (api.kimi.ai)"
+    missing = claude_sandbox.Support(
+        False, "socat is not installed", "sudo apt-get install -y socat"
+    )
+
+    at_a_shell = account_provider.auto_mode_note(routed, missing)
+    program.enter_app()
+    try:
+        in_asq = account_provider.auto_mode_note(routed, missing)
+    finally:
+        program.leave_app()
+
+    assert "(socat is not installed: sudo apt-get install -y socat)" in at_a_shell
+    assert "(socat is not installed)" in in_asq and "sudo" not in in_asq
+
+
 def test_only_workspace_auto_is_sandboxed_a_named_mode_and_the_reviewers_seat_are_not(
     launched: Mock,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,

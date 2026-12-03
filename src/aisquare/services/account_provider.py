@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import spawn
+from aisquare.core import program, spawn
 from aisquare.core.agent_adapters import claude_kimi, claude_modes, claude_provider, claude_sandbox
 from aisquare.models import ClaudeAccount, LaunchSpec
 
@@ -324,9 +324,10 @@ def auto_mode_note(routed: Routed, sandbox: claude_sandbox.Support | None = None
             f"{said}, its shell commands in Claude Code's sandbox: they run without asking, "
             "confined to this worktree"
         )
+    fix = program.shell_advice(f": {sandbox.fix}") if sandbox.fix else ""
     return (
-        f"{said}; Claude Code's sandbox cannot run here ({sandbox.reason}: {sandbox.fix}), so a "
-        "command no rule allows asks"
+        f"{said}; Claude Code's sandbox cannot run here ({sandbox.reason}{fix}), so a command no "
+        "rule allows asks"
     )
 
 
