@@ -83,16 +83,6 @@ def test_a_home_variable_naming_your_own_home_or_a_full_path_reads_as_before(
     assert paths.named_home({variable: str(tmp_path / "x")}) == tmp_path / "x"
 
 
-def test_the_variable_that_names_the_home_is_read_as_named_home_reads_them() -> None:
-    assert paths.home_variable({}) is None
-    assert paths.home_variable({paths.HOME_ENV_VAR: "/a"}) == paths.HOME_ENV_VAR
-    both = {paths.RLX_HOME_ENV: "/b", paths.HOME_ENV_VAR: "/a"}
-    assert paths.home_variable(both) == paths.RLX_HOME_ENV
-    assert paths.home_variable({paths.RLX_HOME_ENV: "", paths.HOME_ENV_VAR: "/a"}) == (
-        paths.HOME_ENV_VAR
-    )
-
-
 @VARIABLES
 def test_this_process_s_home_reads_as_written_and_ensure_home_makes_nothing(
     named: str, cwd: Path
@@ -121,6 +111,55 @@ def test_rlx_says_in_one_line_that_it_cannot_use_the_home_and_makes_nothing(
     assert result.exit_code == 1
     assert result.stdout == ""
     assert result.stderr.splitlines() == [REFUSAL.format(variable=named)]
+    assert list(cwd.iterdir()) == []
+
+
+FULL = "<a full path>"
+"""Stands for a full path under the test's own folder, which this home may be made in."""
+
+
+@pytest.mark.parametrize(
+    ("variables", "refused_by"),
+    [
+        pytest.param(
+            {paths.RLX_HOME_ENV: AS_WRITTEN, paths.HOME_ENV_VAR: FULL},
+            paths.RLX_HOME_ENV,
+            id="RLX_HOME-is-read-before-a-good-AISQUARE_HOME",
+        ),
+        pytest.param(
+            {paths.RLX_HOME_ENV: "", paths.HOME_ENV_VAR: AS_WRITTEN},
+            paths.HOME_ENV_VAR,
+            id="an-empty-RLX_HOME-is-unset",
+        ),
+        pytest.param(
+            {paths.RLX_HOME_ENV: FULL, paths.HOME_ENV_VAR: AS_WRITTEN},
+            None,
+            id="a-good-RLX_HOME-leaves-AISQUARE_HOME-unread",
+        ),
+    ],
+)
+def test_the_refusal_names_the_variable_rlx_read_the_home_from(
+    variables: dict[str, str],
+    refused_by: str | None,
+    cwd: Path,
+    tmp_path: Path,
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both variables may be set, each by its own shell rc. rlx reads ``RLX_HOME`` first and an
+    empty one as unset; the refusal names the variable it read, so its way out is the one that
+    works. An unknown user's home in the variable it does not read costs nothing."""
+    for variable, value in variables.items():
+        monkeypatch.setenv(variable, str(tmp_path / "home") if value == FULL else value)
+
+    result = runner.invoke(app, ["config", "list"])
+
+    if refused_by is None:
+        assert result.exit_code == 0, (result.exception, result.output)
+    else:
+        assert isinstance(result.exception, SystemExit), result.exception
+        assert (result.exit_code, result.stdout) == (1, "")
+        assert result.stderr.splitlines() == [REFUSAL.format(variable=refused_by)]
     assert list(cwd.iterdir()) == []
 
 
