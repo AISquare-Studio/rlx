@@ -391,17 +391,29 @@ def hooks_in(account: ClaudeAccount) -> bool:
         return False
 
 
-def find_account(slot: int) -> ClaudeAccount | None:
+def find_account(slot: int, agent: str | None = None) -> ClaudeAccount | None:
     """The account in ``slot``. A slot that names an agent's plain home (``AgentAccounts.
     plain_slot``) finds it once the home exists, listed or not (:func:`plain_home_counts`):
     an operator who names it (``--account 0``) asked for that home, and a launch there says
-    what it lacks (``agents connect``) rather than that there is no such account."""
-    found = next((account for account in list_accounts() if account.slot == slot), None)
+    what it lacks (``agents connect``) rather than that there is no such account.
+
+    Given ``agent``, only that agent's account in ``slot``: a Claude Code account and a Codex
+    account can share a number (a 0.9.2 rollback's), and the other agent's is never it."""
+    found = next(
+        (
+            account
+            for account in list_accounts()
+            if account.slot == slot and (agent is None or account.agent == agent)
+        ),
+        None,
+    )
     if found is not None:
         return found
-    for agent in account_agents():
-        if kind(agent).plain_slot == slot:
-            plain = default_account(agent=agent)
+    for each in account_agents():
+        if agent is not None and each != agent:
+            continue
+        if kind(each).plain_slot == slot:
+            plain = default_account(agent=each)
             return plain if os.path.isdir(plain.config_dir) else None
     return None
 

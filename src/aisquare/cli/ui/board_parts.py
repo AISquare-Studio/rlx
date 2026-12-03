@@ -87,8 +87,9 @@ LABEL_MIN = 5
 def fit_label(label: str, cells: int) -> str:
     """``label`` in at most ``cells`` cells: whole when it fits, else cut in its middle with an
     ellipsis, so its role (``coder-``) and what tells it from its siblings (``-2``, a spawn's
-    dice words) both stay. Never under :data:`LABEL_MIN` cells (``cells`` asks for less)."""
-    if cell_len(label) <= cells:
+    dice words) both stay. Never under :data:`LABEL_MIN` cells (``cells`` asks for less): a
+    name that short is never cut, so it never takes an ellipsis that cuts nothing (#7544)."""
+    if cell_len(label) <= max(cells, LABEL_MIN):
         return label
     room = max(cells, LABEL_MIN) - 1  # the ellipsis takes one
     tail = room // 2
@@ -100,12 +101,15 @@ def fit_label(label: str, cells: int) -> str:
 class NeedRow:
     """A lane row about one agent's need, kept in its parts so the row is drawn to its width
     (:func:`fit_need`): its glyph, the agent's name as the left pane gives it, the rest of its
-    sentence (what happened and the one thing to do), and what the row's key does."""
+    sentence (what happened and the one thing to do), and what the row's key does. And
+    ``short``, the rest without what the action is for (``needs.short_said``), for a lane too
+    narrow for the whole sentence; ``None`` when it has none."""
 
     glyph: str
     label: str
     rest: str
     key: str
+    short: str | None = None
 
     def whole(self) -> Text:
         """The row as it is said, whatever its width."""
@@ -118,10 +122,16 @@ def fit_need(lead: Text, need: NeedRow, width: int) -> Text:
     """``lead`` (the row's key: ``1``) and ``need`` in ``width`` cells, the one thing to do
     never cut (#7491): the whole row when it fits; else the key's dim words cut at their end;
     else, those gone, the agent's name cut in its middle (:func:`fit_label`) so the rest of its
-    sentence fits whole. Only a row too narrow for even that is cut at its end, by the row's
-    own ellipsis."""
+    sentence fits whole. Where even a name of :data:`LABEL_MIN` cells leaves no room for the
+    whole sentence (asq at 70-80 columns, #7544), the row says its short form, ending at the
+    action (``didn't restart: open it``), its name cut to fit that. Only a row too narrow for
+    even that is cut at its end, by the row's own ellipsis."""
     head = Text.assemble(lead, f"{need.glyph} ")
-    sentence = cell_len(head.plain) + cell_len(need.label) + cell_len(need.rest)
+    rest = need.rest
+    fewest = cell_len(head.plain) + min(cell_len(need.label), LABEL_MIN)
+    if need.short is not None and fewest + cell_len(rest) > width:
+        rest = need.short
+    sentence = cell_len(head.plain) + cell_len(need.label) + cell_len(rest)
     label, key = need.label, need.key
     spare = width - sentence
     if spare < cell_len(key):
@@ -129,7 +139,7 @@ def fit_need(lead: Text, need: NeedRow, width: int) -> Text:
         key = f"{key[: spare - 1]}…" if spare > indent + 1 else ""
     if spare < 0:
         label = fit_label(label, cell_len(label) + spare)
-    return Text.assemble(head, (f"{label}{need.rest}", "bold"), (key, "dim"))
+    return Text.assemble(head, (f"{label}{rest}", "bold"), (key, "dim"))
 
 
 class LaneRow(Static):

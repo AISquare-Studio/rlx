@@ -233,6 +233,20 @@ def agent_said(status: FleetAgentStatus, kind: str) -> str:
     return f"{label} waits for you in its pane"
 
 
+ACTION = ": open it"
+"""How each need's words ask for the one thing to do, after what happened (R13: plain words,
+no command): ``coder-1 didn't restart: open it to restart it``. What follows says what for."""
+
+
+def short_said(said: str) -> str:
+    """``said`` without what its action is for: ``coder-1 didn't restart: open it``. The lane
+    says this where the whole sentence does not fit even with the name at its fewest cells
+    (#7544: asq at 70-80 columns, its sidebar shown, gives the lane 38-47 cells); the action
+    itself always stays. Words with no :data:`ACTION` are their own short form."""
+    head, action, _ = said.partition(ACTION)
+    return f"{head}{action}" if action else said
+
+
 def _failure(status: FleetAgentStatus) -> str | None:
     """``lost`` or ``crashed`` by the row alone, before the hand-over check."""
     agent = status.agent

@@ -17164,7 +17164,9 @@ class HandoffReceipt:
     failures: list[str] = field(default_factory=list)
 
 
-def handoff_sources(project: ProjectInfo) -> list[FleetAgentStatus]:
+def handoff_sources(
+    project: ProjectInfo, *, listed: Sequence[FleetAgentStatus] | None = None
+) -> list[FleetAgentStatus]:
     """The teammates a spawn can hand off from: the project's listed rows, less the lost.
 
     The owner's words: "any current running or stopped but still open/attached
@@ -17172,8 +17174,12 @@ def handoff_sources(project: ProjectInfo) -> list[FleetAgentStatus]:
     waiting and asking agents, and the exited ones whose dead window tmux still keeps.
     A ``lost`` row's window is gone, so it is nobody to hand off from. The captain
     lives on the home board, so no project lists it.
+
+    ``listed``: the project's :func:`list_agents` a caller has read already (the Spawn
+    dialog's, whose Role default reads it too), so the project is not listed twice.
     """
-    return [status for status in list_agents(project) if status.state != "lost"]
+    rows = list_agents(project) if listed is None else listed
+    return [status for status in rows if status.state != "lost"]
 
 
 def hand_off(

@@ -542,18 +542,18 @@ def test_a_primary_path_spool_failure_is_not_a_receiver_failure(
     """Only a native capture clears last-error.json, so only the receiver may leave it:
     a Claude prompt capture's one ENOSPC warned about a Codex receiver forever."""
     record: dict[str, object] = {"kind": "prompt"}
-    write = Path.write_text
+    create = outbox.owner_only  # the open of every spool file
 
-    def full(path: Path, *args: Any, **kwargs: Any) -> int:
-        if path.parent == outbox.queue_dir():
+    def full(path: str, flags: int) -> int:
+        if Path(path).parent == outbox.queue_dir():
             raise OSError(errno.ENOSPC, "fixture full disk")
-        return write(path, *args, **kwargs)
+        return create(path, flags)
 
     with monkeypatch.context() as patch:
         if failure == "unserialisable":
             record["self"] = record  # json.dumps: ValueError, circular reference
         else:
-            patch.setattr(Path, "write_text", full)
+            patch.setattr(outbox, "owner_only", full)
         assert outbox.enqueue(record) is None
     assert explainability_ops._check_outbox().status == "ok"
     # Control: the receiver's own write still reports its failure.
@@ -748,17 +748,17 @@ def test_permanent_spool_failure_costs_one_attempt_per_request_and_is_diagnosed(
     receiver: Callable[[dict[str, Any]], int],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    write = Path.write_text
+    create = outbox.owner_only  # the open of every spool file
     attempts = 0
 
-    def fail(path: Path, *args: Any, **kwargs: Any) -> int:
+    def fail(path: str, flags: int) -> int:
         nonlocal attempts
-        if path.parent == outbox.queue_dir():
+        if Path(path).parent == outbox.queue_dir():
             attempts += 1
             raise OSError(failure, "fixture permanent spool failure")
-        return write(path, *args, **kwargs)
+        return create(path, flags)
 
-    monkeypatch.setattr(Path, "write_text", fail)
+    monkeypatch.setattr(outbox, "owner_only", fail)
     for _ in range(3):
         assert receiver(_payload(512)) == 200
     assert attempts == 3 and not outbox.pending()

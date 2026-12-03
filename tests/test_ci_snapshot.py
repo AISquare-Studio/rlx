@@ -368,6 +368,35 @@ def test_the_budget_is_judged_by_the_clock_it_is_given(
     assert ci_snapshot._Budget(ci_snapshot.GIT_BUDGET_SECONDS).spent(), "the product's: racing"
 
 
+@pytest.mark.parametrize(
+    ("start", "overshoot"),
+    [(255.3826, 2.0000000000000284), (510.093, 2.000000000000057), (1022.1743, 2.0000000000001137)],
+)
+def test_the_budget_never_hands_git_more_than_its_seconds(
+    start: float, overshoot: float, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CI3: a Windows shard saw git handed ``2.000000000000057 <= 2.0`` (ci.yml 46608191214).
+    The monotonic clock reads ``start`` at the budget's start and again at the first git call,
+    as a Windows clock that ticks every 15.6 ms does, and ``start + 2`` rounds up past a power
+    of two (256, 512, 1024). At 510.093 that is CI's exact overshoot. Each call's timeout is
+    the budget's ``seconds`` at most, whatever the float arithmetic does."""
+    assert (start + ci_snapshot.GIT_BUDGET_SECONDS) - start == overshoot, "the float overshoot"
+    monkeypatch.setattr(ci_snapshot, "_monotonic", lambda: start)
+
+    assert PRODUCT_BUDGET().remaining() == ci_snapshot.GIT_BUDGET_SECONDS
+
+    handed: list[float] = []
+
+    def record(argv: list[str], **kwargs: Any) -> Any:
+        handed.append(kwargs["timeout"])
+        raise OSError("stop here")
+
+    monkeypatch.setattr(subprocess, "run", record)
+    monkeypatch.setattr(ci_snapshot, "new_budget", PRODUCT_BUDGET)
+    ci_snapshot.capture(tmp_path, TRACE)
+    assert handed and all(0 < t <= ci_snapshot.GIT_BUDGET_SECONDS for t in handed), handed
+
+
 def test_a_trace_id_that_cannot_be_a_ref_still_yields_the_object(tmp_path: Path) -> None:
     root = repo(tmp_path / "r")
     (root / "tracked.txt").write_text("x\n", encoding="utf-8")

@@ -1396,8 +1396,9 @@ class BoardPanel(Vertical):
         """One lane row's words. An agent's or a project's need is drawn to the row's width
         (``NeedRow``): the name its words start with (``needs.named``: the agent's, the
         manager, tmux) is cut in its middle when the row is too narrow, never what to do
-        (#7491, review of #769). A row whose key selects nobody (``fleet_down``) says it shows
-        why."""
+        (#7491, review of #769), and a lane too narrow for the whole sentence says its short
+        form (``needs.short_said``, #7544). A row whose key selects nobody (``fleet_down``)
+        says it shows why."""
         if kind not in SELECTS:
             key = "   shows why"
         else:
@@ -1406,7 +1407,8 @@ class BoardPanel(Vertical):
             said = self._agent_said(kind, target)
             name = needs_model.named(kind, target)
             if said.startswith(name):
-                return NeedRow(glyph, name, said.removeprefix(name), key)
+                short = needs_model.short_said(said).removeprefix(name)
+                return NeedRow(glyph, name, said.removeprefix(name), key, short)
             return Text.assemble(f"{glyph} ", (said, "bold"), (key, "dim"))
         asked = self._question_of(target)
         text = Text(f"{glyph} ")

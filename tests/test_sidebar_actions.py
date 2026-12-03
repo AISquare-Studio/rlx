@@ -348,7 +348,8 @@ def test_both_actions_work_from_the_keyboard_and_the_mouse(tmp_path: Path, scrip
         opened.append(f"{app.screen._role} {bool(app.screen.query('#spawn-project'))}")
         return opened
 
-    assert drive(body) == ["captain False", "coder True", "captain False", "coder True"]
+    # Spawn agent opens on manager: the project has none (OA7).
+    assert drive(body) == ["captain False", "manager True", "captain False", "manager True"]
 
 
 @pytest.mark.needs_captain
