@@ -1852,10 +1852,17 @@ def test_the_doctors_routing_row_names_a_kimi_slots_endpoint_as_kimi_codes(
     ) in moved.detail
     assert f"for {core.label(kimi)}" not in moved.detail, moved.detail
 
+    # A Kimi URL in a shell's environment (one a Kimi session started) is Kimi's endpoint,
+    # with no account: the slot goes back to its own URL first, so only the shell names China.
+    edited["env"][claude_provider.BASE_URL_VAR] = endpoint
+    settings.write_text(json.dumps(edited), encoding="utf-8")
     monkeypatch.setenv("ANTHROPIC_BASE_URL", claude_provider.REGIONS["china"])
     shell = _row()
-    assert "Kimi Code · China (kimi.com): https://api.kimi.com/coding/ in " in shell.detail
-    assert "(Kimi's endpoint)" in shell.detail and shell.detail.count("your own gateway") == 1
+    assert (
+        "Kimi Code · China (kimi.com): https://api.kimi.com/coding/ in this process's "
+        "environment (Kimi's endpoint)"
+    ) in shell.detail, shell.detail
+    assert shell.detail.count("China") == 1 and shell.detail.count("your own gateway") == 1
 
 
 def test_a_kimi_session_is_off_no_ladder() -> None:
