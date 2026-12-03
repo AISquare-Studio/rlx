@@ -378,7 +378,7 @@ def layer_dirs(root: Path | None) -> list[tuple[Layer, Path]]:
     A project layer that IS the user layer (``$AISQUARE_HOME`` at
     ``<repo>/.aisquare``) is dropped, so a persona never shadows itself.
     """
-    user = paths.aisquare_home() / "personas"
+    user = paths.personas_dir()
     dirs: list[tuple[Layer, Path]] = []
     if root is not None:
         project = root / ".aisquare" / "personas"
@@ -405,8 +405,8 @@ def project_root(where: ProjectInfo | Path | None = None) -> Path | None:
 
     ``None`` — the user and bundled layers only — for a directory in no project: no git
     repository and no marker on the way up, where that walk names the directory itself.
-    Its layer could not exist (``<dir>/.aisquare`` would mark it), so no read changes, and
-    ``persona new --project`` there still refuses rather than make a folder a project.
+    Its layer could not exist (``<dir>/.aisquare`` would mark it), so no read changes.
+    (Nothing writes a project's layer since 0.10.2: ``persona new --project`` is retired.)
     ``None`` too when the directory cannot be read (a symlink loop on the way to it).
 
     No project at all is ``None`` handed to :func:`catalogue` itself: App settings' role
@@ -532,21 +532,68 @@ def render(
     return f"---\n{front}---\n{body.strip()}\n"
 
 
+#: What a project persona's shorter copy is called when you have a persona of its name:
+#: ``<name>-short``, then ``<name>-short-2`` … (:func:`_copy_into_yours`).
+_COPY_SUFFIX = "short"
+
+
+def _copy_into_yours(persona: Persona) -> str:
+    """The soft cap's advice for a project's own persona: the import that writes a shorter
+    copy into your personas, and never over one of yours (review of #678, minor 1).
+
+    With no persona of yours by its name, the import needs no ``--force`` and the copy is
+    the one the project's shadows. With one (the one-time copy keeps yours when it differs,
+    ``kept_yours``), ``--force`` would replace it, so the advice says so and names a
+    ``--name`` that is free instead, and the copy goes beside yours. Followed without
+    ``--name``, the import refuses rather than replace yours (``persona_exists``). The command
+    is quoted for the shell it is pasted into (``prog.words``): a project under ``my repo``
+    split in two, and the import found no source (the tester's #4510)."""
+    user = dict(layer_dirs(None))["user"]
+    yours = user / persona.name
+    if not (yours.exists() or yours.is_symlink()):
+        return prog.shell_advice(
+            f"; `{prog.words('persona', 'import', str(persona.path), '--condense')}` writes a "
+            "shorter copy into your personas, which this project's own copy shadows here until "
+            f"{persona.path} is removed"
+        )
+    free = _free_name(user, persona.name)
+    return prog.shell_advice(
+        f"; you have a persona named {persona.name} too ({yours}), which --force would "
+        f"replace: `{prog.words('persona', 'import', str(persona.path), '--condense')} "
+        f"--name {free}` writes the shorter copy beside it"  # a skill name: never quoted
+    )
+
+
+def _free_name(user: Path, name: str) -> str:
+    """``<name>-short`` (or ``-short-2`` …), held to the skill-name rule, free in ``user``."""
+    for n in range(1, 100):
+        suffix = _COPY_SUFFIX if n == 1 else f"{_COPY_SUFFIX}-{n}"
+        candidate = f"{name[: SKILL_NAME_MAX - len(suffix) - 1].rstrip('-')}-{suffix}"
+        if not ((user / candidate).exists() or (user / candidate).is_symlink()):
+            return candidate
+    return candidate
+
+
 def warnings(persona: Persona) -> list[str]:
     """What is legal but worth a second look: the soft cap, keys Claude Code does
     not document, a label that differs from the directory."""
     found: list[str] = []
     if len(persona.body) > BODY_SOFT_CAP:
         # The command that does it: --condense keeps the persona's name, which this persona
-        # holds, so without --force it is refused (review of #201, R2-F6).
-        layer = " --project" if persona.layer == "project" else ""
+        # holds, so without --force it is refused (review of #201, R2-F6). It writes yours (the
+        # user layer) alone: `persona import` refuses --project since 0.10.2, so a project's
+        # own persona is told that its shorter copy is yours, which the project's still
+        # shadows there until it goes (the validator's F8).
+        if persona.layer == "project":
+            advice = _copy_into_yours(persona)
+        else:
+            advice = prog.shell_advice(
+                f"; `{prog.words('persona', 'import', str(persona.path), '--condense', '--force')}`"
+                " rewrites it shorter"
+            )
         found.append(
             f"the body is {len(persona.body):,} characters, over the {BODY_SOFT_CAP:,} soft "
-            "cap — it is always-injected context"
-            + prog.shell_advice(
-                f"; `{prog.word()} persona import {persona.path} --condense --force{layer}` "
-                "rewrites it shorter"
-            )
+            "cap — it is always-injected context" + advice
         )
     label = persona.frontmatter.get("name")
     if label is not None and label != persona.name:

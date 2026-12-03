@@ -1,5 +1,5 @@
 //! RFC 8785, the JSON Canonicalization Scheme: a tool call's input as one exact text, whose
-//! SHA-256 is its `input_sha256` (handoff 0.10.3, 5.1), so a pinned call matches an input
+//! SHA-256 is its `input_sha256` (handoff 0.11.0, 5.1), so a pinned call matches an input
 //! however the model spelled it.
 //!
 //! - **Objects:** members sorted by their names' UTF-16 code units, no whitespace.

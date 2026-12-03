@@ -1,4 +1,4 @@
-//! The event bus (handoff 0.10.3, 1.7 and 7.3): one numbered stream of events per home,
+//! The event bus (handoff 0.11.0, 1.7 and 7.3): one numbered stream of events per home,
 //! which every client can subscribe to.
 //!
 //! # Two sequences
@@ -177,7 +177,7 @@ impl Audience {
         Self(Self::APP_BIT | Self::CLI_BIT | Self::TUI_BIT | Self::REMOTE_BIT);
 
     /// `app`, `cli` and `tui`, the user's own clients on this machine: never `remote`. A
-    /// connector sign-in's events (hub #4416).
+    /// connector sign-in's events (hub #4416), and every PTY's (hub #4574).
     pub const LOCAL: Self = Self(Self::APP_BIT | Self::CLI_BIT | Self::TUI_BIT);
 
     /// `app` alone.

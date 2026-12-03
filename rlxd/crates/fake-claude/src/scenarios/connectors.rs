@@ -1,4 +1,4 @@
-//! What the connector scenarios share (handoff 0.10.3, 5.5 and 7.7): one connector,
+//! What the connector scenarios share (handoff 0.11.0, 5.5 and 7.7): one connector,
 //! `claude.ai Slack`, whose status follows the fixture clock from the run's first start,
 //! as an account's connectors warming up would. It doesn't start again with each try.
 //!

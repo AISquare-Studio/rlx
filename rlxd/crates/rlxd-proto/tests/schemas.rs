@@ -1,5 +1,5 @@
 //! The checked-in schemas (`rlxd/schemas/v1/`): up to date with the types, valid draft
-//! 2020-12 schemas, and in agreement with the types (handoff 0.10.3 rev 5, 7.2, 7.3 and
+//! 2020-12 schemas, and in agreement with the types (handoff 0.11.0 rev 5, 7.2, 7.3 and
 //! 4.1). Every document either both accept or both refuse, and every builder prints
 //! what its schema accepts.
 
@@ -8,17 +8,19 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rlxd_proto::{
-    Auth, BRAIN_PROTOCOL, BRAIN_PROTOCOLS, BrainInput, BrainOutput, DaemonRecord, Data, Detail,
-    EnvValues, Envelope, ErrorBody, Event, GatePairData, GateRoute, HOOK_ENV_NAMES,
-    HOOK_ENV_VALUE_MOST, HOOK_EVENTS, HelloData, HelloParams, HereData, HookEventData, HookParams,
-    HookReply, InstalledRlx, InstalledRlxd, Invalid, PRE_TOOL_USE, PROTOCOL_VERSION,
-    PROTOCOL_VERSIONS, Paths, PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList, PtyOutput,
-    PtyRef, PtyResizeParams, PtyScreen, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
-    PtyWriteParams, Request, RequestId, Role, RunScope, SCHEMA_VERSION, Setting, SettingsChanged,
-    SettingsDeleteParams, SettingsGetParams, SettingsList, SettingsListParams, SettingsSetParams,
-    StatusData, SubscribeData, SubscribeParams, b64, brain_codes, codes, daemon_kinds, deny_output,
-    env_keys, event_types, hook_codes, hook_env_forwarded, hook_event_type, methods,
-    protocol_version_of, schema_version_of, schemas, send_safety_lowers, send_safety_modes,
+    AmbiguousAccount, Auth, BRAIN_PROTOCOL, BRAIN_PROTOCOLS, BrainInput, BrainOutput,
+    ConnectorAccountLimited, ConnectorUnavailable, DaemonRecord, Data, Detail, EnvValues, Envelope,
+    ErrorBody, Event, GatePairData, GateRoute, HOOK_ENV_NAMES, HOOK_ENV_VALUE_MOST, HOOK_EVENTS,
+    HelloData, HelloParams, HereData, HookEventData, HookParams, HookReply, InstalledRlx,
+    InstalledRlxd, Invalid, PRE_TOOL_USE, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Paths,
+    PreferredAccount, PtyCursor, PtyExited, PtyInfo, PtyKillParams, PtyList, PtyOutput, PtyRef,
+    PtyResizeParams, PtyScreen, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
+    PtyWriteParams, Request, RequestId, Role, RouteBy, RoutePreference, RunAccount, RunScope,
+    SCHEMA_VERSION, Setting, SettingsChanged, SettingsDeleteParams, SettingsGetParams,
+    SettingsList, SettingsListParams, SettingsSetParams, StatusData, SubscribeData,
+    SubscribeParams, b64, brain_codes, codes, daemon_kinds, deny_output, env_keys, event_types,
+    hook_codes, hook_env_forwarded, hook_event_type, methods, protocol_version_of, routing,
+    schema_version_of, schemas, send_safety_lowers, send_safety_modes, setting_is_known,
     setting_is_protected, setting_keys, topics,
 };
 use serde::Serialize;
@@ -1714,8 +1716,8 @@ fn since_ahead_always_says_the_last_seq() {
 
 fn here_built() -> HereData {
     HereData::new(
-        InstalledRlxd::new("0.10.3", "/u/.local/bin/rlxd"),
-        InstalledRlx::found("/u/.local/bin/rlx", Some("0.10.3".to_owned())),
+        InstalledRlxd::new("0.11.0", "/u/.local/bin/rlxd"),
+        InstalledRlx::found("/u/.local/bin/rlx", Some("0.11.0".to_owned())),
         "/u/.aisquare",
         "/u/.aisquare/run/rlxd.sock",
         "macos",
@@ -1760,7 +1762,7 @@ fn the_here_builder_prints_what_its_schema_accepts() {
     assert_eq!(printed["running"], false);
     assert_eq!(printed["started"], false);
     assert_eq!(printed["supported"], true);
-    assert_eq!(printed["version"], "0.10.3");
+    assert_eq!(printed["version"], "0.11.0");
     assert_eq!(printed["protocol_versions"], json!(PROTOCOL_VERSIONS));
     assert_eq!(
         printed["rlxd"]["protocol_versions"],
@@ -1779,7 +1781,7 @@ fn the_here_builder_prints_what_its_schema_accepts() {
     let new = |rlxd: InstalledRlxd, home: &str, socket: &str, platform: &str, auth: Auth| {
         HereData::new(rlxd, InstalledRlx::missing(), home, socket, platform, auth)
     };
-    let rlxd = || InstalledRlxd::new("0.10.3", "/b/rlxd");
+    let rlxd = || InstalledRlxd::new("0.11.0", "/b/rlxd");
     let auth = || Auth::new("/h/rlxd/token");
     assert_eq!(refused(new(rlxd(), "", "/s", "linux", auth())), "home");
     assert_eq!(refused(new(rlxd(), "/h", "", "linux", auth())), "socket");
@@ -1946,12 +1948,24 @@ fn settings_documents_validate_and_print_back_as_themselves() {
         list
     );
     agrees::<SettingsList>("settings-list-reply.json", &json!({"settings": []}));
-    let changed = json!({"key": "theme", "version": 4, "by_device": "Sam's MacBook"});
+    let changed = json!({"key": "theme", "version": 4, "by_role": "app", "by_client": "rlxapp",
+        "by_device": "Sam's MacBook"});
     assert_eq!(
         agrees::<SettingsChanged>("settings-changed.json", &changed),
         changed
     );
+    let cli = json!({"key": "routing.connectors", "version": 4, "by_role": "cli",
+        "by_client": "rlxd-cli"});
+    assert_eq!(
+        agrees::<SettingsChanged>("settings-changed.json", &cli),
+        cli
+    );
     agrees::<SettingsChanged>("settings-changed.json", &without(&changed, "by_device"));
+    // Only a routing.* key's change must name who.
+    agrees::<SettingsChanged>(
+        "settings-changed.json",
+        &json!({"key": "theme", "version": 4}),
+    );
     // What a client does not know is ignored.
     agrees::<Setting>("setting.json", &with(&set_one, "later", json!(1)));
     agrees::<SettingsChanged>("settings-changed.json", &with(&changed, "later", json!(1)));
@@ -2054,10 +2068,23 @@ fn settings_documents_refuse_their_wrong_shapes() {
         "settings-list-reply.json",
         json!({"settings": [without(&set_one, "value")]}),
     );
+    let cli = json!({"key": "routing.connectors", "version": 1, "by_role": "cli",
+        "by_client": "rlxd-cli"});
     for wrong in [
         json!({"key": "theme", "version": 0}),
         json!({"key": "theme", "version": 1, "by_device": ""}),
         json!({"key": "Theme", "version": 1}),
+        // A routing.* change without who made it.
+        without(&without(&cli, "by_role"), "by_client"),
+        json!({"key": "routing.spaces", "version": 1, "by_device": "d"}),
+        // by_role and by_client come together.
+        without(&cli, "by_role"),
+        without(&cli, "by_client"),
+        without(&with(&cli, "key", json!("theme")), "by_client"),
+        with(&cli, "by_client", json!("")),
+        with(&cli, "by_client", json!(null)),
+        with(&cli, "by_role", json!("root")),
+        with(&cli, "by_role", json!(null)),
     ] {
         both_refuse::<SettingsChanged>("settings-changed.json", wrong);
     }
@@ -2099,11 +2126,11 @@ fn settings_builders_print_what_their_schemas_accept() {
         &serde_json::to_value(&listed).unwrap(),
     );
 
-    let changed = SettingsChanged::new("theme", 3, None).unwrap();
+    let changed = SettingsChanged::new("theme", 3, Role::Cli, "rlxd-cli", None).unwrap();
     let data = changed.to_data().unwrap();
     assert_eq!(
         Value::Object(data.clone()),
-        json!({"key": "theme", "version": 3})
+        json!({"key": "theme", "version": 3, "by_role": "cli", "by_client": "rlxd-cli"})
     );
     let event = Event::new(
         9,
@@ -2114,7 +2141,26 @@ fn settings_builders_print_what_their_schemas_accept() {
     )
     .unwrap();
     agrees::<Event>("event.json", &serde_json::to_value(&event).unwrap());
-    assert_eq!(refused(SettingsChanged::new("theme", 0, None)), "version");
+    assert_eq!(
+        refused(SettingsChanged::new(
+            "theme",
+            0,
+            Role::Cli,
+            "rlxd-cli",
+            None
+        )),
+        "version"
+    );
+    assert_eq!(
+        refused(SettingsChanged::new(
+            "routing.spaces",
+            1,
+            Role::Tui,
+            "",
+            None
+        )),
+        "by_client"
+    );
     // The settings topic's types start with it, as every topic's must.
     let wrong = json!({"schema_version": 1, "seq": 1, "time": TIME, "topic": "settings",
         "type": "daemon.started", "data": {}});
@@ -2281,6 +2327,241 @@ fn send_safety_mode_is_strict_for_a_writer_and_additive_for_a_reader() {
     );
 }
 
+// --- routing preferences (#62) -------------------------------------------------------
+
+const SLACK: &str = "claude.ai Slack";
+
+#[test]
+fn routing_preferences_validate_and_print_back_as_themselves() {
+    for (key, value) in [
+        (routing::keys::CONNECTORS, json!({})),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 1}, "claude.ai Gmail": {"account": 4_294_967_295_u32}}),
+        ),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 2, "identity": {"workspace": "Acme", "user": "sam",
+                "email": "sam@example.com"}}}),
+        ),
+        // Who it is alone (rlx.app's rule: identity first, then the slot).
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"identity": {"workspace": "Acme"}}}),
+        ),
+        (routing::keys::SPACES, json!({})),
+        (routing::keys::SPACES, json!({"acme": {"account": 2}})),
+        (
+            routing::keys::SPACES,
+            json!({"acme": {"connectors": {SLACK: {"account": 1, "identity": {"user": "u"}}}},
+                   "0-side_b.x": {"account": 3, "connectors": {SLACK: {"account": 1}}}}),
+        ),
+        (
+            routing::keys::SPACES,
+            json!({"acme": {"connectors": {SLACK: {"identity": {"user": "u"}}}}}),
+        ),
+    ] {
+        let set = json!({"key": key, "value": value});
+        assert_eq!(agrees::<SettingsSetParams>("settings-set.json", &set), set);
+        let stored = json!({"key": key, "version": 3, "value": value, "updated_at": TIME});
+        assert_eq!(agrees::<Setting>("setting.json", &stored), stored);
+    }
+    assert!(setting_is_known(routing::keys::CONNECTORS));
+    assert!(setting_is_known(routing::keys::SPACES));
+    assert_eq!(routing::keys::ALL.len(), 2);
+}
+
+#[test]
+fn routing_preferences_refuse_their_wrong_shapes() {
+    let long_id = "x".repeat(257);
+    let long_space = "a".repeat(65);
+    for (key, value) in [
+        (routing::keys::CONNECTORS, json!([])),
+        (routing::keys::CONNECTORS, json!("account 1")),
+        (routing::keys::CONNECTORS, json!({SLACK: 1})),
+        (routing::keys::CONNECTORS, json!({SLACK: {}})),
+        // Neither a slot nor an identity: it chooses no account.
+        (routing::keys::CONNECTORS, json!({SLACK: {"later": 1}})),
+        (routing::keys::CONNECTORS, json!({SLACK: {"account": 0}})),
+        (routing::keys::CONNECTORS, json!({SLACK: {"account": "1"}})),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 4_294_967_296_u64}}),
+        ),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 1, "identity": {}}}),
+        ),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 1, "identity": null}}),
+        ),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 1, "identity": {"workspace": ""}}}),
+        ),
+        (routing::keys::CONNECTORS, json!({"": {"account": 1}})),
+        // A control character in a connector's id (#5498 MINOR 4).
+        (routing::keys::CONNECTORS, json!({"a\nb": {"account": 1}})),
+        (
+            routing::keys::CONNECTORS,
+            json!({"a\u{7f}b": {"account": 1}}),
+        ),
+        (
+            routing::keys::SPACES,
+            json!({"acme": {"connectors": {"a\u{9f}b": {"account": 1}}}}),
+        ),
+        (
+            routing::keys::CONNECTORS,
+            json!({ long_id: {"account": 1} }),
+        ),
+        (routing::keys::SPACES, json!([])),
+        (routing::keys::SPACES, json!({"acme": 2})),
+        (routing::keys::SPACES, json!({"acme": {}})),
+        (routing::keys::SPACES, json!({"acme": {"connectors": {}}})),
+        (routing::keys::SPACES, json!({"acme": {"account": 0}})),
+        (
+            routing::keys::SPACES,
+            json!({"acme": {"connectors": {SLACK: {}}}}),
+        ),
+        (routing::keys::SPACES, json!({"Acme": {"account": 1}})),
+        (routing::keys::SPACES, json!({"a b": {"account": 1}})),
+        (routing::keys::SPACES, json!({"-a": {"account": 1}})),
+        (routing::keys::SPACES, json!({ long_space: {"account": 1} })),
+    ] {
+        both_refuse::<SettingsSetParams>("settings-set.json", json!({"key": key, "value": value}));
+        both_refuse::<Setting>(
+            "setting.json",
+            json!({"key": key, "version": 3, "value": value, "updated_at": TIME}),
+        );
+    }
+}
+
+#[test]
+fn routing_preferences_are_strict_for_a_writer_and_additive_for_a_reader() {
+    for (key, later) in [
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 1, "later": true}}),
+        ),
+        (
+            routing::keys::CONNECTORS,
+            json!({SLACK: {"account": 1, "identity": {"workspace": "Acme", "team": "T1"}}}),
+        ),
+        (
+            routing::keys::SPACES,
+            json!({"acme": {"account": 1, "later": [1]}}),
+        ),
+        (
+            routing::keys::SPACES,
+            json!({"acme": {"connectors": {SLACK: {"account": 1, "later": 1}}}}),
+        ),
+    ] {
+        // What a client reads: taken, and printed back with it.
+        let stored = json!({"key": key, "version": 3, "value": later, "updated_at": TIME});
+        assert_eq!(agrees::<Setting>("setting.json", &stored), stored);
+        assert!(rlxd_proto::check_setting_value("value", key, &later).is_ok());
+        // What a writer sends: refused, by the schema and the type alike.
+        let error = both_refuse::<SettingsSetParams>(
+            "settings-set.json",
+            json!({"key": key, "value": later}),
+        );
+        assert!(error.contains("a field rlxd doesn't know"), "{error}");
+    }
+}
+
+#[test]
+fn the_routing_namespace_is_rlxds() {
+    for key in [
+        "routing.later",
+        "routing.connectors.slack",
+        "routing.spaces.acme",
+    ] {
+        assert!(!setting_is_known(key), "{key}");
+        // Its shape is a key's: rlxd refuses it as unknown_setting, which is its to say.
+        agrees::<SettingsGetParams>("settings-get.json", &json!({ "key": key }));
+    }
+    for key in ["theme", "rlxapp.sidebar", "routingx.a", "agents.routing"] {
+        assert!(setting_is_known(key), "{key}");
+    }
+    assert!(!setting_is_known("later_known_key"));
+    for key in routing::keys::ALL {
+        assert!(
+            !setting_is_protected(key),
+            "{key}: any client but remote may write it"
+        );
+        assert!(key.starts_with(routing::keys::PREFIX));
+    }
+}
+
+#[test]
+fn a_route_refusal_names_the_preference_that_chose_its_account() {
+    let by_space = RoutePreference::space("acme", Some(SLACK.to_owned()));
+    let by_connector = RoutePreference::connector(SLACK);
+    let unavailable = ConnectorUnavailable::new(SLACK, Vec::new()).of_preference(by_space);
+    let printed = agrees::<ConnectorUnavailable>(
+        "connector-unavailable.json",
+        &serde_json::to_value(&unavailable).unwrap(),
+    );
+    assert_eq!(
+        printed["preference"],
+        json!({"key": "routing.spaces", "space": "acme", "connector": SLACK})
+    );
+    let limited = ConnectorAccountLimited::new(SLACK, 1, None)
+        .of_preference(RoutePreference::space("acme", None));
+    let printed = agrees::<ConnectorAccountLimited>(
+        "connector-account-limited.json",
+        &serde_json::to_value(&limited).unwrap(),
+    );
+    assert_eq!(
+        printed,
+        json!({"connector": SLACK, "account": 1,
+            "preference": {"key": "routing.spaces", "space": "acme"}})
+    );
+    let ambiguous = AmbiguousAccount::new(SLACK, Vec::new()).of_preference(by_connector.clone());
+    agrees::<AmbiguousAccount>(
+        "ambiguous-account.json",
+        &serde_json::to_value(&ambiguous).unwrap(),
+    );
+    let account = PreferredAccount::new(4, by_connector);
+    let printed = agrees::<PreferredAccount>(
+        "preferred-account.json",
+        &serde_json::to_value(&account).unwrap(),
+    );
+    assert_eq!(
+        printed,
+        json!({"account": 4, "preference": {"key": "routing.connectors", "connector": SLACK}})
+    );
+    // Without a preference, each is as it was: no `preference` field.
+    let plain = serde_json::to_value(ConnectorUnavailable::new(SLACK, Vec::new())).unwrap();
+    assert_eq!(plain, json!({"connector": SLACK, "accounts": []}));
+    for wrong in [
+        json!({"account": 4}),
+        json!({"account": 0, "preference": {"key": "routing.connectors"}}),
+        json!({"account": 4, "preference": {"key": "routing.later"}}),
+        json!({"account": 4, "preference": {"key": "routing.spaces", "space": "A B"}}),
+        json!({"account": 4, "preference": {"key": "routing.spaces", "connector": ""}}),
+    ] {
+        // Like every route refusal's detail, rlxd's to write and a client's to read: the
+        // schema holds the rules, and a preference's key is one of the two.
+        assert!(
+            !validator("preferred-account.json").is_valid(&wrong),
+            "{wrong}"
+        );
+    }
+    assert!(serde_json::from_value::<RoutePreference>(json!({"key": "routing.later"})).is_err());
+}
+
+#[test]
+fn a_run_routed_by_preference_says_so() {
+    assert_eq!(RouteBy::Preference.as_str(), "preference");
+    assert_eq!(
+        serde_json::to_value(RunAccount::new(Some(2), RouteBy::Preference)).unwrap(),
+        json!({"slot": 2, "by": "preference"})
+    );
+    assert!(serde_json::from_value::<RouteBy>(json!("preferred")).is_err());
+}
+
 #[test]
 fn env_documents_and_the_env_type_agree() {
     // 4.3: env.set's params, env.get's reply, and <home>/rlxd/env.json.
@@ -2293,6 +2574,8 @@ fn env_documents_and_the_env_type_agree() {
         // Claude Code's selectors (hub #4527).
         json!({"CLAUDE_CODE_USE_BEDROCK": "1", "ANTHROPIC_MODEL": "claude-test",
                "AWS_REGION": "eu-west-1", "GOOGLE_APPLICATION_CREDENTIALS": "/x/c.json"}),
+        // env.get's reply, with the secrets set (#52).
+        json!({"PATH": "/bin", "secrets": {"ANTHROPIC_API_KEY": "set"}}),
     ] {
         assert_eq!(agrees::<EnvValues>("env.json", &doc), doc);
     }
@@ -2312,7 +2595,7 @@ fn env_documents_and_the_env_type_agree() {
     assert_eq!(methods::ENV_SET, "env.set");
     assert_eq!(methods::ENV_GET, "env.get");
     assert_eq!(codes::BAD_ENV_KEY, "bad_env_key");
-    assert_eq!(codes::SECRET_NOT_STORED, "secret_not_stored");
+    assert_eq!(codes::SECRET_UNAVAILABLE, "secret_unavailable");
     assert_eq!(codes::CLAUDE_NOT_FOUND, "claude_not_found");
     assert_eq!(codes::CLAUDE_NOT_RUNNABLE, "claude_not_runnable");
     let selectors = [
@@ -2372,7 +2655,7 @@ fn env_documents_and_the_env_type_agree() {
 #[test]
 fn brain_frames_validate_and_print_back_as_themselves() {
     for frame in [
-        json!({"type": "hello", "protocol": 1, "rlxd_version": "0.10.3",
+        json!({"type": "hello", "protocol": 1, "rlxd_version": "0.11.0",
                "env_allowlist": ["AISQUARE_ROLE", "PATH"]}),
         json!({"type": "request", "id": 7, "method": "ping", "params": {}}),
         json!({"type": "request", "id": 8, "method": "hook", "params": {"event": "stop"}}),
@@ -2380,7 +2663,7 @@ fn brain_frames_validate_and_print_back_as_themselves() {
         assert_eq!(agrees::<BrainInput>("brain-input.json", &frame), frame);
     }
     for frame in [
-        json!({"type": "hello", "protocol": 1, "pid": 4243, "rlx_version": "0.10.3"}),
+        json!({"type": "hello", "protocol": 1, "pid": 4243, "rlx_version": "0.11.0"}),
         json!({"type": "refused", "code": "incompatible_protocol", "message": "m",
                "supported": [1]}),
         json!({"type": "accepted", "id": 7}),
@@ -2444,11 +2727,11 @@ fn brain_frames_refuse_their_wrong_shapes() {
 
 #[test]
 fn the_brain_builders_print_what_the_schema_accepts() {
-    let hello = BrainInput::hello("0.10.3").unwrap();
+    let hello = BrainInput::hello("0.11.0").unwrap();
     let printed = agrees::<BrainInput>("brain-input.json", &serde_json::to_value(&hello).unwrap());
     assert_eq!(
         printed,
-        json!({"type": "hello", "protocol": BRAIN_PROTOCOL, "rlxd_version": "0.10.3",
+        json!({"type": "hello", "protocol": BRAIN_PROTOCOL, "rlxd_version": "0.11.0",
                "env_allowlist": HOOK_ENV_NAMES})
     );
     assert!(BRAIN_PROTOCOLS.contains(&BRAIN_PROTOCOL));
@@ -3062,7 +3345,7 @@ fn declares(root: &Value, schema: &Value, doc: &Value, at: &str) {
 
 #[test]
 fn status_declares_every_field_of_7_4_with_its_type() {
-    // Handoff 0.10.3 §7.4's status, as written there ("…" for what varies).
+    // Handoff 0.11.0 §7.4's status, as written there ("…" for what varies).
     let doc = json!({"version": "…", "pid": 0, "platform": "…", "protocol_version": 1,
         "capabilities": ["…"], "seq": 0, "clients": {"app": 0, "tui": 0, "remote": 0, "cli": 1},
         "gate": "signed app only", "brain": {"pid": 0, "restarts": 0, "handled": 0},
@@ -3097,4 +3380,172 @@ fn status_declares_every_field_of_7_4_with_its_type() {
             "{always} is not required: {required:?}"
         );
     }
+}
+
+// --- the gate topic and audit (5.1, the hub's ruling of 2026-11-29) --------------------------
+
+/// A `gate` topic event of `type` with `data`.
+fn gate_event(r#type: &str, data: Value) -> Value {
+    json!({"schema_version": 1, "seq": 7, "time": TIME, "topic": topics::GATE,
+           "type": r#type, "data": data})
+}
+
+/// A `type` event with `data` validates as an event and as a gate event, and `data`
+/// parses as `T`, which prints data that does too and parses back to the same `T`.
+fn gate_agrees<T>(r#type: &str, data: &Value)
+where
+    T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let event = gate_event(r#type, data.clone());
+    agrees::<Event>("event.json", &event);
+    assert_valid("gate-event.json", &event);
+    let parsed: T = serde_json::from_value(data.clone())
+        .unwrap_or_else(|e| panic!("{data} does not parse as {type}'s data: {e}"));
+    let printed = serde_json::to_value(&parsed).unwrap();
+    assert_valid("gate-event.json", &gate_event(r#type, printed.clone()));
+    assert_eq!(serde_json::from_value::<T>(printed).unwrap(), parsed);
+}
+
+/// Both gate-event.json and `T` refuse `data` as a `type` event's.
+fn gate_both_refuse<T: DeserializeOwned + std::fmt::Debug>(r#type: &str, data: Value) {
+    let event = gate_event(r#type, data.clone());
+    assert!(
+        !validator("gate-event.json").is_valid(&event),
+        "gate-event.json accepts {event}"
+    );
+    if let Ok(parsed) = serde_json::from_value::<T>(data) {
+        panic!("{type}'s data parses: {parsed:?}");
+    }
+}
+
+#[test]
+fn the_gate_topics_events_and_audit_agree_with_their_types() {
+    use rlxd_proto::{
+        GateAuditData, GateAuditParams, GatePairAnswered, GatePairEnded, GatePairRequested,
+        GatePairUndone, GatePaired, GateUnpaired, gate_approvers, gate_types,
+    };
+    assert!(topics::ALL.contains(&topics::GATE));
+    assert_eq!(methods::GATE_AUDIT, "gate.audit");
+    assert_eq!(gate_approvers::ALL, ["cli-tofu", "cli-reset", "cli"]);
+    let id = "0123456789abcdef";
+    let requested = json!({"request_id": id, "device": "phone", "route": "local",
+        "peer": {"pid": 42, "image": "/x/rlx"}, "revoked": false,
+        "requested_at": TIME, "expires_at": TIME});
+    let answered =
+        json!({"request_id": id, "device": "phone", "approved": true, "approved_by": "laptop"});
+    let ended = json!({"request_id": id, "device": "phone"});
+    let paired = json!({"device": "phone", "route": "local", "approved_by": "cli-tofu",
+        "re_paired": false, "request_id": id});
+    let unpaired =
+        json!({"devices": ["phone"], "all": true, "approved_by": "cli-reset", "dropped": 2});
+    let undone = json!({"device": "phone", "re_paired": true});
+
+    gate_agrees::<GatePairRequested>(gate_types::PAIR_REQUESTED, &requested);
+    gate_agrees::<GatePairRequested>(
+        gate_types::PAIR_REQUESTED,
+        &with(&requested, "peer", json!({})),
+    );
+    gate_agrees::<GatePairAnswered>(gate_types::PAIR_ANSWERED, &answered);
+    gate_agrees::<GatePairEnded>(gate_types::PAIR_WITHDRAWN, &ended);
+    gate_agrees::<GatePairEnded>(gate_types::PAIR_EXPIRED, &ended);
+    gate_agrees::<GatePaired>(gate_types::PAIRED, &paired);
+    gate_agrees::<GatePaired>(gate_types::PAIRED, &without(&paired, "request_id"));
+    // The process that asked, kept with a pairing and an answer (#4975).
+    let peer = json!({"pid": 42, "image": "/x/rlx"});
+    gate_agrees::<GatePaired>(gate_types::PAIRED, &with(&paired, "peer", peer.clone()));
+    gate_agrees::<GatePairAnswered>(gate_types::PAIR_ANSWERED, &with(&answered, "peer", peer));
+    gate_both_refuse::<GatePaired>(gate_types::PAIRED, with(&paired, "peer", json!({"pid": 0})));
+    gate_both_refuse::<GatePairAnswered>(
+        gate_types::PAIR_ANSWERED,
+        with(&answered, "peer", Value::Null),
+    );
+    gate_agrees::<GateUnpaired>(gate_types::UNPAIRED, &unpaired);
+    gate_agrees::<GatePairUndone>(gate_types::PAIR_UNDONE, &undone);
+
+    gate_both_refuse::<GatePairRequested>(
+        gate_types::PAIR_REQUESTED,
+        with(&requested, "request_id", json!("short")),
+    );
+    gate_both_refuse::<GatePairRequested>(
+        gate_types::PAIR_REQUESTED,
+        with(&requested, "peer", json!({"pid": 0})),
+    );
+    gate_both_refuse::<GatePairAnswered>(
+        gate_types::PAIR_ANSWERED,
+        without(&answered, "approved_by"),
+    );
+    gate_both_refuse::<GatePairEnded>(gate_types::PAIR_EXPIRED, without(&ended, "device"));
+    gate_both_refuse::<GatePaired>(gate_types::PAIRED, with(&paired, "route", json!("wifi")));
+    gate_both_refuse::<GatePaired>(gate_types::PAIRED, with(&paired, "request_id", Value::Null));
+    gate_both_refuse::<GatePaired>(
+        gate_types::PAIRED,
+        with(&paired, "device", json!("x".repeat(65))),
+    );
+    gate_both_refuse::<GateUnpaired>(
+        gate_types::UNPAIRED,
+        with(&unpaired, "devices", json!([""])),
+    );
+    gate_both_refuse::<GatePairUndone>(gate_types::PAIR_UNDONE, without(&undone, "re_paired"));
+    // The gate topic's types start with it, as every topic's must.
+    both_refuse::<Event>("event.json", gate_event("daemon.started", json!({})));
+
+    // The audit: records of the audited types, each with that type's data.
+    let record = json!({"time": TIME, "type": gate_types::PAIRED, "data": paired});
+    agrees::<GateAuditData>(
+        "gate-audit-reply.json",
+        &json!({"records": [record], "unreadable": 0}),
+    );
+    agrees::<GateAuditData>(
+        "gate-audit-reply.json",
+        &json!({"records": [], "unreadable": 3}),
+    );
+    for record in [
+        json!({"time": TIME, "type": gate_types::PAIR_REQUESTED, "data": requested}),
+        json!({"time": TIME, "type": gate_types::PAIRED, "data": answered}),
+        json!({"time": "yesterday", "type": gate_types::PAIRED, "data": paired}),
+        json!({"type": gate_types::PAIRED, "data": paired}),
+    ] {
+        both_refuse::<GateAuditData>(
+            "gate-audit-reply.json",
+            json!({"records": [record], "unreadable": 0}),
+        );
+    }
+    agrees::<GateAuditParams>("gate-audit.json", &json!({}));
+    agrees::<GateAuditParams>("gate-audit.json", &json!({"limit": 1000}));
+    for limit in [0, 1001] {
+        both_refuse::<GateAuditParams>("gate-audit.json", json!({"limit": limit}));
+    }
+    both_refuse::<GateAuditParams>("gate-audit.json", json!({"limit": null}));
+}
+
+#[test]
+fn policy_claude_memory_names_the_spaces_that_keep_claude_codes_memory() {
+    let key = "policy.claude_memory";
+    for value in [
+        json!({"spaces": {}}),
+        json!({"spaces": {"default": "on", "acme-research": "on"}}),
+    ] {
+        agrees::<SettingsSetParams>("settings-set.json", &json!({"key": key, "value": value}));
+    }
+    for wrong in [
+        json!({"spaces": {"default": "yes"}}),
+        json!({"spaces": {"default": true}}),
+        json!({"spaces": {"": "on"}}),
+        json!({"spaces": ["default"]}),
+        json!({}),
+        json!({"spaces": {"default": "on"}, "later": 1}),
+        json!("on"),
+    ] {
+        both_refuse::<SettingsSetParams>("settings-set.json", json!({"key": key, "value": wrong}));
+    }
+    // A reader takes a field it doesn't know, which a later rlxd may add; the space alone
+    // that it names with "on" keeps its memory.
+    let later = json!({"spaces": {"kept": "on"}, "later": 1});
+    assert!(rlxd_proto::claude_memory_kept(Some(&later), "kept"));
+    assert!(!rlxd_proto::claude_memory_kept(Some(&later), "other"));
+    assert!(!rlxd_proto::claude_memory_kept(None, "kept"));
+    assert!(!rlxd_proto::claude_memory_kept(
+        Some(&json!({"spaces": {"kept": "yes"}})),
+        "kept"
+    ));
 }

@@ -257,6 +257,15 @@ fn ended(home: &TestHome, id: &str, state: &str) {
     });
 }
 
+/// What rlxd logged while `act` ran: what its log grew by (the whole log, should it have
+/// been rotated meanwhile).
+fn logged_during(home: &TestHome, act: impl FnOnce()) -> String {
+    let before = home.log().len();
+    act();
+    let log = home.log();
+    log.get(before..).unwrap_or(&log).to_owned()
+}
+
 /// The `run.started` events of run `id` from `since`, each valid.
 fn started(home: &TestHome, since: u64, id: &str) -> Vec<Value> {
     let events = home
@@ -970,11 +979,32 @@ fn the_real_brains_usage_routes_and_refuses_a_limited_sole_holder() {
     }
     read_map(&home);
     std::fs::write(home.root().join("scenario"), "init-connectors").unwrap();
+    // Warm the brain first (#59). The first `usage` in a new home makes rlx's store there
+    // (`context.db`): 0.3 s on CI's Windows runner, against 6 ms warm. Under this suite's
+    // load that can pass the 2 s rlxd gives it, which ends that brain
+    // (`brain_unresponsive`); the one rlxd starts again finds the store made. So routed
+    // runs start until one's usage comes from the brain in time, and the runs below are
+    // answered warm.
+    let warmed = (0..5).any(|_| {
+        let id = run_id();
+        let during = logged_during(&home, || {
+            assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+            ended(&home, &id, "done");
+        });
+        !during.contains("route: no usage")
+    });
+    assert!(
+        warmed,
+        "the brain never answered usage in time: {}",
+        home.log()
+    );
     // The brain's usage says slot 2 has room: the run goes there.
     let id = run_id();
-    assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
-    ended(&home, &id, "done");
-    assert!(!home.log().contains("route: no usage"), "{}", home.log());
+    let during = logged_during(&home, || {
+        assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+        ended(&home, &id, "done");
+    });
+    assert!(!during.contains("route: no usage"), "{during}");
     // A weekly limit rlx remembers for slot 2 (as a refused turn's hook would): refused.
     // In rlx's own store for this home (AISQUARE_HOME), as the brain reads it; uv as
     // real_rlx finds rlx, nothing of the agent the tests run under passed on.
@@ -1380,4 +1410,1111 @@ fn a_routed_jobs_due_fire_reads_the_usage_first() {
     let id = fired[0]["data"]["run_id"].as_str().unwrap().to_owned();
     ended(&home, &id, "done");
     on_slot_2(&starts_of(&home, &id)[0], &accounts);
+}
+
+// --- routing preferences (#62) -------------------------------------------------------
+
+/// `settings.set {key, value}` from the CLI, which must succeed: the setting's version.
+fn prefer(home: &TestHome, key: &str, value: &Value) -> u64 {
+    let set = home.rlxd(&[
+        "call",
+        "settings.set",
+        &json!({"key": key, "value": value}).to_string(),
+    ]);
+    assert_eq!(set.code(), Some(0), "{set:?}");
+    set.data()["version"].as_u64().unwrap()
+}
+
+/// `run.get`'s and `run.list`'s `account` for run `id`, each valid.
+fn recorded_account(home: &TestHome, id: &str) -> (Value, Value) {
+    let got = home
+        .rlxd(&["call", "run.get", &json!({"run_id": id}).to_string()])
+        .data();
+    assert_valid("run-get-reply.json", &got);
+    let listed = home.rlxd(&["call", "run.list"]).data();
+    assert_valid("run-list-reply.json", &listed);
+    let summary = listed["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["run_id"] == id)
+        .cloned()
+        .unwrap();
+    (got["account"].clone(), summary["account"].clone())
+}
+
+const BY_SLACKS_CHOICE: &str = "routing.connectors";
+
+/// Asserts rlxd's own route lines for run `id` (which account, and why) are there and name
+/// none of `names`: the slot, the key and its version, never a connector id or a space
+/// (#5498 MINOR 3).
+fn route_lines_name_none_of(home: &TestHome, id: &str, names: &[&str]) {
+    let log = home.log();
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|line| {
+            line.contains(&format!("run {id}: "))
+                && (line.contains(" is the choice of ") || line.contains("the identity it names"))
+        })
+        .collect();
+    assert!(!lines.is_empty(), "no route line for {id}: {log}");
+    for line in lines {
+        for name in names {
+            assert!(!line.contains(name), "{name} in {line}");
+        }
+    }
+}
+
+/// rlxd's settings file in `home`.
+fn settings_file(home: &TestHome) -> PathBuf {
+    home.root().join("rlxd").join("settings.json")
+}
+
+#[test]
+fn a_saved_choice_settles_two_unknown_holders_and_the_run_says_by_preference() {
+    // D2: Slack on both accounts, neither identity read, is ambiguous. The answer, saved
+    // as a routing preference, settles every later run.
+    let (home, accounts) = routing_home(Some("connected"), Some("connected"), None);
+    let (code, _) = refused(&home, &task(&[SLACK], None), "ambiguous-account.json");
+    assert_eq!(code, "ambiguous_account");
+    let version = prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    let since = seq(&home);
+    let id = run_id();
+    let run = start(&home, &task(&[SLACK], None), &id);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    ended(&home, &id, "done");
+    let by = json!({"slot": 2, "by": "preference"});
+    let events = started(&home, since, &id);
+    assert_eq!(events.len(), 1, "{events:#?}");
+    assert_eq!(events[0]["data"]["account"], by);
+    // On slot 2's own homes, as a run routed by its connectors is.
+    on_slot_2(&starts_of(&home, &id)[0], &accounts);
+    assert_eq!(recorded_account(&home, &id), (by.clone(), by.clone()));
+    // rlxd's log: the slot, why, and which preference at which version; never its value.
+    let log = home.log();
+    assert!(
+        log.contains(&format!("run {id}: on account 2 (preference)")),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!(
+            "run {id}: account 2 is the choice of routing.connectors, at version {version}"
+        )),
+        "{log}"
+    );
+    assert!(!log.contains(r#""account":2"#), "{log}");
+    route_lines_name_none_of(&home, &id, &[SLACK, "default"]);
+    // A choice that names who the account is, too, where rlxd has read no identity (as a
+    // release build never has): its slot, the user's word.
+    prefer(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"account": 2, "identity": {"workspace": "Acme"}}}),
+    );
+    let again = seq(&home);
+    let next = run_id();
+    assert_eq!(start(&home, &task(&[SLACK], None), &next).code(), Some(0));
+    ended(&home, &next, "done");
+    assert_eq!(started(&home, again, &next)[0]["data"]["account"], by);
+    // The run's record keeps it across a restart.
+    home.stop();
+    home.start_dev();
+    assert_eq!(recorded_account(&home, &id), (by.clone(), by));
+}
+
+#[test]
+fn a_pin_beats_a_saved_choice() {
+    let (home, _accounts) = routing_home(Some("connected"), Some("connected"), None);
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    let since = seq(&home);
+    let id = run_id();
+    assert_eq!(start(&home, &task(&[SLACK], Some(1)), &id).code(), Some(0));
+    ended(&home, &id, "done");
+    assert_eq!(
+        started(&home, since, &id)[0]["data"]["account"],
+        json!({"slot": 1, "by": "pinned"})
+    );
+    on_slot_1(&starts_of(&home, &id)[0]);
+}
+
+#[test]
+fn a_choice_whose_account_lacks_the_connector_refuses_and_never_falls_to_another() {
+    // rlx.app's bad case: Slack connected on 1 alone; the saved choice is 2, where it
+    // needs sign-in. Skipping the choice would send the run to 1, the sole holder: it is
+    // refused instead, and nothing starts on 1.
+    let (home, _accounts) = routing_home(Some("connected"), Some("needs-auth"), None);
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    // The fix first, as the handoff quotes it (7.5).
+    let error = refusal(&home, &task(&[SLACK], None));
+    assert_eq!(
+        error["hint"],
+        "Connect claude.ai Slack on slot 2; or pin the run's account, or settings.set \
+         routing.connectors to change the choice"
+    );
+    let (code, detail) = refused(&home, &task(&[SLACK], None), "connector-unavailable.json");
+    assert_eq!(code, "connector_unavailable");
+    assert_eq!(
+        detail,
+        json!({"connector": SLACK, "accounts": [
+            {"account": 1, "status": "connected"},
+            {"account": 2, "status": "needs-auth"},
+        ], "preference": {"key": "routing.connectors", "connector": SLACK}})
+    );
+    // A choice of an account rlx doesn't know: no_such_account, naming it.
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 7}}));
+    let (code, detail) = refused(&home, &task(&[SLACK], None), "preferred-account.json");
+    assert_eq!(code, "no_such_account");
+    assert_eq!(
+        detail,
+        json!({"account": 7, "preference": {"key": "routing.connectors", "connector": SLACK}})
+    );
+    // With no choice saved, the same start goes to 1: what skipping would have done.
+    let deleted = home.rlxd(&[
+        "call",
+        "settings.delete",
+        &json!({"key": BY_SLACKS_CHOICE}).to_string(),
+    ]);
+    assert_eq!(deleted.code(), Some(0), "{deleted:?}");
+    let since = seq(&home);
+    let id = run_id();
+    assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+    ended(&home, &id, "done");
+    assert_eq!(
+        started(&home, since, &id)[0]["data"]["account"],
+        json!({"slot": 1, "by": "connectors"})
+    );
+}
+
+#[test]
+fn a_chosen_account_at_its_limit_is_refused_and_the_run_moves_to_no_other() {
+    let (home, accounts) = routing_home(Some("connected"), Some("connected"), None);
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    accounts.usage(&json!([
+        {"slot": 1, "used_percent": 0.0, "limited": false},
+        {"slot": 2, "used_percent": 100.0, "limited": true, "resets_at": RESETS},
+    ]));
+    let before = fixture_log(&home)["starts"].as_array().unwrap().len();
+    let (code, detail) = refused(
+        &home,
+        &task(&[SLACK], None),
+        "connector-account-limited.json",
+    );
+    assert_eq!(code, "connector_account_limited");
+    assert_eq!(
+        detail,
+        json!({"connector": SLACK, "account": 2, "resets_at": RESETS,
+            "preference": {"key": "routing.connectors", "connector": SLACK}})
+    );
+    assert_eq!(
+        fixture_log(&home)["starts"].as_array().unwrap().len(),
+        before,
+        "no Claude Code started, on slot 1 either"
+    );
+}
+
+#[test]
+fn a_spaces_own_choice_beats_the_connectors_choice_in_that_space_alone() {
+    let (home, accounts) = routing_home(Some("connected"), Some("connected"), None);
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    prefer(
+        &home,
+        "routing.spaces",
+        &json!({"acme-1": {"connectors": {SLACK: {"account": 1}}}}),
+    );
+    let by = |slot: u32| json!({"slot": slot, "by": "preference"});
+    for (space, slot) in [("acme-1", 1), ("default", 2)] {
+        let mut params = task(&[SLACK], None);
+        params["space"] = json!(space);
+        let since = seq(&home);
+        let id = run_id();
+        assert_eq!(start(&home, &params, &id).code(), Some(0), "{space}");
+        ended(&home, &id, "done");
+        assert_eq!(started(&home, since, &id)[0]["data"]["account"], by(slot));
+        route_lines_name_none_of(&home, &id, &[SLACK, space]);
+        let first = &starts_of(&home, &id)[0];
+        if slot == 2 {
+            on_slot_2(first, &accounts);
+        } else {
+            on_slot_1(first);
+        }
+    }
+}
+
+#[test]
+fn a_spaces_account_runs_its_runs_on_that_accounts_homes_alone() {
+    // A run naming no connector, in a space whose choice is account 2: on account 2's
+    // homes exactly as a routed run is (runner::account_env), none of the app's.
+    let (home, accounts) = routing_home(Some("connected"), Some("connected"), None);
+    let app_home = home.root().join("app-claude");
+    let app_secure = home.root().join("app-secure");
+    let change =
+        json!({"CLAUDE_CONFIG_DIR": app_home, "CLAUDE_SECURESTORAGE_CONFIG_DIR": app_secure});
+    let set = home.rlxd(&["call", "--as-app", "env.set", &change.to_string()]);
+    assert_eq!(set.code(), Some(0), "{set:?}");
+    prefer(&home, "routing.spaces", &json!({"acme-1": {"account": 2}}));
+    let plain = json!({"kind": "task", "prompt": "digest", "mount": {"kind": "no_tools"},
+        "space": "acme-1"});
+    let since = seq(&home);
+    let id = run_id();
+    assert_eq!(start(&home, &plain, &id).code(), Some(0));
+    ended(&home, &id, "done");
+    let by = json!({"slot": 2, "by": "preference"});
+    assert_eq!(started(&home, since, &id)[0]["data"]["account"], by);
+    let first = &starts_of(&home, &id)[0];
+    on_slot_2(first, &accounts);
+    assert_eq!(
+        first["env"].get("CLAUDE_SECURESTORAGE_CONFIG_DIR"),
+        None,
+        "{first:#}"
+    );
+    assert_eq!(
+        recorded_home(&home, &id),
+        accounts.managed.to_str().unwrap()
+    );
+    // Another space's run keeps the app's environment.
+    let mut elsewhere = plain.clone();
+    elsewhere["space"] = json!("default");
+    let since = seq(&home);
+    let other = run_id();
+    assert_eq!(start(&home, &elsewhere, &other).code(), Some(0));
+    ended(&home, &other, "done");
+    assert_eq!(
+        started(&home, since, &other)[0]["data"]["account"]["by"],
+        "default"
+    );
+    assert_eq!(
+        starts_of(&home, &other)[0]["env"]["CLAUDE_CONFIG_DIR"],
+        app_home.to_str().unwrap()
+    );
+}
+
+#[test]
+fn a_resumed_run_keeps_its_chosen_account_whatever_the_choice_says_now() {
+    let (home, accounts) = routing_home(Some("connected"), Some("connected"), None);
+    prefer(&home, "routing.spaces", &json!({"acme-1": {"account": 2}}));
+    std::fs::write(home.root().join("scenario"), "asks").unwrap();
+    let id = run_id();
+    let asks = json!({"kind": "task", "prompt": "which?", "mount": {"kind": "no_tools"},
+        "space": "acme-1", "needs_you_when":
+            {"pointer": "/status", "equals": "needs_you", "question_pointer": "/question"}});
+    assert_eq!(start(&home, &asks, &id).code(), Some(0));
+    ended(&home, &id, "needs_you");
+    prefer(&home, "routing.spaces", &json!({"acme-1": {"account": 1}}));
+    let since = seq(&home);
+    let resumed = home.rlxd(&[
+        "call",
+        "run.resume",
+        &json!({"run_id": id, "reply": "#dev"}).to_string(),
+    ]);
+    assert_eq!(resumed.code(), Some(0), "{resumed:?}");
+    ended(&home, &id, "done");
+    assert_eq!(
+        started(&home, since, &id)[0]["data"]["account"],
+        json!({"slot": 2, "by": "preference"})
+    );
+    let runs = starts_of(&home, &id);
+    assert_eq!(runs.len(), 2, "{runs:#?}");
+    for start in &runs {
+        on_slot_2(start, &accounts);
+    }
+}
+
+#[test]
+fn a_jobs_fire_follows_the_saved_choice_and_one_that_does_not_hold_is_skipped() {
+    let (home, accounts) = routing_home(Some("connected"), Some("connected"), None);
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    let put = home.rlxd(&["call", "job.put", &routed_job().to_string()]);
+    assert_eq!(put.code(), Some(0), "{put:?}");
+    let _app = app(&home);
+    let since = seq(&home);
+    let fired = home.rlxd(&["call", "job.run_now", r#"{"job_id": "digest"}"#]);
+    assert_eq!(fired.code(), Some(0), "{fired:?}");
+    let id = fired.data()["run_id"].as_str().unwrap().to_owned();
+    ended(&home, &id, "done");
+    assert_eq!(
+        started(&home, since, &id)[0]["data"]["account"],
+        json!({"slot": 2, "by": "preference"})
+    );
+    on_slot_2(&starts_of(&home, &id)[0], &accounts);
+    // The choice is an account rlx doesn't know now: skipped, and no run starts.
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 7}}));
+    let since = seq(&home);
+    let starts = fixture_log(&home)["starts"].as_array().unwrap().len();
+    let skipped = home.rlxd(&["call", "job.run_now", r#"{"job_id": "digest"}"#]);
+    assert_eq!(skipped.error_code(), "no_such_account", "{skipped:?}");
+    let events = job_events(&home, since);
+    let skip: Vec<&Value> = events
+        .iter()
+        .filter(|e| e["type"] == "job.skipped")
+        .collect();
+    assert_eq!(skip.len(), 1, "{events:#?}");
+    assert_eq!(skip[0]["data"]["reason"], "start_failed");
+    assert_eq!(skip[0]["data"]["code"], "no_such_account");
+    assert_eq!(
+        fixture_log(&home)["starts"].as_array().unwrap().len(),
+        starts
+    );
+}
+
+#[test]
+fn remote_reads_the_routing_preferences_and_changes_none() {
+    let (home, _accounts) = routing_home(Some("connected"), Some("connected"), None);
+    let saved = json!({SLACK: {"account": 2}});
+    let version = prefer(&home, BY_SLACKS_CHOICE, &saved);
+    let remote = |args: &[&str]| {
+        let mut all = vec!["call", "--role", "remote"];
+        all.extend_from_slice(args);
+        home.rlxd(&all)
+    };
+    let got = remote(&[
+        "settings.get",
+        &json!({"key": BY_SLACKS_CHOICE}).to_string(),
+    ]);
+    assert_eq!(got.code(), Some(0), "{got:?}");
+    assert_eq!(got.data()["value"], saved);
+    let change = json!({"key": BY_SLACKS_CHOICE, "value": {SLACK: {"account": 1}}});
+    for (method, params) in [
+        ("settings.set", change.to_string()),
+        (
+            "settings.delete",
+            json!({"key": BY_SLACKS_CHOICE}).to_string(),
+        ),
+        (
+            "settings.set",
+            json!({"key": "routing.spaces", "value": {"acme": {"account": 1}}}).to_string(),
+        ),
+    ] {
+        let refused = remote(&[method, &params]);
+        assert_eq!(refused.error_code(), "role_not_allowed", "{refused:?}");
+        assert_eq!(
+            refused.json()["error"]["detail"],
+            json!({"role": "remote", "method": method})
+        );
+    }
+    let now = home.rlxd(&[
+        "call",
+        "settings.get",
+        &json!({"key": BY_SLACKS_CHOICE}).to_string(),
+    ]);
+    assert_eq!(now.data()["version"], version, "unchanged");
+    assert_eq!(
+        home.rlxd(&["call", "settings.get", r#"{"key": "routing.spaces"}"#])
+            .data()["version"],
+        0
+    );
+    // Remote's other settings are as before; the TUI changes routing ones as the CLI does.
+    let other = remote(&["settings.set", r#"{"key": "rlxapp.note", "value": "x"}"#]);
+    assert_eq!(other.code(), Some(0), "{other:?}");
+    let tui = home.rlxd(&["call", "--role", "tui", "settings.set", &change.to_string()]);
+    assert_eq!(tui.code(), Some(0), "{tui:?}");
+}
+
+#[test]
+fn a_choices_identity_names_its_account_first_whatever_its_slot_says() {
+    // rlx.app's rule (rlxapp PR #18): identity first, then the slot.
+    let (home, accounts) = routing_home(
+        Some("connected"),
+        Some("connected"),
+        Some((Some("Gizmo"), Some("Quorum"))),
+    );
+    prefer(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"account": 1, "identity": {"workspace": "Quorum"}}}),
+    );
+    let since = seq(&home);
+    let id = run_id();
+    assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+    ended(&home, &id, "done");
+    assert_eq!(
+        started(&home, since, &id)[0]["data"]["account"],
+        json!({"slot": 2, "by": "preference"})
+    );
+    on_slot_2(&starts_of(&home, &id)[0], &accounts);
+    let log = home.log();
+    assert!(
+        log.contains(&format!(
+            "run {id}: a choice in the routing preferences names account 1, but the \
+             identity it names is account 2's"
+        )),
+        "{log}"
+    );
+    // Neither who it is, nor who it was to be, is in the log.
+    assert!(!log.contains("Gizmo") && !log.contains("Quorum"), "{log}");
+    let candidates = json!([
+        {"account": 1, "identity": {"workspace": "Gizmo"}},
+        {"account": 2, "identity": {"workspace": "Quorum"}},
+    ]);
+    let preference = json!({"key": "routing.connectors", "connector": SLACK});
+    // No account known as Acme, and no slot to fall back on; or a slot known as someone
+    // else: refused, every holder listed, for the client to ask once.
+    for choice in [
+        json!({"identity": {"workspace": "Acme"}}),
+        json!({"account": 2, "identity": {"workspace": "Acme"}}),
+    ] {
+        prefer(&home, BY_SLACKS_CHOICE, &json!({ SLACK: choice }));
+        let (code, detail) = refused(&home, &task(&[SLACK], None), "ambiguous-account.json");
+        assert_eq!(code, "ambiguous_account", "{choice}");
+        assert_eq!(
+            detail,
+            json!({"connector": SLACK, "candidates": candidates, "preference": preference}),
+            "{choice}"
+        );
+    }
+}
+
+#[test]
+fn accounts_connected_as_the_identity_narrow_to_those_and_the_most_headroom_takes_the_run() {
+    // (a), the manager's decision of 2026-11-30: both accounts are Gizmo's Slack, which
+    // the choice wants, so D2's own exception holds (each identity known and the same). The
+    // one with more room takes the run: slot 2, neither the choice's slot nor the lowest.
+    let (home, accounts) = routing_home(
+        Some("connected"),
+        Some("connected"),
+        Some((Some("Gizmo"), Some("Gizmo"))),
+    );
+    accounts.usage(&json!([
+        {"slot": 1, "used_percent": 80.0, "limited": false},
+        {"slot": 2, "used_percent": 10.0, "limited": false},
+    ]));
+    prefer(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"account": 1, "identity": {"workspace": "Gizmo"}}}),
+    );
+    let since = seq(&home);
+    let id = run_id();
+    let log = logged_during(&home, || {
+        assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+        ended(&home, &id, "done");
+    });
+    assert_eq!(
+        started(&home, since, &id)[0]["data"]["account"],
+        json!({"slot": 2, "by": "preference"})
+    );
+    on_slot_2(&starts_of(&home, &id)[0], &accounts);
+    assert!(
+        log.contains(&format!(
+            "run {id}: a choice in the routing preferences names account 1, but the \
+             identity it names is account 2's"
+        )),
+        "{log}"
+    );
+    // Both at their limit: refused as limited, naming the choice; it moves nowhere.
+    accounts.usage(&json!([
+        {"slot": 1, "used_percent": 100.0, "limited": true, "resets_at": "2026-11-29T18:00:00Z"},
+        {"slot": 2, "used_percent": 100.0, "limited": true, "resets_at": RESETS},
+    ]));
+    let (code, detail) = refused(
+        &home,
+        &task(&[SLACK], None),
+        "connector-account-limited.json",
+    );
+    assert_eq!(code, "connector_account_limited");
+    assert_eq!(detail["account"], 2, "the soonest reset: {detail}");
+    assert_eq!(detail["preference"]["key"], "routing.connectors");
+}
+
+/// `run.start`'s refusal of `params`: its whole error, after checking no run was made.
+fn refusal(home: &TestHome, params: &Value) -> Value {
+    let id = run_id();
+    let run = start(home, params, &id);
+    assert_eq!(run.code(), Some(1), "{run:?}");
+    assert!(no_run(home, &id), "a run was made: {run:?}");
+    run.json()["error"].clone()
+}
+
+#[test]
+fn an_identity_only_choice_with_no_identity_read_anywhere_waits_and_nothing_starts() {
+    // (b): Slack connected on both, neither identity read, and a choice of Acme's Slack
+    // with no slot: it waits, connector_unavailable naming the choice; it is no
+    // ambiguous_account, as there is nothing to choose between yet.
+    let (home, _accounts) = routing_home(Some("connected"), Some("connected"), None);
+    prefer(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"identity": {"workspace": "Acme"}}}),
+    );
+    let before = fixture_log(&home)["starts"].as_array().unwrap().len();
+    let error = refusal(&home, &task(&[SLACK], None));
+    assert_eq!(error["code"], "connector_unavailable", "{error}");
+    assert_valid("connector-unavailable.json", &error["detail"]);
+    assert_eq!(
+        error["detail"],
+        json!({"connector": SLACK, "accounts": [
+            {"account": 1, "status": "connected"},
+            {"account": 2, "status": "connected"},
+        ], "preference": {"key": "routing.connectors", "connector": SLACK}})
+    );
+    assert_eq!(
+        error["hint"],
+        "Connect claude.ai Slack where the chosen workspace is, or connectors.list \
+         {\"refresh\": true} reads who each account is; or pin the run's account, or \
+         settings.set routing.connectors to change the choice",
+        "{error}"
+    );
+    assert_eq!(
+        fixture_log(&home)["starts"].as_array().unwrap().len(),
+        before
+    );
+}
+
+#[test]
+fn a_chosen_slot_known_as_another_workspace_and_the_only_holder_waits() {
+    // (c): slot 2, the choice's, is Quorum's Slack and the only one connected (slot 1's
+    // needs sign-in); the choice wants Acme's. It waits on slot 2, connector_unavailable
+    // naming the choice, not an ambiguous_account of one candidate, and nothing starts.
+    let (home, _accounts) = routing_home(
+        Some("needs-auth"),
+        Some("connected"),
+        Some((None, Some("Quorum"))),
+    );
+    prefer(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"account": 2, "identity": {"workspace": "Acme"}}}),
+    );
+    let before = fixture_log(&home)["starts"].as_array().unwrap().len();
+    let error = refusal(&home, &task(&[SLACK], None));
+    assert_eq!(error["code"], "connector_unavailable", "{error}");
+    assert_valid("connector-unavailable.json", &error["detail"]);
+    assert_eq!(
+        error["detail"],
+        json!({"connector": SLACK, "accounts": [
+            {"account": 1, "status": "needs-auth"},
+            {"account": 2, "status": "connected"},
+        ], "preference": {"key": "routing.connectors", "connector": SLACK}})
+    );
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("account 2 is another workspace"),
+        "{error}"
+    );
+    assert!(
+        !message.contains("Quorum") && !message.contains("Acme"),
+        "{error}"
+    );
+    // Slack is connected there, as another workspace: the hint says so (MINOR 5).
+    assert_eq!(
+        error["hint"],
+        "claude.ai Slack on slot 2 is another workspace; pin the run's account, or \
+         settings.set routing.connectors to change the choice"
+    );
+    assert_eq!(
+        fixture_log(&home)["starts"].as_array().unwrap().len(),
+        before
+    );
+}
+
+#[test]
+fn a_chosen_slot_whose_identity_is_unread_takes_the_run_whoever_else_is_read() {
+    // (d): no account known as Acme. Slot 1 is read as OtherCo; slot 2, the choice's, is
+    // unread there: the fall back to slot 2 holds, whoever else rlxd has read.
+    let (home, accounts) = routing_home(
+        Some("connected"),
+        Some("connected"),
+        Some((Some("OtherCo"), None)),
+    );
+    prefer(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"account": 2, "identity": {"workspace": "Acme"}}}),
+    );
+    let since = seq(&home);
+    let id = run_id();
+    assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+    ended(&home, &id, "done");
+    assert_eq!(
+        started(&home, since, &id)[0]["data"]["account"],
+        json!({"slot": 2, "by": "preference"})
+    );
+    on_slot_2(&starts_of(&home, &id)[0], &accounts);
+}
+
+const GMAIL: &str = "claude.ai Gmail";
+
+#[test]
+fn e7_an_identitys_account_lacking_the_runs_other_connector_waits_and_never_falls_back() {
+    // (e), rlxapp #41's E7: a Slack and Gmail run. Slot 1 is Acme's Slack (the choice's
+    // identity), connected, with no Gmail; slot 2, the choice's slot, unread, holds both.
+    // Identity first is judged on Slack alone, so Acme is slot 1's: the run waits on slot
+    // 1's Gmail, and never falls back to slot 2, which may be another company's Slack.
+    let (home, accounts) = routing_home(
+        Some("connected"),
+        Some("connected"),
+        Some((Some("Acme"), None)),
+    );
+    accounts.set(
+        2,
+        &json!([
+            {"name": SLACK, "status": "connected", "source": "claudeai",
+             "tools": [{"name": "slack_search_public", "annotations": {"readOnly": true}}]},
+            {"name": GMAIL, "status": "connected", "source": "claudeai",
+             "tools": [{"name": "gmail_search", "annotations": {"readOnly": true}}]},
+        ]),
+    );
+    // Read again with the map's scenario, then back to the runs'.
+    std::fs::write(home.root().join("scenario"), "mcp-accounts").unwrap();
+    read_map(&home);
+    std::fs::write(home.root().join("scenario"), "init-connectors").unwrap();
+    // Slot 2 could take the run: both connected there, so a fall back would start.
+    let map = home.rlxd(&["call", "connectors.list"]).data();
+    let gmail_on_2 = map["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["account"] == 2)
+        .and_then(|row| row["connectors"].as_array())
+        .and_then(|rows| rows.iter().find(|c| c["id"] == GMAIL))
+        .map_or(Value::Null, |c| c["status"].clone());
+    assert_eq!(gmail_on_2, "connected", "{map:#}");
+    assert_eq!(slack_on(&home, 2), "connected");
+    prefer(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"account": 2, "identity": {"workspace": "Acme"}}}),
+    );
+    let params = json!({"kind": "task", "prompt": "digest",
+        "mount": {"kind": "connectors", "connectors": [SLACK, GMAIL]},
+        "connectors": [SLACK, GMAIL]});
+    let before = fixture_log(&home)["starts"].as_array().unwrap().len();
+    let error = refusal(&home, &params);
+    assert_eq!(error["code"], "connector_unavailable", "{error}");
+    assert_valid("connector-unavailable.json", &error["detail"]);
+    assert_eq!(error["detail"]["connector"], GMAIL, "{error}");
+    assert_eq!(
+        error["detail"]["preference"],
+        json!({"key": "routing.connectors", "connector": SLACK})
+    );
+    assert!(
+        error["message"].as_str().unwrap().contains("account 1"),
+        "{error}"
+    );
+    assert_eq!(
+        error["hint"],
+        "Connect claude.ai Gmail on slot 1; or pin the run's account, or settings.set \
+         routing.connectors to change the choice"
+    );
+    assert_eq!(
+        fixture_log(&home)["starts"].as_array().unwrap().len(),
+        before
+    );
+}
+
+#[test]
+fn an_identity_last_read_where_it_needs_sign_in_now_is_refused_there_and_nothing_starts() {
+    // Quorum's Slack was read on 2, which needs sign-in now; 1 is Gizmo's, connected.
+    let (home, _accounts) = routing_home(
+        Some("connected"),
+        Some("needs-auth"),
+        Some((Some("Gizmo"), Some("Quorum"))),
+    );
+    prefer(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"identity": {"workspace": "Quorum"}}}),
+    );
+    let before = fixture_log(&home)["starts"].as_array().unwrap().len();
+    let id = run_id();
+    let run = start(&home, &task(&[SLACK], None), &id);
+    assert_eq!(run.error_code(), "connector_unavailable", "{run:?}");
+    let error = &run.json()["error"];
+    assert_valid("connector-unavailable.json", &error["detail"]);
+    assert_eq!(
+        error["detail"],
+        json!({"connector": SLACK, "accounts": [
+            {"account": 1, "status": "connected"},
+            {"account": 2, "status": "needs-auth"},
+        ], "preference": {"key": "routing.connectors", "connector": SLACK}})
+    );
+    assert!(
+        error["message"].as_str().unwrap().contains("account 2"),
+        "{error}"
+    );
+    assert!(no_run(&home, &id));
+    assert_eq!(
+        fixture_log(&home)["starts"].as_array().unwrap().len(),
+        before
+    );
+}
+
+#[test]
+fn a_routing_key_set_aside_at_start_refuses_the_runs_it_could_decide_until_set_or_deleted() {
+    // The tester's X7 (#5498 MINOR 2; the manager's ruling: fail closed). rlx.app's bad
+    // case: Slack connected on 1 alone, the choice 2, where it needs sign-in, so the run
+    // waits. Then an entry this rlxd can't read is planted beside Slack's choice, for
+    // ANOTHER connector, as a hand edit or a downgrade would, and rlxd restarts. It sets
+    // the whole key aside: routing on as if no choice existed would send the Slack run to
+    // slot 1, the sole holder.
+    let (home, _accounts) = routing_home(Some("connected"), Some("needs-auth"), None);
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    prefer(
+        &home,
+        "routing.spaces",
+        &json!({"zebracorp": {"account": 2}}),
+    );
+    let waits = refusal(&home, &task(&[SLACK], None));
+    assert_eq!(waits["code"], "connector_unavailable", "{waits}");
+    home.stop();
+    let path = settings_file(&home);
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    file["settings"]["routing.connectors"]["value"]["claude.ai quuxmail"] =
+        json!({"account": "two"});
+    file["settings"]["routing.spaces"]["value"]["zebracorp"]["account"] = json!(0);
+    std::fs::write(&path, file.to_string()).unwrap();
+    let restart = logged_during(&home, || {
+        home.start_dev();
+    });
+    // Logged by key and kind alone (MINOR 1); the names stay in the file set aside.
+    for key in [BY_SLACKS_CHOICE, "routing.spaces"] {
+        assert!(
+            restart.contains(&format!("{key}: an account that is not a slot")),
+            "{restart}"
+        );
+    }
+    assert!(!restart.contains("zebracorp"), "{restart}");
+    let before = fixture_log(&home)["starts"].as_array().unwrap().len();
+    // The Slack run: refused as a read error is, naming the key, and nothing starts on 1.
+    let error = refusal(&home, &task(&[SLACK], None));
+    assert_eq!(error["code"], "internal", "{error}");
+    assert_eq!(
+        error["hint"],
+        "settings.set routing.connectors again, or settings.delete it; until then, pin the \
+         run's account",
+        "{error}"
+    );
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("rlxd set routing.connectors aside at start"),
+        "{error}"
+    );
+    assert_eq!(error.get("detail"), None, "{error}");
+    assert_eq!(
+        fixture_log(&home)["starts"].as_array().unwrap().len(),
+        before,
+        "no Claude Code started, on slot 1 either"
+    );
+    // A run of the space set aside, naming no connector: refused too, naming its key. One
+    // of a space the key doesn't name is not the key's to decide, and starts.
+    let mut plain = json!({"kind": "task", "prompt": "digest", "mount": {"kind": "no_tools"},
+        "space": "zebracorp"});
+    let error = refusal(&home, &plain);
+    assert_eq!(
+        error["hint"],
+        "settings.set routing.spaces again, or settings.delete it; until then, pin the \
+         run's account",
+        "{error}"
+    );
+    plain["space"] = json!("default");
+    let since = seq(&home);
+    let other = run_id();
+    assert_eq!(start(&home, &plain, &other).code(), Some(0));
+    ended(&home, &other, "done");
+    assert_eq!(
+        started(&home, since, &other)[0]["data"]["account"]["by"],
+        "default"
+    );
+    // A pin still works.
+    let since = seq(&home);
+    let pinned = run_id();
+    assert_eq!(
+        start(&home, &task(&[SLACK], Some(1)), &pinned).code(),
+        Some(0)
+    );
+    ended(&home, &pinned, "done");
+    assert_eq!(
+        started(&home, since, &pinned)[0]["data"]["account"],
+        json!({"slot": 1, "by": "pinned"})
+    );
+    // A set of the key settles it: Slack's choice holds again, and the run waits for
+    // slot 2's sign-in, as it did before the restart.
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    let waits = refusal(&home, &task(&[SLACK], None));
+    assert_eq!(waits["code"], "connector_unavailable", "{waits}");
+    // A delete settles the other: the space's run starts, by default now.
+    let deleted = home.rlxd(&[
+        "call",
+        "settings.delete",
+        &json!({"key": "routing.spaces"}).to_string(),
+    ]);
+    assert_eq!(deleted.code(), Some(0), "{deleted:?}");
+    plain["space"] = json!("zebracorp");
+    let since = seq(&home);
+    let settled = run_id();
+    assert_eq!(start(&home, &plain, &settled).code(), Some(0));
+    ended(&home, &settled, "done");
+    assert_eq!(
+        started(&home, since, &settled)[0]["data"]["account"]["by"],
+        "default"
+    );
+    assert!(!home.log().contains("quuxmail"), "never logged");
+}
+
+#[test]
+fn a_newer_rlxds_routing_key_is_kept_unused_blocks_no_run_and_is_logged_by_name() {
+    // The manager on #707: a routing key this rlxd doesn't know, a newer rlxd's, is not set
+    // aside, so it fails nothing closed (this rlxd can't know what it means, nor set it),
+    // but rlxd warns of it at start, naming the key alone.
+    let (home, accounts) = routing_home(Some("connected"), Some("connected"), None);
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    home.stop();
+    let path = settings_file(&home);
+    let mut file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let later = json!({"zebracorp": {"account": 1}});
+    file["settings"]["routing.later"] =
+        json!({"version": 90, "value": later, "updated_at": "2026-11-30T12:00:00.000Z"});
+    std::fs::write(&path, file.to_string()).unwrap();
+    let restart = logged_during(&home, || {
+        home.start_dev();
+    });
+    assert!(
+        restart.contains(
+            "routing keys this rlxd doesn't know, a newer rlxd's, are kept as they are and \
+             unused, so they route no run: routing.later"
+        ),
+        "{restart}"
+    );
+    assert!(!restart.contains("zebracorp"), "{restart}");
+    // The Slack run goes by the choice this rlxd knows.
+    let since = seq(&home);
+    let id = run_id();
+    assert_eq!(start(&home, &task(&[SLACK], None), &id).code(), Some(0));
+    ended(&home, &id, "done");
+    assert_eq!(
+        started(&home, since, &id)[0]["data"]["account"],
+        json!({"slot": 2, "by": "preference"})
+    );
+    on_slot_2(&starts_of(&home, &id)[0], &accounts);
+    // And the key stays in the file as it was, for the newer rlxd.
+    let file: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(file["settings"]["routing.later"]["value"], later);
+}
+
+/// Stops rlxd, writes `value` as `key`'s entry in its settings file, as a hand edit or a
+/// downgrade would, and starts it again: an entry rlxd can't read it sets aside.
+fn plant_setting(home: &TestHome, key: &str, value: &Value) {
+    home.stop();
+    let path = settings_file(home);
+    let mut file: Value = match std::fs::read_to_string(&path) {
+        Ok(text) => serde_json::from_str(&text).unwrap(),
+        Err(_) => json!({"schema_version": 1, "last_version": 0, "settings": {}}),
+    };
+    file["settings"][key] =
+        json!({"version": 50, "value": value, "updated_at": "2026-11-30T12:00:00.000Z"});
+    std::fs::write(&path, file.to_string()).unwrap();
+    home.start_dev();
+}
+
+/// `settings.set {key, value}` from a `cli` connection of this test process, as rlxd's own
+/// client would send it: for a value no command line holds on Windows (32,767 characters
+/// at most). The reply envelope.
+fn set_by_socket(home: &TestHome, key: &str, value: Value) -> Value {
+    use rlxd_client::proto::{HelloParams, Role};
+    use rlxd_client::{Connection, Home};
+    let mut connection = Connection::open(&Home::at(home.root())).unwrap();
+    let hello = HelloParams::new(home.token(), "connector-routing-test", "0", Role::Cli).unwrap();
+    assert!(connection.hello(&hello).unwrap().is_ok());
+    let mut params = serde_json::Map::new();
+    params.insert("key".to_owned(), json!(key));
+    params.insert("value".to_owned(), value);
+    let reply = connection.request("settings.set", params).unwrap();
+    serde_json::from_str(&reply.line).unwrap()
+}
+
+/// Asserts `params` is refused as `key` set aside makes it: as a read error is, naming
+/// the key, and nothing starts.
+fn refused_as_set_aside(home: &TestHome, params: &Value, key: &str) {
+    let error = refusal(home, params);
+    assert_eq!(error["code"], "internal", "{error}");
+    assert_eq!(
+        error["hint"],
+        format!(
+            "settings.set {key} again, or settings.delete it; until then, pin the run's account"
+        ),
+        "{error}"
+    );
+}
+
+/// A run naming no connector, in `space`.
+fn plain_run(space: &str) -> Value {
+    json!({"kind": "task", "prompt": "digest", "mount": {"kind": "no_tools"}, "space": space})
+}
+
+/// Starts `params`, which must start and end done: its `run.started` account.
+fn account_of_run(home: &TestHome, params: &Value) -> Value {
+    let since = seq(home);
+    let id = run_id();
+    let run = start(home, params, &id);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    ended(home, &id, "done");
+    started(home, since, &id)[0]["data"]["account"].clone()
+}
+
+#[test]
+fn a_failed_set_or_delete_of_a_routing_key_set_aside_leaves_it_refusing() {
+    // The tester's X9 (#5537, N2): only a set or a delete that succeeds settles a key set
+    // aside. Each one refused leaves the Slack run refused, never on slot 1.
+    let (home, _accounts) = routing_home(Some("connected"), Some("needs-auth"), None);
+    plant_setting(
+        &home,
+        BY_SLACKS_CHOICE,
+        &json!({SLACK: {"account": 2}, "claude.ai quuxmail": {"account": "two"}}),
+    );
+    let slack = task(&[SLACK], None);
+    refused_as_set_aside(&home, &slack, BY_SLACKS_CHOICE);
+    let good = json!({SLACK: {"account": 2}});
+    let huge: serde_json::Map<String, Value> = (0..4000)
+        .map(|n| (format!("claude.ai c{n:04}"), json!({"account": 1})))
+        .collect();
+    let key = BY_SLACKS_CHOICE;
+    let attempts = [
+        (
+            vec!["call", "settings.set"],
+            json!({"key": key, "value": good, "expected_version": 7}),
+            "conflict",
+        ),
+        (
+            vec!["call", "settings.delete"],
+            json!({"key": key, "expected_version": 7}),
+            "conflict",
+        ),
+        (
+            vec!["call", "settings.set"],
+            json!({"key": key, "value": {SLACK: {"account": 0}}}),
+            "invalid_params",
+        ),
+        (
+            vec!["call", "--role", "remote", "settings.set"],
+            json!({"key": key, "value": good}),
+            "role_not_allowed",
+        ),
+        (
+            vec!["call", "--role", "remote", "settings.delete"],
+            json!({"key": key}),
+            "role_not_allowed",
+        ),
+    ];
+    for (call, params, code) in attempts {
+        let params = params.to_string();
+        let mut args = call.clone();
+        args.push(&params);
+        let failed = home.rlxd(&args);
+        assert_eq!(failed.code(), Some(1), "{call:?}: {failed:?}");
+        assert_eq!(failed.error_code(), code, "{call:?}: {failed:?}");
+        refused_as_set_aside(&home, &slack, key);
+    }
+    // A value over 64 KiB, over a socket of the test's own: no command line holds it on
+    // Windows (32,767 characters at most).
+    let oversized = set_by_socket(&home, key, Value::Object(huge));
+    assert_eq!(oversized["error"]["code"], "invalid_params", "{oversized}");
+    refused_as_set_aside(&home, &slack, key);
+    // A delete that succeeds, at the version a key never served is at, settles it: with no
+    // choice, the strict rule sends the run to slot 1, Slack's sole holder.
+    let deleted = home.rlxd(&[
+        "call",
+        "settings.delete",
+        &json!({"key": key, "expected_version": 0}).to_string(),
+    ]);
+    assert_eq!(deleted.code(), Some(0), "{deleted:?}");
+    assert_eq!(
+        account_of_run(&home, &slack),
+        json!({"slot": 1, "by": "connectors"})
+    );
+}
+
+#[test]
+fn a_routing_connectors_set_aside_refuses_every_connector_run_whatever_its_value_names() {
+    // The tester's X10 (#5537, N3): rlxd can't tell what a value it couldn't read chose,
+    // so one naming only another connector, or a string, still refuses the Slack run,
+    // which would otherwise start on slot 1, the sole holder. A run naming no connector
+    // isn't routing.connectors' to decide, and starts.
+    for value in [
+        json!({"claude.ai quuxmail": {"account": "two"}}),
+        json!("claude.ai Slack: account 2"),
+    ] {
+        let (home, _accounts) = routing_home(Some("connected"), Some("needs-auth"), None);
+        plant_setting(&home, BY_SLACKS_CHOICE, &value);
+        refused_as_set_aside(&home, &task(&[SLACK], None), BY_SLACKS_CHOICE);
+        assert_eq!(
+            account_of_run(&home, &plain_run("default"))["by"],
+            "default",
+            "{value}"
+        );
+    }
+}
+
+#[test]
+fn a_routing_spaces_set_aside_that_is_not_an_object_refuses_every_unpinned_run() {
+    // The tester's X11 (#5537, N4): no space can be told apart in what rlxd couldn't read
+    // as an object, so every unpinned run is refused, one naming no connector in default
+    // included. A pin starts.
+    let (home, _accounts) = routing_home(Some("connected"), Some("needs-auth"), None);
+    plant_setting(&home, "routing.spaces", &json!(["acme", 2]));
+    refused_as_set_aside(&home, &plain_run("default"), "routing.spaces");
+    refused_as_set_aside(&home, &task(&[SLACK], None), "routing.spaces");
+    assert_eq!(
+        account_of_run(&home, &task(&[SLACK], Some(1))),
+        json!({"slot": 1, "by": "pinned"})
+    );
+}
+
+#[test]
+fn a_whole_settings_file_set_aside_that_held_a_routing_choice_fails_closed() {
+    // The tester's X12 (#5537 MINOR B; the manager's rule): a settings file rlxd can't
+    // read is set aside whole, and rlxd starts with no settings. Had it routed on as if no
+    // choice was ever made, the Slack run would start on slot 1, the sole holder. A file
+    // whose bytes name `routing.` takes both routing keys as set aside, their values
+    // unknown, until each is set or deleted.
+    let (home, _accounts) = routing_home(Some("connected"), Some("needs-auth"), None);
+    prefer(&home, BY_SLACKS_CHOICE, &json!({SLACK: {"account": 2}}));
+    home.stop();
+    let path = settings_file(&home);
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, &text[..text.len() - 4]).unwrap();
+    let restart = logged_during(&home, || {
+        home.start_dev();
+    });
+    assert!(
+        restart.contains("routing.connectors and routing.spaces are taken as set aside"),
+        "{restart}"
+    );
+    let before = fixture_log(&home)["starts"].as_array().unwrap().len();
+    let slack = task(&[SLACK], None);
+    refused_as_set_aside(&home, &slack, BY_SLACKS_CHOICE);
+    assert_eq!(
+        fixture_log(&home)["starts"].as_array().unwrap().len(),
+        before,
+        "nothing started on slot 1"
+    );
+    // A delete of routing.connectors settles it. routing.spaces, taken as set aside too
+    // with its value unknown, refuses every unpinned run until it is settled as well.
+    let delete = |key: &str| {
+        let deleted = home.rlxd(&[
+            "call",
+            "settings.delete",
+            &json!({ "key": key }).to_string(),
+        ]);
+        assert_eq!(deleted.code(), Some(0), "{deleted:?}");
+    };
+    delete(BY_SLACKS_CHOICE);
+    refused_as_set_aside(&home, &slack, "routing.spaces");
+    delete("routing.spaces");
+    assert_eq!(
+        account_of_run(&home, &slack),
+        json!({"slot": 1, "by": "connectors"})
+    );
+    // A corrupt file that names no routing key blocks nothing: a user who never saved a
+    // choice isn't held up by a broken theme.
+    home.stop();
+    std::fs::write(&path, r#"{"schema_version":1,"settings":{"theme":"#).unwrap();
+    let restart = logged_during(&home, || {
+        home.start_dev();
+    });
+    assert!(!restart.contains("taken as set aside"), "{restart}");
+    assert_eq!(
+        account_of_run(&home, &slack),
+        json!({"slot": 1, "by": "connectors"})
+    );
 }

@@ -1,4 +1,4 @@
-"""rlx's daemons around ``rlx upgrade`` (handoff 0.10.3, 4.2, and 7.8's Upgrade part).
+"""rlx's daemons around ``rlx upgrade`` (handoff 0.11.0, 4.2, and 7.8's Upgrade part).
 
 An upgrade replaces the code every long-lived rlx process runs. rlxd, a detached ``watch``,
 ``serve`` and the rest (the daemon registry, ``core.daemons``) keep the code they started
@@ -32,7 +32,8 @@ before the swap and starts them again after it.
   (:func:`restart_when_gone`): an upgrade never leaves no rlxd.
 - **Events** (:class:`Events`): with ``--json-lines``, each step is ``upgrade.step {step,
   status, detail?}``, and the end ``upgrade.done {from, to, restarted}`` or ``upgrade.error
-  {code, message, detail}``, 7.3 envelopes with a local ``seq``, on stdout and nothing else.
+  {code, message, detail?}``, 7.3 envelopes with a local ``seq``, on stdout and nothing else.
+  A ``detail`` there is none of is left out, never ``null`` (7.2).
 
 rlxd is reached through the command line installed beside rlx (``rlxd status --json``,
 ``rlxd call …``, ``rlxd stop``), never a program a record names: no client of its protocol
@@ -224,11 +225,12 @@ class Events:
         self.emit("upgrade.done", {"from": from_, "to": to, "restarted": list(restarted)})
 
     def error(self, refused: Refused) -> None:
-        """``upgrade.error {code, message, detail}``."""
-        self.emit(
-            "upgrade.error",
-            {"code": refused.code, "message": refused.message, "detail": refused.detail},
-        )
+        """``upgrade.error {code, message, detail?}``: ``detail`` left out when there is
+        none, as 7.2 has it (absent, never ``null``)."""
+        data: dict[str, Any] = {"code": refused.code, "message": refused.message}
+        if refused.detail is not None:
+            data["detail"] = refused.detail
+        self.emit("upgrade.error", data)
 
 
 # --- rlxd, through its command line ------------------------------------------------------
@@ -479,12 +481,21 @@ def rlxd_lags(current: str) -> str | None:
     return rlxd_behind(Census(rlxd_version=version if isinstance(version, str) else None), current)
 
 
+def as_rlxd_version(version: str) -> str:
+    """A version as rlxd's can say it: its first three parts, as Cargo holds three. So rlx
+    0.10.2.1, a four-part hotfix, is the release of rlxd 0.10.2. Task #78 sets the rule for
+    four-part versions before 0.11.0 ships (the owner's call)."""
+    return ".".join(version.split(".")[:3])
+
+
 def rlxd_behind(found: Census, current: str) -> str | None:
     """What to do when this host's rlxd runs another version than rlx's ``current`` (after
     a swap that failed, say: rlx moved on and rlxd did not), or ``None`` when it doesn't,
-    or doesn't say."""
+    or doesn't say. Compared by :func:`as_rlxd_version` (task #78)."""
     version = found.rlxd_version
-    if version is None or install_route.same_version(version, current):
+    if version is None or install_route.same_version(
+        as_rlxd_version(version), as_rlxd_version(current)
+    ):
         return None
     install = prog.shell_advice(f": install it with {prog.words('daemon', 'install')}")
     return f"rlxd runs {version}, not rlx's {current}{install}"
@@ -493,19 +504,16 @@ def rlxd_behind(found: Census, current: str) -> str | None:
 # --- refusals -------------------------------------------------------------------------------
 
 
-def refusal(found: Census, options: Options, *, windows: bool) -> Refused | None:
+def refusal(
+    found: Census, options: Options, *, windows: bool, command: str | None = None
+) -> Refused | None:
     """Why the upgrade must not go on as asked, before anything stops; ``None`` when it may.
     Unknown runs or PTYs refuse as some would. Runs in flight are refused only when
-    ``--wait-runs`` was not given (it waits instead)."""
+    ``--wait-runs`` was not given (it waits instead). ``command`` is what upgrades the
+    install by hand, which Windows' refusal names."""
     held = found.held
     if windows and held and not options.restart_daemons:
-        return Refused(
-            "daemon_running",
-            "rlx daemons are running, and Windows can't replace the files of a running "
-            f"program: {', '.join(held)}. Add --restart-daemons to stop them for the "
-            "upgrade and start them again after it.",
-            ", ".join(held),
-        )
+        return _daemons_hold_rlx(held, command)
     if options.restart_daemons:
         unrecognized = [
             f"{daemon.label}: {why}"
@@ -581,7 +589,23 @@ def windows_refusal(options: Options, command: str | None) -> Refused | None:
     held = census(ask_rlxd=False).held
     if not held:
         return None
-    then = f", then run: {command}" if command else ", then reinstall it"
+    return _daemons_hold_rlx(held, command)
+
+
+def _daemons_hold_rlx(held: Sequence[str], command: str | None) -> Refused:
+    """4.2's ``daemon_running`` on Windows: what works there, which is the command run by
+    hand once rlx and its daemons have exited. Never ``--restart-daemons``: rlx can't
+    replace its own files there either (``install_route.not_automated``), so it can't help."""
+    # needs 0.10.2: #568. The command is the install's own (uv tool install --force for a
+    # uv tool), which works on this build. Once #568 makes install.ps1 a native installer
+    # (3.4 D), this names its one-liner, README's Windows line, instead: until then
+    # install.ps1 hands off to WSL2, where it would install a second rlx and leave this one
+    # as it is.
+    then = (
+        f", then run this after rlx and its daemons exit: {command}"
+        if command
+        else ", then reinstall it after rlx and its daemons exit"
+    )
     return Refused(
         "daemon_running",
         "rlx can't upgrade itself on Windows, and rlx daemons are running, whose files "
@@ -1276,6 +1300,8 @@ class Around:
     rlxd_installed: bool = field(default_factory=lambda: installed_rlxd() is not None)
     new_install: Callable[[], Sequence[str]] | None = None
     """The new install's ``python -P -m aisquare`` (its interpreter), for ``daemon install``."""
+    command: str | None = None
+    """The command that upgrades this install by hand, which Windows' refusal names."""
     _checked: bool = False
     _ended_ptys: set[Any] = field(default_factory=set)
     _handled: set[str] = field(default_factory=set)
@@ -1290,7 +1316,12 @@ class Around:
         and each daemon of this host the upgrade may restart stopped, rlxd last. A stop that
         fails starts again what was asked to stop, and raises: nothing is installed."""
         fresh = self.counted_again()
-        refused = refusal(fresh, replace(self.options, wait_runs=None), windows=self.windows)
+        refused = refusal(
+            fresh,
+            replace(self.options, wait_runs=None),
+            windows=self.windows,
+            command=self.command,
+        )
         if refused is not None:
             self.events.step("check", "failed", refused.code)
             raise refused
@@ -1320,6 +1351,7 @@ class Around:
                     self.counted_again(),
                     replace(self.options, wait_runs=None),
                     windows=self.windows,
+                    command=self.command,
                 )
                 if late is not None:
                     self.events.step("stop_daemons", "failed", late.code)
@@ -1566,7 +1598,7 @@ def prepare(
     step's end adds. :class:`Refused` when the upgrade must not go on."""
     rlxd = find_rlxd()
     found = census(rlxd)
-    refused = refusal(found, options, windows=windows)
+    refused = refusal(found, options, windows=windows, command=plan.command or None)
     if refused is not None:
         raise refused
     found, waited = wait_for_runs(found, options, rlxd, events)
@@ -1581,6 +1613,7 @@ def prepare(
         check_detail=detail,
         mixed=mixed,
         new_install=new_install_command(plan),
+        command=plan.command or None,
     )
 
 

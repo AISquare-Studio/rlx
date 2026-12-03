@@ -4,7 +4,7 @@
 # cmdlet either, only .NET: a cmdlet's first use loads its module, which with a child's
 # bare environment (#48: no PSModulePath) took longer than that wait on a cold runner.
 $null = [Console]::In.ReadLine()
-[Console]::Out.WriteLine('{"type":"hello","protocol":1,"pid":' + $PID + ',"rlx_version":"0.0.0"}')
+[Console]::Out.WriteLine('{"type":"hello","protocol":2,"pid":' + $PID + ',"rlx_version":"0.0.0"}')
 [Console]::Out.Flush()
 # RLX_HOME, which rlxd sets for every child; AISQUARE_HOME when started otherwise.
 $rlxHome = [Environment]::GetEnvironmentVariable('RLX_HOME')

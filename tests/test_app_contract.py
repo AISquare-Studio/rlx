@@ -1,10 +1,10 @@
-"""Handoff 0.10.3, 7.1, part P: every process row the app calls, called, and its reply
+"""Handoff 0.11.0, 7.1, part P: every process row the app calls, called, and its reply
 checked against its schema.
 
 7.1 lists every command rlxapp calls. This suite has the process rows (part P); the socket
 rows are rlxd-client's ``tests/contract.rs`` (part R, ``cargo test -p rlxd-client --test
 contract``). :data:`ROWS` is the whole table, in 7.1's order, with the ids both suites use
-(P1-P10, R1-R10) and each row's calls as 7.1's Call column writes them.
+(P1-P11, R1-R10) and each row's calls as 7.1's Call column writes them.
 
 How each process row runs:
 
@@ -26,11 +26,14 @@ How each process row runs:
   Python suite's shards build no rlxd, so there they skip. tests/test_daemon_registry.py
   imports them, so rlxd.yml's interop step, which runs that file with ``RLXD_BIN`` and
   ``RLXD_INTEROP_REQUIRED``, runs them too, and fails them if no rlxd is there.
-- **Held** rows (:data:`HELD`), 7.1's ``needs 0.10.2`` ones, have a test that skips
-  with its 0.10.2 PR. Un-holding a row means writing its test where its skip is.
-  ``rlxd autostart on|off`` is the one exception (:data:`NOT_BUILT`): 7.1 tags it
-  independent, but it is not built (login registration is #19, held for 0.10.2), so its
-  test skips too, and touches no login item.
+- **Held** rows (:data:`HELD`), 7.1's ``needs 0.10.2`` ones, have a test that skips.
+  Since the 0.10.2 sync their 0.10.2 PRs are on rc/0.11.0, and none of the rows is built
+  yet: each skip's reason says what of 0.11.0 it waits for, and its board task when it has
+  one, then names those PRs (:data:`NOT_BUILT`). Un-holding a row means writing its test
+  where its skip is. A check held inside a row that runs (:data:`HELD_CHECKS`) skips the
+  same way, and is un-held by deleting its skip.
+  **P11** ``rlxd autostart on|off`` is one: rlxd takes over the login registration of
+  0.10.2's ``rlx service`` (board task 19), so its test skips, and touches no login item.
 
 Every test runs with HOME, USERPROFILE, CLAUDE_CONFIG_DIR,
 CLAUDE_SECURESTORAGE_CONFIG_DIR, AISQUARE_HOME and RLX_HOME in temp folders, and a
@@ -70,6 +73,7 @@ from jsonschema.protocols import Validator
 from aisquare.cli import app as cli_app
 from aisquare.core.version import __version__
 from aisquare.services import install_route, rlxd_install
+from aisquare.services.upgrade_daemons import as_rlxd_version
 from tests.fakebin import executable_fake
 from tests.installer_seams import no_real_installer  # noqa: F401 - autouse, applied by import
 from tests.real_rlxd import Rlxd, rlx_program, rlxd  # noqa: F401 - the fixture, by name
@@ -89,7 +93,7 @@ posix_only = pytest.mark.skipif(
 
 @dataclass(frozen=True)
 class Row:
-    """One row of 7.1: its id (P1-P10, R1-R10, as both suites name them), its calls as the
+    """One row of 7.1: its id (P1-P11, R1-R10, as both suites name them), its calls as the
     Call column writes them, and its Via and Tag columns as they are."""
 
     id: str
@@ -133,7 +137,8 @@ ROWS: tuple[Row, ...] = (
     ),
     Row("P8", (DAEMON_INSTALL,), "process", "independent"),
     Row("P9", (UI,), "process, in the user's terminal", "independent"),
-    Row("P10", (SERVE, STATUS, STOP, AUTOSTART), "process", "independent"),
+    Row("P10", (SERVE, STATUS, STOP), "process", "independent"),
+    Row("P11", (AUTOSTART,), "process", "needs 0.10.2: #588, #601, #602 (board task 19)"),
     Row("R1", ("hello",), "socket", "independent"),
     Row("R2", ("gate.pair",), "socket", "independent"),
     Row("R3", ("status",), "socket", "independent"),
@@ -168,7 +173,7 @@ ROWS: tuple[Row, ...] = (
     ),
     Row("R10", ("env.set", "env.get"), "socket", "independent"),
 )
-"""7.1, as rev 7 of the handoff (a76e4592) has it. The socket rows are part R's."""
+"""7.1, as rev 8 of the handoff has it. The socket rows are part R's."""
 
 WHOLE = ""
 """A hold's part: the whole call."""
@@ -176,27 +181,63 @@ ENVELOPE = "the --schema-version 1 envelope"
 """A hold's part: the envelope, which A1 (#578) adds, where the bare ``--json`` runs now."""
 A1 = "#578"
 """A1's 0.10.2 PR, as 7.1's tags name it ("needs 0.10.2: #578 (A1)")."""
+NOT_BUILT = "not built yet: "
+"""How a hold's reason starts since the 0.10.2 sync, which put every 0.10.2 PR 7.1 waits
+for on rc/0.11.0: what of 0.11.0 the hold waits for, with its board task as ``board task
+N`` (no ``#``, which names a PR) or ``no board task yet``, then the PRs, on rc now."""
 
 HELD: dict[tuple[str, str], str] = {
-    (INSTALL_SH, WHOLE): "needs 0.10.2: #568 (install.sh --app and its install.* lines, 7.8)",
-    (INSTALL_PS1, WHOLE): "needs 0.10.2: #568 (install.ps1 -App and its install.* lines, 7.8)",
-    (CHECK, ENVELOPE): "needs 0.10.2: #578 (A1, --schema-version 1's envelope)",
-    (ACCOUNTS_ADD, WHOLE): "needs 0.10.2: #564 (sign-in as JSON lines, 7.8)",
-    (ACCOUNTS_LIST, WHOLE): "needs 0.10.2: #578 (A1, --schema-version 1's envelope)",
-    (DOCTOR, WHOLE): "needs 0.10.2: #578 (A1, --schema-version 1's envelope); its rlxd row: #566",
-    (FLEET_LS, WHOLE): "needs 0.10.2: #562, #563 (the fleet on rlxd's PTYs)",
-    (BOARD, WHOLE): "needs 0.10.2: #578 (A1, --schema-version 1's envelope)",
-}
-"""The rows 7.1 tags ``needs 0.10.2``, and the part of upgrade --check it holds for A1:
-each one's test skips with this reason, which names its 0.10.2 PR."""
-
-NOT_BUILT: dict[tuple[str, str], str] = {
+    (INSTALL_SH, WHOLE): (
+        f"{NOT_BUILT}install.sh --app and its install.* lines (3.2, 7.8; no board task yet); "
+        "0.10.2's #568 is on rc"
+    ),
+    (INSTALL_PS1, WHOLE): (
+        f"{NOT_BUILT}install.ps1 -App and its install.* lines (3.2, 7.8; no board task yet); "
+        "0.10.2's #568 is on rc"
+    ),
+    (CHECK, ENVELOPE): (
+        f"{NOT_BUILT}A1, --schema-version 1's envelope (3.1; board task 7); 0.10.2's #578 is on rc"
+    ),
+    (ACCOUNTS_ADD, WHOLE): (
+        f"{NOT_BUILT}sign-in as JSON lines (5.2, 7.8; no board task yet); 0.10.2's #564 is on rc"
+    ),
+    (ACCOUNTS_LIST, WHOLE): (
+        f"{NOT_BUILT}A1, --schema-version 1's envelope (3.1; board task 7); 0.10.2's #578 is on rc"
+    ),
+    (DOCTOR, WHOLE): (
+        f"{NOT_BUILT}A1, --schema-version 1's envelope (3.1; board task 7), and its rlxd row "
+        "(3.4; no board task yet); 0.10.2's #578 and #566 are on rc"
+    ),
+    (FLEET_LS, WHOLE): (
+        f"{NOT_BUILT}the fleet on rlxd's PTYs and A2's envelope (1.8, 3.1; no board task yet); "
+        "0.10.2's #562 and #563 are on rc"
+    ),
+    (BOARD, WHOLE): (
+        f"{NOT_BUILT}A1, --schema-version 1's envelope (3.1; board task 7); 0.10.2's #578 is on rc"
+    ),
     (AUTOSTART, WHOLE): (
-        "not built: #19 (rlxd's login registration, held until the 0.10.2 sync), though 7.1 "
-        "tags its row independent (#4372)"
+        f"{NOT_BUILT}rlxd taking over 0.10.2's rlx service and its login registration (1.3; "
+        "board task 19); 0.10.2's #588, #601 and #602 are on rc"
     ),
 }
-"""The one held call 7.1 does not tag: there is no ``rlxd autostart`` yet."""
+"""The rows 7.1 tags ``needs 0.10.2``, and the part of upgrade --check it holds for A1:
+each one's test skips with this reason (:data:`NOT_BUILT`), which names its 0.10.2 PRs."""
+
+WINDOWS_ONE_LINER = "irm https://aisquare.studio/rlx/install.ps1 | iex"
+"""The repo's Windows install line (README.md)."""
+NAMES_INSTALL_PS1 = "the Windows refusal names install.ps1's one-liner"
+"""A held check's part: P2's Windows refusal, once install.ps1 is a native installer."""
+
+HELD_CHECKS: dict[tuple[str, str], str] = {
+    (UPGRADE, NAMES_INSTALL_PS1): (
+        f"{NOT_BUILT}install.ps1 as a native installer (3.4 D; board task 53): until then it "
+        "hands off to WSL2, so the refusal names the install's own command; 0.10.2's #568 is "
+        "on rc"
+    ),
+}
+"""Checks held inside rows 7.1 tags independent: each is a part of a row that runs, waiting
+on 0.11.0 work that follows a 0.10.2 PR (:data:`NOT_BUILT`). They sit outside 7.1's
+held-set equality, as #4372 has it for part R's, and each has its test."""
 
 TestFunction = TypeVar("TestFunction", bound=Callable[..., None])
 
@@ -227,7 +268,7 @@ def holds(call: str, part: str = WHOLE) -> Callable[[TestFunction], TestFunction
 
 
 def _hold_reason(call: str, part: str = WHOLE) -> str:
-    return {**HELD, **NOT_BUILT}[(call, part)]
+    return {**HELD, **HELD_CHECKS}[(call, part)]
 
 
 # --- what every test runs in -------------------------------------------------------------
@@ -336,12 +377,18 @@ def upgrading(fake: Daemons, tool: Path) -> Daemons:  # noqa: F811 - fixtures, b
 
 def _rlx_process(*argv: str) -> Exited:
     """``rlx <argv>`` as a process of its own: this checkout's console script, in the
-    environment the test set, with no terminal."""
+    environment the test set, with no terminal.
+
+    Read as UTF-8, which rlx writes to a pipe on every platform (``console.
+    ensure_utf8_output``), not in the locale's code page: on Windows that is cp1252, which
+    has no byte 0x90, and ``rlx ui --help``'s box (rich's ``┐``, E2 94 90) left stdout
+    ``None``."""
     done = subprocess.run(
         [rlx_program(), *argv],
         stdin=subprocess.DEVNULL,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         timeout=120,
         check=False,
     )
@@ -450,7 +497,7 @@ def _ended(events: list[dict[str, Any]], type_: str) -> dict[str, Any]:
 
 @holds(INSTALL_SH)
 def test_p1_install_sh_app_json_lines() -> None:
-    """Once #568 is in: ``sh install.sh --app --version V --json-lines`` against
+    """Once 3.2 is built: ``sh install.sh --app --version V --json-lines`` against
     ``AISQUARE_INSTALL_PACKAGE`` and the stub releases server prints 7.8's install.* lines
     and ends ``install.done`` with absolute paths."""
     reason = _hold_reason(INSTALL_SH)
@@ -460,13 +507,21 @@ def test_p1_install_sh_app_json_lines() -> None:
 
 @holds(INSTALL_PS1)
 def test_p1_install_ps1_app_json_lines() -> None:
-    """Once #568 is in: ``install.ps1 -App -Version V -JsonLines``, the same on Windows."""
+    """Once 3.2 is built: ``install.ps1 -App -Version V -JsonLines``, the same on Windows."""
     reason = _hold_reason(INSTALL_PS1)
     assert "#568" in reason
     pytest.skip(reason)
 
 
 # --- P2: rlx upgrade --yes --restart-daemons [--end-ptys] [--wait-runs M] --json-lines ---
+
+
+def _as_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The install's facts made Windows', as tests/test_upgrade_daemons.py's ``_on_windows``
+    does."""
+    facts = install_route.facts()
+    monkeypatch.setattr(install_route, "facts", lambda: replace(facts, platform="win32"))
+
 
 UPGRADE_ARGV = ("upgrade", "--yes", "--restart-daemons", "--json-lines")
 """P2's argv without its two optional flags."""
@@ -546,18 +601,49 @@ def test_p2_where_rlx_cant_replace_itself_the_row_ends_upgrade_error_and_stops_n
     upgrading: Daemons, rlx: Rlx, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On Windows rlx can't replace its own running files, so its route refuses the row's
-    upgrade: one ``upgrade.error``, exit 1, rlxd left running. Run on every OS with the
-    install's facts made Windows', as tests/test_upgrade_daemons.py's Windows test does; on
-    windows-latest they are Windows' own."""
+    upgrade: one ``upgrade.error``, exit 1, rlxd left running. The refusal says what works on
+    this build: the install's own command (uv tool install --force for a uv tool), run after
+    rlx and its daemons exit, and never --restart-daemons. The held check below takes over
+    once #568 is in. Run on every OS with the install's facts made Windows', as
+    tests/test_upgrade_daemons.py's Windows test does; on windows-latest they are Windows'
+    own."""
     old = upgrading.start()
-    facts = install_route.facts()
-    monkeypatch.setattr(install_route, "facts", lambda: replace(facts, platform="win32"))
+    _as_windows(monkeypatch)
 
     refused = rlx(*UPGRADE_ARGV)
 
     assert refused.code == 1, refused
-    error = _ended(_upgrade_events(refused.stdout), "upgrade.error")
-    assert "uv tool install" in error["message"], error
+    message = _ended(_upgrade_events(refused.stdout), "upgrade.error")["message"]
+    assert "uv tool install --force" in message, message
+    assert "after rlx and its daemons exit" in message, message
+    assert "--restart-daemons" not in message, message
+    assert [daemon.pid for daemon in upgrading.live("rlxd")] == [old.pid], "nothing stopped"
+
+
+@holds(UPGRADE, NAMES_INSTALL_PS1)
+def test_p2_where_rlx_cant_replace_itself_the_refusal_names_install_ps1s_one_liner(
+    upgrading: Daemons, rlx: Rlx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once 3.4 D makes install.ps1 a native installer (the hub's ruling (A)): the Windows
+    refusal names its one-liner, the repo's Windows install line, to run after rlx and its
+    daemons exit. Until then install.ps1 hands off to WSL2, where it would install a second
+    rlx and leave this one as it is, so the refusal names the install's own command (the
+    test above). 0.10.2's #568 left install.ps1 the WSL2 shim, so the 0.10.2 sync keeps
+    this held: board task 53 un-holds it by deleting its first three lines."""
+    reason = _hold_reason(UPGRADE, NAMES_INSTALL_PS1)
+    assert "#568" in reason
+    pytest.skip(reason)
+    assert WINDOWS_ONE_LINER in (REPO / "README.md").read_text(encoding="utf-8")
+    old = upgrading.start()
+    _as_windows(monkeypatch)
+
+    refused = rlx(*UPGRADE_ARGV)
+
+    assert refused.code == 1, refused
+    message = _ended(_upgrade_events(refused.stdout), "upgrade.error")["message"]
+    assert WINDOWS_ONE_LINER in message, message
+    assert "after rlx and its daemons exit" in message, message
+    assert "--restart-daemons" not in message, message
     assert [daemon.pid for daemon in upgrading.live("rlxd")] == [old.pid], "nothing stopped"
 
 
@@ -597,7 +683,7 @@ def test_p3_upgrade_check_under_schema_version_1_is_the_envelope() -> None:
 
 @holds(ACCOUNTS_ADD)
 def test_p4_accounts_add_json_lines() -> None:
-    """Once #564 is in: ``rlx accounts add --json-lines`` with fake-claude's login
+    """Once 5.2 is built: ``rlx accounts add --json-lines`` with fake-claude's login
     fixtures prints 7.8's ``signin.*`` lines, and is cancelled by SIGTERM or a closed
     stdin."""
     reason = _hold_reason(ACCOUNTS_ADD)
@@ -616,8 +702,8 @@ def test_p5_accounts_list_envelope() -> None:
 
 @holds(DOCTOR)
 def test_p6_doctor_envelope() -> None:
-    """Once A1 and #566 are in: ``rlx --json --schema-version 1 doctor``'s envelope, with
-    its rlxd row (3.4)."""
+    """Once A1 and 3.4's rlxd row are built: ``rlx --json --schema-version 1 doctor``'s
+    envelope, with its rlxd row."""
     reason = _hold_reason(DOCTOR)
     assert "#578" in reason and "#566" in reason
     pytest.skip(reason)
@@ -625,7 +711,7 @@ def test_p6_doctor_envelope() -> None:
 
 @holds(FLEET_LS)
 def test_p7_fleet_ls_envelope() -> None:
-    """Once #562 and #563 are in: ``rlx --json --schema-version 1 fleet ls``'s envelope."""
+    """Once 1.8 and A2 are built: ``rlx --json --schema-version 1 fleet ls``'s envelope."""
     reason = _hold_reason(FLEET_LS)
     assert "#562" in reason and "#563" in reason
     pytest.skip(reason)
@@ -695,7 +781,7 @@ def test_p9_rlx_ui_help_exits_0() -> None:
     assert "Usage:" in helped.stdout and " ui" in helped.stdout, helped.stdout
 
 
-# --- P10: rlxd serve --detach, rlxd status --json, rlxd stop, rlxd autostart on|off --------
+# --- P10: rlxd serve --detach, rlxd status --json, rlxd stop ------------------------------
 #
 # tests/test_daemon_registry.py imports these three and `app_contract_env`, so that rlxd.yml's
 # interop step runs them with the rlxd it built. Each asks for `app_contract_env` itself:
@@ -703,7 +789,7 @@ def test_p9_rlx_ui_help_exits_0() -> None:
 
 
 def _version_of(daemon: Rlxd) -> str:
-    """The version ``rlxd --version`` says: ``rlxd 0.10.3``, or with a dev build's marker
+    """The version ``rlxd --version`` says: ``rlxd 0.11.0``, or with a dev build's marker
     after it."""
     said = daemon.run("--version")
     assert said.returncode == 0, said
@@ -744,7 +830,8 @@ def test_p10_rlxd_status_json_is_the_envelope_of_the_running_rlxd(rlxd: Rlxd) ->
     assert envelope["schema_version"] == 1 and envelope["ok"] is True, envelope
     _valid(envelope["data"], STATUS_REPLY, STATUS)
     assert envelope["data"]["pid"] == pid > 0
-    assert envelope["data"]["version"] == _version_of(rlxd) == __version__
+    # rlx's first three parts, as Cargo holds three (task #78: rlx 0.10.2.1 is rlxd 0.10.2).
+    assert envelope["data"]["version"] == _version_of(rlxd) == as_rlxd_version(__version__)
 
 
 @covers(STOP)
@@ -767,13 +854,16 @@ def test_p10_rlxd_stop_stops_it_and_status_then_says_not_running(rlxd: Rlxd) -> 
     assert refused["ok"] is False and refused["error"]["code"] == "not_running", refused
 
 
+# --- P11: rlxd autostart on|off -------------------------------------------------------------
+
+
 @holds(AUTOSTART)
-def test_p10_rlxd_autostart_on_off() -> None:
-    """Once #19 builds it: ``rlxd autostart on|off`` against a temp home, only where it
-    touches no LaunchAgent, systemd unit or Run key of this machine, else at its dry-run.
-    Never the machine's login items."""
+def test_p11_rlxd_autostart_on_off() -> None:
+    """Once board task 19 builds it on 0.10.2's service: ``rlxd autostart on|off``
+    against a temp home, only where it touches no LaunchAgent, systemd unit or logon task of
+    this machine, else at its dry-run. Never the machine's login items."""
     reason = _hold_reason(AUTOSTART)
-    assert reason.startswith("not built: #19")
+    assert "#588" in reason
     pytest.skip(reason)
 
 
@@ -813,13 +903,14 @@ def test_every_process_call_has_a_test_that_this_module_collects() -> None:
     rows = {name for name in tests if re.match(r"test_p\d+_", name)}
     assert sorted(rows - set(registered)) == [], "a row's test no call registers"
     ids = [row.id for row in ROWS]
-    assert ids == [f"P{n}" for n in range(1, 11)] + [f"R{n}" for n in range(1, 11)]
+    assert ids == [f"P{n}" for n in range(1, 12)] + [f"R{n}" for n in range(1, 11)]
 
 
-def test_the_held_set_is_7_1s_needs_0_10_2_set_and_the_one_named_exception() -> None:
+def test_the_held_set_is_7_1s_needs_0_10_2_set() -> None:
     tagged = {key for row in ROWS if row.process for key in _tagged(row)}
     assert tagged == set(HELD), "HELD must be what 7.1's tags hold, exactly"
-    assert set(HOLDING) == set(HELD) | set(NOT_BUILT), "a hold with no test, or the reverse"
+    held = set(HELD) | set(HELD_CHECKS)
+    assert set(HOLDING) == held, "a hold with no test, or the reverse"
     assert [names for names in HOLDING.values() if len(names) != 1] == []
     whole = {call for call, part in HOLDING if part == WHOLE}
     assert not whole & set(COVERED), "a call both run and held whole"
@@ -828,14 +919,17 @@ def test_the_held_set_is_7_1s_needs_0_10_2_set_and_the_one_named_exception() -> 
         # The PRs a hold names are its row's: those its Tag names, and A1's where it says A1.
         named = set(re.findall(r"#\d+", row.tag)) | ({A1} if "A1" in row.tag else set())
         prs = set(re.findall(r"#\d+", reason))
-        assert reason.startswith("needs 0.10.2: #") and prs <= named, (call, part, reason)
-    # The one exception, by name: a call 7.1 tags independent, held as not built.
-    assert list(NOT_BUILT) == [(AUTOSTART, WHOLE)]
-    autostart = next(row for row in ROWS if AUTOSTART in row.calls)
-    assert autostart.tag == "independent" and not _tagged(autostart)
+        assert reason.startswith(NOT_BUILT) and prs and prs <= named, (call, part, reason)
+        assert "board task " in reason, (call, part, reason)
+    # A held check is a part of a call that runs, in a row 7.1 does not hold, and it names
+    # the 0.11.0 work it waits for and its 0.10.2 PR.
+    for (call, part), reason in HELD_CHECKS.items():
+        assert part != WHOLE and call in COVERED and (call, part) not in tagged, (call, part)
+        assert reason.startswith(NOT_BUILT) and re.search(r"#\d+", reason), (call, part, reason)
+        assert "board task " in reason, (call, part, reason)
 
 
-HANDOFF = REPO / "docs" / "plans" / "0.10.3-handoff.md"
+HANDOFF = REPO / "docs" / "plans" / "0.11.0-handoff.md"
 BEFORE_REV_7 = "d4bf761470317b139595bb209b2f976d30af3ceafeddf5d6fc1567288e68e8d8"
 """The sha256 of the in-tree handoff's 7.1 table while it is the revision before rev 7,
 whose table differs (no ``rlx daemon install`` row, other argv and tags). #577 brings

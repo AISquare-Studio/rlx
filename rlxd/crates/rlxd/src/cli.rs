@@ -1,5 +1,5 @@
 //! The client commands, `rlxd call`, `rlxd status`, `rlxd stop` and `rlxd gate …`
-//! (handoff 0.10.3, "How to read the checks", 1.3, 5.1 and 7.2). Each opens a new
+//! (handoff 0.11.0, "How to read the checks", 1.3, 5.1 and 7.2). Each opens a new
 //! connection to this home's rlxd, says `hello`, sends one request and prints the reply
 //! envelope. For a streaming method, `events.subscribe` or `run.events`, `rlxd call` prints each event as
 //! a JSON line instead, and exits 0 when the stream ends (`crate::events` is `rlxd
@@ -383,7 +383,8 @@ pub fn gate_devices() -> ExitCode {
 
 /// `rlxd gate pair [--request-id ID [--deny | --force]]`, as the user on this host:
 /// without an id, the waiting requests, each with the process that asked; with one, its
-/// answer. A request is never approved without its id.
+/// answer. A request is never approved without its id. rlxd allows both only while no
+/// device is paired; once one is, they get `not_gate`, and a paired app answers.
 pub fn gate_pair(request_id: Option<String>, approve: bool, force: bool) -> ExitCode {
     let home = match Home::from_env() {
         Ok(home) => home,
@@ -405,9 +406,10 @@ pub fn gate_pair(request_id: Option<String>, approve: bool, force: bool) -> Exit
     }
 }
 
-/// `rlxd gate unpair [<device>]`: unpairs through rlxd, which drops the device's app
-/// connections; with rlxd stopped, edits gate.json under rlxd's lock.
-pub fn gate_unpair(device: Option<String>) -> ExitCode {
+/// `rlxd gate unpair [<device> | --all]`: unpairs through rlxd, which drops the device's
+/// app connections; with rlxd stopped, edits gate.json under rlxd's lock. Either way the
+/// gate's audit records it.
+pub fn gate_unpair(device: Option<String>, all: bool) -> ExitCode {
     let home = match Home::from_env() {
         Ok(home) => home,
         Err(e) => return report(AskError::NotRunning(e.to_string())),
@@ -415,6 +417,9 @@ pub fn gate_unpair(device: Option<String>) -> ExitCode {
     let mut params = Data::new();
     if let Some(device) = &device {
         params.insert("device".to_owned(), Value::String(device.clone()));
+    }
+    if all {
+        params.insert("all".to_owned(), Value::Bool(true));
     }
     match ask_with(&home, methods::GATE_UNPAIR, params) {
         Ok(reply) => out::print_reply(&reply),

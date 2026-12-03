@@ -1,4 +1,4 @@
-//! The PTY host (handoff 0.10.3, 1.4) against a real rlxd in a fresh home: task #28's
+//! The PTY host (handoff 0.11.0, 1.4) against a real rlxd in a fresh home: task #28's
 //! acceptance, by number where it has one.
 //!
 //! An app-role connection is a device `gate.pair` paired, in gate dev mode, as the
@@ -87,6 +87,41 @@ fn check_1_spawn_then_the_screen_says_ready() {
         24,
         "a newline after every row"
     );
+}
+
+#[test]
+fn a_pane_rlxd_spawns_keeps_claude_codes_memory_on() {
+    // #68: only rlxd's own runs get CLAUDE_CODE_DISABLE_AUTO_MEMORY. A PTY pane (an
+    // interactive Claude Code, a fleet agent) relies on its memory, and gets no switch.
+    let home = TestHome::new();
+    home.start();
+    let argv = if cfg!(windows) {
+        json!([
+            "cmd",
+            "/c",
+            "echo mem=%CLAUDE_CODE_DISABLE_AUTO_MEMORY% & timeout /t 30"
+        ])
+    } else {
+        json!([
+            "sh",
+            "-c",
+            "echo mem=${CLAUDE_CODE_DISABLE_AUTO_MEMORY:-unset}; sleep 30"
+        ])
+    };
+    let id = spawn(&home, json!({"argv": argv, "cols": 80, "rows": 24}));
+    let unset = if cfg!(windows) {
+        "mem=%CLAUDE_CODE_DISABLE_AUTO_MEMORY%"
+    } else {
+        "mem=unset"
+    };
+    eventually("the pane says whether it has the switch", || {
+        screen(&home, &id)["text"]
+            .as_str()
+            .unwrap()
+            .contains("mem=")
+    });
+    let text = screen(&home, &id)["text"].as_str().unwrap().to_owned();
+    assert!(text.contains(unset), "{text}");
 }
 
 #[test]
@@ -557,8 +592,9 @@ fn check_6_each_role_gets_what_it_may() {
         ("pty.resize", json!({"pty_id": id, "cols": 81, "rows": 24})),
         ("pty.spawn", spawn_params),
     ];
+    // remote lists the PTYs and reads none (hub #4574).
     let allowed = |role: Role, method: &str| match role {
-        Role::Remote => matches!(method, "pty.list" | "pty.screen"),
+        Role::Remote => method == "pty.list",
         _ => true,
     };
     for role in [Role::Tui, Role::Remote] {
@@ -1338,16 +1374,20 @@ fn a_read_only_watcher_may_not_write_and_only_cli_and_tui_may_watch_to_write() {
         assert!(connection.hello(&hello).unwrap().is_ok());
         connection
     };
-    // #2574's nit: remote and app may watch read-only, and get the screen first.
-    for (role, connection) in [("remote", connect(&home, Role::Remote)), ("app", app())] {
-        let mut watching = connection.subscribe_pty(&params).unwrap();
-        match watching.next_frame().unwrap() {
-            Next::Event(event) => {
-                let event: Value = serde_json::from_str(&event.line).unwrap();
-                assert_eq!(event["type"], "pty.snapshot", "{role}");
-            }
-            Next::End(reply) => panic!("{role} may watch read-only: {}", reply.line),
+    // #2574's nit: the app may watch read-only, and gets the screen first.
+    let mut watching = app().subscribe_pty(&params).unwrap();
+    match watching.next_frame().unwrap() {
+        Next::Event(event) => {
+            let event: Value = serde_json::from_str(&event.line).unwrap();
+            assert_eq!(event["type"], "pty.snapshot");
         }
+        Next::End(reply) => panic!("the app may watch read-only: {}", reply.line),
+    }
+    // remote may not, read-only either (hub #4574).
+    let mut refused = connect(&home, Role::Remote).subscribe_pty(&params).unwrap();
+    match refused.next_frame().unwrap() {
+        Next::End(reply) => assert_eq!(reply.error().unwrap().code, "role_not_allowed"),
+        Next::Event(event) => panic!("remote watched read-only: {}", event.line),
     }
     let writable = PtySubscribeParams::new(&id, false).unwrap();
     let mut refused = app().subscribe_pty(&writable).unwrap();

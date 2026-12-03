@@ -1,5 +1,5 @@
 //! rlxd, the rlx engine: one local daemon per home that hosts processes and pushes events
-//! to its clients (handoff 0.10.3, section 1).
+//! to its clients (handoff 0.11.0, section 1).
 //!
 //! This is its core (1.3, 7.2, 7.4) and its event bus (1.7, 7.3): `rlxd serve [--detach]
 //! [--gate-dev-mode]`, `rlxd status [--json]`, `rlxd stop`, `rlxd call` and `rlxd
@@ -57,6 +57,7 @@ mod env;
 mod events;
 mod files;
 mod gate;
+mod gate_audit;
 mod here;
 mod hooks;
 mod host;
@@ -72,6 +73,7 @@ pub mod registry;
 mod route;
 mod runner;
 pub(crate) mod scheduler;
+mod secrets;
 mod serve;
 mod server;
 mod settings;
@@ -182,7 +184,7 @@ enum Action {
         )]
         argv: Vec<std::ffi::OsString>,
     },
-    /// The connectors' probe's hook (handoff 0.10.3, 5.3): denies the tool call Claude
+    /// The connectors' probe's hook (handoff 0.11.0, 5.3): denies the tool call Claude
     /// Code hands it, by rlxd, and opens no connection. rlxd's probe names it; nobody
     /// else does.
     #[command(name = "__probe-deny", hide = true)]
@@ -230,7 +232,8 @@ enum Action {
 enum GateAction {
     /// List the paired devices, with each one's route and when it was last seen.
     Devices,
-    /// List the waiting pairing requests, or answer one, on this host. Without
+    /// List the waiting pairing requests, or answer one, on this host: only while no
+    /// device is paired. Once one is, rlx's app on a paired device answers them. Without
     /// --request-id it lists them (id, device, the asking process and its binary) and
     /// approves nothing.
     Pair {
@@ -244,10 +247,14 @@ enum GateAction {
         #[arg(long, requires = "request_id", conflicts_with = "deny")]
         force: bool,
     },
-    /// Unpair a device, or every device, and drop its app connections.
+    /// Unpair a device, or every device, and drop its app connections. Unpairing every
+    /// device is the reset: the next device pairs on trust, approved on this host.
     Unpair {
         /// The device to unpair. Without it, every device is unpaired.
         device: Option<String>,
+        /// Unpair every device, said outright (as no device does).
+        #[arg(long, conflicts_with = "device")]
+        all: bool,
     },
 }
 
@@ -347,7 +354,7 @@ struct CallOptions {
 }
 
 /// The test client's options, `--as-app` and `--gate-credential-file`: gate dev mode
-/// builds only (handoff 0.10.3 rev 7, #2284). A release build has neither flag, so it is
+/// builds only (handoff 0.11.0 rev 7, #2284). A release build has neither flag, so it is
 /// never the app nor keeps a test credential.
 macro_rules! dev_options {
     ($options:ty) => {
@@ -425,7 +432,7 @@ pub fn main() -> ExitCode {
             deny,
             force,
         }) => cli::gate_pair(request_id, !deny, force),
-        Action::Gate(GateAction::Unpair { device }) => cli::gate_unpair(device),
+        Action::Gate(GateAction::Unpair { device, all }) => cli::gate_unpair(device, all),
         #[cfg(windows)]
         Action::PtyShim { job, argv } => pty::shim(&job, &argv),
         Action::Attach { pty_id, read_only } => {

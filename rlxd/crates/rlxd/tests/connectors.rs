@@ -1,4 +1,4 @@
-//! The connector checks (handoff 0.10.3, 2.4, 5.3's listing, 5.5 and 7.7), through the
+//! The connector checks (handoff 0.11.0, 2.4, 5.3's listing, 5.5 and 7.7), through the
 //! real socket, with fake-claude standing in for Claude Code on every OS.
 //!
 //! The 5.5 gate checks run in real time, as the handoff's fixtures time Slack's warming up
@@ -17,7 +17,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -407,6 +407,28 @@ fn never(route1: bool) {
 #[test]
 fn never_route_2_fails_connectors_pending_after_three_tries() {
     never(false);
+}
+
+#[test]
+fn a_missed_tries_version_is_the_runs_and_each_start_is_settled() {
+    // Task #58 (#5816, blocking 1): every try's init names its version to the record, the
+    // missed ones too, so space.erase knows each Claude Code the run started.
+    let home = home_with("connectors-never@2_1_331", &route(false));
+    let (id, events) = gated_start(&home, &widget(), 60).wait();
+    assert_failed_naming_slack(&events, &id, "pending");
+    let record: Value = serde_json::from_str(
+        &std::fs::read_to_string(
+            home.root()
+                .join("rlxd")
+                .join("runs")
+                .join(&id)
+                .join("run.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(record["claude_versions"], json!(["2.1.331"]), "{record:#}");
+    assert_eq!(record["unversioned_starts"], 0, "{record:#}");
 }
 
 #[test]
@@ -1084,15 +1106,12 @@ fn home_with_the_apps_claude(first: &str) -> (TestHome, PathBuf) {
     assert_eq!(started.code(), Some(0), "{started:?}");
     let bin = home.root().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
-    let fake = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
     let claude = bin.join(if cfg!(windows) {
         "claude.exe"
     } else {
         "claude"
     });
-    if std::fs::hard_link(fake, &claude).is_err() {
-        std::fs::copy(fake, &claude).unwrap();
-    }
+    common::place_fake_claude(&claude);
     (home, claude)
 }
 

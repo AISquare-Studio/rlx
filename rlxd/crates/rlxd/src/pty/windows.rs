@@ -1,4 +1,4 @@
-//! PTYs on Windows (handoff 0.10.3, 1.4 and 2.2): each one's processes in a Job Object,
+//! PTYs on Windows (handoff 0.11.0, 1.4 and 2.2): each one's processes in a Job Object,
 //! so `pty.kill` ends the whole tree, as a process group's signal does elsewhere.
 //!
 //! A job must hold a process before that process starts any other, or a child started in

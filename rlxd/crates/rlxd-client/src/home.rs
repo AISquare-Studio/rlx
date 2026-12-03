@@ -33,7 +33,7 @@ use sha2::{Digest, Sha256};
 pub const HOME_ENV: &str = "RLX_HOME";
 
 /// The variable that named the home before rlx 0.10.2, still honoured. Tests and the
-/// 0.10.3 sandbox set it.
+/// 0.11.0 sandbox set it.
 pub const LEGACY_HOME_ENV: &str = "AISQUARE_HOME";
 
 /// The home's folder under the user's home directory when neither variable is set, as
@@ -238,7 +238,7 @@ impl Home {
     }
 
     /// `<home>/rlxd/gate.json`: the devices paired as the app gate, with the SHA-256 of
-    /// each one's gate credential, never the credential itself (0600, handoff 0.10.3, 1.3
+    /// each one's gate credential, never the credential itself (0600, handoff 0.11.0, 1.3
     /// and 5.1).
     pub fn gate(&self) -> PathBuf {
         self.rlxd_dir().join("gate.json")
@@ -259,13 +259,13 @@ impl Home {
         self.logs().join("rlxd.log")
     }
 
-    /// `<home>/daemons/`: the registry of non-UI rlx processes (handoff 0.10.3, 4.1).
+    /// `<home>/daemons/`: the registry of non-UI rlx processes (handoff 0.11.0, 4.1).
     pub fn daemons(&self) -> PathBuf {
         self.root.join("daemons")
     }
 
     /// `<home>/test-gate-credential`: where a test client keeps the gate credential its
-    /// first `--as-app` call paired (handoff 0.10.3, "How to read the checks"). Only
+    /// first `--as-app` call paired (handoff 0.11.0, "How to read the checks"). Only
     /// tests use it, and only a `gate-dev-mode` build has it (rev 7, #2284).
     #[cfg(feature = "gate-dev-mode")]
     pub fn test_gate_credential(&self) -> PathBuf {

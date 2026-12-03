@@ -1,4 +1,4 @@
-//! The app's environment for Claude Code (handoff 0.10.3, 4.3): `PATH`,
+//! The app's environment for Claude Code (handoff 0.11.0, 4.3): `PATH`,
 //! `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR`, set by the app through
 //! `env.set` or its `hello`, kept in `<home>/rlxd/env.json` (0600) so an rlxd started at
 //! login has them too, and passed raw to the brain and every Claude Code rlxd starts.
@@ -244,7 +244,7 @@ mod tests {
         let Value::Object(object) = value else {
             panic!("an object")
         };
-        EnvValues::from_object(&object).unwrap()
+        EnvValues::from_object(&object).unwrap().change
     }
 
     #[test]

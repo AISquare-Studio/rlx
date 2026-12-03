@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "UpgradeError",
-  "description": "`upgrade.error`'s data (handoff 0.10.3, 7.8): why the upgrade stopped, with exit 1. 7.8 names the codes the app acts on (asq_running, launcher_running, command_taken, daemon_running, runs_in_flight, ptys_live, network); as 7.2's envelope says of every code, a client also accepts codes it does not know, so any code is a non-empty string here, and the tests that drive one of 7.8's refusals assert its code. `detail` is required, as 7.8 lists it, and is null when there is none.",
+  "description": "`upgrade.error`'s data (handoff 0.11.0, 7.8): why the upgrade stopped, with exit 1. 7.8 names the codes the app acts on (asq_running, launcher_running, command_taken, daemon_running, runs_in_flight, ptys_live, network); as 7.2's envelope says of every code, a client also accepts codes it does not know, so any code is a non-empty string here, and the tests that drive one of 7.8's refusals assert its code. `detail` is optional: absent when there is none, never null (7.2).",
   "type": "object",
   "properties": {
     "code": {
@@ -13,8 +13,8 @@
       "minLength": 1
     },
     "detail": {
-      "type": ["string", "object", "null"]
+      "type": ["string", "object"]
     }
   },
-  "required": ["code", "message", "detail"]
+  "required": ["code", "message"]
 }

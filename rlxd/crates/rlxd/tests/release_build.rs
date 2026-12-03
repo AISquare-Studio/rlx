@@ -2,9 +2,9 @@
 //! --release`, [`release_rlxd`]), without the features only rlxd's dev-dependency on
 //! itself turns on, and checks against the test build the other tests run:
 //!
-//! - check 7 of task #22 (handoff 0.10.3, 7.3): no test-only methods, so `debug.emit` is
+//! - check 7 of task #22 (handoff 0.11.0, 7.3): no test-only methods, so `debug.emit` is
 //!   `unknown_method`, and so is `debug.pty_panic` (#2479);
-//! - handoff 0.10.3 rev 7, 5.1, "No dev mode in a release build": no `--gate-dev-mode`
+//! - handoff 0.11.0 rev 7, 5.1, "No dev mode in a release build": no `--gate-dev-mode`
 //!   flag, `gate.dev_mode` in the config ignored, no marker in `rlxd --version` or in
 //!   status, and not even the feature's name in the binary;
 //! - no `fake-claude`: the runner tests' stand-in for Claude Code is a binary only the
@@ -78,6 +78,7 @@ fn check_7_a_release_build_has_no_debug_methods() {
         "debug.drop_hook_connections",
         "__test-hook",
         "RLXD_TEST_HOOK",
+        "RLXD_TEST_SLOW_INIT",
         "RLXD_TEST_FAIL_LEDGER",
         "RLXD_TEST_CONNECTORS_CALL",
         "RLXD_TEST_CALL_WAIT_MS",
@@ -96,6 +97,16 @@ fn check_7_a_release_build_has_no_debug_methods() {
         "mcp__claude_ai_Fixture__whoami",
         // The route's usage fixture (task #15): a release build asks the brain.
         "RLXD_TEST_USAGE",
+        // A pairing request's shorter wait (#23, #4975): a release build waits 120 s.
+        "RLXD_TEST_PAIR_WAIT_MS",
+        // space.erase's test-only proof rows, managed root and spawn hold (#58): a release
+        // build proves a binary by the evidence alone and reads the machine's settings.
+        "RLXD_TEST_PROVEN_BINARIES",
+        "RLXD_TEST_MANAGED_ROOT",
+        "RLXD_TEST_HOLD_SPAWN",
+        "RLXD_TEST_SLOW_START",
+        // #68's test-only proof rows for the memory switch: a release build has none.
+        "RLXD_TEST_MEMORY_PROVEN",
     ] {
         let found = bytes
             .windows(needle.len())

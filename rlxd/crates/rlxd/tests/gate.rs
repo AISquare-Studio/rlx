@@ -1,4 +1,4 @@
-//! The app gate's credential, pairing and dev mode (handoff 0.10.3 rev 6: 5.1 and 7.2,
+//! The app gate's credential, pairing and dev mode (handoff 0.11.0 rev 6: 5.1 and 7.2,
 //! with the hub's per-device gate of 2026-11-25; task #10's acceptance), each against a
 //! fresh home, on every OS rlxd.yml runs.
 //!
@@ -85,20 +85,43 @@ fn finish(child: Child) -> (Option<i32>, Value) {
     (out.status.code(), envelope)
 }
 
-/// Waits until a pairing request for `device` waits.
-/// Waits until a pairing request for `device` waits, as `rlxd gate pair` lists it: the
-/// request.
-fn until_requested(home: &TestHome, device: &str) -> Value {
+/// `rlxd call method params` as the app of the device whose credential is
+/// `credential`: once a device is paired, only a paired app lists and answers pairing
+/// requests (the hub's ruling on review #1991).
+fn as_device(home: &TestHome, credential: &str, method: &str, params: &Value) -> common::Run {
+    home.rlxd(&[
+        "call",
+        "--role",
+        "app",
+        "--gate-credential",
+        credential,
+        method,
+        &params.to_string(),
+    ])
+}
+
+/// The waiting pairing requests, as the app of the device whose credential is
+/// `credential` lists them.
+fn requests_as(home: &TestHome, credential: &str) -> Value {
+    let run = as_device(home, credential, "gate.pair_requests", &json!({}));
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    run.data()["requests"].clone()
+}
+
+/// Waits until a pairing request for `device` waits, as the app of the device whose
+/// credential is `credential` lists it: the request.
+fn until_requested(home: &TestHome, credential: &str, device: &str) -> Value {
     let mut found = Value::Null;
     eventually(&format!("a pairing request for {device}"), || {
-        let run = home.rlxd(&["gate", "pair"]);
-        if run.code() != Some(0) {
-            return false;
-        }
-        let requests = run.data()["requests"].as_array().unwrap().clone();
-        match requests.into_iter().find(|r| r["device"] == device) {
+        let requests = requests_as(home, credential);
+        match requests
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["device"] == device)
+        {
             Some(request) => {
-                found = request;
+                found = request.clone();
                 true
             }
             None => false,
@@ -107,9 +130,27 @@ fn until_requested(home: &TestHome, device: &str) -> Value {
     found
 }
 
+/// `request` answered by the app of the device whose credential is `credential`.
+fn answer_as(
+    home: &TestHome,
+    credential: &str,
+    request: &Value,
+    approve: bool,
+    force: bool,
+) -> common::Run {
+    let params = json!({"request_id": id(request), "approve": approve, "force": force});
+    as_device(home, credential, "gate.pair_answer", &params)
+}
+
 /// The id of a waiting request.
 fn id(request: &Value) -> String {
     request["request_id"].as_str().unwrap().to_owned()
+}
+
+/// Waits until `status` counts `n` app connections: one an `rlxd call` closed may take
+/// a moment to go.
+fn until_app_clients(home: &TestHome, n: u64) {
+    eventually(&format!("{n} app connections"), || home.app_clients() == n);
 }
 
 fn devices(home: &TestHome) -> Vec<Value> {
@@ -391,9 +432,10 @@ fn two_devices_pair_and_unpairing_one_leaves_the_other_working() {
     assert_eq!(run.code(), Some(0), "the first device: {run:?}");
     let laptop = run.data()["gate_credential"].as_str().unwrap().to_owned();
 
-    // A second local device waits for an approval; the user on the host approves it.
+    // A second local device waits for an approval; the laptop's app approves it. The
+    // user on the host may not, now that a device is paired.
     let waiting = pair_in_background(&home, r#"{"device":"desktop"}"#);
-    let request = until_requested(&home, "desktop");
+    let request = until_requested(&home, &laptop, "desktop");
     assert_eq!(request["route"], "local");
     assert!(
         request["peer"]["pid"].as_u64().is_some_and(|pid| pid > 0),
@@ -407,8 +449,11 @@ fn two_devices_pair_and_unpairing_one_leaves_the_other_working() {
     );
     assert_eq!(request["revoked"], false);
     let run = home.rlxd(&["gate", "pair", "--request-id", &id(&request)]);
+    assert_eq!(run.error_code(), "not_gate", "{run:?}");
+    let run = answer_as(&home, &laptop, &request, true, false);
     assert_eq!(run.code(), Some(0), "{run:?}");
     assert_eq!(run.data()["approved"], true);
+    assert_eq!(run.data()["approved_by"], "laptop");
     let (code, envelope) = finish(waiting);
     assert_eq!(code, Some(0), "{envelope}");
     let desktop = envelope["data"]["gate_credential"]
@@ -425,10 +470,11 @@ fn two_devices_pair_and_unpairing_one_leaves_the_other_working() {
     assert_eq!(names, ["laptop", "desktop"]);
     assert!(listed.iter().all(|d| d["route"] == "local"));
     assert!(
-        listed.iter().all(|d| d["last_seen"].is_null()),
-        "{listed:?}"
+        listed[0]["last_seen"].is_string() && listed[1]["last_seen"].is_null(),
+        "the laptop's app was seen approving, the desktop not yet: {listed:?}"
     );
 
+    until_app_clients(&home, 0);
     let mut on_laptop = App::connect(&home, &laptop).unwrap();
     let mut on_desktop = App::connect(&home, &desktop).unwrap();
     assert_eq!(home.app_clients(), 2);
@@ -471,14 +517,14 @@ fn two_devices_pair_and_unpairing_one_leaves_the_other_working() {
 }
 
 #[test]
-fn a_paired_app_approves_or_the_user_denies_a_new_device() {
+fn a_paired_app_approves_or_denies_a_new_device_and_the_host_does_neither() {
     let home = TestHome::new();
     home.start_dev();
     let first = pair_test_client(&home);
     let mut app = App::connect(&home, &first).unwrap();
 
     let waiting = pair_in_background(&home, r#"{"device":"phone"}"#);
-    until_requested(&home, "phone");
+    until_requested(&home, &first, "phone");
     let requests = app.call("gate.pair_requests", json!({}));
     let request = &requests["data"]["requests"][0];
     assert_eq!(request["device"], "phone", "{requests}");
@@ -492,11 +538,17 @@ fn a_paired_app_approves_or_the_user_denies_a_new_device() {
     let (code, envelope) = finish(waiting);
     assert_eq!(code, Some(0), "{envelope}");
     assert_eq!(envelope["data"]["device"], "phone");
-    assert!(home.log().contains("approved by device \"default\""));
+    assert!(home.log().contains("approved by \"default\""));
 
     let waiting = pair_in_background(&home, r#"{"device":"tablet"}"#);
-    let request = until_requested(&home, "tablet");
+    let request = until_requested(&home, &first, "tablet");
     let run = home.rlxd(&["gate", "pair", "--request-id", &id(&request), "--deny"]);
+    assert_eq!(
+        run.error_code(),
+        "not_gate",
+        "nor may the host deny: {run:?}"
+    );
+    let run = answer_as(&home, &first, &request, false, false);
     assert_eq!(run.code(), Some(0), "{run:?}");
     let (code, envelope) = finish(waiting);
     assert_eq!(code, Some(1), "{envelope}");
@@ -504,13 +556,11 @@ fn a_paired_app_approves_or_the_user_denies_a_new_device() {
     assert_eq!(devices(&home).len(), 2, "default and phone");
 
     let run = home.rlxd(&["gate", "pair"]);
-    assert_eq!(run.code(), Some(0), "nothing waits: {run:?}");
-    assert_eq!(
-        run.data()["requests"],
-        json!([]),
-        "it lists, and approves nothing"
-    );
-    let run = home.rlxd(&["gate", "pair", "--request-id", "no-such-request"]);
+    assert_eq!(run.code(), Some(1), "the host lists nothing: {run:?}");
+    assert_eq!(run.error_code(), "not_gate");
+    assert_eq!(requests_as(&home, &first), json!([]), "nothing waits");
+    let answer = json!({"request_id": "no-such-request", "approve": true});
+    let run = as_device(&home, &first, "gate.pair_answer", &answer);
     assert_eq!(run.code(), Some(1), "{run:?}");
     assert_eq!(run.error_code(), "no_pair_request");
     let run = home.rlxd(&[
@@ -692,15 +742,15 @@ fn a_requester_that_leaves_withdraws_its_request_and_nothing_is_paired() {
     // Review #1991, item 7, and the tester's finding 1.
     let home = TestHome::new();
     home.start_dev();
-    pair_test_client(&home);
+    let first = pair_test_client(&home);
     let mut waiting = pair_in_background(&home, r#"{"device":"orphan"}"#);
-    let request = until_requested(&home, "orphan");
+    let request = until_requested(&home, &first, "orphan");
     waiting.kill().unwrap();
     waiting.wait().unwrap();
     eventually("the request is withdrawn", || {
-        home.rlxd(&["gate", "pair"]).data()["requests"] == json!([])
+        requests_as(&home, &first) == json!([])
     });
-    let run = home.rlxd(&["gate", "pair", "--request-id", &id(&request)]);
+    let run = answer_as(&home, &first, &request, true, false);
     assert_eq!(run.error_code(), "no_pair_request", "{run:?}");
     assert_eq!(devices(&home).len(), 1, "no orphan device");
     assert!(
@@ -714,24 +764,23 @@ fn approving_a_revoked_devices_name_needs_force() {
     // Review #1991, item 6: no request can pass itself off as a device the user revoked.
     let home = TestHome::new();
     home.start_dev();
-    pair_test_client(&home);
+    let first = pair_test_client(&home);
     let waiting = pair_in_background(&home, r#"{"device":"laptop"}"#);
-    let request = until_requested(&home, "laptop");
+    let request = until_requested(&home, &first, "laptop");
     assert_eq!(
-        home.rlxd(&["gate", "pair", "--request-id", &id(&request)])
-            .code(),
+        answer_as(&home, &first, &request, true, false).code(),
         Some(0)
     );
     assert_eq!(finish(waiting).0, Some(0));
     assert_eq!(home.rlxd(&["gate", "unpair", "laptop"]).code(), Some(0));
 
     let waiting = pair_in_background(&home, r#"{"device":"laptop"}"#);
-    let request = until_requested(&home, "laptop");
+    let request = until_requested(&home, &first, "laptop");
     assert_eq!(request["revoked"], true, "{request}");
-    let run = home.rlxd(&["gate", "pair", "--request-id", &id(&request)]);
+    let run = answer_as(&home, &first, &request, true, false);
     assert_eq!(run.code(), Some(1), "{run:?}");
     assert_eq!(run.error_code(), "revoked_device");
-    let run = home.rlxd(&["gate", "pair", "--request-id", &id(&request), "--force"]);
+    let run = answer_as(&home, &first, &request, true, true);
     assert_eq!(run.code(), Some(0), "{run:?}");
     let (code, envelope) = finish(waiting);
     assert_eq!(code, Some(0), "{envelope}");
@@ -747,7 +796,7 @@ fn a_kicked_connection_aborts_the_request_it_is_in() {
     let credential = pair_test_client(&home);
     let mut app = App::connect(&home, &credential).unwrap();
     let asking = std::thread::spawn(move || app.call("gate.pair", json!({"device": "newdev"})));
-    until_requested(&home, "newdev");
+    until_requested(&home, &credential, "newdev");
     assert_eq!(home.rlxd(&["gate", "unpair", "default"]).code(), Some(0));
     let reply = asking.join().unwrap();
     assert_eq!(reply["error"]["code"], "not_gate", "{reply}");
@@ -811,6 +860,10 @@ fn a_client_that_half_closes_still_gets_its_last_reply() {
     // A pairing that mints, a refused one, and an unpair.
     let reply = ask_half_closed(&home, "gate.pair", json!({}));
     assert_eq!(reply["ok"], true, "{reply}");
+    let first = reply["data"]["gate_credential"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     assert!(
         home.gate_json().exists(),
         "a delivered credential stays paired"
@@ -839,8 +892,8 @@ fn a_client_that_half_closes_still_gets_its_last_reply() {
             serde_json::from_str::<Value>(lines.last().unwrap()).unwrap()
         })
     };
-    let request = until_requested(&home, "later");
-    let run = home.rlxd(&["gate", "pair", "--request-id", &id(&request)]);
+    let request = until_requested(&home, &first, "later");
+    let run = answer_as(&home, &first, &request, true, false);
     assert_eq!(run.code(), Some(0), "{run:?}");
     let reply = asking.join().unwrap();
     assert_eq!(reply["data"]["device"], "later", "{reply}");
@@ -881,7 +934,7 @@ fn a_half_closed_client_with_unread_replies_keeps_its_waiting_request() {
     use std::os::unix::net::UnixStream;
     let home = TestHome::new();
     home.start_dev();
-    pair_test_client(&home);
+    let first = pair_test_client(&home);
     let mut stream = UnixStream::connect(home.root().join("run").join("rlxd.sock")).unwrap();
     let hello = json!({"id": 1, "method": "hello", "params": {
         "token": home.token(), "protocol_version": 1, "client": "unread",
@@ -904,12 +957,12 @@ fn a_half_closed_client_with_unread_replies_keeps_its_waiting_request() {
     frames.push_str(&format!("{pair}\n"));
     stream.write_all(frames.as_bytes()).unwrap();
     stream.shutdown(Shutdown::Write).unwrap();
-    let request = until_requested(&home, "unread");
+    let request = until_requested(&home, &first, "unread");
     // A client gone is noticed within 250 ms: give it time to be wrongly noticed.
     std::thread::sleep(std::time::Duration::from_secs(1));
-    let waiting = home.rlxd(&["gate", "pair"]).data()["requests"].clone();
+    let waiting = requests_as(&home, &first);
     assert_eq!(waiting.as_array().map(Vec::len), Some(1), "{waiting}");
-    let run = home.rlxd(&["gate", "pair", "--request-id", &id(&request)]);
+    let run = answer_as(&home, &first, &request, true, false);
     assert_eq!(run.code(), Some(0), "{run:?}");
     let lines: Vec<String> = BufReader::new(stream).lines().map(Result::unwrap).collect();
     assert_eq!(
@@ -937,7 +990,7 @@ fn a_client_gone_after_a_half_close_or_with_frames_queued_withdraws_its_request(
     use std::os::unix::net::UnixStream;
     let home = TestHome::new();
     home.start_dev();
-    pair_test_client(&home);
+    let first = pair_test_client(&home);
     let hello = json!({"id": 1, "method": "hello", "params": {
         "token": home.token(), "protocol_version": 1, "client": "gone",
         "client_version": "0", "role": "cli", "capabilities": [],
@@ -955,10 +1008,10 @@ fn a_client_gone_after_a_half_close_or_with_frames_queued_withdraws_its_request(
         if half_close {
             stream.shutdown(Shutdown::Write).unwrap();
         }
-        until_requested(&home, device);
+        until_requested(&home, &first, device);
         drop(stream);
         eventually(&format!("{device}'s request is withdrawn"), || {
-            home.rlxd(&["gate", "pair"]).data()["requests"] == json!([])
+            requests_as(&home, &first) == json!([])
         });
     }
     assert_eq!(devices(&home).len(), 1, "nothing was paired");
@@ -969,12 +1022,11 @@ fn look_alike_names_cannot_dodge_the_revoked_name_rule() {
     // Review #2031, N3.
     let home = TestHome::new();
     home.start_dev();
-    pair_test_client(&home);
+    let first = pair_test_client(&home);
     let waiting = pair_in_background(&home, r#"{"device":"laptop"}"#);
-    let request = until_requested(&home, "laptop");
+    let request = until_requested(&home, &first, "laptop");
     assert_eq!(
-        home.rlxd(&["gate", "pair", "--request-id", &id(&request)])
-            .code(),
+        answer_as(&home, &first, &request, true, false).code(),
         Some(0)
     );
     assert_eq!(finish(waiting).0, Some(0));
@@ -1003,11 +1055,11 @@ fn look_alike_names_cannot_dodge_the_revoked_name_rule() {
     ] {
         let params = json!({"device": name}).to_string();
         let waiting = pair_in_background(&home, &params);
-        let request = until_requested(&home, kept);
+        let request = until_requested(&home, &first, kept);
         assert_eq!(request["revoked"], true, "{name:?}: {request}");
-        let run = home.rlxd(&["gate", "pair", "--request-id", &id(&request)]);
+        let run = answer_as(&home, &first, &request, true, false);
         assert_eq!(run.error_code(), "revoked_device", "{name:?}: {run:?}");
-        let run = home.rlxd(&["gate", "pair", "--request-id", &id(&request), "--deny"]);
+        let run = answer_as(&home, &first, &request, false, false);
         assert_eq!(run.code(), Some(0), "{run:?}");
         assert_eq!(finish(waiting).0, Some(1));
     }
@@ -1090,10 +1142,10 @@ fn combining_letters_and_fillers_cannot_dodge_the_revoked_name_rule() {
     // blank-looking name. Each is refused at once now, before any approval.
     let home = TestHome::new();
     home.start_dev();
-    pair_test_client(&home);
+    let first = pair_test_client(&home);
     let waiting = pair_in_background(&home, r#"{"device":"laptop"}"#);
-    let request = until_requested(&home, "laptop");
-    let run = home.rlxd(&["gate", "pair", "--request-id", &id(&request)]);
+    let request = until_requested(&home, &first, "laptop");
+    let run = answer_as(&home, &first, &request, true, false);
     assert_eq!(run.code(), Some(0), "{run:?}");
     assert_eq!(finish(waiting).0, Some(0));
     assert_eq!(home.rlxd(&["gate", "unpair", "laptop"]).code(), Some(0));
@@ -1121,7 +1173,7 @@ fn combining_letters_and_fillers_cannot_dodge_the_revoked_name_rule() {
         assert_eq!(code, Some(1), "{name:?}: {envelope}");
         assert_eq!(envelope["error"]["code"], "invalid_params", "{name:?}");
     }
-    assert_eq!(home.rlxd(&["gate", "pair"]).data()["requests"], json!([]));
+    assert_eq!(requests_as(&home, &first), json!([]));
     assert_eq!(devices(&home).len(), 1, "only the test client");
 }
 

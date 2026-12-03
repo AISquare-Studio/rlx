@@ -1,5 +1,5 @@
 //! The brain protocol: what rlxd and its resident Python brain, `rlx brain --stdio`, say
-//! to each other over the brain's stdin and stdout (handoff 0.10.3, 1.6).
+//! to each other over the brain's stdin and stdout (handoff 0.11.0, 1.6).
 //!
 //! It is internal to one rlx release: no client of rlxd's socket sees it. It is still
 //! versioned, so that an rlx and an rlxd of different releases fail loudly with a named
@@ -28,8 +28,22 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use crate::check::{self, Invalid, drop_null, present};
 use crate::{Data, ErrorBody};
 
-/// The brain protocol this crate speaks.
-pub const BRAIN_PROTOCOL: u32 = 1;
+/// The brain protocol this crate speaks: 2, which is 1 with the secret methods
+/// ([`brain_methods`], #52). A brain of protocol 1 is `brain_incompatible`.
+pub const BRAIN_PROTOCOL: u32 = 2;
+
+/// The methods rlxd asks the brain that carry a secret (#52). Their params and replies are
+/// never logged, by rlxd or the brain.
+pub mod brain_methods {
+    /// `secret.set {name, value}` → `{}`: keeps `value` as `name` in the system's
+    /// credential store.
+    pub const SECRET_SET: &str = "secret.set";
+    /// `secret.delete {name}` → `{}`: forgets `name`; one never kept is fine.
+    pub const SECRET_DELETE: &str = "secret.delete";
+    /// `secret.get {names}` → `{values: {name: value}}`: each of `names` the store holds; one
+    /// it does not hold is left out.
+    pub const SECRET_GET: &str = "secret.get";
+}
 
 /// Every brain protocol this crate speaks.
 pub const BRAIN_PROTOCOLS: &[u32] = &[BRAIN_PROTOCOL];
@@ -37,7 +51,7 @@ pub const BRAIN_PROTOCOLS: &[u32] = &[BRAIN_PROTOCOL];
 /// A frame rlxd writes on the brain's stdin.
 ///
 /// ```json
-/// {"type": "hello", "protocol": 1, "rlxd_version": "0.10.3", "env_allowlist": ["…"]}
+/// {"type": "hello", "protocol": 1, "rlxd_version": "0.11.0", "env_allowlist": ["…"]}
 /// {"type": "request", "id": 7, "method": "ping", "params": {}}
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
@@ -95,7 +109,7 @@ enum UncheckedInput {
 /// A frame the brain writes on its stdout.
 ///
 /// ```json
-/// {"type": "hello", "protocol": 1, "pid": 4243, "rlx_version": "0.10.3"}
+/// {"type": "hello", "protocol": 1, "pid": 4243, "rlx_version": "0.11.0"}
 /// {"type": "accepted", "id": 7}
 /// {"type": "reply", "id": 7, "ok": true, "result": {"pid": 4243}}
 /// {"type": "reply", "id": 8, "ok": false, "error": {"code": "unknown_method", "message": "…"}}

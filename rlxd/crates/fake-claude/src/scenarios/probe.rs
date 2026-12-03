@@ -1,4 +1,4 @@
-//! The probe scenarios (handoff 0.10.3, 7.4): what `claude --version` and `claude auth
+//! The probe scenarios (handoff 0.11.0, 7.4): what `claude --version` and `claude auth
 //! status --json` answer, which is how rlxd's `status` reads Claude Code. A run started
 //! as one of them plays `hello`.
 //!
@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use crate::VERSION;
+use crate::claimed_version;
 
 /// How long `probe-hangs` keeps a probe waiting.
 const HANG: Duration = Duration::from_secs(60);
@@ -37,12 +37,12 @@ pub fn version(name: &str) -> ExitCode {
         "probe-slow" => std::thread::sleep(SLOW),
         "probe-markers" => {
             eprintln!("{MARKER}-version-stderr");
-            println!("{VERSION} (Claude Code) {MARKER}-version");
+            println!("{} (Claude Code) {MARKER}-version", claimed_version());
             return ExitCode::SUCCESS;
         }
         _ => {}
     }
-    println!("{VERSION} (Claude Code)");
+    println!("{} (Claude Code)", claimed_version());
     ExitCode::SUCCESS
 }
 

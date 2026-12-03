@@ -38,6 +38,8 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
+import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
@@ -49,8 +51,8 @@ from types import MappingProxyType, ModuleType
 from typing import Any, Literal, NoReturn
 
 from aisquare.core import agents as agent_core
-from aisquare.core import claude_accounts as claude_accounts_core
 from aisquare.core import (
+    cachedir,
     claude_screen,
     claude_sharing,
     codenames,
@@ -66,6 +68,7 @@ from aisquare.core import (
     selfcli,
     shell_line,
 )
+from aisquare.core import claude_accounts as claude_accounts_core
 from aisquare.core import load as load_core
 from aisquare.core import memory as memory_core
 from aisquare.core import names as names_core
@@ -80,6 +83,8 @@ from aisquare.core.agent_adapters import (
 )
 from aisquare.core.agent_adapters.native_models import configured as configured_models
 from aisquare.core.agent_adapters.types import (
+    PRESETS_IN_SETTINGS,
+    ROLES_IN_SETTINGS,
     AgentAdapter,
     AgentScreen,
     ForkArgs,
@@ -105,7 +110,7 @@ from aisquare.core.config import (
 from aisquare.core.ids import new_agent_id
 from aisquare.core.locking import holding
 from aisquare.core.process_table import PaneProcesses
-from aisquare.core.spawn import git_env, untraced_env
+from aisquare.core.spawn import TMP_KEY_ENV, git_env, untraced_env
 from aisquare.core.store import (
     FLEET_RENAMED,
     RETIRED_LABEL,
@@ -155,12 +160,14 @@ from aisquare.models import (
 from aisquare.services import (
     agent_events,
     agent_launch,
+    agent_tmp,
     auto_mode,
     autostop,
     delivery,
     explainability_ops,
     handoff,
     install_route,
+    manager_seat,
     model_memory,
     pane_idle,
 )
@@ -220,8 +227,10 @@ sandbox, :func:`nudge_manager`). Its value is when; :func:`deliver_owed_nudge` t
 
 NUDGE_DEFERRED = "nudge_deferred:"
 """The ``team_meta`` prefix of a nudge a draft held back (P0-W2), or a dialog on the manager's
-screen (R25): ``nudge_deferred:<session>`` → when it was held back. :func:`retry_deferred_nudges`
-sends it once the box is clear and no dialog is open."""
+screen (R25), or a scheduled manager's routine news not due yet (#41,
+``team.pending_wake``): ``nudge_deferred:<session>`` → when it was held back.
+:func:`retry_deferred_nudges` sends it once the box is clear, no dialog is open and the news is
+due."""
 
 _NUDGE_RE_PRESS: tuple[float, ...] = (2.0,)
 _NUDGE_LAST_WAIT = 2.0
@@ -575,6 +584,8 @@ class ReapReport:
     socket file taken from under its server or a socket that could not be asked
     (:func:`_hold_on_absent_server`). The reason says which. Said as ``shutdown`` says a row
     it left live (follow-up of #257; review of #259, round 5)."""
+    temp_dirs_removed: list[Path] = field(default_factory=list)
+    """Ended agents' own temporary directories removed (:func:`agent_tmp.sweep_ended`, #57)."""
 
 
 @dataclass(frozen=True)
@@ -2012,8 +2023,9 @@ def relabel_refusal(agent: FleetAgent) -> str | None:
         )
     if _paused_row(agent):
         return (
-            f"{agent.label} is paused — only a running agent is renamed; `fleet resume` "
-            "brings it back under this label, and it can be renamed then"
+            f"{agent.label} is paused — only a running agent is renamed; "
+            + prog.shell_advice("`fleet resume` brings it back", app="Resume brings it back")
+            + " under this label, and it can be renamed then"
         )
     if agent.ended_at is not None:
         return f"{agent.label} has ended — only a running agent is renamed"
@@ -2488,8 +2500,12 @@ class _GitResult:
     stderr: str
 
 
-def _git(cwd: Path, *args: str) -> _GitResult:
+def _git(cwd: Path, *args: str, index: Path | None = None) -> _GitResult:
     """THE git seam: worktree add/remove/list and the branch queries behind ``reap``.
+
+    ``index``: the index file git reads and writes in place of the tree's own
+    (``GIT_INDEX_FILE``, which :func:`git_env` otherwise strips): a throwaway copy, for a
+    command that must leave the real index unwritten and unlocked (:func:`_refreshes_clean`).
 
     Registered in ``core.spawn.SEAMS`` as EXCLUDED and stripped, as every git seam is: git
     starts no model process, exactly like the ``rev-parse`` seams in ``core``. A non-zero
@@ -2526,7 +2542,7 @@ def _git(cwd: Path, *args: str) -> _GitResult:
             errors="replace",
             timeout=_GIT_TIMEOUT,
             check=False,
-            env=git_env(),
+            env=git_env() if index is None else {**git_env(), "GIT_INDEX_FILE": str(index)},
         )
     except FileNotFoundError as exc:
         raise FleetError("git is not installed (or not on PATH) — worktrees need it") from exc
@@ -3190,23 +3206,237 @@ def _pushed(root: Path, rev: str, default: str) -> bool:
     return remote.returncode == 0 and bool(remote.stdout.strip())
 
 
+def _status_failed(status: _GitResult) -> str:
+    """What ``_why_kept`` says of a tree git would not give the status of."""
+    return f"git status failed there ({status.stderr.strip() or status.returncode})"
+
+
+REAP_FREES_CACHES = sys.platform != "win32"
+"""Whether reap frees an ended tree's untracked ``CACHEDIR.TAG`` output before judging the tree
+(#58). Not on native Windows in 0.10.2 (manager #3697, as ``rlx tidy`` reports only there,
+#3647): reap judges a tree there as 0.10.1 did, and an untracked cache keeps it."""
+
+
+UNSEEN_EDITS = (
+    "some of its tracked files are ones git is told not to look at (skip-worktree, or an "
+    "assume-unchanged mark it could not look past), so a change in them would not show: kept"
+)
+"""Why a tree is kept whose tracked edits ``git status`` may not see (review of #76, MAJOR 1)."""
+OWN_REF = "{ref}, a ref of this worktree's own, holds commits no shared ref or remote has: kept"
+"""Why a tree is kept whose own refs reach a commit nothing else does (review of #76, MINOR 4):
+they go with the tree."""
+_WORKTREE_REFS = ("refs/worktree", "refs/bisect", "refs/rewritten")
+"""The refs each worktree keeps for itself (``git worktree``'s REFS section): they go with it."""
+
+
+def _marked_entries(tree: Path) -> tuple[bool, bool] | str:
+    """Whether ``tree``'s index marks any tracked file assume-unchanged (``git ls-files -v``
+    tags it in lower case), and any skip-worktree (``S``, ``s``) with something on disk at its
+    path; or why git would not say. A skip-worktree path with nothing there hides nothing: a
+    sparse checkout's."""
+    listed = _git(tree, "ls-files", "-v", "-z")
+    if listed.returncode != 0:
+        return f"git ls-files failed there ({listed.stderr.strip() or listed.returncode})"
+    assumed = skipped = False
+    for entry in listed.stdout.split("\0"):
+        if len(entry) < 3:
+            continue
+        tag, name = entry[0], entry[2:]
+        if tag in "Ss":
+            skipped = skipped or os.path.lexists(tree / name)
+        elif tag.islower():
+            assumed = True
+    return assumed, skipped
+
+
+def _hidden_tracked(tree: Path) -> str | None:
+    """Why a tracked change in ``tree`` may be one ``git status`` cannot see, or ``None``
+    (review of #76, MAJOR 1: such an edit read clean, and ``git worktree remove``, whose own
+    check is a status, deleted it). Asked once the status has shown no change, and READ-ONLY:
+    the tree's index is neither written nor locked (round 3).
+
+    An assume-unchanged mark (``git update-index --assume-unchanged``, or ``core.ignoreStat``,
+    which marks each entry git writes) is looked past by a forced refresh of a throwaway copy
+    of the index (:func:`_refreshes_clean`); a refresh that finds a file differing, or cannot
+    run, keeps the tree. A skip-worktree file on disk, which no refresh compares, keeps it
+    too. A file-system monitor hides nothing: the git seam turns it off for every command
+    (``core.workspace.GIT_OWN``), and runs no hook program it names."""
+    marked = _marked_entries(tree)
+    if isinstance(marked, str):
+        return marked
+    assumed, skipped = marked
+    if skipped:
+        return UNSEEN_EDITS
+    ignores_stat = _git(tree, "config", "--bool", "--get", "core.ignoreStat")
+    if not assumed and ignores_stat.stdout.strip() != "true":
+        return None
+    return None if _refreshes_clean(tree) else UNSEEN_EDITS
+
+
+INDEX_COPY_PREFIX = "rlx-index-copy-"
+"""The name each folder a throwaway index copy is made in starts with (:func:`_refreshes_clean`),
+under rlx's own temp root (``<home>/tmp``, ``core.paths.agent_tmp_root``), where the agents'
+temp sweeps, which take agent keys alone, never look: one a killed process left behind can be
+found by it (review of #76, round 4; cleaning such leftovers is 0.10.3's)."""
+
+
+def _refreshes_clean(tree: Path) -> bool:
+    """Whether every tracked file in ``tree`` is as its index has it, whatever its
+    assume-unchanged mark: ``git update-index --really-refresh``, with ``core.ignoreStat`` off,
+    run on a COPY of the tree's index in a folder of its own (``GIT_INDEX_FILE``,
+    :data:`INDEX_COPY_PREFIX`), removed after. It fails ("needs update") when a file differs.
+    Run on the real index, it cleared an edited file's mark and wrote the index though it
+    failed, so a tree kept for a hidden edit lost the mark, and the edit went into the next
+    ``commit -a``; and it took the tree's ``index.lock`` outside reap's branch lock (review of
+    #76, round 3). Its lock, and the copy it writes whole (``core.splitIndex`` off, so no new
+    shared index lands in the git dir), are the copy's. Anything that fails is False, a folder
+    that cannot be made or written included (round 4: such an ``OSError`` stopped reap's loop
+    and tidy's plan); one that cannot be removed after is left, said by nothing."""
+    where = _git(tree, "rev-parse", "--git-path", "index")
+    if where.returncode != 0 or not where.stdout.strip():
+        return False
+    index = Path(where.stdout.strip())
+    try:
+        root = paths.agent_tmp_root()
+        root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(
+            prefix=INDEX_COPY_PREFIX, dir=root, ignore_cleanup_errors=True
+        ) as scratch:
+            copy = Path(scratch) / "index"
+            shutil.copyfile(index if index.is_absolute() else tree / index, copy)
+            refreshed = _git(
+                tree,
+                "-c",
+                "core.ignoreStat=false",
+                "-c",
+                "core.splitIndex=false",
+                "update-index",
+                "--really-refresh",
+                index=copy,
+            )
+    except OSError:
+        return False
+    return refreshed.returncode == 0
+
+
+def _own_refs_alone(tree: Path) -> str | None:
+    """Why ``tree`` is kept for a ref of its own (``refs/worktree/*``, ``refs/bisect/*``,
+    ``refs/rewritten/*``, as ``git for-each-ref`` in the tree lists them) that points at a
+    commit no shared ref (a branch, a tag, a remote's, any ref every worktree sees) reaches:
+    those refs go with the tree (review of #76, MINOR 4). ``None`` when there is none. A ref git
+    cannot say this of (one at no commit) keeps the tree."""
+    listed = _git(tree, "for-each-ref", "--format=%(refname)", *_WORKTREE_REFS)
+    if listed.returncode != 0:
+        return f"git for-each-ref failed there ({listed.stderr.strip() or listed.returncode})"
+    own = tuple(f"{prefix}/" for prefix in _WORKTREE_REFS)
+    for ref in listed.stdout.splitlines():
+        reaching = _git(tree, "for-each-ref", "--format=%(refname)", "--contains", ref)
+        if reaching.returncode != 0 or all(
+            other.startswith(own) for other in reaching.stdout.splitlines()
+        ):
+            return OWN_REF.format(ref=ref)
+    return None
+
+
+def _untracked_caches(tree: Path) -> tuple[str | None, list[Path], bool]:
+    """``tree``'s status read once: why git could not say (else ``None``), the untracked
+    entries whose every file lies inside a ``CACHEDIR.TAG`` directory (``core.cachedir``:
+    build output by its own tag, whatever the language), and whether anything else is
+    changed or untracked.
+
+    Untracked files are asked for by name: ``status.showUntrackedFiles=no`` hides them from a
+    plain ``status``, and ``git worktree remove`` honours it too, so the tree read clean and
+    the file went with it."""
+    status = _git(tree, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
+    if status.returncode != 0:
+        return _status_failed(status), [], True
+    caches: list[Path] = []
+    other = False
+    fields = iter(status.stdout.split("\0"))
+    for entry in fields:
+        if not entry:
+            continue
+        code, name = entry[:2], entry[3:]
+        if "R" in code or "C" in code:
+            next(fields, None)  # a rename's or copy's other path
+        path = tree / name.rstrip("/")
+        # A mount is never build output, whatever it holds (review of #58, M3); nor is any
+        # untracked entry where reap does not free caches (REAP_FREES_CACHES): 0.10.1's reap.
+        if (
+            code == "??"
+            and REAP_FREES_CACHES
+            and cachedir.same_filesystem(path, tree)
+            and cachedir.only_caches(path)
+        ):
+            caches.append(path)
+        else:
+            other = True
+    return None, caches, other
+
+
+def _remove_untracked_caches(
+    tree: Path,
+    only: Collection[Path] | None = None,
+    allows: Callable[[Path], bool] | None = None,
+) -> list[Path]:
+    """Delete the ``CACHEDIR.TAG`` directories in ``tree``'s untracked entries that hold
+    nothing else (:func:`_untracked_caches`); the ones deleted. One that will not go is left
+    for ``git worktree remove`` to refuse, which says so."""
+    if not REAP_FREES_CACHES or os.path.islink(tree):
+        return []  # off on native Windows; and nothing is deleted through a link
+    _failed, caches, _other = _untracked_caches(tree)
+    removed: list[Path] = []
+    for entry in caches:
+        for tagged in [entry] if cachedir.is_cache(entry) else cachedir.cache_dirs(entry):
+            if only is not None and tagged not in only:
+                continue  # found after the plan: ``rlx tidy`` frees what it listed alone
+            try:
+                cachedir.remove_within(tagged, tree, allows=allows)
+            except (OSError, ValueError):
+                continue  # left in the tree: git's own refusal names it
+            removed.append(tagged)
+    return removed
+
+
+NESTED_REPOSITORY = (
+    "it holds another git repository (ignored, or a submodule): rlx won't delete a repository; "
+    "remove it by hand if you don't need it"
+)
+"""Why a tree that holds a repository besides its own is kept (#58, C-a)."""
+LINKED_TREE = "it is a link: nothing goes through it"
+"""Why a tree recorded at a path that is now a link is kept: ``git worktree remove`` given a
+link would act on wherever it points (review of #58)."""
+
+
 def _why_kept(root: Path, tree: Path, default: str) -> str | None:
     """Why ``tree`` must stay — what in it exists only there — or ``None`` when nothing does.
 
-    Untracked files are asked for by name: ``status.showUntrackedFiles=no`` hides them
-    from a plain ``status``, and ``git worktree remove`` honours it too, so the tree read
-    clean and the file went with it."""
-    status = _git(tree, "status", "--porcelain", "--untracked-files=normal")
-    if status.returncode != 0:
-        return f"git status failed there ({status.stderr.strip() or status.returncode})"
-    if status.stdout.strip():
+    An untracked directory holding nothing but ``CACHEDIR.TAG`` output (a ``target/`` on a
+    branch with no ``.gitignore`` for it) is no work: it does not keep the tree, and
+    :func:`_reap_tree` deletes it before the tree goes (the owner's disk tidy, #58). Anything
+    else changed or untracked does, an edit ``status`` is told not to see too
+    (:func:`_hidden_tracked`), and so does a ref of the tree's own that alone reaches a commit
+    (:func:`_own_refs_alone`). Ignored files are no work: they go with the tree. Its HEAD's
+    reflog is not asked of, as ever."""
+    if os.path.islink(tree):
+        return LINKED_TREE
+    failed, _caches, other = _untracked_caches(tree)
+    if failed is not None:
+        return failed
+    if other:
         return "uncommitted changes"
+    hidden = _hidden_tracked(tree)
+    if hidden is not None:
+        return hidden
+    if cachedir.holds_repository(tree, below_only=True):
+        # Ignored by git, or a submodule's: its commits are judged by nothing here (#58, C-a).
+        return NESTED_REPOSITORY
     head = _git(tree, "rev-parse", "--verify", "--quiet", "HEAD")
     if head.returncode != 0 or not head.stdout.strip():
         return "no commit to check"
     if not _pushed(root, head.stdout.strip(), default):
         return "commits on no remote branch yet — push them, then reap again"
-    return None
+    return _own_refs_alone(tree)
 
 
 def _remove_finished_worktrees(
@@ -3247,6 +3477,63 @@ def _remove_finished_worktrees(
     asked on every reap of a project an agent with a tree has ended in, whether or not a tree
     was removed.
     """
+    trees = ended_trees(store, project)
+    if trees is None:
+        return
+    if isinstance(trees, RootUnseen):
+        report.worktrees_kept.append((trees.root, trees.why))
+        return
+    for agent in trees.candidates:
+        try:
+            if not _present(agent.cwd):
+                continue
+        except OSError as exc:
+            report.worktrees_kept.append((agent.cwd, f"not looked at: {_why(exc)}"))
+            continue
+        removed, kept = _reap_tree(
+            store, project, agent, trees.default, trees.common, trees.read_at
+        )
+        if removed:
+            report.worktrees_removed.append(agent.cwd)
+        elif kept is not None:
+            report.worktrees_kept.append((agent.cwd, kept))
+    report.worktrees_kept.extend(_unplaced_trees_kept(trees.placed, trees.owners, trees.in_use))
+    # Read again: the branches recorded just now are the ones the sweep asks about.
+    _sweep_fleet_branches(
+        trees.root, trees.common, trees.default, store.fleet_agents(project.id), report
+    )
+
+
+@dataclass(frozen=True)
+class RootUnseen:
+    """A project root reap could not look at, kept with why (:func:`ended_trees`)."""
+
+    root: Path
+    why: str
+
+
+@dataclass(frozen=True)
+class EndedTrees:
+    """The ended agents' trees of one project that reap may remove, as :func:`ended_trees`
+    selects them, and what reap needs beside them."""
+
+    root: Path
+    read_at: datetime
+    """When the rows were read: :func:`_reap_tree` removes no tree a row reached since."""
+    default: str
+    common: Path
+    candidates: list[FleetAgent]
+    """The newest row at each tree, ended and not paused, its tree in no live row's use, in
+    the order reap asks: whether the tree is still there is asked as each comes."""
+    placed: list[Placement]
+    owners: dict[Path, FleetAgent]
+    in_use: set[Path]
+
+
+def ended_trees(store: ContextStore, project: ProjectInfo) -> EndedTrees | RootUnseen | None:
+    """Which ended agents' trees :func:`_remove_finished_worktrees` asks about, chosen once,
+    for reap and for ``rlx tidy``'s dry run alike, so the two cannot drift (#58). ``None``
+    where none can be: no ended agent ever had a tree here, or no git."""
     root = project.root
     read_at = _now()
     rows = store.fleet_agents(project.id)
@@ -3254,18 +3541,17 @@ def _remove_finished_worktrees(
         # No ended agent ever had a tree here — a project no agent ran in, the captured
         # directories `reap()` walks included: no tree and no branch is the fleet's to take,
         # and git is not asked (review of #259, round 16).
-        return
+        return None
     try:
         if not _present(root / ".git"):  # `is_git_project`, asked alike on every Python
-            return
+            return None
     except OSError as exc:
-        report.worktrees_kept.append((root, f"not looked at, nor any tree in it: {_why(exc)}"))
-        return
+        return RootUnseen(root, f"not looked at, nor any tree in it: {_why(exc)}")
     try:
         default = _default_branch(root)
         common = _git_common_dir(root)  # once: the branch lock is taken for each tree
     except FleetError:
-        return  # no git here: nothing can be removed safely, so nothing is
+        return None  # no git here: nothing can be removed safely, so nothing is
     # Each row at the tree its launch record names; one no record places is at none.
     config = settings()
     placed = [resolve_place(row, config=config) for row in rows]
@@ -3281,23 +3567,13 @@ def _remove_finished_worktrees(
     owners = {here: agent for here, agent in trees if here is not None and agent.worktree}
     in_use = {here for here, agent in trees if here is not None and agent.ended_at is None}
     in_use.add(root.resolve())
-    for path, agent in owners.items():
-        if path in in_use or agent.ended_at is None or _paused_row(agent):
-            continue  # a paused agent's tree is where `fleet resume` starts it again
-        try:
-            if not _present(agent.cwd):
-                continue
-        except OSError as exc:
-            report.worktrees_kept.append((agent.cwd, f"not looked at: {_why(exc)}"))
-            continue
-        removed, kept = _reap_tree(store, project, agent, default, common, read_at)
-        if removed:
-            report.worktrees_removed.append(agent.cwd)
-        elif kept is not None:
-            report.worktrees_kept.append((agent.cwd, kept))
-    report.worktrees_kept.extend(_unplaced_trees_kept(placed, owners, in_use))
-    # Read again: the branches recorded just now are the ones the sweep asks about.
-    _sweep_fleet_branches(root, common, default, store.fleet_agents(project.id), report)
+    candidates = [
+        agent
+        for path, agent in owners.items()
+        # a paused agent's tree is where `fleet resume` starts it again
+        if not (path in in_use or agent.ended_at is None or _paused_row(agent))
+    ]
+    return EndedTrees(root, read_at, default, common, candidates, placed, owners, in_use)
 
 
 def unplaced_trees_kept(project: ProjectInfo, rows: Sequence[FleetAgent]) -> list[tuple[Path, str]]:
@@ -3389,6 +3665,10 @@ def _reap_tree(
     default: str,
     common: Path,
     read_at: datetime,
+    *,
+    remove: bool = True,
+    caches: Collection[Path] | None = None,
+    allows: Callable[[Path], bool] | None = None,
 ) -> tuple[bool, str | None]:
     """Reap ``agent``'s tree: ``agent`` ended, and was the newest row at the tree's path when
     :func:`reap` read the rows at ``read_at``. Record on its row the branch the tree is on
@@ -3435,8 +3715,18 @@ def _reap_tree(
             if any(row.id != agent.id and _tree_at(row.cwd) == here for row in since):
                 return False, None
             _record_the_branch(store, agent)
+            # Its build output first, whether or not the tree stays: regenerable by its own tag,
+            # and deleted only here, under the lock, once no other agent is at the tree (#58).
+            _remove_untracked_caches(tree, caches, allows)
             if kept is not None:
                 return False, kept
+            if not remove:  # ``rlx tidy`` planned it kept: it never decides again (#58)
+                return False, "kept, as planned"
+            # Asked again under the lock, for a tree about to go alone: what it holds may have
+            # changed since it was first asked, unlocked (review of #58, the race).
+            again = _why_kept(project.root, tree, default)
+            if again is not None:
+                return False, again
             removal = _git(project.root, "worktree", "remove", str(tree))
     except FleetError as exc:
         held = f"; when asked just before, it held: {kept}" if kept is not None else ""
@@ -3493,6 +3783,22 @@ def _sweep_fleet_branches(
     hand, or one its agent left for another — is left as it is, and so is a recorded one
     that is not ``fleet/…`` (``fix/auth``): only branches :func:`branch_name` makes go.
     """
+    done, kept = sweep_plan(root, common, default, rows)
+    report.branches_kept.extend((root, branch) for branch in kept)
+    _delete_swept(root, common, done, report)
+
+
+def sweep_plan(
+    root: Path,
+    common: Path,
+    default: str,
+    rows: Sequence[FleetAgent],
+    *,
+    gone: Collection[Path] = (),
+) -> tuple[dict[str, str], list[str]]:
+    """What :func:`_sweep_fleet_branches` decides, without deleting: the branches it deletes,
+    each with the tip judged, and the ones it names kept. ``gone``: trees about to be removed
+    (``rlx tidy``'s dry run, #58), whose branches count as out of every tree."""
     paused = _paused_heads(rows)  # a paused agent's branch is where its resume carries on
     live = {row.branch for row in rows if row.ended_at is None or row.id in paused}
     recorded = {
@@ -3504,26 +3810,30 @@ def _sweep_fleet_branches(
         and row.branch not in live
     }
     if not recorded:
-        return
+        return {}, []
     # Of the recorded ones, those still there: ended rows are kept for good, so `recorded`
     # is never empty again once a project ran a coder, and with them all swept, the trees
     # were asked (`git worktree list` and their state files) on every reap for nothing
     # (review of #259, round 35, 5/8).
     every = {b: tip for b, tip in (_fleet_branches(root) or {}).items() if b in recorded}
     if not every:
-        return
+        return {}, []
     merged = _fleet_branches(root, f"--merged={default}")
     out = None if merged is None else _branches_in_use(root, common)
     if merged is None or out is None:
-        return
+        return {}, []
+    if gone:  # trees about to go (tidy's dry run): their branches are out of no tree then
+        held = _worktree_branches(root)
+        out = out - {held[tree] for tree in (_tree_at(t) for t in gone) if tree in held}
     asked = {b: tip for b, tip in every.items() if b not in out}
     squashed = _squashed(root, {b: tip for b, tip in asked.items() if b not in merged}, default)
-    done: list[str] = []
-    for branch in asked:
-        if branch in merged or branch in squashed:
-            done.append(branch)
-        else:
-            report.branches_kept.append((root, branch))
+    done = {b: tip for b, tip in asked.items() if b in merged or b in squashed}
+    return done, [b for b in asked if b not in done]
+
+
+def _delete_swept(root: Path, common: Path, done: Mapping[str, str], report: ReapReport) -> None:
+    """Delete each of ``done`` (branch → the tip judged), as :func:`_sweep_fleet_branches` says:
+    under the branch lock, asking the trees again, each at its judged tip alone."""
     if not done:
         return
     try:
@@ -3531,11 +3841,11 @@ def _sweep_fleet_branches(
         # next reap deletes what this one could not.
         with _branches_locked(common, wait=0):
             out = _branches_in_use(root, common)  # asked again, under the lock
-            for branch in done:
+            for branch, tip in done.items():
                 if out is None or branch in out:
                     continue
                 ref = f"refs/heads/{branch}"
-                if _git(root, "update-ref", "-d", ref, every[branch]).returncode == 0:
+                if _git(root, "update-ref", "-d", ref, tip).returncode == 0:
                     _git(root, "config", "--remove-section", f"branch.{branch}")  # none: fine
                     report.branches_deleted.append((root, branch))
     except FleetError:
@@ -4893,7 +5203,9 @@ def _require_role(role: str) -> None:
         raise FleetError(
             f"unknown role {role!r} — expected one of: {', '.join(FLEET_ROLES)}, a harness "
             "role, "
-            + prog.shell_advice(f"one bound with `{prog.word()} team bind`, ", app="a bound one, ")
+            + prog.shell_advice(
+                f"one bound with `{prog.word()} team bind`, ", app="one with a preset, "
+            )
             + f"or {PLAIN_ROLE!r} for no role"
         )
 
@@ -5563,8 +5875,10 @@ def spawn(
     resolution = selected.binary
     if wrapper is not None and shutil.which(wrapper) is None:
         raise FleetError(
-            f"{wrapper!r} is not on your PATH (--command: the program run as "
-            f"{selected.adapter.label}) — install it, or spawn without --command"
+            f"{wrapper!r} is not on your PATH ("
+            + prog.shell_advice("--command: ")
+            + f"the program run as {selected.adapter.label}) — install it"
+            + prog.shell_advice(", or spawn without --command")
         )
     if agent_launch.executable(selected) is None:
         if selected.source == "model":
@@ -5573,26 +5887,26 @@ def spawn(
             named = named_model(agent_args, model)
             raise FleetError(
                 f"{resolution.binary!r} is not on your PATH (chosen by: the model {named!r}, "
-                f"{selected.adapter.label}'s) — install it, name another agent's model, or "
-                "pass --agent"
+                f"{selected.adapter.label}'s) — "
+                + prog.shell_advice(
+                    "install it, name another agent's model, or pass --agent",
+                    app="install it, or choose another Model or Agent",
+                )
             )
-        way_out = (
-            "install it, pass --bin, or change the role's binding"
-            if bin_flag
-            else "install it, or change the role's binding"
-        )
-        raise FleetError(
-            f"{resolution.binary!r} is not on your PATH (chosen by: {resolution.source}) — "
-            + way_out
-        )
+        raise _not_on_path(resolution, bin_flag=bin_flag)
     _refuse_an_env_file_it_cannot_read(role)
     role_config = role_settings(role, config)
     chosen_persona = _chosen_persona(project, role, persona, role_config, notes)
     reads = _board_context(role, board_context, spec, role_config)
     if reads != role_config.board_context and role == MANAGER_LABEL and board_context is None:
+        # A note the app toasts: its setting's key at a shell only (manager #5655 on #86).
         notes.append(
-            f"fleet.roles.manager.board_context = {role_config.board_context!r} is ignored: "
-            "a manager reads the whole board"
+            prog.shell_advice(
+                f"fleet.roles.manager.board_context = {role_config.board_context!r} is ignored: "
+                "a manager reads the whole board",
+                app=f"the manager's board context ({role_config.board_context}) is ignored: a "
+                "manager reads the whole board",
+            )
         )
     # A server that exited at the socket path left its rows live, and the server this spawn
     # starts there would hold them for good: they read lost from now on, in every project,
@@ -5703,6 +6017,37 @@ def spawn(
             beside = [*defaults.args, *unbound, *role_args, *extra]
             if slot_args and selected.adapter.native_choice(beside).model is None:
                 bound = unbound
+        # A list the agent would not start on is refused, named, before a worktree, codename or
+        # window is made; a word after the options may be its prompt only in the spawn's own,
+        # beside no first message of the fleet's on its command line.
+        prompt_way = delivery.first_prompt_way(
+            positional=selected.adapter.capabilities.positional_prompt, setting=config.first_prompt
+        )
+        prompt_in_argv = prompt_way == "argv" and bool(prompt or (task_id is not None and kickoff))
+        # Each named by its setting at a shell; in the app and on the phone, as the app names
+        # it, never a config path (R13; validator #5592, gap 3).
+        launch_lists = (
+            (
+                prog.shell_advice(
+                    f"team.profiles.{role}.args",
+                    app=f"the {role} preset's args (in {PRESETS_IN_SETTINGS})",
+                ),
+                list(bound),
+                False,
+            ),
+            (
+                # No field in the app holds them (reviewer #5748, tester #5654): said plainly.
+                prog.shell_advice(
+                    f"fleet.roles.{role}.agent_args.{selected.adapter.id}",
+                    app=f"the {role} role's own {selected.adapter.label} args, which are set "
+                    "outside the app",
+                ),
+                list(role_args),
+                False,
+            ),
+            ("the spawn's own arguments", list(extra), not prompt_in_argv),
+        )
+        _refuse_what_the_agent_would_not_start_on(selected.adapter, launch_lists)
         # The binding's first for an agent that keeps 0.9.2's order (`binding_args_first`):
         # the window's line opens with them (`agent_launch.BOUND_IN_LINE_FLAG`), so the
         # window's own flags and the user's come later and win, as on 0.9.2 (R8, F-bound).
@@ -5755,9 +6100,16 @@ def spawn(
         and role_config.extra_args != built_in_extra_args(role)
         and not selected.adapter.capabilities.legacy_fleet_args
     ):
+        # Toasted in the app at every spawn and restart (tester #5654 on #86): there, where in
+        # rlx to give the agent its own args, never the config path.
         notes.append(
-            f"Legacy fleet extra_args apply only to Claude Code; use "
-            f"fleet.roles.{role}.agent_args.{selected.adapter.id} for native arguments"
+            prog.shell_advice(
+                f"Legacy fleet extra_args apply only to Claude Code; use "
+                f"fleet.roles.{role}.agent_args.{selected.adapter.id} for native arguments",
+                app=f"the {role} role's legacy extra args apply only to Claude Code; give "
+                f"{selected.adapter.label} its own args in the {role} preset, in "
+                f"{PRESETS_IN_SETTINGS}",
+            )
         )
     # Nothing up to the codename below writes the project's registration: every
     # refusal that needs no window is given first (#139). A spawn refused for its
@@ -5933,7 +6285,11 @@ def spawn(
     if use_worktree:
         if not is_git_project(project.root):
             raise FleetError(
-                "not a git repository — spawn without --worktree or pick a repo inside it"
+                "not a git repository — "
+                + prog.shell_advice(
+                    "spawn without --worktree or pick a repo inside it",
+                    app="spawn with Worktree off, or pick a repo inside it",
+                )
             )
         refuse_if_taken()
 
@@ -5988,6 +6344,7 @@ def spawn(
                 agent=selected.adapter.id,
                 pick=selected.pick,
                 family=family,
+                task_id=resolved_task_id,  # its tier: a task another one --needs is high (#35)
             )
         except claude_accounts_service.NoSuchAccount as exc:
             message = str(exc)
@@ -5999,15 +6356,24 @@ def spawn(
                 # `fleet spawn -a never` for an agent whose own -a that is: the spawn's -a is
                 # --account, as launch's is (#105), and launch's words say where the agent's
                 # goes.
-                message += (
+                message += prog.shell_advice(
                     f". fleet spawn's -a is --account: for {selected.adapter.label}'s own -a, "
                     f"pass -a {account} after --"
                 )
             raise FleetError(message) from exc
     elif account is not None:
         raise FleetError(
-            f"--account selects an account, and {selected.adapter.label} has no account slots"
+            prog.shell_advice("--account selects an account", app="an Account was chosen")
+            + f", and {selected.adapter.label} has no account slots"
         )
+    # The lists again, under the home the window runs in now that its account is chosen: what
+    # only that home can say (a Codex profile is a file there) is asked of it, still before
+    # the codename and the worktree.
+    _refuse_what_the_agent_would_not_start_on(
+        selected.adapter,
+        launch_lists,
+        home=choice.account.config_dir if choice.account is not None else selected.config_dir,
+    )
     if experimental.captain_role(role):
         # Asked of the home the window runs under, the account's, else this process's,
         # which the window is given below: its operator's own MCP servers are the ones the
@@ -6196,7 +6562,7 @@ def spawn(
         # `$HOME`, under `~/.aisquare`) as a project; the window's hub, the home's
         # root (`_spawn_board_and_hub`), lands the launcher on the home board, which
         # the store keeps captured (T2).
-        env["AISQUARE_HOME"] = str(paths.aisquare_home().resolve())
+        env["AISQUARE_HOME"] = env["RLX_HOME"] = str(paths.aisquare_home().resolve())
         # Nobody may be watching its pane, which is answered from a phone: a prompt of the
         # agent's own there holds it (`unattended_env`). Claude Code's session-rating survey
         # drew in the captain's pane mid-conversation, and send (rightly) never types into a
@@ -6437,7 +6803,12 @@ def spawn(
                 else models.added.effort
             ),
             board_context=reads,
+            # Its own temporary directory: a replay's (a restart, a switch, a resume) is the
+            # one it had; a new agent's, a fork's included, is new (#57).
+            tmp_key=agent_tmp.key_for(spec, fork=fork),
         )
+        if launch_spec.tmp_key is not None:
+            env[TMP_KEY_ENV] = launch_spec.tmp_key
         if session is not None:
             # The predecessor's start is not this launch's: its own hook says when it started.
             session = session.model_copy(update={"started_at": None})
@@ -6553,8 +6924,11 @@ def spawn(
             _kill_unrecorded(srv, window.pane_id)
             raise FleetError(
                 f"its launch record could not say where its window is ({unplaced}) — its tmux "
-                "window was killed rather than left where no `fleet tell` or `fleet stop` "
-                "could reach it"
+                "window was killed rather than left where "
+                + prog.shell_advice(
+                    "no `fleet tell` or `fleet stop` could reach it",
+                    app="rlx could not reach it to tell or stop it",
+                )
             )
         if window.session_id is not None:
             # The project's sessions, beside its records: what its later spawns join and
@@ -6697,8 +7071,9 @@ def spawn(
         acked = delivery.await_ack(stored.id, ack_wait, sleep=_sleep, monotonic=_monotonic)
     if acked is False and typed == "yes" and way == "argv" and ack_wait > 0:
         typing.append(
-            "no turn has started on its first message yet — `fleet ls` says `attention` if it "
-            f"is still waiting in {config.prompt_ack_seconds:.0f} s"
+            "no turn has started on its first message yet — "
+            + prog.shell_advice("`fleet ls` says `attention`", app="its row says attention")
+            + f" if it is still waiting in {config.prompt_ack_seconds:.0f} s"
         )
     return SpawnReceipt(
         agent=stored,
@@ -6759,11 +7134,16 @@ def permission_flags(
     # takes only an explicit one, in its own (a replay's "" is "none recorded": its default).
     native_mode = mode if adapter.capabilities.legacy_fleet_args else (permission_mode or None)
     sandboxed = adapter.capabilities.sandbox_permissions
-    chosen_sandbox = sandbox if sandbox is not None else role_config.sandbox if sandboxed else None
+    # A role's "" is unset, as App settings shows it ("Role default", "Native default") and
+    # saves it (none): one set by hand in the file read as a sandbox of its own, which a
+    # Restart's replayed mode clashed with (reviewer #5774, nit 3).
+    chosen_sandbox = (
+        sandbox if sandbox is not None else (role_config.sandbox or None) if sandboxed else None
+    )
     chosen_approval = (
         approval_policy
         if approval_policy is not None
-        else role_config.approval_policy
+        else (role_config.approval_policy or None)
         if sandboxed
         else None
     )
@@ -6815,8 +7195,12 @@ def _permission_intent(
             return None
         if native_given:
             raise FleetError(
-                f"--permission-mode {permission_mode} is mapped to each agent's own flags; "
-                "pass it without --sandbox or --approval, or pass those alone"
+                prog.shell_advice(
+                    f"--permission-mode {permission_mode} is mapped to each agent's own flags; "
+                    "pass it without --sandbox or --approval, or pass those alone",
+                    app=f"Permission {permission_mode} is mapped to each agent's own settings; "
+                    "choose it without a Sandbox or an Approval, or those alone",
+                )
             )
         try:
             return PermissionIntent.parse(permission_mode)
@@ -6827,7 +7211,15 @@ def _permission_intent(
     try:
         return PermissionIntent.parse(role_config.permission)
     except ValueError as exc:
-        raise FleetError(f"fleet.roles.{role}.permission: {exc}") from exc
+        # The config's grammar at a shell; in the app and on the phone, where to choose it (a
+        # hand-edited value; App settings' select makes none, tester #5701).
+        raise FleetError(
+            prog.shell_advice(
+                f"fleet.roles.{role}.permission: {exc}",
+                app=f"the {role} role's permission ({role_config.permission}) cannot be read: "
+                f"choose one in {ROLES_IN_SETTINGS}",
+            )
+        ) from exc
 
 
 def _chosen_persona(
@@ -6857,7 +7249,12 @@ def _chosen_persona(
         if flag is not None:
             raise FleetError(exc.rule) from exc
         raise FleetError(
-            f"[fleet.roles.{role}].persona = {name!r}: {exc.rule} — fix the key or pass --persona"
+            f"[fleet.roles.{role}].persona = {name!r}: {exc.rule} — "
+            + prog.shell_advice(
+                "fix the key or pass --persona",
+                app=f"change {role}'s persona in Settings ▸ App settings, or choose another "
+                "Persona",
+            )
         ) from exc
     # ``harness.base_role``: a seat of a profiled role counts as it, and a declared role
     # that ends in a digit stays itself, as everywhere else (review of #201, R1-F8).
@@ -6914,16 +7311,52 @@ def _binary_for(
     """
     resolution = harness.resolve_binary(role, override=override)
     if shutil.which(resolution.binary) is None:
-        way_out = (
+        raise _not_on_path(resolution, bin_flag=bin_flag)
+    return resolution
+
+
+_CHOSEN_IN_APP = {
+    "flag": "named in Binary",
+    "env": "set in the environment rlx runs in",
+    "env:global": "set in the environment rlx runs in",
+    "config": "the role's preset",
+    "default": "the default",
+}
+"""Where a role's binary came from (``harness.BinaryResolution.source``), as the app says it:
+a flag is the Spawn dialog's Binary there, and a binding the role's preset (#79)."""
+
+IN_THE_PRESET = "change the role's preset in Settings ▸ App settings"
+"""Where the app changes the binary a role launches: its preset (Q15), where a shell says
+"the role's binding" (tester #5056 on #26)."""
+
+
+def _chosen_by(source: str) -> str:
+    """``chosen by: config``, why a role's binary is that one, as a shell reads it; where the app
+    shows it, in the app's words (:data:`_CHOSEN_IN_APP`): no flag, no binding (#79)."""
+    said = f"chosen by: {source}"
+    return prog.shell_advice(said, app=_CHOSEN_IN_APP.get(source, said))
+
+
+def _not_on_path(resolution: harness.BinaryResolution, *, bin_flag: bool) -> FleetError:
+    """The refusal of a role's binary that is not on PATH, with its way out: at a shell
+    ``--bin`` (only where the caller takes it) or the role's binding; in the app, where the
+    Spawn dialog shows it (R13; tester #5056 on #26), the role's preset in Settings and, where
+    a ``--bin`` was, the Spawn dialog's Binary. Never a flag there."""
+    way_out = prog.shell_advice(
+        (
             "install it, pass --bin, or change the role's binding"
             if bin_flag
             else "install it, or change the role's binding"
-        )
-        raise FleetError(
-            f"{resolution.binary!r} is not on your PATH (chosen by: {resolution.source}) — "
-            + way_out
-        )
-    return resolution
+        ),
+        app=(
+            f"install it, {IN_THE_PRESET}, or name another Binary in the Spawn dialog"
+            if bin_flag
+            else f"install it, or {IN_THE_PRESET}"
+        ),
+    )
+    return FleetError(
+        f"{resolution.binary!r} is not on your PATH ({_chosen_by(resolution.source)}) — " + way_out
+    )
 
 
 def _in_place_of_recorded(
@@ -6955,16 +7388,18 @@ def _in_place_of_recorded(
     gone = f"{recorded!r}, the binary it was launched with, is no longer on your PATH"
     if today.binary == recorded:
         raise FleetError(
-            f"{gone}, and the role still resolves to it (chosen by: {today.source}) — "
-            "install it, or change the role's binding"
+            f"{gone}, and the role still resolves to it ({_chosen_by(today.source)}) — "
+            + prog.shell_advice(
+                "install it, or change the role's binding", app=f"install it, or {IN_THE_PRESET}"
+            )
         )
     same_name = Path(today.binary).name == Path(recorded).name
     was = family or getattr(adapter_for_binary(recorded), "id", None)
     now = adapter_for_binary(today.binary)
     if not same_name and not (was is not None and now is not None and now.id == was):
         raise FleetError(
-            f"{gone}, and the role resolves to {today.binary!r} today (chosen by: "
-            f"{today.source}), not known to be the same kind of program: the recorded "
+            f"{gone}, and the role resolves to {today.binary!r} today ("
+            f"{_chosen_by(today.source)}), not known to be the same kind of program: the recorded "
             f"arguments are {recorded!r}'s — put {recorded!r} back on your PATH, or start "
             "a new agent under today's config"
             + prog.shell_advice(f" with `{project_service.fleet_command('spawn', project, role)}`")
@@ -6972,9 +7407,10 @@ def _in_place_of_recorded(
     if shutil.which(today.binary) is None:
         raise FleetError(
             f"{gone}, and neither is {today.binary!r}, which the role resolves to today "
-            f"(chosen by: {today.source}) — install one of them, or change the role's binding"
+            f"({_chosen_by(today.source)}) — install one of them, or "
+            + prog.shell_advice("change the role's binding", app=IN_THE_PRESET)
         )
-    notes.append(f"{gone} — starting {today.binary!r} (chosen by: {today.source}) instead")
+    notes.append(f"{gone} — starting {today.binary!r} ({_chosen_by(today.source)}) instead")
     return today
 
 
@@ -7012,7 +7448,8 @@ def _launch_options(args: Sequence[str], adapter: AgentAdapter) -> tuple[list[st
         if name == delivery.FIRST_PROMPT_FLAG:
             raise FleetError(
                 f"{name} is the fleet's own: it hands a window the first message the fleet "
-                "wrote for it. Give the agent its first message with --prompt"
+                "wrote for it. Give the agent its first message "
+                + prog.shell_advice("with --prompt", app="in First prompt")
             )
         if name in LAUNCH_VALUE_OPTIONS and name not in agents_own:
             value: str
@@ -8253,7 +8690,7 @@ def _admit(config: FleetSettings) -> list[str]:
     memory refusal the floor is ``min_free_mb + 512`` for five minutes, so admission
     does not flap on a box hovering at the line. Unknown headroom admits, with a note.
     Each refusal, and each admission that fills the budget, is one line in
-    ``~/.aisquare/fleet/admission.jsonl``.
+    ``~/.rlx/fleet/admission.jsonl``.
     """
     notes: list[str] = []
     counts = _live_per_project() if config.max_agents_total > 0 else {}
@@ -8475,7 +8912,8 @@ def _admit_by_load(
     if live < floor:
         notes.append(
             f"the machine is busy ({busy}) — admitted: {_name(project)} runs {live} of the "
-            f"{floor} agents a project always gets (busy_floor)"
+            f"{floor} agents a project always gets" + prog.shell_advice(" (busy_floor)")
+            # The setting's key at a shell; the app toasts the note (tester #5701 on #86).
         )
         return _Seats(
             floor, busy=busy, hold_minutes=_hold_minutes(config), project_name=_name(project)
@@ -8944,7 +9382,7 @@ def _memory_refused(record: Mapping[str, object], why: str) -> NoReturn:
 def _log_admission(outcome: str, record: Mapping[str, object]) -> None:
     """One JSON line per refusal and per admission at the budget; never fails a spawn."""
     with contextlib.suppress(OSError):
-        log = paths.aisquare_home() / "fleet" / "admission.jsonl"
+        log = paths.fleet_dir() / "admission.jsonl"
         log.parent.mkdir(parents=True, exist_ok=True)
         if log.is_file() and log.stat().st_size > _ADMISSION_LOG_MAX:
             log.replace(log.with_name(log.name + ".1"))
@@ -9063,7 +9501,11 @@ def capacity() -> CapacityReport:
     floor = _memory_floor(config.min_free_mb)
     total = sum(counts.values())
     signals = load_core.evaluate(
-        load_core.cpu_load(), head, load_core.thermal(), busy_thresholds(config)
+        load_core.cpu_load(),
+        head,
+        load_core.thermal(),
+        busy_thresholds(config),
+        file_events=load_core.file_events_held(head),  # names fseventsd's GBs (#92)
     ).signals
     now = _now()
     auto = config.max_agents_per_project == "auto"
@@ -9485,6 +9927,7 @@ def _first_prompt_unsent(agent: FleetAgent, why: str) -> bool:
                 "prompt_unsent",
                 f"{agent.label}: first prompt not taken — {why}",
                 session_id=agent.session_id,
+                meta={manager_seat.EVENT_PROJECT: agent.project_id},
             )
     except Exception:
         return False
@@ -10015,6 +10458,8 @@ class _Listing:
     agents: list[FleetAgent]
     sessions: dict[str, TeamSession]
     by_id: dict[str, TeamSession | None]
+    failed: frozenset[str] = frozenset()
+    """The live rows' sessions whose usage-limit hand-over failed (``team.handover_failed``)."""
 
 
 def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
@@ -10030,7 +10475,16 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         for agent in agents
         if agent.ended_at is None and agent.session_id and agent.session_id not in sessions
     }
-    return _Listing(current, agents, sessions, by_id)
+    # A live row at its usage limit whose hand-over failed rings the 🔔 (#104), by the set the
+    # board's needs-you lane reads too (`team.handover_failures`).
+    live = [
+        session
+        for agent in agents
+        if agent.ended_at is None and agent.session_id
+        for session in [sessions.get(agent.session_id) or by_id.get(agent.session_id)]
+        if session is not None
+    ]
+    return _Listing(current, agents, sessions, by_id, _team().handover_failures(store, live))
 
 
 def _statuses(
@@ -10083,6 +10537,11 @@ def _statuses(
     if live_only:
         placements = _with_lingering_windows(placements, views, running, keep=paused)
     reached = {placement.row.id for placement in placements if _view(placement, views) is not None}
+    # A live row's session on another board, read by its id (`_listing`): a hub's, or the
+    # principal checkout's for a project rooted in a sub-folder or at a linked worktree,
+    # where its hooks register it. Its state, its limit and the task it claimed are that
+    # session's; without it such a row read as having none (#14, tester #1306).
+    sessions = {**{sid: s for sid, s in by_id.items() if s is not None}, **sessions}
     sessions = _record_failed_turns(
         [placement.agent for placement in placements], sessions, reached, records
     )
@@ -10103,6 +10562,17 @@ def _statuses(
             update={"state": "exited", "detail": _exit_detail(status.agent.exit_status)}
         )
         if status.state == "paused" and status.agent.id not in paused
+        else status
+        for status in statuses
+    ]
+    # By the board's word (its session ``limited``), not the derived state: a limit with no
+    # reset reads ``limited`` here only while its session is fresh, and the lane keeps its row.
+    # A row this read found dead (its pane gone, no SessionEnd yet) has none: no live agent.
+    statuses = [
+        status.model_copy(update={"handover_failed": True})
+        if status.session is not None
+        and status.session.id in listing.failed
+        and status.state in PROCESS_STATES
         else status
         for status in statuses
     ]
@@ -10267,7 +10737,12 @@ def _end_dead_rows(
     reaches on the same name is another, and a dead ``%N`` there ended a live row under its
     running agent (round 28 of #257). Where its launch record places it: a row no record
     places has no view, and is ended by nothing here.
+
+    Every read also sweeps the ended agents' own temporary directories, at most once a
+    minute per process (:func:`agent_tmp.maybe_sweep_ended`, #57): it opens nothing while no agent
+    has one, and fails open.
     """
+    agent_tmp.maybe_sweep_ended()
     dead = [
         (placement.row, pane)
         for placement in placements
@@ -14482,10 +14957,15 @@ def switch(
                 raise _replaced(project, label, head, agent_id) from None
             if not _the_owners(spawned_by, store):
                 raise _paused_by_the_owner(project, label) from None
-            resume = project_service.fleet_command("resume", project)
+            # asq's Move reaches here (views.agent): it gets the sentence without the command.
             raise FleetError(
-                f"{label} is paused, with no process to move: `{resume}` brings it back, and "
-                "a switch then moves it; nothing was changed"
+                f"{label} is paused, with no process to move: "
+                + prog.shell_advice(
+                    f"`{project_service.fleet_command('resume', project)}` brings it back, and "
+                    "a switch then moves it",
+                    app="resume it, then move it",
+                )
+                + "; nothing was changed"
             ) from None
         # First: every refusal after this one reads the role, the agent and the account,
         # and they are the launch record's (`core.launch_seal`), never the row's.
@@ -14573,14 +15053,21 @@ def switch(
             )
             raise FleetError(
                 f"no account under the line for {label!r}{where} — every other account is "
-                f"over switch_at or unreadable; {stays}, or "
-                f"`{project_service.fleet_command('switch', project, label)}` moves it by "
-                f"hand{said}"
+                f"over switch_at or unreadable; {stays}"
+                + prog.shell_advice(
+                    f", or `{project_service.fleet_command('switch', project, label)}` moves it "
+                    "by hand"
+                )
+                + said
             )
         raise FleetError(
-            f"no other account with headroom for {label!r}{where}"
-            f" — add or enable one (`{prog.word()} accounts`), name one with --to, or wait for "
-            f"the reset{said}"
+            f"no other account with headroom for {label!r}{where} — "
+            + prog.shell_advice(
+                f"add or enable one (`{prog.word()} accounts`), name one with --to, or wait for "
+                "the reset",
+                app="add or enable one on the Accounts page, or wait for the reset",
+            )
+            + said
         )
     target = choice.account
     if crossing:
@@ -14916,9 +15403,10 @@ def _refuse_a_cross_agent_start(
         raise FleetError(f"{exc} — nothing was stopped") from exc
     if agent_launch.executable(selected) is None:
         raise FleetError(
-            f"{selected.binary.binary!r} is not on your PATH (chosen by: "
-            f"{selected.binary.source}) — install {selected.adapter.label}, or change the "
-            "role's binding; nothing was stopped"
+            f"{selected.binary.binary!r} is not on your PATH ("
+            f"{_chosen_by(selected.binary.source)}) — install {selected.adapter.label}, or "
+            + prog.shell_advice("change the role's binding", app=IN_THE_PRESET)
+            + "; nothing was stopped"
         )
     if selected.adapter.capabilities.sandboxes_tools:
         flags, _ = permission_flags(selected.adapter, runs_as, label, role_settings(runs_as))
@@ -14958,6 +15446,7 @@ def _respawn(
     spawned_by: str,
     size: tuple[int, int] | None = None,
     resume_prompt: str | None = None,
+    told: str | None = None,
     takes_over: bool = False,
     permission_mode: str | None = None,
     onboard: bool = True,
@@ -14981,6 +15470,11 @@ def _respawn(
 
     ``team_line`` is a restarted manager's (:func:`_dead_team_line`, #38): its dead team and
     their restart commands, ending the first message resumed or fresh.
+
+    ``told`` is the caller's own word to the agent, its ``resume_prompt`` when it resumes, and
+    kept on a fresh start too, on its own line after the hand-off prompt: the home's move says
+    why the agent stopped and what was left on its screen (``home_migration.resume_line``),
+    which a replacement with no transcript to resume lost (the tester's NIT on #758, round 2).
 
     Shared by :func:`switch` (another account) and :func:`restart` (the same
     one). With the session's transcript on disk and ``fresh`` not asked, the
@@ -15048,6 +15542,8 @@ def _respawn(
         prompt = (
             resume_prompt if resume is not None else _handoff_prompt(agent, task, recent, reason)
         )
+        if resume is None and told is not None:
+            prompt = f"{prompt}\n{told}"
     if team_line is not None:
         # Resumed, one line as its prompt is (`_resume_prompt`); fresh, a line of its own.
         prompt = (
@@ -15150,8 +15646,7 @@ def _respawn(
         ]
         said = f"{', '.join(kept)} and arguments" if kept else "arguments"
         notes.append(
-            f"launched as recorded — {said} come from its launch record, not from today's "
-            "config (#144)"
+            f"launched as recorded — {said} come from its launch record, not from today's config"
         )
     notes.extend(receipt.notes)
     return receipt, resume is not None, notes
@@ -15370,6 +15865,20 @@ def _hooks_installed_first(
         )
 
 
+def _refuse_what_the_agent_would_not_start_on(
+    adapter: AgentAdapter,
+    lists: Sequence[tuple[str, Sequence[str], bool]],
+    *,
+    home: Path | None = None,
+) -> None:
+    """Each list a fleet launch gives the agent (the setting it came from, its words, whether a
+    word after its options may be the prompt) refused, naming that setting, where the agent
+    would not start on it (:meth:`AgentAdapter.args_refusal`), read in ``home`` once known."""
+    for source, args, may_prompt in lists:
+        if refusal := adapter.args_refusal(args, may_prompt=may_prompt, home=home):
+            raise FleetError(f"{source}: {refusal}")
+
+
 def _refuse_an_install_the_sandbox_writes(
     argv: list[str],
     cwd: Path,
@@ -15471,7 +15980,10 @@ def _refuse_the_captain_while_off(agent: FleetAgent) -> None:
         and not experimental.captain_enabled()
         and is_the_captains_row(agent)
     ):
-        raise FleetError(experimental.captain_off())
+        # The app's and the phone's say where in rlx; the shell's, and an agent's, the command.
+        raise FleetError(
+            prog.shell_advice(experimental.captain_off(), app=experimental.CAPTAIN_OFF_IN_RLX)
+        )
 
 
 def is_the_captains_row(agent: FleetAgent) -> bool:
@@ -15579,7 +16091,13 @@ def _refuse_a_replay_that_cannot_start(
     if wrapper is not None and shutil.which(wrapper) is None:
         # The program the record runs AS its agent (`--command`), gone: refused before the
         # stop, as spawn refuses it after (#105's reopen 2).
-        raise FleetError(f"{wrapper!r} is not on your PATH (the --command its spawn named)")
+        raise FleetError(
+            f"{wrapper!r} is not on your PATH ("
+            + prog.shell_advice(
+                "the --command its spawn named", app="the program its spawn ran the agent as"
+            )
+            + ")"
+        )
     try:
         selected = agent_launch.resolve(
             record.role, agent=record.agent, binary=chosen, cwd=project.root
@@ -15722,8 +16240,10 @@ def _unrecorded_refusal(why: str) -> str:
     """Why a spawn whose launch record could not be written starts nothing."""
     return (
         f"its launch record could not be written ({why}) — no agent is started without one: "
-        "it holds what a restart or a switch runs, and the pane `fleet tell` types into "
-        "and `fleet stop` kills"
+        "it holds what a restart or a switch runs, and the pane "
+        + prog.shell_advice(
+            "`fleet tell` types into and `fleet stop` kills", app="rlx tells and stops"
+        )
     )
 
 
@@ -15907,8 +16427,15 @@ def restart(
     model: str | None = None,
     effort: str | None = None,
     verb: str = "restart",
+    first_line: str | None = None,
 ) -> RestartReceipt:
     """Start an agent again under its own label — the **Restart** of #138.
+
+    ``first_line`` is a resumed replacement's first message in place of the one a restart
+    types (:func:`_restart_prompt`): the home's move resumes each agent it paused with its
+    own (``services.home_migration.resume_line``), and an agent is given one message, not two.
+    A replacement with no transcript to resume starts fresh with the hand-off prompt, and
+    ``first_line`` after it (:func:`_respawn`'s ``told``).
 
     ``verb`` is the command's word in its refusals: ``resume`` from :func:`bulk`'s resume,
     whose refusal said "cannot restart" of an agent the owner asked to resume
@@ -16274,7 +16801,8 @@ def restart(
             reason="resumed after a pause" if paused else "restarted",
             spawned_by=spawned_by,
             size=size,
-            resume_prompt=_restart_prompt(agent),
+            resume_prompt=first_line or _restart_prompt(agent),
+            told=first_line,
             takes_over=handed_over is not None or paused,
             # Paused, it has no process whose seat and memory its replacement takes over;
             # and it is what the pause stopped, so auto admission never holds it.
@@ -16455,7 +16983,7 @@ def hand_off(
     agent_id: str | None = None,
     to_agent: str | None = None,
 ) -> HandoffReceipt:
-    """Start an agent from teammate ``source``: the Spawn dialog's *Hand off from*.
+    """Start an agent from teammate ``source``: the Spawn dialog's *Continue from*.
 
     **Fork**, the default, touches nothing of the source: no mark, no stop, no claim, and
     neither its row, its window, its tree nor its branch. The new agent takes a label that
@@ -16718,7 +17246,7 @@ def _handoff_row(
 
     The label alone names the newest row that carries it, and two rows of a project can
     carry one label over time: an exited coder-1 and the coder-1 started since. The Spawn
-    dialog's *Hand off from* can show the older one, so by label its fork forked, and its
+    dialog's *Continue from* can show the older one, so by label its fork forked, and its
     take-over stopped and restarted, the NEWER agent (review of #240, "also confirmed":
     hand-off by label). A caller that means one teammate names its row, as the agent view
     does for :func:`stop` and :func:`restart`: by its whole id, as theirs is. A row of
@@ -17189,6 +17717,7 @@ def pause_agent(
     agent_id: str | None = None,
     actor: str | None = None,
     grace: float = 5.0,
+    force: bool = False,
 ) -> StopReceipt:
     """Pause the RUNNING agent ``label``: ``/exit`` it as :func:`stop` does, and keep the rest.
 
@@ -17209,6 +17738,12 @@ def pause_agent(
     ``agent_id`` pins the row, as for :func:`stop`; ``actor`` is who asked. A row a hand-over
     is already moving is refused, as :func:`restart` refuses it. The receipt is the stop's,
     its row as the pause left it, ``withheld`` when a session's claims were parked.
+
+    ``force`` kills its window with nothing typed, as :func:`stop`'s does, and pauses it all
+    the same, its claims parked as above. The home's move pauses this way every agent whose
+    screen is not its idle, empty prompt (:func:`quiet_prompt_refusal`), where ``/exit`` and
+    its Enter would answer a question the person never answered, or send their draft
+    (``services.home_migration``, review of #758).
     """
     with store_session() as store:
         agent = _live_agent(store, project, label, agent_id=agent_id)
@@ -17217,7 +17752,15 @@ def pause_agent(
         # Refused when a hand-over holds it already (the mark is a compare-and-set).
         _mark_handing_over(project, agent, session, "pause", label)
     try:
-        receipt = stop(project, label, handover=True, agent_id=agent.id, grace=grace, paused=True)
+        receipt = stop(
+            project,
+            label,
+            handover=True,
+            agent_id=agent.id,
+            grace=grace,
+            paused=True,
+            force=force,
+        )
     finally:
         # Taken back however the stop ends, as `restart` takes its own: the mark's one
         # reader, the old process's SessionEnd, has run by then or never will. A mark left on
@@ -17299,7 +17842,7 @@ its replacement is a deliberate add, and would bring the project back to every l
 NOT_PAUSED = "not paused"
 """Why a resume by :func:`bulk` leaves a row: running, or exited (💤) without a pause — only
 the agents a ``fleet pause`` stopped come back."""
-NOT_CHOSEN = "not chosen"
+NOT_CHOSEN = "unticked in the pick-list"
 """Why :func:`bulk` leaves a row the plan it was shown would have acted on: the person
 unticked it in asq's dialog (R17, its pick-list). A pause that leaves one of a project's
 agents so does not fleet-pause the project (:func:`_fully_picked`)."""
@@ -18414,7 +18957,46 @@ def reap(project: ProjectInfo | None = None, *, server_down: bool = False) -> Re
         launch_seal.forget_row_windows(project_id, rows)
     for ended in waking:  # only an exit that wakes is nudged (P1 WS-2, #279)
         nudge_manager(ended.project_id, reason=f"{ended.label} exited", board=_board_of_row(ended))
+    # Every ended agent's own temporary directory, the whole home's (#57): a sweep that fails
+    # costs nothing but the sweep, never the reap.
+    with suppress(Exception):
+        report.temp_dirs_removed.extend(agent_tmp.sweep_ended())
     return report
+
+
+def end_lost(project: ProjectInfo, agent_id: str) -> FleetAgent | None:
+    """End the live row ``agent_id`` of ``project`` when its own server answers and holds no
+    pane for it, as :func:`reap` ends a lost row: ``died``, what its session held released
+    (``agent lost``), its windows forgotten, nothing announced. The row ended, or ``None``
+    with nothing written: its pane is there (dead or alive: a listing ends a dead one), its
+    server could not be asked or is another than its own (:func:`_view`), a hand-over is
+    moving it, no launch record places it, or it ended meanwhile.
+
+    Reap's rule for one row, and nothing else of reap's: no worktree is removed, no temporary
+    directory swept. The home's move ends a lost row this way as part of its pause, as a row
+    that runs nothing, never to be resumed (review of #758): left live, the check after the
+    pause counted it as running, and refused the move it had just paused the fleet for.
+    """
+    config = settings()
+    with store_session() as store:
+        row = store.get_fleet_agent(agent_id)
+        if row is None or row.ended_at is not None or row.project_id != project.id:
+            return None
+        placed = _placed_only(_resolve_all([row], config))
+        if not placed:
+            return None
+        observed = _view(placed[0], _observe_sockets(placed))
+        if observed is None or _pane_in(row, observed) is not None:
+            return None
+        session = store.get_session(row.session_id) if row.session_id else None
+        if _handed_over(row, session, _now()):
+            return None
+        lost = store.end_fleet_agent_if_live(row.id, exit_status=None, ended_by="died")
+        if lost is None:
+            return None
+        _release_or_say(store, lost, why="agent lost")
+    launch_seal.forget_row_windows(project.id, [lost.id])
+    return lost
 
 
 def _hold_on_absent_server(
@@ -18518,6 +19100,7 @@ def _emit_exit(
         "force": force,
         "released": released,
         "why": why,
+        manager_seat.EVENT_PROJECT: agent.project_id,
     }
     if reason is not None:
         meta["reason"] = reason
@@ -18527,7 +19110,8 @@ def _emit_exit(
         f"{agent.label} exited ({status})"
         + (f": {why}" if why else "")
         + by
-        + (" (--force)" if force else "")
+        # The app's Stop is a forced stop as `fleet stop --force` is, and names no flag (#79).
+        + (prog.shell_advice(" (--force)", app=" (forced)") if force else "")
     )
     # The row is already ended; the event is the courtesy, not the record. On the board the
     # row recorded (`_board_of_row`), which its manager reads: under a hub not the row's
@@ -19099,9 +19683,15 @@ def _rename_window(agent: FleetAgent, notes: list[str]) -> None:
     except TmuxError as exc:
         by = f"-L {pane.address.name}" if pane.address.path is None else f"-S {pane.address.path}"
         notes.append(
-            f"the label is {label}, but tmux could not rename its window ({exc}) — "
-            f"`tmux {by} rename-window -t {pane.pane_id} {label}` does "
-            "that. `fleet ls`, `tell`, `stop` and `reap` are unaffected — they address panes by id"
+            f"the label is {label}, but tmux could not rename its window ({exc})"
+            # The app's rename toast names no tmux line and no command (#79, reviewer #5120).
+            + prog.shell_advice(
+                f" — `tmux {by} rename-window -t {pane.pane_id} {label}` does "
+                "that. `fleet ls`, `tell`, `stop` and `reap` are unaffected — they address "
+                "panes by id",
+                app=" — rlx still reaches the agent by its pane, so telling it, stopping it and "
+                "the fleet's list are unaffected",
+            )
         )
 
 
@@ -19459,16 +20049,22 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
             session = store.get_session(row.session_id)
             if session is None or session.ended_at is not None:
                 return False
-            # Due only for news it wakes for, unread (``team.wake_pending``, R12): its own
+            # Due only for news it wakes for, unread (``team.pending_wake``, R12): its own
             # result, an echo of news it has read, or a line its standby holds wakes nobody,
             # whichever write asked. An owed one was always asked this; now every one is.
-            if not _team().wake_pending(store, session):
+            # A scheduled manager's routine news not due yet is held for the tickers (#41).
+            pending = _team().pending_wake(store, session)
+            now = _now()
+            if pending.now is None:
+                if pending.held:
+                    _hold(store, session, now)
                 return False
             key = f"nudge:{session.id}"
-            now = _now()
             last = store.get_meta(key)
             if last is not None and now - datetime.fromisoformat(last) < NUDGE_DEBOUNCE:
                 return False
+            if pending.scheduled and not _claim(store, key, last, now):
+                return False  # another process took this wake: the rlx service, asq or watch
             try:
                 facts = pane.facts_or_raise()
             except TmuxError:
@@ -19518,7 +20114,28 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
         return False
 
 
-def retry_deferred_nudges() -> int:
+def _hold(store: ContextStore, session: TeamSession, now: datetime) -> None:
+    """Hold back a scheduled manager's nudge for routine news that is not due yet
+    (:data:`NUDGE_DEFERRED`), for :func:`retry_deferred_nudges` to send once it is. Written
+    when no mark is there, or the one there predates its last prompt, which read the news it
+    was for: a tick that finds it held still writes nothing."""
+    key = f"{NUDGE_DEFERRED}{session.id}"
+    since = store.get_meta(key)
+    prompted = session.prompted_at
+    if not since or (prompted is not None and datetime.fromisoformat(since) <= prompted):
+        store.set_meta(key, now.isoformat())
+
+
+def _claim(store: ContextStore, key: str, last: str | None, now: datetime) -> bool:
+    """Take a scheduled manager's nudge (its debounce ``key``) before typing it, by compare and
+    set: of the tickers that send a held one (the rlx service, ``asq``, ``rlx watch``), the
+    one that takes it types it, and the others see it taken (#41)."""
+    if last is None:
+        return store.set_meta_once(key, now.isoformat())
+    return store.compare_meta(key, last, now.isoformat())
+
+
+def retry_deferred_nudges(*, scheduled_only: bool = False) -> int:
     """Send each manager nudge a draft or a dialog held back (:data:`NUDGE_DEFERRED`), now that
     its input box may be clear and the dialog closed: ``asq``'s refresh asks every frame. How
     many were sent.
@@ -19533,16 +20150,19 @@ def retry_deferred_nudges() -> int:
     per read (P2-W3, #83)."""
     try:
         with store_session() as store:
-            targets = deferred_nudge_targets(store)
+            targets = deferred_nudge_targets(store, scheduled_only=scheduled_only)
     except Exception:
         return 0
     return send_deferred_nudges(targets)
 
 
-def deferred_nudge_targets(store: ContextStore) -> list[FleetAgent]:
+def deferred_nudge_targets(
+    store: ContextStore, *, scheduled_only: bool = False
+) -> list[FleetAgent]:
     """The managers whose held-back nudge is still owed, read in ``store``; one owed no
     more (its manager prompted since, or its row ended) is dropped there. One indexed read
-    when nothing is held back."""
+    when nothing is held back. ``scheduled_only``: those of fleets whose policy is
+    ``schedule`` alone (``rlx watch``'s, #41), the others left as they were."""
     held = {
         key.removeprefix(NUDGE_DEFERRED): since
         for key, since in store.list_meta(NUDGE_DEFERRED).items()
@@ -19551,6 +20171,10 @@ def deferred_nudge_targets(store: ContextStore) -> list[FleetAgent]:
     targets: list[FleetAgent] = []
     for session_id, since in held.items():
         row = store.fleet_agent_for_session(session_id)
+        if scheduled_only and (
+            row is None or not manager_seat.policy(store, row.project_id).scheduled
+        ):
+            continue
         session = store.get_session(session_id)
         prompted = session.prompted_at if session is not None else None
         gone = row is None or row.ended_at is not None or row.label != MANAGER_LABEL

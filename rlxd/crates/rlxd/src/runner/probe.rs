@@ -1,4 +1,4 @@
-//! The connectors' one-turn probe (handoff 0.10.3, 5.3): `connectors.list {refresh: true,
+//! The connectors' one-turn probe (handoff 0.11.0, 5.3): `connectors.list {refresh: true,
 //! allow_turn: true}`, while there is no route to the list without a turn.
 //!
 //! It is rlxd's own Claude Code, not a run: `run.list` doesn't show it, and no event of it
@@ -80,7 +80,11 @@ impl Runner {
             "connectors: a one-turn probe of account {} starts (model_turns: 1)",
             account.slot
         );
-        let (env, unset) = account_env(&values, account);
+        let (mut env, unset) = account_env(&values, account);
+        // Claude Code's secrets the app set (#52): none had, no start.
+        env.extend(self.secrets.for_child().await.map_err(|u| u.error())?);
+        // Claude Code's memory off (#68), as in its settings ([`argv::probe_settings`]).
+        super::memory_off(&mut env);
         let launch = Launch {
             program: program.clone(),
             args: argv::probe_args(&settings_file),

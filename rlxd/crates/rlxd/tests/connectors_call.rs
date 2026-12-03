@@ -1,4 +1,4 @@
-//! `connectors.call`'s checks (handoff 0.10.3, 5.3 phase 2; spike #5, route a), through the
+//! `connectors.call`'s checks (handoff 0.11.0, 5.3 phase 2; spike #5, route a), through the
 //! real socket, with fake-claude's `mcp-direct` standing in for Claude Code on every OS.
 //! The `[real]` check, with a real Claude Code and connector, is the owner's to run: until
 //! it confirms the route, a release build serves no `connectors.call`, and a test build
@@ -17,7 +17,7 @@ use std::process::Child;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::runs::{fixture_log, home_with, link, run_id, seq};
+use common::runs::{fake_brain_rlx, fixture_log, home_with, link, run_id, seq};
 use common::{TestHome, assert_valid, finish};
 use serde_json::{Value, json};
 
@@ -294,6 +294,92 @@ fn with_no_app_the_call_is_denied_unreachable_with_a_ledger_entry() {
     assert_eq!(start["control_answers"][0]["response"]["behavior"], "deny");
 }
 
+/// #52: a `connectors.call`'s Claude Code gets the provider secrets the app set, which
+/// rlxd has from the brain at its start: fake-claude's `brain --stdio`, its store outside
+/// the home. The log records the value by a digest, never as it is.
+#[test]
+fn a_calls_claude_code_gets_the_secrets_the_app_set() {
+    const VALUE: &str = "sk-ant-api03-call-canary-41be";
+    let store = TestHome::new();
+    let file = store.root().join("store.json").display().to_string();
+    let root = TestHome::new();
+    let brain = fake_brain_rlx(root.root());
+    let home = common::runs::home_with_scenario_file_in(
+        root.with_rlx(brain),
+        "mcp-direct",
+        &[ON, ("RLXD_TEST_SECRET_STORE", file.as_str())],
+    );
+    common::eventually("the pairing call is gone", || home.app_clients() == 0);
+    let set = home.rlxd(&[
+        "call",
+        "--as-app",
+        "env.set",
+        &json!({ "ANTHROPIC_API_KEY": VALUE }).to_string(),
+    ]);
+    assert_eq!(set.code(), Some(0), "{set:?}");
+    let _app = App::open(&home);
+    let since = seq(&home);
+    let r = run_id();
+    let reply = call_in_background(&home, &accept_params(&r));
+    let events = wait_until(&home, since, "the call reaches the app", |e| {
+        !of(e, &r, Some("run.tool_call")).is_empty()
+    });
+    let call_id = one(&events, &r, "run.tool_call")["data"]["call_id"].clone();
+    assert_eq!(decide(&home, &r, &call_id, "allow").code(), Some(0));
+    let run = finish(reply);
+    assert_eq!(run.code(), Some(0), "{run:?}");
+    let start = the_start(&home);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in VALUE.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    assert_eq!(
+        start["env_digests"],
+        json!({"ANTHROPIC_API_KEY": format!("fnv1a64:{hash:016x}")}),
+        "{start:#}"
+    );
+    assert!(!fixture_log(&home).to_string().contains(VALUE));
+    assert!(!home.log().contains(VALUE));
+}
+
+/// #4969 (N1): a `connectors.call` whose secret cannot be had (the store locked) fails
+/// `secret_unavailable`, and its Claude Code never starts.
+#[test]
+fn a_call_whose_secret_cannot_be_had_never_starts() {
+    let store = TestHome::new();
+    let file = store.root().join("store.json");
+    let root = TestHome::new();
+    let brain = fake_brain_rlx(root.root());
+    let file_text = file.display().to_string();
+    let home = common::runs::home_with_scenario_file_in(
+        root.with_rlx(brain),
+        "mcp-direct",
+        &[ON, ("RLXD_TEST_SECRET_STORE", file_text.as_str())],
+    );
+    common::eventually("the pairing call is gone", || home.app_clients() == 0);
+    let set = home.rlxd(&[
+        "call",
+        "--as-app",
+        "env.set",
+        r#"{"ANTHROPIC_API_KEY":"sk-ant-api03-locked-canary"}"#,
+    ]);
+    assert_eq!(set.code(), Some(0), "{set:?}");
+    std::fs::write(file.with_extension("locked"), "").unwrap();
+    let _app = App::open(&home);
+    let r = run_id();
+    let run = call(&home, &accept_params(&r));
+    assert_eq!(run.error_code(), "secret_unavailable", "{run:?}");
+    assert_eq!(
+        run.json()["error"]["detail"]["reason"],
+        "secret_unavailable"
+    );
+    assert!(
+        !home.root().join("fake-claude.log.json").exists(),
+        "Claude Code started without its secret"
+    );
+}
+
 #[test]
 fn through_the_gate_an_allow_gives_the_content_with_no_model_turn() {
     let home = home("mcp-direct", &[common::runs::CANARY]);
@@ -382,9 +468,42 @@ fn through_the_gate_an_allow_gives_the_content_with_no_model_turn() {
     for flag in ["--permission-prompt-tool", "--no-session-persistence"] {
         assert!(argv.contains(&flag), "{argv:?}");
     }
-    for flag in ["--settings", "--session-id", "--resume", "--allowedTools"] {
+    for flag in ["--session-id", "--resume", "--allowedTools"] {
         assert!(!argv.contains(&flag), "{argv:?}");
     }
+    // Its one --settings is inline, Claude Code's memory switch alone (#68): no hook, so
+    // the can_use_tool alone decides. And the switch is in its environment too.
+    let at = argv
+        .iter()
+        .position(|a| *a == "--settings")
+        .expect("--settings");
+    let settings: Value = serde_json::from_str(argv[at + 1]).unwrap();
+    assert_eq!(
+        settings,
+        json!({"env": {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"}}),
+        "{argv:?}"
+    );
+    assert_eq!(argv.iter().filter(|a| **a == "--settings").count(), 1);
+    assert_eq!(
+        start["env"]["CLAUDE_CODE_DISABLE_AUTO_MEMORY"], "1",
+        "{start:#}"
+    );
+    // Its start is recorded (the tester's B4 on #718): memory off, but no version read,
+    // no binary hashed and no reading of the space's memory, so it proves nothing, and
+    // its space's erase names what may remain (below).
+    let path = home
+        .root()
+        .join("rlxd")
+        .join("runs")
+        .join(&r)
+        .join("run.json");
+    let record: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(
+        record["claude_binaries"],
+        json!([{"memory": "off: CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"}]),
+        "{record:#}"
+    );
+    assert_eq!(record["unversioned_starts"], 1, "{record:#}");
     assert_eq!(requests(&start, "initialize").len(), 1, "{start:#}");
     assert!(!requests(&start, "mcp_status").is_empty(), "{start:#}");
     let mcp_calls = requests(&start, "mcp_call");
@@ -405,6 +524,14 @@ fn through_the_gate_an_allow_gives_the_content_with_no_model_turn() {
     assert_eq!(resume.error_code(), "not_resumable", "{resume:?}");
     // #48: #4118's canary in rlxd's environment reached none of its starts.
     assert!(common::runs::assert_canary_reached_no_start(&home) > 0);
+    // Last, as it removes the run: its space's erase names what may remain (B4).
+    let erased = home.rlxd(&["call", "space.erase", r#"{"name": "default"}"#]);
+    assert_eq!(erased.code(), Some(0), "{erased:?}");
+    let unverified = &erased.data()["extra"]["storage_backend_unverified"];
+    assert!(
+        unverified.as_array().unwrap().contains(&json!("memory")),
+        "{erased:?}"
+    );
 }
 
 #[test]
@@ -1183,10 +1310,7 @@ fn a_call_starts_the_apps_claude_with_its_environment() {
     } else {
         "claude"
     });
-    let fake = std::path::Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(fake, &claude).is_err() {
-        std::fs::copy(fake, &claude).unwrap();
-    }
+    common::place_fake_claude(&claude);
     let config = home.root().join("cc-app");
     std::fs::create_dir_all(&config).unwrap();
     let mut dirs = vec![bin.clone()];

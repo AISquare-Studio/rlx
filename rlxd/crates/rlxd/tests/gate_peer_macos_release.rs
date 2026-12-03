@@ -1,4 +1,4 @@
-//! The macOS gate peer check against the compiled-in requirement (handoff 0.10.3 rev 6,
+//! The macOS gate peer check against the compiled-in requirement (handoff 0.11.0 rev 6,
 //! 5.1 Accept, "macOS, signed" and "The shipped binary"; task acceptance 3 (iv) and (v)):
 //!
 //! ```text

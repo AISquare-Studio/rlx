@@ -1,4 +1,4 @@
-//! The runner's Accept checks (handoff 0.10.3, 2.1, 2.5 and 7.5), through the real socket,
+//! The runner's Accept checks (handoff 0.11.0, 2.1, 2.5 and 7.5), through the real socket,
 //! with fake-claude standing in for Claude Code on every OS ("How to read the checks").
 //!
 //! Each test gets a fresh home, a `CLAUDE_CONFIG_DIR` and a user home (`HOME`,
@@ -32,10 +32,7 @@ fn link(root: &Path, scenario: &str) -> PathBuf {
         scenario.to_owned()
     };
     let path = dir.join(name);
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, &path).is_err() {
-        std::fs::copy(binary, &path).unwrap();
-    }
+    common::place_fake_claude(&path);
     dir.join(scenario)
 }
 

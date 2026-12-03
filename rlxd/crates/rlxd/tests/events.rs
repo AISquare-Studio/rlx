@@ -1,4 +1,4 @@
-//! The event bus (handoff 0.10.3, 1.7 and 7.3), through `rlxd events`, `rlxd call
+//! The event bus (handoff 0.11.0, 1.7 and 7.3), through `rlxd events`, `rlxd call
 //! events.subscribe` and rlxd-client's `Subscription`, against a real rlxd in a fresh
 //! home. The checks are task #22's acceptance, by number. `debug.emit` is here because
 //! cargo builds the tests' rlxd with the `debug-methods` feature.
@@ -442,9 +442,14 @@ fn as_app_streams_with_the_test_clients_gate_credential_and_is_refused_without()
     assert_eq!(run.code(), Some(0), "{run:?}");
     let events = run.lines();
     assert_valid("event-list.json", &Value::Array(events.clone()));
-    let last = events.last().expect("this rlxd's daemon.started");
-    assert_eq!(last["type"], "daemon.started", "{events:?}");
-    assert_eq!(last["data"]["pid"], started["pid"]);
+    let [.., daemon_started, paired] = &events[..] else {
+        panic!("this rlxd's daemon.started, then the pairing: {events:?}");
+    };
+    assert_eq!(daemon_started["type"], "daemon.started", "{events:?}");
+    assert_eq!(daemon_started["data"]["pid"], started["pid"]);
+    // An app's stream carries the gate topic too: here, the test client's own pairing.
+    assert_eq!(paired["type"], "gate.paired", "{events:?}");
+    assert_eq!(paired["data"]["approved_by"], "cli-tofu");
 }
 
 #[test]

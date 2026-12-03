@@ -1,4 +1,4 @@
-//! The tool-call gate through the real `rlxd-hook pre-tool-use` (handoff 0.10.3, 5.1, and
+//! The tool-call gate through the real `rlxd-hook pre-tool-use` (handoff 0.11.0, 5.1, and
 //! 1.5's hook client), on every OS. Each run's settings name the rlxd-hook beside rlxd
 //! (`common::rlxd_hook` builds it there, and no `RLXD_TEST_HOOK` is set), which fake-claude
 //! runs as Claude Code runs a hook: detached, with the call as JSON on its stdin and the
@@ -24,15 +24,12 @@ const CALL_ID: &str = "toolu_01FakeGateCall000000000001";
 
 const SEND: &str = "mcp__claude_ai_Slack__send_message";
 
-/// fake-claude, linked (or copied) to `<home>/bin/fake-claude/gate`.
+/// fake-claude, copied to `<home>/bin/fake-claude/gate` ([`common::place_fake_claude`]).
 fn link(root: &Path) -> PathBuf {
     let dir = root.join("bin").join("fake-claude");
     std::fs::create_dir_all(&dir).unwrap();
     let name = if cfg!(windows) { "gate.exe" } else { "gate" };
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, dir.join(name)).is_err() {
-        std::fs::copy(binary, dir.join(name)).unwrap();
-    }
+    common::place_fake_claude(&dir.join(name));
     dir.join("gate")
 }
 

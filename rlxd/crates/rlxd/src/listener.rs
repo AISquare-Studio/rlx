@@ -1,4 +1,4 @@
-//! Where clients connect (handoff 0.10.3, 1.3):
+//! Where clients connect (handoff 0.11.0, 1.3):
 //!
 //! - **macOS and Linux:** the Unix socket `<home>/run/rlxd.sock`, mode 0600, in a 0700
 //!   folder. When that path is too long for the OS, the short socket
@@ -14,7 +14,7 @@
 //!   the live pipe before it takes a connection. Remote clients are refused.
 //!
 //! Each connection comes with its [`Peer`](crate::peer::Peer), pinned as it is accepted,
-//! for the gate's identity check (handoff 0.10.3, 5.1).
+//! for the gate's identity check (handoff 0.11.0, 5.1).
 
 #[cfg(unix)]
 pub use unix::{Hangup, Listener};
@@ -245,6 +245,7 @@ mod unix {
         use std::io::{ErrorKind, Write};
         use std::net::Shutdown;
         use std::os::unix::net::UnixStream;
+        use std::time::Instant;
 
         use super::*;
 
@@ -257,6 +258,19 @@ mod unix {
 
         fn mode(path: &Path) -> u32 {
             fs::symlink_metadata(path).unwrap().mode() & 0o777
+        }
+
+        /// Waits up to 10 s for `done`, for a socket this test closed to be closed. A
+        /// program another test starts in this process holds a copy of each descriptor
+        /// open here from its fork until its exec, so a socket closed meanwhile stays open
+        /// until then: a listener still listens, a client is still there. Measured beside
+        /// the lib's tests that start programs, 70 runs of 80 saw it, each for at most 6 ms.
+        fn soon(what: &str, mut done: impl FnMut() -> bool) {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(Instant::now() < deadline, "never: {what}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
 
         #[test]
@@ -287,6 +301,9 @@ mod unix {
             assert_eq!(refused.kind(), io::ErrorKind::AddrInUse, "{refused}");
             assert!(path.exists());
             drop(live);
+            soon("the dropped listener's socket listens no more", || {
+                UnixStream::connect(&path).is_err()
+            });
             replace_stale(&path).unwrap();
             assert!(!path.exists(), "a socket nothing listens on is replaced");
             fs::write(&path, "").unwrap();
@@ -352,7 +369,7 @@ mod unix {
             client.shutdown(Shutdown::Write).unwrap();
             assert!(!hangup.gone(), "a full buffer, and the client half-closed");
             drop(client);
-            assert!(hangup.gone(), "the client closed both ways");
+            soon("the client closed both ways", || hangup.gone());
         }
     }
 }

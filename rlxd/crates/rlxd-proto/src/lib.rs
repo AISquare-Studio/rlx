@@ -1,6 +1,6 @@
 //! rlxd's wire types, and the JSON Schemas generated from them.
 //!
-//! These are the shapes of handoff 0.10.3's app contract (rev 6):
+//! These are the shapes of handoff 0.11.0's app contract (rev 6):
 //!
 //! - [`Envelope`] (7.2): every response, from the CLI under `--json --schema-version 1`
 //!   and from the socket, where it also carries the request's `id`;
@@ -16,7 +16,10 @@
 //! - the settings API (the multi-device brief, §4): [`SettingsGetParams`],
 //!   [`SettingsSetParams`], [`SettingsDeleteParams`], [`SettingsListParams`],
 //!   [`Setting`], [`SettingsList`] and [`SettingsChanged`], app settings every device
-//!   shares;
+//!   shares, the routing preferences among them ([`routing`], #62);
+//! - the gate topic and audit (5.1): [`GateEvent`] and each type's data
+//!   ([`GatePairRequested`], [`GatePaired`], [`GateUnpaired`], …), and `gate.audit`'s
+//!   [`GateAuditParams`] and [`GateAuditData`];
 //! - the PTY host (1.4): [`PtySpawnParams`], [`PtyWriteParams`], [`PtyResizeParams`],
 //!   [`PtyScreenParams`], [`PtySubscribeParams`], [`PtyKillParams`], and the replies
 //!   [`PtyRef`], [`PtyScreen`] and [`PtyList`]; the `pty` topic's [`PtyOutput`] and
@@ -111,7 +114,9 @@
 //!   `gate.pair` mints for one named device, once, for a peer that passes the identity
 //!   check. The first pairing is trust on first use. Re-pairing a device needs its
 //!   current credential and replaces it; a new device, once one is paired, needs an
-//!   approval from a paired device (`gate.pair_answer`) or the user on the host.
+//!   approval from a paired device's app (`gate.pair_answer`). The user on the host
+//!   approves only while no device is paired: the first device, and the first after
+//!   `rlxd gate unpair --all`.
 //! - **the peer's identity**, where the OS allows it, for a device paired locally.
 //!
 //! A `role: app` hello without a valid credential, or from a peer that fails the
@@ -123,8 +128,12 @@
 //! first `rlxd call --as-app` pairs, keeps the credential in
 //! `$AISQUARE_HOME/test-gate-credential`, and later calls present it.
 //!
-//! This crate carries the field, the method names ([`methods`]) and the codes. Minting,
-//! checking and refusing are the daemon's.
+//! Every pairing, answer and unpairing is kept in the gate's audit and published on the
+//! `gate` topic, which only an app-role connection holding the gate reads
+//! ([`GateEvent`], [`GateAuditRecord`], [`gate_types`]).
+//!
+//! This crate carries the field, the method names ([`methods`]), the codes and the gate
+//! topic's types. Minting, checking and refusing are the daemon's.
 //!
 //! # Two sequences
 //!
@@ -166,9 +175,9 @@
 //! constructors, match them with `..`, and give a `match` on a role a wildcard arm. A
 //! field or a role added later then breaks neither the wire nor a caller's code.
 //!
-//! # v1 is a draft until 0.10.3 ships
+//! # v1 is a draft until 0.11.0 ships
 //!
-//! Until rlx 0.10.3 is released, v1 can still change in ways the rules above would
+//! Until rlx 0.11.0 is released, v1 can still change in ways the rules above would
 //! otherwise forbid, as the handoff settles. From that release on, v1 changes only
 //! additively, under the rules above.
 //!
@@ -212,6 +221,7 @@ mod marker;
 mod pty;
 mod request;
 mod route;
+pub mod routing;
 mod run;
 pub mod schemas;
 mod settings;
@@ -219,7 +229,9 @@ mod space;
 mod status;
 mod subscribe;
 
-pub use brain::{BRAIN_PROTOCOL, BRAIN_PROTOCOLS, BrainInput, BrainOutput, codes as brain_codes};
+pub use brain::{
+    BRAIN_PROTOCOL, BRAIN_PROTOCOLS, BrainInput, BrainOutput, brain_methods, codes as brain_codes,
+};
 pub use check::Invalid;
 pub use connector::{
     AccountConnectors, Connector, ConnectorChanged, ConnectorId, ConnectorIdentity,
@@ -230,10 +242,19 @@ pub use connector::{
     check_id as check_connector_id, connector_types,
 };
 pub use daemon::{DaemonRecord, kinds as daemon_kinds};
-pub use env::{EnvChange, EnvRefusal, EnvValues, MAX_VALUE as ENV_MAX_VALUE, keys as env_keys};
+pub use env::{
+    EnvChange, EnvRefusal, EnvRequest, EnvValues, MAX_VALUE as ENV_MAX_VALUE, SecretSet,
+    keys as env_keys,
+};
 pub use envelope::{Data, Detail, Envelope, ErrorBody, Outcome, codes};
 pub use event::{Event, RunScope, topics, types as event_types};
-pub use gate::{GatePairData, GateRoute};
+pub use gate::{
+    DEFAULT_AUDIT_LIMIT as GATE_DEFAULT_AUDIT_LIMIT, GateAuditData, GateAuditParams,
+    GateAuditRecord, GateEvent, GatePairAnswered, GatePairData, GatePairEnded, GatePairRequested,
+    GatePairUndone, GatePaired, GatePeer, GateRoute, GateUnpaired,
+    MAX_AUDIT_LIMIT as GATE_MAX_AUDIT_LIMIT, MAX_DEVICE as GATE_MAX_DEVICE,
+    approvers as gate_approvers, types as gate_types,
+};
 pub use hello::{HelloData, HelloParams, Role};
 pub use here::{Auth, HereData, InstalledRlx, InstalledRlxd};
 pub use hook::{
@@ -259,7 +280,7 @@ pub use pty::{
 pub use request::{Params, Request, RequestId, methods};
 pub use route::{
     AccountStatus, AmbiguousAccount, Candidate, ConnectorAccountLimited, ConnectorUnavailable,
-    RouteStatus,
+    PreferenceKey, PreferredAccount, RoutePreference, RouteStatus,
 };
 pub use run::{
     CallCandidate, CallState, ConnectorStatus, DEFAULT_DEADLINE_MS, DecidedBy, Decision,
@@ -275,12 +296,13 @@ pub use settings::{
     MAX_DEPTH as MAX_SETTING_DEPTH, MAX_KEY as MAX_SETTING_KEY, Setting, SettingsChanged,
     SettingsDeleteParams, SettingsGetParams, SettingsList, SettingsListParams, SettingsSetParams,
     check_key as check_setting_key, check_value as check_setting_value,
-    check_value_to_write as check_setting_value_to_write, is_protected as setting_is_protected,
-    keys as setting_keys, send_safety_lowers, send_safety_modes,
+    check_value_to_write as check_setting_value_to_write, claude_memory_kept,
+    is_known as setting_is_known, is_protected as setting_is_protected, keys as setting_keys,
+    send_safety_lowers, send_safety_modes,
 };
 pub use space::{
-    DEFAULT_SPACE, MAX_SPACE_NAME, SPACE_NAME_PATTERN, SpaceEnsureData, SpaceEraseData,
-    SpaceParams, check_name as check_space_name,
+    DEFAULT_SPACE, EraseExtra, EraseSkipped, MAX_SPACE_NAME, SPACE_NAME_PATTERN, SpaceEnsureData,
+    SpaceEraseData, SpaceParams, check_name as check_space_name,
 };
 pub use status::{Brain, Claude, Clients, Jobs, Paths, Runs, StatusData};
 pub use subscribe::{SubscribeData, SubscribeParams};
@@ -301,7 +323,7 @@ pub const SCHEMA_VERSION: u32 = PROTOCOL_VERSION;
 /// larger pid as no pid at all (`aisquare.core.registry.PID_MAX`).
 pub const PID_MAX: u32 = 2_147_483_647;
 
-/// rlxd's version, which is rlx's version: one number (handoff 0.10.3, 1.2).
+/// rlxd's version, which is rlx's version: one number (handoff 0.11.0, 1.2).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A document's `schema_version`, read without parsing the rest. Use it to tell a newer

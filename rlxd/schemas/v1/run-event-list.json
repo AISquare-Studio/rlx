@@ -322,6 +322,25 @@
           "if": {
             "properties": {
               "topic": {
+                "const": "gate"
+              }
+            },
+            "required": [
+              "topic"
+            ]
+          },
+          "then": {
+            "properties": {
+              "type": {
+                "pattern": "^gate\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*$"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "topic": {
                 "const": "install"
               }
             },
@@ -456,6 +475,11 @@
           "description": "A `connectors.call` was denied (5.3).",
           "type": "string",
           "const": "denied"
+        },
+        {
+          "description": "One of Claude Code's provider secrets the app set could not be had (#52): the brain\nis down, the credential store locked, or the secret gone. Claude Code never started.",
+          "type": "string",
+          "const": "secret_unavailable"
         }
       ]
     },
@@ -572,7 +596,12 @@
           "const": "connectors"
         },
         {
-          "description": "Neither was given: the run is on the app's environment, as every run was before\nrouting.",
+          "description": "A routing preference in the settings store chose it (#62): `routing.connectors`'\nor `routing.spaces`' choice for the run's space or connectors.",
+          "type": "string",
+          "const": "preference"
+        },
+        {
+          "description": "None of these: the run is on the app's environment, as every run was before\nrouting.",
           "type": "string",
           "const": "default"
         }

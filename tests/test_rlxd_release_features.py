@@ -5,7 +5,7 @@ release builds never enable (#24 makes it one). So rlxd-release.yml's ``build`` 
 its features (``RELEASE_FEATURES``, none) instead of taking defaults or ``--all-features``,
 and refuses a list that names a test or dev feature. ``package`` then checks every binary's
 ``--version``, as its target's runner gave it, for the dev build's marker: ``(dev:``, as
-#24's contract documents it (for example ``rlxd 0.10.3 (dev: gate-dev-mode)``). Any answer
+#24's contract documents it (for example ``rlxd 0.11.0 (dev: gate-dev-mode)``). Any answer
 but exactly ``<binary> <version>`` fails too, so another spelling of the marker can't pass.
 
 Both steps are RUN here under the runner's ``bash -eo pipefail``: the build step against a

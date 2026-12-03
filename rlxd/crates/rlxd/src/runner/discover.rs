@@ -1,4 +1,4 @@
-//! Reading one account's connectors with no model turn (handoff 0.10.3, 5.3; spike #5's
+//! Reading one account's connectors with no model turn (handoff 0.11.0, 5.3; spike #5's
 //! `mcp_status`, P1 and P7): what `connectors.list {refresh: true}` does with the
 //! capability `connectors.no_turn`, once for each account.
 //!
@@ -206,7 +206,11 @@ impl Runner {
             "connectors: account {}'s connectors are read (model_turns: 0)",
             account.slot
         );
-        let (env, unset) = account_env(&values, account);
+        let (mut env, unset) = account_env(&values, account);
+        // Claude Code's secrets the app set (#52): none had, no start.
+        env.extend(self.secrets.for_child().await.map_err(|u| u.error())?);
+        // Claude Code's memory off (#68), as in its settings ([`argv::call_args`]).
+        super::memory_off(&mut env);
         let launch = Launch {
             program: program.clone(),
             args: argv::call_args(),

@@ -188,8 +188,6 @@ _log = logging.getLogger(__name__)
 if TYPE_CHECKING:
     from aisquare.core.agent_adapters.types import AgentAdapter, SandboxWrites
 
-DIR_NAME = "broker"
-"""The launches' broker directories, under the aisquare home (:func:`launch_dir`)."""
 DIR_ENV = "AISQUARE_BROKER"
 """The launch's broker directory, in the agent's environment and so its tools' shells."""
 NONCE_ENV = "AISQUARE_BROKER_NONCE"
@@ -899,7 +897,7 @@ def _who(agent: str) -> str:
 
 def launch_dir(store: Path, launch_id: str) -> Path:
     """The broker directory of the launch ``launch_id`` under the aisquare home ``store``."""
-    return store / DIR_NAME / launch_id
+    return paths.broker_dir(store) / launch_id
 
 
 # --- what runs: the whitelist -----------------------------------------------------------
@@ -2207,16 +2205,25 @@ def _remedy(inside: Path, writes: SandboxWrites) -> str:
     real = _resolved_writes(writes)
     root = real.root_of(_resolved(inside))
     elsewhere = "(`uv tool install aisquare-cli`, or `pipx install aisquare-cli`)"
+    # In the app and on the phone (a fleet launch's refusal, fleet's
+    # _refuse_an_install_the_sandbox_writes), rlx's installer, never an install command, a
+    # flag or a setting's key (R13; manager #5704 on #86). The agent reads the shell's.
+    installer = "with rlx's installer"
+    connect = "Connect, on Welcome's agent step"  # the place in rlx, said twice
     if root is not None and root in real.temporary:
-        return (
+        return prog.shell_advice(
             f"install rlx outside {root}, which every such sandbox may write "
-            f"{elsewhere}, connect the agent's hooks with that install, then launch again"
+            f"{elsewhere}, connect the agent's hooks with that install, then launch again",
+            app=f"reinstall rlx outside {root}, which every such sandbox may write, {installer}, "
+            f"connect the agent's hooks with that install ({connect}), then launch again",
         )
     if root is not None and root != real.workspace:
-        return (
+        return prog.shell_advice(
             f"drop {root} from what the launch gives its sandbox to write (`--add-dir`, "
             f"`writable_roots`, a profile's `write` path), or install rlx outside it "
-            f"{elsewhere}"
+            f"{elsewhere}",
+            app=f"drop {root} from the folders the agent's args or its own settings let its "
+            f"sandbox write, or reinstall rlx outside it {installer}",
         )
     workspace = real.workspace or root
     with suppress(Exception):
@@ -2230,15 +2237,19 @@ def _remedy(inside: Path, writes: SandboxWrites) -> str:
                 if principal is not None and principal != tree
                 else "the project"
             )
-            return (
+            return prog.shell_advice(
                 f"install rlx outside {which} {elsewhere}, connect the agent's "
                 f"hooks with that install (its own `{prog.word()} agents connect codex`), "
-                "then launch again"
+                "then launch again",
+                app=f"reinstall rlx outside {which} {installer}, connect the agent's hooks with "
+                f"that install ({connect}), then launch again",
             )
-    return (
+    return prog.shell_advice(
         f"launch the agent from its project's directory, not {workspace}, whose tree holds "
         f"that rlx, or install rlx outside every directory the agent may write "
-        f"{elsewhere}"
+        f"{elsewhere}",
+        app=f"launch the agent from its project's folder, not {workspace}, whose tree holds that "
+        f"rlx, or reinstall rlx outside every folder the agent may write {installer}",
     )
 
 
@@ -2385,6 +2396,14 @@ def start_for_launch(
     # The reports its `asq exec` saves: writable to every seat, as its inbox is, since a
     # reviewer's checks are reports too. The seals beside them are not.
     writable = (*writable, directory / REPORTS)
+    # The agent's own TMPDIR (#57), under the home its sandbox holds read-only: writable to
+    # every seat, as its reports are, or every temporary file its tools make fails. Its
+    # owner record beside it, the one file there rlx reads, stays read-only.
+    from aisquare.services import agent_tmp
+
+    own_tmp = agent_tmp.own_dir(env)
+    if own_tmp is not None:
+        writable = (*writable, own_tmp)
     access = adapter.broker_access(
         argv, store, directory / INBOX, protect=protect, writable=writable
     )
@@ -2417,7 +2436,7 @@ def start_for_launch(
         return access, "\n".join(said)
     import secrets
 
-    prune(store / DIR_NAME)
+    prune(paths.broker_dir(store))
     nonce = secrets.token_urlsafe(32)
     try:
         directory.mkdir(parents=True, mode=0o700)

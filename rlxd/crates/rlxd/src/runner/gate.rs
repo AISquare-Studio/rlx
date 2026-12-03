@@ -1,4 +1,4 @@
-//! The tool-call gate (handoff 0.10.3, 5.1): it decides every tool call of every run, and
+//! The tool-call gate (handoff 0.11.0, 5.1): it decides every tool call of every run, and
 //! fails closed.
 //!
 //! - **A hook request is bound to its run.** It must name the run's live attempt, carry
@@ -52,13 +52,20 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use super::{Run, RunInner, Runner, blocking, jcs, process, refusal};
-use crate::log::{info, warning};
+use crate::log::{debug, info, warning};
 
 /// The reason of a pinned run's every call after its pinned call was allowed once.
 pub const PINNED_CALL_USED: &str = "pinned_call_used";
 
 /// The reason of a call to a tool the attempt's `system/init` didn't list.
 pub const TOOL_NOT_IN_INIT: &str = "tool_not_in_init";
+
+/// The longest a hook's call waits for its attempt's `system/init` to be taken before
+/// rlxd's rules judge it (#70): Claude Code prints the init before any call, so this is
+/// only rlxd's own reading of it; past it the call is judged by what was taken, failing
+/// closed (`tool_not_in_init`). Well inside rlxd-hook's own timer, `deadline_ms` and 5 s,
+/// and part of the call's deadline, never added to it.
+pub const INIT_WAIT: Duration = Duration::from_secs(2);
 
 /// The reason of a `run_when: always` job's call rlxd denied with no app connected (#26):
 /// it became a pending candidate.
@@ -331,6 +338,16 @@ impl Runner {
         via: Via,
     ) -> Option<Taken> {
         let deadline_ms = run.params.deadline_ms;
+        // The call's deadline runs from its coming: a wait for its attempt's init is part
+        // of it (#70).
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(deadline_ms);
+        // A hook's call may come before rlxd has read the init Claude Code printed just
+        // before it: under a connectors mount, whose rules judge by that listing, it waits
+        // for it, bounded. A no_tools mount needs no listing; the control channel takes its
+        // listing before it asks.
+        if via == Via::Hook && matches!(run.params.mount, Mount::Connectors { .. }) {
+            wait_for_init(run, &call).await;
+        }
         // Decided at once (rlxd's rules, no app), or registered to wait for the app.
         let mut waiting = {
             let mut inner = run.inner();
@@ -407,7 +424,6 @@ impl Runner {
                 Via::Control => std::future::pending().await,
             }
         };
-        let deadline = tokio::time::Instant::now() + Duration::from_millis(deadline_ms);
         let mut came = tokio::select! {
             answer = &mut waiting => answer.map_or(Came::Gone, Came::Answer),
             () = tokio::time::sleep_until(deadline) => Came::Deadline,
@@ -884,6 +900,47 @@ impl Drop for Unanswered {
             None,
         );
     }
+}
+
+/// Waits, at most [`INIT_WAIT`], for the current try of `run` to have its `system/init`
+/// taken (#70), for `call`, a hook's: at once when it is taken. A wait ends as the init is
+/// taken, the try ends, a newer try starts, or the cap passes; the call is then judged by
+/// what was taken, so a listing still missing fails closed. A wait is one debug line: when
+/// it started, how long it took, and how it ended.
+async fn wait_for_init(run: &Run, call: &Call) {
+    let mut seen = run.init.subscribe();
+    let first = *seen.borrow_and_update();
+    if first.taken {
+        return;
+    }
+    let began = std::time::SystemTime::now();
+    let started = tokio::time::Instant::now();
+    let outcome = loop {
+        let now = *seen.borrow_and_update();
+        if now.try_seq != first.try_seq {
+            break "a newer try started";
+        }
+        if now.taken {
+            break "taken";
+        }
+        if now.ended {
+            break "the try ended";
+        }
+        match tokio::time::timeout_at(started + INIT_WAIT, seen.changed()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => break "the run is gone",
+            Err(_) => break "capped",
+        }
+    };
+    debug!(
+        "gate: run {}: call {:?} ({:?}) waited {} ms, from {}, for its attempt's system/init: \
+         {outcome}",
+        run.params.run_id,
+        call.id,
+        call.tool,
+        started.elapsed().as_millis(),
+        crate::clock::format(began)
+    );
 }
 
 /// rlxd's own rules (5.1), in order: the mount, the kind, the pinned call. `listed` is

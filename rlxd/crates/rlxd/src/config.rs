@@ -3,7 +3,7 @@
 //!
 //! ```toml
 //! [gate]
-//! dev_mode = true   # gate dev mode, as `rlxd serve --gate-dev-mode` (handoff 0.10.3, 5.1)
+//! dev_mode = true   # gate dev mode, as `rlxd serve --gate-dev-mode` (handoff 0.11.0, 5.1)
 //! ```
 //!
 //! A key rlxd does not know is logged and ignored. That includes `gate.requirement`: the

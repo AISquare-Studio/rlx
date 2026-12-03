@@ -56,6 +56,11 @@
           "description": "It took longer than rlxd waits.",
           "type": "string",
           "const": "timed_out"
+        },
+        {
+          "description": "One of Claude Code's provider secrets the app set could not be had (#52): the login\nnever started.",
+          "type": "string",
+          "const": "secret_unavailable"
         }
       ]
     }

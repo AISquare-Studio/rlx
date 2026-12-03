@@ -1,10 +1,10 @@
 # rlxd schemas, version 1
 
-> **v1 is a draft until rlx 0.10.3 ships.** Until that release, v1 can still change in
+> **v1 is a draft until rlx 0.11.0 ships.** Until that release, v1 can still change in
 > ways the versioning rules below would otherwise forbid, as the handoff settles. From
-> 0.10.3 on, v1 changes only additively.
+> 0.11.0 on, v1 changes only additively.
 
-These are JSON Schemas (draft 2020-12) for rlxd's wire format, following handoff 0.10.3
+These are JSON Schemas (draft 2020-12) for rlxd's wire format, following handoff 0.11.0
 rev 6 and 7: 7.2, 7.3, 7.4, 7.5, 5.1, 2.5, 4.1 and 1.4. They are generated from the types in
 `rlxd/crates/rlxd-proto`.
 
@@ -47,12 +47,15 @@ bound both validators agree on.
 | `gate-pair-reply.json` | `gate.pair`'s reply data (5.1): `{gate_credential, device, route}`, the credential just minted for `device`, shown this once; `route` is `local` over the socket |
 | `here-reply.json` | `rlxd here`'s data, the probe rlx.app runs over SSH: `{installed: true, running, started, supported, version?, protocol_versions, pid?, socket, home, platform, auth{token_file, token?}, rlxd{version, path, protocol_versions}, rlx{installed, version?, path?}}` |
 | `status-reply.json` | `status`'s reply data (7.4): `{version, pid, platform, protocol_version, capabilities, seq, clients, gate, brain, claude, runs, jobs, paths, pipe_acl?}`. `clients` counts open connections by `hello` role, and `pipe_acl` is Windows' |
-| `settings-get.json` | `settings.get`'s params: `{key}`. A key is a known one (`theme`, `layout`, `agent_sign_off`, `send_safety_mode`) or dotted snake_case names, such as `rlxapp.sidebar` |
+| `settings-get.json` | `settings.get`'s params: `{key}`. A key is a known one (`theme`, `layout`, `agent_sign_off`, `send_safety_mode`, `routing.connectors`, `routing.spaces`) or dotted snake_case names, such as `rlxapp.sidebar`; any other under `routing.` is `unknown_setting` |
 | `settings-set.json` | `settings.set`'s params: `{key, value, expected_version?}`. A known key's value has that key's shape; a dotted key's is any JSON but `null`. `expected_version` 0 means "only if never set" |
 | `settings-list.json` | `settings.list`'s params: `{prefix?}` |
 | `setting.json` | One setting, `settings.get`'s and `settings.set`'s reply: `{key, version, value?, updated_at?, by_device?}`. Version 0, with nothing else, is a key never set |
 | `settings-list-reply.json` | `settings.list`'s reply: `{settings: [setting]}`, in key order |
-| `settings-changed.json` | `settings.changed`'s and `settings.deleted`'s data, on the `settings` topic: `{key, version, by_device?}` |
+| `settings-changed.json` | `settings.changed`'s and `settings.deleted`'s data, on the `settings` topic: `{key, version, by_role, by_client, by_device?}`, who made the change; a `routing.*` key's must name the role and client |
+| `gate-event.json` | One event of the `gate` topic (5.1, the hub's ruling of 2026-11-29), which only an app-role connection holding the gate reads: `event.json`, plus `gate.pair_requested {request_id, device, route, peer{pid?, image?}, revoked, requested_at, expires_at}`, `gate.pair_answered {request_id, device, approved, approved_by}`, `gate.pair_withdrawn` and `gate.pair_expired {request_id, device}`, `gate.paired {device, route, approved_by, re_paired, request_id?}`, `gate.unpaired {devices, all, approved_by, dropped}` and `gate.pair_undone {device, re_paired}`. `approved_by` is a paired device's name, or `cli-tofu`, `cli-reset` or `cli` |
+| `gate-audit.json` | `gate.audit`'s params: `{limit?}`, 1 to 1000, 100 when absent |
+| `gate-audit-reply.json` | `gate.audit`'s reply: `{records: [{time, type, data}], unreadable}`, the latest records of `<home>/rlxd/gate-audit.jsonl`, oldest first. Each is a `gate.paired`, `gate.pair_answered`, `gate.unpaired` or `gate.pair_undone`, with that type's data |
 | `settings-delete.json` | `settings.delete`'s params: `{key, expected_version?}`. The reply is the setting at version 0 |
 | `pty-spawn.json` | `pty.spawn`'s params (1.4): `{argv, cols, rows, cwd?, env?, label?}`. `env` sets a variable, or removes it with `null`. Sizes are 1 to 1000 cells |
 | `pty-ref.json` | One PTY, `{pty_id}`: the reply of `pty.spawn`, `pty.write`, `pty.resize` and `pty.kill`. A `pty_id` is 128 random bits, as 32 lowercase hex digits |
@@ -69,7 +72,7 @@ bound both validators agree on.
 | `run-ref.json` | One run by id, `{run_id}`: `run.start`'s reply, and `run.cancel`'s and `run.get`'s params |
 | `run-resume.json` | `run.resume`'s params: `{run_id, reply?}`. Refused: `run_alive`, `not_resumable` (a `send_executor`), `no_session`, and, for a pinned or routed run whose account rlx no longer knows (or whose homes rlxd doesn't), `no_such_account` (`account_unknown`): it resumes there or nowhere (task #15) |
 | `run-resume-reply.json` | `run.resume`'s reply: `{run_id, attempt}`, the new attempt, from 2 |
-| `run-get-reply.json` | `run.get`'s reply: `{run_id, kind, state, attempt, space, client, job_id?, started_at, ended_at?, finished_at?, last_run_seq, last_event?, session, structured_output?, calls, account?}`, from the run's durable record, so it survives a restart. `account` is `{slot?, by}`, `by` being `pinned`, `connectors` or `default` (task #15) |
+| `run-get-reply.json` | `run.get`'s reply: `{run_id, kind, state, attempt, space, client, job_id?, started_at, ended_at?, finished_at?, last_run_seq, last_event?, session, structured_output?, calls, account?}`, from the run's durable record, so it survives a restart. `account` is `{slot?, by}`, `by` being `pinned`, `preference` (task #62), `connectors` or `default` (task #15) |
 | `run-list.json` | `run.list`'s params: `{states?, job_id?, limit?}` |
 | `run-list-reply.json` | `run.list`'s reply: `{runs: [{run_id, kind, state, started_at, ended_at?, last_run_seq, job_id?, client, attempt, space, account?}]}`, the latest started first |
 | `run-events.json` | `run.events`'s params: `{run_id, from_run_seq?}` (default 1) |
@@ -85,14 +88,15 @@ bound both validators agree on.
 | `job-event.json` | One event of the `job` topic: `event.json`, plus `job.put`, `job.deleted`, `job.paused` and `job.resumed` `{job_id}`, `job.fired {job_id, run_id, scheduled_for, fired_at, cause, loud}` and `job.skipped {job_id, scheduled_for, reason, code?, connector?, account?, resets_at?}`, `code` for `reason: "start_failed"`, the other three for `reason: "connector_account_limited"` (task #15) |
 | `space.json` | `space.ensure`'s and `space.erase`'s params: `{name}`, 1 to 64 lower-case letters, digits, `-`, `_` and `.`, starting with a letter or digit, no `..`, no `.` at the end, not a Windows device name |
 | `space-ensure-reply.json` | `space.ensure`'s reply: `{name, path}`, the space's folder, absolute and resolved |
-| `space-erase-reply.json` | `space.erase`'s reply: `{removed: [path], links?: [path]}`, `links` being links inside the space removed as links. Every link is listed, under the space's resolved path. Refused whole: `runs_live` (`detail.run_ids`), `erase_in_progress`, `link_refused` (`detail.paths`), and `erase_incomplete` (`detail {removed, failed}`) when some paths stayed |
+| `space-erase-reply.json` | `space.erase`'s reply: `{removed: [path], links?: [path], extra: {complete, skipped_unverified?: [{run_id, claude_versions}], storage_backend_unverified?: [key]}}`, `links` being links inside the space removed as links. Every link is listed, under the space's resolved path. `extra.complete` is `false` exactly when a list is set (the schema and the type both hold it): some data may remain in Claude Code's own storage (task #50, the hub's ruling (b)), so a client never shows a bare "Erased". Refused whole: `runs_live` (`detail.run_ids`), `erase_in_progress`, `link_refused` (`detail.paths`), and `erase_incomplete` (`detail {removed, failed}`) when some paths stayed |
 | `connectors.json` | `connectors.list`'s reply (5.3, 7.7): `{connectors: [{id, source, status, tools: [{name, read_only_hint}], checked_at?, identity}], as_of, from, model_turns, accounts: [{account, label, connectors, as_of, from, error}]}`. `accounts` is each Claude Code account rlx knows, by its slot (1 is the plain account), or `account`'s alone; the top-level `connectors`, `as_of` and `from` are the plain account's. `source` is the kind, `claude.ai` or `mcp` (local); `status` is `connected`, `needs-auth`, `pending` or `failed`; `read_only_hint` is always there, `true`, `false` or `null`; `checked_at` is when the status was last read; `identity` is `null` until rlxd has read one (`{workspace?, user?, email?}`: on an explicit refresh, with `connectors.call` and an app connected, by one read call the app decides); `as_of` is `null` before any read; `from` is `init` (a run's or a one-turn probe's) or `listing` (with `connectors.no_turn`); an account's `error` is why its latest refresh failed (`settle_timeout`, `no_route`, `account_unknown`, `untrusted_settings`, `probe_failed`, `claude_not_found`), its connectors then the ones read before; `model_turns` is 0, or 1 for a one-turn refresh |
 | `connectors-call.json` | `connectors.call`'s params (5.3): `{run_id, connector, tool, input}`. `run_id` is a new lower-case UUID; `connector` is a connector's id (1 to 256 bytes, no control character); `tool` is an MCP tool's name (`mcp__…`, at most 512 bytes) of that connector; `input` is an object. Without the capability `connectors.call` it is `no_route`; refused for `remote` (`role_not_allowed`) |
 | `connectors-call-reply.json` | `connectors.call`'s reply: `{run_id, decision, content?, is_error?, model_turns}`. `decision` is `allow`; `content` is the tool's result content as Claude Code gave it, up to 1 MiB (a longer one is cut, as `run.tool_result`'s is); `model_turns` is always 0. A deny is the error `denied` (`detail: {run_id, call_id, by, reason}`); a Claude Code without `mcp_call_check_permissions_v1` is `no_route`; any other end of the call's run is `call_failed` (`detail: {run_id, reason}`, its `run.failed` reason); settings rlxd did not write in the call's working folder are `untrusted_settings` (`detail: {run_id, path}`), with no call made |
 | `connectors-list.json` | `connectors.list`'s params: `{refresh?, allow_turn?, account?}`. `account` is a slot, from 1; one rlx doesn't know is `no_such_account`. `refresh` reads every account's connectors (or `account`'s) with no turn, with `connectors.no_turn`, failing only when none was read; without that route it is `no_route`, unless `allow_turn`, which `remote` may not pass (`role_not_allowed`), and which probes one account: `account`, or the default one |
-| `ambiguous-account.json` | `ambiguous_account`'s `detail` (task #15): `{connector, candidates: [{account, identity}]}`, every account holding `connector` connected, `identity` `{workspace?, user?, email?}` or `null` when rlxd hasn't read it |
-| `connector-account-limited.json` | `connector_account_limited`'s `detail` (task #15): `{connector, account, resets_at?}`, the limited account that holds it (the one resetting soonest) |
-| `connector-unavailable.json` | `connector_unavailable`'s `detail` (task #15): `{connector, accounts: [{account, status}]}`, `status` one of `connected`, `needs-auth`, `pending`, `failed`, `absent` or `unread`. Unpinned, `accounts` are those holding every connector named before it, so it is never `connected` there; pinned, every account |
+| `ambiguous-account.json` | `ambiguous_account`'s `detail` (task #15): `{connector, candidates: [{account, identity}], preference?}`, every account holding `connector` connected, `identity` `{workspace?, user?, email?}` or `null` when rlxd hasn't read it. With `preference` (task #62, `{key, space?, connector?}`), a routing preference no longer holds: two choices name no account in common (the `candidates`), or no account connected now is the workspace a choice names, and two or more are known as other workspaces, for the person to choose again |
+| `connector-account-limited.json` | `connector_account_limited`'s `detail` (task #15): `{connector, account, resets_at?, preference?}`, the limited account that holds it (the one resetting soonest), or, with `preference` (task #62), the one a routing preference chose: the run moves to no other |
+| `connector-unavailable.json` | `connector_unavailable`'s `detail` (task #15): `{connector, accounts: [{account, status}]}`, `status` one of `connected`, `needs-auth`, `pending`, `failed`, `absent` or `unread`. Unpinned, `accounts` are those holding every connector named before it, so it is never `connected` there; pinned, or chosen by a routing preference (`preference?`, task #62), every account. With `preference`, the run waits: the chosen account lacks it or is known as another workspace there, or no account is the workspace the choice names |
+| `preferred-account.json` | `no_such_account`'s and `account_unknown`'s `detail` when a routing preference chose the account (task #62): `{account, preference: {key, space?, connector?}}`, `key` `routing.connectors` or `routing.spaces`. A pinned account's carry no detail |
 | `connectors-login.json` | `connectors.login`'s params: `{id}`, 1 to 256 bytes with no control character, not beginning with `-`. Refused for `remote` (`role_not_allowed`) |
 | `connectors-login-reply.json` | `connectors.login`'s reply: `{login_id}`, which its `connector.login.*` events carry |
 | `connector-id.json` | `connector.added`'s and `connector.removed`'s data, on the `connector` topic: `{account, id}`, `account` the slot (1 when absent, in an event from before accounts) |
@@ -187,14 +191,27 @@ App settings live in the rlx home, so every device that connects sees the same v
 token reads every one. Device-local state stays on the device: SSH profiles, the window's
 size and position, per-device notifications, caches.
 
-- **The keys.** rlxd knows four, each with a shape:
+- **The keys.** rlxd knows these, each with a shape:
   - `theme`, a name of 1 to 64 characters;
   - `layout`, an object;
   - `agent_sign_off`, a string of at most 512 characters;
-  - `send_safety_mode`.
+  - `send_safety_mode`;
+  - the routing preferences (task #62, the hub's ruling 2), each one object, since a
+    key's segments are snake_case and a connector's id or a space's name need not be:
+    - `routing.connectors`: `{"<connector id>": {account?, identity?}}`, an id 1 to 256
+      bytes with no control character, and at least one of the two, `account` a slot
+      from 1, `identity` `{workspace?, user?, email?}` with at
+      least one, each a string with something in it. A route matches `identity` first,
+      then `account`;
+    - `routing.spaces`: `{"<space>": {account?, connectors?}}`, a space's name as
+      `space.json` takes it, with `account` or a `connectors` like `routing.connectors`'
+      value, or both.
+  - `policy.claude_memory` (#68): `{spaces: {"<space>": "on"}}`, the spaces whose runs keep
+    Claude Code's own memory; every other space's runs get it off. Protected, as every
+    `policy.` key is. A writer may send no other field; a reader ignores one.
 
-  Any dotted key, `<namespace>.<name>`, holds any JSON value but `null`. Another key
-  without a dot gets `unknown_setting`.
+  Any other dotted key, `<namespace>.<name>`, holds any JSON value but `null`. Another
+  key without a dot, or under `routing.`, gets `unknown_setting`.
 - **Limits.** Every value is at most 64 KiB of JSON and 32 arrays or objects deep; the
   schemas can't count depth, so only the types check it. A home holds at most 512 settings
   and 8 MiB of keys and values.
@@ -203,7 +220,9 @@ size and position, per-device notifications, caches.
   - Only an app-role connection holding the gate, a paired device, may set or delete
     them; any other gets `not_gate`. Every change is logged, and its event names the
     device.
-  - Any client may change every other key, agents included.
+  - Any client may change every other key, agents included, with one exception: a
+    `remote` client reads the routing preferences, and its `settings.set` and
+    `settings.delete` of one get `role_not_allowed`.
 - **`send_safety_mode`** is `{default, connectors?}`.
   - It is a policy, so it is strict for a writer: `settings.set` with a field rlxd
     doesn't know is refused, by `settings-set.json` and by rlxd, rather than ignored.
@@ -215,6 +234,10 @@ size and position, per-device notifications, caches.
   - A key never set means `draft`.
   - A change lowers send safety when any connector's mode, its own or else the default,
     becomes less safe.
+- **The routing preferences** are strict for a writer and additive for a reader, as
+  `send_safety_mode` is: `settings-set.json` and rlxd refuse a field they don't know,
+  and `setting.json` and `settings-list-reply.json` take one. Whether an account exists,
+  or holds the connector, is a run's route to say when it starts, never the setting's.
 - **Versions** come from one count for the whole home: each set takes the next number,
   so no two sets share one, and a key's version only rises.
   - `settings.set` and `settings.delete` with `expected_version` act only when that is
@@ -224,8 +247,11 @@ size and position, per-device notifications, caches.
   - A deleted key is back to never set, at version 0. Set again, it goes on from the
     home's count, so a write made from its version before the delete gets `conflict`.
 - **Events.** Every change, once on disk, is a `settings.changed {key, version,
-  by_device?}`, or a `settings.deleted` with the version deleted, on the `settings`
-  topic. One key's events come in version order. Read the new value with `settings.get`.
+  by_role, by_client, by_device?}`, or a `settings.deleted` with the version deleted, on
+  the `settings` topic. One key's events come in version order. Read the new value with
+  `settings.get`. rlxd vouches for `by_role`, the role it served the changing connection
+  as, and for `by_device`, an app's paired device. `by_client` is the name the client
+  gave in its `hello`: self-declared, a label and not proof.
 
 ## PTYs
 
@@ -267,15 +293,19 @@ every connection's `pty.list`.
   has it after a flood of output.
 - **Who may do what.**
 
-  | Role | `pty.list`, `pty.screen`, `pty.subscribe {read_only: true}` | `pty.write` | `pty.spawn`, `pty.resize`, `pty.kill`, `pty.subscribe {read_only: false}` |
-  |---|---|---|---|
-  | `cli`, `tui` | yes | yes | yes |
-  | `remote` | yes | yes | no |
-  | `app` | yes | no | no |
+  | Role | `pty.list` | `pty.screen`, `pty.subscribe {read_only: true}` | `pty.write` | `pty.spawn`, `pty.resize`, `pty.kill`, `pty.subscribe {read_only: false}` |
+  |---|---|---|---|---|
+  | `cli`, `tui` | yes | yes | yes | yes |
+  | `app` | yes | yes | no | no |
+  | `remote` | yes | no | no | no |
 
-  Any other call gets `role_not_allowed`, with `detail.role` and `detail.method`. A
-  connection subscribed to a PTY read-only gets `read_only` for its `pty.write` to it.
-  `pty.spawn` never waits on the app gate, and a PTY keeps working with the app quit.
+  `remote` reads and writes no PTY in 0.11.0 (hub #4574, #4436), and no PTY's
+  `pty.output` or `pty.exited` reaches its event streams; `pty.list` leaves a connector
+  sign-in's PTY out for it. The fleet agents' panes come to `remote` with 1.8, through a
+  dedicated, gated verb. Any other call gets `role_not_allowed`, with `detail.role` and
+  `detail.method`. A connection subscribed to a PTY read-only gets `read_only` for its
+  `pty.write` to it. `pty.spawn` never waits on the app gate, and a PTY keeps working
+  with the app quit.
 - **Limits.** A home holds at most 64 PTYs, the exited ones included, else
   `too_many_ptys`. Each keeps at most 50,000 lines of history. A `pty.write` carries at
   most 128 KiB: an eighth of a frame, so even one of control characters, six bytes of
@@ -306,8 +336,9 @@ any other `schema_version` fails to parse rather than misparse.
   know, so no schema a client reads forbids extra properties.
 - The one schema that does is what a writer sends: `settings-set.json`'s
   `send_safety_mode` value takes no field but `default` and `connectors`, as rlxd
-  does, since a policy is taken whole. A new field there is not additive for writers,
-  because an older rlxd refuses it, so it raises `protocol_version` by one. Readers
-  still take it in the meantime (`setting.json`, `settings-list-reply.json`).
+  does, since a policy is taken whole, and its routing preferences' values take no field
+  rlxd doesn't know (task #62). A new field there is not additive for writers, because
+  an older rlxd refuses it, so it raises `protocol_version` by one. Readers still take
+  it in the meantime (`setting.json`, `settings-list-reply.json`).
 - Removing or renaming a field raises `protocol_version` by one. The new schemas go in
   `schemas/v2/`, and rlxd keeps serving v1 for one rlx minor release.

@@ -1,4 +1,4 @@
-//! The event envelope, and the run fields that run events carry (handoff 0.10.3 rev 5,
+//! The event envelope, and the run fields that run events carry (handoff 0.11.0 rev 5,
 //! 7.3 and 7.5).
 
 use schemars::{JsonSchema, Schema};
@@ -138,7 +138,7 @@ fn event_rules(schema: &mut Schema) {
     schema.insert("allOf".to_owned(), Value::Array(rules));
 }
 
-/// The topics of handoff 0.10.3's 7.3. A client must also accept topics not listed here.
+/// The topics of handoff 0.11.0's 7.3. A client must also accept topics not listed here.
 pub mod topics {
     /// The daemon itself: `daemon.started`, `daemon.stopping`, `daemon.gap`.
     pub const DAEMON: &str = "daemon";
@@ -163,10 +163,14 @@ pub mod topics {
     pub const UPGRADE: &str = "upgrade";
     /// App settings kept in the rlx home (the multi-device brief, §4): `settings.changed`.
     pub const SETTINGS: &str = "settings";
+    /// The app gate's pairings (5.1, the hub's ruling of 2026-11-29): requests, answers,
+    /// pairings and unpairings ([`gate_types`](crate::gate_types)). Only an app-role
+    /// connection that holds the gate reads it.
+    pub const GATE: &str = "gate";
 
     /// Every topic above: the stream's, 7.3's.
     pub const ALL: &[&str] = &[
-        DAEMON, RUN, JOB, CONNECTOR, PTY, HOOK, FLEET, BOARD, NEEDS_YOU, UPGRADE, SETTINGS,
+        DAEMON, RUN, JOB, CONNECTOR, PTY, HOOK, FLEET, BOARD, NEEDS_YOU, UPGRADE, SETTINGS, GATE,
     ];
 
     /// The installer's JSON lines (7.8): `install.step`, `install.done`, `install.error`.
@@ -193,11 +197,12 @@ pub mod types {
     /// later in a stream, whatever its topics. The gap's own `seq` is `to`, so the
     /// stream's seqs still increase and resuming from it skips nothing more.
     pub const DAEMON_GAP: &str = "daemon.gap";
-    /// `{key, version, by_device?}` ([`SettingsChanged`](crate::SettingsChanged)): a
-    /// setting was set. Read its value with `settings.get`.
+    /// `{key, version, by_role, by_client, by_device?}`
+    /// ([`SettingsChanged`](crate::SettingsChanged)): a setting was set, and by whom. Read
+    /// its value with `settings.get`.
     pub const SETTINGS_CHANGED: &str = "settings.changed";
-    /// `{key, version, by_device?}`: a setting was deleted, from `version`; it is back to
-    /// never set, and its default applies.
+    /// `{key, version, by_role, by_client, by_device?}`: a setting was deleted, from
+    /// `version`, and by whom; it is back to never set, and its default applies.
     pub const SETTINGS_DELETED: &str = "settings.deleted";
     /// `{pty_id, bytes_b64}` ([`PtyOutput`](crate::PtyOutput)): a PTY's process wrote
     /// these bytes. rlxd keeps less of this output than of other events, apart from them.

@@ -1,4 +1,4 @@
-//! `rlxd serve [--detach]`: one rlxd per home (handoff 0.10.3, 1.3).
+//! `rlxd serve [--detach]`: one rlxd per home (handoff 0.11.0, 1.3).
 //!
 //! In order, a start:
 //!
@@ -46,7 +46,7 @@ use crate::{cli, lock, log, out, peer, token};
 /// The hidden flag a detached rlxd is started with: log to the file only.
 pub const BACKGROUND_FLAG: &str = "--background";
 
-/// The flag for gate dev mode (handoff 0.10.3, 5.1), passed on to a detached rlxd. Only a
+/// The flag for gate dev mode (handoff 0.11.0, 5.1), passed on to a detached rlxd. Only a
 /// build with the `gate-dev-mode` feature has it.
 #[cfg(feature = "gate-dev-mode")]
 pub const GATE_DEV_MODE_FLAG: &str = "--gate-dev-mode";
@@ -216,7 +216,19 @@ async fn serve_until_stopped(
     let settings = Settings::open(&home);
     let env = Arc::new(Env::open(&home));
     let brain = Brain::start(&home, env.subscribe())?;
-    let daemon = Daemon::new(home, token, listener.acl(), gate, bus, settings, env, brain);
+    // Claude Code's secrets the app set (#52): their names here, their values with the brain.
+    let secrets = crate::secrets::Secrets::open(&home, Arc::clone(&brain));
+    let daemon = Daemon::new(
+        home,
+        token,
+        listener.acl(),
+        gate,
+        bus,
+        settings,
+        env,
+        brain,
+        secrets,
+    );
     daemon.started();
     tokio::spawn(watch_signals(Arc::clone(&daemon)));
     info!("listening on {endpoint}");

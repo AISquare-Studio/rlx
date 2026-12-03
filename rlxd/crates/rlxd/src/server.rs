@@ -1,4 +1,4 @@
-//! What rlxd says on a connection (handoff 0.10.3, 7.2): `hello` first, then requests,
+//! What rlxd says on a connection (handoff 0.11.0, 7.2): `hello` first, then requests,
 //! each answered with the envelope plus its `id`.
 //!
 //! - **`hello`.** A `protocol_version` this rlxd does not serve gets
@@ -24,9 +24,15 @@
 //!   the last event published when it was asked for. How a slow client is kept from
 //!   holding up the rest is the bus's (`crate::bus`).
 //! - **The gate** (`gate`): `gate.pair`, `gate.pair_requests`, `gate.pair_answer`,
-//!   `gate.devices` and `gate.unpair`. An app connection whose credential is replaced, or
-//!   whose device is unpaired, gets a last `not_gate` envelope (with no `id`) and is
-//!   closed, also while it carries a stream: that envelope then ends the stream.
+//!   `gate.devices`, `gate.unpair` and `gate.audit`. An app connection whose credential is
+//!   replaced, or whose device is unpaired, gets a last `not_gate` envelope (with no `id`)
+//!   and is closed, also while it carries a stream: that envelope then ends the stream,
+//!   after the events published before the drop, so the stream carries the
+//!   `gate.unpaired` or `gate.paired` that dropped it. Once a device is paired, only an
+//!   app connection lists and answers pairing requests; a `cli` or `tui` one does only
+//!   while none is. Only an app connection reads `gate.audit`, and the `gate` topic: a
+//!   stream reads as its connection's role, and any other that names that topic gets
+//!   `not_gate`.
 //! - **Stopping.** `daemon.stopping {reason}` is published before any connection learns
 //!   of the stop, so every stream carries it before its reply.
 //! - **`debug.emit {count}`**, in test builds only (the `debug-methods` feature), publishes
@@ -41,14 +47,14 @@ use std::time::Duration;
 use rlxd_client::Home;
 use rlxd_proto::{
     Claude, Clients, ConnectorsCallParams, ConnectorsListParams, ConnectorsLoginParams, Data,
-    EnvRefusal, EnvValues, Envelope, ErrorBody, Event, GatePairData, HelloData, HelloParams,
-    JobListParams, JobPutParams, JobRef, PROTOCOL_VERSION, PROTOCOL_VERSIONS, Params, Paths,
-    PtyKillParams, PtyResizeParams, PtyScreenParams, PtySpawnParams, PtySubscribeParams,
-    PtyWriteParams, Request, RequestId, Role, RouteBy, RunAccount, RunDecideParams,
-    RunEventsParams, RunListParams, RunRef, RunResumeParams, RunStartParams, SettingsDeleteParams,
-    SettingsGetParams, SettingsListParams, SettingsSetParams, SpaceEnsureData, SpaceParams,
-    StatusData, SubscribeData, SubscribeParams, VERSION, codes, event_types, methods, setting_keys,
-    topics,
+    EnvRefusal, EnvRequest, EnvValues, Envelope, ErrorBody, Event, GateAuditData, GateAuditParams,
+    GatePairData, HelloData, HelloParams, JobListParams, JobPutParams, JobRef, PROTOCOL_VERSION,
+    PROTOCOL_VERSIONS, Params, Paths, PtyKillParams, PtyResizeParams, PtyScreenParams,
+    PtySpawnParams, PtySubscribeParams, PtyWriteParams, Request, RequestId, Role, RouteBy,
+    RunAccount, RunDecideParams, RunEventsParams, RunListParams, RunRef, RunResumeParams,
+    RunStartParams, SettingsDeleteParams, SettingsGetParams, SettingsListParams, SettingsSetParams,
+    SpaceEnsureData, SpaceParams, StatusData, SubscribeData, SubscribeParams, VERSION, codes,
+    event_types, methods, routing::keys as routing_keys, setting_keys, topics,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -60,7 +66,7 @@ use crate::bus::{self, Audience, Bus, Cursor, Line, Topics};
 use crate::connector_map::ConnectorMap;
 use crate::connectors::Connectors;
 use crate::env::Env;
-use crate::gate::{self, AnswerError, Gate, Hold, Refused, Route, UnpairError};
+use crate::gate::{self, AnswerError, Approver, Gate, Hold, Refused, Route, UnpairError};
 use crate::listener::Hangup;
 use crate::log::{info, warning};
 use crate::peer::Peer;
@@ -68,6 +74,7 @@ use crate::pty::{self, Host};
 use crate::route::Router;
 use crate::runner::{Replay, Runner};
 use crate::scheduler::{Prefetch, Scheduler};
+use crate::secrets::{Secret, Secrets};
 use crate::settings::{self, Settings};
 use crate::{claude, spaces, token};
 
@@ -110,9 +117,11 @@ pub struct Daemon {
     map: Arc<ConnectorMap>,
     /// The scheduler, or why it couldn't start (its database couldn't be made).
     scheduler: Result<Arc<Scheduler>, String>,
-    /// Picks a run's account by its connectors (#15), for `run.start` and job fires.
+    /// Picks a run's account by its connectors (#15) and the routing preferences (#62),
+    /// for `run.start` and job fires.
     router: Arc<Router>,
-    settings: Settings,
+    /// The settings, which the router reads its preferences from.
+    settings: Arc<Settings>,
     /// The app's environment for Claude Code (4.3), and the `claude` it resolves to.
     env: Arc<Env>,
     ptys: Arc<Host>,
@@ -120,6 +129,8 @@ pub struct Daemon {
     stop: watch::Sender<bool>,
     gate: Arc<Gate>,
     brain: Arc<Brain>,
+    /// Claude Code's secrets the app set (#52): their names, and the brain that keeps them.
+    secrets: Arc<Secrets>,
 }
 
 /// What a connection was let in as.
@@ -222,8 +233,10 @@ impl Daemon {
         settings: Settings,
         env: Arc<Env>,
         brain: Arc<Brain>,
+        secrets: Arc<Secrets>,
     ) -> Arc<Self> {
         let bus = Arc::new(bus);
+        let settings = Arc::new(settings);
         let connectors = Connectors::new(home.clone(), Arc::clone(&bus), Arc::clone(&env));
         // The calls rlxd denies app_absent are kept here (#26). The 0.10.2 sync gives the
         // runner a BrainSink here instead, this FileSink its outbox (crate::pending).
@@ -233,9 +246,12 @@ impl Daemon {
             Arc::clone(&bus),
             Arc::clone(&env),
             Arc::clone(&connectors),
+            Arc::clone(&secrets),
             pending,
+            Arc::clone(&settings),
         );
         let gate = Arc::new(gate);
+        gate.publish_on(Arc::clone(&bus));
         runner.follow_apps(gate.apps());
         let map = ConnectorMap::new(
             Arc::clone(&runner),
@@ -243,7 +259,11 @@ impl Daemon {
             Arc::clone(&brain),
         );
         tokio::spawn(Arc::clone(&map).run());
-        let router = Router::new(Arc::clone(&connectors), Arc::clone(&brain));
+        let router = Router::new(
+            Arc::clone(&connectors),
+            Arc::clone(&brain),
+            Arc::clone(&settings),
+        );
         let scheduler = Scheduler::new(
             &home,
             Arc::clone(&bus),
@@ -277,6 +297,7 @@ impl Daemon {
             stop: watch::Sender::new(false),
             gate,
             brain,
+            secrets,
         })
     }
 
@@ -307,7 +328,7 @@ impl Daemon {
 
     /// Publishes `daemon.started {version, pid}`, the first event of this rlxd's life.
     pub fn started(&self) {
-        self.claude.start(&self.env);
+        self.claude.start(&self.env, &self.secrets);
         let data = object(&json!({"version": VERSION, "pid": self.pid}));
         if let Err(e) = self
             .bus
@@ -385,7 +406,15 @@ impl Daemon {
         let id = request_id(&value);
         let request = match Request::deserialize(value) {
             Ok(request) => request,
-            Err(e) => return refuse(id, format!("the first frame must be a hello request: {e}")),
+            Err(e) => {
+                return refuse(
+                    id,
+                    format!(
+                        "the first frame must be a hello request: {}",
+                        without_values(&e)
+                    ),
+                );
+            }
         };
         if request.method != methods::HELLO {
             let message = format!("the first frame must be hello, not {}", request.method);
@@ -409,7 +438,12 @@ impl Daemon {
         }
         let hello = match HelloParams::deserialize(Value::Object(params)) {
             Ok(hello) => hello,
-            Err(e) => return refuse(id, format!("hello's params are not valid: {e}")),
+            Err(e) => {
+                return refuse(
+                    id,
+                    format!("hello's params are not valid: {}", without_values(&e)),
+                );
+            }
         };
         if !token::matches(&self.token, &hello.token) {
             info!("hello refused: a wrong token, from {}", hello.client);
@@ -445,7 +479,7 @@ impl Daemon {
             };
             if let Some(env) = &hello.env {
                 match EnvValues::from_map(env) {
-                    Ok(change) => env_change = Some(change),
+                    Ok(request) => env_change = Some(request),
                     Err(refusal) => {
                         info!("hello refused: {refusal}");
                         return Err(Envelope::err(env_refused(refusal)).with_optional_id(id));
@@ -463,12 +497,11 @@ impl Daemon {
             };
             (None, Some(counted))
         };
-        if let Some(change) = env_change.filter(|change| !change.is_empty()) {
+        if let Some(request) = env_change {
             let who = format!("app {}", hello.client);
-            if let Err(e) = off_worker(|| self.env.set(&change, &who)) {
-                return Err(reply_err(id, codes::INTERNAL, e.to_string()));
+            if let Err(error) = self.env_apply(request, &who).await {
+                return Err(Envelope::err(error).with_optional_id(id));
             }
-            self.claude.start(&self.env);
         }
         info!(
             "hello: {} {} as {}{}",
@@ -545,7 +578,7 @@ impl Daemon {
         let request = match Request::deserialize(value) {
             Ok(request) => request,
             Err(e) => {
-                let message = format!("the frame is not a request: {e}");
+                let message = format!("the frame is not a request: {}", without_values(&e));
                 return Answer::Reply(reply_err(id, codes::INVALID_REQUEST, message));
             }
         };
@@ -623,7 +656,7 @@ impl Daemon {
             methods::SETTINGS_SET => self.settings_set(session, request.params),
             methods::SETTINGS_LIST => self.settings_list(request.params),
             methods::SETTINGS_DELETE => self.settings_delete(session, request.params),
-            methods::ENV_GET => printed(&self.env.values()),
+            methods::ENV_GET => self.env_get(session).await,
             methods::ENV_SET => self.env_set(session, request.params).await,
             methods::PTY_SUBSCRIBE if streaming => Err(error(
                 codes::INVALID_REQUEST,
@@ -649,9 +682,10 @@ impl Daemon {
             methods::GATE_PAIR_ANSWER => self.gate_pair_answer(session, &request.params),
             methods::GATE_DEVICES => Ok(object(&json!({"devices": self.gate.devices()}))),
             methods::CONNECTORS_LIST => self.connectors_list(session, request.params).await,
-            methods::CONNECTORS_LOGIN => self.connectors_login(session, request.params),
+            methods::CONNECTORS_LOGIN => self.connectors_login(session, request.params).await,
             methods::CONNECTORS_CALL => self.connectors_call(session, request.params).await,
             methods::GATE_UNPAIR => self.gate_unpair(session, &request.params),
+            methods::GATE_AUDIT => self.gate_audit(session, request.params),
             methods::HELLO => Err(error(
                 codes::INVALID_REQUEST,
                 "hello was already said on this connection",
@@ -670,7 +704,9 @@ impl Daemon {
 
     /// `events.subscribe`, taken: where its stream starts. Every topic named must be
     /// one the bus carries, and `since` one it has reached. It reads as the connection's
-    /// role ([`Audience::reader`]): only the events for an audience that holds it.
+    /// role ([`Audience::reader`]): only the events for an audience that holds it,
+    /// so the `gate` topic's only to an app connection. Any other that names that topic
+    /// gets `not_gate`.
     fn subscribe(
         &self,
         session: &Session,
@@ -698,6 +734,20 @@ impl Daemon {
             None => Topics::ALL,
             Some(names) => Topics::of(names.iter().map(String::as_str)).map_err(unknown_topic)?,
         };
+        let gate_holder = session.app.as_ref().is_some_and(|hold| !hold.is_kicked());
+        if !gate_holder
+            && params
+                .topics
+                .iter()
+                .flatten()
+                .any(|name| name == topics::GATE)
+        {
+            return Err(error(
+                codes::NOT_GATE,
+                "only rlx's app, holding the gate, reads the gate topic",
+            )
+            .with_hint("Subscribe without the gate topic."));
+        }
         let cursor = self
             .bus
             .cursor(
@@ -729,6 +779,7 @@ impl Daemon {
     /// no longer does.
     fn settings_set(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
         let params = params_of::<SettingsSetParams>(methods::SETTINGS_SET, params)?;
+        remote_routes_nothing(session, methods::SETTINGS_SET, &params.key)?;
         let who = format!("{} {}", role_name(session.role), session.client);
         let setting = off_worker(|| self.settings.set(params, writer(session, &who), &self.bus))
             .map_err(refused)?;
@@ -738,6 +789,7 @@ impl Daemon {
     /// `settings.delete {key, expected_version?}`, by the same rules as `settings.set`.
     fn settings_delete(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
         let params = params_of::<SettingsDeleteParams>(methods::SETTINGS_DELETE, params)?;
+        remote_routes_nothing(session, methods::SETTINGS_DELETE, &params.key)?;
         let who = format!("{} {}", role_name(session.role), session.client);
         let setting = off_worker(|| {
             self.settings
@@ -751,15 +803,73 @@ impl Daemon {
     /// device, sets the app's environment; any other gets `not_gate`. A key that is not
     /// one of the three is `bad_env_key`. Either way, nothing changes.
     async fn env_set(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
+        // remote never sets the app's environment, nor a secret (#52, acceptance 5).
+        if session.role == Role::Remote {
+            return Err(role_refused(
+                session.role,
+                methods::ENV_SET,
+                "only rlx's app, holding the gate, sets the app's environment and Claude Code's \
+                 secrets.",
+            ));
+        }
         if !session.app.as_ref().is_some_and(|hold| !hold.is_kicked()) {
             return Err(env_not_gate("env.set"));
         }
-        let change = EnvValues::from_object(&params).map_err(env_refused)?;
+        let request = EnvValues::from_object(&params).map_err(env_refused)?;
+        drop(params);
+        // The reply names the secrets set: when which are set cannot be known (the record
+        // unreadable, the brain down), the call is refused whole, before anything changes,
+        // never a failure replied for a change that took (#4991's c).
+        self.secrets.reported().await.map_err(|u| u.error())?;
         let who = format!("{} {}", role_name(session.role), session.client);
-        let values = off_worker(|| self.env.set(&change, &who))
-            .map_err(|e| error(codes::INTERNAL, &e.to_string()))?;
-        self.claude.start(&self.env);
-        printed(&values)
+        self.env_apply(request, &who).await?;
+        printed(&self.env_now().await?)
+    }
+
+    /// What an `env.set`, or an app `hello`'s `env`, asks, from `who`: Claude Code's
+    /// secrets first, each handed straight to the brain (#52), then the values. A secret
+    /// that cannot be kept stops it, `secret_unavailable`, before any value changes.
+    /// `status`'s probe runs again when either changed.
+    async fn env_apply(&self, request: EnvRequest, who: &str) -> Result<(), ErrorBody> {
+        let EnvRequest { change, secrets } = request;
+        let changed = !change.is_empty() || !secrets.is_empty();
+        if !secrets.is_empty() {
+            let secrets = secrets
+                .into_iter()
+                .map(|(name, value)| (name, value.map(Secret::new)))
+                .collect();
+            self.secrets.apply(secrets).await?;
+        }
+        if !change.is_empty() {
+            off_worker(|| self.env.set(&change, who))
+                .map_err(|e| error(codes::INTERNAL, &e.to_string()))?;
+        }
+        if changed {
+            self.claude.start(&self.env, &self.secrets);
+        }
+        Ok(())
+    }
+
+    /// The app's values now, with the names of the secrets it set: `env.get`'s and
+    /// `env.set`'s reply. `secret_unavailable` when which are set is not known (the record
+    /// unreadable, and the brain down): never a reply that says none is.
+    async fn env_now(&self) -> Result<EnvValues, ErrorBody> {
+        let mut values = self.env.values();
+        values.secrets = self.secrets.reported().await.map_err(|u| u.error())?;
+        Ok(values)
+    }
+
+    /// `env.get`: every client but `remote` (#52, the contract's Q3), which never reads
+    /// which secrets are set.
+    async fn env_get(&self, session: &Session) -> Result<Data, ErrorBody> {
+        if session.role == Role::Remote {
+            return Err(role_refused(
+                session.role,
+                methods::ENV_GET,
+                "app, cli and tui may read the app's environment; remote may not.",
+            ));
+        }
+        printed(&self.env_now().await?)
     }
 
     /// `settings.list {prefix?}`.
@@ -825,7 +935,8 @@ impl Daemon {
     }
 
     /// `role_not_allowed` for `method` on the PTY `pty_id` when a connection of `role`
-    /// does not see it (`pty::Host::sees`): a connector sign-in's, for `remote`.
+    /// does not see it (`pty::Host::sees`): a connector sign-in's, for `remote`, which
+    /// `pty_allowed` lets list PTYs and nothing more in 0.11.0 anyway.
     fn pty_seen(&self, role: Role, method: &str, pty_id: &str) -> Result<(), ErrorBody> {
         if self.ptys.sees(pty_id, Audience::reader(role)) {
             return Ok(());
@@ -996,7 +1107,7 @@ impl Daemon {
 
     /// What Claude Code says about itself: the background probe's answer (7.4).
     async fn claude(&self) -> Claude {
-        self.claude.answer(&self.env).await
+        self.claude.answer(&self.env, &self.secrets).await
     }
 
     /// `debug.run_start`: `run.start`'s params plus a scheduler `job_id`, which only rlxd
@@ -1085,7 +1196,7 @@ impl Daemon {
             .map(|output| object(&json!({"output": output}))))
     }
 
-    /// The scheduler's methods (handoff 0.10.3, 7.6): `job.put`, `job.list`, `job.delete`,
+    /// The scheduler's methods (handoff 0.11.0, 7.6): `job.put`, `job.list`, `job.delete`,
     /// `job.pause`, `job.resume` and `job.run_now`. They write its store: blocking work.
     async fn jobs(
         &self,
@@ -1187,7 +1298,7 @@ impl Daemon {
         account
     }
 
-    /// The runner's methods (handoff 0.10.3, 5.4 and 7.5) and spaces' (2.5): `run.start`,
+    /// The runner's methods (handoff 0.11.0, 5.4 and 7.5) and spaces' (2.5): `run.start`,
     /// `run.cancel`, `run.resume`, `run.get`, `run.list`, `space.ensure` and `space.erase`.
     /// A run's client, in `run.list`, is the `client` the connection's hello named.
     async fn runs_and_spaces(
@@ -1225,7 +1336,12 @@ impl Daemon {
             }
             methods::SPACE_ERASE => {
                 let params = params_of::<SpaceParams>(method, params)?;
-                printed(&off_worker(|| self.runner.erase(&params.name))?)
+                // The Claude Code installed now: what a run that recorded no version is
+                // taken as on, to choose its session files' layout (task #50).
+                let probed = self.claude().await.version;
+                printed(&off_worker(|| {
+                    self.runner.erase(&params.name, probed.as_deref())
+                })?)
             }
             _ => {
                 let params = params_of::<SpaceParams>(method, params)?;
@@ -1281,11 +1397,18 @@ impl Drop for Withdraw<'_> {
 struct UnpairParams {
     #[serde(default)]
     device: Option<String>,
+    /// Every device, said outright: as no `device` does.
+    #[serde(default)]
+    all: bool,
 }
 
 /// What a `not_gate` refusal says to do.
 const NOT_GATE_HINT: &str = "Only rlx's app holds the gate. A paired app presents its \
     gate_credential; to pair again, the user runs `rlxd gate unpair` on this host first.";
+
+/// What a host's `not_gate` on a pairing request says to do.
+const HOST_NOT_GATE_HINT: &str = "Approve the new device in rlx's app on a paired device. To \
+    start over instead, run `rlxd gate unpair --all` on this host, then pair again.";
 
 impl Daemon {
     /// `gate.pair` (5.1): mints a device's credential, for a peer that passes the
@@ -1328,22 +1451,33 @@ impl Daemon {
             }
         }
         let caller = session.app.as_ref().map(Hold::id);
-        let result = self
-            .gate
-            .pair(device.as_deref(), params.gate_credential.as_deref(), caller);
+        // The process asking, as the peer check saw it: the audit keeps it with the pairing.
+        let asker =
+            rlxd_proto::GatePeer::new(session.peer.pid(), session.peer.image()).unwrap_or_default();
+        let result = self.gate.pair_as(
+            device.as_deref(),
+            params.gate_credential.as_deref(),
+            caller,
+            asker.clone(),
+        );
         let paired = match result {
             Ok(paired) => paired,
             Err(Refused::NeedsApproval(device)) => {
-                if let Err(message) = self.await_approval(&device, &session.peer).await {
-                    return refuse(message);
-                }
+                let (approver, request_id) = match self.await_approval(&device, &session.peer).await
+                {
+                    Ok(approved) => approved,
+                    Err(message) => return refuse(message),
+                };
                 // The wait can be long: check the peer again before minting.
                 if !self.gate.dev_mode()
                     && let Err(message) = verify(&session.peer).await
                 {
                     return refuse(format!("after the approval, {message}"));
                 }
-                match self.gate.pair_approved(&device) {
+                match self
+                    .gate
+                    .pair_approved_as(&device, &approver, &request_id, asker)
+                {
                     Ok(paired) => paired,
                     Err(Refused::NotGate(message) | Refused::Failed(message)) => {
                         return refuse(message);
@@ -1359,6 +1493,7 @@ impl Daemon {
                 return Err(error(codes::INTERNAL, &message));
             }
         };
+        // The pairing is in the audit, and on the gate topic, before its reply.
         if params.gate_credential.is_some() {
             warning!(
                 "gate: device {:?} paired again; its old credential is refused from now on, \
@@ -1383,10 +1518,15 @@ impl Daemon {
         Ok((object(&data), minted))
     }
 
-    /// Waits for a paired device or the user to approve a new device's pairing. The
-    /// request is withdrawn however the wait ends, also when this future is dropped
-    /// because the requester left.
-    async fn await_approval(&self, device: &str, peer: &Peer) -> Result<(), String> {
+    /// Waits for a paired device's app (or, while none is paired, the user on the host)
+    /// to approve a new device's pairing: who did, and the request's id. The request is
+    /// withdrawn however the wait ends, also when this future is dropped because the
+    /// requester left, and expires when no answer comes in time.
+    async fn await_approval(
+        &self,
+        device: &str,
+        peer: &Peer,
+    ) -> Result<(Approver, String), String> {
         let request = match self.gate.request(device, peer.pid(), peer.image()) {
             Ok(request) => request,
             Err(Refused::NotGate(message) | Refused::Failed(message)) => return Err(message),
@@ -1398,46 +1538,66 @@ impl Daemon {
             request_id: &id,
         };
         warning!(
-            "gate: device {device:?} ({peer}) asks to pair as request {id}; a paired device \
-             approves it, or the user runs `rlxd gate pair --request-id {id}` on this host, \
-             within {} s",
-            gate::PAIR_WAIT.as_secs()
+            "gate: device {device:?} ({peer}) asks to pair as request {id}; rlx's app on a \
+             paired device approves it within {} s",
+            gate::pair_wait().as_secs()
         );
         let answered = tokio::select! {
-            answered = tokio::time::timeout(gate::PAIR_WAIT, request.answer) => Some(answered),
+            answered = tokio::time::timeout(gate::pair_wait(), request.answer) => Some(answered),
             () = self.stopped() => None,
         };
         match answered {
             // gate.pair_answer logged who approved it.
-            Some(Ok(Ok(gate::Answer::Approved))) => Ok(()),
+            Some(Ok(Ok(gate::Answer::Approved(approver)))) => Ok((approver, id.clone())),
             Some(Ok(Ok(gate::Answer::Denied(by)))) => {
                 Err(format!("pairing device {device:?} was denied by {by}"))
             }
             Some(Ok(Err(_))) | None => Err("rlxd is stopping".to_owned()),
-            Some(Err(_)) => Err(format!(
-                "pairing device {device:?} needs an approval: a paired device, or `rlxd gate \
-                 pair --request-id {id}` on this host, within {} s, and none came",
-                gate::PAIR_WAIT.as_secs()
-            )),
+            Some(Err(_)) => {
+                self.gate.expire(&id);
+                Err(format!(
+                    "pairing device {device:?} needs an approval from rlx's app on a paired \
+                     device, within {} s, and none came",
+                    gate::pair_wait().as_secs()
+                ))
+            }
         }
     }
 
-    /// `gate.pair_requests`: for a paired app, or the user (a cli or tui client).
+    /// `gate.pair_requests`: for whoever may answer them ([`Daemon::may_answer`]).
     fn gate_pair_requests(&self, session: &Session) -> Result<Data, ErrorBody> {
-        self.may_answer(session)?;
+        self.may_answer(session, methods::GATE_PAIR_REQUESTS)?;
         Ok(object(&json!({"requests": self.gate.requests()})))
     }
 
-    /// `gate.pair_answer`: a paired app, or the user (a cli or tui client), approves or
-    /// denies a waiting request.
+    /// `gate.pair_answer`: a paired app approves or denies a waiting request; the user on
+    /// the host (a cli or tui client) only while no device is paired.
     fn gate_pair_answer(&self, session: &Session, params: &Data) -> Result<Data, ErrorBody> {
-        let by = self.may_answer(session)?;
+        let approver = self.may_answer(session, methods::GATE_PAIR_ANSWER)?;
         let params: AnswerParams = parse(params)?;
         let request_id = params.request_id;
-        let device = self
+        let (device, by) = self
             .gate
-            .answer(&request_id, params.approve, params.force, &by)
+            .answer(&request_id, params.approve, params.force, &approver)
             .map_err(|e| match e {
+                AnswerError::NotGate(message) => {
+                    info!(
+                        "gate.pair_answer refused ({} {}, {}): {message} (not_gate)",
+                        role_name(session.role),
+                        session.client,
+                        session.peer
+                    );
+                    let hint = if approver == Approver::Host {
+                        HOST_NOT_GATE_HINT
+                    } else {
+                        NOT_GATE_HINT
+                    };
+                    error(codes::NOT_GATE, &message).with_hint(hint)
+                }
+                AnswerError::Failed(message) => {
+                    warning!("gate.pair_answer failed: {message}");
+                    error(codes::INTERNAL, &message)
+                }
                 AnswerError::NoRequest => {
                     let waiting = self.gate.requests().len();
                     error(
@@ -1456,27 +1616,50 @@ impl Daemon {
                 .with_hint("If this is that device, approve it with `--force`."),
             })?;
         info!(
-            "gate: pairing request {request_id} for {device:?} {} by {by}",
+            "gate: pairing request {request_id} for {device:?} {} by {by:?}",
             if params.approve { "approved" } else { "denied" }
         );
         Ok(object(&json!({
             "request_id": request_id,
             "device": device,
             "approved": params.approve,
+            "approved_by": by,
         })))
     }
 
-    /// Who answers for `session`: its device, or the user. `not_gate` for anyone else.
-    fn may_answer(&self, session: &Session) -> Result<String, ErrorBody> {
+    /// Who answers pairing requests for `session`, in `method`: an app connection holding
+    /// the gate, as its device; the user on the host (a cli or tui client) only while no
+    /// device is paired, in dev mode too. `not_gate` for anyone else: once a device is
+    /// paired, only a paired app approves a new one (the hub's ruling on review #1991).
+    /// The gate checks the approver again when it answers, under its lock.
+    fn may_answer(&self, session: &Session, method: &str) -> Result<Approver, ErrorBody> {
         if let Some(hold) = &session.app {
-            return Ok(format!("device {:?}", hold.device()));
+            return self.gate.approver_of(hold).ok_or_else(|| {
+                error(codes::NOT_GATE, "this connection no longer holds the gate")
+                    .with_hint(NOT_GATE_HINT)
+            });
         }
+        let refused = |message: &str, hint: &str| {
+            info!(
+                "{method} refused ({} {}, {}): {message} (not_gate)",
+                role_name(session.role),
+                session.client,
+                session.peer
+            );
+            Err(error(codes::NOT_GATE, message).with_hint(hint))
+        };
         match session.role {
-            Role::Cli | Role::Tui => Ok("the user on this host".to_owned()),
-            _ => Err(error(
-                codes::NOT_GATE,
-                "only a paired app, or the user on this host, answers pairing requests",
-            )),
+            Role::Cli | Role::Tui if self.gate.host_may_answer() => Ok(Approver::Host),
+            Role::Cli | Role::Tui => refused(
+                "a device is paired, so only rlx's app on a paired device lists and answers \
+                 pairing requests; the user on this host does only while no device is paired",
+                HOST_NOT_GATE_HINT,
+            ),
+            _ => refused(
+                "only rlx's app on a paired device, or the user on this host while no device \
+                 is paired, answers pairing requests",
+                NOT_GATE_HINT,
+            ),
         }
     }
 
@@ -1489,6 +1672,12 @@ impl Daemon {
             ));
         }
         let params: UnpairParams = parse(params)?;
+        if params.all && params.device.is_some() {
+            return Err(error(
+                codes::INVALID_PARAMS,
+                "gate.unpair takes a device or all, not both",
+            ));
+        }
         let (names, dropped) = self
             .gate
             .unpair(params.device.as_deref())
@@ -1506,6 +1695,27 @@ impl Daemon {
         };
         warning!("gate unpaired: {which}, by the user; {dropped} app connection(s) dropped");
         Ok(object(&json!({"unpaired": names, "dropped": dropped})))
+    }
+
+    /// `gate.audit {limit?}`: the gate's latest audit records, for an app connection
+    /// holding the gate only. Any other gets `not_gate`.
+    fn gate_audit(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
+        if session.app.as_ref().is_none_or(Hold::is_kicked) {
+            return Err(error(
+                codes::NOT_GATE,
+                "only rlx's app, holding the gate, reads the gate's audit",
+            )
+            .with_hint(NOT_GATE_HINT));
+        }
+        let params = params_of::<GateAuditParams>(methods::GATE_AUDIT, params)?;
+        let limit = usize::try_from(params.limit()).unwrap_or(usize::MAX);
+        let (records, unreadable) = off_worker(|| self.gate.audit(limit)).map_err(|e| {
+            error(
+                codes::INTERNAL,
+                &format!("cannot read the gate's audit: {e}"),
+            )
+        })?;
+        printed(&GateAuditData::new(records, unreadable))
     }
 }
 
@@ -1915,14 +2125,43 @@ where
             }
             _ = gone.changed(), if subscription.pty.is_some() => {}
             () = daemon.stopped() => stopping = true,
-            () = kicked(session) => return end_watch(session, Flow::Dropped),
+            () = kicked(session) => {
+                drain_before_drop(daemon, &mut subscription, writer).await;
+                return end_watch(session, Flow::Dropped);
+            }
             frame = watch.next_line(frames) => {
                 if let Some(flow) =
                     answer_in_stream(daemon, session, frames, writer, watch, frame).await
                 {
+                    if matches!(flow, Flow::Dropped) {
+                        drain_before_drop(daemon, &mut subscription, writer).await;
+                    }
                     return end_watch(session, flow);
                 }
             }
+        }
+    }
+}
+
+/// Sends an event stream's events published before its app connection was dropped from
+/// the gate, so the connection gets the `gate.unpaired` or `gate.paired` that dropped it
+/// (published before the kick) ahead of its `not_gate`. Stops at the head as it was
+/// when called, and at the first failed write. A PTY's stream carries none of those.
+async fn drain_before_drop<W: AsyncWrite + Unpin>(
+    daemon: &Daemon,
+    subscription: &mut Subscription,
+    writer: &mut W,
+) {
+    if subscription.pty.is_some() {
+        return;
+    }
+    let head = daemon.bus.head();
+    while subscription.cursor.after() < head {
+        let lines = daemon
+            .bus
+            .read(&mut subscription.cursor, bus::BATCH, bus::BATCH_BYTES);
+        if lines.is_empty() || send_lines(writer, &lines).await.is_err() {
+            return;
         }
     }
 }
@@ -2343,7 +2582,7 @@ impl Daemon {
     }
 
     /// `connectors.login {id}`: for `app`, `cli` and `tui`; `remote` is refused.
-    fn connectors_login(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
+    async fn connectors_login(&self, session: &Session, params: Params) -> Result<Data, ErrorBody> {
         let method = methods::CONNECTORS_LOGIN;
         if !sees_sign_in(session.role) {
             return Err(role_refused(
@@ -2353,7 +2592,10 @@ impl Daemon {
             ));
         }
         let params = params_of::<ConnectorsLoginParams>(method, params)?;
-        printed(&self.connectors.login(&self.ptys, &params.id))
+        // Its Claude Code's secrets (#52), had before it starts: a login that cannot have
+        // them ends `secret_unavailable`.
+        let secrets = self.secrets.for_child().await;
+        printed(&self.connectors.login(&self.ptys, &params.id, secrets))
     }
 }
 
@@ -2365,6 +2607,25 @@ impl Daemon {
 /// every waiter gets its turn.
 fn off_worker<T>(work: impl FnOnce() -> T) -> T {
     tokio::task::block_in_place(work)
+}
+
+/// Refuses `method` of a routing preference (#62) to a `remote` connection: it may read
+/// them, but a preference outlives its run, and would move every later run of every
+/// client, where a remote run's own pin moves only that run. Nothing changes.
+fn remote_routes_nothing(session: &Session, method: &str, key: &str) -> Result<(), ErrorBody> {
+    if session.role == Role::Remote && key.starts_with(routing_keys::PREFIX) {
+        info!(
+            "settings: {method} of {key} refused for {} {} (role_not_allowed)",
+            role_name(session.role),
+            session.client
+        );
+        return Err(role_refused(
+            session.role,
+            method,
+            "app, cli and tui may change a routing preference; remote may read them.",
+        ));
+    }
+    Ok(())
 }
 
 /// Who a connection is, to the settings: app-role only while it holds the gate.
@@ -2379,6 +2640,8 @@ fn writer<'a>(session: &'a Session, who: &'a str) -> settings::Writer<'a> {
     settings::Writer {
         app: hold.is_some(),
         device: hold.map(Hold::device),
+        role: session.role,
+        client: &session.client,
         who,
     }
 }
@@ -2388,9 +2651,46 @@ fn params_of<T: serde::de::DeserializeOwned>(method: &str, params: Params) -> Re
     serde_json::from_value(Value::Object(params)).map_err(|e| {
         error(
             codes::INVALID_PARAMS,
-            &format!("{method}'s params are not valid: {e}"),
+            &format!("{method}'s params are not valid: {}", without_values(&e)),
         )
     })
+}
+
+/// `error`, a parse error, as a log or a reply may say it: each quoted span shown as `"…"`
+/// and each backticked one as `` `…` `` (serde writes a value it was given as `string "…"`,
+/// and a name it did not expect as `` unknown variant `…` ``), so no value, a secret among
+/// them (#52), is ever repeated. What kind of error, and where, is kept.
+fn without_values(error: &dyn std::fmt::Display) -> String {
+    let text = error.to_string();
+    let mut shown = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                shown.push_str("\"…\"");
+                // To the closing quote, past any escaped one.
+                while let Some(inner) = chars.next() {
+                    match inner {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '`' => {
+                shown.push_str("`…`");
+                for inner in chars.by_ref() {
+                    if inner == '`' {
+                        break;
+                    }
+                }
+            }
+            _ => shown.push(c),
+        }
+    }
+    shown
 }
 
 /// `value`, printed as a reply's `data`.
@@ -2416,8 +2716,10 @@ fn refused(refused: settings::Refused) -> ErrorBody {
             &format!("rlxd knows no setting {key:?}"),
         )
         .with_hint(format!(
-            "Its settings: {}; any dotted key, <namespace>.<name>, is free to use.",
-            setting_keys::KNOWN.join(", ")
+            "Its settings: {}, {}; any dotted key, <namespace>.<name>, is free to use but \
+             under routing., which is rlxd's.",
+            setting_keys::KNOWN.join(", "),
+            routing_keys::ALL.join(", ")
         )),
         settings::Refused::NotGate(key) => error(
             codes::NOT_GATE,
@@ -2452,10 +2754,12 @@ fn sees_sign_in(role: Role) -> bool {
 }
 
 /// Whether a connection of `role` may call the PTY `method` (1.4): `cli` and `tui`, the
-/// fleet and the user, every one; `app` and `remote` the reads only. `remote` writes no
-/// PTY (hub #4436): a phone that ever messages an agent will do it through a dedicated
-/// gated verb, never raw PTY writes. On a connector sign-in's PTY, `remote` none
-/// (`Daemon::pty_seen`), and `pty.list` leaves that PTY out for it.
+/// fleet and the user, every one; `app` the reads only; `remote` `pty.list` alone. In
+/// 0.11.0 `remote` reads no PTY (hub #4574), neither `pty.screen` nor `pty.subscribe` on
+/// any, and no PTY's events reach it (`pty::EVENTS`); nor does it write one (hub #4436).
+/// The fleet's panes it will read with 1.8, and a phone that ever messages an agent will
+/// do it, through a dedicated gated verb, never raw PTY reads or writes. `pty.list`
+/// leaves a connector sign-in's PTY out for it (`pty::Host::list`).
 fn pty_allowed(role: Role, method: &str) -> bool {
     let read = matches!(
         method,
@@ -2463,7 +2767,8 @@ fn pty_allowed(role: Role, method: &str) -> bool {
     );
     match role {
         Role::Cli | Role::Tui => true,
-        Role::App | Role::Remote => read,
+        Role::App => read,
+        Role::Remote => method == methods::PTY_LIST,
         _ => false,
     }
 }
@@ -2472,8 +2777,8 @@ fn role_not_allowed(role: Role, method: &str) -> ErrorBody {
     role_refused(
         role,
         method,
-        "cli and tui may use every pty method; app and remote may list, read and \
-         subscribe read-only.",
+        "cli and tui may use every pty method; app may list, read and subscribe \
+         read-only; remote may only list.",
     )
 }
 
@@ -2602,6 +2907,7 @@ fn served() -> Vec<&'static str> {
         methods::GATE_PAIR_ANSWER,
         methods::GATE_DEVICES,
         methods::GATE_UNPAIR,
+        methods::GATE_AUDIT,
         methods::PTY_SPAWN,
         methods::PTY_WRITE,
         methods::PTY_RESIZE,
@@ -2664,17 +2970,11 @@ fn env_not_gate(what: &str) -> ErrorBody {
     )
 }
 
-/// The error a refused env change gets: `bad_env_key`, `secret_not_stored` for one of
-/// Claude Code's provider secrets and `subscription_login` for a subscription login's token
-/// (each named, its value never), or `invalid_params` for a value.
+/// The error a refused env change gets: `bad_env_key`, `subscription_login` for a
+/// subscription login's token (named, its value never), or `invalid_params` for a value.
 fn env_refused(refusal: EnvRefusal) -> ErrorBody {
     match &refusal {
         EnvRefusal::BadKey(_) => error(codes::BAD_ENV_KEY, &refusal.to_string()),
-        EnvRefusal::Secret(_) => error(codes::SECRET_NOT_STORED, &refusal.to_string()).with_hint(
-            "rlxd passes Claude Code's selectors (provider, endpoint, regions, models), but keeps \
-             no secret until its credential store: sign Claude Code in, or keep the secret \
-             where Claude Code reads it.",
-        ),
         EnvRefusal::Login(_) => error(codes::SUBSCRIPTION_LOGIN, &refusal.to_string()).with_hint(
             "A subscription login set for every run would override each run's own account: add \
              the account with `rlx accounts add`, and rlxd runs on it by its own home.",
@@ -2770,5 +3070,40 @@ mod tests {
             "the credential the client holds is paired again"
         );
         assert!(reloaded.device_of(&again.credential).is_none());
+    }
+
+    /// #52 (#4969's N2): a parse error is logged and replied with no value it was given:
+    /// serde's `invalid type: string "sk-…"` keeps its kind and loses the value.
+    #[test]
+    fn a_parse_error_is_said_without_the_values_it_was_given() {
+        let error = serde_json::from_value::<HelloParams>(json!({
+            "token": "t", "client": "c", "client_version": "1", "role": "app",
+            "env": "sk-ant-api03-hello-canary-91ab"
+        }))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("sk-ant-api03-hello-canary-91ab"),
+            "{error}"
+        );
+        let shown = without_values(&error);
+        assert!(!shown.contains("sk-ant"), "{shown}");
+        assert!(shown.contains("invalid type"), "{shown}");
+        assert_eq!(
+            without_values(&r#"a "q\"uoted" b and "two""#),
+            r#"a "…" b and "…""#
+        );
+        // serde's backticks too: `unknown variant `sk-…``.
+        let error = serde_json::from_value::<HelloParams>(json!({
+            "token": "t", "client": "c", "client_version": "1",
+            "role": "sk-ant-api03-role-canary-77"
+        }))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("sk-ant-api03-role-canary-77"),
+            "{error}"
+        );
+        let shown = without_values(&error);
+        assert!(!shown.contains("sk-ant"), "{shown}");
+        assert!(shown.contains("unknown variant `…`"), "{shown}");
     }
 }

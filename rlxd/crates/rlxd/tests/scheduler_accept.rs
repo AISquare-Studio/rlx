@@ -1,4 +1,4 @@
-//! The scheduler's Accept lines (handoff 0.10.3, 7.6), as written: real one-minute
+//! The scheduler's Accept lines (handoff 0.11.0, 7.6), as written: real one-minute
 //! schedules on the system's clock, captured with `rlxd events --follow --until …
 //! --timeout …`. Each takes one to three minutes, so they are `#[ignore]`d in the main
 //! test run, and rlxd.yml runs them in a job of their own on all three OSes:
@@ -26,10 +26,7 @@ fn link(root: &Path, scenario: &str) -> PathBuf {
         scenario.to_owned()
     };
     let path = dir.join(name);
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, &path).is_err() {
-        std::fs::copy(binary, &path).unwrap();
-    }
+    common::place_fake_claude(&path);
     dir.join(scenario)
 }
 

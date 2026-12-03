@@ -1,4 +1,4 @@
-"""Package rlxd's release archives and write rlxd-SHA256SUMS (handoff 0.10.3, 1.2).
+"""Package rlxd's release archives and write rlxd-SHA256SUMS (handoff 0.11.0, 1.2).
 
     python scripts/rlxd_archive.py pack --target T --bin-dir DIR --out OUT
     python scripts/rlxd_archive.py sums --dir OUT

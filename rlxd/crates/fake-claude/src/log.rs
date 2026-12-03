@@ -41,6 +41,7 @@ impl Log {
             "argv": super::printable(argv),
             "env": super::recorded_env(),
             "env_names": super::env_names(),
+            "env_digests": super::env_digests(),
             "stdin": [],
             "stdin_eof_at": null,
             "connected_at": null,

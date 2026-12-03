@@ -1,7 +1,7 @@
 # fake-claude
 
 Stand-ins for the `claude` binary, so rlxd's checks run in CI on three OSes with no
-model turn (handoff 0.10.3, "How to read the checks").
+model turn (handoff 0.11.0, "How to read the checks").
 
 `RLXD_CLAUDE_BIN=rlxd/tests/fixtures/fake-claude/<scenario>` makes rlxd run one in
 place of `claude`. Each scenario replays recorded stream-json, in the shape rlxapp's
@@ -26,6 +26,13 @@ handoff's `RLXD_CLAUDE_BIN=rlxd/tests/fixtures/fake-claude/<scenario>` can't ser
 `structured/` holds the recorded output, so that path is a folder. A scenario's recorded
 data stays in its folder here, compiled into the binary, and the checks compare against
 the same files.
+
+**The version it claims** is 2.1.314, in its `system/init`'s `claude_code_version` and in
+`claude --version`, unless its name says another after an `@`, the version's dots written
+`_`: `persist@2_1_332` plays `persist` and claims 2.1.332. A name carries it, not an
+environment variable, which rlxd may not pass on to a run; and no dot, which a program
+lookup would read as an extension. `space.erase`'s checks (task #50) pick a version with
+an evidence row, or one without, this way.
 
 | Scenario | What it does |
 |---|---|
@@ -162,6 +169,14 @@ a watch job's fallback run is), each plays `watch-call`.
 | `mcp-direct-slow-reply` | Answers a call rlxd denied only after 9 s |
 | `mcp-direct-slow-ask` | Asks `can_use_tool` only 3 s after the call |
 | `mcp-direct-orphan` | Leaves a process in a process group of its own holding its stderr for a minute (`lingering_pid` in the log), then writes an `assistant` line |
+
+Started as `<fake-claude> brain --stdio`, it plays rlx's brain instead (brain protocol 2,
+`crates/fake-claude/src/brain.rs`), for the checks of Claude Code's secrets (#52): `ping`,
+and `secret.set`, `secret.delete` and `secret.get`, kept in the JSON file
+`RLXD_TEST_SECRET_STORE` names, which a check puts outside the home (the system store's
+stand-in). Beside it, `store.locked` fails every secret call `secret_unavailable`, as a
+locked Keychain does, and `store.down` makes it exit before its hello. Its calls are logged
+in `store.calls` by method and names, never a value.
 
 Each writes `$RLX_HOME/fake-claude.log.json` (rlxd sets `RLX_HOME` for every child; else `$AISQUARE_HOME`) in the handoff's shape: see the crate's
 documentation for each field. Like Claude Code, every scenario exits 1 for

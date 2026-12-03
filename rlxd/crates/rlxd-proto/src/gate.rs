@@ -1,8 +1,43 @@
-//! The gate's pairing (handoff 0.10.3, 5.1): `gate.pair`'s reply, the credential it mints
-//! for one device, and how that device paired.
+//! The `gate` topic and the gate's audit (handoff 0.11.0, 5.1, with the hub's ruling on
+//! the new-device approval path, 2026-11-29).
+//!
+//! - **Who approves a new device.** Once a device is paired, only a paired device's app
+//!   approves another (`gate.pair_answer`). The user on the host (`rlxd gate pair
+//!   --request-id`, a `cli` or `tui` connection) approves only while no device is paired:
+//!   the first device, and the first after `rlxd gate unpair --all`.
+//! - **The `gate` topic** carries pairing requests as they come and go
+//!   ([`types::PAIR_REQUESTED`], [`types::PAIR_ANSWERED`], [`types::PAIR_WITHDRAWN`],
+//!   [`types::PAIR_EXPIRED`]), and every pairing and unpairing ([`types::PAIRED`],
+//!   [`types::UNPAIRED`], [`types::PAIR_UNDONE`]), so a paired app can prompt without
+//!   polling and sees each change. Only an app-role connection that holds the gate reads
+//!   it: a `cli`, `tui` or `remote` subscriber never gets its events, and one that names
+//!   the topic gets `not_gate`.
+//! - **The audit.** Every pairing, answer and unpairing is also kept on disk, in
+//!   `<home>/rlxd/gate-audit.jsonl` (0600, one [`GateAuditRecord`] a line), before its
+//!   reply. Each names who approved it, `approved_by`: a paired device's name, or one of
+//!   [`approvers`]. It never holds a credential, a credential's hash or the token.
+//!   `gate.audit` ([`GateAuditParams`], [`GateAuditData`]) reads it, for a paired app
+//!   only.
+//! - **`gate.pair`'s reply** ([`GatePairData`]): the credential it mints for one device,
+//!   and how that device paired ([`GateRoute`]).
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use serde_json::{Value, json};
+
+use crate::check::{self, Invalid, drop_null, present};
+use crate::envelope::Data;
+
+/// The longest device name, in characters, as rlxd keeps it.
+pub const MAX_DEVICE: usize = 64;
+
+/// The most records one `gate.audit` returns.
+pub const MAX_AUDIT_LIMIT: u32 = 1000;
+
+/// How many records a `gate.audit` without `limit` returns.
+pub const DEFAULT_AUDIT_LIMIT: u32 = 100;
 
 /// How a device was paired (5.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -55,5 +90,922 @@ impl GatePairData {
             device: device.into(),
             route,
         }
+    }
+}
+
+/// The types of the `gate` topic. A client must also accept types not listed here.
+pub mod types {
+    /// [`GatePairRequested`](crate::GatePairRequested): a new device asks to pair, and
+    /// waits for a paired app to answer.
+    pub const PAIR_REQUESTED: &str = "gate.pair_requested";
+    /// [`GatePairAnswered`](crate::GatePairAnswered): a request was approved or denied.
+    pub const PAIR_ANSWERED: &str = "gate.pair_answered";
+    /// [`GatePairEnded`](crate::GatePairEnded): the asking client left, or rlxd stopped,
+    /// before an answer came.
+    pub const PAIR_WITHDRAWN: &str = "gate.pair_withdrawn";
+    /// [`GatePairEnded`](crate::GatePairEnded): no answer came in time.
+    pub const PAIR_EXPIRED: &str = "gate.pair_expired";
+    /// [`GatePaired`](crate::GatePaired): a device got a new credential.
+    pub const PAIRED: &str = "gate.paired";
+    /// [`GateUnpaired`](crate::GateUnpaired): the user unpaired devices.
+    pub const UNPAIRED: &str = "gate.unpaired";
+    /// [`GatePairUndone`](crate::GatePairUndone): a pairing's reply never reached its
+    /// client, so rlxd undid it.
+    pub const PAIR_UNDONE: &str = "gate.pair_undone";
+
+    /// The types the audit keeps: the pairings, answers and unpairings, not the requests.
+    pub const AUDITED: &[&str] = &[PAIRED, PAIR_ANSWERED, UNPAIRED, PAIR_UNDONE];
+}
+
+/// What `approved_by` says when no paired device approved. No device may take one of
+/// these names, nor one that looks like it.
+pub mod approvers {
+    /// The user on the host, trusting the first use: a pairing while no device is
+    /// paired, in a home that never had one.
+    pub const CLI_TOFU: &str = "cli-tofu";
+    /// The user on the host, after a reset: `rlxd gate unpair --all` itself, and a
+    /// pairing while no device is paired, once one had been.
+    pub const CLI_RESET: &str = "cli-reset";
+    /// The user on the host, unpairing one device.
+    pub const CLI: &str = "cli";
+
+    /// Every name above.
+    pub const ALL: &[&str] = &[CLI_TOFU, CLI_RESET, CLI];
+}
+
+/// The process that asked to pair, as the socket's peer check saw it.
+///
+/// ```json
+/// {"pid": 4242, "image": "/Applications/rlx.app/Contents/MacOS/rlx"}
+/// ```
+#[derive(Clone, Debug, Default, PartialEq, Eq, JsonSchema)]
+#[schemars(title = "GatePeer")]
+#[non_exhaustive]
+pub struct GatePeer {
+    /// Its pid, when the OS gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null, range(min = 1, max = 2_147_483_647))]
+    pub pid: Option<u32>,
+    /// Its binary's path, when rlxd could read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null, length(min = 1))]
+    pub image: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "GatePeer")]
+struct UncheckedPeer {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pid: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    image: Option<String>,
+}
+
+impl GatePeer {
+    /// The peer `pid`, running `image`.
+    pub fn new(pid: Option<u32>, image: Option<String>) -> Result<Self, Invalid> {
+        let peer = Self { pid, image };
+        peer.validate()?;
+        Ok(peer)
+    }
+
+    /// This peer, when anything of it is known.
+    pub fn known(self) -> Option<Self> {
+        (self.pid.is_some() || self.image.is_some()).then_some(self)
+    }
+
+    /// Whether this peer keeps every rule of its schema.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        if let Some(pid) = self.pid {
+            check::pid("pid", pid)?;
+        }
+        if let Some(image) = &self.image {
+            check::non_empty("image", image)?;
+        }
+        Ok(())
+    }
+}
+
+/// `gate.pair_requested`'s data: a new device asks to pair, and waits until
+/// `expires_at` for a paired app to answer it with `gate.pair_answer`.
+///
+/// ```json
+/// {"request_id": "3f9a0c1d2e4b5a69", "device": "Sam's phone", "route": "local",
+///  "peer": {"pid": 4242, "image": "/Applications/rlx.app/Contents/MacOS/rlx"},
+///  "revoked": false, "requested_at": "2026-11-29T12:00:00.000Z",
+///  "expires_at": "2026-11-29T12:02:00.000Z"}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(title = "GatePairRequested")]
+#[non_exhaustive]
+pub struct GatePairRequested {
+    /// The request's id, for `gate.pair_answer`.
+    #[schemars(regex(pattern = "^[0-9a-f]{16}$"))]
+    pub request_id: String,
+    /// The name the new device asks for.
+    #[schemars(length(min = 1, max = 64))]
+    pub device: String,
+    /// How it pairs: `local`.
+    #[schemars(regex(pattern = "^(local|ssh)$"))]
+    pub route: String,
+    /// The process that asked.
+    pub peer: GatePeer,
+    /// Whether the user unpaired a device of that name: approving it needs `force`.
+    pub revoked: bool,
+    /// When it asked.
+    #[schemars(extend("format" = "date-time"))]
+    pub requested_at: String,
+    /// When it stops waiting.
+    #[schemars(extend("format" = "date-time"))]
+    pub expires_at: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "GatePairRequested")]
+struct UncheckedRequested {
+    request_id: String,
+    device: String,
+    route: String,
+    peer: GatePeer,
+    revoked: bool,
+    requested_at: String,
+    expires_at: String,
+}
+
+impl GatePairRequested {
+    /// Request `request_id` of the new `device`, by `peer`, from `requested_at` until
+    /// `expires_at`, over `route`.
+    pub fn new(
+        request_id: impl Into<String>,
+        device: impl Into<String>,
+        route: impl Into<String>,
+        peer: GatePeer,
+        revoked: bool,
+        requested_at: impl Into<String>,
+        expires_at: impl Into<String>,
+    ) -> Result<Self, Invalid> {
+        let requested = Self {
+            request_id: request_id.into(),
+            device: device.into(),
+            route: route.into(),
+            peer,
+            revoked,
+            requested_at: requested_at.into(),
+            expires_at: expires_at.into(),
+        };
+        requested.validate()?;
+        Ok(requested)
+    }
+
+    /// Whether this request keeps every rule of its schema.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        check_request_id("request_id", &self.request_id)?;
+        check_device("device", &self.device)?;
+        check_route("route", &self.route)?;
+        self.peer.validate().map_err(|e| e.within("peer"))?;
+        check::date_time("requested_at", &self.requested_at)?;
+        check::date_time("expires_at", &self.expires_at)
+    }
+}
+
+/// `gate.pair_answered`'s data: request `request_id` was approved or denied, by
+/// `approved_by`, the device whose app answered, or the user on the host (one of the
+/// `approvers`) while no device was paired. An approved device still has to pass the peer
+/// check again before it gets its credential, which `gate.paired` then says.
+///
+/// ```json
+/// {"request_id": "3f9a0c1d2e4b5a69", "device": "Sam's phone", "approved": true,
+///  "approved_by": "Sam MacBook",
+///  "peer": {"pid": 4242, "image": "/Applications/rlx.app/Contents/MacOS/rlx"}}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(title = "GatePairAnswered")]
+#[non_exhaustive]
+pub struct GatePairAnswered {
+    /// The request.
+    #[schemars(regex(pattern = "^[0-9a-f]{16}$"))]
+    pub request_id: String,
+    /// The name the new device asked for.
+    #[schemars(length(min = 1, max = 64))]
+    pub device: String,
+    /// Approved, or denied.
+    pub approved: bool,
+    /// Who answered: a paired device's name, or `cli-tofu` or `cli-reset`.
+    #[schemars(length(min = 1, max = 64))]
+    pub approved_by: String,
+    /// The process that asked, as the peer check saw it, when the OS gave anything of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub peer: Option<GatePeer>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "GatePairAnswered")]
+struct UncheckedAnswered {
+    request_id: String,
+    device: String,
+    approved: bool,
+    approved_by: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    peer: Option<GatePeer>,
+}
+
+impl GatePairAnswered {
+    /// Request `request_id` for `device`, `approved` or not, by `approved_by`.
+    pub fn new(
+        request_id: impl Into<String>,
+        device: impl Into<String>,
+        approved: bool,
+        approved_by: impl Into<String>,
+    ) -> Result<Self, Invalid> {
+        let answered = Self {
+            request_id: request_id.into(),
+            device: device.into(),
+            approved,
+            approved_by: approved_by.into(),
+            peer: None,
+        };
+        answered.validate()?;
+        Ok(answered)
+    }
+
+    /// This answer, naming the process that asked, when anything of it is known.
+    #[must_use]
+    pub fn with_peer(mut self, peer: GatePeer) -> Self {
+        self.peer = peer.known();
+        self
+    }
+
+    /// Whether this answer keeps every rule of its schema.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        check_request_id("request_id", &self.request_id)?;
+        check_device("device", &self.device)?;
+        check_device("approved_by", &self.approved_by)?;
+        if let Some(peer) = &self.peer {
+            peer.validate().map_err(|e| e.within("peer"))?;
+        }
+        Ok(())
+    }
+}
+
+/// `gate.pair_withdrawn`'s and `gate.pair_expired`'s data: request `request_id` stopped
+/// waiting with no answer, and nothing was paired.
+///
+/// ```json
+/// {"request_id": "3f9a0c1d2e4b5a69", "device": "Sam's phone"}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(title = "GatePairEnded")]
+#[non_exhaustive]
+pub struct GatePairEnded {
+    /// The request.
+    #[schemars(regex(pattern = "^[0-9a-f]{16}$"))]
+    pub request_id: String,
+    /// The name the new device asked for.
+    #[schemars(length(min = 1, max = 64))]
+    pub device: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "GatePairEnded")]
+struct UncheckedEnded {
+    request_id: String,
+    device: String,
+}
+
+impl GatePairEnded {
+    /// Request `request_id`, for `device`, ended unanswered.
+    pub fn new(request_id: impl Into<String>, device: impl Into<String>) -> Result<Self, Invalid> {
+        let ended = Self {
+            request_id: request_id.into(),
+            device: device.into(),
+        };
+        ended.validate()?;
+        Ok(ended)
+    }
+
+    /// Whether this end keeps every rule of its schema.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        check_request_id("request_id", &self.request_id)?;
+        check_device("device", &self.device)
+    }
+}
+
+/// `gate.paired`'s data: `device` got a new credential, approved by `approved_by`. For a
+/// new device, that is the paired device whose app approved it (its request is
+/// `request_id`), or, while no device was paired, the user on the host: `cli-tofu` the
+/// first time, `cli-reset` after an unpair left none. A device that re-paired itself,
+/// with its current credential, is its own approver (`re_paired`), and its old
+/// credential's connections were dropped.
+///
+/// ```json
+/// {"device": "Sam's phone", "route": "local", "approved_by": "Sam MacBook",
+///  "re_paired": false, "request_id": "3f9a0c1d2e4b5a69",
+///  "peer": {"pid": 4242, "image": "/Applications/rlx.app/Contents/MacOS/rlx"}}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(title = "GatePaired")]
+#[non_exhaustive]
+pub struct GatePaired {
+    /// The device.
+    #[schemars(length(min = 1, max = 64))]
+    pub device: String,
+    /// How it paired: `local`.
+    #[schemars(regex(pattern = "^(local|ssh)$"))]
+    pub route: String,
+    /// Who approved it: a paired device's name, or `cli-tofu` or `cli-reset`.
+    #[schemars(length(min = 1, max = 64))]
+    pub approved_by: String,
+    /// Whether the device replaced its own credential.
+    pub re_paired: bool,
+    /// The request a paired app or the user approved, for a new device that asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null, regex(pattern = "^[0-9a-f]{16}$"))]
+    pub request_id: Option<String>,
+    /// The process that paired, as the peer check saw it, when the OS gave anything of it:
+    /// its pid and binary, never its credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null)]
+    pub peer: Option<GatePeer>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "GatePaired")]
+struct UncheckedPaired {
+    device: String,
+    route: String,
+    approved_by: String,
+    re_paired: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    request_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    peer: Option<GatePeer>,
+}
+
+impl GatePaired {
+    /// `device`, paired over `route`, approved by `approved_by`; `re_paired` when it
+    /// replaced its own credential.
+    pub fn new(
+        device: impl Into<String>,
+        route: impl Into<String>,
+        approved_by: impl Into<String>,
+        re_paired: bool,
+    ) -> Result<Self, Invalid> {
+        let paired = Self {
+            device: device.into(),
+            route: route.into(),
+            approved_by: approved_by.into(),
+            re_paired,
+            request_id: None,
+            peer: None,
+        };
+        paired.validate()?;
+        Ok(paired)
+    }
+
+    /// This pairing, naming the process that paired, when anything of it is known.
+    #[must_use]
+    pub fn with_peer(mut self, peer: GatePeer) -> Self {
+        self.peer = peer.known();
+        self
+    }
+
+    /// This pairing, of the request `request_id`.
+    pub fn with_request(mut self, request_id: Option<String>) -> Result<Self, Invalid> {
+        self.request_id = request_id;
+        self.validate()?;
+        Ok(self)
+    }
+
+    /// Whether this pairing keeps every rule of its schema.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        check_device("device", &self.device)?;
+        check_route("route", &self.route)?;
+        check_device("approved_by", &self.approved_by)?;
+        if let Some(request_id) = &self.request_id {
+            check_request_id("request_id", request_id)?;
+        }
+        if let Some(peer) = &self.peer {
+            peer.validate().map_err(|e| e.within("peer"))?;
+        }
+        Ok(())
+    }
+}
+
+/// `gate.unpaired`'s data: the user unpaired `devices`, and rlxd dropped their `dropped`
+/// app connections. `all` is `rlxd gate unpair --all` (or `rlxd gate unpair` with no
+/// device), the reset, by `cli-reset`; one device by name is by `cli`. Every app
+/// connection still holding the gate gets it, the ones dropped by it included, before
+/// they are dropped.
+///
+/// ```json
+/// {"devices": ["Sam's phone"], "all": false, "approved_by": "cli", "dropped": 1}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(title = "GateUnpaired")]
+#[non_exhaustive]
+pub struct GateUnpaired {
+    /// The devices unpaired, which may be none.
+    #[schemars(inner(length(min = 1, max = 64)))]
+    pub devices: Vec<String>,
+    /// Whether every device was unpaired.
+    pub all: bool,
+    /// Who unpaired them: `cli-reset` for every device, `cli` for one.
+    #[schemars(length(min = 1, max = 64))]
+    pub approved_by: String,
+    /// The app connections dropped.
+    pub dropped: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "GateUnpaired")]
+struct UncheckedUnpaired {
+    devices: Vec<String>,
+    all: bool,
+    approved_by: String,
+    dropped: u64,
+}
+
+impl GateUnpaired {
+    /// `devices` unpaired (`all` of them, or not) by `approved_by`, dropping `dropped`
+    /// connections.
+    pub fn new(
+        devices: Vec<String>,
+        all: bool,
+        approved_by: impl Into<String>,
+        dropped: u64,
+    ) -> Result<Self, Invalid> {
+        let unpaired = Self {
+            devices,
+            all,
+            approved_by: approved_by.into(),
+            dropped,
+        };
+        unpaired.validate()?;
+        Ok(unpaired)
+    }
+
+    /// Whether this unpairing keeps every rule of its schema.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        for (index, device) in self.devices.iter().enumerate() {
+            check_device(&format!("devices.{index}"), device)?;
+        }
+        check_device("approved_by", &self.approved_by)
+    }
+}
+
+/// `gate.pair_undone`'s data: `device`'s new credential never reached its client, so
+/// rlxd undid the pairing. A new device is unpaired again; a device that re-paired itself
+/// (`re_paired`) keeps its previous credential.
+///
+/// ```json
+/// {"device": "Sam's phone", "re_paired": false}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(title = "GatePairUndone")]
+#[non_exhaustive]
+pub struct GatePairUndone {
+    /// The device.
+    #[schemars(length(min = 1, max = 64))]
+    pub device: String,
+    /// Whether it was a re-pairing, whose previous credential is back.
+    pub re_paired: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "GatePairUndone")]
+struct UncheckedUndone {
+    device: String,
+    re_paired: bool,
+}
+
+impl GatePairUndone {
+    /// `device`'s pairing undone; `re_paired` when it was a re-pairing.
+    pub fn new(device: impl Into<String>, re_paired: bool) -> Result<Self, Invalid> {
+        let undone = Self {
+            device: device.into(),
+            re_paired,
+        };
+        undone.validate()?;
+        Ok(undone)
+    }
+
+    /// Whether this undo keeps every rule of its schema.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        check_device("device", &self.device)
+    }
+}
+
+/// One record of the gate's audit, `<home>/rlxd/gate-audit.jsonl`: one of the `gate`
+/// topic's pairings, answers and unpairings (`types::AUDITED`), with when it happened.
+/// Its `data` is that event's.
+///
+/// ```json
+/// {"time": "2026-11-29T12:00:05.000Z", "type": "gate.paired",
+///  "data": {"device": "Sam's phone", "route": "local", "approved_by": "Sam MacBook",
+///           "re_paired": false, "request_id": "3f9a0c1d2e4b5a69"}}
+/// ```
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct GateAuditRecord {
+    /// When it happened: RFC 3339, in UTC, to the millisecond.
+    pub time: String,
+    /// What happened: `gate.paired`, `gate.pair_answered`, `gate.unpaired` or
+    /// `gate.pair_undone`.
+    pub r#type: String,
+    /// The event's data.
+    pub data: Data,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "GateAuditRecord")]
+struct UncheckedRecord {
+    time: String,
+    r#type: String,
+    data: Data,
+}
+
+impl GateAuditRecord {
+    /// A record of `type`, whose data is `data`, at `time`.
+    pub fn new(
+        time: impl Into<String>,
+        r#type: impl Into<String>,
+        data: Data,
+    ) -> Result<Self, Invalid> {
+        let record = Self {
+            time: time.into(),
+            r#type: r#type.into(),
+            data,
+        };
+        record.validate()?;
+        Ok(record)
+    }
+
+    /// Whether this record keeps every rule of its schema: its time, an audited type, and
+    /// that type's data.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        check::date_time("time", &self.time)?;
+        let data = Value::Object(self.data.clone());
+        let checked = match self.r#type.as_str() {
+            types::PAIRED => GatePaired::deserialize(data).map(drop),
+            types::PAIR_ANSWERED => GatePairAnswered::deserialize(data).map(drop),
+            types::UNPAIRED => GateUnpaired::deserialize(data).map(drop),
+            types::PAIR_UNDONE => GatePairUndone::deserialize(data).map(drop),
+            other => {
+                return Err(Invalid::new(
+                    "type",
+                    format!("{other:?} is not one the audit keeps"),
+                ));
+            }
+        };
+        checked.map_err(|e| Invalid::new("data", e.to_string()))
+    }
+}
+
+impl JsonSchema for GateAuditRecord {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("GateAuditRecord")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let typed = typed_data(generator, types::AUDITED);
+        json_schema!({
+            "description": "One record of the gate's audit: one of the gate topic's \
+                            pairings, answers and unpairings, with when it happened. Its \
+                            data is that event's.",
+            "type": "object",
+            "properties": {
+                "time": {
+                    "description": "When it happened: RFC 3339, in UTC, to the millisecond.",
+                    "type": "string",
+                    "format": "date-time",
+                },
+                "type": {
+                    "description": "What happened.",
+                    "enum": types::AUDITED,
+                },
+                "data": {"type": "object"},
+            },
+            "required": ["time", "type", "data"],
+            "allOf": typed,
+        })
+    }
+}
+
+/// `gate.audit`'s params: how many of the latest records to read.
+///
+/// ```json
+/// {"limit": 20}
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, JsonSchema)]
+#[schemars(title = "GateAuditParams")]
+#[non_exhaustive]
+pub struct GateAuditParams {
+    /// At most this many records, the latest: 100 when absent, at most 1000.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = drop_null, range(min = 1, max = 1000))]
+    pub limit: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "GateAuditParams")]
+struct UncheckedAuditParams {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    limit: Option<u32>,
+}
+
+impl GateAuditParams {
+    /// The latest `limit` records, or the default number.
+    pub fn new(limit: Option<u32>) -> Result<Self, Invalid> {
+        let params = Self { limit };
+        params.validate()?;
+        Ok(params)
+    }
+
+    /// How many records to read.
+    pub fn limit(&self) -> u32 {
+        self.limit.unwrap_or(DEFAULT_AUDIT_LIMIT)
+    }
+
+    /// Whether these params keep every rule of their schema.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        if let Some(limit) = self.limit {
+            check::at_least("limit", u64::from(limit), 1)?;
+            check::at_most("limit", u64::from(limit), u64::from(MAX_AUDIT_LIMIT))?;
+        }
+        Ok(())
+    }
+}
+
+/// `gate.audit`'s reply: the gate's latest audit records, oldest first. A record the file
+/// holds but that can't be read, as a line a crash cut short, is left out and counted in
+/// `unreadable`.
+///
+/// ```json
+/// {"records": [{"time": "2026-11-29T12:00:05.000Z", "type": "gate.unpaired",
+///               "data": {"devices": ["Sam's phone"], "all": false,
+///                        "approved_by": "cli", "dropped": 1}}],
+///  "unreadable": 0}
+/// ```
+#[derive(Clone, Debug, PartialEq, JsonSchema)]
+#[schemars(title = "GateAuditData")]
+#[non_exhaustive]
+pub struct GateAuditData {
+    /// The records, oldest first.
+    pub records: Vec<GateAuditRecord>,
+    /// How many lines of the file could not be read as records.
+    pub unreadable: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "GateAuditData")]
+struct UncheckedAuditData {
+    records: Vec<GateAuditRecord>,
+    unreadable: u64,
+}
+
+impl GateAuditData {
+    /// `records`, with `unreadable` lines left out.
+    pub fn new(records: Vec<GateAuditRecord>, unreadable: u64) -> Self {
+        Self {
+            records,
+            unreadable,
+        }
+    }
+
+    /// Whether this reply keeps every rule of its schema.
+    pub fn validate(&self) -> Result<(), Invalid> {
+        for (index, record) in self.records.iter().enumerate() {
+            record
+                .validate()
+                .map_err(|e| e.within(&format!("records.{index}")))?;
+        }
+        Ok(())
+    }
+}
+
+/// One event of the `gate` topic: an event (event.json) whose data, for each gate type,
+/// carries that type's fields.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GateEvent(pub Value);
+
+impl JsonSchema for GateEvent {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("GateEvent")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let mut rules = vec![Value::from(generator.subschema_for::<crate::Event>())];
+        rules.extend(typed_data(
+            generator,
+            &[
+                types::PAIR_REQUESTED,
+                types::PAIR_ANSWERED,
+                types::PAIR_WITHDRAWN,
+                types::PAIR_EXPIRED,
+                types::PAIRED,
+                types::UNPAIRED,
+                types::PAIR_UNDONE,
+            ],
+        ));
+        json_schema!({
+            "description": "One event of the gate topic, which only an app-role connection \
+                            holding the gate reads: an event (event.json) whose data, for \
+                            each gate type, carries that type's fields.",
+            "allOf": rules,
+        })
+    }
+}
+
+/// For each type of `types`, a rule that its `data` has that type's schema.
+fn typed_data(generator: &mut SchemaGenerator, of: &[&str]) -> Vec<Value> {
+    of.iter()
+        .map(|&r#type| {
+            let data = match r#type {
+                types::PAIR_REQUESTED => generator.subschema_for::<GatePairRequested>(),
+                types::PAIR_ANSWERED => generator.subschema_for::<GatePairAnswered>(),
+                types::PAIR_WITHDRAWN | types::PAIR_EXPIRED => {
+                    generator.subschema_for::<GatePairEnded>()
+                }
+                types::PAIRED => generator.subschema_for::<GatePaired>(),
+                types::UNPAIRED => generator.subschema_for::<GateUnpaired>(),
+                types::PAIR_UNDONE => generator.subschema_for::<GatePairUndone>(),
+                other => unreachable!("{other} is a gate type"),
+            };
+            json!({
+                "if": {"properties": {"type": {"const": r#type}}, "required": ["type"]},
+                "then": {"properties": {"data": data}},
+            })
+        })
+        .collect()
+}
+
+/// A device name's shape, as the events carry it: 1 to 64 characters. Which names rlxd
+/// takes is rlxd's to say.
+fn check_device(field: &str, device: &str) -> Result<(), Invalid> {
+    check::non_empty(field, device)?;
+    let count = device.chars().count();
+    if count > MAX_DEVICE {
+        return Err(Invalid::new(
+            field,
+            format!("has {count} characters, more than {MAX_DEVICE}"),
+        ));
+    }
+    Ok(())
+}
+
+/// A request id's shape: 16 lowercase hex digits.
+fn check_request_id(field: &str, id: &str) -> Result<(), Invalid> {
+    if id.len() == 16 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Ok(());
+    }
+    Err(Invalid::new(field, "is not 16 lowercase hex digits"))
+}
+
+fn check_route(field: &str, route: &str) -> Result<(), Invalid> {
+    if matches!(route, "local" | "ssh") {
+        return Ok(());
+    }
+    Err(Invalid::new(
+        field,
+        format!("{route:?} is not a route, local or ssh"),
+    ))
+}
+
+macro_rules! checked_serde {
+    ($type:ident, $unchecked:ident) => {
+        impl Serialize for $type {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                self.validate().map_err(serde::ser::Error::custom)?;
+                $unchecked::serialize(self, serializer)
+            }
+        }
+
+        /// Reads an object only, as the schema does.
+        impl<'de> Deserialize<'de> for $type {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let object = Data::deserialize(deserializer)?;
+                let value =
+                    $unchecked::deserialize(Value::Object(object)).map_err(de::Error::custom)?;
+                value.validate().map_err(de::Error::custom)?;
+                Ok(value)
+            }
+        }
+    };
+}
+
+checked_serde!(GatePeer, UncheckedPeer);
+checked_serde!(GatePairRequested, UncheckedRequested);
+checked_serde!(GatePairAnswered, UncheckedAnswered);
+checked_serde!(GatePairEnded, UncheckedEnded);
+checked_serde!(GatePaired, UncheckedPaired);
+checked_serde!(GateUnpaired, UncheckedUnpaired);
+checked_serde!(GatePairUndone, UncheckedUndone);
+checked_serde!(GateAuditRecord, UncheckedRecord);
+checked_serde!(GateAuditParams, UncheckedAuditParams);
+checked_serde!(GateAuditData, UncheckedAuditData);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data(value: Value) -> Data {
+        match value {
+            Value::Object(data) => data,
+            other => panic!("not an object: {other}"),
+        }
+    }
+
+    #[test]
+    fn each_type_round_trips_and_refuses_what_its_schema_does() {
+        let peer = GatePeer::new(Some(42), Some("/x/rlx".into())).unwrap();
+        let requested = GatePairRequested::new(
+            "0123456789abcdef",
+            "phone",
+            "local",
+            peer,
+            false,
+            "2026-11-29T12:00:00.000Z",
+            "2026-11-29T12:02:00.000Z",
+        )
+        .unwrap();
+        let text = serde_json::to_string(&requested).unwrap();
+        assert_eq!(
+            serde_json::from_str::<GatePairRequested>(&text).unwrap(),
+            requested
+        );
+        assert!(GatePairEnded::new("0123", "phone").is_err(), "a short id");
+        assert!(GatePaired::new("phone", "wifi", "x", false).is_err());
+        assert!(GatePaired::new("", "local", "x", false).is_err());
+        assert!(GatePaired::new("x".repeat(65), "local", "x", false).is_err());
+        assert!(GatePeer::new(Some(0), None).is_err());
+        let unpaired = GateUnpaired::new(vec!["a".into()], false, approvers::CLI, 1).unwrap();
+        let text = serde_json::to_string(&unpaired).unwrap();
+        assert!(serde_json::from_str::<GateUnpaired>(&text).is_ok());
+        assert!(
+            serde_json::from_str::<GatePaired>(
+                r#"{"device":"a","route":"local","approved_by":"b","re_paired":false,"request_id":null}"#
+            )
+            .is_err(),
+            "null is not absent"
+        );
+    }
+
+    #[test]
+    fn an_audit_record_holds_an_audited_type_and_that_types_data() {
+        let paired = GatePaired::new("phone", "local", approvers::CLI_TOFU, false).unwrap();
+        let record = GateAuditRecord::new(
+            "2026-11-29T12:00:00.000Z",
+            types::PAIRED,
+            data(serde_json::to_value(&paired).unwrap()),
+        )
+        .unwrap();
+        let text = serde_json::to_string(&record).unwrap();
+        assert_eq!(
+            serde_json::from_str::<GateAuditRecord>(&text).unwrap(),
+            record
+        );
+        let requested = data(json!({"request_id": "0123456789abcdef", "device": "phone"}));
+        assert!(
+            GateAuditRecord::new("2026-11-29T12:00:00.000Z", types::PAIR_EXPIRED, requested)
+                .is_err(),
+            "requests are not audited"
+        );
+        assert!(
+            GateAuditRecord::new(
+                "2026-11-29T12:00:00.000Z",
+                types::PAIRED,
+                data(json!({"device": "phone"}))
+            )
+            .is_err(),
+            "the data must be the type's"
+        );
+        assert!(GateAuditParams::new(Some(0)).is_err());
+        assert!(GateAuditParams::new(Some(1001)).is_err());
+        assert_eq!(GateAuditParams::new(None).unwrap().limit(), 100);
     }
 }

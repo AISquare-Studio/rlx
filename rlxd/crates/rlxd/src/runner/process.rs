@@ -1,4 +1,4 @@
-//! A run's process tree (handoff 0.10.3, 2.1 and 5.1): started so that it can be killed
+//! A run's process tree (handoff 0.11.0, 2.1 and 5.1): started so that it can be killed
 //! whole, and so that it never outlives rlxd.
 //!
 //! - **Its own group, made before it runs.** On macOS and Linux the run runs under a

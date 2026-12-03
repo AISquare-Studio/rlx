@@ -1,4 +1,4 @@
-//! Watch jobs (handoff 0.10.3, 7.6): one pinned call of a connector's tool per tick, with
+//! Watch jobs (handoff 0.11.0, 7.6): one pinned call of a connector's tool per tick, with
 //! no prompt of the job's. Every fire is a `watch` run with an rlxd-picked `run_id`, gated
 //! like any run (5.1): its call reaches the app, and only the app's allow lets it run. The
 //! call's raw result comes back as `job.watch_result` ([`super::Scheduler`]).

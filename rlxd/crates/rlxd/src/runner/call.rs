@@ -1,4 +1,4 @@
-//! `connectors.call` (handoff 0.10.3, 5.3; spike #5, route a): one read call of a
+//! `connectors.call` (handoff 0.11.0, 5.3; spike #5, route a): one read call of a
 //! connector's tool through Claude Code's own MCP client, with no model turn.
 //!
 //! The call is a run like any other ([`Runner::start_call`]): kind `watch`, mounting the one
@@ -78,7 +78,8 @@ use super::connector_gate::{Gate, Verdict};
 use super::gate::{self, Call, Via};
 use super::{
     End, JobTag, Run, RunNote, Runner, account_env, argv, blocking, check_start, claude_from,
-    ended_early, jcs, process, refusal, run_env, store, stream, tail, with_detail,
+    ended_early, erase_layouts, jcs, memory_off, process, refusal, run_env, store, stream, tail,
+    with_detail,
 };
 use crate::connectors::{Account, ListedRows, RanOn};
 use crate::log::{info, warning};
@@ -479,6 +480,19 @@ impl Runner {
             Some(account) => account_env(&values, account),
             None => (run_env(&values), Vec::new()),
         };
+        // Claude Code's secrets the app set (#52): none had, no start.
+        match self.secrets.for_child().await {
+            Ok(secrets) => env.extend(secrets),
+            Err(unavailable) => {
+                return End::Failed(RunFailedData::new(
+                    FailReason::SecretUnavailable,
+                    unavailable.message,
+                    String::new(),
+                ));
+            }
+        }
+        // Claude Code's memory off (#68), whatever the space: a call never runs in it.
+        memory_off(&mut env);
         env.push((process::RUN_ID_ENV.into(), params.run_id.as_str().into()));
         {
             // No hook key: no hook decides anything of this run.
@@ -487,6 +501,7 @@ impl Runner {
             inner.listed = gate::Listed::default();
             inner.stopped = None;
         }
+        run.try_started();
         let launch = process::Launch {
             program: program.clone(),
             args: argv::call_args(),
@@ -511,6 +526,18 @@ impl Runner {
                 started: tree.started.clone(),
             });
             inner.tree = Some(Arc::clone(&tree));
+            // Its start, as a run's (#58, #68; the tester's B4 on #718): its version is
+            // never read on the control channel, nor its binary hashed, nor the space's
+            // memory observed, so it proves nothing for the space's erase.
+            if let Some(starts) = inner.unversioned_starts.as_mut() {
+                *starts += 1;
+            }
+            if let Some(binaries) = inner.claude_binaries.as_mut() {
+                binaries.push(store::BinaryStart {
+                    memory: Some(erase_layouts::MEMORY_OFF.to_owned()),
+                    ..store::BinaryStart::default()
+                });
+            }
             let record = run.record(&inner);
             if let Err(e) = blocking(|| run.dir.write_record(&record)) {
                 warning!("run {}: its record was not written: {e}", params.run_id);
@@ -536,6 +563,7 @@ impl Runner {
         let driven = self
             .drive(run, call, &mut channel, &cwd, times, ran_on)
             .await;
+        run.try_ended();
         drop(channel);
         match &driven {
             Driven::Ran
@@ -746,6 +774,9 @@ impl Runner {
             let mut tools: Vec<String> = listed.tools.iter().cloned().collect();
             tools.sort();
             inner.listed = listed;
+            // As a run's init is (#70): its control path never waits on it, but the same
+            // signal says the same thing.
+            run.init_taken();
             let data = RunStartedData::new(cwd.display().to_string(), "", "")
                 .with_tools(tools, servers)
                 .on_account(inner.account);
@@ -1191,8 +1222,14 @@ fn reply(
                 .as_str()
                 .unwrap_or("the call's run did not end done")
                 .to_owned();
+            // A secret it could not have (#52) is its own code: Claude Code never started.
+            let code = if reason == FailReason::SecretUnavailable.as_str() {
+                codes::SECRET_UNAVAILABLE
+            } else {
+                codes::CALL_FAILED
+            };
             Err(with_detail(
-                refusal(codes::CALL_FAILED, message),
+                refusal(code, message),
                 json!({"run_id": run_id, "reason": reason}),
             ))
         }

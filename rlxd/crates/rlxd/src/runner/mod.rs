@@ -1,4 +1,4 @@
-//! The headless runner (handoff 0.10.3, 2.1, 5.4 and 7.5): Claude Code runs with no tmux
+//! The headless runner (handoff 0.11.0, 2.1, 5.4 and 7.5): Claude Code runs with no tmux
 //! and no PTY, streamed as run events, each in a space (2.5), each with a durable log.
 //!
 //! - **`run.start`** checks the params ([`Runner::start`]), records the run, and either
@@ -54,12 +54,12 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rlxd_client::Home;
 use rlxd_proto::{
-    Data, EnvValues, ErrorBody, Event, FailReason, Mount, NeedsYouClearedData, NeedsYouRaisedData,
-    NeedsYouReason, RouteBy, RunAccount, RunCancelData, RunDoneData, RunEventsData,
-    RunEventsParams, RunFailedData, RunGetData, RunId, RunKind, RunListData, RunListParams,
-    RunNeedsYouData, RunQueuedData, RunRateLimitedData, RunRef, RunResumeData, RunResumeParams,
-    RunStartParams, RunStartedData, RunState, RunSummary, RunTextData, RunToolResultData,
-    SpaceEraseData, codes, run_types, topics,
+    Data, EnvValues, EraseSkipped, ErrorBody, Event, FailReason, Mount, NeedsYouClearedData,
+    NeedsYouRaisedData, NeedsYouReason, RouteBy, RunAccount, RunCancelData, RunDoneData,
+    RunEventsData, RunEventsParams, RunFailedData, RunGetData, RunId, RunKind, RunListData,
+    RunListParams, RunNeedsYouData, RunQueuedData, RunRateLimitedData, RunRef, RunResumeData,
+    RunResumeParams, RunStartParams, RunStartedData, RunState, RunSummary, RunTextData,
+    RunToolResultData, SpaceEraseData, codes, run_types, topics,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -73,16 +73,21 @@ use crate::connectors::{Account, Connectors, RanOn};
 use crate::env::Env;
 use crate::log::{info, warning};
 use crate::pending::PendingSink;
+use crate::secrets::Secrets;
 use crate::{clock, spaces};
 
 mod argv;
+mod binary;
 mod call;
 mod connector_gate;
 mod discover;
+mod erase_layouts;
 mod gate;
 #[cfg(unix)]
 pub(crate) mod guard;
 pub(crate) mod jcs;
+mod mirror;
+mod observe;
 mod probe;
 mod process;
 mod remove;
@@ -188,6 +193,8 @@ pub struct Runner {
     env: Arc<Env>,
     /// The connectors' cache, which each run's `system/init` updates.
     connectors: Arc<Connectors>,
+    /// Claude Code's secrets the app set (#52): each Claude Code start asks for them.
+    secrets: Arc<Secrets>,
     spawner: Spawner,
     /// `rlxd-hook` beside this rlxd, which each run's settings name, or why it can't be
     /// named: then `run.start` refuses `hook_not_found`.
@@ -205,6 +212,19 @@ pub struct Runner {
     /// Test builds only: a space whose erases take this long before they remove anything
     /// (`RLXD_TEST_SLOW_ERASE=<space>:<ms>`).
     slow_erase: Option<(String, Duration)>,
+    /// Test builds only: holds a start in this space after its binary is hashed and
+    /// before it is spawned (`RLXD_TEST_HOLD_SPAWN=<space>:<ms>`), the window the
+    /// post-spawn identity check guards (#5867).
+    hold_spawn: Option<(String, Duration)>,
+    /// A test build's slow read of a try's `system/init` in `space`: the stream waits this
+    /// long after reading the init line before taking it (`RLXD_TEST_SLOW_INIT=<space>:<ms>`),
+    /// the window in which a hook's call comes before rlxd has its listing (#70).
+    slow_init: Option<(String, Duration)>,
+    /// The SHA-256 of each Claude Code binary runs have executed, by file identity.
+    binaries: Arc<binary::Hashes>,
+    /// The settings: `policy.claude_memory`, which spaces' runs keep Claude Code's memory
+    /// (#68).
+    settings: Arc<crate::settings::Settings>,
     /// Test builds only: a space whose runs' state events wait this long, once published,
     /// before their lines are appended to the log (`RLXD_TEST_SLOW_APPEND=<space>:<ms>`).
     slow_append: Option<(String, Duration)>,
@@ -303,6 +323,19 @@ struct Run {
     /// `run.cancel` answers from, the attempt it cancelled's own end, whatever a resume did
     /// since.
     ends: watch::Sender<Vec<(u64, RunState)>>,
+    /// Where its current try's `system/init` is ([`InitSeen`], #70): what the gate waits on
+    /// before it judges a hook's call by what the init listed.
+    init: watch::Sender<InitSeen>,
+}
+
+/// A run's current try and its `system/init` (#70): the try's number in this rlxd,
+/// whether rlxd has taken its init (so [`RunInner::listed`] is the init's), and whether the
+/// try has ended. A watch, so no change is missed by a gate that looks after it came.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct InitSeen {
+    pub(super) try_seq: u64,
+    pub(super) taken: bool,
+    pub(super) ended: bool,
 }
 
 /// How many attempts' ends a run keeps for `run.cancel`.
@@ -388,6 +421,15 @@ struct RunInner {
     pinned_call_used: bool,
     /// The running attempt's hook key ([`gate`]): in memory only, never logged or written.
     hook_key: Option<String>,
+    /// The Claude Code versions its attempts ran on, each once, as `run.json` keeps them:
+    /// which of Claude Code's session files `space.erase` may take ([`erase_layouts`]).
+    claude_versions: Vec<String>,
+    /// The Claude Code processes started whose `system/init` has not named a version yet,
+    /// as `run.json` keeps them; `None` for a record from before, which can't tell.
+    unversioned_starts: Option<u32>,
+    /// Each Claude Code process started, the binary it ran and its version, as `run.json`
+    /// keeps them; `None` for a record from before.
+    claude_binaries: Option<Vec<store::BinaryStart>>,
     /// What the attempt's `system/init` listed: its tools, its MCP servers and each
     /// tool's `readOnlyHint`, which rlxd's rules decide by. Empty until the init comes.
     listed: gate::Listed,
@@ -503,7 +545,9 @@ impl Runner {
         bus: Arc<Bus>,
         env: Arc<Env>,
         connectors: Arc<Connectors>,
+        secrets: Arc<Secrets>,
         pending: Arc<dyn PendingSink>,
+        settings: Arc<crate::settings::Settings>,
     ) -> Arc<Self> {
         let rlxd = std::env::current_exe().ok();
         // An erase holds a folder open per level it is down.
@@ -516,12 +560,17 @@ impl Runner {
             bus,
             env,
             connectors,
+            secrets,
             spawner: Spawner::start(),
             hook: argv::hook_beside(rlxd.as_deref()),
             launch_delay: test_delay("RLXD_TEST_LAUNCH_DELAY_MS"),
             slow_persist: test_slow_in("RLXD_TEST_SLOW_PERSIST"),
             slow_start: test_slow_in("RLXD_TEST_SLOW_START"),
             slow_erase: test_slow_in("RLXD_TEST_SLOW_ERASE"),
+            hold_spawn: test_slow_in("RLXD_TEST_HOLD_SPAWN"),
+            slow_init: test_slow_in("RLXD_TEST_SLOW_INIT"),
+            binaries: Arc::new(binary::Hashes::default()),
+            settings,
             slow_append: test_slow_in("RLXD_TEST_SLOW_APPEND"),
             slow_record: test_slow_in("RLXD_TEST_SLOW_RECORD"),
             slow_raise: test_slow_in("RLXD_TEST_SLOW_RAISE"),
@@ -691,6 +740,9 @@ impl Runner {
                     needs_you,
                     auth,
                     home: record.home.clone(),
+                    claude_versions: record.claude_versions.clone(),
+                    unversioned_starts: record.unversioned_starts,
+                    claude_binaries: record.claude_binaries.clone(),
                     account: record
                         .account
                         .unwrap_or(RunAccount::new(None, RouteBy::Default)),
@@ -733,6 +785,7 @@ impl Runner {
                 } else {
                     vec![(record.attempt, record.state)]
                 }),
+                init: watch::Sender::new(InitSeen::default()),
                 params: record.params,
             });
             if let Some(event) = lost {
@@ -926,6 +979,9 @@ impl Runner {
                 needs_you: None,
                 auth: Vec::new(),
                 home: None,
+                claude_versions: Vec::new(),
+                unversioned_starts: Some(0),
+                claude_binaries: Some(Vec::new()),
                 account,
                 unsynced: 0,
                 logged: 0,
@@ -950,6 +1006,7 @@ impl Runner {
                 account,
             }),
             ends: watch::Sender::new(Vec::new()),
+            init: watch::Sender::new(InitSeen::default()),
             params,
         });
         let created = blocking(|| {
@@ -1426,21 +1483,41 @@ impl Runner {
     /// - Refused, removing nothing: `runs_live` while a run in the space is queued or
     ///   running; `link_refused`, with `detail.paths`, when a link (a junction on Windows)
     ///   is on the way: `<home>/spaces`, the space itself, a config directory, its
-    ///   `projects`, or the space's project folder there.
-    /// - A link inside the space goes as a link, never followed, and is named in `links`.
+    ///   `projects`, the space's project folder there, or (for a run whose session files
+    ///   go) its `file-history`, `tasks`, `session-env` or `debug`.
+    /// - A link inside the space goes as a link, never followed, and is named in `links`;
+    ///   so does one at or inside a run's session folder or file in its config directory.
     /// - A run's session file is `projects/<encoded space dir>/<run_id>.jsonl` (2.5's
     ///   alone), the space dir encoded as Claude Code does ([`project_folder`]), for its
     ///   resolved path and the path as given, under the one home that run recorded
     ///   ([`transcript_home`], contract #4276), and under no other. No other project folder
     ///   is touched, and a home that is gone has nothing of the run's.
+    /// - Besides it, the files Claude Code keeps for that one session, keyed on its
+    ///   session id (the `run_id`), under that same home ([`erase_layouts`], task #50):
+    ///   `projects/<folder>/<run_id>/`, `file-history/<run_id>/`, `tasks/<run_id>/`,
+    ///   `session-env/<run_id>/` and `debug/<run_id>.txt`, as far as the evidence row of
+    ///   every Claude Code version the run ran on says. A run whose versions are not all
+    ///   evidenced, or unknown, keeps them, and is named in `extra.skipped_unverified`. A
+    ///   run that recorded no version is taken as on `probed`, the version installed now.
+    /// - Some data may remain in Claude Code's own storage backend, whose place on disk is
+    ///   not verified: unless every run of the space ran only Claude Code versions proven to
+    ///   build no such backend on this machine's platforms ([`erase_layouts::backend_absent`],
+    ///   task #58), judged on each process's own recorded version and never the installed
+    ///   one, with no start unversioned, no record unread and no downloads mirror named
+    ///   ([`mirror`]), `extra.storage_backend_unverified` names its keys and
+    ///   `extra.complete` is `false` (#4875). A run with a start whose version is unknown
+    ///   also keeps its session files, and is named in `extra.skipped_unverified`.
+    /// - Claude Code's memory may hold the runs' data, and rlxd leaves it (a user's own
+    ///   project memory may share its folder): `memory` is named whenever the space had a
+    ///   run, so a space with one is never a full erase.
     /// - A run whose files can't all be removed keeps its record, and the erase fails
     ///   `erase_incomplete` with `detail {removed, failed}`; erasing again finishes it.
     /// - The runner's lock is held only to decide; every removal happens outside it, while
     ///   the space is marked as being erased, so no run starts in it meanwhile.
-    pub fn erase(&self, name: &str) -> Result<SpaceEraseData, ErrorBody> {
+    pub fn erase(&self, name: &str, probed: Option<&str>) -> Result<SpaceEraseData, ErrorBody> {
         let root = spaces::root(&self.home);
         let space = root.join(name);
-        let ours = {
+        let (ours, unread) = {
             let mut runs = self.runs();
             if runs.erasing.contains(name) {
                 return Err(refusal(
@@ -1478,15 +1555,28 @@ impl Runner {
                 ));
             }
             runs.erasing.insert(name.to_owned());
-            ours
+            // Run records this rlxd did not load (unreadable, newer, or another run's): whose
+            // space they are can't be told, so none can be vouched for (#5816, minor 7).
+            let unread = unread_records(&store::runs_dir(&self.home), |id| {
+                runs.by_id.keys().any(|run| run.as_str() == id)
+            });
+            (ours, unread)
         };
         let erased = blocking(|| {
             wait_if(self.slow_erase.as_ref(), name);
-            self.erase_files(&root, &space, &ours)
+            self.erase_files(&root, &space, &ours, probed)
         });
         let mut runs = self.runs();
         runs.erasing.remove(name);
-        let (removed, links, failed, gone) = erased?;
+        let Erased {
+            removed,
+            links,
+            failed,
+            gone,
+            skipped,
+            mirror,
+            memory,
+        } = erased?;
         for run in &gone {
             runs.by_id.remove(&run.params.run_id);
         }
@@ -1512,8 +1602,74 @@ impl Runner {
                 json!({"removed": removed, "failed": failed, "links": links}),
             ));
         }
-        info!("space {name:?} erased: {} paths removed", removed.len());
-        Ok(SpaceEraseData::new(removed, links))
+        // Claude Code's own storage backend may hold a run's data where rlxd has not verified
+        // it on disk: never a full erase unless every run is proven to have built none (#4875,
+        // task #58). Not when a record went unread, nor a downloads mirror is named, nor a
+        // run started a Claude Code that named no version (an older record can't tell), nor
+        // its versions are not proven on this machine's platforms. The installed version is
+        // never taken for one a run used. And Claude Code's memory, which rlxd leaves (it
+        // may be the user's own), may hold any run's data: named whenever there was one.
+        let unproven = if !unread.is_empty() {
+            Some(format!("run records not read: {}", unread.join(", ")))
+        } else if let Some(mirror) = mirror {
+            Some(format!(
+                "a downloads mirror may have served Claude Code: {mirror}"
+            ))
+        } else {
+            ours.iter().find_map(|run| {
+                let inner = run.inner();
+                let id = run.params.run_id.as_str();
+                if inner.unversioned_starts != Some(0) {
+                    Some(format!(
+                        "run {id} started a Claude Code that named no version"
+                    ))
+                } else if !erase_layouts::binaries_proven(inner.claude_binaries.as_deref()) {
+                    Some(format!(
+                        "run {id} ran a Claude Code binary the evidence does not hold, or one \
+                         not hashed"
+                    ))
+                } else if !erase_layouts::backend_absent(&inner.claude_versions) {
+                    Some(format!(
+                        "run {id} ran Claude Code {} on platforms not all read",
+                        inner.claude_versions.join(", ")
+                    ))
+                } else {
+                    None
+                }
+            })
+        };
+        let mut storage: Vec<String> = Vec::new();
+        if !ours.is_empty() || !unread.is_empty() {
+            if unproven.is_some() {
+                storage.extend(
+                    erase_layouts::STORAGE_UNVERIFIED
+                        .iter()
+                        .map(|key| (*key).to_owned()),
+                );
+            }
+            // Claude Code's memory: left out only when every start of every run had it
+            // off by the proven switch (#68), and no memory of the space is there.
+            let memory_off = unproven.is_none()
+                && memory.is_none()
+                && ours.iter().all(|run| {
+                    erase_layouts::memory_off_proven(run.inner().claude_binaries.as_deref())
+                });
+            if !memory_off {
+                storage.push(erase_layouts::MEMORY.to_owned());
+            }
+        }
+        info!(
+            "space {name:?} erased: {} paths removed, {} run(s) left unverified; Claude Code's \
+             own storage: {}",
+            removed.len(),
+            skipped.len(),
+            match (&unproven, storage.is_empty()) {
+                (_, true) => "nothing of its runs".to_owned(),
+                (None, false) => "its memory may remain".to_owned(),
+                (Some(why), false) => format!("not verified ({why}), so some data may remain"),
+            }
+        );
+        Ok(SpaceEraseData::new(removed, links).with_unverified(skipped, storage))
     }
 
     /// The removals of `space.erase`, with no lock held: what it removed, the links inside
@@ -1523,13 +1679,13 @@ impl Runner {
     /// resolve; `spaces/`, the space, `projects/` and the space's project folder must not
     /// be links. Each run's home is gone into once, for the runs that recorded it, and
     /// only their session files are removed there; one that is a link goes as a link.
-    #[allow(clippy::type_complexity)]
     fn erase_files(
         &self,
         root: &std::path::Path,
         space: &std::path::Path,
         ours: &[Arc<Run>],
-    ) -> Result<(Vec<String>, Vec<String>, Vec<Value>, Vec<Arc<Run>>), ErrorBody> {
+        probed: Option<&str>,
+    ) -> Result<Erased, ErrorBody> {
         let name = remove::name_of(space).to_owned();
         // The space as Claude Code saw it: resolved, before anything is removed.
         let resolved = spaces::resolved(space)
@@ -1577,10 +1733,73 @@ impl Runner {
                 homes.entry(home).or_default().push(i);
             }
         }
+        // A downloads mirror any of their config directories or this machine's managed
+        // settings name (task #58): read before anything goes.
+        let mirror = mirror::why(
+            &homes.keys().cloned().collect::<Vec<_>>(),
+            &mirror::Sources::machine(),
+        );
+        // And Claude Code's memory of the space, which rlxd leaves (#68).
+        let memory = mirror::memory_why(
+            &homes.keys().cloned().collect::<Vec<_>>(),
+            &folders,
+            space,
+            &mirror::Sources::machine(),
+        );
         if folders.iter().any(|folder| !plain_name(OsStr::new(folder))) {
             return Err(internal(std::io::Error::other(
                 "the space's project folder is not one plain name",
             )));
+        }
+        // Each run's session files beyond the transcript (task #50): only those the evidence
+        // rows of every Claude Code version it ran on name, else none, and it is named.
+        let mut skipped = Vec::new();
+        let extra: Vec<Vec<erase_layouts::SessionPath>> = ours
+            .iter()
+            .map(|run| {
+                let (mut versions, unsettled) = {
+                    let inner = run.inner();
+                    let unsettled = inner.unversioned_starts.is_some_and(|starts| starts > 0);
+                    (inner.claude_versions.clone(), unsettled)
+                };
+                // A start whose init never named its version (task #58): what it wrote
+                // is not known, so nothing beyond the transcript goes.
+                if unsettled {
+                    skipped.push(EraseSkipped::new(run.params.run_id.as_str(), versions));
+                    return Vec::new();
+                }
+                if versions.is_empty()
+                    && let Some(probed) = probed
+                {
+                    versions.push(probed.to_owned());
+                }
+                erase_layouts::evidenced(&versions).unwrap_or_else(|| {
+                    skipped.push(EraseSkipped::new(run.params.run_id.as_str(), versions));
+                    Vec::new()
+                })
+            })
+            .collect();
+        // The config directory's folders those files are in, held, under each home that
+        // runs needing them recorded: `file-history`, `tasks`, `session-env`, `debug`.
+        let mut config_held: Vec<(Vec<usize>, erase_layouts::SessionPath, Vec<remove::Dir>)> =
+            Vec::new();
+        for (home, runs) in &homes {
+            for kind in erase_layouts::SessionPath::IN_CONFIG_HOME {
+                let needing: Vec<usize> = runs
+                    .iter()
+                    .copied()
+                    .filter(|&i| extra[i].contains(&kind))
+                    .collect();
+                if needing.is_empty() {
+                    continue;
+                }
+                match remove::walk(home, &[OsStr::new(kind.folder())]) {
+                    Ok(Ok(Some(held))) => config_held.push((needing, kind, held)),
+                    Ok(Ok(None)) => {}
+                    Ok(Err(link)) => linked.push(link.display().to_string()),
+                    Err(e) => return Err(internal(e)),
+                }
+            }
         }
         let mut projects_held: Vec<(Vec<usize>, Vec<remove::Dir>)> = Vec::new();
         for (home, runs) in &homes {
@@ -1636,6 +1855,31 @@ impl Runner {
                     Err(e) => fail(&mut failed, &path, &e),
                 }
             }
+            // Its session's own files beside it (task #50), keyed on its session id alone.
+            let session = std::ffi::OsString::from(run.params.run_id.as_str());
+            if plain_name(&session) {
+                if extra[i].contains(&erase_layouts::SessionPath::SessionDir) {
+                    for (runs, held) in &projects_held {
+                        if runs.contains(&i)
+                            && let Some(project) = held.last()
+                        {
+                            remove_entry(project, &session, &mut removed, &mut links, &mut failed);
+                        }
+                    }
+                }
+                for (runs, kind, held) in &config_held {
+                    let Some(folder) = held.last() else {
+                        continue;
+                    };
+                    if !runs.contains(&i) {
+                        continue;
+                    }
+                    let entry = kind.entry(&session);
+                    if plain_name(&entry) {
+                        remove_entry(folder, &entry, &mut removed, &mut links, &mut failed);
+                    }
+                }
+            }
             if failed.len() > before {
                 kept.push(run);
             }
@@ -1674,9 +1918,18 @@ impl Runner {
                 Err(e) => fail(&mut failed, run.dir.path(), &e),
             }
         }
+        drop(config_held);
         drop(projects_held);
         drop(spaces_held);
-        Ok((removed, links, failed, gone))
+        Ok(Erased {
+            removed,
+            links,
+            failed,
+            gone,
+            skipped,
+            mirror,
+            memory,
+        })
     }
 
     /// Ends every run in flight as rlxd stops: no run starts from then on, each process
@@ -1952,7 +2205,7 @@ impl Runner {
             // run's lock held: a pinned or routed run's own (#15), else its home's.
             let ran = match account.by {
                 RouteBy::Default => self.connectors.slot_of_home(home.as_deref()),
-                RouteBy::Pinned | RouteBy::Connectors => account.slot,
+                RouteBy::Pinned | RouteBy::Connectors | RouteBy::Preference => account.slot,
             };
             if ran != Some(slot) {
                 continue;
@@ -2063,6 +2316,9 @@ impl Runner {
             Ok(program) => program,
             Err(refused) => return failed(refused.message),
         };
+        // Whether this attempt's Claude Code keeps its own memory (#68): read once, at the
+        // attempt's start, so a change applies to the next one.
+        let keep_memory = self.memory_kept(&params.space);
         let prepared = blocking(|| -> std::io::Result<(PathBuf, PathBuf)> {
             let space = spaces::ensure(&self.home, &params.space)?;
             let hook = self
@@ -2072,6 +2328,13 @@ impl Runner {
             let settings = match &self.test_hook {
                 Some((rlxd, via)) => argv::settings_via(params, attempt, rlxd, Some(via)),
                 None => argv::settings(params, attempt, hook),
+            };
+            // And in its settings' env too (the tester's B1 on #718): applied after the
+            // space's project settings and the legacy .claude.json env.
+            let settings = if keep_memory {
+                settings
+            } else {
+                argv::with_memory_off(settings)
             };
             let settings = run.dir.write_settings(attempt, &settings)?;
             Ok((space, settings))
@@ -2105,6 +2368,7 @@ impl Runner {
                     (&values, on.as_ref()),
                     &space,
                     &settings,
+                    keep_memory,
                     gate.as_ref(),
                     deadline,
                     &mut confirmed,
@@ -2201,7 +2465,7 @@ impl Runner {
                 run.inner().account = RunAccount::new(slot, RouteBy::Default);
                 return Ok(None);
             }
-            RouteBy::Pinned | RouteBy::Connectors => account.slot,
+            RouteBy::Pinned | RouteBy::Connectors | RouteBy::Preference => account.slot,
         };
         let Some(slot) = slot else {
             return Err("the run's account was never recorded: it runs nowhere".to_owned());
@@ -2223,6 +2487,14 @@ impl Runner {
     /// the first try when the attempt resumes one ([`Kept`]). None for a run whose
     /// session isn't kept. A run on a managed account (`on`, #15) keeps its sessions in
     /// that account's `CLAUDE_CONFIG_DIR`.
+    /// Whether a run in `space` keeps Claude Code's memory: only when `policy.claude_memory`
+    /// names the space (#68). A setting that can't be read keeps it off.
+    fn memory_kept(&self, space: &str) -> bool {
+        self.settings
+            .get(rlxd_proto::setting_keys::CLAUDE_MEMORY)
+            .is_ok_and(|setting| rlxd_proto::claude_memory_kept(setting.value.as_ref(), space))
+    }
+
     fn session_kept(
         &self,
         run: &Run,
@@ -2331,6 +2603,7 @@ impl Runner {
         (values, on): (&EnvValues, Option<&Account>),
         space: &std::path::Path,
         settings: &std::path::Path,
+        keep_memory: bool,
         gate: Option<&Gate>,
         deadline: Option<Instant>,
         confirmed: &mut bool,
@@ -2353,6 +2626,22 @@ impl Runner {
             Some(account) => account_env(values, account),
             None => (run_env(values), Vec::new()),
         };
+        // Claude Code's secrets the app set (#52): none had, no start.
+        match self.secrets.for_child().await {
+            Ok(secrets) => env.extend(secrets),
+            Err(unavailable) => {
+                return Tried::End(End::Failed(RunFailedData::new(
+                    FailReason::SecretUnavailable,
+                    unavailable.message,
+                    run.inner().text.clone(),
+                )));
+            }
+        }
+        // Claude Code's auto-memory off, unless the space keeps it (#68): set last, over
+        // anything the app's values hold.
+        if !keep_memory {
+            memory_off(&mut env);
+        }
         // Every process of the run inherits it: the start sweep's way to know them.
         env.push((process::RUN_ID_ENV.into(), params.run_id.as_str().into()));
         // The attempt's hook key: its hooks inherit it, and the gate wants it back (5.1).
@@ -2365,6 +2654,55 @@ impl Runner {
             inner.hook_key = Some(key);
             inner.listed = gate::Listed::default();
             inner.stopped = None;
+        }
+        run.try_started();
+        // The binary this start runs (task #58): hashed off the runtime, once per file.
+        let hashed = {
+            let hashes = Arc::clone(&self.binaries);
+            let target = program.to_owned();
+            tokio::task::spawn_blocking(move || hashes.of(&target))
+                .await
+                .ok()
+                .flatten()
+        };
+        // Claude Code's memory of the space before it starts (#68, the hub's per-run
+        // observation): in this start's own config directory, read off the runtime.
+        // And the space's project folder, and the space's other runs rlxd saw end.
+        let home = run.inner().home.clone();
+        let place = memory_place(home.as_deref(), space);
+        let quiet: Vec<String> = self
+            .runs()
+            .by_id
+            .values()
+            .filter(|other| {
+                other.params.space == params.space
+                    && other.params.run_id != params.run_id
+                    && !other.state.borrow().is_live()
+            })
+            .map(|other| other.params.run_id.to_string())
+            .collect();
+        let since = std::time::SystemTime::now();
+        let seen_before = match place.clone() {
+            Some(place) => {
+                let own = params.run_id.to_string();
+                tokio::task::spawn_blocking(move || {
+                    (
+                        observe::memory(&place, &mirror::Sources::machine()),
+                        observe::list(&place, &own),
+                    )
+                })
+                .await
+                .ok()
+            }
+            None => None,
+        };
+        let (memory_before, listed_before) = seen_before.unzip();
+        if let Some((held, delay)) = &self.hold_spawn
+            && held == &params.space
+        {
+            // A test swaps the binary now, once it sees the mark.
+            let _ = std::fs::write(self.home.rlxd_dir().join("test-spawn-held"), b"");
+            tokio::time::sleep(*delay).await;
         }
         let launch = Launch {
             program: program.to_owned(),
@@ -2383,6 +2721,8 @@ impl Runner {
             }
         };
         let tree = Arc::new(tree);
+        // This start's entry in the record, for what is seen once it ended.
+        let mut observed = None;
         {
             let mut inner = run.inner();
             inner.process = Some(store::Process {
@@ -2390,6 +2730,30 @@ impl Runner {
                 started: tree.started.clone(),
             });
             inner.tree = Some(Arc::clone(&tree));
+            // Claude Code runs now, its version unknown until its init: durable before a
+            // line of it is read, so a process that dies first still counts (task #58).
+            if let Some(starts) = inner.unversioned_starts.as_mut() {
+                *starts += 1;
+            }
+            // The file it ran, unless it changed since it was hashed.
+            let sha256 = hashed
+                .filter(|(was, _)| blocking(|| binary::identity(program)).as_ref() == Some(was))
+                .map(|(_, sha256)| sha256);
+            if let Some(binaries) = inner.claude_binaries.as_mut() {
+                binaries.push(store::BinaryStart {
+                    sha256,
+                    version: None,
+                    memory: Some(if keep_memory {
+                        erase_layouts::MEMORY_ON.to_owned()
+                    } else {
+                        erase_layouts::MEMORY_OFF.to_owned()
+                    }),
+                    memory_before,
+                    memory_after: None,
+                    other_session: None,
+                });
+                observed = Some(binaries.len() - 1);
+            }
             let record = run.record(&inner);
             if let Err(e) = blocking(|| run.dir.write_record(&record)) {
                 warning!("run {}: its record was not written: {e}", params.run_id);
@@ -2398,110 +2762,171 @@ impl Runner {
                 tree.kill();
             }
         }
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            tree.kill();
-            return failed("Claude Code's stdio was not piped".to_owned());
-        };
-        let stderr = tokio::spawn(tail(stderr));
-        let streamed = self
-            .stream(
-                run,
-                attempt,
-                stdin,
-                BufReader::new(stdout),
-                &tree,
-                gate,
-                deadline,
-                confirmed,
-                match on {
-                    Some(account) => RanOn::Account(account.slot),
-                    None => RanOn::Home(values.claude_config_dir.as_deref()),
-                },
-            )
-            .await;
-        let end = match streamed {
-            Streamed::Result(outcome, mut stdin) => {
-                // Claude Code reads stdin for another turn: closing it ends it. Whatever
-                // is left of the tree goes with it (the guard), or is killed after the
-                // grace.
-                let _ = stdin.shutdown().await;
-                drop(stdin);
-                if tree.reap(&mut child, Some(EXIT_GRACE)).await.is_none() {
-                    tree.kill();
-                    tree.reap(&mut child, None).await;
-                }
-                outcome_of(run, outcome)
-            }
-            Streamed::Missed {
-                connectors,
-                stop,
-                init,
-            } => {
+        // Every way it ends comes out here, its process reaped (#68).
+        let tried = 'ran: {
+            let (Some(stdin), Some(stdout), Some(stderr)) =
+                (child.stdin.take(), child.stdout.take(), child.stderr.take())
+            else {
                 tree.kill();
                 tree.reap(&mut child, None).await;
-                let mut inner = run.inner();
-                inner.tree = None;
-                inner.process = None;
-                drop(inner);
-                return Tried::Missed {
+                break 'ran failed("Claude Code's stdio was not piped".to_owned());
+            };
+            let stderr = tokio::spawn(tail(stderr));
+            let streamed = self
+                .stream(
+                    run,
+                    attempt,
+                    stdin,
+                    BufReader::new(stdout),
+                    &tree,
+                    gate,
+                    deadline,
+                    confirmed,
+                    match on {
+                        Some(account) => RanOn::Account(account.slot),
+                        None => RanOn::Home(values.claude_config_dir.as_deref()),
+                    },
+                )
+                .await;
+            // Its init comes no more: a gate still waiting for it judges now (#70).
+            run.try_ended();
+            let end = match streamed {
+                Streamed::Result(outcome, mut stdin) => {
+                    // Claude Code reads stdin for another turn: closing it ends it. Whatever
+                    // is left of the tree goes with it (the guard), or is killed after the
+                    // grace.
+                    let _ = stdin.shutdown().await;
+                    drop(stdin);
+                    if tree.reap(&mut child, Some(EXIT_GRACE)).await.is_none() {
+                        tree.kill();
+                        tree.reap(&mut child, None).await;
+                    }
+                    outcome_of(run, outcome)
+                }
+                Streamed::Missed {
                     connectors,
                     stop,
                     init,
-                };
-            }
-            Streamed::Ended(reason) => {
-                tree.kill();
-                tree.reap(&mut child, None).await;
-                ended_early(run, reason)
-            }
-            Streamed::Broken(message) => {
-                tree.kill();
-                tree.reap(&mut child, None).await;
-                return failed(message);
-            }
-            Streamed::Eof => {
-                let mut status = tree.reap(&mut child, Some(EXIT_GRACE)).await;
-                if status.is_none() {
+                } => {
                     tree.kill();
-                    status = tree.reap(&mut child, None).await;
+                    tree.reap(&mut child, None).await;
+                    let mut inner = run.inner();
+                    inner.tree = None;
+                    inner.process = None;
+                    drop(inner);
+                    break 'ran Tried::Missed {
+                        connectors,
+                        stop,
+                        init,
+                    };
                 }
-                let ending = run.inner().ending;
-                if let Some(reason) = ending {
-                    return Tried::End(ended_early(run, reason));
+                Streamed::Ended(reason) => {
+                    tree.kill();
+                    tree.reap(&mut child, None).await;
+                    ended_early(run, reason)
                 }
-                let said = stderr.await.unwrap_or_default();
-                let how = how_it_ended(status, &tree);
-                let mut message = format!("Claude Code {how} before its result");
-                if !said.trim().is_empty() {
-                    message.push_str(": ");
-                    message.push_str(said.trim());
+                Streamed::Broken(message) => {
+                    tree.kill();
+                    tree.reap(&mut child, None).await;
+                    break 'ran failed(message);
                 }
-                return failed(message);
-            }
+                Streamed::Eof => {
+                    let mut status = tree.reap(&mut child, Some(EXIT_GRACE)).await;
+                    if status.is_none() {
+                        tree.kill();
+                        status = tree.reap(&mut child, None).await;
+                    }
+                    let ending = run.inner().ending;
+                    if let Some(reason) = ending {
+                        break 'ran Tried::End(ended_early(run, reason));
+                    }
+                    let said = stderr.await.unwrap_or_default();
+                    let how = how_it_ended(status, &tree);
+                    let mut message = format!("Claude Code {how} before its result");
+                    if !said.trim().is_empty() {
+                        message.push_str(": ");
+                        message.push_str(said.trim());
+                    }
+                    break 'ran failed(message);
+                }
+            };
+            let (ending, stopped) = {
+                let mut inner = run.inner();
+                (inner.ending, inner.stopped.take())
+            };
+            Tried::End(match ending {
+                // rlxd ended the run as its result came: rlxd's reason stands.
+                Some(reason) if !matches!(&end, End::Failed(f) if f.reason == reason) => {
+                    ended_early(run, reason)
+                }
+                // The app ended the run as it denied a call: the user is wanted (5.1).
+                None if stopped.is_some() => {
+                    let call_id = stopped.unwrap_or_default();
+                    let session = params.persists().then(|| params.run_id.to_string());
+                    let mut done = RunDoneData::new(session, "", rlxd_proto::Usage::default());
+                    done.loud = run.loud;
+                    let mut needs = RunNeedsYouData::denied(call_id);
+                    needs.loud = run.loud;
+                    End::NeedsYou(needs, done)
+                }
+                _ => end,
+            })
         };
-        let (ending, stopped) = {
-            let mut inner = run.inner();
-            (inner.ending, inner.stopped.take())
+        let before = Before {
+            place,
+            since,
+            listed: listed_before,
+            quiet,
         };
-        Tried::End(match ending {
-            // rlxd ended the run as its result came: rlxd's reason stands.
-            Some(reason) if !matches!(&end, End::Failed(f) if f.reason == reason) => {
-                ended_early(run, reason)
-            }
-            // The app ended the run as it denied a call: the user is wanted (5.1).
-            None if stopped.is_some() => {
-                let call_id = stopped.unwrap_or_default();
-                let session = params.persists().then(|| params.run_id.to_string());
-                let mut done = RunDoneData::new(session, "", rlxd_proto::Usage::default());
-                done.loud = run.loud;
-                let mut needs = RunNeedsYouData::denied(call_id);
-                needs.loud = run.loud;
-                End::NeedsYou(needs, done)
-            }
-            _ => end,
+        Self::observe_after(run, before, observed).await;
+        tried
+    }
+
+    /// Claude Code's memory of the space once a start ended, and whether another Claude
+    /// Code may have written in the space's project folder while it ran (#68, the hub's
+    /// per-run observation; [`observe`]): read off the runtime, kept in the start's entry
+    /// of the record (`at`), and written. Nothing when the start had no place to read.
+    async fn observe_after(run: &Arc<Run>, before: Before, at: Option<usize>) {
+        let (Some(place), Some(at)) = (before.place, at) else {
+            return;
+        };
+        let own = run.params.run_id.to_string();
+        let since = before
+            .since
+            .checked_sub(observe::SLACK)
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let read = tokio::task::spawn_blocking(move || {
+            let after = observe::list(&place, &own);
+            let other = match &before.listed {
+                Some(listed) => observe::other_session(listed, &after, since, &before.quiet),
+                None => Some("the space's project folder was not listed before".to_owned()),
+            };
+            (observe::memory(&place, &mirror::Sources::machine()), other)
         })
+        .await;
+        let Ok((after, other)) = read else {
+            return;
+        };
+        if let Some(why) = &other {
+            info!(
+                "run {}: another Claude Code may have written in its space's project folder: \
+                 {why}",
+                run.params.run_id
+            );
+        }
+        let mut inner = run.inner();
+        if let Some(start) = inner
+            .claude_binaries
+            .as_mut()
+            .and_then(|starts| starts.get_mut(at))
+        {
+            start.memory_after = Some(after);
+            start.other_session = Some(other.is_some());
+        }
+        let record = run.record(&inner);
+        if let Err(e) = blocking(|| run.dir.write_record(&record)) {
+            warning!("run {}: its record was not written: {e}", run.params.run_id);
+        }
     }
 
     /// Sends the prompt, then reads the stream until its `result`, its end, or the
@@ -2593,6 +3018,8 @@ impl Runner {
         let mut last: Option<(Vec<rlxd_proto::ConnectorStatus>, stream::Init)> = None;
         let mut tools: HashMap<String, String> = HashMap::new();
         let mut started = false;
+        // Whether this process's init has named its version to the record yet.
+        let mut noted = false;
         loop {
             let waited = async {
                 match gate.filter(|gate| gate.route_1 && !confirmed) {
@@ -2625,6 +3052,12 @@ impl Runner {
                 Err(e) => return Streamed::Broken(read_error(&e)),
             }
             for parsed in stream::parse(&line) {
+                if let Line::Init(init) = &parsed
+                    && !noted
+                {
+                    noted = true;
+                    note_version(run, &init.claude_version);
+                }
                 let parsed = match (parsed, confirmed, gate) {
                     (parsed, true, _) | (parsed, _, None) => parsed,
                     (Line::Init(init), false, Some(gate)) => {
@@ -2674,6 +3107,15 @@ impl Runner {
                     // Nothing of a try is the run's before its connectors are confirmed.
                     (_, false, Some(_)) => continue,
                 };
+                // A test build's slow read of the init (#70): the window a hook's call may
+                // come in before rlxd has its listing.
+                if matches!(parsed, Line::Init(_))
+                    && !started
+                    && let Some((space, delay)) = &self.slow_init
+                    && space == &params.space
+                {
+                    tokio::time::sleep(*delay).await;
+                }
                 // The init to take as the truth of the connectors, once the run has it.
                 let mut seen = None;
                 let mut inner = run.inner();
@@ -2697,6 +3139,9 @@ impl Runner {
                             hints: init.hints.clone(),
                             listing: false,
                         };
+                        // A gate waiting for it judges by it now (#70).
+                        run.init_taken();
+                        // Its version is the record's already ([`note_version`]).
                         let data = RunStartedData::new(init.cwd, init.model, init.claude_version)
                             .with_tools(init.tools, init.mcp_servers)
                             .resumed(attempt > 1)
@@ -2921,6 +3366,63 @@ impl Runner {
     }
 }
 
+/// The run folders in `runs_dir` whose ids `loaded` does not know: records this rlxd did
+/// not load. A folder that can't be listed counts as one of them.
+fn unread_records(runs_dir: &std::path::Path, loaded: impl Fn(&str) -> bool) -> Vec<String> {
+    let entries = match std::fs::read_dir(runs_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) => return vec![format!("{} ({e})", runs_dir.display())],
+    };
+    let mut unread = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) if entry.path().is_dir() => {
+                let id = entry.file_name().to_string_lossy().into_owned();
+                if !loaded(&id) {
+                    unread.push(id);
+                }
+            }
+            Ok(_) => {}
+            Err(e) => unread.push(format!("{} ({e})", runs_dir.display())),
+        }
+    }
+    unread.sort();
+    unread
+}
+
+/// Takes the version a started Claude Code's first `system/init` named into the run's
+/// record, durably at once, whether the try goes on or is missed and taken back: the
+/// version its session files were written with (task #50), and its start settled (task
+/// #58). An init that names no version leaves the start unsettled.
+fn note_version(run: &Run, version: &str) {
+    let mut inner = run.inner();
+    if version.is_empty() {
+        return;
+    }
+    if !inner.claude_versions.iter().any(|v| v == version) {
+        inner.claude_versions.push(version.to_owned());
+    }
+    if let Some(starts) = inner.unversioned_starts.as_mut() {
+        *starts = starts.saturating_sub(1);
+    }
+    // This process's start is the last one recorded.
+    if let Some(start) = inner
+        .claude_binaries
+        .as_mut()
+        .and_then(|binaries| binaries.last_mut())
+        .filter(|start| start.version.is_none())
+    {
+        start.version = Some(version.to_owned());
+    }
+    // Written under the run's lock, as every write of its record is, so none lands out of
+    // order.
+    let record = run.record(&inner);
+    if let Err(e) = blocking(|| run.dir.write_record(&record)) {
+        warning!("run {}: its record was not written: {e}", run.params.run_id);
+    }
+}
+
 /// Appends the published event `run_seq`'s line to the run's log, fsyncing it after
 /// [`UNSYNCED_MAX`] unsynced appends: where the log ends then, or `None` when it wasn't
 /// appended.
@@ -2956,6 +3458,27 @@ fn log_line(
 }
 
 impl Run {
+    /// A try of the run starts (#70): its init not taken yet.
+    fn try_started(&self) {
+        self.init.send_modify(|seen| {
+            *seen = InitSeen {
+                try_seq: seen.try_seq + 1,
+                taken: false,
+                ended: false,
+            };
+        });
+    }
+
+    /// The current try's init is taken: [`RunInner::listed`] is what it listed.
+    fn init_taken(&self) {
+        self.init.send_modify(|seen| seen.taken = true);
+    }
+
+    /// The current try has ended: no init of it comes any more.
+    fn try_ended(&self) {
+        self.init.send_modify(|seen| seen.ended = true);
+    }
+
     /// Shows `inner`, the run as it is now, in `run.list`.
     fn show(&self, inner: &RunInner) {
         self.set_view(View::of(inner));
@@ -3024,6 +3547,9 @@ impl Run {
             home: inner.home.clone(),
             account: Some(inner.account),
             connectors_call: self.call.is_some(),
+            claude_versions: inner.claude_versions.clone(),
+            unversioned_starts: inner.unversioned_starts,
+            claude_binaries: inner.claude_binaries.clone(),
             app_absent: self.absent.clone(),
         }
     }
@@ -3204,6 +3730,64 @@ fn account_home(account: &Account) -> Option<PathBuf> {
     account.config_dir.clone()
 }
 
+/// What `space.erase`'s removals did: what they removed, the links inside the space that
+/// went as links, what failed, the runs now gone, and the runs whose session files beyond
+/// the transcript were left unverified.
+struct Erased {
+    removed: Vec<String>,
+    links: Vec<String>,
+    failed: Vec<Value>,
+    gone: Vec<Arc<Run>>,
+    skipped: Vec<EraseSkipped>,
+    /// Why a run's Claude Code may have come from a downloads mirror ([`mirror`]), read
+    /// before anything was removed.
+    mirror: Option<String>,
+    /// Why Claude Code's memory of the space may hold data ([`mirror::memory_why`]), read
+    /// before anything was removed.
+    memory: Option<String>,
+}
+
+/// Removes `name` in the held `folder`, whatever it is, following no link: a folder with
+/// all it holds, a file, or a link as a link. Nothing there is nothing to do. What it
+/// removed, each link it removed as a link (`name` itself, or one inside it), or why it
+/// could not, is added.
+fn remove_entry(
+    folder: &remove::Dir,
+    name: &OsStr,
+    removed: &mut Vec<String>,
+    links: &mut Vec<String>,
+    failed: &mut Vec<Value>,
+) {
+    let path = folder.path().join(name);
+    let mut fail = |at: &std::path::Path, error: &std::io::Error| {
+        failed.push(json!({"path": at.display().to_string(), "error": error.to_string()}));
+    };
+    match folder.child(name) {
+        Ok(remove::Opened::Missing) => {}
+        // A file, such as a debug log, goes as a file: Windows' tree removal takes
+        // folders only.
+        Ok(remove::Opened::File) => match folder.remove_file(name) {
+            Ok(_) => removed.push(path.display().to_string()),
+            Err(e) => fail(&path, &e),
+        },
+        Ok(opened) => {
+            let mut found = Vec::new();
+            let removal = folder.remove_tree(name, &mut found);
+            // The entry itself a link goes as a link, and is named, on every OS: Windows'
+            // tree removal names only the links inside what it removes.
+            if matches!(opened, remove::Opened::Link) && !found.contains(&path) {
+                found.insert(0, path.clone());
+            }
+            links.extend(found.iter().map(|link| link.display().to_string()));
+            match removal {
+                Ok(()) => removed.push(path.display().to_string()),
+                Err(e) => fail(&e.path, &e.error),
+            }
+        }
+        Err(e) => fail(&path, &e),
+    }
+}
+
 /// Where `space.erase` takes a run's transcript from: the home it `recorded`
 /// ([`RunInner::home`]), else rlxd's own; a relative one as Claude Code took it, in the
 /// space it ran in (`space`, resolved).
@@ -3213,6 +3797,43 @@ fn transcript_home(recorded: Option<&str>, space: &std::path::Path) -> Option<Pa
         Some(home) => Some(home),
         None => own_config_dir(),
     }
+}
+
+/// Claude Code's auto-memory off in a start's environment `env` (#68): the switch set last,
+/// over any value it held.
+fn memory_off(env: &mut Vec<(OsString, OsString)>) {
+    let (name, value) = erase_layouts::MEMORY_SWITCH;
+    env.retain(|(key, _)| key.as_os_str() != name);
+    env.push((name.into(), value.into()));
+}
+
+/// What a start saw before its spawn, for [`Runner::observe_after`] (#68): where its
+/// memory of the space is, when it was first read, the project folder's listing then, and
+/// the space's other runs rlxd had seen end.
+struct Before {
+    place: Option<observe::Place>,
+    since: std::time::SystemTime,
+    listed: Option<observe::Listing>,
+    quiet: Vec<String>,
+}
+
+/// Where a start's Claude Code keeps its memory of the space `space` (#68): the config
+/// directory its transcript goes to ([`transcript_home`], of the home the attempt
+/// `recorded`), and the space's project folder names there, resolved and as given, as
+/// `space.erase` takes them.
+fn memory_place(recorded: Option<&str>, space: &std::path::Path) -> Option<observe::Place> {
+    let resolved = spaces::resolved(space).unwrap_or_else(|_| space.to_path_buf());
+    let config = transcript_home(recorded, &resolved)?;
+    let mut folders = vec![project_folder(&resolved)];
+    let given = project_folder(space);
+    if !folders.contains(&given) {
+        folders.push(given);
+    }
+    Some(observe::Place {
+        config,
+        folders,
+        space: space.to_path_buf(),
+    })
 }
 
 /// Whether `name` is one plain name: no separator, and not `.` or `..`.

@@ -73,6 +73,9 @@ narrowing their environment would be change without a reason:
   * ``core/claude_accounts.py::_ask_keychain`` — ``/usr/bin/security
     find-generic-password`` on macOS: the Claude Code login an account's
     Keychain item holds, read for its usage. No model.
+  * ``core/claude_accounts.py::_run_security`` — ``/usr/bin/security`` on macOS, for the
+    home's move (#31): an account's Keychain item read, copied to its new name through
+    ``security -i`` on stdin, and the old one deleted. No model.
   * ``core/agents.py::hook_binary_version`` — ``<hook's aisquare> --version``,
     a string: doctor asking another install of this CLI what version it is,
     so hooks that name a stale binary stop grading as healthy (#84).
@@ -109,6 +112,9 @@ narrowing their environment would be change without a reason:
     process at once, for ``fleet top`` and asq's Agent resources page. A listing, no model.
   * ``cli/connectors.py::run_rlxd`` — ``rlxd call connectors.list``, one request to
     this machine's rlxd; no model.
+  * ``core/file_events.py::_ps`` — ``ps -A -o rss=,comm=`` on macOS: the resident size of
+    the file-event service, fseventsd, for the Doctor, a busy hold's reason and the watcher
+    (#92). A listing, no model.
   * ``cli/watch.py::action_open_transcript`` — a pager/viewer on a file.
   * ``cli/ui/terminal.py::wsl_path`` — ``wslpath -u`` on a Windows path pasted into a
     pane under WSL (#288). A path converter, no model.
@@ -127,6 +133,12 @@ narrowing their environment would be change without a reason:
   * ``services/install_route.py::run_captured`` — the NEW install after an
     upgrade, asked ``--version``, ``agents refresh-hooks`` and ``daemon install``.
     Our own CLI, like ``core/selfcli.py::run`` below.
+  * ``services/lifecycle.py::_spawn_mover`` — ``rlx --json move-home --yes``, the home's
+    mover, started detached by ``rlx upgrade`` (0.10.2.1): it pauses the fleet it may run
+    beside, so it outlives the terminal that started it. Stripped, its fleet row too.
+  * ``services/home_migration.py::_lock_held`` — ``lsof -w -t -- <index.lock>``: whether a
+    live process holds git's lock in a worktree the home's move paused an agent in, before
+    the move removes a stale one (0.10.2.1). Pids, no model.
   * ``services/install_route.py::exec_replace`` — ``uv tool uninstall``, the
     last step of ``aisquare uninstall``, which this process becomes.
   * ``core/selfcli.py::exec_self`` — asq handing its terminal to ``aisquare
@@ -238,6 +250,16 @@ MARKER_ENV_VARS = (
 #: user-visible output and the reserved-var guard.
 IDENTITY_ENV_VARS = (*TRACING_ENV_VARS, *MARKER_ENV_VARS)
 
+TMP_KEY_ENV = "AISQUARE_TMP_KEY"
+"""The agent's own temporary directory's key, a fleet window's alone (``fleet.spawn``'s
+``-e`` pair, from its launch spec): ``aisquare launch`` makes ``<home>/tmp/<key>`` its
+``TMPDIR`` (``services.agent_tmp``, #57)."""
+
+OUTER_TMPDIR_ENV = "AISQUARE_OUTER_TMPDIR"
+"""The ``TMPDIR`` an agent's launch inherited (``""``: none), kept beside the agent's own: a
+tmux server started from the agent's tool shell gets it back (:func:`tmux_client_env`), so no
+window opened there by hand is left with a directory that goes when the agent ends."""
+
 #: The variables that tie a process to one board, seat or role. A fleet window gets
 #: each of its own (``fleet.spawn``'s ``-e`` pairs). A tmux server copies the
 #: environment of the client that starts it into its global environment, and every
@@ -253,7 +275,12 @@ TEAM_ENV_VARS = (
     "AISQUARE_ROLE",
     "AISQUARE_PERSONA",
     "AISQUARE_BOARD_CONTEXT",
+    TMP_KEY_ENV,
 )
+
+TMUX_DIR_ENV = "TMUX_TMPDIR"
+"""tmux's socket folder (``$TMUX_TMPDIR/tmux-<uid>/<socket>``, ``core.tmux``): with the home's
+``[fleet] tmux_socket``, it is which tmux server an rlx talks to."""
 
 TRACED = "traced"
 EXCLUDED = "excluded"
@@ -309,6 +336,13 @@ SEAMS: dict[str, Seam] = {
         "process; stripped, as every git seam is (`git_env()`)",
         strips_identity=True,
     ),
+    "aisquare/services/git_clone.py::_start": Seam(
+        EXCLUDED,
+        "`git clone` for the sidebar's + ▸ Clone from GitHub, the `git config --get "
+        "core.sshCommand` it keeps, and on Windows the `taskkill` a cancel ends a clone's tree "
+        "with (#95). No model process; stripped, as every git seam is (`git_env()`)",
+        strips_identity=True,
+    ),
     "aisquare/services/watch.py::_run_source": Seam(
         EXCLUDED,
         "an operator's `[watch.sources.<name>]` command (P2-W2, #284). It may run a model "
@@ -353,6 +387,18 @@ SEAMS: dict[str, Seam] = {
         "`/usr/bin/security find-generic-password` on macOS — reads the login Claude Code keeps "
         "in an account's Keychain item, for its usage; a string, no model",
     ),
+    "aisquare/core/secret_store.py::_run": Seam(
+        EXCLUDED,
+        "the system's credential store (#52): `/usr/bin/security` on macOS, `secret-tool` on "
+        "Linux, keeping or reading a provider key the brain was handed; the value on stdin, "
+        "never argv; a string, no model",
+    ),
+    "aisquare/core/claude_accounts.py::_run_security": Seam(
+        EXCLUDED,
+        "`/usr/bin/security` on macOS, for the home's move (#31): an account's Keychain item "
+        "read, copied to the name its new place hashes to through `security -i` on stdin, and "
+        "the old one deleted; strings, no model",
+    ),
     "aisquare/core/agents.py::hook_binary_version": Seam(
         EXCLUDED,
         "`<the aisquare a hook names> --version`, a string — doctor asking another "
@@ -374,6 +420,67 @@ SEAMS: dict[str, Seam] = {
         "a detached `aisquare metrics ship` of ours — the opt-in usage shipper, started from a "
         "command at most every half hour; a worker, not an agent session, and it outlives the "
         "command that started it",
+        strips_identity=True,
+    ),
+    "aisquare/services/lifecycle.py::_spawn_mover": Seam(
+        EXCLUDED,
+        "`rlx --json move-home --yes` of ours, DETACHED (0.10.2.1): the home's mover, which "
+        "pauses every agent, the watcher and the other rlx windows, moves the home and resumes "
+        "them, so it outlives the terminal, pane or tmux server of the upgrade that started it; "
+        "a worker, not an agent session, its fleet row dropped too",
+        strips_identity=True,
+    ),
+    "aisquare/services/home_migration.py::_lock_held": Seam(
+        EXCLUDED,
+        "`lsof -w -t -- <index.lock>`: whether a live process holds git's lock in a worktree "
+        "the home's move paused an agent in, before it removes a stale one (0.10.2.1). Pids, "
+        "no model",
+        strips_identity=True,
+    ),
+    "aisquare/services/service_host.py::_spawn_service": Seam(
+        EXCLUDED,
+        "`rlx service run` of ours in the background: the headless rlx that keeps Remote, the "
+        "usage reads and the held-back nudges going for the home; a worker, not an agent "
+        "session, and it outlives the command (or the upgrade) that started it (#32)",
+        strips_identity=True,
+    ),
+    "aisquare/services/service_host.py::_detached": Seam(
+        EXCLUDED,
+        "the rlx service's own workers, one at a time: the usage sweep, the anonymous usage "
+        "shipment (when sharing is on) and the tray (#34); aisquare's work for the home, not an "
+        "agent session (#32)",
+        strips_identity=True,
+    ),
+    "aisquare/services/tray.py::_spawn_terminal": Seam(
+        EXCLUDED,
+        "the tray's Open rlx: the person's terminal app running rlx, on its own, so it outlives "
+        "the tray; a window for the person, not an agent session (#34)",
+        strips_identity=True,
+    ),
+    "aisquare/core/terminal_app.py::_ask": Seam(
+        EXCLUDED,
+        "`gsettings get` (GNOME's default terminal) or, under WSL, `reg.exe query` (Windows'): "
+        "the person's terminal app read from the OS's own settings, for the tray's Open rlx and "
+        "App settings (#94); a string, never a terminal or a model",
+        strips_identity=True,
+    ),
+    "aisquare/services/tray.py::_spawn_rlx": Seam(
+        EXCLUDED,
+        "the tray's Restart rlx and Quit rlx: a detached `rlx service restart` or `stop`, since "
+        "either stops the service and the service stops the tray; aisquare's own command (#34)",
+        strips_identity=True,
+    ),
+    "aisquare/services/service_login.py::_service_manager": Seam(
+        EXCLUDED,
+        "`launchctl`, `systemctl --user` and `loginctl`: the rlx service's login item added, "
+        "read and taken away (#33); the OS's own tools, never a model process",
+        strips_identity=True,
+    ),
+    "aisquare/services/active_ping.py::_spawn": Seam(
+        EXCLUDED,
+        "a detached `aisquare metrics ping` of ours — the anonymous daily active ping, started "
+        "once a day by a command or the app opening; a worker, not an agent session, and it "
+        "outlives the command that started it",
         strips_identity=True,
     ),
     "aisquare/services/outcomes.py::_commit_lines": Seam(
@@ -590,6 +697,13 @@ SEAMS: dict[str, Seam] = {
         "(#283); no model",
         strips_identity=True,
     ),
+    "aisquare/core/file_events.py::_ps": Seam(
+        EXCLUDED,
+        "`ps -A -o rss=,comm=` (macOS): the resident size of macOS's file-event service, "
+        "fseventsd, for the Doctor, a busy hold's reason and the watcher (#92); numbers and "
+        "names, no model",
+        strips_identity=True,
+    ),
     "aisquare/core/load.py::_notifyutil": Seam(
         EXCLUDED,
         "`notifyutil -g com.apple.system.thermalpressurelevel` (macOS): the thermal pressure "
@@ -645,9 +759,23 @@ def untraced_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     }
 
 
+GIT_REPOSITORY_VARS: tuple[str, ...] = (
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+)
+"""What points git at another repository than the one it is asked about: a git hook sets
+``GIT_DIR``, and an aisquare it runs judged the hook's repository, not the tree named with
+``-C`` (review of #58). None of them reaches a git aisquare runs."""
+
+
 def git_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     """The environment of every git command aisquare runs: ``base`` (default the current
-    environment) without the tracing identity (:func:`untraced_env`), with
+    environment) without the tracing identity (:func:`untraced_env`) nor any variable that
+    points git at another repository (:data:`GIT_REPOSITORY_VARS`), with
     ``GIT_OPTIONAL_LOCKS=0`` and ``GIT_TERMINAL_PROMPT=0``.
 
     No git aisquare runs is a model process, and one started from a traced session's hook is
@@ -660,6 +788,8 @@ def git_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     so a fix to one did not reach the other (round 28, 10/10).
     """
     env = untraced_env(base)
+    for name in GIT_REPOSITORY_VARS:
+        env.pop(name, None)
     env["GIT_OPTIONAL_LOCKS"] = "0"
     env["GIT_TERMINAL_PROMPT"] = "0"
     return env
@@ -692,6 +822,32 @@ def agent_identity_env_vars() -> tuple[str, ...]:
         )
         if name
     )
+    return tuple(dict.fromkeys(named))
+
+
+def place_env_vars() -> tuple[str, ...]:
+    """Beside the home's own two (``RLX_HOME``, ``AISQUARE_HOME``), every variable that decides
+    where an rlx lands: which tmux server (:data:`TMUX_DIR_ENV`); which account each agent's
+    plain slot is (its accounts' ``home_env`` and ``extra_env``: Claude Code's config and scratch
+    folders, Codex's home), with the copies of them a launch onto a managed slot keeps
+    (``plain_vars``); and the folder Claude Code keys its Keychain item on
+    (``core.claude_accounts.SECURE_STORAGE_VAR``, which wins over the rest), with rlx's pin
+    beside it (``KEYCHAIN_PIN_VAR``).
+
+    An rlx the OS starts is handed none of them: the tray's *Open rlx* (a ``.command`` that
+    ``open`` hands the person's terminal app) and the login item (launchd's plist, systemd's
+    unit) carry the ones set. Without them a named home's TUI opened on the default home's tmux
+    server, and took ``~/.claude`` for its account (RB1 of 0.10.2). Read off the adapters, as
+    :func:`agent_identity_env_vars` is, so a new agent's are carried with no edit here."""
+    from aisquare.core.agent_adapters import adapters
+    from aisquare.core.claude_accounts import KEYCHAIN_PIN_VAR, SECURE_STORAGE_VAR
+
+    named = [TMUX_DIR_ENV]
+    for adapter in adapters():
+        accounts = adapter.accounts
+        if accounts is not None:
+            named += [accounts.home_env, *accounts.extra_env, *accounts.plain_vars.values()]
+    named += [SECURE_STORAGE_VAR, KEYCHAIN_PIN_VAR]
     return tuple(dict.fromkeys(named))
 
 
@@ -742,7 +898,8 @@ def run_agents(env: Mapping[str, str] | None = None) -> tuple[str, ...]:
 def tmux_client_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     """What a tmux client runs with: :func:`untraced_env` less :data:`TEAM_ENV_VARS`, every
     agent's process identity (:func:`agent_identity_env_vars`) and, from an agent's tool
-    shell, that agent's home (:func:`tool_shell_homes`).
+    shell, that agent's home (:func:`tool_shell_homes`). From an agent's tool shell, the
+    ``TMPDIR`` its launch inherited (:data:`OUTER_TMPDIR_ENV`) in place of the agent's own.
 
     The client that finds no server starts one, and the server keeps that client's
     environment as its global one, so a server the fleet starts holds no team
@@ -752,4 +909,11 @@ def tmux_client_env(base: Mapping[str, str] | None = None) -> dict[str, str]:
     """
     env = untraced_env(base)
     dropped = {*TEAM_ENV_VARS, *agent_identity_env_vars(), *tool_shell_homes(env)}
-    return {k: v for k, v in env.items() if k not in dropped}
+    client = {k: v for k, v in env.items() if k not in dropped}
+    # An agent's own TMPDIR goes when the agent ends: the server keeps the one it inherited.
+    outer = client.pop(OUTER_TMPDIR_ENV, None)
+    if outer is not None:
+        client.pop("TMPDIR", None)
+        if outer:
+            client["TMPDIR"] = outer
+    return client

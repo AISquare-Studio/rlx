@@ -3,7 +3,7 @@
 rlx's engine: one long-running local daemon per home. It hosts processes (PTYs and
 headless Claude Code runs), receives hooks, runs the user's scheduler, and pushes
 events to its clients: the TUI, rlxapp and Remote. Python stays the orchestration
-brain and the TUI. The plan is `docs/plans/0.10.3-handoff.md`, section 1.
+brain and the TUI. The plan is `docs/plans/0.11.0-handoff.md`, section 1.
 
 This is the daemon's core (1.3, 7.2, 7.4), its event bus (1.7, 7.3) and the app gate's
 authentication (5.1): one rlxd per home, on a local socket or a named pipe, a token
@@ -40,8 +40,8 @@ rlxd events [--as-app] [--topics a,b] [--since SEQ] [--follow] [--until TYPE[,TY
 rlxd here [--json] [--start] [--show-token] [--protocols VERSIONS]
                         # what is installed and running here: rlx.app's probe over SSH
 rlxd gate devices       # the devices paired as the app gate: route, created, last seen
-rlxd gate pair [--request-id ID [--deny | --force]]  # list waiting pairings, or answer one
-rlxd gate unpair [<device>]              # unpair one device, or every device
+rlxd gate pair [--request-id ID [--deny | --force]]  # list or answer pairings: only while none is paired
+rlxd gate unpair [<device> | --all]      # unpair one device, or every device (the reset)
 ```
 
 - **The home** is `RLX_HOME`, else `AISQUARE_HOME`, else `~/.aisquare`, as rlx resolves
@@ -68,10 +68,15 @@ rlxd gate unpair [<device>]              # unpair one device, or every device
     on first use. Re-pairing a device needs its current credential, and drops every
     connection that used the old one: a last `not_gate` envelope with no `id`, which
     also ends an event stream the connection carries. A new device, once one is paired, waits up to
-    120 s for an approval: a paired app answers `gate.pair_answer` (it lists them with
-    `gate.pair_requests`), or the user does on the host. `rlxd gate pair` lists each
-    waiting request with its id, device name, route and the process that asked (pid and
-    binary), and approves only the one `--request-id` names. A request whose client
+    120 s for an approval from a paired app, which lists the requests with
+    `gate.pair_requests` and answers with `gate.pair_answer`. The user on the host lists
+    and answers them only while no device is paired (`rlxd gate pair`, a cli or tui
+    connection): the first device, and once after `rlxd gate unpair --all`; any other
+    time that gets `not_gate`, in dev mode too (the hub's ruling on review #1991, so
+    same-user code can't ask on one connection and approve on another). `rlxd gate pair`
+    lists each waiting request with its id, device name, route and the process that
+    asked (pid and binary), and approves only the one `--request-id` names. A host
+    approval counts once: it is checked again when the credential is minted. A request whose client
     leaves is withdrawn, and a credential whose reply can't be delivered is revoked, so
     no device is left paired with a credential nobody received; an undelivered
     re-pairing keeps the device's old credential. That holds when rlxd stops with the
@@ -85,8 +90,24 @@ rlxd gate unpair [<device>]              # unpair one device, or every device
     `laptọp` and `café` compare as `laptop` and `cafe`) count as one, so they are
     unique, and a new device may take the name of one the user unpaired, or a
     look-alike, only with `--force`.
-    `rlxd gate unpair [<device>]` is the only reset; unpairing one device never touches
-    another. A `hello {role: "app"}` without a paired device's credential (an empty one
+    `rlxd gate unpair [<device> | --all]` is the only reset (with no device, every
+    device, as `--all` says outright); unpairing one device never touches another.
+  - **The audit, and the `gate` topic.** Every pairing, answer and unpairing is appended
+    to `<home>/rlxd/gate-audit.jsonl` (0600, fsynced, before its reply) with who approved
+    it, `approved_by`: a paired device's name, `cli-tofu` (the very first pairing),
+    `cli-reset` (`unpair --all`, and a pairing while none is paired after that) or `cli`
+    (one device unpaired). No device may take one of those names, nor one that looks
+    like it or differs only in case, spaces, `.`, `_` or `-` (`cli_reset`). A pairing's
+    and an answer's record keeps the process that asked, its pid and binary. It never
+    holds a credential, a hash or the token, and it outlives `gate.json`. A paired app reads it
+    with `gate.audit {limit?}`. The same changes, and the requests as they come and go
+    (`gate.pair_requested`, `gate.pair_answered`, `gate.pair_withdrawn`,
+    `gate.pair_expired`, `gate.paired`, `gate.unpaired`, `gate.pair_undone`), go out on
+    the `gate` topic, which only app connections read: a cli, tui or remote stream
+    never carries them, and one that names the topic gets `not_gate`. An app
+    connection an unpairing drops gets its `gate.unpaired` before its `not_gate`. When
+    the audit can't be written, a pairing or an answer fails and changes nothing; an
+    unpairing goes on, logged loudly. A `hello {role: "app"}` without a paired device's credential (an empty one
     included) gets `not_gate`, and so does anything else the gate refuses. A client
     that half-closes its connection still gets every reply; one that goes away entirely
     withdraws its waiting request.
@@ -202,13 +223,17 @@ One numbered stream of events per home (1.7, 7.3), the `crate::bus` module:
   gets `unknown_topic`, and a `since` past the last event gets `since_ahead` with
   `detail.head`.
 - **Sign-in events reach `app`, `cli` and `tui` alone** (hub #4416): a connector
-  sign-in's `connector.login.*` events, and its PTY's `pty.output` and `pty.exited`. The
-  sign-in URL, with its OAuth state, is a live credential, and only those roles may call
-  `connectors.login`. A `remote` stream passes over them as over another topic's, live
-  and replayed alike. `connector.added`, `removed` and `changed` reach everyone. Each
-  held event has an audience, the roles that may read it (everyone, unless published
-  otherwise), and a stream reads as its connection's role: only the events whose
-  audience holds it. A role rlxd does not know reads only what is for everyone.
+  sign-in's `connector.login.*` events. The sign-in URL, with its OAuth state, is a live
+  credential, and only those roles may call `connectors.login`. `connector.added`,
+  `removed` and `changed` reach everyone.
+- **So does every PTY's output** (hub #4574): every PTY's `pty.output` and `pty.exited`,
+  the sign-in's and any other, reach `app`, `cli` and `tui` alone, as `remote` reads no
+  PTY in 0.11.0 (see the PTY host's roles below). A `remote` stream passes over these
+  events, and the sign-in's, as over another topic's: on the `pty` topic or every topic,
+  live and replayed alike.
+- **Each held event has an audience**, the roles that may read it (everyone, unless
+  published otherwise), and a stream reads as its connection's role: only the events
+  whose audience holds it. A role rlxd does not know reads only what is for everyone.
 - **A slow client holds up no one.** A subscriber is a place in the buffer, not a
   queue. It is written at its own pace, at most 256 events or 1 MiB at a time, straight
   from the buffer, and when the buffer drops events it hasn't read, it gets a
@@ -220,7 +245,7 @@ One numbered stream of events per home (1.7, 7.3), the `crate::bus` module:
   when it paired, and never pairs itself.
 - **The test client** (`--as-app` and `--gate-credential-file`, of `rlxd call` and `rlxd
   events`, and the credential it keeps in `<home>/test-gate-credential`) exists only in
-  a `gate-dev-mode` build, the tests' and dev builds' (handoff 0.10.3 rev 7, #2284). A
+  a `gate-dev-mode` build, the tests' and dev builds' (handoff 0.11.0 rev 7, #2284). A
   release build has neither flag (a usage error, exit 2, and neither is in `--help`) nor
   the file's name: `tests/release_build.rs` checks both, with `strings`.
 - **The `daemon` topic:** `daemon.started {version, pid}`, `daemon.stopping {reason}`
@@ -246,17 +271,33 @@ token reads every one.
   `rlxd call`. A stale `expected_version` gets `conflict`, with `detail.version`.
   Versions come from one count for the whole home, so a key's only rises, even across
   a delete and a re-create.
-- **The keys:** `theme`, `layout`, `agent_sign_off`, `send_safety_mode`, and any dotted
-  key, `<namespace>.<name>`, for later needs. Their shapes are in `schemas/v1/README.md`.
+- **The keys:** `theme`, `layout`, `agent_sign_off`, `send_safety_mode`, the routing
+  preferences `routing.connectors` and `routing.spaces` (task #62, under **Its account**
+  below), `policy.claude_memory` (`{spaces: {<space>: "on"}}`, the spaces whose runs keep
+  Claude Code's own memory, #68), and any other dotted key, `<namespace>.<name>`, for
+  later needs. `routing.` is
+  rlxd's: any other key under it is `unknown_setting`. Their shapes are in
+  `schemas/v1/README.md`.
 - **Protected keys:** `send_safety_mode` and every key under `policy.`. Only an app-role
   connection may set or delete them; any other gets `not_gate`. Every other key, agents
   and preferences included, any client may change, so a CLI or TUI user with no app can
-  too.
+  too. A `remote` client may read the routing preferences, but its `settings.set` or
+  `settings.delete` of one gets `role_not_allowed`: a preference moves every later run,
+  where a remote run's own pin moves only that run.
 - **The log.** Every change is logged with who made it. A `send_safety_mode` change that
   lowers send safety for any connector is logged as a warning. It needs no confirm in
   rlxd yet; that is with the hub.
 - **Events:** each change, once on disk, is `settings.changed` or `settings.deleted
-  {key, version, by_device?}` on the `settings` topic.
+  {key, version, by_role, by_client, by_device?}` on the `settings` topic, naming who
+  made it; a `routing.*` key's event always has `by_role` and `by_client`.
+  - `by_role` is what rlxd vouches for: the role it served the connection as and judged
+    the change by. For `app` the gate proves it, and `by_device` names the paired device.
+    `cli`, `tui` and `remote` are a token holder's choice at `hello`: rlxd vouches for
+    the role held, not for the program.
+  - `by_client` is the name the client gave in its `hello`: self-declared and not
+    authenticated. Show it as a label, never as proof.
+  - Who made a change comes from its connection alone; a `by_*` field in the params is
+    ignored.
 - **Limits:**
   - a value is at most 64 KiB of JSON and 32 arrays or objects deep;
   - a home holds at most 512 settings and 8 MiB of keys and values, so
@@ -266,8 +307,11 @@ token reads every one.
   blocking work, so no other connection waits on the disk.
   - It is read key by key. A key rlxd can't hold, such as a value nested too deep or
     over 64 KiB, is set aside alone, to a new `settings.json.unreadable-<time>`, and the
-    rest are kept. If that file can't be written, the key stays as it was, unserved.
-  - A key a newer rlxd wrote is kept as it is, and not served.
+    rest are kept. If that file can't be written, the key stays as it was, unserved. A
+    routing key set aside refuses the runs it could decide until it is set or deleted
+    again (under **Its account**).
+  - A key a newer rlxd wrote is kept as it is, and not served. One under `routing.` is
+    logged as a warning at start, by its name alone, and blocks no run.
   - A file rlxd can't read, or one that isn't a settings document at all, is moved to
     such a file whole and logged as an error, and rlxd starts with no settings. If it
     can't be moved either, rlxd refuses every change until a restart, so it never
@@ -281,7 +325,7 @@ token reads every one.
 
 A GUI app's `PATH` lacks the user's shell `PATH`, so rlx.app reads `PATH`,
 `CLAUDE_CONFIG_DIR` and `CLAUDE_SECURESTORAGE_CONFIG_DIR` once from a login shell and
-hands them to rlxd (handoff 0.10.3, 4.3). They decide which `claude` every gated run
+hands them to rlxd (handoff 0.11.0, 4.3). They decide which `claude` every gated run
 starts and where it reads its settings, so only the gate holder sets them.
 
 ```sh
@@ -295,7 +339,9 @@ rlxd call env.get
   app-role connection that holds the gate (5.1). Anything else gets `not_gate`, and
   nothing changes: an `env.set` from a `cli` or `tui` client, a `hello` with `env` that
   doesn't take the app role, or an app `hello` the gate refuses, whatever keys its `env`
-  holds. **`env.get`** is open to every client. Each replies with every value now: `schemas/v1/env.json`.
+  holds. A `remote` client's `env.set` gets `role_not_allowed`. **`env.get`** is open to
+  every client but `remote` (`role_not_allowed`, #52). Each replies with every value now,
+  and the names of the secrets the app set: `schemas/v1/env.json`.
 - **Keys.** The three, and Claude Code's selectors (hub #4527), none a secret:
   `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `ANTHROPIC_BASE_URL`,
   `ANTHROPIC_MODEL`, `ANTHROPIC_DEFAULT_MODEL`, `ANTHROPIC_DEFAULT_OPUS_MODEL`,
@@ -310,17 +356,18 @@ rlxd call env.get
   takes no hold of the gate. A key the request doesn't name keeps its value, and an empty
   value removes its key.
 - **Claude Code's secrets**, every one in one table (`rlxd-proto`'s `env::keys::SECRETS`,
-  hub #4647), which the refusal and the redaction of a printed `hello` both read. Its
-  provider keys (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `AWS_ACCESS_KEY_ID`,
-  `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`,
-  `ANTHROPIC_FOUNDRY_API_KEY`, `ANTHROPIC_FOUNDRY_AUTH_TOKEN`, `ANTHROPIC_AWS_API_KEY`) get
-  `secret_not_stored`: rlxd keeps no secret until its credential store (#52). A claude.ai
-  subscription login's tokens (`CLAUDE_CODE_OAUTH_TOKEN`,
-  `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`) get `subscription_login`, always: set for every run,
-  one would override each run's own account, so `rlx accounts add` signs an account in
-  instead. Either way the whole request is refused, the name matches whatever its case,
-  the refusal names the key and never the value, and the value is in no file, log or
-  event.
+  hub #4647), which `env.set` and the redaction of a printed `hello` both read; a name
+  matches whatever its case. Its provider keys (`ANTHROPIC_API_KEY`,
+  `ANTHROPIC_AUTH_TOKEN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`,
+  `AWS_SESSION_TOKEN`, `AWS_BEARER_TOKEN_BEDROCK`, `ANTHROPIC_FOUNDRY_API_KEY`,
+  `ANTHROPIC_FOUNDRY_AUTH_TOKEN`, `ANTHROPIC_AWS_API_KEY`) are kept in the system's
+  credential store, through the brain ([Claude Code's secrets](#claude-codes-secrets)):
+  never in `env.json`, a log or an event. A value is printable ASCII (`invalid_params`
+  otherwise); `null` or an empty string removes it. A claude.ai subscription login's
+  tokens (`CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_OAUTH_REFRESH_TOKEN`) get
+  `subscription_login`, always, and so does the whole request: set for every run, one
+  would override each run's own account, so `rlx accounts add` signs an account in
+  instead. A refusal names the key, never the value.
 - **Values** are strings of at most 64 KiB with no NUL (`invalid_params` otherwise),
   kept as sent: a relative `CLAUDE_CONFIG_DIR` stays relative.
 - **`<home>/rlxd/env.json`** (0600) keeps them, written whole and durably (a 0600
@@ -370,6 +417,66 @@ rlxd call env.get
 `crates/rlxd/tests/env_runs.rs` those that do, with fake-claude's `print-env`, on three
 OSes.
 
+### Claude Code's secrets
+
+The app sets a provider's key through `env.set`, as any of its values (#52, hub #4532).
+rlxd keeps none: it hands each value straight to the brain (`secret.set`, brain protocol
+2), which keeps it in the system's credential store with rlx's `core.secret_store`: the
+macOS login Keychain through `/usr/bin/security`, its command on stdin, never a command
+line (handoff 4.3's one Keychain reader; rlxd itself links no Keychain crate); the Secret
+Service through `secret-tool` on Linux; Credential Manager on Windows. There is no
+plaintext fallback, ever (hub #4593): with no store, or a locked one, the `env.set` gets
+`secret_unavailable`, and nothing changes.
+
+- **What rlxd keeps** is the names set, in `<home>/rlxd/secrets-set.json` (0600). `env.get`
+  answers from it, with no trip to the brain: `"secrets": {"ANTHROPIC_API_KEY": "set"}`.
+  It fails closed (#4969): a secret kept is recorded first, so a record that cannot be
+  written fails the `env.set` (`internal`) and nothing is kept; a secret removed leaves the
+  record only once the store has let it go. A record that cannot be read (not JSON, a
+  folder) never reads as "none set": rlxd asks the brain which of the table's names it
+  holds, and writes the record again; with no brain to say, `env.get` and every Claude Code
+  start fail `secret_unavailable`.
+- **A long value**, such as a 4 KB `AWS_SESSION_TOKEN`, is kept as several items
+  (`NAME`, `NAME.1`, …), each as long as the store allows without a command line: on
+  macOS one `security -i` line of at most 4,032 characters as hex (securitytool reads at
+  most 4095; `-w` with no value prompts through `getpass`, which reads the terminal and keeps
+  128 characters, so it cannot take one), on Windows a 2,560-byte credential blob. The
+  Secret Service takes it whole. The first piece, written last, says how many pieces
+  there are, the value's length and a digest of it: a piece gone, or not the pieces it
+  was kept as, fails the read (`secret_unavailable`), never a truncated secret. A delete,
+  and a put's cleanup, clear every piece a value can have, gaps or not, and a put that
+  fails leaves none.
+- **At each Claude Code's start**, a run's attempt, a `connectors.call`, an identity read,
+  discovery, the one-turn probe, a connector's login and `status`'s probe, rlxd asks the
+  brain for those names (`secret.get`, one request) and puts the values in that child's
+  environment alone. A brain that is down, a store that is locked, or a secret no longer
+  there: the start never happens, and Claude Code never runs without its secret. A run
+  ends `failed {reason: "secret_unavailable"}`, a `connectors.call`, a connectors' read
+  or a login `secret_unavailable`, and `status.claude.error` says why. With no secret set,
+  no brain is asked. An ordinary PTY, and the brain itself, never get one.
+- **In memory**, rlxd holds a value as a `Secret`, which prints nowhere and is zeroed when
+  dropped. What it cannot zero: the client's frame as rlxd read it, its parsed params (and
+  `hello`'s `env` map), `EnvRequest`'s copy, the JSON line that carries a value to or from
+  the brain and serde's buffers, the copies the OS and `std::process` make of a child's
+  environment, and the child's own memory. The brain is Python, which cannot zero a `str`.
+- **Never printed.** A parse error is logged and replied with every quoted or backticked
+  value blanked (`invalid type: string "…"`, `` unknown variant `…` ``), and a brain frame
+  is named by its kind and request alone. After the brain's hello, a line that is no frame
+  is said by its length alone (a reply cut short could hold a value).
+- **`env.set` replies what took effect**: when which secrets are set cannot be known (the
+  record unreadable, the brain down), it is refused whole, `secret_unavailable`, before
+  anything changes.
+- **Roles.** Only the app, holding the gate, sets one; `remote` may neither set
+  (`role_not_allowed`) nor read which are set (`env.get` refused).
+- **The macOS layer** is thin on purpose: at the 0.10.2 sync it moves onto
+  `core.claude_accounts`' Keychain helpers (rc/0.10.2's `_run_security`,
+  `add_keychain_item`, `keychain_item_data`, `delete_keychain_item`), sharing one
+  `security` stdin runner with them rather than keeping a second.
+
+`crates/rlxd/tests/secrets.rs` and `connectors_call.rs` check it through the real socket,
+with fake-claude's `brain --stdio` as the brain; `tests/test_secret_store.py` checks the
+store's four calls on each platform's store, faked.
+
 ### What a child gets
 
 Nothing of rlxd's own environment as it was inherited (hub #2651, ruled #4436): rlxd
@@ -390,7 +497,9 @@ empty environment (`env_clear`), then gets (`src/child_env.rs`, the one builder)
    case and passes on in its own.
 2. **The home** rlxd serves, as `RLX_HOME` and `AISQUARE_HOME`, set by rlxd: the brain
    and `rlxd-hook` find this rlxd by them.
-3. **What rlxd adds**: the app's values above; the account's homes (`CLAUDE_CONFIG_DIR`,
+3. **What rlxd adds**: the app's values above; to each Claude Code it starts, Claude
+   Code's secrets the app set, had from the brain ([Claude Code's secrets](#claude-codes-secrets));
+   the account's homes (`CLAUDE_CONFIG_DIR`,
    `CLAUDE_CODE_TMPDIR`, and the secure-storage seam) for a connectors' read or a routed
    run; a run's `RLXD_RUN_ID` and `RLXD_HOOK_KEY`; a PTY's `TERM`, `COLORTERM` and the
    `env` its `pty.spawn` asked for.
@@ -456,17 +565,19 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
   the console sends the program too, and turns Ctrl-C back on for the program first: a
   detached rlxd's process group ignores it, and every process would inherit that.
   `pty.list`'s `pid` there is the shim's.
-- **Who may do what:** `cli` and `tui` every method; `app` and `remote` the reads
-  only: `pty.list`, `pty.screen` and `pty.subscribe` with `read_only: true`. Any other
-  call gets `role_not_allowed`.
-- **`remote` writes no PTY** (hub #4436), an agent's or any other: `pty.write` gets
-  `role_not_allowed`. If the phone ever needs to message an agent, that will be a
-  dedicated, gated verb, never raw PTY writes.
+- **Who may do what:** `cli` and `tui` every method; `app` the reads only:
+  `pty.list`, `pty.screen` and `pty.subscribe` with `read_only: true`; `remote`
+  `pty.list` alone. Any other call gets `role_not_allowed`.
+- **`remote` reads and writes no PTY in 0.11.0**, an agent's or any other. Its
+  `pty.screen` and `pty.subscribe` get `role_not_allowed` on every PTY (hub #4574), as
+  does `pty.write` (hub #4436). No PTY's `pty.output` or `pty.exited` reaches its event
+  streams, and it still gets `pty.list`. A screen holds whatever its program prints,
+  secrets included. The fleet agents' panes come to `remote` with 1.8, through a
+  dedicated, gated verb, and so will messaging an agent from the phone, never raw PTY
+  reads or writes.
 - **A connector sign-in's PTY** (`connectors.login`'s, whose screen holds the sign-in
-  URL) is `app`, `cli` and `tui`'s alone (hub #4416). `pty.list` leaves it out for
-  `remote`, and `pty.screen` and `pty.subscribe` on it from `remote` get
-  `role_not_allowed`, as every other pty call from `remote` does anyway. Its output
-  reaches only those roles' event streams.
+  URL) is `app`, `cli` and `tui`'s alone (hub #4416): `pty.list` leaves it out for
+  `remote` too.
 - **Limits:** 64 PTYs a home, the exited ones included; 50,000 lines of history each;
   128 KiB a write, so the longest one fits a frame however it is escaped. A longer write
   gets `write_too_large`, and a frame over 1 MiB `frame_too_large`; the connection stays
@@ -482,7 +593,7 @@ ConPTY on Windows. The `crate::pty` module is the host, and `crate::vt` is the s
 
 ## The runner and spaces
 
-rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.5 and
+rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.11.0, 2.1, 2.5 and
 7.5), the `crate::runner` and `crate::spaces` modules.
 
 - **`run.start`** (`schemas/v1/run-start.json`) takes the app's `run_id`, a lower-case
@@ -495,12 +606,71 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   `run.start`, so its refusals are the start's reply, and it is kept in `run.json`: a
   queued run, every try (5.5) and `run.resume` keep it, and none is picked again.
   `run.started`, `run.get` and `run.list` carry it as `account: {slot, by}`, `by` being
-  `pinned`, `connectors` or `default`.
+  `pinned`, `preference`, `connectors` or `default`.
   - **Pinned** (`account`, a slot as `connectors.list` names it): the slot must be one
     rlx knows (`no_such_account`) with both its homes (`account_unknown`), and each of
     `connectors` connected there now (`connector_unavailable`). A pin is never refused
-    as usage-limited: the run may end `rate_limited`.
-  - **By connectors** (`connectors` and no `account`): the accounts whose connector map
+    as usage-limited: the run may end `rate_limited`. It reads no routing preference.
+  - **By preference** (task #62, the hub's ruling 2): with no `account`, the routing
+    preferences in the settings choose it, when one applies. They are structured, never
+    free text: `routing.connectors` (`{"<connector id>": {account?, identity?}}`, at least
+    one) and `routing.spaces` (`{"<space>": {account?, connectors?}}`), both under
+    **Settings** above. One applies whenever it exists, not only on ambiguity, by the
+    rule rlx.app ships (rlxapp PR #18). For each of `connectors`, the choice is the run's space's own for it, else
+    the space's `account`, else `routing.connectors`'; with no connectors, the space's
+    `account`, which then runs the run on that account's homes exactly as a routed run.
+    A choice with an `identity` names, first, the accounts where the connector is
+    connected now and rlxd knows that identity on every field the choice names, whatever
+    its `account` says (logged as the identity matching another slot), judged on that
+    connector alone, as rlx.app's `route()` does. Two or more narrow the run to them,
+    and the one with the most headroom takes it (each one's identity known and the same).
+    When none is, it falls back to its `account` while rlxd knows nobody there on that
+    connector (a release build reads no identity), whatever other accounts it has read.
+    Every choice that applies must name the same accounts; the ones of those that hold
+    every one of the run's connectors take it, as a pin is taken. A choice that doesn't
+    hold now **refuses** the run, naming it in `detail.preference`
+    (`{key, space?, connector?}`), and is never skipped, since the rules below could
+    hand the run to another company's Slack. It waits, and never moves:
+    - `connector_unavailable` when its account lacks a connector, including the account
+      its identity names (so a Slack and Gmail run whose Slack is Acme's, on an account
+      without Gmail, waits for that Gmail and never falls back to the choice's slot);
+    - `no_such_account` and `account_unknown` (`detail: {account, preference}`) for an
+      account rlx doesn't know, or one without both homes;
+    - `connector_account_limited` when every account it names is limited: the run is
+      never moved to another, unlike a pin it is refused;
+    - `connector_unavailable` also when no account has the choice's identity connected
+      now: one rlxd last read as that identity holds the connector not connected (on it);
+      the choice's `account` is known as another workspace there (on it); or it names
+      no `account`. With two or more accounts connected and known as workspaces, none
+      of them the choice's, it is `ambiguous_account` instead, for the person to choose
+      again;
+    - `ambiguous_account` when two choices name no account in common.
+
+    The hint of a preference's `connector_unavailable` names the fix first: "Connect
+    <connector> on slot N; or pin the run's account, or settings.set <key> to change the
+    choice"; with the connector connected there as another workspace, "<connector> on
+    slot N is another workspace; pin the run's account, or settings.set <key> to change
+    the choice"; or, with no account to name (an identity-only choice), "Connect
+    <connector> where the chosen workspace is, or connectors.list {"refresh": true} reads
+    who each account is; or pin the run's account, or settings.set <key> to change the
+    choice".
+
+    A routing key rlxd can't read at start is set aside whole, as any setting is, and it
+    then **fails closed**: until a `settings.set` or `settings.delete` of that key, an
+    unpinned run the key could decide is refused (`internal`, as a read error is, with
+    the hint "settings.set <key> again, or settings.delete it; until then, pin the run's
+    account"). For `routing.connectors` that is any run naming a connector. For
+    `routing.spaces` it is a run of a space the key named, or any run when what it held
+    isn't an object. A pinned run still starts. A whole settings file set aside at start
+    whose bytes name `routing.`, or that couldn't be read at all, may have held a choice,
+    so both routing keys are taken as set aside, their values unknown; one that names no
+    routing key blocks nothing.
+
+    rlxd's log names the run, its slot and the preference's key and settings version,
+    never its value. A value set aside is logged by its key and the kind of problem
+    alone; its connector ids and space names stay in the file it is set aside to.
+  - **By connectors** (`connectors`, no `account`, no preference that applies): the
+    accounts whose connector map
     holds every one of them `connected` now, with both homes known, may take it. None:
     `connector_unavailable {connector, accounts: [{account, status}]}`, for the first of
     `connectors` that leaves none, `status` being the map's (`needs-auth`, `pending`,
@@ -519,7 +689,7 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
     one whose limit resets soonest; no run starts on an account without the connector.
     Ambiguity is decided before limits, so a limited account's workspace is never traded
     for another's.
-  - **Neither:** the app's environment, as every run before routing (`by: default`, its
+  - **None of these:** the app's environment, as every run before routing (`by: default`, its
     slot the account the attempt's home is, when rlx knows one).
   - The route reads the connector map as it is: nothing is read at `run.start`, which
     stays fast; a refusal names what is `unread`, and the client refreshes
@@ -625,19 +795,89 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
   not onboarded. Names are 1 to 64 lower-case letters, digits, `-`, `_` and `.`, with no
   separator, no `..` and no leading dot. `space.erase {name}` deletes the folder, the
   Claude Code session files of its runs, and rlxd's records of them. A run's session
-  file (2.5's alone: hub #2519 on other kinds is open) is
-  `projects/<encoded space dir>/<run_id>.jsonl`, the space dir encoded as Claude Code
+  file is `projects/<encoded space dir>/<run_id>.jsonl`, the space dir encoded as Claude Code
   does, under the one home that run recorded in `run.json` (contract #4276): the
   `CLAUDE_CONFIG_DIR` its latest attempt ran on, a pinned or routed run's account's (the
-  plain account's `~/.claude`), or, with none recorded, rlxd's own (its
-  `CLAUDE_CONFIG_DIR`, else `~/.claude`). A relative one is taken in the space, as Claude
+  plain account's `~/.claude`), or, with none recorded, Claude Code's default
+  `~/.claude`: rlxd's own `CLAUDE_CONFIG_DIR` reaches no run (#48), so a run the app gave no
+  `CLAUDE_CONFIG_DIR` (`env.set`) took the default. A relative one is taken in the space, as Claude
   Code took it. No other home and no other project folder is touched, and a home that
   is gone has nothing of the run's to remove. What is joined below the home is one plain
   name each, never `..`.
+  **Privacy grade** (hub #2519, ruled in #4436; task #50). Under that same home it also
+  removes what Claude Code keeps for that one session, keyed on its session id, the
+  run's `run_id`: `projects/<encoded space dir>/<run_id>/` (subagent transcripts, tool
+  results), `file-history/<run_id>/`, `tasks/<run_id>/`, `session-env/<run_id>/` and
+  `debug/<run_id>.txt`. Never a whole folder, never another session's entries; a link at
+  or inside one goes as a link, its target left, and is named in `links`. It does so
+  only for a run whose every attempt ran on a Claude Code version rlxd has read the code
+  of (`crates/rlxd/src/runner/erase_layouts.rs`: every release from 2.1.318 to 2.1.332,
+  each with its package's SHA-256, found by `tests/probes/erase_evidence.py`). Each
+  attempt's version is kept in `run.json` (`claude_versions`), from its `system/init`; a
+  record without one is taken as on the version installed now. Any other run keeps those
+  files: only its transcript goes, and the reply names it in `extra.skipped_unverified
+  [{run_id, claude_versions}]`. `todos/` is not erased: no version read writes it. A team's
+  task list, or one `CLAUDE_CODE_TASK_LIST_ID` named, is not the session's and stays.
+  **Some data may remain in Claude Code's own storage.** Claude Code's storage-v5
+  backend, when a session has one, keeps the same data through keys whose place on disk
+  is not known. Task #58 read every published build of some (version, platform) pairs as
+  bytes, never run (the npm platform package, the native installer's binary, and on macOS
+  the `claude.app` bundle), and found no backend in them to be built, whatever the flag,
+  env var or setting (`erase_layouts.rs`'s `NO_BACKEND`; `tests/probes/erase_evidence.py`
+  and its `storage_v5_evidence.json`): every platform of 2.1.332, and darwin-arm64 and
+  darwin-x64 of 2.1.318 to 2.1.331. Unless every run of the space ran only such versions,
+  by each attempt's own `system/init` record (never the installed version), on every
+  platform a Claude Code on this machine may be (both darwin builds on a Mac, glibc and
+  musl on Linux, x64 and arm64 on Windows), the reply's `extra.storage_backend_unverified`
+  names those keys (`transcript`, `fileHistory`, `task`, `log`, `userConfigDir`). It names
+  them too when a run's Claude Code was not a build the evidence read: rlxd records the
+  SHA-256 of the binary each start executed (`run.json`'s `claude_binaries`, hashed once
+  per file, links followed), and only one that is a read build of the version its init
+  named counts, however it was installed. And it names them when a run started a Claude
+  Code whose init named no version (`run.json`'s
+  `unversioned_starts`; that run keeps its files beyond the transcript), when a run record
+  could not be read, and when a downloads mirror may have served Claude Code: the run's
+  server-managed settings (`remote-settings.json` in its config directory, and under an
+  organization's sign-in its hybrid cache, `state/hybrid-settings*.json` there) or this
+  machine's managed settings (`managed-settings.json`, `managed-settings.d`, the MDM plist
+  or policy registry keys) name `downloadsMirrorUrl` or a policy helper, or can't be read.
+  **Claude Code's memory** (its auto-memory, `projects/<folder>/memory/` unless moved, and
+  its memory sync) is not erased, since a user's own project memory may share it. rlxd
+  turns it off for each run it starts (`CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, #68), in its
+  environment and in its `--settings` env, which Claude Code applies after the space's
+  project settings and the legacy `.claude.json` env, unless the protected key
+  `policy.claude_memory` (`{spaces: {<space>: "on"}}`, gate-only) names the run's space;
+  `connectors.call`, a connectors read and the one-turn probe always get it. Each start
+  records `memory` (`off: …` or `on`) in `run.json`'s `claude_binaries`, with the space's
+  memory as rlxd read it before the spawn and once the process ended (`memory_before`,
+  `memory_after`: `absent` or `listed` with a digest of every entry; else `over_cap` past
+  256 entries or 32 MiB hashed, `unreadable`, `settings` when a source may turn memory on
+  or move it, or `git` when the space is in a git work tree, none of which vouches for
+  anything) and whether another Claude Code wrote below the space's project folder
+  meanwhile (`other_session`). A settings source counts when the `env` of the legacy
+  global config (`.claude.json`, or `.config.json`, which Claude Code takes first when
+  it isn't empty) names a memory variable, or the space's `.claude/settings.json` or
+  `settings.local.json`, the server-managed settings or this machine's managed ones
+  (the Windows policy registry included, in any case) mention memory or a policy helper,
+  or the user settings name `autoMemoryDirectory`. In a git work tree,
+  Claude Code keys its memory on the repository's root, which rlxd does not compute yet,
+  so such a space never erases complete. `memory` is named whenever the space had a run,
+  unless every start of every run had it off on a build the evidence proves the switch
+  for (`NoBackend.memory_switch`, every pair read), read the same before and after,
+  vouching, with no other session, and at erase time no memory folder, git work tree or
+  settings source says otherwise; a `connectors.call` start, whose version rlxd never
+  reads, proves nothing. Account-level recall stays as the account sets it: an app run may
+  read account-level memory when the account's recall is on (a read, out of #68's scope).
+  Otherwise `extra.complete` is `false`: `space.erase` never claims a full erase while
+  anything may remain
+  (the hub's ruling (b), #4875; the manager's on #5816). A client says what was removed,
+  and that some data may remain in Claude Code's storage or memory, never a bare
+  "Erased"; only `complete: true` is a full erase.
   It refuses `runs_live` while a run in the space is queued, running, being started or
   being resumed, and `link_refused` (`detail.paths`) when a link, a junction or a mount
   point is below a root on the way: `spaces/`, the space itself, a run's home's
-  `projects/`, or the space's folder there; nothing is removed then. `<home>` and each
+  `projects/`, the space's folder there, or the home's `file-history/`, `tasks/`,
+  `session-env/` or `debug/` where a run's files are to go; nothing is removed then. `<home>` and each
   run's home are roots, taken as they resolve once (a `~/.claude` kept in dotfiles is
   fine), and a home is only gone into for a run of the space. A run's session file that
   is a link goes as a link, its target left. Every folder on the way is
@@ -655,7 +895,7 @@ rlxd runs Claude Code headless, with no tmux and no PTY (handoff 0.10.3, 2.1, 2.
 
 ## Connectors
 
-The user's Claude Code connectors, the claude.ai MCP servers (handoff 0.10.3, 2.4, 5.3's
+The user's Claude Code connectors, the claude.ai MCP servers (handoff 0.11.0, 2.4, 5.3's
 listing, 5.5 and 7.7): `crate::connectors`, and the gate in `crate::runner::connector_gate`.
 
 - **The gate.** A run with `needs_connectors` makes up to 3 tries, each its own Claude
@@ -885,7 +1125,7 @@ listing, 5.5 and 7.7): `crate::connectors`, and the gate in `crate::runner::conn
   annotations, `claude mcp login`'s output, and the handoff's `[real]` lines.
 ## The tool-call gate
 
-Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
+Every tool call of every run is decided by rlxd (handoff 0.11.0, 5.1), the
 `crate::runner::gate` module, and it fails closed.
 
 - **A hook request is bound to its run.** It must name the run's running attempt, carry
@@ -924,7 +1164,13 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
 - **A connectors run's calls are to tools its init listed.** A call reaches the app only
   when its tool's exact name is in the attempt's `system/init` tools, and the tool is
   one mounted server's; otherwise it is denied `by: "rlxd"`, a tool the init didn't list
-  with the reason `tool_not_in_init`. A connector still connecting when the init is
+  with the reason `tool_not_in_init`. A hook's call that reaches rlxd before rlxd has
+  read the attempt's `system/init` (Claude Code prints it before any call, but the hook
+  comes on its own connection) waits for it, up to 2 s, within the call's own
+  `deadline_ms`, then is judged by what was read: still nothing is `tool_not_in_init`
+  (#70). Each such wait is one `debug` line of rlxd's log, with when it started, how long
+  it took, and how it ended (`taken`, `the try ended`, `a newer try started` or
+  `capped`). A connector still connecting when the init is
   written has no tools in it, so its calls are denied: that is what 5.5's
   `needs_connectors` is for, since a run that names a connector there starts its first
   turn only once it is connected, so its tools are in the init. A tool's server is the
@@ -1008,7 +1254,7 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
   for it to see. rlxd never carries a candidate out itself. The 0.10.2 sync wires the
   pending store (`pending.*`, task #18): `server.rs`, where the runner gets its sink,
   gives it a `BrainSink` that sends each candidate to the brain as
-  `source.app_absent_denied` (a new source of docs/design/0.10.3-pending-api.md, kind
+  `source.app_absent_denied` (a new source of docs/design/0.11.0-pending-api.md, kind
   `gate_call`, key `absent:<run_id>:<call_id>`, answered by the app alone), keeping the
   `FileSink` as its outbox until the brain has it.
 - **Out of the gate:** PTYs (`pty.*`) are the user's own terminals, and are not gated.
@@ -1023,7 +1269,7 @@ Every tool call of every run is decided by rlxd (handoff 0.10.3, 5.1), the
 
 ## The scheduler
 
-rlxapp's jobs (handoff 0.10.3, 2.3 and 7.6). The app owns their definitions and pushes
+rlxapp's jobs (handoff 0.11.0, 2.3 and 7.6). The app owns their definitions and pushes
 them by `job_id`; rlxd keeps a definition only to fire it, and records what each fire did.
 
 - **Methods.** `job.put` creates or replaces a job, idempotently: `{job_id, type: "run",
@@ -1164,7 +1410,7 @@ order (`rlxd_client::install::dirs()` is the same list):
 
 1. uv's tool bin folder, where `uv tool install` puts `rlx`: `$UV_TOOL_BIN_DIR`, else
    `$XDG_BIN_HOME`, else `$XDG_DATA_HOME/../bin`, else `~/.local/bin`. rlxd goes there
-   too, beside rlx: it ships with 0.10.3's release binaries, which `rlx daemon install`
+   too, beside rlx: it ships with 0.11.0's release binaries, which `rlx daemon install`
    (#21, PR #593) puts in place. The installer and `rlx upgrade` must put it there as
    well;
 2. `~/.local/bin`, uv's default, in case a variable moved it only in the profile;
@@ -1180,7 +1426,7 @@ sh -c 'set -- "${UV_TOOL_BIN_DIR:-}" "${XDG_BIN_HOME:-}" "${XDG_DATA_HOME:+$XDG_
 ```
 
 - **rlxd found:** its exit code and envelope, in the table below.
-- **Exit 5: rlx, but no rlxd.** It is an rlx from before 0.10.3, or one whose rlxd was
+- **Exit 5: rlx, but no rlxd.** It is an rlx from before 0.11.0, or one whose rlxd was
   never installed, so it is case 2: "This rlx (vX) isn't supported. Upgrade rlx on the
   host." stdout is what `rlx --version` printed, `rlx 0.10.1`, so its last word is the vX.
 - **Exit 127: neither.** rlx is not installed, case 4: "No active rlx instances found on
@@ -1217,11 +1463,11 @@ also exits 3, with `ok: false` and `not_running`.)
 
 ```json
 {"installed": true, "running": true, "started": false, "supported": true,
- "version": "0.10.3", "protocol_versions": [1], "pid": 4242,
+ "version": "0.11.0", "protocol_versions": [1], "pid": 4242,
  "socket": "/home/u/.aisquare/run/rlxd.sock", "home": "/home/u/.aisquare",
  "platform": "linux", "auth": {"token_file": "/home/u/.aisquare/rlxd/token"},
- "rlxd": {"version": "0.10.3", "path": "/home/u/.local/bin/rlxd", "protocol_versions": [1]},
- "rlx": {"installed": true, "version": "0.10.3", "path": "/home/u/.local/bin/rlx"}}
+ "rlxd": {"version": "0.11.0", "path": "/home/u/.local/bin/rlxd", "protocol_versions": [1]},
+ "rlx": {"installed": true, "version": "0.11.0", "path": "/home/u/.local/bin/rlx"}}
 ```
 
 - **`version`, `protocol_versions`, `pid` and `socket`** are the running rlxd's, as it
@@ -1500,7 +1746,7 @@ a bump on one side alone fails before it merges.
 
 ## Release archives
 
-rlxd ships with rlx releases (handoff 0.10.3, 1.2). `.github/workflows/rlxd-release.yml`
+rlxd ships with rlx releases (handoff 0.11.0, 1.2). `.github/workflows/rlxd-release.yml`
 builds `rlxd` and `rlxd-hook` for five targets and packs each flat
 (`../scripts/rlxd_archive.py`): `rlxd-<target>.tar.gz` for aarch64 and x86_64 macOS
 and Linux (glibc), `rlxd-x86_64-pc-windows-msvc.zip` with the `.exe`s, and

@@ -1,4 +1,4 @@
-//! The runner's and spaces' wire types (handoff 0.10.3, 2.5 and 7.5): the types and their
+//! The runner's and spaces' wire types (handoff 0.11.0, 2.5 and 7.5): the types and their
 //! checked-in schemas accept and refuse the same documents.
 
 use std::path::Path;
@@ -198,6 +198,10 @@ fn a_run_event_list_holds_each_type_to_its_data() {
         event("run.started", 2, json!({"cwd": "/s", "model": "m", "tools": [],
             "mcp_servers": [{"name": "claude.ai Slack", "status": "connected"}],
             "claude_version": "2.1.314", "resumed": false})),
+        // A run a routing preference put on its account (#62).
+        event("run.started", 2, json!({"cwd": "/s", "model": "m", "tools": [],
+            "mcp_servers": [], "claude_version": "2.1.314", "resumed": false,
+            "account": {"slot": 2, "by": "preference"}})),
         event("run.text", 3, json!({"text": "hi", "partial": false})),
         event("run.tool_result", 4, json!({"call_id": "toolu_1", "tool": "t",
             "is_error": false, "content": [{"type": "text", "text": "x"}], "truncated": false})),
@@ -337,4 +341,57 @@ fn needs_you_events_validate_on_their_topic() {
     let mut no_id = raised;
     no_id["data"].as_object_mut().unwrap().remove("id");
     assert!(!valid("run-event.json", &no_id));
+}
+
+#[test]
+fn space_erase_never_claims_a_full_erase_while_anything_may_remain() {
+    // Task #50, and the hub's ruling (b) (#4875): extra.complete is false whenever a run's
+    // files were left unverified or Claude Code's storage backend was not checked.
+    use rlxd_proto::{EraseExtra, EraseSkipped, SpaceEraseData};
+    let plain = SpaceEraseData::new(vec!["/s".to_owned()], Vec::new());
+    let printed = serde_json::to_value(&plain).unwrap();
+    assert_eq!(printed["extra"], json!({"complete": true}), "{printed}");
+    assert!(valid("space-erase-reply.json", &printed));
+    let storage = vec![
+        "fileHistory".to_owned(),
+        "task".to_owned(),
+        "log".to_owned(),
+    ];
+    for (skipped, storage) in [
+        (
+            vec![EraseSkipped::new(ID, vec!["2.1.299".to_owned()])],
+            Vec::new(),
+        ),
+        (Vec::new(), storage.clone()),
+        (vec![EraseSkipped::new(ID, Vec::new())], storage.clone()),
+    ] {
+        let reply = plain.clone().with_unverified(skipped, storage);
+        let printed = serde_json::to_value(&reply).unwrap();
+        assert_eq!(printed["extra"]["complete"], false, "{printed}");
+        assert!(valid("space-erase-reply.json", &printed), "{printed}");
+        assert_eq!(
+            serde_json::from_value::<SpaceEraseData>(printed).unwrap(),
+            reply
+        );
+    }
+    // A reply claiming a full erase with something named, or none with nothing named,
+    // is refused by the schema and the type alike.
+    for extra in [
+        json!({"complete": true, "storage_backend_unverified": ["fileHistory"]}),
+        json!({"complete": true, "skipped_unverified": [{"run_id": ID, "claude_versions": []}]}),
+        json!({"complete": false}),
+        json!({"complete": false, "storage_backend_unverified": [""]}),
+        json!({"complete": false, "skipped_unverified": [{"run_id": ID}]}),
+    ] {
+        let reply = json!({"removed": [], "extra": extra});
+        assert!(!valid("space-erase-reply.json", &reply), "{reply}");
+        assert!(
+            serde_json::from_value::<EraseExtra>(extra.clone()).is_err(),
+            "{extra}"
+        );
+    }
+    assert!(
+        !valid("space-erase-reply.json", &json!({"removed": []})),
+        "extra is always there"
+    );
 }

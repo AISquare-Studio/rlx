@@ -1,4 +1,4 @@
-//! Who is on the other end of a connection, and whether it is rlx's app (handoff 0.10.3
+//! Who is on the other end of a connection, and whether it is rlx's app (handoff 0.11.0
 //! rev 6, 5.1: "the peer's identity, where the OS allows it").
 //!
 //! rlxd pins the connecting process the moment it accepts a connection ([`Peer`]), and
