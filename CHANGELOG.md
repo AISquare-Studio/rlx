@@ -36,6 +36,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   each call against that list; a call could reach rlx before rlx had read the list, and
   be refused for it. rlx now waits for the list, up to 2 seconds within the call's own
   time limit, and still refuses a call whose tool isn't on it.
+- **A run the app stops as it denies a call now always ends waiting for you.** rlx ends
+  Claude Code soon after such a deny. When that came before Claude Code had answered
+  the deny, rlx reported the run as failed instead of as waiting for you.
 
 ## [0.10.2.1] - 2026-12-03
 
