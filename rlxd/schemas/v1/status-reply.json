@@ -434,7 +434,7 @@
       "type": "object",
       "properties": {
         "home": {
-          "description": "The home: `RLX_HOME`, else `AISQUARE_HOME`, else `~/.aisquare`.",
+          "description": "The home: `RLX_HOME`, else `AISQUARE_HOME` (either naming `~/.aisquare` is neither),\nelse `~/.rlx` if it exists, else `~/.aisquare` if it exists, else `~/.rlx`.",
           "type": "string"
         },
         "lock": {
