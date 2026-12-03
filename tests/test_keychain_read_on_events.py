@@ -24,6 +24,7 @@ clock in-process: nothing sleeps, and nothing reads the login Keychain.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
@@ -36,6 +37,7 @@ from aisquare.cli.app import app as cli_app
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.views.accounts import AccountsView
 from aisquare.core import claude_accounts as core
+from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, UsageCause
 from aisquare.services import claude_accounts as service
 from tests.test_claude_accounts import NOW, _installed
@@ -43,6 +45,7 @@ from tests.test_claude_keychain import (  # noqa: F401 - the fixture, by name
     POSIX_ONLY,
     FakeKeychain,
     _identity,
+    _item,
     keychain,
 )
 from tests.test_ui_accounts import accounts_read, open_accounts, settle
@@ -407,6 +410,48 @@ def test_a_token_found_expired_reads_the_item_once_more(
     assert service.describe(two).token_state == "expired"
     assert service.describe(two).token_state == "expired"
     assert _reads(security, [two]) == {2: 3}, "one re-read for its expiry, not one per look"
+
+
+# --------------------------------------------------------------------------- no focus events
+
+
+def test_a_process_with_no_focus_learns_a_login_another_process_read_from_its_row(
+    security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rlx service's usage part (every minute, writing ``fleet.json``), or an asq nobody
+    looks at, gets no focus event. Account 2 was signed into another login in a bare terminal:
+    its kept read, still a token the endpoint takes, is served, and nothing here reads the item
+    by itself. Once another rlx process has read it afresh (asq on focus or the page opened, a
+    CLI command, a hand-over, rlx's sign-in) and said it in the item's row, this one reads the
+    item once more at its next look (``_note_login``) and serves the new login's figure."""
+    _clock(monkeypatch)
+    monkeypatch.setattr(service, "LOGIN_NOTE_SECONDS", 0.0)  # each look is past its last note
+    two = core.create_account()
+    _identity(two, "two@example.com")
+    security.login(two, "sk-ant-oat01-old")
+    endpoint = _Usage({"sk-ant-oat01-old": _payload(10.0), "sk-ant-oat01-new": _payload(70.0)})
+    monkeypatch.setattr(service, "_http_get", endpoint)
+
+    def look() -> float | None:
+        return service.cached_usage([two])[2].session_percent
+
+    assert look() == 10
+    security.login(two, "sk-ant-oat01-new")  # in a bare terminal: no rlx process read it
+    assert (look(), look()) == (10, 10)
+    assert _reads(security, [two]) == {2: 1}, "nothing here reads the item by itself"
+    new = core.credentials_in(json.loads(_item("sk-ant-oat01-new")))
+    assert new is not None
+    seen = service.SeenLogin(token=core.login_digest(new), expires_at=new.expires_at)
+    key = service._seen_key(two)
+    assert key is not None
+    with store_session() as store:  # another process read the item afresh, and said so here
+        store.set_ui_state(key, seen.dump())
+
+    shown = [look(), look()]
+
+    assert shown == [10, 70], "the look that finds the row reads the item; the next serves it"
+    assert _reads(security, [two]) == {2: 2}, "one read, when the row named a login it had not"
+    assert endpoint.calls == ["sk-ant-oat01-old", "sk-ant-oat01-new"]
 
 
 # --------------------------------------------------------------------------- the CLI
