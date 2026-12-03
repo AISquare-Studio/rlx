@@ -27,8 +27,9 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
   label starts again, its task closes, or an hour after its end.
 - ``question``: a question for the owner that is still its live asker's last word on the board
   (``queue.is_owner_question``). Left in the lane until RA7 rules on it; it never rings. A
-  question to the manager is the manager's, even with no manager to read it: that case is
-  ``manager_down`` (RA5), one row for the project, not a row per question.
+  question to the manager is the manager's while a manager holds the seat, or while
+  ``manager_down`` (RA5) says the one down, one row for the project, not a row per question.
+  With neither (the manager stopped on purpose, or never one), it is the owner's again.
 - ``lost`` (RA4): an agent whose pane is gone, or out of reach on another tmux server
   (``FleetAgentStatus.held``).
 - ``crashed`` (RA4): an agent whose process exited with a failing status, its window still
@@ -44,9 +45,9 @@ only when rlx itself failed and a person has to act; waiting is never a need. Th
 Kept out on purpose: a card in review or blocked (another agent acts: Work lists them), a
 usage limit with a known reset (``⏳``, waiting), a hand-over that resumes by itself at the
 reset, an agent the person or its manager stopped (``ended_by`` ``stopped``: its window goes
-with it), a clean exit 0 (a worker that finished), a paused agent, and the row a hand-over is
-moving out of (``fleet._handed_over``): its pane may read dead or gone for the seconds the
-move takes.
+with it), a clean exit 0 (a worker that finished), a paused agent, and the row a stop or a
+hand-over is ending (``fleet._handed_over``): its pane may read dead or gone for the seconds the
+stop takes, and its server gone with it.
 
 Nothing here reads a pane, the store or the network: an agent's need is read off the row the
 fleet already derived for the sidebar (``fleet._with_session_failures`` flags ``failed`` and
@@ -124,8 +125,16 @@ class Need:
     agent_id: str | None = None
     """The fleet row's id, for an agent's need (``None`` for a question)."""
     said: str = ""
-    """What the lane's row says of an agent's need (:func:`agent_said`): what happened, and
-    the one thing to do. Empty for a question, whose row quotes it."""
+    """What the lane's row says of an agent's or a project's need (:func:`agent_said`): what
+    happened, then the one thing to do. An agent's starts with its name, which the lane cuts in
+    its middle when the row is too narrow, never the rest (``board_parts.fit_need``). Empty for
+    a question, whose row quotes it."""
+
+
+MANAGER_DOWN_SAID = "the manager is down: open it to restart it"
+MANAGER_AWAY_SAID = "the manager is out of reach: open it to see why"
+"""``manager_down`` for a manager held as another tmux server's (out of reach, not gone)."""
+FLEET_DOWN_SAID = "tmux isn't answering: open it to see what to do"
 
 
 def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str | None:
@@ -134,9 +143,9 @@ def agent_need(status: FleetAgentStatus, *, now: datetime | None = None) -> str 
     its turn ended on an API error (RA3); ``handover`` while its failed hand-over stands
     (#104); ``not_restarted`` for the ended row of a hand-over that could not start the
     replacement (RA6); ``lost`` while its pane is gone or out of reach, ``crashed`` once it
-    exited with a failing status (RA4); else none. A row a hand-over is moving out of raises no
-    ``lost`` or ``crashed``: the move is rlx at work, not rlx failing. ``now`` decides that
-    hand-over's grace (``fleet.HANDOVER_GRACE``)."""
+    exited with a failing status (RA4); else none. A row a stop or a hand-over is ending raises
+    no ``lost`` or ``crashed``: that is rlx at work, not rlx failing. ``now`` decides the mark's
+    grace (``fleet.HANDOVER_GRACE``)."""
     if status.state == "attention":
         return WAITING
     if status.turn_failed is not None:
@@ -179,10 +188,29 @@ def not_restarted_said(label: str) -> str:
     return f"{label} didn't restart: open it to restart it"
 
 
+def lost_said(label: str, *, held: bool = False) -> str:
+    """A lost agent's row: its pane gone (Restart, on its row, starts it again), or out of
+    reach on another tmux server (its row says why)."""
+    if held:
+        return f"{label} is out of reach: open it to see why"
+    return f"{label} is lost: open it to restart it"
+
+
+def crashed_said(label: str) -> str:
+    """A crashed agent's row; its exit status is in the agent's view, and in a pick's detail."""
+    return f"{label} crashed: open it to restart it"
+
+
 def agent_said(status: FleetAgentStatus, kind: str) -> str:
-    """The lane's words for the need ``kind`` that ``status`` raises (:func:`agent_need`). The
-    fleet's failures (RA4, RA5) are said by the board off its rows (``BoardPanel``)."""
+    """The lane's words for the need ``kind`` that ``status`` raises (:func:`agent_need`), or,
+    for ``manager_down``, that its manager row raises for the project."""
     label = status.agent.label
+    if kind == MANAGER_DOWN:
+        return MANAGER_AWAY_SAID if status.held else MANAGER_DOWN_SAID
+    if kind == LOST:
+        return lost_said(label, held=status.held)
+    if kind == CRASHED:
+        return crashed_said(label)
     if kind == FAILED:
         return failed_turn_said(label, status.turn_failed or "")
     if kind == HANDOVER:
@@ -208,7 +236,8 @@ def _failure(status: FleetAgentStatus) -> str | None:
 
 
 def _moving(status: FleetAgentStatus, now: datetime | None) -> bool:
-    """Whether a hand-over in flight is moving ``status``'s row (``fleet._handed_over``)."""
+    """Whether a stop or a hand-over in flight is ending ``status``'s row: its session holds
+    the mark both set (``fleet._handed_over``)."""
     from aisquare.services import fleet  # lazy: the fleet's module, read only for a failure
 
     return fleet._handed_over(status.agent, status.session, now or datetime.now(UTC))
@@ -240,7 +269,7 @@ def _assess(
     (a restart or a respawn took it on), and a manager's goes to its project as
     ``manager_down`` when no manager holds the seat (:func:`_replaces_a_manager`): one row for
     the project, never one for the row as well. A project whose every live row's server went
-    unasked (``unheard``) is ``fleet_down``."""
+    unasked (``unheard``) is ``fleet_down``, the rows a stop or a hand-over is ending left out."""
     rows = list(statuses)
     newest: dict[tuple[str, str], datetime] = {}
     for status in rows:
@@ -260,18 +289,23 @@ def _assess(
             elif _is_manager(status):
                 if project_id not in seated and projects[project_id] is None:
                     projects[project_id] = Need(
-                        MANAGER_DOWN, status.agent.label, agent_id=status.agent.id
+                        MANAGER_DOWN,
+                        status.agent.label,
+                        agent_id=status.agent.id,
+                        said=agent_said(status, MANAGER_DOWN),
                     )
                 kind = None
         assessed.append((status, kind))
     by_project: dict[str, list[FleetAgentStatus]] = {}
     for status in rows:
-        if status.agent.ended_at is None and not status.held:
+        # A row a stop or a hand-over is ending is out of the count: its server may go with
+        # its last window (`exit-empty`), and the rows on it then read unheard.
+        if status.agent.ended_at is None and not status.held and not _moving(status, now):
             by_project.setdefault(status.agent.project_id, []).append(status)
     silent = {pid for pid, live in by_project.items() if all(s.unheard for s in live)}
     for project_id in silent:
         # tmux silent says more than a manager down it could not see: the one row is this one.
-        projects[project_id] = Need(FLEET_DOWN, FLEET_SUBJECT)
+        projects[project_id] = Need(FLEET_DOWN, FLEET_SUBJECT, said=FLEET_DOWN_SAID)
     return assessed, projects
 
 
@@ -425,16 +459,19 @@ class _TickSources:
         return []
 
 
-def board_needs(board: BoardSeen, *, now: datetime | None = None) -> list[Need]:
+def board_needs(
+    board: BoardSeen, *, now: datetime | None = None, manager_seated: bool = True
+) -> list[Need]:
     """The needs a board tick says: each question for the owner (the attention queue's rule,
     ``queue.observe``), while it is still its asker's last word on the board and the asker is
     live: the queue's own rows are resolved by the owner, which a board cannot see. One per
     asker. The queue's cards in review and blocked are not needs (RA1): another agent acts.
 
-    A question to the manager is never the owner's here, whether a manager was seen lately or
-    not (RA5): the queue's "no live manager" reads the board's sessions, whose manager on
-    standby or at its limit goes quiet for longer than 30 minutes and read as absent (RA10's
-    false stale), and a manager truly down is the fleet's to say, once, as ``manager_down``."""
+    A question to the manager is the owner's only when ``manager_seated`` is false: no manager
+    reads it and no ``manager_down`` says why (:func:`project_needs` decides it off the fleet's
+    rows). Never off the board's sessions, as the queue's "no live manager" is: a manager on
+    standby or at its limit goes quiet for longer than 30 minutes there and read as absent
+    (RA10's false stale), and a manager truly down is the fleet's to say, once."""
     from aisquare.services.captain import queue  # lazy: the captain's module, read on a tick
 
     sources = _TickSources(
@@ -456,7 +493,7 @@ def board_needs(board: BoardSeen, *, now: datetime | None = None) -> list[Need]:
         asker = asked.session_id if asked is not None else None
         if asked is None or asker not in live or last_said.get(asker or "") != asked.seq:
             continue  # answered since (the asker spoke again), or nobody left to answer
-        if not queue.is_owner_question(asked, roles=roles, manager_live=True):
+        if not queue.is_owner_question(asked, roles=roles, manager_live=manager_seated):
             continue  # to the manager: its, or `manager_down`'s when it is down (RA5)
         asking = live.get(asker or "")
         label = (
@@ -482,8 +519,43 @@ def project_needs(
     row alone is not one (RA2). ``board``: what a board tick holds, for its questions; the
     sidebar, which reads no board, passes none and counts the agents' needs alone.
     """
-    found = agent_needs(statuses or (), now=now)
+    rows = list(statuses) if statuses is not None else None
+    found = agent_needs(rows or (), now=now)
     if board is not None:
-        found += board_needs(board, now=now)
+        seated = _manager_seated(rows, found, board, now=now)
+        found += board_needs(board, now=now, manager_seated=seated)
     order = {kind: place for place, kind in enumerate(KINDS)}
     return sorted(found, key=lambda need: order[need.kind])
+
+
+def _manager_seated(
+    rows: Sequence[FleetAgentStatus] | None,
+    found: Sequence[Need],
+    board: BoardSeen,
+    *,
+    now: datetime | None,
+) -> bool:
+    """Whether a question to the board's manager has a manager to read it, or one row that
+    says why not: a manager row holds the seat (:func:`_replaces_a_manager`), or a stop or a
+    hand-over is moving it (:func:`_moving`), or ``manager_down`` is raised, or a manager
+    session no fleet row holds (one started by hand) is live on the board. ``True`` before a
+    frame came (``rows`` ``None``): a board tick alone says no more of the fleet than of a
+    pane. Its sessions are read for liveness alone, never for a quiet one (RA10)."""
+    if rows is None:
+        return True
+    mine = [status for status in rows if status.agent.project_id == board.project.id]
+    ids = {status.agent.id for status in mine}
+    if any(need.kind == MANAGER_DOWN and need.agent_id in ids for need in found):
+        return True
+    if any(
+        _replaces_a_manager(status) or (_is_manager(status) and _moving(status, now))
+        for status in mine
+    ):
+        return True
+    in_the_fleet = {status.agent.session_id for status in mine if status.agent.session_id}
+    return any(
+        team_service.base_role(session.role) == team_service.MANAGER_ROLE
+        and session.ended_at is None
+        and session.id not in in_the_fleet
+        for session in board.sessions
+    )

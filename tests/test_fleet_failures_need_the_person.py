@@ -19,19 +19,25 @@ server (each failure as tmux reports it), then what asq and ``board -w`` show an
 from __future__ import annotations
 
 import asyncio
+import os
+import sqlite3
+import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.cells import cell_len
 from textual.pilot import Pilot
 
 from aisquare.cli.ui.board import BoardPanel
+from aisquare.cli.ui.board_parts import LaneRow
 from aisquare.cli.ui.sidebar import CardChips, bells_of
-from aisquare.core import tmux as tmux_core
+from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent, TeamSession
+from aisquare.services import autostop, needs
 from aisquare.services import fleet as fleet_service
-from aisquare.services import needs
 from aisquare.services import team as team_service
 from tests.test_board_needs_you import (  # noqa: F401 - the fixture, by name
     MANAGER,
@@ -61,12 +67,29 @@ from tests.ui_workers import settle_page
 no_real_tmux = _no_real_tmux
 script = _script
 
-NOW = datetime.now(UTC).replace(microsecond=0)
 PROJECT = ProjectInfo(id="prj_fails", root=Path("/tmp/fails-project"))
 OTHER = "prj_other"
 
 
+@pytest.fixture
+def now() -> datetime:
+    """This test's time, read as it starts, never this file's import (#761, #7523 NIT 6): a
+    suite can reach a test long after it collected the file, and the hand-over's grace and the
+    board's windows read the real clock."""
+    return datetime.now(UTC).replace(microsecond=0)
+
+
+def test_this_file_keeps_no_time_of_its_own_import() -> None:
+    """Every case takes its time from :func:`now`: a time held from the import goes stale as a
+    long suite runs."""
+    held = [
+        name for name, value in vars(sys.modules[__name__]).items() if isinstance(value, datetime)
+    ]
+    assert held == []
+
+
 def _row(
+    now: datetime,
     label: str,
     state: str,
     *,
@@ -84,7 +107,7 @@ def _row(
     """``label``'s fleet row as the fleet DERIVED it: ``state``, created ``minute`` minutes
     into the last hour (a newer row of a label is a restart's or a respawn's), ended a minute
     later when it has an exit status, an ``ended_by`` or a pause."""
-    created = NOW - timedelta(minutes=60 - minute)
+    created = now - timedelta(minutes=60 - minute)
     ended = exit_status is not None or ended_by is not None or paused
     agent = FleetAgent(
         id=f"agt_{project_id}_{label}_{minute}",
@@ -105,75 +128,79 @@ def _row(
     )
 
 
-def _said(rows: list[FleetAgentStatus]) -> list[tuple[str, str]]:
-    return [(need.kind, need.subject) for need in needs.agent_needs(rows, now=NOW)]
+def _said(rows: list[FleetAgentStatus], now: datetime) -> list[tuple[str, str]]:
+    return [(need.kind, need.subject) for need in needs.agent_needs(rows, now=now)]
 
 
-def _rings_once(before: list[FleetAgentStatus], after: list[FleetAgentStatus]) -> None:
+def _rings_once(
+    before: list[FleetAgentStatus], after: list[FleetAgentStatus], now: datetime
+) -> None:
     """``after`` rings the bell over ``before``, and not again over itself: one bell per flip."""
-    first, then = needs.frame(before, now=NOW), needs.frame(after, now=NOW)
+    first, then = needs.frame(before, now=now), needs.frame(after, now=now)
     assert needs.rings(first, then), (first, then)
-    assert not needs.rings(then, needs.frame(after, now=NOW)), "it stays: no second bell"
-
-
-MANAGER_ROW = _row("manager", "working")
+    assert not needs.rings(then, needs.frame(after, now=now)), "it stays: no second bell"
 
 
 # --- the rule ---------------------------------------------------------------------------
 
 
-def test_a_lost_pane_is_one_need_and_rings_once() -> None:
+def test_a_lost_pane_is_one_need_and_rings_once(now: datetime) -> None:
     """RA4: a live row whose pane is gone (the fleet derives ``lost``, "pane gone"), or held as
     another server's (out of reach), is one ``lost`` need, and the bell rings for it once."""
-    working = [MANAGER_ROW, _row("coder-1", "working"), _row("coder-2", "working")]
+    working = [
+        _row(now, "manager", "working"),
+        _row(now, "coder-1", "working"),
+        _row(now, "coder-2", "working"),
+    ]
     lost = [
-        MANAGER_ROW,
-        _row("coder-1", "lost", detail="pane gone"),
-        _row("coder-2", "unknown", held=True),
+        _row(now, "manager", "working"),
+        _row(now, "coder-1", "lost", detail="pane gone"),
+        _row(now, "coder-2", "unknown", held=True),
     ]
 
-    assert _said(working) == []
-    assert _said(lost) == [(needs.LOST, "coder-1"), (needs.LOST, "coder-2")]
+    assert _said(working, now) == []
+    assert _said(lost, now) == [(needs.LOST, "coder-1"), (needs.LOST, "coder-2")]
     assert bells_of(lost) == 2, "the sidebar's 🔔 counts the model's needs"
-    _rings_once(working, lost)
+    _rings_once(working, lost, now)
 
 
-def test_a_non_zero_exit_is_one_need_and_rings_once() -> None:
+def test_a_non_zero_exit_is_one_need_and_rings_once(now: datetime) -> None:
     """RA4: an agent whose process exited with a failing status, its window still standing
     (the 💤 row), nobody having asked it to stop: ``crashed``, once. A row ended before
     ``ended_by`` existed is read by its exit status alone."""
-    working = [MANAGER_ROW, _row("coder-1", "working"), _row("coder-2", "working")]
+    working = [
+        _row(now, "manager", "working"),
+        _row(now, "coder-1", "working"),
+        _row(now, "coder-2", "working"),
+    ]
     crashed = [
-        MANAGER_ROW,
-        _row("coder-1", "exited", exit_status=1, ended_by="died"),
-        _row("coder-2", "exited", exit_status=137),
+        _row(now, "manager", "working"),
+        _row(now, "coder-1", "exited", exit_status=1, ended_by="died"),
+        _row(now, "coder-2", "exited", exit_status=137),
     ]
 
-    assert _said(crashed) == [(needs.CRASHED, "coder-1"), (needs.CRASHED, "coder-2")]
-    _rings_once(working, crashed)
+    assert _said(crashed, now) == [(needs.CRASHED, "coder-1"), (needs.CRASHED, "coder-2")]
+    _rings_once(working, crashed, now)
 
 
-@pytest.mark.parametrize(
-    "down",
-    [
-        _row("manager", "exited", exit_status=1, ended_by="died"),
-        _row("manager", "lost", detail="pane gone"),
-        _row("manager", "unknown", held=True),
-    ],
-    ids=["crashed", "lost", "held"],
-)
+@pytest.mark.parametrize("how", ["crashed", "lost", "held"])
 def test_a_manager_down_with_none_to_replace_it_is_one_row_for_the_project(
-    down: FleetAgentStatus,
+    how: str, now: datetime
 ) -> None:
     """RA5: the manager crashed or lost, with no manager running, paused or at its limit to
     take the seat and no hand-over moving it: ONE need for the project, ``manager_down``, in
     place of the manager's own ``crashed`` or ``lost`` (never both), keyed by the project in
     the bell's frame, and the bell rings for it once."""
-    coder = _row("coder-1", "working")
-    up = [MANAGER_ROW, coder]
+    down = {
+        "crashed": _row(now, "manager", "exited", exit_status=1, ended_by="died"),
+        "lost": _row(now, "manager", "lost", detail="pane gone"),
+        "held": _row(now, "manager", "unknown", held=True),
+    }[how]
+    coder = _row(now, "coder-1", "working")
+    up = [_row(now, "manager", "working"), coder]
 
-    found = needs.agent_needs([down, coder], now=NOW)
-    seen = needs.frame([down, coder], now=NOW)
+    found = needs.agent_needs([down, coder], now=now)
+    seen = needs.frame([down, coder], now=now)
 
     assert [(n.kind, n.subject, n.agent_id) for n in found] == [
         (needs.MANAGER_DOWN, "manager", down.agent.id)
@@ -184,168 +211,296 @@ def test_a_manager_down_with_none_to_replace_it_is_one_row_for_the_project(
         needs.PROJECT_KEY + PROJECT.id: needs.MANAGER_DOWN,
     }
     assert bells_of([down, coder]) == 1
-    _rings_once(up, [down, coder])
+    _rings_once(up, [down, coder], now)
 
 
 @pytest.mark.parametrize("variant", ["no server", "wedged"])
-def test_tmux_not_answering_is_one_row_for_the_project(variant: str) -> None:
+def test_tmux_not_answering_is_one_row_for_the_project(variant: str, now: datetime) -> None:
     """RA5: no tmux server of any of a project's live rows could be asked on this read
     (``unheard``; the fleet's read of tmux failed): ONE ``fleet_down`` need for the project,
     said on the read it happens (a row whose board is fresh still reads its board's state),
     and the bell rings for it once. Another project, heard, raises none; a project with one
     row heard is not silent, and a row ended before it stays out of the count."""
     detail = "tmux unavailable" if variant == "no server" else "tmux did not answer"
-    heard = [MANAGER_ROW, _row("coder-1", "working"), _row("coder-2", "exited", exit_status=0)]
-    other = _row("manager", "working", project_id=OTHER)
+    heard = [
+        _row(now, "manager", "working"),
+        _row(now, "coder-1", "working"),
+        _row(now, "coder-2", "exited", exit_status=0),
+    ]
+    other = _row(now, "manager", "working", project_id=OTHER)
     silent = [
-        _row("manager", "working", unheard=True),  # its board is fresh: it says working
-        _row("coder-1", "unknown", unheard=True, detail=detail),
+        _row(now, "manager", "working", unheard=True),  # its board is fresh: it says working
+        _row(now, "coder-1", "unknown", unheard=True, detail=detail),
         heard[2],
         other,
     ]
-    half = [silent[0], _row("coder-1", "working"), other]
+    half = [silent[0], _row(now, "coder-1", "working"), other]
 
-    found = needs.agent_needs(silent, now=NOW)
-    seen = needs.frame(silent, now=NOW)
+    found = needs.agent_needs(silent, now=now)
+    seen = needs.frame(silent, now=now)
 
     assert [(n.kind, n.subject, n.agent_id) for n in found] == [
         (needs.FLEET_DOWN, needs.FLEET_SUBJECT, None)
     ]
     assert seen[needs.PROJECT_KEY + PROJECT.id] == needs.FLEET_DOWN
     assert seen[needs.PROJECT_KEY + OTHER] is None
-    assert _said(half) == [], "one live row heard: tmux answers for the project"
-    _rings_once([*heard, other], silent)
+    assert _said(half, now) == [], "one live row heard: tmux answers for the project"
+    _rings_once([*heard, other], silent, now)
 
 
-ON_PURPOSE: dict[str, list[FleetAgentStatus]] = {
-    "stopped, any status": [_row("coder-1", "exited", exit_status=1, ended_by="stopped")],
-    "a worker that finished": [_row("coder-1", "exited", exit_status=0, ended_by="died")],
-    "paused": [_row("coder-1", "paused", exit_status=0, ended_by="stopped", paused=True)],
-    "a manager's own exit": [_row("manager", "exited", exit_status=0, ended_by="died")],
-    "a manager stopped": [_row("manager", "exited", exit_status=143, ended_by="stopped")],
-    "a manager paused": [_row("manager", "paused", exit_status=0, ended_by="stopped", paused=True)],
-    "a manager on standby": [_row("manager", "waiting")],
-    "a manager at its limit": [_row("manager", "limited")],
-    "a crash a restart took on": [
-        _row("coder-1", "exited", exit_status=1, ended_by="died"),
-        _row("coder-1", "working", minute=10),
-    ],
-    "a manager crash a new manager took on": [
-        _row("manager", "exited", exit_status=1, ended_by="died"),
-        _row("manager", "working", minute=10),
-    ],
-    "a manager lost while another holds the seat": [
-        _row("manager", "lost", detail="pane gone"),
-        _row("manager-2", "paused", exit_status=0, ended_by="stopped", paused=True),
-    ],
-}
-"""What the person or rlx did on purpose, and what waits: never a need."""
+def _on_purpose(now: datetime) -> dict[str, list[FleetAgentStatus]]:
+    """What the person or rlx did on purpose, and what waits: never a need."""
+    return {
+        "stopped, any status": [_row(now, "coder-1", "exited", exit_status=1, ended_by="stopped")],
+        "a worker that finished": [_row(now, "coder-1", "exited", exit_status=0, ended_by="died")],
+        "paused": [_row(now, "coder-1", "paused", exit_status=0, ended_by="stopped", paused=True)],
+        "a manager's own exit": [_row(now, "manager", "exited", exit_status=0, ended_by="died")],
+        "a manager stopped": [_row(now, "manager", "exited", exit_status=143, ended_by="stopped")],
+        "a manager paused": [
+            _row(now, "manager", "paused", exit_status=0, ended_by="stopped", paused=True)
+        ],
+        "a manager on standby": [_row(now, "manager", "waiting")],
+        "a manager at its limit": [_row(now, "manager", "limited")],
+        "a crash a restart took on": [
+            _row(now, "coder-1", "exited", exit_status=1, ended_by="died"),
+            _row(now, "coder-1", "working", minute=10),
+        ],
+        "a manager crash a new manager took on": [
+            _row(now, "manager", "exited", exit_status=1, ended_by="died"),
+            _row(now, "manager", "working", minute=10),
+        ],
+        "a manager lost while another holds the seat": [
+            _row(now, "manager", "lost", detail="pane gone"),
+            _row(now, "manager-2", "paused", exit_status=0, ended_by="stopped", paused=True),
+        ],
+    }
+
+
+ON_PURPOSE = list(_on_purpose(datetime(2026, 1, 1, tzinfo=UTC)))
+"""The cases' names, for their ids: each test builds its rows at its own time."""
 
 
 @pytest.mark.parametrize("why", list(ON_PURPOSE))
-def test_what_the_person_or_rlx_did_on_purpose_is_no_need(why: str) -> None:
+def test_what_the_person_or_rlx_did_on_purpose_is_no_need(why: str, now: datetime) -> None:
     """Never a need (the relax principle): what the person or rlx did on purpose, and what
     waits. Each beside a working coder, so a manager's case is read for its project."""
-    rows = [*ON_PURPOSE[why], _row("coder-9", "working")]
-    assert _said(rows) == [], why
-    assert needs.frame(rows, now=NOW)[needs.PROJECT_KEY + PROJECT.id] is None, why
+    rows = [*_on_purpose(now)[why], _row(now, "coder-9", "working")]
+    assert _said(rows, now) == [], why
+    assert needs.frame(rows, now=now)[needs.PROJECT_KEY + PROJECT.id] is None, why
     assert bells_of(rows) == 0, why
 
 
-def test_a_row_a_hand_over_is_moving_is_no_need() -> None:
+def test_a_row_a_hand_over_is_moving_is_no_need(now: datetime) -> None:
     """A switch or a restart marks the session (``team.HANDOVER_STATE``) before its ``/exit``,
     and the old row may read dead or gone for the seconds the move takes: rlx at work, not
     rlx failing (``fleet._handed_over``). A manager being replaced is no ``manager_down``.
     Past the hand-over's grace the mark is no cover: a row still gone then is lost."""
     moving = TeamSession(
         id="ses_manager", project_id=PROJECT.id, role="manager", label="manager",
-        state=team_service.HANDOVER_STATE, started_at=NOW - timedelta(hours=1),
-        last_seen_at=NOW - timedelta(minutes=1),
+        state=team_service.HANDOVER_STATE, started_at=now - timedelta(hours=1),
+        last_seen_at=now - timedelta(minutes=1),
     )  # fmt: skip
     rows = [
-        _row("manager", "lost", detail="pane gone", session=moving),
-        _row("coder-1", "exited", exit_status=1, ended_by="died", session=moving),
+        _row(now, "manager", "lost", detail="pane gone", session=moving),
+        _row(now, "coder-1", "exited", exit_status=1, ended_by="died", session=moving),
     ]
-    late = NOW + fleet_service.HANDOVER_GRACE
+    late = now + fleet_service.HANDOVER_GRACE
 
-    assert _said(rows) == []
+    assert _said(rows, now) == []
     assert [n.kind for n in needs.agent_needs(rows, now=late)] == [
         needs.MANAGER_DOWN,
         needs.CRASHED,
     ], "the grace is over: nothing is moving them"
 
 
-def test_a_recovered_state_clears_its_row_and_rings_nothing() -> None:
+def test_a_recovered_state_clears_its_row_and_rings_nothing(now: datetime) -> None:
     """A pane back, a manager replaced, tmux answering again: the need goes, and the bell,
     which rings for a need arriving, says nothing of one going."""
-    lost = [MANAGER_ROW, _row("coder-1", "lost", detail="pane gone")]
-    back = [MANAGER_ROW, _row("coder-1", "working")]
-    down = [_row("manager", "exited", exit_status=1, ended_by="died"), _row("coder-1", "working")]
-    replaced = [*down, _row("manager", "working", minute=10)]
-    silent = [_row("manager", "working", unheard=True), _row("coder-1", "unknown", unheard=True)]
-    answering = [MANAGER_ROW, _row("coder-1", "working")]
+    lost = [_row(now, "manager", "working"), _row(now, "coder-1", "lost", detail="pane gone")]
+    back = [_row(now, "manager", "working"), _row(now, "coder-1", "working")]
+    down = [
+        _row(now, "manager", "exited", exit_status=1, ended_by="died"),
+        _row(now, "coder-1", "working"),
+    ]
+    replaced = [*down, _row(now, "manager", "working", minute=10)]
+    silent = [
+        _row(now, "manager", "working", unheard=True),
+        _row(now, "coder-1", "unknown", unheard=True),
+    ]
+    answering = [_row(now, "manager", "working"), _row(now, "coder-1", "working")]
 
     for failed, recovered in ((lost, back), (down, replaced), (silent, answering)):
-        assert _said(failed) != [] and _said(recovered) == [], (failed, recovered)
-        before, after = needs.frame(failed, now=NOW), needs.frame(recovered, now=NOW)
+        assert _said(failed, now) != [] and _said(recovered, now) == [], (failed, recovered)
+        before, after = needs.frame(failed, now=now), needs.frame(recovered, now=now)
         assert not needs.rings(before, after), after
 
 
-def test_a_question_to_a_manager_on_standby_is_the_manager_s() -> None:
+def test_a_question_to_a_manager_on_standby_is_the_manager_s(now: datetime) -> None:
     """RA10's false stale: a manager on standby (its fleet row waiting) or at its limit fires
     no hook for longer than 30 minutes, and the queue read it as absent, so a coder's question
     to it fell to the person. It is the manager's: a manager truly down is ``manager_down``'s,
     one row for the project, never a row per question."""
-    stale = TeamSession(
-        id="ses_manager", project_id=PROJECT.id, role="manager", label="manager",
-        state="waiting", started_at=NOW - timedelta(hours=3),
-        last_seen_at=NOW - timedelta(hours=2),
-    )  # fmt: skip
-    coder = TeamSession(
-        id="ses_coder", project_id=PROJECT.id, role="coder", label="coder-1",
-        started_at=NOW - timedelta(hours=1), last_seen_at=NOW - timedelta(minutes=5),
-    )  # fmt: skip
-    asked = TeamEvent(
-        seq=1, id="evt_1", project_id=PROJECT.id, session_id=coder.id, kind="question",
-        text="which branch?", to_role="manager", created_at=NOW - timedelta(minutes=5),
-    )  # fmt: skip
+    stale = _manager_session(now)
+    coder, asked = _coder_asks_the_manager(now)
     seen = needs.BoardSeen(PROJECT, [stale, coder], [], [asked], 1)
     to_the_person = asked.model_copy(update={"to_role": None})
 
     for state in ("waiting", "limited"):
-        rows = [_row("manager", state, session=stale), _row("coder-1", "working", session=coder)]
-        assert needs.project_needs(rows, seen, now=NOW) == [], state
+        rows = [
+            _row(now, "manager", state, session=stale),
+            _row(now, "coder-1", "working", session=coder),
+        ]
+        assert needs.project_needs(rows, seen, now=now) == [], state
     asking = needs.BoardSeen(PROJECT, [stale, coder], [], [to_the_person], 1)
-    assert [n.kind for n in needs.project_needs([], asking, now=NOW)] == [needs.QUESTION]
+    assert [n.kind for n in needs.project_needs([], asking, now=now)] == [needs.QUESTION]
 
 
-def test_the_rule_asks_no_tmux_and_no_store(monkeypatch: pytest.MonkeyPatch) -> None:
+def _manager_session(now: datetime, **changes: Any) -> TeamSession:
+    """The manager's session on the board: quiet for two hours (on standby, RA10)."""
+    return TeamSession(
+        id="ses_manager", project_id=PROJECT.id, role="manager", label="manager",
+        state="waiting", started_at=now - timedelta(hours=3),
+        last_seen_at=now - timedelta(hours=2),
+    ).model_copy(update=changes)  # fmt: skip
+
+
+def _coder_asks_the_manager(now: datetime) -> tuple[TeamSession, TeamEvent]:
+    """``coder-1``, live, and its last word: a question to the manager five minutes ago."""
+    coder = TeamSession(
+        id="ses_coder", project_id=PROJECT.id, role="coder", label="coder-1",
+        started_at=now - timedelta(hours=1), last_seen_at=now - timedelta(minutes=5),
+    )  # fmt: skip
+    asked = TeamEvent(
+        seq=1, id="evt_1", project_id=PROJECT.id, session_id=coder.id, kind="question",
+        text="which branch?", to_role="manager", created_at=now - timedelta(minutes=5),
+    )  # fmt: skip
+    return coder, asked
+
+
+NO_MANAGER_READS = {
+    "the manager stopped on purpose": [needs.QUESTION],
+    "never a manager": [needs.QUESTION],
+    "a manager started by hand": [],
+    "the manager down": [needs.MANAGER_DOWN],
+    "the manager being restarted": [],
+}
+"""Who reads a coder's question to the manager, by what the fleet's rows say of the manager:
+the person (its row), the manager, or ``manager_down``'s one row."""
+
+
+@pytest.mark.parametrize("case", list(NO_MANAGER_READS))
+def test_a_question_to_the_manager_is_the_person_s_when_no_manager_reads_it(
+    case: str, now: datetime
+) -> None:
+    """A question to the manager is the manager's while a manager holds the seat, and while
+    ``manager_down`` says it is down (one row for the project). With neither, nobody else
+    reads it, and it is the person's again, as before RA5 (review of #769, MINOR 2): the
+    manager stopped on purpose (its row and session ended), or the project never had one. A
+    manager started by hand, with no fleet row, is read off its live session, however long it
+    has been quiet; one a restart is moving holds the seat through the move."""
+    coder, asked = _coder_asks_the_manager(now)
+    sessions: list[TeamSession] = [coder]
+    rows = [_row(now, "coder-1", "working", session=coder)]
+    if case == "the manager stopped on purpose":
+        ended = _manager_session(now, ended_at=now - timedelta(minutes=30))
+        sessions.append(ended)
+        rows.append(
+            _row(now, "manager", "exited", exit_status=0, ended_by="stopped", session=ended)
+        )
+    elif case == "a manager started by hand":
+        sessions.append(_manager_session(now))
+    elif case == "the manager down":
+        live = _manager_session(now)
+        sessions.append(live)
+        rows.append(_row(now, "manager", "exited", exit_status=1, ended_by="died", session=live))
+    elif case == "the manager being restarted":
+        moving = _manager_session(
+            now, state=team_service.HANDOVER_STATE, last_seen_at=now - timedelta(minutes=1)
+        )
+        sessions.append(moving)
+        rows.append(_row(now, "manager", "lost", detail="pane gone", session=moving))
+    seen = needs.BoardSeen(PROJECT, sessions, [], [asked], 1)
+
+    found = needs.project_needs(rows, seen, now=now)
+
+    assert [need.kind for need in found] == NO_MANAGER_READS[case], case
+    if NO_MANAGER_READS[case] == [needs.QUESTION]:
+        assert found[0].subject == "coder-1"
+    assert needs.project_needs(None, seen, now=now) == [], "no frame yet: the fleet says nothing"
+
+
+def test_each_row_says_what_failed_and_the_one_thing_to_do(now: datetime) -> None:
+    """The words are the model's (``Need.said``, as #766's rows are) and end in the one thing
+    to do (review of #769, MINOR 3), plain words naming no command (R13). An agent's start with
+    its name whole, which the lane cuts in its middle when the row is too narrow, never the
+    rest (``board_parts.fit_need``); a project's name no agent. At a 10-character name each is
+    at most 48 cells, as #766's are: whole with its key's words at 100 columns."""
+    name = "coder-1234"
+    rows = [
+        _row(now, name, "lost", detail="pane gone"),
+        _row(now, "coder-5678", "unknown", held=True),
+        _row(now, "coder-9012", "exited", exit_status=137, ended_by="died"),
+    ]
+    agents = needs.agent_needs(rows, now=now)
+    down = needs.agent_needs(
+        [_row(now, "manager", "exited", exit_status=1, ended_by="died"), rows[0]], now=now
+    )[0]
+    away = needs.agent_needs([_row(now, "manager", "unknown", held=True)], now=now)[0]
+    silent = needs.agent_needs([_row(now, name, "unknown", unheard=True)], now=now)[0]
+
+    assert [need.said for need in [*agents, down, away, silent]] == [
+        "coder-1234 is lost: open it to restart it",
+        "coder-5678 is out of reach: open it to see why",
+        "coder-9012 crashed: open it to restart it",
+        "the manager is down: open it to restart it",
+        "the manager is out of reach: open it to see why",
+        "tmux isn't answering: open it to see what to do",
+    ]
+    for need in [*agents, down, away, silent]:
+        assert cell_len(need.said) <= 48, need.said
+        assert ": open it to " in need.said, need.said
+        for command in ("`", "/", "--", "rlx ", "aisquare ", "fleet ", "claude "):
+            assert command not in need.said, (command, need.said)
+    assert all(need.said.startswith(need.subject) for need in agents), "the lane cuts the name"
+
+
+def test_the_rule_asks_no_tmux_and_no_store(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
     """The board tick's cost: the rule reads the rows the fleet already derived for the
-    sidebar, and asks tmux and the store nothing of its own, whatever the rows hold."""
+    sidebar, and the questions off what the tick read, and asks tmux and the store nothing of
+    its own, whatever the rows hold. Refused where any read would have to go, not by the
+    names a read goes through today (review of #769, MINOR 4): no database is opened
+    (``sqlite3.connect``) and no process started (``subprocess.Popen``, ``os.posix_spawn``)."""
 
     def refused(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("the needs model asked for a read")
 
-    monkeypatch.setattr(fleet_service, "server", refused)
-    monkeypatch.setattr(fleet_service, "store_session", refused)
-    monkeypatch.setattr(team_service, "store_session", refused)
-    monkeypatch.setattr(tmux_core, "_tmux", refused)
+    monkeypatch.setattr(sqlite3, "connect", refused)
+    monkeypatch.setattr(subprocess, "Popen", refused)
+    monkeypatch.setattr(os, "posix_spawn", refused, raising=False)
+    monkeypatch.setattr(os, "system", refused)
+    coder, asked = _coder_asks_the_manager(now)
     rows = [
-        _row("manager", "exited", exit_status=1, ended_by="died"),
-        _row("coder-1", "lost", detail="pane gone"),
-        _row("coder-2", "exited", exit_status=2),
-        _row("coder-3", "unknown", held=True),
-        _row("manager", "working", unheard=True, project_id=OTHER),
+        _row(now, "manager", "exited", exit_status=1, ended_by="died"),
+        _row(now, "coder-1", "lost", detail="pane gone", session=coder),
+        _row(now, "coder-2", "exited", exit_status=2),
+        _row(now, "coder-3", "unknown", held=True),
+        _row(now, "manager", "working", unheard=True, project_id=OTHER),
     ]
+    alone = [rows[1]]  # no manager seated: the question is the person's
 
-    assert [n.kind for n in needs.project_needs(rows, now=NOW)] == [
+    assert [n.kind for n in needs.project_needs(rows, now=now)] == [
         needs.FLEET_DOWN,
         needs.MANAGER_DOWN,
         needs.LOST,
         needs.LOST,
         needs.CRASHED,
     ]
-    assert needs.frame(rows, now=NOW)[needs.PROJECT_KEY + OTHER] == needs.FLEET_DOWN
+    assert needs.frame(rows, now=now)[needs.PROJECT_KEY + OTHER] == needs.FLEET_DOWN
+    seen = needs.BoardSeen(PROJECT, [coder], [], [asked], 1)
+    assert [n.kind for n in needs.project_needs(alone, seen, now=now)] == [
+        needs.LOST,
+        needs.QUESTION,
+    ]
 
 
 # --- through the fleet's own read (a fake tmux server) ----------------------------------
@@ -427,6 +582,120 @@ def test_the_fleet_s_read_says_tmux_silent_while_no_server_answers(
     assert _needs_of(project) == []
 
 
+def test_after_tmux_closed_each_agent_s_restart_brings_it_back(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+) -> None:
+    """What ``fleet_down``'s pick says to do (``board.FLEET_DOWN_WHAT_TO_DO``, #7523 NIT 5)
+    does it: tmux closed with every window, an agent's Restart starts it again on a new
+    server, the manager left behind then reads down (its row says to restart it too), and its
+    Restart clears the last need."""
+    manager = fleet_service.spawn(project, "manager").agent
+    coder = _coder(project)
+    tmux.running = False
+    tmux.sessions.clear()
+    assert _needs_of(project) == [(needs.FLEET_DOWN, needs.FLEET_SUBJECT)]
+
+    fleet_service.restart(project, coder.label)
+    assert _needs_of(project) == [(needs.MANAGER_DOWN, manager.label)]
+    fleet_service.restart(project, manager.label)
+    assert _needs_of(project) == []
+
+
+def _on_the_board(board_of: ProjectInfo, agent: FleetAgent, now: datetime) -> None:
+    """``agent``'s session on the board, as its start hook writes it."""
+    with store_session() as store:
+        store.upsert_session(
+            TeamSession(
+                id=agent.session_id or "", project_id=board_of.id, role=agent.role,
+                label=agent.label, state="working", started_at=now - timedelta(minutes=5),
+                last_seen_at=now,
+            )
+        )  # fmt: skip
+
+
+def _state_of(agent: FleetAgent) -> str | None:
+    with store_session() as store:
+        session = store.get_session(agent.session_id or "")
+    return session.state if session is not None else None
+
+
+GAP_CASES = ["a coder", "the manager", "auto-stop", "the last agent on its server"]
+
+
+@pytest.mark.parametrize("stopped", GAP_CASES)
+def test_a_listing_between_a_stop_s_kill_and_its_end_is_no_need(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    now: datetime,
+    stopped: str,
+) -> None:
+    """A stop kills the window, then ends the row in the store. A listing between the two (the
+    UI's tick, in another process) read the row live with no pane: ``lost`` for a coder,
+    ``manager_down`` for the manager, and, the last window gone with its server
+    (``exit-empty``), every row unheard: ``fleet_down``. Each rang, and went with no second
+    bell (review of #769, MAJOR 1). The stop marks the session first, as a pause and a
+    restart do, so the listing leaves the row to it; the mark is taken back once the row is
+    ended. ``fleet stop`` by hand, auto-stop's, and the one that empties a server."""
+    if stopped != "the last agent on its server":
+        manager = fleet_service.spawn(project, "manager").agent
+        _on_the_board(project, manager, now)
+    coder = _coder(project)
+    _on_the_board(project, coder, now)
+    target = manager if stopped == "the manager" else coder
+    before = needs.frame(fleet_service.list_agents(project))
+    assert needs.project_needs(fleet_service.list_agents(project)) == []
+    gap: list[tuple[list[tuple[str, str]], bool, bool]] = []
+    record = fleet_service._record_the_branch
+
+    def listed_in_the_gap(store: Any, place: Any) -> None:
+        if not gap:
+            rows = fleet_service.list_agents(project)
+            found = [(need.kind, need.subject) for need in needs.project_needs(rows)]
+            gap.append(
+                (found, needs.rings(before, needs.frame(rows)), target.pane_id in tmux.killed)
+            )
+        record(store, place)
+
+    monkeypatch.setattr(fleet_service, "_record_the_branch", listed_in_the_gap)
+    if stopped == "auto-stop":
+        assert autostop._stop(project, autostop.Verdict(target, "its card is done", None))
+    else:
+        fleet_service.stop(project, target.label)
+
+    assert gap, "the stop reached its row's end"
+    found, rang, gone = gap[0]
+    assert gone, "the listing came after the kill"
+    assert (found, rang) == ([], False), stopped
+    assert _state_of(target) == "working", "the mark is taken back once the row is ended"
+    assert needs.project_needs(fleet_service.list_agents(project)) == []
+
+
+def test_a_stop_that_fails_takes_its_mark_back(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    now: datetime,
+) -> None:
+    """A kill tmux refuses fails the stop, the row live: the mark goes with it, or the row
+    would read as one a stop is ending for the hand-over's grace (no ``lost`` said for it,
+    and a restart refused)."""
+    coder = _coder(project)
+    _on_the_board(project, coder, now)
+    tmux.refuse_kills = True
+
+    with pytest.raises(fleet_service.FleetError):
+        fleet_service.stop(project, coder.label, force=True)
+
+    assert _state_of(coder) == "working"
+    tmux.refuse_kills = False
+    tmux.vanish(coder.pane_id)
+    assert _needs_of(project) == [(needs.LOST, coder.label)]
+
+
 # --- what asq shows and rings -------------------------------------------------------------
 
 
@@ -504,8 +773,8 @@ def test_a_lost_and_a_crashed_agent_ring_once_and_their_rows_select_them(
     seen = drive(go)
     assert seen["before"] == [], seen["before"]
     assert seen["lane"] == [
-        "1  ✗ coder-1 is lost: pane gone   selects it",
-        "2  💤 coder-2 exited unexpectedly (exit 1)   selects it",
+        "1  ✗ coder-1 is lost: open it to restart it   selects it",
+        "2  💤 coder-2 crashed: open it to restart it   selects it",
     ], seen["lane"]
     assert "🔔2" in seen["chips"], seen["chips"]
     assert seen["rung"] == ["rung"] and seen["still"] == ["rung"], "one bell for the one flip"
@@ -549,9 +818,9 @@ def test_a_manager_down_is_one_row_and_a_new_manager_clears_it_without_a_bell(
         return seen
 
     seen = drive(go)
-    assert seen["lane"] == [
-        "1  ✗ the manager exited unexpectedly (exit 1), and no manager has replaced it   selects it"
-    ], seen["lane"]
+    assert seen["lane"] == ["1  ✗ the manager is down: open it to restart it   selects it"], seen[
+        "lane"
+    ]
     assert "🔔1" in seen["chips"], seen["chips"]
     assert seen["rung"] == ["rung"]
     assert seen["opened"] == "agent-agt_alpha_manager"
@@ -593,36 +862,115 @@ def test_tmux_silent_is_one_row_that_shows_why_and_selects_nobody(
         return seen
 
     seen = drive(go)
-    assert seen["lane"] == [
-        "1  ✗ tmux is not answering: rlx can't see this project's agents   shows why"
-    ], seen["lane"]
+    assert seen["lane"] == ["1  ✗ tmux isn't answering: open it to see what to do   shows why"], (
+        seen["lane"]
+    )
     assert "🔔1" in seen["chips"], seen["chips"]
     assert seen["rung"] == ["rung"]
-    assert seen["detail"].startswith("✗ tmux is not answering"), seen["detail"]
+    assert seen["detail"].startswith("✗ tmux isn't answering"), seen["detail"]
+    assert "Doctor says what is missing" in seen["detail"], "what to do (#7523, NIT 5)"
     assert seen["stayed"], "no agent to select"
     assert seen["back"] == [] and seen["after"] == ["rung"], seen
 
 
+LONG = ("tester-bell-core-delta-1", "tester-bell-core-delta-2")
+"""Two of spawn's longest labels (24 characters), as #7491 and #7523 measured the lane with."""
+
+FIT_CASES = ["lost and crashed", "out of reach", "the manager down", "tmux silent"]
+SIZES = [(60, 24), (100, 30)]
+
+
+def _failed(rows: list[FleetAgentStatus], case: str) -> list[FleetAgentStatus]:
+    """``rows`` (the manager, then two agents) as ``case`` fails them."""
+    if case == "lost and crashed":
+        lost = rows[1].model_copy(update={"state": "lost", "detail": "pane gone"})
+        return [rows[0], lost, _crashed(rows[2], 137)]
+    if case == "out of reach":
+        held = {"state": "unknown", "held": True, "detail": "another tmux server on its socket"}
+        return [rows[0], rows[1].model_copy(update=held), rows[2]]
+    if case == "the manager down":
+        return [_crashed(rows[0], 137), *rows[1:]]
+    return [row.model_copy(update={"unheard": True, "state": "unknown"}) for row in rows]
+
+
+def _rows_on_screen(app: Any, panel: BoardPanel) -> list[str]:
+    """Each lane row as the screen draws it, read off the compositor: the cut a row takes."""
+    lines = [strip.text for strip in app.screen._compositor.render_strips()]
+    return [lines[row.region.y] for row in panel.query(LaneRow) if row.display]
+
+
+def _cut(app: Any, panel: BoardPanel) -> dict[str, list[str]]:
+    """The lane's rows on the screen, and each row's words (the model's ``said``) whose part
+    after the agent's name the screen does NOT show whole, or whose name is gone rather than
+    cut in its middle."""
+    on_screen = _rows_on_screen(app, panel)
+    cut = []
+    for (_kind, name), said in panel.needs.said.items():
+        rest = said.removeprefix(name)
+        line = next((line for line in on_screen if rest in line), "")
+        named = name in line or (rest != said and "…" in line[: line.find(rest)])
+        if not line or not named:
+            cut.append(said)
+    return {"rows": on_screen, "cut": cut}
+
+
+@pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
+@pytest.mark.parametrize("case", FIT_CASES)
+def test_asq_draws_each_row_s_action_whole_at_60_and_100_columns(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    script: Script,
+    case: str,
+    size: tuple[int, int],
+) -> None:
+    """asq's lane at 60 and 100 columns, two agents with 24-character labels: each row's
+    one thing to do is on the screen whole (review of #769, MINOR 3), its name whole or cut in
+    its middle (#766's ``fit_need``). Only that, and the key's words after it, may give."""
+    seed(tmp_path, ("prj_alpha", "alpha", None), ("prj_beta", "beta", None))
+    _alpha_board(monkeypatch, [], [], [])
+    working = [
+        _scripted("prj_alpha", "manager", "manager", "working"),
+        *(
+            _scripted("prj_alpha", label, "tester", "working", minute=n + 1)
+            for n, label in enumerate(LONG)
+        ),
+    ]
+    script["prj_alpha"] = working
+    script["prj_beta"] = [_scripted("prj_beta", "manager", "manager", "working")]
+
+    async def go(pilot: Pilot[None]) -> dict[str, list[str]]:
+        app = fleet_app(pilot)
+        app.bell = lambda: None  # type: ignore[method-assign]
+        panel = await _alphas_board(pilot)
+        script["prj_alpha"] = _failed(working, case)
+        await _flip(app, panel)
+        return _cut(app, panel)
+
+    seen = drive(go, size=size)
+    assert len(seen["rows"]) == (2 if case == "lost and crashed" else 1), seen
+    assert seen["cut"] == [], seen
+
+
 @pytest.mark.parametrize("state", ["waiting", "limited"])
 def test_a_question_to_a_manager_on_standby_takes_no_lane_row(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: Script, state: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: Script, state: str, now: datetime
 ) -> None:
     """RA10 in asq: the manager on standby (or at its limit) last fired a hook two hours ago;
     ``coder-1`` asked it a question. Nothing needs the person: the question is the
     manager's, and the manager is not down (its fleet row says it runs)."""
     seed(tmp_path, ("prj_alpha", "alpha", None), ("prj_beta", "beta", None))
-    quiet = {"started_at": NOW - timedelta(hours=3), "last_seen_at": NOW - timedelta(hours=2)}
+    quiet = {"started_at": now - timedelta(hours=3), "last_seen_at": now - timedelta(hours=2)}
     manager = TeamSession(
         id="ses_manager", project_id="prj_alpha", role="manager", label="manager",
         state=state, **quiet,
     )  # fmt: skip
     coder = TeamSession(
         id="ses_coder", project_id="prj_alpha", role="coder", label="coder-1",
-        started_at=NOW - timedelta(hours=1), last_seen_at=NOW - timedelta(minutes=5),
+        started_at=now - timedelta(hours=1), last_seen_at=now - timedelta(minutes=5),
     )  # fmt: skip
     asked = TeamEvent(
         seq=1, id="evt_alpha1", project_id="prj_alpha", session_id=coder.id, kind="question",
-        text="which branch?", to_role="manager", created_at=NOW - timedelta(minutes=5),
+        text="which branch?", to_role="manager", created_at=now - timedelta(minutes=5),
     )  # fmt: skip
     _alpha_board(monkeypatch, [manager, coder], [], [asked])
     script["prj_alpha"] = _alpha_rows(manager=state)[:2]
@@ -676,9 +1024,12 @@ def test_board_w_rings_once_for_a_crash_and_its_pick_shows_it(
             return seen
 
     seen = asyncio.run(run())
-    assert seen["lane"] == ["1  💤 coder-2 exited unexpectedly (exit 2)   shows it"], seen["lane"]
+    assert seen["lane"] == ["1  💤 coder-2 crashed: open it to restart it   shows it"], seen["lane"]
     assert seen["bells"] == 1, "one bell for the one flip, over two reads"
-    assert seen["detail"].splitlines()[0] == "💤 coder-2 exited unexpectedly (exit 2)"
+    assert seen["detail"].splitlines()[:2] == [
+        "💤 coder-2 crashed: open it to restart it",
+        "coder-2 exited with status 2, and nobody asked it to stop.",
+    ], seen["detail"]
     assert seen["wanted"] == [], "board -w has no left pane to select it in"
 
 
@@ -712,8 +1063,42 @@ def test_board_w_says_tmux_silent_once_and_clears_it_without_a_bell(
             return seen
 
     seen = asyncio.run(run())
-    assert seen["silent"] == [
-        "1  ✗ tmux is not answering: rlx can't see this project's agents   shows why"
-    ], seen["silent"]
+    assert seen["silent"] == ["1  ✗ tmux isn't answering: open it to see what to do   shows why"], (
+        seen["silent"]
+    )
     assert seen["rung"] == 1
     assert seen["back"] == [] and seen["after"] == 1, seen
+
+
+@pytest.mark.parametrize("size", SIZES, ids=lambda size: f"{size[0]}x{size[1]}")
+@pytest.mark.parametrize("case", FIT_CASES)
+def test_board_w_draws_each_row_s_action_whole_at_60_and_100_columns(
+    board: dict[str, Any],  # noqa: F811
+    case: str,
+    size: tuple[int, int],
+) -> None:
+    """``board -w``'s lane at 60 and 100 columns, two agents with 24-character labels: each
+    row's one thing to do is on the screen whole, its name whole or cut in its middle."""
+    sessions = [
+        MANAGER,
+        *(_session(f"ses_long_{n}", "tester", label) for n, label in enumerate(LONG)),
+    ]
+    working = [_board_row(session, "working") for session in sessions]
+    board["sessions"] = sessions
+    board["agents"] = working
+
+    async def run() -> dict[str, list[str]]:
+        app = Standalone()
+        app.bell = lambda: None
+        async with app.run_test(size=size) as pilot:
+            await pilot.pause()
+            await settle_page(app)
+            panel = app.query_one(BoardPanel)
+            board["agents"] = _failed(working, case)
+            panel.refresh_data()
+            await settle_page(app)
+            return _cut(app, panel)
+
+    seen = asyncio.run(run())
+    assert len(seen["rows"]) == (2 if case == "lost and crashed" else 1), seen
+    assert seen["cut"] == [], seen
