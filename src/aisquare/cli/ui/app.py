@@ -600,6 +600,10 @@ class _FleetRead:
     turned on or off in another asq on this home reaches this one with the frame
     (``FleetApp._follow_bell``). ``None`` when the file could not be read, or the read did not
     ask (a read a test builds): the shown state stands."""
+    ui_saves: int | None = None
+    """How many times this asq had applied ``[ui]`` of its own (``FleetApp._ui_saves``) when
+    the read began: a save after it is newer than :attr:`bell`, which the frame then leaves
+    alone. ``None`` for a read on the UI thread, which no save can land inside."""
 
 
 def _read_frame(
@@ -1715,6 +1719,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # does not hold it (the pane hands it back to the sidebar itself); wide, it is not live.
         self.bind(self.escape_key, "switch_pane", description="switch side", show=False)
         ui = settings_service.ui_settings()
+        self._ui_saves = 0
+        """How many times this asq has applied ``[ui]`` of its own (``UiSettingsChanged``: the
+        silence toggle, App settings' saves, reloads and resets). A fleet read notes it as it
+        begins (:attr:`_FleetRead.ui_saves`), so its frame never undoes a save it began before
+        (:meth:`_follow_bell`)."""
         self.ui_shown: UiSettings = ui
         """``[ui]`` as the shell last applied it: Display's switches (R17) are applied again only
         where a re-read changed them, so a board's ``a`` held is not undone by an unrelated
@@ -2412,13 +2421,17 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._fleet_since = time.monotonic()
         self._fleet_viewed = self._viewed_projects()  # asked here, on the UI thread
         sweep = self._fleet_since - self._folded_swept_at >= FOLDED_SWEEP_SECONDS
+        saves = self._ui_saves  # [ui] as this asq applied it when the read begins (OA2)
         self._fleet_worker = self.run_worker(
-            lambda: _read_frame(
-                self.show_captured,
-                self.captain_on,
-                self._fleet_viewed,
-                self.scope,
-                sweep_folded=sweep,
+            lambda: replace(
+                _read_frame(
+                    self.show_captured,
+                    self.captain_on,
+                    self._fleet_viewed,
+                    self.scope,
+                    sweep_folded=sweep,
+                ),
+                ui_saves=saves,
             ),
             name=FLEET_WORKER,
             group=FLEET_WORKER,
@@ -2497,7 +2510,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         after a wait (738d5594). ``None`` (the first frame, which no call asked for) asks."""
         sidebar = self.sidebar
         self.capturing = read.capturing
-        self._follow_bell(read.bell)  # before the frame's rows can ring (OA2)
+        self._follow_bell(read.bell, read.ui_saves)  # before the frame's rows can ring (OA2)
         if read.asqs is not None:  # read beside the store, so said whatever the store said
             mine = instances.this_instance()
             sidebar.show_instances(read.asqs, None if mine is None else mine.id)
@@ -5031,7 +5044,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         said "no ⬆ row", and the row still opened its dialog (review of #301, m2).
 
         Or the Stop dialog saved *Don't ask again* (no ``updates``): Stop and ``x`` stop at
-        once from now on, and App settings, kept alive once opened, shows its switch off."""
+        once from now on, and App settings, kept alive once opened, shows its switch off.
+
+        Counted (:attr:`_ui_saves`): a fleet read begun before it is older than it."""
+        self._ui_saves += 1
         self.confirm_stop = event.ui.confirm_stop
         for settings in self.query(AppSettingsView):
             settings.follow_ui(event.ui)  # a box's save: the reset's line reads it now
@@ -5119,13 +5135,22 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         for project_view in self.content.query_children(ProjectView):
             project_view.show_silence()
 
-    def _follow_bell(self, bell: bool | None) -> None:
+    def _follow_bell(self, bell: bool | None, saves: int | None = None) -> None:
         """``[ui] bell`` as a frame's read found the file (:attr:`_FleetRead.bell`): silence mode
         turned on or off in another asq on this home (or in the file) is applied here, as this
         asq's own toggle applies it, before the frame's rows can ring; an open App settings ▸
         Display shows it too. Only the bell follows: asq's other Display switches change at its
-        own saves, as before. ``None`` (an unreadable file) keeps what is shown."""
+        own saves, as before. ``None`` (an unreadable file) keeps what is shown.
+
+        Nor a read this asq saved ``[ui]`` after the start of (``saves``, its
+        :attr:`_ui_saves` then): a toggle click or a Display save landing between the read and
+        its frame is newer than what the read found, which would undo it for that frame
+        (clicked on, one bell and the dots; clicked off, that frame's need never rang: tester
+        #7687). The next read, begun after the save, is followed as any is, so another asq's
+        change after it is not missed."""
         if bell is None or bell == self.ui_shown.bell:
+            return
+        if saves is not None and saves != self._ui_saves:
             return
         ui = self.ui_shown.model_copy(update={"bell": bell})
         for settings in self.query(AppSettingsView):

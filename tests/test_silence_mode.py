@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import re
 import sqlite3
+import threading
 import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
@@ -404,6 +405,60 @@ def test_a_second_asq_on_the_same_home_follows_the_toggle_at_its_next_frame(
 
 
 @pytest.mark.usefixtures("needing")
+@pytest.mark.parametrize("silence", [False, True], ids=["clicked-on", "clicked-off"])
+def test_a_click_while_a_frame_is_read_is_not_undone_by_that_frame(
+    script: Script, rung: list[str], monkeypatch: pytest.MonkeyPatch, silence: bool
+) -> None:
+    """Tester #7687: the toggle clicked after a frame's read found the file, before the frame is
+    painted. The read is held right there, in its read of ``[ui] bell``, while the click lands,
+    and coder-1's new need is in that frame. The frame keeps the click: clicked on, the need
+    rings nothing; clicked off, it rings once. Two frames on, the click stands and nothing more
+    rang. ``silence``: as it was before the click."""
+    coder = script["prj_alpha"][1]
+    script["prj_alpha"][1] = coder.model_copy(update={"state": "working"})
+    real_read = settings_service.bell_setting
+    armed, began, release = threading.Event(), threading.Event(), threading.Event()
+
+    def held_read() -> bool | None:
+        found = real_read()  # the file as the frame's read finds it, before the click
+        if armed.is_set() and threading.current_thread() is not threading.main_thread():
+            armed.clear()
+            began.set()
+            release.wait(60)
+        return found
+
+    monkeypatch.setattr(settings_service, "bell_setting", held_read)
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        await settle(app)
+        if silence:
+            await _click_the_toggle(pilot, app)
+        await to_the_sidebar(app)
+        armed.set()
+        script["prj_alpha"][1] = coder  # coder-1 now needs the person, in the held frame
+        app.refresh_data()
+        assert await asyncio.to_thread(began.wait, 30), "the frame's read never began"
+        await pilot.click(TOGGLE)
+        await settle_page(app, group="not-the-fleet-read")  # the click lands; the read holds
+        seen: dict[str, Any] = {"clicked": app.silenced}
+        release.set()
+        await settle(app)
+        seen["painted"], seen["rung"] = app.silenced, list(rung)
+        await refreshed(app)
+        await refreshed(app)
+        seen["later"], seen["rung later"] = app.silenced, list(rung)
+        return seen
+
+    seen = drive(go, headroom=session_use((1, 42.0)))
+    clicked = not silence
+    assert seen["clicked"] is clicked, seen
+    assert seen["painted"] is clicked, "the frame read before the click undid it"
+    assert seen["rung"] == ([] if clicked else ["FleetApp"]), seen
+    assert (seen["later"], seen["rung later"]) == (clicked, seen["rung"]), seen
+
+
+@pytest.mark.usefixtures("needing")
 def test_a_config_file_that_cannot_be_read_keeps_silence_as_shown(
     script: Script, rung: list[str]
 ) -> None:
@@ -558,7 +613,7 @@ def test_the_lane_in_silence_says_silence_hides_the_waiting_never_that_nothing_n
     lane = drive(go)
     if silence:
         assert not any("nothing needs you" in row for row in lane), lane
-        assert lane[0].startswith("silence is on: agents waiting in their panes"), lane
+        assert lane[0].startswith("silence hides agents waiting"), lane
         assert lane == [board_mod.SILENCED_LANE], lane
     else:
         lead, *rows = lane
@@ -602,6 +657,26 @@ def test_in_silence_a_failed_turn_keeps_its_lane_row_draws_no_dot_and_rings_noth
     assert "❗ coder-1's turn failed: open it to retry" in rows[0], rows
     assert seen["dot"] is False and seen["rung"] == [], seen
     assert seen["dot back"] is True and seen["rung back"] == [], seen
+
+
+@pytest.mark.usefixtures("alpha_needs_you")
+def test_the_silenced_lane_line_is_whole_in_asq_at_80_columns(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tester #7687 (NIT): at 80x24 the line was cut ("…in their panes are not"). As drawn
+    there, with silence on and nothing else to list, it is the whole line."""
+    _without_questions(monkeypatch)
+
+    async def go(pilot: Pilot[None]) -> str:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        await _click_the_toggle(pilot, app)
+        panel.query_one("#tasks").focus()
+        await settle(app)
+        return composited_text(app, panel.query_one("#lane-lead"))
+
+    drawn = drive(go, size=(80, 24))
+    assert drawn.strip() == board_mod.SILENCED_LANE, drawn
 
 
 # --- board -w: its own bell, its own read of the switch, and its plain frame -------------
