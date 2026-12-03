@@ -1649,9 +1649,19 @@ def upgrade(
         # The new install moves the home after it said its version, while the service is still
         # stopped and before any hook is rewritten (#31): the service then starts on the home
         # where it now is, and the sites are read again at their new places.
-        home = move_home_in(_new_install_script(plan.route.facts), version=version)
-        if around is not None and home.running:
-            # The daemons the upgrade stopped are not started under a move that goes on (#75).
+        from aisquare.services import home_migration
+
+        try:
+            home = move_home_in(_new_install_script(plan.route.facts), version=version)
+        except BaseException:
+            # Ctrl-C or SIGTERM while following the detached mover, which goes on: what the
+            # upgrade stopped is not started under the home it moves (#75's MINOR 2).
+            if around is not None and home_migration.move_holds_the_home() is not None:
+                around.hold_for_the_move()
+            raise
+        if around is not None and (home.running or home_migration.move_holds_the_home()):
+            # The daemons the upgrade stopped are not started under a move that goes on, nor
+            # on a home it left part-way (#75).
             around.hold_for_the_move()
     if version is not None and not lacks_the_service(version):
         # Only ever refreshed, never made (design #1875), by the install now in place, as its

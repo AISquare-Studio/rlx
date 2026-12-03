@@ -19,6 +19,7 @@ writes this machine's home, fleet, tmux or Keychain: the home has no account to 
 from __future__ import annotations
 
 import contextlib
+import errno
 import json
 import os
 import shutil
@@ -26,8 +27,10 @@ import signal
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
-from dataclasses import dataclass, field
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
@@ -156,6 +159,7 @@ def with_rlxd(moving: Moving, monkeypatch: pytest.MonkeyPatch) -> Iterator[Movin
     try:
         yield moving
     finally:
+        upgrade_daemons.end_pending_restarts("rlxd")  # a helper a test left waiting
         started += [pid for kind, pid in _live() if kind == "rlxd"]
         for home in (moving.new, moving.old):
             if home.is_dir() and not home.is_symlink():
@@ -245,23 +249,28 @@ class _Holder:
     pid: int
     fd: int
     lock: Path
+    record: daemons.Daemon
 
 
-def _registered(kind: str, *, restartable: bool) -> _Holder:
-    """A live record of ``kind`` in the home's registry, of this process: its lock held, as a
-    running daemon holds its own."""
+def _registered(
+    kind: str, *, restartable: bool, host: str | None = None, argv: list[str] | None = None
+) -> _Holder:
+    """A live record of ``kind`` in the home's registry, of this process (of ``host`` when
+    given): its lock held, as a running daemon holds its own."""
     record = daemons.describe_this_process(
         cast(daemons.Kind, kind),
-        argv=[sys.executable, "-m", "aisquare", kind],
+        argv=argv or [sys.executable, "-m", "aisquare", kind],
         restartable=restartable,
     )
+    if host is not None:
+        record = replace(record, host=host)
     folder = daemons.registry_dir()
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     lock = folder / f"{record.id}.lock"
     fd = locking.open_lock_file(lock)
     locking.acquire(fd, wait_s=0)
     (folder / f"{record.id}.json").write_text(json.dumps(record.to_record()), encoding="utf-8")
-    return _Holder(record.pid, fd, lock)
+    return _Holder(record.pid, fd, lock, record)
 
 
 def _end(holder: _Holder) -> None:
@@ -270,18 +279,223 @@ def _end(holder: _Holder) -> None:
         path.unlink(missing_ok=True)
 
 
+class _Killed(BaseException):
+    """A kill -9 at that point, as near as a test in this process gets: nothing catches it, so
+    the run stops there, its journal and its pause record left as they were."""
+
+
+def _killed(*args: Any, **kwargs: Any) -> None:
+    raise _Killed
+
+
+def _no_space(journal: home_migration.Journal) -> None:
+    """A full disk, as the move writes its journal again."""
+    raise OSError(
+        errno.ENOSPC,
+        "No space left on device",
+        str(home_migration._move_journal_path(journal.root)),
+    )
+
+
+def test_a_refusal_with_the_move_part_way_resumes_nothing_and_keeps_the_record(
+    moving: Moving, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75's B1, on 0.10.2.1's own path: a run killed after the rename, then one refused as it
+    takes the move up (its journal cannot be written), brings nothing back on the home half
+    moved and keeps the record; the run after finishes the move and resumes, on ~/.rlx."""
+    rewrite = home_migration._MOVE_STEPS["rewrite"]
+    monkeypatch.setitem(home_migration._MOVE_STEPS, "rewrite", _killed)
+    with pytest.raises(_Killed):
+        moving.move()
+    assert paths.unfinished_home_move() is not None and home_migration.pause_left() is not None
+    monkeypatch.setitem(home_migration._MOVE_STEPS, "rewrite", rewrite)
+    resumed: list[Path] = []
+    resume = home_migration._resume_everything
+
+    def noted(pause: home_migration.Pause, root: Path, say: Callable[[str], None]) -> Any:
+        resumed.append(root)
+        return resume(pause, root, say)
+
+    monkeypatch.setattr(home_migration, "_resume_everything", noted)
+    save = home_migration._save_move_journal
+    monkeypatch.setattr(home_migration, "_save_move_journal", _no_space)
+
+    with pytest.raises(home_migration.MigrationRefused) as refused:
+        moving.move()
+
+    assert resumed == [] and refused.value.resumed == []
+    assert refused.value.reason.endswith(
+        "No space left on device): free space on its disk, or make its folder writable, then "
+        "run the move again: it goes on from where it stopped. The home's move is part-way: "
+        "nothing is started on it until the move is run again, which finishes it and brings "
+        "everything back"
+    )
+    assert paths.unfinished_home_move() is not None and home_migration.pause_left() is not None
+    monkeypatch.setattr(home_migration, "_save_move_journal", save)
+    moved = moving.move()
+    assert moved is not None and [_same(root, moving.new) for root in resumed] == [True]
+    assert home_migration.pause_left() is None and paths.unfinished_home_move() is None
+
+
+def test_rlxd_is_stopped_before_anything_pauses_and_started_before_anything_resumes(
+    moving: Moving, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75's MINOR 3 (M1, M5), acceptance (1): rlxd stops before any agent pauses, and starts
+    again before any agent resumes."""
+    order: list[str] = []
+    monkeypatch.setattr(home_migration, "_stop_rlxd", lambda *a: order.append("stop rlxd"))
+    monkeypatch.setattr(home_migration, "_pause_everything", lambda *a: order.append("pause"))
+    assert moving.move() is not None
+    assert order == ["stop rlxd", "pause"]
+
+    order.clear()
+    monkeypatch.setattr(home_migration, "_start_rlxd_again", lambda *a: order.append("rlxd"))
+    monkeypatch.setattr(home_migration, "resume_line", lambda pause, agent: "go on")
+    monkeypatch.setattr(
+        home_migration, "_resume_agent", lambda agent, line: order.append(agent.label)
+    )
+    agent = home_migration.PausedAgent(
+        project_id="p1", project="p", agent_id="a1", label="coder-1", role="coder", state="paused"
+    )
+    pause = home_migration.Pause(
+        paused_at=datetime.now(UTC),
+        old_root=str(moving.old),
+        new_root=str(moving.new),
+        named=False,
+        agents=[agent],
+        rlxd={"id": "0123456789ab"},
+        rlxd_stopped=True,
+    )
+    home_migration._resume_everything(pause, moving.new, lambda line: None)
+    assert order == ["rlxd", "coder-1"]
+
+
+def test_an_rlxd_of_another_host_refuses_the_move_up_front(moving: Moving) -> None:
+    """#75's MINOR 3 (M4): an rlxd another host sharing the home runs, which this move cannot
+    stop, refuses it, nothing stopped: it is never read as no rlxd."""
+    holder = _registered("rlxd", restartable=True, host="elsewhere")
+    try:
+        found = home_migration.what_pauses()
+        with pytest.raises(home_migration.MigrationRefused) as refused:
+            moving.move()
+    finally:
+        _end(holder)
+    why = (
+        f"rlxd runs on the home from elsewhere (pid {holder.pid}), where the move cannot stop "
+        "it: stop it there"
+    )
+    assert found.blocked[0] == why and refused.value.reason == why
+    assert paths.home_of() == (moving.old, paths.OLD)
+
+
+def test_a_record_of_this_host_of_a_kind_this_release_does_not_know_refuses(
+    moving: Moving,
+) -> None:
+    """#75's MINOR 3 (M10), acceptance (4): a well-formed record of this host, of a kind this
+    release does not register, is no process the move stops and starts: it refuses."""
+    holder = _registered("scheduler", restartable=True)
+    try:
+        blocked = home_migration.what_pauses().blocked
+    finally:
+        _end(holder)
+    assert blocked == (
+        f"scheduler (pid {holder.pid}), an rlx process from rlx {holder.record.version} this "
+        "release does not know, runs on the home: quit it",
+    )
+
+
+def test_only_an_mcp_server_on_stdio_below_a_paused_process_is_left_to_the_pause(
+    moving: Moving,
+) -> None:
+    """#75's MINOR 3 (M13): ``serve --stdio`` ends with the client the pause stops; rlx's HTTP
+    server (restartable) does not, so one below a paused process still refuses the move."""
+    stdio = _registered("serve", restartable=False)
+    http = _registered("serve", restartable=True)
+    try:
+        handled = home_migration._handled_daemons(
+            rlxd=None, watcher=False, stopped=lambda: {os.getpid()}
+        )
+        blocked = home_migration.what_pauses().blocked
+    finally:
+        _end(stdio)
+        _end(http)
+    assert stdio.record.id in handled and http.record.id not in handled
+    assert blocked != ()
+
+
+def test_the_restart_helper_waits_while_a_move_holds_the_home(
+    moving: Moving, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75's B2, the real helper: one an upgrade or a refused move left never starts its daemon
+    while a move holds the home (its pause record there): it waits, and starts it once the
+    move lets the home go."""
+    marker = moving.user / "started"
+    holder = _registered(
+        "watch",
+        restartable=True,
+        argv=[sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"],
+    )
+    monkeypatch.setattr(upgrade_daemons, "RESTART_GRACE_SECONDS", 0.2)
+    record = home_migration.pause_record_path(paths.home_of()[0])
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text("{}", encoding="utf-8")
+    log = upgrade_daemons.restart_when_gone(holder.record)
+    try:
+        _end(holder)  # the daemon ends
+        assert _within(10, lambda: "holds the home (paused): waiting" in _text(log)), _text(log)
+        time.sleep(1.0)
+        assert not marker.exists(), "started under the move"
+        record.unlink()
+        assert _within(10, marker.exists), _text(log)
+        assert "watch ended; started again" in _text(log)
+    finally:
+        upgrade_daemons.end_pending_restarts("watch")
+
+
+def _within(seconds: float, done: Callable[[], bool]) -> bool:
+    deadline = time.monotonic() + seconds
+    while not done():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.1)
+    return True
+
+
+def _text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
 # --- with the real rlxd (RLXD_BIN) ------------------------------------------------------------
 
 
 def test_a_running_rlxd_is_stopped_before_the_move_and_runs_again_on_the_new_home(
-    with_rlxd: Moving,
+    with_rlxd: Moving, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The case #75 is for: rlxd runs on the old home as the move begins. It is listed among
     what pauses, nothing is moved while it runs (not even its brain), and once the home has
     moved it runs again from a new pid, on ``~/.rlx``: its status, its registry record and
-    rlx's own home agree."""
+    rlx's own home agree. The record says rlxd is stopped before it is asked to stop, and no
+    longer once it runs again (#75's MINOR 3, M6 and M7)."""
     moving = with_rlxd
     pid = moving.start()
+    stop, forget = upgrade_daemons.stop_daemon, home_migration._forget_pause
+    flags: list[tuple[str, bool]] = []
+
+    def stopping(record: Any, rlxd: Any) -> None:
+        left = home_migration.pause_left()
+        flags.append(("as it stops", left is not None and left.rlxd_stopped))
+        stop(record, rlxd)
+
+    def forgetting(root: Path) -> None:
+        left = home_migration._read_pause(root)
+        flags.append(("once it runs", left is not None and left.rlxd_stopped))
+        forget(root)
+
+    monkeypatch.setattr(upgrade_daemons, "stop_daemon", stopping)
+    monkeypatch.setattr(home_migration, "_forget_pause", forgetting)
     before = moving.status()
     assert before is not None and _same(before["paths"]["home"], moving.old)
     found = home_migration.what_pauses()
@@ -301,6 +515,7 @@ def test_a_running_rlxd_is_stopped_before_the_move_and_runs_again_on_the_new_hom
     assert f"rlxd runs again, on {paths.shown(moving.new)}" in moved.resumed
     assert moving.said.index("stopping rlxd") < moving.said.index("starting rlxd again")
     assert home_migration.pause_left() is None
+    assert flags == [("as it stops", True), ("once it runs", False)]
 
 
 def test_an_rlxd_the_move_could_not_start_again_refuses_it_with_nothing_stopped(
@@ -483,6 +698,198 @@ def test_the_app_s_move_home_row_stops_rlxd_first_and_starts_it_on_the_new_home(
     after = moving.status()
     assert after is not None and after["pid"] != pid
     assert _same(after["paths"]["home"], moving.new)
+
+
+def test_open_terminals_or_ones_rlxd_cannot_count_refuse_the_move(
+    with_rlxd: Moving, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75's MINOR 3 (M2, M3): rlxd's stop would end its terminals, so one open refuses the
+    move up front; and when rlxd cannot say what it runs, the move fails closed, as an upgrade
+    does. Nothing is stopped either way."""
+    moving = with_rlxd
+    pid = moving.start()
+    call = upgrade_daemons.Rlxd.call
+
+    def one_open(self: Any, method: str, params: Any = None) -> Any:
+        if method == "pty.list":
+            return {"ptys": [{"pty_id": "p1", "pid": 7, "argv": ["sh"], "exited": False}]}
+        return call(self, method, params)
+
+    monkeypatch.setattr(upgrade_daemons.Rlxd, "call", one_open)
+    why = "rlxd has 1 terminal open, which its stop for the move would end: close it"
+    assert home_migration.what_pauses().blocked == (why,)
+    with pytest.raises(home_migration.MigrationRefused) as refused:
+        moving.move()
+    assert refused.value.reason == why
+    _unmoved_with_rlxd_at(moving, pid)
+
+    def unanswered(self: Any, method: str, params: Any = None) -> Any:
+        if method in ("run.list", "pty.list"):
+            raise upgrade_daemons.RlxdError("unreachable", "timed out after 2 s")
+        return call(self, method, params)
+
+    monkeypatch.setattr(upgrade_daemons.Rlxd, "call", unanswered)
+    why = (
+        "whether rlxd's runs and terminals would end could not be told (timed out after 2 s): "
+        "stop rlxd"
+    )
+    with pytest.raises(home_migration.MigrationRefused) as unknown:
+        moving.move()
+    assert unknown.value.reason == why
+    _unmoved_with_rlxd_at(moving, pid)
+
+
+@pytest.mark.parametrize("killed_before", ["rewrite", "check", "forget"])
+def test_a_move_left_part_way_and_refused_again_starts_no_rlxd_on_the_half_moved_home(
+    with_rlxd: Moving, monkeypatch: pytest.MonkeyPatch, killed_before: str
+) -> None:
+    """#75's B1, the tester's repro: rlxd runs; the move is killed after its rename (before
+    ``rewrite``, ``check`` or ``forget``), rlxd stopped and the record saying so; the next run
+    is refused as it takes the move up (its journal cannot be written: a full disk). It starts
+    no rlxd on the home half moved and keeps the record; the run after finishes the move and
+    starts rlxd on ~/.rlx."""
+    moving = with_rlxd
+    pid = moving.start()
+    step = home_migration._MOVE_STEPS[killed_before]
+    monkeypatch.setitem(home_migration._MOVE_STEPS, killed_before, _killed)
+    with pytest.raises(_Killed):
+        moving.move()
+    assert moving.status() is None and paths.unfinished_home_move() is not None
+    left = home_migration.pause_left()
+    assert left is not None and left.rlxd_stopped
+    monkeypatch.setitem(home_migration._MOVE_STEPS, killed_before, step)
+    save = home_migration._save_move_journal
+    monkeypatch.setattr(home_migration, "_save_move_journal", _no_space)
+    moving.said.clear()
+
+    with pytest.raises(home_migration.MigrationRefused) as refused:
+        moving.move()
+
+    assert refused.value.resumed == [] and "starting rlxd again" not in moving.said
+    assert refused.value.reason.endswith(
+        "The home's move is part-way: rlxd stays stopped until the move is run again, which "
+        "finishes it and brings everything back"
+    )
+    assert moving.status() is None and [kind for kind, _ in _live()] == []
+    left = home_migration.pause_left()
+    assert left is not None and left.rlxd_stopped and paths.unfinished_home_move() is not None
+    monkeypatch.setattr(home_migration, "_save_move_journal", save)
+
+    moved = moving.move()
+
+    assert moved is not None and paths.home_of() == (moving.new, paths.NEW)
+    assert f"rlxd runs again, on {paths.shown(moving.new)}" in moved.resumed
+    after = moving.status()
+    assert after is not None and after["pid"] != pid
+    assert _same(after["paths"]["home"], moving.new)
+    assert home_migration.pause_left() is None
+
+
+def test_a_helper_a_refused_move_left_never_starts_rlxd_under_the_next_move(
+    with_rlxd: Moving, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75's B2, with the real helper: the first move is refused as rlxd will not stop, which
+    leaves a helper waiting to start rlxd again should it end. The next move ends that helper
+    before its own stop, so under a slow move (its backup 3 s) no rlxd and no helper runs at
+    any step, and after it one rlxd runs, on ~/.rlx: the move's."""
+    moving = with_rlxd
+    pid = moving.start()
+    stop = upgrade_daemons.Rlxd.stop
+
+    def will_not(self: upgrade_daemons.Rlxd) -> None:
+        raise upgrade_daemons.RlxdError("stop_failed", "rlxd stop failed")
+
+    monkeypatch.setattr(upgrade_daemons.Rlxd, "stop", will_not)
+    monkeypatch.setattr(upgrade_daemons, "STOP_TIMEOUT_SECONDS", 1.0)
+    with pytest.raises(home_migration.MigrationRefused):
+        moving.move()
+    waiting = [claim for claim in upgrade_daemons.pending_restarts() if claim["kind"] == "rlxd"]
+    assert [claim["pid"] for claim in waiting] == [pid]
+    monkeypatch.setattr(upgrade_daemons.Rlxd, "stop", stop)
+    seen: list[tuple[str, list[int], int]] = []
+    for name, run in dict(home_migration._MOVE_STEPS).items():
+
+        def slow(journal: home_migration.Journal, name: str = name, run: Any = run) -> None:
+            rlxds = [pid for kind, pid in _live() if kind == "rlxd"]
+            seen.append((name, rlxds, len(upgrade_daemons.pending_restarts())))
+            if name == "backup":
+                time.sleep(3)
+            run(journal)
+
+        monkeypatch.setitem(home_migration._MOVE_STEPS, name, slow)
+
+    moved = moving.move()
+
+    assert moved is not None and len(seen) == 8
+    assert all(rlxds == [] and helpers == 0 for _, rlxds, helpers in seen), seen
+    assert f"rlxd runs again, on {paths.shown(moving.new)}" in moved.resumed
+    after = moving.status()
+    assert after is not None and _same(after["paths"]["home"], moving.new)
+    assert [kind for kind, _ in _live()].count("rlxd") == 1
+    assert upgrade_daemons.pending_restarts() == ()
+
+
+def test_a_run_killed_before_rlxd_s_stop_has_the_next_one_stop_it_and_move(
+    with_rlxd: Moving, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75's MINOR 1: killed after its record said rlxd stops, before the stop, the run leaves
+    rlxd running. The next run reads rlxd live, whatever the record says: it stops it, moves
+    the home, and starts it on ~/.rlx, one rlxd throughout."""
+    moving = with_rlxd
+    pid = moving.start()
+    stop = upgrade_daemons.stop_daemon
+    monkeypatch.setattr(upgrade_daemons, "stop_daemon", _killed)
+    with pytest.raises(_Killed):
+        moving.move()
+    left = home_migration.pause_left()
+    assert left is not None and left.rlxd_stopped
+    running = moving.status()
+    assert running is not None and running["pid"] == pid
+    monkeypatch.setattr(upgrade_daemons, "stop_daemon", stop)
+
+    moved = moving.move()
+
+    assert moved is not None and paths.home_of() == (moving.new, paths.NEW)
+    after = moving.status()
+    assert after is not None and after["pid"] != pid
+    assert _same(after["paths"]["home"], moving.new)
+    assert [kind for kind, _ in _live()].count("rlxd") == 1
+    assert f"rlxd runs again, on {paths.shown(moving.new)}" in moved.resumed
+    assert home_migration.pause_left() is None
+
+
+def test_an_rlxd_running_as_the_move_would_start_it_is_said_and_not_asked_twice(
+    with_rlxd: Moving, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#75's MINOR 1: killed in the start's wait, once rlxd came up on ~/.rlx and before the
+    record said so. The next run finds this host's rlxd running on the home, says so, and
+    asks for no second one."""
+    moving = with_rlxd
+    moving.start()
+    start = upgrade_daemons.start_again
+
+    def started_then_killed(daemon: Any, rlxd: Any) -> str | None:
+        start(daemon, rlxd)
+        raise _Killed
+
+    monkeypatch.setattr(upgrade_daemons, "start_again", started_then_killed)
+    with pytest.raises(_Killed):
+        moving.move()
+    running = moving.status()
+    assert running is not None and _same(running["paths"]["home"], moving.new)
+    monkeypatch.setattr(upgrade_daemons, "start_again", start)
+    asked: list[Any] = []
+    monkeypatch.setattr(upgrade_daemons, "spawn_daemon", asked.append)
+
+    moved = moving.move()
+
+    assert moved is not None and moved.finished_earlier
+    assert f"rlxd runs already, on {paths.shown(moving.new)} (pid {running['pid']})" in (
+        moved.resumed
+    )
+    now = moving.status()
+    assert asked == [] and now is not None and now["pid"] == running["pid"]
+    assert home_migration.pause_left() is None
 
 
 def _unmoved_with_rlxd_at(moving: Moving, pid: int) -> None:

@@ -889,27 +889,32 @@ def _rlxd_record(pause: Pause) -> Daemon | None:
 
 
 def _stop_rlxd(pause: Pause, root: Path, say: Callable[[str], None]) -> None:
-    """Stop the rlxd :func:`what_pauses` found, first of all, before any agent pauses (#75). Its
-    runs and terminals are counted again, and one begun since refuses, nothing stopped. Then
-    ``rlxd stop``, waited for until it is gone (``upgrade_daemons.stop_daemon``). The record says
-    it was asked before it is, so a run stopped part-way has the next run start it again.
+    """Stop this host's rlxd on the home, first of all, before any agent pauses (#75). It is
+    read live each time, whatever the record says (#75's MINOR 1): a run killed before its stop
+    left one running, and one may have been started by hand since. Its runs and terminals are
+    counted again, and one begun since refuses, nothing stopped. Then a helper an earlier
+    refused move left to start it again is ended (``upgrade_daemons.end_pending_restarts``,
+    #75's B2): the move starts it itself. Then ``rlxd stop``, waited for until it is gone
+    (``upgrade_daemons.stop_daemon``). The record says it was asked before it is, so a run
+    stopped part-way has the next run start it again.
 
     Raises :class:`_NotPaused` when it will not stop: it runs on, on the home as it is, and a
     helper starts it again should it end later (``upgrade_daemons.restart_when_gone``), as an
     upgrade's does; the move does not start."""
     from aisquare.services import upgrade_daemons
 
-    if pause.rlxd is None or pause.rlxd_stopped:
-        return
     record, blocked = rlxd_on_home()
     if blocked is not None:
         raise _NotPaused(blocked)
-    pause.rlxd = None if record is None else record.to_record()
     if record is None:
-        _save_pause(root, pause)  # it ended by itself since it was read: nothing to start
-        return
+        if pause.rlxd is not None and not pause.rlxd_stopped:
+            pause.rlxd = None  # it ended by itself since it was read: nothing to start
+            _save_pause(root, pause)
+        return  # one the record says the move stopped is started again after it
+    pause.rlxd = record.to_record()
     pause.rlxd_stopped = True
     _save_pause(root, pause)
+    upgrade_daemons.end_pending_restarts(RLXD)
     say("stopping rlxd")
     try:
         upgrade_daemons.stop_daemon(record, upgrade_daemons.find_rlxd())
@@ -938,6 +943,14 @@ def _start_rlxd_again(pause: Pause, root: Path, say: Callable[[str], None]) -> s
     record = _rlxd_record(pause)
     if record is None or not pause.rlxd_stopped:
         return None
+    running = _rlxd_running_here()
+    if running is not None:
+        # Started since by hand, or by whatever the move did not stop (#75's MINOR 1): one
+        # rlxd runs per home, so it is said, never a second asked for.
+        pause.rlxd_stopped = False
+        with contextlib.suppress(OSError):
+            _save_pause(root, pause)
+        return f"rlxd runs already, on {paths.shown(root)} (pid {running.pid})"
     say("starting rlxd again")
     # The folder it ran in, while it is one outside the old home's root: one inside has moved.
     old, cwd = Path(pause.old_root), record.cwd
@@ -956,6 +969,34 @@ def _start_rlxd_again(pause: Pause, root: Path, say: Callable[[str], None]) -> s
         f"rlxd did not start again on {paths.shown(root)} ({problem}): start it by hand "
         "(rlxd serve --detach)"
     )
+
+
+def _rlxd_running_here() -> Daemon | None:
+    """This host's live rlxd in the home's registry, or ``None``."""
+    from aisquare.core import daemons as daemons_core
+    from aisquare.core import registry
+
+    here = registry.host_name()
+    live = daemons_core.list_live(kind=RLXD, prune=False)
+    return next((daemon for daemon in live if daemon.host == here), None)
+
+
+def move_holds_the_home() -> str | None:
+    """Why a move of this process's home holds it, so that nothing it stopped may be started
+    on it but by the move (#75's B2 and MINOR 2): ``"paused"`` while the record of what a
+    pausing move paused is there (:data:`PAUSE_RECORD`: from before its first stop until all
+    of it is back), ``"part-way"`` while its journal is unfinished; else ``None``. Reads two
+    paths, never raises."""
+    try:
+        with _as_the_default_home():
+            root = paths.home_of()[0]
+            if paths.unfinished_home_move_at(root) is not None:
+                return "part-way"
+            if os.path.lexists(pause_record_path(root)):
+                return "paused"
+    except Exception:  # a home that cannot be read: held, as nothing should start on it
+        return "unreadable"
+    return None
 
 
 def _own_pane_on(server: TmuxServer) -> str | None:
@@ -2345,8 +2386,10 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
     3. the home is moved by the steps of the module's docstring, unchanged;
     4. everything is resumed (:func:`_resume_everything`), rlxd first: on the new home after
        the move, on the old one after a move that was rolled back. A move left part-way (it
-       failed after :data:`FORWARD_ONLY`, or its roll-back stopped) resumes nothing: every
-       command is refused on such a home, and the next run finishes it and resumes them.
+       failed after :data:`FORWARD_ONLY`, or its roll-back stopped, or a run refused while its
+       journal is unfinished: :func:`_hold_part_way`) resumes nothing, starts nothing, and
+       keeps the record: every command is refused on such a home, and the next run finishes
+       it and resumes them.
 
     A run that stopped part-way (a crash, a kill) left the record: the next run takes it up,
     finishes the move as :func:`_unfinished_move` has it, and resumes what it names; one that
@@ -2370,7 +2413,7 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
             ) from exc
         if now.blocked:
             if left is not None:
-                _refused_after_pausing(left, root, say, now.blocked[0])
+                _refused_after_pausing(left, found, say, now.blocked[0])
             raise MigrationRefused(now.blocked[0])
         pause = _merged(left, now, found)
         try:
@@ -2389,21 +2432,22 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
             _stop_rlxd(pause, root, say)
             _pause_everything(pause, root, say)
         except _NotPaused as exc:
-            _refused_after_pausing(pause, root, say, str(exc))
+            _refused_after_pausing(pause, found, say, str(exc))
         except Exception as exc:
-            _refused_after_pausing(pause, root, say, f"the pause stopped ({_why_stopped(exc)})")
+            _refused_after_pausing(pause, found, say, f"the pause stopped ({_why_stopped(exc)})")
         try:
             # Started again after the move when this run stopped it, or when the record says
             # it ran: a run that stopped part-way stopped it already.
             stopped = _stop_the_service() or pause.service
         except MigrationRefused as exc:
-            _refused_after_pausing(pause, root, say, exc.reason)
+            _refused_after_pausing(pause, found, say, exc.reason)
         except Exception as exc:
-            # It may have stopped: started again when it ran, as it is only when none runs.
+            # It may have stopped: started again when it ran, as it is only when none runs, and
+            # never on a home part-way moved, whose next run starts it (the record says it ran).
             why = f"rlx's service did not stop ({_why_stopped(exc)})"
-            if pause.service:
+            if pause.service and not _part_way(found):
                 why = f"{why}; {_start_the_service_again()}"
-            _refused_after_pausing(pause, root, say, why)
+            _refused_after_pausing(pause, found, say, why)
         try:
             still = _what_still_runs()
             if still is not None:
@@ -2418,6 +2462,11 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
                 exc.resumed = said_of_resume(_resume_everything(pause, home, say))
             raise
         except MigrationRefused as exc:
+            if _part_way(found):
+                # Its journal unfinished (a write that failed as a run took it up, a refusal
+                # after the pause): nothing is started on a home half moved (#75's B1).
+                _hold_part_way(pause, found, exc, service=stopped)
+                raise
             if stopped:
                 exc.reason = f"{exc.reason}; {_start_the_service_again()}"
                 exc.args = (exc.reason,)
@@ -2432,19 +2481,58 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
 
 def _home_now(found: Plan) -> Path:
     """Where the home is now, by what is on disk: the new root once the default home's root
-    was renamed, else the old."""
-    if not found.named and os.path.lexists(found.new_root) and not os.path.lexists(found.old_root):
+    was renamed (the old name gone, or a link to the new one once step ``link`` made it),
+    else the old."""
+    old = found.old_root
+    renamed = not os.path.lexists(old) or os.path.islink(old) or _a_junction(old)
+    if not found.named and os.path.isdir(found.new_root) and renamed:
         return found.new_root
-    return found.old_root
+    return old
+
+
+def _part_way(found: Plan) -> bool:
+    """Whether the home's move is part-way now, by its journal on disk
+    (``paths.unfinished_home_move_at``) at either root: one a run took up, or one this run
+    began and could not take back."""
+    roots = {found.old_root, found.new_root}
+    return any(paths.unfinished_home_move_at(root) is not None for root in roots)
+
+
+def _hold_part_way(pause: Pause, found: Plan, refused: MigrationRefused, *, service: bool) -> None:
+    """A refusal that leaves the home's move part-way, its journal unfinished (#75's B1): on
+    a home half moved, where every command is refused, nothing is brought back or started
+    (no agent, not the watcher, not rlxd, not the service), and the record of what was paused
+    is kept, rlxd's stop and the service's in it, so the next run of the move finishes it and
+    brings all of it back. The refusal says so."""
+    pause.service = pause.service or service
+    with contextlib.suppress(OSError):
+        _save_pause(_home_now(found), pause)
+    held = []
+    if any(agent.state == "paused" for agent in pause.agents) or pause.watcher:
+        held.append("what it paused stays paused")
+    if pause.rlxd_stopped:
+        held.append("rlxd stays stopped")
+    if pause.service:
+        held.append("rlx's service stays stopped")
+    said = ", ".join(held) or "nothing is started on it"
+    refused.reason = (
+        f"{refused.reason}. The home's move is part-way: {said} until the move is run again, "
+        "which finishes it and brings everything back"
+    )
+    refused.args = (refused.reason,)
 
 
 def _refused_after_pausing(
-    pause: Pause, root: Path, say: Callable[[str], None], reason: str
+    pause: Pause, found: Plan, say: Callable[[str], None], reason: str
 ) -> NoReturn:
     """What was paused resumed, on the home as it stands, and the move refused for ``reason``:
-    nothing of the home was moved."""
+    nothing of the home was moved. Unless its move is part-way (:func:`_hold_part_way`):
+    then nothing is resumed, and the record is kept for the next run."""
     refused = MigrationRefused(reason)
-    refused.resumed = said_of_resume(_resume_everything(pause, root, say))
+    if _part_way(found):
+        _hold_part_way(pause, found, refused, service=False)
+        raise refused
+    refused.resumed = said_of_resume(_resume_everything(pause, _home_now(found), say))
     raise refused
 
 

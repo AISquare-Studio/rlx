@@ -84,11 +84,16 @@ from tests.test_app_contract import (  # noqa: E402, F401 - the rows and their f
 from tests.test_home_migration import installed  # noqa: E402, F401 - the fixture, by name
 from tests.test_home_move_stops_rlxd import (  # noqa: E402, F401 - the rows and fixtures, by name
     moving,
+    test_a_helper_a_refused_move_left_never_starts_rlxd_under_the_next_move,
+    test_a_move_left_part_way_and_refused_again_starts_no_rlxd_on_the_half_moved_home,
     test_a_move_rolled_back_starts_rlxd_again_on_the_old_home,
+    test_a_run_killed_before_rlxd_s_stop_has_the_next_one_stop_it_and_move,
     test_a_running_rlxd_is_stopped_before_the_move_and_runs_again_on_the_new_home,
+    test_an_rlxd_running_as_the_move_would_start_it_is_said_and_not_asked_twice,
     test_an_rlxd_that_does_not_start_again_is_said_plainly_and_the_move_stays_made,
     test_an_rlxd_that_will_not_stop_refuses_the_move_and_runs_on,
     test_an_rlxd_the_move_could_not_start_again_refuses_it_with_nothing_stopped,
+    test_open_terminals_or_ones_rlxd_cannot_count_refuse_the_move,
     test_rlxd_with_a_run_in_flight_refuses_the_move_even_one_begun_after_the_read,
     test_the_app_s_move_home_row_stops_rlxd_first_and_starts_it_on_the_new_home,
     test_whatever_raises_as_rlxd_starts_again_is_said_and_the_move_stays_made,
