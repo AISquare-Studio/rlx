@@ -8,7 +8,7 @@
 # a plain `run`. So the whole matrix was exercising the branch a person will
 # never take, and leaving the one they always will untested:
 #
-#   * `sudo_run` actually calling sudo, for one command at a time (§3.7)
+#   * `sudo_run` actually calling sudo, one command at a time, after one ask (§3.7)
 #   * the apt/dnf keyring steps for `gh`, which write under /etc as root while
 #     the rest of the install lands under a user's $HOME
 #   * uv, aisquare and Claude Code landing in ~/.local/bin for a real user
@@ -53,9 +53,10 @@ case "$ID" in
 esac
 
 # NOPASSWD, because there is no terminal to type a password at — which is also
-# true of the CI runner this is really for. The script's own behaviour is
-# unchanged either way: it calls `sudo <one command>` and reports a failure as a
-# warning (§3.2), never re-executing itself as root.
+# true of the CI runner this is really for. With NOPASSWD, `sudo -n true` passes,
+# so `sudo_once` asks nothing; then the script calls `sudo -n <one command>` for
+# each package and reports a failure as a warning (§3.2), never re-executing
+# itself as root.
 mkdir -p /etc/sudoers.d
 printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$CELL_USER" >"/etc/sudoers.d/$CELL_USER"
 chmod 440 "/etc/sudoers.d/$CELL_USER"

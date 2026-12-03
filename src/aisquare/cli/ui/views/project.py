@@ -491,7 +491,9 @@ class ProjectView(TabbedContent):
 
         The Manager tab shows the manager; the Settings tab, the tmux attach command, and
         Pause / Resume by what they would act on (``fleet_paused``: the project's signal
-        reads on). Safe before mount: the snapshot waits for the tabs and lands then.
+        reads on); the Board, what needs the person (``services.needs``, as the sidebar
+        reads it from this same frame). Safe before mount: the snapshot waits for the tabs and
+        lands then.
         """
         tabs = self.query(ManagerTab)
         self._fleet_paused = fleet_paused
@@ -503,6 +505,8 @@ class ProjectView(TabbedContent):
         tab.show_team(agents)
         for settings in self.query(SettingsView):
             settings.show_agents(agents, fleet_paused=fleet_paused)
+        for board in self.query(BoardPanel):
+            board.show_agents(agents)
 
     def show_usage(self, usage: Mapping[AccountKey, float]) -> None:
         """The accounts' session use from the shell's slow headroom read, for the Manager tab."""

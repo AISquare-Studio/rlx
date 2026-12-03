@@ -25,16 +25,24 @@ from typing import Any
 
 import pytest
 from textual.pilot import Pilot
-from textual.widgets import Static, TabbedContent
+from textual.widgets import DataTable, Static, TabbedContent
 
 from aisquare.cli import fleet as fleet_cli
 from aisquare.cli.ui.app import Panes, PaneSwitch
-from aisquare.cli.ui.board import BoardPanel
+from aisquare.cli.ui.board import GROUP_ROW, BoardPanel
 from aisquare.cli.ui.board_parts import LaneRow
 from aisquare.cli.ui.sidebar import CardChips, ProjectSelected
 from aisquare.core import tmux as tmux_core
 from aisquare.core.store import ContextStore, store_session
-from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamSession, TeamTask
+from aisquare.models import (
+    FleetAgent,
+    FleetAgentStatus,
+    ProjectInfo,
+    TaskStatus,
+    TeamEvent,
+    TeamSession,
+    TeamTask,
+)
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests.test_ui_shell import (
@@ -159,9 +167,9 @@ def test_nothing_sits_over_the_panes_and_f6_opens_nothing(size: tuple[int, int])
 @pytest.mark.usefixtures("alpha_needs_you")
 def test_the_bell_counts_what_needs_you_and_the_lane_opens_it() -> None:
     """The sidebar's 🔔 count is on alpha's card and on ``coder-1``'s row, none on beta's;
-    alpha's lane lists the waiting agent, the question and the blocked card in its order; ``1``
-    selects the waiting agent (its view opens, where its pane is answered), and ``3`` opens the
-    blocked card in the board's reader."""
+    alpha's lane lists the waiting agent and the question in its order, and not the blocked
+    card, which Work lists (RA1); ``1`` selects the waiting agent (its view opens, where its
+    pane is answered)."""
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -172,13 +180,10 @@ def test_the_bell_counts_what_needs_you_and_the_lane_opens_it() -> None:
         }
         panel = await _alphas_board(pilot)
         seen["lane"] = [shown(row) for row in panel.query(LaneRow) if row.display]
+        seen["work"] = [str(key.value) for key in panel.query_one("#tasks", DataTable).rows]
         await pilot.press("1")
         await settle(app)
         seen["after 1"] = app.content.current
-        panel = await _alphas_board(pilot)
-        await pilot.press("3")
-        await settle(app)
-        seen["after 3"] = (app.content.current, panel._reading)
         return seen
 
     seen = drive(go)
@@ -188,10 +193,171 @@ def test_the_bell_counts_what_needs_you_and_the_lane_opens_it() -> None:
     assert [line.split("   ")[0] for line in seen["lane"]] == [
         "1  🔔 coder-1 waits for you in its pane",
         "2  ❓ manager asks: staging or prod first?",
-        "3  ⛔ #1 wire the auth — blocked",
     ], seen["lane"]
+    assert BLOCKED in seen["work"], seen["work"]
     assert seen["after 1"] == f"agent-{CODER}"
-    assert seen["after 3"] == ("project-prj_alpha", BLOCKED)
+
+
+@pytest.mark.usefixtures("alpha_needs_you")
+def test_the_lane_and_the_sidebar_read_one_needs_model(script: Script) -> None:
+    """Acceptance 1 of the bell core: one scenario, fed once, read by the lane and the sidebar.
+    ``coder-1`` waits on a prompt; ``coder-2``'s row is stored ``attention`` but its pane moved
+    on after the grant (the fleet derives ``working``, RA2); ``coder-3``'s hand-over failed with
+    no reset; ``coder-4`` waits for a known reset (⏳, no need); a card is blocked and another in
+    review (no need, RA1). The agents the lane names are the agents the sidebar rings for, and
+    the card's 🔔 counts them: neither can say what the other does not."""
+    from aisquare.cli.ui.sidebar import rings_the_bell
+    from aisquare.services import needs as needs_model
+
+    granted = TeamSession(
+        id="ses_coder_2", project_id="prj_alpha", role="coder", label="coder-2",
+        state="attention", started_at=NOW - timedelta(minutes=20), last_seen_at=NOW,
+    )  # fmt: skip
+    rows = [
+        status("prj_alpha", "manager", "manager", "working"),
+        status("prj_alpha", "coder-1", "coder", "attention", minute=1),
+        status("prj_alpha", "coder-2", "coder", "working", minute=2).model_copy(
+            update={"session": granted}
+        ),
+        status("prj_alpha", "coder-3", "coder", "limited", minute=3).model_copy(
+            update={"handover_failed": True}
+        ),
+        status("prj_alpha", "coder-4", "coder", "limited", minute=4),
+    ]
+    script["prj_alpha"] = rows
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        return {
+            "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)).split(),
+            "rows": {row.agent.label: composited(row_for(app, row.agent.id)) for row in rows[1:]},
+            "lane": [shown(line) for line in panel.query(LaneRow) if line.display],
+            "kinds": list(panel.lane),
+        }
+
+    seen = drive(go)
+    rung = [row.agent.label for row in rows if rings_the_bell(row)]
+    on_the_lane = [label for kind, label in seen["kinds"] if kind in needs_model.AGENT_KINDS]
+    assert rung == on_the_lane == ["coder-1", "coder-3"], (rung, seen["kinds"])
+    assert "🔔2" in seen["chips"] and "⏳2" in seen["chips"], seen["chips"]
+    assert "🔔" in seen["rows"]["coder-1"], seen["rows"]
+    assert "🔔" not in seen["rows"]["coder-2"], "granted: the row moved on, as the lane did"
+    assert [line.split("   ")[0] for line in seen["lane"]] == [
+        "1  🔔 coder-1 waits for you in its pane",
+        "2  🚫 coder-3 couldn't be moved: open it to move it",
+        "3  ❓ manager asks: staging or prod first?",
+    ], seen["lane"]
+
+
+def _alpha_board(
+    monkeypatch: pytest.MonkeyPatch,
+    sessions: list[TeamSession],
+    tasks: list[TeamTask],
+    events: list[TeamEvent],
+) -> None:
+    """Alpha's board read as ``sessions``, ``tasks`` and ``events`` (beta's as empty)."""
+
+    def board_read(*, project: ProjectInfo | None = None, **_k: Any) -> team_service.BoardRead:
+        assert project is not None, "a board reads the board it shows"
+        if project.id != "prj_alpha":
+            return team_service.BoardRead(project, [], [], [], {})
+        return team_service.BoardRead(project, sessions, tasks, events, {})
+
+    monkeypatch.setattr(team_service, "board_read", board_read)
+
+
+def _coder_1_row(state: str) -> FleetAgentStatus:
+    """``coder-1``'s fleet row, joined to its session, in the state the fleet DERIVED."""
+    row = status("prj_alpha", "coder-1", "coder", state, minute=1)
+    joined = row.agent.model_copy(update={"session_id": "ses_coder"})
+    return row.model_copy(update={"agent": joined})
+
+
+def _coder_1(state: str) -> TeamSession:
+    """``coder-1``'s session as the store holds it: ``state`` is its STORED state."""
+    return TeamSession(
+        id="ses_coder", project_id="prj_alpha", role="coder", label="coder-1", state=state,
+        started_at=NOW - timedelta(minutes=20), last_seen_at=NOW - timedelta(minutes=1),
+    )  # fmt: skip
+
+
+@pytest.mark.usefixtures("alpha_needs_you")
+@pytest.mark.parametrize("status_", ["review", "blocked"])
+def test_a_card_in_review_or_blocked_takes_no_lane_row_and_work_lists_it(
+    script: Script, monkeypatch: pytest.MonkeyPatch, status_: TaskStatus
+) -> None:
+    """RA1: a card in review waits on a reviewer agent and a blocked one on the manager who
+    routes blocks: neither needs the person. With nothing else on alpha, its lane says nothing
+    needs you and its card shows no 🔔; Work lists the card, in its group, as before."""
+    card = TeamTask(
+        id="tsk_alpha0007", project_id="prj_alpha", number=7, key="task-7", title="the card",
+        status=status_, created_at=NOW - timedelta(hours=1), updated_at=NOW,
+    )  # fmt: skip
+    _alpha_board(monkeypatch, [_coder_1("working")], [card], [])
+    script["prj_alpha"] = [_coder_1_row("working")]
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        return {
+            "lead": shown(panel.query_one("#lane-lead", Static)),
+            "lane": _lane(panel),
+            "work": [str(key.value) for key in panel.query_one("#tasks", DataTable).rows],
+            "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)),
+        }
+
+    seen = drive(go)
+    assert seen["lane"] == [], seen["lane"]
+    assert seen["lead"].startswith("nothing needs you"), seen["lead"]
+    assert "🔔" not in seen["chips"], seen["chips"]
+    assert f"{GROUP_ROW}{status_}" in seen["work"] and "tsk_alpha0007" in seen["work"], seen["work"]
+
+
+@pytest.mark.usefixtures("alpha_needs_you")
+def test_a_granted_permission_clears_the_lane_and_a_fresh_prompt_rings_once(
+    script: Script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RA2: ``coder-1``'s row is STORED ``attention`` (rlx installs no PostToolUse hook for
+    Claude Code, so a granted permission's row stays so until the turn's Stop), and its pane
+    printed after the notice: the fleet derives ``working``. The lane has no row for it, the
+    card and the row no 🔔, the team block does not say it needs you, and nothing rang. Then a
+    fresh prompt (derived ``attention``): its row is back, and the bell rings once — the
+    sidebar's; the board in asq leaves it to the sidebar (one bell per flip, RA14)."""
+    _alpha_board(monkeypatch, [_coder_1("attention")], [], [])
+    script["prj_alpha"] = [_coder_1_row("working")]
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        bells: list[str] = []
+        app.bell = lambda: bells.append("rung")  # type: ignore[method-assign]
+        panel = await _alphas_board(pilot)
+        seen: dict[str, Any] = {
+            "lane": _lane(panel),
+            "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)),
+            "row": composited(row_for(app, CODER)),
+            "team": shown(panel.query_one("#sessions", Static)),
+            "bells": list(bells),
+        }
+        script["prj_alpha"] = [_coder_1_row("attention")]
+        await refreshed(app)
+        panel.refresh_data()
+        await settle(app)
+        seen["asked"] = _lane(panel)
+        seen["asked chips"] = shown(card_for(app, "prj_alpha").query_one(CardChips))
+        seen["rung"] = list(bells)
+        return seen
+
+    seen = drive(go)
+    assert seen["lane"] == [], seen["lane"]
+    assert "🔔" not in seen["chips"] and "🔔" not in seen["row"], (seen["chips"], seen["row"])
+    assert "coder-1  ▶ working" in seen["team"] and "NEEDS YOU" not in seen["team"], seen["team"]
+    assert seen["bells"] == [], "nothing newly needed the person"
+    assert [line.split("   ")[0] for line in seen["asked"]] == [
+        "1  🔔 coder-1 waits for you in its pane"
+    ], seen["asked"]
+    assert "🔔1" in seen["asked chips"], seen["asked chips"]
+    assert seen["rung"] == ["rung"], "one bell for the one flip"
 
 
 # --- #104: a failed hand-over with no reset rings the bell and has its row; one that waits not
@@ -339,24 +505,20 @@ def test_the_bell_and_the_row_clear_once_the_agent_moves_resumes_or_ends(
 
 
 def _board_w(project: ProjectInfo) -> tuple[list[str], str]:
-    """``board -w``'s panel (``standalone``) on ``project``: its lane, and the detail ``1``
-    shows."""
+    """``board -w``'s own app on ``project`` (its panel ``standalone``, the fleet's rows read by
+    the app): its lane, and the detail ``1`` shows."""
     import asyncio
 
-    from textual.app import App, ComposeResult
-
-    class Alone(App[None]):
-        def compose(self) -> ComposeResult:
-            yield BoardPanel(project, interval=3600, standalone=True)
+    from aisquare.cli import watch
 
     async def run() -> tuple[list[str], str]:
-        app = Alone()
+        app = watch._build_app_class(3600.0, project)()
         async with app.run_test(size=(140, 40)) as pilot:
-            await settle(app)  # type: ignore[arg-type]
+            await settle(app)
             panel = app.query_one(BoardPanel)
             panel.query_one("#tasks").focus()
             await pilot.press("1")
-            await settle(app)  # type: ignore[arg-type]
+            await settle(app)
             return _lane(panel), panel.detail_text
 
     return asyncio.run(run())

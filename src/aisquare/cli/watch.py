@@ -23,9 +23,11 @@ by the fleet UI, which reuses the theme persistence verbatim (the saver itself i
 
 from __future__ import annotations
 
+import functools
+import logging
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -40,13 +42,16 @@ from aisquare.core import program as prog
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
-from aisquare.models import ProjectInfo, TeamEvent, TeamSession, TeamTask
+from aisquare.models import FleetAgentStatus, ProjectInfo, TeamEvent, TeamSession, TeamTask
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import model_memory
+from aisquare.services import needs as needs_model
 from aisquare.services import team as team_service
 
 if TYPE_CHECKING:
     from textual.app import App
+
+_log = logging.getLogger(__name__)
 
 
 def role_icon(role: str) -> str:
@@ -340,10 +345,18 @@ def _session_lines(
     *,
     switches: Mapping[str, str] | None = None,
     names: Mapping[str, str] | None = None,
+    fleet: Sequence[FleetAgentStatus] = (),
 ) -> Text:
     """The sessions block: who is here, in what state, on which account, how long ago — one row
     each, its focus last on it (B1 #12). Each by the name asq's left pane gives its agent
     (``names``, ``cli.board_names``, #140), with the icon that pane gives its role (#13).
+
+    ``fleet``: the fleet rows the board last read, as the fleet derived them. A session stored
+    ``attention`` shows 🔔 only while the needs model finds its row waiting
+    (``needs.session_state``), so the 🔔 here comes and goes with the lane's, the sidebar's
+    and the bell's: a permission the person granted shows the state its pane moved on to
+    (Claude Code fires no hook until the turn's Stop, RA2), and a session with no fleet row
+    (started by hand, or the fleet not read) shows ``waiting``.
 
     A ``limited`` session is told the ``fleet switch`` that moves it, from ``switches``
     (``team_service.fleet_switches``): its own fleet row's project and label. Alone, the
@@ -368,13 +381,15 @@ def _session_lines(
     accounts = len({s.account for s in live if s.account})
     if labels is None:
         labels = accounts_service.slot_labels() if accounts > 1 else {}
+    rows = {status.agent.session_id: status for status in fleet if status.agent.session_id}
     for session in live:
         emoji = role_icon(session.role)
         style = _ROLE_STYLE.get(session.role, ROLE_STYLE_NONE)
         minutes = max(0, int((now - session.last_seen_at).total_seconds() // 60))
         name = (names or {}).get(session.id) or team_service.board_name(session)
         text.append(f"{emoji} {name}", style=style)
-        chip, chip_style = state_chip(session.state)
+        state = needs_model.session_state(session.state, rows.get(session.id))
+        chip, chip_style = state_chip(state)
         text.append(f"  {chip}", style=chip_style)
         switch = (switches or {}).get(session.id) if session.state == "limited" else None
         if switch is not None and (said := prog.shell_advice(f" — `{switch}`")):
@@ -491,6 +506,20 @@ def action_open_transcript(app: App[Any], command: list[str]) -> str | None:
     return None
 
 
+FLEET_WORKER = "board-w-fleet"
+"""``board -w``'s read of its project's fleet rows, off the UI thread (``BoardApp._read_fleet``)."""
+
+FLEET_UNREAD = (
+    "Couldn't read the agents just now, so the needs-you lane leaves them out. "
+    "It tries again at each refresh."
+)
+"""What ``board -w`` says, once, when a read of its fleet fails (``BoardPanel.fleet_unread``): a
+quiet notice, no bell and no lane row of its own."""
+
+FLEET_UNREAD_PLAIN = "couldn't read the agents just now, so no 🔔 shows here; it tries again"
+"""What ``board -w``'s plain frame (:func:`board_frame`) says while it cannot read its fleet."""
+
+
 def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any:
     """Build the Textual app class (a factory so tests can drive it headless).
 
@@ -506,6 +535,7 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
     from textual.screen import ModalScreen
     from textual.widgets import Footer, OptionList, Static
     from textual.widgets.option_list import Option
+    from textual.worker import Worker, WorkerState
 
     from aisquare.cli.ui.autosave import Autosave
     from aisquare.cli.ui.board import BoardHelp, BoardPanel
@@ -574,6 +604,7 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
         def __init__(self) -> None:
             super().__init__()
             register_themes(self)  # rlx: the fleet UI's default, and a pick it may have saved
+            self._fleet_said_unread = False
 
         def get_theme_variable_defaults(self) -> dict[str, str]:
             return {**super().get_theme_variable_defaults(), **theme_variable_defaults(self)}
@@ -607,6 +638,46 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
 
         def on_board_panel_refreshed(self, event: BoardPanel.Refreshed) -> None:
             self.title = f"rlx board — {event.project.root.name or event.project.id}"
+            self._read_fleet(event.project)
+
+        def _read_fleet(self, project: ProjectInfo) -> None:
+            """The board's project's fleet rows, read after each of its ticks and handed to it
+            (``BoardPanel.show_agents``), as asq's shell hands it the frame it read for the
+            sidebar: the needs-you lane and the bell read the state the fleet DERIVES, never the
+            stored session row (``services.needs``, RA2). What ``fleet ls`` reads
+            (``fleet.list_agents``): the store's rows, one ``list-panes`` per tmux server, and a
+            pane's screen only where the fleet reads one for its state; it ends a dead pane's row
+            as ``fleet ls`` does. Off the UI thread, one at a time: a tick that finds the last
+            read still running asks nothing, and the tick after it ends reads again.
+
+            A read that fails is said once, quietly (:data:`FLEET_UNREAD`, a notice, no bell
+            and no lane row), and the lane drops the agents it can no longer vouch for
+            (``BoardPanel.fleet_unread``) rather than freeze on the last read's. Each tick
+            reads again; once one succeeds, the next failure is said again."""
+            from aisquare.services import fleet as fleet_service
+
+            if any(w.group == FLEET_WORKER and not w.is_finished for w in self.workers):
+                return
+            self.run_worker(
+                functools.partial(fleet_service.list_agents, project),
+                name=FLEET_WORKER,
+                group=FLEET_WORKER,
+                thread=True,
+                exit_on_error=False,
+            )
+
+        def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+            if event.worker.group != FLEET_WORKER:
+                return
+            if event.state is WorkerState.SUCCESS and isinstance(event.worker.result, list):
+                self._fleet_said_unread = False
+                self.board.show_agents(event.worker.result)
+            elif event.state is WorkerState.ERROR:
+                _log.warning("board -w could not read the fleet (%r)", event.worker.error)
+                self.board.fleet_unread()
+                if not self._fleet_said_unread:
+                    self._fleet_said_unread = True
+                    self.notify(FLEET_UNREAD, timeout=8, markup=False)
 
         def action_pick_theme(self) -> None:
             self.push_screen(ThemePicker())
@@ -669,7 +740,13 @@ def _run_tui(interval: float, project: ProjectInfo | None = None) -> None:
 def board_frame(height: int, width: int, project: ProjectInfo | None = None) -> Text:
     """One fallback frame: header, sessions, open tasks, then as many recent
     events as the remaining terminal rows can hold — the captain's audit left out,
-    as ``aisquare board`` leaves it out (``team.CAPTAIN_AUDIT_KINDS``)."""
+    as ``aisquare board`` leaves it out (``team.CAPTAIN_AUDIT_KINDS``).
+
+    The sessions' 🔔 is the needs model's, as on the Textual board: the frame reads its
+    project's fleet rows as ``BoardApp._read_fleet`` does (``fleet.list_agents``), and a read
+    that fails leaves every bell out and says so in a dim line (:data:`FLEET_UNREAD_PLAIN`)."""
+    from aisquare.services import fleet as fleet_service
+
     # Paged (#44): the open tasks, the archive counted, and the sessions the frame shows.
     read = team_service.board_read(
         events=200,
@@ -687,8 +764,17 @@ def board_frame(height: int, width: int, project: ProjectInfo | None = None) -> 
     )
     live_sessions = [s for s in sessions if s.ended_at is None]
     text.append("sessions\n", style="bold cyan")
+    fleet: list[FleetAgentStatus] = []
+    unread = False
     if live_sessions:
-        text.append(_session_lines(sessions, switches=switches, names=names))
+        try:
+            fleet = fleet_service.list_agents(project)
+        except Exception as exc:  # the frame still draws: its bells left out, and said
+            _log.warning("board -w could not read the fleet (%r)", exc)
+            unread = True
+        text.append(_session_lines(sessions, switches=switches, names=names, fleet=fleet))
+        if unread:
+            text.append(f"  {FLEET_UNREAD_PLAIN}\n", style="dim")
     else:
         text.append("  (none live)\n", style="dim")
     statuses = read.statuses
@@ -702,7 +788,7 @@ def board_frame(height: int, width: int, project: ProjectInfo | None = None) -> 
         text.append(f"  {task.id[-8:]} [{task.status}{marker}{claim}] {task.title}\n")
     if len(open_tasks) > 10:
         text.append(f"  … {len(open_tasks) - 10} more\n", style="dim")
-    used = 3 + max(len(live_sessions), 1) + min(len(open_tasks), 10) + 2
+    used = 3 + max(len(live_sessions), 1) + unread + min(len(open_tasks), 10) + 2
     room = max(3, height - used - 1)
     text.append("updates (newest last)\n", style="bold cyan")
     roles = {s.id: s.role for s in sessions}
