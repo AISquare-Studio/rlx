@@ -10842,6 +10842,97 @@ class _Listing:
     by_id: dict[str, TeamSession | None]
     failed: frozenset[str] = frozenset()
     """The live rows' sessions whose usage-limit hand-over failed (``team.handover_failed``)."""
+    failed_turns: Mapping[str, str] = field(default_factory=dict)
+    """The live rows' ``waiting`` sessions whose turn ended on an API error with no hook since,
+    each with its ``turn_failed`` line (:func:`_failed_turns`)."""
+    not_restarted: frozenset[str] = frozenset()
+    """The ended rows a hand-over stopped and could not replace, by row id
+    (:func:`_not_restarted`)."""
+
+
+NOT_RESTARTED_WINDOW = timedelta(hours=1)
+"""How long after its end a row whose hand-over could not start its replacement stays in the
+live listing as a need (:func:`_not_restarted`): the phone's ``remote_needs.CRASH_WINDOW``."""
+
+
+def _failed_turns(
+    store: ContextStore,
+    agents: Iterable[FleetAgent],
+    sessions: Mapping[str, TeamSession | None],
+) -> dict[str, str]:
+    """Each live row's session that waits since its turn ended on an API error, with its
+    ``turn_failed`` line (``team.hook_stop_failure``: a login that expired, credit run out,
+    the API overloaded past Claude Code's retries; Codex's, through ``agent_events``).
+
+    The phone's rule 10 (``remote_needs.needs_from_agent``): the session reads ``waiting``
+    and its newest ``turn_failed`` is no older than its last hook nor its row. The failure
+    stamps ``last_seen_at`` just before it writes the line, so any hook since (the next
+    prompt above all) is later than it, and ends the need. A session another board keeps
+    has the line on that board, where its hooks wrote it. One read per waiting session, of
+    the lines since its last hook."""
+    found: dict[str, str] = {}
+    for agent in agents:
+        session = sessions.get(agent.session_id) if agent.session_id else None
+        if (
+            agent.ended_at is not None
+            or session is None
+            or session.ended_at is not None
+            or session.state != "waiting"
+        ):
+            continue
+        since = max(agent.created_at, session.last_seen_at)
+        failed = store.newest_session_event(
+            session.project_id, session.id, "turn_failed", since=since
+        )
+        if failed is not None:
+            found[session.id] = failed.text
+    return found
+
+
+def _not_restarted(
+    store: ContextStore, agents: Sequence[FleetAgent], now: datetime
+) -> frozenset[str]:
+    """The ended rows a hand-over (``switch``, or the ``restart`` of a running agent) stopped
+    and then could not start the replacement of (:func:`_abandon_handover`), by row id.
+
+    The phone's ``crashed`` rule for them (``remote_needs._needs_crashed``): ended within
+    :data:`NOT_RESTARTED_WINDOW`, not paused, not the ``manager`` (whose own fall is
+    ``manager_down``), a clean exit whose announcement ends in :data:`HANDOVER_FAILED`, still
+    its label's newest row (a newer one is the replacement that started after all, or a
+    restart since), and its task not closed. Whether a live manager takes it is
+    :func:`_statuses`'s to say, from the rows it derived. The exit is announced on the row's
+    board after the stop ended it, so only the lines since its end are read, and only for a
+    row the store's columns leave in."""
+    newest: dict[str, FleetAgent] = {}
+    for row in agents:
+        if row.label not in newest or row.created_at > newest[row.label].created_at:
+            newest[row.label] = row
+    found: set[str] = set()
+    for row in agents:
+        if (
+            row.ended_at is None
+            or now - row.ended_at > NOT_RESTARTED_WINDOW
+            or row.paused_at is not None
+            or row.label == MANAGER_LABEL
+            or row.exit_status not in (0, None)
+            or row.session_id is None
+            or newest[row.label] is not row
+        ):
+            continue
+        exit_line = store.newest_session_event(
+            _board_of_row(row), row.session_id, "agent_exited", since=row.ended_at
+        )
+        if exit_line is None or not exit_line.text.endswith(HANDOVER_FAILED):
+            continue
+        if row.task_id is not None:
+            try:
+                task = store.get_task(row.task_id)
+            except AmbiguousIdError:
+                task = None
+            if task is not None and task.status in CLOSED_STATUSES:
+                continue
+        found.add(row.id)
+    return frozenset(found)
 
 
 def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
@@ -10866,7 +10957,17 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         for session in [sessions.get(agent.session_id) or by_id.get(agent.session_id)]
         if session is not None
     ]
-    return _Listing(current, agents, sessions, by_id, _team().handover_failures(store, live))
+    # What else needs the person on a row (RA3, RA6): a turn that failed on an API error, and a
+    # hand-over that stopped its agent and could not start the replacement.
+    return _Listing(
+        current,
+        agents,
+        sessions,
+        by_id,
+        _team().handover_failures(store, live),
+        _failed_turns(store, agents, {**by_id, **sessions}),
+        _not_restarted(store, agents, _now()),
+    )
 
 
 def _statuses(
@@ -10916,8 +11017,18 @@ def _statuses(
     }
     if ended:
         placements = [ended.get(placement.row.id, placement) for placement in placements]
+    needed: frozenset[str] = frozenset()
     if live_only:
-        placements = _with_lingering_windows(placements, views, running, keep=paused)
+        listed = _with_lingering_windows(placements, views, running, keep=paused)
+        # And each row a hand-over stopped and could not replace (RA6): its window went with
+        # the stop, and its row is where the person restarts it. Kept for that alone, it
+        # leaves again when a live manager takes it (`_with_session_failures`), as before.
+        kept = {placement.row.id for placement in listed}
+        needed = listing.not_restarted - kept
+        placements = [
+            placement for placement in placements
+            if placement.row.id in kept or placement.row.id in needed
+        ]  # fmt: skip
     reached = {placement.row.id for placement in placements if _view(placement, views) is not None}
     # A live row's session on another board, read by its id (`_listing`): a hub's, or the
     # principal checkout's for a project rooted in a sub-folder or at a linked worktree,
@@ -10958,9 +11069,75 @@ def _statuses(
         else status
         for status in statuses
     ]
+    statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
     return _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
     )
+
+
+_NOT_TAKING: frozenset[str] = frozenset({"exited", "lost", "limited", "paused", "unknown"})
+"""A manager's states in which it takes nothing it is told of (the phone's
+``remote_needs._NEEDS_NOT_ACTING``)."""
+_MANAGER_STARTING = timedelta(seconds=60)
+"""How long a manager row whose session has not registered yet counts as one starting, which
+takes what it is told (the phone's ``remote_needs._NEEDS_STARTING``)."""
+
+
+def _taking_manager(statuses: Sequence[FleetAgentStatus], now: datetime) -> FleetAgent | None:
+    """The ``manager`` that takes what the fleet wakes it for (an agent's exit above all):
+    the label's newest live row, in none of :data:`_NOT_TAKING`, on a board session not
+    ended or younger than :data:`_MANAGER_STARTING` (``remote_needs._needs_nudged``)."""
+    seats = [
+        status
+        for status in statuses
+        if status.agent.label == MANAGER_LABEL and status.agent.ended_at is None
+    ]
+    if not seats:
+        return None
+    manager = max(seats, key=lambda status: status.agent.created_at)
+    if manager.state in _NOT_TAKING:
+        return None
+    woken = manager.session is not None and manager.session.ended_at is None
+    starting = abs(now - manager.agent.created_at) < _MANAGER_STARTING
+    return manager.agent if woken or starting else None
+
+
+def _with_session_failures(
+    statuses: list[FleetAgentStatus],
+    listing: _Listing,
+    now: datetime,
+    *,
+    only_needed: Collection[str] = (),
+) -> list[FleetAgentStatus]:
+    """``statuses`` with what else needs the person on a row flagged (``services.needs``).
+
+    - ``turn_failed`` (RA3): a row that derives ``waiting`` on a session that reads it, whose
+      turn ended on an API error with no hook since (``_Listing.failed_turns``).
+    - ``not_restarted`` (RA6): an ended row a hand-over could not replace
+      (``_Listing.not_restarted``), unless a live manager on its board takes it: the fleet
+      woke that manager for it (:func:`_abandon_handover`). Then a row the live listing kept
+      for this alone (``only_needed``) leaves it, as before RA6; any other stays, unflagged.
+      The phone flags the same rows (``crashed``), on the same rule.
+    """
+    taking = _taking_manager(statuses, now)
+    hears = _board_of_row(taking) if taking is not None else None
+    flagged: list[FleetAgentStatus] = []
+    for status in statuses:
+        agent, session = status.agent, status.session
+        if agent.id in listing.not_restarted and agent.ended_at is not None:
+            if _board_of_row(agent) != hears:
+                status = status.model_copy(update={"not_restarted": True})
+            elif agent.id in only_needed:
+                continue
+        elif (
+            status.state == "waiting"
+            and session is not None
+            and session.state == "waiting"
+            and session.id in listing.failed_turns
+        ):
+            status = status.model_copy(update={"turn_failed": listing.failed_turns[session.id]})
+        flagged.append(status)
+    return flagged
 
 
 @dataclass(frozen=True)
