@@ -4555,6 +4555,7 @@ def _derive(
     held: bool = False,
     idle_box: Callable[[], bool] | None = None,
     quiet: timedelta = timedelta(seconds=30),
+    dialog_box: Callable[[], str | None] | None = None,
 ) -> tuple[FleetAgentState, str | None]:
     """State from the board first, tmux second (§5.1) — with two honest exceptions.
 
@@ -4564,6 +4565,14 @@ def _derive(
     idle at its prompt — a turn ended with Esc fires no Stop — and an idle box reads
     ``waiting``, "idle (the board said working)". Only rows in that state are captured;
     without ``idle_box`` the row is trusted as before.
+
+    And one more (RA9): ``dialog_box`` (:func:`_held_at_dialog`, one capture per change of the
+    pane) is asked whether the agent is held at a dialog no hook tells of, for a fresh
+    ``working`` row in that quiet state whose box is not idle, and for a fresh ``waiting`` row
+    whose pane drew something after its last hook and has been quiet since. Held there, the
+    row reads ``attention`` (:func:`unread_dialog_detail`): Claude Code's auto-mode setup
+    (#6420), or a chooser the screen reader knows only by its frame. A pane whose output time
+    this tick did not read is asked nothing (:func:`_held_at_dialog`).
 
     A dead or vanished pane is a hard fact no board row can contradict: a
     process that has exited cannot be waiting, however recently its hooks
@@ -4663,7 +4672,23 @@ def _derive(
             )
             if quiet_pane and idle_box is not None and idle_box():
                 return "waiting", IDLE_SAID_WORKING
+            if quiet_pane and dialog_box is not None and (asking := dialog_box()) is not None:
+                return "attention", unread_dialog_detail(asking)
             return "working", None
+        elif fresh and board_state == "waiting" and dialog_box is not None:
+            # A dialog no hook tells of, drawn after the row's last hook (RA9): Claude Code's
+            # auto-mode setup at its start, or one it puts up after a turn. The pane drew it
+            # at or after the hook's own second and has been quiet since.
+            drawn = (
+                observed
+                and pane is not None
+                and pane.last_output is not None
+                and pane.last_output >= session.last_seen_at.replace(microsecond=0)
+                and now - pane.last_output > ACTIVITY_WINDOW
+            )
+            if drawn and (asking := dialog_box()) is not None:
+                return "attention", unread_dialog_detail(asking)
+            return "waiting", None
         elif fresh and board_state is not None:
             return board_state, None
     if not observed or pane is None:
@@ -4679,6 +4704,85 @@ def _derive(
 
 IDLE_SAID_WORKING = "idle (the board said working)"
 """``_derive``'s detail for a ``working`` row whose quiet pane shows an idle prompt (#123)."""
+
+UNREAD_DIALOG = "at a dialog no hook reported"
+"""How an agent held at a dialog read off its screen reads, the board told of it by no hook
+(RA9, :func:`unread_dialog_detail`): ``attention``, its detail this and the screen reader's
+words for the dialog (``AgentScreen.modal``)."""
+
+
+def unread_dialog_detail(asking: str) -> str:
+    """The detail of an agent held at a dialog no hook reported, ``asking`` the screen reader's
+    words for it (``the 'Teach auto mode' dialog``, ``a dialog rlx doesn't know``…)."""
+    return f"{UNREAD_DIALOG}: {asking}"
+
+
+_DIALOG_READS: dict[tuple[str, str, str], tuple[datetime, str | None]] = {}
+""":func:`_held_at_dialog`'s last read of each agent's pane, by (its server's address, its pane
+id, the agent's id): the pane's ``last_output`` then, and what it read. A pane that has printed
+nothing since shows what it showed, so it is not captured again."""
+_DIALOG_READS_KEPT = 512
+"""How many panes :data:`_DIALOG_READS` remembers before it starts again."""
+
+
+def _one_capture(placement: Placed) -> Callable[[], list[str] | None]:
+    """``placement``'s pane rows, captured on the first ask and kept for this listing's row;
+    ``None`` when no capture can be made. ``_derive``'s ``idle_box`` and ``dialog_box`` both
+    read them on a quiet tick, so it costs one capture, not two (review of #774, NIT 4)."""
+    taken: list[list[str] | None] = []
+
+    def rows() -> list[str] | None:
+        if not taken:
+            try:
+                taken.append(placement.pane.captured())
+            except Exception:  # fails closed, as `pane_idle.box_idle_now` does
+                taken.append(None)
+        return taken[0]
+
+    return rows
+
+
+def _dialog_box(
+    placement: Placed, pane: _PaneView | None, rows: Callable[[], list[str] | None]
+) -> Callable[[], str | None] | None:
+    """``_derive``'s ``dialog_box`` for ``placement`` (:func:`_held_at_dialog`), reading
+    ``rows``: none for a pane tmux did not report, or an agent whose screen is not read for
+    a dialog it put up by itself (``AgentScreen.unhooked_dialog``)."""
+    if pane is None or not pane_screen.reads_unhooked_dialogs(placement.agent):
+        return None
+    return lambda: _held_at_dialog(placement, pane, rows)
+
+
+def _held_at_dialog(
+    placement: Placed, pane: _PaneView, rows: Callable[[], list[str] | None]
+) -> str | None:
+    """The screen reader's words for a dialog ``placement``'s agent put up by itself and is
+    held at, or ``None`` (RA9): ``AgentScreen.unhooked_dialog``, Claude Code's auto-mode
+    setup or a chooser rlx knows only by its box. Never a picker the person opened
+    (``/model``, ``/config``, ``/resume``…), though ``AgentScreen.modal`` names it: the
+    person is at it, and nothing needs them (review of #774). Nor a survey drawn over a box
+    still ready to type in (the session-rating prompt: the agent sits at its prompt). One capture,
+    and none again while the pane has printed nothing since (:data:`_DIALOG_READS`); a
+    screen tmux would not show holds nothing.
+
+    Nor does a pane whose output time this tick did not read, and it is not captured: that
+    read is fail-open (:func:`_activity_times`), so "quiet" there is unknown, and what the
+    screen holds may be long gone (a Codex past its start dialogs). As :func:`_prompt_held`
+    holds nothing without one (review of #752 at b5cc800f)."""
+    if pane.last_output is None:
+        return None
+    key = (str(placement.pane.address), placement.pane.pane_id, placement.agent.id)
+    seen = _DIALOG_READS.get(key)
+    if seen is not None and seen[0] == pane.last_output:
+        return seen[1]
+    lines = rows()
+    if lines is None:
+        return None
+    held = pane_screen.unhooked_dialog(placement.agent, lines)
+    if len(_DIALOG_READS) >= _DIALOG_READS_KEPT:
+        _DIALOG_READS.clear()
+    _DIALOG_READS[key] = (pane.last_output, held)
+    return held
 
 
 def _prompt_held(session: TeamSession, pane: _PaneView | None) -> bool:
@@ -4847,6 +4951,12 @@ def _start_dialog(agent: FleetAgent, pane: PlacedPane) -> str | None:
             # Its only key is Enter, which a spawn presses (#32, L2): still there, it is one
             # nobody typed into — a window the human opened first, or a refused key.
             return SECURITY_NOTES_DETAIL
+        if adapter is not None and not pane_screen.ready(agent, lines):
+            # Any other dialog it holds its start at, which its screen reader names (RA9):
+            # an MCP server's question, its auto-mode setup, one rlx does not know.
+            asking = pane_screen.modal_showing(agent, lines)
+            if asking is not None:
+                return unread_dialog_detail(asking)
         return None
     words = read(lines)
     if words is None:
@@ -5168,6 +5278,7 @@ def _status(
     held = _held_by_another(placement.agent, given)
     observed = _own_view(placement.agent, given)
     pane = _pane_in(placement.agent, observed) if observed is not None else None
+    rows = _one_capture(placement)
     state, detail = _derive(
         placement.agent,
         session,
@@ -5176,10 +5287,9 @@ def _status(
         now=now,
         screen=(lambda: _screen_of(placement.pane)) if pane is not None else None,
         held=held,
-        idle_box=lambda: pane_idle.box_idle_now(
-            placement.pane.server(), placement.pane.pane_id, placement.agent
-        ),
+        idle_box=lambda: pane_idle.box_idle_in(placement.agent, rows()),
         quiet=timedelta(seconds=placement.pane.config.busy_quiet_seconds),
+        dialog_box=_dialog_box(placement, pane, rows),
     )
     return FleetAgentStatus(
         agent=placement.agent,
@@ -16005,6 +16115,7 @@ def _respawn(
     spawned_by: str,
     size: tuple[int, int] | None = None,
     resume_prompt: str | None = None,
+    told: str | None = None,
     takes_over: bool = False,
     permission_mode: str | None = None,
     onboard: bool = True,
@@ -16028,6 +16139,11 @@ def _respawn(
 
     ``team_line`` is a restarted manager's (:func:`_dead_team_line`, #38): its dead team and
     their restart commands, ending the first message resumed or fresh.
+
+    ``told`` is the caller's own word to the agent, its ``resume_prompt`` when it resumes, and
+    kept on a fresh start too, on its own line after the hand-off prompt: the home's move says
+    why the agent stopped and what was left on its screen (``home_migration.resume_line``),
+    which a replacement with no transcript to resume lost (the tester's NIT on #758, round 2).
 
     Shared by :func:`switch` (another account) and :func:`restart` (the same
     one). With the session's transcript on disk and ``fresh`` not asked, the
@@ -16095,6 +16211,8 @@ def _respawn(
         prompt = (
             resume_prompt if resume is not None else _handoff_prompt(agent, task, recent, reason)
         )
+        if resume is None and told is not None:
+            prompt = f"{prompt}\n{told}"
     if team_line is not None:
         # Resumed, one line as its prompt is (`_resume_prompt`); fresh, a line of its own.
         prompt = (
@@ -16978,8 +17096,15 @@ def restart(
     model: str | None = None,
     effort: str | None = None,
     verb: str = "restart",
+    first_line: str | None = None,
 ) -> RestartReceipt:
     """Start an agent again under its own label — the **Restart** of #138.
+
+    ``first_line`` is a resumed replacement's first message in place of the one a restart
+    types (:func:`_restart_prompt`): the home's move resumes each agent it paused with its
+    own (``services.home_migration.resume_line``), and an agent is given one message, not two.
+    A replacement with no transcript to resume starts fresh with the hand-off prompt, and
+    ``first_line`` after it (:func:`_respawn`'s ``told``).
 
     ``verb`` is the command's word in its refusals: ``resume`` from :func:`bulk`'s resume,
     whose refusal said "cannot restart" of an agent the owner asked to resume
@@ -17345,7 +17470,8 @@ def restart(
             reason="resumed after a pause" if paused else "restarted",
             spawned_by=spawned_by,
             size=size,
-            resume_prompt=_restart_prompt(agent),
+            resume_prompt=first_line or _restart_prompt(agent),
+            told=first_line,
             takes_over=handed_over is not None or paused,
             # Paused, it has no process whose seat and memory its replacement takes over;
             # and it is what the pause stopped, so auto admission never holds it.
@@ -18266,6 +18392,7 @@ def pause_agent(
     agent_id: str | None = None,
     actor: str | None = None,
     grace: float = 5.0,
+    force: bool = False,
 ) -> StopReceipt:
     """Pause the RUNNING agent ``label``: ``/exit`` it as :func:`stop` does, and keep the rest.
 
@@ -18286,6 +18413,12 @@ def pause_agent(
     ``agent_id`` pins the row, as for :func:`stop`; ``actor`` is who asked. A row a hand-over
     is already moving is refused, as :func:`restart` refuses it. The receipt is the stop's,
     its row as the pause left it, ``withheld`` when a session's claims were parked.
+
+    ``force`` kills its window with nothing typed, as :func:`stop`'s does, and pauses it all
+    the same, its claims parked as above. The home's move pauses this way every agent whose
+    screen is not its idle, empty prompt (:func:`quiet_prompt_refusal`), where ``/exit`` and
+    its Enter would answer a question the person never answered, or send their draft
+    (``services.home_migration``, review of #758).
     """
     with store_session() as store:
         agent = _live_agent(store, project, label, agent_id=agent_id)
@@ -18294,7 +18427,15 @@ def pause_agent(
         # Refused when a hand-over holds it already (the mark is a compare-and-set).
         _mark_handing_over(project, agent, session, "pause", label)
     try:
-        receipt = stop(project, label, handover=True, agent_id=agent.id, grace=grace, paused=True)
+        receipt = stop(
+            project,
+            label,
+            handover=True,
+            agent_id=agent.id,
+            grace=grace,
+            paused=True,
+            force=force,
+        )
     finally:
         # Taken back however the stop ends, as `restart` takes its own: the mark's one
         # reader, the old process's SessionEnd, has run by then or never will. A mark left on
@@ -19496,6 +19637,41 @@ def reap(project: ProjectInfo | None = None, *, server_down: bool = False) -> Re
     with suppress(Exception):
         report.temp_dirs_removed.extend(agent_tmp.sweep_ended())
     return report
+
+
+def end_lost(project: ProjectInfo, agent_id: str) -> FleetAgent | None:
+    """End the live row ``agent_id`` of ``project`` when its own server answers and holds no
+    pane for it, as :func:`reap` ends a lost row: ``died``, what its session held released
+    (``agent lost``), its windows forgotten, nothing announced. The row ended, or ``None``
+    with nothing written: its pane is there (dead or alive: a listing ends a dead one), its
+    server could not be asked or is another than its own (:func:`_view`), a hand-over is
+    moving it, no launch record places it, or it ended meanwhile.
+
+    Reap's rule for one row, and nothing else of reap's: no worktree is removed, no temporary
+    directory swept. The home's move ends a lost row this way as part of its pause, as a row
+    that runs nothing, never to be resumed (review of #758): left live, the check after the
+    pause counted it as running, and refused the move it had just paused the fleet for.
+    """
+    config = settings()
+    with store_session() as store:
+        row = store.get_fleet_agent(agent_id)
+        if row is None or row.ended_at is not None or row.project_id != project.id:
+            return None
+        placed = _placed_only(_resolve_all([row], config))
+        if not placed:
+            return None
+        observed = _view(placed[0], _observe_sockets(placed))
+        if observed is None or _pane_in(row, observed) is not None:
+            return None
+        session = store.get_session(row.session_id) if row.session_id else None
+        if _handed_over(row, session, _now()):
+            return None
+        lost = store.end_fleet_agent_if_live(row.id, exit_status=None, ended_by="died")
+        if lost is None:
+            return None
+        _release_or_say(store, lost, why="agent lost")
+    launch_seal.forget_row_windows(project.id, [lost.id])
+    return lost
 
 
 def _hold_on_absent_server(

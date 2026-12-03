@@ -37,7 +37,7 @@ explainability = [
 
 [[package]]
 name = "aisquare-cli"
-version = "0.10.2"
+version = "0.10.2.1"
 source = { editable = "." }
 dependencies = [
     { name = "certifi" },
