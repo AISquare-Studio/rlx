@@ -915,3 +915,96 @@ def test_the_page_offers_enable_on_a_kimi_slot_not_opted_in_and_it_opts_it_in(
     assert core.auto_selectable(service.resolve(str(kimi.slot)))  # the press opted it in
     assert not service.resolve(str(kimi.slot)).disabled
     assert after == "Disable"
+
+
+# ------------------------------------------------------------- what goes wrong, said as itself
+
+
+def _answering(status: int, body: bytes) -> Any:
+    def fetch(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
+        return status, body
+
+    return fetch
+
+
+def _unreachable(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
+    raise OSError("connection refused")
+
+
+def test_a_usage_read_that_fails_says_why_never_a_reading(fake_home: Path) -> None:
+    provider = claude_provider.provider_of(_kimi_slot("a"))
+    assert provider is not None
+    cases = [
+        (_unreachable, UsageCause.unreachable, "could not reach Kimi's usage endpoint (OSError)"),
+        (_answering(429, b"{}"), UsageCause.rate_limited, "rate-limited"),
+        (_answering(502, b"bad gateway"), UsageCause.http_error, "HTTP 502"),
+        (_answering(200, b"<html>"), UsageCause.bad_answer, "did not answer with JSON"),
+        (_answering(200, b"[1, 2]"), UsageCause.not_reported, NOT := claude_kimi.NOT_REPORTED),
+    ]
+    for fetch, cause, said in cases:
+        reading = claude_kimi.usage(provider, now=NOW, fetch=fetch)
+        assert not reading.available and reading.cause is cause, cause
+        assert reading.reason is not None and said in reading.reason
+        assert reading.windows == ()
+    assert NOT == "Kimi reports usage to its own CLI only"
+    provider.key_path.write_text("", encoding="utf-8")
+    missing = claude_kimi.usage(provider, now=NOW, fetch=_unreachable)
+    assert missing.cause is UsageCause.token_missing
+
+
+def test_a_reset_reads_as_iso_seconds_or_milliseconds_and_nothing_else() -> None:
+    at = datetime(2026, 12, 3, 8, 0, tzinfo=UTC)
+    stamp = int(at.timestamp())
+    for raw in (
+        at.isoformat(),
+        "2026-12-03T08:00:00Z",
+        "2026-12-03T08:00:00",
+        stamp,
+        stamp * 1000,
+        str(stamp),
+        float(stamp),
+    ):
+        assert claude_kimi._when(raw) == at, raw
+    for raw in (None, True, 0, -5, "", "soon", {"t": 1}, 10**20):
+        assert claude_kimi._when(raw) is None, raw
+    # A ratio that is no number is no window; one past 1 is full, never more.
+    windows = claude_kimi.windows_in(
+        {"usages": {"limit_5h": {"used_ratio": "half"}, "limit_7d": {"used_ratio": 1.7}}}
+    )
+    assert [(w.name, w.used_percent) for w in windows] == [("week", 100.0)]
+    assert claude_kimi.windows_in({"usages": []}) == ()
+    # A reading's reset already past is no reset: the bound is.
+    past = ClaudeUsage(
+        available=True,
+        windows=claude_kimi.windows_in(_usages(1.0, now=NOW - timedelta(hours=3))),
+    )
+    assert claude_kimi.limit_reset("session", now=NOW, reading=past) == NOW + timedelta(hours=5)
+
+
+def test_the_doctor_says_each_way_a_kimi_slot_can_be_broken(fake_home: Path) -> None:
+    kimi = _kimi_slot("a")
+    provider = claude_provider.provider_of(kimi)
+    assert provider is not None
+
+    unreachable = claude_kimi.checks(provider, fetch=_unreachable)
+    assert [(c.name, c.ok) for c in unreachable] == [("key file", True), ("endpoint", False)]
+    assert unreachable[-1].fix == "check the network"
+
+    server_error = claude_kimi.checks(provider, fetch=_answering(500, b""))
+    assert [(c.name, c.ok) for c in server_error][-1] == ("key", False)
+    assert "HTTP 500" in server_error[-1].detail
+
+    # /models answering a bare list, or a list with the CLI's prefix, still names the model.
+    bare = claude_kimi.checks(provider, fetch=_answering(200, b'["kimi-code/k3.1-pro"]'))
+    assert all(c.ok for c in bare)
+    assert claude_kimi.listed_models(b"not json") == set()
+    assert claude_kimi.listed_models(b'{"data": [{"id": 7}, "K3"]}') == {"k3"}
+
+    provider.key_path.write_text("", encoding="utf-8")
+    empty = claude_kimi.checks(provider, fetch=_unreachable)
+    assert [(c.name, c.ok) for c in empty][-1] == ("key file", False)
+    assert "is empty" in empty[-1].detail
+
+    provider.key_path.unlink()
+    gone = claude_kimi.doctor_row(kimi, fetch=_unreachable)
+    assert gone is not None and not gone.ok and "is missing" in gone.detail
