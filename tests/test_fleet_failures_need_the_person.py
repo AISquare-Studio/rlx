@@ -50,6 +50,11 @@ from tests.test_board_needs_you import _row as _board_row
 from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     FakeTmux,
     _coder,
+    _events,
+    _recorded_nudges,
+    _spawned,
+    _task,
+    _task_now,
     claude_on_path,
     clock,
     project,
@@ -761,6 +766,52 @@ def test_a_stop_that_fails_takes_its_mark_back(
     tmux.refuse_kills = tmux.fail_input = False
     tmux.vanish(coder.pane_id)
     assert _needs_of(project) == [(needs.LOST, coder.label)]
+
+
+def test_a_graceful_stop_s_own_session_end_parks_its_claim_for_the_stop_to_release(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """What the order moves (review of the fold, #7850, ruled (a)): the agent's own
+    ``SessionEnd``, fired as its ``/exit`` ends it (the real ``team.hook_session_end`` here),
+    now finds the stop's mark and parks the claim, as for a hand-over. The stop releases it
+    with the row: once, said as ``agent stopped``, and counted on its receipt. Before, the hook
+    released it as ``session ended`` and the receipt counted none. So a coder stopped by hand
+    in the middle of its task now wakes the manager (``team.exit_wakes``: it released a claim),
+    as ``--force`` already did."""
+    mine = _task(project, "the task this coder is for")
+    agent, first = _spawned(project, "coder", mine.id, tmux, monkeypatch)
+    team_service.hook_session_start(first, project.root, "startup")
+    team_service.claim_task(mine.id, session_ref=first)
+    nudges = _recorded_nudges(monkeypatch)
+    at_exit: list[tuple[str | None, str | None, list[str]]] = []
+    tmux.honours_exit = False
+    typed = tmux.send_literal
+
+    def exits_gracefully(pane_id: str, text: str) -> None:
+        typed(pane_id, text)
+        if pane_id == agent.pane_id and text == "/exit":
+            team_service.hook_session_end(first, project.root, reason="prompt_input_exit")
+            claimed = _task_now(mine.id).claimed_by
+            at_exit.append((_state_of(agent), claimed, _events(project, "task_released")))
+            tmux.die(pane_id, 0)
+
+    monkeypatch.setattr(tmux, "send_literal", exits_gracefully)
+    receipt = fleet_service.stop(project, agent.label)
+
+    assert at_exit == [(team_service.HANDOVER_STATE, first, [])], "parked under the stop's mark"
+    assert [task.id for task in receipt.released] == [mine.id], "counted on the receipt"
+    assert receipt.release_failed is None
+    released = _task_now(mine.id)
+    assert (released.status, released.claimed_by) == ("todo", None)
+    assert _events(project, "task_released") == ["the task this coder is for (agent stopped)"]
+    assert len(_events(project, "agent_exited")) == 1
+    assert nudges == [f"{agent.label} exited"], "a claim released wakes the manager"
+    with store_session() as store:
+        session = store.get_session(first)
+    assert session is not None and session.ended_at is not None
 
 
 # --- what asq shows and rings -------------------------------------------------------------
