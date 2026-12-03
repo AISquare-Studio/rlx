@@ -215,14 +215,18 @@ def test_the_repro_holds_with_the_real_fleet_reading_a_long_parked_prompt_as_wai
 ) -> None:
     """No recorder here: the real ``fleet.status_of`` and ``fleet.tell`` over the fleet
     suite's fake tmux. coder-1 asked for permission and has sat at the chooser past its
-    attention row's freshness (``team._STALE_AFTER``), so the fleet stops believing the row,
-    sees a quiet pane and reads it waiting — which is where the told text was typed and its
-    Enter approved the command."""
+    attention row's freshness (``team._STALE_AFTER``). While its pane stays quiet the fleet
+    holds the row (review of #752: ``fleet._prompt_held``). Once the pane has printed after
+    the notice (an attach that resized its window redraws the chooser), the fleet stops
+    believing the row, sees a quiet pane and reads it waiting — which is where the told text
+    was typed and its Enter approved the command."""
     agent = fleet.spawn(plain_project, "coder", label="coder-1", worktree=False).agent
-    fleet_suite._stale_board_session(
-        agent, "attention", seen_ago=team_service._STALE_AFTER + timedelta(minutes=1)
-    )
+    noticed = team_service._STALE_AFTER + timedelta(minutes=1)
+    fleet_suite._stale_board_session(agent, "attention", seen_ago=noticed)
     tmux.screen = list(shots.REAL_CHOOSER)
+    tmux.printed(agent.pane_id, ago=noticed + timedelta(seconds=6))  # drawn before its notice
+    assert fleet.status_of(agent).state == "attention", "a quiet pane holds the prompt"
+    tmux.printed(agent.pane_id, ago=timedelta(minutes=1))  # the redraw, after the notice
     assert fleet.status_of(agent).state == "waiting", "the stale attention row is not believed"
     said = _said(lambda: actions.tell(agent.project_id, "coder-1", TOLD))
     assert tmux.reached() == [], "nothing reached the chooser"
