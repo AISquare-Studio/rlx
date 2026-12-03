@@ -20,6 +20,7 @@ from typing import Annotated, Any
 
 import typer
 
+from aisquare.cli import home as home_cli
 from aisquare.cli.common import fail
 from aisquare.core import agents as agent_core
 from aisquare.core import program as prog
@@ -114,6 +115,8 @@ def _plan_json(plan: lifecycle_service.UpgradePlan) -> dict[str, Any]:
         "home_move": plan.home_move,
         "home_refusal": plan.home_refusal,
         "home_busy": list(plan.home_busy),
+        # What the move cannot pause, for which it is refused (0.10.2.1).
+        "home_blocked": plan.home_blocked,
         "home_warning": plan.home_warning,
     }
 
@@ -152,8 +155,7 @@ def _emit_check(plan: lifecycle_service.UpgradePlan) -> None:
         # The move is said with or without a newer release: on the release that runs,
         # `rlx upgrade` makes it (#31; the manager's #1937 (A) and #1985 (1)).
         _say(f"home: laid out before 0.10.2 — `{prog.word()} upgrade` moves it ({plan.home_move})")
-        for line in plan.home_busy:
-            _say(f"  but first: {line}")
+        _pause_lines(plan)
     elif plan.home_refusal is not None:
         _say(f"home: laid out before 0.10.2, and cannot be moved as it stands: {plan.home_refusal}")
     # A release PyPI does not list may be on an index the command reads and this CLI does
@@ -248,28 +250,39 @@ def _emit_plan(plan: lifecycle_service.UpgradePlan) -> None:
 def _home_plan_lines(plan: lifecycle_service.UpgradePlan) -> None:
     """The home's move in the plan (#31): made before the hooks, only while nothing runs."""
     if plan.home_move is not None and not plan.backwards:
-        _say(f"  then:    moves the home: {plan.home_move} (once nothing runs on it)")
-        for line in plan.home_busy:
-            _say(f"  but first: {line}")
+        _say(f"  then:    moves the home: {plan.home_move}, pausing what runs on it")
+        _pause_lines(plan)
     if plan.home_refusal is not None:
         _say(f"  leaves:  the home where it is — {plan.home_refusal}")
 
 
+def _pause_lines(plan: lifecycle_service.UpgradePlan) -> None:
+    """What the home's move pauses and resumes after it (0.10.2.1), and what it cannot."""
+    for line in plan.home_busy:
+        _say(f"  pauses:  {line}")
+    if plan.home_blocked is not None:
+        _say(f"  but it cannot pause this, and is refused: {plan.home_blocked}")
+
+
 def _home_lines(home: lifecycle_service.HomeMove) -> None:
-    """What the home's move did (#31), after the install's own line."""
+    """What the home's move did (#31), after the install's own line: what it paused and
+    brought back among it (0.10.2.1)."""
     if home.moved:
         first, *rest = home.lines
         _say(f"✓ {first}")
         for line in rest:
             _say(f"· {line}")
     elif home.problem is not None:
+        for line in home.resumed:
+            _say(f"· {line}")
         again = f"{prog.word()} upgrade"
-        then = (
-            f"it is as it was: stop what runs, then run {again} again"
-            if home.rolled_back
-            else f"run {again} again to finish it"
-        )
+        then = "it is as it was" if home.rolled_back else f"run {again} again to finish it"
         _say(f"✗ the home was not moved: {home.problem} — {then}")
+
+
+def _moving(line: str) -> None:
+    """A step of the move, said as the detached mover makes it (0.10.2.1)."""
+    _say(f"  … {line}")
 
 
 def _home_json(home: lifecycle_service.HomeMove | None) -> dict[str, Any] | None:
@@ -424,16 +437,28 @@ def _move_the_home(
             _echo_json({"dry_run": True, "upgraded": False, "up_to_date": True, **_plan_json(plan)})
             return
         _say(f"{where}; its home would move: {plan.home_move}")
-        for line in plan.home_busy:
-            _say(f"  but first: {line}")
+        _pause_lines(plan)
         if not dry_run:
-            _say("dry run: nothing moved — re-run with --yes to move it")
+            _say(
+                "dry run: nothing moved — rlx pauses what runs on the home for the move and "
+                "asks first: run it again at a terminal, or with --yes"
+            )
         return
-    if not yes and not typer.confirm(f"{where}. Move its home, {plan.home_move}?", default=False):
-        _say("nothing changed")
-        _reopen(reopen, one_click=one_click, started=started)
-        return
-    home = lifecycle_service.move_home_here()
+    if not yes:
+        # One question, after the list of what pauses (0.10.2.1): asq's ⬆ dialog asked it
+        # already, and `--one-click` comes with --yes.
+        _say(f"{where}. rlx moves its home: {plan.home_move}")
+        _pause_lines(plan)
+        question = (
+            home_cli.PAUSE_QUESTION if plan.home_busy else f"Move its home, {plan.home_move}?"
+        )
+        if not typer.confirm(question, default=False):
+            _say("nothing changed")
+            _reopen(reopen, one_click=one_click, started=started)
+            return
+    if not json_output:
+        _say(f"moving the home ({plan.home_move}): pausing what runs on it first")
+    home = lifecycle_service.move_home_here(progress=None if json_output else _moving)
     if json_output:
         _echo_json(
             {
@@ -454,7 +479,7 @@ def _move_the_home(
             _say(f"· upgrade this install with: {plan.command}")
     if _home_not_moved(home):
         raise _HomeNotMoved()
-    _reopen(reopen, one_click=one_click, installed=True, started=started)
+    _reopen(reopen, one_click=one_click, installed=True, started=started, moved_home=True)
 
 
 def _offer_the_cache(*, yes: bool) -> None:
@@ -537,8 +562,13 @@ def _reopen(
     failed: bool = False,
     installed: bool = False,
     started: datetime | None = None,
+    moved_home: bool = False,
 ) -> None:
     """Hand the terminal back to asq (``--reopen``: what asq's Update and Uninstall run).
+
+    ``moved_home``: the home's move alone was made (0.10.2.1). It paused every agent and
+    resumed each under its own name, so the press's record of the agents (``updates``) names
+    rows that are history: it is dropped, and asq opens as itself once its lines are read.
 
     Only at a terminal, never under ``--json``, and only where the caller says
     nothing failed or was removed. It waits for Enter first: asq opens on the
@@ -556,6 +586,22 @@ def _reopen(
     renews it, as the run that began at ``started`` (:func:`_renew_press`).
     """
     if not reopen or get_state().json_output or not _stdin_is_a_terminal():
+        return
+    if one_click and moved_home and not failed:
+        try:
+            input("Press Enter to go back to rlx ")
+        except (EOFError, KeyboardInterrupt):
+            _drop_press()
+            return
+        _drop_press()
+        try:
+            selfcli.exec_self(["ui"])
+        except OSError as exc:
+            stderr_console().print(
+                f"✗ the home moved, but rlx could not be opened again ({exc}). "
+                f"Type `{prog.word()}` to open it.",
+                markup=False,
+            )
         return
     if not one_click or failed:
         try:

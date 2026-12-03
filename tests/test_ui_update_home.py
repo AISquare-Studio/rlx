@@ -111,7 +111,8 @@ def test_the_dialog_says_the_move_stays_on_nothing_newer_and_hands_off_to_one_cl
 
     assert seen["open"], "the dialog stays open on PyPI's answer"
     assert seen["heading"] == "Move rlx's home"
-    assert f"moves its home ({MOVE})" in seen["body"] and "No agent is running." in seen["body"]
+    assert f"moves its home ({MOVE})" in seen["body"]
+    assert "Nothing runs on this home: nothing is paused." in seen["body"]
     assert seen["button"] == "Restart & move"
     assert not any("nothing to update" in toast for toast in seen["toasts"])
     assert seen["row"].endswith(HOME_MOVE_ROW)
@@ -143,10 +144,13 @@ def test_a_newer_release_makes_it_an_update_that_also_moves_the_home(
     assert "0.9.1 · restart to update" in seen["row"]
 
 
-def test_live_agents_are_named_as_what_the_move_waits_for() -> None:
+def test_live_agents_are_named_as_what_the_move_pauses_and_resumes() -> None:
+    """The plan read nothing on the home but the frame shows agents (the reviewer's m7 on #31):
+    the dialog names them as what the move pauses, not "nothing runs" (0.10.2.1)."""
     screen = UpdateScreen(_home_plan(), 2, "0.9.0", checking=False)
 
     said = screen.body().plain
 
-    assert "2 agents are running: the home moves only once nothing runs on it" in said
-    assert "keep running" not in said
+    assert "rlx pauses the 2 running agents and resumes each after it, under its own name" in said
+    assert "Nothing runs" not in said and "keep running" not in said
+    assert screen.offers_update
