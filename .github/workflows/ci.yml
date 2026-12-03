@@ -714,6 +714,10 @@ jobs:
           # fix tells an owner to.
           if [ "$RUNNER_OS" = "macOS" ]; then brew install tmux; else sudo apt-get install -y tmux bubblewrap socat; fi
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+          # And Ubuntu's AppArmor profile for bwrap, which confines what bwrap starts to a
+          # profile with no capabilities whatever that switch says (PR #772, round 3).
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
+          ls /etc/apparmor.d | grep -i -e bwrap -e userns || true
           npm install --global --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@2.1.318
           echo "$RUNNER_TEMP/claude/bin" >> "$GITHUB_PATH"
       - name: Launch, hooks, fleet, accounts, transcript and screen on the real claude
@@ -749,6 +753,10 @@ jobs:
           python -m pip install -c ci/constraints.txt -e ".[dev]"
           sudo apt-get install -y tmux bubblewrap socat
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; fi
+          # And Ubuntu's AppArmor profile for bwrap, which confines what bwrap starts to a
+          # profile with no capabilities whatever that switch says (PR #772, round 3).
+          if [ -e /etc/apparmor.d/bwrap-userns-restrict ]; then sudo apparmor_parser -R /etc/apparmor.d/bwrap-userns-restrict; fi
+          ls /etc/apparmor.d | grep -i -e bwrap -e userns || true
           npm install --global --prefix "$RUNNER_TEMP/claude" @anthropic-ai/claude-code@latest
           echo "$RUNNER_TEMP/claude/bin" >> "$GITHUB_PATH"
       - name: Launch, hooks, fleet, accounts, transcript and screen on the latest claude
