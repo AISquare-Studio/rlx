@@ -286,6 +286,18 @@ class _TickSources:
     def sessions(self, project_id: str) -> list[TeamSession]:
         return self.read_sessions
 
+    def standing_by(
+        self,
+        project_id: str,
+        sessions: Sequence[TeamSession],
+        rows: Sequence[FleetAgentStatus],
+        *,
+        now: datetime,
+    ) -> frozenset[str]:
+        """None: a tick reads no standby mark, and a question to the manager is the fleet's rows'
+        to route (:func:`board_needs`), never the board's sessions' quiet."""
+        return frozenset()
+
     def pane_tail(self, status: FleetAgentStatus) -> None:
         return None
 

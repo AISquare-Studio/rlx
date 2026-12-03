@@ -839,6 +839,9 @@ class BoardPanel(Vertical):
         self._sessions: dict[str, TeamSession] = {}
         self._switches: dict[str, str] = {}
         """The ``fleet switch`` of each limited session the last refresh read, by its id."""
+        self._standing: frozenset[str] = frozenset()
+        """The sessions on standby, as the last read found them in the store
+        (``team.BoardRead.standing``): the team block takes off those its fleet rows read gone."""
         self._labels: Mapping[int, str] = {}
         self._labels_asked_at: float | None = None
         self._all_tasks: list[TeamTask] = []
@@ -1066,6 +1069,7 @@ class BoardPanel(Vertical):
         self._closed_read = closed
         self._refresh_labels(sessions)
         self._switches = switches
+        self._standing = read.standing
         self._paint_team()
         # Events first: a task_done/dropped this tick flushes the attribution
         # cache BEFORE the archive rebuilds, so the closer is never one frame stale.
@@ -1146,6 +1150,7 @@ class BoardPanel(Vertical):
                 switches=self._switches,
                 names=self._names,
                 fleet=self.agents or (),
+                standing=self._standing,
             )
         )
 
