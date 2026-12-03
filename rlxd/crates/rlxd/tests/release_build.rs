@@ -15,11 +15,15 @@
 //!   reach a test build's children alone, never a release build's;
 //! - an unsigned rlx.app at its measured path pairs with a release build that was given no
 //!   signer (#57), as an unsigned user install, and a build given a signer at build time
-//!   refuses it.
+//!   refuses it;
+//! - no test seam's variable at all (#80): no `RLXD_TEST_*` name found anywhere under
+//!   `rlxd/crates`, read from the tree as the test runs, and not even the prefixes, in rlxd
+//!   or rlxd-hook.
 
 mod common;
 
-use std::path::Path;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use common::{TestHome, eventually, release_rlxd};
 
@@ -56,8 +60,9 @@ fn check_7_a_release_build_has_no_debug_methods() {
         assert_eq!(run.error_code(), "unknown_method", "{method}: {run:?}");
     }
 
-    // Nor the tool-call gate's test-only hook route: its methods, the hidden hook
-    // subcommand, the variables that turn them on (5.1). Not even their names.
+    // Nor the tool-call gate's test-only hook route: its methods and the hidden hook
+    // subcommand (5.1). Not even their names. (No test variable is in it either:
+    // `a_release_build_names_no_test_variable`.)
     for (method, params) in [
         (
             "debug.pre_tool_use",
@@ -82,50 +87,12 @@ fn check_7_a_release_build_has_no_debug_methods() {
         "debug.pre_tool_use",
         "debug.drop_hook_connections",
         "__test-hook",
-        "RLXD_TEST_HOOK",
-        "RLXD_TEST_SLOW_INIT",
-        "RLXD_TEST_FAIL_LEDGER",
-        "RLXD_TEST_CONNECTORS_CALL",
-        "RLXD_TEST_CALL_WAIT_MS",
-        "RLXD_TEST_CALL_DEADLINE_MS",
-        "RLXD_TEST_CONNECTORS_NO_TURN",
-        "RLXD_TEST_ACCOUNTS",
-        "RLXD_TEST_CONNECTOR_MAP_MS",
-        "RLXD_TEST_CONNECTORS_SETTLE_MS",
-        "RLXD_TEST_HOOK_HOLD_MS",
-        // The runner's test-only holds on a run's record and needs-you (#42).
-        "RLXD_TEST_SLOW_PERSIST",
-        "RLXD_TEST_SLOW_RECORD",
-        "RLXD_TEST_SLOW_RAISE",
         // The identity table's test entry (task #14, step 2): a release table holds none.
         "claude.ai Fixture",
         "mcp__claude_ai_Fixture__whoami",
-        // The route's usage fixture (task #15): a release build asks the brain.
-        "RLXD_TEST_USAGE",
-        // A pairing request's shorter wait (#23, #4975): a release build waits 120 s.
-        "RLXD_TEST_PAIR_WAIT_MS",
-        // space.erase's test-only proof rows, managed root and spawn hold (#58): a release
-        // build proves a binary by the evidence alone and reads the machine's settings.
-        "RLXD_TEST_PROVEN_BINARIES",
-        "RLXD_TEST_MANAGED_ROOT",
-        "RLXD_TEST_HOLD_SPAWN",
-        "RLXD_TEST_SLOW_START",
-        // #68's test-only proof rows for the memory switch: a release build has none.
-        "RLXD_TEST_MEMORY_PROVEN",
     ] {
-        let found = bytes
-            .windows(needle.len())
-            .filter(|w| *w == needle.as_bytes())
-            .count();
-        assert_eq!(found, 0, "{needle} is in the release build");
+        assert_eq!(count(&bytes, needle), 0, "{needle} is in the release build");
     }
-    // Nor a test build's smaller PTY limit (#2853): a release build holds 64.
-    let needle = "RLXD_TEST_MAX_PTYS";
-    let found = bytes
-        .windows(needle.len())
-        .filter(|w| *w == needle.as_bytes())
-        .count();
-    assert_eq!(found, 0, "{needle} is in the release build");
 
     // connectors.call is served, but has no route until the probe confirms it (5.3): no
     // capability, and no_route, even with the test build's switch set.
@@ -328,11 +295,6 @@ fn a_release_build_has_no_gate_dev_mode() {
         &b"gate-dev-mode"[..],
         &b"test-gate-credential"[..],
         &b"--as-app"[..],
-        // Nor the gate peer's test overrides (#57).
-        &b"RLXD_TEST_GATE_REQUIREMENT"[..],
-        &b"RLXD_TEST_GATE_INSTALL"[..],
-        &b"RLXD_TEST_FORCE_PIN"[..],
-        &b"RLXD_TEST_NO_CSOPS"[..],
         // Nor the signer's build-time variables: `option_env!` reads them at build only,
         // and a name here would be a run-time read (#57).
         &b"RLXD_MACOS_TEAM_ID"[..],
@@ -372,6 +334,118 @@ fn a_release_build_has_no_fake_claude() {
     for test_only in ["fake-claude", "ticker"] {
         assert!(!built.iter().any(|name| name == test_only), "{built:?}");
     }
+}
+
+/// #80: no test seam's variable is in a release build, in rlxd or in rlxd-hook. Not one
+/// of the `RLXD_TEST_*` names under `rlxd/crates`, read from the tree as this runs, so a
+/// seam is checked as soon as it is written. Nor the prefixes, rlxd's and fake-claude's
+/// (`child_env.rs`'s `TEST_PREFIXES`), so a name a test build put together as it ran
+/// would be found too. Every one is read behind `debug-methods`, `gate-test-requirement`
+/// or `cfg(test)`; this checks that what a release ships holds none of them.
+#[test]
+fn a_release_build_names_no_test_variable() {
+    let names = test_variables();
+    // The walk read the tree: rlxd's own seams, a seam of another feature, a test's, and
+    // fake-claude's.
+    for name in [
+        "RLXD_TEST_HOOK",
+        "RLXD_TEST_GATE_REQUIREMENT",
+        "RLXD_TEST_X",
+        "RLXD_TEST_SECRET_STORE",
+    ] {
+        assert!(names.contains_key(name), "{name} not found: {names:?}");
+    }
+    let executables = &common::release_build().executables;
+    assert_eq!(executables.len(), 2, "rlxd and rlxd-hook: {executables:?}");
+    for executable in executables {
+        let bytes = std::fs::read(executable).unwrap();
+        let found: Vec<String> = names
+            .iter()
+            .filter(|(name, _)| count(&bytes, name) > 0)
+            .map(|(name, file)| format!("{name} (named in {})", file.display()))
+            .collect();
+        assert!(found.is_empty(), "{}: {found:#?}", executable.display());
+        for prefix in ["RLXD_TEST_", "FAKE_CLAUDE_"] {
+            assert_eq!(
+                count(&bytes, prefix),
+                0,
+                "{prefix} is in {}",
+                executable.display()
+            );
+        }
+    }
+}
+
+/// Every `RLXD_TEST_*` name in a file under `rlxd/crates` (sources, tests, fixtures, every
+/// crate), each with the first file found to name it.
+fn test_variables() -> BTreeMap<String, PathBuf> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("rlxd/crates");
+    let mut names = BTreeMap::new();
+    let mut dirs = vec![crates.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        let mut entries: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .collect();
+        entries.sort_by_key(std::fs::DirEntry::path);
+        for entry in entries {
+            let kind = entry.file_type().unwrap();
+            if kind.is_dir() {
+                dirs.push(entry.path());
+            } else if kind.is_file() {
+                for name in names_in(&std::fs::read(entry.path()).unwrap()) {
+                    names.entry(name).or_insert_with(|| entry.path());
+                }
+            }
+        }
+    }
+    names
+}
+
+/// The `RLXD_TEST_*` names in `bytes`: the prefix and the capitals, digits and `_` that
+/// follow it, less any `_` they end with. The bare prefix names nothing.
+fn names_in(bytes: &[u8]) -> Vec<String> {
+    const PREFIX: &[u8] = b"RLXD_TEST_";
+    let mut names = Vec::new();
+    let mut at = 0;
+    while let Some(found) = bytes[at..].windows(PREFIX.len()).position(|w| w == PREFIX) {
+        let start = at + found;
+        let mut end = start + PREFIX.len();
+        while bytes
+            .get(end)
+            .is_some_and(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || *b == b'_')
+        {
+            end += 1;
+        }
+        at = end;
+        let name = std::str::from_utf8(&bytes[start..end])
+            .expect("ASCII")
+            .trim_end_matches('_');
+        if name.len() > PREFIX.len() {
+            names.push(name.to_owned());
+        }
+    }
+    names
+}
+
+#[test]
+fn a_test_variables_name_is_read_whole() {
+    assert_eq!(
+        names_in(b"x RLXD_TEST_SLOW_INIT=a:1, \"RLXD_TEST_\" RLXD_TEST_HOOK_ RLXD_TEST_X"),
+        ["RLXD_TEST_SLOW_INIT", "RLXD_TEST_HOOK", "RLXD_TEST_X"]
+    );
+    assert!(names_in(b"RLXD_TEST_").is_empty());
+    assert!(names_in(b"RLXD_TEST_lower").is_empty());
+}
+
+/// How many times `needle` is in `bytes`.
+fn count(bytes: &[u8], needle: &str) -> usize {
+    bytes
+        .windows(needle.len())
+        .filter(|w| *w == needle.as_bytes())
+        .count()
 }
 
 /// What a PTY of `home`'s rlxd says it got of the fixtures' two settings, planted in

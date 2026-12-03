@@ -1026,11 +1026,14 @@ fn kill(pid: u64) -> bool {
 pub struct ReleaseBuild {
     /// The rlxd executable cargo reports, in the workspace's own target folder.
     pub rlxd: PathBuf,
-    /// Every binary of the package the build made, by name.
+    /// Every binary of rlxd's package the build made, by name.
     pub binaries: Vec<String>,
+    /// Every executable the build made, rlxd's package's and rlxd-hook's: what a release
+    /// ships.
+    pub executables: Vec<PathBuf>,
 }
 
-/// rlxd's binaries, built as a release builds them (`cargo build --release`): without the
+/// rlxd's binaries and rlxd-hook's, built as a release builds them (`cargo build --release`): without the
 /// features that only rlxd's dev-dependency on itself turns on for the tests,
 /// `debug-methods`, `gate-dev-mode` and `fake-claude`. In the workspace's own target
 /// folder, so rlxd.yml's later `cargo build --release` finds it done. Set
@@ -1044,14 +1047,33 @@ pub struct ReleaseBuild {
 pub fn release_build() -> &'static ReleaseBuild {
     static BUILT: std::sync::OnceLock<ReleaseBuild> = std::sync::OnceLock::new();
     BUILT.get_or_init(|| {
-        let built = cargo_build(&["--release", "--package", "rlxd", "--bins"]);
+        let built = cargo_build(&[
+            "--release",
+            "--package",
+            "rlxd",
+            "--package",
+            "rlxd-hook",
+            "--bins",
+        ]);
         let rlxd = built
             .iter()
             .find_map(|(name, executable)| (name == "rlxd").then(|| executable.clone()))
             .expect("cargo names the rlxd executable it built");
+        assert!(
+            built.iter().any(|(name, _)| name == "rlxd-hook"),
+            "cargo names the rlxd-hook executable it built: {built:?}"
+        );
         ReleaseBuild {
             rlxd,
-            binaries: built.into_iter().map(|(name, _)| name).collect(),
+            binaries: built
+                .iter()
+                .filter(|(name, _)| name != "rlxd-hook")
+                .map(|(name, _)| name.clone())
+                .collect(),
+            executables: built
+                .into_iter()
+                .map(|(_, executable)| executable)
+                .collect(),
         }
     })
 }

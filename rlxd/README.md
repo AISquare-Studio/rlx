@@ -307,6 +307,11 @@ One numbered stream of events per home (1.7, 7.3), the `crate::bus` module:
   cargo feature `debug-methods`, which only rlxd's dev-dependency on itself turns on:
   `cargo test` has it, `cargo build --release` never does, and
   `crates/rlxd/tests/release_build.rs` builds a release rlxd to check.
+- **Test seams.** Every `RLXD_TEST_*` variable is a test build's: rlxd reads each one
+  behind `debug-methods` or `gate-test-requirement`, or in its unit tests only.
+  `tests/release_build.rs` collects every such name under `crates/` as it runs, and
+  checks that a release rlxd and rlxd-hook hold none of them, nor the `RLXD_TEST_` or
+  `FAKE_CLAUDE_` prefix.
 - **Packaging a release** builds `cargo build --release` (`-p rlxd` or `--workspace`),
   and nothing else. `--all-targets`, `--tests`, or a binary left behind by
   `cargo test --release` would carry `debug-methods` and `gate-dev-mode`, because cargo

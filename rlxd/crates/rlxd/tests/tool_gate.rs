@@ -1265,6 +1265,47 @@ fn a_deny_that_stops_the_run_needs_you_and_the_resumed_attempt_is_gated() {
     assert_eq!(entry(&calls, RESUMED_CALL_ID)["state"], "ok");
 }
 
+/// #79: a real Claude Code takes its time over a denial, so the kill that follows a stop
+/// comes before its result and its output just ends. The run needs the user all the
+/// same, and its session goes on as any stopped run's does.
+#[test]
+fn a_stop_needs_you_when_its_kill_comes_before_claude_codes_result() {
+    // fake-claude answers a deny two minutes on: only the kill ends the attempt.
+    let home = home_with(&[("FAKE_CLAUDE_DENY_DELAY_MS", "120000")]);
+    let _app = App::open(&home);
+    let since = seq(&home);
+    let r = start(&home, &task("slack-send"));
+    calls_out(&home, since, &r, 1);
+    let params = json!({"run_id": r, "call_id": CALL_ID, "decision": "deny",
+        "reason": "ask me first", "stop": true});
+    assert_eq!(as_app(&home, "run.decide", &params).code(), Some(0));
+    let events = end_of(&home, since, &r);
+    assert!(
+        of(&events, &r, Some("run.tool_result")).is_empty(),
+        "the attempt gave the call's result, so its kill came after: {events:#?}"
+    );
+    let end = end_event(&events, &r);
+    assert_eq!(end["type"], "run.needs_you", "{events:#?}");
+    assert_eq!(end["data"]["reason"], "denied");
+    assert_eq!(end["data"]["call_id"], CALL_ID);
+    assert_valid("run-event.json", end);
+    assert_eq!(entry(&ledger(&home, &r), CALL_ID)["decision"], "deny");
+    assert_eq!(tool_runs(&home, &r), 0);
+
+    let resumed = call(&home, "run.resume", &json!({"run_id": r, "reply": "go on"}));
+    assert_eq!(resumed["attempt"], 2);
+    calls_out(&home, since, &r, 2);
+    assert_eq!(
+        decide(&home, &r, RESUMED_CALL_ID, "allow", "now yes").code(),
+        Some(0)
+    );
+    let events = wait_until(&home, since, 60, "attempt 2's end", |e| {
+        of(e, &r, Some("run.done")).len() == 1
+    });
+    assert_eq!(of(&events, &r, Some("run.done"))[0]["data"]["attempt"], 2);
+    assert_eq!(entry(&ledger(&home, &r), RESUMED_CALL_ID)["state"], "ok");
+}
+
 #[test]
 fn two_runs_in_one_space_are_gated_apart() {
     let home = home();
