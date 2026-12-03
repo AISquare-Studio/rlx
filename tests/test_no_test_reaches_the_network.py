@@ -31,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+from tests import conftest
 from tests.conftest import (
     NETWORK_FILES,
     NETWORK_GUARD_BOOT,
@@ -328,6 +329,66 @@ def test_the_pth_runs_its_own_file_alone_and_only_when_switched_on(tmp_path: Pat
     assert _child(["-E"], GUARDED, off) == "unguarded"
     if run_owns_the_venv():
         assert _child(["-E"], GUARDED) == "guarded"
+
+
+@pytest.fixture
+def placing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Where :func:`tests.conftest._place_network_guard_pth` puts the ``.pth`` in this test: a
+    scratch ``site-packages`` the run owns, never the interpreter's."""
+    site = tmp_path / "site-packages"
+    site.mkdir()
+    pth = site / guard.PTH_NAME
+    monkeypatch.setattr(conftest, "network_guard_pth", lambda: pth)
+    monkeypatch.setattr(conftest, "run_owns_the_venv", lambda: True)
+    return pth
+
+
+def _refused(pth: Path, monkeypatch: pytest.MonkeyPatch, sibling: str | None) -> None:
+    """Windows' answer to a rename over a file another process has open (#6644): ``WinError 5``.
+    ``sibling`` is what another worker placed at the ``.pth`` just before, if anything."""
+    real = os.replace
+
+    def replace(source: str | os.PathLike[str], target: str | os.PathLike[str]) -> None:
+        if Path(target) != pth:
+            real(source, target)
+            return
+        if sibling is not None:
+            pth.write_text(sibling, encoding="utf-8")
+        raise PermissionError(13, "Access is denied")
+
+    monkeypatch.setattr(os, "replace", replace)
+
+
+def test_a_worker_refused_the_pth_goes_on_when_another_placed_it_whole(
+    placing: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """xdist's workers race to place the ``.pth``, and Windows refuses a replace while another
+    process has it open: a whole shard errored in setup (#6644, #6671). The line in place by
+    then is the run's, so setup goes on, and the refused worker's staged copy is gone."""
+    line = guard.pth_line(NETWORK_GUARD_BOOT)
+    _refused(placing, monkeypatch, sibling=line)
+    conftest._place_network_guard_pth()
+    assert placing.read_text(encoding="utf-8") == line
+    assert sorted(path.name for path in placing.parent.iterdir()) == [guard.PTH_NAME]
+
+
+@pytest.mark.parametrize("before", [None, "import os; print('an older run')\n"])
+def test_a_refused_pth_that_is_missing_or_wrong_still_fails_the_run(
+    before: str | None, placing: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tolerated only when the line is in place: a ``.pth`` missing, or holding anything else (an
+    older run's), would leave a ``-E`` child unguarded, so the refusal still stands. The staged
+    copy goes all the same."""
+    if before is not None:
+        placing.write_text(before, encoding="utf-8")
+    _refused(placing, monkeypatch, sibling=None)
+    with pytest.raises(PermissionError):
+        conftest._place_network_guard_pth()
+    assert sorted(path.name for path in placing.parent.iterdir()) == (
+        [] if before is None else [guard.PTH_NAME]
+    )
+    if before is not None:
+        assert placing.read_text(encoding="utf-8") == before
 
 
 # --- the run's own failures ----------------------------------------------------------------------
