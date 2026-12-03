@@ -1162,8 +1162,10 @@ def _json_lines_run(
             if plan.runnable:
                 # 0.10.2's rlx service would not stop (#32): nothing was installed, and what
                 # was stopped runs again. 7.8's code for a stop that failed, the service named.
+                from aisquare.services import service_host
+
                 raise upgrade_daemons.Refused(
-                    "daemon_stop_failed", exc.reason, "the rlx service"
+                    "daemon_stop_failed", exc.reason, f"the {service_host.SERVICE}"
                 ) from exc
             raise upgrade_daemons.Refused("upgrade_unsupported_route", str(exc)) from exc
         if not report.installed:

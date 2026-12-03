@@ -188,8 +188,9 @@ PROGRAMS = ("rlx", "asq", "aisquare", "relax")
 """The names rlx is typed by (``views.doctor.PROGRAMS``, which a test holds this to)."""
 
 RLX_COMMANDS = (
-    "accounts", "agents", "auth", "board", "brief", "captain", "capture", "code", "config",
-    "connectors", "context", "ctx", "doctor", "enforce", "exec", "explainability", "fleet",
+    "accounts", "agents", "auth", "board", "brain", "brief", "captain", "capture", "code",
+    "config", "connectors", "context", "ctx", "daemon", "doctor", "enforce", "exec",
+    "explainability", "fleet",
     "hook", "init", "inject", "instances", "launch", "log", "login", "logout", "metrics",
     "move-home", "note", "open", "outcomes", "persona", "policy", "project", "remember",
     "remote", "reports", "serve", "service", "status", "sync", "task", "team", "tidy", "ui",
@@ -216,7 +217,8 @@ COMMAND_PAIRS: tuple[str, ...] = (
     "context export", "context import", "context list", "context preview", "context promote",
     "context remove", "context search", "context show", "ctx add", "ctx edit", "ctx export",
     "ctx import", "ctx list", "ctx preview", "ctx promote", "ctx remove", "ctx search", "ctx show",
-    "enforce disable", "enforce enable", "enforce status", "explainability disable",
+    "daemon install", "enforce disable", "enforce enable", "enforce status",
+    "explainability disable",
     "explainability doctor", "explainability enable", "explainability env",
     "explainability post-root", "explainability register", "explainability reset",
     "explainability ship", "explainability status", "explainability studios", "explainability use",
