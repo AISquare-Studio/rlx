@@ -37,13 +37,13 @@ import json
 import os
 import shlex
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, Literal
 
-from aisquare.core import atomic
+from aisquare.core import atomic, locking
 from aisquare.models import AccountProvider, ClaudeAccount
 
 KIMI: Final = "kimi"
@@ -134,7 +134,7 @@ class SlotProvider:
     @property
     def api_base(self) -> str:
         """The region's OpenAI-style base (``…/coding/v1``): ``/models``, ``/usages``."""
-        return self.base_url.rstrip("/") + "/v1"
+        return api_base(self.base_url)
 
     @property
     def context_window(self) -> int:
@@ -148,13 +148,25 @@ class SlotProvider:
     @property
     def host(self) -> str:
         """``api.kimi.ai``: where its requests go, for a dim line."""
-        return self.base_url.split("//", 1)[-1].split("/", 1)[0]
+        return host(self.base_url)
 
     def public(self) -> AccountProvider:
         """What a listing shows (``ClaudeAccountStatus.provider``): never the key's path."""
         return AccountProvider(
             name=self.name, region=self.region, base_url=self.base_url, model=self.model
         )
+
+
+def api_base(base_url: str) -> str:
+    """A region's OpenAI-style base under its Claude-style ``base_url`` (``…/coding`` →
+    ``…/coding/v1``): where ``/models`` and ``/usages`` are, for a slot and for a key no slot
+    holds yet alike (``services.kimi_slots.check_key``)."""
+    return base_url.rstrip("/") + "/v1"
+
+
+def host(base_url: str) -> str:
+    """``api.kimi.ai``: the host of ``base_url``, the one way a request's place is said."""
+    return base_url.split("//", 1)[-1].split("/", 1)[0]
 
 
 def _marker(account: ClaudeAccount) -> Path:
@@ -256,14 +268,55 @@ def host_agent() -> str:
     return AGENT
 
 
-def read_key(provider: SlotProvider) -> str | None:
-    """The slot's Kimi Code key, stripped; ``None`` when its file is missing or empty. The one
-    reader of the key: what it returns is sent to Kimi and never printed, logged or stored."""
+KeyFlaw = Literal["missing", "empty", "split", "not_ascii"]
+"""Why a slot holds no key to send (:func:`key_file_flaw`): its file is missing or unreadable,
+empty, has spaces, line breaks or control characters inside (``split``), or a character no key
+has (``not_ascii``: a pasted key cut short ends in '…')."""
+
+KEY_FLAW_WORDS: Final[dict[KeyFlaw, str]] = {
+    "missing": "is missing or cannot be read",
+    "empty": "is empty",
+    "split": "is not one key: it has spaces, line breaks or control characters inside",
+    "not_ascii": "is not a whole key: it has a character no key has",
+}
+"""How a key file with each flaw is said, after its name (never with any of its bytes)."""
+
+
+def key_flaw(key: str) -> KeyFlaw | None:
+    """Why ``key`` (already stripped) is not one key a request can carry, else ``None``: THE
+    rule, which the add (``services.kimi_slots.clean_key``) and the reader (:func:`read_key`)
+    both apply. A key with a line break inside put in a request header makes the HTTP client
+    raise an error that quotes the header, the key with it (tester's S3 on #784)."""
+    if not key:
+        return "empty"
+    if any(ch.isspace() or not ch.isprintable() for ch in key):
+        return "split"
+    if not key.isascii():
+        return "not_ascii"
+    return None
+
+
+def _key_text(provider: SlotProvider) -> str | None:
     try:
-        key = provider.key_path.read_text(encoding="utf-8").strip()
+        return provider.key_path.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeDecodeError):
         return None
-    return key or None
+
+
+def key_file_flaw(provider: SlotProvider) -> KeyFlaw | None:
+    """Why the slot's key file holds no key :func:`read_key` would return, else ``None``. Says
+    which flaw, never the key: for the doctor's row and the usage read's reason."""
+    key = _key_text(provider)
+    return "missing" if key is None else key_flaw(key)
+
+
+def read_key(provider: SlotProvider) -> str | None:
+    """The slot's Kimi Code key, stripped; ``None`` when its file is missing or holds no one key
+    (:func:`key_flaw`: empty, or a hand-edited file with a line break inside), which is then
+    never sent. The one reader of the key: what it returns is sent to Kimi and never printed,
+    logged or stored."""
+    key = _key_text(provider)
+    return key if key is not None and key_flaw(key) is None else None
 
 
 def marker_record(region: str, model: str) -> dict[str, str]:
@@ -338,3 +391,46 @@ def forget_key(account: ClaudeAccount) -> bool:
 
 def dump(data: Mapping[str, Any]) -> str:
     return json.dumps(data, indent=2) + "\n"
+
+
+MARKER_LOCK: Final = ".aisquare-account.lock"
+"""The file a slot's marker writers lock (:func:`update_marker`), beside the marker in its
+directory: never the marker itself, which a write replaces by rename (``core.locking``)."""
+MARKER_LOCK_WAIT_SECONDS: Final = 5.0
+"""How long a marker writer waits for another to finish: a write is one small file."""
+
+
+def read_marker(path: Path) -> dict[str, Any]:
+    """The marker at ``path`` as its JSON object: ``FileNotFoundError`` when there is none,
+    ``ValueError`` when it is not a JSON object."""
+    loaded: Any = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(loaded, dict):
+        raise ValueError(f"{path} holds no JSON object")
+    return loaded
+
+
+def update_marker(
+    account: ClaudeAccount,
+    change: Callable[[dict[str, Any]], bool],
+    *,
+    load: Callable[[Path], dict[str, Any]] = read_marker,
+) -> bool:
+    """THE read-modify-write of a Kimi slot's marker: under its lock (:data:`MARKER_LOCK`,
+    ``core.locking.holding``), the marker read (``load``, :func:`read_marker` unless a writer
+    reads it its own way), ``change`` applied to it in place, and the whole written back in one
+    atomic replace, every other field kept. ``change`` says whether there is anything to write
+    (``False``: nothing is). Whether it was written.
+
+    Its writers are ``claude_kimi.set_auto`` (the opt-in) and ``services.kimi_slots.write_slot``
+    (the provider a key's add or re-key records): one in the Accounts page and one in a shell
+    can run at once, and each read the marker before the other wrote it, so a re-key racing an
+    enable lost one of the two (R1 hard review, nits). Now the second waits for the first and
+    reads what it wrote. ``TimeoutError`` (an ``OSError``) past
+    :data:`MARKER_LOCK_WAIT_SECONDS`; ``load``'s errors as it raises them."""
+    marker = _marker(account)
+    with locking.holding(account.config_dir / MARKER_LOCK, wait_s=MARKER_LOCK_WAIT_SECONDS):
+        data = load(marker)
+        if not change(data):
+            return False
+        atomic.write_replacing(marker, dump(data))
+    return True

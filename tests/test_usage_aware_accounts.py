@@ -835,7 +835,7 @@ def test_with_the_registry_unreadable_a_limit_still_reaches_the_worker_that_says
     # made a real HTTPS request to api.anthropic.com since f2d33811 (tester #5112, #80), and the
     # endpoint answered these made-up tokens 401, as this does.
     usage = _Usage({})
-    monkeypatch.setattr(service, "_http_get", usage)
+    monkeypatch.setattr(service, "http_get", usage)
 
     assert service.somewhere_to_hand_over(mine.slot)
     _fire_limit(runner, work, WEEKLY_LIMIT_DAYS_OUT, "sess-fleet")
@@ -1797,7 +1797,7 @@ def test_accounts_usage_prints_the_pace_and_records_the_reading(
 ) -> None:
     account = _slot("work@example.com", "tok-work")
     fetch = _Usage({"tok-work": _payload(40)})
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
 
     first = runner.invoke(app, ["accounts", "usage", "2"])
     assert first.exit_code == 0, first.output
@@ -1817,7 +1817,7 @@ def test_accounts_usage_and_list_usage_read_every_account_in_one_round_with_labe
     service.set_disabled("3", True)
     service.reorder(["3", "2"])
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"tok-work": _payload(40), "tok-personal": _payload(60)})
+        service, "http_get", _Usage({"tok-work": _payload(40), "tok-personal": _payload(60)})
     )
     rounds: list[list[int]] = []
     real = service.read_usage
@@ -2141,7 +2141,7 @@ def test_a_limited_agents_move_offer_is_the_account_with_the_most_room(
     fetch = _Usage(
         {"tok-work": _payload(100), "tok-personal": _payload(20), "tok-third": _payload(60)}
     )
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
     agent = FleetAgent(
         id="agt_1",
         project_id=work.id,
@@ -2233,7 +2233,7 @@ def test_doctor_live_headroom_warns_only_when_every_account_is_over_the_line(
     _slot("work@example.com", "tok-work")
     _slot("personal@example.com", "tok-personal")
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"tok-work": _payload(90), "tok-personal": _payload(30)})
+        service, "http_get", _Usage({"tok-work": _payload(90), "tok-personal": _payload(30)})
     )
     assert diagnostics._claude_account_headroom_check() is None  # no store yet: nothing created
     service.list_accounts()  # the registry exists from here on
@@ -2243,13 +2243,13 @@ def test_doctor_live_headroom_warns_only_when_every_account_is_over_the_line(
     assert "percent USED (85% used is the line)" in check.detail
 
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"tok-work": _payload(90), "tok-personal": _payload(86)})
+        service, "http_get", _Usage({"tok-work": _payload(90), "tok-personal": _payload(86)})
     )
     check = diagnostics._claude_account_headroom_check()
     assert check is not None and check.status.value == "warn"
     assert "every account has used 85% or more" in check.detail
 
-    monkeypatch.setattr(service, "_http_get", _Usage({}))
+    monkeypatch.setattr(service, "http_get", _Usage({}))
     check = diagnostics._claude_account_headroom_check()
     assert check is not None and check.status.value == "warn"
     assert "could be read" in check.detail
@@ -2268,7 +2268,7 @@ def test_doctor_live_headroom_counts_a_spent_week_as_over_the_line(
     _slot("personal@example.com", "tok-personal")
     monkeypatch.setattr(
         service,
-        "_http_get",
+        "http_get",
         _Usage({"tok-work": _payload(90), "tok-personal": _payload(0, week=100)}),
     )
     service.list_accounts()  # the registry exists: doctor may read it
@@ -2288,7 +2288,7 @@ def test_doctor_live_and_the_page_read_every_account_in_one_round(
     _slot("work@example.com", "tok-work")
     _slot("personal@example.com", "tok-personal")
     monkeypatch.setattr(
-        service, "_http_get", _Usage({"tok-work": _payload(10), "tok-personal": _payload(20)})
+        service, "http_get", _Usage({"tok-work": _payload(10), "tok-personal": _payload(20)})
     )
     rounds: list[list[int]] = []
     real = service.read_usage

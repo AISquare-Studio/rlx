@@ -207,7 +207,7 @@ def test_usage_reads_go_on_with_no_tui_and_the_before_limit_hook_reads_them(
     hook reads on record (``line_reading(on_record=True)``), which asks nothing itself."""
     _slot("work@example.com", "tok-work")  # slot 2
     fetch = _Usage({"tok-work": _payload(64)})
-    monkeypatch.setattr(accounts_service, "_http_get", fetch)
+    monkeypatch.setattr(accounts_service, "http_get", fetch)
     lines = accounts_service.statusline_dir()
     lines.mkdir(parents=True, exist_ok=True)  # where a status line has run: it writes there
     part = UsagePart()

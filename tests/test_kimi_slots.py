@@ -80,7 +80,7 @@ CHINA = "api.kimi.com"
 @pytest.fixture
 def kimi(monkeypatch: pytest.MonkeyPatch) -> Kimi:
     fake = Kimi(takes={GLOBAL: FAKE_KEY})
-    monkeypatch.setattr(kimi_slots, "_http_get", fake)
+    monkeypatch.setattr(service, "http_get", fake)
     return fake
 
 
@@ -213,7 +213,7 @@ def test_the_long_context_model_and_the_china_region(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _installed(monkeypatch)
-    monkeypatch.setattr(kimi_slots, "_http_get", Kimi(takes={CHINA: FAKE_KEY}))
+    monkeypatch.setattr(service, "http_get", Kimi(takes={CHINA: FAKE_KEY}))
     account = kimi_slots.add(FAKE_KEY, model="k3.1-pro[1m]").status.account
     env = _settings(account)["env"]
     assert env["ANTHROPIC_BASE_URL"] == "https://api.kimi.com/coding/"
@@ -237,7 +237,7 @@ def test_a_refused_key_leaves_no_slot_behind(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _installed(monkeypatch)
-    monkeypatch.setattr(kimi_slots, "_http_get", Kimi())
+    monkeypatch.setattr(service, "http_get", Kimi())
     with pytest.raises(kimi_slots.KeyRejected):
         kimi_slots.add(FAKE_KEY)
     assert core.managed_accounts() == []
@@ -275,10 +275,10 @@ def test_re_adding_replaces_the_key_in_place(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _installed(monkeypatch)
-    monkeypatch.setattr(kimi_slots, "_http_get", Kimi(takes={GLOBAL: FAKE_KEY}))
+    monkeypatch.setattr(service, "http_get", Kimi(takes={GLOBAL: FAKE_KEY}))
     first = kimi_slots.add(FAKE_KEY, model="k3.1-pro[1m]").status.account
     settings_before = _settings(first)
-    monkeypatch.setattr(kimi_slots, "_http_get", Kimi(takes={GLOBAL: OTHER_KEY}))
+    monkeypatch.setattr(service, "http_get", Kimi(takes={GLOBAL: OTHER_KEY}))
 
     again = kimi_slots.add(OTHER_KEY)
 
@@ -435,7 +435,7 @@ def test_accounts_add_kimi_with_a_wrong_key_exits_non_zero_and_adds_nothing(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, key_file: Path
 ) -> None:
     _installed(monkeypatch)
-    monkeypatch.setattr(kimi_slots, "_http_get", Kimi())
+    monkeypatch.setattr(service, "http_get", Kimi())
     result = CliRunner().invoke(app, ["accounts", "add", "--kimi", "--key-file", str(key_file)])
     assert result.exit_code != 0
     assert "Kimi refused the key" in result.output and "Nothing was added" in result.output

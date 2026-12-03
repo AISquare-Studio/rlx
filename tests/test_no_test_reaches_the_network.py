@@ -294,7 +294,7 @@ def test_a_refusal_the_product_swallows_is_still_logged(own_log: Path) -> None:
     assert [(e["event"], e["host"]) for e in entries] == [("socket.connect", "192.0.2.1")]
     said = guard.failure("tests/x.py::test_y", entries)
     assert said.startswith("tests/x.py::test_y reached for the network: socket.connect 192.0.2.1:9")
-    assert "claude_accounts._http_get" in said, "it says where to stub"
+    assert "claude_accounts.http_get" in said, "it says where to stub"
 
 
 def test_this_machine_is_let_through(own_log: Path) -> None:
@@ -675,7 +675,7 @@ def test_the_proxy_port_on_this_machine_is_refused_and_names_its_seam(
     assert f"refused socket.connect to {host}:{guard.PROXY_PORT} in tests/" in said, said
     assert "services.explainability.urlopen" in said, "it names the seam"
     assert "healthy_proxy" in said and "@pytest.mark.proxy_port" in said, said
-    assert "claude_accounts._http_get" not in said, "the advice for a host off this machine"
+    assert "claude_accounts.http_get" not in said, "the advice for a host off this machine"
     entries, _ = guard.read_log(own_log)
     assert _tried(own_log) == [("socket.connect", host, guard.PROXY_PORT, "audit")]
     failed = guard.failure("tests/x.py::test_y", entries)
@@ -683,7 +683,7 @@ def test_the_proxy_port_on_this_machine_is_refused_and_names_its_seam(
         f"tests/x.py::test_y reached for the network: socket.connect {host}:{guard.PROXY_PORT}"
     ), failed
     assert "services.explainability.urlopen" in failed, failed
-    assert "claude_accounts._http_get" not in failed, failed
+    assert "claude_accounts.http_get" not in failed, failed
 
 
 def test_a_run_s_failure_gives_each_advice_its_refusals_call_for() -> None:

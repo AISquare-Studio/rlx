@@ -1753,8 +1753,10 @@ def kimi_limit_notice(
 ) -> LimitNotice | None:
     """A Kimi quota message as a :class:`LimitNotice` (``agent_adapters.claude_kimi``): its
     window (``session``, ``weekly``, ``monthly``) and the reset of that window in ``reading``
-    when one is on record, else the most the window can still run (five hours, seven days);
-    a monthly limit with no reading names none. ``None`` for any other text."""
+    when one is on record, else the most the window can still run
+    (``claude_kimi.WINDOW_BOUNDS``: five hours, seven days, and 31 days for a monthly limit,
+    whose billing cycle Kimi does not name), so every Kimi limit leaves a mark. ``None`` for
+    any other text."""
     from aisquare.core.agent_adapters import claude_kimi
 
     window = claude_kimi.limit_window(text)

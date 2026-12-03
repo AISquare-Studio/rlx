@@ -311,7 +311,7 @@ def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
             "sk-kimi-test-c": KIMI_401,
         }
     )
-    monkeypatch.setattr(service, "_http_get", kimi)
+    monkeypatch.setattr(service, "http_get", kimi)
 
     result = runner.invoke(app, ["accounts", "usage", "--refresh"])
 
@@ -684,7 +684,7 @@ def test_a_slot_whose_key_kimi_refuses_is_out_of_every_automatic_choice_until_re
             kimi(url, headers, timeout) if "kimi" in url else anthropic_usage(url, headers, timeout)
         )
 
-    monkeypatch.setattr(service, "_http_get", fetch)
+    monkeypatch.setattr(service, "http_get", fetch)
     for automatic in (True, False):
         moved = service.choose_for_handover(
             role="coder", project=work, exclude=(kimi_a.slot,), automatic=automatic, fetch=fetch
@@ -829,6 +829,36 @@ def test_naming_a_kimi_slot_the_machine_default_is_the_owners_opt_in(
     assert other.exit_code == 0 and "automatic selection" not in other.output
 
 
+def test_a_machine_default_the_store_refused_opts_nothing_in_and_move_top_never_does(
+    fake_home: Path, work: ProjectInfo, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The hard reviewer's N3 on #744. ``set_default`` wrote the opt-in before the order: a
+    store that refused the rank left the slot opted in though it was not made the default.
+    Now the opt-in follows the write. ``accounts move <kimi> top`` reorders and opts nothing
+    in, and the default's help says that is the one difference between them."""
+    import sqlite3
+
+    _slot("work@example.com", "tok-work")
+    kimi = _kimi_slot("a")
+
+    def refused(store: Any, order: Any) -> None:
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(service, "_rank_first", refused)
+        with pytest.raises(service.AccountsUnreadable):
+            service.set_default(str(kimi.slot))
+    assert not core.auto_selectable(service.resolve(str(kimi.slot)))
+
+    service.move(str(kimi.slot), "top")
+    assert service.list_accounts()[0].slot == kimi.slot
+    assert not core.auto_selectable(service.resolve(str(kimi.slot)))
+
+    helped = runner.invoke(app, ["accounts", "default", "--help"])
+    said = " ".join(helped.output.split())
+    assert "a Kimi Code slot named so is also opted in to automatic selection" in said, said
+
+
 def test_held_out_says_per_surface_how_to_run_there(fake_home: Path, work: ProjectInfo) -> None:
     """R1's S6: ``HeldOut`` suggested ``--account`` everywhere, persona import included, which has
     no such flag: there the role's binding names the account."""
@@ -860,7 +890,7 @@ def test_persona_import_on_a_held_kimi_slot_names_the_binding_not_a_flag(
     from aisquare.services import persona_import
 
     kimi = _kimi_slot("a")
-    monkeypatch.setattr(service, "_http_get", _Kimi({"sk-kimi-test-a": _usages(0.1)}))
+    monkeypatch.setattr(service, "http_get", _Kimi({"sk-kimi-test-a": _usages(0.1)}))
     selected = persona_import.manager()
 
     with pytest.raises(persona_import.EngineUnavailable) as stopped:
@@ -898,7 +928,7 @@ def test_a_launch_with_only_a_kimi_slot_not_opted_in_fails_plainly(
     """The tester's case A (board seq 31235): the plain ~/.claude is not signed in and the only
     managed slot is a Kimi slot never enabled. The launch runs on neither by itself; it stops
     and says how to run there."""
-    monkeypatch.setattr(service, "_http_get", _Kimi({"sk-kimi-test-a": _usages(0.1)}))
+    monkeypatch.setattr(service, "http_get", _Kimi({"sk-kimi-test-a": _usages(0.1)}))
     kimi = _kimi_slot("a")
     _settings(pick=pick)
 
@@ -1212,13 +1242,17 @@ def test_the_doctor_row_of_a_kimi_slot(fake_home: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits; Windows reads the DACL")
-def test_the_doctor_says_a_key_file_others_can_read_on_posix(fake_home: Path) -> None:
+@pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o620], ids=oct)
+def test_the_doctor_says_a_key_file_others_can_read_on_posix(fake_home: Path, mode: int) -> None:
+    """Any bit for the group or for others is a key someone else can read or replace: a
+    group-readable 0640 as much as a world-readable 0644 (hard reviewer's N5 on #744: only
+    0644 was tested, so a check that read the world bits alone passed)."""
     kimi = _kimi_slot("a")
-    (kimi.config_dir / claude_provider.KEY_FILE).chmod(0o644)
+    (kimi.config_dir / claude_provider.KEY_FILE).chmod(mode)
 
     loose = claude_kimi.doctor_row(kimi, fetch=None)
 
-    assert loose is not None and not loose.ok and "mode 0644" in loose.detail
+    assert loose is not None and not loose.ok and f"mode {mode:04o}" in loose.detail
     assert loose.fix is not None and loose.fix.startswith("chmod 600")
     assert paths.owner_only(kimi.config_dir / claude_provider.KEY_FILE) is False
     (kimi.config_dir / claude_provider.KEY_FILE).chmod(0o600)
@@ -1258,7 +1292,8 @@ def test_on_windows_the_doctor_reads_the_key_files_dacl_not_its_mode_bits(
     monkeypatch.setattr(paths, "dacl_sddl", lambda path: None)  # Windows would not say
     unknown = claude_kimi.doctor_row(kimi, fetch=None)
     assert unknown is not None and unknown.ok
-    assert "owner-only ACL set at add" in unknown.detail
+    assert "owner-only not verified (Windows did not say)" in unknown.detail
+    assert "owner-only ACL set" not in unknown.detail  # never claimed unread
 
 
 def test_doctor_lists_one_row_per_kimi_slot(
@@ -1271,7 +1306,7 @@ def test_doctor_lists_one_row_per_kimi_slot(
     _slot("work@example.com", "tok-work")
     monkeypatch.setattr(
         service,
-        "_http_get",
+        "http_get",
         _Kimi(
             models={
                 "sk-kimi-test-a": _models_list("k3.1-pro"),
@@ -1309,9 +1344,7 @@ class _KimiCheck:
 def test_the_add_command_says_how_to_opt_in_and_a_new_key_keeps_the_choice(
     fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from aisquare.services import kimi_slots
-
-    monkeypatch.setattr(kimi_slots, "_http_get", _KimiCheck())
+    monkeypatch.setattr(service, "http_get", _KimiCheck())
     key = tmp_path / "key"
     key.write_text("sk-kimi-test-add\n", encoding="utf-8")
     key.chmod(0o600)
@@ -1349,7 +1382,7 @@ def test_the_page_offers_enable_on_a_kimi_slot_not_opted_in_and_it_opts_it_in(
     from tests.test_ui_accounts import drive_registry, fleet_app, open_accounts, press, row, settle
 
     kimi = _kimi_slot("a")
-    monkeypatch.setattr(service, "_http_get", _Kimi({"sk-kimi-test-a": _usages(0.2)}))
+    monkeypatch.setattr(service, "http_get", _Kimi({"sk-kimi-test-a": _usages(0.2)}))
 
     async def go(pilot: Pilot[None]) -> tuple[str, str]:
         app = fleet_app(pilot)
@@ -1461,6 +1494,128 @@ def test_the_doctor_says_each_way_a_kimi_slot_can_be_broken(fake_home: Path) -> 
     provider.key_path.unlink()
     gone = claude_kimi.doctor_row(kimi, fetch=_unreachable)
     assert gone is not None and not gone.ok and "is missing" in gone.detail
+
+
+_HEAD, _TAIL = "sk-kimi-test-HEAD7q", "TAIL9z"
+"""A fake key's two halves: whatever a malformed key file holds between them, neither half
+may reach any output (tester's S3 on #784)."""
+
+
+def _never_said(*texts: str | bytes) -> None:
+    for text in texts:
+        raw = text if isinstance(text, bytes) else text.encode("utf-8", "replace")
+        for piece in (_HEAD, _TAIL, "HEAD7q", "TAIL9z"):
+            assert piece.encode() not in raw, piece
+
+
+@pytest.mark.parametrize(
+    ("between", "said"),
+    [
+        ("\n", "is not one key"),
+        (" ", "is not one key"),
+        ("\t", "is not one key"),
+        ("\x7f", "is not one key"),
+        ("\u2026", "is not a whole key"),
+    ],
+    ids=["line-break", "space", "tab", "control", "not-ascii"],
+)
+def test_a_key_file_that_is_not_one_key_is_never_sent_and_never_said(
+    fake_home: Path, runner: CliRunner, between: str, said: str
+) -> None:
+    """The tester's S3 on #784 (pre-existing since #744): a hand-edited key file with a line
+    break inside reached the HTTP client, whose "Invalid header value b'Bearer …'" carried the
+    key out of `doctor --live` in a traceback. The reader applies the add's rule
+    (``claude_provider.key_flaw``): such a file holds no key, nothing is sent, and the slot's
+    usage, its doctor row and `rlx doctor --live` say what is wrong with the file, never what
+    is in it. Byte-searched for both halves of the key."""
+    kimi = _kimi_slot("a")
+    provider = claude_provider.provider_of(kimi)
+    assert provider is not None
+    provider.key_path.write_text(f"{_HEAD}{between}{_TAIL}\n", encoding="utf-8")
+    sent: list[str] = []
+
+    def fetch(url: str, headers: Mapping[str, str], timeout: float) -> Any:
+        sent.append(url)
+        raise AssertionError("a key file that is not one key was sent")
+
+    assert claude_provider.read_key(provider) is None
+    reading = claude_kimi.usage(provider, now=NOW, fetch=fetch)
+    rows = claude_kimi.checks(provider, fetch=fetch)
+    result = runner.invoke(app, ["doctor", "--live"])
+
+    assert sent == []
+    assert reading.cause is UsageCause.token_missing and said in (reading.reason or "")
+    assert (rows[-1].name, rows[-1].ok) == ("key file", False) and said in rows[-1].detail
+    assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
+    assert said in " ".join(result.output.split()), result.output
+    _never_said(
+        reading.model_dump_json(),
+        *(f"{row.detail} {row.fix}" for row in rows),
+        result.stdout_bytes,
+        result.stderr_bytes or b"",
+        repr(result.exception),
+    )
+
+
+@pytest.mark.parametrize("error", ["header", "remote-closed", "incomplete"])
+def test_a_request_the_http_client_refuses_or_drops_is_unreadable_and_never_quotes_the_key(
+    fake_home: Path, error: str
+) -> None:
+    """S3's other half: :func:`claude_kimi.ask` reads the HTTP client's ``ValueError`` (a header
+    it will not send, whose words quote the key) as ``unreadable``, under fixed words of its
+    own; and its ``HTTPException`` (a connection dropped mid-answer: tester's KO-8, untested)
+    the same. Through the real GET for the header, which http.client refuses before any
+    socket; through a fetch that raises the client's own words for the key check, the usage
+    read and the doctor, none of which may quote them."""
+    import http.client
+
+    from aisquare.services import kimi_slots
+
+    if error == "header":
+        real = claude_kimi.ask(
+            "https://127.0.0.1:9/coding",
+            claude_kimi.MODELS_PATH,
+            f"{_HEAD}\n{_TAIL}",
+            fetch=service.http_get,
+        )
+        assert real.reading == "unreadable"
+        assert isinstance(real.error, claude_kimi.HeaderRefused)  # not a refused connect
+        _never_said(repr(real), str(real.error))
+    raised: dict[str, BaseException] = {
+        "header": ValueError(f"Invalid header value {f'Bearer {_HEAD}{_TAIL}'.encode()!r}"),
+        # As http.client words them: their own words hold no header.
+        "remote-closed": http.client.RemoteDisconnected(
+            "Remote end closed connection without response"
+        ),
+        "incomplete": http.client.IncompleteRead(b'{"data": ['),
+    }
+
+    def fetch(url: str, headers: Mapping[str, str], timeout: float) -> Any:
+        raise raised[error]
+
+    kimi = _kimi_slot("a")
+    provider = claude_provider.provider_of(kimi)
+    assert provider is not None
+    provider.key_path.write_text(f"{_HEAD}{_TAIL}\n", encoding="utf-8")
+
+    answer = claude_kimi.ask(
+        provider.base_url, claude_kimi.MODELS_PATH, f"{_HEAD}{_TAIL}", fetch=fetch
+    )
+    reading = claude_kimi.usage(provider, now=NOW, fetch=fetch)
+    rows = claude_kimi.checks(provider, fetch=fetch)
+    with pytest.raises(kimi_slots.KimiUnreachable) as checked:
+        kimi_slots.check_key(f"{_HEAD}{_TAIL}", "global", fetch=fetch)
+
+    assert answer.status is None and answer.reading == "unreadable"
+    assert reading.cause is UsageCause.unreachable
+    assert (rows[-1].name, rows[-1].ok) == ("endpoint", False)
+    _never_said(
+        repr(answer),
+        str(answer.error),
+        str(checked.value),
+        reading.model_dump_json(),
+        *(row.detail for row in rows),
+    )
 
 
 def test_a_kimi_session_is_off_no_ladder() -> None:
