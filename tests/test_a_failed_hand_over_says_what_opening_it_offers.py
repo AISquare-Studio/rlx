@@ -19,6 +19,8 @@ listing and the view's real *Move* offer over one scratch home's accounts.
 
 from __future__ import annotations
 
+import gc
+import weakref
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -58,7 +60,17 @@ from tests.test_ui_shell import no_real_tmux as _no_real_tmux
 from tests.test_ui_shell import script as _script
 from tests.test_ui_tick_budget import TMUX_ONLY
 from tests.test_ui_tick_budget import Panes as FakeServer
+from tests.test_ui_unmount_agent_views import (
+    coder,
+    holders,
+    leave_for,
+    mounted,
+    open_agent,
+    stop_seen,
+    two_projects,
+)
 from tests.test_usage_aware_accounts import _payload, _slot, _Usage
+from tests.ui_workers import watch_until
 
 #: Re-exported so pytest collects them here (the guard is autouse there, and here).
 no_real_tmux = _no_real_tmux
@@ -432,3 +444,45 @@ def test_the_short_form_keeps_the_action_whole(
         assert rest == whole, drawn
     else:
         assert rest == short, drawn
+
+
+def test_the_line_s_timer_runs_while_it_says_when_and_a_removed_view_is_freed(
+    tmp_path: Path, script: Script
+) -> None:
+    """The view's line in case (b) is redrawn by a timer, its distance with it: started with the
+    line, stopped as the line goes (the limit lifted: a row another account can take), and as
+    the view goes. A view of a working agent starts none. A removed view of case (b) is freed,
+    as ``test_ui_unmount_agent_views`` asks of every view: its timer does not keep it."""
+    soon = datetime.now(UTC) + timedelta(hours=3)
+    failed = coder(0, "limited").model_copy(
+        update={"handover_failed": True, "handover_no_room": True, "handover_room_at": soon}
+    )
+    two_projects(tmp_path, script, failed)
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        view = await open_agent(app, failed)
+        seen: dict[str, Any] = {"ticking": view._room_timer is not None}
+        lifted = failed.model_copy(update={"handover_no_room": False, "handover_room_at": None})
+        view.refresh_status(lifted)
+        seen["ticking once lifted"] = view._room_timer is not None
+        view.refresh_status(failed)
+        seen["ticking again"] = view._room_timer is not None
+        ref: weakref.ref[object] = weakref.ref(view)
+        del view
+        await leave_for(app, "prj_b")
+        script["prj_a"] = [coder(0, "exited")]
+        await stop_seen(app)
+
+        def freed() -> bool:
+            gc.collect()
+            return ref() is None
+
+        await watch_until(freed, timeout=5.0)
+        seen["held"], seen["mounted"] = holders(ref), mounted(app)
+        return seen
+
+    seen = drive(go)
+    assert seen["ticking"] and not seen["ticking once lifted"] and seen["ticking again"], seen
+    assert seen["mounted"] == [], seen["mounted"]
+    assert seen["held"] == [], "\n".join(seen["held"])

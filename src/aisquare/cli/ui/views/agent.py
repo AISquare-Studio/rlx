@@ -49,6 +49,7 @@ from textual import on
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
+from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
@@ -89,9 +90,12 @@ MOVE_WORKER = "agent-move"
 OFFER_TTL = 60.0
 """How long a view keeps a limited agent's offer before asking again: the accounts' room
 moves, and the usage cache it reads through is five minutes deep."""
-ROOM_REPAINT = 30.0
+ROOM_REPAINT = 1.0
 """How often the line that says when another account is free again (:data:`NO_ROOM_YET`) is
-redrawn while it shows, its distance with it."""
+read again while it shows, and redrawn when its distance moved (once a minute): by a timer that
+runs only then (:meth:`AgentView._paint_room`). A second, and not the minute itself: a timer's
+sleep outlives its stop by what is left of it, and holds the view that started it until then
+(``test_ui_unmount_agent_views``)."""
 
 
 def account_text(status: FleetAgentStatus, labels: Mapping[int, str] | None = None) -> str:
@@ -868,6 +872,10 @@ class AgentView(Vertical):
         """The row the offer was last asked for, and when."""
         self._waited: str | None = None
         """The row whose limit *Wait* chose to sit out: no offer for it while it stays limited."""
+        self._room_timer: Timer | None = None
+        """Redraws :data:`NO_ROOM_YET` while it shows (:meth:`_paint_room`); none otherwise."""
+        self._room_words: str | None = None
+        """What the line in place of *Move* says, ``None`` while it is hidden."""
 
     def _paint_info(self) -> None:
         if self.is_mounted:
@@ -945,7 +953,6 @@ class AgentView(Vertical):
     def on_mount(self) -> None:
         self._paint_actions()
         self._paint_offer()
-        self.set_interval(ROOM_REPAINT, self._repaint_room)
         self.labels.ask(self)
         self.current_task.ask(self, self.status)
         self._ask_offer()
@@ -1010,17 +1017,29 @@ class AgentView(Vertical):
         """The line in place of *Move* when no other account can take a failed hand-over
         (:func:`no_room_words`, RA16): why, and what happens next. Not while *Move* is offered
         after all (an account was found when it was asked), nor while a restart or a pause
-        runs. Painted with the offer, and every :data:`ROOM_REPAINT` seconds while shown, so
-        its distance (``in 3h 10m``) moves on with no new frame from the shell."""
+        runs. Painted with the offer, and while it says when (:data:`NO_ROOM_YET`) read again
+        every :data:`ROOM_REPAINT` seconds too, so its distance (``in 3h 10m``) moves on with no
+        new frame from the shell: by a timer started then, and stopped as the line goes, and as
+        the view does (:meth:`on_unmount`), so no view keeps one it does not need."""
         room = self.query_one("#agent-room", Static)
         words = None if self.offer is not None or self._busy() else no_room_words(self.status)
         room.display = words is not None
-        if words is not None:
+        if words is not None and words != self._room_words:
             room.update(words)
+        self._room_words = words
+        ticking = words is not None and self.status.handover_room_at is not None
+        if ticking and self._room_timer is None:
+            self._room_timer = self.set_interval(ROOM_REPAINT, self._paint_room, name="room")
+        elif not ticking:
+            self._stop_room_timer()
 
-    def _repaint_room(self) -> None:
-        if self.query_one("#agent-room", Static).display:
-            self._paint_room()
+    def _stop_room_timer(self) -> None:
+        if self._room_timer is not None:
+            self._room_timer.stop()
+            self._room_timer = None
+
+    def on_unmount(self) -> None:
+        self._stop_room_timer()
 
     @property
     def pane(self) -> TerminalPane:
