@@ -91,7 +91,6 @@ from tests.test_ui_tick_budget import (
     AGENTS_EACH,
     fleet,  # noqa: F401 - the fixture, by name
 )
-from tests.test_ui_tick_budget import STARTED as TICK_STARTED
 from tests.test_ui_tick_budget import Panes as TickPanes
 from tests.ui_workers import settle_page
 
@@ -1082,6 +1081,7 @@ def test_on_windows_asq_and_board_w_say_no_tmux_need_and_ring_nothing(
 def test_on_windows_a_folded_group_counts_its_agents_and_no_tmux_need(
     on_windows: None,
     fleet: tuple[list[ProjectInfo], TickPanes],  # noqa: F811
+    now: datetime,
 ) -> None:
     """The folded group's header on CI's windows-py3.12 (run 47182580166) ended ``12 · 🔔2``:
     the two members it reads (one pinned, one open in a view) each counted a ``fleet_down``,
@@ -1093,7 +1093,7 @@ def test_on_windows_a_folded_group_counts_its_agents_and_no_tmux_need(
         store.update_project_group(group.id, collapsed=True)
         for member in projects[:4]:
             store.update_project_layout(member.id, group_id=group.id)
-        store.update_project_layout(projects[0].id, pinned_at=TICK_STARTED)
+        store.update_project_layout(projects[0].id, pinned_at=now)
 
     read = app_mod._read_fleet(False, viewed=[projects[1].id])
 
