@@ -1098,7 +1098,9 @@ def runs_from_uv_cache() -> bool:
 TRAY_EXTRA = "tray"
 """The extra the rlx service's tray needs (#34). An upgrade of a uv tool installed from PyPI
 adds it where there is a tray, to every extra the receipt had: an install made before the tray
-(0.10.1) gets it as one made by install.sh does (``cli_package``). The ruling on #34, M2."""
+(0.10.1) gets it as one made by install.sh does (``cli_package``). The ruling on #34, M2. With
+nothing newer to install, the upgrade reinstalls the release that runs to add it
+(:func:`tray_to_add`, PL15)."""
 
 _OWN_INDEX_FLAGS = frozenset({"--index-url", "--default-index", "--no-index"})
 """Receipt options that resolve the install from an index of its own instead of PyPI: a mirror,
@@ -1128,6 +1130,31 @@ def _gets_the_tray(route: InstallRoute, receipt: UvReceipt, names: Sequence[str]
         and not _OWN_INDEX_FLAGS.intersection(receipt.options)
         and tray_extra_here(route.facts.platform)
     )
+
+
+def tray_to_add(route: InstallRoute) -> bool:
+    """Whether this install lacks :data:`TRAY_EXTRA` and its reinstall adds it
+    (:func:`_gets_the_tray`): a uv tool installed from PyPI, on an OS with the tray, whose
+    receipt records no ``tray``.
+
+    What an upgrade from 0.10.1 leaves: 0.10.1's code runs it and keeps only the extras the
+    receipt had, so the release it installs has no tray, and that release's own upgrade, with
+    nothing newer, installed nothing (PL15). ``lifecycle.upgrade_plan`` reads this as something
+    to install: the release that runs, reinstalled with the tray. Never for a receipt that
+    could not be read, which is reported, not run (:func:`not_automated`)."""
+    receipt = route.receipt
+    return (
+        route.kind == UV_TOOL
+        and receipt is not None
+        and receipt.unreadable is None
+        and _gets_the_tray(route, receipt, receipt.extras)
+    )
+
+
+def tray_icon(platform: str) -> str:
+    """What the ``tray`` extra shows on ``platform``, as a person names it: the menu bar icon
+    on macOS, the tray icon on Linux."""
+    return "menu bar icon" if platform == "darwin" else "tray icon"
 
 
 def _uv_spec(route: InstallRoute, target: str | None, current: str) -> list[str]:

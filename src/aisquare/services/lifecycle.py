@@ -422,10 +422,21 @@ class UpgradePlan:
     """What runs on this home that the move waits for, each named with how it is stopped
     (``home_migration.running_on_home``, the service left out: the move stops it): read only
     when there is a move to make (the reviewer's m7 on #31)."""
+    tray: bool = False
+    """Whether the reinstall adds the ``tray`` extra this install lacks
+    (``install_route.tray_to_add``), on a route the upgrade runs: with a newer release, as
+    every upgrade of a PyPI uv tool does (#34); with none, alone (:attr:`tray_only`)."""
 
     @property
     def runnable(self) -> bool:
         return self.reason is None
+
+    @property
+    def tray_only(self) -> bool:
+        """Whether the run installs nothing newer and adds the ``tray`` extra: the release that
+        runs, reinstalled with it, unpinned as every upgrade is (PL15). An install 0.10.1's
+        upgrade moved to this release kept only the extras it had, so it has no tray icon."""
+        return self.tray and self.target is None and self.update_available is False
 
     @property
     def backwards(self) -> bool:
@@ -635,7 +646,8 @@ class UpgradePlan:
 
     @property
     def up_to_date(self) -> bool:
-        """Nothing to install: the pin is what runs, or nothing newer is published.
+        """Nothing to install: the pin is what runs, or nothing newer is published and the
+        install has every extra it should (:attr:`tray_only` is something to install).
 
         A running version AHEAD of PyPI's (a pre-release, a mirror) is up to
         date here — moving it would be a downgrade, and a downgrade is only ever
@@ -643,7 +655,7 @@ class UpgradePlan:
         """
         if self.target is not None:
             return install_route.same_version(self.target, self.current)
-        return self.update_available is False
+        return self.update_available is False and not self.tray
 
 
 @dataclass(frozen=True)
@@ -820,6 +832,7 @@ def upgrade_plan(
         home_move=home_move,
         home_refusal=home_refusal,
         home_busy=home_busy,
+        tray=reason is None and install_route.tray_to_add(route),
     )
 
 
@@ -1510,11 +1523,13 @@ def upgrade(plan: UpgradePlan, *, to_stderr: bool = False) -> UpgradeReport:
         which = f"PyPI's latest for Python {python}" if python else "PyPI's latest"
         held = f"{which} is {latest}; " if pypis else ""
         notes.append(f"{held}uv picks {version} here{now}")
-    notes.append(
-        f"rlx, `{prog.word()} serve` and `{prog.word()} remote serve` processes that were "
-        "already "
-        f"running keep {plan.current} until they are restarted"
-    )
+    if not (plan.tray_only and install_route.same_version(version or "", plan.current)):
+        # Not after the tray alone: those processes run the release in place (PL15).
+        notes.append(
+            f"rlx, `{prog.word()} serve` and `{prog.word()} remote serve` processes that were "
+            "already "
+            f"running keep {plan.current} until they are restarted"
+        )
     if unkept is not None:
         notes.append(unkept)
     if version is not None and lacks_refresh_hooks(version):
@@ -1703,7 +1718,9 @@ def _verify(plan: UpgradePlan, ran: install_route.InstallRoute) -> tuple[str | N
     newer and the receipt uv wrote for the install that ``ran`` (:func:`_as_recorded`)
     explains nothing the plan had not accounted for: a recorded cutoff the plan had compared
     excused a real no-op as ✓ (#257). Settings only that receipt records
-    (:func:`_newly_recorded`), and an unknown latest, make it the release uv picks.
+    (:func:`_newly_recorded`), and an unknown latest, make it the release uv picks. A run
+    that only adds the tray (:attr:`UpgradePlan.tray_only`) keeps the version, and succeeds
+    when that receipt records the extra.
     """
     found, problem = _installed_version(plan)
     if found is None:
@@ -1720,6 +1737,14 @@ def _verify(plan: UpgradePlan, ran: install_route.InstallRoute) -> tuple[str | N
     latest = plan.latest_version
     if not install_route.same_version(found, plan.current) or latest is None:
         return found, None
+    if plan.tray_only:
+        # The release that runs, as asked: what moved is the receipt, which records the tray
+        # now, or uv's success changed nothing this run was for (PL15).
+        if ran.receipt is not None and install_route.TRAY_EXTRA in ran.receipt.extras:
+            return found, None
+        return found, (
+            f"uv reported success but the install still lacks the {install_route.TRAY_EXTRA} extra"
+        )
     if _newly_recorded(plan, ran):
         # A setting in uv's own config (uv.toml, UV_EXCLUDE_NEWER) the plan could not see held
         # it back: what uv picks, said with those settings named (upgrade()'s note).

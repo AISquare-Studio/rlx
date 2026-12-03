@@ -900,6 +900,10 @@ def test_a_home_in_the_new_layout_has_nothing_to_move(user_home: Path) -> None:
 # --- rlx upgrade runs it -------------------------------------------------------------------------
 
 
+WITH_THE_TRAY = '{ name = "aisquare-cli", extras = ["serve", "tray"], specifier = "==0.6.0" }'
+"""The receipt's requirement for an install with the ``tray`` extra (#34) beside ``serve``."""
+
+
 @dataclass
 class Installed:
     """The fakes' record: each process the upgrade ran, and the release PyPI says is latest
@@ -913,10 +917,12 @@ class Installed:
 @pytest.fixture
 def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Installed]:
     """A uv tool install of 0.10.2, the release PyPI's latest, with uv, PyPI and the new
-    install's processes as fakes: the new install's ``move-home`` is this one's, run here."""
-    from tests.test_lifecycle_upgrade import _OURS_PINNED, _facts, _prefix, _receipt
+    install's processes as fakes: the new install's ``move-home`` is this one's, run here. Its
+    receipt records the ``tray`` extra, as 0.10.2's installer and upgrade leave one: one that
+    lacks it has the extra to add with nothing newer (PL15, tests/test_tray_extra_added.py)."""
+    from tests.test_lifecycle_upgrade import _facts, _prefix, _receipt
 
-    prefix = _prefix(tmp_path / "uv", _receipt(_OURS_PINNED))
+    prefix = _prefix(tmp_path / "uv", _receipt(WITH_THE_TRAY))
     script = prefix / "bin" / "aisquare"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
     script.chmod(0o755)
@@ -959,6 +965,40 @@ def test_upgrade_on_the_latest_release_moves_an_old_home(
     result = runner.invoke(app, ["upgrade", "--yes"])
 
     assert result.exit_code == 0, result.output
+    assert "✓ the home moved: ~/.aisquare → ~/.rlx" in result.output
+    assert paths.home_of() == (user_home / ".rlx", paths.NEW)
+
+
+def test_a_jump_from_0_10_1_adds_the_tray_and_moves_the_home_in_one_upgrade(
+    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PL15: 0.10.1's upgrade left the release that runs with the home where it was and the
+    receipt 0.10.1's installer wrote (no extra). With nothing newer, this release's own upgrade
+    reinstalls it with the ``tray`` extra, then moves the home, in the one run that made the
+    move alone before; the app's ⬆ row offers both, as the move (its dialog says the icon)."""
+    from tests.test_lifecycle_upgrade import _TIKTOKEN, _receipt
+
+    receipt = installed.script.parent.parent / install_route.RECEIPT_NAME
+    receipt.write_text(_receipt('{ name = "aisquare-cli" }', _TIKTOKEN), encoding="utf-8")
+    monkeypatch.setattr(install_route, "tray_extra_here", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(updates, "__version__", "0.10.2")
+    installs: list[list[str]] = []
+
+    def uv(argv: Any, *, env: Any, to_stderr: bool) -> int:
+        installs.append(list(argv))
+        with_it = _receipt('{ name = "aisquare-cli", extras = ["tray"] }', _TIKTOKEN)
+        receipt.write_text(with_it, encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(install_route, "run_installer", uv)
+    offer = updates.check_for_release(datetime_later())
+
+    result = CliRunner().invoke(app, ["upgrade", "--yes"])
+
+    assert offer is not None and offer.home_only and offer.tray == "tray icon", offer
+    assert result.exit_code == 0, result.output
+    assert [argv[-1] for argv in installs] == ["aisquare-cli[tray]>=0.10.2"], installs
+    assert "✓ the tray icon was added to rlx 0.10.2 (the tray extra)" in result.output
     assert "✓ the home moved: ~/.aisquare → ~/.rlx" in result.output
     assert paths.home_of() == (user_home / ".rlx", paths.NEW)
 

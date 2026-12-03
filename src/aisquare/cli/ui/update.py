@@ -18,6 +18,11 @@ by itself would take the keys the owner is typing into a pane. *Restart & update
 Doctor's Update takes (``FleetApp.on_doctor_view_hand_off``). Cancel or Escape answers
 ``False`` and nothing changes.
 
+With nothing newer, the press makes what the same upgrade makes on the release that runs: the
+move of a home from before 0.10.2 (#31, *Restart & move*), and the ``tray`` extra an install
+lacks when 0.10.1's upgrade moved it here (PL15, *Restart & add*), its icon named as the OS
+names it (``install_route.tray_icon``).
+
 An install asq does not update itself (Homebrew, pip, pipx) gets the command that does,
 from the same plan ``aisquare upgrade`` builds (:attr:`UpgradePlan.command`,
 :attr:`UpgradePlan.reason`), and a Close button: there is nothing to restart into.
@@ -44,6 +49,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, Static
 
+from aisquare.services.install_route import tray_icon
 from aisquare.services.lifecycle import UpgradePlan, newer_release, taken_refusal
 
 PLAN_WORKER = "update-plan"
@@ -192,9 +198,28 @@ class UpdateScreen(ModalScreen[bool]):
         )
 
     @property
+    def adds_tray_only(self) -> bool:
+        """Whether the press adds the tray extra this install lacks and installs nothing newer,
+        with no home to move: the plan adds it (``UpgradePlan.tray``) and :attr:`version` is no
+        newer than the one that runs (PL15). A newer release makes it an update, which adds it
+        too, as every update of such an install does."""
+        return (
+            self.plan.tray
+            and self.plan.home_move is None
+            and newer_release(self.version, self.plan.current) is not True
+        )
+
+    @property
+    def tray_words(self) -> str:
+        """What the tray extra shows on this install's OS: the menu bar icon, or the tray's."""
+        return tray_icon(self.plan.route.facts.platform)
+
+    @property
     def confirm_label(self) -> str:
-        """The press's words: the home moved alone, or an update."""
-        return "Restart & move" if self.moves_home_only else "Restart & update"
+        """The press's words: the home moved alone, the tray's icon added alone, or an update."""
+        if self.moves_home_only:
+            return "Restart & move"
+        return "Restart & add" if self.adds_tray_only else "Restart & update"
 
     @property
     def offers_update(self) -> bool:
@@ -212,6 +237,9 @@ class UpdateScreen(ModalScreen[bool]):
         if self.moves_home_only and move is not None:
             text.append(f"rlx closes, moves its home ({move}) and reopens here.\n")
             text.append(home_busy_line(self.plan.home_busy, self.live))
+            if self.plan.tray:
+                # The same run reinstalls the release that runs with the extra (PL15).
+                text.append(f"\nIt also adds rlx's {self.tray_words}.")
             if self.status is not None:
                 text.append("\n")
                 text.append(self.status, style="dim")
@@ -236,7 +264,10 @@ class UpdateScreen(ModalScreen[bool]):
                 text.append("\n")
                 text.append(self.status, style="dim")
             return text
-        if self.confirmed:
+        if self.adds_tray_only:
+            text.append(f"rlx closes, adds its {self.tray_words} and reopens here.\n")
+            text.append(agents_line(self.live))
+        elif self.confirmed:
             text.append(f"rlx closes, installs {self.version} and reopens here.\n")
             text.append(agents_line(self.live))
         else:
@@ -261,6 +292,8 @@ class UpdateScreen(ModalScreen[bool]):
         until then: the versions are data, never markup."""
         if self.moves_home_only:
             return Text("Move rlx's home")
+        if self.adds_tray_only:
+            return Text(f"Add rlx's {self.tray_words}")
         text = Text("Update rlx ")
         text.append(self.plan.current)
         if self.confirmed:

@@ -115,7 +115,15 @@ def _plan_json(plan: lifecycle_service.UpgradePlan) -> dict[str, Any]:
         "home_refusal": plan.home_refusal,
         "home_busy": list(plan.home_busy),
         "home_warning": plan.home_warning,
+        # The reinstall adds the tray extra this install lacks; with "update_available" false,
+        # it reinstalls the release that runs for it (PL15).
+        "adds_tray": plan.tray,
     }
+
+
+def _tray_icon(plan: lifecycle_service.UpgradePlan) -> str:
+    """The icon the ``tray`` extra shows on the plan's OS: the menu bar's, or the tray's."""
+    return install_route.tray_icon(plan.route.facts.platform)
 
 
 def _latest_line(plan: lifecycle_service.UpgradePlan) -> str:
@@ -181,6 +189,12 @@ def _emit_check(plan: lifecycle_service.UpgradePlan) -> None:
                 "release uv picks for this install, which may be the one you have"
             )
             return
+        if plan.tray_only:
+            _say(
+                f"{_tray_icon(plan)}: this install lacks rlx's tray extra — "
+                f"`{prog.word()} upgrade` adds it to {plan.current}"
+            )
+            return
         pin = f" --version {plan.target}" if plan.target else ""
         _say(f"upgrade with: {prog.word()} upgrade{pin}")
         if unlisted:
@@ -219,7 +233,10 @@ def _emit_plan(plan: lifecycle_service.UpgradePlan) -> None:
         else:
             held = "latest on PyPI" if python is None else "the newest"
         where += f" ({held} for Python {python})" if python else f" ({held})"
-    _say(f"rlx {plan.current} → {where}")
+    if plan.tray_only:
+        _say(f"rlx {plan.current}: adds the {_tray_icon(plan)} (the tray extra), the release kept")
+    else:
+        _say(f"rlx {plan.current} → {where}")
     if plan.target is None and plan.latest is not None and plan.latest.version is None:
         _say(
             f"  {plan.latest.error}; uv will install the release it picks for this "
@@ -348,7 +365,12 @@ def _emit_report(report: lifecycle_service.UpgradeReport) -> None:
             }
         )
         return
-    if report.version is not None and install_route.same_version(report.version, plan.current):
+    same = report.version is not None and install_route.same_version(report.version, plan.current)
+    if same and plan.tray_only:
+        # The one line that says what the run was for: the receipt now records the extra
+        # (lifecycle._verify), and the rlx service, restarted, shows the icon (PL15).
+        _say(f"✓ the {_tray_icon(plan)} was added to rlx {report.version} (the tray extra)")
+    elif same:
         # Only reachable when PyPI was not asked or could not answer, or when the receipt uv
         # wrote records a setting that can hold releases back: otherwise an unchanged
         # version is a failure (lifecycle._verify). Which setting did, it does not guess.
@@ -674,6 +696,8 @@ def upgrade(
     only where that record could not be made, which the report says. Any other
     install is told the command that upgrades it, where one can, and exits 1;
     asking for the version that already runs is nothing to do on every install.
+    With nothing newer, an install from PyPI that lacks the tray extra (macOS,
+    and Linux outside WSL) is reinstalled at the version that runs, with it.
     Asks first at a terminal; off a terminal it is a dry run unless --yes.
     """
     if not one_click:
@@ -834,6 +858,8 @@ def _upgrade(
         move = (
             f"Move rlx {plan.current} back to {plan.destination}"
             if plan.backwards
+            else f"Add the {_tray_icon(plan)} to rlx {plan.current}"
+            if plan.tray_only
             else f"Upgrade rlx {plan.current} → {plan.destination}"
         )
         if not typer.confirm(f"{move}{during}?", default=False):
@@ -845,6 +871,8 @@ def _upgrade(
         move = (
             f"moving rlx {plan.current} back to {plan.destination}"
             if plan.backwards
+            else f"adding the {_tray_icon(plan)} to rlx {plan.current}"
+            if plan.tray_only
             else f"upgrading rlx {plan.current} → {plan.destination}"
         )
         _say(f"{move}: {plan.command}")
@@ -866,15 +894,23 @@ def _upgrade(
             if kept
             else _fallback(plan)
         )
+        failed = f"the {_tray_icon(plan)} was not added" if plan.tray_only else "the upgrade failed"
         fail(
-            f"the upgrade failed: {report.problem} (its output is above). {then}",
+            f"{failed}: {report.problem} (its output is above). {then}",
             error="upgrade_failed",
             hint=plan.command,
             detail=report.problem,
         )
     if not report.upgraded:
+        unconfirmed = "the upgrade could not be confirmed"
+        then = _fallback(plan)
+        if plan.tray_only and report.version is not None:
+            # The release that runs answered from the install in place: it works as it did, and
+            # needs no reinstall from nothing (PL15).
+            unconfirmed = f"the {_tray_icon(plan)} was not added"
+            then = f"rlx {report.version} is still installed. Run it again by hand: {plan.command}"
         fail(
-            f"the upgrade could not be confirmed: {report.problem}. {_fallback(plan)}",
+            f"{unconfirmed}: {report.problem}. {then}",
             error="upgrade_not_confirmed",
             hint=plan.command,
             detail=report.problem,
