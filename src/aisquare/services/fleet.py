@@ -11205,8 +11205,10 @@ def _with_handover_failed(status: FleetAgentStatus) -> FleetAgentStatus:
         room = claude_accounts_service.move_room(
             leaving, agent=agent.agent or claude_accounts_core.AGENT, family=family
         )
-    except Exception:  # nothing read: the row says what it said before RA16
-        room = claude_accounts_service.MoveRoom(True)
+    except Exception:
+        # Nothing read: no *Move* promised, as for a registry that cannot be read, since the
+        # view's pick reads the same and may offer none (review of #787, n4).
+        room = claude_accounts_service.MoveRoom(False)
     return status.model_copy(
         update={
             "handover_failed": True,

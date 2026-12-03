@@ -31,9 +31,11 @@ from rich.cells import cell_len
 from textual.pilot import Pilot
 from textual.widgets import Button, Static
 
+from aisquare.cli.ui.agent_menu import agent_menu_options
 from aisquare.cli.ui.board_parts import LABEL_MIN, LaneRow
 from aisquare.cli.ui.sidebar import CardChips
-from aisquare.cli.ui.views.agent import AgentView
+from aisquare.cli.ui.views.agent import MOVE, WAIT, AgentView
+from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import tmux as tmux_core
 from aisquare.core.claude_accounts import format_reset
 from aisquare.core.store import store_session
@@ -41,6 +43,9 @@ from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamSessi
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import needs as needs_model
+from aisquare.services import settings as settings_service
+from aisquare.services import team as team_service
+from tests.test_codex_accounts import _codex_slot
 from tests.test_the_bell_says_what_needs_you import ERRORED, _alphas_board, _line
 from tests.test_ui_shell import (
     Script,
@@ -194,6 +199,26 @@ def test_move_room_reads_no_usage_and_counts_only_an_account_a_move_could_take(
     assert usage.calls == [], usage.calls
 
 
+def test_move_room_counts_only_the_agent_s_own_accounts(usage: _Usage) -> None:
+    """Review of #787, m2: a Claude agent on slot 2 with a Codex account signed in beside it
+    has no account to move to, as the pick has none: a move takes an agent to an account of
+    its own agent. The same Codex account is room for a Codex agent. The view's pick leaves
+    out what the lane does not count (``kept_from_a_move``): the account it leaves, and its
+    agent's accounts that are disabled or not signed in, never another agent's."""
+    _accounts(NONE)
+    codex = _codex_slot("me@codex.example")
+    assert codex.slot == 3 and codex.agent == "codex"
+
+    assert accounts_service.move_room(2) == accounts_service.MoveRoom(False, None)
+    assert accounts_service.move_room(2, agent="codex") == accounts_service.MoveRoom(True)
+    kept = accounts_service.kept_from_a_move(2)
+    assert 2 in kept and codex.slot not in kept, kept
+    never = accounts_core.create_account()  # a Claude slot nobody signed in to
+    assert accounts_service.kept_from_a_move(2) == kept | {never.slot}
+    assert accounts_service.kept_from_a_move(2, agent="codex") == {2}
+    assert usage.calls == [], usage.calls
+
+
 # --- RA11: the row draws 🚫, the card agrees, nothing new rings -----------------------------------
 
 
@@ -258,13 +283,27 @@ def test_a_failed_hand_overs_row_draws_its_mark_the_card_agrees_and_nothing_new_
 # --- RA16: the lane's words and what the view offers, both sides --------------------------------
 
 
+FRESH = 10
+STALE = 45
+"""Minutes since ``coder-1``'s last hook (:func:`failed_fleet`): within the board's stale mark
+(``team._STALE_AFTER``), where a failed hand-over with no reset reads ``limited``, and past it,
+where it reads what tmux says, still flagged and drawn 🚫 (review of #787, M1). Such a row
+stands for hours, so this is how it reads after its first half hour."""
+
+
 @pytest.fixture
 def failed_fleet(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usage: _Usage
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    usage: _Usage,
+    request: pytest.FixtureRequest,
 ) -> Iterator[ProjectInfo]:
     """Alpha's ``coder-1`` on account 2 at its usage limit, in the store and on a fake tmux
     server: its hand-over failed and its limit named no reset (its last line), so the fleet's
-    own listing flags it. ``coder-2``, on account 2 too, waits for a known reset."""
+    own listing flags it. ``coder-2``, on account 2 too, waits for a known reset. Their last
+    hooks were :data:`FRESH` minutes ago, or ``request.param``'s."""
+    quiet: int = getattr(request, "param", FRESH)
+    assert timedelta(minutes=FRESH) < team_service._STALE_AFTER < timedelta(minutes=STALE)
     monkeypatch.setattr(tmux_core, "_tmux", FakeServer())
     server = tmux_core._tmux
     assert isinstance(server, FakeServer)
@@ -277,8 +316,8 @@ def failed_fleet(
             store.upsert_session(
                 TeamSession(
                     id=sid, project_id=alpha.id, role="coder", label=f"coder-{n}",
-                    started_at=now - timedelta(minutes=40),
-                    last_seen_at=now - timedelta(minutes=10), state="limited",
+                    started_at=now - timedelta(minutes=quiet + 30),
+                    last_seen_at=now - timedelta(minutes=quiet), state="limited",
                     limit_resets_at=resets,
                 )
             )  # fmt: skip
@@ -286,12 +325,12 @@ def failed_fleet(
                 FleetAgent(
                     id=f"agt_coder_{n}", project_id=alpha.id, label=f"coder-{n}", role="coder",
                     pane_id=f"%{n}", session_id=sid, cwd=alpha.root,
-                    created_at=now - timedelta(minutes=40), account_slot=2,
+                    created_at=now - timedelta(minutes=quiet + 30), account_slot=2,
                 )
             )  # fmt: skip
             server.add(fleet_service.session_name("amber-otter"), f"%{n}")
-            _line(store, sid, "limited", f"coder-{n} hit its usage limit", 10, now)
-        _line(store, "ses_coder_1", "handover_failed", ERRORED, 9, now)
+            _line(store, sid, "limited", f"coder-{n} hit its usage limit", quiet, now)
+        _line(store, "ses_coder_1", "handover_failed", ERRORED, quiet - 1, now)
     fleet_service.take_census()  # each row's launch record, as a machine's first read makes it
     yield alpha
 
@@ -306,17 +345,20 @@ def _offered(view: AgentView) -> tuple[list[str], str | None]:
 
 
 @TMUX_ONLY
+@pytest.mark.parametrize("failed_fleet", [FRESH, STALE], ids=["fresh", "stale"], indirect=True)
 @pytest.mark.parametrize("case", CASES)
 def test_the_lane_row_says_what_opening_the_agent_offers(
-    failed_fleet: ProjectInfo, case: str
+    failed_fleet: ProjectInfo, case: str, request: pytest.FixtureRequest
 ) -> None:
     """(a) another account can take ``coder-1``: its lane row says "open it to move it", and
     its view, opened by the row's key, offers *Move* to it. (b) the only other one is at a
     limit it named: the row says when to open it, the view offers no *Move* and says when it
     shows. (c) no other account: the row says to open it to see why, and the view says why,
     and what would offer *Move*. Read through the fleet's real listing and the view's real
-    offer. In each, ``coder-1``'s sidebar row draws 🚫 and ``coder-2``'s ⏳."""
+    offer. In each, ``coder-1``'s sidebar row draws 🚫 and ``coder-2``'s ⏳. The same once its
+    last hook is past the stale mark (:data:`STALE`), where its row reads ``waiting``."""
     until = _accounts(case)
+    stale = request.node.callspec.params["failed_fleet"] == STALE
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -333,12 +375,14 @@ def test_the_lane_row_says_what_opening_the_agent_offers(
         view = app.current_view()
         assert isinstance(view, AgentView), view
         seen["opened"] = view.status.agent.id
+        seen["state"] = view.status.state
         seen["move"], seen["line"] = _offered(view)
         seen["now"] = datetime.now(UTC)
         return seen
 
     seen = drive(go)
     assert seen["opened"] == CODER_1
+    assert (seen["state"] == "limited") is not stale, seen["state"]
     (row,) = seen["lane"]
     words = row.removeprefix("1  🚫 ").removesuffix(KEY)
     if case == ROOM:
@@ -361,6 +405,105 @@ def test_the_lane_row_says_what_opening_the_agent_offers(
 
         assert seen["line"] == NO_ROOM, seen
     assert "🚫" in seen["rows"]["coder-1"] and "⏳" in seen["rows"]["coder-2"], seen["rows"]
+
+
+def test_the_agent_menu_offers_move_where_the_view_does() -> None:
+    """The row's menu lists the header's actions (``agent_menu_options``): *Move* and *Wait*
+    for a failed hand-over however its state reads, as the view offers them (review of #787,
+    M1), and none for an agent that only waits."""
+    waits = status("prj_alpha", "coder-1", "coder", "waiting")
+    failed = waits.model_copy(update={"handover_failed": True})
+
+    def ids(row: FleetAgentStatus) -> list[str | None]:
+        options = agent_menu_options(row, pausable=True, rename_refusal=None)
+        return [option.id for option in options]
+
+    assert ids(failed)[:2] == [MOVE, WAIT], ids(failed)
+    assert MOVE not in ids(waits) and WAIT not in ids(waits), ids(waits)
+
+
+SIGNED_OUT = {
+    "default-never-signed-in": ("default", False),
+    "default-logged-out": ("default", True),
+    "binding-never-signed-in": ("binding", False),
+}
+"""Review of #787, m1: account 3, the project's default or the role's binding, is not signed
+in: made and never signed in, or signed in and its login removed since."""
+
+
+@TMUX_ONLY
+@pytest.mark.parametrize("beside", [False, True], ids=["alone", "beside-a-free-one"])
+@pytest.mark.parametrize("how", list(SIGNED_OUT))
+def test_a_default_or_binding_the_lane_does_not_count_is_not_what_the_view_offers(
+    failed_fleet: ProjectInfo, how: str, beside: bool
+) -> None:
+    """The lane counts only an account enabled and signed in (``move_room``); the view's pick
+    fell back to the project default or the role binding when no usage could be read, and
+    offered *Move* to a signed-out account the lane did not count. Now it leaves those out as
+    the lane does: alone, both say no account can take ``coder-1``; beside a signed-in account
+    (whose usage cannot be read either), both say *Move*, to that one."""
+    _accounts(NONE)
+    rung, logged_in = SIGNED_OUT[how]
+    if logged_in:
+        third = _slot("personal@example.com", "tok-personal")
+        accounts_core.credentials_path(third).unlink()
+    else:
+        third = accounts_core.create_account()
+    assert third.slot == 3
+    if beside:
+        assert _slot("free@example.com", "tok-unread").slot == 4  # its usage answers 401
+    if rung == "default":
+        accounts_service.set_default("3", project=failed_fleet)
+    else:
+        settings_service.bind_role("coder", account="3")
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        seen: dict[str, Any] = {"lane": [shown(row) for row in panel.query(LaneRow) if row.display]}
+        await pilot.press("1")
+        await settle(app)
+        view = app.current_view()
+        assert isinstance(view, AgentView), view
+        seen["move"], seen["line"] = _offered(view)
+        return seen
+
+    seen = drive(go)
+    (row,) = seen["lane"]
+    words = row.removeprefix("1  🚫 ").removesuffix(KEY)
+    if beside:
+        assert words == "coder-1 couldn't be moved: open it to move it", row
+        assert seen["move"] == ["Move to free@example.com", "Wait"], seen
+        assert seen["line"] is None, seen
+    else:
+        from aisquare.cli.ui.views.agent import NO_ROOM
+
+        assert words == "coder-1 can't be moved: open it to see why", row
+        assert seen["move"] == [], seen
+        assert seen["line"] == NO_ROOM, seen
+
+
+def test_a_room_that_cannot_be_read_promises_no_move(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #787, n4: where the accounts cannot be read at all (``move_room`` raises),
+    the row promises no *Move*, as for a registry that cannot be listed, since the view's pick
+    reads the same and may offer none. Before, it promised the move."""
+
+    def unreadable(*_args: Any, **_kwargs: Any) -> accounts_service.MoveRoom:
+        raise OSError("the accounts folder could not be read")
+
+    monkeypatch.setattr(accounts_service, "move_room", unreadable)
+    row = status("prj_alpha", "coder-1", "coder", "limited")
+
+    flagged = fleet_service._with_handover_failed(row)
+
+    assert flagged.handover_failed and flagged.handover_no_room, flagged
+    assert flagged.handover_room_at is None
+    said = needs_model.handover_said(
+        "coder-1", no_room=flagged.handover_no_room, room_at=flagged.handover_room_at, now=AT
+    )
+    assert said == "coder-1 can't be moved: open it to see why"
 
 
 # --- the short form keeps the action whole ------------------------------------------------------
@@ -468,6 +611,9 @@ def test_the_line_s_timer_runs_while_it_says_when_and_a_removed_view_is_freed(
         seen["ticking once lifted"] = view._room_timer is not None
         view.refresh_status(failed)
         seen["ticking again"] = view._room_timer is not None
+        view.refresh_status(coder(0, "working"))
+        seen["ticking while working"] = view._room_timer is not None
+        view.refresh_status(failed)
         ref: weakref.ref[object] = weakref.ref(view)
         del view
         await leave_for(app, "prj_b")
@@ -484,5 +630,6 @@ def test_the_line_s_timer_runs_while_it_says_when_and_a_removed_view_is_freed(
 
     seen = drive(go)
     assert seen["ticking"] and not seen["ticking once lifted"] and seen["ticking again"], seen
+    assert not seen["ticking while working"], seen
     assert seen["mounted"] == [], seen["mounted"]
     assert seen["held"] == [], "\n".join(seen["held"])
