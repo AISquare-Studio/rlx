@@ -39,6 +39,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
+from aisquare.core import program
 from aisquare.core.agent_adapters import claude_provider
 from aisquare.core.config import (
     AppConfig,
@@ -48,6 +49,7 @@ from aisquare.core.config import (
     load_config,
     save_config,
 )
+from aisquare.core.orchestrator import team_project
 from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, FleetAgent, LaunchSpec, ProjectInfo
 from aisquare.services import (
@@ -701,11 +703,20 @@ def test_removing_a_kimi_slot_a_fleet_agent_runs_on_is_refused_unless_forced(
 ) -> None:
     """The removal deletes the key the agent's next request reads, so ``accounts remove``
     refuses while a live row runs on the slot, saying what to do, and keeps the slot and its
-    key; ``--force`` removes it and names the agent left without it. An Anthropic slot is
-    removed as before, live agent or not (review R1, S4)."""
+    key; ``--force`` removes it and names the agents left without it. The rows are from every
+    project, so each stop and reap it advises names its own: a bare fleet command acts on the
+    active project, where it would stop another project's agent of the same label (tester on
+    #97, B1). An Anthropic slot is removed as before, live agent or not (review R1, S4)."""
     kimi, anthropic = _kimi_and_anthropic(monkeypatch)
     agent, _ = _running(project, kimi.slot, tmp_path)
     _running(project, anthropic.slot, tmp_path)
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    subprocess.run(["git", "init", "-q", str(other_root)], check=True)
+    other = team_project(other_root)
+    with store_session() as store:
+        store.onboard_project(other)
+    elsewhere, _ = _running(other, kimi.slot, tmp_path)
     key = kimi.config_dir / claude_provider.KEY_FILE
     runner = CliRunner()
 
@@ -715,9 +726,18 @@ def test_removing_a_kimi_slot_a_fleet_agent_runs_on_is_refused_unless_forced(
     assert refused.exit_code != 0
     said = " ".join(_said(refused).split())
     assert (
-        f"account {kimi.slot} (slot {kimi.slot}) runs on Kimi Code and the fleet's agent "
-        f"{agent.label} still runs on it: removing it deletes its key"
+        f"account {kimi.slot} (slot {kimi.slot}) runs on Kimi Code and the fleet's agents "
+        f"{agent.label}, {elsewhere.label} still run on it: removing it deletes its key"
     ) in said, said
+    word = program.word()
+    for row in (agent, elsewhere):
+        with store_session() as store:
+            its = store.get_project(row.project_id)
+        assert its is not None and its.codename
+        ref = its.codename
+        assert f"`{word} fleet stop --project {ref} {row.label}`" in said, said
+        assert f"`{word} fleet reap --project {ref}`" in said, said
+    assert f"`{word} fleet reap`" not in said and "<label>" not in said
     assert "or remove it anyway with --force" in said
     assert '"agents_on_slot"' in as_json.output
     assert key.is_file() and kimi.config_dir.is_dir()
@@ -725,7 +745,10 @@ def test_removing_a_kimi_slot_a_fleet_agent_runs_on_is_refused_unless_forced(
     forced = runner.invoke(app, ["accounts", "remove", str(kimi.slot), "--force"])
 
     assert forced.exit_code == 0, _said(forced)
-    assert f"removed while the fleet's agent {agent.label} ran on it" in _said(forced)
+    assert (
+        f"removed while the fleet's agents {agent.label}, {elsewhere.label} ran on it"
+        in " ".join(_said(forced).split())
+    )
     assert not key.exists() and not kimi.config_dir.exists()
     plain = runner.invoke(app, ["accounts", "remove", str(anthropic.slot)])
     assert plain.exit_code == 0, _said(plain)
@@ -1018,6 +1041,12 @@ def test_the_captain_on_a_kimi_slot_launches_confined_in_accept_edits_with_no_an
     assert argv[argv.index("--tools") + 1] == ""
     assert argv[argv.index("--allowedTools") + 1] == "mcp__captain__*"
     assert "--strict-mcp-config" in argv
+    # A guard, not a proof (tester on #97, N2): nothing puts a model on this line today, no
+    # `--model` and no model variable, so it holds by construction until rlx maps a role's
+    # model onto a Kimi launch (A2, #93); then a `claude-` id there fails it. A shell's own
+    # ANTHROPIC_MODEL does pass through, and does no harm: the slot's settings.json pin wins,
+    # measured on Claude Code 2.1.335 with the Kimi stub (a shell's `claude-opus-5-5`, every
+    # turn sent as k3.1-pro), so this test gives the window none.
     named = [argv[at + 1] for at, word in enumerate(argv) if word == "--model"]
     named += [word.split("=", 1)[1] for word in argv if word.startswith("--model=")]
     named += [env[var] for var in claude_provider.MODEL_VARS if var in env]
@@ -1025,6 +1054,33 @@ def test_the_captain_on_a_kimi_slot_launches_confined_in_accept_edits_with_no_an
     assert env[core.CONFIG_DIR_VAR] == str(kimi.config_dir)
     assert "ANTHROPIC_API_KEY" not in env
     assert "launching in acceptEdits mode instead" in _said(result)
+
+
+@pytest.mark.parametrize("pane", ["kimi", "plain"])
+def test_a_spawn_nothing_chose_an_account_for_records_the_provider_of_its_spawners_home(
+    pane: str,
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no account chosen (no flag, no binding, the one slot disabled) a spawn leaves the
+    window's home as it found it, and asks every question of this process's home: spawned
+    from a Kimi pane, that is the Kimi slot the agent runs on, and its row records ``kimi``
+    (``account_provider.of_home``), so a later move is judged as Kimi's; from a plain shell,
+    ``anthropic`` (tester on #97, N1)."""
+    kimi = _kimi(_claude("kimi@example.com"))
+    service.set_disabled(str(kimi.slot), True)
+    if pane == "kimi":
+        monkeypatch.setenv(core.CONFIG_DIR_VAR, str(kimi.config_dir))
+    else:
+        monkeypatch.delenv(core.CONFIG_DIR_VAR, raising=False)
+
+    row = fleet.spawn(project, "coder", worktree=False).agent
+
+    assert row.launch_spec is not None and row.launch_spec.account_slot is None
+    expected = claude_provider.KIMI if pane == "kimi" else account_provider.OWN_KEY
+    assert row.launch_spec.provider == expected
 
 
 def test_the_hand_off_brief_reads_a_kimi_sessions_transcript(

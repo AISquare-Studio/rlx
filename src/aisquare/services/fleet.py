@@ -6780,13 +6780,16 @@ def spawn(
             extra_args=recorded_args,
             account_slot=choice.account.slot if choice.account is not None else None,
             # Its session's provider, so a move is judged by what wrote it even once its
-            # slot is gone (`account_provider.crosses`): the chosen account's, else the slot
-            # the window's environment names when nothing chose one.
+            # slot is gone (`account_provider.crosses`): the chosen account's, else, when
+            # nothing chose one, that of the home the window runs under, this process's
+            # (`selected.config_dir`, as every check above asks it): from a Kimi pane, its
+            # slot. The window's own `env` never names Claude Code's home, which is not
+            # exported (`exports_home_env`).
             provider=account_provider.recorded(
                 selected.adapter.id,
                 account_provider.of_account(choice.account)
                 if choice.account is not None
-                else account_provider.in_env(env, selected.adapter.id),
+                else account_provider.of_home(selected.adapter.id, selected.config_dir),
             ),
             account_pinned=(
                 account_pinned

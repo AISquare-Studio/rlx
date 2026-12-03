@@ -101,6 +101,14 @@ def in_env(
     return of_slot(each, slot)
 
 
+def of_home(agent: str, home: Path) -> Routed | None:
+    """The other provider of ``agent``'s managed slot whose home is ``home``; ``None`` for any
+    other home (the plain one, a folder of the user's) and for an agent no provider backs."""
+    if not claude_provider.hosts(agent):
+        return None
+    return of_slot(agent, accounts_core.managed_slot(home.expanduser(), agent))
+
+
 def of_slot(agent: str, slot: int | None) -> Routed | None:
     """The other provider of ``agent``'s slot ``slot``; ``None`` for its plain home (``None``
     or its plain slot), for a slot that is not there, and for an agent no provider backs."""

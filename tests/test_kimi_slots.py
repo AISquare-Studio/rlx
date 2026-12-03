@@ -490,9 +490,10 @@ def test_accounts_list_shows_the_provider(
 def test_the_provider_is_found_by_config_dir_and_by_number(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
-    """A slot's provider by the home an environment names, or by its number: one home,
-    ``account_provider.in_env``/``of_slot`` (review R1, duplication row 2: the seam's own
-    ``provider_for`` pair, which nothing but this test called, is gone)."""
+    """A slot's provider by the home an environment names, by the home itself, or by its
+    number: one home, ``account_provider.in_env``/``of_home``/``of_slot`` (review R1,
+    duplication row 2: the seam's own ``provider_for`` pair, which nothing but this test
+    called, is gone)."""
     _installed(monkeypatch)
     account = kimi_slots.add(FAKE_KEY).status.account
     other = core.create_account()
@@ -506,6 +507,7 @@ def test_the_provider_is_found_by_config_dir_and_by_number(
     assert found.account.slot == account.slot
     assert in_env(account.config_dir, None) == found  # the one agent a provider backs
     assert account_provider.of_slot(core.AGENT, account.slot) == found
+    assert account_provider.of_home(core.AGENT, account.config_dir) == found
     # The controls: an Anthropic slot, the plain one, another agent's id, a stray folder.
     assert in_env(other.config_dir) is None
     assert account_provider.of_slot(core.AGENT, other.slot) is None
@@ -514,6 +516,9 @@ def test_the_provider_is_found_by_config_dir_and_by_number(
     assert in_env(account.config_dir, "codex") is None
     assert account_provider.of_slot("codex", account.slot) is None
     assert in_env(fake_home) is None
+    assert account_provider.of_home(core.AGENT, other.config_dir) is None
+    assert account_provider.of_home(core.AGENT, fake_home) is None
+    assert account_provider.of_home("codex", account.config_dir) is None
 
 
 @pytest.mark.parametrize(

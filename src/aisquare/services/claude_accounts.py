@@ -6080,6 +6080,32 @@ def _live_on(account: ClaudeAccount) -> list[FleetAgent]:
         ]
 
 
+def _stop_or_reap(rows: Sequence[FleetAgent]) -> str:
+    """`` (`rlx fleet stop --project <p> <label>`, …, `rlx fleet reap --project <p>`)``: each
+    row's own stop, and a reap for each project they run in, every command naming its project
+    (``project_service.fleet_command``). The rows are from every project, and a fleet command
+    without ``--project`` acts on the active one. Empty when no row's project is known."""
+    from aisquare.services import project as project_service
+
+    with store_session() as store:
+        projects = {
+            row.project_id: store.get_project(row.project_id, include_forgotten=True)
+            for row in rows
+        }
+    groups = []
+    for project_id, project in projects.items():
+        if project is None:
+            continue
+        stops = [
+            project_service.fleet_command("stop", project, row.label)
+            for row in rows
+            if row.project_id == project_id
+        ]
+        commands = [*stops, project_service.fleet_command("reap", project)]
+        groups.append(", ".join(f"`{command}`" for command in commands))
+    return f" ({'; '.join(groups)})" if groups else ""
+
+
 def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: bool = False) -> Path:
     """Forget a managed slot: hooks out of its settings, the directory renamed beside itself.
 
@@ -6105,10 +6131,7 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
                 f"and the fleet's {agents} still {run} on it: removing it deletes its key, so "
                 "their next request fails — stop them first, or reap them if their window is "
                 "gone"
-                + prog.shell_advice(
-                    f" (`{prog.word()} fleet stop <label>`, `{prog.word()} fleet reap`), or "
-                    "remove it anyway with --force"
-                )
+                + prog.shell_advice(f"{_stop_or_reap(live)}, or remove it anyway with --force")
             )
         if notes is not None:
             notes.append(f"removed while the fleet's {agents} ran on it: their next request fails")
