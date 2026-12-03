@@ -156,10 +156,12 @@ def test_the_installers_step_starts_a_service_set_to_start_at_login_now(
 
 @pytest.mark.parametrize("how", ["off-in-rlx", "off-in-login-items", "item-removed"])
 def test_the_installers_step_never_starts_a_service_the_person_turned_off(
-    how: str, login_os: LoginOs, running: Running
+    how: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Turned off in App settings (or ``rlx service uninstall``), in System Settings' Login Items,
-    or its item removed: the step leaves the service stopped and asks the OS for nothing."""
+    or its item removed: the step leaves the service stopped. No start at all: the OS is asked
+    for nothing, ``start_service`` is never called, and nothing is spawned in its place, which
+    the suite's refused spawn would only have said as "did not start" (review of #788, m1)."""
     _set_up(login_os)
     if how == "off-in-rlx":
         assert _rlx("service", "uninstall").exit_code == 0
@@ -168,12 +170,108 @@ def test_the_installers_step_never_starts_a_service_the_person_turned_off(
     else:
         _plist().unlink()
     login_os.calls.clear()
+    starts = _count_starts(monkeypatch)
 
     by_installer = _rlx("service", "install", "--if-undecided")
 
     assert by_installer.exit_code == 0, by_installer.output
+    assert starts == [], starts
     assert not _started_through_the_os(login_os), login_os.calls
     assert "runs" not in by_installer.output, by_installer.output
+    assert service_host.NOT_STARTED not in by_installer.output, by_installer.output
+
+
+def _count_starts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every start the code under test asks for, in order: ``start_service`` (which goes on as
+    it would), and the spawn it falls back on (refused, as the suite refuses it)."""
+    starts: list[str] = []
+    start = service_host.start_service
+
+    def counted(**kwargs: Any) -> Any:
+        starts.append("start_service")
+        return start(**kwargs)
+
+    def spawned(command: Any, out: Any) -> Any:
+        starts.append("spawn")
+        raise service_host.ServiceError("a test may not start a real rlx service")
+
+    monkeypatch.setattr(service_host, "start_service", counted)
+    monkeypatch.setattr(service_host, "_spawn_service", spawned)
+    return starts
+
+
+@pytest.mark.parametrize("fails", ["stop", "start"])
+def test_a_restart_that_fails_says_whether_the_old_release_still_runs(
+    fails: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A service of another release the step could not stop still runs that release, and says
+    so; one it stopped and then could not start leaves nothing running, and says that, never
+    that the old one still runs (review of #788, m2)."""
+    _set_up(login_os)
+    running.before = AnInstance(4242, "0.10.1")
+    if fails == "stop":
+        stuck = "the rlx service (pid 4242) did not stop within 10 s; it may still be finishing"
+
+        def stop(**_: Any) -> bool:
+            raise service_host.ServiceError(stuck)
+
+        monkeypatch.setattr(service_host, "stop_service", stop)
+    else:
+
+        def start(**_: Any) -> Any:
+            said = f"{service_host.NOT_STARTED} within 10 s (pid 77): boom"
+            raise service_host.ServiceError(said)
+
+        monkeypatch.setattr(service_host, "start_service", start)
+
+    by_installer = _rlx("service", "install", "--if-undecided")
+
+    assert by_installer.exit_code == 0, by_installer.output
+    said = " ".join(by_installer.output.split())
+    if fails == "stop":
+        assert running.stopped == []
+        assert f"the rlx service still runs rlx 0.10.1: {stuck}" in said, said
+        assert "nothing runs" not in said, said
+    else:
+        assert running.stopped == [4242] and running() is None
+        assert (
+            "nothing runs now: the rlx service of rlx 0.10.1 stopped, then the rlx service did "
+            "not start within 10 s (pid 77): boom"
+        ) in said, said
+        assert "still runs" not in said, said
+        assert said.count("did not start") == 1, said
+
+
+@pytest.mark.parametrize(
+    "why",
+    [
+        f"{service_host.NOT_STARTED}: it wrote nothing in its log",
+        f"{service_host.NOT_STARTED} within 10 s (pid 77): boom",
+        service_host.NOT_HERE,
+    ],
+)
+def test_a_failed_start_says_it_did_not_start_once(
+    why: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``start_as_set`` (the step, the home's move) and the Tray row pass a start's own words on:
+    they say it did not start already, and were wrapped in a second "did not start" (review of
+    #788, n1). A reason that does not say it gets the words once."""
+    from aisquare.cli.ui.views import settings_tray
+
+    def start(**_: Any) -> Any:
+        raise service_host.ServiceError(why)
+
+    monkeypatch.setattr(service_host, "running_service", lambda **_: None)
+    monkeypatch.setattr(service_host, "start_service", start)
+
+    said = service_host.start_as_set(ran=True)
+    line = settings_tray.not_started(why)
+
+    assert said is not None and said.count("did not start") == 1, said
+    assert line.count("did not start") == 1, line
+    assert line.startswith("rlx's service did not start"), line
+    rest = why.removeprefix(service_host.NOT_STARTED).removeprefix(": ")
+    assert said.endswith(rest) and line.endswith(rest), (said, line)
 
 
 def test_the_installers_step_starts_a_service_of_another_release_again_on_this_one(

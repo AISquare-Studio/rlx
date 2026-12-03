@@ -91,7 +91,13 @@ STARTED = f"{PRODUCT_NAME}'s service runs: its icon shows within half a minute"
 
 
 def not_started(why: str) -> str:
-    return f"{PRODUCT_NAME}'s service did not start: {why}"
+    """The row's line for a start that failed, in the row's words: ``why``, the start's own,
+    already say it did not start (``service_host.not_started``), so the row says so once and
+    goes on with the rest of them (review of #788, n1)."""
+    from aisquare.services import service_host
+
+    rest = service_host.not_started(why).removeprefix(service_host.NOT_STARTED)
+    return f"{PRODUCT_NAME}'s service did not start{rest}"
 
 
 MAC_TERMINALS = ("Terminal", "iTerm", "Ghostty", "WezTerm", "kitty", "Alacritty", "Warp")

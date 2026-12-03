@@ -17,7 +17,6 @@ from textual.widgets import Button, Static, TabbedContent
 
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.sidebar import AppSettingsSelected
-from aisquare.cli.ui.views import settings_tray
 from aisquare.cli.ui.views.app_settings import PREFERENCES_TAB
 from aisquare.cli.ui.views.doctor import names_a_command, ui_way
 from aisquare.cli.ui.views.settings_tray import (
@@ -248,7 +247,7 @@ def test_a_start_that_fails_says_why_and_leaves_the_button_to_try_again(
     assert service.starts == 1
     assert seen["pressed"] == {
         "shown": True,
-        "line": settings_tray.not_started(why),
+        "line": f"rlx's service did not start: {why}",
         "button": START_LABEL,
         "disabled": False,
     }
