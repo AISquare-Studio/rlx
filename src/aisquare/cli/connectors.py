@@ -55,8 +55,26 @@ def rlxd_program() -> Path | None:
 
 
 def run_rlxd(argv: list[str]) -> subprocess.CompletedProcess[str]:
-    """Runs rlxd's ``argv``, its output captured as text."""
-    return subprocess.run(argv, capture_output=True, text=True, timeout=CALL_TIMEOUT_S, check=False)
+    """Runs rlxd's ``argv``, told this rlx's home (``core.spawn.rlxd_env``) so it asks the
+    rlxd of the home rlx reads, its output read as the UTF-8 rlxd writes on every platform.
+
+    Not ``text=True`` in the locale's code page, which on Windows is the ANSI one (cp1252 in
+    most installs). There a non-ASCII name in a reply (serde_json leaves it as it is) read
+    as mojibake, and a byte cp1252 lacks left ``stdout`` ``None`` (#77). Read as bytes and
+    decoded here, a reply that is not UTF-8 raises ``UnicodeDecodeError`` on every platform,
+    which :func:`call_rlxd` says. stderr is only words to pass on: a byte that is not UTF-8
+    there is replaced."""
+    from aisquare.core.spawn import rlxd_env
+
+    done = subprocess.run(
+        argv, capture_output=True, timeout=CALL_TIMEOUT_S, check=False, env=rlxd_env()
+    )
+    return subprocess.CompletedProcess(
+        done.args,
+        done.returncode,
+        done.stdout.decode("utf-8"),
+        done.stderr.decode("utf-8", errors="replace"),
+    )
 
 
 def call_rlxd(method: str) -> dict[str, Any]:
@@ -73,6 +91,12 @@ def call_rlxd(method: str) -> dict[str, Any]:
         done = run_rlxd([str(program), "call", method])
     except (OSError, subprocess.TimeoutExpired) as exc:
         fail(f"rlxd ({program}) did not answer {method}: {exc}", error="rlxd_failed")
+    except UnicodeDecodeError as exc:
+        fail(
+            f"rlxd's answer to {method} is not UTF-8 (byte {exc.start}: {exc.reason})",
+            error="rlxd_failed",
+            detail=str(exc),
+        )
     try:
         reply = json.loads(done.stdout)
     except json.JSONDecodeError:
