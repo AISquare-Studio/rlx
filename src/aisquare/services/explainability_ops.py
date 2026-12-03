@@ -1568,7 +1568,7 @@ def _check_outbox(settings: ExplainabilitySettings | None = None) -> DoctorCheck
         settings = load_config().explainability if settings is None else settings
         if not settings.enabled or not settings.ship:
             return _ok(name, "Insight shipping is disabled")
-        directory.mkdir(parents=True, exist_ok=True)
+        outbox.make_folder(directory)  # 0700, as the spool's own writes make it
         with tempfile.TemporaryDirectory(prefix=".doctor-", dir=directory) as scratch:
             source = Path(scratch) / "probe"
             source.write_bytes(b"aisquare spool write probe")

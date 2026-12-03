@@ -606,8 +606,8 @@ def record_join(
     }
     path = paths.explainability_joins_path()
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as handle:
+        outbox.make_folder(path.parent)  # the outbox's root: 0700, and the log 0600
+        with open(path, "a", encoding="utf-8", opener=outbox.owner_only) as handle:
             handle.write(json.dumps(record) + "\n")
     except OSError as exc:
         return f"join record not written ({exc})"
@@ -1774,7 +1774,10 @@ def _init_sdk(gateway_url: str, api_key: str) -> Any:
     # theirs: neither replaced nor created.
     if not os.environ.get(SDK_INBOX_ENV_VAR):
         inbox = paths.explainability_dir() / "inbox.db"
-        inbox.parent.mkdir(parents=True, exist_ok=True)
+        outbox.make_folder(inbox.parent)
+        # 0600 before the SDK's sqlite3.connect makes it at the umask default: it holds
+        # the spans on their way out, and SQLite gives its WAL the same bits.
+        outbox.create_owner_only(inbox)
         os.environ[SDK_INBOX_ENV_VAR] = str(inbox)
     sdk = importlib.import_module(SDK_MODULE)
     sdk.init_from_env(auto_instrument=False)
