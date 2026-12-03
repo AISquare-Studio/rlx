@@ -218,6 +218,11 @@ impl TestHome {
     }
 
     /// This home, its rlxd running `program` as Claude Code.
+    /// The `claude` the next rlxd started runs (`RLXD_CLAUDE_BIN`).
+    pub fn set_claude(&mut self, program: PathBuf) {
+        self.claude = Some(program);
+    }
+
     pub fn with_claude(mut self, program: PathBuf) -> Self {
         self.claude = Some(program);
         self
@@ -355,6 +360,9 @@ impl TestHome {
             .envs(self.envs.iter().map(|(k, v)| (k, v)))
             .env("PATH", self.rlxd_path(&path))
             .env("AISQUARE_HOME", &self.root)
+            // Claude Code's managed settings, for space.erase's downloads-mirror check
+            // (task #58): the test home's, never this machine's.
+            .env("RLXD_TEST_MANAGED_ROOT", self.root.join("managed"))
             .env_remove("RLX_HOME")
             .env(
                 "RLXD_CLAUDE_BIN",
@@ -690,6 +698,18 @@ pub fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// [`eventually`], whose failure says `seen()` too, asked at the deadline: what the test
+/// sees then, so a failure in CI says why without a rerun.
+pub fn eventually_or(what: &str, mut done: impl FnMut() -> bool, seen: impl FnOnce() -> String) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !done() {
+        if Instant::now() >= deadline {
+            panic!("never: {what}\n{}", seen());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+}
+
 /// `rlxd/`, the workspace, without `..` in the path: cmd.exe runs a batch file named
 /// by such a path badly.
 pub fn workspace() -> PathBuf {
@@ -870,12 +890,21 @@ pub fn stub_claude_dir() -> &'static Path {
         } else {
             "claude"
         });
-        let binary = fake_claude_binary();
-        if std::fs::hard_link(&binary, &stub).is_err() {
-            std::fs::copy(&binary, &stub).unwrap();
-        }
+        place_fake_claude(&stub);
         dir
     })
+}
+
+/// fake-claude copied to `path`: a file of its own, never a hard link (#69). Every hard
+/// link of it is the one file the build made, so each test that links or removes one
+/// changes that file (its link count and change time) while another test's fake-claude
+/// may be starting from it; macOS's Gatekeeper, checking that start, may then reject it
+/// and kill it with SIGKILL (syspolicyd: "Terminating process due to Gatekeeper
+/// rejection"). A copy is a file no other test touches. It also keeps rlxd's binary
+/// identity, which reads the change time (#58), still for the test's own file.
+pub fn place_fake_claude(path: &Path) {
+    std::fs::copy(fake_claude_binary(), path)
+        .unwrap_or_else(|e| panic!("fake-claude copied to {}: {e}", path.display()));
 }
 
 /// The rlxd this test build runs: `CARGO_BIN_EXE_rlxd` in rlxd's own tests, else
@@ -904,7 +933,7 @@ pub struct TestBinaries {
 }
 
 /// rlxd's binaries as its own tests run them, for the tests of another package that share
-/// this harness: rlxd-client's contract suite (handoff 0.10.3, 7.1). Cargo sets
+/// this harness: rlxd-client's contract suite (handoff 0.11.0, 7.1). Cargo sets
 /// `CARGO_BIN_EXE_*` only for a package's own binaries, so these are built, with
 /// [`TEST_FEATURES`], in the workspace's own target folder: where `cargo test` has built
 /// them already, cargo finds them fresh. Set `CARGO_BUILD_JOBS` to bound it.

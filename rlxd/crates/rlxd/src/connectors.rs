@@ -1,4 +1,4 @@
-//! The user's connectors (handoff 0.10.3, 2.4, 5.3's listing, 5.5 and 7.7): the MCP
+//! The user's connectors (handoff 0.11.0, 2.4, 5.3's listing, 5.5 and 7.7): the MCP
 //! servers Claude Code's `system/init` lists, the claude.ai connectors among them, with
 //! their status and the tools it mounted.
 //!

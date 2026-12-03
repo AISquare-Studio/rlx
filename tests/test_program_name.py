@@ -148,6 +148,12 @@ _SAMPLES: dict[str, tuple[str, tuple[str, ...]]] = {
     "project onboard": ("project onboard --refresh", ("project", "onboard", "--refresh")),
     "doctor --fix": ("doctor --fix --yes", ("doctor", "--fix", "--yes")),
     "accounts run": ("accounts run 3 login --device-auth", ("accounts", "run", "3")),
+    "fleet switch": (
+        "fleet switch --project amber-otter coder-1",
+        ("fleet", "switch", "--project", "amber-otter", "coder-1"),
+    ),
+    "watch --stop": ("watch --stop", ("watch", "--stop")),
+    "watch --detach": ("watch --detach", ("watch", "--detach")),
 }
 
 
@@ -391,6 +397,9 @@ _KEEP_FUNCS: dict[tuple[str, str], str] = {
         for name in ("_fork_prompt", "_handoff_prompt", "_restart_prompt", "_resume_prompt")
     },
     ("services/handoff.py", "HandoffBrief._tail"): "an agent's hand-off brief (Q9)",
+    ("services/home_migration.py", "resume_line"): (
+        "the first prompt of an agent the home's move paused and resumed (Q9, 0.10.2.1)"
+    ),
     ("services/captain/actions.py", "_wololo"): "what the captain tells an agent (Q9)",
     ("services/watch.py", "event_text"): "the watch line a manager runs through its broker",
     **{
@@ -421,9 +430,6 @@ _KEEP_TEXTS: dict[tuple[str, str], str] = {
     ("services/context.py", "# aisquare context"): "an exported file's header",
     ("cli/hook.py", "this session starts with no rlx context"): "the product's name",
     ("cli/watch.py", "rlx board"): "the board window's title (Q11)",
-    ("services/remote_push.py", "This is the test you asked for from rlx remote."): (
-        "the product's name in a test notification"
-    ),
 }
 
 

@@ -137,7 +137,12 @@ const WAIT: Duration = Duration::from_secs(120);
 
 /// `mcp-direct`, as `variant` plays it.
 pub fn play(fake: &mut Fake, variant: Variant) -> i32 {
-    if fake.flag("--settings") {
+    // A watch run's settings file (its hook); a call's `--settings` is inline JSON, its
+    // memory switch alone (#68).
+    if fake
+        .value("--settings")
+        .is_some_and(|settings| !settings.trim_start().starts_with('{'))
+    {
         return super::watch_call::run(fake);
     }
     let started = Instant::now();

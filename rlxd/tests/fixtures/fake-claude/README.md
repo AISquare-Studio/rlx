@@ -1,7 +1,7 @@
 # fake-claude
 
 Stand-ins for the `claude` binary, so rlxd's checks run in CI on three OSes with no
-model turn (handoff 0.10.3, "How to read the checks").
+model turn (handoff 0.11.0, "How to read the checks").
 
 `RLXD_CLAUDE_BIN=rlxd/tests/fixtures/fake-claude/<scenario>` makes rlxd run one in
 place of `claude`. Each scenario replays recorded stream-json, in the shape rlxapp's

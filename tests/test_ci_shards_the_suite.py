@@ -333,6 +333,81 @@ def test_a_shard_under_xdist_notes_its_split_and_its_times(tmp_path: Path) -> No
     assert set(shards.durations(tmp_path, ["leg"])) == ran
 
 
+_CRASHING_PROJECT = {
+    "pyproject.toml": '[tool.pytest.ini_options]\ntestpaths = ["t"]\n',
+    "conftest.py": (
+        "from tests import shards  # this suite's plugin, as tests/conftest.py wires it\n\n"
+        "def pytest_addoption(parser):\n    shards.add_option(parser)\n\n"
+        "def pytest_configure(config):\n    shards.register(config)\n"
+    ),
+    "t/test_crash.py": (
+        "import os\nfrom pathlib import Path\n\n"
+        "def test_before():\n    pass\n\n"
+        "def test_crashes_its_worker_once():\n"
+        "    flag = Path(os.environ['SHARD_CRASHED_ONCE'])\n"
+        "    if not flag.exists():\n"
+        "        flag.write_text('crashed', encoding='utf-8')\n"
+        "        os._exit(1)\n\n"
+        + "".join(f"def test_after_{n}():\n    pass\n\n" for n in range(3))
+    ),
+}
+"""A project laid out as this one is for CI's shards: tests found through ``testpaths``, no
+test path on the command line, and this suite's ``--shard-manifest`` plugin. One test crashes
+the worker running it, once."""
+
+
+def test_a_restarted_xdist_worker_parses_the_shard_manifest_and_runs_the_rest(
+    tmp_path: Path,
+) -> None:
+    """#78: a worker that crashes is replaced by one that parses the same command line, and
+    pytest picks its rootdir before ``--shard-manifest`` is an option it knows: the note,
+    written during collection, was an existing file outside the checkout, taken for a test
+    path. So every replacement died on "unrecognized arguments: --shard-manifest", and with
+    one worker, the tests after the crash never ran. The note waits beside its path until the
+    run ends (``shards.staged``). Run as CI runs it: ``--shard-manifest PATH``, two words."""
+    project = tmp_path / "project"
+    for name, text in _CRASHING_PROJECT.items():
+        (project / name).parent.mkdir(parents=True, exist_ok=True)
+        (project / name).write_text(text, encoding="utf-8")
+    note = tmp_path / "runner-temp" / "shards" / "leg" / "1.json"  # outside the checkout
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join([str(ROOT), os.environ.get("PYTHONPATH", "")]),
+        "SHARD_CRASHED_ONCE": str(tmp_path / "crashed-once"),
+    }
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-n", "1", "-rA",
+         "--shard-manifest", str(note)],
+        cwd=project, env=env, capture_output=True, text=True, timeout=300, check=False,
+    )  # fmt: skip
+    said = run.stdout + run.stderr
+    assert "unrecognized arguments" not in said, said
+    assert "replacing crashed worker" in said, said
+    assert (tmp_path / "crashed-once").exists(), "the crash happened"
+    passed = sorted(re.findall(r"^PASSED (t/test_crash\.py::\S+)", run.stdout, re.MULTILINE))
+    assert passed == [
+        "t/test_crash.py::test_after_0",
+        "t/test_crash.py::test_after_1",
+        "t/test_crash.py::test_after_2",
+        "t/test_crash.py::test_before",
+    ], said
+    assert run.returncode == 1, "the crashed test, and only it, failed"
+    noted = _read(note)
+    assert noted["selected"] == noted["collected"] and len(noted["collected"]) == 5
+    assert not shards.staged(note).exists(), "moved to its path once the run ended"
+
+
+def test_the_note_waits_beside_its_path_until_the_run_ends(tmp_path: Path) -> None:
+    """Every pytest started while the run goes on parses a command line whose note path does
+    not exist, the crash's replacement worker included; ``check`` reads no staged note, so a
+    shard that never ended has none."""
+    note = tmp_path / "leg" / "1.json"
+    assert shards.staged(note) == tmp_path / "leg" / "1.json.collecting"
+    shards.write(shards.staged(note), splits=1, group=1, collected=["a"], selected=["a"])
+    problems, held = shards.check(tmp_path)
+    assert held == [] and problems == [f"no shard notes under {tmp_path}: nothing proves any split"]
+
+
 # The workflow's wiring.
 
 
@@ -427,10 +502,8 @@ def test_every_job_has_a_timeout() -> None:
     for name, job in workflow()["jobs"].items():
         assert "timeout-minutes" in job, f"{name} has no timeout"
     test = str(workflow()["jobs"]["test"]["timeout-minutes"])
-    # Coverage's leg (py3.12) as long as Windows': its shards run 9.5-12 minutes under --cov.
-    assert test == "${{ (matrix.os == 'windows-latest' || matrix.leg == 'py3.12') && 25 || 15 }}", (
-        test
-    )
+    # About twice a shard's time: Linux and Windows 25, the coverage leg (py3.12) 35 (#47).
+    assert test == "${{ matrix.leg == 'py3.12' && 35 || 25 }}", test
 
 
 def test_ci_ok_needs_every_job_and_fails_unless_all_passed() -> None:

@@ -1,4 +1,4 @@
-//! `hook` (handoff 0.10.3, 1.5): one Claude Code hook, from rlxd-hook.
+//! `hook` (handoff 0.11.0, 1.5): one Claude Code hook, from rlxd-hook.
 //!
 //! - **Its home.** A hook whose own rlx home (by `rlxd_client::Home`'s rules, on the
 //!   variables rlxd-hook sent) is not this rlxd's is `hook_not_delivered`, so rlxd-hook runs

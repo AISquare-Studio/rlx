@@ -1,4 +1,4 @@
-//! The Linux gate peer check (handoff 0.10.3 rev 6, 5.1 Accept, "Linux"; task acceptance
+//! The Linux gate peer check (handoff 0.11.0 rev 6, 5.1 Accept, "Linux"; task acceptance
 //! 4), with rlxd outside dev mode:
 //!
 //! ```text

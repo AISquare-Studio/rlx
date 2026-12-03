@@ -1,4 +1,4 @@
-"""``rlx upgrade`` and rlx's daemons (handoff 0.10.3, 4.2 and 7.8's Upgrade part).
+"""``rlx upgrade`` and rlx's daemons (handoff 0.11.0, 4.2 and 7.8's Upgrade part).
 
 The daemons are real processes: ``tests/fake_rlxd.py`` stands in for rlxd (a daemon that
 registers in this home's registry and answers rlxd's command line) and for a ``watch``. The
@@ -718,6 +718,46 @@ def test_ctrl_c_in_the_installer_starts_what_was_stopped_again(
         assert lines[-1]["data"]["code"] == "interrupted"
         steps = _steps(lines)
         assert steps.index(("install", "failed")) < steps.index(("start_daemons", "started"))
+
+
+@posix_only
+@pytest.mark.parametrize("json_lines", [True, False])
+def test_an_rlx_service_that_does_not_stop_installs_nothing_and_starts_the_daemons_again(
+    fake: Daemons, tool: Path, monkeypatch: pytest.MonkeyPatch, json_lines: bool
+) -> None:
+    """0.10.2's rlx service (#32) stops after the daemons (4.2) and before uv: when it will not
+    stop, nothing is installed and what the daemons' part stopped runs again (the 0.10.2 sync)."""
+    from aisquare.services import service_host
+
+    old = fake.start()
+    installs: list[Any] = []
+
+    def stop_service(**_: Any) -> bool:
+        raise service_host.ServiceError("the rlx service (pid 7) did not stop within 15 s")
+
+    monkeypatch.setattr(service_host, "stop_service", stop_service)
+    monkeypatch.setattr(install_route, "run_installer", lambda argv, **k: installs.append(argv))
+    argv = (
+        ["upgrade", "--yes", "--restart-daemons", "--json-lines"]
+        if json_lines
+        else ["--json", "upgrade", "--yes", "--restart-daemons"]
+    )
+    result = CliRunner().invoke(app, argv)
+    assert result.exit_code == 1, result.output
+    assert installs == [], "nothing replaced under a running service"
+    new = fake.wait_live("rlxd", not_pid=old.pid)
+    assert fake.rlxd.daemon_status() == {"pid": new.pid, "version": "1.0.0"}
+    if json_lines:
+        lines = _lines(result)
+        assert lines[-1]["type"] == "upgrade.error", lines
+        assert lines[-1]["data"]["code"] == "daemon_stop_failed"
+        assert "did not stop within 15 s" in lines[-1]["data"]["message"]
+        assert lines[-1]["data"]["detail"] == "the rlx service"
+        steps = _steps(lines)
+        assert steps.index(("stop_daemons", "done")) < steps.index(("start_daemons", "started"))
+    else:
+        said = json.loads(result.stdout or result.stderr)
+        assert said["error"] == "service_running" and "did not stop within 15 s" in said["detail"]
 
 
 @posix_only
@@ -1676,6 +1716,19 @@ def test_check_flags_an_rlxd_of_another_version_and_says_what_installs_it(
     said = CliRunner().invoke(app, ["upgrade", "--check"]).output
     assert "rlxd runs 0.9.0, not rlx's 1.0.0: install it with" in said
     assert "daemon install" in said
+
+
+def test_a_four_part_rlx_and_rlxd_at_its_first_three_parts_are_one_release() -> None:
+    """rlx 0.10.2.1 (main's hotfix, in rc by the sync) beside rlxd 0.10.2, which is as far as
+    Cargo's three parts go: the check says nothing, so an rc build never tells the owner rlxd
+    lags. An rlxd of another release still lags. Task #78 sets the rule before 0.11.0 ships."""
+    said = upgrade_daemons.Census
+    assert upgrade_daemons.rlxd_behind(said(rlxd_version="0.10.2"), "0.10.2.1") is None
+    assert upgrade_daemons.rlxd_behind(said(rlxd_version="0.10.2"), "0.10.2") is None
+    assert upgrade_daemons.rlxd_behind(said(rlxd_version="0.10.1"), "0.10.2.1") == (
+        "rlxd runs 0.10.1, not rlx's 0.10.2.1: install it with rlx daemon install"
+    )
+    assert upgrade_daemons.rlxd_behind(said(rlxd_version="0.10.2"), "0.10.3") is not None
 
 
 @posix_only

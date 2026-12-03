@@ -5,7 +5,7 @@
   "type": "object",
   "properties": {
     "candidates": {
-      "description": "Every account that holds it connected, by slot.",
+      "description": "Every account that holds it connected, by slot; for preferences that disagree,\nthe accounts they chose.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/Candidate"
@@ -14,6 +14,10 @@
     "connector": {
       "description": "The connector, by its id.",
       "type": "string"
+    },
+    "preference": {
+      "description": "The routing preference that no longer holds: its account is someone else on the\nconnector now than it says, or it chooses another account than the run's other\npreferences (#62).",
+      "$ref": "#/$defs/RoutePreference"
     }
   },
   "required": [
@@ -66,6 +70,47 @@
           "type": "string"
         }
       }
+    },
+    "PreferenceKey": {
+      "description": "The settings key a routing preference is in.",
+      "oneOf": [
+        {
+          "description": "`routing.connectors`.",
+          "type": "string",
+          "const": "routing.connectors"
+        },
+        {
+          "description": "`routing.spaces`.",
+          "type": "string",
+          "const": "routing.spaces"
+        }
+      ]
+    },
+    "RoutePreference": {
+      "description": "Which routing preference (#62) chose a run's account: the settings key, and in it the\nspace and the connector whose choice it was. Never the identity it holds.\n\n```json\n{\"key\": \"routing.spaces\", \"space\": \"acme\", \"connector\": \"claude.ai Slack\"}\n```",
+      "type": "object",
+      "properties": {
+        "connector": {
+          "description": "The connector whose choice it is: absent for a space's `account`, which is the\nchoice for every connector the space names none for.",
+          "type": "string",
+          "maxLength": 256,
+          "minLength": 1
+        },
+        "key": {
+          "description": "The settings key that holds it.",
+          "$ref": "#/$defs/PreferenceKey"
+        },
+        "space": {
+          "description": "For `routing.spaces`: the space whose choice it is.",
+          "type": "string",
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[a-z0-9][a-z0-9_-]*(\\.[a-z0-9_-]+)*$"
+        }
+      },
+      "required": [
+        "key"
+      ]
     }
   }
 }

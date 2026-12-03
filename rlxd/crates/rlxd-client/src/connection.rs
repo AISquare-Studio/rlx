@@ -1,6 +1,6 @@
 //! One connection to rlxd: open it, say `hello`, send requests and read their replies.
 //!
-//! The wire is newline-delimited JSON (handoff 0.10.3, 7.2): each frame is one line. A
+//! The wire is newline-delimited JSON (handoff 0.11.0, 7.2): each frame is one line. A
 //! connection is blocking and does one thing at a time: a request, then its reply.
 //!
 //! `events.subscribe` (7.3) turns a connection into an event stream ([`Subscription`]):

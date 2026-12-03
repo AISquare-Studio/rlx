@@ -1,4 +1,4 @@
-//! A run's durable log (handoff 0.10.3, 5.4): `<home>/rlxd/runs/<run_id>/`.
+//! A run's durable log (handoff 0.11.0, 5.4): `<home>/rlxd/runs/<run_id>/`.
 //!
 //! - **`run.json`**, the run's record: its params, state, attempt, times, last `run_seq`,
 //!   session, structured output, its process (pid and start time, for the sweep at the
@@ -101,6 +101,81 @@ pub struct Record {
     /// or when no init came.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claude_versions: Vec<String>,
+    /// How many of the Claude Code processes its attempts started have not named a version
+    /// in a `system/init` yet: one that ended before its init, or whose init named none
+    /// (task #58, the hub's third condition). A start counts once the process is spawned,
+    /// and its init's version, a missed try's too, settles it. `space.erase` vouches for
+    /// nothing beyond the transcript of a run that has any. Absent in a record from before:
+    /// unknown, taken as some.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unversioned_starts: Option<u32>,
+    /// Each Claude Code process its attempts started, in order: the SHA-256 of the binary
+    /// it executed and the version its init named (task #58, the hub's condition (2):
+    /// `space.erase` proves the build that ran). Absent in a record from before: unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claude_binaries: Option<Vec<BinaryStart>>,
+}
+
+/// One Claude Code process a run started: the binary it executed, and its version.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BinaryStart {
+    /// The SHA-256 of the file it ran, links followed: absent when that file could not be
+    /// read whole, or changed while it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    /// The version its `system/init` named: absent until one came, or when it named none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    /// Whether it kept Claude Code's memory, and how rlxd turned it off (#68):
+    /// `off: CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, or `on` when its space keeps it. Absent in
+    /// a record from before: unknown, taken as on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
+    /// Claude Code's memory of the space as rlxd read it before the spawn
+    /// ([`super::observe::memory`], #68): absent when it couldn't be read then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_before: Option<MemorySeen>,
+    /// And once the process ended, on every way it ends: absent when rlxd never saw it
+    /// end (it stopped first), which vouches for nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_after: Option<MemorySeen>,
+    /// Whether another Claude Code may have written in the space's project folder while
+    /// it ran ([`super::observe::other_session`]): set once it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_session: Option<bool>,
+}
+
+/// One reading of Claude Code's memory of a space ([`super::observe::memory`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemorySeen {
+    /// `absent` or `listed`, which vouch for what was there; else why nothing is vouched
+    /// for: `over_cap`, `unreadable` or `redirected`.
+    pub state: String,
+    /// The entries listed, and the bytes of their files hashed.
+    #[serde(default)]
+    pub entries: u64,
+    #[serde(default)]
+    pub bytes: u64,
+    /// The SHA-256 over each memory folder's path and, by name, each entry's kind, size
+    /// and SHA-256 (a link's target): `absent` and `listed` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<String>,
+    /// Why nothing is vouched for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+impl MemorySeen {
+    /// A reading that vouches for nothing: `state`, for `why`.
+    pub fn not(state: &str, why: String) -> Self {
+        Self {
+            state: state.to_owned(),
+            entries: 0,
+            bytes: 0,
+            digest: None,
+            why: Some(why),
+        }
+    }
 }
 
 /// A run's process, as the sweep finds it again.

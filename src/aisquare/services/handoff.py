@@ -6,7 +6,7 @@ that no Claude Code session resumes, and a Claude Code transcript is nothing Cod
 So a hand-off onto another agent starts the target FRESH, and what carries the work is a
 **brief**: the source's task, contract and claims, its last board entries, the state of its
 tree, and the newest of its conversation. ``fleet switch --agent`` (or ``--to`` an account
-of another agent), the Spawn dialog's *Hand off from* with another Agent, and the automatic
+of another agent), the Spawn dialog's *Continue from* with another Agent, and the automatic
 hand-over once the agent's own accounts are all limited (:func:`pick_across`) all start
 one.
 
@@ -122,7 +122,7 @@ _SLUG = re.compile(r"[^A-Za-z0-9-]+")
 def brief_dir() -> Path:
     """Where the briefs are kept: under the aisquare home, which a sandboxed agent's
     profile makes read-only (``types.store_read_only``), so no agent's tools wrote one."""
-    return paths.aisquare_home() / DIR_NAME
+    return paths.handoffs_dir()
 
 
 @dataclass(frozen=True)
@@ -519,8 +519,11 @@ def somewhere_across(leaving: int | None, agent: str) -> bool:
     accounts starts no worker that can only refuse."""
     if not crossing_on():
         return False
+    # Stop-gap (#106) until 0.10.3 keys every account by agent and number: ``across``, as
+    # ``leaving`` is one of ``agent``'s accounts and none of another agent's, as
+    # ``pick_across`` picks. Excluded by its number, it dropped another agent's account in it.
     return any(
-        claude_accounts_service.somewhere_to_hand_over(leaving, agent=other)
+        claude_accounts_service.somewhere_to_hand_over(leaving, agent=other, across=True)
         for other in other_agents(agent)
     )
 
@@ -534,9 +537,10 @@ def pick_across(agent: str, leaving: int | None) -> claude_accounts_service.Agen
         return claude_accounts_service.AgentPick(
             None, None, ("across agents: no other agent with accounts is installed",)
         )
-    return claude_accounts_service.choose_any(
-        exclude=() if leaving is None else (leaving,), agents=others, live=True, least_bad=False
-    )
+    # Stop-gap (#106) until 0.10.3 keys every account by agent and number: no ``exclude`` of
+    # ``leaving``, an account of ``agent`` and so never one of ``others``. Excluded by its
+    # number, it dropped another agent's account that shares it (a 0.9.2 rollback's).
+    return claude_accounts_service.choose_any(agents=others, live=True, least_bad=False)
 
 
 def crosses(record: LaunchRecord, target_agent: str | None) -> bool:

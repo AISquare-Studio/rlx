@@ -1,4 +1,4 @@
-//! The event bus (handoff 0.10.3, 1.7 and 7.3): one numbered stream of events per home,
+//! The event bus (handoff 0.11.0, 1.7 and 7.3): one numbered stream of events per home,
 //! which every client can subscribe to.
 //!
 //! # Two sequences

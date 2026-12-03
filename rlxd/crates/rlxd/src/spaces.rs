@@ -1,4 +1,4 @@
-//! Spaces (handoff 0.10.3, 2.5): where app runs work, which is not a project folder.
+//! Spaces (handoff 0.11.0, 2.5): where app runs work, which is not a project folder.
 //!
 //! `space.ensure {name}` makes `<home>/spaces/<name>/` and returns its path. A space holds
 //! the runs' working directory and an empty project `.claude/settings.json`, so that

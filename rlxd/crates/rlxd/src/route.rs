@@ -4,8 +4,42 @@
 //! - **Pinned** (`account`): the run goes there, once rlx knows that account and both its
 //!   homes, and each of `connectors` is `connected` there now; else `no_such_account`,
 //!   `account_unknown` or `connector_unavailable`. A pin is never refused as usage-limited:
-//!   the run may end `rate_limited`.
-//! - **By connectors** (no `account`): the accounts that hold every one of `connectors`
+//!   the run may end `rate_limited`. No routing preference is read.
+//! - **By preference** (no `account`; #62, the hub's ruling 2): the routing preferences in
+//!   the settings store, `routing.connectors` and `routing.spaces`
+//!   ([`rlxd_proto::routing`]), never free text. For each of `connectors`, its choice is
+//!   the run's space's own for it, else the space's `account`, else `routing.connectors`'
+//!   for it; with no connectors, the space's `account`. One applies whenever it exists,
+//!   not only on ambiguity. A connector's choice names its accounts by identity first,
+//!   then by slot, as rlx.app's `route()` does (rlxapp PR #18, its board task 41; the
+//!   rlx handoff addendum's 5.4; [`resolve`]), judged on that connector alone:
+//!   - the accounts where the connector is `connected` now and rlxd knows that identity
+//!     on every field the choice names, whatever its `account` says (logged), whether or
+//!     not they hold the run's other connectors. Two or more narrow to those, D2's own
+//!     exception (each one's identity known and the same), and the most headroom takes the
+//!     run;
+//!   - none, but one rlxd last read as that identity holds it not connected:
+//!     `connector_unavailable` on it;
+//!   - none, and the choice's `account` is known as nobody there now (its identity unread,
+//!     as a release build's always is, whatever other accounts' rlxd has read): that slot;
+//!   - else it waits: the choice's `account` known as another workspace, or no `account`.
+//!     Two or more holders known as workspaces are `ambiguous_account`, for the person to
+//!     choose again ([`unsettled`]); otherwise `connector_unavailable`, until the workspace
+//!     is read or the choice changes.
+//!
+//!   Every choice that applies must name the same accounts, and of those, the ones that
+//!   hold every one of `connectors` connected now take the run, as a pin's does: rlx knows
+//!   them with both homes. None does: the first is refused with what it lacks,
+//!   `connector_unavailable` naming it (so a run whose Slack is Acme's on an account
+//!   without its Gmail waits, and never falls back to the choice's slot, which may be
+//!   another workspace), or `no_such_account` or `account_unknown`. A choice that doesn't
+//!   hold now refuses the run, naming it in `detail.preference`, and is never skipped:
+//!   skipping would send the run to whichever account the rules below find, such as
+//!   another company's Slack. Choices that name no account in common are
+//!   `ambiguous_account`. A run with connectors is refused as limited
+//!   (`connector_account_limited`) when every account its choice names is, and is never
+//!   moved to another: it is Auto's run, and the choice is its only accounts.
+//! - **By connectors** (no `account`, no preference that applies): the accounts that hold every one of `connectors`
 //!   `connected` now, with both homes known, are the run's to start on. None:
 //!   `connector_unavailable`, for the first connector that leaves none, with its status on
 //!   each account that held every connector before it (every account, for the first): so
@@ -17,28 +51,38 @@
 //!   still eligible; the lowest slot on a tie. All limited: `connector_account_limited`,
 //!   naming the one whose limit resets soonest. Ambiguity is decided before limits, so a
 //!   limited account's workspace is never traded for another's.
-//! - **Default** (neither): the app's environment, as every run before routing.
+//! - **Default** (none of these): the app's environment, as every run before routing.
 //!
 //! The route reads the connector map as it is (no read at start: the reply stays fast),
-//! and is decided once, at `run.start`: a queued run, every try (5.5) and `run.resume`
-//! keep it. [`eligible`] and [`pick`] are pure; [`Router`] gives them the map and the
-//! brain's usage. Python owns usage: rlxd only orders what the brain says.
+//! and the preferences as the settings hold them, in memory; it is decided once, at
+//! `run.start`: a queued run, every try (5.5) and `run.resume` keep it, whatever the
+//! preferences say later. [`route`], [`preferred`], [`eligible`] and [`pick`] are pure;
+//! [`Router`] gives them the map, the preferences and the brain's usage. Python owns
+//! usage: rlxd only orders what the brain says.
+//!
+//! A routing key the settings set aside at start, as rlxd couldn't read it, fails closed
+//! (#5498): until a set or a delete of it, [`Router`] refuses each unpinned run it could
+//! decide, as it does when it can't read the preferences, rather than route as if they
+//! said nothing. rlxd's log names a preference's key and version, never a connector id or
+//! a space name of its value.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use rlxd_proto::routing::{self, ConnectorChoices, SpaceChoices};
 use rlxd_proto::{
     AccountStatus, AmbiguousAccount, Candidate, ConnectorAccountLimited, ConnectorIdentity,
-    ConnectorState, ConnectorUnavailable, Data, ErrorBody, RouteBy, RouteStatus, RunAccount,
-    RunStartParams, codes,
+    ConnectorState, ConnectorUnavailable, Data, ErrorBody, PreferenceKey, PreferredAccount,
+    RouteBy, RoutePreference, RouteStatus, RunAccount, RunStartParams, codes,
 };
 use serde::Deserialize;
 
 use crate::brain::{Brain, CallError};
 use crate::connectors::Connectors;
-use crate::log::info;
+use crate::log::{error, info};
+use crate::settings::Settings;
 
 /// How long the brain may take to accept a `usage` ask: a run's start waits on it.
 const USAGE_ACCEPT: Duration = Duration::from_secs(1);
@@ -107,6 +151,211 @@ impl Seen {
     }
 }
 
+/// The routing preferences (#62), as the settings store holds them: `routing.connectors`
+/// and `routing.spaces`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preferences {
+    /// Each connector's account.
+    pub connectors: ConnectorChoices,
+    /// Each space's choices.
+    pub spaces: SpaceChoices,
+}
+
+/// One preference that applies to a run: the account it names, by slot and by who that
+/// account is to be there (at least one, but for an identity of no field this rlxd
+/// knows), for which of the run's connectors (`None` for the space's account, for a run
+/// that names none).
+#[derive(Clone, Debug, PartialEq)]
+struct Applied<'a> {
+    slot: Option<u32>,
+    connector: Option<&'a str>,
+    identity: Option<&'a ConnectorIdentity>,
+    preference: RoutePreference,
+}
+
+/// The preferences of `prefs` that apply to a run of `space` naming `connectors`, in the
+/// order of `connectors` (the [module](self)'s rule).
+fn applied<'a>(space: &str, connectors: &'a [String], prefs: &'a Preferences) -> Vec<Applied<'a>> {
+    let here = prefs.spaces.get(space);
+    let of_space = |connector: Option<&'a str>| {
+        here.and_then(|choices| choices.account)
+            .map(|slot| Applied {
+                slot: Some(slot),
+                connector,
+                identity: None,
+                preference: RoutePreference::space(space, None),
+            })
+    };
+    if connectors.is_empty() {
+        return of_space(None).into_iter().collect();
+    }
+    connectors
+        .iter()
+        .filter_map(|connector| {
+            let own = here
+                .and_then(|choices| choices.connectors.get(connector))
+                .map(|choice| Applied {
+                    slot: choice.account,
+                    connector: Some(connector),
+                    identity: choice.identity.as_ref().filter(|who| names_any(who)),
+                    preference: RoutePreference::space(space, Some(connector.clone())),
+                });
+            own.or_else(|| of_space(Some(connector))).or_else(|| {
+                prefs.connectors.get(connector).map(|choice| Applied {
+                    slot: choice.account,
+                    connector: Some(connector),
+                    identity: choice.identity.as_ref().filter(|who| names_any(who)),
+                    preference: RoutePreference::connector(connector.clone()),
+                })
+            })
+        })
+        .collect()
+}
+
+/// Whether `who` names anyone: one of its fields this rlxd knows, at least.
+fn names_any(who: &ConnectorIdentity) -> bool {
+    who.workspace.is_some() || who.user.is_some() || who.email.is_some()
+}
+
+/// Whether `known`, who an account is on a connector, is `wanted`: known and equal on
+/// every field `wanted` names.
+fn is_named(wanted: &ConnectorIdentity, known: &ConnectorIdentity) -> bool {
+    let same =
+        |w: &Option<String>, k: &Option<String>| w.as_ref().is_none_or(|w| k.as_ref() == Some(w));
+    same(&wanted.workspace, &known.workspace)
+        && same(&wanted.user, &known.user)
+        && same(&wanted.email, &known.email)
+}
+
+/// What one choice names: the accounts it allows, lowest slot first, and the slot it
+/// names by `account` (logged when an identity takes the run elsewhere).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Named {
+    slots: Vec<u32>,
+    chosen: Option<u32>,
+}
+
+/// The accounts `choice` names among `accounts`: by identity first, then by slot, judged
+/// on its connector alone (rlx.app's rule, rlxapp PR #18 and its board task 41; the
+/// [module](self)'s, in its order). Or why it names none now.
+fn resolve(choice: &Applied<'_>, accounts: &[Seen]) -> Result<Named, Refused> {
+    let preference = || choice.preference.clone();
+    let (Some(connector), Some(wanted)) = (choice.connector, choice.identity) else {
+        return match (choice.slot, choice.connector) {
+            (Some(slot), _) => Ok(Named {
+                slots: vec![slot],
+                chosen: Some(slot),
+            }),
+            (None, connector) => Err(unsettled(
+                connector.unwrap_or_default(),
+                accounts,
+                preference(),
+                None,
+            )),
+        };
+    };
+    let mut sorted: Vec<&Seen> = accounts.iter().collect();
+    sorted.sort_by_key(|seen| seen.slot);
+    // Connected now on this connector, and known to be that one, whatever else they hold.
+    let matching: Vec<u32> = sorted
+        .iter()
+        .filter(|seen| {
+            seen.holds(connector)
+                && seen
+                    .identity(connector)
+                    .is_some_and(|k| is_named(wanted, k))
+        })
+        .map(|seen| seen.slot)
+        .collect();
+    if !matching.is_empty() {
+        return Ok(Named {
+            slots: matching,
+            chosen: choice.slot,
+        });
+    }
+    // Last read as that one, and not connected now: that is the account to connect.
+    let last_read: Vec<u32> = sorted
+        .iter()
+        .filter(|seen| {
+            !seen.holds(connector)
+                && seen
+                    .row(connector)
+                    .and_then(|row| row.identity.as_ref())
+                    .is_some_and(|k| is_named(wanted, k))
+        })
+        .map(|seen| seen.slot)
+        .collect();
+    if let Some(first) = last_read.first() {
+        let slot = choice
+            .slot
+            .filter(|s| last_read.contains(s))
+            .unwrap_or(*first);
+        return Err(Refused::Unavailable {
+            detail: statuses(connector, accounts).of_preference(preference()),
+            pinned: Some(slot),
+        });
+    }
+    // Its slot, while rlxd knows nobody there on this connector, whoever it has read on
+    // the others; known as another workspace, or no slot at all, it waits.
+    let known_there = |slot: u32| {
+        accounts
+            .iter()
+            .find(|seen| seen.slot == slot)
+            .is_some_and(|seen| seen.identity(connector).is_some())
+    };
+    match choice.slot {
+        Some(slot) if !known_there(slot) => Ok(Named {
+            slots: vec![slot],
+            chosen: Some(slot),
+        }),
+        chosen => Err(unsettled(connector, accounts, preference(), chosen)),
+    }
+}
+
+/// `connector`'s status on each of `accounts`, as `connector_unavailable` gives it for a
+/// pin or a preference.
+fn statuses(connector: &str, accounts: &[Seen]) -> ConnectorUnavailable {
+    ConnectorUnavailable::new(
+        connector,
+        accounts
+            .iter()
+            .map(|seen| AccountStatus::new(seen.slot, seen.status(connector)))
+            .collect(),
+    )
+}
+
+/// A choice of `preference` that names no account for `connector` now: the workspace it
+/// wants isn't known on any account connected now, and its slot `chosen`, when it has
+/// one, is known as another. It waits, and never moves (the rlx handoff addendum's 5.4):
+/// with two or more accounts connected now and known as workspaces, `ambiguous_account`
+/// over those that hold it, for the person to choose again; otherwise
+/// `connector_unavailable`, on `chosen`, until the workspace is read somewhere or the
+/// choice changes.
+fn unsettled(
+    connector: &str,
+    accounts: &[Seen],
+    preference: RoutePreference,
+    chosen: Option<u32>,
+) -> Refused {
+    let mut holders: Vec<&Seen> = accounts.iter().filter(|s| s.holds(connector)).collect();
+    let known = holders
+        .iter()
+        .filter(|seen| seen.identity(connector).is_some())
+        .count();
+    if known < 2 {
+        return Refused::Unavailable {
+            detail: statuses(connector, accounts).of_preference(preference),
+            pinned: chosen,
+        };
+    }
+    holders.sort_by_key(|seen| seen.slot);
+    let candidates = holders
+        .into_iter()
+        .map(|seen| Candidate::new(seen.slot, seen.identity(connector).cloned()))
+        .collect();
+    Refused::Ambiguous(AmbiguousAccount::new(connector, candidates).of_preference(preference))
+}
+
 /// One account's usage, as the brain's `usage` says it (Python's figures and rule).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Room {
@@ -134,6 +383,16 @@ pub enum Step {
     Default,
     /// The pinned account, which holds every connector.
     Pinned(u32),
+    /// The accounts the routing preferences chose (#62), lowest slot first, each holding
+    /// every connector: [`pick`] takes the one with the most headroom, or refuses them
+    /// all as limited, naming `preference`, the run's first connector's choice. `chosen`
+    /// is the slot a choice named by `account`, which the log names when an identity
+    /// takes the run elsewhere.
+    Preferred {
+        candidates: Vec<u32>,
+        preference: RoutePreference,
+        chosen: Option<u32>,
+    },
     /// The accounts the run may start on, by slot, lowest first: [`pick`] takes one.
     Candidates(Vec<u32>),
 }
@@ -141,12 +400,15 @@ pub enum Step {
 /// Why no account takes the run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// The pinned slot is no account rlx knows.
-    NoSuchAccount(u32),
-    /// rlxd doesn't know both homes of the pinned account.
-    AccountUnknown(u32),
+    /// The pinned slot is no account rlx knows; or the one a preference chose, which it
+    /// names.
+    NoSuchAccount(u32, Option<RoutePreference>),
+    /// rlxd doesn't know both homes of the pinned account, or of the one a preference
+    /// chose.
+    AccountUnknown(u32, Option<RoutePreference>),
     /// No account the run may start on holds `connector` connected; `pinned` when it was
-    /// the run's pinned account that lacks it.
+    /// the run's pinned account that lacks it, or the one a preference chose (the
+    /// detail's `preference` names it).
     Unavailable {
         detail: ConnectorUnavailable,
         pinned: Option<u32>,
@@ -157,8 +419,127 @@ pub enum Refused {
     Limited(ConnectorAccountLimited),
 }
 
+/// The route of a run of `space` naming `connectors` (and the pin `pinned`), among
+/// `accounts`, the accounts rlx knows, by `prefs`: the pin, else the preferences that
+/// apply ([`preferred`]), else [`eligible`]'s rules.
+pub fn route(
+    pinned: Option<u32>,
+    space: &str,
+    connectors: &[String],
+    prefs: &Preferences,
+    accounts: &[Seen],
+) -> Result<Step, Refused> {
+    if pinned.is_none()
+        && let Some(step) = preferred(space, connectors, prefs, accounts)?
+    {
+        return Ok(step);
+    }
+    eligible(pinned, connectors, accounts)
+}
+
+/// The account `prefs` choose for an unpinned run of `space` naming `connectors`, among
+/// `accounts`: `None` when no preference applies, else [`Step::Preferred`] or why the
+/// choice doesn't hold now (the [module](self)'s rules).
+pub fn preferred(
+    space: &str,
+    connectors: &[String],
+    prefs: &Preferences,
+    accounts: &[Seen],
+) -> Result<Option<Step>, Refused> {
+    let applied = applied(space, connectors, prefs);
+    let Some(first) = applied.first() else {
+        return Ok(None);
+    };
+    let named = applied
+        .iter()
+        .map(|choice| resolve(choice, accounts))
+        .collect::<Result<Vec<_>, _>>()?;
+    let identity_on = |slot: u32, connector: &str| {
+        accounts
+            .iter()
+            .find(|seen| seen.slot == slot)
+            .and_then(|seen| seen.identity(connector).cloned())
+    };
+    // Every choice names the same accounts, or rlxd can't tell which the run is for.
+    let mut common = named[0].slots.clone();
+    for (at, choice) in named.iter().enumerate().skip(1) {
+        let both: Vec<u32> = common
+            .iter()
+            .copied()
+            .filter(|slot| choice.slots.contains(slot))
+            .collect();
+        if both.is_empty() {
+            let other = &applied[at];
+            let connector = other.connector.unwrap_or_default();
+            let mut slots: Vec<u32> = named.iter().flat_map(|n| n.slots.iter().copied()).collect();
+            slots.sort_unstable();
+            slots.dedup();
+            let candidates = slots
+                .into_iter()
+                .map(|slot| Candidate::new(slot, identity_on(slot, connector)))
+                .collect();
+            return Err(Refused::Ambiguous(
+                AmbiguousAccount::new(connector, candidates)
+                    .of_preference(other.preference.clone()),
+            ));
+        }
+        common = both;
+    }
+    let of = |connector: &str| {
+        applied
+            .iter()
+            .find(|a| a.connector == Some(connector))
+            .unwrap_or(first)
+            .preference
+            .clone()
+    };
+    // Of those, the ones a run can start on with every connector, as a pin is taken.
+    let serving: Vec<u32> = common
+        .iter()
+        .copied()
+        .filter(|slot| {
+            accounts
+                .iter()
+                .find(|seen| seen.slot == *slot)
+                .is_some_and(|seen| seen.homes_known && connectors.iter().all(|c| seen.holds(c)))
+        })
+        .collect();
+    if serving.is_empty() {
+        // The first says why: an account rlx doesn't know, one without both homes, or the
+        // connector it lacks. It is never another account's to take.
+        let slot = common[0];
+        let seen = accounts
+            .iter()
+            .find(|seen| seen.slot == slot)
+            .ok_or_else(|| Refused::NoSuchAccount(slot, Some(first.preference.clone())))?;
+        if !seen.homes_known {
+            return Err(Refused::AccountUnknown(
+                slot,
+                Some(first.preference.clone()),
+            ));
+        }
+        let missing = connectors
+            .iter()
+            .find(|c| !seen.holds(c))
+            .map_or("", String::as_str);
+        return Err(Refused::Unavailable {
+            detail: statuses(missing, accounts).of_preference(of(missing)),
+            pinned: Some(slot),
+        });
+    }
+    let preference = connectors
+        .first()
+        .map_or_else(|| first.preference.clone(), |c| of(c));
+    let chosen = named.iter().find_map(|n| n.chosen);
+    Ok(Some(Step::Preferred {
+        candidates: serving,
+        preference,
+        chosen,
+    }))
+}
+
 /// Which accounts `connectors` (and the pin `pinned`) allow among `accounts`, the
-/// accounts rlx knows (the [module](self)'s rules, in their order).
+/// accounts rlx knows, with no preference (the [module](self)'s rules, in their order).
 pub fn eligible(
     pinned: Option<u32>,
     connectors: &[String],
@@ -177,9 +558,9 @@ pub fn eligible(
         let seen = accounts
             .iter()
             .find(|seen| seen.slot == slot)
-            .ok_or(Refused::NoSuchAccount(slot))?;
+            .ok_or(Refused::NoSuchAccount(slot, None))?;
         if !seen.homes_known {
-            return Err(Refused::AccountUnknown(slot));
+            return Err(Refused::AccountUnknown(slot, None));
         }
         if let Some(missing) = connectors.iter().find(|c| !seen.holds(c)) {
             return Err(Refused::Unavailable {
@@ -302,38 +683,119 @@ impl Refused {
         let with = |error: ErrorBody, detail: rlxd_proto::Detail| {
             error.clone().with_detail(detail).unwrap_or(error)
         };
+        let chosen = |preference: &RoutePreference| {
+            format!(
+                "which the routing preference in {} chooses",
+                preference.key.as_str()
+            )
+        };
+        let again = |preference: &RoutePreference| {
+            format!(
+                "pin the run's account, or settings.set {} to change the choice",
+                preference.key.as_str()
+            )
+        };
         match self {
-            Self::NoSuchAccount(slot) => body(
+            Self::NoSuchAccount(slot, None) => body(
                 codes::NO_SUCH_ACCOUNT,
                 format!("rlx knows no Claude Code account {slot}"),
                 "connectors.list names the accounts rlx knows",
             ),
-            Self::AccountUnknown(slot) => body(
-                codes::ACCOUNT_UNKNOWN,
-                format!(
-                    "rlxd doesn't know both homes of account {slot}, so it starts no run \
-                     there rather than one on another account's"
+            Self::NoSuchAccount(slot, Some(preference)) => with(
+                body(
+                    codes::NO_SUCH_ACCOUNT,
+                    format!(
+                        "rlx knows no Claude Code account {slot}, {}",
+                        chosen(preference)
+                    ),
+                    &format!(
+                        "connectors.list names the accounts rlx knows; {}",
+                        again(preference)
+                    ),
                 ),
-                "rlxd learns them from rlx: connectors.list {\"refresh\": true} asks again",
+                PreferredAccount::new(*slot, preference.clone()).into(),
             ),
+            Self::AccountUnknown(slot, preference) => {
+                let of = preference
+                    .as_ref()
+                    .map_or_else(String::new, |p| format!(", {}", chosen(p)));
+                let error = body(
+                    codes::ACCOUNT_UNKNOWN,
+                    format!(
+                        "rlxd doesn't know both homes of account {slot}{of}, so it starts no \
+                         run there rather than one on another account's"
+                    ),
+                    "rlxd learns them from rlx: connectors.list {\"refresh\": true} asks again",
+                );
+                match preference {
+                    Some(preference) => with(
+                        error,
+                        PreferredAccount::new(*slot, preference.clone()).into(),
+                    ),
+                    None => error,
+                }
+            }
             Self::Unavailable { detail, pinned } => {
-                let message = match pinned {
-                    Some(slot) => format!(
+                let connected_on = |slot: u32| {
+                    detail
+                        .accounts
+                        .iter()
+                        .any(|a| a.account == slot && a.status == RouteStatus::Connected)
+                };
+                let message = match (pinned, &detail.preference) {
+                    // Connected there, but known as another workspace than the choice's.
+                    (Some(slot), Some(preference)) if connected_on(*slot) => format!(
+                        "{} on account {slot} is another workspace than the routing \
+                         preference in {} chooses",
+                        detail.connector,
+                        preference.key.as_str()
+                    ),
+                    (Some(slot), Some(preference)) => format!(
+                        "{} is not connected on account {slot}, {}",
+                        detail.connector,
+                        chosen(preference)
+                    ),
+                    (None, Some(preference)) => format!(
+                        "no account rlxd can start the run on is known to hold {} as the \
+                         routing preference in {} chooses",
+                        detail.connector,
+                        preference.key.as_str()
+                    ),
+                    (Some(slot), None) => format!(
                         "{} is not connected on account {slot}, which the run pins",
                         detail.connector
                     ),
-                    None => format!(
+                    (None, _) => format!(
                         "{} is connected on no account rlxd can start the run on",
                         detail.connector
                     ),
                 };
-                with(
-                    body(
-                        codes::CONNECTOR_UNAVAILABLE,
-                        message,
-                        "connectors.login signs a connector in again, and connectors.list \
-                         {\"refresh\": true} reads each account's again",
+                // A preference's names the fix first, as the handoff quotes it: "Connect
+                // <connector> on slot N" (the rlx handoff addendum's 5.4, 7.5); or, connected
+                // there as another workspace, that it is (#5498 MINOR 5).
+                let hint = match (&detail.preference, pinned) {
+                    (Some(preference), Some(slot)) if connected_on(*slot) => format!(
+                        "{} on slot {slot} is another workspace; {}",
+                        detail.connector,
+                        again(preference)
                     ),
+                    (Some(preference), Some(slot)) => format!(
+                        "Connect {} on slot {slot}; or {}",
+                        detail.connector,
+                        again(preference)
+                    ),
+                    (Some(preference), None) => format!(
+                        "Connect {} where the chosen workspace is, or connectors.list \
+                         {{\"refresh\": true}} reads who each account is; or {}",
+                        detail.connector,
+                        again(preference)
+                    ),
+                    (None, _) => "connectors.login signs a connector in again, and \
+                                  connectors.list {\"refresh\": true} reads each account's again"
+                        .to_owned(),
+                };
+                with(
+                    body(codes::CONNECTOR_UNAVAILABLE, message, &hint),
                     detail.clone().into(),
                 )
             }
@@ -343,16 +805,29 @@ impl Refused {
                     .iter()
                     .map(|c| c.account.to_string())
                     .collect();
-                let error = body(
-                    codes::AMBIGUOUS_ACCOUNT,
-                    format!(
-                        "{} is connected on accounts {}, which rlxd can't tell are the same \
-                         one there",
-                        detail.connector,
-                        slots.join(", ")
+                let error = match &detail.preference {
+                    Some(preference) => body(
+                        codes::AMBIGUOUS_ACCOUNT,
+                        format!(
+                            "the routing preferences don't settle which of accounts {} takes \
+                             the run for {}: the one in {} no longer holds",
+                            slots.join(", "),
+                            detail.connector,
+                            preference.key.as_str()
+                        ),
+                        &again(preference),
                     ),
-                    "pin the run's account",
-                );
+                    None => body(
+                        codes::AMBIGUOUS_ACCOUNT,
+                        format!(
+                            "{} is connected on accounts {}, which rlxd can't tell are the \
+                             same one there",
+                            detail.connector,
+                            slots.join(", ")
+                        ),
+                        "pin the run's account",
+                    ),
+                };
                 with(error, detail.clone().into())
             }
             Self::Limited(detail) => {
@@ -360,34 +835,159 @@ impl Refused {
                     .resets_at
                     .as_deref()
                     .map_or_else(String::new, |at| format!(" until {at}"));
-                let error = body(
-                    codes::CONNECTOR_ACCOUNT_LIMITED,
-                    format!(
-                        "{} is connected only on account {}, which is usage-limited{until}",
-                        detail.connector, detail.account
+                let error = match &detail.preference {
+                    Some(preference) => body(
+                        codes::CONNECTOR_ACCOUNT_LIMITED,
+                        format!(
+                            "{} goes on account {}, {}, which is usage-limited{until}: rlxd \
+                             moves the run to no other",
+                            detail.connector,
+                            detail.account,
+                            chosen(preference)
+                        ),
+                        &format!("wait for the limit to reset; or {}", again(preference)),
                     ),
-                    "wait for the limit to reset, or connect it on another account",
-                );
+                    None => body(
+                        codes::CONNECTOR_ACCOUNT_LIMITED,
+                        format!(
+                            "{} is connected only on account {}, which is usage-limited{until}",
+                            detail.connector, detail.account
+                        ),
+                        "wait for the limit to reset, or connect it on another account",
+                    ),
+                };
                 with(error, detail.clone().into())
             }
         }
     }
+
+    /// This refusal, of `preference`'s choice: a limit's names it.
+    fn of_preference(self, preference: RoutePreference) -> Self {
+        match self {
+            Self::Limited(detail) => Self::Limited(detail.of_preference(preference)),
+            other => other,
+        }
+    }
 }
 
-/// Gives [`eligible`] and [`pick`] the connector map and the brain's usage.
+/// Gives [`route`] and [`pick`] the connector map, the routing preferences and the
+/// brain's usage.
 pub struct Router {
     connectors: Arc<Connectors>,
     brain: Arc<Brain>,
+    settings: Arc<Settings>,
+}
+
+/// The preferences as read, and each key's version, for the log.
+struct Read {
+    prefs: Preferences,
+    connectors_version: u64,
+    spaces_version: u64,
 }
 
 impl Router {
-    /// Routes by `connectors`' map, with `brain`'s usage.
-    pub fn new(connectors: Arc<Connectors>, brain: Arc<Brain>) -> Arc<Self> {
-        Arc::new(Self { connectors, brain })
+    /// Routes by `connectors`' map and the preferences in `settings`, with `brain`'s
+    /// usage.
+    pub fn new(
+        connectors: Arc<Connectors>,
+        brain: Arc<Brain>,
+        settings: Arc<Settings>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            connectors,
+            brain,
+            settings,
+        })
+    }
+
+    /// The routing preferences, as the settings hold them now (in memory: no disk). A
+    /// value the settings hold has passed the reader's check already, so one that can't be
+    /// read here is rlxd's fault: the route fails, rather than run as if it said nothing.
+    fn preferences(&self) -> Result<Read, ErrorBody> {
+        // Why not, as the key and the kind of problem alone: the log never names a
+        // connector id or a space name (#5498).
+        let value = |key: &'static str| {
+            let setting = self
+                .settings
+                .get(key)
+                .map_err(|_| (key, "its setting can't be read"))?;
+            Ok::<_, (&str, &str)>((setting.version, setting.value))
+        };
+        let read = || {
+            let (connectors_version, connectors) = value(routing::keys::CONNECTORS)?;
+            let (spaces_version, spaces) = value(routing::keys::SPACES)?;
+            let connectors = connectors
+                .map(|v| routing::connectors_of(&v, false))
+                .transpose()
+                .map_err(|why| (routing::keys::CONNECTORS, why.kind))?
+                .unwrap_or_default();
+            let spaces = spaces
+                .map(|v| routing::spaces_of(&v, false))
+                .transpose()
+                .map_err(|why| (routing::keys::SPACES, why.kind))?
+                .unwrap_or_default();
+            Ok::<_, (&str, &str)>(Read {
+                prefs: Preferences { connectors, spaces },
+                connectors_version,
+                spaces_version,
+            })
+        };
+        read().map_err(|(key, kind)| {
+            error!("route: the routing preferences could not be read: {key}: {kind}");
+            ErrorBody::new(
+                codes::INTERNAL,
+                "rlxd could not read its routing preferences, so it routes no run by them",
+            )
+            .expect("an internal error has a code and a message")
+            .with_hint("pin the run's account; rlxd's log says why")
+        })
+    }
+
+    /// Refuses an unpinned run that a routing key set aside at start could decide, until a
+    /// set or a delete of that key (#5498). rlxd can't tell what the key chose, so routing
+    /// such a run by the rest, or by the strict rule, could put it on another workspace's
+    /// account. `routing.connectors` could decide any run naming a connector;
+    /// `routing.spaces` a run of a space it names, or any run when what it held can't be
+    /// read as an object. Refused as a read error is, naming the key alone.
+    fn set_aside(&self, params: &RunStartParams) -> Result<(), ErrorBody> {
+        for key in routing::keys::ALL {
+            let Some(aside) = self.settings.set_aside(key) else {
+                continue;
+            };
+            let decides = if *key == routing::keys::CONNECTORS {
+                !params.connectors.is_empty()
+            } else {
+                match &aside.value {
+                    Some(serde_json::Value::Object(spaces)) => spaces.contains_key(&params.space),
+                    _ => true,
+                }
+            };
+            if decides {
+                info!(
+                    "run {}: refused, as {key} was set aside at start and no set or delete \
+                     of it has come since",
+                    params.run_id
+                );
+                return Err(ErrorBody::new(
+                    codes::INTERNAL,
+                    format!(
+                        "rlxd set {key} aside at start, as it could not read it, so it routes \
+                         no run {key} could decide"
+                    ),
+                )
+                .expect("an internal error has a code and a message")
+                .with_hint(format!(
+                    "settings.set {key} again, or settings.delete it; until then, pin the \
+                     run's account"
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Whether routing `params` asks the brain for usage: a route by connectors, with no
-    /// pin.
+    /// pin, whether a routing preference or the connectors choose its account (a chosen
+    /// account at its limit refuses the run).
     pub fn wants_usage(params: &RunStartParams) -> bool {
         params.account.is_none() && !params.connectors.is_empty()
     }
@@ -433,11 +1033,65 @@ impl Router {
         usage: Option<&Usage>,
     ) -> Result<RunAccount, ErrorBody> {
         let accounts = self.connectors.route_view();
-        let step = eligible(params.account, &params.connectors, &accounts)
-            .map_err(|refused| refused.error())?;
+        // A pin reads no preference, so one rlxd can't read, or set aside, never refuses a
+        // pinned run.
+        let read = match params.account {
+            Some(_) => None,
+            None => {
+                self.set_aside(params)?;
+                Some(self.preferences()?)
+            }
+        };
+        let none = Preferences::default();
+        let prefs = read.as_ref().map_or(&none, |read| &read.prefs);
+        let step = route(
+            params.account,
+            &params.space,
+            &params.connectors,
+            prefs,
+            &accounts,
+        )
+        .map_err(|refused| refused.error())?;
         match step {
             Step::Default => Ok(RunAccount::new(None, RouteBy::Default)),
             Step::Pinned(slot) => Ok(RunAccount::new(Some(slot), RouteBy::Pinned)),
+            Step::Preferred {
+                candidates,
+                preference,
+                chosen,
+            } => {
+                // The chosen accounts' room decides among them, and their limits refuse the
+                // run: it never moves to another account. A space's account, for a run with
+                // no connectors, is one account, and as a pin's, no limit refuses it.
+                let slot = match params.connectors.first() {
+                    Some(first) => {
+                        let none = Usage::new();
+                        pick(first, &candidates, usage.unwrap_or(&none))
+                            .map_err(|refused| refused.of_preference(preference.clone()).error())?
+                    }
+                    None => candidates[0],
+                };
+                if let Some(read) = &read {
+                    let version = match preference.key {
+                        PreferenceKey::Connectors => read.connectors_version,
+                        PreferenceKey::Spaces => read.spaces_version,
+                    };
+                    info!(
+                        "run {}: account {slot} is the choice of {}, at version {version}",
+                        params.run_id,
+                        preference.key.as_str()
+                    );
+                    if let Some(named) = chosen.filter(|named| *named != slot) {
+                        info!(
+                            "run {}: a choice in the routing preferences names account \
+                             {named}, but the identity it names is account {slot}'s: \
+                             account {slot} takes the run",
+                            params.run_id
+                        );
+                    }
+                }
+                Ok(RunAccount::new(Some(slot), RouteBy::Preference))
+            }
             Step::Candidates(candidates) => {
                 let none = Usage::new();
                 let first = params.connectors.first().map_or("", String::as_str);
@@ -566,10 +1220,10 @@ mod tests {
         let accounts = vec![connected(1, SLACK, None)];
         assert_eq!(
             eligible(Some(4), &names(&[SLACK]), &accounts),
-            Err(Refused::NoSuchAccount(4))
+            Err(Refused::NoSuchAccount(4, None))
         );
         assert_eq!(
-            Refused::NoSuchAccount(4).error().code,
+            Refused::NoSuchAccount(4, None).error().code,
             codes::NO_SUCH_ACCOUNT
         );
     }
@@ -581,10 +1235,10 @@ mod tests {
         let accounts = vec![connected(1, SLACK, None), two];
         assert_eq!(
             eligible(Some(2), &names(&[SLACK]), &accounts),
-            Err(Refused::AccountUnknown(2))
+            Err(Refused::AccountUnknown(2, None))
         );
         assert_eq!(
-            Refused::AccountUnknown(2).error().code,
+            Refused::AccountUnknown(2, None).error().code,
             codes::ACCOUNT_UNKNOWN
         );
     }
@@ -1103,5 +1757,892 @@ mod tests {
         assert!(Router::wants_usage(&params));
         params.account = Some(1);
         assert!(!Router::wants_usage(&params));
+    }
+
+    // By preference (#62).
+
+    use rlxd_proto::routing::{ConnectorChoice, SpaceChoice};
+
+    const SPACE: &str = "acme";
+
+    /// `routing.connectors`: each `(connector, slot, workspace)`.
+    fn by_connector(choices: &[(&str, u32, Option<&str>)]) -> Preferences {
+        Preferences {
+            connectors: choices
+                .iter()
+                .map(|(id, slot, workspace)| {
+                    (
+                        (*id).to_owned(),
+                        ConnectorChoice::new(Some(*slot), workspace.map(who)),
+                    )
+                })
+                .collect(),
+            spaces: SpaceChoices::new(),
+        }
+    }
+
+    /// `prefs`, with [`SPACE`]'s `account` and its own connectors' choices.
+    fn with_space(
+        mut prefs: Preferences,
+        account: Option<u32>,
+        own: &[(&str, u32, Option<&str>)],
+    ) -> Preferences {
+        let mut space = SpaceChoice::default();
+        space.account = account;
+        space.connectors = own
+            .iter()
+            .map(|(id, slot, workspace)| {
+                (
+                    (*id).to_owned(),
+                    ConnectorChoice::new(Some(*slot), workspace.map(who)),
+                )
+            })
+            .collect();
+        prefs.spaces.insert(SPACE.to_owned(), space);
+        prefs
+    }
+
+    fn preferred_slot(step: Result<Step, Refused>) -> (u32, RoutePreference) {
+        match step {
+            Ok(Step::Preferred {
+                candidates,
+                preference,
+                ..
+            }) if candidates.len() == 1 => (candidates[0], preference),
+            other => panic!("not preferred, on one account: {other:?}"),
+        }
+    }
+
+    fn ambiguous(step: Result<Step, Refused>) -> AmbiguousAccount {
+        match step {
+            Err(Refused::Ambiguous(detail)) => detail,
+            other => panic!("not ambiguous: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pin_reads_no_preference() {
+        let accounts = vec![connected(1, SLACK, None), connected(2, SLACK, None)];
+        let prefs = with_space(by_connector(&[(SLACK, 1, None)]), Some(1), &[]);
+        assert_eq!(
+            route(Some(2), SPACE, &names(&[SLACK]), &prefs, &accounts),
+            Ok(Step::Pinned(2))
+        );
+        // Not even a preference that names an account rlx doesn't know.
+        let gone = by_connector(&[(SLACK, 9, None)]);
+        assert_eq!(
+            route(Some(2), SPACE, &names(&[SLACK]), &gone, &accounts),
+            Ok(Step::Pinned(2))
+        );
+    }
+
+    #[test]
+    fn a_preference_settles_the_strict_rules_ambiguity_once_and_for_all() {
+        // D2: two holders whose identities rlxd hasn't read are ambiguous; the user's
+        // answer, saved, settles it.
+        let accounts = vec![connected(1, SLACK, None), connected(2, SLACK, None)];
+        let none = Preferences::default();
+        assert!(matches!(
+            route(None, SPACE, &names(&[SLACK]), &none, &accounts),
+            Err(Refused::Ambiguous(_))
+        ));
+        let prefs = by_connector(&[(SLACK, 2, None)]);
+        let (slot, preference) =
+            preferred_slot(route(None, SPACE, &names(&[SLACK]), &prefs, &accounts));
+        assert_eq!(slot, 2);
+        assert_eq!(preference, RoutePreference::connector(SLACK));
+    }
+
+    #[test]
+    fn a_preferred_account_lacking_the_connector_refuses_and_never_falls_to_another() {
+        // For Acme's Slack the user chose account 1. Its Slack needs auth now; account 3
+        // holds a Slack connected, another company's. Skipping the preference would send
+        // Acme's run there, D2 finding a sole holder.
+        let accounts = vec![
+            account(
+                1,
+                vec![row(SLACK, ConnectorState::NeedsAuth, Some(who("Acme")))],
+            ),
+            account(2, Vec::new()),
+            connected(3, SLACK, Some("Other")),
+        ];
+        assert_eq!(
+            eligible(None, &names(&[SLACK]), &accounts),
+            Ok(Step::Candidates(vec![3])),
+            "what skipping would do"
+        );
+        let prefs = by_connector(&[(SLACK, 1, Some("Acme"))]);
+        let refused = route(None, SPACE, &names(&[SLACK]), &prefs, &accounts);
+        let (detail, pinned) = unavailable(refused);
+        assert_eq!(pinned, Some(1));
+        assert_eq!(detail.preference, Some(RoutePreference::connector(SLACK)));
+        // Every account's status, as for a pin: the client can offer to connect it on 1,
+        // or to choose again.
+        assert_eq!(
+            detail.accounts,
+            vec![
+                AccountStatus::new(1, RouteStatus::NeedsAuth),
+                AccountStatus::new(2, RouteStatus::Absent),
+                AccountStatus::new(3, RouteStatus::Connected),
+            ]
+        );
+        let error = Refused::Unavailable {
+            detail,
+            pinned: Some(1),
+        }
+        .error();
+        assert_eq!(error.code, codes::CONNECTOR_UNAVAILABLE);
+        assert!(
+            error.message.contains("account 1")
+                && error.message.contains("routing.connectors")
+                && !error.message.contains("Acme"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error
+                .hint
+                .as_deref()
+                .unwrap()
+                .contains("settings.set routing.connectors")
+        );
+        let printed = serde_json::to_value(error.detail.unwrap()).unwrap();
+        assert_eq!(
+            printed["preference"],
+            serde_json::json!({"key": "routing.connectors", "connector": SLACK})
+        );
+    }
+
+    #[test]
+    fn a_preferred_account_rlx_does_not_know_or_whose_homes_it_does_not_is_refused() {
+        let mut two = connected(2, SLACK, None);
+        two.homes_known = false;
+        let accounts = vec![connected(1, SLACK, None), two];
+        let gone = by_connector(&[(SLACK, 7, None)]);
+        let preference = Some(RoutePreference::connector(SLACK));
+        assert_eq!(
+            route(None, SPACE, &names(&[SLACK]), &gone, &accounts),
+            Err(Refused::NoSuchAccount(7, preference.clone()))
+        );
+        let error = Refused::NoSuchAccount(7, preference.clone()).error();
+        assert_eq!(error.code, codes::NO_SUCH_ACCOUNT);
+        assert!(
+            error.message.contains("routing.connectors"),
+            "{}",
+            error.message
+        );
+        let printed = serde_json::to_value(error.detail.unwrap()).unwrap();
+        assert_eq!(
+            printed,
+            serde_json::json!({"account": 7,
+                "preference": {"key": "routing.connectors", "connector": SLACK}})
+        );
+        let homeless = by_connector(&[(SLACK, 2, None)]);
+        assert_eq!(
+            route(None, SPACE, &names(&[SLACK]), &homeless, &accounts),
+            Err(Refused::AccountUnknown(2, preference.clone()))
+        );
+        let error = Refused::AccountUnknown(2, preference).error();
+        assert_eq!(error.code, codes::ACCOUNT_UNKNOWN);
+        assert!(error.detail.is_some());
+        // A pin's refusals carry no detail, as before.
+        assert!(Refused::NoSuchAccount(7, None).error().detail.is_none());
+        assert!(Refused::AccountUnknown(2, None).error().detail.is_none());
+    }
+
+    #[test]
+    fn a_spaces_own_choice_beats_its_account_which_beats_the_connectors_choice() {
+        let accounts = vec![
+            account(
+                1,
+                vec![
+                    row(SLACK, ConnectorState::Connected, None),
+                    row(GMAIL, ConnectorState::Connected, None),
+                ],
+            ),
+            account(
+                2,
+                vec![
+                    row(SLACK, ConnectorState::Connected, None),
+                    row(GMAIL, ConnectorState::Connected, None),
+                ],
+            ),
+            connected(3, SLACK, None),
+        ];
+        let global = by_connector(&[(SLACK, 1, None)]);
+        // Another space: the connector's choice alone.
+        let prefs = with_space(global.clone(), Some(2), &[(SLACK, 3, None)]);
+        assert_eq!(
+            preferred_slot(route(None, "default", &names(&[SLACK]), &prefs, &accounts)),
+            (1, RoutePreference::connector(SLACK))
+        );
+        // In the space, its own choice for Slack.
+        assert_eq!(
+            preferred_slot(route(None, SPACE, &names(&[SLACK]), &prefs, &accounts)),
+            (3, RoutePreference::space(SPACE, Some(SLACK.to_owned())))
+        );
+        // Its account, for a connector it names no choice for, over the connector's.
+        let account_only = with_space(global, Some(2), &[]);
+        assert_eq!(
+            preferred_slot(route(
+                None,
+                SPACE,
+                &names(&[SLACK]),
+                &account_only,
+                &accounts
+            )),
+            (2, RoutePreference::space(SPACE, None))
+        );
+    }
+
+    #[test]
+    fn a_spaces_account_takes_its_runs_that_name_no_connector() {
+        let accounts = vec![account(1, Vec::new()), account(2, Vec::new())];
+        let prefs = with_space(Preferences::default(), Some(2), &[]);
+        assert_eq!(
+            preferred_slot(route(None, SPACE, &[], &prefs, &accounts)),
+            (2, RoutePreference::space(SPACE, None))
+        );
+        // Another space's run is the default; so is one where only connectors choose.
+        assert_eq!(
+            route(None, "default", &[], &prefs, &accounts),
+            Ok(Step::Default)
+        );
+        let only_connectors = with_space(Preferences::default(), None, &[(SLACK, 2, None)]);
+        assert_eq!(
+            route(None, SPACE, &[], &only_connectors, &accounts),
+            Ok(Step::Default)
+        );
+        // An account rlx doesn't know refuses it, as for a run with connectors.
+        let gone = with_space(Preferences::default(), Some(5), &[]);
+        assert_eq!(
+            route(None, SPACE, &[], &gone, &accounts),
+            Err(Refused::NoSuchAccount(
+                5,
+                Some(RoutePreference::space(SPACE, None))
+            ))
+        );
+    }
+
+    #[test]
+    fn choices_that_disagree_are_ambiguous_and_name_the_one_that_disagrees() {
+        let both = |slot| {
+            account(
+                slot,
+                vec![
+                    row(SLACK, ConnectorState::Connected, None),
+                    row(GMAIL, ConnectorState::Connected, Some(who("x"))),
+                ],
+            )
+        };
+        let accounts = vec![both(1), both(2), both(3)];
+        let prefs = by_connector(&[(SLACK, 1, None), (GMAIL, 3, None)]);
+        let detail = ambiguous(route(
+            None,
+            SPACE,
+            &names(&[SLACK, GMAIL]),
+            &prefs,
+            &accounts,
+        ));
+        assert_eq!(detail.connector, GMAIL);
+        assert_eq!(
+            detail.candidates,
+            vec![
+                Candidate::new(1, Some(who("x"))),
+                Candidate::new(3, Some(who("x")))
+            ]
+        );
+        assert_eq!(detail.preference, Some(RoutePreference::connector(GMAIL)));
+        let error = Refused::Ambiguous(detail).error();
+        assert_eq!(error.code, codes::AMBIGUOUS_ACCOUNT);
+        assert!(
+            error.message.contains("1, 3") && !error.message.contains('x'),
+            "{}",
+            error.message
+        );
+        // Account 2 holds both, but no choice names it: never taken.
+        assert!(matches!(
+            route(None, SPACE, &names(&[GMAIL, SLACK]), &prefs, &accounts),
+            Err(Refused::Ambiguous(_))
+        ));
+        // A space's account and its own choice for a connector disagree the same way.
+        let spaced = with_space(Preferences::default(), Some(2), &[(GMAIL, 1, None)]);
+        let detail = ambiguous(route(
+            None,
+            SPACE,
+            &names(&[SLACK, GMAIL]),
+            &spaced,
+            &accounts,
+        ));
+        assert_eq!(
+            detail.preference,
+            Some(RoutePreference::space(SPACE, Some(GMAIL.to_owned())))
+        );
+    }
+
+    /// `routing.connectors` with Slack's choice `account` (or none), who `workspace` is.
+    fn slack_choice(account: Option<u32>, workspace: &str) -> Preferences {
+        let mut prefs = Preferences::default();
+        prefs.connectors.insert(
+            SLACK.to_owned(),
+            ConnectorChoice::new(account, Some(who(workspace))),
+        );
+        prefs
+    }
+
+    /// The accounts `prefs` route a Slack run to among `accounts`, and the slot the choice
+    /// names by `account`.
+    fn by_identity(prefs: &Preferences, accounts: &[Seen]) -> (Vec<u32>, Option<u32>) {
+        match route(None, SPACE, &names(&[SLACK]), prefs, accounts) {
+            Ok(Step::Preferred {
+                candidates, chosen, ..
+            }) => (candidates, chosen),
+            other => panic!("not preferred: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_choices_identity_names_its_account_first_whatever_its_slot_says() {
+        // rlx.app's rule (rlxapp PR #18): identity first, then the slot.
+        let accounts = vec![
+            connected(1, SLACK, Some("Acme")),
+            connected(2, SLACK, Some("Other")),
+            connected(3, SLACK, None),
+        ];
+        // Known, and the slot's own.
+        assert_eq!(
+            by_identity(&slack_choice(Some(1), "Acme"), &accounts),
+            (vec![1], Some(1))
+        );
+        // Known on another slot than the one it names: that one, and the log says so.
+        assert_eq!(
+            by_identity(&slack_choice(Some(2), "Acme"), &accounts),
+            (vec![1], Some(2))
+        );
+        assert_eq!(
+            by_identity(&slack_choice(Some(3), "Acme"), &accounts),
+            (vec![1], Some(3))
+        );
+        // No slot: the identity alone.
+        assert_eq!(
+            by_identity(&slack_choice(None, "Other"), &accounts),
+            (vec![2], None)
+        );
+    }
+
+    #[test]
+    fn accounts_connected_as_the_identity_narrow_to_those_and_the_most_headroom_takes_it() {
+        // (a), the manager's decision of 2026-11-30: D2's own exception, each one's
+        // identity known and the same. The choice's slot, 1, is one of them, and the room
+        // decides; a third account, Other's, is no candidate.
+        let accounts = vec![
+            connected(1, SLACK, Some("Acme")),
+            connected(2, SLACK, Some("Other")),
+            connected(3, SLACK, Some("Acme")),
+        ];
+        let step = route(
+            None,
+            SPACE,
+            &names(&[SLACK]),
+            &slack_choice(Some(1), "Acme"),
+            &accounts,
+        );
+        assert_eq!(
+            step,
+            Ok(Step::Preferred {
+                candidates: vec![1, 3],
+                preference: RoutePreference::connector(SLACK),
+                chosen: Some(1),
+            })
+        );
+        // The Router's pick among them: the least used, never account 2, emptier still.
+        let rooms = usage(vec![
+            room(1, Some(80.0), false, None),
+            room(2, Some(0.0), false, None),
+            room(3, Some(10.0), false, None),
+        ]);
+        assert_eq!(pick(SLACK, &[1, 3], &rooms), Ok(3));
+        // One with no reading ranks last, but stays eligible.
+        let unread = usage(vec![room(3, Some(10.0), false, None)]);
+        assert_eq!(pick(SLACK, &[1, 3], &unread), Ok(3));
+        // Both limited: refused as limited, naming the choice, and never moved to 2.
+        let limited = usage(vec![
+            room(1, Some(100.0), true, Some("2026-11-28T18:00:00Z")),
+            room(2, Some(0.0), false, None),
+            room(3, Some(100.0), true, Some("2026-11-28T17:00:00Z")),
+        ]);
+        let refused = pick(SLACK, &[1, 3], &limited)
+            .map_err(|r| r.of_preference(RoutePreference::connector(SLACK)));
+        let Err(Refused::Limited(detail)) = refused else {
+            panic!("not limited: {refused:?}");
+        };
+        assert_eq!(detail.account, 3, "the soonest reset");
+        assert_eq!(detail.preference, Some(RoutePreference::connector(SLACK)));
+    }
+
+    #[test]
+    fn an_identity_last_read_on_an_account_not_connected_now_is_that_account_to_connect() {
+        // Acme's Slack was read on 2, and needs auth there now; 1 is Other's, connected.
+        let accounts = vec![
+            connected(1, SLACK, Some("Other")),
+            account(
+                2,
+                vec![row(SLACK, ConnectorState::NeedsAuth, Some(who("Acme")))],
+            ),
+        ];
+        for choice in [slack_choice(None, "Acme"), slack_choice(Some(1), "Acme")] {
+            let (detail, pinned) =
+                unavailable(route(None, SPACE, &names(&[SLACK]), &choice, &accounts));
+            assert_eq!(pinned, Some(2), "the account to connect it on");
+            assert_eq!(detail.preference, Some(RoutePreference::connector(SLACK)));
+            assert_eq!(
+                detail.accounts,
+                vec![
+                    AccountStatus::new(1, RouteStatus::Connected),
+                    AccountStatus::new(2, RouteStatus::NeedsAuth),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn an_identity_no_account_is_known_as_falls_back_to_the_slot_its_own_identity_unread() {
+        // (d): the chosen slot's own identity on the connector unread, as a release build's
+        // always is: the user's word, whoever else rlxd has read.
+        let unread = vec![connected(1, SLACK, None), connected(2, SLACK, None)];
+        assert_eq!(
+            by_identity(&slack_choice(Some(2), "Acme"), &unread),
+            (vec![2], Some(2))
+        );
+        // Slot 1 read as OtherCo does not stop the fall back to slot 2.
+        let partly = vec![
+            connected(1, SLACK, Some("OtherCo")),
+            connected(2, SLACK, None),
+        ];
+        assert_eq!(
+            by_identity(&slack_choice(Some(2), "Acme"), &partly),
+            (vec![2], Some(2))
+        );
+        // The fallen-back slot still has to hold it: rlx.app's bad case.
+        let lacking = vec![
+            connected(1, SLACK, None),
+            account(2, vec![row(SLACK, ConnectorState::NeedsAuth, None)]),
+        ];
+        let (_, pinned) = unavailable(route(
+            None,
+            SPACE,
+            &names(&[SLACK]),
+            &slack_choice(Some(2), "Acme"),
+            &lacking,
+        ));
+        assert_eq!(pinned, Some(2));
+    }
+
+    #[test]
+    fn an_identity_only_choice_with_no_identity_read_anywhere_waits() {
+        // (b): no slot to fall back on, and no account known as anyone: it waits, as
+        // connector_unavailable, never ambiguous_account (nothing to choose between yet).
+        let unread = vec![connected(1, SLACK, None), connected(2, SLACK, None)];
+        let (detail, pinned) = unavailable(route(
+            None,
+            SPACE,
+            &names(&[SLACK]),
+            &slack_choice(None, "Acme"),
+            &unread,
+        ));
+        assert_eq!(pinned, None);
+        assert_eq!(detail.preference, Some(RoutePreference::connector(SLACK)));
+        assert_eq!(
+            detail.accounts,
+            vec![
+                AccountStatus::new(1, RouteStatus::Connected),
+                AccountStatus::new(2, RouteStatus::Connected),
+            ]
+        );
+        // Connected nowhere: the same.
+        let none = vec![account(
+            1,
+            vec![row(SLACK, ConnectorState::NeedsAuth, None)],
+        )];
+        let (detail, pinned) = unavailable(route(
+            None,
+            SPACE,
+            &names(&[SLACK]),
+            &slack_choice(None, "Acme"),
+            &none,
+        ));
+        assert_eq!(pinned, None);
+        assert_eq!(detail.preference, Some(RoutePreference::connector(SLACK)));
+        // Two workspaces connected and read, neither Acme: the person chooses again.
+        let read = vec![
+            connected(1, SLACK, Some("Other")),
+            connected(2, SLACK, Some("Beta")),
+        ];
+        let detail = ambiguous(route(
+            None,
+            SPACE,
+            &names(&[SLACK]),
+            &slack_choice(None, "Acme"),
+            &read,
+        ));
+        assert_eq!(detail.preference, Some(RoutePreference::connector(SLACK)));
+    }
+
+    #[test]
+    fn a_chosen_slot_known_as_another_workspace_waits_and_never_moves() {
+        // (c): the chosen slot, 2, is the only holder connected, and is Other's: it waits,
+        // connector_unavailable on slot 2, not an ambiguous_account of one candidate.
+        let alone = vec![
+            account(1, vec![row(SLACK, ConnectorState::NeedsAuth, None)]),
+            connected(2, SLACK, Some("Other")),
+        ];
+        let (detail, pinned) = unavailable(route(
+            None,
+            SPACE,
+            &names(&[SLACK]),
+            &slack_choice(Some(2), "Acme"),
+            &alone,
+        ));
+        assert_eq!(pinned, Some(2));
+        assert_eq!(detail.preference, Some(RoutePreference::connector(SLACK)));
+        // Another holder connected but unread: still one workspace known, so it waits.
+        let partly = vec![
+            connected(1, SLACK, None),
+            connected(2, SLACK, Some("Other")),
+        ];
+        let (_, pinned) = unavailable(route(
+            None,
+            SPACE,
+            &names(&[SLACK]),
+            &slack_choice(Some(2), "Acme"),
+            &partly,
+        ));
+        assert_eq!(pinned, Some(2));
+        // Both connected and read as other workspaces: the person chooses again, with
+        // every holder and who each is.
+        let both = vec![
+            connected(1, SLACK, Some("Beta")),
+            connected(2, SLACK, Some("Other")),
+        ];
+        let detail = ambiguous(route(
+            None,
+            SPACE,
+            &names(&[SLACK]),
+            &slack_choice(Some(2), "Acme"),
+            &both,
+        ));
+        assert_eq!(
+            detail.candidates,
+            vec![
+                Candidate::new(1, Some(who("Beta"))),
+                Candidate::new(2, Some(who("Other")))
+            ]
+        );
+        assert_eq!(detail.preference, Some(RoutePreference::connector(SLACK)));
+    }
+
+    #[test]
+    fn e7_the_identity_is_judged_on_its_connector_and_its_account_lacking_another_waits() {
+        // (e), rlxapp #41's E7: a Slack and Gmail run. Slot 1 is Acme's Slack, connected,
+        // with no Gmail; slot 2, the choice's slot, unread, holds both. Acme is slot 1's,
+        // so the run waits on slot 1's Gmail, and never falls back to slot 2, which may be
+        // another workspace.
+        let accounts = vec![
+            connected(1, SLACK, Some("Acme")),
+            account(
+                2,
+                vec![
+                    row(SLACK, ConnectorState::Connected, None),
+                    row(GMAIL, ConnectorState::Connected, None),
+                ],
+            ),
+        ];
+        let (detail, pinned) = unavailable(route(
+            None,
+            SPACE,
+            &names(&[SLACK, GMAIL]),
+            &slack_choice(Some(2), "Acme"),
+            &accounts,
+        ));
+        assert_eq!((detail.connector.as_str(), pinned), (GMAIL, Some(1)));
+        assert_eq!(detail.preference, Some(RoutePreference::connector(SLACK)));
+        let error = Refused::Unavailable {
+            detail,
+            pinned: Some(1),
+        }
+        .error();
+        assert!(error.message.contains("account 1"), "{}", error.message);
+        assert_eq!(
+            error.hint.as_deref(),
+            Some(
+                "Connect claude.ai Gmail on slot 1; or pin the run's account, or settings.set \
+                 routing.connectors to change the choice"
+            )
+        );
+        // Of two accounts known as Acme, the one that holds every connector takes it.
+        let two = vec![
+            connected(1, SLACK, Some("Acme")),
+            account(
+                3,
+                vec![
+                    row(SLACK, ConnectorState::Connected, Some(who("Acme"))),
+                    row(GMAIL, ConnectorState::Connected, None),
+                ],
+            ),
+        ];
+        assert_eq!(
+            route(
+                None,
+                SPACE,
+                &names(&[SLACK, GMAIL]),
+                &slack_choice(Some(1), "Acme"),
+                &two
+            ),
+            Ok(Step::Preferred {
+                candidates: vec![3],
+                preference: RoutePreference::connector(SLACK),
+                chosen: Some(1),
+            })
+        );
+    }
+
+    #[test]
+    fn a_preferences_connector_unavailable_names_the_fix_as_the_handoff_quotes_it() {
+        // 7.5 quotes all three: "Connect <connector> on slot N"; connected there as another
+        // workspace, that it is; or, with no slot, where the chosen workspace is; then pin or
+        // change the choice.
+        let detail = ConnectorUnavailable::new(
+            SLACK,
+            vec![
+                AccountStatus::new(1, RouteStatus::Connected),
+                AccountStatus::new(2, RouteStatus::NeedsAuth),
+            ],
+        )
+        .of_preference(RoutePreference::connector(SLACK));
+        let on_two = Refused::Unavailable {
+            detail: detail.clone(),
+            pinned: Some(2),
+        }
+        .error();
+        assert_eq!(on_two.code, codes::CONNECTOR_UNAVAILABLE);
+        assert_eq!(
+            on_two.hint.as_deref(),
+            Some(
+                "Connect claude.ai Slack on slot 2; or pin the run's account, or settings.set \
+                 routing.connectors to change the choice"
+            )
+        );
+        assert!(
+            on_two.message.contains("not connected on account 2"),
+            "{}",
+            on_two.message
+        );
+        // Connected there, as another workspace: said so, and the same fix.
+        let on_one = Refused::Unavailable {
+            detail: detail.clone(),
+            pinned: Some(1),
+        }
+        .error();
+        assert!(
+            on_one.message.contains("another workspace"),
+            "{}",
+            on_one.message
+        );
+        assert_eq!(
+            on_one.hint.as_deref(),
+            Some(
+                "claude.ai Slack on slot 1 is another workspace; pin the run's account, or \
+                 settings.set routing.connectors to change the choice"
+            )
+        );
+        // No slot: where the chosen workspace is.
+        let nowhere = Refused::Unavailable {
+            detail,
+            pinned: None,
+        }
+        .error();
+        assert_eq!(
+            nowhere.hint.as_deref(),
+            Some(
+                "Connect claude.ai Slack where the chosen workspace is, or connectors.list \
+                 {\"refresh\": true} reads who each account is; or pin the run's account, or \
+                 settings.set routing.connectors to change the choice"
+            )
+        );
+        // A pin's, or Auto's with no preference, is as it was.
+        let pinned = Refused::Unavailable {
+            detail: ConnectorUnavailable::new(SLACK, Vec::new()),
+            pinned: Some(2),
+        }
+        .error();
+        assert_eq!(
+            pinned.hint.as_deref(),
+            Some(
+                "connectors.login signs a connector in again, and connectors.list \
+                 {\"refresh\": true} reads each account's again"
+            )
+        );
+    }
+
+    #[test]
+    fn an_identity_matches_on_every_field_it_names_and_only_those() {
+        let mut wanted = who("Acme");
+        wanted.user = Some("sam".to_owned());
+        let mut known = who("Acme");
+        known.user = Some("sam".to_owned());
+        known.email = Some("sam@example.com".to_owned());
+        assert!(is_named(&wanted, &known), "a field it doesn't name is free");
+        known.user = None;
+        assert!(!is_named(&wanted, &known), "a field it names must be known");
+        known.user = Some("kim".to_owned());
+        assert!(!is_named(&wanted, &known));
+        assert!(names_any(&who("x")));
+        assert!(!names_any(&ConnectorIdentity::default()));
+        // A choice whose identity names no field this rlxd knows is its slot alone.
+        let mut prefs = Preferences::default();
+        prefs.connectors.insert(
+            SLACK.to_owned(),
+            ConnectorChoice::new(Some(2), Some(ConnectorIdentity::default())),
+        );
+        let accounts = vec![connected(1, SLACK, Some("Acme")), connected(2, SLACK, None)];
+        assert_eq!(by_identity(&prefs, &accounts), (vec![2], Some(2)));
+    }
+
+    #[test]
+    fn a_choices_identity_that_names_another_account_than_another_choice_is_ambiguous() {
+        let both = |slot, workspace| {
+            account(
+                slot,
+                vec![
+                    row(SLACK, ConnectorState::Connected, Some(who(workspace))),
+                    row(GMAIL, ConnectorState::Connected, None),
+                ],
+            )
+        };
+        let accounts = vec![both(1, "Acme"), both(2, "Other")];
+        let mut prefs = slack_choice(Some(2), "Acme");
+        prefs
+            .connectors
+            .insert(GMAIL.to_owned(), ConnectorChoice::new(Some(2), None));
+        let detail = ambiguous(route(
+            None,
+            SPACE,
+            &names(&[SLACK, GMAIL]),
+            &prefs,
+            &accounts,
+        ));
+        assert_eq!(detail.connector, GMAIL);
+        assert_eq!(
+            detail.candidates,
+            vec![Candidate::new(1, None), Candidate::new(2, None)]
+        );
+    }
+
+    #[test]
+    fn a_chosen_account_takes_the_runs_other_connectors_as_a_pin_does() {
+        // Gmail on 1 and 2, identities unread: ambiguous alone. With Slack's choice, the
+        // run's account is decided by the user, never by headroom, so Gmail is account
+        // 2's.
+        let both = |slot| {
+            account(
+                slot,
+                vec![
+                    row(SLACK, ConnectorState::Connected, None),
+                    row(GMAIL, ConnectorState::Connected, None),
+                ],
+            )
+        };
+        let accounts = vec![both(1), both(2)];
+        let prefs = by_connector(&[(SLACK, 2, None)]);
+        assert_eq!(
+            preferred_slot(route(
+                None,
+                SPACE,
+                &names(&[GMAIL, SLACK]),
+                &prefs,
+                &accounts
+            )),
+            (2, RoutePreference::connector(SLACK))
+        );
+        // The chosen account lacking another connector names the choice that chose it.
+        let lacking = vec![both(1), connected(2, SLACK, None)];
+        let (detail, pinned) = unavailable(route(
+            None,
+            SPACE,
+            &names(&[SLACK, GMAIL]),
+            &prefs,
+            &lacking,
+        ));
+        assert_eq!((detail.connector.as_str(), pinned), (GMAIL, Some(2)));
+        assert_eq!(detail.preference, Some(RoutePreference::connector(SLACK)));
+    }
+
+    #[test]
+    fn a_choice_for_a_connector_the_run_does_not_name_does_not_apply() {
+        let accounts = vec![connected(1, GMAIL, None), connected(2, SLACK, None)];
+        let prefs = with_space(by_connector(&[(GMAIL, 1, None)]), None, &[(GMAIL, 1, None)]);
+        assert_eq!(
+            route(None, SPACE, &names(&[SLACK]), &prefs, &accounts),
+            Ok(Step::Candidates(vec![2]))
+        );
+    }
+
+    #[test]
+    fn with_no_preference_the_route_is_the_strict_rules() {
+        let none = Preferences::default();
+        let cases: Vec<(Option<u32>, Vec<String>, Vec<Seen>)> = vec![
+            (None, Vec::new(), vec![connected(1, SLACK, None)]),
+            (Some(2), names(&[SLACK]), vec![connected(2, SLACK, None)]),
+            (None, names(&[SLACK]), vec![connected(1, SLACK, None)]),
+            (
+                None,
+                names(&[SLACK]),
+                vec![connected(1, SLACK, None), connected(2, SLACK, None)],
+            ),
+            (None, names(&[GMAIL]), vec![connected(1, SLACK, None)]),
+            (Some(4), names(&[SLACK]), vec![connected(1, SLACK, None)]),
+        ];
+        for (pinned, connectors, accounts) in cases {
+            assert_eq!(
+                route(pinned, SPACE, &connectors, &none, &accounts),
+                eligible(pinned, &connectors, &accounts)
+            );
+        }
+    }
+
+    #[test]
+    fn a_limited_chosen_account_is_refused_naming_its_choice_and_never_moved() {
+        let usage = usage(vec![
+            room(1, Some(100.0), true, Some("2026-11-28T17:00:00Z")),
+            room(2, Some(0.0), false, None),
+        ]);
+        // The run's account is the choice alone: account 2's room is no way out.
+        let refused = pick(SLACK, &[1], &usage)
+            .map_err(|r| r.of_preference(RoutePreference::space(SPACE, None)));
+        let Err(Refused::Limited(detail)) = refused else {
+            panic!("not limited: {refused:?}");
+        };
+        assert_eq!(detail.account, 1);
+        assert_eq!(detail.preference, Some(RoutePreference::space(SPACE, None)));
+        let error = Refused::Limited(detail).error();
+        assert_eq!(error.code, codes::CONNECTOR_ACCOUNT_LIMITED);
+        assert!(
+            error.message.contains("routing.spaces") && error.message.contains("no other"),
+            "{}",
+            error.message
+        );
+        let printed = serde_json::to_value(error.detail.unwrap()).unwrap();
+        assert_eq!(
+            printed["preference"],
+            serde_json::json!({"key": "routing.spaces", "space": SPACE})
+        );
+        // Of any other refusal, of_preference changes nothing.
+        let other = Refused::NoSuchAccount(3, None);
+        assert_eq!(
+            other
+                .clone()
+                .of_preference(RoutePreference::connector(SLACK)),
+            other
+        );
     }
 }

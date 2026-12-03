@@ -1,4 +1,4 @@
-"""0.10.3 §1.6: the resident Python brain, ``rlx brain --stdio``, which rlxd supervises.
+"""0.11.0 §1.6: the resident Python brain, ``rlx brain --stdio``, which rlxd supervises.
 
 The protocol (``services.brain``): a hello naming the brain protocol, then requests, each
 ``accepted`` before it runs and then answered. Every frame the brain writes is one
@@ -47,7 +47,7 @@ def _check(frames: list[dict[str, Any]], schema: str) -> None:
 HELLO = {
     "type": "hello",
     "protocol": 2,
-    "rlxd_version": "0.10.3",
+    "rlxd_version": "0.11.0",
     "env_allowlist": list(brain.ENV_NAMES),
 }
 

@@ -1,7 +1,7 @@
 # fake-brain
 
 Stand-ins for `rlx brain --stdio`, the resident Python brain rlxd supervises (handoff
-0.10.3, 1.6), for the checks a real rlx cannot fail on purpose.
+0.11.0, 1.6), for the checks a real rlx cannot fail on purpose.
 
 `RLXD_RLX_BIN=<absolute path>` makes rlxd run one in place of the `rlx` it would find. Each that says hello
 speaks brain protocol 2 (#52), as this rlxd does; the secret methods' stand-in is

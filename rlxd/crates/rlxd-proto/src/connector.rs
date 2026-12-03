@@ -1,4 +1,4 @@
-//! Connectors (handoff 0.10.3, 2.4, 5.3's listing, 5.5 and 7.7): the user's Claude Code
+//! Connectors (handoff 0.11.0, 2.4, 5.3's listing, 5.5 and 7.7): the user's Claude Code
 //! connectors, the claude.ai MCP servers, with their auth state and their tools.
 //!
 //! - `connectors.list {refresh?, allow_turn?, account?}` ([`ConnectorsListParams`]) gives

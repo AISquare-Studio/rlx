@@ -1,4 +1,4 @@
-//! The PTY host (handoff 0.10.3, 1.4) against a real rlxd in a fresh home: task #28's
+//! The PTY host (handoff 0.11.0, 1.4) against a real rlxd in a fresh home: task #28's
 //! acceptance, by number where it has one.
 //!
 //! An app-role connection is a device `gate.pair` paired, in gate dev mode, as the
@@ -87,6 +87,41 @@ fn check_1_spawn_then_the_screen_says_ready() {
         24,
         "a newline after every row"
     );
+}
+
+#[test]
+fn a_pane_rlxd_spawns_keeps_claude_codes_memory_on() {
+    // #68: only rlxd's own runs get CLAUDE_CODE_DISABLE_AUTO_MEMORY. A PTY pane (an
+    // interactive Claude Code, a fleet agent) relies on its memory, and gets no switch.
+    let home = TestHome::new();
+    home.start();
+    let argv = if cfg!(windows) {
+        json!([
+            "cmd",
+            "/c",
+            "echo mem=%CLAUDE_CODE_DISABLE_AUTO_MEMORY% & timeout /t 30"
+        ])
+    } else {
+        json!([
+            "sh",
+            "-c",
+            "echo mem=${CLAUDE_CODE_DISABLE_AUTO_MEMORY:-unset}; sleep 30"
+        ])
+    };
+    let id = spawn(&home, json!({"argv": argv, "cols": 80, "rows": 24}));
+    let unset = if cfg!(windows) {
+        "mem=%CLAUDE_CODE_DISABLE_AUTO_MEMORY%"
+    } else {
+        "mem=unset"
+    };
+    eventually("the pane says whether it has the switch", || {
+        screen(&home, &id)["text"]
+            .as_str()
+            .unwrap()
+            .contains("mem=")
+    });
+    let text = screen(&home, &id)["text"].as_str().unwrap().to_owned();
+    assert!(text.contains(unset), "{text}");
 }
 
 #[test]

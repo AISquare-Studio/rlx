@@ -1,4 +1,4 @@
-//! The PTY host (handoff 0.10.3, 1.4): processes on pseudo-terminals rlxd holds, as tmux
+//! The PTY host (handoff 0.11.0, 1.4): processes on pseudo-terminals rlxd holds, as tmux
 //! held the fleet's panes, so they outlive every client. ConPTY on Windows.
 //!
 //! - **A PTY** is a process on a pseudo-terminal, its screen (`crate::vt`, which
@@ -12,7 +12,7 @@
 //!   `connectors.login`'s), whose screen holds the sign-in URL with its OAuth state, and
 //!   which only `app`, `cli` and `tui` see ([`Audience::LOCAL`], hub #4416). A PTY is
 //!   listed only for the roles that see it ([`Host::list`]).
-//! - **No PTY's events reach `remote`** in 0.10.3 (hub #4574): every PTY's `pty.output`
+//! - **No PTY's events reach `remote`** in 0.11.0 (hub #4574): every PTY's `pty.output`
 //!   and `pty.exited` go to `app`, `cli` and `tui` alone ([`EVENTS`], [`Bus::publish_to`]),
 //!   as `remote` may call `pty.list` and no other PTY method. The fleet's panes it will
 //!   read with 1.8, through a dedicated gated verb.
@@ -62,7 +62,7 @@ pub const MAX_PTYS: usize = 64;
 
 /// Who reads every PTY's events, `pty.output` and `pty.exited`, whoever sees the PTY:
 /// `app`, `cli` and `tui`, never `remote` (hub #4574). A PTY's screen is whatever its
-/// program prints, so in 0.10.3 `remote` reads none, as it calls no `pty.screen` or
+/// program prints, so in 0.11.0 `remote` reads none, as it calls no `pty.screen` or
 /// `pty.subscribe`.
 pub const EVENTS: Audience = Audience::LOCAL;
 

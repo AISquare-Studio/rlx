@@ -1,4 +1,4 @@
-"""``rlx daemon install`` against a stub releases server (handoff 0.10.3, 1.2).
+"""``rlx daemon install`` against a stub releases server (handoff 0.11.0, 1.2).
 
 The release is laid out as GitHub serves one, ``v<version>/<asset>``, by
 tests/stub_releases.py, and its archives and ``rlxd-SHA256SUMS`` are made by

@@ -22,8 +22,11 @@ here every rollout is held by the row's own pane, as the one its agent writes is
 
 from __future__ import annotations
 
+import builtins
+import io
 import json
 import os
+import time
 import tracemalloc
 import uuid
 from collections.abc import Iterator
@@ -688,37 +691,112 @@ def test_a_rollouts_head_and_tail_are_read_and_the_middle_is_not(tmp_path: Path)
     assert "middle prompt" not in found
 
 
+OTHERS = 1_100
+"""Rollouts of other folders begun since the row in the busy-home test: more than the 256 the
+cache held when it lost the row's own to them (#17)."""
+
+ROLLOUTS = OTHERS + 1
+"""Every rollout a listing of the busy-home row asks about: the others and the row's own."""
+
+LISTINGS = 3
+"""How many listings the busy-home test counts, once the first has read each rollout."""
+
+HANG_S = 30.0
+"""Seconds of the wall clock :data:`LISTINGS` listings may take before the busy-home test calls
+it a hang: a backstop, never the measure. Its 1.5 s bound failed at 1.60 s and 1.62 s on shared
+runners (#81); what the test means, no rollout read again, it counts."""
+
+
+def _rollouts_opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The name of each rollout opened from now on, by whatever opens it: the built-in
+    ``open`` and ``io.open`` (one function, which ``Path.open`` calls too) and ``os.open``.
+    A spy on ``Path.open`` alone missed every re-read through the built-in (#81 round 2,
+    tester #5142's mutant E: 3,306 of them)."""
+    opened: list[str] = []
+    real_open, real_os_open = io.open, os.open
+
+    def note(file: Any) -> None:
+        try:
+            name = os.path.basename(os.fsdecode(os.fspath(file)))
+        except TypeError:
+            return  # a file descriptor: not a path
+        if name.startswith("rollout-"):
+            opened.append(name)
+
+    def opening(file: Any, *args: Any, **kwargs: Any) -> Any:
+        note(file)
+        return real_open(file, *args, **kwargs)
+
+    def os_opening(path: Any, *args: Any, **kwargs: Any) -> int:
+        note(path)
+        return real_os_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", opening)
+    monkeypatch.setattr(io, "open", opening)
+    monkeypatch.setattr(os, "open", os_opening)
+    return opened
+
+
 def test_a_busy_home_does_not_thrash_the_cache_of_a_row_waiting_for_days(
     spawned: Spawned, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """More than 256 rollouts of other folders begun since a long-lived unsent row (a shared
     home with other agents at work): the cache of what a rollout gave held 256 and lost the
     row's own to them, so every listing opened all of them again (270 ms at 1,100, tester on
-    #17). Which folder a rollout began in never changes: it is read once."""
-    for index in range(1_100):
+    #17). Which folder a rollout began in never changes: it is read once.
+
+    Counted, not timed (#81): each listing after the first asks about every rollout begun
+    since the row (the row's own and the others: the same set each time) and opens none of
+    them. A cache that loses them opens them again, and fails here by count on any runner.
+    The spy is shown to see a read twice: the first listing, with nothing cached, opens each
+    rollout; and after the count, the one rollout whose folder the cache is made to lose is
+    opened again, and seen."""
+    others = [
         _rollout(spawned.home, spawned.cwd / f"other-{index}", [f"theirs {index}"])
+        for index in range(OTHERS)
+    ]
     mine = spawned.rollout(["something the human typed instead"])
+    written = {path.name for path in [*others, mine]}
+    assert len(written) == ROLLOUTS, "each rollout its own file"
     codex_prompts._KEPT.clear()
     codex_prompts._FOLDERS.clear()
     spawned.later(46)
+
+    opened = _rollouts_opened(monkeypatch)
+    asked: list[set[str]] = []
+    real_prompts_of = codex_prompts._prompts_of
+
+    def asking(path: Path, folder: str) -> tuple[str, ...]:
+        if Path(path).is_relative_to(spawned.home):
+            asked[-1].add(Path(path).name)
+        return real_prompts_of(path, folder)
+
+    monkeypatch.setattr(codex_prompts, "_prompts_of", asking)
+
+    asked.append(set())
     assert spawned.listed().state == "attention"  # the first listing reads each first line
+    assert len(opened) >= ROLLOUTS, ("the spy sees a listing that reads them", len(opened))
+    assert asked == [written]
+    opened.clear()
+    asked.clear()
 
-    opened: list[str] = []
-    real_open = Path.open
-
-    def counting(self: Path, *args: Any, **kwargs: Any) -> Any:
-        if self.name.startswith("rollout-"):
-            opened.append(self.name)
-        return real_open(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", counting)
-    started = os.times()[4]
-    for _ in range(3):
+    started = time.monotonic()
+    for _ in range(LISTINGS):
+        asked.append(set())
         assert spawned.listed().state == "attention"
-    elapsed = os.times()[4] - started
+    elapsed = time.monotonic() - started
 
+    assert asked == [written] * LISTINGS, (
+        "each listing asks about every rollout begun since",
+        [len(seen) for seen in asked],
+    )
     assert opened == [], ("a rollout was opened again", len(opened), mine.name)
-    assert elapsed < budget(1.5), f"three listings took {elapsed:.2f} s"
+    assert elapsed < budget(HANG_S), f"{LISTINGS} listings took {elapsed:.2f} s: a hang"
+
+    lost = next(key for key in codex_prompts._FOLDERS if Path(key).name == mine.name)
+    del codex_prompts._FOLDERS[lost]
+    assert spawned.listed().state == "attention"
+    assert opened == [mine.name], ("the spy sees the one read the cache could not spare", opened)
 
 
 def test_the_folder_a_rollout_began_in_is_read_once_and_a_file_not_yet_written_is_not_kept(

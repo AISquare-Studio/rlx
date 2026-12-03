@@ -1,5 +1,5 @@
 """``rlx brain --stdio``: the resident Python brain rlxd starts and supervises (handoff
-0.10.3, 1.6). Hidden: rlxd runs it, never a person. ``services.brain`` is the protocol."""
+0.11.0, 1.6). Hidden: rlxd runs it, never a person. ``services.brain`` is the protocol."""
 
 from __future__ import annotations
 

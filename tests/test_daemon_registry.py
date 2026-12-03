@@ -1,4 +1,4 @@
-"""The real rlxd binary, read by Python's daemon registry (handoff 0.10.3, 4.1).
+"""The real rlxd binary, read by Python's daemon registry (handoff 0.11.0, 4.1).
 
 While rlxd runs, :func:`aisquare.core.daemons.list_live` lists it, by the lock rlxd holds
 (``flock``, or ``LockFileEx`` on byte 0 on Windows, against ``core.locking``'s), and the

@@ -373,7 +373,7 @@ def test_a_second_dispatch_attaching_the_same_tag_waits() -> None:
 @pytest.mark.parametrize(
     ("event", "ref"),
     [
-        ("push", "refs/heads/rc/0.10.3"),
+        ("push", "refs/heads/rc/0.11.0"),
         ("pull_request", "refs/pull/1/merge"),
         ("workflow_dispatch", "refs/heads/feat/x"),
         ("workflow_dispatch", f"refs/tags/{TAG}"),

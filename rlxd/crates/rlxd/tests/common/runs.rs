@@ -1,4 +1,4 @@
-//! What the checks that run fake-claude share (handoff 0.10.3, "How to read the checks"):
+//! What the checks that run fake-claude share (handoff 0.11.0, "How to read the checks"):
 //! a home whose rlxd runs a scenario, a run id, the handoff's `gated_start`, and the
 //! fixture log. `runner.rs` keeps its own copies until the scheduler's branch, which edits
 //! it, has merged; then it moves onto these.
@@ -21,10 +21,10 @@ pub fn link(root: &Path, scenario: &str) -> PathBuf {
         scenario.to_owned()
     };
     let path = dir.join(name);
-    let binary = super::fake_claude_binary();
-    if std::fs::hard_link(&binary, &path).is_err() {
-        std::fs::copy(&binary, &path).unwrap();
-    }
+    // A copy, not a hard link (super::place_fake_claude): a link to the one fake-claude
+    // every home shares would move its change time each time another home links it, so
+    // rlxd's binary identity (#58) would see a changed file, and Gatekeeper may kill it.
+    super::place_fake_claude(&path);
     dir.join(scenario)
 }
 
@@ -129,6 +129,35 @@ pub fn home_in(home: TestHome, scenario: &str, envs: &[(&str, &str)]) -> TestHom
     let paired = home.rlxd(&["call", "--as-app", "status"]);
     assert_eq!(paired.code(), Some(0), "{paired:?}");
     home
+}
+
+/// The SHA-256 of fake-claude's binary, which every [`link`] is (a hard link or a copy):
+/// what rlxd records as the binary a test's run executed (task #58).
+pub fn fake_claude_sha256() -> String {
+    static SHA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SHA.get_or_init(|| sha256_of(&super::fake_claude_binary()))
+        .clone()
+}
+
+/// The SHA-256 of the file at `path`, lowercase hex.
+pub fn sha256_of(path: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let bytes = std::fs::read(path).unwrap();
+    Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// `RLXD_TEST_PROVEN_BINARIES` naming fake-claude's binary as a build of each of
+/// `versions` the evidence read: a test-only row, honoured by test builds alone.
+pub fn proven_fake(versions: &[&str]) -> String {
+    let sha = fake_claude_sha256();
+    versions
+        .iter()
+        .map(|version| format!("{version}={sha}"))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// A new run id, as `uuidgen | tr A-Z a-z` makes one.

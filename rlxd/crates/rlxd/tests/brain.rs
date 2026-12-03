@@ -1,4 +1,4 @@
-//! The resident Python brain rlxd supervises (handoff 0.10.3, 1.6): `status.brain`, its
+//! The resident Python brain rlxd supervises (handoff 0.11.0, 1.6): `status.brain`, its
 //! restart after a kill, its backoff when it keeps dying, a brain of another release, its
 //! record in the registry, and that no brain outlives rlxd's stop.
 //!
@@ -12,7 +12,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::runs::CANARY;
-use common::{TestHome, alive, assert_valid, eventually, fake_brain, kill_hard, real_rlx};
+use common::{
+    TestHome, alive, assert_valid, eventually, eventually_or, fake_brain, kill_hard, real_rlx,
+};
 use rlxd_client::Home;
 use rlxd_proto::daemon_kinds;
 use serde_json::Value;
@@ -22,13 +24,25 @@ fn brain(home: &TestHome) -> Value {
     home.status()["brain"].clone()
 }
 
-/// The brain's pid, once one runs.
+/// The brain's pid, once one runs. If none does, the failure shows `status.brain`, whose
+/// `error` says why (such as no hello in time), and what the brain wrote to its stderr.
 fn brain_pid(home: &TestHome) -> u64 {
     let mut pid = 0;
-    eventually("a brain runs", || {
-        pid = brain(home)["pid"].as_u64().unwrap_or(0);
-        pid > 0
-    });
+    eventually_or(
+        "a brain runs",
+        || {
+            pid = brain(home)["pid"].as_u64().unwrap_or(0);
+            pid > 0
+        },
+        || {
+            let stderr = home.root().join("rlxd").join("logs").join("brain.log");
+            format!(
+                "status.brain: {}\nbrain.log:\n{}",
+                brain(home),
+                std::fs::read_to_string(stderr).unwrap_or_default()
+            )
+        },
+    );
     pid
 }
 

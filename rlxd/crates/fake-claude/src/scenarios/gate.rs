@@ -1,4 +1,4 @@
-//! The gate's scenarios (handoff 0.10.3, 5.1): each makes a tool call as Claude Code
+//! The gate's scenarios (handoff 0.11.0, 5.1): each makes a tool call as Claude Code
 //! does, asking the run's PreToolUse hook first, and runs the tool only on an allow.
 //!
 //! Every one lists the same tools in `system/init`, as objects with MCP annotations:

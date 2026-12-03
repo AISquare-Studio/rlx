@@ -1,5 +1,5 @@
 //! `claude mcp login <name>`, as rlxd's `connectors.login` runs it in a PTY (handoff
-//! 0.10.3, 2.4 and 7.7). Each prints what a login prints: a line naming the connector,
+//! 0.11.0, 2.4 and 7.7). Each prints what a login prints: a line naming the connector,
 //! the URL to open, whose query holds secrets that rlxd's log must never carry, and a
 //! wait for the browser. The URLs and their secrets are made up.
 //!

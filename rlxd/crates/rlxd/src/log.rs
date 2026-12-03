@@ -1,4 +1,4 @@
-//! rlxd's log, `<home>/rlxd/logs/rlxd.log` (handoff 0.10.3, 1.3): one line per entry,
+//! rlxd's log, `<home>/rlxd/logs/rlxd.log` (handoff 0.11.0, 1.3): one line per entry,
 //! `<RFC 3339 time> <level> <message>`. At [`MAX_BYTES`] it rotates: `rlxd.log` becomes
 //! `rlxd.log.1`, the older ones move up one, and [`KEEP`] are kept.
 //!
@@ -144,10 +144,9 @@ fn append(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-/// Logs an entry at level `debug`: detail for whoever reads the log after the fact, such
-/// as a second signal a check records but doesn't act on. Only macOS's peer check writes
-/// one so far.
-#[cfg_attr(not(target_os = "macos"), allow(unused_macros))]
+/// Logs an entry at level `debug`: detail for whoever reads the log after the fact. What
+/// shows why something took longer, as a gate's wait for an attempt's init (#70), or a
+/// second signal a check records but doesn't act on, as macOS's peer check does (#57).
 macro_rules! debug {
     ($($arg:tt)*) => { $crate::log::write("debug", format_args!($($arg)*)) };
 }
@@ -167,9 +166,7 @@ macro_rules! error {
     ($($arg:tt)*) => { $crate::log::write("error", format_args!($($arg)*)) };
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
-pub(crate) use debug;
-pub(crate) use {error, info, warning};
+pub(crate) use {debug, error, info, warning};
 
 #[cfg(test)]
 mod tests {

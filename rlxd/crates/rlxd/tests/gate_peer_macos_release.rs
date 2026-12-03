@@ -1,4 +1,4 @@
-//! The macOS gate peer check of a release build (handoff 0.10.3 rev 6, 5.1 Accept, "macOS"
+//! The macOS gate peer check of a release build (handoff 0.11.0 rev 6, 5.1 Accept, "macOS"
 //! and "The shipped binary"; task acceptance 3 (iv) and (v); #57):
 //!
 //! ```text

@@ -1,5 +1,5 @@
 //! Exclusive lock files, taken without blocking, with the primitive Python's
-//! `aisquare.core.locking` takes (handoff 0.10.3, 4.1), so the two conflict:
+//! `aisquare.core.locking` takes (handoff 0.11.0, 4.1), so the two conflict:
 //!
 //! - **POSIX:** `flock(fd, LOCK_EX | LOCK_NB)`, which is what `File::try_lock` does there.
 //! - **Windows:** `LockFileEx(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY)` on one

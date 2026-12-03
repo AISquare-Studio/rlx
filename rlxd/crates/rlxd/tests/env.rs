@@ -1,4 +1,4 @@
-//! The app's environment for Claude Code (handoff 0.10.3, 4.3): `env.set`, `env.get` and
+//! The app's environment for Claude Code (handoff 0.11.0, 4.3): `env.set`, `env.get` and
 //! `hello`'s `env`, kept in `<home>/rlxd/env.json`, and `claude` resolved on the app's
 //! `PATH`. Each test is a line of 4.3's Accept, but for those that start a run, which come
 //! with the runner. The test client, `rlxd call --as-app`, is the gate only in gate dev

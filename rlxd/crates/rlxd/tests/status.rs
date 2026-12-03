@@ -1,4 +1,4 @@
-//! `status` (handoff 0.10.3, 7.4): its three Accept lines, the background probe of
+//! `status` (handoff 0.11.0, 7.4): its three Accept lines, the background probe of
 //! Claude Code, and `runs` with runs in flight, on every OS. fake-claude stands in for
 //! Claude Code: the probe scenarios answer `claude --version` and `claude auth status
 //! --json` as Claude Code does, with `probe@example.com`.
@@ -21,10 +21,7 @@ fn fake(root: &Path, scenario: &str) -> PathBuf {
     } else {
         scenario.to_owned()
     };
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, dir.join(&name)).is_err() {
-        std::fs::copy(binary, dir.join(&name)).unwrap();
-    }
+    common::place_fake_claude(&dir.join(&name));
     dir.join(scenario)
 }
 

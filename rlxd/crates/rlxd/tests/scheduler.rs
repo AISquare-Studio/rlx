@@ -1,4 +1,4 @@
-//! The scheduler's rules (handoff 0.10.3, 2.3 and 7.6), fast: each rlxd runs on a test
+//! The scheduler's rules (handoff 0.11.0, 2.3 and 7.6), fast: each rlxd runs on a test
 //! clock (`RLXD_TEST_CLOCK`), which only `debug.clock_advance` and `debug.clock_set` move,
 //! and which answer once every decision due by then is made. So a minute's schedule takes
 //! a call, not a minute. The 7.6 Accept lines on real one-minute schedules are in
@@ -30,10 +30,7 @@ fn link(root: &Path, scenario: &str) -> PathBuf {
         scenario.to_owned()
     };
     let path = dir.join(name);
-    let binary = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
-    if std::fs::hard_link(binary, &path).is_err() {
-        std::fs::copy(binary, &path).unwrap();
-    }
+    common::place_fake_claude(&path);
     dir.join(scenario)
 }
 

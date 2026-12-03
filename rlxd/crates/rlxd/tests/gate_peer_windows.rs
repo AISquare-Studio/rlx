@@ -1,4 +1,4 @@
-//! The Windows gate peer check (handoff 0.10.3 rev 6, 5.1 Accept, "Windows"; task
+//! The Windows gate peer check (handoff 0.11.0 rev 6, 5.1 Accept, "Windows"; task
 //! acceptance 4), with rlxd outside dev mode:
 //!
 //! ```text

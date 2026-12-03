@@ -17,17 +17,21 @@ product mark's colour (:data:`MARK_VARIABLE`, :func:`theme_variable_defaults`).
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, ClassVar
 
+from rich.color import Color as RichColor
+from rich.style import Style as RichStyle
+from rich.terminal_theme import TerminalTheme
 from textual.app import App, ComposeResult
 from textual.color import Color
 from textual.containers import Vertical
+from textual.filter import dim_color
 from textual.screen import ModalScreen
 from textual.theme import Theme
 from textual.visual import VisualType
 from textual.widget import Widget
-from textual.widgets import OptionList, Static
+from textual.widgets import Checkbox, OptionList, Static
 from textual.widgets.option_list import Option
 
 from aisquare.cli.ui.autosave import Autosave
@@ -150,9 +154,28 @@ App.-theme-rlx Panes > .-unfocused Button.-style-default {
     &.-error:hover { background: $error-darken-1; }
     &:disabled, &:disabled:hover { color: $text-muted; background: $surface; }
 }
+/* Every theme from here on (M8). An agent's bar (Pause, Resume, Stop, Restart): Textual's label
+   on a coloured fill is its text colour at 87-90%, which fell to 1.78:1 on catppuccin-latte's
+   amber and 3.41:1 on solarized's blue. Black or white, whichever the fill sets off better by
+   WCAG (label_colours), reads at 4.58:1 or more on any fill; the plain button takes Textual's
+   auto. Fewer classes than rlx's rules above, so those still win on the faded side. */
+AgentView Button { color: auto 100%; }
+/* The sidebar's Spawn agent and Start captain, and the + beside Fleet: its accent, readable
+   on their grounds (action_colour); a light theme's accent was 1.49:1 to 2.74:1 there. */
+ActionRow, AddButton { color: $rlx-action; }
+/* The sidebar's highlighted row on its neutral bar, the keyboard elsewhere (selected_text_colour),
+   and on the coloured bar while the sidebar holds it, as the shell's Panes draws that bar. */
+Activatable.selected { color: $rlx-selected-text; }
+Panes > .-keyboard Activatable.selected { color: $rlx-highlight-text; }
+AgentView Button.-primary { color: $rlx-label-on-primary; }
+AgentView Button.-warning { color: $rlx-label-on-warning; }
+AgentView Button.-error { color: $rlx-label-on-error; }
+AgentView Button.-success { color: $rlx-label-on-success; }
 """
-"""The rules ``rlx`` needs beyond its colours. Both apps add them to their own CSS; they
-apply only while the theme is ``rlx`` (Textual puts ``-theme-rlx`` on the app)."""
+"""The rules our apps need beyond Textual's. Both add them to their own CSS. The first ones
+apply only while the theme is ``rlx`` (Textual puts ``-theme-rlx`` on the app), the rest under
+every theme; those read our own variables, so an app that adds this CSS merges
+:func:`theme_variable_defaults` into its ``get_theme_variable_defaults``, as both do."""
 
 FADE_RELABELLED = frozenset({"primary", "error"})
 """The button variants whose label :data:`RLX_CSS` changes on the faded side. The shell's fade
@@ -163,14 +186,30 @@ DEFAULT_THEME = RLX_THEME.name
 they can show (:func:`restore_theme`)."""
 
 
+CHECK_MARK = "✓"
+"""What a ticked checkbox shows (Q13); an unticked one shows nothing. Textual drew a dim ``X``
+in both states, told apart by its colour alone."""
+
+
+def _check_glyph(button: Checkbox) -> str:
+    """A checkbox's glyph for its state (:data:`CHECK_MARK`, or blank)."""
+    return CHECK_MARK if button.value else " "
+
+
 def register_themes(app: App[Any]) -> None:
-    """Make ``rlx`` one of ``app``'s themes, beside Textual's built-in ones.
+    """Make ``rlx`` one of ``app``'s themes, beside Textual's built-in ones, and draw every
+    checkbox ✓ or blank (:data:`CHECK_MARK`, Q13).
 
     Call it in the app's ``__init__``, before :func:`restore_theme`, and in every app that
     offers or restores the saved theme. The fleet UI and ``board -w`` share that theme, and
     each must be able to show a pick made in the other.
     """
     app.register_theme(RLX_THEME)
+    # The public Checkbox's glyph, read per box as it is drawn: every checkbox in either app,
+    # whoever builds it. Never ToggleButton's own: SelectionList reads that one off the class
+    # as a string (Textual 8.2.8, ``_selection_list.py``), and a property there broke every
+    # SelectionList (review of #563, seq 463). A RadioButton keeps its own glyph as well.
+    setattr(Checkbox, "BUTTON_INNER", property(_check_glyph))  # noqa: B010
 
 
 def _luminance(colour: Color) -> float:
@@ -222,9 +261,15 @@ def highlight_colours(theme: Theme) -> tuple[str, str]:
     primary = Color.parse(colours["primary"])
     if theme.ansi or primary.ansi is not None:
         return _terminal_bar(colours)
+    return colours["primary"], text_on(primary).hex
+
+
+def text_on(ground: Color) -> Color:
+    """Black or white, whichever reads better on ``ground``: one of the two always reads at
+    4.58:1 or more, on any colour. The text of a keyboard's bar (:func:`highlight_colours`, the
+    Stream's row, ``board.StreamList``)."""
     black, white = Color.parse("#000000"), Color.parse("#FFFFFF")
-    text = max((black, white), key=lambda ink: contrast_ratio(ink, primary))
-    return colours["primary"], text.hex
+    return max((black, white), key=lambda ink: contrast_ratio(ink, ground))
 
 
 def _terminal_bar(colours: dict[str, str]) -> tuple[str, str]:
@@ -243,13 +288,340 @@ def _terminal_bar(colours: dict[str, str]) -> tuple[str, str]:
     return (text, bar) if Color.parse(bar) == neutral else (bar, text)
 
 
+TONES: tuple[str, ...] = ("success", "warning", "error", "accent", "primary", "muted")
+"""The tones a state is drawn in (``sidebar.STATE_TONE``): the theme's own colour of each name,
+and ``muted``, its text colour toned down, read off the theme by :func:`tone_colours`."""
+
+TONE_PREFIX = "rlx-tone-"
+"""The theme variable of each tone in :data:`TONES`: ``$rlx-tone-success`` and so on."""
+
+ACTION_VARIABLE = "rlx-action"
+"""The ink of the sidebar's two actions, *Spawn agent* and *Start captain*, on their ``$boost``
+row (M8): the theme's ``accent``, as readable as :func:`readable` makes it. Light themes'
+accents were 1.49:1 (textual-light) to 2.74:1 (atom-one-light) there."""
+
+MUTED_SHARE = 0.6
+"""How much of the text colour ``muted`` keeps over the ground, before :func:`readable`."""
+
+_BLACK, _WHITE = Color(0, 0, 0), Color(255, 255, 255)
+
+
+FADED_TEXT_CONTRAST = 3.0
+"""The floor for text on the side that does not hold the keyboard, drawn at
+:data:`FADE_OPACITY` (the manager's call on #6): the fade marks the side as not the one typed
+into, and it stays clickable, so its text keeps a readable floor."""
+
+
+def readable(
+    ink: Color,
+    *grounds: Color,
+    floor: float = TEXT_CONTRAST,
+    faded_floor: float = FADED_TEXT_CONTRAST,
+    at_least: Sequence[float] = (),
+) -> Color:
+    """``ink``, or the nearest colour of its hue toward black or white (whichever the first
+    ground sets off better) that reads at ``floor`` or more on every one of ``grounds``, and at
+    ``faded_floor`` or more on each once the side fades (:func:`faded`): M8, every offered
+    theme's text at 4.5:1 where the keyboard is and 3:1 on the faded side. Moved in twentieths,
+    so a theme's own colour is kept where it reads, and changed as little as it must where it
+    does not; the far end, pure black or white, is the most any ink can do. ``at_least``, ground
+    by ground, raises ``floor`` there: a mark never reads worse than it did (:func:`state_inks`)."""
+    floors = [max([floor, *at_least[place : place + 1]]) for place in range(len(grounds))]
+
+    def reads(colour: Color) -> bool:
+        return all(
+            contrast_ratio(colour, ground) >= least
+            and contrast_ratio(faded(colour, ground), ground) >= faded_floor
+            for ground, least in zip(grounds, floors, strict=True)
+        )
+
+    if reads(ink):
+        return ink
+    toward = max((_BLACK, _WHITE), key=lambda end: contrast_ratio(end, grounds[0]))
+    for step in range(1, 21):
+        moved = ink.blend(toward, step / 20)
+        if reads(moved):
+            return moved
+    return toward
+
+
+_READABLE_BY_THEME: dict[tuple[str, str], str] = {}
+
+
+def readable_on(colour: str, theme: Theme) -> str:
+    """``colour`` (a ``#rrggbb``) made :func:`readable` on ``theme``'s sidebar grounds
+    (:data:`GROUNDS`), once per theme and colour: the status line's figure, in its dot's colour
+    (Q8). Anything else, a name or nothing, is handed back as it is, as is any colour under a
+    theme of the terminal's own ANSI colours."""
+    if not colour.startswith("#") or theme.ansi:
+        return colour
+    key = (theme.name, colour)
+    if key not in _READABLE_BY_THEME:
+        colours = theme.to_color_system().generate()
+        grounds = [Color.parse(colours[ground]) for ground in GROUNDS]
+        _READABLE_BY_THEME[key] = readable(Color.parse(colour), *grounds).hex
+    return _READABLE_BY_THEME[key]
+
+
+def drawn_ink(style: str, terminal: TerminalTheme, foreground: Color, ground: Color) -> Color:
+    """The ink Textual draws a Rich ``style`` in on ``ground``: a named colour through the app's
+    ANSI theme (``App.ansi_theme``, Textual's ``ANSIToTruecolor``), no colour as the
+    ``foreground``, and ``dim`` blended toward the ground (``textual.filter.dim_color``)."""
+    parsed = RichStyle.parse(style)
+    if parsed.color is None:
+        ink = foreground.rich_color
+    else:
+        ink = RichColor.from_triplet(parsed.color.get_truecolor(terminal, foreground=True))
+    if parsed.dim:
+        ink = dim_color(ground.rich_color, ink)
+    return Color.from_rich_color(ink)
+
+
+_INKS: dict[tuple[str, int], dict[str, str]] = {}
+
+
+def state_inks(
+    theme: Theme, terminal: TerminalTheme, states: Mapping[str, tuple[str, str, bool]]
+) -> dict[str, str]:
+    """Each state's style under ``theme`` (M8, the manager's call on #6): ``states`` gives, per
+    state, its tone (:data:`TONES`), the style 0.10.1 drew its mark in, and whether that style
+    may stand. Where that style reads, at 4.5:1 on each of :data:`GROUNDS` and 3:1 faded, it
+    stands, drawn as it was; else the tone, :func:`readable` and never under the old style's
+    own ratio on either ground. Worked out once per theme and ANSI theme. A theme of the
+    terminal's own ANSI colours has none: the old styles, which the terminal paints."""
+    key = (theme.name, id(terminal))
+    if key in _INKS:
+        return _INKS[key]
+    tones = theme_tones(theme)
+    if not tones:
+        _INKS[key] = {}
+        return _INKS[key]
+    colours = theme.to_color_system().generate()
+    grounds = [Color.parse(colours[ground]) for ground in GROUNDS]
+    foreground = Color.parse(colours["foreground"])
+    inks = {}
+    for state, (tone, old, may_stand) in states.items():
+        drawn = [drawn_ink(old, terminal, foreground, ground) for ground in grounds]
+        ratios = [contrast_ratio(ink, ground) for ink, ground in zip(drawn, grounds, strict=True)]
+        stands = may_stand and all(
+            ratio >= TEXT_CONTRAST
+            and contrast_ratio(faded(ink, ground), ground) >= FADED_TEXT_CONTRAST
+            for ink, ground, ratio in zip(drawn, grounds, ratios, strict=True)
+        )
+        if stands:
+            inks[state] = old
+        else:
+            ink = Color.parse(tones.get(tone, tones["muted"]))
+            inks[state] = readable(ink, *grounds, at_least=ratios).hex
+    _INKS[key] = inks
+    return inks
+
+
+_TONES_BY_THEME: dict[str, dict[str, str]] = {}
+
+
+def theme_tones(theme: Theme) -> dict[str, str]:
+    """:func:`tone_colours` of ``theme`` on its background, worked out once per theme name:
+    the sidebar paints every row with it, and a theme's colours do not change under its name.
+    Read off the theme itself, never ``App.theme_variables``, which a row painted at a theme
+    change still found holding the last theme's."""
+    tones = _TONES_BY_THEME.get(theme.name)
+    if tones is None:
+        tones = _TONES_BY_THEME[theme.name] = tone_colours(theme)
+    return tones
+
+
+GROUNDS: tuple[str, ...] = ("background", "surface")
+"""What the sidebar's rows are drawn on: the screen's ground, and a card's ``$surface``."""
+
+
+def tone_colours(theme: Theme, grounds: tuple[str, ...] = GROUNDS) -> dict[str, str]:
+    """Each tone of :data:`TONES` under ``theme``, readable on each of its ``grounds``
+    variables: the theme's colour of that name, or for ``muted`` its foreground at
+    :data:`MUTED_SHARE` over the first ground, through :func:`readable`. A theme of the
+    terminal's own ANSI colours, whose ratios no one can know, has none."""
+    colours = theme.to_color_system().generate()
+    under = [Color.parse(colours[ground]) for ground in grounds]
+    if theme.ansi or any(ground.ansi is not None for ground in under):
+        # Textual's own ANSI names (``ansi_default``) are no Rich colour: none, and the sidebar
+        # keeps its Rich styles (``STATE_CHIP``, ``dim``), which the terminal paints.
+        return {}
+    out = {}
+    for tone in TONES:
+        if tone == "muted":
+            ink = under[0].blend(Color.parse(colours["foreground"]), MUTED_SHARE)
+        else:
+            ink = Color.parse(colours[tone])
+        out[tone] = readable(ink, *under).hex
+    return out
+
+
+FILLS: tuple[str, ...] = ("primary", "warning", "error", "success")
+"""The coloured fills a button takes (its variant), each with a label variable
+(:data:`LABEL_PREFIX`)."""
+
+LABEL_PREFIX = "rlx-label-on-"
+"""The label on a fill of :data:`FILLS`: ``$rlx-label-on-primary`` and so on (M8)."""
+
+
+def label_colours(theme: Theme) -> dict[str, str]:
+    """The label for each fill of :data:`FILLS` under ``theme``: black or white, the one that reads
+    at 4.5:1 on it and at 3:1 with its side faded (one always does, on every theme offered), else
+    whichever reads better at rest by WCAG's ratio, which is 4.58:1 or more on any fill.
+    Textual's ``auto`` asks the fill's brightness instead, and under rlx took white, 4.31:1 on
+    its blue, where black is 4.87:1. An ANSI theme keeps Textual's own label."""
+    colours = theme.to_color_system().generate()
+    ground = Color.parse(colours["background"])
+    out = {}
+    for fill in FILLS:
+        under = Color.parse(colours[fill])
+        if theme.ansi or under.ansi is not None:
+            out[fill] = colours["button-color-foreground"]
+            continue
+
+        def reads(end: Color, under: Color = under) -> tuple[bool, float]:
+            # Both floors first (4.5:1 at rest, 3:1 with the side faded: the manager's call on
+            # #6), then the better at rest: solarized-light's amber took white, 2.82:1 faded.
+            # Textual fades a button's fill twice and its label once (RLX_CSS), as measured.
+            rest = contrast_ratio(end, under)
+            dimmed = contrast_ratio(faded(end, ground), faded(faded(under, ground), ground))
+            return (rest >= TEXT_CONTRAST and dimmed >= FADED_TEXT_CONTRAST, rest)
+
+        out[fill] = max((_BLACK, _WHITE), key=reads).hex
+    return out
+
+
+def action_colour(theme: Theme) -> str:
+    """:data:`ACTION_VARIABLE` under ``theme``: its accent, readable on the ``$boost`` row of the
+    two actions and on the sidebar's own ground, where the ``+`` beside Fleet is drawn in it."""
+    colours = theme.to_color_system().generate()
+    background = Color.parse(colours["background"])
+    boosted = background + Color.parse(colours["boost"])
+    accent = Color.parse(colours["accent"])
+    if theme.ansi or accent.ansi is not None:
+        return colours["accent"]
+    return readable(accent, boosted, background).hex
+
+
+SELECTED_TEXT_VARIABLE = "rlx-selected-text"
+"""The text on the sidebar's neutral highlight (``$primary 35%``), the bar its highlighted row
+takes while the keyboard is elsewhere: the theme's text colour, made :func:`readable` there and
+faded (the selected row read 2.48:1 on solarized-dark's faded bar). Its marks take it too
+(``sidebar.agent_row_text``)."""
+
+NEUTRAL_BAR = 0.35
+"""How much of the theme's ``primary`` the neutral bar lays over the row's ground."""
+
+
+def selected_text_colour(theme: Theme) -> str:
+    """:data:`SELECTED_TEXT_VARIABLE` under ``theme``."""
+    colours = theme.to_color_system().generate()
+    primary = Color.parse(colours["primary"])
+    if theme.ansi or primary.ansi is not None:
+        return colours["foreground"]
+    bars = [Color.parse(colours[ground]).blend(primary, NEUTRAL_BAR) for ground in GROUNDS]
+    return readable(Color.parse(colours["foreground"]), *bars).hex
+
+
+CHIP_VARIABLE = "rlx-chip"
+"""The ground of the Board Stream's neutral chips (#99, the owner's "muted and relative to the
+theme"): the theme's text colour at :data:`NEUTRAL_STRENGTH` over its ``surface``, the Stream's
+own ground. A line's author and its kind sit on it, in an ink of :data:`CHIP_INK_PREFIX`. They
+were reverse video before: the role's colour, or the text colour itself, as a solid fill."""
+
+CHIP_INK_PREFIX = "rlx-chip-ink-"
+"""The ink of each tone of :data:`CHIP_INKS` on the neutral chip: ``$rlx-chip-ink-success`` and
+so on, the tone made :func:`readable` there."""
+
+CHIP_INKS: tuple[str, ...] = (
+    "foreground",
+    "muted",
+    "primary",
+    "secondary",
+    "accent",
+    "success",
+    "warning",
+    "error",
+)
+"""The tones a neutral chip's text is drawn in: the theme's colour of each name, ``foreground``
+its text colour, and ``muted`` that toned down (as :func:`tone_colours`' ``muted``)."""
+
+TINT_PREFIX = "rlx-tint-"
+"""A status chip's ground, ``$rlx-tint-warning``: the tone at :data:`TINT_STRENGTH` over the
+theme's ``surface``; and its ink, ``$rlx-tint-warning-ink``, the tone made :func:`readable` on
+that tint."""
+
+TINTS: tuple[str, ...] = ("primary", "success", "warning", "error")
+"""The tones a chip's ground is tinted with (a status: review, doing and done, waiting, blocked)."""
+
+TINT_STRENGTH = 0.15
+"""How much of its tone a tinted chip lays over the surface: a wash, not a fill."""
+
+NEUTRAL_STRENGTH = 0.08
+"""How much of the text colour the neutral chip lays over the surface: enough to read as a chip."""
+
+TEXT_OVER_MUTED = 1.4
+"""How many times the muted ink's ratio on the neutral chip its text colour must read at, so a
+``todo`` (the text colour) and a ``dropped`` (muted) stay apart. Where a theme's own text is
+faint (solarized-dark, atom-one-dark), :func:`readable` raised both to the same 4.5:1 and the
+two chips were one colour (#99's tester: dE 2.2, rc's 13.3)."""
+
+_CHIPS_BY_THEME: dict[str, dict[str, str]] = {}
+
+
+def chip_colours(theme: Theme) -> dict[str, str]:
+    """The Board's chip variables under ``theme`` (#99): :data:`CHIP_VARIABLE`, each ink of
+    :data:`CHIP_INKS` on it, and each tint of :data:`TINTS` with its ink. Every ink reads at
+    4.5:1 or more on its ground, and at 3:1 with its side faded (:func:`readable`); the text
+    colour's at :data:`TEXT_OVER_MUTED` times the muted's. Worked out once per theme name, as
+    :func:`theme_tones` is.
+
+    A theme of the terminal's own ANSI colours, whose ratios no one can know, lays the terminal's
+    own background (``ansi_default``) as every chip's ground: its chips are the tone's ANSI colour
+    as text on the terminal's own pair, which on a row reads as no fill at all, and on the
+    keyboard's row keeps the chip readable where the cursor's bar would take its text colour."""
+    chips = _CHIPS_BY_THEME.get(theme.name)
+    if chips is not None:
+        return chips
+    colours = theme.to_color_system().generate()
+    surface = Color.parse(colours["surface"])
+    tones = [Color.parse(colours[tone]) for tone in (*TINTS, "foreground")]
+    if theme.ansi or any(colour.ansi is not None for colour in (surface, *tones)):
+        inks = {tone: colours[tone] for tone in CHIP_INKS if tone in colours}
+        inks["muted"] = "ansi_bright_black"
+        chips = {CHIP_VARIABLE: "ansi_default"}
+        chips.update({f"{CHIP_INK_PREFIX}{tone}": inks[tone] for tone in CHIP_INKS})
+        for tone in TINTS:
+            chips[f"{TINT_PREFIX}{tone}"] = "ansi_default"
+            chips[f"{TINT_PREFIX}{tone}-ink"] = colours[tone]
+    else:
+        foreground = Color.parse(colours["foreground"])
+        neutral = surface.blend(foreground, NEUTRAL_STRENGTH)
+        muted = readable(neutral.blend(foreground, MUTED_SHARE), neutral)
+        clear_of_muted = (contrast_ratio(muted, neutral) * TEXT_OVER_MUTED,)
+        own = {"foreground": readable(foreground, neutral, at_least=clear_of_muted), "muted": muted}
+        chips = {CHIP_VARIABLE: neutral.hex}
+        for tone in CHIP_INKS:
+            ink = own[tone] if tone in own else readable(Color.parse(colours[tone]), neutral)
+            chips[f"{CHIP_INK_PREFIX}{tone}"] = ink.hex
+        for tone in TINTS:
+            ink = Color.parse(colours[tone])
+            ground = surface.blend(ink, TINT_STRENGTH)
+            chips[f"{TINT_PREFIX}{tone}"] = ground.hex
+            chips[f"{TINT_PREFIX}{tone}-ink"] = readable(ink, ground).hex
+    _CHIPS_BY_THEME[theme.name] = chips
+    return chips
+
+
 def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
     """The variables our apps add to every theme: the mark's (:data:`MARK_VARIABLE`, as
-    :func:`mark_colour`) and the sidebar's highlight while it holds the keyboard
-    (:data:`HIGHLIGHT_VARIABLE`, :data:`HIGHLIGHT_TEXT_VARIABLE`, as :func:`highlight_colours`).
+    :func:`mark_colour`), the sidebar's highlight while it holds the keyboard
+    (:data:`HIGHLIGHT_VARIABLE`, :data:`HIGHLIGHT_TEXT_VARIABLE`, as :func:`highlight_colours`),
+    each state's tone (:data:`TONE_PREFIX`, as :func:`tone_colours`), the sidebar actions'
+    ink (:data:`ACTION_VARIABLE`) and the Board's chips (:func:`chip_colours`).
 
     Merge it into the app's ``get_theme_variable_defaults``, Textual's place for an app's
-    own variables. A theme that sets one (``rlx`` sets all three) overrides it there.
+    own variables. A theme that sets one (``rlx`` sets the first three) overrides it there.
     """
     theme = app.current_theme
     bar, text = highlight_colours(theme)
@@ -257,6 +629,11 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
         MARK_VARIABLE: mark_colour(theme),
         HIGHLIGHT_VARIABLE: bar,
         HIGHLIGHT_TEXT_VARIABLE: text,
+        **{f"{TONE_PREFIX}{tone}": colour for tone, colour in theme_tones(theme).items()},
+        ACTION_VARIABLE: action_colour(theme),
+        **{f"{LABEL_PREFIX}{fill}": colour for fill, colour in label_colours(theme).items()},
+        SELECTED_TEXT_VARIABLE: selected_text_colour(theme),
+        **chip_colours(theme),
     }
 
 
