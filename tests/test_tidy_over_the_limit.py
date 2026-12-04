@@ -468,6 +468,8 @@ def test_on_native_windows_a_pass_over_the_limit_reads_the_size_frees_nothing_an
     assert f"their limit is 25.0 GB; {tidy.FREES_NOTHING_HERE}" in shown.output, shown.output
     assert row.detail.endswith(f"; {tidy.FREES_NOTHING_HERE}"), row.detail
     assert "would free" not in row.detail, "tidy frees nothing there either (reviewer #8372)"
+    assert row.status is CheckStatus.warn, "over the limit: the row's one warning there (#8395)"
+    assert row.ui_fix == "rlx only reports this here: on native Windows it frees nothing"
     assert shown.output.startswith(f"{tidy.REPORTS_ONLY}\n"), "rlx tidy's words lead with it"
     for words in (shown.output, row.detail, row.ui_fix or ""):
         assert "manager" not in words and "is held" not in words, words
