@@ -48,9 +48,18 @@ PASS_DUE = tidy.pass_due
 KEPT_WHY = "commits on no remote branch yet — push them, then reap again"
 """Reap's words for an ended tree it keeps (``fleet._why_kept``)."""
 
-posix_only = pytest.mark.skipif(
+frees_here = pytest.mark.skipif(
     sys.platform == "win32",
-    reason="tidy deletes nothing on native Windows: no periodic pass runs there",
+    reason="tidy deletes nothing on native Windows (manager #3647): this pins what a pass frees",
+)
+asks_here = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="rlx asks no one on native Windows, where its pass frees nothing (the manager's "
+    "ruling on the Windows fix): this pins the ask",
+)
+links_here = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="it makes a symlink, which native Windows allows only with a privilege",
 )
 
 
@@ -240,7 +249,7 @@ def _pass_of(watcher: watch_service.Watcher, now: datetime) -> tidy.PassReport |
 # --- the estimate, and the early pass ----------------------------------------------------------
 
 
-@posix_only
+@frees_here
 def test_an_estimate_that_crosses_starts_a_pass_early_that_frees_largest_first_down_to_80(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
@@ -277,7 +286,7 @@ def test_an_estimate_that_crosses_starts_a_pass_early_that_frees_largest_first_d
     assert tidy.pass_due(T0 + timedelta(minutes=30)) is False, "the estimate is 20 GB now"
 
 
-@posix_only
+@frees_here
 def test_the_stop_line_is_80_of_the_limit_where_80_and_100_part(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
@@ -296,7 +305,7 @@ def test_the_stop_line_is_80_of_the_limit_where_80_and_100_part(
     assert done.held is None and _asks() == [] and nudges == []
 
 
-@posix_only
+@frees_here
 def test_under_automatic_a_disk_filled_from_outside_lowers_the_limit_and_rlx_frees_and_asks(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
@@ -336,7 +345,6 @@ def test_under_automatic_a_disk_filled_from_outside_lowers_the_limit_and_rlx_fre
         assert tidy.pass_due(T0 + timedelta(minutes=minutes)) is False, "no loop at the line"
 
 
-@posix_only
 def test_early_passes_are_ten_minutes_apart_and_wait_on_a_rise_once_one_ended_over(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
@@ -367,7 +375,7 @@ def test_after_a_pass_that_raised_the_size_starts_none_early(disk: Disk) -> None
         assert tidy._early(T0 + timedelta(minutes=15), load_config().tidy, None) is not failed
 
 
-@posix_only
+@frees_here
 def test_a_pass_its_stop_line_cut_short_leaves_reap_s_branch_sweep_for_later(
     tmp_path: Path,
 ) -> None:
@@ -397,7 +405,6 @@ def test_a_pass_its_stop_line_cut_short_leaves_reap_s_branch_sweep_for_later(
     assert len(whole.freed) == 2 and whole.left == [] and swept == ["swept"]
 
 
-@posix_only
 def test_a_disk_filled_from_outside_rlx_s_folders_is_one_early_pass_with_no_ask_and_no_line(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
@@ -420,23 +427,47 @@ def test_a_disk_filled_from_outside_rlx_s_folders_is_one_early_pass_with_no_ask_
     assert tidy.pass_due(T0 + timedelta(minutes=30)) is False
 
 
-def test_on_native_windows_the_size_starts_no_pass(
-    disk: Disk, monkeypatch: pytest.MonkeyPatch
+def test_on_native_windows_a_pass_over_the_limit_reads_the_size_frees_nothing_and_asks_no_one(
+    disk: Disk,
+    project: ProjectInfo,
+    nudges: list[tuple[str, str | None]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Windows reads and says the size, and frees nothing (as PR 1): no pass, early or not."""
-    disk.add("coder-1", 4 * GB)
-    tidy._write_stamp(
-        {
-            "last_pass_at": T0.isoformat(),
-            "count": tidy.Count(4 * GB, T0, 1.0, disk.free["bytes"]).as_json(),
-        }
-    )
-    disk.free["bytes"] -= 30 * GB
-    monkeypatch.setattr(tidy, "DELETES", True)
-    assert tidy.pass_due(T0 + timedelta(minutes=15)) is True, "the control: due where it deletes"
+    """The manager's ruling on the Windows fix: where tidy deletes nothing (``DELETES``), the
+    pass reads the size as anywhere else, the early pass and its ten minutes included, and
+    then deletes nothing, frees nothing and asks nobody. The Doctor's row and ``rlx tidy`` say
+    the size against the limit, and that rlx frees none of it by itself there."""
     monkeypatch.setattr(tidy, "DELETES", False)
-    assert tidy.pass_due(T0 + timedelta(minutes=15)) is False
-    assert tidy.periodic_pass(T0 + timedelta(minutes=15)) is None
+    disk.add("ended-1", 10 * GB, freeable=True)
+    _held_trees(disk, project)
+    _seat_manager(project)
+
+    first = tidy.periodic_pass(T0)
+
+    assert first is not None and first.freed_bytes == 0 and first.not_freed == 1
+    assert disk.freed == [] and (disk.trees / "ended-1").is_dir(), "no delete is called"
+    assert first.held is None and first.asked is None and first.receipt is None
+    stamp = tidy.read_stamp()
+    assert stamp["count"]["bytes"] == 45 * GB and stamp["limit_bytes"] == 25 * GB
+    assert "ask" not in stamp and "over" not in stamp
+    assert _events() == [] and nudges == [] and not tidy.held_path().exists()
+
+    disk.grow("coder-1", GB)  # 1 GB above where the pass left them: an early pass is due
+    assert tidy.pass_due(T0 + timedelta(minutes=9)) is False, "ten minutes apart there too"
+    early = tidy.periodic_pass(T0 + timedelta(minutes=15))
+    assert early is not None and early.early and early.freed_bytes == 0
+    assert tidy.read_stamp()["count"]["bytes"] == 46 * GB
+    assert _events() == [] and nudges == [] and not tidy.held_path().exists()
+
+    reading = tidy.size_reading()
+    shown = CliRunner().invoke(app, ["tidy", "--dry-run"])
+    row = diagnostics._check_disk()
+    assert tidy.held_said(reading) is None, "nothing is said held where rlx asks no one"
+    assert shown.exit_code == 0, shown.output
+    assert f"their limit is 25.0 GB; {tidy.FREES_NOTHING_HERE}" in shown.output, shown.output
+    assert row.detail.endswith(f"; {tidy.FREES_NOTHING_HERE}"), row.detail
+    for words in (shown.output, row.detail, row.ui_fix or ""):
+        assert "manager" not in words and "is held" not in words, words
 
 
 # --- what is held, and the ask -----------------------------------------------------------------
@@ -462,7 +493,7 @@ def _ask_said(file: Path) -> str:
     )
 
 
-@posix_only
+@asks_here
 def test_a_held_tree_is_asked_about_once_again_a_day_on_or_once_it_grows_a_tenth(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
@@ -518,7 +549,7 @@ def test_a_held_tree_is_asked_about_once_again_a_day_on_or_once_it_grows_a_tenth
     assert tidy.read_stamp()["ask"]["held_bytes"] == 37 * GB + GB // 2
 
 
-@posix_only
+@asks_here
 def test_a_count_that_breaks_is_no_new_crossing(
     disk: Disk,
     project: ProjectInfo,
@@ -539,7 +570,7 @@ def test_a_count_that_breaks_is_no_new_crossing(
     assert len(_asks()) == 1, "asked once, as the day between two asks holds"
 
 
-@posix_only
+@asks_here
 def test_the_ask_is_addressed_to_the_manager_and_wakes_no_one_else(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
@@ -559,7 +590,7 @@ def test_the_ask_is_addressed_to_the_manager_and_wakes_no_one_else(
     assert nudges == [(BOARD, fleet_service.board_of_row(manager))]
 
 
-@posix_only
+@asks_here
 def test_no_event_written_is_of_a_kind_that_reaches_the_person(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
@@ -615,7 +646,7 @@ def test_no_event_written_is_of_a_kind_that_reaches_the_person(
         ), f"a reply of the person's to the phone: {event}"
 
 
-@posix_only
+@asks_here
 def test_with_no_manager_seated_nothing_is_written_and_the_doctor_and_tidy_say_so(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
@@ -653,7 +684,7 @@ def _session_folder(project_slug: str, session_id: str) -> Path:
     return claude_accounts.tmp_root() / "2" / "claude-501" / project_slug / session_id
 
 
-@posix_only
+@asks_here
 def test_the_accounts_temp_is_held_per_session_and_asked_of_its_session_s_project(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
@@ -692,7 +723,7 @@ def test_the_accounts_temp_is_held_per_session_and_asked_of_its_session_s_projec
     assert not any(line.endswith(slot) for line in lines), "a slot is no held folder"
 
 
-@posix_only
+@asks_here
 def test_a_session_s_temp_no_row_names_counts_to_the_board_its_session_is_on(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
@@ -714,7 +745,7 @@ def test_a_session_s_temp_no_row_names_counts_to_the_board_its_session_is_on(
     assert f"To bring them to 20.0 GB: {paths.shown(folder)}, 30.0 GB (" in ask.text, ask.text
 
 
-@posix_only
+@links_here
 def test_a_walk_of_the_accounts_temp_sizes_each_session_and_totals_what_its_slots_take(
     tmp_path: Path,
 ) -> None:
@@ -753,7 +784,7 @@ def test_a_walk_of_the_accounts_temp_sizes_each_session_and_totals_what_its_slot
     assert sizes[real / "2/claude-501/-proj/link"] < 400_000, "a link counts for itself alone"
 
 
-@posix_only
+@asks_here
 def test_where_no_project_can_be_named_for_what_is_held_rlx_says_that_and_asks_no_one(
     disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]]
 ) -> None:
@@ -786,7 +817,7 @@ def test_where_no_project_can_be_named_for_what_is_held_rlx_says_that_and_asks_n
 # --- a delete that fails --------------------------------------------------------------------------
 
 
-@posix_only
+@frees_here
 def test_a_delete_that_fails_is_said_once_and_the_pass_goes_on(disk: Disk) -> None:
     disk.add("ended-1", 2 * GB, freeable=True)
     disk.add("ended-2", 3 * GB, freeable=True)
@@ -822,7 +853,7 @@ def test_a_delete_that_fails_is_said_once_and_the_pass_goes_on(disk: Disk) -> No
     assert paths.shown(failed) in tail and "Permission denied" in tail, shown
 
 
-@posix_only
+@frees_here
 def test_a_delete_that_fails_in_a_pass_that_frees_under_a_gb_is_said_on_the_board_once(
     disk: Disk,
 ) -> None:

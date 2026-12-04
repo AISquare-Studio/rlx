@@ -1580,8 +1580,8 @@ def periodic_pass(
     ends over it asks the project's manager about the rest (:func:`_after`). The count, less
     what was freed, goes in the stamp. A pass begins early when the tick's estimate crosses the
     limit (:func:`_early`). On native Windows, where tidy deletes nothing (:data:`DELETES`), the
-    pass is the same, and frees nothing (:func:`apply` reports each item its plan holds): the
-    stamp has the size, the free space and the limit.
+    pass is the same up to its count, and then frees nothing (:func:`apply` reports each item
+    its plan holds) and asks no one: the stamp has the size, the free space and the limit.
 
     ``last_attempt``: when the caller last ran a pass (:func:`is_due`). A pass whose stamp could
     not be written is still returned, with :attr:`PassReport.stamp_error`: it ran. One ended
@@ -2297,6 +2297,11 @@ def _after(
     - where it ended over it, the ask about what is held (:func:`_ask`), kept while still over
       and dropped once under, so the next time over is a new crossing.
 
+    On native Windows (:data:`DELETES`), where the pass frees nothing, the count, the free space
+    and the limit alone: no ``over``, nothing held and no ask (the manager's ruling on the
+    Windows fix). The size is said against the limit there, with that rlx frees none of it by
+    itself (:data:`FREES_NOTHING_HERE`).
+
     Never raised out of: what fails keeps the last count and the last ask (a count that broke
     is no new crossing), and the pass is not the worse for it.
     """
@@ -2317,7 +2322,7 @@ def _after(
         ended = max(0, began.total - done.bytes)
         said["count"] = replace(began.walked, bytes=ended, free=free).as_json()
         limit = began.limit
-        if not (began.over or ended > limit):
+        if not DELETES or not (began.over or ended > limit):
             return said, {}
         over: dict[str, Any] = {"limit": limit, "began": began.total, "ended": ended}
         report: dict[str, Any] = {"limit": limit, "began": began.total, "ended": ended}
