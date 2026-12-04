@@ -278,13 +278,18 @@ def _explainability_step(decision: bool | None) -> list[str]:
         offer = explainability_service.shipping_offer()
     except Exception:  # setup must not die of an optional step
         return []
+    level = explainability_service.redaction_now()
+    ships = explainability_service.what_ships(level)
+    # With redaction off, what that carries, in a sentence of its own (SH2).
+    said = explainability_service.redaction_off_said(level)
     if decision is None:
         if not offer.available:
             return []
         return [
-            "Explainability: this machine can ship "
-            f"{explainability_service.ShippingOffer.CAPTURES} to {offer.gateway_url}. "
-            "Off until you ask for it" + prog.shell_advice(": aisquare init --explainability")
+            f"Explainability: this machine can ship {ships} to {offer.gateway_url}. "
+            + (f"{said} " if said else "")
+            + "Off until you ask for it"
+            + prog.shell_advice(": aisquare init --explainability")
         ]
     if not offer.available:
         return [f"Explainability not configured — {offer.reason}"]
@@ -292,8 +297,9 @@ def _explainability_step(decision: bool | None) -> list[str]:
     if not state.configured:
         return [f"Explainability not configured — {state.reason}"]
     return [
-        f"Explainability on: shipping {explainability_service.ShippingOffer.CAPTURES} "
-        f"to {state.gateway_url}." + prog.shell_advice(" Drain with: aisquare explainability ship")
+        f"Explainability on: shipping {ships} to {state.gateway_url}."
+        + (f" {said}" if said else "")
+        + prog.shell_advice(" Drain with: aisquare explainability ship")
     ]
 
 
