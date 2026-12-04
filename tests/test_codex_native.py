@@ -3692,7 +3692,15 @@ def test_real_codex_approval_and_question_are_answered_from_the_remote_page(
                 {"label": "2", "keys": ["2"]},
                 {"label": "No", "keys": ["Escape"]},
             ]
-            assert "Would you like to run" in srv.run("capture-pane", "-p", "-t", pane)
+            # Its view, drawn: the card can come first, as Codex records the call before its
+            # hooks run and draws its view after (`answer`). Read once, 0.174.0's pane on CI's
+            # ubuntu still held the launch line under the card (job 144916226983).
+            until(
+                lambda: "Would you like to run" in srv.run("capture-pane", "-p", "-t", pane),
+                20,
+                "its approval view",
+                pane,
+            )
             answer(asked, "1")
             until(first.exists, 30, "the command the phone approved ran", pane)
             # Its turn ends on a question: an `asked` card once its Stop says waiting.
