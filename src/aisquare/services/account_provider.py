@@ -223,29 +223,40 @@ def on_provider(
 
 def allow_board(routed: Routed) -> list[str]:
     """Make sure the slot a launch runs on allows rlx's board commands in its own settings.json
-    (``claude_provider.board_rules``), idempotently: nothing written, and nothing said, when
-    they are there. A line when they were added, and one when they could not be, which never
-    stops the launch: its agent then asks before each. And a line naming what its own deny
-    refuses of them (:func:`denied_board`): a deny is the owner's, never dropped, and Claude
-    Code refuses what it covers whatever the allow says."""
+    (``claude_provider.board_rules``), and no longer the whole groups it once allowed
+    (``claude_provider.retired_board_rules``: ``aisquare team:*`` let an agent run any program
+    and write rlx's config, board #31501), idempotently: nothing written, and nothing said,
+    when it is so. A line when it changed, naming the rules taken out, and one when it could
+    not, which never stops the launch: its agent then asks before each. And a line naming what
+    its own deny refuses of them (:func:`denied_board`): a deny is the owner's, never dropped,
+    and Claude Code refuses what it covers whatever the allow says."""
     from aisquare.core import claude_sharing
 
     rules = claude_provider.board_rules()
+    retired = claude_provider.retired_board_rules()
+    taken_out = claude_sharing.allowing(routed.account, retired)
     try:
-        added = claude_sharing.allow_rules(routed.account, rules)
+        changed = claude_sharing.allow_rules(routed.account, rules, retired=retired)
     except (claude_sharing.SharingError, OSError) as exc:
         return [
             f"rlx's board commands are not allowed in {routed.name}'s settings.json ({exc}): "
             "its agent asks before each"
         ]
     notes = []
-    if added:
-        commands = ", ".join(claude_provider.BOARD_COMMANDS)
-        notes.append(f"{routed.name} now allows rlx's board commands ({commands})")
+    if changed:
+        commands = claude_provider.board_commands_said()
+        notes.append(
+            f"{routed.name} now allows rlx's board commands ({commands})"
+            + (
+                f"; {', '.join(taken_out)} taken out: the rest of those commands asks"
+                if taken_out
+                else ""
+            )
+        )
     denied = denied_board(routed.account)
     if denied:
         rules_said = ", ".join(denied)
-        stopped = ", ".join(_board_commands_caught(denied))
+        stopped = claude_provider.board_commands_said(_board_commands_caught(denied))
         notes.append(
             f"{routed.name}'s settings.json denies {rules_said}: its agent will not run what "
             f"that covers of rlx's board commands ({stopped})"
