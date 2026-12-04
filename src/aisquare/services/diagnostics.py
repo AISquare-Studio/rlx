@@ -3470,20 +3470,28 @@ def _check_disk() -> DoctorCheck:
 def _disk_detail(use: DiskUse) -> str:
     """``disk``'s detail: the sizes, "at least" where the look ran out of time, and what tidy
     would free, now or as of the last pass (local time). A size the look never reached is
-    said so, never as "at least 0 B" (reviewer #4085, NIT 1)."""
+    said so, never as "at least 0 B" (reviewer #4085, NIT 1).
+
+    With a limit (OA6), the size is said against it: "rlx's folders take 63.0 GB of their
+    25.0 GB limit". Over it is said by the numbers alone, never as a warning: nothing failed.
+    Where the look ran out of time, the last periodic pass's full count is said beside it."""
     from aisquare.services.tidy import size_text
 
     def amount(count: int, whole: bool) -> str:
         return size_text(count) if whole else f"at least {size_text(count)}"
 
     whole, trees = use.use_whole, use.trees_whole
+    limit = size_text(use.limit) if use.limit is not None else None
     if not (trees or use.worktrees):
         sizes = "rlx's folders: not reached in time"
+        if limit is not None:
+            sizes += f"; their limit is {limit}"
     else:
         head = (
             f"rlx's folders take {amount(use.total, whole)}"
+            + (f" of their {limit} limit" if limit is not None else "")
             if whole or use.total
-            else "rlx's folders"
+            else "rlx's folders" + (f" (their limit is {limit})" if limit is not None else "")
         )
         caches = (
             f" (build caches {amount(use.build_caches, trees)} of it)"
@@ -3502,6 +3510,8 @@ def _disk_detail(use: DiskUse) -> str:
         if use.free_whole or use.would_free
         else "what tidy would free was not reached in time"
     )
+    if not whole and use.counted is not None and use.counted_said is not None:
+        sizes += f"; the last full count was {size_text(use.counted)} {use.counted_said}"
     said = f"{sizes}; {free}"
     if use.as_of_said is not None:  # tidy's to say: no clock is spelt here (#152)
         said += f" as of its last pass {use.as_of_said}, which freed {size_text(use.freed_then)}"

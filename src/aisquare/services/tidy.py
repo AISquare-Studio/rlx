@@ -1515,7 +1515,9 @@ def periodic_pass(
     and nudges no one; a pass that freed :data:`RECEIPT_BYTES` or more says so in one line on
     one board (:func:`_say_it`). ``None``: not due, off, another pass is running, or a move of
     the home is (:func:`a_home_move_runs`). Never on native Windows, where tidy deletes nothing
-    (:data:`DELETES`).
+    (:data:`DELETES`). After the rules, under the same lock, the full count of rlx's folders
+    against their limit goes in the stamp (OA6, :func:`_counted`): taken anew, or the last one
+    kept where it holds.
 
     ``last_attempt``: when the caller last ran a pass (:func:`is_due`). A pass whose stamp could
     not be written is still returned, with :attr:`PassReport.stamp_error`: it ran. One ended
@@ -1534,7 +1536,10 @@ def periodic_pass(
     lock = pass_lock()
     if lock is None:
         return None
-    failed = {"last_pass_at": at.isoformat(timespec="seconds"), "failed": True}
+    stamp = read_stamp()
+    # A failed pass keeps the last full count (OA6), so the next one may still skip its walk.
+    kept = {"count": stamp["count"]} if last_count(stamp) is not None else {}
+    failed = {"last_pass_at": at.isoformat(timespec="seconds"), "failed": True, **kept}
     with contextlib.ExitStack() as stack:
         try:
             stack.enter_context(locking.holding(lock, wait_s=0, mode=0o600))
@@ -1557,8 +1562,11 @@ def periodic_pass(
             _write_failed_stamp(failed)
             raise
         report = _pass_report(at, done)
+        counted = _counted(at, made.roots, stamp)  # OA6: under the lock, one walk at a time
         try:
-            _write_stamp({"last_pass_at": at.isoformat(timespec="seconds"), **_totals(report)})
+            _write_stamp(
+                {"last_pass_at": at.isoformat(timespec="seconds"), **_totals(report), **counted}
+            )
         except OSError as exc:  # the pass ran: said so, never as a failed pass (MINOR 1)
             report = replace(report, stamp_error=f"{type(exc).__name__}: {exc}")
     if report.freed_bytes < RECEIPT_BYTES:
@@ -1761,6 +1769,12 @@ class DiskUse:
     as_of_said: str | None = None
     """When :attr:`as_of` was, as the row says it (:func:`pass_time_said`), against the look's
     own clock."""
+    limit: int | None = None
+    """The limit rlx's folders are read against (OA6, :func:`limit_bytes`); ``None``: none."""
+    counted: int | None = None
+    """The last full count (OA6, :func:`last_count`), said where this look ran out of time."""
+    counted_said: str | None = None
+    """When that count was, as the row says it (:func:`pass_time_said`)."""
 
     @property
     def total(self) -> int:
@@ -1834,6 +1848,7 @@ def disk_use(*, budget_s: float | None = None, now: datetime | None = None) -> D
         except cachedir.OutOfTime:
             free_whole = False
     roots = made.roots if made.roots != Roots() else _disk_roots()
+    reading = size_reading(roots)  # a statvfs and the stamp: no walk, so outside the budget
     trees = _measure(roots.trees, deadline, caches=True)
     temp = _measure(roots.temp, deadline)
     return DiskUse(
@@ -1848,6 +1863,11 @@ def disk_use(*, budget_s: float | None = None, now: datetime | None = None) -> D
         unreadable=(*trees.unreadable, *temp.unreadable),
         trees_whole=trees.whole,
         as_of_said=pass_time_said(fresh.at, at) if fresh else None,
+        limit=reading.limit,
+        counted=reading.counted.bytes if reading.counted is not None else None,
+        counted_said=(
+            pass_time_said(reading.counted.at, at) if reading.counted is not None else None
+        ),
     )
 
 
@@ -1898,3 +1918,208 @@ def _measure(roots: Iterable[Path], deadline: float, *, caches: bool = False) ->
         total += size
         inside += found
     return _Measured(total, inside, True, tuple(unreadable))
+
+
+# --- OA6: rlx's folders against a limit the person sets ---------------------------------------
+
+AUTO_LIMIT_BYTES = 25 * 10**9
+"""The automatic limit's ceiling: 25 GB (OA6, the plan's reading of the owner's Mac: room for
+its largest Rust build, 17.9 GB, plus a few Python worktrees and the latest pytest runs)."""
+AUTO_LIMIT_SHARE = 0.10
+"""The automatic limit's share of the free space: a tenth (OA6): 5 GB at 50 GB free."""
+COUNT_KEEPS = timedelta(hours=24)
+"""How long a full count may stand in for a new one, under :func:`_count_holds`'s rule."""
+
+
+def limit_bytes(setting: float | str, free: int | None) -> int | None:
+    """``[tidy] limit_gb`` in bytes against ``free`` bytes: ``"auto"`` is the lower of
+    :data:`AUTO_LIMIT_SHARE` of the free space and :data:`AUTO_LIMIT_BYTES`, a number is that
+    many GB (10**9 bytes, as :func:`size_text` says them). ``None``: no limit, for ``0``, or for
+    ``"auto"`` where the free space could not be read."""
+    if setting == "auto":
+        return None if free is None else min(int(free * AUTO_LIMIT_SHARE), AUTO_LIMIT_BYTES)
+    gb = float(setting)
+    return int(gb * 10**9) if gb > 0 else None
+
+
+def _volume_free(path: Path) -> tuple[int, int]:
+    """The volume ``path`` is on (its device) and the space free there for this user
+    (``shutil.disk_usage``: ``statvfs`` on POSIX, ``GetDiskFreeSpaceExW`` on Windows)."""
+    return os.stat(path).st_dev, shutil.disk_usage(path).free
+
+
+def _nearest_there(path: Path) -> Path | None:
+    """``path``, or the nearest folder above it that is there: a root not made yet is on the
+    volume its parent is on."""
+    for here in (path, *path.parents):
+        if _there(here):
+            return here
+    return None
+
+
+def free_bytes(roots: Roots) -> int | None:
+    """The free space the limit is read against (OA6): on the volume that holds the counted
+    roots (:attr:`Roots.trees` and :attr:`Roots.temp`), or on the one with the least free if
+    they span several. ``None`` when none could be asked."""
+    free: dict[int, int] = {}
+    for root in sorted((*roots.trees, *roots.temp)):
+        here = _nearest_there(root)
+        if here is None:
+            continue
+        try:
+            volume, left = _volume_free(here)
+        except OSError:
+            continue
+        free.setdefault(volume, left)
+    return min(free.values()) if free else None
+
+
+@dataclass(frozen=True)
+class Count:
+    """One full count of rlx's folders (OA6): a periodic pass's walk of the counted roots,
+    whole, with no time budget, on the pass's own thread. Kept in the pass's stamp."""
+
+    bytes: int
+    at: datetime
+    """The pass's time."""
+    seconds: float
+    """How long the walk took."""
+    free: int | None
+    """The free space when it was taken: the skip rule's baseline (:func:`_count_holds`)."""
+    unreadable: tuple[str, ...] = ()
+    """Roots that could not be listed: nothing in them was counted."""
+
+    def as_json(self) -> dict[str, Any]:
+        return {
+            "bytes": self.bytes,
+            "at": self.at.isoformat(timespec="seconds"),
+            "seconds": self.seconds,
+            "free_bytes": self.free,
+            "unreadable": list(self.unreadable),
+        }
+
+
+def last_count(stamp: dict[str, Any] | None = None) -> Count | None:
+    """The last full count, from the periodic pass's stamp; ``None`` where there is none, or
+    none that can be read."""
+    found = (read_stamp() if stamp is None else stamp).get("count")
+    if not isinstance(found, dict):
+        return None
+    try:
+        size, seconds, free = found["bytes"], found["seconds"], found.get("free_bytes")
+        at = datetime.fromisoformat(str(found["at"]))
+    except (KeyError, ValueError):
+        return None
+    if type(size) is not int or size < 0 or at.tzinfo is None:
+        return None
+    if not isinstance(seconds, int | float) or isinstance(seconds, bool):
+        return None
+    if free is not None and type(free) is not int:
+        return None
+    unreadable = found.get("unreadable") or []
+    return Count(
+        bytes=size,
+        at=at,
+        seconds=float(seconds),
+        free=free,
+        unreadable=tuple(str(root) for root in unreadable) if isinstance(unreadable, list) else (),
+    )
+
+
+def _count_holds(last: Count, at: datetime, free: int | None, limit: int) -> bool:
+    """Whether ``last`` stands in for a new walk (the manager's cost rule, #8100): its total is
+    under half the limit, it is under :data:`COUNT_KEEPS` old, and the free space has not
+    dropped by more than a tenth of the limit since. Each fails toward walking: a clock set
+    back, or a free space either side does not know."""
+    if last.bytes * 2 >= limit:
+        return False
+    if not timedelta(0) <= at - last.at < COUNT_KEEPS:
+        return False
+    if free is None or last.free is None:
+        return False
+    return (last.free - free) * 10 <= limit
+
+
+def _counted(at: datetime, roots: Roots, stamp: dict[str, Any]) -> dict[str, Any]:
+    """What a periodic pass adds to its stamp (OA6): the free space and the limit now, and the
+    full count, taken anew unless the last one holds (:func:`_count_holds`). No limit, no walk:
+    there is nothing to read the size against. Never raised out of: a count that fails keeps
+    the last one, and the pass is not the worse for it."""
+    last = last_count(stamp)
+    kept: dict[str, Any] = {"count": last.as_json()} if last is not None else {}
+    try:
+        free = free_bytes(roots)
+        limit = limit_bytes(_settings().limit_gb, free)
+        said = {**kept, "free_bytes": free, "limit_bytes": limit}
+        if limit is None or (last is not None and _count_holds(last, at, free, limit)):
+            return said
+        started = time.monotonic()
+        trees = _measure(roots.trees, float("inf"))
+        temp = _measure(roots.temp, float("inf"))
+        count = Count(
+            bytes=trees.bytes + temp.bytes,
+            at=at,
+            seconds=round(time.monotonic() - started, 1),
+            free=free,
+            unreadable=tuple(str(root) for root in (*trees.unreadable, *temp.unreadable)),
+        )
+    except Exception:
+        return kept
+    return {**said, "count": count.as_json()}
+
+
+@dataclass(frozen=True)
+class SizeReading:
+    """rlx's folders against their limit, as the Doctor, ``rlx tidy`` and App settings say it
+    (OA6): the limit now, from the setting and the free space now, and the last full count."""
+
+    setting: float | str
+    """``[tidy] limit_gb``: ``"auto"``, or a number of GB (``0``: no limit)."""
+    free: int | None
+    limit: int | None
+    """In bytes; ``None``: no limit (:func:`limit_bytes`)."""
+    counted: Count | None
+
+
+def size_reading(roots: Roots | None = None) -> SizeReading:
+    """The reading now: a look at the free space (one ``statvfs`` per volume) and the stamp,
+    never a walk. ``roots``: the ones a plan computed; else they are read from the store."""
+    found = roots if roots is not None and roots != Roots() else _disk_roots()
+    free = free_bytes(found)
+    setting = _settings().limit_gb
+    return SizeReading(setting, free, limit_bytes(setting, free), last_count())
+
+
+def size_said(reading: SizeReading, now: datetime | None = None) -> str:
+    """``rlx tidy``'s line on the size (OA6): ``rlx's folders took 63.0 GB when last counted in
+    full, at 12:19; their limit is 25.0 GB (automatic: a tenth of the free space, at most
+    25.0 GB)``. Over the limit is said by the numbers alone: nothing failed."""
+    at = now or _now()
+    counted = reading.counted
+    said = (
+        f"rlx's folders took {size_text(counted.bytes)} when last counted in full, "
+        f"{pass_time_said(counted.at, at)}"
+        if counted is not None
+        else "rlx's folders have not been counted in full yet"
+    )
+    if reading.limit is not None:
+        limit = f"their limit is {size_text(reading.limit)}"
+        if reading.setting == "auto":
+            ceiling = size_text(AUTO_LIMIT_BYTES)
+            limit += f" (automatic: a tenth of the free space, at most {ceiling})"
+    elif reading.setting == "auto":
+        limit = "their limit is automatic, but the free space could not be read"
+    else:
+        limit = "no limit is set"
+    return f"{said}; {limit}"
+
+
+def size_json(reading: SizeReading) -> dict[str, Any]:
+    """The reading under ``--json``: the setting, the free space and the limit in bytes (``null``
+    for none), and the last full count, or ``null``."""
+    return {
+        "limit_gb": reading.setting,
+        "limit_bytes": reading.limit,
+        "free_bytes": reading.free,
+        "counted": reading.counted.as_json() if reading.counted is not None else None,
+    }
