@@ -1992,6 +1992,11 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
         fail(str(exc), error="agent_configuration", ref=slot)
     for note in rewritten.notes:
         stderr_console().print(f"accounts: {note}", style="dim", markup=False)
+    # An agent like any rlx starts, whose board commands its slot's rules allow: they read a
+    # file they are named only in its tree (`agent_launch.name_tree`, #103).
+    from aisquare.services import agent_launch
+
+    agent_launch.name_tree(env, Path.cwd())
     _exec(found.binary, rewritten.argv, env)
 
 
