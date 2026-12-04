@@ -441,7 +441,9 @@ def test_a_default_or_binding_the_lane_does_not_count_is_not_what_the_view_offer
     fell back to the project default or the role binding when no usage could be read, and
     offered *Move* to a signed-out account the lane did not count. Now it leaves those out as
     the lane does: alone, both say no account can take ``coder-1``; beside a signed-in account
-    (whose usage cannot be read either), both say *Move*, to that one."""
+    (whose usage cannot be read either), both say *Move*, to that one. That second case is a
+    control, green before the fix too: leaving the signed-out account out of the pick never
+    hides a *Move* the lane promises."""
     _accounts(NONE)
     rung, logged_in = SIGNED_OUT[how]
     if logged_in:
