@@ -31,6 +31,7 @@ On the owner's Mac that is 48.9 GB of trees plus 14.4 GB of test files, about 63
   - The walk is `tidy._measure` (`tidy.py:1865`) over the counted roots, with no time budget, using `cachedir.allocated_bytes` (`core/cachedir.py:452`): blocks, each inode once, no link followed, no mount crossed.
   - It costs about what a `du` of the same folders costs. OA9's `du` of all of them took 2 min 15 s at load 22-39 (`disk-usage.md:24`). A Python walk is slower, so plan for minutes, once an hour, off the tick.
   - The pass writes the total, the free space and the walk's time into its stamp (`tidy.py:1579`), so the owner's first day shows what the walk costs.
+  - **Skipped** (the manager's rule) when all three hold: the last total is under half the limit, the last walk is under 24 h old, and free space has not dropped by more than a tenth of the limit since.
 - **Between passes: free space, every tick.** One `os.statvfs` per volume a root is on (microseconds), every `[watch] interval_seconds` (60 s, `config.py:984`). The estimate is the last total plus how far free space has dropped since. It counts anything else that wrote to the disk as rlx's: the safe side for a trigger.
 - **The trigger.** When the estimate passes the limit, the tick starts a pass early, through the existing `TidyJob` (`watch.py:486`).
   - At most one early pass every 10 minutes: the file-events line's cadence (`services/file_events.py:27`).
@@ -106,19 +107,25 @@ On the owner's Mac that is 48.9 GB of trees plus 14.4 GB of test files, about 63
 ## 6. The PR plan
 
 1. **The reading and the setting (S-M).** No new delete, and no ask.
-   - `limit_gb` (automatic, a number, or 0) and the limit read from free space. Each periodic pass measures the full size and keeps it in its stamp, with the walk's time.
+   - `limit_gb` (automatic, a number, or 0) and the limit read from free space. Each periodic pass measures the full size and keeps it in its stamp, with the walk's time, or skips the walk by the manager's rule (§1). The PR says the walk's measured time.
    - The Doctor's row, `rlx tidy` and its `--json` say the size against the limit; the App gets its row.
    - Tests, in a scratch home with a stubbed `statvfs`: the automatic rule; unset, a number and 0; R13 (no key in the app's words); the config list printing it.
 2. **Over the limit (M).**
    - The tick's estimate and the early pass (10-min floor); class A largest first; class B sized and asked, with the detail file and the once-a-day rule; the receipt's reason and the Doctor's words for what is held.
    - Tests: an estimate that crosses; a disk filled from outside (no ask, no line); a held tree (asked once, not again within the day); a delete that fails (said once); no event of a kind that wakes the person.
-3. **A7, ended pytest runs (S),** after the manager's OK on the new root. Dropped if OA9's #1 makes it moot.
+3. **A7, ended pytest runs (S),** held until the owner says yes. Dropped if OA9's #1 makes it moot.
 
 OA9's builds (#2, cleaned cargo targets; #3, build output removed when an agent ends) become class A rules of their own. This order takes them in with no change.
 
-## Questions for the manager (and the owner)
+## Questions, with the manager's answers (2026-12-03)
 
 1. **A7:** count and free ended pytest runs in the system temp folders? It is one tool's rule, and one new root.
+   - **The owner's call.** That folder holds the owner's own pytest runs from any project, not only the fleet's. PR 3 is held until the owner says yes, and nothing in PRs 1-2 reads or counts it.
 2. **The set-aside scratch roots in `/tmp`:** never touch them, since rlx has no record of them?
+   - **Agreed:** never touched or counted. The fix is at the source: agents scratch in their own temp, which A5 frees.
 3. **The ask:** an addressed note that wakes the manager once a crossing, at most once a day?
+   - **Agreed as written.** A re-ask comes only after a day still over, or when the held bytes grow by a tenth of the limit. Never the person, the needs-you lane or the bell.
 4. **A4's 24 h wait:** shorten it while over the limit (say to 2 h, as A3)? Proposed: no, ask instead.
+   - **Agreed:** unchanged; ask instead.
+
+**Also from the manager, for PR 1:** the walk is measured and its time said, and it runs on the pass's thread only, skipped by the rule in §1. The App row's words stand as written, with no key; the shell may name `tidy.limit_gb`. On Windows: the reading and the words only.
