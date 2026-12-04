@@ -16,6 +16,11 @@ new terminal at its next click: the tray's process follows the file itself (``se
 #93). The switch the service follows within half a minute (``service_tray.TrayPart``): it starts
 or stops the tray. App settings' Reset all re-reads the file under them
 (:meth:`TrayToggle.reread`).
+
+The icon shows only while rlx's service runs. When it does not, a line under the switch says so,
+in plain words, with the one button that starts it (SV1: the owner's Mac had no tray after an
+upgrade, its service stopped, and nothing here said why). Read each time the page shows, off the
+UI thread; nothing rings, and nothing is said while it runs.
 """
 
 from __future__ import annotations
@@ -25,12 +30,14 @@ import sys
 from collections.abc import Callable
 
 from rich.text import Text
+from textual import on
 from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Label, Select, Static, Switch
+from textual.widgets import Button, Label, Select, Static, Switch
 from textual.worker import Worker, WorkerState
 
-from aisquare.cli.ui.save_model import page_of
+from aisquare.cli.ui.click_guard import GuardedButton
+from aisquare.cli.ui.save_model import SAVED_SECONDS, page_of
 from aisquare.core import terminal_app
 from aisquare.core.config import AppConfig, TraySettings, load_config, save_config
 from aisquare.core.version import PRODUCT_NAME
@@ -68,6 +75,31 @@ DETECTED_LINE = "tray-terminal-detected"
 DETECT_WORKER = "settings-tray-detect"
 """The read of the person's terminal app: one Update and Uninstall wait out
 (``ui.app._waited_reads``)."""
+SERVICE_ROW = "tray-service"
+SERVICE_LINE = "tray-service-line"
+START_BUTTON = "tray-service-start"
+SERVICE_WORKER = "settings-tray-service"
+"""The group of the service row's workers: its read, and the start its button asks for."""
+SERVICE_READ_WORKER = "settings-tray-service-read"
+SERVICE_START_WORKER = "settings-tray-service-start"
+"""Their names: a read Update and Uninstall wait out, and a start they refuse under
+(``ui.app._waited_reads``, ``_writing_workers``)."""
+NOT_RUNNING = f"{PRODUCT_NAME}'s service is not running, so its icon does not show."
+STARTING = f"Starting {PRODUCT_NAME}'s service…"
+START_LABEL = f"Start {PRODUCT_NAME}'s service"
+STARTED = f"{PRODUCT_NAME}'s service runs: its icon shows within half a minute"
+
+
+def not_started(why: str) -> str:
+    """The row's line for a start that failed, in the row's words: ``why``, the start's own,
+    already say it did not start (``service_host.not_started``), so the row says so once and
+    goes on with the rest of them (review of #788, n1)."""
+    from aisquare.services import service_host
+
+    rest = service_host.not_started(why).removeprefix(service_host.NOT_STARTED)
+    return f"{PRODUCT_NAME}'s service did not start{rest}"
+
+
 MAC_TERMINALS = ("Terminal", "iTerm", "Ghostty", "WezTerm", "kitty", "Alacritty", "Warp")
 """Apps macOS can open rlx's ``.command`` in (``open -a``)."""
 LINUX_TERMINALS = (
@@ -125,6 +157,9 @@ class TrayToggle(Vertical):
 
     DEFAULT_CSS = """
     TrayToggle { height: auto; }
+    TrayToggle #tray-service { height: auto; }
+    TrayToggle #tray-service-line { width: 1fr; }
+    TrayToggle #tray-service-start { min-width: 0; }
     """
 
     _shown: TraySettings = TraySettings()
@@ -143,6 +178,11 @@ class TrayToggle(Vertical):
         with Horizontal(classes="row preference"):
             yield Label(SHOW_LABEL, classes="preference-label")
             yield Switch(settings.enabled, id="tray-enabled")
+        service = Horizontal(id=SERVICE_ROW, classes="row")
+        service.display = False  # until the read says it is not running
+        with service:
+            yield Static(Text(NOT_RUNNING), id=SERVICE_LINE, classes="about")
+            yield GuardedButton(START_LABEL, id=START_BUTTON, compact=True)
         with Horizontal(classes="row preference"):
             # A row's plain label, as the captain's agent's: it gives the select its 26 columns
             # in the tab's 45 at 80x24, which a preference label's 32 would not.
@@ -185,8 +225,55 @@ class TrayToggle(Vertical):
             thread=True,
             exit_on_error=False,
         )
+        if sys.platform != "win32":  # native Windows has no service of its own: no row
+            self.run_worker(
+                service_runs,
+                name=SERVICE_READ_WORKER,
+                group=SERVICE_WORKER,
+                thread=True,
+                exit_on_error=False,
+            )
+
+    @on(Button.Pressed, f"#{START_BUTTON}")
+    def _start_the_service(self, event: Button.Pressed) -> None:
+        event.stop()
+        self.query_one(f"#{START_BUTTON}", Button).disabled = True
+        self.query_one(f"#{SERVICE_LINE}", Static).update(Text(STARTING))
+        self.run_worker(
+            start_the_service,
+            name=SERVICE_START_WORKER,
+            group=SERVICE_WORKER,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    def _service_answered(self, event: Worker.StateChanged) -> None:
+        """The row as the read or the start left it: hidden while the service runs; else the
+        line, and the button to start it."""
+        worker = event.worker
+        if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR):
+            return
+        result = worker.result if event.state is WorkerState.SUCCESS else str(worker.error)
+        row = self.query_one(f"#{SERVICE_ROW}", Horizontal)
+        line = self.query_one(f"#{SERVICE_LINE}", Static)
+        self.query_one(f"#{START_BUTTON}", Button).disabled = False
+        if result is True:
+            started = worker.name == SERVICE_START_WORKER and row.display
+            row.display = False
+            if started:
+                self.app.notify(STARTED, timeout=SAVED_SECONDS, markup=False)
+            return
+        row.display = True
+        if worker.name == SERVICE_START_WORKER:
+            line.update(Text(not_started(result if isinstance(result, str) else "unknown")))
+        else:
+            line.update(Text(NOT_RUNNING))
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
+        if event.worker.group == SERVICE_WORKER:
+            event.stop()
+            self._service_answered(event)
+            return
         if event.worker.name != DETECT_WORKER:
             return
         event.stop()
@@ -273,6 +360,25 @@ class TrayToggle(Vertical):
             return f"could not write the config — the tray is left as it was: {exc}"
         self._shown = settings
         return None
+
+
+def service_runs() -> bool:
+    """Whether rlx's service runs on this home (its record in the registry)."""
+    from aisquare.services import service_host
+
+    return service_host.running_service() is not None
+
+
+def start_the_service() -> bool | str:
+    """The row's button: the service started in the background, through the OS where it starts
+    at login (``service_host.start_service``); ``True`` once it runs, else why not."""
+    from aisquare.services import service_host
+
+    try:
+        service_host.start_service()
+    except service_host.ServiceError as exc:
+        return str(exc)
+    return True
 
 
 def detected_terminal() -> str | None:

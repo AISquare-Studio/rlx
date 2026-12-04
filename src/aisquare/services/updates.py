@@ -13,7 +13,10 @@ it moves with its source, not with PyPI.
 What it found is kept in the store's ``ui_state``, beside what asq had open: when PyPI last
 answered, the newest release it named, and the release a toast last announced. So a release
 is announced once, and offered under *⚙ Settings* until the version that runs is that one or
-newer (the plan's ``up_to_date``: a version ahead of PyPI's is offered nothing).
+newer (the plan's ``up_to_date``: a version ahead of PyPI's is offered nothing). With nothing
+newer, the row offers what the same one-click upgrade makes on the release that runs, never
+announced: the move of a home from before 0.10.2 (#31), and the ``tray`` extra an install
+lacks when 0.10.1's upgrade moved it here (PL15), which the reinstall adds.
 
 The update is ``aisquare upgrade``'s, handed the terminal as Doctor's Update hands it. At the
 press, :func:`agents_alive_now` reads every agent's row and pane again, and
@@ -29,13 +32,14 @@ start reads no record.
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from aisquare.core.config import load_config
 from aisquare.core.store import store_session
-from aisquare.core.version import __version__
+from aisquare.core.version import __version__, release_name
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import install_route
@@ -66,8 +70,9 @@ _CHECKOUTS = frozenset({install_route.EDITABLE, install_route.LOCAL_SOURCE})
 
 @dataclass(frozen=True)
 class Offer:
-    """A newer release, as the sidebar's ⬆ row offers it; or, with :attr:`home_move` and no
-    newer release (:attr:`home_only`), the move of a home from before 0.10.2 (#31)."""
+    """A newer release, as the sidebar's ⬆ row offers it; or, with no newer release, the move
+    of a home from before 0.10.2 (:attr:`home_only`, #31) or the tray extra this install lacks
+    (:attr:`tray_only`, PL15)."""
 
     version: str
     """The newest release the check found."""
@@ -80,12 +85,28 @@ class Offer:
     home_move: str | None = None
     """The move of a home from before 0.10.2 the press makes too, in words (``~/.aisquare →
     ~/.rlx``: ``lifecycle.planned_home_move``); ``None`` for a home in the new layout."""
+    tray: str | None = None
+    """The icon the press adds, in words (``menu bar icon``), when this install lacks the
+    ``tray`` extra and the update adds it (``install_route.tray_to_add``); else ``None``."""
 
     @property
     def home_only(self) -> bool:
         """Whether the row offers the home's move alone: no newer release is out, and the press
-        runs the same one-click upgrade, which moves the home on the release that runs."""
-        return self.home_move is not None and self.version == self.current
+        runs the same one-click upgrade, which moves the home on the release that runs.
+        Compared as releases, as :attr:`tray_only` is (review of #748, NIT 6)."""
+        return self.home_move is not None and install_route.same_version(self.version, self.current)
+
+    @property
+    def tray_only(self) -> bool:
+        """Whether the row offers the tray extra alone: no newer release is out and no home to
+        move, and the press runs the same one-click upgrade, which reinstalls the release that
+        runs with the extra (``lifecycle.UpgradePlan.tray_only``, PL15). Compared as releases
+        (``install_route.same_version``): a hotfix's four parts, ``0.10.2.1``, are one."""
+        return (
+            self.tray is not None
+            and self.home_move is None
+            and install_route.same_version(self.version, self.current)
+        )
 
 
 def lookup_latest() -> str | None:
@@ -136,6 +157,7 @@ def check_for_release(now: datetime | None = None) -> Offer | None:
     store, a little: the answer, and the release announced.
     """
     if not check_enabled():
+        # The tray's add is a reinstall from PyPI, which this switch keeps asq from asking.
         return _home_only(install_route.detect())
     route = install_route.detect()
     if not route_is_checked(route):
@@ -152,7 +174,8 @@ def check_for_release(now: datetime | None = None) -> Offer | None:
                 store.set_ui_state(CHECKED_KEY, now.isoformat())
                 store.set_ui_state(LATEST_KEY, found)
     if latest is None or lifecycle_service.newer_release(latest, __version__) is not True:
-        return _home_only(route)
+        # A release PyPI named is no newer: the tray this install lacks is the update (PL15).
+        return _home_only(route, tray=_tray(route) if latest is not None else None)
     with store_session() as store:
         announce = store.ui_state(ANNOUNCED_KEY) != latest
         if announce:
@@ -166,6 +189,7 @@ def check_for_release(now: datetime | None = None) -> Offer | None:
         runnable=install_route.not_automated(route) is None,
         announce=announce,
         home_move=_home_move(),
+        tray=_tray(route),
     )
 
 
@@ -178,15 +202,34 @@ def _home_move() -> str | None:
         return None
 
 
-def _home_only(route: install_route.InstallRoute) -> Offer | None:
+def _tray(route: install_route.InstallRoute) -> str | None:
+    """The icon the update adds (``install_route.tray_icon``) when this install lacks the
+    ``tray`` extra and asq updates it itself (``install_route.tray_to_add``), else ``None``;
+    ``None`` too when that cannot be read: the check never fails on it."""
+    try:
+        if install_route.not_automated(route) is not None or not install_route.tray_to_add(route):
+            return None
+    except Exception:
+        return None
+    return install_route.tray_icon(route.facts.platform)
+
+
+def _home_only(route: install_route.InstallRoute, *, tray: str | None = None) -> Offer | None:
     """The ⬆ row's offer with no newer release to offer: the move of a home from before 0.10.2
     (#31), on any install: the one-click upgrade it hands off to makes the move whether or not
-    rlx upgrades the install itself (the reviewer's m6); ``None`` with no home to move."""
+    rlx upgrades the install itself (the reviewer's m6); and the ``tray`` extra this install
+    lacks (:func:`_tray`, PL15), which that upgrade adds to the release that runs. Never
+    announced: nothing new is out. ``None`` with neither."""
     move = _home_move()
-    if move is None:
+    if move is None and tray is None:
         return None
     return Offer(
-        version=__version__, current=__version__, runnable=True, announce=False, home_move=move
+        version=__version__,
+        current=__version__,
+        runnable=True,
+        announce=False,
+        home_move=move,
+        tray=tray,
     )
 
 
@@ -240,6 +283,9 @@ class Press:
 
     previous: str
     agents: tuple[Kept, ...]
+    tray: bool = False
+    """Whether the install lacked the ``tray`` extra the update adds (``Offer.tray``): the
+    reopen says whether it has it now, the one line of it (PL15)."""
 
 
 def agents_alive_now(
@@ -268,11 +314,15 @@ def agents_alive_now(
     ]
 
 
-def record_press(agents: Iterable[FleetAgent], now: datetime | None = None) -> Press:
-    """Write down ``agents``, the ones alive at the press, and when, for the asq that reopens."""
+def record_press(
+    agents: Iterable[FleetAgent], now: datetime | None = None, *, tray: bool = False
+) -> Press:
+    """Write down ``agents``, the ones alive at the press, and when, for the asq that reopens;
+    and ``tray``, whether the update adds the tray extra the install lacks (:class:`Press`)."""
     press = Press(
         previous=__version__,
         agents=tuple(Kept(agent.id, agent.pane_id, agent.label) for agent in agents),
+        tray=tray,
     )
     payload = {
         "previous": press.previous,
@@ -281,6 +331,7 @@ def record_press(agents: Iterable[FleetAgent], now: datetime | None = None) -> P
             {"id": kept.agent_id, "pane": kept.pane_id, "label": kept.label}
             for kept in press.agents
         ],
+        "tray": press.tray,
     }
     with store_session() as store:
         store.set_ui_state(PRESSED_KEY, json.dumps(payload))
@@ -340,6 +391,8 @@ def take_press(now: datetime | None = None) -> Press | None:
                 Kept(str(row["id"]), str(row["pane"]), str(row["label"]))
                 for row in payload["agents"]
             ),
+            # A record an earlier release wrote has none: its update said nothing of the tray.
+            tray=payload.get("tray") is True,
         )
     except (ValueError, KeyError, TypeError):
         return None
@@ -365,6 +418,14 @@ class Reattached:
     as a Restart all leaves it (``fleet.restart_leaves``)."""
     failed: tuple[tuple[str, str], ...] = ()
     """``(label, why it was not restarted)``: its row stays as the listing shows it."""
+    tray: str | None = None
+    """The icon the update was to add with the ``tray`` extra the install lacked
+    (:attr:`Press.tray`), in words; ``None`` when it was to add none."""
+    tray_added: bool = False
+    """Whether the install that runs now records that extra."""
+    home_left: bool = False
+    """Whether a press for the tray left a home from before 0.10.2 still to move: its move
+    stopped or was refused (review of #748, MINOR 4). Read for such a press only."""
 
     @property
     def updated(self) -> bool:
@@ -372,12 +433,28 @@ class Reattached:
         return not install_route.same_version(self.version, self.previous)
 
     def toast(self) -> str:
-        """``✓ aisquare 0.8.3 — 2 agents reattached, 1 restarted (coder-1: pane gone)``."""
-        head = (
-            f"✓ rlx {self.version}"
-            if self.updated
-            else f"rlx {self.version} is still installed: the update did not move it"
-        )
+        """``✓ aisquare 0.8.3 — 2 agents reattached, 1 restarted (coder-1: pane gone)``. A
+        press for the tray extra alone says, in this one line, whether its icon was added, in
+        plain words and with no command (R13): a run that failed showed uv's output before
+        the reopen, and the ⬆ row still offers it, so nothing is tried again by itself."""
+        release = release_name(self.version)
+        if self.updated:
+            head = f"✓ {release}"
+            if self.tray is not None and self.tray_added:
+                head += f" and its {self.tray}"
+        elif self.tray is not None and self.home_left and self.tray_added:
+            head = f"the {self.tray} was added to {release}, but the home was not moved"
+        elif self.tray is not None and self.home_left:
+            head = (
+                f"the {self.tray} was not added and the home was not moved: "
+                f"{release} runs as it did"
+            )
+        elif self.tray is not None and self.tray_added:
+            head = f"✓ the {self.tray} was added to {release}"
+        elif self.tray is not None:
+            head = f"the {self.tray} was not added: {release} runs as it did"
+        else:
+            head = f"{release} is still installed: the update did not move it"
         count = len(self.kept)
         parts = [f"{count} agent{'' if count == 1 else 's'} reattached"]
         if self.restarted:
@@ -480,6 +557,29 @@ def reattach_agents(press: Press) -> Reattached:
                 restarted.append((agent.label, why))
             else:
                 left.append((agent.label, leave))
+    tray: str | None = None
+    added = False
+    home_left = False
+    if press.tray:
+        # The install that runs now, this reopened process's: its receipt says (PL15), and its
+        # platform names the icon, as the offer and the dialog that asked for it did (review of
+        # #748, MAJOR 1: sys.platform said "tray icon" for a macOS route on Linux and Windows).
+        # A route that cannot be read is said as not added, never as a failure to look at the
+        # agents.
+        try:
+            route: install_route.InstallRoute | None = install_route.detect()
+        except Exception:
+            route = None
+        platform = route.facts.platform if route is not None else sys.platform
+        tray = install_route.tray_icon(platform)
+        receipt = route.receipt if route is not None else None
+        added = receipt is not None and install_route.TRAY_EXTRA in receipt.extras
+        # A home still to move after the press: its move stopped or was refused, which the
+        # reopen says as a warning, as a press for the move alone always did (MINOR 4).
+        try:
+            home_left = lifecycle_service.planned_home_move()[0] is not None
+        except Exception:
+            home_left = False
     return Reattached(
         previous=press.previous,
         version=__version__,
@@ -487,6 +587,9 @@ def reattach_agents(press: Press) -> Reattached:
         restarted=tuple(restarted),
         left=tuple(left),
         failed=tuple(failed),
+        tray=tray,
+        tray_added=added,
+        home_left=home_left,
     )
 
 
