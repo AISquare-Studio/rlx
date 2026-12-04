@@ -77,7 +77,7 @@ from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedRow, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
-from aisquare.cli.ui.theme import CHIP_INK_PREFIX, CHIP_VARIABLE, TINT_PREFIX, TINTS, text_on
+from aisquare.cli.ui.theme import CHIP_INK_PREFIX, CHIP_VARIABLE, text_on
 from aisquare.cli.ui.ticks import while_running
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
@@ -414,20 +414,42 @@ colour of that meaning (#99), where it drew the terminal palette's in reverse vi
 with none of these (``bold``, or none: a role with no colour of its own) is the text colour."""
 
 
-def chip_style(style: str, *, tinted: bool = False) -> str:
+def chip_style(style: str) -> str:
     """A Stream chip's style for a board style (``green``, ``bold``, ``dim``), in the theme's
     chip variables (``theme.chip_colours``), which the app resolves as it draws, so a theme
-    change repaints every chip (#99). ``tinted`` (a status) lays the tone's low tint where it
-    has one (``theme.TINTS``); otherwise, and for an author or a kind, the neutral chip, its
-    text in the tone. Bold stays bold. Never a solid fill: the owner found reverse video too
-    loud ("it is pricking my eyes")."""
+    change repaints every chip (#99): the neutral chip, its text in the tone. Bold stays bold.
+    Never a solid fill: the owner found reverse video too loud ("it is pricking my eyes")."""
     words = style.split()
     tone = next((NAMED_TONES[word] for word in words if word in NAMED_TONES), "foreground")
-    if tinted and tone in TINTS:
-        chip = f"${TINT_PREFIX}{tone}-ink on ${TINT_PREFIX}{tone}"
-    else:
-        chip = f"${CHIP_INK_PREFIX}{tone} on ${CHIP_VARIABLE}"
+    chip = f"${CHIP_INK_PREFIX}{tone} on ${CHIP_VARIABLE}"
     return f"bold {chip}" if "bold" in words else chip
+
+
+@dataclass(frozen=True)
+class StreamFold:
+    """What a Stream line leaves out as it is DRAWN (BF1's seam): the folds that quiet the
+    Stream (B2's runs, then the B3 audit's items) are drawn through it, one per line, as the
+    panel works it out (:meth:`BoardPanel._fold_of`). The filter never reads a folded line
+    (:func:`stream_filter_text`), so nothing a fold leaves out hides a line from ``/``."""
+
+    author: bool = False
+    """A line that continues its author's run (B2): the agent's chip blank, its width kept."""
+    date: bool = False
+    """A past day's date left out, its time kept (``14:05``) and the date's width left blank,
+    so the lines of one day line up under its first (BF2, the B3 audit's item 1)."""
+    status: bool = False
+    """The task's status chip left out: on every line about a task but its latest (BF3, the B3
+    audit's item 2)."""
+    text: bool = False
+    """The line's text left out (a task move's title): the B3 audit's item 3 puts the task's
+    ``#n`` in its place."""
+    to_role: bool = False
+    """Who the line is for left out: an added task's suggested role (``→ coder``), which is not
+    an addressee (BF5, the B3 audit's item 4). A note or a question keeps its ``→``."""
+
+
+UNFOLDED = StreamFold()
+"""A line drawn whole: every part of it shown."""
 
 
 def stream_line(
@@ -436,31 +458,68 @@ def stream_line(
     names: Mapping[str, str] | None = None,
     statuses: Mapping[str, str] | None = None,
     *,
-    follows: bool = False,
+    fold: StreamFold = UNFOLDED,
 ) -> Content:
     """One Stream line (B2), on one row: its time, then a chip for the agent, one for the kind,
     and — for a line about a task — one for that task's status now, then the text. The chips
-    are :func:`chip_style`'s, in the active theme's colours. ``follows``, a line that continues
-    its author's run: the agent's chip left blank, its width kept (feedback 2 B2)."""
+    are :func:`chip_style`'s, in the active theme's colours; the status chip in the muted tone,
+    never bold (BF3: it says the task's status now, not when the line was written). ``fold`` is
+    what it leaves out as drawn (:class:`StreamFold`): a line that continues its author's run
+    leaves the agent's chip blank, its width kept (feedback 2 B2); a past day's later lines,
+    the date (BF2); a task's earlier lines, the chip (BF3); an added task, its role (BF5).
+    Unfolded, it is the whole line, which the filter reads (:func:`stream_filter_text`)."""
     emoji, name, style = watch._who(event, roles, names)
     verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
-    parts: list[str | tuple[str, str]] = [(f"{watch.clock(event.created_at)} ", "dim")]
+    when = event.created_at
+    stamp = watch.clock(when)
+    if fold.date:
+        # The time is the stamp's last word (event_time.stamp), today's its only one: one clock.
+        hours = stamp.rpartition(" ")[2]
+        stamp = " " * (cell_len(stamp) - cell_len(hours)) + hours
+    parts: list[str | tuple[str, str]] = [(f"{stamp} ", "dim")]
     author = f" {emoji} {name} "
-    parts.append(" " * cell_len(author) if follows else (author, chip_style(style)))
+    parts.append(" " * cell_len(author) if fold.author else (author, chip_style(style)))
     parts.append(" ")
     parts.append((f" {verb_emoji} {verb} ", chip_style("bold")))
-    status = (statuses or {}).get(event.task_id or "")
+    status = None if fold.status else (statuses or {}).get(event.task_id or "")
     if status is not None:
-        glyph, status_style, _meaning = STATUS_ICONS.get(status, ("?", "dim", ""))
+        glyph, _style, _meaning = STATUS_ICONS.get(status, ("?", "dim", ""))
         parts.append(" ")
-        parts.append((f" {glyph} {status} ", chip_style(status_style, tinted=True)))
-    parts.append(" ")
-    parts.append(watch.one_row(watch.shown_text(event)))
-    if event.to_role:
+        parts.append((f" {glyph} {status} ", chip_style("dim")))
+    if not fold.text:
+        parts.append(" ")
+        parts.append(watch.one_row(watch.shown_text(event)))
+    if event.to_role and not fold.to_role:
         # The theme's warning, readable: the terminal palette's yellow was 1.96:1 to 2.69:1 on
         # the light themes (#99's review). A terminal theme's is its own ANSI yellow, as before.
         parts.append((f" → {event.to_role}", f"italic ${CHIP_INK_PREFIX}warning"))
     return Content.assemble(*parts)
+
+
+def _same_day(before: TeamEvent, event: TeamEvent) -> bool:
+    """Whether two Stream lines were written on one local day, as their times are dated."""
+    return before.created_at.astimezone().date() == event.created_at.astimezone().date()
+
+
+def _a_past_day(event: TeamEvent) -> bool:
+    """Whether a Stream line's time is dated: one not written today, whose stamp is its date
+    and then its time (``watch.clock``, ``event_time.stamp``); today's is the time alone."""
+    return " " in watch.clock(event.created_at)
+
+
+def stream_filter_text(
+    event: TeamEvent,
+    roles: dict[str, str],
+    names: Mapping[str, str] | None = None,
+    statuses: Mapping[str, str] | None = None,
+) -> str:
+    """What the Stream's ``/`` filter reads of a line (BF1): the WHOLE line, built unfolded, its
+    time (a past day's date with it), its author, its kind, its task's status, its text and
+    who it is for, whatever the line as drawn leaves out. The Stream draws a folded line
+    (:func:`stream_line`'s ``fold``: B2's runs, and the B3 folds after it), and never filters
+    on it: a part a fold hides would hide the line from ``/`` (the B3 audit's shared risk).
+    Plain text, case-folded by the caller; built only while a filter is set."""
+    return stream_line(event, roles, names, statuses).plain
 
 
 def board_help(*, standalone: bool = False) -> Text:
@@ -809,6 +868,17 @@ class BoardPanel(Vertical):
         self._follows: set[str] = set()
         """The Stream lines drawn without their author: each continues the run of the line shown
         above it (``watch.same_author_run``, feedback 2 B2)."""
+        self._day_starts: set[str] = set()
+        """The Stream lines that began their day among the lines shown as they came in: a past
+        day's date is drawn on these alone (BF2), and on the line at the top of the view
+        (:attr:`_top`). The line the cap leaves first is the top line wherever it can be seen,
+        so the top-line rule dates it when the day's first line goes."""
+        self._top: str | None = None
+        """The Stream line at the top of the view: dated when it is a past day's, so a view
+        scrolled to the middle of a day still says which (BF2)."""
+        self._latest: dict[str, str] = {}
+        """Each task's latest line among the lines shown: the one line that draws its status
+        chip (BF3)."""
         self._tasks_by_id: dict[str, TeamTask] = {}
         self._roles: dict[str, str] = {}
         self._names: dict[str, str] = {}
@@ -873,7 +943,8 @@ class BoardPanel(Vertical):
         self._unseen_since: datetime | None = None
         """When the first of :attr:`unseen` was written: the marker's "since"."""
         self.stream_filter = ""
-        """What ``/`` filters the Stream by (case-insensitive, over the line as shown)."""
+        """What ``/`` filters the Stream by (case-insensitive, over the whole line, whatever the
+        line as drawn leaves out: :func:`stream_filter_text`)."""
         self._view_saver: Autosave | None = None
         """The debounced save of this project's view (:data:`VIEW_KEY`); ``None`` with no
         project to keep it for."""
@@ -1462,7 +1533,7 @@ class BoardPanel(Vertical):
             self._show_detail(detail)
             return
         else:
-            detail.append(f"🔔 {label} waits for you in its pane", style="bold")
+            detail.append(f"🔔 {self._agent_said(kind, label)}", style="bold")
         detail.append("\nAnswer it in rlx: its row in the left pane opens the pane.", style="dim")
         self.detail_moment = None
         self._show_detail(detail)
@@ -1489,9 +1560,49 @@ class BoardPanel(Vertical):
                 with contextlib.suppress(OptionDoesNotExist):  # filtered out of the Stream
                     feed.replace_option_prompt(event_id, self._stream_prompt(event))
 
+    def _fold_of(self, event: TeamEvent) -> StreamFold:
+        """What ``event``'s Stream line leaves out as drawn (BF1): its author on a run's later
+        line (B2); a past day's date but on the day's first line shown and the line at the top
+        of the view (BF2); its task's status chip but on the task's latest line shown (BF3);
+        an added task's role (BF5). Worked out here, never reaching the filter."""
+        return StreamFold(
+            author=event.id in self._follows,
+            date=event.id not in self._day_starts and event.id != self._top,
+            status=event.task_id is not None and self._latest.get(event.task_id) != event.id,
+            to_role=event.kind == "task_added",
+        )
+
+    def _place(self, before: TeamEvent | None, event: TeamEvent) -> str | None:
+        """Note what ``event``'s line, shown right after ``before``'s, continues or begins: its
+        author's run (B2), its day (BF2), its task's latest line (BF3). The id of the line
+        about its task that was the latest shown, which then draws no chip, or ``None``."""
+        if watch.same_author_run(before, event):
+            self._follows.add(event.id)
+        if before is None or not _same_day(before, event):
+            self._day_starts.add(event.id)
+        if event.task_id is None:
+            return None
+        earlier = self._latest.get(event.task_id)
+        self._latest[event.task_id] = event.id
+        return earlier
+
+    def _redraw(self, event_id: str | None) -> None:
+        """Draw ``event_id``'s Stream line again, as it is folded now; one no longer shown or
+        held is left alone."""
+        event = self._events_by_id.get(event_id or "")
+        if event is None:
+            return
+        with contextlib.suppress(OptionDoesNotExist):
+            self.query_one("#feed", OptionList).replace_option_prompt(
+                event.id, self._stream_prompt(event)
+            )
+
     def _stream_prompt(self, event: TeamEvent) -> Content:
-        follows = event.id in self._follows
-        return stream_line(event, self._roles, self._names, self._statuses, follows=follows)
+        """``event``'s Stream line as DRAWN: folded (:meth:`_fold_of`). Never what the filter
+        reads (:meth:`_shows`)."""
+        return stream_line(
+            event, self._roles, self._names, self._statuses, fold=self._fold_of(event)
+        )
 
     def _restatus(self, tasks: set[str]) -> None:
         """Redraw the Stream lines about ``tasks``, whose status moved: a status chip says the
@@ -1506,13 +1617,15 @@ class BoardPanel(Vertical):
                     feed.replace_option_prompt(event_id, self._stream_prompt(event))
 
     def _shows(self, event: TeamEvent) -> bool:
-        """Whether the Stream's filter lets ``event`` through: read over the whole line, its
-        author too where the Stream leaves it out (B2)."""
+        """Whether the Stream's filter lets ``event`` through: read over the whole line
+        (:func:`stream_filter_text`), never the line as drawn, whose folds leave out its
+        author on a run's later lines (B2) and what the B3 folds leave out (BF1). No filter, no
+        line is built."""
         wanted = self.stream_filter.casefold()
         if not wanted:
             return True
-        line = stream_line(event, self._roles, self._names, self._statuses)
-        return wanted in line.plain.casefold()
+        text = stream_filter_text(event, self._roles, self._names, self._statuses)
+        return wanted in text.casefold()
 
     def _last_shown(self, feed: OptionList) -> TeamEvent | None:
         """The event of the Stream's last line, which a new line's run continues or not."""
@@ -1526,18 +1639,22 @@ class BoardPanel(Vertical):
         feed = self.query_one("#feed", OptionList)
         feed.clear_options()
         self._follows.clear()
-        shown: list[Option] = []
+        self._day_starts.clear()
+        self._latest.clear()
+        self._top = None
+        shown: list[TeamEvent] = []
         before: TeamEvent | None = None
         for event in (self._events_by_id[event_id] for event_id in self._feed_order):
             if not self._shows(event):
                 continue
-            if watch.same_author_run(before, event):
-                self._follows.add(event.id)
-            shown.append(Option(self._stream_prompt(event), id=event.id))
+            self._place(before, event)
+            shown.append(event)
             before = event
-        feed.add_options(shown)
+        # Drawn once every line is placed: a task's chip on its latest line alone (BF3).
+        feed.add_options([Option(self._stream_prompt(event), id=event.id) for event in shown])
         self._retitle_feed()
         feed.scroll_end(animate=False)
+        self.call_after_refresh(self._date_the_top)
 
     def _append_events(self, events: list[TeamEvent]) -> None:
         if self._select_mode:
@@ -1549,14 +1666,16 @@ class BoardPanel(Vertical):
         following = self.autoscroll and self._following
         hidden = self._stream_out_of_sight()
         before = self._last_shown(feed)
+        shown: list[TeamEvent] = []
         for event in fresh:
             self._events_by_id[event.id] = event
             self._feed_order.append(event.id)
             if self._shows(event):
-                if watch.same_author_run(before, event):
-                    self._follows.add(event.id)
+                earlier = self._place(before, event)
                 feed.add_option(Option(self._stream_prompt(event), id=event.id))
+                self._redraw(earlier)  # its chip moves to this line (BF3)
                 before = event
+                shown.append(event)
             self._last_seq = max(self._last_seq, event.seq)
             if event.kind in ("task_done", "task_dropped"):
                 # A close happened — attribution (positive AND negative entries)
@@ -1564,6 +1683,11 @@ class BoardPanel(Vertical):
                 self._terminal_by_task = {}
                 self._terminal_fetched = False
         self._evict_oldest(feed, len(self._feed_order) - self.FEED_LIMIT)
+        self.call_after_refresh(self._date_the_top)
+        if self.stream_filter:
+            # "filter: N of M" as it is now: each line that came in, each one the cap let go
+            # (#6644, #6646: it kept the count of the frame the filter was set in; BF12).
+            self._retitle_feed()
         if following and hidden:
             # Out of sight (Work has the column, or the reader is open), the Stream does not
             # scroll: it catches up when it shows again (B2's tester, #695).
@@ -1574,7 +1698,6 @@ class BoardPanel(Vertical):
             # Scrolled up (or autoscroll off): the view stays where the person put it, and the
             # marker under the feed counts what came in below it (B1 #11) — while it is below
             # it: once laid out, lines a feed that does not overflow shows are not unseen.
-            shown = [event for event in fresh if self._shows(event)]
             if shown and not self.unseen:
                 self._unseen_since = shown[0].created_at
             self.unseen += len(shown)  # a line the filter hides is not unseen (review of #573)
@@ -1593,6 +1716,26 @@ class BoardPanel(Vertical):
         if self._following and self.unseen:
             self.unseen = 0
             self._show_unseen()
+        self._date_the_top()
+
+    def _date_the_top(self) -> None:
+        """The line now at the top of the view dated, if a past day's, and the one that was
+        there folded again (BF2): a view scrolled to the middle of a day says which day. One
+        row a line (B1 #4), so the top line is the one at the scroll offset. Asked on every
+        scroll, and once laid out after the lines change under a view that did not move (a
+        filter, the cap letting the oldest go)."""
+        if not self.is_mounted:
+            return
+        feed = self.query_one("#feed", OptionList)
+        index = int(feed.scroll_y)
+        top = feed.get_option_at_index(index).id if 0 <= index < feed.option_count else None
+        if top == self._top:
+            return
+        was, self._top = self._top, top
+        for event_id in (was, top):
+            event = self._events_by_id.get(event_id or "")
+            if event is not None and _a_past_day(event):
+                self._redraw(event.id)
 
     def _recount_unseen(self) -> None:
         """``↓ N new`` counts only the lines that came in below the view, once laid out.
@@ -1655,6 +1798,10 @@ class BoardPanel(Vertical):
         self._events_by_id.clear()
         self._feed_order.clear()
         self._follows.clear()
+        self._day_starts.clear()
+        self._latest.clear()
+        self._top = None
+        self._retitle_feed()  # a filter kept counts the lines read again from here (BF12)
         self._last_seq = 0
         self._terminal_by_task = {}
         self._terminal_fetched = False
@@ -1678,14 +1825,20 @@ class BoardPanel(Vertical):
         """
         if count <= 0:
             return
+        gone = set(self._feed_order[:count])
         for event_id in self._feed_order[:count]:
             self._events_by_id.pop(event_id, None)
             self._follows.discard(event_id)
+            self._day_starts.discard(event_id)
             with contextlib.suppress(OptionDoesNotExist):  # already gone
                 feed.remove_option(event_id)
         del self._feed_order[:count]
+        # A task's latest line goes only with every line about it: the oldest go first.
+        self._latest = {task: line for task, line in self._latest.items() if line not in gone}
         first = feed.get_option_at_index(0).id if feed.option_count else None
         if first is not None and first in self._follows:
+            # It begins what is shown: its author named (B2). Its day is dated where it can be
+            # seen, at the top of the view, by the top-line rule (_date_the_top, BF2).
             self._follows.discard(first)
             feed.replace_option_prompt(first, self._stream_prompt(self._events_by_id[first]))
 

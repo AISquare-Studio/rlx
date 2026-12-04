@@ -14,6 +14,7 @@ from aisquare.core.agent_adapters.claude_screen import (
     box_idle,
     modal_showing,
     prompt_showing,
+    raised_dialog,
 )
 from aisquare.core.agent_adapters.claude_shared import SHARE_PARTS, ClaudeSharedMemory
 from aisquare.core.agent_adapters.mcp_servers import ClaudeCodeMcp
@@ -229,6 +230,7 @@ class ClaudeCodeAdapter:
         ready_on_screen=box_idle,
         prompt_on_screen=box_drawn,
         modal_on_screen=modal_showing,
+        unhooked_dialog=raised_dialog,
     )
     #: ``--model`` alone: Claude Code has no ``-m`` ("unknown option '-m'").
     model_flags: tuple[str, ...] = (harness.MODEL_FLAG,)
