@@ -583,17 +583,42 @@ def test_a_link_s_text_is_spelt_as_the_path_it_names_is_elsewhere(
 
 def _as_windows_reads(text: str) -> str:
     r"""``text`` as Windows compares it with a home (``workspace._spelling``: ``abspath``, then
-    ``normpath`` and ``normcase``). There ``abspath`` is Win32's ``GetFullPathNameW``: ``/`` is a
-    separator, a doubled one is one, ``.`` and ``..`` are walked, a segment's one trailing dot
-    is dropped, and the last segment's trailing dots and spaces (Microsoft's "File path
-    formats on Windows systems", its normalization). A ``\\?\`` text it leaves as spelt, and
-    Python's ``normpath`` keeps its prefix."""
+    ``normpath`` and ``normcase``). There ``abspath`` is Win32's ``GetFullPathNameW``, by
+    Microsoft's "File path formats on Windows systems" (its normalization): ``/`` is a
+    separator, a doubled one is one, ``.`` and ``..`` are walked, a segment ending in a single
+    dot loses it, and, where the path does not end in a separator, the last segment loses its
+    trailing dots and spaces. A ``\\?\`` text it leaves as spelt, and Python's ``normpath``
+    keeps its prefix."""
     if not text.startswith("\\\\?\\"):
+        in_a_separator = text.endswith(("\\", "/"))
         drive, rest = ntpath.splitdrive(ntpath.normpath(text))
-        *folders, last = rest.split("\\")
-        folders = [f[:-1] if f.endswith(".") and not f.endswith("..") else f for f in folders]
-        text = drive + "\\".join([*folders, last.rstrip(". ")])
+        segments = [
+            s[:-1] if s.endswith(".") and not s.endswith("..") else s for s in rest.split("\\")
+        ]
+        if not in_a_separator:
+            segments[-1] = segments[-1].rstrip(". ")
+        text = drive + "\\".join(segments)
     return ntpath.normcase(ntpath.normpath(text))
+
+
+@pytest.mark.parametrize(
+    ("text", "read"),
+    [
+        pytest.param("C:\\Users\\me.\\x", "c:\\users\\me\\x", id="a segment's one dot"),
+        pytest.param("C:\\Users\\me..\\x", "c:\\users\\me..\\x", id="a middle segment's two dots"),
+        pytest.param("C:\\Users\\me \\x", "c:\\users\\me \\x", id="a middle segment's space"),
+        pytest.param("C:\\x\\y. . ", "c:\\x\\y", id="the last's dots and spaces"),
+        pytest.param("C:\\x\\y \\", "c:\\x\\y ", id="a space before a trailing separator"),
+        pytest.param("C:\\x\\y..\\", "c:\\x\\y..", id="two dots before a trailing separator"),
+        pytest.param("C:/x//y/./z/../w", "c:\\x\\y\\w", id="slashes, doubles, . and .."),
+        pytest.param("\\\\?\\C:\\x\\y.", "\\\\?\\c:\\x\\y.", id="a long path as spelt"),
+    ],
+)
+def test_the_windows_reading_the_tests_compare_by_is_microsoft_s(text: str, read: str) -> None:
+    r"""The tests' model of how Windows reads a path (:func:`_as_windows_reads`) holds to
+    Microsoft's rules: it once trimmed the last segment's dots and spaces where the path ends
+    in a separator, which Win32 keeps (#837's tester, seq 8431, NIT 1)."""
+    assert _as_windows_reads(text) == read
 
 
 DRIVE_HOME = "C:\\Users\\me\\.aisquare"
@@ -639,6 +664,66 @@ def test_a_long_path_win32_would_read_otherwise_is_never_spelt_as_the_home(
 
     assert spelt == text
     assert _as_windows_reads(spelt) != _as_windows_reads(home)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("\\\\?\\C:\\x\\..\\Users\\me\\.aisquare", id="a .. segment"),
+        pytest.param("\\\\?\\C:\\Users\\.\\me\\.aisquare", id="a . segment"),
+        pytest.param("\\\\?\\C:\\Users\\\\me\\.aisquare", id="a doubled separator"),
+        pytest.param("\\\\?\\C:/Users/me/.aisquare", id="slashes"),
+        pytest.param("\\\\?\\UNC\\host\\share\\x\\..\\.aisquare", id="a share's .. segment"),
+    ],
+)
+def test_a_long_path_link_that_names_no_place_leads_nowhere(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    r"""No NTFS name is ``.``, ``..`` or empty or holds a ``/``, and ``\\?\`` takes each as
+    spelt, so such a link names no place: :meth:`paths.LinkReader.leads_to` says so
+    (``None``), as for a text ending in no name, and the walk ends at the link. Followed,
+    ``pathlib`` and ``os.path.realpath`` folded what ``\\?\`` keeps and spelt the hop as the
+    home's own path with ``\\?\`` before it, which no home's spelling is, so the walk and the
+    doctor's old-default check read on past it, into the account's ``.aisquare`` (#837's
+    tester, seq 8431, MINOR 1: ``_as_spelt`` kept the text, and its caller undid it)."""
+    _link(tmp_path / "lh", tmp_path / "elsewhere")
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "readlink", lambda path: text)
+    reader = paths.LinkReader()
+    assert reader.is_a_link(tmp_path / "lh"), "the premise: a link, listed so"
+
+    assert reader.leads_to(tmp_path / "lh") is None
+    assert reader.where_it_links(tmp_path / "lh") == ()
+
+
+@pytest.mark.parametrize(
+    ("platform", "text"),
+    [
+        pytest.param("win32", "\\\\?\\C:\\Users\\me.\\.aisquare", id="a folder ending in a dot"),
+        pytest.param("win32", "\\\\?\\C:\\Users\\me\\.aisquare.", id="the name ending in a dot"),
+        pytest.param("win32", "\\\\?\\C:\\Users\\me\\.aisquare ", id="the name ending in a space"),
+        pytest.param(
+            "win32", "\\\\?\\UNC\\host\\share\\.aisquare.", id="a share's name ending in a dot"
+        ),
+        pytest.param("win32", "\\\\?\\C:\\Users\\me\\.aisquare", id="a drive"),
+        pytest.param("darwin", "\\\\?\\C:\\x\\..\\Users", id="a POSIX link's own text"),
+    ],
+)
+def test_a_link_to_a_name_win32_spells_otherwise_is_still_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, platform: str, text: str
+) -> None:
+    r"""An NTFS name may end in a dot or a space (one made through ``\\?\``), so a link to such
+    a name may lead somewhere: it is followed, one hop, and its name is kept as spelt
+    (``normpath`` and ``realpath`` trim neither), so it never reads as the home (the test
+    above :func:`test_a_long_path_link_that_names_no_place_leads_nowhere` reads them so by
+    ``_as_windows_reads``). Only what names no place leads nowhere. On any other platform a
+    link's text is its own, ``\\?\`` and ``..`` and all. Nothing is resolved here
+    (``LinkReader.resolved`` stands in), so no disk is asked."""
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(os, "readlink", lambda path: text)
+    monkeypatch.setattr(paths.LinkReader, "resolved", lambda self, folder: folder)
+
+    assert paths.LinkReader().leads_to(tmp_path / "lh") is not None
 
 
 def test_a_link_is_followed_by_its_text_as_spelt(

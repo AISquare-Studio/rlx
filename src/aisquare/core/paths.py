@@ -495,16 +495,43 @@ _LONG_PREFIX = "\\\\?\\"
 _LONG_UNC_PREFIX = "\\\\?\\UNC\\"
 
 
+def _segments(rest: str) -> list[str]:
+    r"""``rest``'s segments, a ``\\?\`` path's after its prefix. A trailing ``\`` is no
+    segment: Win32 and ``\\?\`` both read a folder so."""
+    return rest.removesuffix("\\").split("\\")
+
+
+def _names_nothing(rest: str) -> bool:
+    r"""Whether ``rest``, a ``\\?\`` path after its prefix, holds what no NTFS name is: a
+    ``.`` or ``..`` segment, an empty one (a doubled ``\``) or a ``/`` (no separator after
+    ``\\?\``). ``\\?\`` takes each as spelt, so such a text names no place (SH5c)."""
+    return "/" in rest or any(seg in ("", ".", "..") for seg in _segments(rest))
+
+
 def _read_otherwise_by_win32(rest: str) -> bool:
     r"""Whether ``rest``, a ``\\?\`` path after its prefix, holds what Win32 reads otherwise
-    and ``\\?\`` keeps as it is spelt: a ``.`` or ``..`` segment, one ending in a dot or a
-    space (Win32 drops them), an empty one (a doubled ``\``) or a ``/`` (no separator after
-    ``\\?\``). A trailing ``\`` is no segment: Win32 and ``\\?\`` both read a folder so.
-    Without its prefix such a text names another place, the home for some (SH5c)."""
-    if "/" in rest:
-        return True
-    segments = rest.removesuffix("\\").split("\\")
-    return any(seg in ("", ".", "..") or seg.endswith((".", " ")) for seg in segments)
+    and ``\\?\`` keeps as it is spelt: what names nothing (:func:`_names_nothing`), which Win32
+    reads as a path (``..`` walked, ``/`` a separator, a doubled ``\`` one), or a segment
+    ending in a dot or a space. Win32 drops a segment's one trailing dot and the last
+    segment's trailing dots and spaces; a middle segment's trailing space it keeps, and that
+    text kept whole names the same place. Without its prefix such a text names another place,
+    the home for some (SH5c)."""
+    return _names_nothing(rest) or any(seg.endswith((".", " ")) for seg in _segments(rest))
+
+
+def _leads_nowhere(text: str) -> bool:
+    r"""Whether a link's text, as :func:`_as_spelt` spells it, names no place: on Windows, a
+    ``\\?\`` text that kept its prefix with what no NTFS name is after it
+    (:func:`_names_nothing`). Followed, ``pathlib`` and ``os.path.realpath`` would fold what
+    ``\\?\`` keeps (a ``..`` walked after ``\\?\C:\``) and spell the hop as the home with
+    ``\\?\`` before it, which no home's spelling is, so the walk and the doctor's old-default
+    check read on past it (#837's tester, seq 8431). A trailing dot or space is followed: an
+    NTFS name may end so, and the hop keeps it as spelt."""
+    return (
+        sys.platform == "win32"
+        and text.startswith(_LONG_PREFIX)
+        and _names_nothing(text[len(_LONG_PREFIX) :])
+    )
 
 
 def _as_spelt(text: str) -> str:
@@ -574,11 +601,13 @@ class LinkReader:
     def leads_to(self, link: Path) -> Path | None:
         """Where the link at ``link`` leads, one hop, from its text alone (as spelt elsewhere,
         :func:`_as_spelt`): joined to the folder the link is in, with the folder it names
-        resolved (never the place itself). ``None`` where it cannot be read, or where its text
-        ends in no name (``..``, ``/``)."""
+        resolved (never the place itself). ``None`` where it cannot be read, where its text
+        ends in no name (``..``, ``/``), or where it names no place (:func:`_leads_nowhere`)."""
         try:
             text = _as_spelt(os.readlink(link))
         except (OSError, ValueError):
+            return None
+        if _leads_nowhere(text):
             return None
         folder, name = os.path.split(text.rstrip("/" + os.sep))
         if name in ("", os.curdir, os.pardir):
