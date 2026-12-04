@@ -157,9 +157,12 @@ def test_no_second_kimi_header_set_or_host_helper_is_written_anywhere() -> None:
     parsers: list[str] = []
     for path in sorted(SRC.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        # Spelled with "/" on every platform: Windows' backslashes matched none of the
+        # spots below (run 47284170718, windows-py3.12 shard 1).
+        module = path.relative_to(SRC).as_posix()
         for what, line in _calls(tree):
-            where.setdefault(what, []).append(f"{path.relative_to(SRC)}:{line}")
-        parsers += [f"{path.relative_to(SRC)}:{name}" for name in _region_host_parsers(tree)]
+            where.setdefault(what, []).append(f"{module}:{line}")
+        parsers += [f"{module}:{name}" for name in _region_host_parsers(tree)]
     # One function reads a Kimi host past `host`, on purpose (tester's nit on #784):
     # `kimi_region` MATCHES a URL a person, a session or a settings file wrote, where
     # `urlparse`'s lowercased host without its port is what matching wants (launch's inherited
