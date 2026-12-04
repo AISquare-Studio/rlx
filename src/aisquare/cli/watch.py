@@ -28,7 +28,7 @@ import logging
 import re
 import time
 from collections.abc import Collection, Mapping, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -86,7 +86,9 @@ _KIND_VERB = {
     "activate": ("⚡", "activated the orchestrator"),
     "task_added": ("📌", "added"),
     "task_claimed": ("🤝", "claimed"),
-    "task_review": ("👀", "sent to review"),
+    # Sent, as its author did it: 👀 is the reviewer's own icon (``role_icon``), and a line in a
+    # coder's run, its author left blank, led with it as if the reviewer wrote it (BF10).
+    "task_review": ("📤", "sent to review"),
     "task_done": ("✅", "finished"),
     "task_blocked": ("🧱", "hit a wall on"),
     "task_reopened": ("↩️", "bounced back"),
@@ -118,7 +120,9 @@ _KIND_VERB = {
     "linked_all_done": ("🔗", "finished its linked tasks"),
 }
 """kind → (emoji, verb): how a feed line says what happened. A kind without one shows ``•``
-and the kind itself."""
+and the kind itself. No kind's emoji is an author's icon (a role's, or the person's ⌨️): a line
+that continues its author's run leaves the author out, and its kind's emoji is then the first
+mark on it (BF10)."""
 
 MARKED_KINDS: frozenset[str] = frozenset(
     kind for kind, (emoji, _verb) in _KIND_VERB.items() if emoji == needs_model.MARK
@@ -302,11 +306,15 @@ def _task_detail(
     names: Mapping[str, str] | None = None,
     *,
     why: str | None = None,
+    now: datetime | None = None,
 ) -> Text:
     """A task in full: its title, then ``#12 · doing · tsk_… · claimed by …`` — what the
     board's table leaves out (the number and an icon are all a row shows) — then ``why``, the
     note that put it in its status (B1 #3, :data:`STOPPED_BECAUSE`), as this board says it
-    (:func:`shown_why`), then the rest."""
+    (:func:`shown_why`), then the rest. A claim's lease is said only while it is ahead of
+    ``now`` (this moment unless given): a lapsed one bound nothing (BF9, the B3 audit's item 8).
+    The task's key, its title's slug for an idempotent re-add, is ``task show``'s to print,
+    not this reader's: here it only said the title again (BF9)."""
     text = Text()
     text.append(f"{task.title}\n", style="bold")
     if task.number is not None:
@@ -315,11 +323,11 @@ def _task_detail(
     text.append(f" · {task.id}", style="dim")
     if task.claimed_by:
         text.append(f" · claimed by {_named(task.claimed_by, names)}")
-        if task.claim_expires_at:
-            text.append(f" (lease until {clock(task.claim_expires_at)})", style="dim")
+        lease = task.claim_expires_at
+        if lease is not None and lease > (now or datetime.now(UTC)):
+            text.append(f" (lease until {clock(lease, now=now)})", style="dim")
     if task.role:
         text.append(f" · for {task.role}", style="dim")
-    text.append(f" · key={task.key}", style="dim")
     said = STOPPED_BECAUSE.get(task.status)
     if why and said is not None:
         lead, style = said
