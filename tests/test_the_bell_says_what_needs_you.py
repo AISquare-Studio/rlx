@@ -218,9 +218,9 @@ def test_nothing_sits_over_the_panes_and_f6_opens_nothing(size: tuple[int, int])
 @pytest.mark.usefixtures("alpha_needs_you")
 def test_the_bell_counts_what_needs_you_and_the_lane_opens_it() -> None:
     """The sidebar's ● is on alpha's card, with no count, and on ``coder-1``'s row, none on beta's;
-    alpha's lane lists the waiting agent and the question in its order, and not the blocked
-    card, which Work lists (RA1); ``1`` selects the waiting agent (its view opens, where its
-    pane is answered)."""
+    alpha's lane lists the waiting agent, and not the blocked card, which Work lists (RA1), nor
+    the manager's question, which its ❓ line on the Stream says (RA7); ``1`` selects the
+    waiting agent (its view opens, where its pane is answered)."""
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -243,7 +243,6 @@ def test_the_bell_counts_what_needs_you_and_the_lane_opens_it() -> None:
     assert "●" in seen["coder row"], seen["coder row"]
     assert [line.split("   ")[0] for line in seen["lane"]] == [
         "1  ● coder-1 waits for you in its pane",
-        "2  ❓ manager asks: staging or prod first?",
     ], seen["lane"]
     assert BLOCKED in seen["work"], seen["work"]
     assert seen["after 1"] == f"agent-{CODER}"
@@ -298,7 +297,6 @@ def test_the_lane_and_the_sidebar_read_one_needs_model(script: Script, now: date
     assert [line.split("   ")[0] for line in seen["lane"]] == [
         "1  ● coder-1 waits for you in its pane",
         "2  🚫 coder-3 couldn't be moved: open it to move it",
-        "3  ❓ manager asks: staging or prod first?",
     ], seen["lane"]
 
 
@@ -491,7 +489,7 @@ def limited_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: datetime
     return alpha
 
 
-FAILED_ROW = "1  🚫 coder-1 couldn't be moved: open it to move it   selects it"
+FAILED_ROW = "1  🚫 coder-1 couldn't be moved: open it to move it"
 
 
 def _lane(panel: BoardPanel) -> list[str]:
@@ -595,8 +593,8 @@ def test_board_w_draws_the_same_row_and_its_pick_says_what_it_is(
     """``board -w`` hosts the same panel (``standalone``): the same one row, and its key shows
     what it counts there, as it has no left pane to select the agent in."""
     lane, detail = _board_w(limited_fleet)
-    assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
-    assert detail.splitlines()[0] == FAILED_ROW.removeprefix("1  ").split("   ")[0], detail
+    assert lane == [FAILED_ROW], lane
+    assert detail.splitlines()[0] == FAILED_ROW.removeprefix("1  "), detail
 
 
 def _manager_lines(project: ProjectInfo, count: int, now: datetime, *, first: int = 0) -> None:
@@ -641,7 +639,7 @@ def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
     assert seen["chips"] == ["5", "·", "●", "·", "⏳5"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     lane, _detail = _board_w(limited_fleet)
-    assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
+    assert lane == [FAILED_ROW], lane
 
 
 @TMUX_ONLY
@@ -679,7 +677,7 @@ def test_the_bell_and_the_lane_agree_once_an_open_board_drops_the_failure_from_i
 @TMUX_ONLY
 def test_the_row_shows_whole_at_100_columns(limited_fleet: ProjectInfo) -> None:
     """At 100 columns the lane is 67 cells wide: the row shows whole, as drawn, its sentence
-    and its key's "selects it", with nothing cut (no "…")."""
+    with nothing cut (no "…")."""
 
     async def go(pilot: Pilot[None]) -> str:
         app = fleet_app(pilot)
