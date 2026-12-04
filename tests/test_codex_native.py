@@ -31,7 +31,7 @@ import pytest
 
 from aisquare.core import agents, launch_seal, outbox, paths, prompt_origin, selfcli
 from aisquare.core import claude_accounts as claude_accounts_core
-from aisquare.core.agent_adapters import codex_config, get_adapter
+from aisquare.core.agent_adapters import codex_config, codex_transcript, get_adapter
 from aisquare.core.agent_adapters.types import screen_of, store_dir, store_read_only
 from aisquare.core.config import load_config, save_config
 from aisquare.core.entries import new_entry
@@ -68,6 +68,17 @@ def _user_texts(request: dict[str, Any]) -> list[str]:
         for part in item.get("content", [])
         if part.get("type") == "input_text"
     ]
+
+
+def _said(request: dict[str, Any]) -> list[str]:
+    """The person's lines in a provider request, oldest first: its user messages
+    (:func:`_user_texts`) less the context Codex sends as one (``codex_transcript._own``:
+    ``<environment_context>``, ``<turn_aborted>``, AGENTS.md…), so the last is the line the
+    turn was told. From 0.164.0 that context names the day (``<current_date>``), and Codex
+    sends it again in the first turn after midnight: read as the told line, it ended that
+    turn with nothing run (0.167.0 ubuntu, job 142279742027: a ``RUN`` told at 00:00 UTC,
+    after one at 23:59, answered ``local fixture complete``)."""
+    return [text for text in _user_texts(request) if not codex_transcript._own(text)]
 
 
 def _answer(
@@ -227,7 +238,7 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                 self.wfile.write(b"{}")
                 return
             requests.append(json.loads(raw))
-            said = _user_texts(requests[-1])
+            said = _said(requests[-1])
             if said and said[-1] == "SLOW busy fixture":
                 time.sleep(8)  # a turn long enough to tell the agent something mid-turn
             item = _message("local fixture complete")
@@ -477,7 +488,7 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                     return session.state if session is not None else None
 
                 def ran(text: str) -> bool:
-                    return any((_user_texts(request) or [""])[-1] == text for request in requests)
+                    return any((_said(request) or [""])[-1] == text for request in requests)
 
                 # A busy agent is told through `codex queue`, which reaches the
                 # interactive session: the message runs as its next turn. One that
@@ -517,7 +528,7 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                 pane = restarted.started.pane_id
                 until(
                     lambda: any(
-                        (_user_texts(request) or [""])[-1] == line and told in _user_texts(request)
+                        (_said(request) or [""])[-1] == line and told in _user_texts(request)
                         for request in requests
                     ),
                     40,
@@ -833,10 +844,11 @@ _ALLOW = {
 
 
 class _Scripted(BaseHTTPRequestHandler):
-    """A loopback Responses provider driven by the last user line: ``RUN <cmd>`` calls
-    ``exec_command`` in the sandbox, ``ESC <cmd>`` asks for it outside (``sandbox_permissions
-    = require_escalated``), anything else is answered. Codex's automatic reviewer
-    (:func:`_asks_a_review`) is told to allow. Each request lands in ``server.requests``."""
+    """A loopback Responses provider driven by the person's last line (:func:`_said`):
+    ``RUN <cmd>`` calls ``exec_command`` in the sandbox, ``ESC <cmd>`` asks for it outside
+    (``sandbox_permissions = require_escalated``), anything else is answered. Codex's automatic
+    reviewer (:func:`_asks_a_review`) is told to allow. Each request lands in
+    ``server.requests``."""
 
     def do_POST(self) -> None:
         raw = self.rfile.read(int(self.headers["Content-Length"]))
@@ -851,7 +863,7 @@ class _Scripted(BaseHTTPRequestHandler):
         if _asks_a_review(request):
             _answer(self, _message(json.dumps(_ALLOW)))
             return
-        items, said = request.get("input", []), _user_texts(request)
+        items, said = request.get("input", []), _said(request)
         verb, _, command = (said[-1] if said else "").partition(" ")
         if verb not in {"RUN", "ESC"} or items[-1].get("type") == "function_call_output":
             _answer(self, _message("local fixture complete"))
@@ -1698,12 +1710,13 @@ def test_real_codex_reads_the_code_index_and_records_evidence_from_its_sandbox(
 
 class _AtItsLimit(BaseHTTPRequestHandler):
     """A loopback Responses provider for an account at its usage limit. A turn whose last
-    user line starts ``LIMIT`` is answered as the ChatGPT backend answered a team plan at its
-    spend cap: ``429`` ``usage_limit_reached`` with the server's own text, the active limit
-    ``premium``. Codex 0.162.1 records it as it recorded SMOKE3's live limit (a ``premium``
-    reading with both windows ``null``, then the turn's ``task_complete`` ``error``
-    ``usage_limit_exceeded``) and fires no ``Stop`` for it. Every other turn is answered with
-    the five-hour window at 100 % in its headers, resetting at ``server.resets_at``."""
+    line of the person's (:func:`_said`) starts ``LIMIT`` is answered as the ChatGPT backend
+    answered a team plan at its spend cap: ``429`` ``usage_limit_reached`` with the server's
+    own text, the active limit ``premium``. Codex 0.162.1 records it as it recorded SMOKE3's
+    live limit (a ``premium`` reading with both windows ``null``, then the turn's
+    ``task_complete`` ``error`` ``usage_limit_exceeded``) and fires no ``Stop`` for it. Every
+    other turn is answered with the five-hour window at 100 % in its headers, resetting at
+    ``server.resets_at``."""
 
     def do_POST(self) -> None:
         raw = self.rfile.read(int(self.headers["Content-Length"]))
@@ -1712,7 +1725,7 @@ class _AtItsLimit(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"{}")
             return
-        said = _user_texts(json.loads(raw))
+        said = _said(json.loads(raw))
         resets: int = self.server.resets_at  # type: ignore[attr-defined]
         windows = {
             "x-codex-primary-used-percent": "100.0",
@@ -2020,7 +2033,7 @@ def test_real_codex_at_its_switch_dialog_is_handed_over_and_the_session_it_leave
                 self.end_headers()
                 self.wfile.write(b"{}")
                 return
-            said = _user_texts(json.loads(raw))
+            said = _said(json.loads(raw))
             resets: int = self.server.resets_at  # type: ignore[attr-defined]
             window = {
                 "x-codex-primary-used-percent": "100.0",
@@ -2213,7 +2226,7 @@ class _Background(BaseHTTPRequestHandler):
             self.wfile.write(b"{}")
             return
         request = json.loads(raw)
-        said = _user_texts(request)
+        said = _said(request)
         window = {
             "x-codex-primary-used-percent": str(self.server.percent),  # type: ignore[attr-defined]
             "x-codex-primary-window-minutes": "300",
@@ -3416,10 +3429,11 @@ def test_real_fleet_refuses_a_codex_agent_given_a_directory_inside_the_aisquare_
 
 
 class _Asking(BaseHTTPRequestHandler):
-    """A loopback Responses provider for Remote's Codex cards, driven by the last user line:
-    ``ESC <cmd>`` asks to run ``cmd`` outside the sandbox (Codex's approval view), ``ASK``
-    asks one question with ``request_user_input`` (Plan mode only), and a call's result is
-    answered with words that end on a question. Each request lands in ``server.requests``."""
+    """A loopback Responses provider for Remote's Codex cards, driven by the person's last line
+    (:func:`_said`): ``ESC <cmd>`` asks to run ``cmd`` outside the sandbox (Codex's approval
+    view), ``ASK`` asks one question with ``request_user_input`` (Plan mode only), and a call's
+    result is answered with words that end on a question. Each request lands in
+    ``server.requests``."""
 
     def do_POST(self) -> None:
         raw = self.rfile.read(int(self.headers["Content-Length"]))
@@ -3431,7 +3445,7 @@ class _Asking(BaseHTTPRequestHandler):
         request = json.loads(raw)
         requests: list[dict[str, Any]] = self.server.requests  # type: ignore[attr-defined]
         requests.append(request)
-        items, said = request.get("input", []), _user_texts(request)
+        items, said = request.get("input", []), _said(request)
         verb, _, command = (said[-1] if said else "").partition(" ")
         if items and items[-1].get("type") == "function_call_output":
             _answer(self, _message(f"done: {str(items[-1].get('output'))[:40]}. Shall I go on?"))
@@ -3668,14 +3682,14 @@ def test_real_codex_approval_and_question_are_answered_from_the_remote_page(
 
 
 class _Remembered(_AtItsLimit):
-    """:class:`_AtItsLimit`, remembering the newest user line of every turn in ``heard``: what
-    reached the provider as a prompt, and what never did."""
+    """:class:`_AtItsLimit`, remembering the person's newest line (:func:`_said`) of every turn
+    in ``heard``: what reached the provider as a prompt, and what never did."""
 
     def do_POST(self) -> None:
         length = int(self.headers["Content-Length"])
         raw = self.rfile.read(length)
         if self.path.endswith("/responses"):
-            said = _user_texts(json.loads(raw))
+            said = _said(json.loads(raw))
             self.server.heard.extend(said[-1:])  # type: ignore[attr-defined]
         self.rfile = io.BytesIO(raw)
         super().do_POST()
@@ -4140,12 +4154,13 @@ def test_real_codex_dialogs_no_hook_reports_are_cards_on_the_phone(
 
 
 class _HeardOk(_SaysOk):
-    """:class:`_SaysOk`, remembering the newest user line of every turn in ``heard``."""
+    """:class:`_SaysOk`, remembering the person's newest line (:func:`_said`) of every turn in
+    ``heard``."""
 
     def do_POST(self) -> None:
         raw = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path.endswith("/responses"):
-            self.server.heard.extend(_user_texts(json.loads(raw))[-1:])  # type: ignore[attr-defined]
+            self.server.heard.extend(_said(json.loads(raw))[-1:])  # type: ignore[attr-defined]
         self.rfile = io.BytesIO(raw)
         super().do_POST()
 
