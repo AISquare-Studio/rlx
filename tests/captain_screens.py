@@ -218,3 +218,153 @@ BUSY_BOXED_OUTPUT = pane(
 )
 """A turn printing a boxed chooser into its transcript, its box drawn and its spinner live:
 busy output, never a dialog (RA9: no false needs)."""
+MCP_SERVER_QUESTION = [
+    " New MCP server found in .mcp.json: github",
+    "",
+    " MCP servers may execute code or access system resources. All tool calls require approval.",
+    " Learn more in the MCP documentation.",
+    "",
+    f" {MARK} 1. Use this and all future MCP servers in this project",
+    "   2. Use this MCP server",
+    "   3. Continue without using this MCP server",
+    "",
+    " Enter to confirm · Esc to reject",
+]
+"""RECONSTRUCTED, not captured (RA9b; the tester of #805 and the manager's ruling on #8169: no
+capture of it exists): Claude Code's question at its start about the one server a project's
+committed ``.mcp.json`` names, which each spelling of the project asks at its next session
+(``claude_installs._project_servers``). Its options and footer are the tester's reconstruction;
+the reader keys on its title alone (``claude_screen.MCP_SERVERS_QUESTION``)."""
+MCP_SERVERS_QUESTION = [
+    " New MCP servers found in .mcp.json",
+    " Select any you wish to enable.",
+    "",
+    f" {MARK} [ ] github",
+    "   [ ] linear",
+    "",
+    " Space to select · Enter to confirm · Esc to reject all",
+]
+""":data:`MCP_SERVER_QUESTION` (RECONSTRUCTED) for several servers: a list to tick, no numbers."""
+MCP_SERVER_QUESTION_2_1_326 = [
+    "─" * 120,
+    " New MCP server found in .mcp.json: github",
+    "",
+    " MCP servers may execute code or access system resources. All tool calls require approval."
+    " Learn more in the MCP",
+    " documentation.",
+    "",
+    f" {MARK} Use this and all future MCP servers in this project",
+    "   Use this MCP server",
+    "   Continue without using this MCP server",
+    "",
+    " Enter to confirm · Esc to cancel",
+]
+""":data:`MCP_SERVER_QUESTION` (RECONSTRUCTED) in the layout of 2.1.326's real ``--add-dir``
+question (``fixtures/agent_screens``): under a rule, its options unnumbered."""
+FIRST_RUN_THEME_CHOICE = [
+    " Welcome to Claude Code",
+    " Let's get started.",
+    " Choose the text style that looks best with your terminal",
+    " To change this later, run /theme",
+    "",
+    f" {MARK} 1. Dark mode ✔",
+    "   2. Light mode",
+    "   3. Dark mode (colorblind-friendly)",
+    "",
+    " Enter to confirm · Esc to cancel",
+]
+"""RECONSTRUCTED, not captured (RA9b; the tester of #805: no capture of a first run exists):
+Claude Code's first-run theme choice, its onboarding's first question, numbered."""
+FIRST_RUN_THEME_CHOICE_2_1_327 = [
+    " Welcome to Claude Code v2.1.327",
+    "",
+    " Let's get started.",
+    "",
+    " Choose the text style that looks best with your terminal",
+    " To change this later, run /theme",
+    "",
+    "     Auto (match terminal)",
+    f" {MARK} ✔ Dark mode",
+    "     Light mode",
+    "     Dark mode (colorblind-friendly)",
+    "     Light mode (colorblind-friendly)",
+    "",
+    " Enter to select · Esc to cancel",
+]
+""":data:`FIRST_RUN_THEME_CHOICE` (RECONSTRUCTED) in the layout of 2.1.327's real ``/theme``
+picker, with no panel edge."""
+FIRST_RUN_THEME_UNDER_AN_EDGE = [
+    "▔" * 100,
+    "  Theme",
+    "",
+    "  Let's get started.",
+    "",
+    "  Choose the text style that looks best with your terminal",
+    "  To change this later, run /theme",
+    "",
+    "      Auto (match terminal)",
+    f"  {MARK} ✔ Dark mode",
+    "      Light mode",
+    "",
+    "  Enter to select · Esc to cancel",
+]
+""":data:`FIRST_RUN_THEME_CHOICE` (RECONSTRUCTED) drawn under a panel's edge, as ``/theme`` is:
+made up, as a later Claude Code might draw it. Its words, not its edge, say what it is."""
+BYPASS_WARNING = [
+    " WARNING: Claude Code running in Bypass Permissions mode",
+    "",
+    " In Bypass Permissions mode, Claude Code will not ask for your approval before running"
+    " potentially dangerous commands.",
+    "",
+    f" {MARK} 1. No, exit",
+    "   2. Yes, I accept",
+    "",
+    " Enter to confirm · Esc to cancel",
+]
+"""RECONSTRUCTED, not captured (the tester of #805): Claude Code's warning at a start in Bypass
+Permissions mode, its mark on ``No, exit``."""
+API_KEY_QUESTION = [
+    " Detected a custom API key in your environment",
+    " ANTHROPIC_API_KEY: sk-ant-...abcd",
+    " Do you want to use this API key?",
+    "",
+    "   1. Yes",
+    f" {MARK} 2. No (recommended)",
+    "",
+    " Enter to confirm · Esc to cancel",
+]
+"""RECONSTRUCTED, not captured (the tester of #805): Claude Code's question at its start about an
+API key in its environment, its mark on ``No (recommended)``."""
+ALLOW_ALL_EDITS = [
+    " Edit file",
+    " Do you want to make this edit to notes.md?",
+    f" {MARK} 1. Yes, allow all edits during this session (shift+tab)",
+    "   2. No, and tell Claude what to do differently (esc)",
+    "",
+    " Enter to confirm · Esc to cancel",
+]
+"""RECONSTRUCTED, not captured (the tester of #805): the permission chooser for an edit, its Yes
+worded ``Yes, allow all edits during this session``."""
+A_DIALOG_NOBODY_KNOWS = [
+    "─" * 100,
+    " Claude Code has a new way to sign in.",
+    "",
+    f" {MARK} Show me",
+    "   Later",
+    "",
+    " Enter to confirm · Esc to cancel",
+]
+"""Made up (RA9b): a dialog rlx knows nothing of, as a later Claude Code's would be, with no Yes,
+no panel edge and no words the reader knows: it defaults to a need before the first hook."""
+A_YES_CHOOSER_UNDER_AN_EDGE = [
+    "▔" * 100,
+    " Bash command",
+    "   git push origin HEAD",
+    " Do you want to proceed?",
+    f" {MARK} 1. Yes",
+    "   2. No, and tell Claude what to do differently (esc)",
+    "",
+    " Esc to cancel",
+]
+"""Made up (RA9b): a permission chooser drawn under a panel's edge, as a picker is. A chooser
+with a Yes asks the person, wherever it is drawn (#7998)."""

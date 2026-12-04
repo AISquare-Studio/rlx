@@ -647,6 +647,13 @@ class AgentScreen:
     ``/config``…), which the person opened and is at, though :attr:`modal_on_screen` names
     them. ``None`` for an agent whose screen the fleet does not read for one after its
     start: Codex's dialogs after a turn reach Remote by :attr:`dialog_on_screen`."""
+    picker_on_screen: Callable[[Sequence[str]], bool] | None = None
+    """Whether the agent's screen (its visible rows) shows a picker the person opened and is at
+    (Claude Code's ``/model``, ``/config``…: ``claude_screen.picker_opened``), which asks
+    nothing of them. Before the agent's first hook, the fleet reads every other dialog
+    :attr:`modal_on_screen` names as a need, one it does not know included
+    (``services.fleet._start_dialog``, RA9b). ``None``: no screen is read as one, so each such
+    dialog is a need."""
 
     def at_empty_prompt(self, rows: Sequence[str]) -> bool:
         """Whether ``rows`` show the agent at its EMPTY prompt: :attr:`idle_on_screen`, else

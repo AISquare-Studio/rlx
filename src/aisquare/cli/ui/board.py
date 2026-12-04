@@ -247,6 +247,10 @@ WHAT_TO_DO_ALONE: tuple[tuple[str, str], ...] = (
 WAITING_PICK_ALONE = "This board can't open {0}'s pane: in rlx, click {0} to answer it there."
 """What a waiting agent's pick says in ``board -w`` under its words, the agent's name in its
 place: no left pane here opens its pane, as asq's does (RA9b; the tester of #774, NIT 6)."""
+NEED_PICK_ALONE = "This board can't open {0}: in rlx, click {0} to open it there."
+"""What the pick of an agent's every other need says in ``board -w`` (a failed turn or
+hand-over, one not restarted, lost or crashed), the agent's name in its place: no left pane
+here, as for a waiting one (:data:`WAITING_PICK_ALONE`; RA9b, the tester of #805, NIT 3)."""
 
 
 @dataclass(frozen=True)
@@ -1237,7 +1241,8 @@ class BoardPanel(Vertical):
         only while the panel is on screen, as its tick reads (:meth:`_tick`): asq hands every
         open project's board each frame, and :meth:`on_show` draws a hidden one's on return."""
         self.agents = list(agents)
-        if self.standalone and self._bell.ring(needs_model.frame(self.agents), _now()):
+        heard, born = needs_model.frame(self.agents), needs_model.born(self.agents)
+        if self.standalone and self._bell.ring(heard, _now(), born=born):
             self.app.bell()
         self._draw_agents()
 
@@ -1526,7 +1531,7 @@ class BoardPanel(Vertical):
         elif kind != needs_model.WAITING:
             glyph = next((g for k, g, _one, _many in NEEDS_YOU if k == kind), "")
             detail.append(f"{glyph} {self._agent_said(kind, label)}", style="bold")
-            detail.append("\nIn rlx, its row in the left pane opens it.", style="dim")
+            detail.append(f"\n{NEED_PICK_ALONE.format(label)}", style="dim")
             self.detail_moment = None
             self._show_detail(detail)
             return
