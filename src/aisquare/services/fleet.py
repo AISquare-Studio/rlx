@@ -7251,6 +7251,7 @@ def spawn(
                 agent_id=stored.id,
                 guard=config.draft_quiet_seconds,
                 done=done,
+                resumed=resume is not None and not resume.fork,
             )
         if typed == "unsent":
             _first_prompt_unsent(stored, "its first message is still in its input box")
@@ -10181,6 +10182,7 @@ def _type_prompt(
     agent_id: str | None = None,
     guard: float | None = None,
     done: list[str] | None = None,
+    resumed: bool = False,
 ) -> tuple[Typed, bool | None]:
     """Wait (bounded) for the agent to come up, then type the prompt: the typed way of
     :mod:`services.delivery`, for an agent whose command line does not take it
@@ -10195,7 +10197,9 @@ def _type_prompt(
     foreground process is up long before, at its folder-trust dialog, which an Enter
     answers ``No, exit``. Only where the board can see that start: it is on, and the
     launch names the session (``--continue`` does not, nor a wrapper the board does not
-    join), or the wait for it never ends (review r4 of #113, finding 4).
+    join), or the wait for it never ends (review r4 of #113, finding 4). So is an agent
+    whose start fires so only for a session it resumes (``capabilities.
+    resumes_at_its_prompt``: Kimi Code), where the launch resumes one (``resumed``).
 
     Otherwise ready means the pane's foreground process is no longer our launcher (or it
     has produced scrollback), and no dialog of the agent's before its start is on its
@@ -10262,7 +10266,10 @@ def _type_prompt(
     box = _input_box_of(adapter)
     if (
         adapter is not None
-        and adapter.capabilities.starts_at_its_prompt
+        and (
+            adapter.capabilities.starts_at_its_prompt
+            or (resumed and adapter.capabilities.resumes_at_its_prompt)
+        )
         and orchestrator.team_enabled()
         and session_id is not None
     ):
@@ -10758,6 +10765,11 @@ def _type_at_its_start(
         return "no", None
     if box is not None and not _at_input_box(pane, box, notes, done, folder=folder, to=to):
         return "no", None
+    if box is None:
+        # A start that fires before its input is read (Kimi Code's resumed one, at launch,
+        # while it still draws the conversation back): its UI's moment, as every box-less
+        # agent's (`_PROMPT_SETTLE`), or the keys are lost (2.9.0).
+        _sleep(_PROMPT_SETTLE)
     return _typed_prompt(
         pane,
         prompt,

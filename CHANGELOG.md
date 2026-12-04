@@ -36,6 +36,25 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   import's manager engine runs on the Kimi account's own model, and its api engine refuses to
   run in a Kimi agent's pane, where it would send an Anthropic key to Kimi. See
   [Kimi Code](docs/kimi-code.md).
+- **Kimi Code CLI as a third agent, in beta.** With Kimi Code 2.9.0 installed
+  (`npm install -g @moonshot-ai/kimi-code`), `rlx fleet spawn <role> --agent kimi` and
+  `rlx launch <role> --agent kimi` start it with rlx's hooks in its home's `config.toml` and
+  rlx's MCP server in its `mcp.json`. A fleet window reaches its prompt with no dialog of its
+  own (folder trust, auto-update, fullscreen notice, feedback survey), has its kickoff typed,
+  joins the board with its first message, and takes `tell`, `stop` (`/exit`) and `restart`,
+  which resumes the same session (`kimi -S <id>`). A coder runs Ask When Needed (`--yolo`);
+  a reviewer adds `--plan`; `full:never` is `--auto`, and only when a role names it. Its
+  accounts, usage, limits and transcripts, and its screens in rlx's windows, come next. In a
+  terminal of your own, Kimi Code asks once per folder whether to trust it, as it always does.
+
+### For contributors
+
+- **A hooks file need not be JSON.** An adapter's `hooks_file` (`types.AgentHooksFile`)
+  reads and writes its own format; Kimi Code's `[[hooks]]` tables in `config.toml` keep
+  every other line of the file. `capabilities.resumes_at_its_prompt` is an agent whose
+  resumed session starts at rest at its prompt, though a new one starts with its first
+  message. CI runs `tests/test_kimi_native.py` on Kimi Code 2.9.0 against a loopback model
+  with a fake key (`python -m tests.run_kimi_native --version 2.9.0 --no-skips`).
 
 ## [0.10.2.1] - 2026-12-03
 

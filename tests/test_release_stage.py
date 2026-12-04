@@ -209,10 +209,11 @@ def test_claude_code_and_codex_are_stable_in_their_own_adapters() -> None:
 def test_the_spawn_and_settings_agent_pickers_read_as_the_head() -> None:
     picking = SimpleNamespace(_role_agent=lambda role, binary: "claude-code")
     spawn = SpawnDialog._agent_options(picking, "coder", "")  # type: ignore[arg-type]
-    assert spawn == HEAD_SPAWN  # Codex's row too, byte for byte
+    # Codex's row too, byte for byte; Kimi Code's after them, in beta (KB1, #110).
+    assert spawn == [*HEAD_SPAWN, ("Kimi Code (beta)", "kimi")]
     on_codex = SimpleNamespace(_role_agent=lambda role, binary: "codex")
     assert SpawnDialog._agent_options(on_codex, "coder", "")[0][0] == "(role's: Codex)"  # type: ignore[arg-type]
-    assert app_settings._agent_choices() == HEAD_SETTINGS
+    assert app_settings._agent_choices() == [*HEAD_SETTINGS, ("Kimi Code (beta)", "kimi")]
 
 
 def test_doctors_rows_read_as_the_head(
@@ -305,7 +306,8 @@ def _agent_helps() -> dict[str, str]:
 #: Where ``--agent`` chooses a coding agent, its help lists them (SMOKE14, seq 11065), Codex
 #: with no mark since 0.10.1; ``captain since`` (a fleet agent's label) and ``hook event`` (the
 #: adapter a hook was installed by, which only a hook passes) choose none, and read as the head.
-AGENTS = "claude-code, codex"
+#: Kimi Code follows them, marked: it ships in beta (KB1, #110).
+AGENTS = "claude-code, codex, kimi (beta)"
 NOW_AGENT_HELPS = {
     "init": f"Agent to connect ({AGENTS}); repeat for several.",
     "launch": f"Coding agent family ({AGENTS}).",
@@ -330,7 +332,8 @@ def test_every_agent_options_help_names_codex_and_claude_code_with_no_mark() -> 
     assert helps.keys() == HEAD_AGENT_HELPS.keys()
     assert helps == NOW_AGENT_HELPS
     for path, said in helps.items():
-        assert MARK not in said, path
+        assert f"codex{MARK}" not in said and f"claude-code{MARK}" not in said, path
+        assert said.count(MARK) == said.count("kimi"), path  # its mark alone
         assert "codex" in said or said == HEAD_AGENT_HELPS[path], path
 
 
@@ -517,7 +520,13 @@ def test_the_persona_export_dialogs_rows_read_as_the_head(
         "claude_project": str(repo / ".claude" / "skills" / "pair"),
         "codex_project": str(repo / ".agents" / "skills" / "pair"),
     }
-    head = [(ident, label.format(**where)) for ident, label in HEAD_EXPORT]
+    # Kimi Code's rows after each kind's, in beta (KB1, #110).
+    where["kimi_user"] = str(agent_core.home() / ".kimi-code" / "skills" / "pair")
+    where["kimi_project"] = str(repo / ".kimi-code" / "skills" / "pair")
+    rows = [*HEAD_EXPORT]
+    rows.insert(2, ("export-personal-kimi", "Kimi Code (beta) personal skills — {kimi_user}"))
+    rows.append(("export-project-kimi", "Kimi Code (beta) project skills — {kimi_project}"))
+    head = [(ident, label.format(**where)) for ident, label in rows]
     if not in_a_repo:  # no project's root: the personal rows alone (R27)
         head = [(ident, label) for ident, label in head if "-project-" not in ident]
 
@@ -525,5 +534,5 @@ def test_the_persona_export_dialogs_rows_read_as_the_head(
     shown = [(str(button.id), str(button.label)) for button in buttons]
 
     assert shown == head
-    assert [button.value for button in buttons] == [True, False, False, False][: len(head)]
+    assert [button.value for button in buttons] == [True] + [False] * (len(head) - 1)
     assert not any(button.disabled for button in buttons)

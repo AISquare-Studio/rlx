@@ -653,6 +653,7 @@ class FakeAgentAdapter:
     accounts = FakeAccounts()
     plugin = None
     mcp_registration = None
+    hooks_file = None  # a JSON hooks file
     telemetry_reader: TelemetryReader | None = None
     transcript_reader: AgentTranscript | None = FakeTranscript()
     price_table: PriceTable | None = PRICES

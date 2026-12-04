@@ -645,6 +645,37 @@ jobs:
           # loopback (ubuntu-24.04's could not, 26.04's can: #114), and there the leg fails.
           python -m tests.run_codex_native --version ${{ matrix.codex }} --no-skips
 
+  kimi:
+    # Kimi Code CLI, rlx's third agent family, in beta (#110): the release its hooks, flags and
+    # dialogs were read on (tests/run_kimi_native.py's KIMI_VERSIONS). Its model is the
+    # suite's loopback stub with a fake key: no login, no spend. Moving the pin is a row here
+    # and one in KIMI_VERSIONS.
+    name: Kimi Code native integration (${{ matrix.kimi }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        kimi: ["2.9.0"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Set up Node (Kimi Code needs 22.19 or later)
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Install CLI, MCP and native terminal tools
+        run: |
+          python -m pip install -e ".[dev,serve]"
+          sudo apt-get install -y tmux
+          npm install --global --prefix "$RUNNER_TEMP/kimi" @moonshot-ai/kimi-code@${{ matrix.kimi }}
+          echo "$RUNNER_TEMP/kimi/bin" >> "$GITHUB_PATH"
+      - name: Spawn, join the board, run a tool, stop and resume, and a launch by hand
+        run: python -m tests.run_kimi_native --version ${{ matrix.kimi }} --no-skips
+
   codex-latest:
     # The same suite on Codex's newest release, nightly and by hand, so its drift shows
     # here before a user meets it, as claude-latest does for Claude Code: it decides no
@@ -915,7 +946,7 @@ jobs:
     # than skip: a skipped job satisfies a required check. Anything but `success`
     # fails it, a skipped job included: nothing here is skipped on purpose.
     name: ci-ok
-    needs: [outbox-windows, lint, test, shards, coverage, codex, codex-latest, claude, claude-latest, package]
+    needs: [outbox-windows, lint, test, shards, coverage, codex, codex-latest, kimi, claude, claude-latest, package]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

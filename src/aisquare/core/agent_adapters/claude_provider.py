@@ -337,6 +337,13 @@ def region_label(region: str) -> str:
     return REGION_LABELS.get(region, f"Kimi Code · {region}")
 
 
+def names_kimi(name: str | None) -> bool:
+    """Whether a provider's name (``AccountProvider.name``, a usage row's key) is Kimi's,
+    :data:`KIMI`: asked here, since Kimi Code the agent goes by the same word, so a shared
+    module's comparison with it would read as one with an agent's id."""
+    return name == KIMI
+
+
 def is_kimi(account: ClaudeAccount) -> bool:
     """Whether ``account`` is a Kimi Code-backed Claude Code slot."""
     return provider_of(account) is not None

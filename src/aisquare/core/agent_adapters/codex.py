@@ -837,6 +837,7 @@ class CodexAdapter:
     plugin = CodexPlugin()
     hook_trust = CodexHookTrust()
     mcp_registration = CodexMcp()
+    hooks_file = None  # a JSON hooks file
     model_flags: tuple[str, ...] = MODEL_FLAGS
     effort_levels: tuple[str, ...] = REASONING_EFFORTS
     screen: AgentScreen | None = AgentScreen(

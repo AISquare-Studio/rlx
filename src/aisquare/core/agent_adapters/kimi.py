@@ -1,0 +1,560 @@
+"""Kimi Code CLI (npm ``@moonshot-ai/kimi-code``), rlx's third agent family, in beta.
+
+Read on 2.9.0 (its bundle) and measured against a loopback model (``tests/test_kimi_native.py``):
+
+- **Its home** is ``$KIMI_CODE_HOME``, else ``~/.kimi-code``. It holds ``config.toml`` (its
+  settings and its hooks, ``[[hooks]]`` tables, :mod:`kimi_config`), ``tui.toml``,
+  ``mcp.json`` (``mcpServers``; no flag adds a server for one session), ``AGENTS.md`` and
+  ``sessions/``.
+- **Its hooks** get a JSON payload on stdin, snake_case at the top (``hook_event_name``,
+  ``session_id``, ``cwd``); a reply is JSON on stdout. ``hookSpecificOutput.
+  additionalContext`` of ``SessionStart`` and ``UserPromptSubmit`` reaches the model,
+  unseen on screen; ``permissionDecision: "deny"`` with its ``permissionDecisionReason``
+  blocks, and a blocked ``Stop`` comes back to the model as a user message, once.
+  A new session starts lazily: its ``SessionStart`` fires with its first prompt, not before.
+- **Its sessions** are ``session_<uuid4>``. ``-S <id>`` resumes one (in its own folder);
+  it forks only with a command of its own (``kimi fork``), never a flag of a launch.
+- **Its permission modes**: Always Ask (``manual``, its default), Ask When Needed
+  (``-y``/``--yolo``: routine edits and commands run; risky ones, questions and plans ask),
+  Never Ask (``--auto``: everything runs but what a deny rule refuses) and ``--plan`` (no
+  edit but the plan file; its commands as the mode has them). No sandbox: a write scope
+  is the human's word, as it is Claude Code's.
+- **No first prompt** on its command line: a spawn types it (``positional_prompt`` off).
+
+Its accounts, usage, limits and transcripts (KB2), and its screen (KB3), are not read yet:
+those slots are ``None``.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping, Sequence
+from contextlib import suppress
+from datetime import datetime
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+from aisquare.core import harness
+from aisquare.core.agent_adapters import kimi_config
+from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
+from aisquare.core.agent_adapters.types import (
+    GENERIC_HOOK,
+    AgentAccounts,
+    AgentCapabilities,
+    AgentEvent,
+    AgentHooksFile,
+    AgentHookTrust,
+    AgentMark,
+    AgentMcpRegistration,
+    AgentPlugin,
+    AgentScreen,
+    AgentTranscript,
+    BadEffortError,
+    EventKind,
+    ForkArgs,
+    HookSpec,
+    HooksSwitch,
+    InstallRoute,
+    LastingInstall,
+    LaunchPart,
+    NativeChoice,
+    PermissionArgs,
+    PermissionIntent,
+    PriceTable,
+    PromptRecord,
+    ReleaseStage,
+    SandboxWrites,
+    SkillDirs,
+    TelemetryReader,
+    WriteScope,
+    command_entry,
+    config_home,
+    executable_name,
+    option_values,
+    package_version,
+    payload_cwd,
+    payload_text,
+    without_options_named,
+)
+from aisquare.core.config import FleetSettings
+from aisquare.core.process_table import PaneProcesses
+from aisquare.core.shell_line import command_line
+
+AGENT = "kimi"
+HOME_ENV = "KIMI_CODE_HOME"
+HOME = ".kimi-code"
+CONFIG = "config.toml"
+TUI = "tui.toml"
+MCP = "mcp.json"
+#: The hook events it installs, each the kind it decodes to. Its ``PermissionRequest`` fires
+#: as it puts an approval to the human, and its ``PermissionResult`` once they answer;
+#: ``StopFailure`` ends a turn its model call failed (no ``Stop`` follows), ``Interrupt`` one
+#: the human cut short. Not installed: ``PreToolUse``/``PostToolUse`` (a process on every
+#: tool call), ``Notification`` (its background tasks' news, never a need of the human's).
+EVENTS: Mapping[str, EventKind] = MappingProxyType(
+    {
+        "SessionStart": "session_start",
+        "UserPromptSubmit": "prompt",
+        "Stop": "stop",
+        "StopFailure": "turn_failed",
+        "SessionEnd": "session_end",
+        "Interrupt": "interrupt",
+        "PermissionRequest": "attention",
+        "PermissionResult": "tool_done",
+    }
+)
+#: Seconds, its own unit (1 to 600). Its first step waits for ``SessionStart``.
+_TIMEOUTS: Mapping[EventKind, int] = MappingProxyType(
+    {"session_start": 120, "prompt": 120, "stop": 30, "turn_failed": 10}
+)
+_TIMEOUT = 5
+#: Each launch's environment: the folder trusted, the update check and its fullscreen view
+#: off (the regular one keeps the pane's scrollback, which the fleet reads), its own
+#: telemetry off. No dialog of its own then stands before its prompt.
+LAUNCH_ENV: Mapping[str, str] = MappingProxyType(
+    {
+        "KIMI_CODE_TRUST_WORKSPACE": "1",
+        "KIMI_CODE_NO_AUTO_UPDATE": "1",
+        "KIMI_CODE_TUI_FULL_SCREEN": "0",
+    }
+)
+#: What a launch sets in its home's files where the operator set nothing: the feedback
+#: survey (``config.toml``) and the cache-expired dialog (``tui.toml``) are no work's, and
+#: no variable keeps them out.
+CONFIG_DEFAULTS: Mapping[str, Any] = MappingProxyType({"disable_feedback_survey": True})
+TUI_DEFAULTS: Mapping[str, Any] = MappingProxyType({"cache_expiry_hint": False})
+#: The legacy ``kimi-cli`` migration's marker: no migration prompt in a home rlx launches.
+NO_MIGRATION = ".skip-migration-from-kimi-cli"
+#: The flags that choose its permission mode, which a launch's own win over an intent's.
+_MODE_FLAGS = frozenset({"-y", "--yolo", "--yes", "--auto-approve", "--auto", "--plan"})
+_SESSION_FLAGS = ("-S", "--session", "-r", "--resume")
+
+
+class KimiAdapter:
+    id = AGENT
+    label = "Kimi Code"
+    release_stage: ReleaseStage = "beta"
+    mark: AgentMark | None = AgentMark("⬢", on_dark="#4ADE80", on_light="#15803D")
+    binary = "kimi"
+    home_env = HOME_ENV
+    home_name = HOME
+    settings_name = CONFIG
+    install_hint = "npm install -g @moonshot-ai/kimi-code"
+    install_page = "https://www.kimi.com/code"
+    install_routes: tuple[InstallRoute, ...] = (
+        InstallRoute("npm", "npm install -g @moonshot-ai/kimi-code"),
+    )
+    version_args: tuple[str, ...] = ("--version",)
+    hooks_off_setting = ""  # it has no setting that silences every hook
+    exit_command = "/exit"
+    dismiss_key = "Escape"
+    key_spellings: Mapping[str, str] = MappingProxyType({})
+    accounts: AgentAccounts | None = None  # KB2
+    plugin: AgentPlugin | None = None
+    hook_trust: AgentHookTrust | None = None  # it runs every hook its config holds
+    mcp_registration: AgentMcpRegistration | None = None  # no command of its own adds one
+    hooks_file: AgentHooksFile | None = kimi_config.KimiHooksFile()
+    telemetry_reader: TelemetryReader | None = None
+    transcript_reader: AgentTranscript | None = None  # KB2
+    price_table: PriceTable | None = None
+    screen: AgentScreen | None = None  # KB3
+    model_flags: tuple[str, ...] = ("--model", "-m")
+    effort_levels: tuple[str, ...] = ()
+    capabilities = AgentCapabilities(
+        hooks=tuple(
+            HookSpec(event, GENERIC_HOOK, _TIMEOUTS.get(kind, _TIMEOUT))
+            for event, kind in EVENTS.items()
+        ),
+        hook_names_home=True,
+        strict_hooks_file=True,
+        hooks_before_launch=True,
+        approves_for_me=True,
+        resumes_at_its_prompt=True,
+        tool_shell_env="KIMI_CODE_SESSION_ID",
+        tool_shell_vars=("KIMI_CODE_WORKSPACE_ID",),
+        launch_inputs=(HOME,),
+        switch_options=frozenset({"-y", "--yolo", "--yes", "--auto-approve", "--auto", "--plan"}),
+        value_options=frozenset({"-m", "--model", "--add-dir", "--skills-dir", "--agent"}),
+    )
+
+    def config_dir(self, home: Path, env: Mapping[str, str], explicit: Path | None = None) -> Path:
+        return config_home(self, home, env, explicit)
+
+    def layout_version(self, binary: str) -> str | None:
+        return package_version(binary)
+
+    def hooks_switch(
+        self, home: Path, settings_path: Path, args: Sequence[str] = ()
+    ) -> HooksSwitch | None:
+        return None
+
+    def hook_entry(self, spec: HookSpec, command: str) -> dict[str, Any]:
+        """``{"type": "command", "command", "timeout"}``, seconds: one ``[[hooks]]`` table
+        once :mod:`kimi_config` writes it."""
+        return command_entry(spec, command)
+
+    def lasting_installs(self, home: Path) -> tuple[LastingInstall, ...]:
+        """The servers of ``home``'s ``mcp.json`` that run aisquare. It has no command that
+        takes one out: the removal is its built-in ``/mcp-config`` skill, told so in a
+        ``kimi`` aimed at the home."""
+        from aisquare.core import agents
+
+        file = agents.dir_identity(home / MCP)
+        servers = agents.read_json(file).get("mcpServers")
+        return tuple(
+            LastingInstall(
+                self.id,
+                "mcp",
+                str(name),
+                file,
+                home,
+                f"{HOME_ENV}={command_line([str(home)])} kimi (at its prompt: "
+                f"/mcp-config remove {name})",
+                fetches=fetches_aisquare(spec),
+            )
+            for name, spec in (servers.items() if isinstance(servers, dict) else ())
+            if runs_aisquare(spec)
+        )
+
+    def decode_event(self, payload: Mapping[str, Any]) -> AgentEvent | None:
+        event = payload_text(payload, "hook_event_name") or ""
+        kind = EVENTS.get(event)
+        if kind is None:
+            return None
+        turn = payload.get("turn_id")
+        message = None
+        if kind == "turn_failed":
+            message = payload_text(payload, "error_message")
+        elif kind == "attention":
+            action = payload_text(payload, "action")
+            message = f"{self.label} asks for approval: {action}" if action else None
+        return AgentEvent(
+            kind,
+            payload_text(payload, "session_id"),
+            cwd=payload_cwd(payload),
+            prompt=_prompt_text(payload.get("prompt")) if kind == "prompt" else None,
+            transcript_path=payload_text(payload, "transcript_path"),
+            model=payload_text(payload, "model"),
+            source=payload_text(payload, "source"),
+            reason=payload_text(payload, "reason"),
+            stop_hook_active=payload.get("stop_hook_active") is True,
+            turn_id=str(turn) if isinstance(turn, int | str) and str(turn) else None,
+            error=payload_text(payload, "error_type") if kind == "turn_failed" else None,
+            message=message,
+        )
+
+    def encode_reply(self, kind: EventKind, reply: str | None) -> str:
+        """JSON only: context as ``hookSpecificOutput.additionalContext`` (the model reads it,
+        the screen shows none), a stop that keeps the turn going as a denial with its
+        reason, which comes back to the model as a user message."""
+        if not reply:
+            return ""
+        import json
+
+        if kind == "stop":
+            output = {"permissionDecision": "deny", "permissionDecisionReason": reply}
+            return json.dumps({"hookSpecificOutput": output})
+        return json.dumps({"hookSpecificOutput": {"additionalContext": reply}})
+
+    def resolve_model(
+        self,
+        role: str,
+        *,
+        binary: str,
+        env: dict[str, str],
+        probe: bool | None,
+        refresh: bool,
+        effort: str | None,
+    ) -> harness.ModelResolution:
+        from aisquare.core.agent_adapters.native_models import resolve_model
+
+        return resolve_model(self.id, role, env=env, effort=effort)
+
+    def mcp_args(
+        self, executable: str, args: list[str], env_vars: list[str] | None = None
+    ) -> LaunchPart:
+        """A server only from its ``mcp.json`` (no flag adds one for a session): the
+        launch's settings layer writes it into the home's (:meth:`settings_layer`). Its
+        stdio servers inherit its whole environment, so no variable is named."""
+        return LaunchPart(settings={MCP: {"aisquare": {"command": executable, "args": args}}})
+
+    def tools_only_args(
+        self,
+        server: str,
+        command: str,
+        args: list[str],
+        env: dict[str, str],
+        *,
+        inherit: Sequence[str],
+        home: Path,
+        cwd: Path,
+        launch_args: Sequence[str],
+    ) -> list[str] | None:
+        return None
+
+    def native_args(self, args: list[str]) -> list[str]:
+        return list(args)
+
+    def native_choice(self, args: Sequence[str]) -> NativeChoice:
+        models = option_values(args, *self.model_flags)
+        return NativeChoice(models[-1] if models else None)
+
+    def validate(self, model: str | None, effort: str | None) -> None:
+        if effort is not None:
+            raise BadEffortError(f"{self.label} takes no effort: its model's thinking is its own")
+
+    def claims_model(self, model: str) -> bool:
+        """None by name: a launch reaches Kimi Code by ``--agent``. Claude Code on a Kimi
+        slot runs Kimi's models (``claude_provider.KIMI_MODELS``) and keeps them."""
+        return False
+
+    def effort_alias(self, effort: str) -> str:
+        return effort.strip().lower()
+
+    def instruction_files(self, home: Path, cwd: Path | None) -> tuple[Path, ...]:
+        """``AGENTS.md`` in its home, then ``.kimi-code/AGENTS.md`` and ``AGENTS.md`` in each
+        folder from the checkout's root down to ``cwd`` (``cwd`` alone outside one)."""
+        if cwd is None:
+            return (home / "AGENTS.md",)
+        start = cwd.resolve()
+        ancestors = [start, *start.parents]
+        root = next((f for f in ancestors if os.path.exists(f / ".git")), None)
+        folders = reversed(ancestors[: ancestors.index(root) + 1]) if root is not None else [start]
+        found = [home / "AGENTS.md"]
+        for folder in folders:
+            found += [folder / HOME / "AGENTS.md", folder / "AGENTS.md"]
+        return tuple(found)
+
+    def browser_tools(self, home: Path) -> list[str] | None:
+        return []
+
+    def role_defaults(self, role: str, *, binary: str, args: Sequence[str]) -> harness.RoleDefaults:
+        return harness.RoleDefaults()
+
+    def first_prompts_since(
+        self, home: Path, cwd: Path, since: datetime, pane: PaneProcesses
+    ) -> PromptRecord | None:
+        return None
+
+    def tool_policy(
+        self,
+        role: str,
+        *,
+        binary: str,
+        args: Sequence[str],
+        fleet: FleetSettings,
+        effort: str | None = None,
+    ) -> harness.ToolPolicy:
+        return harness.withheld_policy(role, binary, fleet, why="runs Kimi Code")
+
+    def model_args(self, model: str | None, effort: str | None) -> list[str]:
+        self.validate(model, effort)
+        return ["--model", model] if model else []
+
+    def merged_args(self, under: Sequence[str], over: Sequence[str]) -> list[str]:
+        return without_options_named(under, over, once=(("--model", "-m"),))
+
+    def permission_args(
+        self, intent: PermissionIntent, role: str, native: Sequence[str] = ()
+    ) -> PermissionArgs:
+        return PermissionArgs(tuple(self._permission_flags(intent, native)))
+
+    def _permission_flags(self, intent: PermissionIntent, native: Sequence[str]) -> list[str]:
+        """Its mode for the intent: ``ask`` its default (Always Ask, or what the home's
+        ``default_permission_mode`` names), ``auto`` Ask When Needed (``--yolo``: it judges
+        what is routine), ``never`` Never Ask (``--auto``), which runs everything a deny rule
+        does not refuse and so is ``full`` alone; ``read_only`` is its Plan mode beside it.
+        Refused where it has no mode: ``workspace:never`` and ``read_only:never`` (its
+        Never Ask keeps to no workspace and no plan). A mode flag of the launch's own wins."""
+        if intent.approvals == "never" and intent.write != "full":
+            raise ValueError(
+                f"{self.label}'s Never Ask (--auto) runs every command, inside the workspace "
+                f"or not: {intent} has no mode of its; use {intent.write}:auto, or full:never"
+            )
+        if any(word in _MODE_FLAGS for word in native):
+            return []
+        mode = {"ask": [], "auto": ["--yolo"], "never": ["--auto"]}[intent.approvals]
+        return ["--plan", *mode] if intent.write == "read_only" else mode
+
+    def store_access(self, write: WriteScope, store: Path) -> list[str]:
+        return []  # no sandbox: its tools run as the user
+
+    def sandbox_writes(
+        self, args: Sequence[str], cwd: Path, home: Path | None = None
+    ) -> SandboxWrites | None:
+        return None
+
+    def broker_access(
+        self,
+        args: Sequence[str],
+        store: Path,
+        inbox: Path,
+        *,
+        protect: Sequence[Path] = (),
+        writable: Sequence[Path] = (),
+    ) -> list[str] | None:
+        return None
+
+    def fleet_args(
+        self,
+        role: str,
+        label: str,
+        permission_mode: str | None,
+        *,
+        sandbox: str | None = None,
+        approval: str | None = None,
+        approve_for_me: bool | None = None,
+        native: Sequence[str] = (),
+    ) -> list[str]:
+        if sandbox or approval or approve_for_me:
+            raise ValueError(f"{self.label} takes a permission intent, not a sandbox")
+        intent = (
+            PermissionIntent.parse(permission_mode)
+            if permission_mode
+            else PermissionIntent.for_role(role)
+        )
+        return list(self.permission_args(intent, role, native).args)
+
+    def args_refusal(
+        self, args: Sequence[str], *, may_prompt: bool, home: Path | None = None
+    ) -> str | None:
+        return None
+
+    def label_args(self, label: str) -> LaunchPart:
+        return LaunchPart()  # no title of its own to set
+
+    def resume_args(self, native_session_id: str, transcript_path: Path | None) -> list[str]:
+        return ["-S", native_session_id]
+
+    def fork_args(self, native_session_id: str, transcript_path: Path | None) -> ForkArgs | None:
+        """None: it forks with a command of its own (``kimi fork <id>``, which names the new
+        session), never with a launch's flags."""
+        return None
+
+    def adoptable(self, args: Sequence[str]) -> str | None:
+        """``kimi -S <id>``, as :meth:`resume_args` writes it (``--session``, its
+        ``-r``/``--resume`` too). Its process runs under node: the word that names it is
+        its binary's, ``kimi``, or the bundle's path."""
+        if not any(_runs_kimi(word) for word in args):
+            return None
+        found = option_values(args, *_SESSION_FLAGS)
+        return found[-1] if found else None
+
+    def queue_args(self, native_session_id: str, message: str) -> list[str] | None:
+        return None
+
+    def disable_native_teams(self) -> LaunchPart:
+        """Its swarm mode off (``KIMI_CODE_SWARM``, off unless set): the fleet is the team."""
+        return LaunchPart(env={"KIMI_CODE_SWARM": "0"})
+
+    def fleet_settings(self, home: Path, args: Sequence[str]) -> LaunchPart:
+        """:data:`LAUNCH_ENV`, and :data:`CONFIG_DEFAULTS` and :data:`TUI_DEFAULTS` in its
+        home's files where the operator set none (:meth:`settings_layer`)."""
+        return LaunchPart(
+            env=dict(LAUNCH_ENV),
+            settings={CONFIG: dict(CONFIG_DEFAULTS), TUI: dict(TUI_DEFAULTS)},
+        )
+
+    def settings_layer(
+        self,
+        settings: Mapping[str, Any],
+        file: Path,
+        *,
+        home: Path,
+        env: Mapping[str, str],
+        cwd: Path,
+    ) -> LaunchPart | None:
+        """Its home's own files, for it has no layer of a launch's: each of ``config.toml``'s
+        and ``tui.toml``'s keys written where the operator's file sets none (a note for each
+        it keeps), ``mcp.json``'s servers by name, and its legacy migration's marker. A file
+        it cannot keep as it was is left, with a note."""
+        from aisquare.core import agents
+
+        unknown = set(settings) - {CONFIG, TUI, MCP}
+        if unknown:
+            raise ValueError(f"{self.label} has no settings layer for {sorted(unknown)}")
+        notes: list[str] = []
+        home.mkdir(parents=True, exist_ok=True)
+        for name in (CONFIG, TUI):
+            wanted = settings.get(name)
+            if not wanted:
+                continue
+            path = home / name
+            try:
+                text = path.read_text(encoding="utf-8") if path.exists() else ""
+                body, kept = kimi_config.with_defaults(text, wanted)
+                if body != text:
+                    agents.write_settings_text(path, body.encode("utf-8"))
+            except (OSError, UnicodeError, ValueError) as exc:
+                notes.append(f"{self.label}'s {path} is left as it is ({exc})")
+                continue
+            notes += [f"{self.label}'s {key} is left as {path} sets it" for key in kept]
+        servers = settings.get(MCP)
+        if servers:
+            path = home / MCP
+            try:
+                text = path.read_text(encoding="utf-8") if path.exists() else ""
+                body = kimi_config.with_servers(text, servers)
+                if body != text:
+                    agents.write_settings_text(path, body.encode("utf-8"))
+            except (OSError, UnicodeError, ValueError) as exc:
+                notes.append(f"{self.label}'s {path} is left as it is, no aisquare server ({exc})")
+        marker = home / NO_MIGRATION
+        if not marker.exists():
+            with suppress(OSError):
+                marker.touch()
+        # The session reads the very files written here.
+        return LaunchPart(env={HOME_ENV: str(home)}, notes=tuple(notes))
+
+    def unattended_env(self) -> Mapping[str, str]:
+        """None beyond every launch's (:data:`LAUNCH_ENV`): its survey and cache-expired
+        dialog are kept out by the home's files (:meth:`fleet_settings`)."""
+        return MappingProxyType({})
+
+    def telemetry_args(self, endpoint: str, *, keep_out: Sequence[str] = ()) -> LaunchPart:
+        return LaunchPart()
+
+    def system_prompt_args(
+        self, block: Path, text: str, args: Sequence[str], home: Path, *, cwd: Path
+    ) -> list[str] | None:
+        return None
+
+    def skill_dirs(self, home: Path, repo: Path | None) -> SkillDirs:
+        """Its home's ``skills`` and the user's ``~/.agents/skills``; a repository's
+        ``.kimi-code/skills`` and ``.agents/skills``."""
+        user = (home / "skills", Path.home() / ".agents" / "skills")
+        project = (repo / HOME / "skills", repo / ".agents" / "skills") if repo else ()
+        return SkillDirs(user, project)
+
+    def headless_call(
+        self, schema: Path, out: Path, model: str | None, *, home: Path, cwd: Path
+    ) -> list[str] | None:
+        return None
+
+    def headless_answer(self, stdout: str, out: Path) -> object | None:
+        return None
+
+
+def _prompt_text(prompt: object) -> str | None:
+    """``UserPromptSubmit``'s ``prompt``: a list of content parts, its text the text parts'
+    (a plain string read as it is)."""
+    if isinstance(prompt, str):
+        return prompt or None
+    if not isinstance(prompt, list):
+        return None
+    text = "".join(
+        part["text"]
+        for part in prompt
+        if isinstance(part, dict)
+        and part.get("type") == "text"
+        and isinstance(part.get("text"), str)
+    )
+    return text or None
+
+
+def _runs_kimi(word: str) -> bool:
+    name = executable_name(word)
+    return name == AGENT or word.replace("\\", "/").endswith(
+        "/@moonshot-ai/kimi-code/dist/main.mjs"
+    )

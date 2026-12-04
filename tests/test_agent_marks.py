@@ -51,9 +51,12 @@ def _mark(adapter: AgentAdapter) -> AgentMark:
 
 
 def test_claude_code_and_codex_carry_the_marks_their_own_tuis_show() -> None:
+    """And Kimi Code a hexagon in green: its TUI draws a block-letter K, whose block elements
+    a CJK font draws two cells wide (KB1, #110)."""
     assert {adapter.id: adapter.mark for adapter in adapters()} == {
         "claude-code": AgentMark("✻", on_dark="#DF8B70", on_light="#AA4726"),
         "codex": AgentMark(">_", on_dark="#6BA1F8", on_light="#0B5EE7"),
+        "kimi": AgentMark("⬢", on_dark="#4ADE80", on_light="#15803D"),
     }
 
 
@@ -76,7 +79,7 @@ def test_every_character_of_a_mark_is_one_cell_wherever_it_is_drawn(adapter: Age
 def test_the_marks_differ_by_shape_and_by_colour() -> None:
     """By shape, so they read apart with no colour (NO_COLOR, a mono theme); by colour, so
     they read apart at a glance, on a dark theme and on a light one."""
-    assert len(MARKED) == len(adapters()) == 2
+    assert len(MARKED) == len(adapters()) == 3
     assert len({_mark(adapter).glyph for adapter in MARKED}) == len(MARKED)
     for dark in (True, False):
         assert len({_mark(adapter).colour(dark).lower() for adapter in MARKED}) == len(MARKED)
@@ -129,11 +132,12 @@ def test_an_agent_with_no_mark_keeps_its_letters_and_every_mark_pads_to_the_wide
     assert {mark.cell_len for mark in marks.values()} == {6}
 
 
-def test_the_two_agents_marks_take_two_cells_each() -> None:
-    """``✻`` is one cell and ``>_`` two: padded, both take two, so the names after them start
-    in one column and keep the 9 cells the letters left them."""
+def test_the_agents_marks_take_two_cells_each() -> None:
+    """``✻`` and ``⬢`` are one cell and ``>_`` two: padded, each takes two, so the names after
+    them start in one column and keep the 9 cells the letters left them."""
     marks = accounts_view.agent_marks()
-    assert [cell_len(_mark(adapter).glyph) for adapter in MARKED] == [1, 2]
+    assert [cell_len(_mark(adapter).glyph) for adapter in MARKED] == [1, 2, 1]
+    # The Accounts page's: Kimi Code has no slots of its own yet (KB2).
     assert {agent: mark.cell_len for agent, mark in marks.items()} == {"claude-code": 2, "codex": 2}
 
 

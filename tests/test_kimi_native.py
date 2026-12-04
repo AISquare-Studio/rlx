@@ -1,0 +1,351 @@
+"""Opt-in tests against the installed Kimi Code CLI (``kimi``), using only loopback (KB1, #110).
+
+Run ``AISQUARE_TEST_KIMI=1 pytest tests/test_kimi_native.py`` (``tests/run_kimi_native.py``
+pins the version, as CI's ``kimi`` job runs it). Its model is the native suite's loopback
+Messages stub (``tests/test_claude_native.Stub``), which Kimi Code speaks to as an Anthropic
+provider of its ``KIMI_MODEL_*`` variables: no account, no login, no key but a fake one, no
+spend. Its home (``KIMI_CODE_HOME``), the user's home and the workspace are a ``mkdtemp`` of
+the test's own under ``/var/tmp``, removed after it: a developer's ``~/.kimi-code`` is never
+read or written.
+
+The round trip a fleet makes of it: a coder spawned on a task in a fresh worktree reaches its
+prompt with no dialog of its own, its kickoff typed (Kimi Code takes no first prompt on its
+command line); the first prompt starts its session, whose ``SessionStart`` joins the board and
+hands the model the team's context; a told line runs a tool unasked (Ask When Needed); stopped
+with ``/exit``, it ends through its ``SessionEnd``; restarted, it resumes the same session
+(``-S <id>``) and answers on the same conversation.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+import time
+import tomllib
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, TypeVar
+
+import pytest
+
+from aisquare.core import agents, selfcli
+from aisquare.core.config import load_config, save_config
+from aisquare.core.store import store_session
+from aisquare.core.tmux import TmuxServer
+from aisquare.models import FleetAgent, ProjectInfo, TeamSession
+from aisquare.services import fleet, team
+from tests.test_claude_native import DONE, Stub, Turn, end_server, scrub_agent_env
+
+pytestmark = pytest.mark.skipif(
+    os.environ.get("AISQUARE_TEST_KIMI") != "1", reason="opt-in native Kimi Code test"
+)
+
+T = TypeVar("T")
+AGENT = "kimi"
+#: A fake key, in the shape of Kimi's: the stub takes any.
+FAKE_KEY = "sk-kimi-test-native-cli-not-a-real-key-0000"
+TOOL_WORD = "kimi-cli-tool-ok"
+#: Dialogs of Kimi Code's own that would hold an unattended pane (read on 2.9.0).
+DIALOGS = (
+    "Trust this project?",
+    "Kimi Code Upgrade Required",
+    "Fullscreen mode is here",
+    "Migrate from kimi-cli",
+    "Run this command?",
+)
+
+
+@dataclass
+class Kit:
+    project: ProjectInfo
+    srv: TmuxServer
+    stub: Stub
+    home: Path
+    """``KIMI_CODE_HOME``: the test's own."""
+    workspace: Path
+
+    def screen(self, pane: str) -> str:
+        return self.srv.run("capture-pane", "-p", "-t", pane)
+
+    def until(self, check: Callable[[], T | None], seconds: float, what: str, pane: str) -> T:
+        deadline = time.monotonic() + seconds
+        while not (found := check()):
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"{what}:\n{self.screen(pane)}")
+            time.sleep(0.5)
+        return found
+
+    def row(self, label: str) -> FleetAgent:
+        with store_session() as handle:
+            found = next(
+                (a for a in handle.fleet_agents(self.project.id) if a.label == label), None
+            )
+        assert found is not None, label
+        return found
+
+    def session(self, session_id: str | None) -> TeamSession | None:
+        with store_session() as handle:
+            return next(
+                (s for s in handle.team_sessions(self.project.id) if s.id == session_id), None
+            )
+
+    def state(self, session_id: str | None) -> str | None:
+        found = self.session(session_id)
+        return found.state if found is not None else None
+
+    def turns(self) -> list[Turn]:
+        with self.stub.lock:
+            return list(self.stub.turns)
+
+    def no_dialog(self, pane: str) -> None:
+        shown = self.screen(pane)
+        assert not [words for words in DIALOGS if words in shown], shown
+
+
+def model_env(stub: Stub) -> dict[str, str]:
+    """Kimi Code on the stub: a model of its ``KIMI_MODEL_*`` variables, as an Anthropic
+    provider (the SDK posts ``/v1/messages`` under the base URL), and its own service's base
+    URL there too, so its start's version check gets the stub's 404 and goes on."""
+    return {
+        "KIMI_MODEL_NAME": "native-fixture",
+        "KIMI_MODEL_API_KEY": FAKE_KEY,
+        "KIMI_MODEL_BASE_URL": stub.url,
+        "KIMI_MODEL_PROVIDER_TYPE": "anthropic",
+        "KIMI_CODE_BASE_URL": f"{stub.url}/coding/v1",
+        "KIMI_CODE_OAUTH_HOST": stub.url,
+        "KIMI_DISABLE_TELEMETRY": "1",
+    }
+
+
+@contextmanager
+def kimi_kit(stub: Stub, monkeypatch: pytest.MonkeyPatch) -> Iterator[Kit]:
+    """A Kimi Code home, a git workspace with one commit, a project and a tmux server of the
+    test's own, outside every sandbox's temp roots; every ``KIMI_*`` variable of the
+    developer's dropped, the stub's set."""
+    binary = shutil.which(AGENT)
+    assert binary, "AISQUARE_TEST_KIMI requires an installed Kimi Code CLI"
+    monkeypatch.setenv("PATH", os.pathsep.join([str(Path(binary).parent), os.environ["PATH"]]))
+    outside = Path(tempfile.mkdtemp(prefix="asq-kimi-cli-", dir="/var/tmp")).resolve()
+    srv: TmuxServer | None = None
+    try:
+        workspace = outside / "w"
+        workspace.mkdir()
+        _git(workspace, "init", "-q")
+        (workspace / "README.md").write_text("native fixture\n", encoding="utf-8")
+        _git(workspace, "add", "README.md")
+        _git(
+            workspace,
+            "-c",
+            "user.name=fixture",
+            "-c",
+            "user.email=f@x.invalid",
+            "commit",
+            "-qm",
+            "init",
+        )
+        scrub_agent_env(monkeypatch)
+        for key in tuple(os.environ):
+            if key.startswith("KIMI_"):
+                monkeypatch.delenv(key)
+        home = outside / "k"
+        monkeypatch.setenv("KIMI_CODE_HOME", str(home))
+        for key, value in model_env(stub).items():
+            monkeypatch.setenv(key, value)
+        monkeypatch.chdir(workspace)
+        monkeypatch.setenv("AISQUARE_HOME", str(outside / "h"))
+        monkeypatch.setattr(
+            agents, "_aisquare_command", lambda *a, **k: shlex.join(selfcli.argv_for([]))
+        )
+        # The owner's one `rlx agents connect kimi` in their home: a spawn installs hooks
+        # itself only in a slot's home rlx made (`fleet._hooks_installed_first`).
+        home.mkdir()
+        assert agents.install_hooks(AGENT, home)
+        config = load_config()
+        config.fleet.tmux_socket = f"asq-kimi-cli-native-{os.getpid()}"
+        config.agents.mcp = True
+        save_config(config)
+        project = team.activate(workspace)
+        srv = fleet.server(config.fleet)
+        yield Kit(project, srv, stub, home, workspace)
+    finally:
+        if srv is not None:
+            end_server(srv)
+        shutil.rmtree(outside, ignore_errors=True)
+
+
+def _git(where: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(where), *args], check=True)
+
+
+@pytest.fixture
+def stub() -> Iterator[Stub]:
+    with Stub() as running:
+        yield running
+
+
+def test_a_kimi_coder_spawns_on_a_task_joins_runs_a_tool_stops_and_resumes_its_session(
+    stub: Stub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with kimi_kit(stub, monkeypatch) as kit:
+        task, _ = team.add_task("native fixture task: say hello", role="coder")
+        receipt = fleet.spawn(kit.project, "coder", agent=AGENT, task_id=task.id)
+        row = receipt.agent
+        pane = row.pane_id
+        assert row.agent == AGENT
+
+        # Its hooks and the board's MCP server are in its home before it starts.
+        config = tomllib.loads((kit.home / "config.toml").read_text(encoding="utf-8"))
+        hooked = {table["event"] for table in config["hooks"] if " hook event " in table["command"]}
+        assert hooked == {spec.event for spec in _adapter().capabilities.hooks}
+        assert config["disable_feedback_survey"] is True
+        servers = json.loads((kit.home / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
+        assert "aisquare" in servers
+
+        # The kickoff is typed (no first prompt on its command line), and the session it
+        # starts joins the board: its SessionStart wrote the row and gave the model the team.
+        kit.until(lambda: kit.row(row.label).first_prompt == "acked", 120, "kickoff", pane)
+        # Its session is known once its first hook names it (it starts lazily).
+        sid = kit.until(lambda: kit.row(row.label).session_id, 120, "its session id", pane)
+        kit.until(lambda: kit.session(sid), 120, "the session on the board", pane)
+        first = kit.until(lambda: kit.turns() or None, 120, "the kickoff's turn", pane)[0]
+        assert task.title in first.said, first.said
+        assert '<hook_result hook_event="SessionStart">' in first.said, first.said
+        assert "<aisquare-team" in first.said, first.said
+        assert any("aisquare" in str(tool.get("name")) for tool in first.body.get("tools", [])), [
+            tool.get("name") for tool in first.body.get("tools", [])
+        ]
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after it", pane)
+        kit.no_dialog(pane)
+        session = kit.session(sid)
+        assert session is not None and session.agent == AGENT
+        native = session.native_session_id
+        assert native is not None and native.startswith("session_"), native
+
+        # A told line runs a tool unasked (Ask When Needed: --yolo), and the answer comes back.
+        fleet.tell(kit.project, row.label, f"[[bash echo {TOOL_WORD}]]")
+        kit.until(
+            lambda: any(TOOL_WORD in "".join(t.tool_results) for t in kit.turns()),
+            120,
+            "the Bash call's result",
+            pane,
+        )
+        kit.until(lambda: DONE in kit.screen(pane), 60, "its answer", pane)
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle again", pane)
+        kit.no_dialog(pane)
+
+        # Stopped with its own /exit: it ends through its SessionEnd.
+        fleet.stop(kit.project, row.label)
+        kit.until(
+            lambda: (s := kit.session(sid)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            pane,
+        )
+
+        # Restarted: the same session resumed (`-S <id>`), whose start comes at launch at rest
+        # (`resumes_at_its_prompt`): the restart's line is typed after it and runs a turn on
+        # the same conversation, and a tell after that is typed too.
+        before = len(kit.turns())
+        restarted = fleet.restart(kit.project, row.label)
+        assert restarted.resumed, restarted.notes
+        back = restarted.started
+        assert back.session_id == sid
+        kit.until(lambda: len(kit.turns()) > before, 120, "the restart's turn", back.pane_id)
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after it", back.pane_id)
+        before = len(kit.turns())
+        told = fleet.tell(kit.project, back.label, "[[bash echo resumed]]")
+        assert told.typed == "yes", told
+        kit.until(lambda: len(kit.turns()) > before, 120, "the tell's turn", back.pane_id)
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the tell", back.pane_id)
+        assert TOOL_WORD in kit.turns()[-1].everything, "the resumed turn carries the first"
+        kit.no_dialog(back.pane_id)
+        fleet.stop(kit.project, back.label)
+        kit.until(
+            lambda: (s := kit.session(sid)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd after the restart",
+            back.pane_id,
+        )
+
+    # Only the stub was asked, and every turn by the one model of its variables.
+    assert kit.turns(), "no turn reached the stub"
+    assert {turn.path for turn in kit.turns()} == {"/v1/messages"}
+
+
+def _adapter() -> Any:
+    from aisquare.core.agent_adapters import get_adapter
+
+    return get_adapter(AGENT)
+
+
+def test_rlx_launch_kimi_by_hand_reaches_its_prompt_joins_the_board_and_asks_for_a_tool(
+    stub: Stub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``rlx launch tester --agent kimi`` typed in a terminal, no fleet: Kimi Code comes up at
+    its prompt with no dialog of its own; its first prompt starts the session on the board; in
+    its default mode (``workspace:ask``: no flag, it asks) the tool call it asks for is the board's
+    ``attention``, an Enter approves it once, the result comes back and its turn ends
+    ``waiting``; ``/exit`` ends the session."""
+    with kimi_kit(stub, monkeypatch) as kit:
+        config = load_config()
+        config.fleet.roles["tester"].permission = "workspace:ask"
+        save_config(config)
+        command = shlex.join(selfcli.argv_for(["launch", "tester", "--agent", AGENT]))
+        pane = kit.srv.run(
+            "new-session", "-d", "-s", "hand", "-x", "200", "-y", "50",
+            "-P", "-F", "#{pane_id}", "-c", str(kit.workspace), command,
+        ).strip()  # fmt: skip
+        # A terminal of the person's, not a fleet window: Kimi Code's own question whether to
+        # trust the folder is theirs to answer, once per project (`fleet_settings` keeps it
+        # out of a fleet window only, as Codex's); nothing else stands before its prompt.
+        asked = kit.until(
+            lambda: shown if "Trust this project?" in (shown := kit.screen(pane)) else None,
+            60,
+            "its folder-trust question",
+            pane,
+        )
+        assert "❯ Trust and continue" in asked, asked  # noqa: RUF001 (its own cursor)
+        kit.srv.run("send-keys", "-t", pane, "Enter")
+        kit.until(lambda: "│ >" in kit.screen(pane), 60, "its prompt", pane)
+        shown = kit.screen(pane)
+        assert not [words for words in DIALOGS[1:] if words in shown], shown
+        assert "No session yet" in shown, shown
+        time.sleep(1)
+        # A write, which its manual mode asks for (it lets a read like `echo` through).
+        kit.srv.run("send-keys", "-t", pane, "-l", f"[[bash touch hand.txt && echo {TOOL_WORD}]]")
+        time.sleep(0.3)
+        kit.srv.run("send-keys", "-t", pane, "Enter")
+
+        def mine() -> TeamSession | None:
+            with store_session() as handle:
+                found = [s for s in handle.team_sessions(kit.project.id) if s.agent == AGENT]
+            return found[0] if len(found) == 1 else None
+
+        session = kit.until(mine, 60, "its session on the board", pane)
+        assert session.native_session_id and session.native_session_id.startswith("session_")
+        kit.until(lambda: kit.state(session.id) == "attention", 60, "its approval asked", pane)
+        assert "Run this command?" in kit.screen(pane)
+        kit.srv.run("send-keys", "-t", pane, "Enter")
+        kit.until(
+            lambda: any(TOOL_WORD in "".join(t.tool_results) for t in kit.turns()),
+            60,
+            "the approved call's result",
+            pane,
+        )
+        assert (kit.workspace / "hand.txt").is_file()
+        kit.until(lambda: kit.state(session.id) == "waiting", 60, "idle after it", pane)
+        kit.srv.run("send-keys", "-t", pane, "-l", "/exit")
+        time.sleep(0.3)
+        kit.srv.run("send-keys", "-t", pane, "Enter")
+        kit.until(
+            lambda: (s := kit.session(session.id)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            pane,
+        )

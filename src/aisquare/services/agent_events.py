@@ -216,6 +216,8 @@ def _dispatch(
             account=account,
         )
     if event.kind == "stop":
+        if session_id:
+            hooks.observe_stop(session_id, adapter.id, event.session_id, usage, account)
         decision = hooks.turn_stopped(
             cwd,
             session_id=session_id,

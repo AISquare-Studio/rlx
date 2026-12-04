@@ -1,0 +1,206 @@
+{
+  "_recorded": "kimi 2.9.0 in tmux against the native suite's loopback Messages stub (KIMI_MODEL_PROVIDER_TYPE=anthropic), its home and workspace under a /var/tmp mkdtemp, 2026-12-04: paths renamed to /repo and /home/dev/.kimi-code, nothing else changed. SessionStart's model is how 2.9.0 names a model its KIMI_MODEL_* variables define.",
+  "events": {
+    "SessionStart": {
+      "payload": {
+        "hook_event_name": "SessionStart",
+        "session_id": "session_4ce5c614-2c8a-4dec-9e61-e405f80e2c1c",
+        "cwd": "/repo",
+        "client_type": "kimi_code_cli",
+        "source": "startup",
+        "model": "__kimi_env_model__",
+        "profile": "agent"
+      },
+      "expect": {
+        "kind": "session_start",
+        "session_id": "session_4ce5c614-2c8a-4dec-9e61-e405f80e2c1c",
+        "cwd": "/repo",
+        "source": "startup",
+        "model": "__kimi_env_model__"
+      }
+    },
+    "UserPromptSubmit": {
+      "payload": {
+        "hook_event_name": "UserPromptSubmit",
+        "session_id": "session_4ce5c614-2c8a-4dec-9e61-e405f80e2c1c",
+        "cwd": "/repo",
+        "client_type": "kimi_code_cli",
+        "session_title": "[[bash printenv]]",
+        "prompt": [
+          {
+            "type": "text",
+            "text": "[[bash printenv]]"
+          }
+        ],
+        "is_steer": false
+      },
+      "expect": {
+        "kind": "prompt",
+        "session_id": "session_4ce5c614-2c8a-4dec-9e61-e405f80e2c1c",
+        "cwd": "/repo",
+        "prompt": "[[bash printenv]]"
+      }
+    },
+    "Stop": {
+      "payload": {
+        "hook_event_name": "Stop",
+        "session_id": "session_4ce5c614-2c8a-4dec-9e61-e405f80e2c1c",
+        "cwd": "/repo",
+        "client_type": "kimi_code_cli",
+        "session_title": "[[bash printenv]]",
+        "turn_id": 0,
+        "step": 2,
+        "first_step_of_turn": false,
+        "finish_reason": "completed",
+        "usage": {
+          "inputOther": 1200,
+          "output": 30,
+          "inputCacheRead": 0,
+          "inputCacheCreation": 0
+        },
+        "response_text": "native fixture done",
+        "transcript_path": "/home/dev/.kimi-code/sessions/wd_repo_5454d555ff9f/session_4ce5c614-2c8a-4dec-9e61-e405f80e2c1c/agents/main/wire.jsonl",
+        "stop_hook_active": false
+      },
+      "expect": {
+        "kind": "stop",
+        "session_id": "session_4ce5c614-2c8a-4dec-9e61-e405f80e2c1c",
+        "cwd": "/repo",
+        "transcript_path": "/home/dev/.kimi-code/sessions/wd_repo_5454d555ff9f/session_4ce5c614-2c8a-4dec-9e61-e405f80e2c1c/agents/main/wire.jsonl",
+        "stop_hook_active": false,
+        "turn_id": "0"
+      }
+    },
+    "StopFailure": {
+      "payload": {
+        "hook_event_name": "StopFailure",
+        "session_id": "session_d727e00c-8647-48d4-a474-1caa155f6db6",
+        "cwd": "/repo",
+        "client_type": "kimi_code_cli",
+        "session_title": "[[fail]]",
+        "error_type": "APIStatusError",
+        "error_message": "native fixture refusal"
+      },
+      "expect": {
+        "kind": "turn_failed",
+        "session_id": "session_d727e00c-8647-48d4-a474-1caa155f6db6",
+        "cwd": "/repo",
+        "error": "APIStatusError",
+        "message": "native fixture refusal"
+      }
+    },
+    "SessionEnd": {
+      "payload": {
+        "hook_event_name": "SessionEnd",
+        "session_id": "session_d727e00c-8647-48d4-a474-1caa155f6db6",
+        "cwd": "/repo",
+        "client_type": "kimi_code_cli",
+        "reason": "exit",
+        "session_title": "[[fail]]"
+      },
+      "expect": {
+        "kind": "session_end",
+        "session_id": "session_d727e00c-8647-48d4-a474-1caa155f6db6",
+        "cwd": "/repo",
+        "reason": "exit"
+      }
+    },
+    "Interrupt": {
+      "payload": {
+        "hook_event_name": "Interrupt",
+        "session_id": "session_d727e00c-8647-48d4-a474-1caa155f6db6",
+        "cwd": "/repo",
+        "client_type": "kimi_code_cli",
+        "session_title": "[[fail]]",
+        "turn_id": 1,
+        "reason": "cancelled"
+      },
+      "expect": {
+        "kind": "interrupt",
+        "session_id": "session_d727e00c-8647-48d4-a474-1caa155f6db6",
+        "cwd": "/repo",
+        "reason": "cancelled",
+        "turn_id": "1"
+      }
+    },
+    "PermissionRequest": {
+      "payload": {
+        "hook_event_name": "PermissionRequest",
+        "session_id": "session_4ce5c614-2c8a-4dec-9e61-e405f80e2c1c",
+        "cwd": "/repo",
+        "client_type": "kimi_code_cli",
+        "session_title": "[[bash printenv]]",
+        "id": "approval_03b94ed4-982b-441e-bf00-16c8a5007124",
+        "agent_id": "main",
+        "turn_id": 0,
+        "tool_call_id": "toolu_native_103875792956857",
+        "tool_name": "Bash",
+        "action": "Running: printenv",
+        "display": {
+          "kind": "command",
+          "command": "printenv",
+          "cwd": "/repo",
+          "description": "native fixture",
+          "language": "bash"
+        },
+        "tool_input": {
+          "command": "printenv",
+          "description": "native fixture"
+        }
+      },
+      "expect": {
+        "kind": "attention",
+        "session_id": "session_4ce5c614-2c8a-4dec-9e61-e405f80e2c1c",
+        "cwd": "/repo",
+        "message": "Kimi Code asks for approval: Running: printenv"
+      }
+    },
+    "PermissionResult": {
+      "payload": {
+        "hook_event_name": "PermissionResult",
+        "session_id": "session_d727e00c-8647-48d4-a474-1caa155f6db6",
+        "cwd": "/repo",
+        "client_type": "kimi_code_cli",
+        "session_title": "[[fail]]",
+        "id": "approval_f5d0c805-4990-4256-89e7-60592afaa063",
+        "agent_id": "main",
+        "turn_id": 2,
+        "tool_call_id": "toolu_native_104343418190727",
+        "tool_name": "Bash",
+        "action": "Running: printenv",
+        "display": {
+          "kind": "command",
+          "command": "printenv",
+          "cwd": "/repo",
+          "description": "native fixture",
+          "language": "bash"
+        },
+        "tool_input": {
+          "command": "printenv",
+          "description": "native fixture"
+        },
+        "decision": "rejected"
+      },
+      "expect": {
+        "kind": "tool_done",
+        "session_id": "session_d727e00c-8647-48d4-a474-1caa155f6db6",
+        "cwd": "/repo"
+      }
+    }
+  },
+  "version_output": "2.9.0\n",
+  "version": "2.9.0",
+  "hooks_off": null,
+  "lasting": {
+    "files": {
+      "mcp.json": "{\n  \"mcpServers\": {\n    \"memory\": {\n      \"command\": \"uvx\",\n      \"args\": [\n        \"--from\",\n        \"aisquare-cli\",\n        \"aisquare\",\n        \"serve\",\n        \"--stdio\"\n      ]\n    },\n    \"docs\": {\n      \"command\": \"npx\",\n      \"args\": [\n        \"docs-mcp\"\n      ]\n    }\n  }\n}\n"
+    },
+    "expect": [
+      [
+        "mcp",
+        "memory",
+        true
+      ]
+    ]
+  }
+}

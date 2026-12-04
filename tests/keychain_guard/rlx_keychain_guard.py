@@ -114,7 +114,7 @@ REAL_DIR_VARS = (
 """The directories the shell may name for Claude Code, Codex and rlx: guarded as it named them."""
 
 CREDENTIAL_TOOLS = frozenset({"secret-tool", "cmdkey"})
-AGENT_BINARIES = frozenset({"claude", "codex"})
+AGENT_BINARIES = frozenset({"claude", "codex", "kimi"})
 
 ADVICE = (
     "no test may run the real macOS Keychain tool: use the suite's fake security"

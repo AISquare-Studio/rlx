@@ -791,6 +791,7 @@ class GeminiShapedAdapter:
     accounts = GeminiShapedAccounts()
     plugin = None
     mcp_registration = GeminiShapedMcp()
+    hooks_file = None  # a JSON hooks file
     telemetry_reader: TelemetryReader | None = GeminiShapedTelemetry()
     transcript_reader: AgentTranscript | None = GeminiShapedTranscript()
     price_table: PriceTable | None = PRICES

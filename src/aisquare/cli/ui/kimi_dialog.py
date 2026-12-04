@@ -89,7 +89,7 @@ def kimi_slots_listed(statuses: Sequence[ClaudeAccountStatus]) -> list[KimiSlot]
     found = [
         KimiSlot(status.account.slot, status.label, provider.region, provider.model)
         for status in statuses
-        if (provider := status.provider) is not None and provider.name == provider_core.KIMI
+        if (provider := status.provider) is not None and provider_core.names_kimi(provider.name)
     ]
     return sorted(found, key=lambda one: one.slot)
 

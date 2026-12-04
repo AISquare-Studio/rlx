@@ -377,6 +377,14 @@ class AgentCapabilities:
     A session that starts (not a compaction) is then ``waiting`` until a prompt says
     otherwise, and one that has not started is not typed into. Codex's fires with its
     first prompt."""
+    resumes_at_its_prompt: bool = False
+    """The agent's ``SessionStart`` for a session it RESUMES fires as it comes to rest at its
+    prompt, though a new session's fires with its first prompt: Kimi Code's, whose ``-S <id>``
+    starts the session at launch (source ``resume``) and whose new session is made by its first
+    message (measured on 2.9.0). A resumed session is then ``waiting``, as under
+    :attr:`starts_at_its_prompt`, and a resumed replacement's prompt (a restart's) is typed
+    once that start has come: typed two seconds after its process ran, as a new one is,
+    the keys reached it while it was still replaying the conversation, and were lost."""
     takes_a_quick_enter: bool = False
     """The agent submits an Enter that comes ``delivery.ENTER_GAP`` (0.1 s) after its text is
     seen in its input box, as 0.9.2 typed every Claude Code ``fleet tell``. Without it, the
@@ -1118,6 +1126,24 @@ class AgentMcpRegistration(Protocol):
         ...
 
 
+class AgentHooksFile(Protocol):
+    """An agent's hooks file in a format of its own, read and written as the one document
+    ``core.agents`` edits: its other settings as they are, and ``hooks`` an object of each
+    event's groups, ``{"matcher"?, "hooks": [handler, …]}`` (Claude Code's ``settings.json``
+    shape, which Codex's ``hooks.json`` shares). Kimi Code's ``config.toml`` holds its hooks
+    as ``[[hooks]]`` tables, one handler each, beside every other setting it has. Each method
+    raises ``ValueError`` for text it cannot read or keep."""
+
+    def read(self, text: str) -> dict[str, Any]:
+        """``text`` as the shared document; ``{}`` for none."""
+        ...
+
+    def write(self, text: str, settings: Mapping[str, Any]) -> str:
+        """The file's text once it holds ``settings``, from its current ``text``: what it
+        held beside the hooks, comments and order included, as it was."""
+        ...
+
+
 CallAsk = Literal["tool", "question", "plan", "subagent"]
 """What a pending call waits on the human for (:meth:`AgentTranscript.call_asks`)."""
 
@@ -1689,6 +1715,12 @@ class AgentAdapter(Protocol):
         """How the agent's own CLI registers an MCP server at user scope, and how its config
         says one is there (:class:`AgentMcpRegistration`); ``None`` for an agent whose
         install registers none."""
+        ...
+
+    @property
+    def hooks_file(self) -> AgentHooksFile | None:
+        """How its hooks file (:attr:`settings_name`) is read and written, where it is not
+        JSON (:class:`AgentHooksFile`); ``None`` for a JSON one."""
         ...
 
     @property
