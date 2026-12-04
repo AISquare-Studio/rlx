@@ -11,6 +11,10 @@ No test runs the real ``launchctl`` or writes the real ``~/Library/LaunchAgents`
 (``tests/conftest.py::no_real_login_item``), and none starts a real service
 (``no_real_service``): the OS's start is its stand-in's ``kickstart`` or ``bootstrap``, after which
 :class:`Running` reports the service it started.
+
+Native Windows has no rlx service of its own (``service_host.NOT_HERE``: it runs inside WSL, where
+these steps run as on Linux), so the tests of a start or a stop are macOS's and Linux's, and one
+test says what native Windows does: nothing.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import plistlib
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +39,16 @@ DISABLED = f'disabled services = {{\n\t"{service_login.LABEL}" => disabled\n}}'
 STARTS = {("launchctl", "kickstart"), ("launchctl", "bootstrap")}
 """How the OS is asked to start the service from its item: a loaded agent kickstarted, one not
 loaded bootstrapped (``service_login.start_through_the_os``)."""
+
+STARTS_A_SERVICE = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="native Windows has no rlx service of its own (service_host.NOT_HERE): the step and "
+    "the refresh start and stop none there (test_on_native_windows_the_steps_leave_the_service_be)",
+)
+"""A test of a service the installers' step or the upgrade's refresh starts, stops or leaves
+stopped: macOS's and Linux's. ``no_real_login_item`` gives the login item macOS's way on every OS,
+and the service itself asks the real ``sys.platform`` (``cli.service._after_an_install``,
+``service_host.start_service``)."""
 
 
 @pytest.fixture(autouse=True)
@@ -140,6 +155,7 @@ def test_every_item_rlx_writes_has_the_log_folder_it_names(
 # --- the installers' step -------------------------------------------------------------------------
 
 
+@STARTS_A_SERVICE
 def test_the_installers_step_starts_a_service_set_to_start_at_login_now(
     login_os: LoginOs, running: Running
 ) -> None:
@@ -155,6 +171,7 @@ def test_the_installers_step_starts_a_service_set_to_start_at_login_now(
     assert "the rlx service runs now (pid 5150), as it starts at login" in by_installer.output
 
 
+@STARTS_A_SERVICE
 @pytest.mark.parametrize("how", ["off-in-rlx", "off-in-login-items", "item-removed"])
 def test_the_installers_step_never_starts_a_service_the_person_turned_off(
     how: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
@@ -201,6 +218,7 @@ def _count_starts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return starts
 
 
+@STARTS_A_SERVICE
 @pytest.mark.parametrize("fails", ["stop", "start"])
 def test_a_restart_that_fails_says_whether_the_old_release_still_runs(
     fails: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
@@ -275,6 +293,7 @@ def test_a_failed_start_says_it_did_not_start_once(
     assert said.endswith(rest) and line.endswith(rest), (said, line)
 
 
+@STARTS_A_SERVICE
 def test_the_installers_step_starts_a_service_of_another_release_again_on_this_one(
     login_os: LoginOs, running: Running
 ) -> None:
@@ -291,6 +310,7 @@ def test_the_installers_step_starts_a_service_of_another_release_again_on_this_o
     assert f"the rlx service runs again (pid 5150), on rlx {__version__}" in by_installer.output
 
 
+@STARTS_A_SERVICE
 def test_the_installers_step_leaves_a_service_of_this_release_as_it_runs(
     login_os: LoginOs, running: Running
 ) -> None:
@@ -307,6 +327,7 @@ def test_the_installers_step_leaves_a_service_of_this_release_as_it_runs(
 # --- the upgrade's refresh, by the install it put in place --------------------------------------
 
 
+@STARTS_A_SERVICE
 def test_the_upgrades_refresh_starts_a_service_that_starts_at_login_from_its_new_item(
     login_os: LoginOs, running: Running, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -347,6 +368,7 @@ def test_the_upgrades_refresh_starts_a_service_that_starts_at_login_from_its_new
     assert order.index("written") < first_start, order
 
 
+@STARTS_A_SERVICE
 @pytest.mark.parametrize("how", ["off-in-rlx", "off-in-login-items", "item-removed"])
 def test_the_upgrades_refresh_never_starts_a_service_the_person_turned_off(
     how: str, login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
@@ -369,3 +391,31 @@ def test_the_upgrades_refresh_never_starts_a_service_the_person_turned_off(
     assert starts == [], starts
     assert not _started_through_the_os(login_os), login_os.calls
     assert json.loads(refreshed.stdout)["service"] is None, refreshed.stdout
+
+
+# --- native Windows: no service of its own, none started or stopped ------------------------------
+
+
+def test_on_native_windows_the_steps_leave_the_service_be(
+    login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native Windows has no rlx service of its own: it runs inside WSL, where the installers'
+    step and the upgrade's refresh run as on Linux (``service_host.NOT_HERE``). On Windows itself
+    they stop none and start none, whatever runs, and say nothing of a service; the login item is
+    the clean no-op ``test_service_at_login`` pins (#1879). Run as Windows on every OS, and
+    natively on the Windows leg."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(service_login, "_platform", lambda: "win32")
+    running.before = AnInstance(4242, "0.10.1")
+    starts = _count_starts(monkeypatch)
+
+    by_installer = _rlx("--json", "service", "install", "--if-undecided")
+    refreshed = _rlx("--json", "service", "refresh")
+
+    assert by_installer.exit_code == 0, by_installer.output
+    assert refreshed.exit_code == 0, refreshed.output
+    step = json.loads(by_installer.stdout)
+    assert step["service"] is None and service_login.NOT_HERE in step["said"], step
+    assert json.loads(refreshed.stdout) == {"refreshed": False, "service": None}
+    assert running.stopped == [] and starts == [], (running.stopped, starts)
+    assert login_os.calls == [], login_os.calls
