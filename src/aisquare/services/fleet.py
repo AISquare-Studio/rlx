@@ -110,6 +110,7 @@ from aisquare.core.config import (
 )
 from aisquare.core.ids import new_agent_id
 from aisquare.core.locking import holding
+from aisquare.core.places import APP_SETTINGS
 from aisquare.core.process_table import PaneProcesses
 from aisquare.core.spawn import TMP_KEY_ENV, git_env, untraced_env
 from aisquare.core.store import (
@@ -7354,7 +7355,7 @@ _CHOSEN_IN_APP = {
 """Where a role's binary came from (``harness.BinaryResolution.source``), as the app says it:
 a flag is the Spawn dialog's Binary there, and a binding the role's preset (#79)."""
 
-IN_THE_PRESET = "change the role's preset in Settings ▸ App settings"
+IN_THE_PRESET = f"change the role's preset in {APP_SETTINGS}"
 """Where the app changes the binary a role launches: its preset (Q15), where a shell says
 "the role's binding" (tester #5056 on #26)."""
 

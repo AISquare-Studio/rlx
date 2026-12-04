@@ -622,7 +622,7 @@ const S = {
   opened: false, backoff: 0, retryTimer: 0, lastFrameAt: 0, stale: false, offline: false, away: null,
   off: null, locked: false, booting: false, view: null, route: null, pending: new Map(), orphans: new Map(),
   gone: new Map(), since: new Set(), push: null, padOnOpen: false, lastWake: 0, lastConnect: 0, me: null, names: new Map(), scannedBehind: "",
-  heard: { remote: 0, needs: 0 }, readOnly: "", title: "",
+  heard: { remote: 0, needs: 0 }, readOnly: "", title: "", noted: new Map(),
 };
 const UI = {};
 const paneWatchers = new Map();
@@ -932,6 +932,7 @@ function settleFromLedger(entries) {
       savePending();
       const not = res.ok && untold(res.data);
       toast(verb + ": " + (res.ok ? "done" + (not && " — " + not) : failText(res)));
+      if (res.ok && entry.endpoint === "agent/restart") keepNotes(res.data);
     }
   }
 }
@@ -2126,6 +2127,21 @@ function untold(d) {
   return d.prompt_typed === false ? plainText(d.how) + (why && " — " + why) + ". Tell it what to do" : why;
 }
 
+/* A restart's notes, once each but the failures its toast says, beside the row it started. */
+function keepNotes(data) {
+  const d = obj(data), texts = (list) => (Array.isArray(list) ? list : []).map(plainText);
+  S.noted.set(obj(d.started).id, [...new Set(texts(d.notes))].filter((n) => n && !texts(d.failures).includes(n)));
+  viewCall("fleet");
+}
+
+function notesOf(row) {
+  const notes = (row && S.noted.get(row.agent.id)) || [];
+  if (!notes.length) return [];
+  const box = el("div", "event noted");
+  box.append(el("p", "muted", "From its restart:"), ...notes.map((n) => el("p", "text", n)));
+  return [box];
+}
+
 function doneSentence(kind, label, data) {
   const d = obj(data);
   const done = AGENT_ACTIONS[kind].done + " " + label, not = untold(d);
@@ -2187,6 +2203,7 @@ function actionSheet(kind, ctx) {
       if (res.ok) {
         sheet.close();
         toast(doneSentence(kind, label, res.data));
+        if (kind === "restart") keepNotes(res.data);
         refreshNeeds();
         return;
       }
@@ -2314,6 +2331,7 @@ VIEWS.project = (route, main) => {
         const sub = [plainText(row.agent.role), rowDetail(row, Date.now())].filter(Boolean);
         line.appendChild(el("span", "muted", sub.join(" · ")));
         body.appendChild(line);
+        body.append(...notesOf(row));
       }
       return undefined;
     };
@@ -2540,6 +2558,7 @@ VIEWS.agent = (route, main) => {
   const menu = button("w", "Actions…", () => actionsMenu());
   head.append(back, name, state, menu);
   main.appendChild(head);
+  const noted = main.appendChild(el("div"));
   main.appendChild(tabBar([["live", "Live"], ["transcript", "Transcript"]], route.tab,
     (tab) => pageGo({ name: "agent", pid, label, tab })));
   const body = el("div", "agent-body data");
@@ -2552,6 +2571,8 @@ VIEWS.agent = (route, main) => {
     const needed = needsFor(pid, label).length > 0;
     if (current) state.append(...stateBadges(current.state, needed));
     else if (needed) state.appendChild(el("span", "badge s-attention", "NEEDS YOU"));
+    clear(noted);
+    noted.append(...notesOf(current));
   };
   const idNow = () => {
     const current = row(1);
