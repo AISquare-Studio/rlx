@@ -1358,7 +1358,7 @@ def test_codexs_own_dialog_after_its_stop_is_no_need_no_lane_row_and_no_bell(
     """RA9b (ruled #7780; #7883, MINOR 1): Codex's dialogs after a turn are the person's to
     answer when they look. Its hooks said the turn is over (its ``Stop``), its pane then drew
     the dialog and has been quiet since: the row reads ``waiting``, no need, so no lane row
-    and no 🔔, and nothing rings. They read so because Codex's screen reads no dialog it put up
+    and no ●, and nothing rings. They read so because Codex's screen reads no dialog it put up
     by itself (no ``AgentScreen.unhooked_dialog``): given one, they were each a need that rang
     (``attention``), the read Claude Code's auto-mode setup gets."""
     assert len(AFTER_ITS_STOP) == 2, list(AFTER_ITS_STOP)

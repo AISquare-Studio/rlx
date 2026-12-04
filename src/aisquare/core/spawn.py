@@ -409,7 +409,7 @@ SEAMS: dict[str, Seam] = {
     ),
     "aisquare/services/lifecycle.py::_spawn_mover": Seam(
         EXCLUDED,
-        "`rlx --json move-home --yes` of ours, DETACHED (0.10.2.1): the home's mover, which "
+        "`rlx --json move-home --yes` of ours, DETACHED (since 0.10.2.1): the home's mover, which "
         "pauses every agent, the watcher and the other rlx windows, moves the home and resumes "
         "them, so it outlives the terminal, pane or tmux server of the upgrade that started it; "
         "a worker, not an agent session, its fleet row dropped too",
@@ -418,7 +418,7 @@ SEAMS: dict[str, Seam] = {
     "aisquare/services/home_migration.py::_lock_held": Seam(
         EXCLUDED,
         "`lsof -w -t -- <index.lock>`: whether a live process holds git's lock in a worktree "
-        "the home's move paused an agent in, before it removes a stale one (0.10.2.1). Pids, "
+        "the home's move paused an agent in, before it removes a stale one (since 0.10.2.1). Pids, "
         "no model",
         strips_identity=True,
     ),

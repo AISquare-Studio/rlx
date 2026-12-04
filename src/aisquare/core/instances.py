@@ -59,6 +59,7 @@ from typing import Any, Literal, NamedTuple
 from uuid import uuid4
 
 from aisquare.core import atomic, locking, paths, procs
+from aisquare.core.version import release_name
 
 Kind = Literal["native", "ssh", "service"]
 """How the person at an asq reaches it: at the machine, or from another one (SSH, a tmux
@@ -178,7 +179,7 @@ class Instance:
     @property
     def label(self) -> str:
         """It, named in a line: ``asq 0.9.2 (ssh on mini, pid 4242)``."""
-        return f"rlx {self.version} ({self.kind} on {self.host}, pid {self.pid})"
+        return f"{release_name(self.version)} ({self.kind} on {self.host}, pid {self.pid})"
 
     @property
     def askable(self) -> bool:
@@ -201,7 +202,7 @@ class QuitRequest:
 
     @property
     def who(self) -> str:
-        return f"rlx {self.version} ({self.kind} on {self.host}, pid {self.pid})"
+        return f"{release_name(self.version)} ({self.kind} on {self.host}, pid {self.pid})"
 
 
 def _zoned(moment: datetime) -> datetime:

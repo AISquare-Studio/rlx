@@ -65,6 +65,7 @@ from aisquare.cli.ui.sidebar import (
     used_percent_text,
 )
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
+from aisquare.cli.ui.theme import needs_you_style, silenced
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import harness
 from aisquare.core.agent_adapters import recorded_adapter
@@ -73,7 +74,9 @@ from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent, FleetAgentStatus, TeamTask
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import needs as needs_model
 from aisquare.services import team as team_service
+from aisquare.services.claude_accounts import AccountKey
 
 SEPARATOR = "  "
 LABELS_TTL = 30.0
@@ -135,11 +138,12 @@ label stays at this and the line is cut at its end as any other (the owner's rul
 def info_line(
     status: FleetAgentStatus,
     labels: Mapping[int, str] | None = None,
-    usage: Mapping[int, float] | None = None,
+    usage: Mapping[AccountKey, float] | None = None,
     *,
     width: int | None = None,
     named: bool = False,
     task: str | None = None,
+    mark_style: str | None = None,
 ) -> Text:
     """``🔨 coder-auth  ▶ working  dev · 87%  #14 Agent view…  claude-opus-5-5 high · skeptic``
     — one agent at a glance.
@@ -148,12 +152,13 @@ def info_line(
     ``<icon> <label>  <chip> <state>[(exit)]  <account> · <pct>%  [#N title]  <model> <effort>
     [detail][ · <persona>]``. The role icon and the label; the state chip (``💤 exited(N)``
     once it ended); the account (:func:`account_text`, its NAME alone — no ``#slot``) with its
-    five-hour window percent USED from ``usage`` (slot → percent, the slow headroom read's
-    ``limit_by_slot``); the agent's ``task`` (:func:`task_words`, ``#14`` and its title, cut
-    to :data:`TASK_KEEP` cells: the 0.10.2 UX audit's M2); the model and the effort the
-    session reported (``TeamSession.effort``, left out while unknown); and the state's
-    detail. No role word, working directory, tmux command or pane id: the sidebar row says
-    the role, and a ``%4`` is tmux's name for the pane, nobody's (the audit's Q2).
+    five-hour window percent USED from ``usage`` (agent and number → percent, the slow headroom
+    read's: ``claude_accounts.limit_by_account``); the agent's ``task`` (:func:`task_words`,
+    ``#14`` and its title, cut to :data:`TASK_KEEP` cells: the 0.10.2 UX audit's M2); the
+    model and the effort the session reported (``TeamSession.effort``, left out while
+    unknown); and the state's detail. No role word, working directory, tmux command or pane
+    id: the sidebar row says the role, and a ``%4`` is tmux's name for the pane, nobody's
+    (the audit's Q2).
 
     The order is the owner's, ruled on #267: a line too long for its row is cut at its end,
     so what matters most at a glance comes first. The account and its use right after the
@@ -185,10 +190,11 @@ def info_line(
     its whole label.
 
     Each field is a style of its own and no two neighbours share one, so each reads apart
-    at a glance; every one is appended as data.
+    at a glance; every one is appended as data. ``mark_style``: the needs-you mark's, in its
+    theme's ink (``theme.needs_you_style``, OA3), else the sidebar's ``STATE_CHIP`` style.
     """
     label = Text(status.agent.label, style=LABEL_STYLE)
-    text, essential = _info_line(status, label, labels, usage, named, task)
+    text, essential = _info_line(status, label, labels, usage, named, task, mark_style)
     badge = persona_badge(status)
     if width is None or text.cell_len + badge.cell_len <= width:
         text.append_text(badge)
@@ -206,7 +212,7 @@ def info_line(
     room = width - rest - (essential - label.cell_len)
     if label.cell_len > room:
         label.truncate(max(room, LABEL_KEEP + 1), overflow="ellipsis")
-        text, _ = _info_line(status, label, labels, usage, named, task)
+        text, _ = _info_line(status, label, labels, usage, named, task, mark_style)
     return text
 
 
@@ -214,9 +220,10 @@ def _info_line(
     status: FleetAgentStatus,
     label: Text,
     labels: Mapping[int, str] | None,
-    usage: Mapping[int, float] | None,
+    usage: Mapping[AccountKey, float] | None,
     named: bool = False,
     task: str | None = None,
+    mark_style: str | None = None,
 ) -> tuple[Text, int]:
     """:func:`info_line` with ``label`` as given, and the cells up to the end of what a narrow
     row keeps whole: the label, the state, and the account with its use. The task, and the
@@ -224,6 +231,8 @@ def _info_line(
     agent = status.agent
     session = status.session
     chip, chip_style = STATE_CHIP.get(status.state, ("·", "dim"))
+    if status.state == "attention" and mark_style is not None:
+        chip_style = mark_style
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append(f"{ROLE_ICON.get(agent.role, '🤖')} ")
     text.append_text(label)
@@ -235,8 +244,10 @@ def _info_line(
     if account:
         text.append(SEPARATOR)
         text.append(account, style=ACCOUNT_STYLE)
-        slot = agent.account_slot
-        percent = (usage or {}).get(slot) if slot is not None else None
+        # By agent and number (#106): a Codex agent in a Claude Code account's number (a 0.9.2
+        # rollback's) shows its own account's use.
+        whose = accounts_service.agent_account(agent)
+        percent = (usage or {}).get(whose) if whose is not None else None
         if percent is not None:
             text.append(" · ", style="dim")
             text.append_text(used_percent_text(percent))
@@ -519,15 +530,20 @@ class InfoLine(Static):
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
         self._line: (
-            tuple[FleetAgentStatus, Mapping[int, str], Mapping[int, float], bool, str | None] | None
+            tuple[FleetAgentStatus, Mapping[int, str], Mapping[AccountKey, float], bool, str | None]
+            | None
         ) = None
         self._painted: tuple[object, ...] | None = None
+
+    def on_mount(self) -> None:
+        # The needs-you mark is in its theme's ink (OA3): a theme change paints the line again.
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._paint(layout=False))
 
     def show_line(
         self,
         status: FleetAgentStatus,
         labels: Mapping[int, str],
-        usage: Mapping[int, float],
+        usage: Mapping[AccountKey, float],
         *,
         named: bool = False,
         task: str | None = None,
@@ -545,16 +561,32 @@ class InfoLine(Static):
     def on_resize(self) -> None:
         self._paint(layout=False)
 
+    def show_silence(self) -> None:
+        """The line again, for a silence mode (OA2) it was not drawn in."""
+        self._paint(layout=False)
+
     def _paint(self, *, layout: bool = True) -> None:
         if self._line is None:
             return
         width = self.content_size.width or None
-        wanted = (*self._line, width)
+        mark_style = needs_you_style(self.app)
+        quiet = silenced(self)
+        wanted = (*self._line, width, mark_style, quiet)
         if wanted != self._painted:
             self._painted = wanted
             status, labels, usage, named, task = self._line
+            # Silence mode (OA2): the state it waits at, with no needs-you mark.
+            (status,) = needs_model.drawn([status], silenced=quiet)
             self.update(
-                info_line(status, labels, usage, width=width, named=named, task=task),
+                info_line(
+                    status,
+                    labels,
+                    usage,
+                    width=width,
+                    named=named,
+                    task=task,
+                    mark_style=mark_style,
+                ),
                 layout=layout,
             )
 
@@ -809,7 +841,7 @@ class AgentView(Vertical):
         *,
         server: TmuxServer | None = None,
         escape_key: str | None = None,
-        usage: Mapping[int, float] | None = None,
+        usage: Mapping[AccountKey, float] | None = None,
         named: bool = False,
         id: str | None = None,
     ) -> None:
@@ -821,7 +853,7 @@ class AgentView(Vertical):
         self.server = server or TmuxServer(status.agent.tmux_socket).at(status.socket_at)
         self.escape_key = escape_key or fleet_service.settings().escape_key
         self.labels = SlotLabels()
-        self.usage: Mapping[int, float] = usage or {}
+        self.usage: Mapping[AccountKey, float] = usage or {}
         """Slot → session percent USED, as the shell's slow headroom read last handed it."""
         self.named = named
         """Whether the header names the agent: :attr:`FleetApp.agents_named`, as the shell's
@@ -855,7 +887,7 @@ class AgentView(Vertical):
             self.offer = result if isinstance(result, MoveOffer) else None
             self._paint_offer()
 
-    def show_usage(self, usage: Mapping[int, float]) -> None:
+    def show_usage(self, usage: Mapping[AccountKey, float]) -> None:
         """The accounts' session use from the shell's headroom read — never the 2 s tick."""
         if usage != self.usage:
             self.usage = usage
@@ -970,6 +1002,11 @@ class AgentView(Vertical):
     @property
     def pane(self) -> TerminalPane:
         return self.query_one("#agent-pane", TerminalPane)
+
+    def show_silence(self) -> None:
+        """Silence mode (OA2) turned on or off: the info line's needs-you mark again."""
+        if self.is_mounted:
+            self.query_one("#agent-header", InfoLine).show_silence()
 
     def refresh_status(self, status: FleetAgentStatus) -> None:
         """New facts about the same agent: redraw the info line, re-attach on a new pane.

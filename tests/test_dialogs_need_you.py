@@ -1,6 +1,7 @@
 """A dialog that holds an agent before or outside a turn needs the person: each takes one row
-on the board's needs-you lane that says the one thing to do, counts in the 🔔, and rings the
-bell once when it starts (0.10.3's RA8 and RA9, the needs-you audit's B2-B3 (d) and (e)).
+on the board's needs-you lane that says the one thing to do, puts the needs-you mark (●) on its
+card, and rings the bell once when it starts (0.10.3's RA8 and RA9, the needs-you audit's
+B2-B3 (d) and (e)).
 
 The owner's relax principle (#6683, #7005): the bell and the lane flag only when rlx itself
 failed and a person has to act. Before its first hook, an agent can stop at Claude Code's
@@ -202,9 +203,9 @@ def test_a_dialog_before_or_outside_a_turn_takes_one_lane_row_and_rings_once_per
     alpha: ProjectInfo, script: Script, held: str
 ) -> None:
     """``coder-1`` is working; then the fleet reads it held at the dialog: one lane row, saying
-    what holds it and the one thing to do, a 🔔 on alpha's card, and one bell. The frames after
+    what holds it and the one thing to do, the ● on alpha's card, and one bell. The frames after
     it, the dialog still up, ring no more. Once it moves on (answered in its pane), the row and
-    the 🔔 go, and nothing rings; held again later, it rings once more."""
+    the ● go, and nothing rings; held again later, it rings once more."""
     script["prj_alpha"] = [_row("coder-1")]
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
@@ -229,14 +230,14 @@ def test_a_dialog_before_or_outside_a_turn_takes_one_lane_row_and_rings_once_per
 
     seen = drive(go)
     lane, chips, bells = seen["before"]
-    assert lane == [] and "🔔" not in chips and bells == [], seen["before"]
+    assert lane == [] and "●" not in chips and bells == [], seen["before"]
     lane, chips, bells = seen["held"]
-    assert lane == [f"1  🔔 {SAID[held].format('coder-1')}   selects it"], lane
-    assert "🔔1" in chips.split(), chips
+    assert lane == [f"1  ● {SAID[held].format('coder-1')}   selects it"], lane
+    assert "●" in chips.split(), chips
     assert bells == ["rung"], "one bell for the one flip"
     assert seen["still"] == seen["held"], "the dialog stands: no second bell, no second row"
     lane, chips, bells = seen["moved on"]
-    assert lane == [] and "🔔" not in chips and bells == ["rung"], seen["moved on"]
+    assert lane == [] and "●" not in chips and bells == ["rung"], seen["moved on"]
     assert seen["again"] == ["rung", "rung"], "a second flip rings once more"
 
 
@@ -244,9 +245,9 @@ def test_an_agent_first_seen_held_rings_once_and_one_held_when_asq_opens_rings_n
     alpha: ProjectInfo, script: Script, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """RA9b (the tester of #774, NIT 5; ruled: it rings once, as any new need does). coder-1 is
-    at its folder trust when asq opens: its row and the 🔔, and no bell (the person just opened
+    at its folder trust when asq opens: its row and the ●, and no bell (the person just opened
     asq). coder-2 is spawned since asq opened, and its first frame finds it at its folder trust:
-    it got its row and the 🔔 but rang nothing. Now it rings once, and the frames after it ring
+    it got its row and the ● but rang nothing. Now it rings once, and the frames after it ring
     no more."""
     from aisquare.cli.ui.app import FleetApp
 
@@ -269,7 +270,7 @@ def test_an_agent_first_seen_held_rings_once_and_one_held_when_asq_opens_rings_n
 
     seen = drive(go)
     lane, bells_then = seen["opened"]
-    assert lane == [f"1  🔔 {SAID['folder-trust'].format('coder-1')}   selects it"], lane
+    assert lane == [f"1  ● {SAID['folder-trust'].format('coder-1')}   selects it"], lane
     assert bells_then == [], "asq's first frame rings nothing"
     lane, bells_then = seen["spawned"]
     assert any(SAID["folder-trust"].format("coder-2") in row for row in lane), lane
@@ -288,7 +289,7 @@ def test_a_row_held_before_asq_could_read_it_rings_nothing_once_read(
 ) -> None:
     """RA9b, the tester of #805 (MINOR 2; ruled: the first-seen bell is a spawn's). coder-1 has
     been at its folder trust since before asq opened, and asq's first read of alpha fails (tmux
-    did not answer). The next frame reads it: its row and the 🔔, and no bell, for nothing new
+    did not answer). The next frame reads it: its row and the ●, and no bell, for nothing new
     arrived; the person opened asq on it. At 676af214 that frame rang once."""
     from aisquare.cli.ui.app import FleetApp
     from tests.fleet_fakes import list_agents_as
@@ -323,7 +324,7 @@ def test_a_row_held_before_asq_could_read_it_rings_nothing_once_read(
     assert seen["opened"] == ([], []), "alpha unread: no row, no bell"
     assert seen["unread"], "the premise: alpha's first read failed"
     lane, bells_then = seen["read"]
-    assert lane == [f"1  🔔 {SAID['folder-trust'].format('coder-1')}   selects it"], lane
+    assert lane == [f"1  ● {SAID['folder-trust'].format('coder-1')}   selects it"], lane
     assert bells_then == [], "first seen held, not spawned since: no bell"
     assert seen["still"] == [], "nor after"
 
@@ -367,7 +368,7 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
 
     seen = drive(go, size=size)
     whole = [
-        f"{n}  🔔 {SAID[held].format(label)}   selects it"
+        f"{n}  ● {SAID[held].format(label)}   selects it"
         for n, (label, held) in enumerate(zip(labels, cases, strict=True), start=1)
     ]
     if size[0] == 100 and name == "coder-{}":
@@ -377,7 +378,7 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
     assert len(seen["drawn"]) == len(whole), seen
     shortened = []
     for n, (drawn, row, held) in enumerate(zip(seen["drawn"], whole, cases, strict=True), 1):
-        label, lead = labels[n - 1], f"{n}  🔔 "
+        label, lead = labels[n - 1], f"{n}  ● "
         said = SAID[held].format(label)
         words = said
         if cell_len(lead) + LABEL_MIN + cell_len(said.removeprefix(label)) > width:
@@ -406,14 +407,14 @@ def test_each_dialog_has_a_short_form_ending_at_its_action_that_fits_70_columns(
         short = needs.short_said(said)
         assert short == SHORT[held].format("coder-1"), (held, short)
         assert short.endswith(needs.ACTION), short
-        assert cell_len("1  🔔 ") + LABEL_MIN + cell_len(short.removeprefix("coder-1")) <= 38
+        assert cell_len("1  ● ") + LABEL_MIN + cell_len(short.removeprefix("coder-1")) <= 38
 
 
 @pytest.mark.parametrize("held", sorted(HELD))
 def test_the_words_name_no_command_and_fit_for_a_label_of_ten(held: str) -> None:
     """R13: the row says what to do in plain words, never a command (the detail it is read
     from names ``rlx fleet tell …`` on the command line). Whole at 60 columns for a label of up
-    to 10 characters (52 cells after the row's number and glyph), and whole with its key at 100
+    to 10 characters (53 cells after the row's number and the ●), and whole with its key at 100
     for ``coder-1``."""
     project = ProjectInfo(id="prj_alpha", root=Path("/w"))
     for label in ("coder-1", "reviewer-1"):
@@ -422,9 +423,10 @@ def test_the_words_name_no_command_and_fit_for_a_label_of_ten(held: str) -> None
         said = needs.agent_said(row, needs.WAITING)
         assert said == SAID[held].format(label), said
         assert "`" not in said and "fleet" not in said and "restart" not in said, said
-        assert cell_len(said) <= 52, (label, cell_len(said))
+        lead = cell_len("1  ● ")
+        assert cell_len(said) <= LANES["60x24"] - lead, (label, cell_len(said))
         if label == "coder-1":
-            assert 6 + cell_len(said) + cell_len("   selects it") <= 67, said
+            assert lead + cell_len(said) + cell_len("   selects it") <= LANES["100x30"], said
 
 
 @pytest.mark.parametrize(
@@ -474,8 +476,8 @@ def test_board_w_draws_the_row_and_its_pick_says_what_to_do(
     script["prj_alpha"] = [_row("coder-1", held="unsent", project=alpha)]
     lane, detail = _board_w(alpha)
     said = SAID["unsent"].format("coder-1")
-    assert lane == [f"1  🔔 {said}   shows it"], lane
-    assert detail.splitlines()[0] == f"🔔 {said}", detail
+    assert lane == [f"1  ● {said}   shows it"], lane
+    assert detail.splitlines()[0] == f"● {said}", detail
     # RA9b (the tester of #774, NIT 6): board -w has no left pane; the pick says so, and
     # where the agent's pane does open, with no command (R13).
     assert detail.splitlines()[1] == (
@@ -488,9 +490,21 @@ OTHER_NEEDS: dict[str, dict[str, Any]] = {
     needs.FAILED: {"turn_failed": "overloaded_error: Overloaded"},
     needs.HANDOVER: {"state": "limited", "handover_failed": True},
     needs.NOT_RESTARTED: {"state": "exited", "not_restarted": True},
+    needs.LOST: {"state": "lost"},
+    needs.CRASHED: {"state": "exited", "exit_status": 1},
+    needs.MANAGER_DOWN: {"state": "lost", "role": "manager"},
 }
-"""A row's every other need this branch reads (#769 adds ``lost`` and ``crashed``), as the
-fleet flags it on the row (``fleet._with_session_failures``)."""
+"""A row's every other need, as the fleet flags it on the row (``fleet._with_session_failures``;
+RA4's ``lost`` and ``crashed`` by its state and exit status, ``manager_down`` a manager's lost
+row with none seated): ``exit_status`` and ``role`` are the agent's."""
+
+
+def _needing(kind: str) -> FleetAgentStatus:
+    """``coder-1``'s working row (:func:`_row`), flagged with ``kind`` (:data:`OTHER_NEEDS`)."""
+    update = dict(OTHER_NEEDS[kind])
+    row: FleetAgentStatus = _row("coder-1")
+    own: dict[str, Any] = {k: update.pop(k) for k in ("exit_status", "role") if k in update}
+    return row.model_copy(update={**update, "agent": row.agent.model_copy(update=own)})
 
 
 @pytest.mark.parametrize("kind", sorted(OTHER_NEEDS))
@@ -498,17 +512,18 @@ def test_board_w_s_pick_of_any_other_agent_need_names_no_left_pane(
     kind: str, alpha: ProjectInfo, script: Script
 ) -> None:
     """RA9b, the tester of #805 (NIT 3): in ``board -w``, the pick of a failed turn, a failed
-    hand-over or an agent not restarted said "In rlx, its row in the left pane opens it.", on a
-    board with no left pane, as the waiting pick did (above). It says what this board can't do
-    and where it is done instead, with no command (R13)."""
+    hand-over, an agent not restarted, lost or crashed, or the manager down said "In rlx, its
+    row in the left pane opens it.", on a board with no left pane, as the waiting pick did
+    (above). It says what this board can't do and where it is done instead, with no command
+    (R13)."""
     from tests.test_the_bell_says_what_needs_you import _board_w
 
-    script["prj_alpha"] = [_row("coder-1").model_copy(update=OTHER_NEEDS[kind])]
-    assert needs.agent_need(script["prj_alpha"][0]) == kind, "the premise"
+    script["prj_alpha"] = [_needing(kind)]
+    assert [need.kind for need in needs.agent_needs(script["prj_alpha"])] == [kind], "premise"
     lane, detail = _board_w(alpha)
     assert len(lane) == 1 and lane[0].endswith("   shows it"), lane
-    assert detail.splitlines()[1] == (
-        "This board can't open coder-1: in rlx, click coder-1 to open it there."
+    assert "This board can't open coder-1: in rlx, click coder-1 to open it there." in (
+        detail.splitlines()
     ), detail
     assert "left pane" not in detail, detail
 
@@ -516,7 +531,7 @@ def test_board_w_s_pick_of_any_other_agent_need_names_no_left_pane(
 def test_the_lane_reads_the_same_rows_the_sidebar_counts(
     alpha: ProjectInfo, script: Script
 ) -> None:
-    """One model (RA1, RA2): the lane's rows are the needs the sidebar's 🔔 counts, each held
+    """One model (RA1, RA2): the lane's rows are the needs the sidebar's ● marks, each held
     agent once, whatever holds it."""
     script["prj_alpha"] = [
         _row("coder-1", held="folder-trust", project=alpha),
@@ -530,9 +545,9 @@ def test_the_lane_reads_the_same_rows_the_sidebar_counts(
 
     seen = drive(go)
     assert [row.split("   ")[0] for row in seen["lane"]] == [
-        f"1  🔔 {SAID['folder-trust'].format('coder-1')}",
-        f"2  🔔 {SAID['unknown-dialog'].format('coder-3')}",
+        f"1  ● {SAID['folder-trust'].format('coder-1')}",
+        f"2  ● {SAID['unknown-dialog'].format('coder-3')}",
     ], seen["lane"]
-    assert "🔔2" in seen["chips"].split(), seen["chips"]
+    assert "●" in seen["chips"].split(), seen["chips"]
     rows: list[FleetAgentStatus] = script["prj_alpha"]
     assert [need.subject for need in needs.agent_needs(rows)] == ["coder-1", "coder-3"]

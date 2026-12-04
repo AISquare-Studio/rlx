@@ -567,7 +567,7 @@ def test_an_agent_held_at_a_question_at_its_start_is_a_need_that_names_it(
     """RA9b (the tester of #805, MAJOR 1). A spawn in a repository that commits a
     ``.mcp.json`` sits at its servers question (a spawn's worktree is a new spelling of the
     project, which asks again), and a first run at its theme choice. At 676af214, before the
-    first hook, neither read as a need: no Yes among its options, so no row, no 🔔 and no bell,
+    first hook, neither read as a need: no Yes among its options, so no row, no ● and no bell,
     for good. It reads ``attention``, naming it. If Claude Code asks it after a hook (its Stop
     or its SessionStart said ``waiting``), it is read so as well."""
     lines, named = START_QUESTIONS[question]
