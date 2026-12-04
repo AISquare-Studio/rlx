@@ -568,9 +568,11 @@ ansi-dark's ``accent`` IS its ``success`` (``ansi_green``), so a coder and a tes
 colour there."""
 
 ROLE_APART = 8.0
-"""The least CIE76 difference (ΔE) between two tones' inks: closer, two roles read as one colour
-(two of #99's chips at 2.2 did). Of the themes rlx offers, only textual-dark's and
-textual-light's ``warning`` IS their ``accent``; every other pair stands 8.7 or more apart."""
+"""The least CIE76 difference (ΔE) between two tones' inks, and between any of them and the
+person's chip (the muted ink): closer, two read as one colour (two of #99's chips at 2.2 did). Of
+the themes rlx offers, only textual-dark's and textual-light's ``warning`` IS their ``accent``;
+every other pair of tones stands 9.6 or more apart. From the muted ink, only gruvbox's
+``secondary`` stands nearer (4.1) than 8.2, the text colour aside (:data:`TEXT_OVER_MUTED`)."""
 
 _ROLE_INKS_BY_THEME: dict[str, dict[str, str]] = {}
 
@@ -605,9 +607,14 @@ def role_inks(theme: Theme) -> dict[str, str]:
     (:data:`ROLE_TONES`) made :func:`readable` on every ground a role's name is drawn on, the
     screen's and a card's (:data:`GROUNDS`) and the Stream's neutral chip (:func:`chip_colours`),
     at 4.5:1 and at 3:1 with its side faded; then kept :data:`ROLE_APART` from the tones before it
-    (:data:`ROLE_ORDER`). The team block and the Stream draw these: one colour for one role.
-    Worked out once per theme name, as :func:`chip_colours` is. A theme of the terminal's own ANSI
-    colours takes :data:`ANSI_ROLE_TONES`."""
+    (:data:`ROLE_ORDER`) and from the person's own chip, the muted ink (``chip_style("dim")``).
+    The text colour's, an agent of no role's, also reads on the chip at :data:`TEXT_OVER_MUTED`
+    times the muted's, as the chips' own text colour does: where a theme's text is faint
+    (solarized-dark, atom-one-dark) it was the muted ink's twin, and an agent's lines carried the
+    person's author colour, the fainter of the two (#815's tester: dE 2.2; #99's rule undone).
+    The team block and the Stream draw these: one colour for one role. Worked out once per theme
+    name, as :func:`chip_colours` is. A theme of the terminal's own ANSI colours takes
+    :data:`ANSI_ROLE_TONES`."""
     inks = _ROLE_INKS_BY_THEME.get(theme.name)
     if inks is not None:
         return inks
@@ -616,11 +623,18 @@ def role_inks(theme: Theme) -> dict[str, str]:
     if theme.ansi or any(ground.ansi is not None for ground in under):
         by_tone = dict(ANSI_ROLE_TONES)
     else:
-        under.append(Color.parse(chip_colours(theme)[CHIP_VARIABLE]))
+        chips = chip_colours(theme)
+        neutral = Color.parse(chips[CHIP_VARIABLE])
+        muted = Color.parse(chips[f"{CHIP_INK_PREFIX}muted"])
+        under.append(neutral)
+        # The chip is the last ground: the text colour's floor there, clear of the muted ink.
+        clear_of_muted = (0.0, 0.0, contrast_ratio(muted, neutral) * TEXT_OVER_MUTED)
         by_tone = {}
-        kept: list[Color] = []
+        kept: list[Color] = [muted]  # the person's chip: no role's ink passes for it
         for tone in ROLE_ORDER:
-            ink = _kept_apart(readable(Color.parse(colours[tone]), *under), kept, under[0])
+            least = clear_of_muted if tone == "foreground" else ()
+            ink = readable(Color.parse(colours[tone]), *under, at_least=least)
+            ink = _kept_apart(ink, kept, under[0])
             kept.append(ink)
             by_tone[tone] = ink.hex
     inks = {role: by_tone[tone] for role, tone in ROLE_TONES.items()}
