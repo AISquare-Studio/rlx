@@ -40,7 +40,14 @@ from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.claude_usage import scan
 from aisquare.core.agent_adapters.types import option_values
 from aisquare.core.store import store_session
-from aisquare.models import CheckStatus, ClaudeAccount, ClaudeUsage, ProjectInfo, UsageCause
+from aisquare.models import (
+    CheckStatus,
+    ClaudeAccount,
+    ClaudeInstall,
+    ClaudeUsage,
+    ProjectInfo,
+    UsageCause,
+)
 from aisquare.services import claude_accounts as service
 from aisquare.services import hooks as hooks_service
 from aisquare.services import team as team_service
@@ -1819,6 +1826,10 @@ def test_the_doctors_routing_row_names_a_kimi_slots_endpoint_as_kimi_codes(
     from aisquare.services import kimi_slots
     from tests.test_explainability_routing import FOREIGN, _configure, _row, _slot_settings
 
+    # Claude Code installed, as every add needs it: a Windows runner has no stand-in on PATH.
+    monkeypatch.setattr(
+        service, "install", lambda agent=core.AGENT: ClaudeInstall(installed=True, binary="claude")
+    )
     _configure(enabled=False)
     monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
     _slot_settings({"ANTHROPIC_BASE_URL": FOREIGN})
