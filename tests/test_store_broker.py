@@ -1647,9 +1647,15 @@ def test_the_agent_keeps_its_pythonpath_and_a_launch_warns_of_a_path_its_sandbox
     monkeypatch.chdir(project)
     monkeypatch.delenv("TMPDIR", raising=False)
     monkeypatch.setattr(store_broker, "run_broker", lambda directory, env: None)
-    launched = {"AISQUARE_LAUNCH_ID": LAUNCH, "PYTHONPATH": str(project / "src")}
-    store_broker.start_for_launch(launched, get_adapter("codex"), ["codex", *_profile()])
+    launched = {
+        "AISQUARE_LAUNCH_ID": LAUNCH,
+        "PYTHONPATH": str(project / "src"),
+        "PATH": f"{project / '.venv' / 'bin'}{os.pathsep}/usr/bin",
+    }
+    _, note = store_broker.start_for_launch(launched, get_adapter("codex"), ["codex", *_profile()])
     assert launched["PYTHONPATH"] == str(project / "src")
+    # And the launch passes the warning on, to be printed (#8252, m2).
+    assert [line for line in note.splitlines() if line.startswith("PATH names")], note
 
 
 def test_aisquares_own_interpreters_ignore_a_pythonpath_into_the_tree(tmp_path: Path) -> None:
@@ -1818,7 +1824,10 @@ def test_the_plugin_routes_launcher_is_an_install_the_hooks_run(
     assert (venv_bin / "aisquare").resolve() in found
     assert (project / ".venv" / "lib").resolve() in found
     monkeypatch.delenv("TMPDIR", raising=False)
-    with pytest.raises(store_broker.LaunchRefused, match=r"\.venv"):
+    # Where a sandbox may write this rlx itself (a /tmp .venv), the seal refuses that first,
+    # its own .venv/bin named, and the refusal aimed at here is never reached (#8252, m1).
+    _skip_where_a_sandbox_may_write_this_rlx()
+    with pytest.raises(store_broker.LaunchRefused, match=re.escape(str(venv_bin))):
         store_broker.refuse_inside(
             ["codex", "--sandbox", "workspace-write"],
             project,
