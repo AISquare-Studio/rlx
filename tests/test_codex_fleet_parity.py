@@ -2388,6 +2388,9 @@ def test_codex_0_174_reads_working_off_its_status_line_above_its_composers_rule(
             id="inline-draft",
         ),
         pytest.param([*_ruled(INLINE_IDLE), "  a second footer row"], False, id="inline-two"),
+        pytest.param(
+            [*_ruled(INLINE_IDLE)[:-1], RULE, INLINE_FOOTER], False, id="inline-two-rules"
+        ),
     ],
 )
 def test_codex_0_174_reads_its_empty_prompt_between_its_composers_rules(
@@ -2396,7 +2399,8 @@ def test_codex_0_174_reads_its_empty_prompt_between_its_composers_rules(
     """CX1: 0.174.0's empty prompt in its alternate screen ends ``← for agents · ? for
     shortcuts`` as 0.167.0's did (CI's screen). In the terminal's own screen
     (``--no-alt-screen``) the footer alone under the empty composer is the prompt, and the
-    rule 0.174.0 draws right under its composer is the composer's border, no footer row: the
+    rule 0.174.0 draws right under its composer is the composer's border, no footer row; a
+    second rule under that one is no border of the composer's, and reads as a footer row. The
     composer's rendering is one in both screens (its ``chat_composer.rs``), so this layout is
     read off its source, not measured."""
     read = screen_of(CODEX).idle_on_screen

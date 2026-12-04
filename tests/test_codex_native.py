@@ -3896,8 +3896,13 @@ def test_real_codex_takes_a_phones_prompt_tell_at_its_empty_prompt_and_none_at_i
                         "the fleet's read parks it",
                         coder.pane_id,
                     )
+                    # No Stop came: the read parks only a row still working (services.fleet
+                    # _record_failed_turns), and a Stop since would have written waiting over
+                    # its mark (team.hook_stop). The row reads limited off this session alone.
                     session = board(coder)
-                    assert session is not None and session.state == "working", "no Stop came"
+                    assert session is not None and session.state == "limited", (
+                        f"parked, and no Stop wrote waiting since: {session}"
+                    )
                     assert offer not in screen(coder.pane_id)
                     return
                 until(lambda: offer in screen(coder.pane_id), 20, "its dialog", coder.pane_id)
@@ -4233,6 +4238,16 @@ def test_real_codex_dialogs_no_hook_reports_are_cards_on_the_phone(
                         20,
                         "the fleet's read parks it",
                         coder.pane_id,
+                    )
+                    # No Stop came, as in the phone-tell test: parked only while working, and
+                    # still limited, which a Stop would have written waiting over.
+                    with store_session() as store:
+                        row = store.get_fleet_agent(coder.id)
+                        session = (
+                            store.get_session(row.session_id) if row and row.session_id else None
+                        )
+                    assert session is not None and session.state == "limited", (
+                        f"parked, and no Stop wrote waiting since: {session}"
                     )
                     assert not [c for c in cards() if c["excerpt"].startswith("Approaching")]
                     return
