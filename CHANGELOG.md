@@ -13,8 +13,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stopped but could not start again, one whose pane is lost or that crashed, a manager down
   with none to replace it, and tmux not answering. Each takes one row that says what to do
   (one for the project when the manager or tmux is down), and the bell rings once when it
-  starts. A stopped, finished or paused agent, a manager on standby or at its usage limit,
-  and an agent a hand-over or a restart is taking on are never counted lost.
+  starts. A stopped, finished or paused agent, a manager on standby, an agent at its usage
+  limit, and an agent a hand-over or a restart is taking on are never counted lost.
 - **rlx's folders have a size limit, and over it rlx frees what is safe and asks about the
   rest.** The limit is automatic by default, the lower of a tenth of the free space and
   25 GB (the pick shows what that is now), or set it in App settings ▸ User preferences ▸
@@ -100,9 +100,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   included; a picker you open in an agent's pane (/model, /hooks…) does not. The rows for
   the folder-trust question, the first-run Security notes, a Codex dialog and an unsent
   first message say what to do, in a short form at 70-80 columns. An agent spawned since you
-  opened rlx that first shows up already waiting on you rings the bell once, and nothing
-  else seen for the first time rings it; `rlx board -w` says to open such an agent in rlx,
-  where a click opens it.
+  opened rlx that first shows up already needing you rings the bell once, and nothing else
+  seen for the first time rings it. For every agent's need, `rlx board -w` says to open the
+  agent in rlx, where a click opens it.
 - **A manager on standby, waiting on you, no longer reads as gone after 30 minutes:** its
   coders' questions stay its own, the watcher no longer files it as a stale agent, the
   boards say "(on standby)" in place of a red "(stale)", and `rlx team prune` leaves it be.
@@ -158,8 +158,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   port (9090; a test serving its own stand-in there is marked `@pytest.mark.proxy_port`, and
   the network guard refuses any other read, naming the seam), the Mac's file-event service
   and memory pressure through a child's doctor, the temp folder of the agent session the run
-  is in, and the host name. The failures a local run showed and CI did not are fixed at
-  their cause, or skip with a stated reason.
+  is in, and the host name. The known failures a local run showed and CI did not are fixed
+  at their cause, or skip with a stated reason.
 - **Each released section of CHANGELOG.md is pinned by its digest** in
   `tests/test_changelog.py`: what a later version changes goes in that version's own entry.
   The rules for the entry being written (one blank line; the app is rlx) read the newest
