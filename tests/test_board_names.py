@@ -610,7 +610,7 @@ def test_the_board_draws_each_role_and_state_as_the_sidebar_does() -> None:
         )
     ]
     names = {s.id: s.label or s.role for s in sessions}
-    # Each session's fleet row, derived as stored: the 🔔 is the needs model's (#752), and a
+    # Each session's fleet row, derived as stored: the ● is the needs model's (#752), and a
     # stored attention with no fleet row shows none.
     fleet = [
         FleetAgentStatus(
