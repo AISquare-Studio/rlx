@@ -9,7 +9,9 @@ block marked it ``(stale)`` in red, and ``team prune`` ended it.
 Standby is known by its mark while ``team.standby_of`` says it holds, and read through one
 rule (``team.standing_by``, ``team.present``). A manager really gone still reads gone at once,
 whatever mark outlived it: its session ended, its fleet row ended (stopped, paused, reaped, a
-crash a listing recorded), or its row reads lost, exited or out of reach in a listing.
+crash a listing recorded), or its row reads lost, exited or out of reach in a listing. One no
+fleet row holds (started by hand) is bound by the agent process its ``team standby`` ran under:
+gone once that process is, and where no process could be told, after a day of quiet.
 
 Each test fails on rc b545777b, where nothing reads standby: its first assertion is the live
 standby manager. What a gone one reads, and a quiet agent NOT on standby, follow in the same
@@ -20,6 +22,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -33,6 +37,7 @@ from typer.testing import CliRunner
 from aisquare.cli import watch
 from aisquare.cli.app import app
 from aisquare.cli.ui.board import BoardPanel
+from aisquare.core import procs
 from aisquare.core.config import WatchSettings
 from aisquare.core.orchestrator import team_project
 from aisquare.core.store import store_session
@@ -47,6 +52,7 @@ from aisquare.models import (
     TeamSession,
 )
 from aisquare.services import fleet as fleet_service
+from aisquare.services import mcp_host
 from aisquare.services import team as team_service
 from aisquare.services import watch as watch_service
 from aisquare.services.captain import queue
@@ -488,3 +494,128 @@ def test_prune_spares_a_standby_manager_and_still_ends_a_true_ghost(
     assert _session(MANAGER).ended_at is None
     assert _session(OLD_MANAGER).ended_at is not None
     assert team_service.prune_sessions(older_than_minutes=10).pruned == []
+
+
+# --- a manager started by hand: bound by its process (MINOR 1 of #8076) ---------------------------
+
+
+@pytest.fixture
+def sleeper() -> Iterator[subprocess.Popen[bytes]]:
+    """A real process, in place of the agent of a manager started by hand (its ``CLAUDE_PID``)."""
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"])
+    yield process
+    process.kill()
+    process.wait()
+
+
+def _standby_under(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, pid: int | None, *, its_own: bool = True
+) -> dict[str, Any]:
+    """``team standby --as`` the manager, run in a shell of the agent process ``pid`` (its
+    ``CLAUDE_PID``, which Claude Code exports to its tools), this command its child when
+    ``its_own``; the mark it wrote."""
+    with monkeypatch.context() as scoped:
+        if pid is not None:
+            scoped.setenv("CLAUDE_PID", str(pid))
+            if its_own:
+                scoped.setattr(mcp_host, "parent_pid", lambda: pid)
+        result = runner.invoke(app, ["team", "standby", "--as", MANAGER[:8]])
+    assert result.exit_code == 0, result.output
+    with store_session() as store:
+        mark: dict[str, Any] = json.loads(store.get_meta(team_service.STANDBY_META + MANAGER) or "")
+    return mark
+
+
+def _pruned(**kwargs: Any) -> list[str]:
+    return sorted(p.id for p in team_service.prune_sessions(**kwargs).pruned)
+
+
+def test_a_hand_standby_holds_while_its_process_runs_and_is_gone_once_it_is_killed(
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    listing: list[FleetAgentStatus],
+    sleeper: subprocess.Popen[bytes],
+) -> None:
+    """A manager no fleet row holds stands by while the process its ``team standby`` ran under
+    runs. Killed with no ``SessionEnd`` (its terminal closed), it reads gone at once: its
+    coders' questions are the owner's again, and a prune ends it."""
+    _start(runner, monkeypatch, MANAGER, "manager")
+    _start(runner, monkeypatch, CODER, "coder")
+    mark = _standby_under(runner, monkeypatch, sleeper.pid)
+    told = procs.inspect(sleeper.pid)
+    assert told is not None
+    assert (mark["pid"], mark["started"]) == (sleeper.pid, told.started), mark
+    _quiet(MANAGER)
+    _say(_project().id, "question", by=CODER, to="manager", text="which branch?")
+    now = datetime.now(tz=UTC)
+    assert _standing() == _standing(ask=False) == {MANAGER}, "its process runs"
+    assert queue.observe(queue.StoreSources(), cursors={}, now=now).observations == []
+    assert _pruned(dry_run=True) == []
+
+    sleeper.kill()
+    sleeper.wait()
+    assert _standing() == _standing(ask=False) == frozenset()
+    seen = queue.observe(queue.StoreSources(), cursors={}, now=now)
+    assert ("question", "which branch?") in [(o.kind, o.text) for o in seen.observations]
+    assert _pruned() == [MANAGER]
+    assert _session(MANAGER).ended_at is not None
+
+
+def test_a_hand_standby_whose_pid_went_to_another_process_is_gone(
+    runner: CliRunner, monkeypatch: pytest.MonkeyPatch, sleeper: subprocess.Popen[bytes]
+) -> None:
+    """The process the mark names ended and its pid went to a newer one, which started at
+    another time: not the manager's. A painter (``ask=False``) asks only whether the pid runs."""
+    _start(runner, monkeypatch, MANAGER, "manager")
+    mark = _standby_under(runner, monkeypatch, sleeper.pid)
+    earlier = {**mark, "started": "Thu Jan 1 00:00:00 2026"}
+    with store_session() as store:
+        store.set_meta(team_service.STANDBY_META + MANAGER, json.dumps(earlier))
+    _quiet(MANAGER)
+    assert _standing() == frozenset()
+    assert _standing(ask=False) == {MANAGER}, "no process asked: the pid runs"
+    assert _pruned() == [MANAGER]
+
+
+@pytest.mark.parametrize("how", ["no pid", "codex", "not its own"])
+def test_a_hand_standby_with_no_process_told_stands_by_for_a_day_of_quiet(
+    how: str,
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    sleeper: subprocess.Popen[bytes],
+) -> None:
+    """No process to bound it: no ``CLAUDE_PID``; a Codex manager, whose adapter exports no pid
+    (the ``CLAUDE_PID`` its shell holds is another agent's, here one it runs under); or a
+    ``CLAUDE_PID`` naming a process this command does not run under. It stands by for 24 hours
+    of quiet, then reads gone, and a prune ends it."""
+    _start(runner, monkeypatch, MANAGER, "manager")
+    if how == "codex":
+        with store_session() as store:
+            store.upsert_session(_session(MANAGER).model_copy(update={"agent": "codex"}))
+    pid = None if how == "no pid" else sleeper.pid
+    mark = _standby_under(runner, monkeypatch, pid, its_own=how != "not its own")
+    assert "pid" not in mark, mark
+    _quiet(MANAGER, timedelta(hours=23))
+    assert _standing() == {MANAGER}
+    assert _pruned(dry_run=True) == []
+    _quiet(MANAGER, timedelta(hours=25))
+    assert _standing() == _standing(ask=False) == frozenset()
+    assert _pruned() == [MANAGER]
+
+
+@pytest.mark.parametrize("role", ["coder", "reviewer"])
+def test_a_mark_on_a_session_that_is_no_manager_stands_by_nothing(
+    role: str, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Standby is a manager's (``team standby`` refuses anyone else): a mark that reached
+    another session holds it nowhere, and a prune ends it as any quiet session."""
+    _start(runner, monkeypatch, MANAGER, "manager")
+    _start(runner, monkeypatch, GATE, role)
+    refused = runner.invoke(app, ["team", "standby", "--as", GATE[:8]])
+    assert refused.exit_code != 0, refused.output
+    _standby(GATE)
+    _standby(MANAGER)
+    _quiet(GATE)
+    _quiet(MANAGER)
+    assert _standing() == {MANAGER}
+    assert _pruned() == [GATE]

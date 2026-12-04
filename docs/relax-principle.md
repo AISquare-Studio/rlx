@@ -55,8 +55,12 @@ Each of these is rlx at work, or another agent's to act on. None takes a row, a 
 - an agent waiting at its prompt for its next message;
 - a manager on standby, waiting on its person (RA10). It is present, never stale and never down,
   for as long as its standby holds (`team.standing_by`): the captain's queue, the watcher, the
-  boards and `team prune` all read it so. A manager really gone still reads gone at once: its
-  session or its fleet row ended, or its row reads lost, exited or out of reach;
+  boards and `team prune` all read it so. Only a manager stands by. A manager really gone still
+  reads gone at once: its session or its fleet row ended, or its row reads lost, exited or out of
+  reach. One no fleet row holds (started by hand) is gone once the agent process its
+  `team standby` ran under has ended, told by its pid and when it started, so a pid another
+  process took is not it. Where no process can be told (Codex exports no pid), its standby lasts
+  24 hours of quiet. Gone, its coders' questions are the owner's again, and `team prune` ends it;
 - a card in review or blocked (RA1): a reviewer or the manager acts, and Work lists it;
 - a usage limit with a known reset (⏳): it resumes by itself, as a hand-over that resumes at the
   reset does;

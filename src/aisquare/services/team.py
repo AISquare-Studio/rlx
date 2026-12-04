@@ -40,6 +40,7 @@ from aisquare.core import (
     launch_seal,
     orchestrator,
     paths,
+    procs,
     workspace,
 )
 from aisquare.core import claude_accounts as claude_accounts_core
@@ -337,6 +338,11 @@ next turn begins, the question its last turn ended on does not put it back in st
 WORK_RETURNS_KINDS: frozenset[str] = frozenset({"task_claimed", "task_reopened", "task_review"})
 """A task going back into flight after a standby began: work is back, and standby ends."""
 
+HAND_STANDBY_QUIET = timedelta(hours=24)
+"""How long a manager no fleet row holds stands by when its standby names no process of its own
+(:attr:`Standby.process`: an agent that exports no pid, Codex's, or a mark set from a shell no
+agent of its own runs): quiet past it, it reads gone (:func:`standing_by`)."""
+
 
 def is_echo(store: ContextStore, event: TeamEvent, me: TeamSession) -> bool:
     """Whether ``event`` only repeats what ``me`` has already read: a task's review or done
@@ -473,6 +479,11 @@ class Standby:
 
     since: datetime
     why: str
+    process: procs.ProcessRef | None = None
+    """The agent process of a manager no fleet row holds, which ``team standby`` ran under
+    (:func:`_agent_process`): the standby holds only while it runs (:func:`standing_by`).
+    ``None`` for a manager a fleet row holds (its row says whether it runs), and where no pid
+    could be told."""
 
 
 def standby_of(store: ContextStore, me: TeamSession, *, tidy: bool = True) -> Standby | None:
@@ -494,7 +505,11 @@ def standby_of(store: ContextStore, me: TeamSession, *, tidy: bool = True) -> St
         return None
     try:
         data = json.loads(raw)
-        standby = Standby(since=datetime.fromisoformat(data["since"]), why=str(data["why"]))
+        standby = Standby(
+            since=datetime.fromisoformat(data["since"]),
+            why=str(data["why"]),
+            process=_process_in(data),
+        )
     except (ValueError, KeyError, TypeError):
         if tidy:
             store.delete_meta(STANDBY_META + me.id)
@@ -538,15 +553,29 @@ def standing_by(
       window, with a live row); a caller that will hold the listing itself passes
       ``ask=False`` and takes :func:`gone_in` off at its paint, as the board panel does.
 
-    A session no fleet row ever held (started by hand) has nothing but its end to say it went:
-    one killed with no ``SessionEnd`` stands by until its mark ends: its person's next prompt,
-    ``team standby --off``, or for an ``asked`` standby, work in flight on its board. A prune
-    spares it while the mark holds, as it spares any session on standby.
+    A session no fleet row ever held (started by hand) has no row to say it went, so its standby
+    is bound by the process ``team standby`` ran under (:attr:`Standby.process`), and it is
+    gone at once when that process is: killed with no ``SessionEnd``, its terminal closed. A
+    process whose pid went to another is told by when it started (``procs.inspect``: one ``ps``
+    on macOS, a ``/proc`` read on Linux), asked only when ``ask`` holds; a caller that passes
+    ``ask=False`` asks whether the pid runs (``procs.alive``), no process started. Where no
+    process could be told (Codex exports no pid), it stands by for :data:`HAND_STANDBY_QUIET`
+    of quiet, then reads gone. Gone, the captain's queue raises its coders' questions to the
+    owner again, and a prune ends it.
+
+    Only a manager stands by (``base_role``), as ``team standby`` allows only a manager: a mark
+    on any other session holds nothing.
 
     Reads only, never writes (``tidy=False``): the board panel reads it on its event loop. One
-    query when no session is quiet with a mark, which is nearly always."""
+    query when no manager is quiet with a mark, which is nearly always."""
     when = now or _now()
-    quiet = [s for s in sessions if s.ended_at is None and when - s.last_seen_at > quiet_after]
+    quiet = [
+        s
+        for s in sessions
+        if s.ended_at is None
+        and base_role(s.role) == MANAGER_ROLE
+        and when - s.last_seen_at > quiet_after
+    ]
     if not quiet:
         return frozenset()
     marked = store.list_meta(STANDBY_META)
@@ -560,8 +589,11 @@ def standing_by(
         row = store.fleet_agent_for_session(session.id) if session.id in in_fleet else None
         if session.id in in_fleet and row is None:
             continue  # the fleet started it, and its row has ended
-        if standby_of(store, session, tidy=False) is None:
+        standby = standby_of(store, session, tidy=False)
+        if standby is None:
             continue
+        if row is None and not _hand_standby_holds(standby, session, when, ask=ask):
+            continue  # started by hand, and its process is gone or its quiet too long
         held.append(session)
         if row is not None:
             live_rows.append(row)
@@ -571,6 +603,29 @@ def standing_by(
         rows = _asked_rows(live_rows)
     gone = gone_in(rows) if rows is not None else frozenset()
     return frozenset(s.id for s in held if s.id not in gone)
+
+
+def _hand_standby_holds(
+    standby: Standby, session: TeamSession, when: datetime, *, ask: bool
+) -> bool:
+    """Whether the standby of ``session``, which no fleet row holds, still holds at ``when``:
+    while the process it names runs (:func:`_still_runs`), else for :data:`HAND_STANDBY_QUIET`
+    of quiet."""
+    if standby.process is None:
+        return when - session.last_seen_at <= HAND_STANDBY_QUIET
+    return _still_runs(standby.process, ask=ask)
+
+
+def _still_runs(process: procs.ProcessRef, *, ask: bool) -> bool:
+    """Whether ``process`` runs: its pid does, and, when ``ask`` holds, it started when
+    ``process`` did, so a pid that went to another process is not it. One that cannot be read
+    is read as gone, as ``mcp_host`` reads it: it is the manager's own, this user's."""
+    if not procs.alive(process.pid):
+        return False
+    if not ask:
+        return True
+    info = procs.inspect(process.pid)
+    return info is not None and info.started == process.started
 
 
 def _asked_rows(rows: Iterable[FleetAgent]) -> list[FleetAgentStatus]:
@@ -622,13 +677,44 @@ def present(
 
 
 def begin_standby(store: ContextStore, me: TeamSession, *, why: str) -> Standby:
-    """Put ``me`` in standby from now (:func:`standby_of`)."""
-    standby = Standby(since=_now(), why=why)
-    store.set_meta(
-        STANDBY_META + me.id,
-        json.dumps({"since": standby.since.isoformat(), "why": standby.why}),
-    )
+    """Put ``me`` in standby from now (:func:`standby_of`). For a manager no fleet row holds,
+    with the agent process this runs under (:func:`_agent_process`), which bounds it
+    (:func:`standing_by`)."""
+    hand = store.fleet_agent_for_session(me.id) is None
+    standby = Standby(since=_now(), why=why, process=_agent_process(me) if hand else None)
+    mark: dict[str, object] = {"since": standby.since.isoformat(), "why": standby.why}
+    if standby.process is not None:
+        mark |= {"pid": standby.process.pid, "started": standby.process.started}
+    store.set_meta(STANDBY_META + me.id, json.dumps(mark))
     return standby
+
+
+def _agent_process(me: TeamSession) -> procs.ProcessRef | None:
+    """The process of ``me``'s agent that this command runs under, as rlx tells it: the pid
+    its adapter exports (``pid_env``, read as ``orchestrator.env_agent_pid`` reads it: Claude
+    Code's ``CLAUDE_PID``, which it writes into every process it starts, its tool shells'
+    included), with its start, and only while that pid is one of this process's own ancestors
+    (``mcp_host.claude_process``): a shell that inherited another agent's value names a
+    process this command does not run under. ``None`` for an agent that exports no pid
+    (Codex), and where none can be told."""
+    adapter = recorded_adapter(me.agent)
+    variable = adapter.capabilities.pid_env if adapter is not None else None
+    if variable is None:
+        return None
+    try:
+        return mcp_host.claude_process(names=(variable,))
+    except Exception:
+        _log.debug("could not tell the agent process of %s", me.id, exc_info=True)
+        return None
+
+
+def _process_in(mark: Mapping[str, object]) -> procs.ProcessRef | None:
+    """The process a standby mark names (:func:`begin_standby`), or ``None``: none recorded,
+    or not a pid and a start token."""
+    pid, started = mark.get("pid"), mark.get("started")
+    if isinstance(pid, bool) or not isinstance(pid, int) or not isinstance(started, str):
+        return None
+    return procs.ProcessRef(pid, started)
 
 
 def standby_on_its_question(store: ContextStore, me: TeamSession) -> Standby | None:
@@ -5179,7 +5265,9 @@ def prune_sessions(
     is not past the threshold), and so is one on standby (:func:`standing_by`,
     RA10): a manager waiting on its person is quiet by design, and present. A
     ghost whose standby mark outlived it is no standby: its session or its fleet
-    row ended, or its pane is gone, and it goes as any ghost does.
+    row ended, or its pane is gone, or, started by hand, the process its
+    ``team standby`` ran under ended (or, where none could be told, it has been
+    quiet a day), and it goes as any ghost does.
     """
     _require_enabled()
     _DELIVERY.set(None)
