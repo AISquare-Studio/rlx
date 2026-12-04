@@ -110,6 +110,17 @@ def _asked(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Path]]:
         yield asked
 
 
+def _plain(path: Path) -> Path:
+    """``path`` without Windows' ``\\\\?\\`` before a drive: ``\\\\?\\C:\\x`` is ``C:\\x`` to the
+    kernel, and ``os.path.realpath`` keeps the prefix it is given, so an ask spelt with it is
+    seen here for the place it names. Spelt independently of ``paths._as_spelt``, which a
+    test of it must not lean on."""
+    text = os.fspath(path)
+    if os.name == "nt" and text.startswith("\\\\?\\") and text[5:6] == ":":
+        return Path(text[4:])
+    return path
+
+
 @contextmanager
 def _refused(monkeypatch: pytest.MonkeyPatch, *roots: Path) -> Iterator[None]:
     """A sandbox's deny of everything at or under ``roots``: each ask is ``EPERM``."""
@@ -119,7 +130,7 @@ def _refused(monkeypatch: pytest.MonkeyPatch, *roots: Path) -> Iterator[None]:
         def refuse(*args: Any, **kwargs: Any) -> Any:
             path = args[0] if args else kwargs.get("path", kwargs.get("file", "."))
             if not isinstance(path, int):
-                asked = Path(os.fsdecode(path))
+                asked = _plain(Path(os.fsdecode(path)))
                 if any(root == asked or root in asked.parents for root in denied):
                     raise PermissionError(errno.EPERM, os.strerror(errno.EPERM), str(asked))
             return real(*args, **kwargs)
@@ -135,7 +146,11 @@ def _refused(monkeypatch: pytest.MonkeyPatch, *roots: Path) -> Iterator[None]:
 def _of(asked: list[Path], *roots: Path) -> list[Path]:
     """What of ``asked`` is one of ``roots`` or under it, as spelt or resolved."""
     within = {*roots, *(root.resolve() for root in roots)}
-    return [path for path in asked if any(r == path or r in path.parents for r in within)]
+    return [
+        path
+        for path in asked
+        if any(r == _plain(path) or r in _plain(path).parents for r in within)
+    ]
 
 
 def _walks(start: Path) -> dict[str, Any]:
@@ -433,10 +448,11 @@ def _reached(asked: list[tuple[str, Path]], *roots: Path) -> list[tuple[str, Pat
         within |= {root, Path(os.path.realpath(root.parent)) / root.name, root.resolve()}
     hits = []
     for how, path in asked:
+        plain = _plain(path)
         if how in ENTRY_ONLY:
-            reached = Path(os.path.realpath(path.parent)) / path.name
+            reached = Path(os.path.realpath(plain.parent)) / plain.name
         else:
-            reached = Path(os.path.realpath(path))
+            reached = Path(os.path.realpath(plain))
         if any(root == reached or root in reached.parents for root in within):
             hits.append((how, path))
     return hits
@@ -512,6 +528,63 @@ def test_a_variable_naming_a_loop_of_links_ends_and_the_walk_answers_as_before(
     assert len(paths.LinkReader().where_it_links(user_home / "a")) == paths._LINK_HOPS
 
 
+@pytest.mark.parametrize(
+    ("platform", "text", "spelt"),
+    [
+        pytest.param("win32", "\\\\?\\C:\\srv\\.aisquare", "C:\\srv\\.aisquare", id="a drive"),
+        pytest.param(
+            "win32",
+            "\\\\?\\UNC\\host\\share\\.aisquare",
+            "\\\\host\\share\\.aisquare",
+            id="a share",
+        ),
+        pytest.param("win32", "..\\srv\\.aisquare", "..\\srv\\.aisquare", id="relative"),
+        pytest.param("win32", "C:\\srv\\.aisquare", "C:\\srv\\.aisquare", id="no prefix"),
+        pytest.param(
+            "win32",
+            "\\\\?\\Volume{0b1c2d3e-0000-0000-0000-100000000000}\\srv",
+            "\\\\?\\Volume{0b1c2d3e-0000-0000-0000-100000000000}\\srv",
+            id="a volume, no drive",
+        ),
+        pytest.param("darwin", "\\\\?\\C:\\srv", "\\\\?\\C:\\srv", id="a POSIX link's own text"),
+    ],
+)
+def test_a_link_s_text_is_spelt_as_the_path_it_names_is_elsewhere(
+    monkeypatch: pytest.MonkeyPatch, platform: str, text: str, spelt: str
+) -> None:
+    """Windows' ``os.readlink`` reads an absolute link's substitute name, ``\\\\?\\C:\\srv``
+    for ``C:\\srv``. Spelt so, the home a link led to was no home by its spelling: on
+    integration-5's Windows shards the walk asked ``/srv/.aisquare`` through a link to a link
+    and through a project's absolute ``.aisquare`` link, and the old-default check missed a
+    link to ``~/.aisquare``. The prefix goes where it stands before a drive or a share, and
+    nowhere else."""
+    monkeypatch.setattr(sys, "platform", platform)
+
+    assert paths._as_spelt(text) == spelt
+
+
+def test_a_link_is_followed_by_its_text_as_spelt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """:meth:`paths.LinkReader.leads_to` reads every link's text through
+    :func:`paths._as_spelt`, so a Windows link's absolute text names the place as its path is
+    spelt anywhere else (the test above has what it takes off)."""
+    (tmp_path / "srv").mkdir()
+    _link(tmp_path / "lh", tmp_path / "elsewhere")
+    seen: list[str] = []
+
+    def spelt(text: str) -> str:
+        seen.append(text)
+        return os.fspath(tmp_path / "srv" / ".aisquare")
+
+    monkeypatch.setattr(paths, "_as_spelt", spelt)
+
+    hop = paths.LinkReader().leads_to(tmp_path / "lh")
+
+    assert seen == [os.readlink(tmp_path / "lh")]
+    assert hop == (tmp_path / "srv").resolve() / ".aisquare"
+
+
 def test_a_project_s_aisquare_that_links_elsewhere_is_its_marker_as_before(
     user_home: Path, tmp_path: Path
 ) -> None:
@@ -536,7 +609,9 @@ def test_a_home_a_variable_names_in_another_case_is_skipped_where_the_volume_fol
     name. ``$RLX_HOME`` spelt ``/srv/.AISQUARE`` is the ``.aisquare`` the walk meets in
     ``/srv`` where that folder's volume folds case (macOS's ``pathconf``, asked of ``/srv``),
     skipped unasked; where it keeps case it is another entry, and the walk asks the
-    ``.aisquare`` it meets, as before."""
+    ``.aisquare`` it meets, as before. On Windows the two spellings are compared by
+    ``os.path.normcase`` (``workspace._case_as_compared``), which folds case before any volume
+    is asked, as rc did: there it is skipped unasked whatever the volume says."""
     home = _lay_out(tmp_path / "srv" / ".aisquare")
     start = tmp_path / "srv" / "jobs"
     start.mkdir()
@@ -549,7 +624,7 @@ def test_a_home_a_variable_names_in_another_case_is_skipped_where_the_volume_fol
         found = find_project_root(start)
 
     assert found == start.resolve()
-    assert (_of(asked, home) == []) is (volume == "folds case")
+    assert (_of(asked, home) == []) is (volume == "folds case" or os.name == "nt")
 
 
 @pytest.mark.parametrize("volume", ["as it is", "a case-sensitive macOS volume"])

@@ -488,6 +488,30 @@ def default_homes(*, user_home: Path | None = None) -> tuple[Path, ...]:
 #: does (``MAXSYMLINKS``; macOS's 32), so a loop of links ends where the kernel's would.
 _LINK_HOPS = 40
 
+#: What Windows' ``os.readlink`` puts before a link's absolute text: from Python 3.8 it reads the
+#: link's substitute name, ``\\?\C:\srv`` for a link made to ``C:\srv`` and ``\\?\UNC\host\share``
+#: for one made to ``\\host\share``. A relative text comes back as it was written.
+_LONG_PREFIX = "\\\\?\\"
+_LONG_UNC_PREFIX = "\\\\?\\UNC\\"
+
+
+def _as_spelt(text: str) -> str:
+    r"""A link's text (``os.readlink``) spelt as the path it names is spelt anywhere else: on
+    Windows, a drive's path without the ``\\?\`` before it, and a share's as ``\\host\share``
+    (:data:`_LONG_PREFIX`). With it, the home an absolute link leads to was never one of rlx's
+    homes by its spelling, so the walk asked it and the doctor's old-default check missed it
+    (integration-5's Windows shards, SH5b). Any other text is kept as it is: a relative one, a
+    POSIX link's (whose ``\\?\`` would be its own), and a ``\\?\Volume{…}\`` that names no
+    drive, which would read as relative without its prefix."""
+    if sys.platform != "win32":
+        return text
+    if text.startswith(_LONG_UNC_PREFIX):
+        return "\\\\" + text[len(_LONG_UNC_PREFIX) :]
+    rest = text[len(_LONG_PREFIX) :]
+    if text.startswith(_LONG_PREFIX) and rest[1:2] == ":" and rest[:1].isalpha():
+        return rest
+    return text
+
 
 class LinkReader:
     """Links read for one question (a walk, one :func:`_names_the_old_default`), with nothing
@@ -528,11 +552,12 @@ class LinkReader:
             return False
 
     def leads_to(self, link: Path) -> Path | None:
-        """Where the link at ``link`` leads, one hop, from its text alone: joined to the folder
-        the link is in, with the folder it names resolved (never the place itself). ``None``
-        where it cannot be read, or where its text ends in no name (``..``, ``/``)."""
+        """Where the link at ``link`` leads, one hop, from its text alone (as spelt elsewhere,
+        :func:`_as_spelt`): joined to the folder the link is in, with the folder it names
+        resolved (never the place itself). ``None`` where it cannot be read, or where its text
+        ends in no name (``..``, ``/``)."""
         try:
-            text = os.readlink(link)
+            text = _as_spelt(os.readlink(link))
         except (OSError, ValueError):
             return None
         folder, name = os.path.split(text.rstrip("/" + os.sep))
