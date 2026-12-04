@@ -375,6 +375,25 @@ A_DIALOG_NOBODY_KNOWS_UNDER_A_MODEL_TITLE = [
 ]
 """Made up (the tester of #805's fold, MINOR 1): :data:`A_DIALOG_NOBODY_KNOWS` under a
 transcript row reading ``Select model`` alone, above the dialog's rule: no picker, a need."""
+AN_UNKNOWN_CHOOSER_IN_THE_PERMISSION_SHAPE = [
+    f"{MARK} tidy the repo",
+    " Do you want to frobnicate the widget?",
+    f" {MARK} 1. Frobnicate it",
+    "   2. Leave it",
+    " Esc to cancel · Tab to amend",
+]
+"""Made up (RA9c; the tester of #805, seq 8337): a dialog rlx does not know, drawn as the real
+permission chooser is, with no rule on screen (numbered options, its footer), but with no Yes
+among its options: a numbered choice, a need before the first hook."""
+AN_UNKNOWN_DIALOG_IN_THE_TRUST_SHAPE = [
+    " Quick check: shall rlx frobnicate this folder before it starts?",
+    f" {MARK} Not now",
+    "   Frobnicate it",
+    " Enter to confirm · Esc to cancel",
+]
+"""Made up (RA9c; the tester of #805, seq 8337): a dialog rlx does not know, drawn as the real
+trust dialog is, with no rule on screen, its options unnumbered and no Yes among them: a dialog
+waiting for Enter or Esc, a need before the first hook."""
 A_YES_CHOOSER_UNDER_AN_EDGE = [
     "▔" * 100,
     " Bash command",
