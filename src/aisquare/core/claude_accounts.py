@@ -1358,6 +1358,20 @@ def _remembered(
         return read
 
 
+def _worked(account: ClaudeAccount, creds: ClaudeCredentials) -> None:
+    """The endpoint took ``creds`` (:func:`endpoint_usage`): a kept read of that login, asked
+    again for after a refusal, is no longer one that failed (:func:`_failed`), and stands as
+    a good one does. Without this, a token refused once that then worked was read again
+    every :data:`USAGE_MAX_AGE_SECONDS` until an event (review of be7a2d2a, n1)."""
+    if not (_claude_codes(account) and keychain_platform()):
+        return
+    key, login = (keychain_service(account), keychain_account()), login_digest(creds)
+    with _KEYCHAIN_READS_LOCK:
+        kept = _KEYCHAIN_READS.get(key)
+        if kept is not None and kept[1] == login and _login_of(kept[0]) == login:
+            _KEYCHAIN_READS[key] = (kept[0], None, kept[2])
+
+
 def _login_of(read: KeychainRead | ItemLogin) -> str | None:
     """The login ``read`` holds, by its digest (:func:`login_digest`, or an item login's
     fingerprint); ``None`` when it holds none."""
@@ -2311,7 +2325,9 @@ def endpoint_usage(
     process read the item: the item is read once more (``again``, :func:`stored_login`),
     and a token it holds now, another, is sent once. One the item still holds is refused
     as it stands, and not read again for it until something can have changed the item, or
-    its read is :data:`USAGE_MAX_AGE_SECONDS` old (:func:`_remembered`).
+    its read is :data:`USAGE_MAX_AGE_SECONDS` old (:func:`_remembered`). A token the
+    endpoint takes is a login that works, whatever it answered before: its kept read no
+    longer lapses (:func:`_worked`).
 
     Every window the endpoint sends is read (#277): the per-family weeks
     (``seven_day_opus``, ``seven_day_sonnet``: :attr:`ClaudeUsage.family_week_percent`),
@@ -2329,6 +2345,8 @@ def endpoint_usage(
         renewed = stored_login(account, again=login_digest(creds))
         if renewed.credentials is not None and renewed.credentials != creds:
             reading = _usage_of(renewed, now=now, fetch=fetch)
+    elif creds is not None and reading.available:
+        _worked(account, creds)
     return reading
 
 

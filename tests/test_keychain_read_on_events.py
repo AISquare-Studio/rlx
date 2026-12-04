@@ -661,3 +661,45 @@ def test_an_asq_with_no_focus_shows_a_sign_in_done_elsewhere_within_one_lapse_of
         "one read per lapse, over 450 two-second frames and 15 headroom reads"
     )
     assert end == _plus(failing, 1, only=2), "one read found the sign-in; its login then stands"
+
+
+def test_a_token_refused_once_that_then_works_is_not_read_again_every_lapse(
+    security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The review of be7a2d2a (n1), in its probe's shape: account 2's token is refused once (a
+    401), then taken. Its kept read was marked asked again for, so it read as failed and was
+    read again every five minutes until an event: 8 reads in 31 minutes of the service's
+    ticks. A token the endpoint takes drops that mark: 3 reads. They are the first, its one
+    re-read for the 401, and one lapse, at the tick the service asks the endpoint again (the
+    refusal it keeps is as old as the read then), whose answer drops the mark. None in the 25
+    minutes after."""
+    clock = _clock(monkeypatch)
+    accounts, endpoint, now = _failing("refused", security, monkeypatch)
+    answer = endpoint.__call__
+
+    def refused_once(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
+        said = answer(url, headers, timeout)
+        if headers["Authorization"].endswith("sk-ant-oat01-2"):  # refused once, then taken
+            endpoint.by_token["sk-ant-oat01-2"] = _payload(20.0, resets_at=NOW + timedelta(days=2))
+        return said
+
+    monkeypatch.setattr(service, "_http_get", refused_once)
+    part = service_host.UsagePart(out_of_reach=lambda: False)
+    part.start_part()
+
+    said: list[str] = []
+    reads: list[dict[int, int]] = []
+    for _ in range(31):
+        clock[0] += 60
+        now[0] += timedelta(seconds=60)
+        detail = part.tick_part().detail
+        assert detail is not None
+        said.append(detail)
+        reads.append(_reads(security, accounts))
+
+    taken = next(tick for tick, line in enumerate(said) if "2 usable" in line)
+    assert taken == LAPSE_TICKS + 1, "the refusal the service keeps, then the token taken"
+    assert all("2 usable" in line for line in said[taken:])
+    assert reads[0] == {1: 1, 2: 2}, "the read, and its one re-read for the 401"
+    assert reads[taken] == {1: 1, 2: 3}, "one lapse, at the tick the token is taken"
+    assert reads[-1] == reads[taken], "taken: not read again, in the 25 minutes after"
