@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -159,3 +160,55 @@ def test_ci_runs_the_native_suite_on_every_release_the_beta_holds_and_latest_nig
     assert latest.count(f"if: {gate}") >= 4, "every step but the notice runs only then"
     needs = re.search(r"^    needs: \[(.*)\]$", _job(text, "ci-ok"), re.M)
     assert needs and {"codex", "codex-latest"} <= {n.strip() for n in needs[1].split(",")}
+
+
+#: The slowest native test's longest passing run on a CI leg, in seconds:
+#: ``test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_human`` on macOS,
+#: 303 s in run 45647266263 (283.6 s in 46541119203; 199-273 s on ubuntu).
+SLOWEST_PASSING_NATIVE_SECONDS = 303
+
+
+def test_a_native_test_is_dumped_only_past_the_slowest_ones_passing_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """pytest dumps a test's threads at ``faulthandler_timeout``: the suite's 300 s, where the
+    slowest native test ends on macOS. There the dump fired inside the suite's Keychain guard
+    (an audit hook), CPython 3.12's watchdog never finished it, pytest's cancel waited on it,
+    and the leg ran out its job timeout (job 144599732190). The runner gives the native suite
+    its own: past that test's passing runs with room, and under half the shortest leg's job
+    timeout, so a test that hangs in a leg's first half is still named before it is cancelled."""
+    commands: list[list[str]] = []
+
+    def execute(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if command == ["codex", "--version"]:
+            return subprocess.CompletedProcess(command, 0, stdout="codex-cli 0.167.0\n")
+        commands.append(command)
+        path = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
+        path.write_text(
+            '<testsuites><testsuite><testcase classname="tests.test_codex_native" name="ran"/>'
+            "</testsuite></testsuites>"
+        )
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", execute)
+    assert run_codex_native.run(["--version", "0.167.0", "--no-skips"]) == 0
+    [pytest_run] = commands
+    options = [pytest_run[at + 1] for at, arg in enumerate(pytest_run[:-1]) if arg == "-o"]
+    given = [o.split("=", 1)[1] for o in options if o.startswith("faulthandler_timeout=")]
+    root = Path(__file__).resolve().parents[1]
+    suites = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    dumped_at = float(
+        given[-1] if given else suites["tool"]["pytest"]["ini_options"]["faulthandler_timeout"]
+    )
+    assert dumped_at >= 1.4 * SLOWEST_PASSING_NATIVE_SECONDS, (
+        f"a native test is dumped at {dumped_at:g} s; the slowest passes in up to "
+        f"{SLOWEST_PASSING_NATIVE_SECONDS} s"
+    )
+    native = _job(_strip_comments((root / ".github/workflows/ci.yml").read_text()), "codex")
+    limits = re.search(
+        r"^    timeout-minutes: \$\{\{ matrix\.os == 'macos-latest' && (\d+) \|\| (\d+) \}\}$",
+        native,
+        re.M,
+    )
+    assert limits, "the native legs' job timeouts"
+    assert dumped_at <= min(int(limits[1]), int(limits[2])) * 60 / 2
