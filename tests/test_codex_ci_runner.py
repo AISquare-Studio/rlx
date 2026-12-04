@@ -163,8 +163,10 @@ def test_ci_runs_the_native_suite_on_every_release_the_beta_holds_and_latest_nig
 
 
 #: The slowest native test's longest passing run on a CI leg, in seconds:
-#: ``test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_human`` on macOS,
-#: 303 s in run 45647266263 (283.6 s in 46541119203; 199-273 s on ubuntu).
+#: ``test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_human`` on macOS
+#: under Codex 0.167.0, 303 s in run 45647266263 (283.6 s in 46541119203; 199-273 s on ubuntu).
+#: The macOS leg runs the current release, ``CODEX_VERSIONS[-1]`` (0.174.0 since CX1): once
+#: its log's ``--durations=0`` names that test's passing time there, this is at least it.
 SLOWEST_PASSING_NATIVE_SECONDS = 303
 
 
@@ -178,10 +180,11 @@ def test_a_native_test_is_dumped_only_past_the_slowest_ones_passing_run(
     its own: past that test's passing runs with room, and under half the shortest leg's job
     timeout, so a test that hangs in a leg's first half is still named before it is cancelled."""
     commands: list[list[str]] = []
+    current = run_codex_native.CODEX_VERSIONS[-1]  # the release the macOS leg runs
 
     def execute(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         if command == ["codex", "--version"]:
-            return subprocess.CompletedProcess(command, 0, stdout="codex-cli 0.167.0\n")
+            return subprocess.CompletedProcess(command, 0, stdout=f"codex-cli {current}\n")
         commands.append(command)
         path = Path(next(arg.split("=", 1)[1] for arg in command if arg.startswith("--junitxml=")))
         path.write_text(
@@ -191,7 +194,7 @@ def test_a_native_test_is_dumped_only_past_the_slowest_ones_passing_run(
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(subprocess, "run", execute)
-    assert run_codex_native.run(["--version", "0.167.0", "--no-skips"]) == 0
+    assert run_codex_native.run(["--version", current, "--no-skips"]) == 0
     [pytest_run] = commands
     options = [pytest_run[at + 1] for at, arg in enumerate(pytest_run[:-1]) if arg == "-o"]
     given = [o.split("=", 1)[1] for o in options if o.startswith("faulthandler_timeout=")]

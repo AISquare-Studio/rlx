@@ -22,15 +22,17 @@ from collections.abc import Sequence
 from pathlib import Path
 
 #: The Codex releases the beta is held to (R7 of 0.10.0): 0.164.0, its floor, 0.166.0, which
-#: the owner runs, and 0.167.0, the current one, which a new user gets (#112). CI runs the
-#: suite on each.
-CODEX_VERSIONS = ("0.164.0", "0.166.0", "0.167.0")
+#: the owner runs, and 0.174.0, the current one, which a new user gets (CX1; 0.167.0 before
+#: it, #112). CI runs the suite on each.
+CODEX_VERSIONS = ("0.164.0", "0.166.0", "0.174.0")
 NATIVE_MODULE = Path(__file__).with_name("test_codex_native.py")
 
 #: When pytest dumps a native test's threads (``faulthandler_timeout``), for this suite alone:
 #: 1.5 times the slowest native test's longest passing run,
 #: ``test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_human`` on macOS
-#: (303 s in run 45647266263, 283.6 s in 46541119203; 199-273 s on ubuntu). The suite's 300 s
+#: under Codex 0.167.0 (303 s in run 45647266263, 283.6 s in 46541119203; 199-273 s on ubuntu;
+#: the macOS leg runs 0.174.0 since CX1, and this holds while that test passes there in up to
+#: 321 s, 450 / 1.4, the most ``test_codex_ci_runner`` allows). The suite's 300 s
 #: (pyproject.toml) is where that test ends on macOS, and there the dump fired as it removed
 #: its home, inside the suite's Keychain guard (an audit hook). CPython 3.12's watchdog never
 #: finishes a dump that walks a thread running an audit hook: pytest's cancel at the test's
