@@ -595,6 +595,60 @@ def chip_colours(theme: Theme) -> dict[str, str]:
     return chips
 
 
+NEEDS_YOU_VARIABLE = "rlx-needs-you"
+"""The ink of the needs-you mark (``services.needs.MARK``, OA3) where a line names the theme's
+variables, as a Stream chip does: :func:`needs_you_colour`, or under a theme of the terminal's own
+colours its ``error`` (the terminal's red)."""
+
+NEEDS_YOU_FALLBACK = "red"
+"""The needs-you mark's style where no theme's colours can be known: a theme of the terminal's
+own ANSI colours, and the Rich output of ``board`` and ``board -w``'s fallback. The terminal's
+own red, never bold."""
+
+NEEDS_YOU_STRENGTH = 0.8
+"""How much of the theme's ``error`` the needs-you mark keeps over the card's ``surface``, before
+:func:`readable` lifts it to its floors: a muted red, calmer than the error itself where the error
+has room above them (``rlx``'s #FE5A5F becomes #D25C60), the same hue where it has none."""
+
+MARK_CONTRAST = 3.0
+"""WCAG 2's floor for a graphical object that must be told apart (1.4.11): the manager's call on
+#6 holds every mark to it, the faded side included."""
+
+_NEEDS_YOU_BY_THEME: dict[str, str | None] = {}
+
+
+def needs_you_colour(theme: Theme) -> str | None:
+    """The needs-you mark's ink under ``theme`` (OA3): :data:`NEEDS_YOU_STRENGTH` of its
+    ``error`` over its ``surface``, made :func:`readable` at 4.5:1 on the sidebar's
+    :data:`GROUNDS`, as every state's mark is (M8), and at :data:`MARK_CONTRAST` on the other
+    grounds it is drawn on: the odd card's ``panel`` stripe, a group's header (``$boost`` on
+    the background) and the Stream's neutral chip (:func:`chip_colours`); at 3:1 on each with
+    its side faded too. One colour for every surface, so the mark reads the same everywhere.
+    ``None`` under a theme of the terminal's own ANSI colours, whose ratios no one can know:
+    :data:`NEEDS_YOU_FALLBACK` there. Worked out once per theme name."""
+    if theme.name in _NEEDS_YOU_BY_THEME:
+        return _NEEDS_YOU_BY_THEME[theme.name]
+    colours = theme.to_color_system().generate()
+    background, surface, panel, error = (
+        Color.parse(colours[name]) for name in ("background", "surface", "panel", "error")
+    )
+    ink: str | None = None
+    if not theme.ansi and all(c.ansi is None for c in (background, surface, panel, error)):
+        header = background + Color.parse(colours["boost"])
+        chip = Color.parse(chip_colours(theme)[CHIP_VARIABLE])
+        muted = readable(surface.blend(error, NEEDS_YOU_STRENGTH), background, surface)
+        ink = readable(muted, panel, header, chip, floor=MARK_CONTRAST).hex
+    _NEEDS_YOU_BY_THEME[theme.name] = ink
+    return ink
+
+
+def needs_you_style(app: App[Any]) -> str:
+    """The needs-you mark's style in ``app``'s theme now: :func:`needs_you_colour`, read off the
+    theme itself (never ``App.theme_variables``, which a widget painted at a theme change still
+    found holding the last theme's), or :data:`NEEDS_YOU_FALLBACK`."""
+    return needs_you_colour(app.current_theme) or NEEDS_YOU_FALLBACK
+
+
 GUIDE_PREFIX = "rlx-guide-"
 """A sidebar group's guide line (OA8), one per ground it is drawn on: ``$rlx-guide-surface`` and
 ``$rlx-guide-panel``, a member card's two stripes, and ``$rlx-guide-background``, an empty group's
@@ -631,8 +685,9 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
     :func:`mark_colour`), the sidebar's highlight while it holds the keyboard
     (:data:`HIGHLIGHT_VARIABLE`, :data:`HIGHLIGHT_TEXT_VARIABLE`, as :func:`highlight_colours`),
     each state's tone (:data:`TONE_PREFIX`, as :func:`tone_colours`), the sidebar actions'
-    ink (:data:`ACTION_VARIABLE`), the Board's chips (:func:`chip_colours`) and the sidebar
-    groups' guide line (:func:`guide_colours`).
+    ink (:data:`ACTION_VARIABLE`), the Board's chips (:func:`chip_colours`), the needs-you
+    mark's ink (:data:`NEEDS_YOU_VARIABLE`) and the sidebar groups' guide line
+    (:func:`guide_colours`).
 
     Merge it into the app's ``get_theme_variable_defaults``, Textual's place for an app's
     own variables. A theme that sets one (``rlx`` sets the first three) overrides it there.
@@ -648,6 +703,7 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
         **{f"{LABEL_PREFIX}{fill}": colour for fill, colour in label_colours(theme).items()},
         SELECTED_TEXT_VARIABLE: selected_text_colour(theme),
         **chip_colours(theme),
+        NEEDS_YOU_VARIABLE: needs_you_colour(theme) or theme.to_color_system().generate()["error"],
         **guide_colours(theme),
     }
 

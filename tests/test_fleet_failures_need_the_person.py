@@ -1,9 +1,9 @@
 """A fleet that failed needs the person (RA4, RA5): one rule, the needs model's, says so.
 
 0.10.3's bell core made the needs model (``services.needs``) the one rule the board's lane, its
-bell and the sidebar's 🔔 read. Until now it knew a pane waiting on a prompt and a failed
-hand-over: an agent whose pane was gone, one that crashed, a project whose manager died with
-none to replace it, and a tmux that answered nobody, needed the person and nothing said so.
+bell and the sidebar's needs-you mark read. Until now it knew a pane waiting on a prompt and a
+failed hand-over: an agent whose pane was gone, one that crashed, a project whose manager died
+with none to replace it, and a tmux that answered nobody, needed the person and nothing said so.
 
 The relax principle (#6683, #7005) holds for each: the bell and the lane flag only when rlx
 itself failed and a person must act. So what the person or rlx did on purpose is never a need:
@@ -205,7 +205,7 @@ def test_a_lost_pane_is_one_need_and_rings_once(now: datetime) -> None:
 
     assert _said(working, now) == []
     assert _said(lost, now) == [(needs.LOST, "coder-1"), (needs.LOST, "coder-2")]
-    assert bells_of(lost) == 2, "the sidebar's 🔔 counts the model's needs"
+    assert bells_of(lost) == 2, "the sidebar's needs-you mark reads the model's needs"
     _rings_once(working, lost, now)
 
 
@@ -925,9 +925,10 @@ def test_a_lost_and_a_crashed_agent_ring_once_and_their_rows_select_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: Script
 ) -> None:
     """RA4 in asq: ``coder-1``'s pane goes and ``coder-2`` crashes on the same frame. The lane
-    has a row each, in the model's order, with what failed; the card's 🔔 counts both; the
-    sidebar rings once for the frame (the board in asq leaves the bell to it, RA14). ``2``
-    selects ``coder-2``'s ended row, where its 💤 window and Restart are."""
+    has a row each, in the model's order, with what failed; the card's needs-you mark is one
+    dot for both, with no count (OA3); the sidebar rings once for the frame (the board in asq
+    leaves the bell to it, RA14). ``2`` selects ``coder-2``'s ended row, where its 💤 window and
+    Restart are."""
     _alpha(tmp_path, monkeypatch, script)
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
@@ -957,7 +958,7 @@ def test_a_lost_and_a_crashed_agent_ring_once_and_their_rows_select_them(
         "1  ✗ coder-1 is lost: open it to restart it   selects it",
         "2  💤 coder-2 crashed: open it to restart it   selects it",
     ], seen["lane"]
-    assert "🔔2" in seen["chips"], seen["chips"]
+    assert seen["chips"].split()[-1] == "●", seen["chips"]
     assert seen["rung"] == ["rung"] and seen["still"] == ["rung"], "one bell for the one flip"
     assert seen["opened"] == "agent-agt_alpha_coder-2"
 
@@ -967,7 +968,7 @@ def test_a_manager_down_is_one_row_and_a_new_manager_clears_it_without_a_bell(
 ) -> None:
     """RA5 in asq: the manager crashes with no manager to replace it: one row for the
     project, not a crash row as well; ``1`` selects the manager's ended row. A new manager
-    spawned in its place clears the row and the 🔔, ringing nothing."""
+    spawned in its place clears the row and the needs-you mark, ringing nothing."""
     _alpha(tmp_path, monkeypatch, script)
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
@@ -1002,10 +1003,10 @@ def test_a_manager_down_is_one_row_and_a_new_manager_clears_it_without_a_bell(
     assert seen["lane"] == ["1  ✗ the manager is down: open it to restart it   selects it"], seen[
         "lane"
     ]
-    assert "🔔1" in seen["chips"], seen["chips"]
+    assert seen["chips"].split()[-1] == "●", seen["chips"]
     assert seen["rung"] == ["rung"]
     assert seen["opened"] == "agent-agt_alpha_manager"
-    assert seen["replaced"] == [] and "🔔" not in seen["replaced chips"], seen["replaced"]
+    assert seen["replaced"] == [] and "●" not in seen["replaced chips"], seen["replaced"]
     assert seen["after"] == ["rung"], "a need going rings nothing"
 
 
@@ -1046,7 +1047,7 @@ def test_tmux_silent_is_one_row_that_shows_why_and_selects_nobody(
     assert seen["lane"] == ["1  ✗ tmux isn't answering: open it to see what to do   shows why"], (
         seen["lane"]
     )
-    assert "🔔1" in seen["chips"], seen["chips"]
+    assert seen["chips"].split()[-1] == "●", seen["chips"]
     assert seen["rung"] == ["rung"]
     assert seen["detail"].startswith("✗ tmux isn't answering"), seen["detail"]
     assert "Doctor says what is missing" in seen["detail"], "what to do (#7523, NIT 5)"
@@ -1074,9 +1075,9 @@ def test_on_windows_asq_and_board_w_say_no_tmux_need_and_ring_nothing(
 ) -> None:
     """The run that found it (CI's windows-py3.12, run 47182580166), emulated on this host
     (:func:`on_windows`): ``board -w`` drew a first lane row ``tmux isn't answering`` over the
-    five limited coders. They read the board's word now: the card's 🔔 counts ``coder-1``'s
-    failed hand-over alone, the lane has its one row, nothing rings over a second frame, and
-    ``board -w`` draws that same one row."""
+    five limited coders. They read the board's word now: the card's needs-you mark is for
+    ``coder-1``'s failed hand-over alone, the lane has its one row, nothing rings over a second
+    frame, and ``board -w`` draws that same one row."""
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -1088,7 +1089,7 @@ def test_on_windows_asq_and_board_w_say_no_tmux_need_and_ring_nothing(
         return {"chips": chips, "lane": _lane(panel), "rung": list(bells)}
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", "⏳5"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     assert seen["rung"] == []
     lane, _detail = _board_w(limited_fleet)
@@ -1100,10 +1101,11 @@ def test_on_windows_a_folded_group_counts_its_agents_and_no_tmux_need(
     fleet: tuple[list[ProjectInfo], TickPanes],  # noqa: F811
     now: datetime,
 ) -> None:
-    """The folded group's header on CI's windows-py3.12 (run 47182580166) ended ``12 · 🔔2``:
-    the two members it reads (one pinned, one open in a view) each counted a ``fleet_down``,
-    their live rows asked of no server. On Windows (emulated, :func:`on_windows`) it counts its
-    agents alone, as ``test_ui_tick_budget`` pins on a POSIX host."""
+    """The folded group's header on CI's windows-py3.12 (run 47182580166) ended ``12 · 🔔2``
+    (a count, before OA3's one dot): the two members it reads (one pinned, one open in a view)
+    each counted a ``fleet_down``, their live rows asked of no server. On Windows (emulated,
+    :func:`on_windows`) it counts its agents alone, as ``test_ui_tick_budget`` pins on a POSIX
+    host."""
     projects, _panes = fleet
     with store_session() as store:
         group = store.create_project_group("folded")
@@ -1254,7 +1256,7 @@ def test_a_question_to_a_manager_on_standby_takes_no_lane_row(
 
     seen = drive(go)
     assert seen["lane"] == [], seen["lane"]
-    assert "🔔" not in seen["chips"], seen["chips"]
+    assert "●" not in seen["chips"], seen["chips"]
 
 
 # --- board -w: the same rows, and its own bell ------------------------------------------

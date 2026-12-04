@@ -768,7 +768,7 @@ def test_refresh_status_pushes_the_managers_state(project: ProjectInfo) -> None:
         return header, attached, host.query_one("#start-manager", Button).display, pane.display
 
     header, attached, button_back, pane_after = drive(project, scenario)
-    assert "🔔 attention" in header and "asq-ruby-fox" not in header  # no tmux command (R13)
+    assert "● attention" in header and "asq-ruby-fox" not in header  # no tmux command (R13)
     assert attached == "%11"  # the manager's pane, not the coder's
     assert button_back is True and pane_after is False  # no manager in the snapshot → button
 
@@ -815,7 +815,7 @@ def test_the_team_strip_counts_each_role_by_state_and_hides_with_only_the_manage
         return (*team, strip.display)
 
     text, displayed, alone = drive(project, scenario)
-    assert text == "🔨 2▶  🧪 1◦  👀 1🔔  · board for detail"
+    assert text == "🔨 2▶  🧪 1◦  👀 1●  · board for detail"
     assert displayed is True
     assert alone is False
 
@@ -1040,7 +1040,7 @@ def test_refresh_routes_a_snapshot_and_a_bare_refresh_only_repaints(project: Pro
     header, attached, after_bare, early_header = drive(project, scenario)
     assert "working" in header and attached == "%21"  # routed to the manager tab
     assert after_bare == "%21"  # a bare refresh() changed nothing
-    assert "🔔 attention" in early_header  # the pre-mount push landed at mount
+    assert "● attention" in early_header  # the pre-mount push landed at mount
 
 
 # --- the Board tab --------------------------------------------------------------------------

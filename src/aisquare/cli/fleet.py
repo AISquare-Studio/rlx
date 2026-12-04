@@ -42,6 +42,7 @@ from aisquare.services import adopt as adopt_service
 from aisquare.services import autostop, install_route
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import needs as needs_model
 from aisquare.services import project as project_service
 
 app = typer.Typer(
@@ -80,7 +81,7 @@ _STATE_CHIP = {
     "working": "▶ working",
     # One meaning per mark, as the sidebar's (Q4): ⏸ is paused, and waiting a muted ◦.
     "waiting": "◦ waiting",
-    "attention": "🔔 NEEDS YOU",
+    "attention": f"{needs_model.MARK} NEEDS YOU",  # one calm dot, as the sidebar's (OA3)
     "limited": "⏳ limited",
     "exited": "💤 exited",
     "lost": "✗ lost",

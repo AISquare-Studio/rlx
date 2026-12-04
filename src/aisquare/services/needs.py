@@ -1,11 +1,11 @@
 """What needs the person on one project: the one rule every place that says so reads.
 
-The board's needs-you lane, the board's bell, the sidebar's bell and its 🔔 counts (the project
-card, the group header) each asked their own question until 0.10.3, and they disagreed: the lane
-read the stored session row, the sidebar the fleet's derived state, so a permission the person
-had granted still said "waits for you in its pane" on the lane until the turn's Stop (RA2), and
-the lane listed cards that wait on another agent, in review or blocked (RA1). Now each asks
-:func:`project_needs`, or for one fleet row :func:`agent_need`, so they cannot disagree.
+The board's needs-you lane, the board's bell, the sidebar's bell and its needs-you marks (the
+project card, the group header) each asked their own question until 0.10.3, and they disagreed:
+the lane read the stored session row, the sidebar the fleet's derived state, so a permission the
+person had granted still said "waits for you in its pane" on the lane until the turn's Stop
+(RA2), and the lane listed cards that wait on another agent, in review or blocked (RA1). Now each
+asks :func:`project_needs`, or for one fleet row :func:`agent_need`, so they cannot disagree.
 
 The owner's relax principle (#6683, #7005; the needs-you audit): the bell and the lane flag
 only when rlx itself failed and a person has to act; waiting is never a need. The kinds today:
@@ -98,7 +98,7 @@ KINDS: tuple[str, ...] = (
 being the larger failure."""
 
 AGENT_KINDS: frozenset[str] = frozenset({WAITING, FAILED, HANDOVER, NOT_RESTARTED, LOST, CRASHED})
-"""The kinds one fleet row raises (:func:`agent_need`)."""
+"""The kinds one fleet row raises (:func:`agent_need`): what the sidebar's :data:`MARK` shows."""
 
 PROJECT_KINDS: frozenset[str] = frozenset({MANAGER_DOWN, FLEET_DOWN})
 """The kinds a project raises, one row for it whatever its rows say (:func:`agent_needs`)."""
@@ -107,8 +107,8 @@ RINGS: frozenset[str] = frozenset(
     {WAITING, FAILED, NOT_RESTARTED, LOST, CRASHED, MANAGER_DOWN, FLEET_DOWN}
 )
 """The kinds whose arrival sounds the terminal bell (:func:`rings`), once per flip: rlx failed
-and a person must act. A failed hand-over at a usage limit counts in the 🔔 and has its lane
-row, but has never sounded the bell; a question does neither."""
+and a person must act. A failed hand-over at a usage limit counts in the card's :data:`MARK` and
+has its lane row, but has never sounded the bell; a question does neither."""
 
 PROJECT_KEY = "project:"
 """What a project's need is keyed by in a :func:`frame`, before its id: no agent id starts so."""
@@ -120,6 +120,18 @@ start with it."""
 MANAGER_SUBJECT = "the manager"
 """What a ``manager_down`` need's words start with, whichever agent held the seat: the lane cuts
 it in its middle when the row is too narrow, as it cuts an agent's name (:func:`named`)."""
+
+MARK = "●"
+"""How a need is drawn wherever rlx shows one (OA3): the project card, the group header, an
+agent's row, the lane, ``fleet ls``, ``board -w``. One cell, no count: it replaced the bell emoji
+and the count beside it (the owner's ask: calmer, still a signal). Each surface draws it in the
+theme's error at a muted level (``cli.ui.theme.needs_you_colour``), or under a theme of the
+terminal's own colours in the terminal's red."""
+
+WORDS = "needs you"
+"""What :data:`MARK` says, in words: beside it where a surface has room (the legend, the feed,
+the board's team block), in the tooltip where it has none (the card, the group header, the row).
+A screen reader reads these where the mark alone reads as a shape."""
 
 
 @dataclass(frozen=True)
@@ -399,7 +411,7 @@ def _assess(
 
 def agent_needs(statuses: Iterable[FleetAgentStatus], *, now: datetime | None = None) -> list[Need]:
     """The needs the fleet's rows raise, each project's first, then each row's in the rows'
-    order: what the sidebar's 🔔 counts, and the lane's rows that are not questions."""
+    order: what the sidebar's :data:`MARK` shows, and the lane's rows that are not questions."""
     assessed, projects = _assess(statuses, now=now)
     found = [need for need in projects.values() if need is not None]
     found += [
@@ -412,12 +424,12 @@ def agent_needs(statuses: Iterable[FleetAgentStatus], *, now: datetime | None = 
 
 def session_state(stored: str, status: FleetAgentStatus | None) -> str:
     """The state a board's team block shows for a session row stored ``stored``, whose fleet
-    row is ``status`` (``None``: no fleet row for it was read). Its 🔔 is this model's, as the
-    lane's and the bell's are: a stored ``attention`` shows ``attention`` only while that row's
-    need is :data:`WAITING`. One the fleet derived past (a granted permission: the pane moved
-    on) shows the derived state; one with no fleet row (a session started by hand, or a fleet
-    that could not be read) shows ``waiting``, as the lane and the bell leave it out. Any other
-    stored state shows as stored."""
+    row is ``status`` (``None``: no fleet row for it was read). Its :data:`MARK` is this
+    model's, as the lane's and the bell's are: a stored ``attention`` shows ``attention`` only
+    while that row's need is :data:`WAITING`. One the fleet derived past (a granted permission:
+    the pane moved on) shows the derived state; one with no fleet row (a session started by
+    hand, or a fleet that could not be read) shows ``waiting``, as the lane and the bell leave
+    it out. Any other stored state shows as stored."""
     if stored != "attention":
         return stored
     if status is None:

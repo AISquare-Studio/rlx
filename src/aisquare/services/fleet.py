@@ -11084,7 +11084,7 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         for agent in agents
         if agent.ended_at is None and agent.session_id and agent.session_id not in sessions
     }
-    # A live row at its usage limit whose hand-over failed rings the 🔔 (#104), by the set the
+    # A live row at its usage limit whose hand-over failed shows the ● (#104), by the set the
     # board's needs-you lane reads too (`team.handover_failures`).
     live = [
         session

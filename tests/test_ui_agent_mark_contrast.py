@@ -383,9 +383,9 @@ MARK_FLOOR = 3.0
 """A state's mark anywhere, the selected row's highlight bar and the faded side included
 (WCAG 1.4.11, the manager's call on #6). Where the keyboard is, an unselected row's mark is
 held to text's 4.5:1 too, as the first test of the marks and Spawn agent measures it."""
-TEXT_MARKS = {mark for mark, _ in STATE_CHIP.values()} - {"🔔", "⏳", "💤"}
+TEXT_MARKS = {mark for mark, _ in STATE_CHIP.values()} - {"⏳", "💤"}
 """The marks drawn as text, in a colour of ours: the emoji ones keep their own colours."""
-EMOJI = {"🔔", "⏳", "💤", *ROLE_ICON.values(), CUSTOM_ROLE_ICON}
+EMOJI = {"⏳", "💤", *ROLE_ICON.values(), CUSTOM_ROLE_ICON}
 """What a row draws in the emoji's own colours: every other cell is ink of ours."""
 
 
@@ -537,10 +537,14 @@ def test_no_state_mark_reads_worse_than_0_10_1_drew_it(theme: str) -> None:
     for state in STATE_CHIP:
         if STATE_CHIP[state][0] not in TEXT_MARKS:
             continue  # an emoji keeps its own colours
+        # Needs-you has no 0.10.1 ink: a bell emoji was drawn there, in its own colours (OA3).
+        before = DRAWN_BEFORE.get(state)
         for ground in grounds:
             now = contrast_ratio(drawn_ink(styles[state], terminal, foreground, ground), ground)
-            then = contrast_ratio(
-                drawn_ink(DRAWN_BEFORE[state], terminal, foreground, ground), ground
+            then = (
+                contrast_ratio(drawn_ink(before, terminal, foreground, ground), ground)
+                if before is not None
+                else 0.0
             )
             if now < max(TEXT_FLOOR, then) - 0.01:
                 worse.append(f"{state} on {ground.hex}: {now:.2f} (0.10.1: {then:.2f})")
