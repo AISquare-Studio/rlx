@@ -16,12 +16,17 @@ $dir = "$([Environment]::GetEnvironmentVariable('CLAUDE_CONFIG_DIR'))".Replace('
 # "set" when it has CLAUDE_CODE_MESSAGING_TOKEN, never its value (hub #4436).
 $token = ''
 if ($null -ne [Environment]::GetEnvironmentVariable('CLAUDE_CODE_MESSAGING_TOKEN')) { $token = 'set' }
+# A user's telemetry opt-outs, as given, and "set" when it has CI (#84).
+$dnt = "$([Environment]::GetEnvironmentVariable('DO_NOT_TRACK'))".Replace('\', '\\').Replace('"', '\"')
+$nt = "$([Environment]::GetEnvironmentVariable('AISQUARE_NO_TELEMETRY'))".Replace('\', '\\').Replace('"', '\"')
+$ci = ''
+if ($null -ne [Environment]::GetEnvironmentVariable('CI')) { $ci = 'set' }
 while ($null -ne ($request = [Console]::In.ReadLine())) {
     $id = [regex]::Match($request, '"id":([0-9]+)').Groups[1].Value
     [Console]::Out.WriteLine('{"type":"accepted","id":' + $id + '}')
     [Console]::Out.Flush()
     [IO.File]::WriteAllText($busy, $id)
     while ([IO.File]::Exists($hold)) { [Threading.Thread]::Sleep(100) }
-    [Console]::Out.WriteLine('{"type":"reply","id":' + $id + ',"ok":true,"result":{"pid":' + $PID + ',"CLAUDE_CONFIG_DIR":"' + $dir + '","token":"' + $token + '"}}')
+    [Console]::Out.WriteLine('{"type":"reply","id":' + $id + ',"ok":true,"result":{"pid":' + $PID + ',"CLAUDE_CONFIG_DIR":"' + $dir + '","token":"' + $token + '","DO_NOT_TRACK":"' + $dnt + '","AISQUARE_NO_TELEMETRY":"' + $nt + '","CI":"' + $ci + '"}}')
     [Console]::Out.Flush()
 }
