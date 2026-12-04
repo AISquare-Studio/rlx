@@ -319,6 +319,11 @@ NO_PRESS_TO_TAKE = (
 """The reopen's toast when there is no press to take (``updates.reattach_after_update``)."""
 
 
+def _tray_row(offer: updates_service.Offer) -> str | None:
+    """The ⬆ row's words for the tray extra's icon, when the offer is that alone (PL15)."""
+    return offer.tray if offer.tray_only else None
+
+
 _DoctorReport = tuple[Path | None, list[DoctorCheck]]
 """What the doctor worker hands back: the scope it ran for, and its checks."""
 
@@ -4510,7 +4515,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if offer is None:
             self.sidebar.show_update(None)
             return
-        self.sidebar.show_update(offer.version, runnable=offer.runnable, home=offer.home_only)
+        self.sidebar.show_update(
+            offer.version, runnable=offer.runnable, home=offer.home_only, tray=_tray_row(offer)
+        )
         if offer.announce:
             how = "restarts rlx to update" if offer.runnable else "says how to update this install"
             self.notify(
@@ -4608,7 +4615,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         says so, and closes the dialog, or keeps it from opening (:meth:`_update_planned`
         opens none without an offer): before the plan was read, the click opened nothing and
         the row went in silence (review of #301, m2). But not with a home from before 0.10.2
-        to move (#31): the dialog and the row stay, as the move alone."""
+        to move (#31), or the tray extra this install lacks (PL15): the dialog and the row
+        stay, as the move or the tray alone."""
         if event.state not in (WorkerState.SUCCESS, WorkerState.ERROR):
             return
         if event.worker is not self._refresh_worker:
@@ -4621,12 +4629,23 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         screen = self.screen if isinstance(self.screen, UpdateScreen) else None
         current = offer.current if offer is not None else screen.plan.current if screen else None
         home = offer.home_move if offer is not None else screen.plan.home_move if screen else None
+        # The tray extra this install lacks is the update with nothing newer too (PL15).
+        tray = (
+            offer.tray is not None if offer is not None else screen.plan.tray if screen else False
+        )
         if found is not None and current is not None:
             newer = lifecycle_service.newer_release(found, current) is True
-            if not newer and home is not None:
-                if offer is not None and not offer.home_only:
+            if not newer and (home is not None or tray):
+                if offer is not None and not install_route.same_version(
+                    offer.version, offer.current
+                ):
                     self.release = offer = replace(offer, version=current, announce=False)
-                    self.sidebar.show_update(current, runnable=offer.runnable, home=True)
+                    self.sidebar.show_update(
+                        current,
+                        runnable=offer.runnable,
+                        home=offer.home_only,
+                        tray=_tray_row(offer),
+                    )
             elif not newer:
                 self.release = None
                 self.sidebar.show_update(None)
@@ -4687,7 +4706,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             # The row was decided from the install's route alone; the dialog's plan has the
             # last word (uv gone from PATH since, say), and the row says what it says.
             self.release = offer = replace(offer, runnable=plan.runnable)
-            self.sidebar.show_update(offer.version, runnable=plan.runnable, home=offer.home_only)
+            self.sidebar.show_update(
+                offer.version, runnable=plan.runnable, home=offer.home_only, tray=_tray_row(offer)
+            )
         screen = UpdateScreen(plan, len(self._live_agents()), offer.version)
         self._update_screen = screen
         if self._refreshed is not None:
@@ -4727,9 +4748,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             if snapshot.home is not None:
                 project_ids.add(snapshot.home.id)
         seen = self._live_agents()
+        # The reopen says whether the tray extra this install lacked was added (PL15).
+        tray = self.release is not None and self.release.tray is not None
         self._press_worker = self.run_worker(
             lambda: updates_service.record_press(
-                updates_service.agents_alive_now(project_ids, seen)
+                updates_service.agents_alive_now(project_ids, seen), tray=tray
             ),
             name=PRESS_WORKER,
             group=PRESS_WORKER,
@@ -4808,7 +4831,14 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             return
         if not isinstance(outcome, updates_service.Reattached):
             return
-        trouble = bool(outcome.failed) or not outcome.updated
+        # A press for the tray alone is said calmly whichever way it went: the one line names
+        # it, and the ⬆ row still offers it (PL15). One that left its home still to move is a
+        # warning, as a press for the move always was (review of #748, MINOR 4).
+        trouble = (
+            bool(outcome.failed)
+            or outcome.home_left
+            or not (outcome.updated or outcome.tray is not None)
+        )
         self.notify(
             outcome.toast(),
             severity="warning" if trouble else "information",

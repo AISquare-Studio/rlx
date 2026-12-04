@@ -838,14 +838,21 @@ HOME_MOVE_ROW = "Move rlx's home"
 """The ⬆ row's words for the move of a home from before 0.10.2 alone (#31): no command (R13)."""
 
 
-def update_row_text(version: str, *, runnable: bool = True, home: bool = False) -> Text:
+def update_row_text(
+    version: str, *, runnable: bool = True, home: bool = False, tray: str | None = None
+) -> Text:
     """``⬆ 0.8.3 · restart to update`` — the row under *⚙ Settings* while a newer release is
     out. An install asq does not update itself (Homebrew, pip) is told how instead, so the
     row says that: its dialog shows the command and no restart. ``home``: no newer release,
-    and a home from before 0.10.2 to move (``updates.Offer.home_only``): ``⬆ Move rlx's home``."""
+    and a home from before 0.10.2 to move (``updates.Offer.home_only``): ``⬆ Move rlx's home``.
+    ``tray``: no newer release, and the icon the tray extra this install lacks shows
+    (``updates.Offer.tray_only``, PL15): ``⬆ Add rlx's menu bar icon``."""
     text = Text(no_wrap=True, overflow="ellipsis")
     if home:
         text.append(f"{UPDATE_ICON} {HOME_MOVE_ROW}", style=f"bold {GREEN}")
+        return text
+    if tray is not None:
+        text.append(f"{UPDATE_ICON} Add rlx's {tray}", style=f"bold {GREEN}")
         return text
     text.append(f"{UPDATE_ICON} {version}", style=f"bold {GREEN}")
     text.append(" · restart to update" if runnable else " · how to update", style="dim")
@@ -2181,12 +2188,19 @@ class UpdateRow(Activatable):
     def message(self) -> Message:
         return UpdateSelected()
 
-    def offer(self, version: str | None, *, runnable: bool = True, home: bool = False) -> None:
-        """Show the row for ``version`` (``home``: the home's move alone); ``None`` takes it
-        away."""
+    def offer(
+        self,
+        version: str | None,
+        *,
+        runnable: bool = True,
+        home: bool = False,
+        tray: str | None = None,
+    ) -> None:
+        """Show the row for ``version`` (``home``: the home's move alone; ``tray``: the tray
+        extra's icon alone); ``None`` takes it away."""
         self.version = version
         if version is not None:
-            self.update(update_row_text(version, runnable=runnable, home=home))
+            self.update(update_row_text(version, runnable=runnable, home=home, tray=tray))
         self.set_class(version is not None, "offered")
 
 
@@ -3302,11 +3316,17 @@ class Sidebar(Vertical):
             title.tooltip = fleet_title_tooltip(self._title_count())
 
     def show_update(
-        self, version: str | None, *, runnable: bool = True, home: bool = False
+        self,
+        version: str | None,
+        *,
+        runnable: bool = True,
+        home: bool = False,
+        tray: str | None = None,
     ) -> None:
         """The ⬆ row for a newer release (``services.updates.check_for_release``), or for the
-        move of a home from before 0.10.2 alone (``home``); ``None`` hides it."""
-        self.query_one(UpdateRow).offer(version, runnable=runnable, home=home)
+        move of a home from before 0.10.2 alone (``home``), or for the tray extra's icon alone
+        (``tray``); ``None`` hides it."""
+        self.query_one(UpdateRow).offer(version, runnable=runnable, home=home, tray=tray)
 
     def _paint_status(self) -> None:
         self.query_one(StatusLine).show_facts(

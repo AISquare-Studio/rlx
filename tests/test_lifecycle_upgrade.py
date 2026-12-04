@@ -1356,11 +1356,15 @@ def machine(monkeypatch: pytest.MonkeyPatch) -> Machine:
 
 @pytest.fixture
 def tool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Tool:
-    """A uv tool install of 0.9.0 the way the installer leaves one, as the RUNNING install."""
+    """A uv tool install of 0.9.0 the way the installer leaves one, as the RUNNING install, on
+    an OS with no tray (:func:`an_os_without_the_tray`, for the modules that import this one
+    too): there, an install from PyPI that lacks the ``tray`` extra has it to add with nothing
+    newer (PL15), which ``tests/test_tray_extra_added.py`` drives."""
     prefix = _prefix(tmp_path / "uv", _receipt(_OURS_PINNED, _TIKTOKEN))
     script = prefix / "bin" / "aisquare"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
     found = _facts(prefix)
+    monkeypatch.setattr(install_route, "tray_extra_here", lambda *_args, **_kwargs: False)
     monkeypatch.setattr(install_route, "facts", lambda: found)
     monkeypatch.setattr(install_route, "find_uv", lambda: "/usr/bin/uv")
     monkeypatch.setattr(lifecycle, "__version__", "0.9.0")
