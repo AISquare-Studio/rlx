@@ -3415,7 +3415,10 @@ def _check_watcher() -> DoctorCheck:
 def _check_disk() -> DoctorCheck:
     """``disk`` (#60, the owner's disk tidy, item 4): what rlx's folders take (the agents'
     worktrees, the build output in them, the sessions' temp) and what tidy would free. Warns at
-    ``tidy.RECEIPT_BYTES`` (1 GB) to free, or at a folder it cannot read. One look, within
+    ``tidy.RECEIPT_BYTES`` (1 GB) to free, or at a folder it cannot read. On native Windows with
+    a limit, where tidy frees nothing and the row names no amount it would, it warns when rlx's
+    folders are over the limit instead (manager #8395, :func:`_over_the_limit`); with no limit
+    there, 0.10.2's rule stands. One look, within
     ``tidy.DISK_BUDGET_S``, per Doctor run (``tidy.disk_use``): the last periodic pass's stamp
     while fresh, else a dry run; past the budget each size is a lower bound. It never frees:
     the fix is ``tidy``'s, or the watcher's (R13: in asq, rlx's own words, never a command).
@@ -3437,6 +3440,8 @@ def _check_disk() -> DoctorCheck:
     if named:
         detail += f"; {named} could not be read, so nothing in it was measured"
     to_free = use.would_free >= tidy.RECEIPT_BYTES
+    if use.limit is not None and not tidy.DELETES:
+        to_free = _over_the_limit(use)
     if not (named or to_free):
         return _ok(name, detail)
     unread = [f"make {named} readable by you: nothing in it is measured or freed"] if named else []
@@ -3465,6 +3470,23 @@ def _check_disk() -> DoctorCheck:
             ]
         ),
     )
+
+
+def _over_the_limit(use: DiskUse) -> bool:
+    """Whether ``disk``'s own figures put rlx's folders over their limit (OA6): the size its look
+    reached and names (a lower bound where the look ran out of time), or the last full count it
+    names beside a look cut short. A size the row does not name never counts: the warning on
+    native Windows is about the size and the limit its detail says (manager #8395)."""
+    if use.limit is None:
+        return False
+    looked = (use.trees_whole or use.worktrees > 0) and use.total > use.limit
+    counted = (
+        not use.use_whole
+        and use.counted is not None
+        and use.counted_said is not None
+        and use.counted > use.limit
+    )
+    return looked or counted
 
 
 def _disk_detail(use: DiskUse) -> str:
