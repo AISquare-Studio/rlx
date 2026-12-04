@@ -50,12 +50,19 @@ rlx doctor --live            # its row: the key file, Kimi's endpoint, the key, 
 rlx accounts run <slot>      # Claude Code on the slot; /status shows Kimi's base URL
 ```
 
-`rlx doctor` without `--live` checks only the key file, and says the rest is `--live`'s.
+`rlx doctor` without `--live` checks only the key file, and says the rest is `--live`'s. Its
+`anthropic routing` row names the slot's base URL as Kimi Code's, not as a gateway of yours:
+`Kimi Code · global (kimi.ai) for account 2: https://api.kimi.ai/coding/ in
+…/accounts/claude/2/settings.json (the slot's own endpoint)`. A Kimi URL anywhere else, such
+as the environment of a shell a Kimi session started, reads `(Kimi's endpoint)`, with no
+account.
 
 ## Use it for agents
 
 A new Kimi account stays out of automatic selection, so nothing moves onto your Kimi quota
-until you say so. `accounts add` ends by saying how to opt in, and until you do,
+until you say so. `accounts add` ends by saying how to opt in (`rlx accounts enable 2`; where
+a Codex account has the same number, it names the slot as commands take it then,
+`claude-code:2`), and until you do,
 `rlx accounts list` marks the account `(auto off)` and names the command (`--json` gives it as
 the account's `provider.enable`). Until then, an agent runs on it only when you name it:
 
@@ -70,7 +77,7 @@ by itself, while only a Kimi account that isn't opted in could run it, stops and
 name it or opt it in. To let rlx pick it like any other account:
 
 ```sh
-rlx accounts enable <slot>
+rlx accounts enable <slot>   # "… is enabled — it runs on Kimi Code, and is now in automatic selection"
 ```
 
 Making it the machine's default (`rlx accounts default <slot>`) opts it in too, since the
@@ -104,7 +111,10 @@ accounts](#moving-an-agent-between-accounts).
 
 **Cost.** A Kimi account's tokens are counted, never priced at Claude's prices: Kimi bills
 them as part of the membership. `rlx fleet top` shows `plan` in such an agent's cost column,
-with a note under the table. `rlx outcomes` and the TUI's *Usage & stats* page say its tokens
+with a note under the table, and its total says the same: a fleet of Kimi agents alone totals
+`plan`, and a mixed one totals its priced agents and names the plan beside them
+(`$1.20 + plan`). In `--json`, the totals carry `"included": "included in the Kimi plan"`.
+`rlx outcomes` and the TUI's *Usage & stats* page say its tokens
 are "included in the Kimi plan", not priced.
 
 **Models and effort.** A Kimi account runs Kimi's models only. rlx's own model choices (a
