@@ -167,20 +167,20 @@ def set_value(key: str, value: str) -> str:
 def what_it_changes(key: str, stored: str) -> str | None:
     """One line on what a change does, for a key whose name says less than it means:
     ``capture.enabled`` off stops storing prompts but not the board or the CI experiment
-    (#268); ``redaction.level`` off sends a pasted key with the prompt it was pasted into,
-    whenever this machine ships (SH2: it was set in silence, and said only by a doctor row
-    nobody had a reason to read). ``None`` for every other key."""
+    (#268); ``redaction.level`` off sends a pasted key with the text it was pasted into,
+    everywhere the level governs: shipping, the CI experiment and a hand-over's brief to
+    another agent (SH2: it was set in silence, and said only by a doctor row nobody had a
+    reason to read). ``None`` for every other key."""
     if key == "capture.enabled" and stored == "false":
         return (
             "Prompts are no longer stored or spooled; turn metrics (no text), teammate "
             "updates and the CI experiment, if you turned it on, carry on."
         )
     if key == "redaction.level" and stored == RedactionLevel.off.value:
-        from aisquare.services.explainability import REDACTION_OFF_LEAVES
+        from aisquare.services.explainability import redaction_off_said
 
         return (
-            "Whenever this machine ships to the explainability gateway, "
-            f"{REDACTION_OFF_LEAVES}. What is kept on this machine is unchanged."
+            f"{redaction_off_said(RedactionLevel.off)} What is kept on this machine is unchanged."
         )
     return None
 

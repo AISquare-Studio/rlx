@@ -2132,13 +2132,20 @@ class ShippingOffer:
 
 #: What leaves with redaction off, in plain words (SH2): the offer to ship and its receipts
 #: (:func:`redaction_off_said`), the status and doctor rows
-#: (``explainability_ops.redaction_summary``) and the note the setting prints when it is
-#: turned off (``services.settings.what_it_changes``) all say it this way. "Exactly as
-#: typed" did not say that a key pasted into a prompt goes with it, and off is the one level
-#: where it does (``core.redaction.redact``).
+#: (``explainability_ops.redaction_summary``, which asq's Explainability tab and Remote's card
+#: show too) and the note the setting prints when it is turned off
+#: (``services.settings.what_it_changes``) all say it this way. "Exactly as typed" did not
+#: say that a key pasted into a prompt goes with it, and off is the one level where it does
+#: (``core.redaction.redact``). Every way out the level governs is named: shipping
+#: (``core.insights``), the CI experiment's prompt and reason (``services.ci_augment``,
+#: ``services.ci_recall``) and a hand-over's brief to another agent, whose vendor may be
+#: another company (``services.handoff``).
 REDACTION_OFF_LEAVES = (
-    "prompts and board notes leave this machine as typed, with any password, key or token "
-    "pasted into them"
+    "text leaves this machine as typed, with any password, key or token pasted into it: "
+    "prompts and board notes shipped to the explainability gateway, prompts and an agent's "
+    "questions sent to the CI experiment if you turned it on, and a hand-over's brief of an "
+    "agent's work (its newest conversation among it) given to the next agent, which may be "
+    "another company's"
 )
 
 #: What shipping sends, whatever the level: what the offer at ``init`` and its receipts put

@@ -13,6 +13,11 @@ The choice (option b of the task): ``off`` keeps doing what it says, and it is n
 plainly where it is set, where it is agreed to and where it is checked. The default level,
 ``standard``, spools exactly what it spooled before. A spool and an outbox only in the test's
 own home.
+
+Said whole (#8050 m1): the level governs more than shipping. A hand-over's brief to another
+agent, whose vendor may be another company (``services.handoff``), and what goes to the CI
+experiment (``services.ci_augment``, ``services.ci_recall``) leave as typed at ``off`` too,
+and the words named only the gateway.
 """
 
 from __future__ import annotations
@@ -45,8 +50,17 @@ PASTED_KEY = "ghp" + "_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"
 no scanner takes it for a live one), pasted into a prompt. Not named a secret: CodeQL reads
 such a name as real secret data, and its way into the spool as clear-text storage (#26)."""
 
-PLAIN = ("as typed", "password, key or token")
-"""What the words for ``off`` must say: the text leaves unchanged, and what that carries."""
+PLAIN = (
+    "as typed",
+    "password, key or token",
+    "explainability gateway",
+    "CI experiment",
+    "hand-over's brief",
+    "another company's",
+)
+"""What the words for ``off`` must say: the text leaves unchanged, what that carries, and every
+way out the level governs: shipping, the CI experiment and a hand-over to another agent, whose
+vendor may be another company."""
 
 
 def _configure(level: RedactionLevel, *, ship: bool = True) -> None:
@@ -100,6 +114,33 @@ def test_with_redaction_off_the_status_says_it_beside_the_spool(runner: CliRunne
         runner.invoke(app, ["--json", "explainability", "status"], catch_exceptions=False).output
     )
     assert payload["redaction"] == "off", "a script reads the level by its name"
+
+
+# --- where it is read: asq's Explainability tab and Remote's card (#8050 n1) -----------------
+
+
+def test_with_redaction_off_asq_s_explainability_tab_says_it() -> None:
+    """The tab's status block as the tab draws it (``render_status``, the text its status
+    ``Static`` shows): its ``redaction`` row says it whole, as the CLI's line does."""
+    from aisquare.cli.ui.views.explainability import render_status, status_report
+
+    _configure(RedactionLevel.off)
+
+    shown = render_status(status_report()).plain
+    [line] = [line for line in shown.splitlines() if line.startswith("redaction:")]
+    _says_plainly(line)
+
+
+def test_with_redaction_off_remote_s_card_says_it() -> None:
+    """Remote's explainability card carries the machine's policy
+    (``remote_server._explainability_policy``): its ``redaction`` says it whole too."""
+    from aisquare.services import remote_server
+
+    _configure(RedactionLevel.off)
+
+    policy = remote_server._explainability_policy()
+    assert policy is not None
+    _says_plainly(str(policy["redaction"]))
 
 
 # --- where it is set ------------------------------------------------------------------------
