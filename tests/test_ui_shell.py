@@ -531,8 +531,9 @@ def test_agent_rows_show_role_icon_state_chip_and_exit_status(
     assert scout.startswith("🤖") and "🔔" in scout  # unknown role: the custom icon
     assert "(3)" not in coder and "💤" not in coder and "exited" not in coder  # only on that row
     assert "🔔" not in manager and "▶" not in manager
-    # The card's chips: three alive (the exited one is not), one needing the user.
-    assert chips.rstrip().endswith("3 · 🔔1")
+    # The card's chips: three alive (the exited one is not), two needing the user: the scout
+    # on its prompt, and the tester, whose exit 3 nobody asked for is a crash (RA4).
+    assert chips.rstrip().endswith("3 · 🔔2")
 
 
 def on_screen(row: AgentRow) -> str:
