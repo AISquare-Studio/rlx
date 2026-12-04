@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -295,11 +296,14 @@ def test_where_tidy_deletes_nothing_a_pass_still_counts_and_frees_nothing(
 ) -> None:
     """Native Windows (``DELETES`` false; the manager's ruling on the Windows fix): the pass is
     due on its interval and reads the size as anywhere else, the walk and the stamp's count, free
-    space and limit, and calls no delete: what its plan holds is reported, not freed."""
+    space and limit, and calls no delete: what its plan holds is reported, not freed. Neither of
+    apply's two ways to delete runs: the plan's actions, nor reap's branch sweep after them,
+    which deletes merged ``fleet/`` branches (tester #8386, MINOR 1)."""
     monkeypatch.setattr(tidy, "DELETES", False)
     ended = tmp_path / "ended-tree"
     ended.mkdir()
     deleted: list[Path] = []
+    swept: list[Any] = []
 
     def remove() -> str | None:
         deleted.append(ended)
@@ -310,6 +314,7 @@ def test_where_tidy_deletes_nothing_a_pass_still_counts_and_frees_nothing(
         result = tidy.Plan()
         result.roots = counted.roots
         result.add([tidy.Item("ended-worktree", ended, 2 * GB)], remove)
+        result.sweeps.append(swept.append)  # reap's: it would delete a merged fleet/ branch
         return result
 
     monkeypatch.setattr(tidy, "plan", plan)
@@ -317,14 +322,24 @@ def test_where_tidy_deletes_nothing_a_pass_still_counts_and_frees_nothing(
     stamp = counted.run(T0)
 
     assert deleted == [] and ended.is_dir(), "no delete is called"
+    assert swept == [], "no branch sweep runs"
     assert counted.walks == [tuple(sorted(counted.roots.trees)), tuple(sorted(counted.roots.temp))]
     assert stamp["count"]["bytes"] == counted.bytes and stamp["count"]["at"] == T0.isoformat()
     assert stamp["free_bytes"] == 267 * GB and stamp["limit_bytes"] == 25 * GB
     assert stamp["freed_bytes"] == 0 and stamp["not_freed"] == 1
     assert not tidy.pass_due(T0 + timedelta(seconds=30)), "its interval holds there too"
+    monkeypatch.setattr(tidy, "DELETES", True)  # the control: where tidy deletes, both run
+    tidy.apply(plan())
+    assert deleted == [ended] and len(swept) == 1
 
 
 # --- the Doctor's disk row ---------------------------------------------------------------------
+
+
+def _after_the_size() -> str:
+    """What the Doctor's row says after the size, with a limit: what tidy would free, or, where
+    tidy deletes nothing (native Windows), that rlx frees none of it by itself."""
+    return "tidy would free" if tidy.DELETES else tidy.FREES_NOTHING_HERE
 
 
 def _use(**fields: Any) -> tidy.DiskUse:
@@ -382,7 +397,7 @@ def test_a_look_cut_short_says_the_last_full_count_beside_it(
     assert row.detail.startswith("rlx's folders take at least 50.0 GB of their 25.0 GB limit"), (
         row.detail
     )
-    assert "; the last full count was 63.0 GB at 12:19; tidy would free" in row.detail
+    assert f"; the last full count was 63.0 GB at 12:19; {_after_the_size()}" in row.detail
     whole = _row(monkeypatch, _use(limit=25 * GB, counted=63 * GB, counted_said="at 12:19"))
     assert "last full count" not in whole.detail, "a whole look is newer than any count"
 
@@ -459,15 +474,22 @@ def test_on_native_windows_the_size_is_said_with_that_rlx_frees_none_of_it(
 
     shown = CliRunner().invoke(app, ["tidy", "--dry-run"])
     row = _row(monkeypatch, _use(limit=25 * GB))
+    of_a_pass = _row(monkeypatch, _use(limit=25 * GB, as_of_said="at 12:19", freed_then=3 * GB))
 
     assert shown.exit_code == 0, shown.output
+    assert shown.output.startswith(f"{tidy.REPORTS_ONLY}\n"), shown.output
+    assert not re.search(r"\d\.\d", tidy.REPORTS_ONLY), "it names no release (tester #8386)"
     assert shown.output.rstrip().endswith(
         f"rlx's folders took 30.0 GB when last counted in full, {when}; their limit is 25.0 GB "
         "(automatic: a tenth of the free space, at most 25.0 GB); rlx frees none of it by "
         "itself on native Windows"
     ), shown.output
-    assert row.detail.startswith("rlx's folders take 63.0 GB of their 25.0 GB limit"), row.detail
-    assert row.detail.endswith("; rlx frees none of it by itself on native Windows"), row.detail
+    assert row.detail == (
+        "rlx's folders take 63.0 GB of their 25.0 GB limit: worktrees 50.0 GB (build caches "
+        "40.0 GB of it), session and agent temp 13.0 GB; rlx frees none of it by itself on "
+        "native Windows"
+    ), "the size and the limit, then that: tidy frees nothing there either (reviewer #8372)"
+    assert of_a_pass.detail == row.detail, "nor what tidy would free as of a pass"
     assert row.status is CheckStatus.ok and row.fix is None, "over the limit, nothing failed"
     for words in (shown.output, row.detail):
         assert "tidy.limit_gb" not in words and "limit_gb" not in words
@@ -548,9 +570,41 @@ def test_the_app_says_the_limit_in_words_and_never_its_key(free: dict[str, int])
     ]
     assert (seen["value"], seen["typed"]) == ("auto", "")
     words = " ".join(seen["words"])
-    assert AppSettingsView.LIMIT_LABEL in words and AppSettingsView.LIMIT_ABOUT in words
+    label, about = AppSettingsView.disk_words()
+    assert label in words and about in words
     for key in ("limit_gb", "tidy.", "[tidy]", "config set"):
         assert key not in words, f"R13: the app shows {key!r}"
+
+
+@pytest.mark.parametrize("deletes", [True, False], ids=["deletes", "native-windows"])
+def test_on_native_windows_the_disk_section_promises_no_freeing(
+    free: dict[str, int], deletes: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The manager's ruling on the Windows fix (tester #8386, MINOR 3): where tidy deletes
+    nothing, App settings' Disk section neither says nor promises that rlx frees space by itself,
+    and its words end as the Doctor's disk row does there. Where it deletes, it is as before. In
+    words (R13)."""
+    monkeypatch.setattr(tidy, "DELETES", deletes)
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> tuple[list[str], str]:
+        pane = host.query_one(f"#{PREFERENCES_TAB}")
+        labels = [str(label.render()) for label in pane.query(".limit-words")]
+        return labels, str(host.query_one("#tidy-limit-about", Static).render())
+
+    labels, about = _drive(scenario)
+
+    typed = AppSettingsView.LIMIT_TYPED_LABEL
+    if deletes:
+        assert labels == ["Free space by itself when rlx's folders take more than", typed]
+        assert about == AppSettingsView.LIMIT_ABOUT and tidy.FREES_NOTHING_HERE not in about
+    else:
+        assert labels == ["Say the size of rlx's folders against a limit of", typed]
+        assert about.endswith(f"; {tidy.FREES_NOTHING_HERE}."), about
+        for words in (*labels, about):
+            assert "Free space" not in words and "frees it" not in words, words
+    for words in (*labels, about):
+        for key in ("limit_gb", "tidy.", "[tidy]", "config set", "rlx tidy"):
+            assert key not in words, f"R13: the app shows {key!r}"
 
 
 def test_automatic_says_what_it_comes_to_on_a_fuller_disk(free: dict[str, int]) -> None:

@@ -43,7 +43,8 @@ TAG = cachedir.SIGNATURE + b"\n# a cache, by its own word\n"
 
 posix_only = pytest.mark.skipif(
     sys.platform == "win32",
-    reason="tidy deletes nothing on native Windows in 0.10.2: no pass, so no stamp",
+    reason="tidy deletes nothing on native Windows (manager #3647): its pass there frees nothing, "
+    "so the Doctor takes no figure from its stamp (tidy.fresh_pass) and looks for itself",
 )
 
 

@@ -880,6 +880,16 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     )
     """OA6's row in words (R13: never the key). The second sentence says what this setting does
     so far; freeing by it, and asking the manager about the rest, are OA6's next step."""
+    LIMIT_LABEL_REPORTS: ClassVar[str] = "Say the size of rlx's folders against a limit of"
+    """:attr:`LIMIT_LABEL` on native Windows, where tidy deletes nothing (``tidy.DELETES``):
+    rlx frees nothing by itself there, so the label promises no freeing (tester #8386, MINOR 3)."""
+    LIMIT_ABOUT_REPORTS: ClassVar[str] = (
+        "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
+        "says how much rlx's folders take against it; rlx frees none of it by itself on native "
+        "Windows."
+    )
+    """:attr:`LIMIT_ABOUT` on native Windows: it ends as the Doctor's disk row does there
+    (``tidy.FREES_NOTHING_HERE``)."""
     PREFERENCES_FROM_OUTSIDE: ClassVar[str] = (
         "A preference changed outside rlx shows when you next open this page, or when rlx "
         "next starts; not live."
@@ -1387,8 +1397,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         # The size limit on rlx's folders (OA6), under them for the same reason: above
         # Advanced, its lines pushed the fold off an 80x24 screen. Each line of words sits
         # over its control: beside it, a pick ran past the tab's 45 columns there.
+        label, about = self.disk_words()
         yield Static(section_title(*self.DISK_SECTION), classes="section")
-        yield Label(self.LIMIT_LABEL, classes="limit-words")
+        yield Label(label, classes="limit-words")
         with Horizontal(classes="row preference"):
             yield Select(
                 limit_options(self.tidy.limit_gb, None),
@@ -1401,7 +1412,18 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             yield CommitInput(
                 value=limit_typed(self.tidy.limit_gb), type="number", id=TIDY_LIMIT_GB
             )
-        yield Static(Text(self.LIMIT_ABOUT), id="tidy-limit-about", classes="about")
+        yield Static(Text(about), id="tidy-limit-about", classes="about")
+
+    @classmethod
+    def disk_words(cls) -> tuple[str, str]:
+        """The Disk section's label over the size pick and its words under the field. Where tidy
+        deletes nothing (native Windows, ``tidy.DELETES``), neither promises freeing: rlx reads
+        the size there and frees none of it by itself (tester #8386, MINOR 3)."""
+        from aisquare.services import tidy
+
+        if tidy.DELETES:
+            return cls.LIMIT_LABEL, cls.LIMIT_ABOUT
+        return cls.LIMIT_LABEL_REPORTS, cls.LIMIT_ABOUT_REPORTS
 
     def _compose_display(self) -> ComposeResult:
         yield Static(section_title(*self.DISPLAY_SECTION), classes="section")
