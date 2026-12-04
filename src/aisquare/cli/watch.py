@@ -140,18 +140,25 @@ def one_row(text: str) -> str:
 
 
 def _who(
-    event: TeamEvent, roles: dict[str, str], names: Mapping[str, str] | None = None
+    event: TeamEvent,
+    roles: dict[str, str],
+    names: Mapping[str, str] | None = None,
+    *,
+    role_styles: Mapping[str, str] | None = None,
 ) -> tuple[str, str, str]:
     """(emoji, name, style) for the author of an event: the name asq's left pane gives its
     agent (``names``, ``cli.board_names``, #140), the role's emoji and colour beside it; for a
     line no session wrote, the person (``team.PERSON``). A session the board's list no longer
     holds is named by its short id. A role with no colour of its own (a manager, a reviewer,
-    one unassigned) is in the text colour (:data:`ROLE_STYLE_NONE`)."""
+    one unassigned) is in the text colour (:data:`ROLE_STYLE_NONE`). ``role_styles``: each
+    role's style where the host has its own, as :func:`_session_lines` takes it (the board's
+    theme inks, BF13)."""
     if event.session_id is None:
         return "⌨️", team_service.PERSON, "dim"
     role = roles.get(event.session_id, "unassigned")
     name = (names or {}).get(event.session_id) or team_service.short_id(event.session_id)
-    return role_icon(role), name, _ROLE_STYLE.get(role, ROLE_STYLE_NONE)
+    style = (role_styles or {}).get(role) or _ROLE_STYLE.get(role, ROLE_STYLE_NONE)
+    return role_icon(role), name, style
 
 
 def same_author_run(before: TeamEvent | None, event: TeamEvent) -> bool:
@@ -243,6 +250,7 @@ def feed_line(
     follows: bool = False,
     mark_style: str | None = None,
     quiet: bool = False,
+    role_styles: Mapping[str, str] | None = None,
 ) -> Text:
     """One bot-style feed line: ``🔨 coder-auth 🤝 claimed: wire auth``, on one row (its text's
     lines joined, :func:`one_row`), its time dated when it is not today's (:func:`clock`);
@@ -250,8 +258,8 @@ def feed_line(
     (:func:`author_cell`). ``mark_style``: the needs-you mark's ink, as the app's theme draws it
     (``cli.ui.theme.needs_you_style``, the board's select mode); none, :func:`state_chip`'s
     (the terminal's red, for the plain board). ``quiet``: silence mode (OA2), the words with no
-    mark."""
-    emoji, name, style = _who(event, roles, names)
+    mark. ``role_styles``: :func:`_who`'s, the board's select mode passing its theme's inks."""
+    emoji, name, style = _who(event, roles, names, role_styles=role_styles)
     verb_emoji, verb = _KIND_VERB.get(event.kind, ("•", event.kind))
     line = Text(no_wrap=True, overflow="ellipsis")
     line.append(f"{clock(event.created_at)} ", style="dim")
@@ -270,9 +278,13 @@ def feed_line(
 
 
 def _event_detail(
-    event: TeamEvent, roles: dict[str, str], names: Mapping[str, str] | None = None
+    event: TeamEvent,
+    roles: dict[str, str],
+    names: Mapping[str, str] | None = None,
+    *,
+    role_styles: Mapping[str, str] | None = None,
 ) -> Text:
-    _, name, style = _who(event, roles, names)
+    _, name, style = _who(event, roles, names, role_styles=role_styles)
     if event.session_id is not None:
         name = _named(event.session_id, names)  # the id, a detail away (#140)
     text = Text()

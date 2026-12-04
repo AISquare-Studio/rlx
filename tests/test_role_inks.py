@@ -29,6 +29,7 @@ import pytest
 from rich.color import Color as RichColor
 from rich.style import Style as RichStyle
 from textual.color import Color, rgb_to_lab
+from textual.containers import VerticalScroll
 from textual.theme import BUILTIN_THEMES, Theme
 from textual.widget import Widget
 from textual.widgets import OptionList, Static, TabbedContent
@@ -55,7 +56,7 @@ from aisquare.cli.ui.theme import (
 )
 from aisquare.core import event_time
 from aisquare.core.store import store_session
-from aisquare.models import ProjectInfo, TeamEvent, TeamSession
+from aisquare.models import ProjectInfo, TeamEvent, TeamSession, TeamTask
 from aisquare.services import team as team_service
 from tests.test_ui_shell import Script, seed, settle
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
@@ -106,6 +107,12 @@ PERSON = team_service.PERSON
 """The person's own lines are signed so on the Stream, on the muted chip (``chip_style("dim")``)."""
 
 PROJECT_ID = "prj_role_inks"
+TASK_ID = "tsk_role_inks"
+"""The task every line names, so the reader's history holds all five agents."""
+STRANGER = "ses_qz7stranger"
+"""A session the board does not know (none is stored): its line is named by its short id, and
+its role is ``watch._who``'s ``unassigned``."""
+STRANGER_NAME = team_service.short_id(STRANGER)
 NOW = datetime.now().astimezone().replace(second=0, microsecond=0)
 SIZE = (170, 40)
 
@@ -125,9 +132,23 @@ def _session(role: str, label: str) -> TeamSession:
 @pytest.fixture
 def board(tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch) -> Iterator[ProjectInfo]:
     """A project whose five agents each wrote one Stream line: each name is drawn once in the
-    team block and once on its Stream line's author chip; and the person wrote the first."""
+    team block and once on its Stream line's author chip; and the person wrote the first, a
+    session the board does not know the last. Every line names one task, whose history the
+    reader shows."""
     (project,) = seed(tmp_path, (PROJECT_ID, "role-inks", None))
     with store_session() as store:
+        store.upsert_task(
+            TeamTask(
+                id=TASK_ID,
+                project_id=PROJECT_ID,
+                number=1,
+                key="paint-the-roles",
+                title="paint the roles",
+                status="todo",
+                created_at=NOW - timedelta(hours=1),
+                updated_at=NOW - timedelta(hours=1),
+            )
+        )
         store.add_team_event(
             TeamEvent(
                 id="evt_000",
@@ -135,6 +156,7 @@ def board(tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch) -> It
                 session_id=None,
                 kind="note",
                 text="a line the person typed",
+                task_id=TASK_ID,
                 created_at=NOW - timedelta(minutes=10),
             )
         )
@@ -147,9 +169,21 @@ def board(tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch) -> It
                     session_id=f"ses_{label}",
                     kind="note",
                     text=f"a line by the {role}",
+                    task_id=TASK_ID,
                     created_at=NOW - timedelta(minutes=10 - n),
                 )
             )
+        store.add_team_event(
+            TeamEvent(
+                id="evt_006",
+                project_id=PROJECT_ID,
+                session_id=STRANGER,
+                kind="note",
+                text="a line by a session the board does not know",
+                task_id=TASK_ID,
+                created_at=NOW - timedelta(minutes=3),
+            )
+        )
     monkeypatch.setattr(board_mod, "_now", lambda: NOW)
     monkeypatch.setattr(event_time, "_now", lambda: NOW)
     yield project
@@ -333,6 +367,88 @@ def test_no_agent_s_author_chip_passes_for_the_person_s_in_any_theme(board: Proj
                 if over < OVER_MUTED:
                     close.append(f"{theme} {role}: {over:.2f} times the person's ratio")
     assert not close, close
+
+
+NAMES = (*ROLES.values(), STRANGER_NAME)
+"""The authors read in select mode, the reader and a line's detail, in the Stream's order."""
+DETAIL_THEMES = ("textual-dark", "catppuccin-frappe", "textual-light", "ansi-dark")
+"""The themes a Stream line's detail is read in, one switched to live after another: the two
+the tester measured, a light one and a terminal one."""
+
+
+def test_select_mode_the_reader_and_a_line_s_detail_name_each_role_in_its_stream_ink(
+    board: ProjectInfo,
+) -> None:
+    """The Stream's select mode (v: its lines frozen as text, ``watch.feed_line``), the task
+    reader's history (``_render_reader``) and a Stream line's detail (``watch._event_detail``)
+    name each agent in the ink of its Stream chip, the team block's, and a session the board
+    does not know in the no-role ink, each view open across live theme switches (every theme
+    for the first two); the ANSI two by ANSI number. All three took
+    the terminal's palette: a coder at 2.94:1 on catppuccin-frappe, a debugger at 2.11:1 on
+    textual-light (#815's MINOR 2)."""
+
+    async def run() -> dict[str, dict[str, Any]]:
+        app = FleetApp(refresh_seconds=3600, doctor=lambda: [], accounts=None)
+        seen: dict[str, dict[str, Any]] = {theme: {"detail": {}} for theme in THEMES}
+        async with app.run_test(size=SIZE) as pilot:
+            await pilot.pause()
+            await settle(app)
+            panel = await _open(app)
+            feed = panel.query_one("#feed", OptionList)
+            feed.focus()
+            for theme in sorted(THEMES):
+                app.theme = theme
+                feed.highlighted = None
+                seen[theme]["stream"] = (await _both(app, panel))["stream"]
+                seen[theme]["stream"].update(_drawn(app, feed, [STRANGER_NAME]))
+                assert not app.content.has_class("-unfocused"), theme  # read held, not faded
+            for n, name in enumerate(NAMES, start=1):
+                feed.highlighted = feed.get_option_index(f"evt_{n:03d}")
+                feed.action_select()
+                await settle_page(app)
+                assert name in panel.detail_text, (name, panel.detail_text)
+                for theme in DETAIL_THEMES:
+                    app.theme = theme
+                    await settle_page(app)
+                    assert not app.content.has_class("-unfocused"), (theme, name)
+                    found = _drawn(app, panel.query_one("#detail", Static), [name])
+                    seen[theme]["detail"][name] = found[name]
+            feed.highlighted = None
+            panel.action_toggle_select()
+            panel.query_one("#feedtext", VerticalScroll).focus()
+            for theme in sorted(THEMES):
+                app.theme = theme
+                await settle_page(app)
+                assert not app.content.has_class("-unfocused"), theme
+                frozen = panel.query_one("#feedstatic", Static)
+                seen[theme]["select"] = _drawn(app, frozen, NAMES)
+            panel.action_toggle_select()
+            await settle_page(app)
+            panel.open_reader(TASK_ID)
+            for _ in range(50):
+                await settle_page(app)
+                if all(name in panel.reader_text for name in NAMES):
+                    break
+            for theme in sorted(THEMES):
+                app.theme = theme
+                await settle_page(app)
+                assert not app.content.has_class("-unfocused"), theme
+                reader = panel.query_one("#reader-text", Static)
+                seen[theme]["reader"] = _drawn(app, reader, NAMES)
+        return seen
+
+    seen = asyncio.run(run())
+    off: list[str] = []
+    for theme, views in sorted(seen.items()):
+        for where in ("select", "reader", "detail"):
+            if where == "detail" and theme not in DETAIL_THEMES:
+                continue
+            assert set(views[where]) == set(NAMES), (theme, where, views[where])
+            for name in NAMES:
+                ink, stream = views[where][name][0], views["stream"][name][0]
+                if ink != stream:
+                    off.append(f"{theme} {where} {name}: {ink}, its Stream chip's {stream}")
+    assert not off, off
 
 
 @pytest.mark.parametrize(
