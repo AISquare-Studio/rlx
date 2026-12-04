@@ -108,6 +108,10 @@ from aisquare.cli.ui.sidebar import (
     HEADROOM_DOT,
     RED,
     SETTINGS_KEY,
+    SILENCE_OFF_ICON,
+    SILENCE_OFF_SAID,
+    SILENCE_ON_ICON,
+    SILENCE_ON_SAID,
     STATE_CHIP,
     AccountsSelected,
     AddProject,
@@ -132,6 +136,7 @@ from aisquare.cli.ui.sidebar import (
     SettingsRow,
     SettingsSelected,
     Sidebar,
+    SilenceToggled,
     SpawnAgent,
     StopAgent,
     ToggleActiveOnly,
@@ -155,8 +160,10 @@ from aisquare.cli.ui.theme import (
     HIGHLIGHT_TEXT_VARIABLE,
     HIGHLIGHT_VARIABLE,
     KEYBOARD_CLASS,
+    NEEDS_YOU_FALLBACK,
     RLX_CSS,
     ThemePicker,
+    needs_you_style,
     register_themes,
     restore_theme,
     theme_autosave,
@@ -196,6 +203,7 @@ from aisquare.cli.ui.views.agent import (
 )
 from aisquare.cli.ui.views.app_settings import AppSettingsView, UiSettingsChanged
 from aisquare.cli.ui.views.doctor import (
+    A_PROJECT,
     ASK_WORKER,
     DoctorRefreshed,
     DoctorView,
@@ -223,7 +231,7 @@ from aisquare.core.feature_use import view_feature
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.terminal import mac_keyboard
 from aisquare.core.tmux import TmuxServer
-from aisquare.core.version import PRODUCT_NAME
+from aisquare.core.version import PRODUCT_NAME, release_name
 from aisquare.core.workspace import project_id_for
 from aisquare.models import (
     AccountsOverview,
@@ -593,6 +601,15 @@ class _FleetRead:
     service: service_host.Hosting | None = None
     """The rlx service of this release among :attr:`asqs`, which hosts what this TUI then
     leaves to it (#32, ``cli.ui.service_client``)."""
+    bell: bool | None = None
+    """``[ui] bell`` as the read found the file (``settings.bell_setting``): silence mode (OA2)
+    turned on or off in another asq on this home reaches this one with the frame
+    (``FleetApp._follow_bell``). ``None`` when the file could not be read, or the read did not
+    ask (a read a test builds): the shown state stands."""
+    ui_saves: int | None = None
+    """How many times this asq had applied ``[ui]`` of its own (``FleetApp._ui_saves``) when
+    the read began: a save after it is newer than :attr:`bell`, which the frame then leaves
+    alone. ``None`` for a read on the UI thread, which no save can land inside."""
 
 
 def _read_frame(
@@ -617,7 +634,7 @@ def _read_frame(
         sweep_folded=sweep_folded,
     )
     read = replace(_read_captain(read), captain_asked=True) if captain else read
-    return replace(read, asqs=asqs, service=service)
+    return replace(read, asqs=asqs, service=service, bell=settings_service.bell_setting())
 
 
 def _live_asqs() -> tuple[instances.Instance, ...] | None:
@@ -882,10 +899,11 @@ class HelpScreen(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="helpbox"):
-            yield Static(self.keys_text())
+            yield Static(self.keys_text(mark_style=needs_you_style(self.app)))
 
-    def keys_text(self) -> Text:
-        """What the help says: the fleet's keys, the board's, and the legends."""
+    def keys_text(self, *, mark_style: str = NEEDS_YOU_FALLBACK) -> Text:
+        """What the help says: the fleet's keys, the board's, and the legends. ``mark_style``:
+        the needs-you mark's, as the sidebar draws it in the app's theme (OA3)."""
         text = Text()
         text.append("rlx — keys\n\n", style="bold")
         for key, what in (
@@ -967,18 +985,24 @@ class HelpScreen(ModalScreen[None]):
         # The sidebar's own marks, read here, so a mark changed there is the one explained.
         for state, (mark, style) in STATE_CHIP.items():
             text.append("  ")
-            text.append(mark, style=style)
-            # By cells, as the keys above line up: 🔔 and 💤 take two.
+            text.append(mark, style=mark_style if state == "attention" else style)
+            # By cells, as the keys above line up: ⏳ and 💤 take two.
             text.append(" " * max(1, 11 - cell_len(mark)))
             text.append(f" {AGENT_STATE_WORDS.get(state, state)}\n")
         text.append(f"\n{self.board_heading()}\n", style="bold")
-        text.append_text(board_help())
+        text.append_text(board_help(mark_style=mark_style))
         text.append("\nAccounts (⚙ Settings ▸ Accounts)\n", style="bold")
         text.append(f"  {'F2 dblclick':<11}", style="bold cyan")
         text.append(" rename an account in place; Enter on its row does too\n")
         text.append("\nBeside ⚙ Settings\n", style="bold")
         text.append(f"  {'✗ 1  ⚠ 2':<11}", style="bold cyan")
         text.append(" what the doctor's last run found; its page has the report\n")
+        # Silence mode's toggle (OA2), at the row's end: its own icons, as drawn there.
+        icons = f"{SILENCE_OFF_ICON} {SILENCE_ON_ICON}"
+        text.append(f"  {icons}", style="bold cyan")
+        text.append(" " * max(1, 11 - cell_len(icons)))
+        text.append(f" silence, at the row's end: a click turns it on ({SILENCE_ON_ICON}):\n")
+        text.append("              no bell and no needs-you dots; another click, off\n")
         text.append("\nThe line under ⚙ Settings", style="bold")
         text.append(" (a click on it opens Accounts)\n", style="dim")
         # The line's own words (Q8), as the sidebar draws them.
@@ -1706,6 +1730,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # does not hold it (the pane hands it back to the sidebar itself); wide, it is not live.
         self.bind(self.escape_key, "switch_pane", description="switch side", show=False)
         ui = settings_service.ui_settings()
+        self._ui_saves = 0
+        """How many times this asq has applied ``[ui]`` of its own (``UiSettingsChanged``: the
+        silence toggle, App settings' saves, reloads and resets). A fleet read notes it as it
+        begins (:attr:`_FleetRead.ui_saves`), so its frame never undoes a save it began before
+        (:meth:`_follow_bell`)."""
         self.ui_shown: UiSettings = ui
         """``[ui]`` as the shell last applied it: Display's switches (R17) are applied again only
         where a re-read changed them, so a board's ``a`` held is not undone by an unrelated
@@ -2403,13 +2432,17 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._fleet_since = time.monotonic()
         self._fleet_viewed = self._viewed_projects()  # asked here, on the UI thread
         sweep = self._fleet_since - self._folded_swept_at >= FOLDED_SWEEP_SECONDS
+        saves = self._ui_saves  # [ui] as this asq applied it when the read begins (OA2)
         self._fleet_worker = self.run_worker(
-            lambda: _read_frame(
-                self.show_captured,
-                self.captain_on,
-                self._fleet_viewed,
-                self.scope,
-                sweep_folded=sweep,
+            lambda: replace(
+                _read_frame(
+                    self.show_captured,
+                    self.captain_on,
+                    self._fleet_viewed,
+                    self.scope,
+                    sweep_folded=sweep,
+                ),
+                ui_saves=saves,
             ),
             name=FLEET_WORKER,
             group=FLEET_WORKER,
@@ -2488,6 +2521,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         after a wait (738d5594). ``None`` (the first frame, which no call asked for) asks."""
         sidebar = self.sidebar
         self.capturing = read.capturing
+        self._follow_bell(read.bell, read.ui_saves)  # before the frame's rows can ring (OA2)
         if read.asqs is not None:  # read beside the store, so said whatever the store said
             mine = instances.this_instance()
             sidebar.show_instances(read.asqs, None if mine is None else mine.id)
@@ -2934,13 +2968,15 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.query_one("#doctor", DoctorView).show_running(self._doctor_subject(scope))
 
     def _doctor_subject(self, root: Path | None) -> str:
-        """What a report about ``root`` is about, as the Doctor page's header names it: the
-        project's name, or "this machine" for the global checks."""
+        """What a report about ``root`` is about, as the Doctor page's header names it: "the
+        project" and its name, or "this machine" for the global checks. Named AS a project, so
+        a project named like a release (``rlx 0.10.3``) never reads as rlx's version (VR1)."""
         if root is None:
             return "this machine"
         snapshot = self.snapshot
         project = next((p for p in snapshot.projects if p.root == root), None) if snapshot else None
-        return project_service.display_name(project) if project is not None else root.name
+        name = project_service.display_name(project) if project is not None else root.name
+        return f"{A_PROJECT}{name}"
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         """Paint what the app's own workers answered: the accounts read and the doctor.
@@ -4401,16 +4437,17 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         await self.action_welcome()
 
     def on_board_panel_agent_wanted(self, event: BoardPanel.AgentWanted) -> None:
-        """The board's 🔔 or ❓ count: the live agent it names, selected in the sidebar. Else the
-        label's newest ended row the frame keeps, which a need may name: a hand-over that could
-        not start its replacement (RA6), whose row is where Restart is."""
+        """The board's needs-you row: the agent it names, selected in the sidebar. Its live row
+        when it has one, else the label's newest row the frame keeps, which a need may name: a
+        crashed agent's (RA4) or a down manager's (RA5), its 💤 window still standing, or a
+        hand-over's that could not start its replacement (RA6). That row is where Restart is."""
         rows = self.snapshot.agents.get(event.project_id, []) if self.snapshot else []
         named = [s.agent for s in rows if s.agent.label == event.label]
-        agent = next((a for a in named if a.ended_at is None), None) or max(
-            named, key=lambda a: a.created_at, default=None
+        agent = next((row for row in named if row.ended_at is None), None) or max(
+            named, key=lambda row: row.created_at, default=None
         )
         if agent is None:
-            self.notify(f"no live agent is labelled {event.label}", timeout=4, markup=False)
+            self.notify(f"no agent is labelled {event.label}", timeout=4, markup=False)
             return
         self.post_message(AgentSelected(agent.project_id, agent.id))
 
@@ -4521,7 +4558,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if offer.announce:
             how = "restarts rlx to update" if offer.runnable else "says how to update this install"
             self.notify(
-                f"rlx {offer.version} is out (you run {offer.current}) — ⬆ in the sidebar {how}",
+                f"{release_name(offer.version)} is out (you run {offer.current}) — ⬆ in the "
+                f"sidebar {how}",
                 timeout=10,
                 markup=False,
             )
@@ -4651,7 +4689,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 if screen is not None:
                     screen.dismiss(False)
                 self.notify(
-                    f"rlx {current} is the newest release — nothing to update",
+                    f"{release_name(current)} is the newest release — nothing to update",
                     timeout=8,
                     markup=False,
                 )
@@ -5052,7 +5090,10 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         said "no ⬆ row", and the row still opened its dialog (review of #301, m2).
 
         Or the Stop dialog saved *Don't ask again* (no ``updates``): Stop and ``x`` stop at
-        once from now on, and App settings, kept alive once opened, shows its switch off."""
+        once from now on, and App settings, kept alive once opened, shows its switch off.
+
+        Counted (:attr:`_ui_saves`): a fleet read begun before it is older than it."""
+        self._ui_saves += 1
         self.confirm_stop = event.ui.confirm_stop
         for settings in self.query(AppSettingsView):
             settings.follow_ui(event.ui)  # a box's save: the reset's line reads it now
@@ -5092,15 +5133,21 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def _show_display_on_sidebar(self, ui: UiSettings) -> None:
         self.sidebar.show_display(
-            usage=ui.show_usage, marks=ui.show_agent_marks, live_count=ui.show_live_count
+            usage=ui.show_usage,
+            marks=ui.show_agent_marks,
+            live_count=ui.show_live_count,
+            silence=ui.silenced,
         )
 
     def _show_display(self, ui: UiSettings) -> None:
         """App settings ▸ Display (R17), applied now, each switch only where ``ui`` changed it
         from what the shell last applied: the usage after agents, their marks, the live count,
-        the fade, the bell (read as it rings), the board's autoscroll."""
+        the fade, silence mode (the bell, read as it rings, and every needs-you mark: OA2), the
+        board's autoscroll."""
         before, self.ui_shown = self.ui_shown, ui
         self._show_display_on_sidebar(ui)
+        if ui.silenced != before.silenced:
+            self._show_silence()
         if ui.show_usage != before.show_usage:
             self._show_usage_in_views()
         if ui.fade_unfocused != before.fade_unfocused:
@@ -5110,10 +5157,66 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 if panel.autoscroll != ui.board_autoscroll:
                     panel.action_toggle_autoscroll()
 
+    @property
+    def silenced(self) -> bool:
+        """Silence mode (OA2): ``[ui] bell`` off, the one switch the bottom bar's toggle and
+        App settings ▸ Display both turn. No terminal bell (:meth:`bell`), and no needs-you mark
+        drawn anywhere: each surface asks ``theme.silenced``, which reads this."""
+        return self.ui_shown.silenced
+
     def bell(self) -> None:
-        """The terminal bell, unless Display ▸ *Bell when an agent needs you* is off."""
-        if self.ui_shown.bell:
+        """The terminal bell, unless silence mode is on (:attr:`silenced`). Every bell asq
+        sounds comes through here: the sidebar's for an agent that needs the person, and
+        Textual's own."""
+        if not self.silenced:
             super().bell()
+
+    def _show_silence(self) -> None:
+        """Silence mode turned on or off (OA2): every open view's needs-you marks again, from
+        what each holds; the sidebar's follow :meth:`Sidebar.show_display`. Nothing rings:
+        the bell compares the rows as they are, silence or not, so a need it saw while silent
+        is no new one now."""
+        for agent_view in self.content.query_children(AgentView):
+            agent_view.show_silence()
+        for project_view in self.content.query_children(ProjectView):
+            project_view.show_silence()
+
+    def _follow_bell(self, bell: bool | None, saves: int | None = None) -> None:
+        """``[ui] bell`` as a frame's read found the file (:attr:`_FleetRead.bell`): silence mode
+        turned on or off in another asq on this home (or in the file) is applied here, as this
+        asq's own toggle applies it, before the frame's rows can ring; an open App settings ▸
+        Display shows it too. Only the bell follows: asq's other Display switches change at its
+        own saves, as before. ``None`` (an unreadable file) keeps what is shown.
+
+        Nor a read this asq saved ``[ui]`` after the start of (``saves``, its
+        :attr:`_ui_saves` then): a toggle click or a Display save landing between the read and
+        its frame is newer than what the read found, which would undo it for that frame
+        (clicked on, one bell and the dots; clicked off, that frame's need never rang: tester
+        #7687). The next read, begun after the save, is followed as any is, so another asq's
+        change after it is not missed."""
+        if bell is None or bell == self.ui_shown.bell:
+            return
+        if saves is not None and saves != self._ui_saves:
+            return
+        ui = self.ui_shown.model_copy(update={"bell": bell})
+        for settings in self.query(AppSettingsView):
+            settings.follow_ui(ui)
+        self._show_display(ui)
+
+    def on_silence_toggled(self, event: SilenceToggled) -> None:
+        """The bottom bar's silence toggle (OA2): ``[ui] bell`` saved the other way, and
+        applied as a Display switch's save is (:meth:`on_ui_settings_changed`), so App settings
+        ▸ Display shows it too. An unreadable file is not written over: nothing changes, and a
+        toast says why."""
+        event.stop()
+        quiet = not self.silenced
+        try:
+            ui = settings_service.set_display_choice("bell", not quiet)
+        except Exception as exc:
+            self.notify(f"not saved: {exc}", severity="warning", timeout=8, markup=False)
+            return
+        self.post_message(UiSettingsChanged(ui))
+        self.notify(SILENCE_ON_SAID if quiet else SILENCE_OFF_SAID, timeout=4, markup=False)
 
     def on_usage_read(self, event: UsageRead) -> None:
         """The Accounts page read usage (a tick, or *↻ Refresh usage*): the dot reads the
@@ -5517,6 +5620,7 @@ def _writing_workers() -> dict[str, str]:
         personas_tab,
         project,
         settings,
+        settings_tray,
         start_at_login,
         tmux_page,
         usage_sharing,
@@ -5525,6 +5629,7 @@ def _writing_workers() -> dict[str, str]:
 
     return {
         start_at_login.WRITE_WORKER: "the login item's change",
+        settings_tray.SERVICE_START_WORKER: "the start of rlx's service",
         doctor.FIX_WORKER: "a fix",
         doctor.ASK_WORKER: "a question to the manager",
         onboard.ONBOARD_WORKER: "a folder's setup",
@@ -5604,6 +5709,7 @@ def _waited_reads() -> dict[str, str]:
     return {
         start_at_login.READ_WORKER: "whether rlx starts at login",
         settings_tray.DETECT_WORKER: "which terminal app is yours",
+        settings_tray.SERVICE_READ_WORKER: "whether rlx's service runs",
         _DOCTOR_WORKER: "the doctor's checks",
         FLEET_WORKER: "the sidebar's read of the fleet",
         CHECK_WORKER: "the release check",

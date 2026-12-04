@@ -32,5 +32,16 @@ try:
     __version__ = version(DISTRIBUTION)
 except PackageNotFoundError:  # pragma: no cover - only when running from a raw checkout
     __version__ = "0.0.0+uninstalled"
+"""rlx's version: ``pyproject.toml``'s, as this install's metadata has it. The one place rlx
+reads it (VR1, ``tests/test_one_place_sets_rlx_s_version.py``): everything else that knows or
+shows rlx's version reads it here."""
 
-__all__ = ["DISTRIBUTION", "PRODUCT_LOGO", "PRODUCT_NAME", "__version__"]
+
+def release_name(release: str | None = None) -> str:
+    """How rlx names a release of itself to a person: ``rlx 0.10.2.1``. This install's
+    (:data:`__version__`), or ``release`` when it is another's: an update, another instance,
+    the install a move goes back to. Every place that shows rlx's version says it so (VR1)."""
+    return f"{PRODUCT_NAME} {__version__ if release is None else release}"
+
+
+__all__ = ["DISTRIBUTION", "PRODUCT_LOGO", "PRODUCT_NAME", "__version__", "release_name"]

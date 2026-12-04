@@ -239,6 +239,9 @@ AMBIENT_ENV_VARS = (
     "AISQUARE_LAUNCH_AGENT",
     "AISQUARE_LAUNCH_ID",
     "AISQUARE_LAUNCH_PID",
+    # The tree an agent's launch names it (`core.spawn.AGENT_TREE_ENV`, #103): a suite run
+    # from an agent's tool shell would read every `--detail-file` of a test only there.
+    "AISQUARE_AGENT_TREE",
     # Claude Code's override of the directory its macOS Keychain item is keyed on
     # (`core.claude_accounts.keychain_service`), which it hands to the teammates it
     # spawns: a suite run from one of those would name every account's item after it.

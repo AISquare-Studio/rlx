@@ -40,7 +40,15 @@ from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.claude_usage import scan
 from aisquare.core.agent_adapters.types import option_values
 from aisquare.core.store import store_session
-from aisquare.models import CheckStatus, ClaudeAccount, ClaudeUsage, ProjectInfo, UsageCause
+from aisquare.models import (
+    CheckStatus,
+    ClaudeAccount,
+    ClaudeInstall,
+    ClaudeUsage,
+    OutcomeEffort,
+    ProjectInfo,
+    UsageCause,
+)
 from aisquare.services import claude_accounts as service
 from aisquare.services import hooks as hooks_service
 from aisquare.services import team as team_service
@@ -1300,6 +1308,64 @@ def test_a_kimi_transcript_is_counted_not_priced_and_said_to_be_in_the_plan(
     assert summary.unpriced_models == [] and summary.cost_usd == 0.0
 
 
+@pytest.mark.usefixtures("project_capture")
+def test_metrics_tokens_json_names_plan_tokens_only_when_a_session_has_some(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tester's B1 on #827: with no Kimi model in its sessions, ``--json metrics tokens``
+    prints 0.10.3's keys, with no ``included_models`` or ``included_tokens``; a Kimi model's
+    tokens add both."""
+    from tests.test_metrics_usage import SESSION, _assistant, _turn
+
+    monkeypatch.chdir(tmp_path)
+    transcript = tmp_path / f"{SESSION}.jsonl"
+    _turn(tmp_path, transcript, _assistant("m1"))
+    anthropic = json.loads(CliRunner().invoke(app, ["--json", "metrics", "tokens"]).stdout)
+    assert anthropic["sessions"] == 1 and anthropic["total_tokens"] == 1155
+    assert "included_models" not in anthropic and "included_tokens" not in anthropic
+
+    kimi = _assistant("m2")
+    kimi["message"]["model"] = "k3.1-pro"
+    _turn(tmp_path, transcript, kimi)
+    both = json.loads(CliRunner().invoke(app, ["--json", "metrics", "tokens"]).stdout)
+    assert both["included_models"] == {"k3.1-pro": PLAN}
+    assert both["included_tokens"] == 1155
+
+
+def test_outcomes_json_names_plan_tokens_only_when_there_are_some(machine: Any) -> None:
+    """The tester's B1 on #827: ``--json outcomes`` on a machine with no Kimi tokens prints
+    0.10.3's ``effort``, with no ``included``; tokens a plan includes add it."""
+    printed = CliRunner().invoke(app, ["--json", "outcomes", "--week", "2026-W40", "--no-gh"])
+    assert printed.exit_code == 0, printed.output
+    effort = json.loads(printed.output)["effort"]
+    assert "tokens" in effort and "included" not in effort, effort
+    planned = OutcomeEffort(included={PLAN: 9500}).model_dump(mode="json")
+    assert planned["included"] == {PLAN: 9500}
+
+
+def test_fleet_tops_json_rows_name_a_plan_only_for_an_agent_on_one() -> None:
+    """Found beside the tester's B1 on #827, the same kind: an agent no plan includes prints
+    0.10.3's ``fleet top --json`` row, with no ``included``, as the totals already did; a Kimi
+    agent's row says its plan."""
+    from aisquare.services import fleet_top
+
+    def sample(*agents: Any) -> dict[str, Any]:
+        return fleet_top.TopReport(agents=list(agents), sampled_at=NOW, took_ms=12.0).as_json()
+
+    alone = sample(_use("claude", 1.2))
+    assert all("included" not in row for row in alone["agents"]), alone["agents"]
+    assert "included" not in alone["totals"]
+
+    mixed = {
+        row["label"]: row
+        for row in sample(_use("claude", 1.2), _use("kimi", 0.0, priced=False, included=PLAN))[
+            "agents"
+        ]
+    }
+    assert "included" not in mixed["claude"]
+    assert mixed["kimi"]["included"] == PLAN
+
+
 # --------------------------------------------------------------------------- doctor
 
 
@@ -1819,6 +1885,10 @@ def test_the_doctors_routing_row_names_a_kimi_slots_endpoint_as_kimi_codes(
     from aisquare.services import kimi_slots
     from tests.test_explainability_routing import FOREIGN, _configure, _row, _slot_settings
 
+    # Claude Code installed, as every add needs it: a Windows runner has no stand-in on PATH.
+    monkeypatch.setattr(
+        service, "install", lambda agent=core.AGENT: ClaudeInstall(installed=True, binary="claude")
+    )
     _configure(enabled=False)
     monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
     _slot_settings({"ANTHROPIC_BASE_URL": FOREIGN})

@@ -182,7 +182,9 @@ class AgentUse:
     them (``included in the Kimi plan``): a Kimi-backed slot's agent. ``None`` otherwise."""
 
     def as_json(self) -> dict[str, Any]:
-        return {
+        """The row for ``--json``. ``included`` only when there is one, as :class:`Totals` says
+        it: a sample of an Anthropic-only fleet reads as it always has."""
+        out: dict[str, Any] = {
             "agent_id": self.agent_id,
             "project_id": self.project_id,
             "project": self.project,
@@ -202,8 +204,10 @@ class AgentUse:
             "tokens": self.tokens,
             "cost_usd": None if self.cost_usd is None else round(self.cost_usd, 4),
             "priced": self.priced,
-            "included": self.included,
         }
+        if self.included is not None:
+            out["included"] = self.included
+        return out
 
 
 @dataclass(frozen=True)

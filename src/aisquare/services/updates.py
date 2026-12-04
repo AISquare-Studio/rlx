@@ -39,7 +39,7 @@ from datetime import UTC, datetime, timedelta
 
 from aisquare.core.config import load_config
 from aisquare.core.store import store_session
-from aisquare.core.version import __version__
+from aisquare.core.version import __version__, release_name
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
 from aisquare.services import install_route
@@ -437,23 +437,24 @@ class Reattached:
         press for the tray extra alone says, in this one line, whether its icon was added, in
         plain words and with no command (R13): a run that failed showed uv's output before
         the reopen, and the ⬆ row still offers it, so nothing is tried again by itself."""
+        release = release_name(self.version)
         if self.updated:
-            head = f"✓ rlx {self.version}"
+            head = f"✓ {release}"
             if self.tray is not None and self.tray_added:
                 head += f" and its {self.tray}"
         elif self.tray is not None and self.home_left and self.tray_added:
-            head = f"the {self.tray} was added to rlx {self.version}, but the home was not moved"
+            head = f"the {self.tray} was added to {release}, but the home was not moved"
         elif self.tray is not None and self.home_left:
             head = (
                 f"the {self.tray} was not added and the home was not moved: "
-                f"rlx {self.version} runs as it did"
+                f"{release} runs as it did"
             )
         elif self.tray is not None and self.tray_added:
-            head = f"✓ the {self.tray} was added to rlx {self.version}"
+            head = f"✓ the {self.tray} was added to {release}"
         elif self.tray is not None:
-            head = f"the {self.tray} was not added: rlx {self.version} runs as it did"
+            head = f"the {self.tray} was not added: {release} runs as it did"
         else:
-            head = f"rlx {self.version} is still installed: the update did not move it"
+            head = f"{release} is still installed: the update did not move it"
         count = len(self.kept)
         parts = [f"{count} agent{'' if count == 1 else 's'} reattached"]
         if self.restarted:

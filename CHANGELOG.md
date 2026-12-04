@@ -6,6 +6,37 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Kimi agents in the fleet.** An agent on a Kimi account
+  (`rlx accounts add --kimi`) works in the fleet like any Claude Code agent:
+  `fleet spawn --account <slot>`, `rlx launch --account <slot>` and the Spawn dialog start it,
+  and `tell`, `stop` and `restart` (which resumes the same session) work on it. `fleet switch`
+  moves it to another Kimi account. Switching a Kimi agent to an Anthropic account, or the
+  other way, is refused before anything stops, because a conversation can't move between
+  providers, judged from the provider rlx recorded when it started the agent, so removing
+  its account changes nothing. A restart or fork onto the other provider's account starts
+  fresh, with a hand-off prompt. `rlx accounts remove` refuses a Kimi account a fleet agent
+  still runs on, since the agent's next request needs its key; `--force` removes it anyway
+  and names the agents. A Kimi account's own settings allow the board commands its agents
+  need (`task add/list/show/claim/next/review/done/block/release/reopen`, `note`, `board`,
+  `team show/status/log/verify/focus/signals`) and no other rlx command: `team spawn` and
+  `team bind`, which can run a program or change a role's launch, ask. A Kimi account that
+  allowed all of `task` and `team` loses those two rules at its next launch. A board command
+  any agent rlx starts runs (on any account, by `launch`, the fleet or `accounts run`) reads a
+  `task add --detail-file` only in that agent's own tree: a file outside it, a link out of it
+  or a `..` path is refused, so an agent cannot put a key or login on the board by naming
+  it. A person at a shell no agent started reads any file, as before. Remote Control, explainability tracing and Claude Code's auto mode stand
+  aside on a Kimi account, with one dim line each: tracing keeps Kimi's base URL, and the
+  agent runs in `acceptEdits` mode, because auto mode's safety check is on Anthropic's
+  server. No credential crosses
+  providers: a launch on a Kimi account drops your shell's Anthropic login and tracing's
+  headers, and a launch from a Kimi agent's pane onto an Anthropic account drops the Kimi
+  base URL and model names it inherited. `rlx accounts run` does the same both ways. Persona
+  import's manager engine runs on the Kimi account's own model, and its api engine refuses to
+  run in a Kimi agent's pane, where it would send an Anthropic key to Kimi. See
+  [Kimi Code](docs/kimi-code.md).
+
 ## [0.10.2.1] - 2026-12-03
 
 ### Fixed
@@ -25,30 +56,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Kimi agents in the fleet.** An agent on a Kimi account
-  (`rlx accounts add --kimi`) works in the fleet like any Claude Code agent:
-  `fleet spawn --account <slot>`, `rlx launch --account <slot>` and the Spawn dialog start it,
-  and `tell`, `stop` and `restart` (which resumes the same session) work on it. `fleet switch`
-  moves it to another Kimi account. Switching a Kimi agent to an Anthropic account, or the
-  other way, is refused before anything stops, because a conversation can't move between
-  providers, judged from the provider rlx recorded when it started the agent, so removing
-  its account changes nothing. A restart or fork onto the other provider's account starts
-  fresh, with a hand-off prompt. `rlx accounts remove` refuses a Kimi account a fleet agent
-  still runs on, since the agent's next request needs its key; `--force` removes it anyway
-  and names the agents. A Kimi account's own settings allow the board commands its agents
-  need (`task add/list/show/claim/next/review/done/block/release/reopen`, `note`, `board`,
-  `team show/status/log/verify/focus/signals`) and no other rlx command: `team spawn` and
-  `team bind`, which can run a program or change a role's launch, ask. A Kimi account that
-  allowed all of `task` and `team` loses those two rules at its next launch. Remote Control, explainability tracing and Claude Code's auto mode stand
-  aside on a Kimi account, with one dim line each: tracing keeps Kimi's base URL, and the
-  agent runs in `acceptEdits` mode, because auto mode's safety check is on Anthropic's
-  server. No credential crosses
-  providers: a launch on a Kimi account drops your shell's Anthropic login and tracing's
-  headers, and a launch from a Kimi agent's pane onto an Anthropic account drops the Kimi
-  base URL and model names it inherited. `rlx accounts run` does the same both ways. Persona
-  import's manager engine runs on the Kimi account's own model, and its api engine refuses to
-  run in a Kimi agent's pane, where it would send an Anthropic key to Kimi. See
-  [Kimi Code](docs/kimi-code.md).
 - **`rlx service` keeps rlx's background work going with no rlx window open** (`rlx service
   start | stop | status`): the accounts' usage reads, the fleet's held-back nudges, and
   Remote while it is on. An rlx window that finds it running leaves them to it, and takes

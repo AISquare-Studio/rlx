@@ -37,11 +37,11 @@ from pathlib import Path
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import spawn
 from aisquare.core.agent_adapters import claude_kimi, claude_modes, claude_provider
-from aisquare.models import ClaudeAccount, LaunchSpec
+from aisquare.models import OWN_PROVIDER, ClaudeAccount, LaunchSpec
 
 AGENT_OWN_PROVIDER = "Anthropic"
 """What prose calls the provider of every other Claude Code account."""
-OWN_KEY = "anthropic"
+OWN_KEY = OWN_PROVIDER
 """What a session on its agent's own provider is recorded as (``LaunchSpec.provider``), beside
 another provider's ``SlotProvider.name`` (``kimi``)."""
 
