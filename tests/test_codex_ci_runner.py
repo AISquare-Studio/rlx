@@ -175,11 +175,12 @@ def test_a_native_test_is_dumped_only_past_the_slowest_ones_passing_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """pytest dumps a test's threads at ``faulthandler_timeout``: the suite's 300 s, where the
-    slowest native test ends on macOS. There the dump fired inside the suite's Keychain guard
-    (an audit hook), CPython 3.12's watchdog never finished it, pytest's cancel waited on it,
-    and the leg ran out its job timeout (job 144599732190). The runner gives the native suite
-    its own: past that test's passing runs with room, and under half the shortest leg's job
-    timeout, so a test that hangs in a leg's first half is still named before it is cancelled."""
+    slowest native test ended on macOS under 0.167.0. There the dump fired inside the suite's
+    Keychain guard (an audit hook), CPython 3.12's watchdog never finished it, pytest's cancel
+    waited on it, and the leg ran out its job timeout (job 144599732190). The runner gives the
+    native suite its own: past that test's passing runs with room, and under half the shortest
+    leg's job timeout, so a test that hangs in a leg's first half is still named before it is
+    cancelled."""
     commands: list[list[str]] = []
     current = run_codex_native.CODEX_VERSIONS[-1]  # the release the macOS leg runs
 
