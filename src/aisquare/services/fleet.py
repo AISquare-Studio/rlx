@@ -11230,7 +11230,7 @@ def _statuses(
     # reset reads ``limited`` here only while its session is fresh, and the lane keeps its row.
     # A row this read found dead (its pane gone, no SessionEnd yet) has none: no live agent.
     statuses = [
-        status.model_copy(update={"handover_failed": True})
+        _with_handover_failed(status)
         if status.session is not None
         and status.session.id in listing.failed
         and status.state in PROCESS_STATES
@@ -11240,6 +11240,39 @@ def _statuses(
     statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
     return _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
+    )
+
+
+def _with_handover_failed(status: FleetAgentStatus) -> FleetAgentStatus:
+    """``status`` flagged as a failed hand-over (``FleetAgentStatus.handover_failed``), with
+    whether another account of its agent can take it by hand now, and if not when one can
+    (``claude_accounts.move_room``, RA16): asked of these rows alone, so a listing with no
+    failed hand-over reads no account. ``leaving`` and ``family`` are read as asq's *Move*
+    offer reads them (``views.agent.move_offer``)."""
+    agent, session = status.agent, status.session
+    adapter = recorded_adapter(agent.agent)
+    family = (
+        harness.model_family(session.model if session is not None else None)
+        if adapter is not None and adapter.capabilities.model_ladders
+        else None
+    )
+    leaving = claude_accounts_service.leaving_slot(
+        agent.account_slot, session.account if session is not None else None
+    )
+    try:
+        room = claude_accounts_service.move_room(
+            leaving, agent=agent.agent or claude_accounts_core.AGENT, family=family
+        )
+    except Exception:
+        # Nothing read: no *Move* promised, as for a registry that cannot be read, since the
+        # view's pick reads the same and may offer none (review of #787, n4).
+        room = claude_accounts_service.MoveRoom(False)
+    return status.model_copy(
+        update={
+            "handover_failed": True,
+            "handover_no_room": not room.open,
+            "handover_room_at": room.at,
+        }
     )
 
 

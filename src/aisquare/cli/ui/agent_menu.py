@@ -39,7 +39,7 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli.ui.dont_ask import PAUSE, RESTART, STOP
 from aisquare.cli.ui.sidebar import STOP_STATES
-from aisquare.cli.ui.views.agent import MOVE, OFFER_WORKER, WAIT, MoveOffer, move_offer
+from aisquare.cli.ui.views.agent import MOVE, OFFER_WORKER, WAIT, MoveOffer, move_offer, parked
 from aisquare.models import FleetAgentStatus
 
 RESUME = "resume"
@@ -73,11 +73,12 @@ def agent_menu_options(
     asked: bool = False,
 ) -> list[Option]:
     """The entries for ``status``'s row, in the header's order, Rename last; a limited
-    agent's *Move* and *Wait* first (``offer``: where *Move* takes it; ``asked``: whether
-    that was looked for already)."""
+    agent's *Move* and *Wait* first, and a failed hand-over's however its state reads, as the
+    view offers them (``views.agent.parked``) (``offer``: where *Move* takes it; ``asked``:
+    whether that was looked for already)."""
     paused = status.state == "paused"
     options: list[Option] = []
-    if status.state == "limited":
+    if parked(status):
         options.append(Option(move_prompt(offer, asked=asked), id=MOVE, disabled=offer is None))
         options.append(Option("⏳ Wait", id=WAIT))
     if paused:
@@ -157,7 +158,7 @@ class AgentMenu(ModalScreen[str | None]):
         box.styles.offset = (x, y)
         options.highlighted = 0
         options.focus()
-        if self.status.state == "limited":
+        if parked(self.status):
             status = self.status
             self.run_worker(
                 lambda: move_offer(status),
