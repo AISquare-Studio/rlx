@@ -6,6 +6,167 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **The needs-you lane now flags what has stopped work and needs you to act:** an agent
+  whose turn failed on an API error (signed out, out of credit, overloaded), one a hand-over
+  stopped but could not start again, one whose pane is lost or that crashed, a manager down
+  with none to replace it, and tmux not answering. Each takes one row that says what to do
+  (one for the project when the manager or tmux is down), and the bell rings once when it
+  starts. A stopped, finished or paused agent, a manager on standby or at its usage limit,
+  and an agent a hand-over or a restart is taking on are never counted lost.
+- **rlx's folders have a size limit, and over it rlx frees what is safe and asks about the
+  rest.** The limit is automatic by default, the lower of a tenth of the free space and
+  25 GB (the pick shows what that is now), or set it in App settings ▸ User preferences ▸
+  Disk or as `[tidy] limit_gb`. When rlx's folders go over it, the watcher's tidy pass
+  starts early and frees what `rlx tidy` frees by itself, largest first, down to 80% of the
+  limit. If agents' work still holds them over, rlx asks that project's manager about it,
+  each folder with its size and why it is held: once when they cross the limit, then again a
+  day on while they stay over, or sooner once what is held grows by a tenth of the limit.
+  rlx frees none of that work itself, never asks you, takes no needs-you row and rings no
+  bell. The Doctor's disk row and `rlx tidy` say how much rlx's folders take against the
+  limit, what the last pass freed, what is held and whom rlx asked; a path tidy could not
+  free is said once on the board, and the Doctor's disk row warns about it. On native
+  Windows, where tidy only reports, rlx reads and says the size and frees nothing.
+
+### Changed
+
+- **What needs you is one calm dot now, and a 🔈 beside ⚙ Settings silences rlx in one
+  click.** The 🔔 and its count are gone from the sidebar, the board and `rlx fleet ls`: a
+  dot in the theme's own muted red (or the terminal's red) marks what needs you, with no
+  count, and its tooltip says so in words. Silence mode rings no bell and shows no needs-you
+  dot until you click it off (🔇 shows it is on), in every rlx open on this home; it is kept
+  across restarts, and it is the same switch as App settings ▸ Display ▸ Bell and needs-you
+  dots. If you had turned the bell off before, silence mode is on for you now; one click
+  brings the dots back.
+- **The needs-you lane lists only what needs you to act, as the sidebar does:** a permission
+  you granted leaves it as soon as the agent moves on; cards in review or blocked stay in
+  Work, not in the lane; and a question an agent asks you is its ❓ line on the board's
+  Stream, not a lane row (`/` then ❓ shows only the questions).
+- **A usage-limited agent whose move to another account failed shows 🚫 on its own sidebar
+  row,** and its needs-you row says what opening it offers: Move, the time another account
+  is free, or why none can take it.
+- **The board's Stream reads more quietly:** a past day's date is said once, on that day's
+  first line (every line keeps its time); a task's status shows on its latest line alone,
+  muted; a task's later moves in a run show its #n in place of its title, and its history in
+  the task reader leaves the title out too; an added task's line no longer draws "→ role";
+  and "sent to review" is marked 📤. The `/` filter still reads each whole line, and its
+  count stays true as lines come in and old ones go.
+- **The board draws each role's name in its own colour,** readable in every theme and the
+  same in the team block, on the Stream (in select mode too), in the task reader and in a
+  line's detail; a manager, a reviewer and an agent with no role no longer share one, and
+  none passes for your own lines. Done draws dimmer than doing in every theme, needs-you
+  rows no longer repeat what their key does, and the task reader no longer shows key= or a
+  lapsed lease.
+- **A sidebar group drags to any place in the list, as a project does,** and a faint guide
+  line runs down the left of each group's projects, from its header to its last project.
+- **The sidebar's Spawn agent opens on the manager role when the project has no active
+  manager,** and on a general-purpose agent when it has one.
+- **On a Mac, rlx reads each Claude account's login from the Keychain far less often:** at
+  start, when the app regains focus, when the Accounts page opens, and when you sign in or
+  remove an account through rlx, where before it read every account every ten seconds while
+  the app ran. An account whose login failed (expired, refused or signed out) is read again
+  every five minutes, so a sign-in done outside rlx shows in the service and the tray within
+  five minutes.
+- **On a Mac without Homebrew, the one-line installer asks for your password once,** at
+  sudo's own hidden prompt, then installs Homebrew, tmux, gh, git and Node without asking
+  again (Linux package installs too), and drops sudo when it ends; rlx never sees or keeps
+  the password. An install stopped part-way (Ctrl-C, a failure or a signal) no longer leaves
+  its idle keep-alive `sleep` running.
+- **After an install or an upgrade, and after rlx's home moves, rlx's service runs again**
+  (and its menu bar icon shows within seconds) when it was running before or when it starts
+  at login, never when you turned it off. The Doctor's service row and App settings ▸ User
+  preferences ▸ Tray say when the service is stopped, with a button that starts it.
+- **The phone shows a restart's or a switch's notes once, beside the agent it started,** and
+  a refusal or note that reaches the phone says where to act in rlx on the machine (for
+  example "in rlx's role settings on the machine") instead of a page path the phone does not
+  have.
+- **`rlx fleet gate` waits for the CPU as well as memory** (at spawn admission's thresholds,
+  running anyway after its bound), starts at most one gated run every 5 s, and caps a gated
+  pytest at 3 xdist workers (`[fleet] test_gate_workers`).
+
+### Fixed
+
+- **A Claude Code account and a Codex account with the same number no longer mix up their
+  usage** (only an account added while you had gone back to rlx 0.9.2 can share one; 0.10.2
+  listed this as a known limit). Each one's own usage, sign-in and usage limits decide
+  spawns, moves and hand-overs, so a limit one of them hits no longer keeps agents off the
+  other, and the Accounts page, `rlx accounts list --usage`, `rlx accounts usage` and the
+  sidebar show each its own usage, pace and fleet figures.
+- **A Claude Code dialog rlx does not know (such as "Teach auto mode about your
+  environment?") now reads as a dialog:** nothing types into it, and it takes a row in the
+  board's needs-you lane. So does an agent held at any dialog before its hooks have run,
+  Claude Code's question about a project's .mcp.json servers and its first-run theme choice
+  included; a picker you open in an agent's pane (/model, /hooks…) does not. The rows for
+  the folder-trust question, the first-run Security notes, a Codex dialog and an unsent
+  first message say what to do, in a short form at 70-80 columns. An agent spawned since you
+  opened rlx that first shows up already waiting on you rings the bell once, and nothing
+  else seen for the first time rings it; `rlx board -w` says to open such an agent in rlx,
+  where a click opens it.
+- **A manager on standby, waiting on you, no longer reads as gone after 30 minutes:** its
+  coders' questions stay its own, the watcher no longer files it as a stale agent, the
+  boards say "(on standby)" in place of a red "(stale)", and `rlx team prune` leaves it be.
+  A manager that is really gone still reads gone at once; one you started by hand reads gone
+  once its process has ended, or after a day of quiet where its process can't be told.
+- **A pause, by hand or for the home's move, keeps the agent's task claims** even when its
+  session's end arrives after the pause, and a resumed agent keeps its claims when the
+  process it replaced ends late. They went back to the board as "session ended", and the
+  agent had to claim its task again. A session you resume yourself, outside rlx, still gives
+  its claims back when you end it.
+- **An install upgraded from 0.10.1 now gets the menu bar or tray icon too** (macOS, and
+  Linux outside WSL): with nothing newer to install, `rlx upgrade` and the app's ⬆ row
+  reinstall the release you run with the `tray` extra, keeping every extra you had.
+- **A Claude Code or Codex session with only uv no longer says "hook failed" in the minutes
+  after a new rlx release, before PyPI serves it.** The plugin runs the newest rlx uv can
+  get until then, then the new one.
+- **rlx reads Codex 0.174's screens,** where a command you allowed now reads as working
+  again.
+- **`rlx metrics stats` dates each agent's cost by the price list that priced it:** Codex's
+  (2026-12-01), Anthropic's (2026-10-06), or each agent's own on a mixed team; its `--json`
+  adds `price_lists` beside `prices_as_of`. The Doctor's fleet capacity and anthropic
+  routing rows say their settings in words.
+- **"Codex is not installed" and "Claude Code is not installed" are no longer bold red** on
+  the Accounts page and in `rlx accounts`.
+- **An `RLX_HOME` or `AISQUARE_HOME` naming a user this machine doesn't have
+  (`~nosuchuser/x`) no longer ends every rlx command in a traceback:** rlx says in one line
+  that it can't use that home, and makes nothing.
+- **rlx no longer reads its own home folder (`~/.rlx`, or `~/.aisquare`) when it looks for a
+  project from a folder with no project marker,** nor through a link to it, a variable
+  naming such a link, or a spelling in another case on a volume that folds case; in a
+  sandbox, the Doctor's code index row no longer says "not evaluated" there.
+
+### Security
+
+- **rlx writes its explainability outbox readable only by your own account:** queued and
+  dead-lettered insight records, the receiver's last error, the delivery count and receipts,
+  the session join log and the SDK's inbox. Another account on the same machine can no
+  longer read the scrubbed prompt and note text waiting to ship.
+- **With redaction turned off, rlx says plainly that text leaves the machine as typed,**
+  with any password, key or token pasted into it: when you turn redaction off, when you
+  agree to shipping during setup, in `rlx explainability status`, in the Doctor's
+  explainability redaction row, on the Explainability page and in Remote. That covers
+  prompts and board notes shipped to the explainability gateway, what is sent to the CI
+  experiment, and a hand-over's brief to another agent, which may be another company's. The
+  "hand off across agents" switch no longer promises credentials are scrubbed with redaction
+  off.
+
+### For contributors
+
+- **docs/relax-principle.md says what may ring the bell or take a needs-you row:** only
+  something rlx itself failed at that a person must act on; waiting is never a need.
+- **A local test run no longer reads the machine it runs on:** the explainability proxy's
+  port (9090; a test serving its own stand-in there is marked `@pytest.mark.proxy_port`, and
+  the network guard refuses any other read, naming the seam), the Mac's file-event service
+  and memory pressure through a child's doctor, the temp folder of the agent session the run
+  is in, and the host name. The failures a local run showed and CI did not are fixed at
+  their cause, or skip with a stated reason.
+- **Each released section of CHANGELOG.md is pinned by its digest** in
+  `tests/test_changelog.py`: what a later version changes goes in that version's own entry.
+  The rules for the entry being written (one blank line; the app is rlx) read the newest
+  release's section too, so a release commit no longer hides them.
+- **CI's current Codex is 0.174.0,** and a native Codex leg no longer hangs in a test's
+  timeout dump or fails when a turn crosses midnight.
+
 ## [0.10.2.1] - 2026-12-03
 
 ### Fixed
