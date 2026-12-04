@@ -116,7 +116,7 @@ def test_rlx_says_in_one_line_that_it_cannot_use_the_home_and_makes_nothing(
 
 
 @pytest.mark.parametrize("spelt", [Path, PureWindowsPath], ids=["this-platform", "as-on-windows"])
-@pytest.mark.parametrize("variable", [paths.RLX_HOME_ENV])
+@VARIABLES
 def test_the_refusal_quotes_the_variable_as_written_however_its_path_is_spelt(
     named: str,
     spelt: type[PurePath],
@@ -127,7 +127,8 @@ def test_the_refusal_quotes_the_variable_as_written_however_its_path_is_spelt(
     """Integration-1 (run 47128976639): on Windows the refusal quoted the home as its path is
     spelt there, ``~rlx-ph1-nosuchuser\\x``, not as the person wrote it. Here the variable is
     read into a path spelt as Windows spells it, on any platform: the refusal still quotes the
-    variable's own text."""
+    variable's own text. For each home variable: one that read ``RLX_HOME`` alone fell back to
+    the path as spelt for its twin, and only the Windows spelling shows it (#7875 NIT 1)."""
     monkeypatch.setattr(paths, "named_home", lambda environment=None: spelt(AS_WRITTEN))
 
     result = runner.invoke(app, ["config", "list"])

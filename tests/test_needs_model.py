@@ -1,5 +1,5 @@
 """The needs model (``services.needs``): the one rule the board's lane, its bell and the
-sidebar's 🔔 read (0.10.3's bell core, RA1 and RA2; RA3 and RA6 added two kinds).
+sidebar's ● read (0.10.3's bell core, RA1 and RA2; RA3 and RA6 added two kinds).
 
 The UI tests (``test_the_bell_says_what_needs_you``, ``test_board_needs_you``,
 ``test_session_failures_need_you``) pin what each place shows; these pin the rule itself: what
@@ -86,20 +86,21 @@ def _row(
 def test_a_row_s_need_is_read_off_its_derived_state_never_its_stored_one(now: datetime) -> None:
     """RA2: a row stored ``attention`` whose pane moved on after a grant derives ``working`` and
     raises nothing; a row the fleet derives ``attention`` waits. A failed hand-over with no reset
-    is a need; a limit with a known reset (⏳) is waiting, never one."""
+    is a need; a limit with a known reset (⏳) is waiting, never one. (A lost or crashed row is
+    RA4's need: ``test_fleet_failures_need_the_person``.)"""
     assert needs.agent_need(_row(now, "a", "attention", stored="attention")) == needs.WAITING
     assert needs.agent_need(_row(now, "b", "working", stored="attention")) is None
     assert (
         needs.agent_need(_row(now, "c", "limited", stored="limited", failed=True)) == needs.HANDOVER
     )
     assert needs.agent_need(_row(now, "d", "limited", stored="limited")) is None
-    for state in ("waiting", "exited", "lost", "paused", "unknown"):
+    for state in ("waiting", "exited", "paused", "unknown"):
         assert needs.agent_need(_row(now, "e", state)) is None, state
 
 
 def test_the_bell_sounds_once_for_an_agent_seen_before_that_newly_waits(now: datetime) -> None:
     """``rings``: never on the first frame, nor for an agent first seen; once when a seen agent
-    starts to wait; not again while it waits. A failed hand-over counts in the 🔔 but has never
+    starts to wait; not again while it waits. A failed hand-over counts in the ● but has never
     sounded the bell, and a question is no agent's."""
     quiet = {"agt_a": None, "agt_b": None}
     waits = {"agt_a": needs.WAITING, "agt_b": None}
@@ -113,6 +114,7 @@ def test_the_bell_sounds_once_for_an_agent_seen_before_that_newly_waits(now: dat
     assert needs.frame([_row(now, "a", "attention"), _row(now, "b", "working")]) == {
         "agt_a": needs.WAITING,
         "agt_b": None,
+        needs.PROJECT_KEY + PROJECT.id: None,  # the project's own need (RA5): none here
     }
 
 
@@ -140,9 +142,24 @@ def test_the_needs_come_in_the_lane_s_order_and_no_frame_raises_no_agent_s(now: 
     assert [need.agent_id for need in found] == ["agt_a", "agt_c", None]
     assert [(need.kind, need.subject) for need in before_a_frame] == [(needs.QUESTION, "manager")]
     assert needs.KINDS == (
-        needs.WAITING, needs.FAILED, needs.HANDOVER, needs.NOT_RESTARTED, needs.QUESTION
-    )  # fmt: skip
-    assert {needs.WAITING, needs.FAILED, needs.HANDOVER, needs.NOT_RESTARTED} == needs.AGENT_KINDS
+        needs.FLEET_DOWN,
+        needs.MANAGER_DOWN,
+        needs.WAITING,
+        needs.FAILED,
+        needs.LOST,
+        needs.CRASHED,
+        needs.HANDOVER,
+        needs.NOT_RESTARTED,
+        needs.QUESTION,
+    )
+    assert {
+        needs.WAITING,
+        needs.FAILED,
+        needs.HANDOVER,
+        needs.NOT_RESTARTED,
+        needs.LOST,
+        needs.CRASHED,
+    } == needs.AGENT_KINDS
 
 
 OVERLOADED = "server_error: Overloaded"
@@ -173,11 +190,13 @@ def test_a_failed_turn_and_a_hand_over_that_did_not_restart_ring_once_per_flip(
     moving = needs.remember(
         working, needs.frame([_row(now, "a", "working")])
     )  # b out of the listing
-    assert moving == {"agt_a": None, "agt_b": None}
+    assert moving == {"agt_a": None, "agt_b": None, needs.PROJECT_KEY + PROJECT.id: None}
     back = needs.frame([_row(now, "a", "working"), stopped])
     assert needs.rings(moving, back), "b seen before: its flip rings"
     assert not needs.rings(needs.remember(moving, back), back), "and only once"
-    assert not needs.rings({"agt_a": None}, back), "an agent first seen rings nothing"
+    assert not needs.rings({"agt_a": None, needs.PROJECT_KEY + PROJECT.id: None}, back), (
+        "an agent first seen rings nothing"
+    )
 
 
 LABEL_10 = "coder-1234"
@@ -250,5 +269,8 @@ def test_the_bell_forgets_an_agent_gone_past_the_ra6_window(now: datetime) -> No
 
     past = left + needs.FORGET_AFTER + timedelta(seconds=1)
     assert not bell.ring(needs.frame([a]), past)
-    assert (bell.seen, bell.gone_since) == ({"agt_a": None}, {}), "b is forgotten"
+    assert (bell.seen, bell.gone_since) == (
+        {"agt_a": None, needs.PROJECT_KEY + PROJECT.id: None},
+        {},
+    ), "b is forgotten"
     assert not bell.ring(needs.frame([a, stopped]), past), "first seen again: no bell"

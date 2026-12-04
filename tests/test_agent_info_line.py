@@ -157,8 +157,7 @@ def test_the_info_line_reads_in_the_owners_order_with_effort_and_account() -> No
     )
     full = _status(state="attention", detail="Claude needs your permission", slot=2)
     assert info_line(full, LABELS, _claude({2: 42.0})).plain == (
-        "🔨 coder-auth  🔔 attention  work · 42%  claude-opus-5-5 high  "
-        "Claude needs your permission"
+        "🔨 coder-auth  ● attention  work · 42%  claude-opus-5-5 high  Claude needs your permission"
     )
 
 
@@ -238,8 +237,9 @@ def test_the_label_keeps_six_characters_and_a_narrower_row_is_cut_at_its_end() -
     assert at_37(label="tester-01m5d34v", role="tester", state="waiting", slot=4) == (
         "🧪 tester…  ◦ waiting  account 4 · 4…"
     )
+    # The needs-you dot is one cell where the bell was two (OA3): the label keeps one more.
     assert at_37(label="coder-01m5d34v", state="attention", slot=2) == (
-        "🔨 coder-…  🔔 attention  work · 42%…"
+        "🔨 coder-0…  ● attention  work · 42%…"
     )
     # The manager's label is shorter than the floor: never cut.
     manager = _status(label="manager", role="manager", state="waiting", slot=1)

@@ -157,8 +157,11 @@ def _explainability_decision(flag: bool | None) -> bool | None:
             return None
     except Exception:  # an optional step may not break setup
         return None
-    captures = explainability_service.ShippingOffer.CAPTURES
-    return typer.confirm(f"Ship {captures} to the explainability gateway?", default=False)
+    level = explainability_service.redaction_now()
+    question = f"Ship {explainability_service.what_ships(level)} to the explainability gateway?"
+    # Said before the question, with redaction off: what the answer sends (SH2).
+    said = explainability_service.redaction_off_said(level)
+    return typer.confirm(f"{said} {question}" if said else question, default=False)
 
 
 def status() -> None:

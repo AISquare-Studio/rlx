@@ -269,7 +269,7 @@ def test_in_a_narrow_sidebar_the_mark_gives_way_and_no_chip_is_cut(
         _fleet_row("coder-codex", "codex", "attention", project=project.id, slot=5),
         _fleet_row("coder-claude", "claude-code", "working", project=project.id, slot=2),
     ]
-    tails = {"tester-1": "💤 exited(0)", "coder-codex": "🔔 #5·100%", "coder-claude": "▶ #2·64%"}
+    tails = {"tester-1": "💤 exited(0)", "coder-codex": "● #5·100%", "coder-claude": "▶ #2·64%"}
 
     async def run() -> dict[str, str]:
         app = FleetApp(refresh_seconds=3600, doctor=lambda: [], accounts=_overview)
