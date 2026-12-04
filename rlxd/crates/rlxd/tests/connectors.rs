@@ -1088,6 +1088,10 @@ fn the_cli_prints_rlxds_data_bare() {
     assert_eq!(output.status.code(), Some(0), "{output:?}");
     let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(printed, data);
+    // A feature command, which starts rlx's active ping where it is on: the home's config
+    // turns it off, so no ping started (#83), and its state, if any, names none.
+    let state = std::fs::read_to_string(home.root().join("state.json")).unwrap_or_default();
+    assert!(!state.contains("active_ping"), "{state}");
 }
 
 // --- 4.3: the app's environment ---------------------------------------------------------
