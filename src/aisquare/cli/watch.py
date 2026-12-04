@@ -27,7 +27,7 @@ import functools
 import logging
 import re
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -372,6 +372,7 @@ def _session_lines(
     switches: Mapping[str, str] | None = None,
     names: Mapping[str, str] | None = None,
     fleet: Sequence[FleetAgentStatus] = (),
+    standing: Collection[str] = frozenset(),
     styles: Mapping[str, str] | None = None,
 ) -> Text:
     """The sessions block: who is here, in what state, on which account, how long ago — one row
@@ -392,6 +393,11 @@ def _session_lines(
     board's project, it was the hub's under ``AISQUARE_TEAM_HUB``, where no agent is (round
     22). A session with none shows the chip alone.
 
+    A session quiet past 30 minutes is marked ``(stale)``, unless it is on standby
+    (``standing``, the board read's ``team.standing_by``): then ``(on standby)``, and no red. One
+    whose fleet row reads gone in ``fleet`` (``team.gone_in``: lost, exited, out of reach) is no
+    standby, whatever mark outlived it.
+
     The account is named by ``labels`` (``services.claude_accounts.slot_labels``
     — the alias, as every other surface shows it; review of #205, third round).
     A caller on an event loop passes its own map, read off that loop — the
@@ -410,6 +416,7 @@ def _session_lines(
     if labels is None:
         labels = accounts_service.slot_labels() if accounts > 1 else {}
     rows = {status.agent.session_id: status for status in fleet if status.agent.session_id}
+    standing = frozenset(standing) - team_service.gone_in(fleet)
     for session in live:
         emoji = role_icon(session.role)
         style = _ROLE_STYLE.get(session.role, ROLE_STYLE_NONE)
@@ -443,8 +450,10 @@ def _session_lines(
             if off:
                 text.append("  ⚠ off-ladder", style="bold yellow")
         text.append(f"  {minutes}m", style="dim")
-        if minutes > 30:
-            text.append("  (stale)", style="red dim")
+        if not team_service.present(session, now, standing):
+            text.append(f"  {team_service.STALE_MARK}", style="red dim")
+        elif session.id in standing:
+            text.append(f"  {team_service.STANDBY_MARK}", style="dim")
         if session.focus:
             text.append(f"  🎯 {one_row(session.focus)}", style="italic")
         text.append("\n")
@@ -836,7 +845,11 @@ def board_frame(height: int, width: int, project: ProjectInfo | None = None) -> 
             _log.warning("board -w could not read the fleet (%r)", exc)
             unread = True
         drawn = needs_model.drawn(fleet, silenced=quiet)
-        text.append(_session_lines(sessions, switches=switches, names=names, fleet=drawn))
+        text.append(
+            _session_lines(
+                sessions, switches=switches, names=names, fleet=drawn, standing=read.standing
+            )
+        )
         if unread:
             said = FLEET_UNREAD_QUIET if quiet else FLEET_UNREAD_PLAIN
             text.append(f"  {said}\n", style="dim")
