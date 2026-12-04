@@ -432,10 +432,22 @@ class UpgradePlan:
     only when there is a move to make (the reviewer's m7 on #31)."""
     home_blocked: str | None = None
     """What the move cannot pause, in plain words: the move is refused for it."""
+    tray: bool = False
+    """Whether the reinstall adds the ``tray`` extra this install lacks
+    (``install_route.tray_to_add``), on a route the upgrade runs: with a newer release, as
+    every upgrade of a PyPI uv tool does (#34); with none, alone (:attr:`tray_only`). Only
+    where the tray would show once added (``install_route.tray_could_run``)."""
 
     @property
     def runnable(self) -> bool:
         return self.reason is None
+
+    @property
+    def tray_only(self) -> bool:
+        """Whether the run installs nothing newer and adds the ``tray`` extra: the release that
+        runs, reinstalled with it, unpinned as every upgrade is (PL15). An install 0.10.1's
+        upgrade moved to this release kept only the extras it had, so it has no tray icon."""
+        return self.tray and self.target is None and self.update_available is False
 
     @property
     def backwards(self) -> bool:
@@ -645,7 +657,8 @@ class UpgradePlan:
 
     @property
     def up_to_date(self) -> bool:
-        """Nothing to install: the pin is what runs, or nothing newer is published.
+        """Nothing to install: the pin is what runs, or nothing newer is published and the
+        install has every extra it should (:attr:`tray_only` is something to install).
 
         A running version AHEAD of PyPI's (a pre-release, a mirror) is up to
         date here — moving it would be a downgrade, and a downgrade is only ever
@@ -653,7 +666,7 @@ class UpgradePlan:
         """
         if self.target is not None:
             return install_route.same_version(self.target, self.current)
-        return self.update_available is False
+        return self.update_available is False and not self.tray
 
 
 @dataclass(frozen=True)
@@ -703,6 +716,9 @@ class UpgradeReport:
     notes: tuple[str, ...] = ()
     home: HomeMove | None = None
     """The home's move, when the plan had one (:attr:`UpgradePlan.home_move`)."""
+    tray_problem: str | None = None
+    """Why the ``tray`` extra was not added, in a run that moved the home all the same with
+    the release kept (:func:`_moves_the_home_anyway`); ``None`` otherwise."""
 
     @property
     def installed(self) -> bool:
@@ -711,8 +727,14 @@ class UpgradeReport:
 
     @property
     def upgraded(self) -> bool:
-        """Whether a NEW process reports the version this upgrade was for."""
-        return self.installed and self.problem is None and self.version is not None
+        """Whether a NEW process reports the version this upgrade was for, with what it was for:
+        the tray's add too, for a tray-only run."""
+        return (
+            self.installed
+            and self.problem is None
+            and self.tray_problem is None
+            and self.version is not None
+        )
 
 
 def newer_release(latest: str | None, current: str) -> bool | None:
@@ -834,7 +856,53 @@ def upgrade_plan(
         home_refusal=home_refusal,
         home_busy=home_busy,
         home_blocked=home_blocked,
+        tray=(
+            reason is None
+            and install_route.tray_to_add(route)
+            and not (home_move is not None and _tray_not_added_here(__version__))
+        ),
     )
+
+
+TRAY_NOT_ADDED_KEY = "updates.tray_not_added"
+"""``ui_state``: the release whose add of the ``tray`` extra failed in a run that left its old
+home where it was (review of #748, MAJOR 2). While that home is still to move, the plan moves
+it alone (:func:`_tray_not_added_here`): a retry or a *Move rlx's home* press never reinstalls
+first. Once the home has moved, the add is offered again, as a press of its own."""
+
+
+def record_tray_not_added(version: str) -> None:
+    """Remember that ``version``'s add of the tray failed with its home not moved
+    (:data:`TRAY_NOT_ADDED_KEY`). Never raises: a store that will not take it costs one more
+    reinstall at the next press, never the run's own report."""
+    try:
+        with store_session() as store:
+            store.set_ui_state(TRAY_NOT_ADDED_KEY, version)
+    except Exception:
+        return
+
+
+def _tray_not_added_here(version: str) -> bool:
+    """Whether :func:`record_tray_not_added` said ``version``. Read with a plain ``query_only``
+    connection, as :func:`_live_fleet_agents` reads the fleet: the plan writes nothing. A store
+    that cannot answer says no."""
+    database = paths.db_path()
+    try:
+        if not database.is_file() or database.stat().st_size == 0:
+            return False
+        connection = sqlite3.connect(str(database), timeout=2.0)
+    except (OSError, sqlite3.Error):
+        return False
+    try:
+        connection.execute("PRAGMA query_only = ON")
+        row = connection.execute(
+            "SELECT value FROM ui_state WHERE key = ?", (TRAY_NOT_ADDED_KEY,)
+        ).fetchone()
+    except sqlite3.Error:
+        return False
+    finally:
+        connection.close()
+    return row is not None and install_route.same_version(str(row[0]), version)
 
 
 def planned_home_move() -> tuple[str | None, str | None]:
@@ -1569,10 +1637,14 @@ def hooks_stuck(
     return binaries, error
 
 
-def upgrade(plan: UpgradePlan, *, to_stderr: bool = False) -> UpgradeReport:
+def upgrade(
+    plan: UpgradePlan, *, to_stderr: bool = False, progress: Callable[[str], None] | None = None
+) -> UpgradeReport:
     """Run the plan: install, confirm the version in a NEW process, refresh the hooks.
 
-    ``to_stderr`` sends the installer's output to stderr, for ``--json``.
+    ``to_stderr`` sends the installer's output to stderr, for ``--json``. ``progress`` is
+    handed each step the home's move says as the new install's mover makes it (0.10.2.1): what
+    it pauses and resumes, as a move with nothing to install says them (:func:`move_home_here`).
     Nothing after the installer imports anything (see the module docstring);
     the version check and the hook refresh are the new install's own
     processes. A hook site that fails is reported and the rest still run.
@@ -1588,24 +1660,36 @@ def upgrade(plan: UpgradePlan, *, to_stderr: bool = False) -> UpgradeReport:
     # that release does not have at every login, and nothing there could take it away (M1).
     item_said, taken = _no_login_item_for(service_login, plan.target or plan.latest_version)
     code = install_route.run_installer(plan.argv, env=plan.env, to_stderr=to_stderr)
+    tray_problem: str | None = None
     if code != 0:
         # Asked too: uv resolves before it replaces anything (measured, uv 0.12.19), so a
         # run it could not resolve, as under a cutoff that excludes even the release that
         # runs, leaves that release installed, and no reinstall from nothing is needed.
         kept, _ = _installed_version(plan)
-        if taken is not None and (kept is None or not lacks_the_service(kept)):
-            # The move did not happen: what was taken away for it comes back as it was.
-            item_said = _put_the_login_items_back(service_login, taken) or item_said
-        service_said = _start_the_service_again(service_host, plan, kept) if service_ran else None
-        return UpgradeReport(
-            plan,
-            exit_code=code,
-            version=kept,
-            problem=f"{plan.argv[0]} exited {code}",
-            notes=tuple(note for note in (item_said, service_said) if note),
-        )
+        if not _moves_the_home_anyway(plan, kept):
+            if taken is not None and (kept is None or not lacks_the_service(kept)):
+                # The move did not happen: what was taken away for it comes back as it was.
+                item_said = _put_the_login_items_back(service_login, taken) or item_said
+            service_said = (
+                _start_the_service_again(service_host, plan, kept) if service_ran else None
+            )
+            return UpgradeReport(
+                plan,
+                exit_code=code,
+                version=kept,
+                problem=f"{plan.argv[0]} exited {code}",
+                notes=tuple(note for note in (item_said, service_said) if note),
+            )
+        # Only the tray's add failed, the release that runs kept: its home still moves.
+        tray_problem = f"{plan.argv[0]} exited {code}"
     ran = _as_recorded(plan.route)
-    version, problem = _verify(plan, ran)
+    if tray_problem is not None:
+        version, problem = kept, None
+    else:
+        version, problem = _verify(plan, ran)
+        if problem is not None and _moves_the_home_anyway(plan, version):
+            # uv said yes and its receipt still lacks the extra: the same, the release kept.
+            tray_problem, problem = problem, None
     # The login items first, by what is in place now (S2, #33): into a release with no service,
     # the item goes; where the installer said yes but the release in place has the service (one
     # other than asked for, or this one still), what was taken away for the move comes back as
@@ -1627,7 +1711,9 @@ def upgrade(plan: UpgradePlan, *, to_stderr: bool = False) -> UpgradeReport:
         # The new install moves the home after it said its version, while the service is still
         # stopped and before any hook is rewritten (#31): the service then starts on the home
         # where it now is, and the sites are read again at their new places.
-        home = move_home_in(_new_install_script(plan.route.facts), version=version)
+        home = move_home_in(
+            _new_install_script(plan.route.facts), version=version, progress=progress
+        )
     if version is not None and not lacks_the_service(version):
         # Only ever refreshed, never made (design #1875), by the install now in place, as its
         # hooks are: a new path to rlx, a new PATH, and after the home moved (#31), the home
@@ -1647,11 +1733,13 @@ def upgrade(plan: UpgradePlan, *, to_stderr: bool = False) -> UpgradeReport:
         which = f"PyPI's latest for Python {python}" if python else "PyPI's latest"
         held = f"{which} is {latest}; " if pypis else ""
         notes.append(f"{held}uv picks {version} here{now}")
-    notes.append(
-        f"rlx, `{prog.word()} serve` and `{prog.word()} remote serve` processes that were "
-        "already "
-        f"running keep {plan.current} until they are restarted"
-    )
+    if not (plan.tray_only and install_route.same_version(version or "", plan.current)):
+        # Not after the tray alone: those processes run the release in place (PL15).
+        notes.append(
+            f"rlx, `{prog.word()} serve` and `{prog.word()} remote serve` processes that were "
+            "already "
+            f"running keep {plan.current} until they are restarted"
+        )
     if unkept is not None:
         notes.append(unkept)
     if version is not None and lacks_refresh_hooks(version):
@@ -1661,7 +1749,29 @@ def upgrade(plan: UpgradePlan, *, to_stderr: bool = False) -> UpgradeReport:
     sites = _sites_after_move(plan) if home is not None and home.moved else plan.refresh
     hooks = tuple(_refresh(site, plan.route.facts) for site in sites)
     return UpgradeReport(
-        plan, exit_code=code, version=version, hooks=hooks, notes=tuple(notes), home=home
+        plan,
+        exit_code=code,
+        version=version,
+        hooks=hooks,
+        notes=tuple(notes),
+        home=home,
+        tray_problem=tray_problem,
+    )
+
+
+def _moves_the_home_anyway(plan: UpgradePlan, version: str | None) -> bool:
+    """Whether a run whose add of the tray failed still moves the old home (review of #748,
+    MAJOR 2): a tray-only run (:attr:`UpgradePlan.tray_only`) with a home to move, whose
+    install in place answers the release that runs (``version``). The add was all it would have
+    installed, so that release is kept, and the move it needed anyway goes ahead by it. Before,
+    the home stayed where it was, nothing said so, and every retry and every *Move rlx's home*
+    press reinstalled first."""
+    return (
+        plan.tray_only
+        and plan.home_move is not None
+        and not plan.backwards
+        and version is not None
+        and install_route.same_version(version, plan.current)
     )
 
 
@@ -1840,7 +1950,9 @@ def _verify(plan: UpgradePlan, ran: install_route.InstallRoute) -> tuple[str | N
     newer and the receipt uv wrote for the install that ``ran`` (:func:`_as_recorded`)
     explains nothing the plan had not accounted for: a recorded cutoff the plan had compared
     excused a real no-op as ✓ (#257). Settings only that receipt records
-    (:func:`_newly_recorded`), and an unknown latest, make it the release uv picks.
+    (:func:`_newly_recorded`), and an unknown latest, make it the release uv picks. A run
+    that only adds the tray (:attr:`UpgradePlan.tray_only`) keeps the version, and succeeds
+    when that receipt records the extra.
     """
     found, problem = _installed_version(plan)
     if found is None:
@@ -1857,6 +1969,14 @@ def _verify(plan: UpgradePlan, ran: install_route.InstallRoute) -> tuple[str | N
     latest = plan.latest_version
     if not install_route.same_version(found, plan.current) or latest is None:
         return found, None
+    if plan.tray_only:
+        # The release that runs, as asked: what moved is the receipt, which records the tray
+        # now, or uv's success changed nothing this run was for (PL15).
+        if ran.receipt is not None and install_route.TRAY_EXTRA in ran.receipt.extras:
+            return found, None
+        return found, (
+            f"uv reported success but the install still lacks the {install_route.TRAY_EXTRA} extra"
+        )
     if _newly_recorded(plan, ran):
         # A setting in uv's own config (uv.toml, UV_EXCLUDE_NEWER) the plan could not see held
         # it back: what uv picks, said with those settings named (upgrade()'s note).
