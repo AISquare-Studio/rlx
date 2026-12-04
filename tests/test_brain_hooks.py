@@ -1076,29 +1076,66 @@ def test_a_daemon_thread_the_hook_started_is_not_waited_for_and_named_on_the_bra
     """As an exit waits for no daemon thread: the hook's reply does not wait for one, and the
     brain names it on its own log, never in the hook's stderr, which ``rlx hook``'s exit
     leaves empty of it (review #2562 round 2, m1)."""
-    import time
-
     from aisquare.services import agent_events
 
     handle = agent_events.handle
     release = threading.Event()
+    # Every wait for the thread's end, with its timeout: Thread.join, and beneath it what a
+    # wait for a thread's end comes to, its handle's join (3.13) or its state lock (3.11
+    # and 3.12). Nothing else of the thread's is an end to wait on: its one Event,
+    # _started, is set before start() returns (#86).
+    waits: list[str] = []
+
+    class Handle:
+        """The thread's handle (3.13), whose join is recorded."""
+
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def join(self, *args: Any) -> Any:
+            waits.append(f"handle.join{args}")
+            return self._inner.join(*args)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
 
     def handle_and_leave_a_daemon(*args: Any, **kwargs: Any) -> str:
-        threading.Thread(target=lambda: release.wait(60), name="hook-daemon", daemon=True).start()
+        thread = threading.Thread(target=lambda: release.wait(60), name="hook-daemon", daemon=True)
+        thread.start()
+        own = vars(thread)
+        if "_handle" in own:  # 3.13
+            own["_handle"] = Handle(own["_handle"])
         return handle(*args, **kwargs)
 
-    _stop_hook(tmp_path)  # once without, for the time a Stop takes here
-    started = time.monotonic()
+    join = threading.Thread.join
+
+    def recording_join(thread: threading.Thread, timeout: float | None = None) -> None:
+        if thread.name == "hook-daemon":
+            waits.append(f"join(timeout={timeout})")
+        join(thread, timeout)
+
     plain = _stop_hook(tmp_path)
-    took_plain = time.monotonic() - started
     capsys.readouterr()
     monkeypatch.setattr(agent_events, "handle", handle_and_leave_a_daemon)
+    monkeypatch.setattr(threading.Thread, "join", recording_join)
+    state_lock_wait = getattr(threading.Thread, "_wait_for_tstate_lock", None)
+    if state_lock_wait is not None:  # 3.11 and 3.12
+
+        def recording_state_lock_wait(
+            thread: threading.Thread, block: bool = True, timeout: float = -1
+        ) -> None:
+            if thread.name == "hook-daemon" and block:  # is_alive() asks without blocking
+                waits.append(f"_wait_for_tstate_lock(timeout={timeout})")
+            state_lock_wait(thread, block, timeout)
+
+        monkeypatch.setattr(threading.Thread, "_wait_for_tstate_lock", recording_state_lock_wait)
     try:
-        started = time.monotonic()
         result = _stop_hook(tmp_path)
-        took = time.monotonic() - started
+        # Not waited for, wholly or in part: it still runs, blocked for a minute, and the
+        # hook never waited for its end, with or without a timeout. No time is compared,
+        # which a loaded runner makes noise of (#86).
         assert [t for t in threading.enumerate() if t.name == "hook-daemon"], "it runs on"
-        assert took < took_plain + 1.0, f"the hook waited for it: {took:.2f}s"
+        assert waits == [], f"the hook waited for it: {waits}"
         assert base64.b64decode(result["stderr_b64"]) == base64.b64decode(plain["stderr_b64"])
         log = capsys.readouterr().err
         assert "daemon threads ['hook-daemon'] still run" in log
