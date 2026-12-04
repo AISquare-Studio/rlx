@@ -23,6 +23,7 @@ from typing import Any
 
 import pytest
 from pydantic import ValidationError
+from textual.geometry import Region
 from textual.pilot import Pilot
 from textual.widgets import Input, Label, Select, Static, TabbedContent
 from textual.widgets._select import SelectCurrent
@@ -462,7 +463,7 @@ def test_the_app_says_the_limit_in_words_and_never_its_key(free: dict[str, int])
 
     seen = _drive(scenario)
     assert seen["options"] == [
-        "Automatic: 25.0 GB now",
+        "Automatic: 25.0 GB",
         "10 GB",
         "25 GB",
         "50 GB",
@@ -483,27 +484,54 @@ def test_automatic_says_what_it_comes_to_on_a_fuller_disk(free: dict[str, int]) 
         pick = host.query_one(f"#{TIDY_LIMIT}", Select)
         return str(pick._options[0][0])
 
-    assert _drive(scenario) == "Automatic: 5.0 GB now"
+    assert _drive(scenario) == "Automatic: 5.0 GB"
 
 
 @pytest.mark.parametrize("size", [(120, 50), (80, 24)], ids=["120x50", "80x24"])
+@pytest.mark.parametrize(
+    ("free_bytes", "said"),
+    [
+        (267 * GB, "Automatic: 25.0 GB"),
+        (9_999 * 10**6, "Automatic: 999 MB"),
+        (999 * 10**6, "Automatic: 99.9 MB"),
+    ],
+    ids=["25GB", "widest", "under-100MB"],
+)
 def test_the_closed_pick_says_what_automatic_comes_to(
-    free: dict[str, int], size: tuple[int, int]
+    free: dict[str, int], size: tuple[int, int], free_bytes: int, said: str
 ) -> None:
-    """Tester #8243, MINOR 1: once the free space was read, the open list said "Automatic:
-    25.0 GB now", but the closed pick, which is what a person sees, still said "Automatic".
-    This reads the closed pick's own label (``SelectCurrent``), scrolled to at 80x24, not the
-    list's options."""
+    """Tester #8243, MINOR 1: once the free space was read, the open list said what Automatic
+    comes to, but the closed pick, which is what a person sees, still said "Automatic". Tester
+    #8282, NIT 1: the 26-cell pick then cut the label's last word, "now", with no ellipsis.
+
+    This reads the cells the terminal shows across the closed pick (the composited screen,
+    scrolled to at 80x24), not the label's text: the whole label is drawn on the pick's one
+    row, for 25 GB and for the widest figure the automatic limit says (999.9 MB, said in whole
+    MB: "Automatic: 999.9 MB" wraps)."""
+    free["bytes"] = free_bytes
 
     async def scenario(pilot: Pilot[None], host: AppHost) -> tuple[str, str, bool]:
         pick = host.query_one(f"#{TIDY_LIMIT}", Select)
         pick.scroll_visible(animate=False)
         await settle(pilot)
         shown = pick.query_one(SelectCurrent)
-        drawn = shown.query_one("#label", Static).render()
-        return str(shown.label), str(drawn), pick.expanded
+        return str(shown.label), _cells_drawn(host, shown.region), pick.expanded
 
-    assert _drive(scenario, size) == ("Automatic: 25.0 GB now", "Automatic: 25.0 GB now", False)
+    label, drawn, expanded = _drive(scenario, size)
+    assert (label, expanded) == (said, False)
+    rows = drawn.splitlines()
+    assert len(rows) == 3 and f" {said} " in rows[1], f"the closed pick draws {drawn!r}"
+
+
+def _cells_drawn(host: AppHost, region: Region) -> str:
+    """What the terminal shows across ``region``, row by row: the composited screen, cut by
+    cells (``Strip.crop``), not a widget's text, which holds what its width cuts."""
+    strips = host.screen._compositor.render_full_update(simplify=True).strips
+    rows = []
+    for y in range(region.y, region.bottom):
+        (strip,) = strips[y]
+        rows.append("".join(segment.text for segment in strip.crop(region.x, region.right)))
+    return "\n".join(rows)
 
 
 def test_a_size_picked_is_kept_and_ctrl_z_puts_automatic_back(free: dict[str, int]) -> None:

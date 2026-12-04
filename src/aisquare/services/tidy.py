@@ -1404,7 +1404,9 @@ def _free_agent_tmpdir(directory: Path, owner: Path, roots: Roots) -> Callable[[
 # not in the watcher: when it is due, the one-at-a-time lock, the stamp, the receipt.
 
 RECEIPT_BYTES = 10**9
-"""What a pass must free before it says so on a board: 1 GB (the owner's brief)."""
+"""What a pass must free before it says so on a board: 1 GB (the owner's brief). A pass that
+could not free a path the pass before it freed or did not try says so whatever it freed
+(:attr:`PassReport.failed_anew`): a failed delete is said once, on a board too."""
 PASS_LOCK_PREFIX = "rlx-tidy-"
 """The pass lock's name before the user id: ``rlx-tidy-<uid>.lock`` in the system temp dir."""
 
@@ -1430,7 +1432,8 @@ class PassReport:
     not_freed: int
     kept: int
     receipt: str | None = None
-    """The line said on a board: only for a pass that freed :data:`RECEIPT_BYTES` or more."""
+    """The line said on a board: only for a pass that freed :data:`RECEIPT_BYTES` or more, or
+    could not free a path anew (:attr:`failed_anew`)."""
     board: str | None = None
     """The board it was said on: the one most of the freed bytes count to."""
     stamp_error: str | None = None
@@ -1563,10 +1566,10 @@ def periodic_pass(
     for not at all: the pass stays due), the same rules as ``rlx tidy``, :func:`plan` then
     :func:`apply`. Its stamp is written under the lock, whether the pass finished or raised,
     so a pass that keeps failing is tried once per interval, never every tick. Quiet: it wakes
-    and nudges no one; a pass that freed :data:`RECEIPT_BYTES` or more says so in one line on
-    one board (:func:`_say_it`). ``None``: not due, off, another pass is running, or a move of
-    the home is (:func:`a_home_move_runs`). Never on native Windows, where tidy deletes nothing
-    (:data:`DELETES`).
+    and nudges no one; a pass that freed :data:`RECEIPT_BYTES` or more, or could not free a path
+    anew, says so in one line on one board (:func:`_say_it`). ``None``: not due, off, another
+    pass is running, or a move of the home is (:func:`a_home_move_runs`). Never on native
+    Windows, where tidy deletes nothing (:data:`DELETES`).
 
     OA6, under the same lock: after the plan, rlx's folders are counted in full (or the last
     count kept where it holds, :func:`_begin`). A pass that begins over its limit frees what
@@ -1643,7 +1646,7 @@ def periodic_pass(
             )
         except OSError as exc:  # the pass ran: said so, never as a failed pass (MINOR 1)
             report = replace(report, stamp_error=f"{type(exc).__name__}: {exc}")
-    if report.freed_bytes < RECEIPT_BYTES:
+    if report.freed_bytes < RECEIPT_BYTES and not report.failed_anew:
         return report
     return _say_it(report, done)
 
@@ -1780,33 +1783,40 @@ def receipt_text(report: PassReport) -> str:
 
     OA6 adds why, for a pass that began over its limit: ``. rlx's folders were over their
     25.0 GB limit; now 20.3 GB``; and the paths it could not free that the pass before it did
-    not fail on too: ``. 2 paths could not be freed``, once (the Doctor's row names them)."""
+    not fail on too: ``. 2 paths could not be freed``, once (the Doctor's row names them). A
+    pass that freed nothing says that alone: ``tidy could not free 1 path``."""
     parts = []
     for rules, one, many in _RECEIPT_PARTS:
         count = sum(report.freed.get(rule, 0) for rule in rules)
         if count:
             parts.append(f"{count} {one if count == 1 else many}")
-    said = f"tidy freed {size_text(report.freed_bytes)}"
-    said = f"{said}: {', '.join(parts)}" if parts else said
+    failed = report.failed_anew
+    paths_ = f"{failed} {'path' if failed == 1 else 'paths'}"
+    if report.freed_bytes or not failed:
+        said = f"tidy freed {size_text(report.freed_bytes)}"
+        said = f"{said}: {', '.join(parts)}" if parts else said
+        tail = f". {paths_} could not be freed" if failed else ""
+    else:
+        said, tail = f"tidy could not free {paths_}", ""
     if report.limit is not None and report.began is not None and report.began > report.limit:
         now = size_text(report.ended if report.ended is not None else report.began)
         said += f". rlx's folders were over their {size_text(report.limit)} limit; now {now}"
-    if report.failed_anew:
-        paths_ = "path" if report.failed_anew == 1 else "paths"
-        said += f". {report.failed_anew} {paths_} could not be freed"
-    return said
+    return said + tail
 
 
 def receipt_board(done: Report) -> str | None:
     """The board most of what the pass freed counts to (each item's :attr:`Item.board`), the
-    first by id on a tie; ``None`` when none of it counts to one."""
-    shares: dict[str, int] = {}
-    for item in done.freed:
-        if item.board is not None:
-            shares[item.board] = shares.get(item.board, 0) + item.bytes
-    if not shares:
-        return None
-    return min(shares, key=lambda board: (-shares[board], board))
+    first by id on a tie; where none of it does (a pass said for a failed delete alone), the
+    board most of what it could not free counts to. ``None`` when none of either counts to
+    one."""
+    for items in (done.freed, [item for item, _why in done.failed]):
+        shares: dict[str, int] = {}
+        for item in items:
+            if item.board is not None:
+                shares[item.board] = shares.get(item.board, 0) + item.bytes
+        if shares:
+            return min(shares, key=lambda board: (-shares[board], board))
+    return None
 
 
 def _say_it(report: PassReport, done: Report) -> PassReport:
@@ -1991,26 +2001,34 @@ class _Measured:
     whole: bool
     unreadable: tuple[Path, ...]
     sizes: tuple[tuple[Path, int], ...] = ()
-    """Each entry measured, with what it takes: an agent's tree, a temp folder (OA6's held
-    list, :func:`_held`, sized by the pass's one walk)."""
+    """Each entry measured, with what it takes: an agent's tree, a session's temp folder, an
+    agent's own temp (OA6's held list, :func:`_held`, sized by the pass's one walk)."""
 
 
 def _measure(roots: Iterable[Path], deadline: float, *, caches: bool = False) -> _Measured:
     """What everything in ``roots`` takes (``cachedir.allocated_bytes``), entry by entry until
     ``deadline``, and with ``caches`` how much of it is build output. A root that cannot be
     listed is named, every one of them, whatever the time; one that is not there takes
-    nothing. Each entry's size is kept (:attr:`_Measured.sizes`)."""
+    nothing. Each entry's size is kept (:attr:`_Measured.sizes`): under the accounts' temp
+    root, each session's own folder (:func:`_session_folders`)."""
+    accounts = _real(claude_accounts.tmp_root())
     unreadable: list[Path] = []
     entries: list[Path] = []
+    total = 0
     for root in sorted(roots):
         try:
             with os.scandir(root) as listing:
-                entries.extend(sorted(Path(entry.path) for entry in listing))
+                listed = sorted(Path(entry.path) for entry in listing)
         except FileNotFoundError:
             continue
         except OSError:
             unreadable.append(root)
-    total = inside = 0
+            continue
+        if root == accounts:
+            listed, through = _session_folders(listed)
+            total += through
+        entries.extend(listed)
+    inside = 0
     sizes: list[tuple[Path, int]] = []
     for entry in entries:
         try:
@@ -2030,6 +2048,59 @@ def _measure(roots: Iterable[Path], deadline: float, *, caches: bool = False) ->
         inside += found
         sizes.append((entry, size))
     return _Measured(total, inside, True, tuple(unreadable), tuple(sizes))
+
+
+SESSION_LEVELS = 3
+"""How far a session's own temp folder is below the accounts' temp root's entries (its slots):
+``<slot>/claude-<uid>/<project>/<session>`` (:func:`_session_dirs`' layout)."""
+
+
+def _session_folders(slots: list[Path]) -> tuple[list[Path], int]:
+    """The accounts' temp root's entries, its slots, as a walk sizes them one by one: each
+    session's own folder, and whatever else lies on the way to one, each by itself; and what the
+    folders on the way take themselves, so the walk's total is what the whole slots take.
+
+    A slot is no project's, and a session's folder is its session's: sized whole, a slot was
+    one held folder that no manager could be asked about (review of OA6 PR 2, MINOR 1). Links
+    are never followed. As ``cachedir.allocated_bytes`` does, a folder on another volume than
+    its slot (a mount) counts for its own entry alone and is not gone into."""
+    found: list[Path] = []
+    through = 0
+
+    def down(path: Path, level: int, volume: int | None) -> None:
+        nonlocal through
+        try:
+            info = os.lstat(path)
+        except OSError:
+            found.append(path)  # gone, or unreadable: what the walk counts of it, nothing
+            return
+        if volume is not None and info.st_dev != volume:
+            through += _own_bytes(info)
+            return
+        opens = stat.S_ISDIR(info.st_mode) and level < SESSION_LEVELS
+        if not opens or (level == 1 and not path.name.startswith("claude-")):
+            found.append(path)
+            return
+        try:
+            with os.scandir(path) as listing:
+                inside = sorted(Path(entry.path) for entry in listing)
+        except OSError:
+            found.append(path)
+            return
+        through += _own_bytes(info)
+        for each in inside:
+            down(each, level + 1, info.st_dev)
+
+    for slot in slots:
+        down(slot, 0, None)
+    return found, through
+
+
+def _own_bytes(info: os.stat_result) -> int:
+    """What one entry takes itself, as ``cachedir.allocated_bytes`` counts it: its blocks, or
+    its size where the system says no blocks."""
+    blocks = getattr(info, "st_blocks", None)
+    return blocks * 512 if blocks is not None else info.st_size
 
 
 # --- OA6: rlx's folders against a limit the person sets ---------------------------------------
@@ -2407,10 +2478,11 @@ class Held:
     path: Path
     bytes: int
     name: str
-    """How the ask names it: ``coder-2's worktree``, or its path."""
+    """How the ask names it: ``coder-2's worktree``, ``coder-2's session temp``, or its path."""
     why: str
     project: str | None = None
-    """The project whose manager is asked about it: its agent's, or its worktrees folder's."""
+    """The project whose manager is asked about it: its agent's, its worktrees folder's, or the
+    board its session is on; ``None``: no project can be named for it."""
 
 
 def _resolved(path: Path) -> Path:
@@ -2420,47 +2492,87 @@ def _resolved(path: Path) -> Path:
 
 def _held(made: Plan, done: Report, began: _Began) -> list[Held]:
     """What rlx's folders still hold that rlx frees none of by itself (OA6's class B), largest
-    first: each entry of the counted roots the pass's walk sized, less what the pass freed in
-    it, failed to, or left for later. What a re-check declined stays held: its agent came back,
-    or reap keeps it. Named by its agent where a fleet row has it, with why it is held: its
-    agent live or paused, or reap's reason for keeping it (the plan's)."""
+    first: each entry the pass's walk sized (an agent's tree, a session's temp folder, an
+    agent's own temp), less what the pass freed in it or failed to. What a re-check declined
+    stays held: its agent came back, or reap keeps it. Named by its agent where a fleet row has
+    it, with why it is held: its agent live or paused, or the plan's reason for keeping it.
+
+    What a pass's stop line left (:attr:`Report.left`) is never taken off here: a pass that left
+    anything stopped at its stop line, under its limit, and only one that ended over it asks
+    what is held (review of OA6 PR 2, NIT 3)."""
     tried = [
         (_resolved(item.path), item.bytes)
-        for item in (*done.freed, *(item for item, _why in done.failed), *done.left)
+        for item in (*done.freed, *(item for item, _why in done.failed))
     ]
     kept = [(_resolved(found.path), found.why) for found in made.kept]
+    accounts = _real(claude_accounts.tmp_root())
+    found: list[Held] = []
     with store_session() as store:
         projects = store.list_projects(all=True)
         rows = _every_row(store)
-    working = [(cwd, row) for row in rows if (cwd := _real(row.cwd)) is not None]
-    trees: dict[Path, str] = {}
-    for listed in projects:
-        real = _real(listed.root / WORKTREES_DIR)
-        if real is not None:
-            trees[real] = listed.id
-    temp_rows: dict[str, FleetAgent] = {}
-    for each in rows:
-        key = each.launch_spec.tmp_key if each.launch_spec is not None else None
-        if key is not None and (
-            key not in temp_rows or each.created_at >= temp_rows[key].created_at
-        ):
-            temp_rows[key] = each
-    found: list[Held] = []
-    for entry, size in began.sizes:
-        left = size - sum(bytes_ for path, bytes_ in tried if path.is_relative_to(entry))
-        if left <= 0:
-            continue
-        why = next((why for path, why in kept if path.is_relative_to(entry)), None)
-        project = trees.get(entry.parent)
-        if project is not None:
-            row = _row_in(entry, working)
-            name = f"{row.label}'s worktree" if row is not None else paths.shown(entry)
-        else:
-            row = temp_rows.get(entry.name)
-            name = f"{row.label}'s own temp" if row is not None else paths.shown(entry)
-            project = row.project_id if row is not None else None
-        found.append(Held(entry, left, name, _why_held(row, why), project))
+        working = [(cwd, row) for row in rows if (cwd := _real(row.cwd)) is not None]
+        trees: dict[Path, str] = {}
+        for listed in projects:
+            real = _real(listed.root / WORKTREES_DIR)
+            if real is not None:
+                trees[real] = listed.id
+        temp_rows: dict[str, FleetAgent] = {}
+        for each in rows:
+            key = each.launch_spec.tmp_key if each.launch_spec is not None else None
+            if key is not None and (
+                key not in temp_rows or each.created_at >= temp_rows[key].created_at
+            ):
+                temp_rows[key] = each
+        for entry, size in began.sizes:
+            left = size - sum(bytes_ for path, bytes_ in tried if path.is_relative_to(entry))
+            if left <= 0:
+                continue
+            why = next((why for path, why in kept if path.is_relative_to(entry)), None)
+            project = trees.get(entry.parent)
+            if project is not None:
+                row = _row_in(entry, working)
+                name = f"{row.label}'s worktree" if row is not None else paths.shown(entry)
+                ended = "its tree is kept"
+            elif _a_session_folder(entry, accounts):
+                row, project = _session_of(store, entry.name, rows)
+                name = f"{row.label}'s session temp" if row is not None else paths.shown(entry)
+                ended = "tidy keeps its session's temp for now"
+            else:
+                row = temp_rows.get(entry.name)
+                name = f"{row.label}'s own temp" if row is not None else paths.shown(entry)
+                project = row.project_id if row is not None else None
+                ended = "tidy keeps its temp for now"
+            found.append(Held(entry, left, name, _why_held(row, why, ended), project))
     return sorted(found, key=lambda held: (-held.bytes, str(held.path)))
+
+
+def _a_session_folder(entry: Path, accounts: Path | None) -> bool:
+    """Whether ``entry`` is a session's own folder in the accounts' temp root
+    (:func:`_session_folders`)."""
+    if accounts is None or not entry.is_relative_to(accounts):
+        return False
+    return len(entry.relative_to(accounts).parts) == SESSION_LEVELS + 1
+
+
+def _session_of(
+    store: ContextStore, session_id: str, every: list[FleetAgent]
+) -> tuple[FleetAgent | None, str | None]:
+    """The fleet row whose session's temp folder is named ``session_id``: the rows naming it
+    (its own, and the one it was before a ``/clear``, :func:`_naming`), a live one first, then
+    the newest; and the project whose manager is asked about it: that row's, else the board
+    the session itself is on. ``(None, None)``: a session rlx knows nothing of, or a folder
+    named by no session id, which is never looked up (the store reads an id's prefix too)."""
+    if not _is_session_id(session_id):
+        return None, None
+    try:
+        rows = _naming(store, session_id, every)
+    except _HeldUnread:
+        rows = []
+    row = max(rows, key=lambda each: (each.ended_at is None, each.created_at), default=None)
+    if row is not None:
+        return row, row.project_id
+    session = store.get_session(session_id)
+    return None, session.project_id if session is not None else None
 
 
 def _row_in(tree: Path, working: list[tuple[Path, FleetAgent]]) -> FleetAgent | None:
@@ -2470,13 +2582,15 @@ def _row_in(tree: Path, working: list[tuple[Path, FleetAgent]]) -> FleetAgent | 
     return max(there, key=lambda row: (row.ended_at is None, row.created_at), default=None)
 
 
-def _why_held(row: FleetAgent | None, kept: str | None) -> str:
+def _why_held(row: FleetAgent | None, kept: str | None, ended: str) -> str:
+    """Why a held folder is held: its agent live or paused; else the plan's reason for keeping
+    it, or ``ended`` (``its tree is kept``) where the plan gave none."""
     if row is not None and row.paused_at is not None:
         return f"{row.label} is paused"
     if row is not None and row.ended_at is None:
         return f"{row.label} is live"
     if row is not None:
-        return f"{row.label} ended; {kept or 'its tree is kept'}"
+        return f"{row.label} ended; {kept or ended}"
     return kept or "live sessions' work, or what tidy keeps there"
 
 
@@ -2489,7 +2603,8 @@ def _ask(
     tenth of the limit (:data:`ASK_GROWTH`). rlx frees none of it, even after a yes: the manager
     acts with its own tools. Never the person, never the needs-you lane, never the bell (the
     relax principle). With no manager seated, nothing is written and no one is woken; the
-    Doctor's row and ``rlx tidy`` say so (:func:`held_said`), and the next pass asks again.
+    Doctor's row and ``rlx tidy`` say so (:func:`held_said`), and the next pass asks again. So
+    too where no project can be named for any of it (``project`` ``None``), said as that.
 
     The full list goes in a file beside the watcher's, written whenever a pass ends over the
     limit (:func:`_write_held`). What goes in the stamp: when it was asked, of whom, what was
@@ -2570,7 +2685,9 @@ def _write_held(at: datetime, held: list[Held], limit: int, ended: int) -> Path 
         "",
     ]
     for found in held:
-        lines.append(f"{size_text(found.bytes):>9}  {found.name}  {paths.shown(found.path)}")
+        where = paths.shown(found.path)
+        named = found.name if found.name == where else f"{found.name}  {where}"
+        lines.append(f"{size_text(found.bytes):>9}  {named}")
         lines.append(f"{'':>9}  {found.why}")
     path = held_path()
     try:
@@ -2631,7 +2748,9 @@ def held_said(reading: SizeReading, now: datetime | None = None) -> str | None:
     - ``the last pass left them over their 25.0 GB limit, at 41.0 GB: 38.5 GB of it is held
       (live or paused agents' work, or work not pushed yet), which rlx never frees by itself;
       the project's manager was asked at 12:19``;
-    - with no manager seated, ``…; no manager is seated to ask, so no one was asked``.
+    - with no manager seated, ``…; no manager is seated to ask, so no one was asked``;
+    - where no project can be named for any of what is held (a session's temp rlx has no row
+      or board for), ``…; rlx could not tell which project it belongs to, so no one was asked``.
 
     Over the limit is no warning: nothing failed."""
     over = reading.over
@@ -2653,9 +2772,12 @@ def held_said(reading: SizeReading, now: datetime | None = None) -> str | None:
             f": {size_text(held)} of it is held (live or paused agents' work, or work not pushed "
             "yet), which rlx never frees by itself"
         )
-    asked = _ask_at(reading.ask)
-    if reading.ask is not None and reading.ask.get("manager") and asked is not None:
+    ask = reading.ask
+    asked = _ask_at(ask)
+    if ask is not None and ask.get("manager") and asked is not None:
         return f"{said}; the project's manager was asked {pass_time_said(asked, now or _now())}"
+    if ask is not None and "project" in ask and ask["project"] is None:
+        return f"{said}; rlx could not tell which project it belongs to, so no one was asked"
     return f"{said}; no manager is seated to ask, so no one was asked"
 
 
