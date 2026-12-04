@@ -1662,6 +1662,11 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self._press_worker: Worker[updates_service.Press] | None = None
         """*Restart & update*'s read and record of the agents alive at the press: only its
         answer hands over (:meth:`_update_pressed`)."""
+        self._update_screen: UpdateScreen | None = None
+        """The ⬆ dialog last opened, read as it closes."""
+        self._moving_home_only = False
+        """Whether the last ⬆ press was *Restart & move*: the home's move alone (0.10.2.1),
+        which pauses every other rlx window itself, so none refuses its hand-over."""
         self._accounts = accounts
         self.accounts_overview: AccountsOverview | None = None
         """The last Accounts frame that was read; ``None`` before the first or when disabled."""
@@ -4681,6 +4686,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             self.release = offer = replace(offer, runnable=plan.runnable)
             self.sidebar.show_update(offer.version, runnable=plan.runnable, home=offer.home_only)
         screen = UpdateScreen(plan, len(self._live_agents()), offer.version)
+        self._update_screen = screen
         if self._refreshed is not None:
             screen.show_latest(self._refreshed[0])  # PyPI answered before the plan was read
             self._announced(self._refreshed[0])
@@ -4705,10 +4711,12 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         Closed either way, the dialog's ask is let go: its answer, landing later, is dropped.
         """
         self._let_go_of_refresh()
+        screen, self._update_screen = self._update_screen, None
         if not confirmed or any(
             worker.name == PRESS_WORKER and not worker.is_finished for worker in self.workers
         ):
             return
+        self._moving_home_only = screen is not None and screen.moves_home_only
         snapshot = self.snapshot
         project_ids: set[str] = set()
         if snapshot is not None:
@@ -5334,6 +5342,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         others = (
             ()
             if registration is None
+            # The home's move alone asks every other rlx window to quit itself, and says so in
+            # its dialog (0.10.2.1): refused here, it was refused for what it pauses.
+            or (event.args == UPDATE_HAND_OFF and self._moving_home_only)
             # Not the rlx service: the command stops it, and the upgrade starts it again, itself
             # (``lifecycle.running_asqs`` leaves it out the same way; #32, #1743).
             else tuple(i.label for i in registration.others if i.kind != "service")
