@@ -51,7 +51,7 @@ from collections.abc import Iterator
 import pytest
 
 from aisquare.core import harness
-from tests.conftest import AMBIENT_ENV_VARS
+from tests.conftest import AGENT_SESSION_ENV_VARS, AMBIENT_ENV_VARS
 
 #: A shell dirtied the way a real one is. The values are deliberately usable —
 #: a malformed URL would take a different branch in ``wire_session`` and the
@@ -255,4 +255,29 @@ def test_conftest_clears_the_copies_a_launch_onto_a_managed_slot_keeps() -> None
         f"a launch onto a managed slot keeps the shell's own account under {missing}, "
         "and conftest does not clear them, so a test's slot 1 is the login of "
         "whoever ran the suite from a fleet pane"
+    )
+
+
+def test_conftest_clears_every_variable_of_a_fleet_window_s_seat() -> None:
+    """Every one of ``core.spawn.TEAM_ENV_VARS``, and the outer ``TMPDIR`` beside them.
+
+    A fleet window gets each of them, so a suite run from its tool shell inherits them.
+    Five were cleared and two were not: the temporary directory's key and the launch's
+    outer ``TMPDIR``, which ``test_agent_tmp``'s launch by hand took for its own (#8068).
+    They must be cleared per test (:data:`AMBIENT_ENV_VARS`, the one list these guards
+    read) and out of the run before the first test, so no child inherits them either
+    (``AGENT_SESSION_ENV_VARS``, TP2).
+    """
+    from aisquare.core import spawn
+
+    seat = {*spawn.TEAM_ENV_VARS, spawn.OUTER_TMPDIR_ENV}
+    missing = sorted(seat - set(AMBIENT_ENV_VARS))
+    assert not missing, (
+        f"a fleet window's seat is {sorted(seat)}, and conftest does not clear {missing} "
+        "per test, so a test run from a fleet pane reads that pane's seat"
+    )
+    kept = sorted(seat - set(AGENT_SESSION_ENV_VARS))
+    assert not kept, (
+        f"conftest's AGENT_SESSION_ENV_VARS leaves {kept} in the run, so every child a "
+        "test starts from a fleet pane inherits that pane's seat"
     )

@@ -27,8 +27,8 @@ import functools
 import logging
 import re
 import time
-from collections.abc import Mapping, Sequence
-from datetime import datetime
+from collections.abc import Collection, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -86,7 +86,9 @@ _KIND_VERB = {
     "activate": ("⚡", "activated the orchestrator"),
     "task_added": ("📌", "added"),
     "task_claimed": ("🤝", "claimed"),
-    "task_review": ("👀", "sent to review"),
+    # Sent, as its author did it: 👀 is the reviewer's own icon (``role_icon``), and a line in a
+    # coder's run, its author left blank, led with it as if the reviewer wrote it (BF10).
+    "task_review": ("📤", "sent to review"),
     "task_done": ("✅", "finished"),
     "task_blocked": ("🧱", "hit a wall on"),
     "task_reopened": ("↩️", "bounced back"),
@@ -118,7 +120,9 @@ _KIND_VERB = {
     "linked_all_done": ("🔗", "finished its linked tasks"),
 }
 """kind → (emoji, verb): how a feed line says what happened. A kind without one shows ``•``
-and the kind itself."""
+and the kind itself. No kind's emoji is an author's icon (a role's, or the person's ⌨️): a line
+that continues its author's run leaves the author out, and its kind's emoji is then the first
+mark on it (BF10)."""
 
 MARKED_KINDS: frozenset[str] = frozenset(
     kind for kind, (emoji, _verb) in _KIND_VERB.items() if emoji == needs_model.MARK
@@ -140,18 +144,25 @@ def one_row(text: str) -> str:
 
 
 def _who(
-    event: TeamEvent, roles: dict[str, str], names: Mapping[str, str] | None = None
+    event: TeamEvent,
+    roles: dict[str, str],
+    names: Mapping[str, str] | None = None,
+    *,
+    role_styles: Mapping[str, str] | None = None,
 ) -> tuple[str, str, str]:
     """(emoji, name, style) for the author of an event: the name asq's left pane gives its
     agent (``names``, ``cli.board_names``, #140), the role's emoji and colour beside it; for a
     line no session wrote, the person (``team.PERSON``). A session the board's list no longer
     holds is named by its short id. A role with no colour of its own (a manager, a reviewer,
-    one unassigned) is in the text colour (:data:`ROLE_STYLE_NONE`)."""
+    one unassigned) is in the text colour (:data:`ROLE_STYLE_NONE`). ``role_styles``: each
+    role's style where the host has its own, as :func:`_session_lines` takes it (the board's
+    theme inks, BF13)."""
     if event.session_id is None:
         return "⌨️", team_service.PERSON, "dim"
     role = roles.get(event.session_id, "unassigned")
     name = (names or {}).get(event.session_id) or team_service.short_id(event.session_id)
-    return role_icon(role), name, _ROLE_STYLE.get(role, ROLE_STYLE_NONE)
+    style = (role_styles or {}).get(role) or _ROLE_STYLE.get(role, ROLE_STYLE_NONE)
+    return role_icon(role), name, style
 
 
 def same_author_run(before: TeamEvent | None, event: TeamEvent) -> bool:
@@ -243,6 +254,7 @@ def feed_line(
     follows: bool = False,
     mark_style: str | None = None,
     quiet: bool = False,
+    role_styles: Mapping[str, str] | None = None,
 ) -> Text:
     """One bot-style feed line: ``🔨 coder-auth 🤝 claimed: wire auth``, on one row (its text's
     lines joined, :func:`one_row`), its time dated when it is not today's (:func:`clock`);
@@ -250,8 +262,8 @@ def feed_line(
     (:func:`author_cell`). ``mark_style``: the needs-you mark's ink, as the app's theme draws it
     (``cli.ui.theme.needs_you_style``, the board's select mode); none, :func:`state_chip`'s
     (the terminal's red, for the plain board). ``quiet``: silence mode (OA2), the words with no
-    mark."""
-    emoji, name, style = _who(event, roles, names)
+    mark. ``role_styles``: :func:`_who`'s, the board's select mode passing its theme's inks."""
+    emoji, name, style = _who(event, roles, names, role_styles=role_styles)
     verb_emoji, verb = _KIND_VERB.get(event.kind, ("•", event.kind))
     line = Text(no_wrap=True, overflow="ellipsis")
     line.append(f"{clock(event.created_at)} ", style="dim")
@@ -270,9 +282,13 @@ def feed_line(
 
 
 def _event_detail(
-    event: TeamEvent, roles: dict[str, str], names: Mapping[str, str] | None = None
+    event: TeamEvent,
+    roles: dict[str, str],
+    names: Mapping[str, str] | None = None,
+    *,
+    role_styles: Mapping[str, str] | None = None,
 ) -> Text:
-    _, name, style = _who(event, roles, names)
+    _, name, style = _who(event, roles, names, role_styles=role_styles)
     if event.session_id is not None:
         name = _named(event.session_id, names)  # the id, a detail away (#140)
     text = Text()
@@ -302,11 +318,15 @@ def _task_detail(
     names: Mapping[str, str] | None = None,
     *,
     why: str | None = None,
+    now: datetime | None = None,
 ) -> Text:
     """A task in full: its title, then ``#12 · doing · tsk_… · claimed by …`` — what the
     board's table leaves out (the number and an icon are all a row shows) — then ``why``, the
     note that put it in its status (B1 #3, :data:`STOPPED_BECAUSE`), as this board says it
-    (:func:`shown_why`), then the rest."""
+    (:func:`shown_why`), then the rest. A claim's lease is said only while it is ahead of
+    ``now`` (this moment unless given): a lapsed one bound nothing (BF9, the B3 audit's item 8).
+    The task's key, its title's slug for an idempotent re-add, is ``task show``'s to print,
+    not this reader's: here it only said the title again (BF9)."""
     text = Text()
     text.append(f"{task.title}\n", style="bold")
     if task.number is not None:
@@ -315,11 +335,11 @@ def _task_detail(
     text.append(f" · {task.id}", style="dim")
     if task.claimed_by:
         text.append(f" · claimed by {_named(task.claimed_by, names)}")
-        if task.claim_expires_at:
-            text.append(f" (lease until {clock(task.claim_expires_at)})", style="dim")
+        lease = task.claim_expires_at
+        if lease is not None and lease > (now or datetime.now(UTC)):
+            text.append(f" (lease until {clock(lease, now=now)})", style="dim")
     if task.role:
         text.append(f" · for {task.role}", style="dim")
-    text.append(f" · key={task.key}", style="dim")
     said = STOPPED_BECAUSE.get(task.status)
     if why and said is not None:
         lead, style = said
@@ -361,9 +381,11 @@ def _session_lines(
     sessions: list[TeamSession],
     labels: Mapping[int, str] | None = None,
     *,
+    role_styles: Mapping[str, str] | None = None,
     switches: Mapping[str, str] | None = None,
     names: Mapping[str, str] | None = None,
     fleet: Sequence[FleetAgentStatus] = (),
+    standing: Collection[str] = frozenset(),
     styles: Mapping[str, str] | None = None,
 ) -> Text:
     """The sessions block: who is here, in what state, on which account, how long ago — one row
@@ -384,6 +406,11 @@ def _session_lines(
     board's project, it was the hub's under ``AISQUARE_TEAM_HUB``, where no agent is (round
     22). A session with none shows the chip alone.
 
+    A session quiet past 30 minutes is marked ``(stale)``, unless it is on standby
+    (``standing``, the board read's ``team.standing_by``): then ``(on standby)``, and no red. One
+    whose fleet row reads gone in ``fleet`` (``team.gone_in``: lost, exited, out of reach) is no
+    standby, whatever mark outlived it.
+
     The account is named by ``labels`` (``services.claude_accounts.slot_labels``
     — the alias, as every other surface shows it; review of #205, third round).
     A caller on an event loop passes its own map, read off that loop — the
@@ -391,6 +418,11 @@ def _session_lines(
     the UI thread at every tick (fourth round). Without one, as ``watch``'s
     Rich loop calls it, they are read here: once per render, and only once
     several accounts are in play.
+
+    ``role_styles``: the style each role's name is drawn in where the host has its own: the
+    Board's, the theme's ink of the role (``cli.ui.theme.role_ink``, the Stream's colour of it,
+    BF13). A role not in it, as ``watch``'s Rich loop draws every role, takes the terminal's
+    colour of it (:data:`_ROLE_STYLE`).
     """
     text = Text(no_wrap=True, overflow="ellipsis")
     live = [s for s in sessions if s.ended_at is None]
@@ -402,9 +434,12 @@ def _session_lines(
     if labels is None:
         labels = accounts_service.slot_labels() if accounts > 1 else {}
     rows = {status.agent.session_id: status for status in fleet if status.agent.session_id}
+    standing = frozenset(standing) - team_service.gone_in(fleet)
     for session in live:
         emoji = role_icon(session.role)
-        style = _ROLE_STYLE.get(session.role, ROLE_STYLE_NONE)
+        style = (role_styles or {}).get(session.role) or _ROLE_STYLE.get(
+            session.role, ROLE_STYLE_NONE
+        )
         minutes = max(0, int((now - session.last_seen_at).total_seconds() // 60))
         name = (names or {}).get(session.id) or team_service.board_name(session)
         text.append(f"{emoji} {name}", style=style)
@@ -435,8 +470,10 @@ def _session_lines(
             if off:
                 text.append("  ⚠ off-ladder", style="bold yellow")
         text.append(f"  {minutes}m", style="dim")
-        if minutes > 30:
-            text.append("  (stale)", style="red dim")
+        if not team_service.present(session, now, standing):
+            text.append(f"  {team_service.STALE_MARK}", style="red dim")
+        elif session.id in standing:
+            text.append(f"  {team_service.STANDBY_MARK}", style="dim")
         if session.focus:
             text.append(f"  🎯 {one_row(session.focus)}", style="italic")
         text.append("\n")
@@ -828,7 +865,11 @@ def board_frame(height: int, width: int, project: ProjectInfo | None = None) -> 
             _log.warning("board -w could not read the fleet (%r)", exc)
             unread = True
         drawn = needs_model.drawn(fleet, silenced=quiet)
-        text.append(_session_lines(sessions, switches=switches, names=names, fleet=drawn))
+        text.append(
+            _session_lines(
+                sessions, switches=switches, names=names, fleet=drawn, standing=read.standing
+            )
+        )
         if unread:
             said = FLEET_UNREAD_QUIET if quiet else FLEET_UNREAD_PLAIN
             text.append(f"  {said}\n", style="dim")

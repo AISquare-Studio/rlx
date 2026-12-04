@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -92,6 +93,8 @@ class FakeSources:
     _prs: dict[str, list[PullRequest]] = field(default_factory=dict)
     _unobservable: set[str] = field(default_factory=set)
     """Agent ids whose pane cannot be read this pass (``pane_tail`` answers ``None``)."""
+    _standing: dict[str, frozenset[str]] = field(default_factory=dict)
+    """Each project's sessions on standby, as ``team.standing_by`` would find them."""
     calls: list[str] = field(default_factory=list)
 
     def projects(self) -> list[ProjectInfo]:
@@ -124,6 +127,16 @@ class FakeSources:
 
     def sessions(self, project_id: str) -> list[TeamSession]:
         return list(self._sessions.get(project_id, []))
+
+    def standing_by(
+        self,
+        project_id: str,
+        sessions: Sequence[TeamSession],
+        rows: Sequence[FleetAgentStatus],
+        *,
+        now: datetime,
+    ) -> frozenset[str]:
+        return self._standing.get(project_id, frozenset())
 
     def pane_tail(self, status: FleetAgentStatus) -> list[str] | None:
         if status.agent.id in self._unobservable:

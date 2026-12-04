@@ -64,6 +64,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from aisquare.core.agent_adapters import claude_screen
+from aisquare.core.claude_accounts import format_reset
 from aisquare.services import team as team_service
 
 if TYPE_CHECKING:
@@ -93,6 +94,11 @@ being the larger failure."""
 
 AGENT_KINDS: frozenset[str] = frozenset({WAITING, FAILED, HANDOVER, NOT_RESTARTED, LOST, CRASHED})
 """The kinds one fleet row raises (:func:`agent_need`): what the sidebar's :data:`MARK` shows."""
+
+HANDOVER_MARK = "🚫"
+"""The mark of a failed hand-over (:data:`HANDOVER`): its lane row's glyph, and its agent's own
+row's in the sidebar in place of its ⏳ (RA11), as the feed marks its line (``watch``'s 🚫
+"could not be moved")."""
 
 PROJECT_KINDS: frozenset[str] = frozenset({MANAGER_DOWN, FLEET_DOWN})
 """The kinds a project raises, one row for it whatever its rows say (:func:`agent_needs`)."""
@@ -249,6 +255,32 @@ def not_restarted_said(label: str) -> str:
     return f"{label} didn't restart: open it to restart it"
 
 
+def handover_said(
+    label: str, *, no_room: bool, room_at: datetime | None, now: datetime | None = None
+) -> str:
+    """What the lane says of ``label``'s failed hand-over: only what opening it offers (RA16),
+    by whether another account of its agent can take it by hand now (``no_room``: none can,
+    ``FleetAgentStatus.handover_no_room``) and when one can (``room_at``):
+
+    - one can: ``couldn't be moved: open it to move it`` (``team.handover_failed_said``), and
+      asq's agent view offers *Move*;
+    - none can until a limit lifts: ``can't be moved: open it in 3h 10m``, when the view
+      offers *Move*, and says so meanwhile;
+    - none can, and none will by itself: ``can't be moved: open it to see why``, where the
+      view says that no other account can take it, and what would.
+
+    The last two share their short form (:func:`short_said`), ``can't be moved: open it``,
+    which the lane draws whole with a name cut to its fewest cells at 70 columns. As short as
+    :func:`failed_turn_said`'s, a distance of the longest (``in 12h 05m``) included."""
+    moment = now or datetime.now(tz=UTC)
+    if not no_room or (room_at is not None and room_at <= moment):
+        return team_service.handover_failed_said(label)
+    if room_at is not None:
+        when = format_reset(room_at, now=moment, clock=False)
+        return f"{label} can't be moved{ACTION} {when}"
+    return f"{label} can't be moved{ACTION} to see why"
+
+
 def lost_said(label: str, *, held: bool = False) -> str:
     """A lost agent's row: its pane gone (Restart, on its row, starts it again), or out of
     reach on another tmux server (its row says why)."""
@@ -262,9 +294,10 @@ def crashed_said(label: str) -> str:
     return f"{label} crashed: open it to restart it"
 
 
-def agent_said(status: FleetAgentStatus, kind: str) -> str:
+def agent_said(status: FleetAgentStatus, kind: str, *, now: datetime | None = None) -> str:
     """The lane's words for the need ``kind`` that ``status`` raises (:func:`agent_need`), or,
-    for ``manager_down``, that its manager row raises for the project."""
+    for ``manager_down``, that its manager row raises for the project; a distance in them
+    measured from ``now``."""
     label = status.agent.label
     if kind == MANAGER_DOWN:
         return MANAGER_AWAY_SAID if status.held else MANAGER_DOWN_SAID
@@ -275,7 +308,12 @@ def agent_said(status: FleetAgentStatus, kind: str) -> str:
     if kind == FAILED:
         return failed_turn_said(label, status.turn_failed or "")
     if kind == HANDOVER:
-        return team_service.handover_failed_said(label)
+        return handover_said(
+            label,
+            no_room=status.handover_no_room,
+            room_at=status.handover_room_at,
+            now=now,
+        )
     if kind == NOT_RESTARTED:
         return not_restarted_said(label)
     return waiting_said(status)
@@ -387,7 +425,7 @@ def _assess(
                         MANAGER_DOWN,
                         status.agent.label,
                         agent_id=status.agent.id,
-                        said=agent_said(status, MANAGER_DOWN),
+                        said=agent_said(status, MANAGER_DOWN, now=now),
                     )
                 kind = None
         assessed.append((status, kind))
@@ -410,7 +448,12 @@ def agent_needs(statuses: Iterable[FleetAgentStatus], *, now: datetime | None = 
     assessed, projects = _assess(statuses, now=now)
     found = [need for need in projects.values() if need is not None]
     found += [
-        Need(kind, status.agent.label, agent_id=status.agent.id, said=agent_said(status, kind))
+        Need(
+            kind,
+            status.agent.label,
+            agent_id=status.agent.id,
+            said=agent_said(status, kind, now=now),
+        )
         for status, kind in assessed
         if kind is not None
     ]
@@ -484,7 +527,7 @@ def remember(
 FORGET_AFTER = timedelta(hours=1)
 """How long the bell keeps an agent no frame shows (:class:`Bell`): as long as an ended row can
 come back as a need (``fleet.NOT_RESTARTED_WINDOW``, RA6). Past it, a row seen again is one
-first seen."""
+first seen, heard silently unless its agent was spawned since the bell's first frame."""
 
 
 @dataclass
@@ -496,11 +539,39 @@ class Bell:
 
     seen: dict[str, str | None] = field(default_factory=dict)
     gone_since: dict[str, datetime] = field(default_factory=dict)
+    opened: datetime | None = None
+    """When it heard its first frame, which rings nothing (the person just opened the app): a row
+    first seen later rings only for an agent spawned since (:meth:`ring`)."""
 
-    def ring(self, after: Mapping[str, str | None], now: datetime) -> bool:
-        """Whether the frame ``after`` sounds the bell (:func:`rings`), seen at ``now``; it is
-        remembered for the next."""
-        rung = rings(self.seen, after)
+    def ring(
+        self,
+        after: Mapping[str, str | None],
+        now: datetime,
+        *,
+        born: Mapping[str, datetime] | None = None,
+    ) -> bool:
+        """Whether the frame ``after`` sounds the bell, seen at ``now``; it is remembered for the
+        next. A seen agent's flip rings (:func:`rings`). So does, once, as any new need does, an
+        agent first seen with a need of :data:`RINGS` that was spawned after the bell's first
+        frame (``born``: each row's ``FleetAgent.created_at``, :func:`born`): a spawn whose
+        first frame finds it at its folder trust (RA9b). A row first seen any other way had its
+        need before the person looked (a project whose first read failed, then worked; a
+        folded group opened again past :data:`FORGET_AFTER`): it is heard, silently."""
+        opened = self.opened
+        first_seen = (
+            opened is not None
+            and born is not None
+            and any(
+                kind in RINGS
+                and agent_id not in self.seen
+                and agent_id in born
+                and born[agent_id] > opened
+                for agent_id, kind in after.items()
+            )
+        )
+        rung = rings(self.seen, after) or first_seen
+        if opened is None:
+            self.opened = now
         self.seen = remember(self.seen, after)
         for agent_id in after:
             self.gone_since.pop(agent_id, None)
@@ -508,6 +579,12 @@ class Bell:
             if now - self.gone_since.setdefault(agent_id, now) > FORGET_AFTER:
                 del self.seen[agent_id], self.gone_since[agent_id]
         return rung
+
+
+def born(statuses: Iterable[FleetAgentStatus]) -> dict[str, datetime]:
+    """When each row's agent was spawned (``FleetAgent.created_at``), by its agent id: how the
+    bell tells a spawn from a row that stood before it was first heard (:meth:`Bell.ring`)."""
+    return {status.agent.id: status.agent.created_at for status in statuses}
 
 
 def project_needs(
