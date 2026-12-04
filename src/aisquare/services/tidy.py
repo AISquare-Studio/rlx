@@ -186,10 +186,9 @@ frees nothing (:func:`apply` reports each item instead)."""
 FREES_NOTHING_HERE = "rlx frees none of it by itself on native Windows"
 """What the words on the size against a limit add where tidy deletes nothing (OA6,
 :data:`DELETES`): the Doctor's disk row and ``rlx tidy`` (R13: no key, no command)."""
-REPORTS_ONLY = (
-    "tidy only reports on native Windows in 0.10.2: the fleet runs in WSL, so run it there"
-)
-"""What a report on native Windows says of each item it would free (:data:`DELETES`)."""
+REPORTS_ONLY = "tidy only reports on native Windows: the fleet runs in WSL, so run it there"
+"""What a report on native Windows says of each item it would free (:data:`DELETES`). It names
+no release (tester #8386): it said 0.10.2 in the releases after."""
 
 
 # --- what may be deleted -------------------------------------------------------------------

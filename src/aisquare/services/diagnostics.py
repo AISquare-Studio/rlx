@@ -3433,8 +3433,10 @@ def _disk_detail(use: DiskUse) -> str:
     With a limit (OA6), the size is said against it: "rlx's folders take 63.0 GB of their
     25.0 GB limit". Over it is said by the numbers alone, never as a warning: nothing failed.
     Where the look ran out of time, the last periodic pass's full count is said beside it. With
-    a limit, on native Windows, where tidy deletes nothing, it ends by saying so
-    (``tidy.FREES_NOTHING_HERE``, OA6: the size is read there, and nothing frees it)."""
+    a limit, on native Windows, where tidy deletes nothing, the size and the limit are followed
+    by saying so (``tidy.FREES_NOTHING_HERE``, OA6: the size is read there, and nothing frees
+    it), with no "tidy would free" before it: tidy only reports there, and "none of it" would
+    read as that amount (reviewer #8372, NIT 1)."""
     from aisquare.services import tidy
     from aisquare.services.tidy import size_text
 
@@ -3466,18 +3468,21 @@ def _disk_detail(use: DiskUse) -> str:
             f"{head}: worktrees {amount(use.worktrees, trees)}{caches}, session and agent temp "
             f"{temp}"
         )
-    free = (
-        f"tidy would free {amount(use.would_free, use.free_whole)}"
-        if use.free_whole or use.would_free
-        else "what tidy would free was not reached in time"
-    )
     if not whole and use.counted is not None and use.counted_said is not None:
         sizes += f"; the last full count was {size_text(use.counted)} {use.counted_said}"
-    said = f"{sizes}; {free}"
-    if use.as_of_said is not None:  # tidy's to say: no clock is spelt here (#152)
-        said += f" as of its last pass {use.as_of_said}, which freed {size_text(use.freed_then)}"
     if use.limit is not None and not tidy.DELETES:
-        said += f"; {tidy.FREES_NOTHING_HERE}"
+        said = f"{sizes}; {tidy.FREES_NOTHING_HERE}"
+    else:
+        free = (
+            f"tidy would free {amount(use.would_free, use.free_whole)}"
+            if use.free_whole or use.would_free
+            else "what tidy would free was not reached in time"
+        )
+        said = f"{sizes}; {free}"
+        if use.as_of_said is not None:  # tidy's to say: no clock is spelt here (#152)
+            said += (
+                f" as of its last pass {use.as_of_said}, which freed {size_text(use.freed_then)}"
+            )
     return said
 
 
