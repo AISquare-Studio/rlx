@@ -13,7 +13,11 @@ A read now stands until something can have changed the item:
 - rlx's own sign-in on a slot (its window reads that slot afresh), or its removal of the slot;
 - a token the item gave that cannot be used: one found expired (Claude Code may have renewed
   it) or refused (a 401) is read once more, and a renewed token is sent once. One re-read, not
-  a loop: a second failure stands until the next of the above.
+  a loop: a second failure stands until the next of the above;
+- a read of a login that failed (expired, refused, or none) five minutes old
+  (``USAGE_MAX_AGE_SECONDS``, #799 M1): the next reader reads it once. So the service, the tray
+  and an asq nobody looks at, which no focus event reaches, show a sign-in done outside rlx
+  within five minutes, at one read per five minutes while it fails.
 
 A CLI command reads each item once, however long it runs.
 
@@ -26,7 +30,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Mapping
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -40,6 +44,7 @@ from aisquare.core import claude_accounts as core
 from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, UsageCause
 from aisquare.services import claude_accounts as service
+from aisquare.services import service_host
 from tests.test_claude_accounts import NOW, _installed
 from tests.test_claude_keychain import (  # noqa: F401 - the fixture, by name
     POSIX_ONLY,
@@ -61,7 +66,8 @@ def security(keychain: FakeKeychain) -> FakeKeychain:  # noqa: F811 - the fixtur
 
 
 def _clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
-    """The memo's clock, in-process: rc's read stood while it said under ten seconds."""
+    """The memo's clock, in-process: a failed login's read lapses by it (rc's every read
+    stood ten seconds by it; 2328ff5f had none, hence ``raising=False``)."""
     clock = [1000.0]
     monkeypatch.setattr(core, "_monotonic", lambda: clock[0], raising=False)
     return clock
@@ -204,8 +210,8 @@ def test_the_app_gaining_focus_reads_each_item_once_and_shows_a_sign_in_done_els
 def test_a_signed_out_slot_is_read_once_per_start_and_focus_and_the_page_shows_a_sign_in(
     security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The manager's pins (#7882). A missing token is the signed-out state the start, focus or
-    page read just saw, not a read that failed: it is not read again for it. Account 2 signed
+    """The manager's pins (#7882). A missing token is read again for itself only once its read
+    is five minutes old (#799 M1, below), not on these two minutes of ticks. Account 2 signed
     out (``/logout`` kept its identity) and account 3, never signed in, are read once at
     start, never on a tick, once per focus. And where asq gets no focus events (a terminal
     outside rlx's tmux that sends none), opening the Accounts page reads every item: a
@@ -336,6 +342,30 @@ def test_a_slot_added_on_a_number_another_process_freed_reads_its_own_login(
     assert creds is not None and creds.access_token == "sk-ant-oat01-2-next"
 
 
+def test_a_slot_discarded_through_rlx_leaves_no_read_for_the_next_one_on_its_number(
+    security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An abandoned add (``discard_account``) is a change to the item as a removal is: number
+    2's read here (no login) is dropped with it. Another rlx then adds number 2 and signs it
+    in, which this process's reads are not told of: the login is read here, not the none kept
+    for the discarded slot. No clock passes, so no failed read lapses meanwhile."""
+    _clock(monkeypatch)
+    two = core.create_account()
+    assert core.credentials(two) is None  # read here: no login
+    core.discard_account(two)
+    with monkeypatch.context() as elsewhere:
+        elsewhere.setattr(core, "forget_keychain_reads", lambda account=None: None)
+        again = core.create_account()  # in another process: nothing here is forgotten
+    _identity(again, "next@example.com")
+    security.login(again, "sk-ant-oat01-2-next")
+
+    creds = core.credentials(again)
+
+    assert again.slot == 2
+    assert creds is not None and creds.access_token == "sk-ant-oat01-2-next"
+    assert _reads(security, [again]) == {2: 2}
+
+
 # --------------------------------------------------------------------------- a failed read
 
 
@@ -365,7 +395,8 @@ def test_a_refused_token_the_item_still_holds_is_read_once_more_not_in_a_loop(
     security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The item still holds the refused token: one re-read, one request, and the refusal stands
-    (no read on the next try, nor on a minute of ticks) until something can have changed it."""
+    (no read on the next try, nor on a minute of ticks) until something can have changed it,
+    or its read lapses (below)."""
     _clock(monkeypatch)
     two = core.create_account()
     _identity(two, "two@example.com")
@@ -390,7 +421,7 @@ def test_a_token_found_expired_reads_the_item_once_more(
 ) -> None:
     """Account 2's token expired while its read stood; Claude Code had renewed it: the next
     reader reads the item once more and has the new one. Expired again, it is not asked
-    again until something can have changed it."""
+    again until something can have changed it, or its read lapses (below)."""
     _clock(monkeypatch)
     now = [NOW]
     monkeypatch.setattr(core, "_now", lambda: now[0])
@@ -484,3 +515,149 @@ def test_a_cli_command_reads_each_item_once(
     assert result.exit_code == 0, result.output
     assert len(endpoint.calls) == 4
     assert _reads(security, accounts) == {1: 1, 2: 1, 3: 1, 4: 1}
+
+
+# --------------------------------------------------------------------------- a failed login lapses
+
+FAILED = ["expired", "refused", "signed out"]
+LAPSE_TICKS = int(service.USAGE_MAX_AGE_SECONDS // 60)
+"""How many of the service's one-minute ticks a failed login's read stands: five."""
+
+
+def _failing(
+    failed: str, security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> tuple[list[ClaudeAccount], _Usage, list[datetime]]:
+    """Accounts 1 and 2, account 2's login ``failed``: expired (eight hours on), refused by the
+    endpoint (a 401), or none (signed out). The wall clock is the test's (``now``)."""
+    now = [NOW + timedelta(hours=8) if failed == "expired" else NOW]
+    monkeypatch.setattr(core, "_now", lambda: now[0])
+    monkeypatch.setattr(service, "_now", lambda: now[0])
+    accounts = _signed_in(security, 2)
+    one, two = accounts
+    security.login(one, "sk-ant-oat01-1", expires_in=timedelta(days=2))
+    if failed == "expired":
+        security.login(two, "sk-ant-oat01-2")  # expired at NOW + 7 h
+    elif failed == "signed out":
+        security.put(core.keychain_service(two), exit=44)  # no item: /logout, or never in
+    endpoint = _Usage(
+        {
+            "sk-ant-oat01-1": _payload(10.0, resets_at=NOW + timedelta(days=2)),
+            "sk-ant-oat01-2-new": _payload(20.0, resets_at=NOW + timedelta(days=2)),
+        }
+    )
+    monkeypatch.setattr(service, "_http_get", endpoint)
+    return accounts, endpoint, now
+
+
+def _sign_in_elsewhere(security: FakeKeychain, account: ClaudeAccount) -> None:
+    """``account`` signed in again in a bare terminal: no rlx process read it or said it."""
+    security.login(account, "sk-ant-oat01-2-new", expires_in=timedelta(days=2))
+
+
+@pytest.mark.parametrize("failed", FAILED)
+def test_the_service_shows_a_sign_in_done_elsewhere_within_one_lapse_of_a_failed_login(
+    failed: str, security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#799 M1, in the reviewer's order. Account 2's login failed (expired, refused by the
+    endpoint, or signed out) and had its one re-read. The service's usage part runs every
+    minute (the tray shows what it says); it gets no focus event. Fifteen minutes on, the
+    person signs account 2 in again in a bare terminal: the service says it ok within one
+    lapse (``USAGE_MAX_AGE_SECONDS``) of that, and while it failed its item was read once per
+    lapse, never once a tick. At 2328ff5f it stayed failed for good, two reads in all; at rc
+    it was read on every tick."""
+    clock = _clock(monkeypatch)
+    accounts, _, now = _failing(failed, security, monkeypatch)
+    part = service_host.UsagePart(out_of_reach=lambda: False)
+    part.start_part()
+
+    def tick() -> str:
+        clock[0] += 60
+        now[0] += timedelta(seconds=60)
+        detail = part.tick_part().detail
+        assert detail is not None
+        return detail
+
+    said = [tick()]
+    first = _reads(security, accounts)
+    said += [tick() for _ in range(15)]
+    failing = _reads(security, accounts)
+    _sign_in_elsewhere(security, accounts[1])  # just after a lapse's read: the longest wait
+    ok = ["2 usable" in line for line in (tick() for _ in range(10))]
+    end = _reads(security, accounts)
+
+    assert not any("2 usable" in line for line in said), "failed until the sign-in"
+    if failed != "signed out":
+        assert all("1 to sign in" in line for line in said)
+    assert True in ok and ok.index(True) < LAPSE_TICKS, "ok within one lapse of the sign-in"
+    assert all(ok[ok.index(True) :]), "and ok from then on"
+    assert first == {1: 1, 2: 1 if failed == "signed out" else 2}, "a read, and its one re-read"
+    assert failing == _plus(first, 15 // LAPSE_TICKS, only=2), "one read per lapse, not per tick"
+    assert end == _plus(failing, 1, only=2), "one read found the sign-in; its login then stands"
+
+
+def test_a_locked_keychain_is_not_asked_again_by_the_lapse(
+    security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A read the Keychain would not give (locked) is no failed login: it stands past the lapse
+    until something can have changed it (focus, the page opened, *↻ Refresh usage*), as
+    before. In a desktop session each ask of a locked Keychain puts its unlock dialog up (r24
+    1), so a lapse would put it up every five minutes. Fifteen minutes of the service's ticks
+    read account 2's item once."""
+    clock = _clock(monkeypatch)
+    monkeypatch.setattr(core, "_now", lambda: NOW)
+    monkeypatch.setattr(service, "_now", lambda: NOW)
+    accounts = _signed_in(security, 2)
+    security.put(
+        core.keychain_service(accounts[1]), exit=36, stderr="User interaction is not allowed."
+    )
+    _endpoint(monkeypatch, accounts)
+    part = service_host.UsagePart(out_of_reach=lambda: False)
+    part.start_part()
+
+    for _ in range(16):
+        clock[0] += 60
+        part.tick_part()
+
+    assert _reads(security, accounts) == {1: 1, 2: 1}
+
+
+@pytest.mark.parametrize("failed", FAILED)
+def test_an_asq_with_no_focus_shows_a_sign_in_done_elsewhere_within_one_lapse_of_a_failed_login(
+    failed: str, security: FakeKeychain, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#799 M1 in an asq that gets no focus event (nobody looks at it, or its terminal sends
+    none), in the same order, over its two-second frames and its minute's headroom read: the
+    dot's ⚠ counts account 2 until within one lapse of the sign-in, and its item is read once
+    per lapse, not once a frame. With focus it is at once (above)."""
+    clock = _clock(monkeypatch)
+    accounts, _, now = _failing(failed, security, monkeypatch)
+
+    async def minute(app: FleetApp) -> int:
+        await _a_minute(app, clock)
+        now[0] += timedelta(seconds=60)
+        headroom = app.sidebar.headroom
+        assert headroom is not None
+        return headroom.needs_login
+
+    async def run() -> list[Any]:
+        app = _app()
+        async with app.run_test(size=(240, 40)):
+            await settle(app)
+            first = _reads(security, accounts)
+            said = [await minute(app) for _ in range(15)]
+            failing = _reads(security, accounts)
+            _sign_in_elsewhere(security, accounts[1])  # just after a lapse's read
+            after = [await minute(app) for _ in range(7)]
+            return [first, said, failing, after, _reads(security, accounts)]
+
+    first, said, failing, after, end = asyncio.run(run())
+
+    assert said == [1] * 15, "the dot's ⚠: account 2 to sign in, until the sign-in"
+    ok = [n == 0 for n in after]
+    assert True in ok and ok.index(True) < LAPSE_TICKS, "ok within one lapse of the sign-in"
+    assert all(ok[ok.index(True) :])
+    assert first == {1: 1, 2: 1 if failed == "signed out" else 2}, "a read, and its one re-read"
+    assert failing == _plus(first, 15 // LAPSE_TICKS, only=2), (
+        "one read per lapse, over 450 two-second frames and 15 headroom reads"
+    )
+    assert end == _plus(failing, 1, only=2), "one read found the sign-in; its login then stands"

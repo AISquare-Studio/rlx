@@ -3036,11 +3036,12 @@ def _stale_login(account: ClaudeAccount) -> str | None:
     """The login a stale reading of ``account`` belongs to, which its quiet refresh is claimed
     for (:func:`_refresh_stale`): as the reading's own cache key reads it
     (:func:`_token_fingerprint`), for Claude Code the token it was read with, through the
-    Keychain read of the last few seconds (no second read of the item per round). For an
-    agent whose usage is read off its own home (``network_usage`` False), whose readings have
-    no cache key, the fingerprint its accounts slot answers (``login_fingerprint``), so its
-    ``refresh_args`` run as a request-reading agent's do. ``None`` when no login is stored or
-    the store would not say: no claim then, and nothing is run."""
+    Keychain read this process kept (``core.forget_keychain_reads``: no second read of the
+    item per round). For an agent whose usage is read off its own home (``network_usage``
+    False), whose readings have no cache key, the fingerprint its accounts slot answers
+    (``login_fingerprint``), so its ``refresh_args`` run as a request-reading agent's do.
+    ``None`` when no login is stored or the store would not say: no claim then, and nothing
+    is run."""
     token = _token_fingerprint(account)
     if token is not None or core.kind(account.agent).network_usage:
         return token
@@ -3322,8 +3323,9 @@ def read_usage(
 # account, the other was asked to look now. The move `[accounts] before_limit` makes,
 # of an agent that hit no limit, picks from the cache like a launch (F2 of #400).
 
-USAGE_MAX_AGE_SECONDS = 300.0
-"""How old a recorded reading may be and still be served instead of a fetch: five minutes."""
+USAGE_MAX_AGE_SECONDS = core.USAGE_MAX_AGE_SECONDS
+"""How old a recorded reading may be and still be served instead of a fetch: five minutes,
+which a Keychain read of a login that failed stands for too (core's)."""
 LAST_GOOD_LOOKBACK = timedelta(days=7)
 """How far back a failed read looks for the last good reading to show: the history's
 whole retention (``core.store._USAGE_RETENTION``)."""

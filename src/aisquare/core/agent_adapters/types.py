@@ -2586,7 +2586,8 @@ class AgentAccounts(Protocol):
     ) -> ClaudeIdentity | None: ...
     def signed_in(self, account: ClaudeAccount, *, fresh: bool = False) -> bool:
         """A login is recorded in the slot and usable; ``fresh`` reads the store it is kept in
-        again rather than take a read of the last few seconds (Claude Code's Keychain)."""
+        again rather than take the read this process kept (Claude Code's Keychain, until
+        something can have changed the item: ``claude_accounts.forget_keychain_reads``)."""
         ...
 
     def subscription(self, account: ClaudeAccount) -> str | None: ...
