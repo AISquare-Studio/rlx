@@ -1552,9 +1552,13 @@ def test_a_pty_opened_while_another_daemon_stops_refuses_before_rlxd_stops(
     (fake.dir / "stuck-watch").write_text("", encoding="utf-8")
 
     def later() -> None:
-        time.sleep(1.0)
+        # The PTY opens once the watch has taken its stop: the upgrade is past its check
+        # and stopping the other daemons. After a fixed sleep instead, a slow check could
+        # see it first and refuse there (#85).
+        asked, deadline = fake.dir / "asked-watch", time.monotonic() + 60
+        while not asked.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
         fake.state(ptys=[{"pty_id": "p-late", "exited": False}])
-        time.sleep(0.5)
         (fake.dir / "stuck-watch").unlink()
 
     threading.Thread(target=later, daemon=True).start()
