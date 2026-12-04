@@ -1288,7 +1288,10 @@ def _toggle(ref: str, *, disabled: bool) -> None:
             markup=False,
         )
     else:
-        stdout_console().print(f"✓ {_who(account)} is enabled", markup=False)
+        said = f"✓ {_who(account)} is enabled"
+        if claude_provider.is_kimi(account):
+            said += f" — {claude_kimi.ENABLED_NOTE}"  # the enable is the slot's opt-in too
+        stdout_console().print(said, markup=False)
 
 
 @app.command("disable", context_settings=SLOT_ARGS)
@@ -1523,13 +1526,17 @@ def _add_kimi(
             + agents_service.config_dir_command("connect", account.agent, account.config_dir),
             style="yellow",
         )
+    # Named as a command takes it: `claude-code:5` where a Codex account holds 5 too, where
+    # the bare number is refused (H1 tester, #31413).
+    ref = accounts_service.ref_for(account)
     console.print(
-        f"  open it: {prog.word()} accounts run {account.slot} · "
-        f"as a role: {prog.word()} launch coder --account {account.slot}",
+        f"  open it: {prog.word()} accounts run {ref} · "
+        f"as a role: {prog.word()} launch coder --account {ref}",
         style="dim",
     )
     if not core.auto_selectable(account):
-        console.print("  " + claude_kimi.opt_in_hint(account, program=prog.word()), style="dim")
+        hint = claude_kimi.opt_in_hint(account, program=prog.word(), ref=ref)
+        console.print("  " + hint, style="dim")
 
 
 @app.command("remove", context_settings=SLOT_ARGS)

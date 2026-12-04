@@ -160,11 +160,12 @@ def test_no_second_kimi_header_set_or_host_helper_is_written_anywhere() -> None:
         for what, line in _calls(tree):
             where.setdefault(what, []).append(f"{path.relative_to(SRC)}:{line}")
         parsers += [f"{path.relative_to(SRC)}:{name}" for name in _region_host_parsers(tree)]
-    # One function reads a Kimi host past `host`, on purpose (tester's nit on #784): it MATCHES
-    # a base URL a person or a Kimi session put in an environment, where `urlparse`'s
-    # lowercased host without its port is what matching wants; `host` SAYS where a request of
-    # ours goes, as its URL spells it. Any other reader of a region's host fails here.
-    assert parsers == ["services/account_provider.py:inherited_routing"], parsers
+    # One function reads a Kimi host past `host`, on purpose (tester's nit on #784):
+    # `kimi_region` MATCHES a URL a person, a session or a settings file wrote, where
+    # `urlparse`'s lowercased host without its port is what matching wants (launch's inherited
+    # routing and the doctor's routing row both ask it); `host` SAYS where a request of ours
+    # goes, as its URL spells it. Any other reader of a region's host fails here.
+    assert parsers == ["core/agent_adapters/claude_provider.py:kimi_region"], parsers
     assert [spot.split(":")[0] for spot in where.get("x-api-key", [])] == [
         "core/agent_adapters/claude_kimi.py"
     ], where

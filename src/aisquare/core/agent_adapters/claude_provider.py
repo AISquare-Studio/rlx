@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final, Literal
+from urllib.parse import urlparse
 
 from aisquare.core import atomic, locking, parsed_files
 from aisquare.models import AccountProvider, ClaudeAccount
@@ -286,6 +287,18 @@ def provider_of(account: ClaudeAccount) -> SlotProvider | None:
         model=model,
         key_path=account.config_dir / Path(key_file).name,
     )
+
+
+def kimi_region(url: str) -> str | None:
+    """The Kimi Code region (:data:`REGIONS`) whose host ``url`` names, else ``None``: THE way a
+    Kimi URL is recognised in a URL someone or something else wrote (an environment's
+    ``ANTHROPIC_BASE_URL``, a settings file's), so the host is read as a URL's host is,
+    lowercased and without its port, and any path is the region's. :func:`host` says where a
+    request of ours goes; this matches one."""
+    found = urlparse(url).hostname
+    if not found:
+        return None
+    return next((name for name, base in REGIONS.items() if urlparse(base).hostname == found), None)
 
 
 def region_label(region: str) -> str:
