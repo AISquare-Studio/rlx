@@ -2187,8 +2187,9 @@ def _pause_move_resume(*, drop_cache: bool, say: Callable[[str], None]) -> Moved
                 exc.args = (exc.reason,)
             exc.resumed = said_of_resume(_resume_everything(pause, _home_now(found), say))
             raise
-        if stopped:
-            moved.notes.append(_start_the_service_again())
+        service_said = _start_the_service_after_the_move(ran=stopped)
+        if service_said is not None:
+            moved.notes.append(service_said)
         say("resuming what the move paused")
         moved.resumed = said_of_resume(_resume_everything(pause, moved.new_root, say))
         return moved
@@ -2218,8 +2219,9 @@ def _resume_a_finished_move(pause: Pause, say: Callable[[str], None]) -> Moved:
     with _one_at_a_time(pause.old_root, named=pause.named):
         root = paths.home_of()[0]
         # The service, which the run stopped and may not have started again (it is started
-        # again only when none runs).
-        notes = [_start_the_service_again()] if pause.service else []
+        # again only when none runs), or one that starts at login (SV1).
+        service_said = _start_the_service_after_the_move(ran=pause.service)
+        notes = [service_said] if service_said is not None else []
         say("resuming what the move paused")
         resumed = said_of_resume(_resume_everything(pause, root, say))
     return Moved(
@@ -2259,8 +2261,9 @@ def _move_home(*, drop_cache: bool, say: Callable[[str], None]) -> Moved | None:
             exc.reason = f"{exc.reason}; {_start_the_service_again()}"
             exc.args = (exc.reason,)
         raise
-    if stopped:
-        moved.notes.append(_start_the_service_again())
+    service_said = _start_the_service_after_the_move(ran=stopped)
+    if service_said is not None:
+        moved.notes.append(service_said)
     return moved
 
 
@@ -2277,20 +2280,49 @@ def _stop_the_service() -> bool:
         raise MigrationRefused(str(exc)) from exc  # the caller says what it did not do
 
 
-def _start_the_service_again() -> str:
-    """Start the rlx service :func:`_stop_the_service` stopped, by this install: what the move
-    says of it. It never raises: each caller resumes the fleet after it, and a service that
-    would not start (its log folder or file not made, its process not started: an ``OSError``
-    as well as a ``ServiceError``) is said, never a fleet left paused for it (the reviewer's
-    MINOR 2 on #758, round 2)."""
+def _start_the_service_after_the_move(*, ran: bool) -> str | None:
+    """The service once the home is moved, and in a finished move's resume (SV1): started again
+    when it ran before the move (``ran``: this run stopped it, or the move's record says it
+    ran), and started now when it did not but starts at login, as the next login would start
+    it, so the tray shows now and not only from that login. ``None`` when neither: a service
+    the person turned off stays off. A move refused or rolled back starts only what it stopped.
+
+    One that did not run starts from its login item as this install writes it for the home
+    where it now is (``service_login.refresh_the_item``, as ``rlx service start`` refreshes it
+    first): an upgrade's move runs before the upgrade refreshes the item, and launchd keeps the
+    job it loads as it was loaded until the next login. Never raises, as
+    :func:`_start_the_service_again`."""
+    if ran:
+        return _start_the_service_again()
+    from aisquare.services import service_host, service_login
+
+    try:
+        if not service_login.starts_at_login():
+            return None
+        service_login.refresh_the_item()
+    except Exception as exc:  # never a fleet left paused for it
+        return f"the {service_host.SERVICE} was not started ({_why_stopped(exc)})"
+    return _start_the_service_again(ran=False)
+
+
+def _start_the_service_again(*, ran: bool = True) -> str:
+    """Start the rlx service :func:`_stop_the_service` stopped (``ran``), or one that did not
+    run and starts at login (:func:`_start_the_service_after_the_move`), by this install: what
+    the move says of it. It never raises: each caller resumes the fleet after it, and a service
+    that would not start (its log folder or file not made, its process not started: an
+    ``OSError`` as well as a ``ServiceError``) is said, never a fleet left paused for it (the
+    reviewer's MINOR 2 on #758, round 2)."""
     from aisquare.services import service_host
 
     try:
         service = service_host.start_service()
     except service_host.ServiceError as exc:
-        return f"the {service_host.SERVICE} did not start again: {exc}"
+        return service_host.not_started(str(exc), again=ran)
     except Exception as exc:
-        return f"the {service_host.SERVICE} did not start again ({_why_stopped(exc)})"
+        again = " again" if ran else ""
+        return f"the {service_host.SERVICE} did not start{again} ({_why_stopped(exc)})"
+    if not ran:
+        return f"the {service_host.SERVICE} runs now (pid {service.pid}), as it starts at login"
     return f"the {service_host.SERVICE} runs again (pid {service.pid})"
 
 

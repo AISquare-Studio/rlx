@@ -107,6 +107,10 @@ PART_STOP_SECONDS = 30.0
 NOT_HERE = f"the {SERVICE} runs on macOS and Linux, and on Windows inside WSL, where the fleet runs"
 """Why ``rlx service`` refuses on native Windows."""
 
+NOT_STARTED = f"the {SERVICE} did not start"
+"""How :func:`start_service`'s failure begins: a caller that says the start failed passes these
+words on (:func:`not_started`), never wraps them in its own (review of #788, n1)."""
+
 PartState = Literal["ok", "off", "waiting", "error"]
 
 
@@ -938,12 +942,19 @@ def start_service(
         if found is not None:
             return found
         if child.poll() is not None:
-            raise ServiceError(f"the {SERVICE} did not start: {_log_tail(log, since=said_from)}")
+            raise ServiceError(f"{NOT_STARTED}: {_log_tail(log, since=said_from)}")
         time.sleep(0.1)
     said = _log_tail(log, since=said_from)
-    raise ServiceError(
-        f"the {SERVICE} did not start within {timeout:.0f} s (pid {child.pid}): {said}"
-    )
+    raise ServiceError(f"{NOT_STARTED} within {timeout:.0f} s (pid {child.pid}): {said}")
+
+
+def not_started(why: str, *, again: bool = False) -> str:
+    """A failed start, said once: ``why`` as it is when it says so already (a start's own
+    :class:`ServiceError`, :data:`NOT_STARTED`), else after those words (:data:`NOT_HERE`, a
+    stand-in's reason). ``again`` for one stopped to be started again (an upgrade, the home's
+    move): "did not start again", and the rest of ``why``."""
+    said = why if why.startswith(NOT_STARTED) else f"{NOT_STARTED}: {why}"
+    return f"{NOT_STARTED} again{said.removeprefix(NOT_STARTED)}" if again else said
 
 
 def _spawn_service(command: Sequence[str], out: IO[bytes]) -> subprocess.Popen[bytes]:
@@ -988,6 +999,55 @@ def stop_service(*, timeout: float = STOP_WAIT_SECONDS) -> bool:
 def restart_service(*, timeout: float = STOP_WAIT_SECONDS) -> instances.Instance:
     stop_service(timeout=timeout)
     return start_service()
+
+
+def start_as_set(*, ran: bool) -> str | None:
+    """The service after the home's move, or an install (SV1): started when it ran before
+    (``ran``), or when it starts at login (``service_login.starts_at_login``), as the next
+    login would start it, so the tray shows now and not only from that login. ``None`` when
+    neither: a service the person turned off stays off. One that runs already is left as it
+    is. Started as :func:`start_service` starts it, through the OS where its login item is set
+    up. What to say of it."""
+    from aisquare.services import service_login
+
+    if not ran and not service_login.starts_at_login():
+        return None
+    before = running_service()
+    try:
+        service = start_service()
+    except ServiceError as exc:
+        return not_started(str(exc))
+    if before is not None:
+        return f"the {SERVICE} runs (pid {service.pid})"
+    if ran:
+        return f"the {SERVICE} runs again (pid {service.pid})"
+    return f"the {SERVICE} runs now (pid {service.pid}), as it starts at login"
+
+
+def after_an_install() -> str | None:
+    """The installers' step (``rlx service install --if-undecided``, SV1), run by the install
+    they just put in place: a service that runs another release, whose code the installer
+    replaced under it, started again on this one; one that does not run started when it
+    starts at login (:func:`start_as_set`). ``None`` when nothing was to do. What to say of
+    it: a stop that failed leaves the old release running, and a start that failed after the
+    stop leaves none, each said so (review of #788, m2)."""
+    from aisquare.core.version import __version__
+
+    running = running_service()
+    if running is None or running.version == __version__:
+        return start_as_set(ran=running is not None)
+    try:
+        stop_service()
+    except ServiceError as exc:
+        return f"the {SERVICE} still runs {release_name(running.version)}: {exc}"
+    try:
+        service = start_service()
+    except ServiceError as exc:
+        return (
+            f"nothing runs now: the {SERVICE} of {release_name(running.version)} stopped, then "
+            f"{not_started(str(exc))}"
+        )
+    return f"the {SERVICE} runs again (pid {service.pid}), on {release_name(service.version)}"
 
 
 def _log_tail(path: Path, lines: int = 3, *, since: int = 0) -> str:
@@ -1120,6 +1180,7 @@ __all__ = [
     "ShipPart",
     "SweepPart",
     "UsagePart",
+    "after_an_install",
     "default_parts",
     "hosting",
     "keychain_out_of_reach",
@@ -1129,6 +1190,7 @@ __all__ = [
     "run_service",
     "running_service",
     "service_status",
+    "start_as_set",
     "start_service",
     "stop_service",
 ]

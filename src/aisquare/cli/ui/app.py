@@ -5488,6 +5488,7 @@ def _writing_workers() -> dict[str, str]:
         personas_tab,
         project,
         settings,
+        settings_tray,
         start_at_login,
         tmux_page,
         usage_sharing,
@@ -5496,6 +5497,7 @@ def _writing_workers() -> dict[str, str]:
 
     return {
         start_at_login.WRITE_WORKER: "the login item's change",
+        settings_tray.SERVICE_START_WORKER: "the start of rlx's service",
         doctor.FIX_WORKER: "a fix",
         doctor.ASK_WORKER: "a question to the manager",
         onboard.ONBOARD_WORKER: "a folder's setup",
@@ -5574,6 +5576,7 @@ def _waited_reads() -> dict[str, str]:
     return {
         start_at_login.READ_WORKER: "whether rlx starts at login",
         settings_tray.DETECT_WORKER: "which terminal app is yours",
+        settings_tray.SERVICE_READ_WORKER: "whether rlx's service runs",
         _DOCTOR_WORKER: "the doctor's checks",
         FLEET_WORKER: "the sidebar's read of the fleet",
         CHECK_WORKER: "the release check",
