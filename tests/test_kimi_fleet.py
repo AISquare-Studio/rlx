@@ -54,10 +54,12 @@ from aisquare.core.orchestrator import team_project
 from aisquare.core.store import store_session
 from aisquare.models import (
     ClaudeAccount,
+    ClaudeUsage,
     FleetAgent,
     FleetAgentStatus,
     LaunchSpec,
     ProjectInfo,
+    UsageCause,
 )
 from aisquare.services import (
     account_provider,
@@ -1135,6 +1137,50 @@ def test_the_ladder_with_the_number_retaken_goes_to_the_other_kimi_slot(
     )
 
     assert choice.account is not None and choice.account.slot == other.slot, choice
+
+
+def test_the_ladder_never_takes_a_kimi_slot_this_rounds_reading_found_its_key_refused(
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tester's S2 on #827: the ladder's Kimi branch of ``choose_for_handover`` leaves out
+    a Kimi slot whose key this round's reading found refused, before any process has put the
+    refusal in the store (``auto_pickable`` reads it from there). 0.10.3 keys the readings by
+    agent and number (``account_key``); read by the bare number, as on 0.10.2, the reading
+    was never found and the ladder took the slot whose key Kimi had just refused."""
+    kimi, _anthropic = _kimi_and_anthropic(monkeypatch)
+    other = _kimi(_slot("kimi-two@example.com", "tok-kimi-two"))
+    assert claude_kimi.set_auto(other, True)
+    _kimi_reports_nothing(monkeypatch)
+    real = service.headroom_decision
+    readings: dict[Any, ClaudeUsage] = {}
+    monkeypatch.setattr(
+        service,
+        "headroom_decision",
+        lambda *a, **k: dataclasses.replace(
+            real(*a, **k), account=None, readings={**real(*a, **k).readings, **readings}
+        ),
+    )
+
+    def handed_over() -> int | None:
+        choice = service.choose_for_handover(
+            None,
+            role="coder",
+            project=project,
+            exclude=(kimi.slot,),
+            agent=core.AGENT,
+            ran_on=claude_provider.KIMI,
+        )
+        return choice.account.slot if choice.account is not None else None
+
+    assert handed_over() == other.slot  # the control: nothing refused, the ladder takes it
+
+    readings[service.account_key(other)] = ClaudeUsage(
+        available=False, cause=UsageCause.key_refused
+    )
+    assert service.auto_pickable([other]) == [other]  # the store has no refusal yet
+    assert handed_over() is None
 
 
 def test_a_switch_of_a_kimi_row_with_agent_codex_finds_the_codex_account(
