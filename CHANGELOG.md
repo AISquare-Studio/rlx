@@ -6,23 +6,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [0.10.2.1] - 2026-12-03
-
-### Fixed
-
-- **Move rlx's home no longer refuses a busy home.** After one confirmation that says what
-  will pause, it pauses every agent (each at the end of its step, or after 2 min), the
-  watcher, Remote, other rlx windows and rlx's service. It then moves the home and resumes
-  everything, each agent under its own name with its conversation and one message that it
-  was paused.
-
-### For contributors
-
-- **The bell's tests read the clock as each test starts, not once at import,** so a long
-  local run no longer finds their limited coders waiting and fails four of them.
-
-## [0.10.2] - 2026-12-03
-
 ### Added
 
 - **Kimi agents in the fleet.** An agent on a Kimi account
@@ -53,6 +36,26 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   import's manager engine runs on the Kimi account's own model, and its api engine refuses to
   run in a Kimi agent's pane, where it would send an Anthropic key to Kimi. See
   [Kimi Code](docs/kimi-code.md).
+
+## [0.10.2.1] - 2026-12-03
+
+### Fixed
+
+- **Move rlx's home no longer refuses a busy home.** After one confirmation that says what
+  will pause, it pauses every agent (each at the end of its step, or after 2 min), the
+  watcher, Remote, other rlx windows and rlx's service. It then moves the home and resumes
+  everything, each agent under its own name with its conversation and one message that it
+  was paused.
+
+### For contributors
+
+- **The bell's tests read the clock as each test starts, not once at import,** so a long
+  local run no longer finds their limited coders waiting and fails four of them.
+
+## [0.10.2] - 2026-12-03
+
+### Added
+
 - **`rlx service` keeps rlx's background work going with no rlx window open** (`rlx service
   start | stop | status`): the accounts' usage reads, the fleet's held-back nudges, and
   Remote while it is on. An rlx window that finds it running leaves them to it, and takes
