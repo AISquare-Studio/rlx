@@ -1360,6 +1360,14 @@ class UsageStats(BaseModel):
     features: list[UsageFeatureRow] = Field(default_factory=list)
     """The features used most, by command path or TUI view; never arguments."""
     prices_as_of: str = ""
+    """The date of the price list that priced the most of :attr:`cost_usd` (the first of
+    :attr:`price_lists` on a tie): the one agent's whose table priced everything, else Claude
+    Code's (``core.pricing``) when none priced a thing. Each list's own is in
+    :attr:`price_lists`."""
+    price_lists: list[dict[str, str]] = Field(default_factory=list)
+    """Every agent's price list that priced a model here, in adapter order: ``agent`` (its
+    label), ``as_of`` and ``source``, as ``TokenSummary.price_lists``; a mixed team's has one
+    per agent."""
 
 
 class DayRepo(BaseModel):
