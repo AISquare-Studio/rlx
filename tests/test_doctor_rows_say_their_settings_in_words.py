@@ -23,7 +23,7 @@ import pytest
 from aisquare.cli.ui.views.doctor import NO_MANAGER_WAY, ui_way
 from aisquare.core import paths
 from aisquare.core import program as prog
-from aisquare.core.config import load_config, save_config
+from aisquare.core.config import AppConfig, load_config, save_config
 from aisquare.models import CheckStatus, ProjectInfo
 from aisquare.services import diagnostics
 from aisquare.services import explainability_ops as ops
@@ -223,65 +223,97 @@ def test_the_anthropic_routing_row_says_each_state_in_words(
     _says_no_setting(row.detail, *places)
 
 
-ROUTING_WARN = ["process", "settings", "binding", "env-file", "tmux", "unparsable"]
+ROUTING_WARN = ["process", "settings", "binding", "env-file", "tmux"]
 
 UNPARSABLE = "stg-proxy.example:9443"
 """An address an agent cannot use: no scheme (``test_an_unparsable_url_warns``)."""
 
+WHY = {PROXY: "a proxy of ours tracing is not using", UNPARSABLE: "not a usable URL"}
+
+
+def _stale_in(
+    state: str, url: str, config: AppConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[str, list[str], FakeServer | None]:
+    """``url`` set as Anthropic's address in the place ``state`` names, for a warn row: that
+    place in words, the paths it may say as they are, and the fleet server that holds it
+    (tmux's), else ``None``."""
+    if state == "process":
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", url)
+        return "this process's environment", [], None
+    if state == "settings":
+        path = _slot_settings({"ANTHROPIC_BASE_URL": url})
+        return str(path.resolve()), [str(path), str(path.resolve())], None
+    if state == "binding":
+        config.team.profiles["coder"] = _profile()
+        config.team.profiles["coder"].env["ANTHROPIC_BASE_URL"] = url
+        return "the coder role's environment", [], None
+    if state == "env-file":
+        holder = tmp_path / "proxy-url"
+        holder.write_text(url + "\n", encoding="utf-8")
+        config.team.profiles["reviewer"] = _profile()
+        config.team.profiles["reviewer"].env_files["ANTHROPIC_BASE_URL"] = str(holder)
+        return f"the reviewer role's environment file {holder}", [str(holder)], None
+    assert state == "tmux"
+    return "the fleet tmux server's environment", [], FakeServer({"ANTHROPIC_BASE_URL": url})
+
 
 @pytest.mark.usefixtures("in_the_app")
+@pytest.mark.parametrize("url", [PROXY, UNPARSABLE], ids=["ours-stale", "unparsable"])
 @pytest.mark.parametrize("state", ROUTING_WARN)
 def test_a_stale_anthropic_routing_row_says_each_place_in_words(
-    state: str, fake_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    state: str, url: str, fake_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every warn state (#7988 m1): a proxy of ours that tracing no longer uses, in each place
-    the scan reads, and an address that is no URL. The row says each place as its ok row does,
+    """Every warn state (#7988 m1): a proxy of ours that tracing no longer uses, and an address
+    that is no URL, in each place the scan reads. The row says each place as its ok row does,
     and so does the way the app's Doctor shows under it: the reset's button or a manager for a
-    proxy of ours, and for an address that is no URL, which the reset leaves, the row's words."""
+    proxy of ours, and for an address that is no URL, which the reset leaves, the row's words
+    (#8074 m1: a binding's and tmux's too, whose config table and socket the shell's fix
+    names)."""
     for variable in ops.ROUTING_VARS:
         monkeypatch.delenv(variable, raising=False)
     _configure(enabled=False)
-    server = FakeServer(running=False)
     config = load_config()
-    url, why, places = PROXY, "a proxy of ours tracing is not using", [PROXY]
-    if state == "process":
-        monkeypatch.setenv("ANTHROPIC_BASE_URL", PROXY)
-        place = "this process's environment"
-    elif state in ("settings", "unparsable"):
-        if state == "unparsable":
-            url, why = UNPARSABLE, "not a usable URL"
-        path = _slot_settings({"ANTHROPIC_BASE_URL": url})
-        places += [url, str(path), str(path.resolve())]
-        place = str(path.resolve())
-    elif state == "binding":
-        config.team.profiles["coder"] = _profile()
-        config.team.profiles["coder"].env["ANTHROPIC_BASE_URL"] = PROXY
-        place = "the coder role's environment"
-    elif state == "env-file":
-        holder = tmp_path / "proxy-url"
-        holder.write_text(PROXY + "\n", encoding="utf-8")
-        config.team.profiles["reviewer"] = _profile()
-        config.team.profiles["reviewer"].env_files["ANTHROPIC_BASE_URL"] = str(holder)
-        places += [str(holder)]
-        place = f"the reviewer role's environment file {holder}"
-    else:
-        assert state == "tmux"
-        server = FakeServer({"ANTHROPIC_BASE_URL": PROXY})
-        place = "the fleet tmux server's environment"
+    place, paths_said, held = _stale_in(state, url, config, tmp_path, monkeypatch)
     save_config(config)
+    places = [url, *paths_said]
 
-    row = diagnostics._check_anthropic_routing(server=server)
+    row = diagnostics._check_anthropic_routing(server=held or FakeServer(running=False))
     way = ui_way(row, {})
 
     assert row.status is CheckStatus.warn, row
     assert row.detail == (
-        f"{place}: {url} ({why}) — agents launched with it fail at their first model call once "
-        "that proxy is gone"
+        f"{place}: {url} ({WHY[url]}) — agents launched with it fail at their first model call "
+        "once that proxy is gone"
     ), row.detail
     _says_no_setting(row.detail, *places)
-    if state == "unparsable":
+    if url == UNPARSABLE:
         assert way == f"correct or remove the gateway address in {place}", way
     else:
         assert way == NO_MANAGER_WAY, way
     assert way is not None
     _says_no_setting(way, *places)
+
+
+@pytest.mark.usefixtures("in_the_app")
+def test_an_address_that_is_no_url_in_two_places_names_both(
+    fake_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#8074 n1: the app's way for addresses that are no URL names every place that holds one,
+    each in words and once, in the order the row says them."""
+    for variable in ops.ROUTING_VARS:
+        monkeypatch.delenv(variable, raising=False)
+    _configure(enabled=False)
+    config = load_config()
+    binding, _, _ = _stale_in("binding", UNPARSABLE, config, tmp_path, monkeypatch)
+    tmux, _, held = _stale_in("tmux", UNPARSABLE, config, tmp_path, monkeypatch)
+    save_config(config)
+
+    row = diagnostics._check_anthropic_routing(server=held)
+    way = ui_way(row, {})
+
+    assert row.status is CheckStatus.warn, row
+    assert row.detail.startswith(
+        f"{binding}: {UNPARSABLE} (not a usable URL); {tmux}: {UNPARSABLE} (not a usable URL) — "
+    ), row.detail
+    assert way == f"correct or remove the gateway address in {binding}; {tmux}", way
+    _says_no_setting(way, UNPARSABLE)
