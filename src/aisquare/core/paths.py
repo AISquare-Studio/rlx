@@ -686,7 +686,7 @@ def _names_the_old_default(named: Path, base: Path) -> bool:
     others |= _spellings_of(
         reader,
         *reader.where_it_links(
-            Path(os.path.abspath(old)),
+            _made_absolute(old),
             leave=lambda place: not _spellings_of(reader, place).isdisjoint(ones),
         ),
     )
@@ -697,7 +697,7 @@ def _where_the_named_home_links(reader: LinkReader, named: Path, old: set[str]) 
     """Each place ``named``, the home a variable names, leads when it is a link, asked of
     ``named`` itself (``lstat``: the home this process reads next, or a link to one) and of
     each link after it, up to one spelt as one of ``old`` (``~/.aisquare``, never read)."""
-    named = Path(os.path.abspath(named))
+    named = _made_absolute(named)
     try:
         if not stat.S_ISLNK(os.lstat(named).st_mode):
             return ()
@@ -725,6 +725,14 @@ def _one_of(ones: set[str], others: set[str]) -> bool:
     )
 
 
+def _made_absolute(place: Path) -> Path:
+    """``place`` made absolute, its ``..`` and doubled separators taken by their words, with
+    nothing asked of the disk: what ``os.path.abspath`` answers, spelt without it, as that
+    call is ``workspace._spelled``'s alone (the loop fallback's one place,
+    ``test_project_root_symlink_loop``), and this module imports nothing of the package."""
+    return Path(os.path.normpath(place.absolute()))
+
+
 def _spellings_of(reader: LinkReader, *places: Path) -> set[str]:
     """Each of ``places`` spelt for a comparison with nothing asked of it: absolute, ``..``,
     doubled separators and a trailing one gone, case folded where the platform folds it, and
@@ -732,7 +740,7 @@ def _spellings_of(reader: LinkReader, *places: Path) -> set[str]:
     folder only)."""
     spelt: set[str] = set()
     for place in places:
-        place = Path(os.path.normpath(os.path.abspath(place)))
+        place = _made_absolute(place)
         for one in (place, reader.resolved(place.parent) / place.name):
             spelt.add(os.path.normcase(os.fspath(one)))
     return spelt
