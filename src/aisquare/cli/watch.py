@@ -325,7 +325,7 @@ def _task_detail(
         text.append(f" · claimed by {_named(task.claimed_by, names)}")
         lease = task.claim_expires_at
         if lease is not None and lease > (now or datetime.now(UTC)):
-            text.append(f" (lease until {clock(lease)})", style="dim")
+            text.append(f" (lease until {clock(lease, now=now)})", style="dim")
     if task.role:
         text.append(f" · for {task.role}", style="dim")
     said = STOPPED_BECAUSE.get(task.status)

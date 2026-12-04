@@ -183,9 +183,14 @@ def _first_mark(line: str, clock: str) -> str:
     return rest.split()[0]
 
 
-def test_a_coder_s_sent_to_review_line_in_its_run_leads_with_no_reviewer_s_icon() -> None:
+def test_a_coder_s_sent_to_review_line_in_its_run_leads_with_no_reviewer_s_icon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """In a coder's run, its "sent to review" line: the Stream's (asq and ``board -w``) and the
-    select view's (``watch.feed_line``). Its first mark is the kind's, and no author's."""
+    select view's (``watch.feed_line``). Its first mark is the kind's, and no author's. Both
+    read "today" from the test's clock, as its own ``clock`` does: on another day they put the
+    date before the mark."""
+    monkeypatch.setattr(event_time, "_now", lambda: NOW)
     event = _sent_to_review()
     roles = {CODER.id: "coder", REVIEWER.id: "reviewer"}
     clock = watch.clock(event.created_at, now=NOW)
