@@ -3415,7 +3415,10 @@ def _check_watcher() -> DoctorCheck:
 def _check_disk() -> DoctorCheck:
     """``disk`` (#60, the owner's disk tidy, item 4): what rlx's folders take (the agents'
     worktrees, the build output in them, the sessions' temp) and what tidy would free. Warns at
-    ``tidy.RECEIPT_BYTES`` (1 GB) to free, or at a folder it cannot read. One look, within
+    ``tidy.RECEIPT_BYTES`` (1 GB) to free, or at a folder it cannot read. On native Windows with
+    a limit, where tidy frees nothing and the row names no amount it would, it warns when rlx's
+    folders are over the limit instead (manager #8395, :func:`_over_the_limit`); with no limit
+    there, 0.10.2's rule stands. One look, within
     ``tidy.DISK_BUDGET_S``, per Doctor run (``tidy.disk_use``): the last periodic pass's stamp
     while fresh, else a dry run; past the budget each size is a lower bound. It never frees:
     the fix is ``tidy``'s, or the watcher's (R13: in asq, rlx's own words, never a command).
@@ -3437,6 +3440,8 @@ def _check_disk() -> DoctorCheck:
     if named:
         detail += f"; {named} could not be read, so nothing in it was measured"
     to_free = use.would_free >= tidy.RECEIPT_BYTES
+    if use.limit is not None and not tidy.DELETES:
+        to_free = _over_the_limit(use)
     if not (named or to_free):
         return _ok(name, detail)
     unread = [f"make {named} readable by you: nothing in it is measured or freed"] if named else []
@@ -3467,23 +3472,55 @@ def _check_disk() -> DoctorCheck:
     )
 
 
+def _over_the_limit(use: DiskUse) -> bool:
+    """Whether ``disk``'s own figures put rlx's folders over their limit (OA6): the size its look
+    reached and names (a lower bound where the look ran out of time), or the last full count it
+    names beside a look cut short. A size the row does not name never counts: the warning on
+    native Windows is about the size and the limit its detail says (manager #8395)."""
+    if use.limit is None:
+        return False
+    looked = (use.trees_whole or use.worktrees > 0) and use.total > use.limit
+    counted = (
+        not use.use_whole
+        and use.counted is not None
+        and use.counted_said is not None
+        and use.counted > use.limit
+    )
+    return looked or counted
+
+
 def _disk_detail(use: DiskUse) -> str:
     """``disk``'s detail: the sizes, "at least" where the look ran out of time, and what tidy
     would free, now or as of the last pass (local time). A size the look never reached is
-    said so, never as "at least 0 B" (reviewer #4085, NIT 1)."""
+    said so, never as "at least 0 B" (reviewer #4085, NIT 1).
+
+    With a limit (OA6), the size is said against it: "rlx's folders take 63.0 GB of their
+    25.0 GB limit". Over it is said by the numbers alone. Where tidy deletes it is no warning:
+    nothing failed. On native Windows with a limit it is the row's warning, in place of the
+    1 GB tidy would free (manager #8395, :func:`_check_disk`). Where the look ran out of time,
+    the last periodic pass's full count is said beside it. With a limit, on native Windows,
+    where tidy deletes nothing, the size and the limit are followed by saying so
+    (``tidy.FREES_NOTHING_HERE``, OA6: the size is read there, and nothing frees it), with no
+    "tidy would free" before it: tidy only reports there, and "none of it" would read as that
+    amount (reviewer #8372, NIT 1)."""
+    from aisquare.services import tidy
     from aisquare.services.tidy import size_text
 
     def amount(count: int, whole: bool) -> str:
         return size_text(count) if whole else f"at least {size_text(count)}"
 
     whole, trees = use.use_whole, use.trees_whole
+    limit = size_text(use.limit) if use.limit is not None else None
     if not (trees or use.worktrees):
         sizes = "rlx's folders: not reached in time"
+        if limit is not None:
+            sizes += f"; their limit is {limit}"
     else:
         head = (
             f"rlx's folders take {amount(use.total, whole)}"
+            + (f" of their {limit} limit" if limit is not None else "")
             if whole or use.total
-            else "rlx's folders"
+            else "rlx's folders" + (f" (their limit is {limit})" if limit is not None else "")
         )
         caches = (
             f" (build caches {amount(use.build_caches, trees)} of it)"
@@ -3497,21 +3534,28 @@ def _disk_detail(use: DiskUse) -> str:
             f"{head}: worktrees {amount(use.worktrees, trees)}{caches}, session and agent temp "
             f"{temp}"
         )
-    free = (
-        f"tidy would free {amount(use.would_free, use.free_whole)}"
-        if use.free_whole or use.would_free
-        else "what tidy would free was not reached in time"
-    )
-    said = f"{sizes}; {free}"
-    if use.as_of_said is not None:  # tidy's to say: no clock is spelt here (#152)
-        said += f" as of its last pass {use.as_of_said}, which freed {size_text(use.freed_then)}"
+    if not whole and use.counted is not None and use.counted_said is not None:
+        sizes += f"; the last full count was {size_text(use.counted)} {use.counted_said}"
+    if use.limit is not None and not tidy.DELETES:
+        said = f"{sizes}; {tidy.FREES_NOTHING_HERE}"
+    else:
+        free = (
+            f"tidy would free {amount(use.would_free, use.free_whole)}"
+            if use.free_whole or use.would_free
+            else "what tidy would free was not reached in time"
+        )
+        said = f"{sizes}; {free}"
+        if use.as_of_said is not None:  # tidy's to say: no clock is spelt here (#152)
+            said += (
+                f" as of its last pass {use.as_of_said}, which freed {size_text(use.freed_then)}"
+            )
     return said
 
 
 def _disk_way_in_app(every: float, watching: bool, *, deletes: bool) -> str:
-    """What asq says under a ``disk`` row with GBs to free (R13, manager #3817): rlx's own
-    way, never a command. Native Windows only reports; the watcher's periodic tidy frees it,
-    while it runs and is on."""
+    """What asq says under a ``disk`` row with GBs to free, or over its limit on native Windows
+    (R13, manager #3817 and #8395): rlx's own way, never a command. Native Windows only reports;
+    the watcher's periodic tidy frees it, while it runs and is on."""
     if not deletes:
         return "rlx only reports this here: on native Windows it frees nothing"
     if every <= 0:

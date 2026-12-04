@@ -988,6 +988,26 @@ class WatchSettings(BaseModel):
     sources: dict[str, WatchSource] = Field(default_factory=dict)
 
 
+def _limit_gb(value: object) -> object:
+    """``[tidy] limit_gb`` as a file, ``config set`` or App settings gives it: ``"auto"`` in
+    any case and around any spaces; anything else is left to the number it must be, of at
+    least 0. A boolean is refused, as ``max_agents_per_project``'s is: TOML's ``true`` is no
+    size."""
+    if isinstance(value, bool):
+        raise ValueError('limit_gb is "auto" or a number of GB, 0 for no limit')
+    if isinstance(value, str):
+        text = value.strip()
+        return "auto" if text.lower() == "auto" else text
+    return value
+
+
+LimitGb = Annotated[
+    Annotated[float, Field(ge=0, allow_inf_nan=False)] | Literal["auto"],
+    BeforeValidator(_limit_gb),
+]
+"""``[tidy] limit_gb`` (OA6): ``"auto"`` or a finite number of GB, ``0`` for no limit."""
+
+
 class TidySettings(BaseModel):
     """``[tidy]`` — ``rlx tidy``, which frees the disk rlx's ended agents and sessions left
     (the owner's disk tidy, #58).
@@ -1000,10 +1020,16 @@ class TidySettings(BaseModel):
     the same rules as ``rlx tidy``, one pass at a time on the machine, waking nobody. ``0``
     turns it off; ``rlx tidy`` by hand is unchanged. At most a week (10080), and a number:
     an infinite one would overflow the cadence's clock (reviewer #3894).
+
+    ``limit_gb``: how much rlx's folders may take on disk (OA6, ``services.tidy.limit_bytes``).
+    ``"auto"`` is the lower of a tenth of the free space and 25 GB; a number is that many GB;
+    ``0`` is no limit. The Doctor's disk row and ``rlx tidy`` say the size against it; nothing
+    is freed by it yet (OA6's next step).
     """
 
     idle_build_hours: float = Field(default=24, ge=0)
     every_minutes: float = Field(default=60, ge=0, le=10080, allow_inf_nan=False)
+    limit_gb: LimitGb = "auto"
 
 
 class CodeSettings(BaseModel):
