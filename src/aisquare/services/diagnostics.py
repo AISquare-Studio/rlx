@@ -3495,12 +3495,14 @@ def _disk_detail(use: DiskUse) -> str:
     said so, never as "at least 0 B" (reviewer #4085, NIT 1).
 
     With a limit (OA6), the size is said against it: "rlx's folders take 63.0 GB of their
-    25.0 GB limit". Over it is said by the numbers alone, never as a warning: nothing failed.
-    Where the look ran out of time, the last periodic pass's full count is said beside it. With
-    a limit, on native Windows, where tidy deletes nothing, the size and the limit are followed
-    by saying so (``tidy.FREES_NOTHING_HERE``, OA6: the size is read there, and nothing frees
-    it), with no "tidy would free" before it: tidy only reports there, and "none of it" would
-    read as that amount (reviewer #8372, NIT 1)."""
+    25.0 GB limit". Over it is said by the numbers alone. Where tidy deletes it is no warning:
+    nothing failed. On native Windows with a limit it is the row's warning, in place of the
+    1 GB tidy would free (manager #8395, :func:`_check_disk`). Where the look ran out of time,
+    the last periodic pass's full count is said beside it. With a limit, on native Windows,
+    where tidy deletes nothing, the size and the limit are followed by saying so
+    (``tidy.FREES_NOTHING_HERE``, OA6: the size is read there, and nothing frees it), with no
+    "tidy would free" before it: tidy only reports there, and "none of it" would read as that
+    amount (reviewer #8372, NIT 1)."""
     from aisquare.services import tidy
     from aisquare.services.tidy import size_text
 
@@ -3551,9 +3553,9 @@ def _disk_detail(use: DiskUse) -> str:
 
 
 def _disk_way_in_app(every: float, watching: bool, *, deletes: bool) -> str:
-    """What asq says under a ``disk`` row with GBs to free (R13, manager #3817): rlx's own
-    way, never a command. Native Windows only reports; the watcher's periodic tidy frees it,
-    while it runs and is on."""
+    """What asq says under a ``disk`` row with GBs to free, or over its limit on native Windows
+    (R13, manager #3817 and #8395): rlx's own way, never a command. Native Windows only reports;
+    the watcher's periodic tidy frees it, while it runs and is on."""
     if not deletes:
         return "rlx only reports this here: on native Windows it frees nothing"
     if every <= 0:

@@ -429,6 +429,12 @@ def test_on_native_windows_with_a_limit_the_row_warns_over_it_and_never_on_what_
         monkeypatch,
         _use(**small, use_whole=False, limit=25 * GB, counted=63 * GB, counted_said="at 12:19"),
     )
+    no_tree = _row(  # a home with no worktree (its fleet in WSL): trees read whole at 0 B
+        monkeypatch, _use(worktrees=0, build_caches=0, session_temp=30 * GB, limit=25 * GB)
+    )
+    newer = _row(  # a whole look under it, beside an older count over it (freed by hand since)
+        monkeypatch, _use(**small, limit=25 * GB, counted=63 * GB, counted_said="at 12:19")
+    )
     unnamed = _row(  # the temp alone is over, but the look reached no size it names
         monkeypatch,
         _use(worktrees=0, session_temp=30 * GB, use_whole=False, trees_whole=False, limit=5 * GB),
@@ -441,6 +447,10 @@ def test_on_native_windows_with_a_limit_the_row_warns_over_it_and_never_on_what_
     assert over.detail.startswith("rlx's folders take 63.0 GB of their 25.0 GB limit")
     assert cut.status is CheckStatus.warn, "the last full count it names is over"
     assert unnamed.status is CheckStatus.ok, unnamed.detail
+    assert no_tree.status is CheckStatus.warn, "the temp over it, the size it names: 30.0 GB"
+    assert no_tree.detail.startswith("rlx's folders take 30.0 GB of their 25.0 GB limit")
+    assert newer.status is CheckStatus.ok, "a whole look is newer than the count, and names it not"
+    assert "63.0 GB" not in newer.detail, newer.detail
     assert unlimited.status is CheckStatus.warn, "no limit: 0.10.2's 1 GB rule"
     assert "; tidy would free 3.0 GB" in unlimited.detail and unlimited.ui_fix == reports
     assert unlimited.fix is not None and "in WSL, where the fleet runs" in unlimited.fix
