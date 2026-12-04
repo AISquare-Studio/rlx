@@ -1912,7 +1912,12 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     @on(Worker.StateChanged)
     def _size_read(self, event: Worker.StateChanged) -> None:
         """Automatic's row says what it comes to, the pick keeping what it shows: a size picked
-        and not kept yet stays picked."""
+        and not kept yet stays picked.
+
+        The closed pick says it too, not only the open list. ``set_options`` leaves the value
+        as it was (Automatic, the first option), and Textual's Select (8.2.8) relabels only on
+        a change of value, so the pick on screen read "Automatic" with no figure (tester
+        #8243): its value is marked changed, which redraws its label."""
         if event.worker.group != SIZE_WORKER or event.state is not WorkerState.SUCCESS:
             return
         result = event.worker.result
@@ -1923,6 +1928,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             pick.set_options(limit_options(self.tidy.limit_gb, self._automatic_limit))
             offered = {value for _, value in limit_options(self.tidy.limit_gb, None)}
             pick.value = showing if showing in offered else limit_value(self.tidy.limit_gb)
+            pick.mutate_reactive(type(pick).value)
 
     def _form_ui(self, current: UiSettings, changed: set[str]) -> UiSettings:
         """``current`` with the *User preferences* fields ``changed`` applied."""

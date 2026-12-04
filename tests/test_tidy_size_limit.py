@@ -25,6 +25,7 @@ import pytest
 from pydantic import ValidationError
 from textual.pilot import Pilot
 from textual.widgets import Input, Label, Select, Static, TabbedContent
+from textual.widgets._select import SelectCurrent
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
@@ -432,10 +433,10 @@ def _preferences(pilot: Pilot[None], host: AppHost) -> Any:
     return opened()
 
 
-def _drive(scenario: Any) -> Any:
+def _drive(scenario: Any, size: tuple[int, int] = (120, 50)) -> Any:
     async def run() -> Any:
         host = AppHost()
-        async with host.run_test(size=(120, 50)) as pilot:
+        async with host.run_test(size=size) as pilot:
             await pilot.pause()
             await _preferences(pilot, host)
             return await scenario(pilot, host)
@@ -480,6 +481,26 @@ def test_automatic_says_what_it_comes_to_on_a_fuller_disk(free: dict[str, int]) 
         return str(pick._options[0][0])
 
     assert _drive(scenario) == "Automatic: 5.0 GB now"
+
+
+@pytest.mark.parametrize("size", [(120, 50), (80, 24)], ids=["120x50", "80x24"])
+def test_the_closed_pick_says_what_automatic_comes_to(
+    free: dict[str, int], size: tuple[int, int]
+) -> None:
+    """Tester #8243, MINOR 1: once the free space was read, the open list said "Automatic:
+    25.0 GB now", but the closed pick, which is what a person sees, still said "Automatic".
+    This reads the closed pick's own label (``SelectCurrent``), scrolled to at 80x24, not the
+    list's options."""
+
+    async def scenario(pilot: Pilot[None], host: AppHost) -> tuple[str, str, bool]:
+        pick = host.query_one(f"#{TIDY_LIMIT}", Select)
+        pick.scroll_visible(animate=False)
+        await settle(pilot)
+        shown = pick.query_one(SelectCurrent)
+        drawn = shown.query_one("#label", Static).render()
+        return str(shown.label), str(drawn), pick.expanded
+
+    assert _drive(scenario, size) == ("Automatic: 25.0 GB now", "Automatic: 25.0 GB now", False)
 
 
 def test_a_size_picked_is_kept_and_ctrl_z_puts_automatic_back(free: dict[str, int]) -> None:
