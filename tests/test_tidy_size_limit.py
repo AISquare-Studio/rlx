@@ -211,7 +211,9 @@ def test_a_pass_counts_rlx_s_folders_in_full_and_keeps_the_count_in_its_stamp(
 
     assert counted.walks == [tuple(sorted(counted.roots.trees)), tuple(sorted(counted.roots.temp))]
     count = stamp["count"]
-    assert count["bytes"] == counted.bytes > 350_000
+    # At least the 350,000 bytes written: blocks round it up where the system has them, and
+    # Windows reports none, so there it is the files' sizes alone (integration-7's Windows run)
+    assert count["bytes"] == counted.bytes >= 350_000
     assert count["at"] == T0.isoformat()
     assert isinstance(count["seconds"], float) and count["seconds"] >= 0
     assert count["free_bytes"] == stamp["free_bytes"] == 267 * GB

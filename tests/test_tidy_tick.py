@@ -721,7 +721,12 @@ def test_a_pass_thread_that_cannot_start_costs_no_tick_its_news(
     """Reviewer #3926's MINOR 1: the thread was kept before it started, so one that could not
     start ("can't start new thread") could never be joined, and every later tick raised there,
     its news with it. It is kept only once it runs: a start that fails is one note, the ticks
-    after it deliver their news, and the pass is tried again once due."""
+    after it deliver their news, and the pass is tried again once due.
+
+    Only the pass's own thread is refused. On native Windows the news' detail file is written
+    owner-only by an ``icacls`` subprocess, whose ``communicate`` reads its pipes on threads
+    (on POSIX it is a ``chmod``): a refusal of every thread failed the delivery there too
+    (integration-7's Windows run), which is no part of what this pins."""
     plans.items = [(tidy.ENDED_WORKTREE, 10, BOARD_A)]
     delivered: list[list[str]] = []
 
@@ -740,8 +745,12 @@ def test_a_pass_thread_that_cannot_start_costs_no_tick_its_news(
             )
         ]
 
+    start = threading.Thread.start
+
     def cannot(self: threading.Thread) -> None:
-        raise RuntimeError("can't start new thread")
+        if self.name == watch_service.TIDY_THREAD:
+            raise RuntimeError("can't start new thread")
+        start(self)
 
     monkeypatch.setattr(watch_service, "_deliver", deliver)
     monkeypatch.setattr(watch_service.Watcher, "look_all", look_all)
