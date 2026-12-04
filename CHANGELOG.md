@@ -35,11 +35,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **What needs you is one calm dot now, and a 🔈 beside ⚙ Settings silences rlx in one
   click.** The 🔔 and its count are gone from the sidebar, the board and `rlx fleet ls`: a
   dot in the theme's own muted red (or the terminal's red) marks what needs you, with no
-  count, and its tooltip says so in words. Silence mode rings no bell and shows no needs-you
-  dot until you click it off (🔇 shows it is on), in every rlx open on this home; it is kept
-  across restarts, and it is the same switch as App settings ▸ Display ▸ Bell and needs-you
-  dots. If you had turned the bell off before, silence mode is on for you now; one click
-  brings the dots back.
+  count, and its tooltip says so in words: "this project needs you" on a project's card, and
+  "a project here needs you" on a group's header. Silence mode rings no bell and shows no
+  needs-you dot until you click it off (🔇 shows it is on), in every rlx open on this home;
+  it is kept across restarts, and it is the same switch as App settings ▸ Display ▸ Bell and
+  needs-you dots. If you had turned the bell off before, silence mode is on for you now; one
+  click brings the dots back.
 - **The needs-you lane lists only what needs you to act, as the sidebar does:** a permission
   you granted leaves it as soon as the agent moves on; cards in review or blocked stay in
   Work, not in the lane; and a question an agent asks you is its ❓ line on the board's
