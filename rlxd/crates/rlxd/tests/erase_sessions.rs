@@ -620,9 +620,7 @@ fn a_start_counted_before_rlxd_is_killed_is_still_counted_after() {
     );
     let pid = home.status()["pid"].as_u64().unwrap();
     common::kill_hard(pid);
-    common::eventually("rlxd is gone", || {
-        home.rlxd(&["call", "status"]).code() == Some(3)
-    });
+    home.wait_until_gone();
     home.start_dev();
     let state = || {
         let got = home.rlxd(&["call", "run.get", &json!({"run_id": r}).to_string()]);

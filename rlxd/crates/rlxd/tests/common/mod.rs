@@ -501,6 +501,18 @@ impl TestHome {
         assert_eq!(run.code(), Some(0), "{run:?}");
     }
 
+    /// Waits, once this home's rlxd was killed ([`kill_hard`]) or has crashed, until another
+    /// can start: its socket is refused (`rlxd call status` exits 3), and the OS has let its
+    /// `run/rlxd.lock` go. The socket can be refused before the lock goes, as the process
+    /// ends; a start in that gap is `already_running` (#81).
+    pub fn wait_until_gone(&self) {
+        eventually("the killed rlxd's socket is refused", || {
+            self.rlxd(&["call", "status"]).code() == Some(3)
+        });
+        let lock = Home::at(self.root()).lock();
+        eventually("the OS let the killed rlxd's lock go", || !lock_held(&lock));
+    }
+
     /// rlxd's log, as it is now.
     pub fn log(&self) -> String {
         std::fs::read_to_string(self.root.join("rlxd").join("logs").join("rlxd.log"))
@@ -996,6 +1008,24 @@ pub fn fake_claude(scenario: &str) -> PathBuf {
 /// Kills the process `pid` as `kill -9` does: no chance to clean up.
 pub fn kill_hard(pid: u64) {
     assert!(kill(pid), "kill {pid}");
+}
+
+/// Whether another process holds the lock file at `path`, probed as Python's registry
+/// probes it: taken without waiting, and let go at once.
+pub fn lock_held(path: &Path) -> bool {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    match file.try_lock() {
+        Ok(()) => {
+            file.unlock().unwrap();
+            false
+        }
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(std::fs::TryLockError::Error(e)) => panic!("{}: {e}", path.display()),
+    }
 }
 
 /// [`kill_hard`], and whether it could.
