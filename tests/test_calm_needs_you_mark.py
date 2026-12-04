@@ -39,6 +39,7 @@ from aisquare.cli.ui import board as board_mod
 from aisquare.cli.ui.app import FleetApp, HelpScreen
 from aisquare.cli.ui.board_parts import LaneRow
 from aisquare.cli.ui.sidebar import (
+    GROUP_NEEDS_YOU_TIP,
     NEEDS_YOU_TIP,
     STATE_CHIP,
     AgentRow,
@@ -392,7 +393,7 @@ def test_drawn_the_mark_sits_where_the_bell_was_and_cuts_nothing_more(
     assert seen["rows"]["coder-1"].count(MARK) == 1, seen["rows"]
     assert seen["header"].rstrip().endswith(f"1 · {MARK}"), seen["header"]
     chips_tip, header_tip, row_tip = seen["tips"]
-    assert chips_tip == NEEDS_YOU_TIP and str(header_tip).startswith(NEEDS_YOU_TIP)
+    assert chips_tip == NEEDS_YOU_TIP and str(header_tip).startswith(GROUP_NEEDS_YOU_TIP)
     assert str(row_tip).startswith(f"{MARK} {needs_model.WORDS} · "), row_tip
     assert len(seen["inks"]) == 3, seen["inks"]
     for ink, ratio, bold in seen["inks"]:
