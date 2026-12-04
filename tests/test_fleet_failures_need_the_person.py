@@ -110,6 +110,20 @@ def now() -> datetime:
     return datetime.now(UTC).replace(microsecond=0)
 
 
+@pytest.fixture
+def a_fleet_tmux_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """This host runs the fleet's tmux, as Linux, macOS and WSL2 do, so tmux's own answer alone
+    says whether a row no server could be asked about is silent. A process with no uid (CI's
+    windows-py3.12: Windows outside WSL) runs none by the fleet's own rule
+    (``fleet._runs_the_fleet_s_tmux``: its fleet runs in WSL2), and every row there read the
+    board's word, so these tests failed on that runner (integration-3, run 47238193926). There,
+    a test of tmux falling silent stands for its fleet's WSL2 side, a host with a uid. With a
+    uid the real rule runs. Windows' own answer is :func:`on_windows`'s tests and
+    ``test_a_host_that_runs_no_tmux_of_the_fleet_s_says_no_tmux_need``."""
+    if getattr(os, "getuid", None) is None:
+        monkeypatch.setattr(fleet_service, "_runs_the_fleet_s_tmux", lambda srv: srv.available())
+
+
 def test_this_file_keeps_no_time_of_its_own_import() -> None:
     """Every case takes its time from :func:`now`: a time held from the import goes stale as a
     long suite runs."""
@@ -588,6 +602,7 @@ def test_the_fleet_s_read_says_tmux_silent_while_no_server_answers(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
+    a_fleet_tmux_host: None,
     variant: str,
 ) -> None:
     """RA5: the fleet's read of tmux fails: no server at its socket (``tmux kill-server``'s
@@ -647,6 +662,7 @@ def test_after_tmux_closed_each_agent_s_restart_brings_it_back(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
+    a_fleet_tmux_host: None,
 ) -> None:
     """What ``fleet_down``'s pick says to do (``board.FLEET_DOWN_WHAT_TO_DO``, #7523 NIT 5)
     does it: tmux closed with every window, an agent's Restart starts it again on a new
@@ -690,6 +706,7 @@ def test_a_listing_between_a_stop_s_kill_and_its_end_is_no_need(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
+    a_fleet_tmux_host: None,
     monkeypatch: pytest.MonkeyPatch,
     now: datetime,
     stopped: str,
