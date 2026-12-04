@@ -454,6 +454,7 @@ def test_on_native_windows_a_pass_over_the_limit_reads_the_size_frees_nothing_an
 
     disk.grow("coder-1", GB)  # 1 GB above where the pass left them: an early pass is due
     assert tidy.pass_due(T0 + timedelta(minutes=9)) is False, "ten minutes apart there too"
+    assert tidy.pass_due(T0 + timedelta(minutes=15)), "the tick sees it due there too"
     early = tidy.periodic_pass(T0 + timedelta(minutes=15))
     assert early is not None and early.early and early.freed_bytes == 0
     assert tidy.read_stamp()["count"]["bytes"] == 46 * GB
@@ -466,6 +467,8 @@ def test_on_native_windows_a_pass_over_the_limit_reads_the_size_frees_nothing_an
     assert shown.exit_code == 0, shown.output
     assert f"their limit is 25.0 GB; {tidy.FREES_NOTHING_HERE}" in shown.output, shown.output
     assert row.detail.endswith(f"; {tidy.FREES_NOTHING_HERE}"), row.detail
+    assert "would free" not in row.detail, "tidy frees nothing there either (reviewer #8372)"
+    assert shown.output.startswith(f"{tidy.REPORTS_ONLY}\n"), "rlx tidy's words lead with it"
     for words in (shown.output, row.detail, row.ui_fix or ""):
         assert "manager" not in words and "is held" not in words, words
 
