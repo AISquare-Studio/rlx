@@ -307,6 +307,25 @@ def test_an_agent_spawned_since_the_bell_opened_and_first_seen_held_rings_once(
     assert _heard(empty, [first], now + timedelta(seconds=2)), "its first spawn, held, rings"
 
 
+def test_a_spawn_first_listed_frames_after_its_birth_rings_once(now: datetime) -> None:
+    """The tester of #805's fold (MINOR 2): the bell keeps its FIRST frame's time
+    (``Bell.opened``), and a spawn first listed two or more frames after it was born (its first
+    read failed for a frame or two, or its group was folded) rings once, at the frame that lists
+    it held, and not again. A bell that took each frame's time as its opening rang only for a
+    spawn listed in the very next frame after its birth, and so not for this one."""
+    a = _row(now, "a", "working")
+    frames = [now + timedelta(seconds=2 * n) for n in range(6)]
+    spawn = _spawned(_row(now, "b", "attention"), now + timedelta(seconds=3))
+    assert frames[1] < spawn.agent.created_at < frames[2], "the premise: born between 2 and 3"
+
+    bell = needs.Bell()
+    rung = [_heard(bell, [a], at) for at in frames[:4]]
+    rung += [_heard(bell, [a, spawn], at) for at in frames[4:]]
+
+    assert rung == [False, False, False, False, True, False], "listed 3 frames on: once"
+    assert bell.opened == now, "the first frame's time, kept"
+
+
 def test_a_row_first_seen_that_was_not_spawned_since_rings_nothing(now: datetime) -> None:
     """RA9b, the tester of #805 (MINOR 2; ruled: the first-seen bell is a spawn's). A row is
     first seen in other ways, its need standing since before the person looked, and nothing

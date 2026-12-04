@@ -471,16 +471,26 @@ def picker_opened(lines: Sequence[str]) -> bool:
     (:data:`MODEL_PICKER_TITLE`). Before an agent's first hook, any other dialog
     :func:`modal_showing` names needs the person, an unknown one included (RA9b): one held for
     good with no row and no bell is worse than one bell for an odd picker. A question of its own
-    (:func:`start_question`) is never one, under an edge or not."""
+    (:func:`start_question`) is never one, under an edge or not.
+
+    The edge and the title count only below the last rule (:data:`RULE`), as
+    :func:`start_question` reads: the transcript above a dialog may hold either row (a quoted
+    edge, a line reading ``Select model``), and a dialog rlx does not know under it was read as
+    a picker, and no need (the tester of #805's fold, MINOR 1)."""
     if start_question(lines) is not None:
         return False
     rows = [row for row in strip_escapes(lines) if row.strip()]
     if input_box_at(tail(rows)) is not None:
         return False
     region = dialog_region(tail(rows))
+    shown = list(rows)
+    while shown and RULE.match(shown[-1]):
+        shown.pop()
+    rules = [at for at, row in enumerate(shown) if RULE.match(row)]
+    below = shown[rules[-1] + 1 :] if rules else shown
     return (
-        any(PANEL_EDGE.match(row) for row in rows)
-        or any(MODEL_PICKER_TITLE.match(row) for row in rows)
+        any(PANEL_EDGE.match(row) for row in below)
+        or any(MODEL_PICKER_TITLE.match(row) for row in below)
         or bool(region and TABS_FOOTER.search(region[-1]))
     )
 

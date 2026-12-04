@@ -495,6 +495,12 @@ ASKED_BEFORE_ANY_HOOK = {
     "(reconstructed) 'Yes, allow all edits during this session'": shots.ALLOW_ALL_EDITS,
     "(made up) a dialog rlx knows nothing of": shots.A_DIALOG_NOBODY_KNOWS,
     "(made up) a chooser with a Yes under a panel's edge": shots.A_YES_CHOOSER_UNDER_AN_EDGE,
+    "(made up) a dialog rlx knows nothing of under a stray edge": (
+        shots.A_DIALOG_NOBODY_KNOWS_UNDER_A_STRAY_EDGE
+    ),
+    "(made up) a dialog rlx knows nothing of under a 'Select model' row": (
+        shots.A_DIALOG_NOBODY_KNOWS_UNDER_A_MODEL_TITLE
+    ),
 }
 """What still needs the person before an agent's first hook (``fleet._start_dialog``): any
 dialog its screen names but a picker the person opened (RA9b). A question Claude Code asks (its
@@ -535,6 +541,30 @@ def test_a_picker_is_told_by_its_panel_edge_or_one_of_the_two_shapes_with_none()
     for what, rows in _captures().items():
         assert claude_screen.picker_opened(rows) == (rows in pickers), what
         assert claude_screen.start_question(rows) is None, what
+
+
+STRAY_ROWS = {
+    "a stray edge": ("▔" * 60, shots.A_DIALOG_NOBODY_KNOWS_UNDER_A_STRAY_EDGE),
+    "a 'Select model' row": ("Select model", shots.A_DIALOG_NOBODY_KNOWS_UNDER_A_MODEL_TITLE),
+}
+"""The tester of #805's fold (MINOR 1): a row that tells a picker, and the MADE-UP screen that
+holds it in the transcript above :data:`shots.A_DIALOG_NOBODY_KNOWS`."""
+
+
+@pytest.mark.parametrize("above", list(STRAY_ROWS))
+def test_an_edge_or_a_model_title_in_the_transcript_makes_no_picker(above: str) -> None:
+    """The tester of #805's fold (MINOR 1): ``claude_screen.picker_opened`` read the panel's
+    edge and the model picker's title on every row of the pane, so a dialog rlx does not know
+    under a transcript holding either read as a picker: no need before the first hook, held for
+    good. It reads them only below the last rule, as ``start_question`` reads its words: the
+    dialog under the transcript is no picker, while the same row below the dialog's rule, where
+    a panel draws it, still tells one."""
+    row, rows = STRAY_ROWS[above]
+    assert claude_screen.modal_showing(rows) is not None, "a dialog the reader names"
+    assert not claude_screen.picker_opened(rows)
+    rule, *dialog = shots.A_DIALOG_NOBODY_KNOWS
+    assert claude_screen.RULE.match(rule), "the premise: the dialog starts on a rule"
+    assert claude_screen.picker_opened([rule, row, *dialog]), "below the rule, a picker's row"
 
 
 @pytest.mark.parametrize("question", sorted(START_QUESTIONS))

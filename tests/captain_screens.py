@@ -356,6 +356,25 @@ A_DIALOG_NOBODY_KNOWS = [
 ]
 """Made up (RA9b): a dialog rlx knows nothing of, as a later Claude Code's would be, with no Yes,
 no panel edge and no words the reader knows: it defaults to a need before the first hook."""
+A_DIALOG_NOBODY_KNOWS_UNDER_A_STRAY_EDGE = [
+    "● The panel's top edge, as a picker draws it:",
+    "",
+    "▔" * 60,
+    "",
+    *A_DIALOG_NOBODY_KNOWS,
+]
+"""Made up (the tester of #805's fold, MINOR 1): :data:`A_DIALOG_NOBODY_KNOWS` under a
+transcript holding a stray panel edge. The edge is above the dialog's rule, in the transcript:
+no picker, so a need before the first hook."""
+A_DIALOG_NOBODY_KNOWS_UNDER_A_MODEL_TITLE = [
+    "● The /model picker opens on its title, a row of its own:",
+    "",
+    "Select model",
+    "",
+    *A_DIALOG_NOBODY_KNOWS,
+]
+"""Made up (the tester of #805's fold, MINOR 1): :data:`A_DIALOG_NOBODY_KNOWS` under a
+transcript row reading ``Select model`` alone, above the dialog's rule: no picker, a need."""
 A_YES_CHOOSER_UNDER_AN_EDGE = [
     "▔" * 100,
     " Bash command",
