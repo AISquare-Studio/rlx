@@ -51,7 +51,8 @@ BOARD_B = "prj_tidytickbbbb01"
 
 posix_only = pytest.mark.skipif(
     sys.platform == "win32",
-    reason="tidy deletes nothing on native Windows in 0.10.2 (manager #3647): no pass runs there",
+    reason="tidy deletes nothing on native Windows (manager #3647): these pin a pass that frees, "
+    "and a pass there frees nothing (test_on_native_windows_a_pass_runs_and_frees_nothing)",
 )
 
 
@@ -240,13 +241,24 @@ def test_zero_turns_the_job_off(plans: Plans) -> None:
     assert plans.calls == [] and not tidy.stamp_path().exists()
 
 
-def test_on_native_windows_no_pass_runs(plans: Plans, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Tidy deletes nothing there in 0.10.2 (``DELETES``): an hourly walk that frees nothing
-    would be all cost. No stamp either."""
+def test_on_native_windows_a_pass_runs_and_frees_nothing(
+    plans: Plans, boards: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Tidy deletes nothing there (``DELETES``), but its pass runs on its interval, to read the
+    size of rlx's folders (OA6, the manager's ruling on the Windows fix): it plans as anywhere
+    else, frees nothing, and so says nothing on any board."""
     monkeypatch.setattr(tidy, "DELETES", False)
+    plans.items = [("ended-worktree", 2 * GB, BOARD_A)]
 
-    assert tidy.periodic_pass(T0) is None and not tidy.pass_due(T0)
-    assert plans.calls == [] and not tidy.stamp_path().exists()
+    assert tidy.pass_due(T0)
+    report = tidy.periodic_pass(T0)
+
+    assert report is not None and report.freed_bytes == 0 and report.not_freed == 1
+    assert report.receipt is None and _notes(BOARD_A) == [] and _notes(BOARD_B) == []
+    assert plans.calls == [T0] and (tmp_path / "freed" / "pass-1-0").exists(), "nothing deleted"
+    assert tidy.read_stamp()["last_pass_at"] == T0.isoformat()
+    assert not tidy.pass_due(T0 + timedelta(minutes=59))
+    assert tidy.pass_due(T0 + timedelta(minutes=60))
 
 
 # --- one at a time -------------------------------------------------------------------------
