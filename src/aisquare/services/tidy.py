@@ -179,8 +179,13 @@ of it could not be read (#3804) or is another filesystem (M3). One reason for ev
 says it (manager #4001): an ended agent's temp directory (#57), a session's tagged cache
 (tester #3875 (d))."""
 DELETES = sys.platform != "win32"
-"""Whether tidy deletes here. Not on native Windows in 0.10.2 (manager #3647): it reports and
-lists, and removes nothing; the fleet there runs in WSL, where tidy deletes."""
+"""Whether tidy deletes here. Not on native Windows (manager #3647): it reports and lists, and
+removes nothing; the fleet there runs in WSL, where tidy deletes. Its periodic pass still runs
+there, and reads the size of rlx's folders as anywhere else (OA6): it plans and counts, and
+frees nothing (:func:`apply` reports each item instead)."""
+FREES_NOTHING_HERE = "rlx frees none of it by itself on native Windows"
+"""What the words on the size against a limit add where tidy deletes nothing (OA6,
+:data:`DELETES`): the Doctor's disk row and ``rlx tidy`` (R13: no key, no command)."""
 REPORTS_ONLY = (
     "tidy only reports on native Windows in 0.10.2: the fleet runs in WSL, so run it there"
 )
@@ -1531,13 +1536,12 @@ def is_due(at: datetime, every_minutes: float, *, last_attempt: datetime | None 
 
 def pass_due(at: datetime, *, last_attempt: datetime | None = None) -> bool:
     """Whether the periodic job has a pass to run at ``at`` (:func:`periodic_pass` asks it all
-    again, under its lock): tidy deletes here, ``[tidy] every_minutes`` is on, and the last
-    pass began that long ago, or rlx's folders crossed their limit since by the tick's
-    estimate (OA6, :func:`_early`). Reads the config and the stamp, and for the estimate the
-    store's roots and the free space: never a walk. A caller asks it each tick to decide
-    whether to start a pass off its own thread."""
-    if not DELETES:
-        return False
+    again, under its lock): ``[tidy] every_minutes`` is on, and the last pass began that long
+    ago, or rlx's folders crossed their limit since by the tick's estimate (OA6, :func:`_early`).
+    On native Windows too, where the pass reads the size and frees nothing (OA6,
+    :data:`DELETES`). Reads the config and the stamp, and for the estimate the store's roots
+    and the free space: never a walk. A caller asks it each tick to decide whether to start a
+    pass off its own thread."""
     settings = _settings()
     return settings.every_minutes > 0 and _due(at, settings, last_attempt)
 
@@ -1568,15 +1572,16 @@ def periodic_pass(
     so a pass that keeps failing is tried once per interval, never every tick. Quiet: it wakes
     and nudges no one; a pass that freed :data:`RECEIPT_BYTES` or more, or could not free a path
     anew, says so in one line on one board (:func:`_say_it`). ``None``: not due, off, another
-    pass is running, or a move of the home is (:func:`a_home_move_runs`). Never on native
-    Windows, where tidy deletes nothing (:data:`DELETES`).
+    pass is running, or a move of the home is (:func:`a_home_move_runs`).
 
     OA6, under the same lock: after the plan, rlx's folders are counted in full (or the last
     count kept where it holds, :func:`_begin`). A pass that begins over its limit frees what
     its rules allow largest first, down to its stop line (:func:`apply`'s ``down_to``); one that
     ends over it asks the project's manager about the rest (:func:`_after`). The count, less
     what was freed, goes in the stamp. A pass begins early when the tick's estimate crosses the
-    limit (:func:`_early`).
+    limit (:func:`_early`). On native Windows, where tidy deletes nothing (:data:`DELETES`), the
+    pass is the same, and frees nothing (:func:`apply` reports each item its plan holds): the
+    stamp has the size, the free space and the limit.
 
     ``last_attempt``: when the caller last ran a pass (:func:`is_due`). A pass whose stamp could
     not be written is still returned, with :attr:`PassReport.stamp_error`: it ran. One ended
@@ -1584,8 +1589,6 @@ def periodic_pass(
     (``cachedir.remove_dir`` deletes a cache's tag last). It is long, the backlog's first pass
     most of all: a caller that must not wait (the watcher's tick) runs it on a thread of its
     own."""
-    if not DELETES:
-        return None
     settings = _settings()
     every = settings.every_minutes
     if every <= 0:
@@ -1922,10 +1925,11 @@ class _Fresh:
 def fresh_pass(at: datetime) -> _Fresh | None:
     """The last periodic pass, from its stamp, when it is fresh: it began within twice
     ``[tidy] every_minutes`` of ``at``, did not fail, and freed all it planned, so tidy would
-    free nothing more as of then. ``None`` where the job is off (``0``, or native Windows), or
-    the stamp is stale, failed or torn, or its pass left anything (reviewer #4085, MINOR 2):
-    what it left may be what its re-check declined (an agent back, a repository there now),
-    which tidy would not free, so a dry run says what it would."""
+    free nothing more as of then. ``None`` where the job is off (``0``), on native Windows (its
+    pass frees nothing, :data:`DELETES`), or the stamp is stale, failed or torn, or its pass
+    left anything (reviewer #4085, MINOR 2): what it left may be what its re-check declined (an
+    agent back, a repository there now), which tidy would not free, so a dry run says what it
+    would."""
     if not DELETES:
         return None
     every = _settings().every_minutes
@@ -2376,7 +2380,8 @@ def size_reading(roots: Roots | None = None) -> SizeReading:
 def size_said(reading: SizeReading, now: datetime | None = None) -> str:
     """``rlx tidy``'s line on the size (OA6): ``rlx's folders took 63.0 GB when last counted in
     full, at 12:19; their limit is 25.0 GB (automatic: a tenth of the free space, at most
-    25.0 GB)``. Over the limit is said by the numbers alone: nothing failed."""
+    25.0 GB)``. Over the limit is said by the numbers alone: nothing failed. With a limit, on
+    native Windows it ends with :data:`FREES_NOTHING_HERE`."""
     at = now or _now()
     counted = reading.counted
     said = (
@@ -2394,7 +2399,8 @@ def size_said(reading: SizeReading, now: datetime | None = None) -> str:
         limit = "their limit is automatic, but the free space could not be read"
     else:
         limit = "no limit is set"
-    return f"{said}; {limit}"
+    here = f"; {FREES_NOTHING_HERE}" if reading.limit is not None and not DELETES else ""
+    return f"{said}; {limit}{here}"
 
 
 def size_json(reading: SizeReading) -> dict[str, Any]:

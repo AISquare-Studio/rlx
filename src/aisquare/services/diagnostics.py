@@ -3450,7 +3450,10 @@ def _disk_detail(use: DiskUse) -> str:
 
     With a limit (OA6), the size is said against it: "rlx's folders take 63.0 GB of their
     25.0 GB limit". Over it is said by the numbers alone, never as a warning: nothing failed.
-    Where the look ran out of time, the last periodic pass's full count is said beside it."""
+    Where the look ran out of time, the last periodic pass's full count is said beside it. With
+    a limit, on native Windows, where tidy deletes nothing, it ends by saying so
+    (``tidy.FREES_NOTHING_HERE``, OA6: the size is read there, and nothing frees it)."""
+    from aisquare.services import tidy
     from aisquare.services.tidy import size_text
 
     def amount(count: int, whole: bool) -> str:
@@ -3491,6 +3494,8 @@ def _disk_detail(use: DiskUse) -> str:
     said = f"{sizes}; {free}"
     if use.as_of_said is not None:  # tidy's to say: no clock is spelt here (#152)
         said += f" as of its last pass {use.as_of_said}, which freed {size_text(use.freed_then)}"
+    if use.limit is not None and not tidy.DELETES:
+        said += f"; {tidy.FREES_NOTHING_HERE}"
     # OA6: what the last pass did over the limit and whom it asked, and what it could not free,
     # in tidy's words (R13: no key, no command). Over the limit is still no warning.
     for more in (use.held_said, use.failed_said):

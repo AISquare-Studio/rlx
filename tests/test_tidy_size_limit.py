@@ -4,7 +4,9 @@
 of GB, or ``0`` for no limit. Each periodic pass counts rlx's folders in full and keeps the
 count in its stamp, or keeps the last one under the manager's cost rule (#8100). The Doctor's
 disk row, ``rlx tidy`` and App settings say the size against the limit. Nothing is freed by it
-and nobody is asked: that is OA6's next step.
+and nobody is asked: that is OA6's next step. On native Windows, where tidy deletes nothing, the
+pass runs and counts as anywhere else, frees nothing, and the words say so (the manager's ruling
+on the Windows fix): these tests run there for real.
 
 Every test is in the suite's sandbox: its home, its system temp dir (``no_tidy_of_the_machine``)
 and a stubbed free space (``tidy._volume_free``); no ``statvfs`` of this machine's disk is read.
@@ -47,6 +49,7 @@ from tests.test_ui_app_settings import AppHost, settle
 GB = 10**9
 T0 = datetime(2026, 12, 3, 12, 0, tzinfo=UTC)
 PERIODIC_PASS = tidy.periodic_pass
+PASS_DUE = tidy.pass_due
 """The real job, kept before the suite's fixture turns it off for every other test."""
 
 
@@ -173,6 +176,7 @@ class Counted:
 @pytest.fixture
 def counted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, free: dict[str, int]) -> Counted:
     monkeypatch.setattr(tidy, "periodic_pass", PERIODIC_PASS)
+    monkeypatch.setattr(tidy, "pass_due", PASS_DUE)
     (tmp_path / "system-temp").mkdir(exist_ok=True)  # where the pass's lock is
     trees = tmp_path / "proj" / tidy.WORKTREES_DIR
     (trees / "coder-1").mkdir(parents=True)
@@ -286,6 +290,40 @@ def test_a_count_that_fails_costs_the_pass_nothing(
     assert "count" not in stamp
 
 
+def test_where_tidy_deletes_nothing_a_pass_still_counts_and_frees_nothing(
+    counted: Counted, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Native Windows (``DELETES`` false; the manager's ruling on the Windows fix): the pass is
+    due on its interval and reads the size as anywhere else, the walk and the stamp's count, free
+    space and limit, and calls no delete: what its plan holds is reported, not freed."""
+    monkeypatch.setattr(tidy, "DELETES", False)
+    ended = tmp_path / "ended-tree"
+    ended.mkdir()
+    deleted: list[Path] = []
+
+    def remove() -> str | None:
+        deleted.append(ended)
+        ended.rmdir()
+        return None
+
+    def plan(*, now: datetime | None = None, size_kept: bool = True) -> tidy.Plan:
+        result = tidy.Plan()
+        result.roots = counted.roots
+        result.add([tidy.Item("ended-worktree", ended, 2 * GB)], remove)
+        return result
+
+    monkeypatch.setattr(tidy, "plan", plan)
+    assert tidy.pass_due(T0)
+    stamp = counted.run(T0)
+
+    assert deleted == [] and ended.is_dir(), "no delete is called"
+    assert counted.walks == [tuple(sorted(counted.roots.trees)), tuple(sorted(counted.roots.temp))]
+    assert stamp["count"]["bytes"] == counted.bytes and stamp["count"]["at"] == T0.isoformat()
+    assert stamp["free_bytes"] == 267 * GB and stamp["limit_bytes"] == 25 * GB
+    assert stamp["freed_bytes"] == 0 and stamp["not_freed"] == 1
+    assert not tidy.pass_due(T0 + timedelta(seconds=30)), "its interval holds there too"
+
+
 # --- the Doctor's disk row ---------------------------------------------------------------------
 
 
@@ -380,13 +418,19 @@ def at_t0(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     yield
 
 
+def _here() -> str:
+    """What the size's words against a limit end with here: nothing, or on native Windows that
+    rlx frees none of it by itself (``tidy.FREES_NOTHING_HERE``)."""
+    return "" if tidy.DELETES else f"; {tidy.FREES_NOTHING_HERE}"
+
+
 def test_rlx_tidy_ends_with_the_size_against_the_limit(free: dict[str, int], at_t0: None) -> None:
     runner = CliRunner()
     before = runner.invoke(app, ["tidy", "--dry-run"])
     assert before.exit_code == 0, before.output
     assert before.output.rstrip().endswith(
         "rlx's folders have not been counted in full yet; their limit is 25.0 GB "
-        "(automatic: a tenth of the free space, at most 25.0 GB)"
+        f"(automatic: a tenth of the free space, at most 25.0 GB){_here()}"
     ), before.output
 
     tidy._write_stamp({"count": tidy.Count(63 * GB, T0, 132.4, 267 * GB).as_json()})
@@ -396,10 +440,42 @@ def test_rlx_tidy_ends_with_the_size_against_the_limit(free: dict[str, int], at_
     assert after.exit_code == 0, after.output
     assert after.output.rstrip().endswith(
         f"rlx's folders took 63.0 GB when last counted in full, {when}; their limit is 40.0 GB"
+        f"{_here()}"
     ), after.output
     _limit(0)
     never = runner.invoke(app, ["tidy", "--dry-run"])
     assert never.output.rstrip().endswith("; no limit is set"), never.output
+
+
+def test_on_native_windows_the_size_is_said_with_that_rlx_frees_none_of_it(
+    free: dict[str, int], at_t0: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The manager's ruling on the Windows fix: the Doctor's row and ``rlx tidy`` say the size
+    against the limit, and that rlx frees nothing by itself there, in words (R13: no key, no
+    command)."""
+    monkeypatch.setattr(tidy, "DELETES", False)
+    tidy._write_stamp({"count": tidy.Count(30 * GB, T0, 132.4, 267 * GB).as_json()})
+    when = tidy.pass_time_said(T0, T0 + timedelta(minutes=5))
+
+    shown = CliRunner().invoke(app, ["tidy", "--dry-run"])
+    row = _row(monkeypatch, _use(limit=25 * GB))
+
+    assert shown.exit_code == 0, shown.output
+    assert shown.output.rstrip().endswith(
+        f"rlx's folders took 30.0 GB when last counted in full, {when}; their limit is 25.0 GB "
+        "(automatic: a tenth of the free space, at most 25.0 GB); rlx frees none of it by "
+        "itself on native Windows"
+    ), shown.output
+    assert row.detail.startswith("rlx's folders take 63.0 GB of their 25.0 GB limit"), row.detail
+    assert row.detail.endswith("; rlx frees none of it by itself on native Windows"), row.detail
+    assert row.status is CheckStatus.ok and row.fix is None, "over the limit, nothing failed"
+    for words in (shown.output, row.detail):
+        assert "tidy.limit_gb" not in words and "limit_gb" not in words
+    _limit(0)  # no limit: the size is said as in 0.10.2, with no word on freeing
+    never = CliRunner().invoke(app, ["tidy", "--dry-run"])
+    unlimited = _row(monkeypatch, _use())
+    assert never.output.rstrip().endswith("; no limit is set"), never.output
+    assert tidy.FREES_NOTHING_HERE not in unlimited.detail, unlimited.detail
 
 
 def test_rlx_tidy_json_holds_the_size_whole(free: dict[str, int], at_t0: None) -> None:
