@@ -2,9 +2,9 @@
 
 The page is how a contributor learns what may ring the bell or take a row in the needs-you lane.
 Its table of kinds has one row per kind, and two of its columns are facts the code decides: who
-raises it (``needs.AGENT_KINDS``, ``needs.PROJECT_KINDS``, else the board's question) and whether
-it rings (``needs.RINGS``). A kind added to ``services/needs.py`` with no row, or a row that says
-other than the code, fails here, so the page cannot drift from the code unseen.
+raises it (``needs.AGENT_KINDS``, ``needs.PROJECT_KINDS``) and whether it rings (``needs.RINGS``).
+A kind added to ``services/needs.py`` with no row, or a row that says other than the code, fails
+here, so the page cannot drift from the code unseen.
 
 One direction only: the page may name a kind the code on this branch does not have yet. It was
 written from the branches that add them (RA4 and RA5's ``lost``, ``crashed``, ``manager_down``
@@ -105,14 +105,14 @@ def test_a_new_kind_with_no_row_or_a_row_that_disagrees_fails() -> None:
     the code makes ring, or stops ringing; a kind the code raises from another place."""
     page = PAGE.read_text(encoding="utf-8")
     assert _against_the_code(page, kinds=(*needs.KINDS, "brand_new")) == ["brand_new: no row"]
-    assert _against_the_code(page, rings=needs.RINGS | {needs.QUESTION}) == [
-        "question: rings False on the page, True in the code"
+    assert _against_the_code(page, rings=needs.RINGS | {needs.HANDOVER}) == [
+        "handover: rings False on the page, True in the code"
     ]
     assert _against_the_code(page, rings=needs.RINGS - {needs.WAITING}) == [
         "waiting: rings True on the page, False in the code"
     ]
-    assert _against_the_code(page, agent_kinds=needs.AGENT_KINDS | {needs.QUESTION}) == [
-        "question: raised by 'the board' on the page, 'an agent' in the code"
+    assert _against_the_code(page, agent_kinds=needs.AGENT_KINDS | {needs.MANAGER_DOWN}) == [
+        "manager_down: raised by 'the project' on the page, 'an agent' in the code"
     ]
     without = "\n".join(line for line in page.splitlines() if not line.startswith("| `failed`"))
     assert _against_the_code(without) == ["failed: no row"]

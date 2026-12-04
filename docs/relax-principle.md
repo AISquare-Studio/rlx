@@ -26,7 +26,6 @@ row), `fleet ls` and `board -w`. They cannot disagree.
 - `needs.RINGS`: the kinds whose arrival sounds the terminal bell (`needs.rings`), once per flip.
   Never on the first frame, never for an agent first seen, never again while the need stays,
   and never for a need going away.
-- `needs.board_needs`: a question for the owner, off what a board tick already read.
 
 The phone (Remote) keeps its own list of what needs you; this page is about rlx on the desktop.
 
@@ -46,7 +45,6 @@ for the whole sentence it says the short form (`needs.short_said`), which keeps 
 | `crashed` | an agent | its process exited with a failing status and its window still stands, and nobody asked it to stop (RA4). Not a clean exit 0, a stop by the person or its manager, or a pause. | yes | 💤 | `coder-1` crashed: open it to restart it |
 | `handover` | an agent | it is at its usage limit, its automatic hand-over failed, and there is no reset to resume at (#104). It counts in the marks and has its row, but has never rung. | no | 🚫 | `coder-1` couldn't be moved: open it to move it |
 | `not_restarted` | an agent | a hand-over stopped it and its replacement did not start, with no live manager to take it (RA6). Its ended row stays in the listing while this holds, so Restart has a row; it clears when a row of its label starts again, its task closes, or an hour after its end. | yes | 💤 | `coder-1` didn't restart: open it to restart it |
-| `question` | the board | a question for the owner that is still its live asker's last word on the board (`queue.is_owner_question`). A question to the manager is the owner's only while no manager holds the seat and no `manager_down` says why. It stays in the lane until RA7 rules on it. | no | ❓ | the question itself |
 
 ### Never a need
 
@@ -62,6 +60,9 @@ Each of these is rlx at work, or another agent's to act on. None takes a row, a 
   process took is not it. Where no process can be told (Codex exports no pid), its standby lasts
   24 hours of quiet. Gone, its coders' questions are the owner's again, and `team prune` ends it;
 - a card in review or blocked (RA1): a reviewer or the manager acts, and Work lists it;
+- a question an agent or the manager asks the owner on the board (RA7): no rlx failure. Its ❓
+  line on the board's Stream says it, and the Stream's filter finds it (`/❓`); the phone's
+  Needs list keeps it, to answer from there;
 - a usage limit with a known reset (⏳): it resumes by itself, as a hand-over that resumes at the
   reset does;
 - an agent the person or its manager stopped, a clean exit 0, a paused agent, and the row a stop
@@ -80,7 +81,7 @@ While it is on:
 - no needs-you dot is drawn anywhere (`needs.drawn`: an agent whose state is `attention` is drawn
   at the state it waits at). So the lane lists no `waiting` agent, and says "silence hides agents
   waiting" in place of "nothing needs you", which it cannot tell then;
-- the other kinds keep their rows and their own marks (❗, ✗, 💤, 🚫, ❓): they are no dot.
+- the other kinds keep their rows and their own marks (❗, ✗, 💤, 🚫): they are no dot.
 
 What needs the person does not change, and the bell compares the rows as they are
 (`needs.frame`). So turning silence off brings each dot back without ringing for a flip the bell
