@@ -3473,6 +3473,11 @@ def _disk_detail(use: DiskUse) -> str:
     said = f"{sizes}; {free}"
     if use.as_of_said is not None:  # tidy's to say: no clock is spelt here (#152)
         said += f" as of its last pass {use.as_of_said}, which freed {size_text(use.freed_then)}"
+    # OA6: what the last pass did over the limit and whom it asked, and what it could not free,
+    # in tidy's words (R13: no key, no command). Over the limit is still no warning.
+    for more in (use.held_said, use.failed_said):
+        if more is not None:
+            said += f"; {more}"
     return said
 
 

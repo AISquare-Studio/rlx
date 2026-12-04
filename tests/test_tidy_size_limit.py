@@ -418,6 +418,9 @@ def test_rlx_tidy_json_holds_the_size_whole(free: dict[str, int], at_t0: None) -
                 "free_bytes": 267 * GB,
                 "unreadable": [],
             },
+            "over": None,
+            "ask": None,
+            "not_freed": [],
         }, argv
 
 

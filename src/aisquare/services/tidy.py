@@ -355,6 +355,13 @@ class Report:
     not_freed: list[tuple[Item, str]] = field(default_factory=list)
     kept: list[Kept] = field(default_factory=list)
     branches_deleted: list[tuple[Path, str]] = field(default_factory=list)
+    left: list[Item] = field(default_factory=list)
+    """What a pass that began over its limit left for a later one, once it was down to its stop
+    line (OA6, :func:`apply`'s ``down_to``): never tried, so neither freed nor failed."""
+    failed: list[tuple[Item, str]] = field(default_factory=list)
+    """Of :attr:`not_freed`, what failed to go (OA6): its delete raised, or said it was done
+    and the path is still there. Not a re-check that declined it (``skipped: …``, a tree reap
+    keeps): that is rlx choosing to keep it, and nothing failed."""
 
     @property
     def bytes(self) -> int:
@@ -402,24 +409,40 @@ def _every_row(store: ContextStore) -> list[FleetAgent]:
     ]
 
 
-def apply(made: Plan) -> Report:
+def apply(made: Plan, *, down_to: tuple[int, int] | None = None) -> Report:
     """Carry out ``made``, exactly, and decide nothing again: each action re-checks its items
     first and never frees more than planned (a tree planned kept loses its caches alone), and an
-    item still there afterwards is reported with why. Then the planned branches, those alone."""
+    item still there afterwards is reported with why. Then the planned branches, those alone.
+
+    ``down_to``: ``(total, stop)``, for a periodic pass that began over its limit (OA6): the
+    actions largest first, and none begun once ``total``, less what was freed, is at ``stop`` or
+    under. What that leaves is :attr:`Report.left`, for a later pass, and reap's branch sweep
+    waits for that pass too: a branch it planned to delete may be a left tree's."""
     report = Report(kept=list(made.kept))
     if not DELETES:
         report.not_freed = [(item, REPORTS_ONLY) for item in made.items]
         return report
-    for action in made.actions:
+    actions = made.actions
+    if down_to is not None:
+        actions = sorted(actions, key=lambda action: -sum(item.bytes for item in action.items))
+    for action in actions:
+        if down_to is not None and down_to[0] - report.bytes <= down_to[1]:
+            report.left.extend(action.items)
+            continue
+        raised = False
         try:
             why = action.run()
         except (OSError, Refused, ValueError, fleet_service.FleetError) as exc:
-            why = str(exc)
+            why, raised = str(exc), True
         for item in action.items:
             if _there(item.path):
                 report.not_freed.append((item, why or "still there"))
+                if raised or why is None:
+                    report.failed.append((item, why or "still there"))
             else:
                 report.freed.append(item)
+    if report.left:
+        return report
     reaped = fleet_service.ReapReport()
     for sweep in made.sweeps:
         try:
@@ -1413,6 +1436,23 @@ class PassReport:
     stamp_error: str | None = None
     """Why its stamp could not be written, when it could not (reviewer #3894, MINOR 1): the
     pass ran, and whoever runs the job keeps its time in memory instead (:func:`is_due`)."""
+    early: bool = False
+    """Started by the size, before its time (OA6, :func:`_early`)."""
+    left: int = 0
+    """Paths its stop line left for a later pass (:attr:`Report.left`)."""
+    failed_anew: int = 0
+    """Paths it could not free that the pass before it freed or did not try: what is said of
+    a failed delete, once (:func:`receipt_text`)."""
+    limit: int | None = None
+    """The limit read when it began, where it began or ended over it (OA6); else ``None``."""
+    began: int | None = None
+    """rlx's folders when it began, by its walk, where :attr:`limit` is set."""
+    ended: int | None = None
+    """rlx's folders when it ended: :attr:`began`, less what it freed (no second walk)."""
+    held: int | None = None
+    """Where it ended over its limit: what rlx frees none of by itself (OA6's class B)."""
+    asked: str | None = None
+    """The manager it asked about :attr:`held`, by its label: only in the pass that asked."""
 
     def as_json(self) -> dict[str, Any]:
         return {
@@ -1424,6 +1464,13 @@ class PassReport:
             "receipt": self.receipt,
             "board": self.board,
             "stamp_error": self.stamp_error,
+            "early": self.early,
+            "left": self.left,
+            "limit_bytes": self.limit,
+            "began_bytes": self.began,
+            "ended_bytes": self.ended,
+            "held_bytes": self.held,
+            "asked": self.asked,
         }
 
 
@@ -1482,12 +1529,19 @@ def is_due(at: datetime, every_minutes: float, *, last_attempt: datetime | None 
 def pass_due(at: datetime, *, last_attempt: datetime | None = None) -> bool:
     """Whether the periodic job has a pass to run at ``at`` (:func:`periodic_pass` asks it all
     again, under its lock): tidy deletes here, ``[tidy] every_minutes`` is on, and the last
-    pass began that long ago. Reads the config and the stamp alone: a caller asks it each tick
-    to decide whether to start a pass off its own thread."""
+    pass began that long ago, or rlx's folders crossed their limit since by the tick's
+    estimate (OA6, :func:`_early`). Reads the config and the stamp, and for the estimate the
+    store's roots and the free space: never a walk. A caller asks it each tick to decide
+    whether to start a pass off its own thread."""
     if not DELETES:
         return False
-    every = _settings().every_minutes
-    return every > 0 and is_due(at, every, last_attempt=last_attempt)
+    settings = _settings()
+    return settings.every_minutes > 0 and _due(at, settings, last_attempt)
+
+
+def _due(at: datetime, settings: TidySettings, last_attempt: datetime | None) -> bool:
+    every = settings.every_minutes
+    return is_due(at, every, last_attempt=last_attempt) or _early(at, settings, last_attempt)
 
 
 def pass_lock() -> Path | None:
@@ -1512,9 +1566,14 @@ def periodic_pass(
     and nudges no one; a pass that freed :data:`RECEIPT_BYTES` or more says so in one line on
     one board (:func:`_say_it`). ``None``: not due, off, another pass is running, or a move of
     the home is (:func:`a_home_move_runs`). Never on native Windows, where tidy deletes nothing
-    (:data:`DELETES`). After the rules, under the same lock, the full count of rlx's folders
-    against their limit goes in the stamp (OA6, :func:`_counted`): taken anew, or the last one
-    kept where it holds.
+    (:data:`DELETES`).
+
+    OA6, under the same lock: after the plan, rlx's folders are counted in full (or the last
+    count kept where it holds, :func:`_begin`). A pass that begins over its limit frees what
+    its rules allow largest first, down to its stop line (:func:`apply`'s ``down_to``); one that
+    ends over it asks the project's manager about the rest (:func:`_after`). The count, less
+    what was freed, goes in the stamp. A pass begins early when the tick's estimate crosses the
+    limit (:func:`_early`).
 
     ``last_attempt``: when the caller last ran a pass (:func:`is_due`). A pass whose stamp could
     not be written is still returned, with :attr:`PassReport.stamp_error`: it ran. One ended
@@ -1524,18 +1583,22 @@ def periodic_pass(
     own."""
     if not DELETES:
         return None
-    every = _settings().every_minutes
+    settings = _settings()
+    every = settings.every_minutes
     if every <= 0:
         return None
     at = now or _now()
-    if not is_due(at, every, last_attempt=last_attempt):
+    if not _due(at, settings, last_attempt):
         return None
     lock = pass_lock()
     if lock is None:
         return None
     stamp = read_stamp()
-    # A failed pass keeps the last full count (OA6), so the next one may still skip its walk.
-    kept = {"count": stamp["count"]} if last_count(stamp) is not None else {}
+    # A failed pass keeps the last full count (OA6), so the next one may still skip its walk,
+    # and the last ask, so the day between two asks is still kept.
+    kept: dict[str, Any] = {key: stamp[key] for key in ("count", "ask") if key in stamp}
+    if last_count(stamp) is None:
+        kept.pop("count", None)
     failed = {"last_pass_at": at.isoformat(timespec="seconds"), "failed": True, **kept}
     with contextlib.ExitStack() as stack:
         try:
@@ -1549,20 +1612,34 @@ def periodic_pass(
         # Whatever raises once the lock is held writes the stamp, the looks before the plan too
         # (tester #3875 (c)): a pass that cannot be asked is tried once per interval.
         try:
-            if not is_due(at, every, last_attempt=last_attempt):
+            if not _due(at, settings, last_attempt):
                 return None  # one ran between the first look and the lock
+            early = not is_due(at, every, last_attempt=last_attempt)
             if a_home_move_runs():
                 return None  # never during a move of the home: it stays due (manager #3815)
             made = plan(now=at, size_kept=False)
-            done = apply(made)
+            began = _begin(at, made.roots, stamp)  # OA6: under the lock, one walk at a time
+            done = apply(made, down_to=(began.total, began.stop) if began.over else None)
         except BaseException:
             _write_failed_stamp(failed)
             raise
-        report = _pass_report(at, done)
-        counted = _counted(at, made.roots, stamp)  # OA6: under the lock, one walk at a time
+        failing = [{"path": str(item.path), "why": why} for item, why in done.failed]
+        report = replace(
+            _pass_report(at, done),
+            early=early,
+            failed_anew=len(_anew(failing, stamp.get("not_freed_paths"))),
+        )
+        said, ended = _after(at, made, done, began, stamp)
+        report = replace(report, **ended)
         try:
             _write_stamp(
-                {"last_pass_at": at.isoformat(timespec="seconds"), **_totals(report), **counted}
+                {
+                    "last_pass_at": at.isoformat(timespec="seconds"),
+                    **_totals(report),
+                    **said,
+                    "not_freed_paths": failing,
+                    **({"early": True} if early else {}),
+                }
             )
         except OSError as exc:  # the pass ran: said so, never as a failed pass (MINOR 1)
             report = replace(report, stamp_error=f"{type(exc).__name__}: {exc}")
@@ -1571,9 +1648,21 @@ def periodic_pass(
     return _say_it(report, done)
 
 
+def _anew(failing: list[dict[str, str]], before: Any) -> list[dict[str, str]]:
+    """Of the paths a pass could not free, those the pass before it did not fail on too (its
+    stamp's): a delete that keeps failing is said once (OA6), and named where a person looks
+    (the Doctor's row, ``rlx tidy``), never again on a board."""
+    known = (
+        {str(entry.get("path")) for entry in before if isinstance(entry, dict)}
+        if isinstance(before, list)
+        else set()
+    )
+    return [entry for entry in failing if entry["path"] not in known]
+
+
 def _totals(report: PassReport) -> dict[str, Any]:
     found = report.as_json()
-    keys = ("freed_bytes", "freed", "not_freed", "kept")
+    keys = ("freed_bytes", "freed", "not_freed", "kept", "left")
     return {key: found[key] for key in keys}
 
 
@@ -1671,6 +1760,7 @@ def _pass_report(at: datetime, done: Report) -> PassReport:
         freed={rule: n for rule, n in freed.items() if n},
         not_freed=len(done.not_freed),
         kept=len(done.kept),
+        left=len(done.left),
     )
 
 
@@ -1686,14 +1776,25 @@ _RECEIPT_PARTS = (
 def receipt_text(report: PassReport) -> str:
     """``tidy freed 14.2 GB: 3 worktrees, 30 session temp paths, 8 build caches, 1 lock``: the
     pass's totals, never a path (a manager pays for every character in its context), and no
-    command: a board line asq shows too names none (R13b, ``tests/test_shell_advice.py``)."""
+    command: a board line asq shows too names none (R13b, ``tests/test_shell_advice.py``).
+
+    OA6 adds why, for a pass that began over its limit: ``. rlx's folders were over their
+    25.0 GB limit; now 20.3 GB``; and the paths it could not free that the pass before it did
+    not fail on too: ``. 2 paths could not be freed``, once (the Doctor's row names them)."""
     parts = []
     for rules, one, many in _RECEIPT_PARTS:
         count = sum(report.freed.get(rule, 0) for rule in rules)
         if count:
             parts.append(f"{count} {one if count == 1 else many}")
     said = f"tidy freed {size_text(report.freed_bytes)}"
-    return f"{said}: {', '.join(parts)}" if parts else said
+    said = f"{said}: {', '.join(parts)}" if parts else said
+    if report.limit is not None and report.began is not None and report.began > report.limit:
+        now = size_text(report.ended if report.ended is not None else report.began)
+        said += f". rlx's folders were over their {size_text(report.limit)} limit; now {now}"
+    if report.failed_anew:
+        paths_ = "path" if report.failed_anew == 1 else "paths"
+        said += f". {report.failed_anew} {paths_} could not be freed"
+    return said
 
 
 def receipt_board(done: Report) -> str | None:
@@ -1772,6 +1873,11 @@ class DiskUse:
     """The last full count (OA6, :func:`last_count`), said where this look ran out of time."""
     counted_said: str | None = None
     """When that count was, as the row says it (:func:`pass_time_said`)."""
+    held_said: str | None = None
+    """What the last pass did over the limit, and whom it asked about the rest (OA6,
+    :func:`held_said`); ``None`` where it was under it."""
+    failed_said: str | None = None
+    """The paths the last pass could not free, named (OA6, :func:`failed_said`)."""
 
     @property
     def total(self) -> int:
@@ -1824,6 +1930,8 @@ def fresh_pass(at: datetime) -> _Fresh | None:
     freed, left = stamp.get("freed_bytes"), stamp.get("not_freed")
     if type(freed) is not int or type(left) is not int or left:
         return None
+    if stamp.get("left", 0) != 0:  # its stop line left some for later (OA6): a dry run says
+        return None
     return _Fresh(at=last, freed_bytes=freed)
 
 
@@ -1865,6 +1973,8 @@ def disk_use(*, budget_s: float | None = None, now: datetime | None = None) -> D
         counted_said=(
             pass_time_said(reading.counted.at, at) if reading.counted is not None else None
         ),
+        held_said=held_said(reading, at),
+        failed_said=failed_said(reading),
     )
 
 
@@ -1880,13 +1990,16 @@ class _Measured:
     caches: int
     whole: bool
     unreadable: tuple[Path, ...]
+    sizes: tuple[tuple[Path, int], ...] = ()
+    """Each entry measured, with what it takes: an agent's tree, a temp folder (OA6's held
+    list, :func:`_held`, sized by the pass's one walk)."""
 
 
 def _measure(roots: Iterable[Path], deadline: float, *, caches: bool = False) -> _Measured:
     """What everything in ``roots`` takes (``cachedir.allocated_bytes``), entry by entry until
     ``deadline``, and with ``caches`` how much of it is build output. A root that cannot be
     listed is named, every one of them, whatever the time; one that is not there takes
-    nothing."""
+    nothing. Each entry's size is kept (:attr:`_Measured.sizes`)."""
     unreadable: list[Path] = []
     entries: list[Path] = []
     for root in sorted(roots):
@@ -1898,6 +2011,7 @@ def _measure(roots: Iterable[Path], deadline: float, *, caches: bool = False) ->
         except OSError:
             unreadable.append(root)
     total = inside = 0
+    sizes: list[tuple[Path, int]] = []
     for entry in entries:
         try:
             with cachedir.walking_until(deadline):
@@ -1911,10 +2025,11 @@ def _measure(roots: Iterable[Path], deadline: float, *, caches: bool = False) ->
                     else 0
                 )
         except cachedir.OutOfTime:
-            return _Measured(total, inside, False, tuple(unreadable))
+            return _Measured(total, inside, False, tuple(unreadable), tuple(sizes))
         total += size
         inside += found
-    return _Measured(total, inside, True, tuple(unreadable))
+        sizes.append((entry, size))
+    return _Measured(total, inside, True, tuple(unreadable), tuple(sizes))
 
 
 # --- OA6: rlx's folders against a limit the person sets ---------------------------------------
@@ -2037,23 +2152,52 @@ def _count_holds(last: Count, at: datetime, free: int | None, limit: int) -> boo
     return (last.free - free) * 10 <= limit
 
 
-def _counted(at: datetime, roots: Roots, stamp: dict[str, Any]) -> dict[str, Any]:
-    """What a periodic pass adds to its stamp (OA6): the free space and the limit now, and the
-    full count, taken anew unless the last one holds (:func:`_count_holds`). No limit, no walk:
-    there is nothing to read the size against. Never raised out of: a count that fails keeps
-    the last one, and the pass is not the worse for it."""
+@dataclass(frozen=True)
+class _Began:
+    """What a periodic pass knows of rlx's folders as it begins (OA6, :func:`_begin`)."""
+
+    last: Count | None = None
+    """The last full count, from the stamp."""
+    read: bool = False
+    """Whether the free space and the limit were read: a count that raised reads neither."""
+    free: int | None = None
+    limit: int | None = None
+    """The limit read when the pass began: its stop line's (:attr:`stop`)."""
+    walked: Count | None = None
+    """The count this pass took, before it freed anything; ``None``: no walk (no limit, or the
+    last count holds, :func:`_count_holds`)."""
+    sizes: tuple[tuple[Path, int], ...] = ()
+    """What each entry of the counted roots took, by that walk (:attr:`_Measured.sizes`)."""
+
+    @property
+    def total(self) -> int:
+        return self.walked.bytes if self.walked is not None else 0
+
+    @property
+    def over(self) -> bool:
+        return self.limit is not None and self.walked is not None and self.total > self.limit
+
+    @property
+    def stop(self) -> int:
+        """The stop line: :data:`STOP_SHARE` of the limit read when the pass began."""
+        return int((self.limit or 0) * STOP_SHARE)
+
+
+def _begin(at: datetime, roots: Roots, stamp: dict[str, Any]) -> _Began:
+    """The full count a periodic pass begins with (OA6), after its plan and before it frees:
+    the free space and the limit now, and rlx's folders walked whole, unless the last count
+    holds (:func:`_count_holds`). No limit, no walk: there is nothing to read the size against.
+    Never raised out of: a count that fails keeps the last one, and the pass frees as before."""
     last = last_count(stamp)
-    kept: dict[str, Any] = {"count": last.as_json()} if last is not None else {}
     try:
         free = free_bytes(roots)
         limit = limit_bytes(_settings().limit_gb, free)
-        said = {**kept, "free_bytes": free, "limit_bytes": limit}
         if limit is None or (last is not None and _count_holds(last, at, free, limit)):
-            return said
+            return _Began(last, True, free, limit)
         started = time.monotonic()
         trees = _measure(roots.trees, float("inf"))
         temp = _measure(roots.temp, float("inf"))
-        count = Count(
+        walked = Count(
             bytes=trees.bytes + temp.bytes,
             at=at,
             seconds=round(time.monotonic() - started, 1),
@@ -2061,14 +2205,65 @@ def _counted(at: datetime, roots: Roots, stamp: dict[str, Any]) -> dict[str, Any
             unreadable=tuple(str(root) for root in (*trees.unreadable, *temp.unreadable)),
         )
     except Exception:
-        return kept
-    return {**said, "count": count.as_json()}
+        return _Began(last)
+    return _Began(last, True, free, limit, walked, (*trees.sizes, *temp.sizes))
+
+
+def _after(
+    at: datetime, made: Plan, done: Report, began: _Began, stamp: dict[str, Any]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """What a periodic pass adds to its stamp once it has freed (OA6), and to its report:
+
+    - the free space and the limit now;
+    - the count it began with, less what it freed, each item by its own size (no second walk),
+      with the free space now as the tick's baseline (:func:`estimate`); or the last count,
+      kept, where it took none;
+    - where it began or ended over the limit it began with, by how much (``over``);
+    - where it ended over it, the ask about what is held (:func:`_ask`), kept while still over
+      and dropped once under, so the next time over is a new crossing.
+
+    Never raised out of: what fails keeps the last count and the last ask (a count that broke
+    is no new crossing), and the pass is not the worse for it.
+    """
+    kept: dict[str, Any] = {"count": began.last.as_json()} if began.last is not None else {}
+    asked = stamp.get("ask")
+    carried = {**kept, "ask": asked} if isinstance(asked, dict) else kept
+    if not began.read:
+        return carried, {}
+    try:
+        free = free_bytes(made.roots) if done.freed else began.free
+        said: dict[str, Any] = {
+            **kept,
+            "free_bytes": free,
+            "limit_bytes": limit_bytes(_settings().limit_gb, free),
+        }
+        if began.walked is None or began.limit is None:
+            return said, {}
+        ended = max(0, began.total - done.bytes)
+        said["count"] = replace(began.walked, bytes=ended, free=free).as_json()
+        limit = began.limit
+        if not (began.over or ended > limit):
+            return said, {}
+        over: dict[str, Any] = {"limit": limit, "began": began.total, "ended": ended}
+        report: dict[str, Any] = {"limit": limit, "began": began.total, "ended": ended}
+        if ended > limit:
+            held = _held(made, done, began)
+            ask = _ask(at, stamp, held, limit, ended)
+            over["held_bytes"] = report["held"] = sum(found.bytes for found in held)
+            said["ask"] = ask
+            if ask.get("at") == at.isoformat(timespec="seconds"):
+                report["asked"] = ask.get("manager")
+        said["over"] = over
+    except Exception:
+        return carried, {}
+    return said, report
 
 
 @dataclass(frozen=True)
 class SizeReading:
     """rlx's folders against their limit, as the Doctor, ``rlx tidy`` and App settings say it
-    (OA6): the limit now, from the setting and the free space now, and the last full count."""
+    (OA6): the limit now, from the setting and the free space now, and the last full count; and
+    what the last periodic pass did over the limit, and could not free."""
 
     setting: float | str
     """``[tidy] limit_gb``: ``"auto"``, or a number of GB (``0``: no limit)."""
@@ -2076,6 +2271,12 @@ class SizeReading:
     limit: int | None
     """In bytes; ``None``: no limit (:func:`limit_bytes`)."""
     counted: Count | None
+    over: dict[str, Any] | None = None
+    """The last pass's ``over``, where it began or ended over its limit (:func:`_after`)."""
+    ask: dict[str, Any] | None = None
+    """Its ask (:func:`_ask`), kept while rlx's folders are still over the limit."""
+    failing: tuple[tuple[str, str], ...] = ()
+    """The paths the last pass could not free, each with why."""
 
 
 def size_reading(roots: Roots | None = None) -> SizeReading:
@@ -2084,7 +2285,21 @@ def size_reading(roots: Roots | None = None) -> SizeReading:
     found = roots if roots is not None and roots != Roots() else _disk_roots()
     free = free_bytes(found)
     setting = _settings().limit_gb
-    return SizeReading(setting, free, limit_bytes(setting, free), last_count())
+    stamp = read_stamp()
+    over, ask, failing = stamp.get("over"), stamp.get("ask"), stamp.get("not_freed_paths")
+    return SizeReading(
+        setting,
+        free,
+        limit_bytes(setting, free),
+        last_count(stamp),
+        over if isinstance(over, dict) else None,
+        ask if isinstance(ask, dict) else None,
+        tuple(
+            (str(entry.get("path")), str(entry.get("why")))
+            for entry in (failing if isinstance(failing, list) else [])
+            if isinstance(entry, dict)
+        ),
+    )
 
 
 def size_said(reading: SizeReading, now: datetime | None = None) -> str:
@@ -2113,10 +2328,347 @@ def size_said(reading: SizeReading, now: datetime | None = None) -> str:
 
 def size_json(reading: SizeReading) -> dict[str, Any]:
     """The reading under ``--json``: the setting, the free space and the limit in bytes (``null``
-    for none), and the last full count, or ``null``."""
+    for none), the last full count, or ``null``; and what the last pass did over the limit
+    (``over``), its ask while still over (``ask``), and what it could not free."""
     return {
         "limit_gb": reading.setting,
         "limit_bytes": reading.limit,
         "free_bytes": reading.free,
         "counted": reading.counted.as_json() if reading.counted is not None else None,
+        "over": reading.over,
+        "ask": reading.ask,
+        "not_freed": [{"path": path, "why": why} for path, why in reading.failing],
     }
+
+
+# --- OA6, over the limit: rlx frees what is safe by itself, and asks the manager about the rest
+
+STOP_SHARE = 0.8
+"""The stop line: a pass that began over its limit frees down to 80% of it (20 GB at 25 GB),
+and stops there. The next early pass needs the estimate over the limit again, so nothing loops
+around the line."""
+EARLY_FLOOR = timedelta(minutes=10)
+"""The least time between a pass's start and an early pass's: the file-events line's cadence
+(``services.file_events.LOOK_EVERY_S``)."""
+RISE_BYTES = 10**9
+"""After a pass that ended over its limit, how far the estimate must rise above where it left
+rlx's folders before the next early pass: 1 GB, what a receipt needs. No loop, no second line."""
+ASK_AGAIN = timedelta(days=1)
+"""The least time between two asks while still over the limit: the file-events line's day."""
+ASK_GROWTH = 0.10
+"""What the held bytes must grow by, as a share of the limit, to ask again within the day."""
+FAILED_NAMED = 3
+"""How many paths a pass could not free the Doctor's row names; the rest are counted."""
+
+
+def estimate(count: Count, free: int | None) -> int:
+    """The tick's estimate of rlx's folders (OA6): the last full count, plus how far the free
+    space has dropped since it was taken. Anything else that wrote to the disk counts as rlx's:
+    the safe side for a trigger. One ``statvfs`` per volume, never a walk."""
+    if free is None or count.free is None:
+        return count.bytes
+    return count.bytes + max(0, count.free - free)
+
+
+def _early(at: datetime, settings: TidySettings, last_attempt: datetime | None) -> bool:
+    """Whether a pass starts early, before its time (OA6): rlx's folders, by the tick's
+    :func:`estimate`, are over their limit. At most once per :data:`EARLY_FLOOR` after a pass
+    began (the stamp's, or the runner's memory of one). After a pass that ended over the limit,
+    not until the estimate rises :data:`RISE_BYTES` above where it left them. With no full count
+    yet (the first pass takes one), after a pass that raised, with no limit, or with a free
+    space that cannot be read, never."""
+    stamp = read_stamp()
+    last = last_count(stamp)
+    if last is None or stamp.get("failed"):
+        return False  # a pass that raised is tried again on its interval, never early
+    for then in (_last_pass_at(stamp), last_attempt):
+        if then is not None and then <= at and at - then < EARLY_FLOOR:
+            return False
+    if settings.limit_gb != "auto" and float(settings.limit_gb) <= 0:
+        return False
+    try:
+        free = free_bytes(_disk_roots())
+    except Exception:
+        return False
+    limit = limit_bytes(settings.limit_gb, free)
+    if limit is None:
+        return False
+    guess = estimate(last, free)
+    return guess > limit and (last.bytes <= limit or guess - last.bytes >= RISE_BYTES)
+
+
+@dataclass(frozen=True)
+class Held:
+    """One folder of rlx's that a pass ended over its limit with, and that rlx frees none of by
+    itself (OA6's class B): an agent's tree that is live, paused, or kept by reap's rule, or temp
+    that holds a repository or a live session's work. Its size is the pass's walk of it, less
+    what the pass freed or tried to free in it."""
+
+    path: Path
+    bytes: int
+    name: str
+    """How the ask names it: ``coder-2's worktree``, or its path."""
+    why: str
+    project: str | None = None
+    """The project whose manager is asked about it: its agent's, or its worktrees folder's."""
+
+
+def _resolved(path: Path) -> Path:
+    """``path``'s real place, the part of it that is gone included (a freed item's)."""
+    return Path(os.path.realpath(path))
+
+
+def _held(made: Plan, done: Report, began: _Began) -> list[Held]:
+    """What rlx's folders still hold that rlx frees none of by itself (OA6's class B), largest
+    first: each entry of the counted roots the pass's walk sized, less what the pass freed in
+    it, failed to, or left for later. What a re-check declined stays held: its agent came back,
+    or reap keeps it. Named by its agent where a fleet row has it, with why it is held: its
+    agent live or paused, or reap's reason for keeping it (the plan's)."""
+    tried = [
+        (_resolved(item.path), item.bytes)
+        for item in (*done.freed, *(item for item, _why in done.failed), *done.left)
+    ]
+    kept = [(_resolved(found.path), found.why) for found in made.kept]
+    with store_session() as store:
+        projects = store.list_projects(all=True)
+        rows = _every_row(store)
+    working = [(cwd, row) for row in rows if (cwd := _real(row.cwd)) is not None]
+    trees: dict[Path, str] = {}
+    for listed in projects:
+        real = _real(listed.root / WORKTREES_DIR)
+        if real is not None:
+            trees[real] = listed.id
+    temp_rows: dict[str, FleetAgent] = {}
+    for each in rows:
+        key = each.launch_spec.tmp_key if each.launch_spec is not None else None
+        if key is not None and (
+            key not in temp_rows or each.created_at >= temp_rows[key].created_at
+        ):
+            temp_rows[key] = each
+    found: list[Held] = []
+    for entry, size in began.sizes:
+        left = size - sum(bytes_ for path, bytes_ in tried if path.is_relative_to(entry))
+        if left <= 0:
+            continue
+        why = next((why for path, why in kept if path.is_relative_to(entry)), None)
+        project = trees.get(entry.parent)
+        if project is not None:
+            row = _row_in(entry, working)
+            name = f"{row.label}'s worktree" if row is not None else paths.shown(entry)
+        else:
+            row = temp_rows.get(entry.name)
+            name = f"{row.label}'s own temp" if row is not None else paths.shown(entry)
+            project = row.project_id if row is not None else None
+        found.append(Held(entry, left, name, _why_held(row, why), project))
+    return sorted(found, key=lambda held: (-held.bytes, str(held.path)))
+
+
+def _row_in(tree: Path, working: list[tuple[Path, FleetAgent]]) -> FleetAgent | None:
+    """The fleet row whose agent works in ``tree`` (``working``: each row by its real place):
+    a live one first, then the newest."""
+    there = [row for cwd, row in working if cwd.is_relative_to(tree)]
+    return max(there, key=lambda row: (row.ended_at is None, row.created_at), default=None)
+
+
+def _why_held(row: FleetAgent | None, kept: str | None) -> str:
+    if row is not None and row.paused_at is not None:
+        return f"{row.label} is paused"
+    if row is not None and row.ended_at is None:
+        return f"{row.label} is live"
+    if row is not None:
+        return f"{row.label} ended; {kept or 'its tree is kept'}"
+    return kept or "live sessions' work, or what tidy keeps there"
+
+
+def _ask(
+    at: datetime, stamp: dict[str, Any], held: list[Held], limit: int, ended: int
+) -> dict[str, Any]:
+    """The ask about what is held (OA6), for a pass that ended over its limit: ONE line that
+    wakes the manager of the project most of the held bytes count to, once per crossing; again
+    only a day on while still over (:data:`ASK_AGAIN`), or once the held bytes have grown by a
+    tenth of the limit (:data:`ASK_GROWTH`). rlx frees none of it, even after a yes: the manager
+    acts with its own tools. Never the person, never the needs-you lane, never the bell (the
+    relax principle). With no manager seated, nothing is written and no one is woken; the
+    Doctor's row and ``rlx tidy`` say so (:func:`held_said`), and the next pass asks again.
+
+    The full list goes in a file beside the watcher's, written whenever a pass ends over the
+    limit (:func:`_write_held`). What goes in the stamp: when it was asked, of whom, what was
+    held then, and that file."""
+    total = sum(found.bytes for found in held)
+    before = stamp.get("ask")
+    file = _write_held(at, held, limit, ended)
+    if isinstance(before, dict) and not _ask_again(before, at, total, limit):
+        return {**before, "file": str(file) if file is not None else before.get("file")}
+    shares: dict[str, int] = {}
+    for found in held:
+        if found.project is not None:
+            shares[found.project] = shares.get(found.project, 0) + found.bytes
+    project = min(shares, key=lambda pid: (-shares[pid], pid)) if shares else None
+    text = ask_text(held, limit, ended, file)
+    manager = _ask_manager(project, text) if project is not None else None
+    return {
+        "at": at.isoformat(timespec="seconds"),
+        "held_bytes": total,
+        "project": project,
+        "manager": manager,
+        "file": str(file) if file is not None else None,
+    }
+
+
+def _ask_again(before: dict[str, Any], at: datetime, held: int, limit: int) -> bool:
+    """Whether a pass still over the limit asks again: no manager was asked last time (none was
+    seated), a day has passed (or the clock was set back), or the held bytes grew by a tenth of
+    the limit. What cannot be read asks."""
+    if not before.get("manager"):
+        return True
+    try:
+        then = datetime.fromisoformat(str(before["at"]))
+        grew = held - int(before["held_bytes"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    if then.tzinfo is None or not timedelta(0) <= at - then < ASK_AGAIN:
+        return True
+    return grew >= limit * ASK_GROWTH
+
+
+def ask_text(held: list[Held], limit: int, ended: int, file: Path | None) -> str:
+    """The ask, in words (R13: no key, no command; it shows on the board in asq too): the size
+    against the limit, then, largest first, just enough held folders to reach the stop line,
+    each with its size and why, and a count of the rest; then the file with all of them."""
+    stop = int(limit * STOP_SHARE)
+    listed: list[Held] = []
+    still = ended
+    for found in held:
+        if still <= stop:
+            break
+        listed.append(found)
+        still -= found.bytes
+    parts = [f"{found.name}, {size_text(found.bytes)} ({found.why})" for found in listed]
+    if len(held) > len(listed):
+        parts.append(f"and {len(held) - len(listed)} more")
+    said = (
+        f"rlx's folders are over their {size_text(limit)} limit: {size_text(ended)} after tidy "
+        f"freed what it may by itself. rlx frees none of the rest by itself. To bring them to "
+        f"{size_text(stop)}: {'; '.join(parts)}."
+    )
+    if file is not None:
+        said += f" Every held folder, with its size and why: {paths.shown(file)}"
+    return said
+
+
+def held_path() -> Path:
+    """The full list of what is held (OA6), beside the watcher's stamp."""
+    return paths.watch_dir() / "tidy-held.txt"
+
+
+def _write_held(at: datetime, held: list[Held], limit: int, ended: int) -> Path | None:
+    """The full list, largest first, each folder with its size, its path and why it is held;
+    written whole. ``None`` where it cannot be written: the ask goes without it."""
+    lines = [
+        f"rlx's folders: {size_text(ended)}, over their {size_text(limit)} limit, after the pass "
+        f"of {at.isoformat(timespec='seconds')}. rlx frees none of these by itself. Largest first:",
+        "",
+    ]
+    for found in held:
+        lines.append(f"{size_text(found.bytes):>9}  {found.name}  {paths.shown(found.path)}")
+        lines.append(f"{'':>9}  {found.why}")
+    path = held_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic.write_replacing(path, "\n".join(lines) + "\n", durable=False, keep_mode=False)
+    except OSError:
+        return None
+    return path
+
+
+def _ask_manager(project_id: str, text: str) -> str | None:
+    """The label of ``project_id``'s manager, asked: ONE line addressed to it on the board it
+    reads, the watcher's own way to it (``team.watch_event``, kind ``watch``, not urgent), then
+    the watcher's nudge (``fleet.nudge_manager``), as the watcher delivers its own news.
+
+    Never a question, never to the person, never in the needs-you lane, never the bell. Not a
+    ``note`` either: a note with no session addressed to the manager is the person's reply to
+    it, to the phone's needs scan (``remote_needs.needs_from_board``), and would close the
+    manager's own open card. ``None``: no manager is seated (no live ``manager`` row), the team
+    is off, or the board would not take the line: nothing woken."""
+    from aisquare.core import orchestrator
+    from aisquare.services import team as team_service
+
+    if not orchestrator.team_enabled():
+        return None
+    with store_session() as store:
+        manager = store.fleet_agent_by_label(
+            project_id, fleet_service.MANAGER_LABEL, live_only=True
+        )
+    if manager is None or manager.role != "manager":
+        return None
+    board = fleet_service.board_of_row(manager)
+    try:
+        team_service.watch_event(board, text, urgent=False, project_id=project_id)
+    except Exception:
+        return None
+    with contextlib.suppress(Exception):  # the line is there: the manager reads it at its turn
+        fleet_service.nudge_manager(project_id, reason="tidy", board=board)
+    return manager.label
+
+
+def _ask_at(ask: dict[str, Any] | None) -> datetime | None:
+    if ask is None:
+        return None
+    try:
+        found = datetime.fromisoformat(str(ask["at"]))
+    except (KeyError, ValueError):
+        return None
+    return found if found.tzinfo is not None else None
+
+
+def held_said(reading: SizeReading, now: datetime | None = None) -> str | None:
+    """What the last periodic pass did over the limit, in words (OA6; R13: no key, no command),
+    for the Doctor's row and ``rlx tidy``'s last lines. ``None`` where it was under it.
+
+    - ``the last pass found them over their 25.0 GB limit, at 30.2 GB, and freed them down to
+      19.8 GB``;
+    - ``the last pass left them over their 25.0 GB limit, at 41.0 GB: 38.5 GB of it is held
+      (live or paused agents' work, or work not pushed yet), which rlx never frees by itself;
+      the project's manager was asked at 12:19``;
+    - with no manager seated, ``…; no manager is seated to ask, so no one was asked``.
+
+    Over the limit is no warning: nothing failed."""
+    over = reading.over
+    if over is None:
+        return None
+    try:
+        limit, began, ended = int(over["limit"]), int(over["began"]), int(over["ended"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if ended <= limit:
+        return (
+            f"the last pass found them over their {size_text(limit)} limit, at "
+            f"{size_text(began)}, and freed them down to {size_text(ended)}"
+        )
+    said = f"the last pass left them over their {size_text(limit)} limit, at {size_text(ended)}"
+    held = over.get("held_bytes")
+    if type(held) is int:
+        said += (
+            f": {size_text(held)} of it is held (live or paused agents' work, or work not pushed "
+            "yet), which rlx never frees by itself"
+        )
+    asked = _ask_at(reading.ask)
+    if reading.ask is not None and reading.ask.get("manager") and asked is not None:
+        return f"{said}; the project's manager was asked {pass_time_said(asked, now or _now())}"
+    return f"{said}; no manager is seated to ask, so no one was asked"
+
+
+def failed_said(reading: SizeReading) -> str | None:
+    """The paths the last pass could not free, named (the first :data:`FAILED_NAMED`) and
+    counted; ``None`` where it freed all it tried. Why each failed is ``rlx tidy``'s to say: a
+    reason is git's or reap's words, which may name a command (R13)."""
+    failing = reading.failing
+    if not failing:
+        return None
+    count = len(failing)
+    named = ", ".join(paths.shown(Path(path)) for path, _why in failing[:FAILED_NAMED])
+    more = f", and {count - FAILED_NAMED} more" if count > FAILED_NAMED else ""
+    return (
+        f"the last pass could not free {count} {'path' if count == 1 else 'paths'}: {named}{more}"
+    )
