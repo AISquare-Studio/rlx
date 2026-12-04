@@ -27,7 +27,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   bell. The Doctor's disk row and `rlx tidy` say how much rlx's folders take against the
   limit, what the last pass freed, what is held and whom rlx asked; a path tidy could not
   free is said once on the board, and the Doctor's disk row warns about it. On native
-  Windows, where tidy only reports, rlx reads and says the size and frees nothing.
+  Windows, where tidy only reports, rlx reads and says the size and frees nothing;
+  App settings and the Doctor say so. It asks no one there.
 
 ### Changed
 
