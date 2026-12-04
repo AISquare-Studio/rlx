@@ -37,7 +37,7 @@ import json
 import os
 import shlex
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -105,16 +105,47 @@ EFFORT: Final = "high"
 WINDOW_VARS: tuple[str, ...] = ("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "CLAUDE_CODE_MAX_CONTEXT_TOKENS")
 KEY_HELPER: Final = "apiKeyHelper"
 
-BOARD_COMMANDS: tuple[str, ...] = ("task", "note", "board", "team")
-"""rlx's commands a fleet agent runs to take part in its team: claim, show, review and finish a
-task, leave a note, read the board and a teammate's update. A Kimi slot's own ``settings.json``
-allows them (:func:`board_rules`), under every name a printed command starts with: its
-sessions run in acceptEdits, with no reviewer to approve a command (Claude Code's auto mode
-is Anthropic's), so the kickoff's first ``aisquare task claim`` waited for a person, and the
-plain claude's rules may allow nothing (the owner's: board #31290). Narrowly these four: a
+BOARD_COMMANDS: tuple[str, ...] = (
+    "task add",
+    "task list",
+    "task show",
+    "task claim",
+    "task next",
+    "task review",
+    "task done",
+    "task block",
+    "task release",
+    "task reopen",
+    "note",
+    "board",
+    "team show",
+    "team status",
+    "team log",
+    "team verify",
+    "team focus",
+    "team signals",
+)
+"""rlx's commands a fleet agent runs to take part in its team: add, claim, show, review and
+finish a task, leave a note, read the board and a teammate's update. A Kimi slot's own
+``settings.json`` allows them (:func:`board_rules`), under every name a printed command starts
+with: its sessions run in acceptEdits, with no reviewer to approve a command (Claude Code's
+auto mode is Anthropic's), so the kickoff's first ``aisquare task claim`` waited for a person,
+and the plain claude's rules may allow nothing (the owner's: board #31290). Narrowly these: a
 test run, a commit or any other real work is not allowed by rlx (board #31291). Written at the
 add and a re-key, and made sure of at every launch onto the slot and at ``accounts settings
---sync``, so a slot made before they were (the owner's slot 8) has them too (board #31421)."""
+--sync``, so a slot made before they were (the owner's slot 8) has them too (board #31421).
+
+Each by its subcommand, never a whole group (:data:`RETIRED_BOARD_COMMANDS`): ``team`` also
+holds ``team spawn --bin <program> --exec``, which runs any program, and ``team bind --bin
+<program> --arg --dangerously-skip-permissions``, which writes a role's launch into rlx's
+config for the owner's next one. Allowed as ``aisquare team:*``, a Kimi agent ran both with no
+dialog (the H3 tester's B3, board #31501). ``task drop`` asks too."""
+
+RETIRED_BOARD_COMMANDS: tuple[str, ...] = ("task", "team")
+"""The groups rlx allowed whole before :data:`BOARD_COMMANDS` named each subcommand: their
+rules (:func:`retired_board_rules`) are taken out of a Kimi slot's allow at its next launch,
+at ``accounts settings --sync``, at a re-key and at a merge of the plain claude's
+permissions, and are never merged in from the plain claude's (``claude_sharing``)."""
 
 LOGIN_OVERRIDES: tuple[str, ...] = (
     "ANTHROPIC_API_KEY",
@@ -408,11 +439,35 @@ def settings_env(model: str, base_url: str) -> dict[str, str]:
 
 
 def board_rules() -> list[str]:
-    """``Bash(aisquare task:*)`` and the like: :data:`BOARD_COMMANDS` as Claude Code permission
-    rules, for each word a printed command starts with (``core.program.PRINTED``)."""
+    """``Bash(aisquare task claim:*)`` and the like: :data:`BOARD_COMMANDS` as Claude Code
+    permission rules, for each word a printed command starts with (``core.program.PRINTED``)."""
+    return _rules(BOARD_COMMANDS)
+
+
+def retired_board_rules() -> list[str]:
+    """``Bash(aisquare team:*)`` and the like: :data:`RETIRED_BOARD_COMMANDS`' rules, which no
+    Kimi slot keeps."""
+    return _rules(RETIRED_BOARD_COMMANDS)
+
+
+def _rules(commands: Sequence[str]) -> list[str]:
     from aisquare.core import program
 
-    return [f"Bash({word} {command}:*)" for word in program.PRINTED for command in BOARD_COMMANDS]
+    return [f"Bash({word} {command}:*)" for word in program.PRINTED for command in commands]
+
+
+def board_commands_said(commands: Sequence[str] = BOARD_COMMANDS) -> str:
+    """``commands`` as a person reads them, a group's subcommands together: ``task
+    add/list/…, note, board, team show/…``."""
+    groups: dict[str, list[str]] = {}
+    for command in commands:
+        group, _, sub = command.partition(" ")
+        groups.setdefault(group, [])
+        if sub:
+            groups[group].append(sub)
+    return ", ".join(
+        f"{group} {'/'.join(subs)}" if subs else group for group, subs in groups.items()
+    )
 
 
 def apply_settings(settings: Mapping[str, Any], provider: SlotProvider) -> dict[str, Any]:
@@ -430,7 +485,7 @@ def apply_settings(settings: Mapping[str, Any], provider: SlotProvider) -> dict[
     merged[KEY_HELPER] = key_helper(provider.key_path)
     from aisquare.core.claude_sharing import with_allowed
 
-    return with_allowed(merged, board_rules())
+    return with_allowed(merged, board_rules(), retired=retired_board_rules())
 
 
 def launch_drops(account: ClaudeAccount) -> tuple[str, ...]:

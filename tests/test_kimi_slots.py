@@ -32,6 +32,35 @@ from aisquare.services import account_provider, kimi_slots
 from aisquare.services import claude_accounts as service
 
 FAKE_KEY = "sk-kimi-test-0000-fake-key-AbCdEf12"
+BOARD_COMMANDS = (
+    *(
+        f"task {sub}"
+        for sub in [
+            "add",
+            "list",
+            "show",
+            "claim",
+            "next",
+            "review",
+            "done",
+            "block",
+            "release",
+            "reopen",
+        ]
+    ),
+    "note",
+    "board",
+    *(f"team {sub}" for sub in ["show", "status", "log", "verify", "focus", "signals"]),
+)
+"""What an agent needs of the board, each by its subcommand (board #31501), as the task's
+contract names them: never a whole ``task`` or ``team``."""
+SAID = (
+    "task add/list/show/claim/next/review/done/block/release/reopen, note, board, "
+    "team show/status/log/verify/focus/signals"
+)
+"""How a launch's line names them."""
+WIDE = [f"Bash({word} {group}:*)" for word in ("rlx", "aisquare") for group in ("task", "team")]
+"""The whole groups rc/kimi's #767 wrote into every Kimi slot (the owner's slot 8 holds them)."""
 OTHER_KEY = "sk-kimi-test-1111-fake-key-ZyXwVu98"
 
 _REAL_WHICH = shutil.which
@@ -544,12 +573,16 @@ def test_a_kimi_slot_allows_rlxs_board_commands_and_nothing_more(
 
     allow = _rules(account)["allow"]
     assert allow == [
-        f"Bash({word} {command}:*)"
-        for word in ("rlx", "aisquare")
-        for command in ("task", "note", "board", "team")
+        f"Bash({word} {command}:*)" for word in ("rlx", "aisquare") for command in BOARD_COMMANDS
     ]
-    # Only the board's commands: no test runner, no commit, no mode that skips the asking.
+    # Only the board's commands: no test runner, no commit, no mode that skips the asking, and
+    # no whole group: `team spawn --bin <program> --exec` runs any program, `team bind --arg
+    # --dangerously-skip-permissions` writes rlx's config (board #31501, B3).
     assert not any("pytest" in rule or "commit" in rule or rule == "Bash" for rule in allow)
+    for command in ("team spawn", "team bind", "team harness", "team role", "task drop"):
+        rule = f"Bash(aisquare {command}:*)"
+        assert not sharing.catches(rule, allow), f"{command} is allowed"
+    assert not set(provider.retired_board_rules()) & set(allow)
     assert "defaultMode" not in _settings(account)["permissions"]
     # The slot's own rules: a sync of a plain claude without them keeps them.
     service.share_settings()
@@ -594,7 +627,7 @@ def test_every_launch_onto_a_kimi_slot_makes_sure_it_allows_rlxs_board_commands(
 
     first = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT)
     assert _rules(account)["allow"] == provider.board_rules()
-    said = f"account {account.slot} now allows rlx's board commands (task, note, board, team)"
+    said = f"account {account.slot} now allows rlx's board commands ({SAID})"
     assert said in first.notes
     # Idempotent and silent once they are there: nothing written, nothing said.
     before = sharing.settings_path(account).read_bytes()
@@ -608,6 +641,93 @@ def test_every_launch_onto_a_kimi_slot_makes_sure_it_allows_rlxs_board_commands(
     account_provider.on_provider(["claude"], {}, None, agent=core.AGENT)
     theirs = sharing.settings_path(anthropic)
     assert not theirs.exists() or "task:*" not in theirs.read_text()
+
+
+def test_the_board_rules_name_each_subcommand_under_both_spellings() -> None:
+    assert provider.BOARD_COMMANDS == BOARD_COMMANDS
+    assert provider.board_rules() == [
+        f"Bash({word} {command}:*)" for word in ("rlx", "aisquare") for command in BOARD_COMMANDS
+    ]
+    assert provider.retired_board_rules() == WIDE
+    assert provider.board_commands_said() == SAID
+    assert provider.board_commands_said(("task done", "board")) == "task done, board"
+
+
+def _holding_the_wide_rules(account: Any) -> list[str]:
+    """``account`` as #767 left a Kimi slot: rlx's whole ``task`` and ``team`` groups in its
+    own allow, among the rules it allows now and one of the owner's."""
+    path = sharing.settings_path(account)
+    settings = json.loads(path.read_text())
+    allow = ["Bash(make lint)", *WIDE, *provider.board_rules()]
+    settings["permissions"] = {"allow": allow}
+    path.write_text(json.dumps(settings))
+    return allow
+
+
+def test_a_slot_holding_the_whole_groups_loses_them_at_its_next_launch_sync_and_rekey(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """Board #31501 (B3): a slot #767 wrote holds ``Bash(aisquare team:*)``, which lets its
+    agent run ``team spawn --bin <program> --exec`` and ``team bind … --arg
+    --dangerously-skip-permissions`` unasked. Its next launch takes them out and says so; so do
+    ``accounts settings --sync``, a launch's share and a re-key. The owner's own rules stay."""
+    _installed(monkeypatch)
+    _plain_settings(fake_home, {"permissions": {"allow": []}})
+    account = kimi_slots.add(FAKE_KEY).status.account
+    routed = account_provider.of_account(account)
+    assert routed is not None
+
+    _holding_the_wide_rules(account)
+    launched = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT)
+    assert _rules(account)["allow"] == ["Bash(make lint)", *provider.board_rules()]
+    assert (
+        f"account {account.slot} now allows rlx's board commands ({SAID}); "
+        f"{', '.join(WIDE)} taken out: the rest of those commands asks"
+    ) in launched.notes
+    again = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT)
+    assert not any("board commands" in note for note in again.notes), "once"
+
+    _holding_the_wide_rules(account)
+    result = CliRunner().invoke(app, ["accounts", "settings", "--sync"])
+    assert result.exit_code == 0, result.output
+    assert _rules(account)["allow"] == ["Bash(make lint)", *provider.board_rules()]
+
+    _holding_the_wide_rules(account)
+    service._share_settings_into(account)  # `[accounts] share_settings` on, at a launch
+    assert _rules(account)["allow"] == ["Bash(make lint)", *provider.board_rules()]
+
+    _holding_the_wide_rules(account)
+    (fake_home / ".claude" / "settings.json").unlink()  # the re-key's own write, no merge
+    kimi_slots.add(FAKE_KEY)  # a re-key in place
+    assert _rules(account)["allow"] == ["Bash(make lint)", *provider.board_rules()]
+
+
+def test_a_plain_allow_of_a_whole_group_is_never_merged_and_a_plain_ask_of_one_still_is(
+    fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
+) -> None:
+    """The owner's plain claude allowing ``Bash(aisquare team:*)`` is for a session a reviewer
+    or a person watches; on a Kimi slot nothing does, so the merge never gives it the slot.
+    Asking about a whole group is the owner's to keep: ``Bash(aisquare task:*)`` asked is
+    merged (Claude Code asks over the allow), as before the narrowing."""
+    _installed(monkeypatch)
+    _plain_settings(
+        fake_home,
+        {
+            "permissions": {
+                "allow": [*WIDE, "Bash(git status:*)"],
+                "ask": ["Bash(aisquare task:*)", "Bash(aisquare:*)"],
+            }
+        },
+    )
+    account = kimi_slots.add(FAKE_KEY).status.account
+
+    rules = _rules(account)
+    assert rules["allow"] == [*provider.board_rules(), "Bash(git status:*)"]
+    assert rules["ask"] == ["Bash(aisquare task:*)"], "the whole-rlx ask is still too broad"
+    service.share_settings()
+    assert _rules(account) == rules
+    record = json.loads((account.config_dir / sharing.MERGED_RECORD).read_text())["added"]
+    assert not set(WIDE) & set(record.get("allow", []))
 
 
 def test_a_launch_says_when_it_cannot_allow_the_board_commands_and_still_launches(
@@ -697,7 +817,7 @@ def test_a_plain_deny_is_always_merged_and_a_launch_says_what_it_stops(
     said = [note for note in notes if "denies" in note]
     assert said == [
         f"account {account.slot}'s settings.json denies Bash(aisquare task done:*): its agent "
-        "will not run what that covers of rlx's board commands (task)"
+        "will not run what that covers of rlx's board commands (task done)"
     ]
 
     # The broadest deny is kept too, and said for every board command.
@@ -707,7 +827,7 @@ def test_a_plain_deny_is_always_merged_and_a_launch_says_what_it_stops(
     notes = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT).notes
     assert [note for note in notes if "denies" in note] == [
         f"account {account.slot}'s settings.json denies Bash: its agent will not run what that "
-        "covers of rlx's board commands (task, note, board, team)"
+        f"covers of rlx's board commands ({SAID})"
     ]
 
     # No deny on a board command: nothing said.
@@ -721,11 +841,11 @@ def test_a_plain_deny_or_ask_equal_to_a_board_rule_is_merged_and_said(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, kimi: Kimi
 ) -> None:
     """Board #31441: rlx's own board rules in the slot's allow counted as the slot's decision,
-    so a plain deny string-equal to one (``Bash(aisquare task:*)``) was dropped with no word,
-    and the Kimi agent ran 'aisquare task claim 1' unprompted. They are rlx's, not the
+    so a plain deny string-equal to one (``Bash(aisquare task claim:*)``) was dropped with no
+    word, and the Kimi agent ran 'aisquare task claim 1' unprompted. They are rlx's, not the
     owner's: the deny is merged (Claude Code refuses over the allow), and so is an equal ask."""
     _installed(monkeypatch)
-    denied = ["Bash(aisquare task:*)", "Bash(rlx board:*)"]
+    denied = ["Bash(aisquare task claim:*)", "Bash(rlx board:*)"]
     _plain_settings(fake_home, {"permissions": {"deny": denied, "ask": ["Bash(aisquare note:*)"]}})
     account = kimi_slots.add(FAKE_KEY).status.account
 
@@ -736,9 +856,9 @@ def test_a_plain_deny_or_ask_equal_to_a_board_rule_is_merged_and_said(
     assert routed is not None
     notes = account_provider.on_provider(["claude"], {}, routed, agent=core.AGENT).notes
     assert [note for note in notes if "denies" in note] == [
-        f"account {account.slot}'s settings.json denies Bash(aisquare task:*), "
+        f"account {account.slot}'s settings.json denies Bash(aisquare task claim:*), "
         "Bash(rlx board:*): its agent will not run what that covers of rlx's board commands "
-        "(task, board)"
+        "(task claim, board)"
     ]
     # A sync, and a launch that makes sure of the board rules again, keep them all.
     service.share_settings()
