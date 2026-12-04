@@ -293,6 +293,9 @@ TIDY_LIMIT_GB = "tidy-limit-gb"
 """``[tidy] limit_gb``'s field for a size the pick does not offer, in GB."""
 LIMIT_SIZES = (10, 25, 50, 100)
 """The sizes the pick offers, in GB."""
+PICK_LABEL_CELLS = 18
+"""How many cells of its label a closed pick (``Select``, 26 wide) draws on its one row: past
+them the label wraps, or is cut."""
 SIZE_WORKER = "app-settings-size"
 """The worker that reads the free space the automatic limit is a tenth of (``tidy.size_reading``:
 the store and a ``statvfs``), off the UI thread."""
@@ -307,10 +310,20 @@ def limit_value(setting: float | str) -> str:
 def limit_options(setting: float | str, automatic: int | None) -> list[tuple[str, str]]:
     """What the size pick offers: Automatic (with what it comes to now, once the worker has read
     the free space), :data:`LIMIT_SIZES`, the file's own size where it is another, and Never. In
-    words, never the key (R13)."""
+    words, never the key (R13).
+
+    Automatic's row is ``Automatic: 25.0 GB`` and never longer than :data:`PICK_LABEL_CELLS`,
+    what the closed pick draws of a label on one row (``Select { width: 26; }``): a last
+    ``now`` was cut there (tester #8282), and ``Automatic: 999.9 MB`` would wrap onto a second
+    row, so a figure of 100 MB or more under 1 GB is said in whole MB. That Automatic moves
+    with the free space is said under the pick (:attr:`AppSettingsView.LIMIT_ABOUT`)."""
     from aisquare.services.tidy import size_text
 
-    said = f"Automatic: {size_text(automatic)} now" if automatic is not None else "Automatic"
+    said = "Automatic"
+    if automatic is not None:
+        said = f"Automatic: {size_text(automatic)}"
+        if len(said) > PICK_LABEL_CELLS:
+            said = f"Automatic: {automatic // 10**6} MB"
     options = [(said, "auto"), *[(f"{gb} GB", str(gb)) for gb in LIMIT_SIZES]]
     value = limit_value(setting)
     if value not in {"0", *(offered for _, offered in options)}:
@@ -867,8 +880,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
         "says how much rlx's folders take against it."
     )
-    """OA6's row in words (R13: never the key). The second sentence says what this setting does
-    so far; freeing by it, and asking the manager about the rest, are OA6's next step."""
+    """OA6's row in words (R13: never the key): what Automatic comes to, and where the size
+    against the limit is said. What a pass frees by the limit, and whom it asks about the rest
+    (OA6 PR 2), the label over the pick promises and the Doctor's row and ``rlx tidy`` say."""
     LIMIT_LABEL_REPORTS: ClassVar[str] = "Say the size of rlx's folders against a limit of"
     """:attr:`LIMIT_LABEL` on native Windows, where tidy deletes nothing (``tidy.DELETES``):
     rlx frees nothing by itself there, so the label promises no freeing (tester #8386, MINOR 3)."""

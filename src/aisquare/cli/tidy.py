@@ -5,7 +5,8 @@ table a person reads or, with the global ``--json``, as one object the watcher a
 read. A dry run lists every path with its size and the rule that picked it; a real run frees
 exactly that list, and says what it did not free and why. Either ends with rlx's folders against
 their limit (OA6, ``services.tidy.size_said``): the last full count and the limit now, never a
-walk of its own (``size`` under ``--json``).
+walk of its own (``size`` under ``--json``); then what the last periodic pass did over the limit
+and whom it asked about what is held (``services.tidy.held_said``), and what it could not free.
 """
 
 from __future__ import annotations
@@ -161,7 +162,21 @@ def tidy(
 
 
 def _print_size(plan: tidy_service.Plan) -> None:
-    """The last line: rlx's folders against their limit (OA6), after what was freed, so the
-    free space it is read against is the space now."""
+    """The last lines: rlx's folders against their limit (OA6), after what was freed, so the
+    free space it is read against is the space now; then what the last periodic pass did over
+    the limit and whom it asked about the rest, with the file that lists what is held, and the
+    paths it could not free, each with why."""
     reading = tidy_service.size_reading(plan.roots)
-    stdout_console().print(f"\n{tidy_service.size_said(reading)}", markup=False)
+    console = stdout_console()
+    console.print(f"\n{tidy_service.size_said(reading)}", markup=False)
+    held = tidy_service.held_said(reading)
+    if held is not None:
+        console.print(f"{held[0].upper()}{held[1:]}.", markup=False)
+        listed = reading.ask.get("file") if reading.ask is not None else None
+        if listed:
+            console.print(f"What is held, and why: {paths.shown(Path(listed))}", markup=False)
+    if reading.failing:
+        console.print("\nthe last periodic pass could not free:", style="bold")
+        for path, why in reading.failing:
+            console.print(f"  {paths.shown(Path(path))}", markup=False)
+            console.print(f"      {why}", markup=False)
