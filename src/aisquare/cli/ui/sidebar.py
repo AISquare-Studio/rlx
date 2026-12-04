@@ -3704,12 +3704,17 @@ class Sidebar(Vertical):
 
     def _ring_on_attention(self, statuses: Iterable[FleetAgentStatus]) -> None:
         """Terminal bell when an agent newly needs the person, by the needs model's rule
-        (``needs.rings``): one bell per frame, only for an agent an earlier frame saw
-        (``needs.Bell``: a row a failed hand-over took out of the listing comes back as one
-        seen) — never on the first frame (nothing changed; the user just opened the UI) and
-        never while its need stays. The board rings from the same rule only in ``board -w``,
-        where no sidebar is: in asq this bell is the one for every project (RA14)."""
-        if self._bell.ring(needs_model.frame(statuses), datetime.now(UTC)):
+        (``needs.Bell``): one bell per frame, for a flip of an agent an earlier frame saw (a row
+        a failed hand-over took out of the listing comes back as one seen) or for an agent
+        spawned since asq opened and first seen already held (a spawn at its folder trust,
+        RA9b) — never on the first frame (nothing changed; the user just opened the UI), never
+        while its need stays, and never for a row that held its need before asq saw it (a
+        project's first read failed; a folded group opened again). The board rings from the
+        same rule only in ``board -w``, where no sidebar is: in asq this bell is the one for
+        every project (RA14)."""
+        rows = list(statuses)
+        heard = needs_model.frame(rows)
+        if self._bell.ring(heard, datetime.now(UTC), born=needs_model.born(rows)):
             self.app.bell()
 
     # --- keyboard -------------------------------------------------------------------

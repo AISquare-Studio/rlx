@@ -484,7 +484,7 @@ def remember(
 FORGET_AFTER = timedelta(hours=1)
 """How long the bell keeps an agent no frame shows (:class:`Bell`): as long as an ended row can
 come back as a need (``fleet.NOT_RESTARTED_WINDOW``, RA6). Past it, a row seen again is one
-first seen."""
+first seen, heard silently unless its agent was spawned since the bell's first frame."""
 
 
 @dataclass
@@ -496,11 +496,39 @@ class Bell:
 
     seen: dict[str, str | None] = field(default_factory=dict)
     gone_since: dict[str, datetime] = field(default_factory=dict)
+    opened: datetime | None = None
+    """When it heard its first frame, which rings nothing (the person just opened the app): a row
+    first seen later rings only for an agent spawned since (:meth:`ring`)."""
 
-    def ring(self, after: Mapping[str, str | None], now: datetime) -> bool:
-        """Whether the frame ``after`` sounds the bell (:func:`rings`), seen at ``now``; it is
-        remembered for the next."""
-        rung = rings(self.seen, after)
+    def ring(
+        self,
+        after: Mapping[str, str | None],
+        now: datetime,
+        *,
+        born: Mapping[str, datetime] | None = None,
+    ) -> bool:
+        """Whether the frame ``after`` sounds the bell, seen at ``now``; it is remembered for the
+        next. A seen agent's flip rings (:func:`rings`). So does, once, as any new need does, an
+        agent first seen with a need of :data:`RINGS` that was spawned after the bell's first
+        frame (``born``: each row's ``FleetAgent.created_at``, :func:`born`): a spawn whose
+        first frame finds it at its folder trust (RA9b). A row first seen any other way had its
+        need before the person looked (a project whose first read failed, then worked; a
+        folded group opened again past :data:`FORGET_AFTER`): it is heard, silently."""
+        opened = self.opened
+        first_seen = (
+            opened is not None
+            and born is not None
+            and any(
+                kind in RINGS
+                and agent_id not in self.seen
+                and agent_id in born
+                and born[agent_id] > opened
+                for agent_id, kind in after.items()
+            )
+        )
+        rung = rings(self.seen, after) or first_seen
+        if opened is None:
+            self.opened = now
         self.seen = remember(self.seen, after)
         for agent_id in after:
             self.gone_since.pop(agent_id, None)
@@ -508,6 +536,12 @@ class Bell:
             if now - self.gone_since.setdefault(agent_id, now) > FORGET_AFTER:
                 del self.seen[agent_id], self.gone_since[agent_id]
         return rung
+
+
+def born(statuses: Iterable[FleetAgentStatus]) -> dict[str, datetime]:
+    """When each row's agent was spawned (``FleetAgent.created_at``), by its agent id: how the
+    bell tells a spawn from a row that stood before it was first heard (:meth:`Bell.ring`)."""
+    return {status.agent.id: status.agent.created_at for status in statuses}
 
 
 def project_needs(
