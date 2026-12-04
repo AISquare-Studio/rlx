@@ -19,6 +19,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, get_args
 
 from aisquare.core import harness, paths
+from aisquare.core.places import PRESETS_IN_SETTINGS as PRESETS_IN_SETTINGS
+from aisquare.core.places import ROLES_IN_SETTINGS as ROLES_IN_SETTINGS
 
 if TYPE_CHECKING:
     from aisquare.core.agent_adapters.transcripts import PendingTool, TranscriptTail
@@ -2319,15 +2321,6 @@ def fleet_extra_args(
         *(legacy if adapter.capabilities.legacy_fleet_args else []),
         *native.get(adapter.id, []),
     ]
-
-
-ROLES_IN_SETTINGS = "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
-"""Where the app keeps a role's permission, its agents' own permission settings (Claude Code's
-mode; a sandboxed agent's sandbox, approval and approve for me) and its persona: Agent settings'
-Advanced, folded by default. A refusal of them says it there, never a key (R13; #86)."""
-
-PRESETS_IN_SETTINGS = "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Presets"
-"""Where the app keeps a role's preset: its binary, environment and args (#86)."""
 
 
 class BadEffortError(ValueError):
