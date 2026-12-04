@@ -27,8 +27,8 @@ import functools
 import logging
 import re
 import time
-from collections.abc import Mapping, Sequence
-from datetime import datetime
+from collections.abc import Collection, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -86,7 +86,9 @@ _KIND_VERB = {
     "activate": ("⚡", "activated the orchestrator"),
     "task_added": ("📌", "added"),
     "task_claimed": ("🤝", "claimed"),
-    "task_review": ("👀", "sent to review"),
+    # Sent, as its author did it: 👀 is the reviewer's own icon (``role_icon``), and a line in a
+    # coder's run, its author left blank, led with it as if the reviewer wrote it (BF10).
+    "task_review": ("📤", "sent to review"),
     "task_done": ("✅", "finished"),
     "task_blocked": ("🧱", "hit a wall on"),
     "task_reopened": ("↩️", "bounced back"),
@@ -118,7 +120,9 @@ _KIND_VERB = {
     "linked_all_done": ("🔗", "finished its linked tasks"),
 }
 """kind → (emoji, verb): how a feed line says what happened. A kind without one shows ``•``
-and the kind itself."""
+and the kind itself. No kind's emoji is an author's icon (a role's, or the person's ⌨️): a line
+that continues its author's run leaves the author out, and its kind's emoji is then the first
+mark on it (BF10)."""
 
 MARKED_KINDS: frozenset[str] = frozenset(
     kind for kind, (emoji, _verb) in _KIND_VERB.items() if emoji == needs_model.MARK
@@ -302,11 +306,15 @@ def _task_detail(
     names: Mapping[str, str] | None = None,
     *,
     why: str | None = None,
+    now: datetime | None = None,
 ) -> Text:
     """A task in full: its title, then ``#12 · doing · tsk_… · claimed by …`` — what the
     board's table leaves out (the number and an icon are all a row shows) — then ``why``, the
     note that put it in its status (B1 #3, :data:`STOPPED_BECAUSE`), as this board says it
-    (:func:`shown_why`), then the rest."""
+    (:func:`shown_why`), then the rest. A claim's lease is said only while it is ahead of
+    ``now`` (this moment unless given): a lapsed one bound nothing (BF9, the B3 audit's item 8).
+    The task's key, its title's slug for an idempotent re-add, is ``task show``'s to print,
+    not this reader's: here it only said the title again (BF9)."""
     text = Text()
     text.append(f"{task.title}\n", style="bold")
     if task.number is not None:
@@ -315,11 +323,11 @@ def _task_detail(
     text.append(f" · {task.id}", style="dim")
     if task.claimed_by:
         text.append(f" · claimed by {_named(task.claimed_by, names)}")
-        if task.claim_expires_at:
-            text.append(f" (lease until {clock(task.claim_expires_at)})", style="dim")
+        lease = task.claim_expires_at
+        if lease is not None and lease > (now or datetime.now(UTC)):
+            text.append(f" (lease until {clock(lease, now=now)})", style="dim")
     if task.role:
         text.append(f" · for {task.role}", style="dim")
-    text.append(f" · key={task.key}", style="dim")
     said = STOPPED_BECAUSE.get(task.status)
     if why and said is not None:
         lead, style = said
@@ -364,6 +372,7 @@ def _session_lines(
     switches: Mapping[str, str] | None = None,
     names: Mapping[str, str] | None = None,
     fleet: Sequence[FleetAgentStatus] = (),
+    standing: Collection[str] = frozenset(),
     styles: Mapping[str, str] | None = None,
 ) -> Text:
     """The sessions block: who is here, in what state, on which account, how long ago — one row
@@ -384,6 +393,11 @@ def _session_lines(
     board's project, it was the hub's under ``AISQUARE_TEAM_HUB``, where no agent is (round
     22). A session with none shows the chip alone.
 
+    A session quiet past 30 minutes is marked ``(stale)``, unless it is on standby
+    (``standing``, the board read's ``team.standing_by``): then ``(on standby)``, and no red. One
+    whose fleet row reads gone in ``fleet`` (``team.gone_in``: lost, exited, out of reach) is no
+    standby, whatever mark outlived it.
+
     The account is named by ``labels`` (``services.claude_accounts.slot_labels``
     — the alias, as every other surface shows it; review of #205, third round).
     A caller on an event loop passes its own map, read off that loop — the
@@ -402,6 +416,7 @@ def _session_lines(
     if labels is None:
         labels = accounts_service.slot_labels() if accounts > 1 else {}
     rows = {status.agent.session_id: status for status in fleet if status.agent.session_id}
+    standing = frozenset(standing) - team_service.gone_in(fleet)
     for session in live:
         emoji = role_icon(session.role)
         style = _ROLE_STYLE.get(session.role, ROLE_STYLE_NONE)
@@ -435,8 +450,10 @@ def _session_lines(
             if off:
                 text.append("  ⚠ off-ladder", style="bold yellow")
         text.append(f"  {minutes}m", style="dim")
-        if minutes > 30:
-            text.append("  (stale)", style="red dim")
+        if not team_service.present(session, now, standing):
+            text.append(f"  {team_service.STALE_MARK}", style="red dim")
+        elif session.id in standing:
+            text.append(f"  {team_service.STANDBY_MARK}", style="dim")
         if session.focus:
             text.append(f"  🎯 {one_row(session.focus)}", style="italic")
         text.append("\n")
@@ -828,7 +845,11 @@ def board_frame(height: int, width: int, project: ProjectInfo | None = None) -> 
             _log.warning("board -w could not read the fleet (%r)", exc)
             unread = True
         drawn = needs_model.drawn(fleet, silenced=quiet)
-        text.append(_session_lines(sessions, switches=switches, names=names, fleet=drawn))
+        text.append(
+            _session_lines(
+                sessions, switches=switches, names=names, fleet=drawn, standing=read.standing
+            )
+        )
         if unread:
             said = FLEET_UNREAD_QUIET if quiet else FLEET_UNREAD_PLAIN
             text.append(f"  {said}\n", style="dim")

@@ -83,8 +83,6 @@ script = _script
 
 CODER_1 = "agt_coder_1"
 """The failed hand-over's row in the real listing (:func:`failed_fleet`)."""
-KEY = "   selects it"
-"""What a lane row's key does in asq."""
 
 ROOM = "room"
 LIMIT = "a limit"
@@ -385,7 +383,7 @@ def test_the_lane_row_says_what_opening_the_agent_offers(
     assert seen["opened"] == CODER_1
     assert (seen["state"] == "limited") is not stale, seen["state"]
     (row,) = seen["lane"]
-    words = row.removeprefix("1  🚫 ").removesuffix(KEY)
+    words = row.removeprefix("1  🚫 ")
     if case == ROOM:
         assert words == "coder-1 couldn't be moved: open it to move it", row
         assert seen["move"] == ["Move to personal@example.com (80% left)", "Wait"], seen
@@ -473,7 +471,7 @@ def test_a_default_or_binding_the_lane_does_not_count_is_not_what_the_view_offer
 
     seen = drive(go)
     (row,) = seen["lane"]
-    words = row.removeprefix("1  🚫 ").removesuffix(KEY)
+    words = row.removeprefix("1  🚫 ")
     if beside:
         assert words == "coder-1 couldn't be moved: open it to move it", row
         assert seen["move"] == ["Move to free@example.com", "Wait"], seen
@@ -529,8 +527,8 @@ TEN = "coder-1234"
 
 def _cut_to(drawn: str, label: str, rests: tuple[str, ...]) -> str:
     """Which of ``rests`` the drawn row says after ``label``, whole or cut in its middle (an
-    ellipsis inside it, never under ``LABEL_MIN`` cells): the rest is whole, and only a prefix
-    of the key's words may follow it, itself cut by an ellipsis. Fails otherwise."""
+    ellipsis inside it, never under ``LABEL_MIN`` cells): the rest is whole, and nothing follows
+    it, the key's words being the lane's heading's to say (BF8). Fails otherwise."""
     head = "1  🚫 "
     assert drawn.startswith(head), drawn
     body = drawn.removeprefix(head).rstrip()
@@ -540,7 +538,7 @@ def _cut_to(drawn: str, label: str, rests: tuple[str, ...]) -> str:
             continue
         name, tail = body[:at], body[at + len(rest) :]
         assert name == label or ("…" in name and cell_len(name) >= LABEL_MIN), (drawn, name)
-        assert KEY.startswith(tail) or (tail.endswith("…") and KEY.startswith(tail[:-1])), drawn
+        assert tail == "", drawn
         return rest
     raise AssertionError(f"no whole rest of {rests} in {drawn!r}")
 
@@ -556,8 +554,9 @@ def test_the_short_form_keeps_the_action_whole(
 ) -> None:
     """asq at 70 and 80 columns, its sidebar shown, gives the lane 38 and 47 cells: a row of a
     24-character name says its words or their short form, the action ``: open it`` whole,
-    the name cut in its middle. At 100 columns, a 10-character name's row is whole, its key's
-    words too, for each case (a distance of the longest, ``in 12h 05m``, for (b))."""
+    the name cut in its middle. At 100 columns, a 10-character name's row is whole, for each
+    case (a distance of the longest, ``in 12h 05m``, for (b)). A row's key words are the
+    heading's to say, once (BF8)."""
     seed(tmp_path, ("prj_alpha", "alpha", None))
     soonest = datetime.now(UTC) + timedelta(hours=12, minutes=5, seconds=40)
     rooms: dict[str, dict[str, Any]] = {
@@ -585,7 +584,7 @@ def test_the_short_form_keeps_the_action_whole(
     rest = _cut_to(drawn, label, (whole, short))
     assert cell_len(drawn.rstrip()) <= width, (drawn, width)
     if size == (100, 30):
-        assert drawn.rstrip() == f"1  🚫 {said}{KEY}", drawn
+        assert drawn.rstrip() == f"1  🚫 {said}", drawn
     elif size == (80, 24) and case in WHOLE_AT_80:
         assert rest == whole, drawn
     else:

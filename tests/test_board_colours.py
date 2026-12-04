@@ -196,9 +196,10 @@ def test_statuses_stay_apart_at_a_glance() -> None:
     """Acceptance 2: each status keeps its own glyph and word. The Stream's status chip is one
     style whatever the status (BF3: the muted ink on the neutral chip; it says the task's status
     now), so there its glyph and its word tell it apart; the Work table's icon keeps each its own
-    colour: todo, waiting, doing, review, blocked and dropped (done shares doing's green, as it
-    always has: its ✓ tells it apart, and whether they should differ is the hub's call). Before
-    BF3 each status's chip was its tone as a low tint, measured apart in every theme here."""
+    colour: todo, waiting, doing, review, blocked and dropped. Done is no longer doing's green:
+    doing's, dimmer (BF11, the hub's small call e; ``tests/test_the_board_s_next_folds.py``
+    measures it as drawn). Before BF3 each status's chip was its tone as a low tint, measured
+    apart in every theme here."""
     glyphs = [glyph for glyph, _s, _m in STATUS_ICONS.values()]
     assert len(set(glyphs)) == len(glyphs)
     assert len(set(STATUS_CHIPS.values())) == 1, STATUS_CHIPS
@@ -206,7 +207,7 @@ def test_statuses_stay_apart_at_a_glance() -> None:
     icons[WAITING] = board_mod.status_icon("todo", waiting=True).style
     apart = ["todo", WAITING, "doing", "review", "blocked", "dropped"]
     assert len({icons[status] for status in apart}) == len(apart), icons
-    assert icons["done"] == icons["doing"]
+    assert icons["done"] != icons["doing"]
 
 
 # --- the board as drawn ---------------------------------------------------------------------------
