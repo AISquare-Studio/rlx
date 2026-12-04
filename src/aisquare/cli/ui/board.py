@@ -222,8 +222,12 @@ EMPTY_TASKS_ALONE = (
 EMPTY_ROW = "__no-open-tasks__"
 """The row key of :data:`EMPTY_TASKS`: no task's id, so a pick on it shows nothing."""
 NEEDS_YOU: tuple[tuple[str, str, str, str], ...] = (
+    (needs_model.FLEET_DOWN, "✗", "tmux silent", "tmux silent"),
+    (needs_model.MANAGER_DOWN, "✗", "manager down", "manager down"),
     (needs_model.WAITING, needs_model.MARK, "waiting", "waiting"),
     (needs_model.FAILED, "❗", "turn failed", "turns failed"),
+    (needs_model.LOST, "✗", "lost", "lost"),
+    (needs_model.CRASHED, "💤", "crashed", "crashed"),
     (needs_model.HANDOVER, "🚫", "could not be moved", "could not be moved"),
     (needs_model.NOT_RESTARTED, "💤", "didn't restart", "didn't restart"),
     (needs_model.QUESTION, "❓", "question", "questions"),
@@ -233,8 +237,30 @@ many). ``waiting``: the needs-you mark, one calm dot in its theme's ink (OA3).
 ``handover``: a limited agent whose hand-over failed with no reset (#104), marked as the
 feed marks its line (``watch``'s 🚫 "could not be moved"). ``failed``: a turn that ended on
 an API error (RA3). ``not_restarted``: an agent a hand-over stopped and could not start
-again (RA6), marked as its row is (💤, ended). A card in review or blocked is no need
-(RA1): it waits on another agent, and Work lists it."""
+again (RA6), marked as its row is (💤, ended). ``lost``, ``crashed`` and the project's
+``manager_down`` and ``fleet_down`` (RA4, RA5) take the marks the sidebar's rows show
+(``sidebar.STATE_CHIP``: ✗ lost, 💤 exited). A card in review or blocked is no need (RA1): it
+waits on another agent, and Work lists it."""
+
+SELECTS: frozenset[str] = frozenset(
+    {
+        needs_model.WAITING,
+        needs_model.FAILED,
+        needs_model.LOST,
+        needs_model.CRASHED,
+        needs_model.MANAGER_DOWN,
+        needs_model.HANDOVER,
+        needs_model.NOT_RESTARTED,
+        needs_model.QUESTION,
+    }
+)
+"""The kinds whose lane row selects its agent in asq's left pane: every kind but ``fleet_down``,
+which names none (no agent of the project could be seen); its row shows why instead."""
+FLEET_DOWN_WHAT_TO_DO = (
+    "What to do: if tmux was closed, each agent's Restart, on its row in rlx, starts it again; "
+    "if tmux can't run here, Doctor says what is missing."
+)
+"""The ``fleet_down`` pick's one action line (#7523, NIT 5)."""
 NOTHING_NEEDS_YOU = "nothing needs you — the manager is working; talk to it on the Manager tab"
 NOTHING_NEEDS_YOU_ALONE = (
     "nothing needs you — the manager is working; talk to it in rlx, on this project's Manager tab"
@@ -1481,17 +1507,24 @@ class BoardPanel(Vertical):
         lane.show(lead, rows)
 
     def _lane_text(self, kind: str, glyph: str, target: str) -> Text | NeedRow:
-        """One lane row's words. An agent's need is drawn to the row's width (``NeedRow``): a
-        name too long for it is cut in its middle, never what to do (#7491), and a lane too
-        narrow for the whole sentence says its short form (``needs.short_said``, #7544). The
-        needs-you dot is in its theme's ink (OA3); ❗, 🚫, 💤 and ❓ keep their own colours."""
-        key = "   shows it" if self.standalone else "   selects it"
+        """One lane row's words. An agent's or a project's need is drawn to the row's width
+        (``NeedRow``): the name its words start with (``needs.named``: the agent's, the
+        manager, tmux) is cut in its middle when the row is too narrow, never what to do
+        (#7491, review of #769), and a lane too narrow for the whole sentence says its short
+        form (``needs.short_said``, #7544). A row whose key selects nobody (``fleet_down``)
+        says it shows why. The needs-you dot is in its theme's ink (OA3); ✗, ❗, 🚫, 💤 and ❓
+        keep their own colours."""
+        if kind not in SELECTS:
+            key = "   shows why"
+        else:
+            key = "   shows it" if self.standalone else "   selects it"
         ink = needs_you_style(self.app) if glyph == needs_model.MARK else ""
         if kind != "question":
             said = self._agent_said(kind, target)
-            if said.startswith(target):
-                short = needs_model.short_said(said).removeprefix(target)
-                return NeedRow(glyph, target, said.removeprefix(target), key, short, ink=ink)
+            name = needs_model.named(kind, target)
+            if said.startswith(name):
+                short = needs_model.short_said(said).removeprefix(name)
+                return NeedRow(glyph, name, said.removeprefix(name), key, short, ink=ink)
             return Text.assemble((glyph, ink), " ", (said, "bold"), (key, "dim"))
         asked = self._question_of(target)
         text = Text(f"{glyph} ")
@@ -1501,13 +1534,34 @@ class BoardPanel(Vertical):
         return text
 
     def _agent_said(self, kind: str, label: str) -> str:
-        """What an agent's lane row says: the needs model's words for it (``Need.said``)."""
+        """What an agent's or a project's lane row says: the needs model's words for it
+        (``Need.said``)."""
         said = self.needs.said.get((kind, label))
         if said:
             return said
         if kind == needs_model.HANDOVER:
             return team_service.handover_failed_said(label)
         return f"{label} waits for you in its pane"
+
+    def _failure_cause(self, kind: str, label: str) -> str:
+        """A fleet failure's cause (RA4, RA5), for a pick's detail, from the last fleet rows the
+        panel holds: its full label, and its exit status or why its pane is out of sight."""
+        status = self._agent_named(label)
+        if status is not None and status.state == "exited":
+            code = status.agent.exit_status
+            cause = f"{label} exited with status {code}" if code is not None else f"{label} exited"
+            cause += ", and nobody asked it to stop."
+        else:
+            why = status.detail if status is not None and status.detail else "its pane is gone"
+            cause = f"{label}: {why}."
+        if kind == needs_model.MANAGER_DOWN:
+            cause += " No manager has replaced it."
+        return cause
+
+    def _agent_named(self, label: str) -> FleetAgentStatus | None:
+        """The newest of the panel's last fleet rows labelled ``label``."""
+        rows = [status for status in self.agents or () if status.agent.label == label]
+        return max(rows, key=lambda status: status.agent.created_at, default=None)
 
     def _question_of(self, label: str) -> TeamEvent | None:
         """The newest question the agent named ``label`` asked, from the feed."""
@@ -1536,7 +1590,7 @@ class BoardPanel(Vertical):
         if not 0 <= index < min(lane.drawn, len(self.lane)):
             return  # a row not drawn acts on nothing (review of #573)
         kind, target = self.lane[index]
-        if self.standalone:
+        if self.standalone or kind not in SELECTS:
             self._show_agent_need(kind, target)
             return
         project = self._read_project
@@ -1565,6 +1619,25 @@ class BoardPanel(Vertical):
         if kind == "question":  # asked, but its line has left the feed this board keeps
             detail.append(f"❓ {label} asked you a question", style="bold")
             detail.append(" — it is no longer on this feed.", style="dim")
+        elif kind == needs_model.FLEET_DOWN:
+            detail.append(f"✗ {self._agent_said(kind, label)}", style="bold")
+            detail.append(
+                "\nEvery agent's tmux server failed to answer on the last read. rlx asks again"
+                " at each refresh, and this row goes once tmux answers.",
+                style="dim",
+            )
+            detail.append(f"\n{FLEET_DOWN_WHAT_TO_DO}", style="dim")
+            self.detail_moment = None
+            self._show_detail(detail)
+            return
+        elif kind in (needs_model.LOST, needs_model.CRASHED, needs_model.MANAGER_DOWN):
+            glyph = "💤" if kind == needs_model.CRASHED else "✗"
+            detail.append(f"{glyph} {self._agent_said(kind, label)}", style="bold")
+            detail.append(f"\n{self._failure_cause(kind, label)}", style="dim")
+            detail.append("\nIn rlx, its row in the left pane opens it.", style="dim")
+            self.detail_moment = None
+            self._show_detail(detail)
+            return
         elif kind != needs_model.WAITING:
             glyph = next((g for k, g, _one, _many in NEEDS_YOU if k == kind), "")
             detail.append(f"{glyph} {self._agent_said(kind, label)}", style="bold")
