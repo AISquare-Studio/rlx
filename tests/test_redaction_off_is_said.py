@@ -129,6 +129,9 @@ def test_with_redaction_off_asq_s_explainability_tab_says_it() -> None:
     shown = render_status(status_report()).plain
     [line] = [line for line in shown.splitlines() if line.startswith("redaction:")]
     _says_plainly(line)
+    assert line.split(":", 1)[1].strip() == ops.redaction_summary(RedactionLevel.off), (
+        "the whole sentence, as the CLI's line shows it"
+    )
 
 
 def test_with_redaction_off_remote_s_card_says_it() -> None:
