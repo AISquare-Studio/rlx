@@ -23,6 +23,13 @@ from pathlib import Path
 
 import pytest
 
+# The import of test_install_script_functions below skips this module on Windows, as that file
+# skips itself there (install.sh is a POSIX shell script). Said here too, so that
+# test_every_test_can_fail's sweep reads the skip as this module's own: inherited through an
+# import, its four tests read as swept and never run (integration-5's Windows leg).
+if sys.platform == "win32":  # pragma: no cover - the POSIX installer's children
+    pytest.skip("the installer's helpers are POSIX shell", allow_module_level=True)
+
 from aisquare.core import load, memory, paths
 from aisquare.core.store import store_session
 from tests.keychain_guard.rlx_machine_readings import LISTING_VAR
