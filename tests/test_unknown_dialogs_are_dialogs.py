@@ -483,6 +483,68 @@ reader names each by its words: the ``.mcp.json`` servers question and the first
 choice. Each screen is a RECONSTRUCTION, not a capture: no capture of either exists
 (``tests/captain_screens.py`` says whose each is)."""
 
+STRAY_EDGE = "▔" * 100
+"""A row of the transcript that looks like a panel's top edge: 8 or more ``▔``."""
+STRAY_TITLE = "  Select model"
+"""A row of the transcript reading the model picker's title alone."""
+REPLIED = ["● Done. The tests pass.", "✻ Cooked for 5s"]
+"""The transcript's last reply and its turn's status line, under the stray row."""
+RULE_LESS = {
+    "the boxed chooser": shots.BOXED_CHOOSER,
+    "a chooser in the permission chooser's shape": shots.AN_UNKNOWN_CHOOSER_IN_THE_PERMISSION_SHAPE,
+    "a dialog in the trust dialog's shape": shots.AN_UNKNOWN_DIALOG_IN_THE_TRUST_SHAPE,
+}
+"""Dialogs rlx does not know, drawn with no rule on screen, as five real ones are (the
+permission chooser, the trust dialog, the cut-off question, the ``[y/N]`` line, the No-first
+chooser). Each is a need alone (:data:`ASKED_BEFORE_ANY_HOOK`)."""
+UNDER_A_STRAY_ROW = {
+    "the boxed chooser under a stray edge": [STRAY_EDGE, *REPLIED, *shots.BOXED_CHOOSER],
+    "the boxed chooser under 'Select model'": [STRAY_TITLE, *REPLIED, *shots.BOXED_CHOOSER],
+    "the boxed chooser under a transcript rule, then a stray edge": [
+        shots.REAL_RULE,
+        STRAY_EDGE,
+        *REPLIED,
+        *shots.BOXED_CHOOSER,
+    ],
+    **{
+        f"{what} under {stray}": [row, *REPLIED, *RULE_LESS[what]]
+        for what in list(RULE_LESS)[1:]
+        for stray, row in (("a stray edge", STRAY_EDGE), ("'Select model'", STRAY_TITLE))
+    },
+    "a chooser in the permission chooser's shape under a reply quoting an edge": [
+        "● A panel's top edge looks like this:",
+        STRAY_EDGE,
+        *REPLIED,
+        *shots.AN_UNKNOWN_CHOOSER_IN_THE_PERMISSION_SHAPE,
+    ],
+}
+"""RA9c (the tester of #805, seq 8337, MINOR 1): the seven MADE-UP screens of a rule-less
+dialog rlx does not know under a transcript holding a stray edge or a lone ``Select model``
+row. RA9b read the edge and the title below the last rule, and with no rule on screen that is
+every row: each read as a picker, and no need before the first hook. And an eighth, the edge
+quoted inside a reply, a reply above it as well as under it: only the LAST transcript row
+leaves it out."""
+UNDER_ITS_OWN_RULE = {
+    "the unknown dialog under a transcript rule, a stray edge and a reply": [
+        shots.REAL_RULE,
+        STRAY_EDGE,
+        *REPLIED,
+        *shots.A_DIALOG_NOBODY_KNOWS,
+    ],
+    "the unknown dialog right under a stray edge, a reply and a transcript rule": [
+        shots.REAL_RULE,
+        *REPLIED,
+        STRAY_EDGE,
+        *shots.A_DIALOG_NOBODY_KNOWS,
+    ],
+}
+"""RA9c (the tester of #805, seq 8337, NIT 3): MADE-UP screens of
+:data:`shots.A_DIALOG_NOBODY_KNOWS` under its own rule, a transcript rule (a reply's markdown
+``---``) higher up and a stray edge between the two. The edge is under the FIRST rule and
+above the LAST: no picker. In the second, no reply stands between the edge and the dialog, so
+only the last rule tells it apart."""
+
+
 ASKED_BEFORE_ANY_HOOK = {
     **PERMISSION_CHOOSERS,
     "a chooser whose one Yes is 'Yes, and don't ask again'": A_YES_WORDED_ANEW,
@@ -498,6 +560,9 @@ ASKED_BEFORE_ANY_HOOK = {
     "(made up) a dialog rlx knows nothing of under a stray edge": (
         shots.A_DIALOG_NOBODY_KNOWS_UNDER_A_STRAY_EDGE
     ),
+    **{f"(made up) {what}, with no rule": rows for what, rows in RULE_LESS.items()},
+    **{f"(made up) {what}": rows for what, rows in UNDER_A_STRAY_ROW.items()},
+    **{f"(made up) {what}": rows for what, rows in UNDER_ITS_OWN_RULE.items()},
     "(made up) a dialog rlx knows nothing of under a 'Select model' row": (
         shots.A_DIALOG_NOBODY_KNOWS_UNDER_A_MODEL_TITLE
     ),
@@ -565,6 +630,33 @@ def test_an_edge_or_a_model_title_in_the_transcript_makes_no_picker(above: str) 
     rule, *dialog = shots.A_DIALOG_NOBODY_KNOWS
     assert claude_screen.RULE.match(rule), "the premise: the dialog starts on a rule"
     assert claude_screen.picker_opened([rule, row, *dialog]), "below the rule, a picker's row"
+
+
+@pytest.mark.parametrize("screen", [*UNDER_A_STRAY_ROW, *UNDER_ITS_OWN_RULE])
+def test_a_dialog_under_a_stray_edge_or_title_in_the_transcript_is_no_picker(screen: str) -> None:
+    """RA9c (the tester of #805, seq 8337): a dialog rlx does not know, under the transcript's
+    last reply with a stray edge or a lone ``Select model`` row above it, is a dialog the reader
+    names and no picker. MINOR 1: drawn with no rule, as the permission chooser and the trust
+    dialog are, it was read as one, the stray row being "below the last rule" when no rule is on
+    screen; a reply under the row says it was the transcript's. NIT 3: under its own rule, the
+    stray edge is under a transcript rule higher up, and only the LAST rule leaves it out."""
+    rows = {**UNDER_A_STRAY_ROW, **UNDER_ITS_OWN_RULE}[screen]
+    assert claude_screen.modal_showing(rows) is not None, "a dialog the reader names"
+    assert not claude_screen.picker_opened(rows)
+
+
+def test_every_real_picker_stays_one_under_a_stray_row_and_over_a_rule_left_under_it() -> None:
+    """RA9c: each of the 29 real picker captures is still a picker under a transcript holding a
+    stray edge or a lone ``Select model`` row and a reply (a picker's panel holds no transcript
+    row, so the reply is above it). NIT 2 (the tester of #805, seq 8337): and over a rule left on
+    its last row, as 2.1.318 leaves the top rule of the box a dialog was drawn over (its
+    permission chooser's captures end on one): ``picker_opened`` sets that rule aside before it
+    looks for the last one, or nothing would be below it, and each picker would be a need before
+    the first hook."""
+    for what, rows in PICKERS.items():
+        for row in (STRAY_EDGE, STRAY_TITLE):
+            assert claude_screen.picker_opened([row, *REPLIED, *rows]), (what, row)
+        assert claude_screen.picker_opened([*rows, shots.REAL_RULE]), what
 
 
 @pytest.mark.parametrize("question", sorted(START_QUESTIONS))
@@ -641,6 +733,32 @@ def test_a_picker_opened_before_the_first_hook_is_no_need_and_rings_no_bell(
 
     assert (status.state, needs.agent_need(status)) == (before.state, None), status.detail
     assert tmux.captured.count(agent.pane_id) > read, "read before its first hook, as ever"
+    assert not needs.rings(needs.frame([before]), needs.frame([status])), "no bell"
+
+
+def test_a_picker_over_a_rule_left_under_it_before_the_first_hook_is_no_need(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RA9c (the tester of #805, seq 8337, NIT 2): a real ``/hooks`` picker over a rule left on
+    its last row (CONSTRUCTED from the real capture: 2.1.318 leaves the top rule of the box a
+    dialog was drawn over), opened before the agent's first hook, reads as the picker it is: no
+    need and no bell, as the picker alone does. Taking that rule for the last one would leave
+    nothing below it, and the picker would be a need that rings."""
+    hooks = next(rows for what, rows in PICKERS.items() if what.endswith("/hooks"))
+    agent = _coder(project)
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = list(shots.REAL_IDLE)
+    (before,) = fleet_service.list_agents(project)
+    _drawn(tmux, agent, [*hooks, shots.REAL_RULE])
+    _later(monkeypatch, timedelta(minutes=2))
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert claude_screen.modal_showing([*hooks, shots.REAL_RULE]) is not None, "the premise"
+    assert (status.state, needs.agent_need(status)) == (before.state, None), status.detail
     assert not needs.rings(needs.frame([before]), needs.frame([status])), "no bell"
 
 

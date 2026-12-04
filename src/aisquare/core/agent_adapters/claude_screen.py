@@ -459,6 +459,11 @@ MODEL_PICKER_TITLE = re.compile(r"^\s*Select (?:a )?model\s*$")
 TABS_FOOTER = re.compile(r"↑ to (?:switch )?tabs\b")
 """The footer of Claude Code's tabbed settings panel (``/config``, ``/status``): ``↑ to tabs``
 (2.1.318), ``↑ to switch tabs`` (2.1.327)."""
+TRANSCRIPT_ROW = re.compile(r"^\s*(?:[●⏺✻✳✶✢·*]\s|⎿)")
+"""A row of the transcript, never of a picker's panel: a reply's bullet (``● Done.``), a turn's
+status line (``✻ Cooked for 5s``) or a tool's result (``⎿``). A panel's edge or the model
+picker's title with one of these under it was the transcript's, and the panel is not on
+screen (:func:`picker_opened`, RA9c)."""
 
 
 def picker_opened(lines: Sequence[str]) -> bool:
@@ -474,9 +479,14 @@ def picker_opened(lines: Sequence[str]) -> bool:
     (:func:`start_question`) is never one, under an edge or not.
 
     The edge and the title count only below the last rule (:data:`RULE`), as
-    :func:`start_question` reads: the transcript above a dialog may hold either row (a quoted
-    edge, a line reading ``Select model``), and a dialog rlx does not know under it was read as
-    a picker, and no need (the tester of #805's fold, MINOR 1)."""
+    :func:`start_question` reads, and only with no transcript row (:data:`TRANSCRIPT_ROW`)
+    under them. The transcript above a dialog may hold either row (a quoted edge, a line reading
+    ``Select model``), and a dialog rlx does not know under it was read as a picker, and no
+    need: under its own rule (the tester of #805's fold, MINOR 1), and, drawn with no rule as
+    the permission chooser and the trust dialog are, under the transcript's last reply (RA9c).
+    A picker's panel holds no transcript row, so each real one reads as before, a stray row
+    above it or not. A rule left on the last rows is set aside first, as
+    :func:`dialog_region` does: the top rule of the box a picker was drawn over (2.1.318)."""
     if start_question(lines) is not None:
         return False
     rows = [row for row in strip_escapes(lines) if row.strip()]
@@ -488,9 +498,11 @@ def picker_opened(lines: Sequence[str]) -> bool:
         shown.pop()
     rules = [at for at, row in enumerate(shown) if RULE.match(row)]
     below = shown[rules[-1] + 1 :] if rules else shown
+    said = [at for at, row in enumerate(below) if TRANSCRIPT_ROW.match(row)]
+    since = below[said[-1] + 1 :] if said else below
     return (
-        any(PANEL_EDGE.match(row) for row in below)
-        or any(MODEL_PICKER_TITLE.match(row) for row in below)
+        any(PANEL_EDGE.match(row) for row in since)
+        or any(MODEL_PICKER_TITLE.match(row) for row in since)
         or bool(region and TABS_FOOTER.search(region[-1]))
     )
 
