@@ -4578,10 +4578,10 @@ def test_a_row_that_leaves_takes_its_projection_with_it(
         app = fleet_app(pilot)
         view = await open_accounts(pilot)
         await settle_until(app, lambda: painted(view, 1, 2))
-        before = (set(view.usage), set(view.trends))
+        before = ({s for _, s in view.usage}, {s for _, s in view.trends})
         view.show(_overview(_status(1, "me@example.com")))  # slot 2 removed
         await pilot.pause()
-        return before[0], before[1], set(view.usage), set(view.trends)
+        return before[0], before[1], {s for _, s in view.usage}, {s for _, s in view.trends}
 
     usage_before, trends_before, usage_after, trends_after = drive(go, overview=both)
     assert usage_before == trends_before == {1, 2}

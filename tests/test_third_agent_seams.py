@@ -432,7 +432,8 @@ def test_its_daily_per_model_quotas_are_its_usage_and_the_info_line_shows_the_on
             account_slot=slot.slot,
             created_at=datetime.now(UTC),
         )
-        line = info_line(FleetAgentStatus(agent=row, state="waiting"), None, summary.limit_by_slot)
+        usage = accounts_service.limit_by_account([(adapter.id, summary)])  # as the shell keys it
+        line = info_line(FleetAgentStatus(agent=row, state="waiting"), None, usage)
         assert f"{accounts_core.label(slot)} · 70%" in line.plain, line.plain
     finally:
         unregister(adapter.id)
@@ -589,7 +590,7 @@ def test_a_network_reading_of_its_own_windows_is_cached_whole_and_has_a_doctor_r
 
         assert counted.asked == [slot.slot], "two ticks and a listing, one request"
         for tick in ticks:
-            reading, _trend = tick[slot.slot]
+            reading, _trend = tick[accounts_service.account_key(slot)]
             assert [w.name for w in reading.windows] == [
                 "gemini-2.5-flash daily",
                 "gemini-2.5-pro daily",
@@ -735,7 +736,9 @@ def test_its_keychain_rows_are_on_the_item_its_accounts_name(
         row = f"usage-login:gemini-shaped-oauth-{slot.slot}\t{accounts_core.keychain_account()}"
 
         read = accounts_service.read_usage([slot])[slot.slot]
-        tick = accounts_service.cached_usage_with_trends([slot])[slot.slot][0]
+        tick = accounts_service.cached_usage_with_trends([slot])[
+            accounts_service.account_key(slot)
+        ][0]
 
         assert read.available and tick.available, (read.reason, tick.reason)
         rows = _login_rows()
@@ -754,7 +757,9 @@ def test_its_keychain_rows_are_on_the_item_its_accounts_name(
         accounts_core.forget_keychain_reads()  # and it is another process, with no reads of
         with accounts_service._NOTED_LOCK:  # the Mac's remembered, nor the rows it read
             accounts_service._ROWS.clear()
-        served = accounts_service.cached_usage_with_trends([slot])[slot.slot][0]
+        served = accounts_service.cached_usage_with_trends([slot])[
+            accounts_service.account_key(slot)
+        ][0]
 
         assert served.available and served.recorded_elsewhere, served.reason
         assert served.limiting is not None and served.limiting.used_percent == 70.0

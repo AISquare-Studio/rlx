@@ -48,6 +48,7 @@ from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
+from aisquare.services.claude_accounts import AccountKey
 
 SPAWN_WORKER = "spawn-manager"
 """Name of the worker that starts the manager; how its result is told apart."""
@@ -212,7 +213,7 @@ class ManagerTab(Vertical):
         project: ProjectInfo,
         *,
         escape_key: str,
-        usage: Mapping[int, float] | None = None,
+        usage: Mapping[AccountKey, float] | None = None,
         named: bool = False,
         id: str | None = None,
     ) -> None:
@@ -222,8 +223,9 @@ class ManagerTab(Vertical):
         self.status: FleetAgentStatus | None = None
         self.labels = SlotLabels()
         """The manager's account named as the Agent view names it, read off the UI thread."""
-        self.usage: Mapping[int, float] = usage or {}
-        """Slot → session percent USED, as the shell's slow headroom read last handed it."""
+        self.usage: Mapping[AccountKey, float] = usage or {}
+        """Agent and number → session percent USED, as the shell's slow headroom read last
+        handed it."""
         self.named = named
         """Whether the header names the agent (``views.agent.info_line``'s ``named``), as the
         shell's accounts read last handed it."""
@@ -251,7 +253,7 @@ class ManagerTab(Vertical):
         # The strip's needs-you mark is in its theme's ink (OA3): a theme change draws it again.
         self.app.theme_changed_signal.subscribe(self, lambda _theme: self.show_team(self._team))
 
-    def show_usage(self, usage: Mapping[int, float]) -> None:
+    def show_usage(self, usage: Mapping[AccountKey, float]) -> None:
         """The accounts' session use from the shell's headroom read — never the 2 s tick."""
         if usage != self.usage:
             self.usage = usage
@@ -432,7 +434,7 @@ class ManagerTab(Vertical):
 class ProjectView(TabbedContent):
     """One project: its manager's pane first, then the board and settings.
 
-    ``usage`` is the shell's last per-slot session use (``HeadroomSummary.limit_by_slot``),
+    ``usage`` is the shell's last per-account session use (``limit_by_account``),
     so a view opened between two headroom reads shows the figure at once; ``named`` is the
     shell's :attr:`FleetApp.agents_named`, handed on the same way.
     """
@@ -449,7 +451,7 @@ class ProjectView(TabbedContent):
         *,
         id: str | None = None,
         refresh_seconds: float = 2.0,
-        usage: Mapping[int, float] | None = None,
+        usage: Mapping[AccountKey, float] | None = None,
         named: bool = False,
     ) -> None:
         super().__init__(id=id)
@@ -515,7 +517,7 @@ class ProjectView(TabbedContent):
         for board in self.query(BoardPanel):
             board.show_agents(agents)
 
-    def show_usage(self, usage: Mapping[int, float]) -> None:
+    def show_usage(self, usage: Mapping[AccountKey, float]) -> None:
         """The accounts' session use from the shell's slow headroom read, for the Manager tab."""
         for tab in self.query(ManagerTab):
             tab.show_usage(usage)
