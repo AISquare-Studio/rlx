@@ -1,0 +1,205 @@
+"""A board command an agent runs reads a file it is named only in that agent's tree (task #103,
+[KIMI][SEC2]).
+
+The #102 tester's residual (board #31515), merged since #767 and needing no sandbox: a Kimi
+slot's rules allow ``aisquare task add``, which runs with nobody asked, as the user, and
+``--detail-file <the slot's kimi-code.key>`` put the key on the board, where every agent,
+Anthropic's too, reads it back. #772 scoped that read for a sandboxed session; every agent rlx
+launches now names its tree (``agent_launch.name_tree``, ``core.spawn.AGENT_TREE_ENV``) and the
+read keeps to it (``store_broker.read_named``), whatever its account; a person at a shell of
+their own reads any file, as before. The native half is
+``tests/test_claude_native_kimi_detail_file.py``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner, Result
+
+from aisquare.cli import accounts as accounts_cli
+from aisquare.cli.app import app
+from aisquare.core import claude_accounts as core
+from aisquare.core import paths, spawn
+from aisquare.core.agent_adapters import claude_provider
+from aisquare.core.spawn import AGENT_TREE_ENV
+from aisquare.core.store import store_session
+from aisquare.services import agent_launch, store_broker
+from tests.test_claude_accounts import _installed
+from tests.test_store_broker import work  # noqa: F401 - the fixture, by name
+
+FAKE = "sk-kimi-test-0000-not-for-the-board"
+REFUSED = "is outside this agent's tree: a board command of an agent reads only there"
+HOW = "write the file in this agent's tree, or give its text with --detail"
+NO_TREE = "this agent's launch named no tree"
+
+
+@dataclass(frozen=True)
+class Agent:
+    """A board command's process as an agent's launch leaves it: its launch id (the ``work``
+    fixture's) and its tree, the board's checkout; a slot's key outside it."""
+
+    tree: Path
+    key: Path
+
+
+@pytest.fixture
+def agent(work: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Agent:  # noqa: F811
+    key = tmp_path / "slot" / claude_provider.KEY_FILE
+    key.parent.mkdir()
+    key.write_text(f"{FAKE}\n", encoding="utf-8")
+    monkeypatch.setenv(AGENT_TREE_ENV, str(work.resolve()))
+    return Agent(work.resolve(), key)
+
+
+def _add(title: str, named: Path | str, *, as_json: bool = False) -> Result:
+    shape = ["--json"] if as_json else []
+    return CliRunner().invoke(app, [*shape, "task", "add", title, "--detail-file", str(named)])
+
+
+def _said(result: Result) -> str:
+    return f"{result.stdout}{result.stderr}"
+
+
+def _store_bytes() -> bytes:
+    """Every byte of the board's store as it lies on disk: the database, its WAL and the rest."""
+    database = paths.db_path()
+    return b"".join(
+        found.read_bytes()
+        for found in database.parent.iterdir()
+        if found.name.startswith(database.name) and found.is_file()
+    )
+
+
+def _titles() -> list[str]:
+    with store_session() as store:
+        return [t.title for project in store.list_projects() for t in store.team_tasks(project.id)]
+
+
+def test_an_agents_detail_file_outside_its_tree_is_refused_with_no_byte_of_it_kept(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The slot's key by its path, by a link in the tree, by a ``..`` out of the tree and by a
+    relative name from a directory outside it: each refused, saying what to do instead, with
+    no task made and no byte of the key in what was said or anywhere in the store."""
+    link = agent.tree / "notes.md"
+    link.symlink_to(agent.key)
+    climbing = agent.tree / os.path.relpath(agent.key, agent.tree)
+    assert ".." in climbing.parts
+    for n, named in enumerate((agent.key, link, climbing)):
+        result = _add(f"leak {n}", named)
+        assert result.exit_code != 0, _said(result)
+        assert REFUSED in _said(result) and HOW in _said(result), _said(result)
+        assert FAKE not in _said(result)
+    monkeypatch.chdir(agent.key.parent)
+    relative = _add("leak relative", claude_provider.KEY_FILE)
+    assert relative.exit_code != 0 and REFUSED in _said(relative), _said(relative)
+
+    assert not any(title.startswith("leak") for title in _titles())
+    assert FAKE.encode() not in _store_bytes()
+
+
+def test_an_agents_detail_file_in_its_tree_is_read(agent: Agent) -> None:
+    """By its absolute path, by a name relative to the agent's directory, and by a link that
+    stays in the tree."""
+    brief = agent.tree / "docs" / "brief.md"
+    brief.parent.mkdir()
+    brief.write_text("objective: x\n", encoding="utf-8")
+    (agent.tree / "brief-link.md").symlink_to(brief)
+    names: tuple[Path | str, ...] = (brief, "docs/brief.md", agent.tree / "brief-link.md")
+    for n, named in enumerate(names):
+        result = _add(f"fine {n}", named, as_json=True)
+        assert result.exit_code == 0, _said(result)
+        assert json.loads(result.stdout)["detail"].strip() == "objective: x"
+
+
+@pytest.mark.parametrize("tree", ["/", "<home>", "", "relative/tree", None], ids=lambda t: repr(t))
+def test_an_agent_whose_tree_is_lost_or_widened_reads_no_file(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tree: str | None
+) -> None:
+    """A tree set by hand to a filesystem root, the home, nothing or a relative path, or taken
+    out of the environment while the launch id stays (``env -u``, ``unset``; each of which
+    Claude Code asks about first, the command no longer an allowed board command): no tree, so
+    no file is read, the key's nor one of the checkout's."""
+    if tree is None:
+        monkeypatch.delenv(AGENT_TREE_ENV)
+    else:
+        monkeypatch.setenv(AGENT_TREE_ENV, str(Path.home()) if tree == "<home>" else tree)
+    brief = agent.tree / "brief.md"
+    brief.write_text("objective: x\n", encoding="utf-8")
+    for named in (agent.key, brief):
+        result = _add("lost", named)
+        assert result.exit_code != 0, _said(result)
+        assert NO_TREE in _said(result) and FAKE not in _said(result), _said(result)
+    assert FAKE.encode() not in _store_bytes()
+
+
+def test_a_person_at_a_shell_of_their_own_reads_any_file_as_before(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The owner, or a manager, at a shell no launch started: no launch id and no tree, and
+    ``--detail-file`` reads what it is named, outside every tree, as it always did."""
+    monkeypatch.delenv(AGENT_TREE_ENV)
+    monkeypatch.delenv("AISQUARE_LAUNCH_ID")
+    assert store_broker.agent_tree() is None
+    result = _add("theirs", agent.key, as_json=True)
+    assert result.exit_code == 0, _said(result)
+    assert json.loads(result.stdout)["detail"].strip() == FAKE
+
+
+def _checkout(path: Path) -> Path:
+    path.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(path)], check=True)
+    return path.resolve()
+
+
+@pytest.mark.parametrize("agent_id", ["claude-code", "codex"])
+def test_every_launch_names_its_agent_its_tree_over_any_the_binding_set(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, agent_id: str
+) -> None:
+    """``aisquare launch`` and ``team spawn --exec`` (``launch_identity``), for an Anthropic
+    slot's agent as for a Kimi one's and for Codex: its checkout. A value the role's binding or
+    the shell set (here ``/``) is written over; a launch in the home names none."""
+    checkout = _checkout(tmp_path / "repo")
+    monkeypatch.chdir(checkout)
+    selected = agent_launch.resolve("coder", agent=agent_id, cwd=checkout)
+    env = {**os.environ, AGENT_TREE_ENV: "/"}
+    agent_launch.launch_identity(env, selected, None)
+    assert env[AGENT_TREE_ENV] == str(checkout)
+    assert store_broker.agent_tree(env) == (checkout,)
+
+    monkeypatch.chdir(Path.home())
+    env = {**os.environ, AGENT_TREE_ENV: "/"}
+    agent_launch.launch_identity(env, selected, None)
+    assert env[AGENT_TREE_ENV] == "" and store_broker.agent_tree(env) == ()
+
+
+def test_accounts_run_names_the_agent_it_opens_its_tree(
+    fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """``accounts run <slot>`` opens Claude Code on the slot, its board rules with it: its board
+    commands keep to its tree as a launch's do."""
+    _installed(monkeypatch)
+    core.create_account()
+    checkout = _checkout(tmp_path / "repo")
+    monkeypatch.chdir(checkout)
+    captured: dict[str, Any] = {}
+    monkeypatch.setattr(accounts_cli, "_exec", lambda b, argv, env: captured.update(env=env))
+    result = runner.invoke(app, ["accounts", "run", "2"])
+    assert result.exit_code == 0, result.output
+    assert captured["env"][AGENT_TREE_ENV] == str(checkout)
+
+
+def test_no_child_rlx_starts_inherits_an_agents_tree() -> None:
+    """A tmux server an agent's shell starts hands its environment to every window, a person's
+    shell among them: the tree goes, as the launch's identity does, and an agent the window
+    starts names its own."""
+    env = {"PATH": os.environ["PATH"], AGENT_TREE_ENV: "/var/tmp/tree"}
+    assert AGENT_TREE_ENV not in spawn.untraced_env(env)
+    assert AGENT_TREE_ENV not in spawn.tmux_client_env(env)
