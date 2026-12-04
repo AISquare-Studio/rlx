@@ -802,6 +802,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     }
     AppSettingsView #ui-ask-again { min-width: 0; margin: 0 0 1 1; }
     AppSettingsView .row .preference-label { width: 32; max-width: 32; }
+    AppSettingsView .limit-words { width: 1fr; height: auto; }
     AppSettingsView .about { color: $text-muted; height: auto; margin-bottom: 1; }
     AppSettingsView .advanced { margin-top: 1; padding: 0; border: none; }
     AppSettingsView .advanced > Contents { padding: 0 0 0 1; }
@@ -1345,21 +1346,6 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             yield Label("Check for a new release daily", classes="preference-label")
             yield Switch(self.updates.check, id=UPDATES_CHECK)
         yield Static(Text(self.UPDATES_CHECK_ABOUT), id="updates-check-about", classes="about")
-        yield Static(section_title(*self.DISK_SECTION), classes="section")
-        with Horizontal(classes="row preference"):
-            yield Label(self.LIMIT_LABEL, classes="preference-label")
-            yield Select(
-                limit_options(self.tidy.limit_gb, None),
-                value=limit_value(self.tidy.limit_gb),
-                allow_blank=False,
-                id=TIDY_LIMIT,
-            )
-        with Horizontal(classes="row preference"):
-            yield Label(self.LIMIT_TYPED_LABEL, classes="preference-label")
-            yield CommitInput(
-                value=limit_typed(self.tidy.limit_gb), type="number", id=TIDY_LIMIT_GB
-            )
-        yield Static(Text(self.LIMIT_ABOUT), id="tidy-limit-about", classes="about")
         with Collapsible(
             title="Advanced", collapsed=True, id=PREFERENCES_ADVANCED, classes="advanced"
         ):
@@ -1385,6 +1371,24 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         from aisquare.cli.ui.views.settings_tray import TrayToggle  # its own module (#34)
 
         yield TrayToggle(id="settings-tray")
+        # The size limit on rlx's folders (OA6), under them for the same reason: above
+        # Advanced, its lines pushed the fold off an 80x24 screen. Each line of words sits
+        # over its control: beside it, a pick ran past the tab's 45 columns there.
+        yield Static(section_title(*self.DISK_SECTION), classes="section")
+        yield Label(self.LIMIT_LABEL, classes="limit-words")
+        with Horizontal(classes="row preference"):
+            yield Select(
+                limit_options(self.tidy.limit_gb, None),
+                value=limit_value(self.tidy.limit_gb),
+                allow_blank=False,
+                id=TIDY_LIMIT,
+            )
+        yield Label(self.LIMIT_TYPED_LABEL, classes="limit-words")
+        with Horizontal(classes="row preference"):
+            yield CommitInput(
+                value=limit_typed(self.tidy.limit_gb), type="number", id=TIDY_LIMIT_GB
+            )
+        yield Static(Text(self.LIMIT_ABOUT), id="tidy-limit-about", classes="about")
 
     def _compose_display(self) -> ComposeResult:
         yield Static(section_title(*self.DISPLAY_SECTION), classes="section")
