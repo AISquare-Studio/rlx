@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -37,7 +38,20 @@ from tests.test_store_broker import work  # noqa: F401 - the fixture, by name
 
 FAKE = "sk-kimi-test-0000-not-for-the-board"
 REFUSED = "is outside this agent's tree: a board command of an agent reads only there"
-HOW = "write the file in this agent's tree, or give its text with --detail"
+#: On native Windows no rlx agent runs, and an agent's command reads no file by name: its
+#: refusal names ``--detail`` alone (#104's review, the manager's ruling at board #31597).
+WINDOWS_HOW = "an agent's board command reads no file on Windows: give its text with --detail"
+HOW = (
+    WINDOWS_HOW
+    if sys.platform == "win32"
+    else "write the file in this agent's tree, or give its text with --detail"
+)
+#: A test of an agent's command READING a file by name: none does on native Windows.
+POSIX_READS = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="rlx agents never run on native Windows (no tmux; the fleet runs in WSL2 there): "
+    "an agent's board command reads no file by name there, and #103's refusal holds fail-closed",
+)
 NO_TREE = "this agent's launch named no tree"
 
 
@@ -106,6 +120,7 @@ def test_an_agents_detail_file_outside_its_tree_is_refused_with_no_byte_of_it_ke
     assert FAKE.encode() not in _store_bytes()
 
 
+@POSIX_READS
 def test_an_agents_detail_file_in_its_tree_is_read(agent: Agent) -> None:
     """By its absolute path, by a name relative to the agent's directory, and by a link that
     stays in the tree."""
@@ -152,6 +167,26 @@ def test_a_person_at_a_shell_of_their_own_reads_any_file_as_before(
     result = _add("theirs", agent.key, as_json=True)
     assert result.exit_code == 0, _said(result)
     assert json.loads(result.stdout)["detail"].strip() == FAKE
+
+
+def test_a_manager_at_a_shell_of_their_own_reads_any_file_as_before(
+    agent: Agent, manager: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A person at a shell no launch started, with a manager's role and folder in it (set by
+    hand, or left from a manager's pane): no launch id and no tree, so it is no agent's
+    command, and ``--detail-file`` reads what it is named, its folder's and a slot's key alike,
+    as it always did (K7 of #104's review)."""
+    monkeypatch.delenv(AGENT_TREE_ENV)
+    monkeypatch.delenv("AISQUARE_LAUNCH_ID")
+    assert store_broker.agent_tree() is None and store_broker.manager_folder() == (manager,)
+    contract = manager / "contract.md"
+    contract.write_text("objective: the manager's\n", encoding="utf-8")
+    for n, (named, detail) in enumerate(
+        ((agent.key, FAKE), (contract, "objective: the manager's"))
+    ):
+        result = _add(f"theirs {n}", named, as_json=True)
+        assert result.exit_code == 0, _said(result)
+        assert json.loads(result.stdout)["detail"].strip() == detail
 
 
 def _checkout(path: Path) -> Path:
@@ -251,6 +286,7 @@ def test_a_managers_launch_names_its_own_folder_and_no_other_launch_does(
         assert MANAGER_DIR_ENV not in env, role
 
 
+@POSIX_READS
 def test_a_manager_reads_a_contract_from_its_own_folder(agent: Agent, manager: Path) -> None:
     contract = manager / "task-104.md"
     contract.write_text("objective: from the manager's folder\n", encoding="utf-8")
@@ -279,12 +315,14 @@ def test_a_manager_reads_nothing_else_outside_its_tree(agent: Agent, manager: Pa
         result = _add(f"out {n}", named)
         said = _said(result)
         assert result.exit_code != 0, said
-        assert REFUSED in said and f"this agent's tree or {manager}" in said, said
+        where = WINDOWS_HOW if sys.platform == "win32" else f"this agent's tree or {manager}"
+        assert REFUSED in said and where in said, said
         assert FAKE not in said and "objective:" not in said, said
     assert not any(title.startswith("out") for title in _titles())
     assert FAKE.encode() not in _store_bytes()
 
 
+@POSIX_READS
 @pytest.mark.parametrize("role", ["coder", "tester", "reviewer", ""])
 def test_no_other_roles_command_reads_the_managers_folder(
     agent: Agent, manager: Path, monkeypatch: pytest.MonkeyPatch, role: str
@@ -323,3 +361,23 @@ def test_a_folder_named_by_hand_counts_only_if_it_is_a_managers_folder(
         result = _add("by hand", read)
         assert result.exit_code != 0 and REFUSED in _said(result), (named, _said(result))
         assert FAKE not in _said(result)
+
+
+def test_on_windows_an_agents_refusal_names_detail_alone(
+    agent: Agent, manager: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On native Windows an agent's command reads no file by name (#103's walk is POSIX's, and
+    no rlx agent runs there): a file in its tree, in its manager folder, or outside both is
+    refused, pointing at ``--detail``, never at a place it cannot read either."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    brief = agent.tree / "brief.md"
+    brief.write_text("objective: x\n", encoding="utf-8")
+    contract = manager / "contract.md"
+    contract.write_text("objective: y\n", encoding="utf-8")
+    for named in (brief, contract, agent.key):
+        result = _add("on windows", named)
+        said = _said(result)
+        assert result.exit_code != 0, said
+        assert WINDOWS_HOW in said and "write the file in" not in said, said
+        assert FAKE not in said and "objective:" not in said, said
+    assert not any(title == "on windows" for title in _titles())
