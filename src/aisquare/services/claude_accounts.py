@@ -1944,8 +1944,7 @@ def usage(
     Claude Code's reading carries the per-family weeks too (#277:
     :attr:`ClaudeUsage.family_week_percent`), and folds ``limits[]`` and a
     ``locked_reason`` into its windows. ``fresh`` reads the login again rather
-    than take a Keychain read from the last ``core.KEYCHAIN_MEMO_SECONDS``: after a
-    refresh, the token it left.
+    than take the Keychain read this process kept: after a refresh, the token it left.
     """
     # The clock is this module's (``_now``), which a test or a caller pins: the adapter reads
     # a 429's wait, a token's expiry and a rollout's age against it, not against its own.
@@ -2254,10 +2253,11 @@ other's figure (review of #461, item 1)."""
 LOGIN_NOTE_SECONDS = 60.0
 """How long a login this process said in a row goes unsaid again while it reads the same:
 the Mac's asq looks at every slot on its two-second tick. Another login read is said at once."""
-LOGIN_ROW_SECONDS = core.KEYCHAIN_MEMO_SECONDS
+LOGIN_ROW_SECONDS = 10.0
 """How long a row read for a slot whose Keychain is locked here answers the next look without
 the store: the SSH asq's two-second tick opened it twice where it had opened it once (review
-of #461, item 3). As stale as a Keychain read is for a process that can read it."""
+of #461, item 3). A look at the store, never the Keychain, which is locked here: the row is
+what a process that can read the item said, and changes whenever its read does."""
 _NOTED: dict[tuple[str, str], tuple[str | None, float]] = {}
 """What this process last said in each row, by (store, row): the login and when
 (``time.monotonic``). Keyed on the store too, as a test's home is another store each time."""
@@ -2339,12 +2339,15 @@ def _note_login(store: ContextStore, account: ClaudeAccount, seen: SeenLogin) ->
     """Say in ``account``'s row that it holds the login ``seen`` names, read here: written
     only when the row says another (or nothing), compared and set.
 
-    Before a row naming another login is overwritten the login is read again, fresh: this
-    process's read can be :data:`core.KEYCHAIN_MEMO_SECONDS` old, and the row a newer login
-    another process has read since, which an older one written back would hide behind the
-    last login's figure. What the fresh read says is written, if it still differs. Noted as
-    said only when the row ends up holding it: a write that lost the race to another login
-    is looked at again next time (review of #461, item 4)."""
+    Before a row naming a login this process did not say there is overwritten, the login is
+    read again, fresh: this process's read is kept until something can have changed the item
+    here (``core.forget_keychain_reads``), and the row can be a newer login another process
+    has read since, which an older one written back would hide behind the last login's
+    figure. What the fresh read says is written, if it still differs. A row that still says
+    what this process said last is older than what it reads now, and is written without
+    asking the Keychain again (AC4: one read per sign-in, not two). Noted as said only when
+    the row ends up holding it: a write that lost the race to another login is looked at
+    again next time (review of #461, item 4)."""
     key = _seen_key(account)
     memo = _memo_key(account, key)
     if key is None or memo is None:
@@ -2352,10 +2355,13 @@ def _note_login(store: ContextStore, account: ClaudeAccount, seen: SeenLogin) ->
     raw = store.ui_state(key)
     held = SeenLogin.load(raw)
     if held is not None and held.token != seen.token:
-        fresh = _seen_in(core.item_login(account, fresh=True))
-        if fresh is None:
-            return
-        seen = fresh
+        with _NOTED_LOCK:
+            said = _NOTED.get(memo)
+        if said is None or said[0] != held.token:  # another process said it: maybe newer
+            fresh = _seen_in(core.item_login(account, fresh=True))
+            if fresh is None:
+                return
+            seen = fresh
     if (held is None or held.token != seen.token) and not store.replace_ui_state(
         key, raw, seen.dump()
     ):
@@ -3065,11 +3071,12 @@ def _stale_login(account: ClaudeAccount) -> str | None:
     """The login a stale reading of ``account`` belongs to, which its quiet refresh is claimed
     for (:func:`_refresh_stale`): as the reading's own cache key reads it
     (:func:`_token_fingerprint`), for Claude Code the token it was read with, through the
-    Keychain read of the last few seconds (no second read of the item per round). For an
-    agent whose usage is read off its own home (``network_usage`` False), whose readings have
-    no cache key, the fingerprint its accounts slot answers (``login_fingerprint``), so its
-    ``refresh_args`` run as a request-reading agent's do. ``None`` when no login is stored or
-    the store would not say: no claim then, and nothing is run."""
+    Keychain read this process kept (``core.forget_keychain_reads``: no second read of the
+    item per round). For an agent whose usage is read off its own home (``network_usage``
+    False), whose readings have no cache key, the fingerprint its accounts slot answers
+    (``login_fingerprint``), so its ``refresh_args`` run as a request-reading agent's do.
+    ``None`` when no login is stored or the store would not say: no claim then, and nothing
+    is run."""
     token = _token_fingerprint(account)
     if token is not None or core.kind(account.agent).network_usage:
         return token
@@ -3351,8 +3358,9 @@ def read_usage(
 # account, the other was asked to look now. The move `[accounts] before_limit` makes,
 # of an agent that hit no limit, picks from the cache like a launch (F2 of #400).
 
-USAGE_MAX_AGE_SECONDS = 300.0
-"""How old a recorded reading may be and still be served instead of a fetch: five minutes."""
+USAGE_MAX_AGE_SECONDS = core.USAGE_MAX_AGE_SECONDS
+"""How old a recorded reading may be and still be served instead of a fetch: five minutes,
+which a Keychain read of a login that failed stands for too (core's)."""
 LAST_GOOD_LOOKBACK = timedelta(days=7)
 """How far back a failed read looks for the last good reading to show: the history's
 whole retention (``core.store._USAGE_RETENTION``)."""
