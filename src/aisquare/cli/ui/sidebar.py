@@ -1752,9 +1752,9 @@ def group_header_text(
     The roll-up sums ``ALIVE_STATES`` over EVERY member, the pinned ones included (they
     are listed under Pinned but they are still the group's), so a collapsed group still
     says something is running in it, and shows the needs-you mark, one dot with no count
-    (OA3), while any member's agent needs the person. A member folded away is not read on
-    the tick (#83): it counts its live rows from ``live`` instead, and rings no bell until
-    it is unfolded. ``styles``, :func:`state_styles`: the mark in its theme's ink. ``quiet``:
+    (OA3), while any member needs the person. A member folded away is not read on the tick
+    (#83): it counts its live rows from ``live`` instead, and rings no bell until it is
+    unfolded. ``styles``, :func:`state_styles`: the mark in its theme's ink. ``quiet``:
     silence mode (OA2), no mark.
     """
     text = Text(no_wrap=True, overflow="ellipsis")

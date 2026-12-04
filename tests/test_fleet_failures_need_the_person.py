@@ -1060,6 +1060,19 @@ def _no_agent_in_need(rows: list[FleetAgentStatus], case: str) -> list[FleetAgen
     return [_crashed(rows[0]), *rows[1:]]
 
 
+def _need_cleared(failing: list[FleetAgentStatus], case: str) -> list[FleetAgentStatus]:
+    """Alpha's rows once ``case``'s need clears: tmux answering again, or a new manager spawned
+    in the crashed one's place, its ended row still listed (as in
+    :func:`test_a_manager_down_is_one_row_and_a_new_manager_clears_it_without_a_bell`)."""
+    if case == "tmux silent":
+        return _alpha_rows()
+    fresh = _scripted("prj_alpha", "manager", "manager", "working", minute=10)
+    fresh = fresh.model_copy(
+        update={"agent": fresh.agent.model_copy(update={"id": "agt_alpha_manager_2"})}
+    )
+    return [*failing, fresh]
+
+
 @pytest.mark.parametrize("case", ["tmux silent", "the manager down"])
 def test_a_folded_group_s_mark_says_a_project_needs_you_while_it_does(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: Script, case: str
@@ -1067,7 +1080,9 @@ def test_a_folded_group_s_mark_says_a_project_needs_you_while_it_does(
     """Review of #768, m1 and n1 (OA3b): alpha in a folded group, its fleet failing with no
     agent in need. The group's line shows the dot and its tooltip says so in words true of it,
     a project here, not an agent; once the need clears, the line's tooltip is its own again.
-    OA3's rule (an agent's own need, ``rings_the_bell``) found nothing here for tmux silent."""
+    OA3's rule (an agent's own need, ``rings_the_bell``) found nothing here for tmux silent,
+    and with a new manager in the crashed one's place it still read a need: the crashed
+    manager's row, still listed, has one of its own (review of #836, NIT 1)."""
     _alpha(tmp_path, monkeypatch, script)
     with store_session() as store:
         group, _undo = create_group(store, "folded", ["prj_alpha"])
@@ -1083,10 +1098,11 @@ def test_a_folded_group_s_mark_says_a_project_needs_you_while_it_does(
             return shown(header), header.tooltip
 
         seen: dict[str, Any] = {"before": line()}
-        script["prj_alpha"] = _no_agent_in_need(_alpha_rows(), case)
+        failing = _no_agent_in_need(_alpha_rows(), case)
+        script["prj_alpha"] = failing
         await _flip(app, panel)
         seen["failing"] = line()
-        script["prj_alpha"] = _alpha_rows()
+        script["prj_alpha"] = _need_cleared(failing, case)
         await _flip(app, panel)
         seen["back"] = line()
         return seen
