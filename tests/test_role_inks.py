@@ -467,7 +467,7 @@ def test_a_live_switch_between_twins_recolours_both_the_team_block_and_the_strea
     """Two themes that differ in one role's tone alone, switched live: the role's name takes
     the new theme's ink in the team block, whose Rich text holds its inks resolved, so it is
     painted again when the Board is told of the switch (``theme_changed_signal``,
-    ``BoardPanel._recolour_roles``); and on the Stream, whose cached lines a switch lets go."""
+    ``BoardPanel._recolour``, OA3's); and on the Stream, whose cached lines a switch lets go."""
     base = THEMES["textual-dark"]
     changes: dict[str, Any] = {"name": f"bf13-twin-{tone}", tone: other}
     twin = dataclasses.replace(base, **changes)

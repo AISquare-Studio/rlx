@@ -1318,7 +1318,7 @@ class BoardPanel(Vertical):
         reader, a line's detail): the Stream's ``$rlx-role-…`` colour of it under the theme now
         (``theme.role_ink``), resolved, as a Rich text takes no variable (BF13). For every role
         the panel knows: its sessions', its Stream's authors' and a session it does not know's
-        (``watch._who``'s ``unassigned``)."""
+        (``cli.watch._who``'s ``unassigned``)."""
         theme = self.app.current_theme
         roles = {s.role for s in self._sessions.values()} | {*self._roles.values(), "unassigned"}
         return {role: rich_ink(role_ink(theme, role)) for role in roles}
