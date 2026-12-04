@@ -5927,12 +5927,12 @@ def move_room(
     ``family`` by hand: one enabled and signed in (:func:`_move_candidates`), at no limit it
     named for ``family`` (its limit mark). A move by hand takes the least-bad of those whatever
     their usage reads (:func:`choose_for_handover`, not ``automatic``), so no usage is read
-    here: the registry, the logins and the marks. The logins are read through the Keychain's
-    memo (``core.KEYCHAIN_MEMO_SECONDS``): a cold read asks it once for each of ``agent``'s
-    accounts with a recorded login, a read within the memo asks nothing, and it is read only
-    for a failed hand-over's row. With none open, when the first of them is again: its marks'
-    latest end. A registry that cannot be read has none open, and no time, as the pick takes
-    nothing from it.
+    here: the registry, the logins and the marks. The logins are read through the memo that
+    keeps each Keychain read a few seconds: a cold read asks the Keychain once for each of
+    ``agent``'s accounts with a recorded login, a read the memo still holds asks nothing, and
+    it is read only for a failed hand-over's row. With none open, when the first of them is
+    again: its marks' latest end. A registry that cannot be read has none open, and no time,
+    as the pick takes nothing from it.
 
     The needs-you lane's words for a failed hand-over (RA16) are read off this, so they say
     what asq's agent view offers when it is opened: *Move*, or the time it is offered, or that
