@@ -231,10 +231,12 @@ def _detail_from(path: Path) -> str:
             return path.read_text(encoding="utf-8")
         return io.TextIOWrapper(io.BytesIO(body), encoding="utf-8").read()
     except store_broker.OutOfScope as exc:  # before OSError, which it is
+        folder = store_broker.manager_folder()
+        where = f"this agent's tree or {folder[0]}" if folder else "this agent's tree"
         how = (
             ""
             if store_broker.brokered_call()
-            else "; write the file in this agent's tree, or give its text with --detail"
+            else f"; write the file in {where}, or give its text with --detail"
         )
         _fail_team(store_broker.OutOfScope(f"--detail-file {exc}{how}", kind=exc.kind))
     except (OSError, UnicodeDecodeError) as exc:

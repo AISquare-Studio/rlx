@@ -26,7 +26,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   any agent rlx starts runs (on any account, by `launch`, the fleet or `accounts run`) reads a
   `task add --detail-file` only in that agent's own tree: a file outside it, a link out of it
   or a `..` path is refused, so an agent cannot put a key or login on the board by naming
-  it. A person at a shell no agent started reads any file, as before. Remote Control, explainability tracing and Claude Code's auto mode stand
+  it. A manager also reads one from its own rlx state folder (`projects/<id>/manager/`),
+  where it keeps its contracts, and from no other. A person at a shell no agent started reads
+  any file, as before. Remote Control, explainability tracing and Claude Code's auto mode stand
   aside on a Kimi account, with one dim line each: tracing keeps Kimi's base URL, and the
   agent runs in `acceptEdits` mode, because auto mode's safety check is on Anthropic's
   server. No credential crosses
