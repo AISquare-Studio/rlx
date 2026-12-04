@@ -50,6 +50,7 @@ from aisquare.cli.ui.theme import (
     NEUTRAL_STRENGTH,
     RLX_THEME,
     chip_colours,
+    role_ink,
 )
 from aisquare.core import event_time
 from aisquare.models import ProjectInfo, TaskStatus, TeamEvent, TeamSession, TeamTask
@@ -235,11 +236,8 @@ SESSIONS = [
     _session("ses_tester", "tester"),
     _session("ses_reviewer", "reviewer"),
     _session("ses_debugger", "debugger"),
-    _session("ses_scribe", "scribe"),  # a role watch._ROLE_STYLE has no colour for
+    _session("ses_scribe", "scribe"),  # a role theme.ROLE_TONES has no tone for
 ]
-NO_COLOUR = [s for s in SESSIONS if s.role not in watch._ROLE_STYLE]
-"""The sessions whose role has no colour of its own: the manager, the reviewer and the scribe,
-whose names were Rich's ``white`` (1.03:1 to 1.33:1 on the light themes, #99's review)."""
 STATUSES: list[TaskStatus] = ["todo", "doing", "review", "blocked", "done", "dropped"]
 TASKS = [
     TeamTask(
@@ -409,9 +407,9 @@ async def _keyboard_row(app: Any, feed: OptionList) -> list[tuple[Any, ...]]:
 
 async def _wide(app: Any, theme: str) -> list[str]:
     """What reads below its floor on the wide board under ``theme``: each pane's title (4.5:1, 3:1
-    faded), a no-colour role's name in the team block (the block's own text colour, and 4.5:1 on
-    a light theme), a line's ``→ target`` (4.5:1), and the keyboard's row on the Stream (one bar,
-    its text at 4.5:1), the Stream holding the keyboard and not."""
+    faded), every session's name in the team block (its role's ink, ``theme.role_ink``, at 4.5:1),
+    a line's ``→ target`` (4.5:1), and the keyboard's row on the Stream (one bar, its text at
+    4.5:1), the Stream holding the keyboard and not."""
     app.theme = theme
     panel = app.query_one(BoardPanel)
     feed = panel.query_one("#feed", OptionList)
@@ -430,16 +428,18 @@ async def _wide(app: Any, theme: str) -> list[str]:
             if rest < TEXT or dimmed < FADED_TEXT:
                 low.append(f"{pane} title {text!r} {rest:.2f}:1, faded {dimmed:.2f}:1")
     block = panel.query_one("#sessions", Static)
-    own = _rgb(block.rich_style.color)
-    names = {team_service.board_name(session) for session in NO_COLOUR}
+    names = {team_service.board_name(session): session.role for session in SESSIONS}
     seen = set()
     for y in range(block.size.height):
         for text, ink, ground in _line(block, y):
-            for name in (name for name in names if name in text):
+            for name, role in names.items():
+                if name not in text:
+                    continue
                 seen.add(name)
-                if ink != own or (theme in LIGHT and contrast(ink, ground) < TEXT):
+                own = Color.parse(role_ink(THEMES[theme], role)).rgb
+                if ink != own or contrast(ink, ground) < TEXT:
                     low.append(f"team {text!r}: {ink} on {ground} ({contrast(ink, ground):.2f}:1)")
-    assert seen == names, (theme, seen)
+    assert seen == set(names), (theme, seen)
     targets = [cell for y in range(feed.size.height) for cell in _line(feed, y) if "→" in cell[0]]
     assert targets, theme
     for text, ink, ground in targets:
@@ -464,8 +464,8 @@ def test_the_wide_board_reads_its_titles_names_targets_and_keyboard_row(scripted
 
     - a pane's title took its border's colour, ``$primary``, 2.61:1 in rlx and 1.91:1 in flexoki
       for the detail's: each title is now its tone as text (``$text-primary``);
-    - a manager's, a reviewer's or another colourless role's name was Rich's ``white``: it is the
-      block's own text colour (``watch.ROLE_STYLE_NONE``);
+    - a manager's, a reviewer's or another colourless role's name was Rich's ``white``; every
+      role's name is now its role's ink (BF13, ``theme.role_inks``), the Stream's colour of it;
     - a line's ``→ target`` was the terminal's yellow, 1.96:1 to 2.69:1 on the light themes: it
       is the theme's warning, made readable (``$rlx-chip-ink-warning``);
     - the chips broke the keyboard's bar into pieces: the row is now one bar, its text black or

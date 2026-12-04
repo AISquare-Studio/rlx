@@ -88,12 +88,16 @@ from aisquare.cli.ui.theme import (
     GROUNDS,
     NEEDS_YOU_FALLBACK,
     NEEDS_YOU_VARIABLE,
+    ROLE_INK_PREFIX,
     TEXT_CONTRAST,
     contrast_ratio,
     drawn_ink,
     faded,
     needs_you_style,
     readable,
+    rich_ink,
+    role_ink,
+    role_key,
     silenced,
     text_on,
     theme_tones,
@@ -538,6 +542,15 @@ def chip_style(style: str) -> str:
     return f"bold {chip}" if "bold" in words else chip
 
 
+def author_chip_style(event: TeamEvent, roles: Mapping[str, str]) -> str:
+    """A Stream line's author chip (BF13): its role's own ink, ``$rlx-role-…``
+    (``theme.role_inks``), the colour the team block draws that role's names in, on the neutral
+    chip. The person's, who has no role, is the muted ink, as before."""
+    if event.session_id is None:
+        return chip_style("dim")
+    return f"${ROLE_INK_PREFIX}{role_key(roles.get(event.session_id))} on ${CHIP_VARIABLE}"
+
+
 @dataclass(frozen=True)
 class StreamFold:
     """What a Stream line leaves out as it is DRAWN (BF1's seam): the folds that quiet the
@@ -616,7 +629,7 @@ def stream_line(
     run's later task moves, the title, a ``#n`` chip in its place (BF4). Unfolded, it is the
     whole line, which the filter reads (:func:`stream_filter_text`). ``quiet``: silence mode
     (OA2), the kind's chip with its words and no needs-you mark."""
-    emoji, name, style = watch._who(event, roles, names)
+    emoji, name, _terminal_style = watch._who(event, roles, names)
     verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
     when = event.created_at
     stamp = watch.clock(when)
@@ -626,7 +639,9 @@ def stream_line(
         stamp = " " * (cell_len(stamp) - cell_len(hours)) + hours
     parts: list[str | tuple[str, str]] = [(f"{stamp} ", "dim")]
     author = f" {emoji} {name} "
-    parts.append(" " * cell_len(author) if fold.author else (author, chip_style(style)))
+    parts.append(
+        " " * cell_len(author) if fold.author else (author, author_chip_style(event, roles))
+    )
     parts.append(" ")
     if verb_emoji == needs_model.MARK and quiet:
         parts.append((f" {verb} ", chip_style("bold")))  # silence mode (OA2): no mark
@@ -1137,6 +1152,11 @@ class BoardPanel(Vertical):
         """The plain text of the reader, while a task is open in it (what a test reads)."""
         self._reading: str | None = None
         """The task the reader shows, by id; ``None`` while it is closed."""
+        self._reader_history: Sequence[TeamEvent] | None = None
+        """The history the reader shows (``None``: still reading it), kept to draw it again in a
+        new theme's inks (:meth:`_recolour`)."""
+        self._detail_event: TeamEvent | None = None
+        """The Stream line the detail pane shows, if it shows one, kept as the reader's is."""
         self.detail_moment: tuple[str | None, datetime] | None = None
         """(author session id, timestamp) of the selected item, for the transcript jump."""
 
@@ -1207,11 +1227,17 @@ class BoardPanel(Vertical):
 
     def _recolour(self) -> None:
         """The team block, the lane and select mode's frozen feed in the theme now, from what
-        the panel holds (the frozen feed's lines as they were frozen)."""
+        the panel holds (the frozen feed's lines as they were frozen); and the reader and a
+        Stream line's detail, whose authors are in their roles' inks (BF13), where they stand."""
         self._paint_team()
         self._show_lane()
         if self._select_mode:
             self._paint_select_text()
+        task = self._tasks_by_id.get(self._reading or "")
+        if task is not None:
+            self._render_reader(task, self._reader_history)
+        if self._detail_event is not None:
+            self.query_one("#detail", Static).update(self._event_detail(self._detail_event))
 
     def _view(self) -> dict[str, object]:
         return {"folds": sorted(self.folds), "filter": self.stream_filter, "pane": self.pane}
@@ -1412,6 +1438,16 @@ class BoardPanel(Vertical):
             if self.is_mounted:
                 self._paint_team()
 
+    def _role_styles(self) -> dict[str, str]:
+        """Each role's ink where a Rich text names an agent (the team block, select mode, the
+        reader, a line's detail): the Stream's ``$rlx-role-…`` colour of it under the theme now
+        (``theme.role_ink``), resolved, as a Rich text takes no variable (BF13). For every role
+        the panel knows: its sessions', its Stream's authors' and a session it does not know's
+        (``cli.watch._who``'s ``unassigned``)."""
+        theme = self.app.current_theme
+        roles = {s.role for s in self._sessions.values()} | {*self._roles.values(), "unassigned"}
+        return {role: rich_ink(role_ink(theme, role)) for role in roles}
+
     def _paint_team(self) -> None:
         """The team block, from what the panel holds. Its needs-you mark is the needs model's, as
         the lane's and the sidebar's are (``needs.session_state``): a stored ``attention`` the
@@ -1423,6 +1459,7 @@ class BoardPanel(Vertical):
             watch._session_lines(
                 list(self._sessions.values()),
                 self._labels,
+                role_styles=self._role_styles(),
                 switches=self._switches,
                 names=self._names,
                 fleet=self._drawn_agents() or (),
@@ -2105,6 +2142,7 @@ class BoardPanel(Vertical):
     # --- the detail pane -----------------------------------------------------------
 
     def _show_detail(self, content: Text) -> None:
+        self._detail_event = None
         self.detail_text = content.plain
         self.query_one("#detail", Static).update(content)
         self.query_one("#detailwrap", VerticalScroll).scroll_home(animate=False)
@@ -2195,10 +2233,17 @@ class BoardPanel(Vertical):
 
     def _show_event_detail(self, stored: TeamEvent) -> None:
         self.detail_moment = (stored.session_id, stored.created_at)
-        detail = watch._event_detail(stored, self._roles, self._names)
+        self._show_detail(self._event_detail(stored))
+        self._detail_event = stored
+
+    def _event_detail(self, stored: TeamEvent) -> Text:
+        """A Stream line in full, its author in their role's ink (BF13)."""
+        detail = watch._event_detail(
+            stored, self._roles, self._names, role_styles=self._role_styles()
+        )
         if self._moment_transcript() is not None:
             detail.append(TRANSCRIPT_HINT, style="dim")
-        self._show_detail(detail)
+        return detail
 
     # --- the reader (B2) ----------------------------------------------------------------
 
@@ -2254,8 +2299,12 @@ class BoardPanel(Vertical):
             text.append("\nreading…", style="dim")
         elif not history:
             text.append("\nnothing on the board names it yet", style="dim")
+        self._reader_history = history
+        role_styles = self._role_styles()
         for event in history or ():
-            emoji, name, style = watch._who(event, self._roles, self._names)
+            emoji, name, style = watch._who(
+                event, self._roles, self._names, role_styles=role_styles
+            )
             verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
             text.append(f"\n{watch.clock(event.created_at)}  ", style="dim")
             text.append(f"{emoji} {name} ", style=style)
@@ -2422,9 +2471,10 @@ class BoardPanel(Vertical):
 
     def _paint_select_text(self) -> None:
         """Select mode's frozen copy of the feed, its needs-you mark in the theme's ink (OA3),
-        or none in silence mode (OA2)."""
+        or none in silence mode (OA2), its authors in their roles' (BF13)."""
         mark_style = needs_you_style(self.app)
         quiet = silenced(self)
+        role_styles = self._role_styles()
         snapshot = Text()
         for event_id in self._feed_order:
             snapshot.append(
@@ -2434,6 +2484,7 @@ class BoardPanel(Vertical):
                     self._names,
                     mark_style=mark_style,
                     quiet=quiet,
+                    role_styles=role_styles,
                 )
             )
             snapshot.append("\n")
