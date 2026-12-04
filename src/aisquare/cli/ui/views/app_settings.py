@@ -145,6 +145,7 @@ from aisquare.core.config import (
     FleetRoleSettings,
     FleetSettings,
     RoleLaunchProfile,
+    TidySettings,
     UiSettings,
     UpdatesSettings,
     load_config,
@@ -221,8 +222,9 @@ _INPUTS = (
     "worktree-dir",
     "accounts-switch-at",
     "accounts-wait-minutes",
+    "tidy-limit-gb",
 )
-_SELECTS = ("default-agent", "accounts-pick", "accounts-on-limit", "accounts-prefer")
+_SELECTS = ("default-agent", "accounts-pick", "accounts-on-limit", "accounts-prefer", "tidy-limit")
 _SAID = {
     "default-agent": "the fallback coding agent",
     "escape-key": "the escape key",
@@ -238,6 +240,8 @@ _SAID = {
     "accounts-share-trust": "share folder trust",
     "accounts-share-settings": "share settings.json",
     "updates-check": "the daily release check",
+    "tidy-limit": "the size rlx's folders may take",
+    "tidy-limit-gb": "the size rlx's folders may take",
 }
 """How "Saved <what> · Undo" names each of the form's fields beside the per-role rows (M5)."""
 _ROLE_SAID = {
@@ -282,6 +286,59 @@ own agent's accounts are all full (``services.handoff``), and what the accounts 
 (``core.claude_sharing``)."""
 UPDATES_CHECK = "updates-check"
 """``[updates] check``'s switch: asq's daily release check (``services.updates``)."""
+TIDY_LIMIT = "tidy-limit"
+"""``[tidy] limit_gb``'s pick (OA6): Automatic, one of :data:`LIMIT_SIZES`, the file's own size,
+or Never."""
+TIDY_LIMIT_GB = "tidy-limit-gb"
+"""``[tidy] limit_gb``'s field for a size the pick does not offer, in GB."""
+LIMIT_SIZES = (10, 25, 50, 100)
+"""The sizes the pick offers, in GB."""
+PICK_LABEL_CELLS = 18
+"""How many cells of its label a closed pick (``Select``, 26 wide) draws on its one row: past
+them the label wraps, or is cut."""
+SIZE_WORKER = "app-settings-size"
+"""The worker that reads the free space the automatic limit is a tenth of (``tidy.size_reading``:
+the store and a ``statvfs``), off the UI thread."""
+
+
+def limit_value(setting: float | str) -> str:
+    """``[tidy] limit_gb`` as the pick's value: ``auto``, or the size in GB as a person writes it
+    (``40``, ``2.5``); ``0`` is Never."""
+    return "auto" if setting == "auto" else f"{float(setting):g}"
+
+
+def limit_options(setting: float | str, automatic: int | None) -> list[tuple[str, str]]:
+    """What the size pick offers: Automatic (with what it comes to now, once the worker has read
+    the free space), :data:`LIMIT_SIZES`, the file's own size where it is another, and Never. In
+    words, never the key (R13).
+
+    Automatic's row is ``Automatic: 25.0 GB`` and never longer than :data:`PICK_LABEL_CELLS`,
+    what the closed pick draws of a label on one row (``Select { width: 26; }``): a last
+    ``now`` was cut there (tester #8282), and ``Automatic: 999.9 MB`` would wrap onto a second
+    row, so a figure of 100 MB or more under 1 GB is said in whole MB. That Automatic moves
+    with the free space is said under the pick (:attr:`AppSettingsView.LIMIT_ABOUT`)."""
+    from aisquare.services.tidy import size_text
+
+    said = "Automatic"
+    if automatic is not None:
+        said = f"Automatic: {size_text(automatic)}"
+        if len(said) > PICK_LABEL_CELLS:
+            said = f"Automatic: {automatic // 10**6} MB"
+    options = [(said, "auto"), *[(f"{gb} GB", str(gb)) for gb in LIMIT_SIZES]]
+    value = limit_value(setting)
+    if value not in {"0", *(offered for _, offered in options)}:
+        options.append((f"{value} GB", value))
+    return [*options, ("Never", "0")]
+
+
+def limit_typed(setting: float | str) -> str:
+    """What the size field shows: the file's size where the pick has no row of its own for it,
+    else nothing."""
+    value = limit_value(setting)
+    offered = {"auto", "0", *(str(gb) for gb in LIMIT_SIZES)}
+    return "" if value in offered else value
+
+
 _UI_SWITCHES: dict[str, str] = {}
 """*User preferences*' ``[ui]`` switches saved by Save, by id → field: none since R17, whose
 *Display* tab saves each of its own as it is ticked (:data:`DISPLAY_CHOICES`)."""
@@ -760,6 +817,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     }
     AppSettingsView #ui-ask-again { min-width: 0; margin: 0 0 1 1; }
     AppSettingsView .row .preference-label { width: 32; max-width: 32; }
+    AppSettingsView .limit-words { width: 1fr; height: auto; }
     AppSettingsView .about { color: $text-muted; height: auto; margin-bottom: 1; }
     AppSettingsView .advanced { margin-top: 1; padding: 0; border: none; }
     AppSettingsView .advanced > Contents { padding: 0 0 0 1; }
@@ -815,6 +873,26 @@ class AppSettingsView(SavesAsYouGo, Vertical):
     UPDATES_SECTION: ClassVar[tuple[str, str]] = ("Updates", "whether rlx looks for a new release")
     # One line: at 80x24, beside the sidebar, three pushed the tab's Advanced one scroll down.
     UPDATES_CHECK_ABOUT: ClassVar[str] = "Off: no PyPI lookup, no ⬆ row in the sidebar."
+    DISK_SECTION: ClassVar[tuple[str, str]] = ("Disk", "how much rlx's folders may take")
+    LIMIT_LABEL: ClassVar[str] = "Free space by itself when rlx's folders take more than"
+    LIMIT_TYPED_LABEL: ClassVar[str] = "or another size, in GB"
+    LIMIT_ABOUT: ClassVar[str] = (
+        "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
+        "says how much rlx's folders take against it."
+    )
+    """OA6's row in words (R13: never the key): what Automatic comes to, and where the size
+    against the limit is said. What a pass frees by the limit, and whom it asks about the rest
+    (OA6 PR 2), the label over the pick promises and the Doctor's row and ``rlx tidy`` say."""
+    LIMIT_LABEL_REPORTS: ClassVar[str] = "Say the size of rlx's folders against a limit of"
+    """:attr:`LIMIT_LABEL` on native Windows, where tidy deletes nothing (``tidy.DELETES``):
+    rlx frees nothing by itself there, so the label promises no freeing (tester #8386, MINOR 3)."""
+    LIMIT_ABOUT_REPORTS: ClassVar[str] = (
+        "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
+        "says how much rlx's folders take against it; rlx frees none of it by itself on native "
+        "Windows."
+    )
+    """:attr:`LIMIT_ABOUT` on native Windows: it ends as the Doctor's disk row does there
+    (``tidy.FREES_NOTHING_HERE``)."""
     PREFERENCES_FROM_OUTSIDE: ClassVar[str] = (
         "A preference changed outside rlx shows when you next open this page, or when rlx "
         "next starts; not live."
@@ -833,6 +911,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         self.fleet = config.fleet
         self.accounts = config.accounts
         self.updates = config.updates
+        self.tidy: TidySettings = config.tidy
+        self._automatic_limit: int | None = None
+        """What Automatic comes to now, in bytes, once :meth:`_load_size`'s worker has read it."""
         self.ui = config.ui
         self._roles: list[str] = role_order(self.fleet)
         self._account_bindings: dict[str, str] = settings_service.role_account_bindings(config)
@@ -1316,6 +1397,36 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         from aisquare.cli.ui.views.settings_tray import TrayToggle  # its own module (#34)
 
         yield TrayToggle(id="settings-tray")
+        # The size limit on rlx's folders (OA6), under them for the same reason: above
+        # Advanced, its lines pushed the fold off an 80x24 screen. Each line of words sits
+        # over its control: beside it, a pick ran past the tab's 45 columns there.
+        label, about = self.disk_words()
+        yield Static(section_title(*self.DISK_SECTION), classes="section")
+        yield Label(label, classes="limit-words")
+        with Horizontal(classes="row preference"):
+            yield Select(
+                limit_options(self.tidy.limit_gb, None),
+                value=limit_value(self.tidy.limit_gb),
+                allow_blank=False,
+                id=TIDY_LIMIT,
+            )
+        yield Label(self.LIMIT_TYPED_LABEL, classes="limit-words")
+        with Horizontal(classes="row preference"):
+            yield CommitInput(
+                value=limit_typed(self.tidy.limit_gb), type="number", id=TIDY_LIMIT_GB
+            )
+        yield Static(Text(about), id="tidy-limit-about", classes="about")
+
+    @classmethod
+    def disk_words(cls) -> tuple[str, str]:
+        """The Disk section's label over the size pick and its words under the field. Where tidy
+        deletes nothing (native Windows, ``tidy.DELETES``), neither promises freeing: rlx reads
+        the size there and frees none of it by itself (tester #8386, MINOR 3)."""
+        from aisquare.services import tidy
+
+        if tidy.DELETES:
+            return cls.LIMIT_LABEL, cls.LIMIT_ABOUT
+        return cls.LIMIT_LABEL_REPORTS, cls.LIMIT_ABOUT_REPORTS
 
     def _compose_display(self) -> ComposeResult:
         yield Static(section_title(*self.DISPLAY_SECTION), classes="section")
@@ -1334,6 +1445,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             text_field.leaving = self._app_settings_keep_left_field
         self._shown = self._field_values()
         self._load_accounts()
+        self._load_size()
         self._paint_launch_lines()
 
     # --- what a spawn would pass -------------------------------------------------------
@@ -1540,6 +1652,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
             self.query_one(f"#{wid}", Switch).value = getattr(self.accounts, key)
         self.updates = config.updates
         self.query_one(f"#{UPDATES_CHECK}", Switch).value = self.updates.check
+        self.tidy = config.tidy
+        self._show_limit()
+        self.query_one(f"#{TIDY_LIMIT_GB}", Input).value = limit_typed(self.tidy.limit_gb)
         self.ui = config.ui
         for wid, key in _UI_SWITCHES.items():
             self.query_one(f"#{wid}", Switch).value = getattr(self.ui, key)
@@ -1584,6 +1699,7 @@ class AppSettingsView(SavesAsYouGo, Vertical):
                 self._put_shown(widget, held)
         self._paint_launch_lines()
         self._load_accounts()  # the slots as they are now, off the UI thread
+        self._load_size()  # what Automatic comes to now, off it too
         self.call_later(self.reload_bindings)
         self.post_message(UiSettingsChanged(self.ui, self.updates))
 
@@ -1792,6 +1908,66 @@ class AppSettingsView(SavesAsYouGo, Vertical):
                 update[key] = self.query_one(f"#{wid}", Switch).value
         return current.model_copy(update=update)
 
+    def _form_tidy(self, current: TidySettings, changed: set[str]) -> TidySettings | str:
+        """``current`` with the size limit ``changed`` applied (OA6): the pick's, or a size
+        typed in the field, or why it is not one."""
+        limit: object = current.limit_gb
+        if TIDY_LIMIT in changed:
+            picked = self.query_one(f"#{TIDY_LIMIT}", Select).value
+            if isinstance(picked, str):
+                limit = picked
+        if TIDY_LIMIT_GB in changed:
+            limit = self.query_one(f"#{TIDY_LIMIT_GB}", Input).value.strip()
+        try:
+            return TidySettings.model_validate({**current.model_dump(), "limit_gb": limit})
+        except ValueError:
+            return "the size is a number of GB (0 for no limit), or pick one in the list"
+
+    def _show_limit(self) -> None:
+        """The size pick showing what the file holds, offering what Automatic comes to now."""
+        pick = self.query_one(f"#{TIDY_LIMIT}", Select)
+        pick.set_options(limit_options(self.tidy.limit_gb, self._automatic_limit))
+        pick.value = limit_value(self.tidy.limit_gb)
+
+    def _load_size(self) -> None:
+        """Read what Automatic comes to now OFF the UI thread: ``tidy.size_reading`` opens the
+        store for the roots and asks each volume's free space."""
+        self.run_worker(
+            self._read_size,
+            name=SIZE_WORKER,
+            group=SIZE_WORKER,
+            exclusive=True,
+            thread=True,
+            exit_on_error=False,
+        )
+
+    @staticmethod
+    def _read_size() -> int | None:
+        from aisquare.services import tidy
+
+        return tidy.limit_bytes("auto", tidy.size_reading().free)
+
+    @on(Worker.StateChanged)
+    def _size_read(self, event: Worker.StateChanged) -> None:
+        """Automatic's row says what it comes to, the pick keeping what it shows: a size picked
+        and not kept yet stays picked.
+
+        The closed pick says it too, not only the open list. ``set_options`` leaves the value
+        as it was (Automatic, the first option), and Textual's Select (8.2.8) relabels only on
+        a change of value, so the pick on screen read "Automatic" with no figure (tester
+        #8243): its value is marked changed, which redraws its label."""
+        if event.worker.group != SIZE_WORKER or event.state is not WorkerState.SUCCESS:
+            return
+        result = event.worker.result
+        self._automatic_limit = result if isinstance(result, int) else None
+        pick = self.query_one(f"#{TIDY_LIMIT}", Select)
+        showing = pick.value
+        with pick.prevent(Select.Changed):
+            pick.set_options(limit_options(self.tidy.limit_gb, self._automatic_limit))
+            offered = {value for _, value in limit_options(self.tidy.limit_gb, None)}
+            pick.value = showing if showing in offered else limit_value(self.tidy.limit_gb)
+            pick.mutate_reactive(type(pick).value)
+
     def _form_ui(self, current: UiSettings, changed: set[str]) -> UiSettings:
         """``current`` with the *User preferences* fields ``changed`` applied."""
         update = {
@@ -1887,9 +2063,32 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         now, before = getattr(control, "value", None), self._shown_value(wid)
         if now == before:
             return
+        if wid in (TIDY_LIMIT, TIDY_LIMIT_GB):
+            # Two controls, one setting: Undo puts the setting back, never the field's own
+            # last text (an empty size field is no size, and the form would refuse it).
+            limit = self.tidy.limit_gb
+            if self._save_fields({wid}):
+                self.kept(self._said(wid, now), lambda: self._put_limit_back(limit))
+            return
         if not self._save_fields({wid}):
             return
         self.kept(self._said(wid, now), lambda: self._put_back(wid, before))
+
+    def _put_limit_back(self, limit: float | str) -> bool:
+        """Undo of the size: ``[tidy] limit_gb`` as it was on disk again, and on screen."""
+        try:
+            config = load_config()
+            config.tidy = TidySettings.model_validate(
+                {**config.tidy.model_dump(), "limit_gb": limit}
+            )
+            save_config(config)
+        except Exception as exc:  # an unreadable or unwritable file: said, nothing changed
+            self.notify(
+                f"could not put the size back: {exc}", severity="error", timeout=8, markup=False
+            )
+            return False
+        self.reload_form(saved={TIDY_LIMIT, TIDY_LIMIT_GB})
+        return True
 
     def _put_back(self, wid: str, value: object) -> bool:
         """Undo: ``wid`` shows ``value`` again, and it is on disk again; whether it is."""
@@ -1946,6 +2145,12 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         if UPDATES_CHECK in changed:
             check = self.query_one(f"#{UPDATES_CHECK}", Switch).value
             config.updates = config.updates.model_copy(update={"check": check})
+        tidy = self._form_tidy(config.tidy, changed)
+        if isinstance(tidy, str):
+            if shown:
+                self._refused(tidy, changed)
+            return False
+        config.tidy = tidy
         config.ui = self._form_ui(config.ui, changed)
         try:
             save_config(config)
@@ -2005,8 +2210,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
 
     def _refused(self, why: str, changed: set[str]) -> None:
         """The form said no: why, in a line under the field (every field a save can refuse is
-        a text field in *Agent settings*' Advanced: the agent cap, switch at, wait-if-reset-
-        within), which keeps what was typed. Nothing was written."""
+        a text field: in *Agent settings*' Advanced the agent cap, switch at and wait-if-reset-
+        within; in *User preferences* the size typed for rlx's folders), which keeps what was
+        typed. Nothing was written."""
         for wid in changed:
             control = self.query_one(f"#{wid}")
             if isinstance(control, CommitInput):

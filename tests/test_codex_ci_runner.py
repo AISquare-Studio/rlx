@@ -164,21 +164,23 @@ def test_ci_runs_the_native_suite_on_every_release_the_beta_holds_and_latest_nig
 
 #: The slowest native test's longest passing run on a CI leg, in seconds:
 #: ``test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_human`` on macOS
-#: under Codex 0.167.0, 303 s in run 45647266263 (283.6 s in 46541119203; 199-273 s on ubuntu).
-#: The macOS leg runs the current release, ``CODEX_VERSIONS[-1]`` (0.174.0 since CX1): once
-#: its log's ``--durations=0`` names that test's passing time there, this is at least it.
-SLOWEST_PASSING_NATIVE_SECONDS = 303
+#: under Codex 0.174.0, 336.14 s in run 47324312160 (job 145011441972; 268.41 s on ubuntu
+#: 0.174.0 in the same run, job 145011442186). Under 0.167.0 it was 303 s on macOS (run
+#: 45647266263; 283.6 s in 46541119203; 199-273 s on ubuntu). The macOS leg runs the current
+#: release, ``CODEX_VERSIONS[-1]``: its log's ``--durations=0`` names that test's time there.
+SLOWEST_PASSING_NATIVE_SECONDS = 336.14
 
 
 def test_a_native_test_is_dumped_only_past_the_slowest_ones_passing_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """pytest dumps a test's threads at ``faulthandler_timeout``: the suite's 300 s, where the
-    slowest native test ends on macOS. There the dump fired inside the suite's Keychain guard
-    (an audit hook), CPython 3.12's watchdog never finished it, pytest's cancel waited on it,
-    and the leg ran out its job timeout (job 144599732190). The runner gives the native suite
-    its own: past that test's passing runs with room, and under half the shortest leg's job
-    timeout, so a test that hangs in a leg's first half is still named before it is cancelled."""
+    slowest native test ended on macOS under 0.167.0. There the dump fired inside the suite's
+    Keychain guard (an audit hook), CPython 3.12's watchdog never finished it, pytest's cancel
+    waited on it, and the leg ran out its job timeout (job 144599732190). The runner gives the
+    native suite its own: past that test's passing runs with room, and under half the shortest
+    leg's job timeout, so a test that hangs in a leg's first half is still named before it is
+    cancelled."""
     commands: list[list[str]] = []
     current = run_codex_native.CODEX_VERSIONS[-1]  # the release the macOS leg runs
 
