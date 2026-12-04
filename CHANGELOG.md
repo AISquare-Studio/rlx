@@ -39,6 +39,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A run the app stops as it denies a call now always ends waiting for you.** rlx ends
   Claude Code soon after such a deny. When that came before Claude Code had answered
   the deny, rlx reported the run as failed instead of as waiting for you.
+- **Turning telemetry off in rlxd's environment now reaches the rlx it runs.** rlxd
+  starts everything from a cleared environment, and `DO_NOT_TRACK` and
+  `AISQUARE_NO_TELEMETRY` were left out, so the rlx it runs for the app never saw them.
+  Both now pass through. A CI run, with `CI` set in rlxd's environment, now turns
+  telemetry off for what rlxd runs, unless `AISQUARE_NO_TELEMETRY` says otherwise. The
+  `[sharing]` settings in rlx's config always applied.
 
 ## [0.10.1] - 2026-11-18
 

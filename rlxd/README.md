@@ -485,7 +485,8 @@ empty environment (`env_clear`), then gets (`src/child_env.rs`, the one builder)
 1. **The allowlist** of rlxd's own variables, each an exact name: `PATH`, `HOME`, `USER`,
    `LOGNAME`, `SHELL`, `TZ`, `LANG`, `TMPDIR`, `TERM`, `COLORTERM`; `HTTP_PROXY`,
    `HTTPS_PROXY`, `NO_PROXY` and `ALL_PROXY`, in upper and lower case; `SSL_CERT_FILE`,
-   `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`; on Windows also
+   `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS` and `REQUESTS_CA_BUNDLE`; a user's telemetry
+   opt-outs, `DO_NOT_TRACK` and `AISQUARE_NO_TELEMETRY` (#84); on Windows also
    `SystemRoot`, `windir`, `ComSpec`, `PATHEXT`, `TEMP`, `TMP`, `USERPROFILE`, `APPDATA`,
    `LOCALAPPDATA` and `ProgramData`, and (hub #4688) `PSModulePath`, `SystemDrive`,
    `USERNAME`, `USERDOMAIN`, `COMPUTERNAME`, `HOMEDRIVE`, `HOMEPATH`,
@@ -493,6 +494,10 @@ empty environment (`env_clear`), then gets (`src/child_env.rs`, the one builder)
    `PUBLIC` or `CommonProgramFiles*`: no tool a child starts is known to read them). And three prefix families, the only ones: `LC_*`,
    `XDG_*` on Linux, `ProgramFiles*` on Windows. On Windows a name matches whatever its
    case and passes on in its own.
+   `CI` is not on it, as rlx reads it for more than telemetry, but a non-empty `CI` in
+   rlxd's environment gives every child `AISQUARE_NO_TELEMETRY=1`, unless rlxd has its
+   own (#84); its log says so once, as it starts:
+   `telemetry: CI is set, so every child gets AISQUARE_NO_TELEMETRY=1`.
 2. **The home** rlxd serves, as `RLX_HOME` and `AISQUARE_HOME`, set by rlxd: the brain
    and `rlxd-hook` find this rlxd by them.
 3. **What rlxd adds**: the app's values above; to each Claude Code it starts, Claude
