@@ -1943,6 +1943,23 @@ OPEN_STATUSES: frozenset[TaskStatus] = frozenset({"todo", "doing", "review", "bl
 """Every status but :data:`CLOSED_STATUSES`: the tasks a paged board reads at each tick."""
 
 
+TASK_MOVES = frozenset(
+    {
+        "task_added",
+        "task_claimed",
+        "task_review",
+        "task_done",
+        "task_blocked",
+        "task_reopened",
+        "task_released",
+        "task_dropped",
+    }
+)
+"""The kinds of a task's moves, whose text is its title, then a note (``title — note``) or why
+(``title (why)``): the lines a run of one task's moves is made of, whose later ones the Board
+draws with the task's ``#n`` in its title's place (BF4), and the reader says without it."""
+
+
 class BoardRead(NamedTuple):
     """What a painted board shows: :func:`board_data`'s four, the ``fleet switch`` of each
     limited session's chip (:func:`fleet_switches`), and each session's fleet row's label, live
@@ -1967,6 +1984,10 @@ class BoardRead(NamedTuple):
     standing: frozenset[str] = frozenset()
     """The sessions on standby by the store (:func:`standing_by`, ``ask=False``): a painter
     takes off those its fleet rows read gone (:func:`gone_in`), so no tmux is asked here."""
+    heads: dict[str, tuple[int | None, str]] = {}  # noqa: RUF012 — a NamedTuple default, never mutated
+    """The number and title, by id, of each task the read's task moves name (:data:`TASK_MOVES`)
+    that it did not read and the board does not hold (:func:`board_read`'s ``known_heads``):
+    what a Stream line says in a title's place on a run's later lines (``#12``, BF4)."""
 
 
 def board_read(
@@ -1979,6 +2000,7 @@ def board_read(
     closed: bool = True,
     sessions: Collection[str] | None = None,
     task_ids: Collection[str] = (),
+    known_heads: Collection[str] | None = None,
 ) -> BoardRead:
     """:func:`board_data` for a board that paints its sessions, with their chips' switches,
     in its one store session.
@@ -2001,6 +2023,11 @@ def board_read(
     - ``statuses`` holds the status of every task read, every task their ``needs`` name,
       every task the events read name, and ``task_ids``: what a line shows of a task it
       names, the feed's earlier lines' among them, which the board passes.
+    - ``heads``, asked for with ``known_heads`` (the tasks whose number and title the board
+      holds), holds the number and title of every other task the task moves read name
+      (:data:`TASK_MOVES`, the lines a run is made of) that the read did not hold (BF4), in one
+      read by id, inside this one store session; one no longer on the board, ``(None, "")``,
+      so the board holds it too and never asks again. Not asked for, none are read.
     """
     _require_enabled()
     with store_session() as store:
@@ -2033,6 +2060,7 @@ def board_read(
             closed=closed,
             sessions=sessions or (),
             task_ids=task_ids,
+            known_heads=known_heads,
         )
 
 
@@ -2055,6 +2083,7 @@ def _paged_board(
     closed: bool,
     sessions: Collection[str],
     task_ids: Collection[str],
+    known_heads: Collection[str] | None = None,
 ) -> BoardRead:
     """:func:`board_read`'s paged read: what one tick of a board shows, and no more (#44)."""
     resolved = project if project is not None else _project(store, cwd)
@@ -2074,6 +2103,14 @@ def _paged_board(
     named = {*task_ids, *(event.task_id for event in fetched if event.task_id)}
     named.update(need for task in tasks for need in task.needs)
     statuses.update(store.team_task_statuses(resolved.id, named - statuses.keys()))
+    heads: dict[str, tuple[int | None, str]] = {}
+    if known_heads is not None:
+        moved = {event.task_id for event in fetched if event.task_id and event.kind in TASK_MOVES}
+        unknown = moved - {task.id for task in tasks} - set(known_heads)
+        if unknown:
+            # One the board no longer has is said to have no number, so it is asked once.
+            heads = {task_id: (None, "") for task_id in unknown}
+            heads.update(store.team_task_heads(resolved.id, unknown))
     wanted = {*sessions, *(event.session_id for event in fetched if event.session_id)}
     wanted.update(task.claimed_by for task in tasks if task.claimed_by)
     read_sessions, labels = board_sessions(store, resolved.id, wanted)
@@ -2088,6 +2125,7 @@ def _paged_board(
         counts,
         handover_failures(store, read_sessions),
         standing_by(store, read_sessions, ask=False),
+        heads,
     )
 
 
@@ -4926,7 +4964,7 @@ def _newest_line(store: ContextStore, session: TeamSession) -> TeamEvent | None:
 def handover_failed_said(label: str) -> str:
     """The one thing the person can do about :func:`handover_failed`, in the feed's words for
     its line (``watch``: 🚫 "could not be moved"): short enough that the lane draws its row
-    whole at 100 columns, its key's "selects it" too (its Move is in the agent's view)."""
+    whole at 100 columns (its Move is in the agent's view)."""
     return f"{label} couldn't be moved: open it to move it"
 
 
