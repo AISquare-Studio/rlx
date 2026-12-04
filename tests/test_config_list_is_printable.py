@@ -160,6 +160,10 @@ _RESOLVED_ELSEWHERE = {
         "its mapping is `core.config.overrides`, a diff of two `_dumped` "
         "(exclude_none=True) dumps, which adds no value of its own"
     ),
+    "core/agent_adapters/kimi_config.py:_dumps": (
+        "Kimi Code's own config.toml and tui.toml, never a model dump: every None is left "
+        "out first (`_without_none`), and each of the module's dumps goes through it"
+    ),
 }
 
 

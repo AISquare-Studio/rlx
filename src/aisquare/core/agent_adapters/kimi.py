@@ -522,8 +522,11 @@ class KimiAdapter:
 
     def skill_dirs(self, home: Path, repo: Path | None) -> SkillDirs:
         """Its home's ``skills`` and the user's ``~/.agents/skills``; a repository's
-        ``.kimi-code/skills`` and ``.agents/skills``."""
-        user = (home / "skills", Path.home() / ".agents" / "skills")
+        ``.kimi-code/skills`` and ``.agents/skills``. The user's home is the agents layer's
+        (``agents.home()``), as Codex's ``.agents/skills`` is: one folder, named once."""
+        from aisquare.core import agents
+
+        user = (home / "skills", agents.home() / ".agents" / "skills")
         project = (repo / HOME / "skills", repo / ".agents" / "skills") if repo else ()
         return SkillDirs(user, project)
 

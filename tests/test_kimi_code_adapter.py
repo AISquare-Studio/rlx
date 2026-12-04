@@ -54,7 +54,7 @@ base_url = "https://example.invalid/v1"
 
 
 def _payload(event: str, cwd: Path, **changes: Any) -> dict[str, Any]:
-    payload = copy.deepcopy(FIXTURE["events"][event]["payload"])
+    payload: dict[str, Any] = copy.deepcopy(FIXTURE["events"][event]["payload"])
     payload["cwd"] = str(cwd)
     payload.update(changes)
     return payload
@@ -291,12 +291,14 @@ def test_its_stop_names_the_transcript_its_restart_resumes(
     assert stopped.session.started_at == started.session.started_at
 
 
-def _placed(agent: str) -> fleet_service.Placed:
+def _placed(agent: str, pane: Mock | None = None) -> fleet_service.Placed:
     row = FleetAgent(
         id="agt-1", project_id="prj", label="coder-1", role="coder", pane_id="%1",
         cwd=Path("/repo"), agent=agent, session_id="board-1", created_at=datetime.now(UTC),
     )  # fmt: skip
-    return fleet_service.Placed(row=row, agent=row, record=Mock(), pane=Mock(), session=None)
+    return fleet_service.Placed(
+        row=row, agent=row, record=Mock(), pane=pane or Mock(), session=None
+    )
 
 
 @pytest.mark.parametrize(("resumed", "at_its_start"), [(True, True), (False, False)])
@@ -313,8 +315,9 @@ def test_a_resumed_replacements_prompt_waits_for_its_start(
         return "yes", True
 
     monkeypatch.setattr(fleet_service, "_type_at_its_start", at_start)
-    placed = _placed("kimi")
-    placed.pane.facts.return_value = None  # the plain path: no pane, nothing typed
+    pane = Mock()
+    pane.facts.return_value = None  # the plain path: no pane, nothing typed
+    placed = _placed("kimi", pane)
     typed = fleet_service._type_prompt(
         placed, "go on", [], project=Mock(), session_id="board-1",
         launched=datetime.now(UTC), resumed=resumed,

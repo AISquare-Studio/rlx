@@ -407,11 +407,11 @@ AGENT_SUFFIX = ".cmd" if os.name == "nt" else ""
 
 @pytest.fixture
 def agents_elsewhere(tmp_path: Path) -> Iterator[Path]:
-    """A ``claude`` and a ``codex`` (scripts that exit 0) in a directory the guard is told is
-    none of the run's: as the developer's real ones, which the suite must never start."""
+    """A ``claude``, a ``codex`` and a ``kimi`` (scripts that exit 0) in a directory the guard is
+    told is none of the run's: as the developer's real ones, which the suite must never start."""
     where = tmp_path / "elsewhere"
     where.mkdir()
-    for name in ("claude", "codex"):
+    for name in ("claude", "codex", "kimi"):
         tool = where / f"{name}{AGENT_SUFFIX}"
         tool.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
         tool.chmod(0o755)
@@ -423,12 +423,12 @@ def agents_elsewhere(tmp_path: Path) -> Iterator[Path]:
     guard.restore(before)
 
 
-@pytest.mark.parametrize("name", ["claude", "codex"])
+@pytest.mark.parametrize("name", ["claude", "codex", "kimi"])
 def test_a_real_agent_binary_is_refused_by_path_and_on_path(
     name: str, agents_elsewhere: Path, own_log: Path
 ) -> None:
     tool = str(agents_elsewhere / f"{name}{AGENT_SUFFIX}")
-    with pytest.raises(guard.AgentBinaryRefused, match="real claude or codex"):
+    with pytest.raises(guard.AgentBinaryRefused, match="real claude, codex or kimi"):
         guard._hook("subprocess.Popen", (tool, [tool, "--version"], None, None))
     env = {"PATH": str(agents_elsewhere)}
     with pytest.raises(guard.AgentBinaryRefused):
@@ -566,7 +566,8 @@ def test_a_child_started_in_a_checkout_inside_a_guarded_dir_is_let_through(
 def test_the_native_suites_are_the_files_their_runners_run() -> None:
     from tests import conftest
 
-    runners = {name: (REPO / "tests" / f"run_{name}_native.py") for name in ("claude", "codex")}
+    names = ("claude", "codex", "kimi")
+    runners = {name: (REPO / "tests" / f"run_{name}_native.py") for name in names}
     for name, runner in runners.items():
         assert f"test_{name}_native" in runner.read_text(encoding="utf-8")
-    assert conftest.NATIVE_SUITES == ("test_claude_native", "test_codex_native")
+    assert tuple(f"test_{name}_native" for name in names) == conftest.NATIVE_SUITES

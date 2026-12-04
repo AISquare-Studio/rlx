@@ -25,6 +25,20 @@ _ANY_HEADER = re.compile(r"^\s*\[")
 _ORDER = ("event", "matcher", "command", "timeout")
 
 
+def _dumps(value: Mapping[str, Any]) -> str:
+    """``value`` as TOML, every ``None`` in it left out: TOML has no null, and a key with
+    none is a key not set (``tomli_w`` raises ``TypeError`` on one)."""
+    return tomli_w.dumps(_without_none(value))
+
+
+def _without_none(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _without_none(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [_without_none(item) for item in value if item is not None]
+    return value
+
+
 def _loads(text: str) -> dict[str, Any]:
     try:
         return tomllib.loads(text) if text.strip() else {}
@@ -75,8 +89,8 @@ class KimiHooksFile:
                 # Kept where they were, one event's hooks would run in another order.
                 kept, added = "".join(_without_hook_tables(lines)), tables
         else:  # another setting changed too: written whole, as the shared writers never do
-            kept, added = tomli_w.dumps(others), tables
-        blocks = ["[[hooks]]\n" + tomli_w.dumps(table) for table in added]
+            kept, added = _dumps(others), tables
+        blocks = ["[[hooks]]\n" + _dumps(table) for table in added]
         body = kept.rstrip()
         if blocks:
             body = (body + "\n\n" if body else "") + "\n".join(blocks)
@@ -106,33 +120,41 @@ def _in_place(lines: list[str], tables: list[dict[str, Any]]) -> tuple[str, list
     tables no block holds, to append."""
     wanted = list(tables)
     out: list[str] = []
-    block: list[str] | None = None
-
-    def close() -> None:
-        if block is None:
-            return
-        try:
-            found = tomllib.loads("".join(block)).get("hooks", [None])[0]
-        except (tomllib.TOMLDecodeError, RecursionError, IndexError, AttributeError):
-            found = None
-        if found in wanted:
+    for is_block, part in _segments(lines):
+        if is_block:
+            found = _block_table(part)
+            if found is None or found not in wanted:
+                continue
             wanted.remove(found)
-            out.extend(block)
-
-    for line in lines:
-        if _HOOKS_HEADER.match(line):
-            close()
-            block = [line]
-        elif block is not None and _ANY_HEADER.match(line):
-            close()
-            block = None
-            out.append(line)
-        elif block is not None:
-            block.append(line)
-        else:
-            out.append(line)
-    close()
+        out.extend(part)
     return "".join(out), wanted
+
+
+def _segments(lines: list[str]) -> Iterable[tuple[bool, list[str]]]:
+    """``lines`` cut into runs: each ``[[hooks]]`` block (its header to the next header), and
+    each run of other lines, in order."""
+    part: list[str] = []
+    is_block = False
+    for line in lines:
+        header = _HOOKS_HEADER.match(line)
+        if header or (is_block and _ANY_HEADER.match(line)):
+            if part:
+                yield is_block, part
+            part, is_block = [], bool(header)
+        part.append(line)
+    if part:
+        yield is_block, part
+
+
+def _block_table(block: list[str]) -> dict[str, Any] | None:
+    """The one table a ``[[hooks]]`` block holds, or ``None`` for one it cannot be read as."""
+    try:
+        tables = tomllib.loads("".join(block)).get("hooks")
+    except (tomllib.TOMLDecodeError, RecursionError):
+        return None
+    if not isinstance(tables, list) or len(tables) != 1 or not isinstance(tables[0], dict):
+        return None
+    return tables[0]
 
 
 def _tables(hooks: object) -> Iterable[dict[str, Any]]:
@@ -185,7 +207,7 @@ def with_defaults(text: str, defaults: Mapping[str, Any]) -> tuple[str, tuple[st
     head = "".join(lines[:at])
     if head and not head.endswith("\n"):
         head += "\n"
-    added = tomli_w.dumps(missing)
+    added = _dumps(missing)
     tail = "".join(lines[at:])
     body = head + added + ("\n" + tail if tail else "")
     if crlf:

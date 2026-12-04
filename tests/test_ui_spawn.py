@@ -2513,7 +2513,7 @@ def test_the_agent_select_offers_that_agents_accounts_and_the_spawn_names_both(
         return seen
 
     seen = drive(git_project, scenario, accounts=lambda: agents_overview(*MIXED))
-    assert seen[0] == ["(role's: Claude Code)", "Claude Code", "Codex"]
+    assert seen[0] == ["(role's: Claude Code)", "Claude Code", "Codex", "Kimi Code (beta)"]
     assert seen[1:3] == [["", "2"], "claude"]  # the role's agent: Claude Code's slot alone
     assert seen[3:] == [["", "5"], "codex"]  # Codex picked: its slot, its binary
     [(_, role, kwargs)] = spawns.calls
