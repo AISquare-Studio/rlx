@@ -3415,10 +3415,12 @@ def _check_watcher() -> DoctorCheck:
 def _check_disk() -> DoctorCheck:
     """``disk`` (#60, the owner's disk tidy, item 4): what rlx's folders take (the agents'
     worktrees, the build output in them, the sessions' temp) and what tidy would free. Warns at
-    ``tidy.RECEIPT_BYTES`` (1 GB) to free, or at a folder it cannot read. On native Windows with
-    a limit, where tidy frees nothing and the row names no amount it would, it warns when rlx's
-    folders are over the limit instead (manager #8395, :func:`_over_the_limit`); with no limit
-    there, 0.10.2's rule stands. One look, within
+    ``tidy.RECEIPT_BYTES`` (1 GB) to free, at a folder it cannot read, or where the last
+    periodic pass could not free a path (OA6, ruled on NIT 2 of its review: rlx failed, and a
+    person may have to act; the row is passive, never the lane or the bell). On native Windows
+    with a limit, where tidy frees nothing and the row names no amount it would, it warns when
+    rlx's folders are over the limit in place of the 1 GB (manager #8395,
+    :func:`_over_the_limit`); with no limit there, 0.10.2's rule stands. One look, within
     ``tidy.DISK_BUDGET_S``, per Doctor run (``tidy.disk_use``): the last periodic pass's stamp
     while fresh, else a dry run; past the budget each size is a lower bound. It never frees:
     the fix is ``tidy``'s, or the watcher's (R13: in asq, rlx's own words, never a command).
@@ -3442,7 +3444,8 @@ def _check_disk() -> DoctorCheck:
     to_free = use.would_free >= tidy.RECEIPT_BYTES
     if use.limit is not None and not tidy.DELETES:
         to_free = _over_the_limit(use)
-    if not (named or to_free):
+    failed = use.failed_said is not None
+    if not (named or to_free or failed):
         return _ok(name, detail)
     unread = [f"make {named} readable by you: nothing in it is measured or freed"] if named else []
     return _warn(
@@ -3461,15 +3464,30 @@ def _check_disk() -> DoctorCheck:
                     if to_free
                     else []
                 ),
+                *([f"{prog.word()} tidy --dry-run says why each was not freed"] if failed else []),
             ]
         ),
         ui_fix="; ".join(
             [
                 *(f"{way[0].upper()}{way[1:]}" for way in unread),
                 *([_disk_way_in_app(every, watching, deletes=tidy.DELETES)] if to_free else []),
+                *([_disk_failed_in_app(every, watching)] if failed else []),
             ]
         ),
     )
+
+
+DISK_FAILED_BY_HAND = "may need its permissions fixed, or removing by hand"
+
+
+def _disk_failed_in_app(every: float, watching: bool) -> str:
+    """What asq says under a ``disk`` row naming a path the last periodic pass could not free
+    (OA6, R13: no command): that rlx tries it again, only where its tidy runs by itself."""
+    if every > 0 and watching:
+        return (
+            f"rlx tries each again at its next pass; one that keeps failing {DISK_FAILED_BY_HAND}"
+        )
+    return f"A path rlx could not free {DISK_FAILED_BY_HAND}"
 
 
 def _over_the_limit(use: DiskUse) -> bool:
@@ -3549,6 +3567,12 @@ def _disk_detail(use: DiskUse) -> str:
             said += (
                 f" as of its last pass {use.as_of_said}, which freed {size_text(use.freed_then)}"
             )
+    # OA6: what the last pass did over the limit and whom it asked, and what it could not free,
+    # in tidy's words (R13: no key, no command). Where tidy deletes, over the limit is still no
+    # warning; on native Windows with a limit it is (_check_disk, manager #8395).
+    for more in (use.held_said, use.failed_said):
+        if more is not None:
+            said += f"; {more}"
     return said
 
 

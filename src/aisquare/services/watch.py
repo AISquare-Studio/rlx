@@ -469,6 +469,11 @@ class TidyJob:
     tick reads what it did. A tick never waits on it, so a pass of minutes (an upgrade's
     backlog) holds back no news, and the Doctor never finds the watcher stuck.
 
+    A pass is due on its interval, or early, when rlx's folders cross their limit by the
+    tick's estimate (OA6, ``services.tidy._early``): the last full count plus how far the free
+    space has dropped since, one ``statvfs`` per volume and never a walk on the tick; at most
+    one early pass every ten minutes.
+
     The thread is a daemon: a stop ends the watcher at once, and a pass ended mid-delete wrote
     no stamp, so the next one is due and frees what is left. Quiet, one pass at a time on the
     machine, its own lock and cadence: ``services.tidy.periodic_pass``. A pass that raised is
