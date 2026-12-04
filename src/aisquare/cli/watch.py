@@ -27,8 +27,8 @@ import functools
 import logging
 import re
 import time
-from collections.abc import Mapping, Sequence
-from datetime import datetime
+from collections.abc import Collection, Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -46,6 +46,7 @@ from aisquare.models import FleetAgentStatus, ProjectInfo, TeamEvent, TeamSessio
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import model_memory
 from aisquare.services import needs as needs_model
+from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
 
 if TYPE_CHECKING:
@@ -85,7 +86,9 @@ _KIND_VERB = {
     "activate": ("⚡", "activated the orchestrator"),
     "task_added": ("📌", "added"),
     "task_claimed": ("🤝", "claimed"),
-    "task_review": ("👀", "sent to review"),
+    # Sent, as its author did it: 👀 is the reviewer's own icon (``role_icon``), and a line in a
+    # coder's run, its author left blank, led with it as if the reviewer wrote it (BF10).
+    "task_review": ("📤", "sent to review"),
     "task_done": ("✅", "finished"),
     "task_blocked": ("🧱", "hit a wall on"),
     "task_reopened": ("↩️", "bounced back"),
@@ -110,14 +113,21 @@ _KIND_VERB = {
     "limited_handing_over": ("⏳", "hit a usage limit, moving"),
     "handover_failed": ("🚫", "could not be moved"),
     "before_limit": ("⏳", "nears a usage limit"),
-    "attention": ("🔔", "needs you"),
+    "attention": (needs_model.MARK, needs_model.WORDS),
     "notice": ("📣", "said"),
     "prompt_unsent": ("📭", "did not start its prompt"),
     "linked": ("🔗", "linked"),
     "linked_all_done": ("🔗", "finished its linked tasks"),
 }
 """kind → (emoji, verb): how a feed line says what happened. A kind without one shows ``•``
-and the kind itself."""
+and the kind itself. No kind's emoji is an author's icon (a role's, or the person's ⌨️): a line
+that continues its author's run leaves the author out, and its kind's emoji is then the first
+mark on it (BF10)."""
+
+MARKED_KINDS: frozenset[str] = frozenset(
+    kind for kind, (emoji, _verb) in _KIND_VERB.items() if emoji == needs_model.MARK
+)
+"""The kinds whose line draws the needs-you mark: in silence mode (OA2) their words alone."""
 
 
 def clock(when: datetime, *, seconds: bool = False, now: datetime | None = None) -> str:
@@ -134,18 +144,25 @@ def one_row(text: str) -> str:
 
 
 def _who(
-    event: TeamEvent, roles: dict[str, str], names: Mapping[str, str] | None = None
+    event: TeamEvent,
+    roles: dict[str, str],
+    names: Mapping[str, str] | None = None,
+    *,
+    role_styles: Mapping[str, str] | None = None,
 ) -> tuple[str, str, str]:
     """(emoji, name, style) for the author of an event: the name asq's left pane gives its
     agent (``names``, ``cli.board_names``, #140), the role's emoji and colour beside it; for a
     line no session wrote, the person (``team.PERSON``). A session the board's list no longer
     holds is named by its short id. A role with no colour of its own (a manager, a reviewer,
-    one unassigned) is in the text colour (:data:`ROLE_STYLE_NONE`)."""
+    one unassigned) is in the text colour (:data:`ROLE_STYLE_NONE`). ``role_styles``: each
+    role's style where the host has its own, as :func:`_session_lines` takes it (the board's
+    theme inks, BF13)."""
     if event.session_id is None:
         return "⌨️", team_service.PERSON, "dim"
     role = roles.get(event.session_id, "unassigned")
     name = (names or {}).get(event.session_id) or team_service.short_id(event.session_id)
-    return role_icon(role), name, _ROLE_STYLE.get(role, ROLE_STYLE_NONE)
+    style = (role_styles or {}).get(role) or _ROLE_STYLE.get(role, ROLE_STYLE_NONE)
+    return role_icon(role), name, style
 
 
 def same_author_run(before: TeamEvent | None, event: TeamEvent) -> bool:
@@ -235,17 +252,29 @@ def feed_line(
     names: Mapping[str, str] | None = None,
     *,
     follows: bool = False,
+    mark_style: str | None = None,
+    quiet: bool = False,
+    role_styles: Mapping[str, str] | None = None,
 ) -> Text:
     """One bot-style feed line: ``🔨 coder-auth 🤝 claimed: wire auth``, on one row (its text's
     lines joined, :func:`one_row`), its time dated when it is not today's (:func:`clock`);
     ``follows``, a line that continues its author's run, with the author left blank
-    (:func:`author_cell`)."""
-    emoji, name, style = _who(event, roles, names)
+    (:func:`author_cell`). ``mark_style``: the needs-you mark's ink, as the app's theme draws it
+    (``cli.ui.theme.needs_you_style``, the board's select mode); none, :func:`state_chip`'s
+    (the terminal's red, for the plain board). ``quiet``: silence mode (OA2), the words with no
+    mark. ``role_styles``: :func:`_who`'s, the board's select mode passing its theme's inks."""
+    emoji, name, style = _who(event, roles, names, role_styles=role_styles)
     verb_emoji, verb = _KIND_VERB.get(event.kind, ("•", event.kind))
     line = Text(no_wrap=True, overflow="ellipsis")
     line.append(f"{clock(event.created_at)} ", style="dim")
     line.append(author_cell(f"{emoji} {name} ", style, follows=follows))
-    line.append(f"{verb_emoji} {verb}: ", style="bold")
+    if verb_emoji == needs_model.MARK and quiet:
+        line.append(f"{verb}: ", style="bold")  # silence mode (OA2): no mark
+    else:
+        if verb_emoji == needs_model.MARK:  # the needs-you dot in its colour, as the team block's
+            line.append(verb_emoji, style=mark_style or state_chip("attention")[1])
+            verb_emoji = ""
+        line.append(f"{verb_emoji} {verb}: ", style="bold")
     line.append(one_row(shown_text(event)))
     if event.to_role:
         line.append(f" → {event.to_role}", style="italic yellow")
@@ -253,9 +282,13 @@ def feed_line(
 
 
 def _event_detail(
-    event: TeamEvent, roles: dict[str, str], names: Mapping[str, str] | None = None
+    event: TeamEvent,
+    roles: dict[str, str],
+    names: Mapping[str, str] | None = None,
+    *,
+    role_styles: Mapping[str, str] | None = None,
 ) -> Text:
-    _, name, style = _who(event, roles, names)
+    _, name, style = _who(event, roles, names, role_styles=role_styles)
     if event.session_id is not None:
         name = _named(event.session_id, names)  # the id, a detail away (#140)
     text = Text()
@@ -285,11 +318,15 @@ def _task_detail(
     names: Mapping[str, str] | None = None,
     *,
     why: str | None = None,
+    now: datetime | None = None,
 ) -> Text:
     """A task in full: its title, then ``#12 · doing · tsk_… · claimed by …`` — what the
     board's table leaves out (the number and an icon are all a row shows) — then ``why``, the
     note that put it in its status (B1 #3, :data:`STOPPED_BECAUSE`), as this board says it
-    (:func:`shown_why`), then the rest."""
+    (:func:`shown_why`), then the rest. A claim's lease is said only while it is ahead of
+    ``now`` (this moment unless given): a lapsed one bound nothing (BF9, the B3 audit's item 8).
+    The task's key, its title's slug for an idempotent re-add, is ``task show``'s to print,
+    not this reader's: here it only said the title again (BF9)."""
     text = Text()
     text.append(f"{task.title}\n", style="bold")
     if task.number is not None:
@@ -298,11 +335,11 @@ def _task_detail(
     text.append(f" · {task.id}", style="dim")
     if task.claimed_by:
         text.append(f" · claimed by {_named(task.claimed_by, names)}")
-        if task.claim_expires_at:
-            text.append(f" (lease until {clock(task.claim_expires_at)})", style="dim")
+        lease = task.claim_expires_at
+        if lease is not None and lease > (now or datetime.now(UTC)):
+            text.append(f" (lease until {clock(lease, now=now)})", style="dim")
     if task.role:
         text.append(f" · for {task.role}", style="dim")
-    text.append(f" · key={task.key}", style="dim")
     said = STOPPED_BECAUSE.get(task.status)
     if why and said is not None:
         lead, style = said
@@ -325,44 +362,54 @@ _SWITCHING_CHIP = ("⇄", "magenta dim")
 """``switching``'s mark: a session state the sidebar's fleet rows never take."""
 
 
-def state_chip(state: str) -> tuple[str, str]:
+def state_chip(state: str, styles: Mapping[str, str] | None = None) -> tuple[str, str]:
     """(chip, style) for a session's state: the sidebar's mark and colour for it
     (``cli.ui.sidebar.STATE_CHIP``) and the board's word (``team.STATE_WORDS``, the text
     board's too), so one state reads one way everywhere (B1 #13). A state neither knows is its
-    bare word, dimmed."""
+    bare word, dimmed. ``styles``, by state, overrides a colour: the board's, in its theme's
+    ink for the needs-you mark (``cli.ui.theme.needs_you_style``)."""
     from aisquare.cli.ui.sidebar import STATE_CHIP
 
     word = team_service.STATE_WORDS.get(state)
     if word is None:
         return state, "dim"
     glyph, style = STATE_CHIP.get(state) or _SWITCHING_CHIP
-    return f"{glyph} {word}", style
+    return f"{glyph} {word}", (styles or {}).get(state, style)
 
 
 def _session_lines(
     sessions: list[TeamSession],
     labels: Mapping[int, str] | None = None,
     *,
+    role_styles: Mapping[str, str] | None = None,
     switches: Mapping[str, str] | None = None,
     names: Mapping[str, str] | None = None,
     fleet: Sequence[FleetAgentStatus] = (),
+    standing: Collection[str] = frozenset(),
+    styles: Mapping[str, str] | None = None,
 ) -> Text:
     """The sessions block: who is here, in what state, on which account, how long ago — one row
     each, its focus last on it (B1 #12). Each by the name asq's left pane gives its agent
     (``names``, ``cli.board_names``, #140), with the icon that pane gives its role (#13).
 
     ``fleet``: the fleet rows the board last read, as the fleet derived them. A session stored
-    ``attention`` shows 🔔 only while the needs model finds its row waiting
-    (``needs.session_state``), so the 🔔 here comes and goes with the lane's, the sidebar's
+    ``attention`` shows the needs-you mark only while the needs model finds its row waiting
+    (``needs.session_state``), so the mark here comes and goes with the lane's, the sidebar's
     and the bell's: a permission the person granted shows the state its pane moved on to
     (Claude Code fires no hook until the turn's Stop, RA2), and a session with no fleet row
-    (started by hand, or the fleet not read) shows ``waiting``.
+    (started by hand, or the fleet not read) shows ``waiting``. ``styles``: each state's
+    colour where the host has its own (:func:`state_chip`).
 
     A ``limited`` session is told the ``fleet switch`` that moves it, from ``switches``
     (``team_service.fleet_switches``): its own fleet row's project and label. Alone, the
     command switched the active project's agent (review of #259, round 21); named by the
     board's project, it was the hub's under ``AISQUARE_TEAM_HUB``, where no agent is (round
     22). A session with none shows the chip alone.
+
+    A session quiet past 30 minutes is marked ``(stale)``, unless it is on standby
+    (``standing``, the board read's ``team.standing_by``): then ``(on standby)``, and no red. One
+    whose fleet row reads gone in ``fleet`` (``team.gone_in``: lost, exited, out of reach) is no
+    standby, whatever mark outlived it.
 
     The account is named by ``labels`` (``services.claude_accounts.slot_labels``
     — the alias, as every other surface shows it; review of #205, third round).
@@ -371,6 +418,11 @@ def _session_lines(
     the UI thread at every tick (fourth round). Without one, as ``watch``'s
     Rich loop calls it, they are read here: once per render, and only once
     several accounts are in play.
+
+    ``role_styles``: the style each role's name is drawn in where the host has its own: the
+    Board's, the theme's ink of the role (``cli.ui.theme.role_ink``, the Stream's colour of it,
+    BF13). A role not in it, as ``watch``'s Rich loop draws every role, takes the terminal's
+    colour of it (:data:`_ROLE_STYLE`).
     """
     text = Text(no_wrap=True, overflow="ellipsis")
     live = [s for s in sessions if s.ended_at is None]
@@ -382,14 +434,17 @@ def _session_lines(
     if labels is None:
         labels = accounts_service.slot_labels() if accounts > 1 else {}
     rows = {status.agent.session_id: status for status in fleet if status.agent.session_id}
+    standing = frozenset(standing) - team_service.gone_in(fleet)
     for session in live:
         emoji = role_icon(session.role)
-        style = _ROLE_STYLE.get(session.role, ROLE_STYLE_NONE)
+        style = (role_styles or {}).get(session.role) or _ROLE_STYLE.get(
+            session.role, ROLE_STYLE_NONE
+        )
         minutes = max(0, int((now - session.last_seen_at).total_seconds() // 60))
         name = (names or {}).get(session.id) or team_service.board_name(session)
         text.append(f"{emoji} {name}", style=style)
         state = needs_model.session_state(session.state, rows.get(session.id))
-        chip, chip_style = state_chip(state)
+        chip, chip_style = state_chip(state, styles)
         text.append(f"  {chip}", style=chip_style)
         switch = (switches or {}).get(session.id) if session.state == "limited" else None
         if switch is not None and (said := prog.shell_advice(f" — `{switch}`")):
@@ -415,8 +470,10 @@ def _session_lines(
             if off:
                 text.append("  ⚠ off-ladder", style="bold yellow")
         text.append(f"  {minutes}m", style="dim")
-        if minutes > 30:
-            text.append("  (stale)", style="red dim")
+        if not team_service.present(session, now, standing):
+            text.append(f"  {team_service.STALE_MARK}", style="red dim")
+        elif session.id in standing:
+            text.append(f"  {team_service.STANDBY_MARK}", style="dim")
         if session.focus:
             text.append(f"  🎯 {one_row(session.focus)}", style="italic")
         text.append("\n")
@@ -516,8 +573,12 @@ FLEET_UNREAD = (
 """What ``board -w`` says, once, when a read of its fleet fails (``BoardPanel.fleet_unread``): a
 quiet notice, no bell and no lane row of its own."""
 
-FLEET_UNREAD_PLAIN = "couldn't read the agents just now, so no 🔔 shows here; it tries again"
+FLEET_UNREAD_PLAIN = (
+    f"couldn't read the agents just now, so no {needs_model.MARK} shows here; it tries again"
+)
 """What ``board -w``'s plain frame (:func:`board_frame`) says while it cannot read its fleet."""
+FLEET_UNREAD_QUIET = "couldn't read the agents just now; it tries again"
+""":data:`FLEET_UNREAD_PLAIN` in silence mode (OA2), where no mark shows either way."""
 
 
 def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any:
@@ -605,6 +666,17 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
             super().__init__()
             register_themes(self)  # rlx: the fleet UI's default, and a pick it may have saved
             self._fleet_said_unread = False
+            self.silenced = settings_service.ui_settings().silenced
+            """Silence mode (OA2): ``[ui] bell`` off, as asq's bottom-bar toggle or App
+            settings ▸ Display saved it. No bell, and no needs-you mark (``theme.silenced``).
+            Read at start, and again with each fleet read: a toggle in asq reaches this board
+            within a tick."""
+
+        def bell(self) -> None:
+            """The terminal bell, unless silence mode is on (OA2): every bell this app sounds,
+            the board's own and Textual's, comes through here."""
+            if not self.silenced:
+                super().bell()
 
         def get_theme_variable_defaults(self) -> dict[str, str]:
             return {**super().get_theme_variable_defaults(), **theme_variable_defaults(self)}
@@ -659,7 +731,7 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
             if any(w.group == FLEET_WORKER and not w.is_finished for w in self.workers):
                 return
             self.run_worker(
-                functools.partial(fleet_service.list_agents, project),
+                functools.partial(_fleet_and_silence, fleet_service.list_agents, project),
                 name=FLEET_WORKER,
                 group=FLEET_WORKER,
                 thread=True,
@@ -669,9 +741,14 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
         def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
             if event.worker.group != FLEET_WORKER:
                 return
-            if event.state is WorkerState.SUCCESS and isinstance(event.worker.result, list):
+            if event.state is WorkerState.SUCCESS and isinstance(event.worker.result, tuple):
                 self._fleet_said_unread = False
-                self.board.show_agents(event.worker.result)
+                rows, bell = event.worker.result
+                quiet = self.silenced if bell is None else not bell  # unreadable: as shown
+                if quiet != self.silenced:  # turned on or off in asq, or in the file
+                    self.silenced = quiet
+                    self.board.show_silence()
+                self.board.show_agents(rows)
             elif event.state is WorkerState.ERROR:
                 _log.warning("board -w could not read the fleet (%r)", event.worker.error)
                 self.board.fleet_unread()
@@ -727,6 +804,17 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
     return BoardApp
 
 
+def _fleet_and_silence(
+    list_agents: Any, project: ProjectInfo
+) -> tuple[list[FleetAgentStatus], bool | None]:
+    """``board -w``'s fleet read (``fleet.list_agents``, passed in as the app reads it), and
+    ``[ui] bell`` now (OA2: off is silence mode; ``None`` when the file cannot be read, and
+    the board keeps what it shows): one read of the config file a tick, off the UI thread,
+    beside the fleet's (``settings.bell_setting``)."""
+    rows = list_agents(project)
+    return rows, settings_service.bell_setting()
+
+
 def _run_tui(interval: float, project: ProjectInfo | None = None) -> None:
     app = _build_app_class(interval, project)()
     app.run()
@@ -742,10 +830,14 @@ def board_frame(height: int, width: int, project: ProjectInfo | None = None) -> 
     events as the remaining terminal rows can hold — the captain's audit left out,
     as ``aisquare board`` leaves it out (``team.CAPTAIN_AUDIT_KINDS``).
 
-    The sessions' 🔔 is the needs model's, as on the Textual board: the frame reads its
-    project's fleet rows as ``BoardApp._read_fleet`` does (``fleet.list_agents``), and a read
-    that fails leaves every bell out and says so in a dim line (:data:`FLEET_UNREAD_PLAIN`)."""
+    The sessions' needs-you mark is the needs model's, as on the Textual board: the frame reads
+    its project's fleet rows as ``BoardApp._read_fleet`` does (``fleet.list_agents``), and a
+    read that fails leaves every mark out and says so in a dim line (:data:`FLEET_UNREAD_PLAIN`).
+    In silence mode (OA2, ``[ui] bell`` off, read each frame) no mark is drawn at all.
+    """
     from aisquare.services import fleet as fleet_service
+
+    quiet = settings_service.ui_settings().silenced
 
     # Paged (#44): the open tasks, the archive counted, and the sessions the frame shows.
     read = team_service.board_read(
@@ -772,9 +864,15 @@ def board_frame(height: int, width: int, project: ProjectInfo | None = None) -> 
         except Exception as exc:  # the frame still draws: its bells left out, and said
             _log.warning("board -w could not read the fleet (%r)", exc)
             unread = True
-        text.append(_session_lines(sessions, switches=switches, names=names, fleet=fleet))
+        drawn = needs_model.drawn(fleet, silenced=quiet)
+        text.append(
+            _session_lines(
+                sessions, switches=switches, names=names, fleet=drawn, standing=read.standing
+            )
+        )
         if unread:
-            text.append(f"  {FLEET_UNREAD_PLAIN}\n", style="dim")
+            said = FLEET_UNREAD_QUIET if quiet else FLEET_UNREAD_PLAIN
+            text.append(f"  {said}\n", style="dim")
     else:
         text.append("  (none live)\n", style="dim")
     statuses = read.statuses
@@ -794,7 +892,8 @@ def board_frame(height: int, width: int, project: ProjectInfo | None = None) -> 
     roles = {s.id: s.role for s in sessions}
     before: TeamEvent | None = None  # the frame's first line names its author (B2)
     for event in events[-room:]:
-        text.append(feed_line(event, roles, names, follows=same_author_run(before, event)))
+        follows = same_author_run(before, event)
+        text.append(feed_line(event, roles, names, follows=follows, quiet=quiet))
         text.append("\n")
         before = event
     return text

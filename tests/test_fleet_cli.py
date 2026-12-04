@@ -548,7 +548,7 @@ def test_ls_prints_the_session_header_and_one_row_per_agent(
     assert "api · amber-otter · asq-amber-otter" in out
     assert "manager manager ◦ waiting %1" in out
     assert "coder-auth coder ▶ working (worktree) %7" in out
-    assert "tester-py311 tester 🔔 NEEDS YOU permission %9" in out
+    assert "tester-py311 tester ● NEEDS YOU permission %9" in out
     assert "coder-old coder 💤 exited(1) %3" in out
 
 

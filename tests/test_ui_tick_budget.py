@@ -13,6 +13,7 @@ timing line prints under ``pytest -s``, as #272's ``tests/test_terminal_control.
 
 from __future__ import annotations
 
+import asyncio
 import sys
 import time
 from collections.abc import Iterator, Sequence
@@ -20,18 +21,33 @@ from contextlib import contextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
+from textual.app import App, ComposeResult
+from textual.widgets import OptionList
 
 from aisquare.cli.ui import app as app_mod
+from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.sidebar import group_header_text
 from aisquare.core import launch_seal
+from aisquare.core import store as store_mod
 from aisquare.core import tmux as tmux_core
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.workspace import project_id_for
-from aisquare.models import FleetAgent, LaunchSpec, ProjectInfo, TeamSession
+from aisquare.models import (
+    FleetAgent,
+    LaunchSpec,
+    ProjectInfo,
+    TaskStatus,
+    TeamEvent,
+    TeamSession,
+    TeamTask,
+)
 from aisquare.services import fleet as fleet_service
+from aisquare.services import team as team_service
 from aisquare.services.project_groups import arrange
+from tests.ui_workers import settle_page
 
 PROJECTS = 50
 WITH_AGENTS = 10
@@ -442,3 +458,130 @@ def test_a_scoped_ui_lists_and_reads_only_its_projects(
     read = app_mod._read_fleet(False, viewed=(), scope=scope)
     assert [p.id for p in read.projects] == [projects[0].id, projects[20].id]
     assert len(read.agents[projects[0].id]) == AGENTS_EACH and read.agents[projects[20].id] == []
+
+
+# --- a Board's refresh: a task's number, asked once (BF4) -----------------------------------------
+
+TODAY = datetime.now().astimezone().replace(hour=12, minute=0, second=0, microsecond=0)
+"""Noon, local, today: the lines below are minutes before it, so no run straddles a midnight."""
+
+
+class OneBoard(App[None]):
+    """One Board on a project, as asq's tab or ``board -w`` hosts it."""
+
+    def __init__(self, project: ProjectInfo) -> None:
+        super().__init__()
+        self.project = project
+
+    def compose(self) -> ComposeResult:
+        yield BoardPanel(self.project, interval=3600)
+
+
+def _a_task(project: ProjectInfo, n: int, status: TaskStatus) -> TeamTask:
+    return TeamTask(
+        id=f"tsk_{n}", project_id=project.id, number=n, key=f"task-{n}", title=f"task {n}",
+        status=status, created_at=STARTED, updated_at=STARTED,
+    )  # fmt: skip
+
+
+def _a_line(project: ProjectInfo, n: int, kind: str, text: str, task_id: str) -> TeamEvent:
+    return TeamEvent(
+        id=f"evt_{n:03d}", project_id=project.id, session_id="ses_runs", kind=kind, text=text,
+        task_id=task_id, created_at=TODAY - timedelta(minutes=30 - n),
+    )  # fmt: skip
+
+
+def test_a_board_asks_a_task_s_number_once_in_its_one_read_and_a_quiet_refresh_reads_no_more(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """BF4 draws a closed task's ``#n`` on a run's later moves; with Done folded the Board does
+    not read closed tasks, so its read asks for their numbers (``BoardRead.heads``). Counted on
+    the real store's read (``SqliteStore.team_task_heads``, wrapped) and the store sessions the
+    Board's read opens: each refresh asks at most once, for every number it does not hold at
+    once, and only for tasks a move names (a note's task never); inside the read's one store
+    session; an answer is held for the Board's life (a task no longer on the board's too, which
+    a later move names again), so a refresh with nothing new reads nothing more. The first
+    refresh's answer is drawn: the spy is on the path the Board really reads through."""
+    root = (tmp_path / "runs").resolve()
+    root.mkdir()
+    with store_session() as store:
+        project = store.onboard_project(ProjectInfo(id=project_id_for(root), root=root))
+        store.upsert_session(
+            TeamSession(
+                id="ses_runs", project_id=project.id, role="coder", label="coder-1",
+                started_at=STARTED, last_seen_at=TODAY, state="working",
+            )
+        )  # fmt: skip
+        store.upsert_task(_a_task(project, 1, "doing"))
+        for n in (2, 3, 4, 5):
+            store.upsert_task(_a_task(project, n, "done"))
+        for line in (
+            _a_line(project, 1, "task_added", "task 2", "tsk_2"),
+            _a_line(project, 2, "task_done", "task 2 — merged", "tsk_2"),
+            _a_line(project, 3, "note", "the docs build is slow", "tsk_3"),
+            _a_line(project, 4, "task_released", "an old task (session pruned)", "tsk_gone"),
+            _a_line(project, 5, "task_claimed", "task 1", "tsk_1"),
+        ):
+            store.add_team_event(line)
+    asked: list[set[str]] = []
+    opened: list[str] = []
+    real_heads = store_mod.SqliteStore.team_task_heads
+
+    def heads(
+        self: store_mod.SqliteStore, project_id: str, task_ids: Any
+    ) -> dict[str, tuple[int | None, str]]:
+        asked.append(set(task_ids))
+        return real_heads(self, project_id, task_ids)
+
+    @contextmanager
+    def session() -> Iterator[ContextStore]:
+        opened.append("board")
+        with store_session() as store:  # what the team service opens (``core.store``'s)
+            yield store
+
+    monkeypatch.setattr(store_mod.SqliteStore, "team_task_heads", heads)
+    monkeypatch.setattr(team_service, "store_session", session)
+    seen: dict[str, Any] = {}
+
+    def refresh(panel: BoardPanel) -> tuple[list[set[str]], int]:
+        asked.clear()
+        opened.clear()
+        panel.refresh_data()
+        return list(asked), len(opened)
+
+    async def go() -> None:
+        app = OneBoard(project)
+        async with app.run_test(size=(200, 50)):
+            await settle_page(app)
+            panel = app.query_one(BoardPanel)
+            assert "done" in panel.folds, "Done folded: the closed tasks are not read"
+            seen["first"] = list(asked)
+            seen["quiet"] = refresh(panel)
+            with store_session() as store:
+                for line in (
+                    _a_line(project, 6, "task_added", "task 4", "tsk_4"),
+                    _a_line(project, 7, "task_done", "task 4 — shipped", "tsk_4"),
+                    _a_line(project, 8, "task_dropped", "task 5", "tsk_5"),
+                    _a_line(project, 9, "task_reopened", "task 2 — CI red", "tsk_2"),
+                    _a_line(project, 10, "task_dropped", "an old task", "tsk_gone"),
+                ):
+                    store.add_team_event(line)
+            seen["new"] = refresh(panel)
+            seen["quiet again"] = refresh(panel)
+            await settle_page(app)
+            feed = panel.query_one("#feed", OptionList)
+            seen["drawn"] = {
+                str(option.id): str(option.prompt)
+                for option in (feed.get_option_at_index(i) for i in range(feed.option_count))
+            }
+
+    asyncio.run(go())
+
+    assert seen["first"] == [{"tsk_2", "tsk_gone"}], "one read, every number not held at once"
+    assert seen["quiet"] == ([], 1), "nothing new: no number asked, the read's one session"
+    assert seen["new"] == ([{"tsk_4", "tsk_5"}], 1), (
+        "the new ones alone, in the one session: not the one held, nor the one gone"
+    )
+    assert seen["quiet again"] == ([], 1)
+    assert seen["drawn"]["evt_002"].endswith(" #2  — merged"), seen["drawn"]["evt_002"]
+    assert seen["drawn"]["evt_007"].endswith(" #4  — shipped"), seen["drawn"]["evt_007"]

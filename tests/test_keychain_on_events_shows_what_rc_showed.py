@@ -1,0 +1,194 @@
+"""Reading the Keychain on events changes no figure shown (AC4's differential).
+
+AC4 reads each account's Keychain item when something can have changed it, where rc b545777b
+read it every ten seconds (tests/test_keychain_read_on_events.py counts them). WHEN an item is
+read must change nothing a person sees. So, on a Mac (the ``security`` stand-in holding each
+slot's login, the platform's Keychain switched on), with the readings scripted, every figure is
+compared to what rc b545777b showed on the same machine:
+
+- ``accounts list --usage``, as text and ``--json``;
+- ``accounts usage`` as text, ``--json --summary``, and the status line's ``fleet.json``;
+- the sidebar's agent rows, and the Accounts page's rows, fleet line and age line;
+
+with the requests each cost, over AC1's sixteen machines (usage levels, plans, signed-out slots,
+a disabled account, live agents: ``tests/test_a_shared_account_number_mixes_no_usage``). The same
+file ran on rc's code twice, byte-identical, and what it showed is
+``fixtures/keychain_reads/shown_rc_b545777b.json``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+from textual.pilot import Pilot
+from textual.widgets import Static
+from typer.testing import CliRunner
+
+from aisquare.cli.app import app as cli_app
+from aisquare.cli.ui.sidebar import AgentRow
+from aisquare.core import claude_accounts as core
+from aisquare.core.store import store_session
+from aisquare.models import FleetAgentStatus, ProjectInfo
+from aisquare.services import claude_accounts as service
+from aisquare.statusline import FLEET_FILE
+from tests.test_a_shared_account_number_mixes_no_usage import (  # noqa: F401 - fixtures, by name
+    SCENARIOS,
+    _machine,
+    _words,
+    installed,
+    machine,
+    work,
+)
+from tests.test_claude_keychain import POSIX_ONLY, FakeKeychain
+from tests.test_claude_keychain import keychain as _keychain
+from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
+from tests.test_fleet_service import claude_on_path  # noqa: F401 - fixture, by name
+from tests.test_ui_accounts import line, open_accounts
+from tests.test_ui_shell import Script, card_for, drive, fleet_app, on_screen, settle, shown
+from tests.test_ui_shell import no_real_tmux as _no_real_tmux
+from tests.test_ui_shell import script as _script
+from tests.test_usage_aware_accounts import _Usage
+
+#: Re-exported so pytest collects them here (the guard is autouse there, and here).
+no_real_tmux = _no_real_tmux
+script = _script
+keychain = _keychain
+
+pytestmark = POSIX_ONLY  # the stand-in is a POSIX script, as /usr/bin/security is a program
+
+RC_SHOWN = Path(__file__).parent / "fixtures" / "keychain_reads" / "shown_rc_b545777b.json"
+
+#: The commands whose output is compared, as a person types them (``--json`` before the group).
+COMMANDS: tuple[tuple[str, ...], ...] = (
+    ("accounts", "list", "--usage"),
+    ("--json", "accounts", "list", "--usage"),
+    ("accounts", "usage"),
+    ("--json", "accounts", "usage", "--summary"),
+)
+
+
+def _in_the_keychain(item: FakeKeychain) -> int:
+    """Each slot's login moved into its Keychain item, as Claude Code keeps it on a Mac: the
+    item holds the file's JSON, and the file is gone. How many were moved."""
+    moved = 0
+    for account in [core.default_account(), *core.all_managed_accounts()]:
+        path = core.credentials_path(account)
+        if path.is_file():
+            item.put(core.keychain_service(account), stdout=path.read_text(encoding="utf-8"))
+            path.unlink()
+            moved += 1
+    return moved
+
+
+def _masked(text: str, tmp: Path) -> str:
+    """``text`` with the test's own directory as ``<tmp>``: the scratch home and the stand-in
+    binaries live there, and its name is the test's, not rlx's."""
+    for spelling in sorted({str(tmp), os.path.realpath(tmp)}, key=len, reverse=True):
+        text = text.replace(spelling, "<tmp>")
+    return text
+
+
+#: A run of spaces: a table pads its columns to their widest cell, and a path's length is the
+#: test's.
+_PADDING = re.compile(r" {2,}")
+
+
+def _lines(text: str, tmp: Path) -> list[str]:
+    """``text``'s lines as compared: masked, each column gap two spaces, no trailing space."""
+    return _words(_PADDING.sub("  ", line).rstrip() for line in _masked(text, tmp).splitlines())
+
+
+def _fleet_record() -> dict[str, Any] | None:
+    """The status line's ``fleet.json`` as ``accounts usage`` wrote it, its moment left out, and
+    its labels by what they say (their keys are the scratch home's directories)."""
+    path = service.statusline_dir() / FLEET_FILE
+    if not path.is_file():
+        return None
+    record: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    record.pop("updated_at", None)
+    record["labels"] = sorted(record.get("labels", {}).values())
+    path.unlink()
+    return record
+
+
+def _live_rows() -> list[FleetAgentStatus]:
+    """The store's live fleet rows as the sidebar lists them, working."""
+    with store_session() as store:
+        rows = store.live_fleet_agents()
+    return [FleetAgentStatus(agent=row, state="working") for row in rows]
+
+
+def _shown(of: ProjectInfo, endpoint: _Usage, script: Script, tmp: Path) -> dict[str, Any]:
+    """Every figure the commands, the sidebar and the Accounts page show on this machine, and
+    the requests each cost. The commands run in a terminal wide enough that no path folds."""
+    out: dict[str, Any] = {}
+
+    def asked(key: str, answer: Any) -> None:
+        out[key] = {"answer": answer, "requests": len(endpoint.calls)}
+        endpoint.calls.clear()
+
+    service.statusline_dir().mkdir(parents=True, exist_ok=True)  # so `accounts usage` writes one
+    runner = CliRunner()
+    for args in COMMANDS:
+        result = runner.invoke(cli_app, list(args), env={"COLUMNS": "1000"})
+        asked(" ".join(args), {"exit": result.exit_code, "out": _lines(result.stdout, tmp)})
+        if args[-1] == "usage":
+            asked("fleet.json", _fleet_record())
+    script[of.id] = _live_rows()
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        await settle(app)  # the headroom read follows the first accounts frame
+        sidebar = [on_screen(row).strip() for row in card_for(app, of.id).query(AgentRow)]
+        view = await open_accounts(pilot)
+        await settle(app)
+        return {
+            "sidebar": sidebar,
+            "rows": {row.key: _words([line(view, row.key)])[0] for row in view.rows()},  # type: ignore[arg-type]
+            "fleet line": _words([shown(view.query_one("#fleet-summary", Static))]),
+            "age": _words([shown(view.query_one("#usage-age", Static))]),
+        }
+
+    for key, answer in drive(go).items():
+        asked(f"ui {key}", answer)
+    return out
+
+
+def _recorded() -> dict[str, Any]:
+    recorded: dict[str, Any] = json.loads(RC_SHOWN.read_text(encoding="utf-8"))
+    return recorded
+
+
+def test_the_table_is_rcs_table() -> None:
+    """Every scenario has rc's figures recorded, and nothing recorded is left untested."""
+    assert sorted(_recorded()) == sorted(SCENARIOS)
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_reading_the_keychain_on_events_every_figure_shown_is_rcs(
+    name: str,
+    machine: Path,  # noqa: F811
+    work: ProjectInfo,  # noqa: F811
+    script: Script,
+    keychain: FakeKeychain,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """THE DIFFERENTIAL (AC4's acceptance 2): rc b545777b's figures, every one, with each
+    login in its Keychain item."""
+    endpoint = _machine(SCENARIOS[name], work, monkeypatch)
+    moved = _in_the_keychain(keychain)
+
+    shown_now = _shown(work, endpoint, script, tmp_path)
+
+    assert moved == sum(1 for slot in SCENARIOS[name].slots if slot.signed == "in")
+    assert keychain.calls(), "the control: the logins were read from the Keychain"
+    recorded = _recorded()[name]
+    assert sorted(shown_now) == sorted(recorded)
+    for key, answer in shown_now.items():
+        assert answer == recorded[key], key

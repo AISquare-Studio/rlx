@@ -110,6 +110,7 @@ from aisquare.core.config import (
 )
 from aisquare.core.ids import new_agent_id
 from aisquare.core.locking import holding
+from aisquare.core.places import APP_SETTINGS
 from aisquare.core.process_table import PaneProcesses
 from aisquare.core.spawn import TMP_KEY_ENV, git_env, untraced_env
 from aisquare.core.store import (
@@ -4952,9 +4953,20 @@ def _start_dialog(agent: FleetAgent, pane: PlacedPane) -> str | None:
             # nobody typed into — a window the human opened first, or a refused key.
             return SECURITY_NOTES_DETAIL
         if adapter is not None and not pane_screen.ready(agent, lines):
-            # Any other dialog it holds its start at, which its screen reader names (RA9):
-            # an MCP server's question, its auto-mode setup, one rlx does not know.
-            asking = pane_screen.modal_showing(agent, lines)
+            # Any dialog its screen names holds its start (RA9b): a dialog it put up by itself,
+            # which no hook tells of (RA9: its auto-mode setup, a chooser rlx knows only by its
+            # box; its questions at its start, the .mcp.json servers' and the first-run theme's,
+            # by their words); a question it asks (a chooser with a Yes: one whose hooks never
+            # run reads "no hook since it began" all its life, and its permission chooser has no
+            # Notification); and one rlx does not know. All but a picker the person opened
+            # (``/model``, ``/hooks``…: ``AgentScreen.picker_on_screen``), which they are at:
+            # an agent held for good with no row and no bell is worse than one bell for an odd
+            # picker.
+            asking = (
+                pane_screen.unhooked_dialog(agent, lines)
+                or _asked_of_the_person(agent, lines)
+                or _not_a_picker(agent, lines)
+            )
             if asking is not None:
                 return unread_dialog_detail(asking)
         return None
@@ -4965,6 +4977,27 @@ def _start_dialog(agent: FleetAgent, pane: PlacedPane) -> str | None:
     if prompt is not None and (asked := prompt(lines)) is not None and asked.shape == "trust":
         return trust_prompt_detail(agent.cwd)
     return f"{AT_A_DIALOG}: {words}"
+
+
+def _asked_of_the_person(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """The screen reader's words (``AgentScreen.modal``) for a chooser on ``lines`` with a Yes
+    among its options (``ScreenPrompt.yes_key``), or ``None``: a question ``agent``'s agent
+    asks, as Claude Code's permission chooser is (:func:`_start_dialog`, RA9b). Its pickers ask
+    nothing: ``/model``'s models say no Yes, and the rest are no chooser at all. Read before
+    :func:`_not_a_picker`, so a chooser with a Yes is a need wherever it is drawn (#7998)."""
+    asked = pane_screen.prompt_showing(agent, lines)
+    if asked is None or asked.shape != "chooser" or asked.yes_key is None:
+        return None
+    return pane_screen.modal_showing(agent, lines)
+
+
+def _not_a_picker(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """The screen reader's words (``AgentScreen.modal``) for a dialog on ``lines`` that is no
+    picker the person opened (``AgentScreen.picker_on_screen``), or ``None``: before the first
+    hook, an unknown dialog defaults to a need (:func:`_start_dialog`, RA9b)."""
+    if pane_screen.picker_showing(agent, lines):
+        return None
+    return pane_screen.modal_showing(agent, lines)
 
 
 def _with_first_prompts(
@@ -5305,7 +5338,30 @@ def _status(
         ),
         socket_at=placement.pane.address.path,
         held=held,
+        # Its server could not be asked at all (`_observe` gave no view): the fact this read
+        # already holds, so saying tmux is silent costs no tmux call of its own (RA5). On a
+        # host that runs no tmux of the fleet's, none was there to fall silent.
+        unheard=given is None
+        and placement.agent.ended_at is None
+        and _runs_the_fleet_s_tmux(placement.pane.server()),
     )
+
+
+def _runs_the_fleet_s_tmux(srv: TmuxServer) -> bool:
+    """Whether this host runs the fleet's tmux at all: a POSIX host, with tmux on PATH.
+
+    The fleet's socket lives in ``tmux-<uid>``. Windows outside WSL has no uid, so its fleet
+    runs in WSL2 (plan §3.9) and ``TmuxServer.socket_path`` refuses. A host with no tmux on
+    PATH runs no server either. A row that no server could be asked about there is no tmux
+    gone silent: nothing of this host's was there to fall silent, and the relax principle
+    makes it no need (CI's windows-py3.12 drew ``tmux isn't answering`` for every live row
+    of a project, run 47182580166). The rows read the board's word, as before RA5.
+
+    A tmux on PATH that cannot run, or is too old, or has no server at the socket, or never
+    answers, is silent, and needs the person (``needs.FLEET_DOWN``). Asked only for a row
+    whose server gave no view: a ``which``, and no process.
+    """
+    return getattr(os, "getuid", None) is not None and srv.available()
 
 
 def _require_tmux(srv: TmuxServer) -> None:
@@ -7391,8 +7447,7 @@ def _chosen_persona(
             f"[fleet.roles.{role}].persona = {name!r}: {exc.rule} — "
             + prog.shell_advice(
                 "fix the key or pass --persona",
-                app=f"change {role}'s persona in Settings ▸ App settings, or choose another "
-                "Persona",
+                app=f"change {role}'s persona in {APP_SETTINGS}, or choose another Persona",
             )
         ) from exc
     # ``harness.base_role``: a seat of a profiled role counts as it, and a declared role
@@ -7464,7 +7519,7 @@ _CHOSEN_IN_APP = {
 """Where a role's binary came from (``harness.BinaryResolution.source``), as the app says it:
 a flag is the Spawn dialog's Binary there, and a binding the role's preset (#79)."""
 
-IN_THE_PRESET = "change the role's preset in Settings ▸ App settings"
+IN_THE_PRESET = f"change the role's preset in {APP_SETTINGS}"
 """Where the app changes the binary a role launches: its preset (Q15), where a shell says
 "the role's binding" (tester #5056 on #26)."""
 
@@ -9684,7 +9739,8 @@ def capacity() -> CapacityReport:
     )
     admits, reason = True, "a spawn would be admitted"
     if config.max_agents_total > 0 and total >= config.max_agents_total:
-        admits, reason = False, f"the fleet is at max_agents_total = {config.max_agents_total}"
+        most = config.max_agents_total
+        admits, reason = False, f"the fleet is at its limit of {most} agent{'s' * (most != 1)}"
     elif config.min_free_mb > 0 and head.pressure == "critical":
         admits, reason = False, "memory pressure is critical"
     elif config.min_free_mb > 0 and head.available_mb is not None and head.available_mb < floor:
@@ -9698,10 +9754,10 @@ def capacity() -> CapacityReport:
                 f"running fewer than {busy_floor} agents, held in {', '.join(held)}"
             )
         else:
-            reason = (
+            reason = (  # words, not settings: the Doctor's row says it in the app (R13)
                 f"a spawn would be admitted, held in {', '.join(held)}: {burst} agents "
-                f"started above busy_floor = {busy_floor} in the last {minutes:g} min "
-                f"(busy_burst = {burst})"
+                f"started in the last {minutes:g} min with {busy_floor} or more running, the "
+                "most a project may start in that time"
             )
     elif report.auto and report.busy is not None:
         reason = (
@@ -10876,7 +10932,9 @@ def _handed_over(agent: FleetAgent, session: TeamSession | None, now: datetime) 
     ``switch``, and ``restart`` of a running agent, mark the SESSION
     (``team.HANDOVER_STATE``) before the ``/exit``, and take the mark back as
     soon as that stop returns or raises (a resumed replacement's own
-    ``SessionStart`` may clear it first). Keyed on the mark alone, the guard
+    ``SessionStart`` may clear it first). A plain stop sets the same mark before
+    its ``/exit`` and takes it back once the row is ended (:func:`_mark_stopping`),
+    so the ``/exit``-to-end gap reads as no failure either. Keyed on the mark alone, the guard
     also covered rows it was never meant for (review of #163, round 1): a
     resumed replacement shares the session id, so one whose ``claude --resume``
     died before its first hook — the failure ``switch`` names — was skipped by
@@ -11058,7 +11116,7 @@ def _listing(store: ContextStore, project: ProjectInfo) -> _Listing:
         for agent in agents
         if agent.ended_at is None and agent.session_id and agent.session_id not in sessions
     }
-    # A live row at its usage limit whose hand-over failed rings the 🔔 (#104), by the set the
+    # A live row at its usage limit whose hand-over failed shows the ● (#104), by the set the
     # board's needs-you lane reads too (`team.handover_failures`).
     live = [
         session
@@ -11172,7 +11230,7 @@ def _statuses(
     # reset reads ``limited`` here only while its session is fresh, and the lane keeps its row.
     # A row this read found dead (its pane gone, no SessionEnd yet) has none: no live agent.
     statuses = [
-        status.model_copy(update={"handover_failed": True})
+        _with_handover_failed(status)
         if status.session is not None
         and status.session.id in listing.failed
         and status.state in PROCESS_STATES
@@ -11182,6 +11240,39 @@ def _statuses(
     statuses = _with_session_failures(statuses, listing, now, only_needed=needed)
     return _with_first_prompts(
         _with_trust_prompts(statuses, placements, by_id), current, config, placements
+    )
+
+
+def _with_handover_failed(status: FleetAgentStatus) -> FleetAgentStatus:
+    """``status`` flagged as a failed hand-over (``FleetAgentStatus.handover_failed``), with
+    whether another account of its agent can take it by hand now, and if not when one can
+    (``claude_accounts.move_room``, RA16): asked of these rows alone, so a listing with no
+    failed hand-over reads no account. ``leaving`` and ``family`` are read as asq's *Move*
+    offer reads them (``views.agent.move_offer``)."""
+    agent, session = status.agent, status.session
+    adapter = recorded_adapter(agent.agent)
+    family = (
+        harness.model_family(session.model if session is not None else None)
+        if adapter is not None and adapter.capabilities.model_ladders
+        else None
+    )
+    leaving = claude_accounts_service.leaving_slot(
+        agent.account_slot, session.account if session is not None else None
+    )
+    try:
+        room = claude_accounts_service.move_room(
+            leaving, agent=agent.agent or claude_accounts_core.AGENT, family=family
+        )
+    except Exception:
+        # Nothing read: no *Move* promised, as for a registry that cannot be read, since the
+        # view's pick reads the same and may offer none (review of #787, n4).
+        room = claude_accounts_service.MoveRoom(False)
+    return status.model_copy(
+        update={
+            "handover_failed": True,
+            "handover_no_room": not room.open,
+            "handover_room_at": room.at,
+        }
     )
 
 
@@ -13295,6 +13386,11 @@ def _stop_row(
     which path ended the agent, and while it was reap's alone a stopped agent
     left the board no record of its exit while a merely crashed one did.
 
+    A stop that is no hand-over marks the session as one does, before its ``/exit`` (or a
+    dialog's key), and takes the mark back once the row is ended or the stop raised
+    (:func:`_mark_stopping`): a listing between the ``/exit`` and the end leaves the row to
+    this stop, and the needs model rings for nothing.
+
     ``nudge=False`` is a RESTART's, as for :func:`_end_dead_rows`: the exit is
     still announced, but the manager is not woken for an agent that is coming
     back — woken by "exited" before ``restarted`` was on the board, it could
@@ -13430,150 +13526,162 @@ def _stop_row(
     exited_here = False  # this stop's `/exit` reached a pane that was running
     killed: str | None = None  # why no `/exit` was typed, when one was not
     dismissed: str | None = None  # the key pressed at a dialog before the `/exit`
+    stopping: TeamSession | None = None  # the mark this stop set before its `/exit`
     try:
-        window = _window()
-        if unrecorded is not None and window is not None and not window.dead:
-            killed = (
-                f"{unrecorded}: its window was killed, with no exit command typed into a "
-                "pane the fleet has no record of"
-            )
-        if not force and killed is None and window is not None and not window.dead:
-            killed = _exit_withheld(pane, place) if place is not None else None
-            if killed is not None and dismiss_dialog and place is not None:
-                dismissed, killed = _dismissed(pane, place, killed)
-                if dismissed is not None:
-                    window = _window()  # a dialog whose key quits the agent left it dead
-        if (
-            not force
-            and killed is None
-            and place is not None
-            and window is not None
-            and not window.dead
-        ):
-            pane.type_line(exit_command_for(place), command=True)
-            exited_here = True
-            deadline = _monotonic() + grace
-            dead_seen: float | None = None
-            while True:
-                window = _window()
-                if window is None:
-                    break
-                if window.dead:
-                    if window.dead_status is not None:
-                        break
-                    # A dead pane usually gets its exit status a poll later —
-                    # but tmux 3.4 sometimes NEVER exposes it (measured in its
-                    # own -vv server log: dead=1 with `pane_dead_status` empty
-                    # on every poll for a full 15 s grace, about one death in
-                    # thirty under one CPU; 3.5a and 3.7c always expose it).
-                    # One second is plenty for a status that will ever land.
-                    if dead_seen is None:
-                        dead_seen = _monotonic()
-                    elif _monotonic() - dead_seen >= _STATUS_WINDOW:
-                        break
-                if _monotonic() >= deadline:
-                    break
-                _sleep(_POLL_INTERVAL)
-        if window is not None and window.dead:
-            exit_status = window.dead_status
-        # NOT suppressed. A kill that FAILED is not a pane that died, and this was
-        # the one tmux failure in this call that did not go through
-        # :func:`_verify_gone`: a `kill-window` tmux refused (a wedged server's 30 s
-        # timeout, a lost race with a server reload) ended the row anyway and
-        # returned it as stopped — under `shutdown` that also released the running
-        # agent's claims to the next worker (review of #121, round 9). The comment
-        # it carried, "already gone — which is what the kill wanted", is still true
-        # for a pane that really is gone: `_verify_gone` looks again and says so.
-        # A window `_window` did not find is not killed at all: gone is what the kill
-        # wanted, and on a server younger than the row the id names ANOTHER agent's
-        # pane (`_outlived`), whose window a `--force` stop or a shutdown killed.
-        if window is not None:
-            pane.kill()
-    except TmuxError as exc:
-        confirmed = _verify_gone(_window, agent.label, exc)
-        # …but never at the cost of a status already READ: a pane seen dead with
-        # its status, whose window then vanished before the kill, is gone with a
-        # known exit code, and the second look can only answer None for it.
-        if exit_status is None:
-            exit_status = confirmed
-    with store_session() as store:
-        # The row as it is NOW, in the one statement that ends it — a compare-and-set:
-        # ended meanwhile — its own hook, a `reap`, another terminal — it went away
-        # on its own, with the status it recorded, and this stop is nobody's
-        # (`NoSuchAgent`, which `shutdown` reads as exactly that). A read before the
-        # write left a statement for a listing in another process to land in, and
-        # both then announced the one death (review of #163, round 1). Re-reading a
-        # window earlier, in a connection of its own, neither closed the gap nor
-        # paid for itself (round 5).
-        _record_the_branch(store, _in_its_recorded_tree(placement))
-        ended: FleetAgent | None
-        if agent.ended_at is not None:
-            # A row ended in the store while its window ran (review r8 of #113, rule B):
-            # this stop is the one that ended its agent, and it ends the row as any stop
-            # does — its exit status, its release, `agent_exited` and the manager's nudge
-            # below — or the manager waited on a coder that was gone (r9, finding 15). Its
-            # end and status are this stop's: the store's end was the sandbox's word.
-            ended = _end_store_ended(store, agent.id, exit_status, ended_by)
-        else:
-            ended = store.end_fleet_agent_if_live(
-                agent.id, exit_status=exit_status, ended_by=ended_by, paused=paused
-            )
-        if ended is None:
-            current = store.get_fleet_agent(agent.id)
-            if current is not None and exited_here and not handover:
-                # …except the death THIS stop's `/exit` caused, recorded by whoever
-                # looked while the loop above waited for its status — a listing
-                # above all: every read reconciles a dead pane since #138
-                # (`_end_dead_rows`), the UI's tick every two seconds — whose end
-                # released and announced as this one would have. The agent is
-                # stopped; "no longer live" failed a stop that worked. Its release
-                # is asked for again, though: a listing has no report to carry one
-                # the store refused, and this stop has (review of #163, round 1;
-                # after the listing's went through it finds nothing).
-                # And recorded as the stop it was: the listing wrote "died" for the pane
-                # this `/exit` took down, and a non-zero exit after it (a hook error,
-                # another binary) left an agent the owner stopped for Restart all to
-                # bring back (#38; #274 delta review 2, m2).
-                if ended_by == "stopped":
-                    current = store.mark_fleet_agent_stopped(current.id)
-                return StopReceipt(
-                    current,
-                    *_release_or_say(store, current, why="agent stopped"),
-                    dismissed=dismissed,
+        try:
+            window = _window()
+            if window is not None and not handover:
+                # A hand-over marked the session before its `/exit`; a stop marks it here,
+                # before it types or presses anything, so no listing reads the pane its
+                # `/exit` took down as crashed, nor the killed one as lost (`_mark_stopping`).
+                stopping = _mark_stopping(agent)
+            if unrecorded is not None and window is not None and not window.dead:
+                killed = (
+                    f"{unrecorded}: its window was killed, with no exit command typed into a "
+                    "pane the fleet has no record of"
                 )
-            if current is not None and exited_here and handover:
-                # A hand-over's row is one no listing ends while its mark holds
-                # (`_handed_over`), so with the mark holding, whoever ended it meanwhile
-                # stopped it past the mark — the operator's `fleet stop`, a `shutdown` —
-                # and this stop is nobody's. With no mark to hold — a session not on the
-                # board yet, which nothing could mark, or a mark a writer that does not
-                # know it replaced — a listing records the death this `/exit` caused,
-                # releases and announces it, and the hand-over is a stop that worked:
-                # raised here, after the kill, the agent was gone and nothing started
-                # (review of #163, round 2). Nothing is withheld, so there is nothing to
-                # give back, and nothing is asked again: what that release left on the
-                # session is the replacement's to inherit.
-                marked = store.get_session(current.session_id) if current.session_id else None
-                if not _handed_over(current, marked, _now()):
-                    return StopReceipt(current, [], dismissed=dismissed)
-            gone = EndedMeanwhile if exited_here else NoSuchAgent
-            raise gone(f"{agent.label} ({agent.id}) is no longer live")
-        # The process is dead or gone by here, so whatever its session still
-        # holds is nobody's: a clean ``/exit`` released through the agent's own
-        # hook already, a kill fired no hook, and a stop landing in a
-        # ``/clear``'s gap found the claims parked on the id that just ended
-        # (review of #135, second round, finding 5). ONE release, here, in the
-        # store session that ended the row; what it returned rides on the
-        # receipt for whoever counts it. A hand-over releases and announces
-        # nothing: the replacement inherits, and ``switch`` says ``switched``.
-        released: list[TeamTask] = []
-        release_failed: str | None = None
-        wakes = False
-        if not handover:
-            released, release_failed = _release_or_say(store, ended, why="agent stopped")
-            wakes = _emit_exit(
-                store, ended, actor=actor, force=force, released=len(released), reason=reason
-            ) and not _managers_own(store, ended, actor)
+            if not force and killed is None and window is not None and not window.dead:
+                killed = _exit_withheld(pane, place) if place is not None else None
+                if killed is not None and dismiss_dialog and place is not None:
+                    dismissed, killed = _dismissed(pane, place, killed)
+                    if dismissed is not None:
+                        window = _window()  # a dialog whose key quits the agent left it dead
+            if (
+                not force
+                and killed is None
+                and place is not None
+                and window is not None
+                and not window.dead
+            ):
+                pane.type_line(exit_command_for(place), command=True)
+                exited_here = True
+                deadline = _monotonic() + grace
+                dead_seen: float | None = None
+                while True:
+                    window = _window()
+                    if window is None:
+                        break
+                    if window.dead:
+                        if window.dead_status is not None:
+                            break
+                        # A dead pane usually gets its exit status a poll later —
+                        # but tmux 3.4 sometimes NEVER exposes it (measured in its
+                        # own -vv server log: dead=1 with `pane_dead_status` empty
+                        # on every poll for a full 15 s grace, about one death in
+                        # thirty under one CPU; 3.5a and 3.7c always expose it).
+                        # One second is plenty for a status that will ever land.
+                        if dead_seen is None:
+                            dead_seen = _monotonic()
+                        elif _monotonic() - dead_seen >= _STATUS_WINDOW:
+                            break
+                    if _monotonic() >= deadline:
+                        break
+                    _sleep(_POLL_INTERVAL)
+            if window is not None and window.dead:
+                exit_status = window.dead_status
+            # NOT suppressed. A kill that FAILED is not a pane that died, and this was
+            # the one tmux failure in this call that did not go through
+            # :func:`_verify_gone`: a `kill-window` tmux refused (a wedged server's 30 s
+            # timeout, a lost race with a server reload) ended the row anyway and
+            # returned it as stopped — under `shutdown` that also released the running
+            # agent's claims to the next worker (review of #121, round 9). The comment
+            # it carried, "already gone — which is what the kill wanted", is still true
+            # for a pane that really is gone: `_verify_gone` looks again and says so.
+            # A window `_window` did not find is not killed at all: gone is what the kill
+            # wanted, and on a server younger than the row the id names ANOTHER agent's
+            # pane (`_outlived`), whose window a `--force` stop or a shutdown killed.
+            if window is not None:
+                pane.kill()
+        except TmuxError as exc:
+            confirmed = _verify_gone(_window, agent.label, exc)
+            # …but never at the cost of a status already READ: a pane seen dead with
+            # its status, whose window then vanished before the kill, is gone with a
+            # known exit code, and the second look can only answer None for it.
+            if exit_status is None:
+                exit_status = confirmed
+        with store_session() as store:
+            # The row as it is NOW, in the one statement that ends it — a compare-and-set:
+            # ended meanwhile — its own hook, a `reap`, another terminal — it went away
+            # on its own, with the status it recorded, and this stop is nobody's
+            # (`NoSuchAgent`, which `shutdown` reads as exactly that). A read before the
+            # write left a statement for a listing in another process to land in, and
+            # both then announced the one death (review of #163, round 1). Re-reading a
+            # window earlier, in a connection of its own, neither closed the gap nor
+            # paid for itself (round 5).
+            _record_the_branch(store, _in_its_recorded_tree(placement))
+            ended: FleetAgent | None
+            if agent.ended_at is not None:
+                # A row ended in the store while its window ran (review r8 of #113, rule B):
+                # this stop is the one that ended its agent, and it ends the row as any stop
+                # does — its exit status, its release, `agent_exited` and the manager's nudge
+                # below — or the manager waited on a coder that was gone (r9, finding 15). Its
+                # end and status are this stop's: the store's end was the sandbox's word.
+                ended = _end_store_ended(store, agent.id, exit_status, ended_by)
+            else:
+                ended = store.end_fleet_agent_if_live(
+                    agent.id, exit_status=exit_status, ended_by=ended_by, paused=paused
+                )
+            if ended is None:
+                current = store.get_fleet_agent(agent.id)
+                if current is not None and exited_here and not handover:
+                    # …except the death THIS stop's `/exit` caused, recorded by whoever
+                    # looked while the loop above waited for its status — a listing
+                    # above all: every read reconciles a dead pane since #138
+                    # (`_end_dead_rows`), the UI's tick every two seconds — whose end
+                    # released and announced as this one would have. The agent is
+                    # stopped; "no longer live" failed a stop that worked. Its release
+                    # is asked for again, though: a listing has no report to carry one
+                    # the store refused, and this stop has (review of #163, round 1;
+                    # after the listing's went through it finds nothing).
+                    # And recorded as the stop it was: the listing wrote "died" for the pane
+                    # this `/exit` took down, and a non-zero exit after it (a hook error,
+                    # another binary) left an agent the owner stopped for Restart all to
+                    # bring back (#38; #274 delta review 2, m2).
+                    if ended_by == "stopped":
+                        current = store.mark_fleet_agent_stopped(current.id)
+                    return StopReceipt(
+                        current,
+                        *_release_or_say(store, current, why="agent stopped"),
+                        dismissed=dismissed,
+                    )
+                if current is not None and exited_here and handover:
+                    # A hand-over's row is one no listing ends while its mark holds
+                    # (`_handed_over`), so with the mark holding, whoever ended it meanwhile
+                    # stopped it past the mark — the operator's `fleet stop`, a `shutdown` —
+                    # and this stop is nobody's. With no mark to hold — a session not on the
+                    # board yet, which nothing could mark, or a mark a writer that does not
+                    # know it replaced — a listing records the death this `/exit` caused,
+                    # releases and announces it, and the hand-over is a stop that worked:
+                    # raised here, after the kill, the agent was gone and nothing started
+                    # (review of #163, round 2). Nothing is withheld, so there is nothing to
+                    # give back, and nothing is asked again: what that release left on the
+                    # session is the replacement's to inherit.
+                    marked = store.get_session(current.session_id) if current.session_id else None
+                    if not _handed_over(current, marked, _now()):
+                        return StopReceipt(current, [], dismissed=dismissed)
+                gone = EndedMeanwhile if exited_here else NoSuchAgent
+                raise gone(f"{agent.label} ({agent.id}) is no longer live")
+            # The process is dead or gone by here, so whatever its session still
+            # holds is nobody's: a clean ``/exit`` released through the agent's own
+            # hook already, a kill fired no hook, and a stop landing in a
+            # ``/clear``'s gap found the claims parked on the id that just ended
+            # (review of #135, second round, finding 5). ONE release, here, in the
+            # store session that ended the row; what it returned rides on the
+            # receipt for whoever counts it. A hand-over releases and announces
+            # nothing: the replacement inherits, and ``switch`` says ``switched``.
+            released: list[TeamTask] = []
+            release_failed: str | None = None
+            wakes = False
+            if not handover:
+                released, release_failed = _release_or_say(store, ended, why="agent stopped")
+                wakes = _emit_exit(
+                    store, ended, actor=actor, force=force, released=len(released), reason=reason
+                ) and not _managers_own(store, ended, actor)
+    finally:
+        # Taken back however the stop ends, the row ended or the stop raised: a mark left
+        # on covers a row still live for HANDOVER_GRACE, and the board reads `switching`.
+        if stopping is not None:
+            _unmark_handing_over(stopping)
     # Outside the store session, as ``reap`` does: the nudge types into a pane
     # and must not hold the write lock the woken manager's own hooks will want.
     if not handover and nudge and wakes:
@@ -18135,6 +18243,40 @@ def _mark_handing_over(
         marked = store.mark_handover(session.id, held_after=held_after)
     if not marked:
         raise _in_hand_over(project, verb, label)
+
+
+def _mark_stopping(agent: FleetAgent) -> TeamSession | None:
+    """Mark ``agent``'s session as a hand-over marks it, for the ``/exit`` and the kill a stop
+    is about to make: the session as it was, for :func:`_unmark_handing_over` once the row is
+    ended, or ``None`` when nothing was marked.
+
+    Between the kill and the row's end, a listing in another process (the UI's tick) read the
+    row live with no pane: ``lost``, or for the manager ``manager_down``, or, with the server
+    gone after its last window (``exit-empty``), every row unheard and ``fleet_down``. The
+    bell rang for an agent the person, or auto-stop, had just stopped (review of #769, MAJOR
+    1). A row whose session holds the mark is the stop's to end: every reconciler leaves it
+    (:func:`_handed_over`), and the needs model says nothing of it (``needs._moving``), as for
+    a pause or a restart.
+
+    Set before the stop types its ``/exit`` or presses a dialog's key, as ``switch`` and
+    ``restart`` set theirs: set after them, just before the kill, it left the ``/exit``'s own
+    gap open, and a pane that exited non-zero there (a hook's error, another binary) read as
+    ``crashed`` and rang once (review of #769, MINOR). So a clean exit's own ``SessionEnd``
+    parks its claims, as a hand-over's does (``team.hook_session_end``), and the stop releases
+    them with the row, as it does after any kill (:func:`_release_or_say`): one release, said
+    as ``agent stopped`` and counted on the receipt.
+
+    Never raises: the mark only quiets a listing, and a store that refuses it must not fail
+    the stop. A mark another hand-over holds is that hand-over's, and is left to it.
+    """
+    if agent.session_id is None:
+        return None
+    held_after = max(agent.created_at, _now() - HANDOVER_GRACE)
+    with suppress(sqlite3.Error), store_session() as store:
+        session = store.get_session(agent.session_id)
+        if session is not None and store.mark_handover(session.id, held_after=held_after):
+            return session
+    return None
 
 
 def _unmark_handing_over(session: TeamSession) -> str | None:

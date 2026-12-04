@@ -54,14 +54,17 @@ def machine_clock_is_ist() -> Iterator[None]:
         time.tzset()
 
 
-SECRET_REMOTE = "git@github.com:Acme-Secret/hush-project.git"
-SECRET_NAME = "hush-project"
-SECRET_NICKNAME = "Hush Nickname"
-SECRET_EMAIL = "carla@example.com"
-SECRET_ALIAS = "carla-work"
-SECRET_ARGUMENT = "do-not-send-this-argument"
-SECRET_ROLE = "hush-custom-role"
-SECRET_ORG = "Acme-Secret"
+# Made up, and each a thing of the user's a body must never carry. Not named secrets:
+# CodeQL reads a name with "secret" in it as real secret data, and the login file
+# `_history` writes with the email in it as clear-text storage (alert #30, SH4).
+PRIVATE_REMOTE = "git@github.com:Acme-Secret/hush-project.git"
+PRIVATE_NAME = "hush-project"
+PRIVATE_NICKNAME = "Hush Nickname"
+PRIVATE_EMAIL = "carla@example.com"
+PRIVATE_ALIAS = "carla-work"
+PRIVATE_ARGUMENT = "do-not-send-this-argument"
+PRIVATE_ROLE = "hush-custom-role"
+PRIVATE_ORG = "Acme-Secret"
 
 
 def _day(offset: int, hour: int = 10):  # type: ignore[no-untyped-def]
@@ -71,12 +74,12 @@ def _day(offset: int, hour: int = 10):  # type: ignore[no-untyped-def]
 def _history(m: Machine) -> Path:
     """Three days of work in a repository whose every name is a secret, on two accounts, with
     fleet activity and a command typed with an argument: everything a body must not carry."""
-    repo = m.repo(SECRET_NAME, remote=SECRET_REMOTE)
+    repo = m.repo(PRIVATE_NAME, remote=PRIVATE_REMOTE)
     project = add_project(repo)
     m.account(1, "team")
     managed = m.account(2, "max")
     (managed / ".claude.json").write_text(
-        json.dumps({"oauthAccount": {"emailAddress": SECRET_EMAIL, "organizationName": "Acme"}}),
+        json.dumps({"oauthAccount": {"emailAddress": PRIVATE_EMAIL, "organizationName": "Acme"}}),
         encoding="utf-8",
     )
     for offset in (0, -1, -2):
@@ -91,14 +94,14 @@ def _history(m: Machine) -> Path:
             )  # fmt: skip
     usage_stats.sweep(tz=IST)
     with store_session() as store:
-        store.set_project_nickname(project.id, SECRET_NICKNAME)
+        store.set_project_nickname(project.id, PRIVATE_NICKNAME)
         store.upsert_claude_account(2, managed)
-        store.set_claude_account_alias(2, SECRET_ALIAS)
+        store.set_claude_account_alias(2, PRIVATE_ALIAS)
         store.add_feature_uses(
             {("2026-10-26", "cli.fleet.spawn"): 3, ("2026-10-25", "tui.launch"): 1}
         )
         conn = store._conn  # type: ignore[attr-defined]
-        for number, role in enumerate(("coder", "coder", "tester", SECRET_ROLE)):
+        for number, role in enumerate(("coder", "coder", "tester", PRIVATE_ROLE)):
             conn.execute(
                 "INSERT INTO fleet_agent (id, project_id, label, role, pane_id, cwd, created_at) "
                 "VALUES (?, ?, ?, ?, '%1', ?, ?)",
@@ -112,7 +115,7 @@ def _history(m: Machine) -> Path:
                 (
                     f"e{number}",
                     project.id,
-                    f"task {SECRET_ARGUMENT}",
+                    f"task {PRIVATE_ARGUMENT}",
                     _day(0, 12).astimezone(UTC).isoformat(),
                 ),
             )
@@ -295,8 +298,8 @@ def test_the_body_carries_no_name_path_remote_email_alias_or_argument(machine: M
     wire = json.dumps(_build().body)
 
     for secret in (
-        SECRET_NAME, SECRET_NICKNAME, SECRET_EMAIL, SECRET_ALIAS, SECRET_ARGUMENT, SECRET_ROLE,
-        SECRET_ORG, SECRET_ORG.lower(), "hush", "acme", "github.com/", str(repo),
+        PRIVATE_NAME, PRIVATE_NICKNAME, PRIVATE_EMAIL, PRIVATE_ALIAS, PRIVATE_ARGUMENT,
+        PRIVATE_ROLE, PRIVATE_ORG, PRIVATE_ORG.lower(), "hush", "acme", "github.com/", str(repo),
         str(repo.resolve()), str(machine.root), str(machine.home), "example.com", "tmp/",
         "pytest-of", "/Users", "label-0", "ssh://", "git@",
     ):  # fmt: skip
