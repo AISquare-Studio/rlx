@@ -144,6 +144,20 @@ STATE_TONE: dict[str, str] = {
 """The tone (``theme.TONES``) each state's mark is drawn in on a theme, readable on its ground
 at 4.5:1 or more (M8: Rich's named colours fell to 1.96:1 on textual-light)."""
 
+
+def row_mark(status: FleetAgentStatus) -> tuple[str, str]:
+    """The mark ``status``'s row draws, and the state whose ink it is drawn in
+    (:func:`state_styles`): its state's (:data:`STATE_CHIP`), but an agent whose hand-over
+    failed (``FleetAgentStatus.handover_failed``) draws the needs-you lane's mark for that need
+    (``needs.HANDOVER_MARK``, 🚫) in ``attention``'s ink, in place of its ⏳ (RA11). So the row
+    says what the card shows it for: the needs-you mark (``needs.MARK``), and not its ⏳
+    (:func:`project_chips_text`)."""
+    if status.handover_failed:
+        return needs_model.HANDOVER_MARK, "attention"
+    state = status.state if status.state in STATE_CHIP else "unknown"
+    return STATE_CHIP[state][0], state
+
+
 WORDS = "words"
 """The key of :func:`state_styles`'s style for a row's words beside its mark (`` exited``,
 ``#1·``): the theme's muted tone, where Rich's ``dim`` fell under 3:1 on light themes."""
@@ -531,11 +545,12 @@ def agent_row_text(
     the ``#N·NN%`` out, slot and use both; the label has its cells.
     """
     agent = status.agent
-    chip, style = STATE_CHIP.get(status.state, STATE_CHIP["unknown"])
+    chip, ink = row_mark(status)
+    style = STATE_CHIP[ink][1]
     words = "dim"
     on_bar = styles is not None and selected
     if styles is not None:
-        style = styles.get(status.state, styles.get("unknown", style))
+        style = styles.get(ink, styles.get("unknown", style))
         words = styles.get(WORDS, words)
     if on_bar:
         # On the highlight bar the whole row takes the bar's own text colour, which reads on
@@ -646,8 +661,9 @@ def rings_the_bell(status: FleetAgentStatus) -> bool:
     """Whether ``status`` alone puts the needs-you mark on its card: whether the needs model
     (``services.needs``, the rule the board's lane reads too) finds a need in it — an agent
     waiting on the person (``attention``), one at its usage limit whose automatic hand-over
-    failed with no reset to resume at (#104), or one lost or crashed (RA4). Its ⏳ is counted
-    as before, not in the mark. The card reads :func:`bells_of`, which reads the rows together."""
+    failed with no reset to resume at (#104), or one lost or crashed (RA4). That failed
+    hand-over's row draws 🚫, not ⏳ (:func:`row_mark`, RA11), and the card's ⏳ counts it no
+    more. The card reads :func:`bells_of`, which reads the rows together."""
     return needs_model.agent_need(status) is not None
 
 
@@ -674,16 +690,18 @@ def project_chips_text(
     """``  captured  3 · ● · ⏳2`` — what follows the name: captured, agents alive, the needs-you
     mark while an agent or the project needs the person (:func:`bells_of`; one dot, however
     many: OA3), and the ⏳ count of agents at a usage limit (M1 of the UX audit: a limited agent
-    is alive and parked, and the card said nothing of it until its row was found). ``styles``,
-    :func:`state_styles`: the mark in its theme's ink, else :data:`STATE_CHIP`'s. ``quiet``:
-    silence mode (OA2), no mark."""
+    is alive and parked, and the card said nothing of it until its row was found). The ⏳
+    counts the rows that draw it (:func:`row_mark`): a limited agent whose hand-over failed
+    draws 🚫, and shows in the needs-you mark alone (RA11). ``styles``, :func:`state_styles`:
+    the mark in its theme's ink, else :data:`STATE_CHIP`'s. ``quiet``: silence mode (OA2),
+    no mark."""
     text = Text(no_wrap=True)
     if project.onboarded_at is None:
         # Listed only while the shell shows captured directories (#139).
         text.append("  captured", style="dim italic")
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
     bells = 0 if quiet else bells_of(statuses)
-    limited = sum(1 for s in statuses if s.state == "limited")
+    limited = sum(1 for s in statuses if row_mark(s)[1] == "limited")
     counts: list[tuple[str, str]] = []
     if alive:
         counts.append((str(alive), "bold"))
@@ -3704,12 +3722,17 @@ class Sidebar(Vertical):
 
     def _ring_on_attention(self, statuses: Iterable[FleetAgentStatus]) -> None:
         """Terminal bell when an agent newly needs the person, by the needs model's rule
-        (``needs.rings``): one bell per frame, only for an agent an earlier frame saw
-        (``needs.Bell``: a row a failed hand-over took out of the listing comes back as one
-        seen) — never on the first frame (nothing changed; the user just opened the UI) and
-        never while its need stays. The board rings from the same rule only in ``board -w``,
-        where no sidebar is: in asq this bell is the one for every project (RA14)."""
-        if self._bell.ring(needs_model.frame(statuses), datetime.now(UTC)):
+        (``needs.Bell``): one bell per frame, for a flip of an agent an earlier frame saw (a row
+        a failed hand-over took out of the listing comes back as one seen) or for an agent
+        spawned since asq opened and first seen already held (a spawn at its folder trust,
+        RA9b) — never on the first frame (nothing changed; the user just opened the UI), never
+        while its need stays, and never for a row that held its need before asq saw it (a
+        project's first read failed; a folded group opened again). The board rings from the
+        same rule only in ``board -w``, where no sidebar is: in asq this bell is the one for
+        every project (RA14)."""
+        rows = list(statuses)
+        heard = needs_model.frame(rows)
+        if self._bell.ring(heard, datetime.now(UTC), born=needs_model.born(rows)):
             self.app.bell()
 
     # --- keyboard -------------------------------------------------------------------

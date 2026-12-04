@@ -468,7 +468,7 @@ def test_each_row_says_what_failed_and_the_one_thing_to_do(now: datetime) -> Non
     to do (review of #769, MINOR 3), plain words naming no command (R13). An agent's start with
     its name whole, which the lane cuts in its middle when the row is too narrow, never the
     rest (``board_parts.fit_need``); a project's name no agent. At a 10-character name each is
-    at most 48 cells, as #766's are: whole with its key's words at 100 columns."""
+    at most 48 cells, as #766's are: whole at 100 columns."""
     name = "coder-1234"
     rows = [
         _row(now, name, "lost", detail="pane gone"),
@@ -937,8 +937,8 @@ def test_a_lost_and_a_crashed_agent_ring_once_and_their_rows_select_them(
     seen = drive(go)
     assert seen["before"] == [], seen["before"]
     assert seen["lane"] == [
-        "1  ✗ coder-1 is lost: open it to restart it   selects it",
-        "2  💤 coder-2 crashed: open it to restart it   selects it",
+        "1  ✗ coder-1 is lost: open it to restart it",
+        "2  💤 coder-2 crashed: open it to restart it",
     ], seen["lane"]
     assert seen["chips"].split()[-1] == "●", seen["chips"]
     assert seen["rung"] == ["rung"] and seen["still"] == ["rung"], "one bell for the one flip"
@@ -982,9 +982,7 @@ def test_a_manager_down_is_one_row_and_a_new_manager_clears_it_without_a_bell(
         return seen
 
     seen = drive(go)
-    assert seen["lane"] == ["1  ✗ the manager is down: open it to restart it   selects it"], seen[
-        "lane"
-    ]
+    assert seen["lane"] == ["1  ✗ the manager is down: open it to restart it"], seen["lane"]
     assert seen["chips"].split()[-1] == "●", seen["chips"]
     assert seen["rung"] == ["rung"]
     assert seen["opened"] == "agent-agt_alpha_manager"
@@ -1026,9 +1024,7 @@ def test_tmux_silent_is_one_row_that_shows_why_and_selects_nobody(
         return seen
 
     seen = drive(go)
-    assert seen["lane"] == ["1  ✗ tmux isn't answering: open it to see what to do   shows why"], (
-        seen["lane"]
-    )
+    assert seen["lane"] == ["1  ✗ tmux isn't answering: open it to see what to do"], seen["lane"]
     assert seen["chips"].split()[-1] == "●", seen["chips"]
     assert seen["rung"] == ["rung"]
     assert seen["detail"].startswith("✗ tmux isn't answering"), seen["detail"]
@@ -1058,8 +1054,9 @@ def test_on_windows_asq_and_board_w_say_no_tmux_need_and_ring_nothing(
     """The run that found it (CI's windows-py3.12, run 47182580166), emulated on this host
     (:func:`on_windows`): ``board -w`` drew a first lane row ``tmux isn't answering`` over the
     five limited coders. They read the board's word now: the card's needs-you mark is for
-    ``coder-1``'s failed hand-over alone, the lane has its one row, nothing rings over a second
-    frame, and ``board -w`` draws that same one row."""
+    ``coder-1``'s failed hand-over alone and its ⏳ for the four others (``coder-1``'s row draws
+    🚫, RA11), the lane has its one row, nothing rings over a second frame, and ``board -w``
+    draws that same one row."""
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -1071,11 +1068,11 @@ def test_on_windows_asq_and_board_w_say_no_tmux_need_and_ring_nothing(
         return {"chips": chips, "lane": _lane(panel), "rung": list(bells)}
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "●", "·", "⏳5"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     assert seen["rung"] == []
     lane, _detail = _board_w(limited_fleet)
-    assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
+    assert lane == [FAILED_ROW], "the same row: what its key does is the heading's (BF8)"
 
 
 def test_on_windows_a_folded_group_counts_its_agents_and_no_tmux_need(
@@ -1124,8 +1121,6 @@ def _failed(rows: list[FleetAgentStatus], case: str) -> list[FleetAgentStatus]:
 
 
 GLYPHS = {kind: glyph for kind, glyph, _one, _many in NEEDS_YOU}
-KEYS = ("   selects it", "   shows it", "   shows why")
-"""What a lane row's key does, after its words: all a row may draw after them, or its start."""
 
 
 def _rows_on_screen(app: Any, panel: BoardPanel) -> list[tuple[str, int]]:
@@ -1158,8 +1153,8 @@ def _cut(app: Any, panel: BoardPanel) -> dict[str, list[str]]:
         at = line.find(words)
         named = subject in line or (at >= 0 and "…" in line[:at])
         after = line[at + len(words) :].rstrip().removesuffix("…") if at >= 0 else ""
-        keyed = any(key.startswith(after) for key in KEYS)  # the words end the sentence
-        if at < 0 or not named or not keyed or cell_len(line.rstrip()) > width:
+        ends = not after  # the words end the row: no key words after them (BF8)
+        if at < 0 or not named or not ends or cell_len(line.rstrip()) > width:
             cut.append(said)
     return {"rows": [line for line, _width in on_screen], "cut": cut}
 
@@ -1178,7 +1173,7 @@ def test_asq_draws_each_row_s_action_whole_at_60_70_80_and_100_columns(
     whole (review of #769, MINOR 3; #7547), its name whole or cut in its middle (#766's
     ``fit_need``). Where even a 5-cell name leaves no room for the whole sentence, at 70 and
     80, the row says its short form, which ends at the action (``is lost: open it``). Only the
-    name, and the key's words after the sentence, may give."""
+    name may give; no row draws what its key does after the sentence (BF8)."""
     seed(tmp_path, ("prj_alpha", "alpha", None), ("prj_beta", "beta", None))
     _alpha_board(monkeypatch, [], [], [])
     working = [
@@ -1277,7 +1272,7 @@ def test_board_w_rings_once_for_a_crash_and_its_pick_shows_it(
             return seen
 
     seen = asyncio.run(run())
-    assert seen["lane"] == ["1  💤 coder-2 crashed: open it to restart it   shows it"], seen["lane"]
+    assert seen["lane"] == ["1  💤 coder-2 crashed: open it to restart it"], seen["lane"]
     assert seen["bells"] == 1, "one bell for the one flip, over two reads"
     assert seen["detail"].splitlines()[:2] == [
         "💤 coder-2 crashed: open it to restart it",
@@ -1316,9 +1311,9 @@ def test_board_w_says_tmux_silent_once_and_clears_it_without_a_bell(
             return seen
 
     seen = asyncio.run(run())
-    assert seen["silent"] == ["1  ✗ tmux isn't answering: open it to see what to do   shows why"], (
-        seen["silent"]
-    )
+    assert seen["silent"] == ["1  ✗ tmux isn't answering: open it to see what to do"], seen[
+        "silent"
+    ]
     assert seen["rung"] == 1
     assert seen["back"] == [] and seen["after"] == 1, seen
 
@@ -1369,8 +1364,8 @@ def test_a_narrow_lane_cuts_the_manager_down_row_s_subject_never_its_action(
     how: str,
 ) -> None:
     """``manager_down``'s row is fitted as an agent's is (review of #769, MINOR 3): in a lane
-    too narrow for its whole sentence, the key's words go, then ``the manager`` is cut in its
-    middle; what to do stays whole."""
+    too narrow for its whole sentence, ``the manager`` is cut in its middle; what to do stays
+    whole."""
     sessions = [MANAGER, CODER_2]
     working = [_board_row(session, "working") for session in sessions]
     board["sessions"] = sessions

@@ -40,6 +40,7 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from rich.cells import cell_len
@@ -48,6 +49,7 @@ from textual import on
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
+from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
@@ -91,6 +93,12 @@ MOVE_WORKER = "agent-move"
 OFFER_TTL = 60.0
 """How long a view keeps a limited agent's offer before asking again: the accounts' room
 moves, and the usage cache it reads through is five minutes deep."""
+ROOM_REPAINT = 1.0
+"""How often the line that says when another account is free again (:data:`NO_ROOM_YET`) is
+read again while it shows, and redrawn when its distance moved (once a minute): by a timer that
+runs only then (:meth:`AgentView._paint_room`). A second, and not the minute itself: a timer's
+sleep outlives its stop by what is left of it, and holds the view that started it until then
+(``test_ui_unmount_agent_views``)."""
 
 
 def account_text(status: FleetAgentStatus, labels: Mapping[int, str] | None = None) -> str:
@@ -378,10 +386,20 @@ class MoveOffer:
         return f"Move to {self.name}{room}"
 
 
+def parked(status: FleetAgentStatus) -> bool:
+    """Whether the view offers *Move* (and *Wait*) for ``status``: its agent is limited, or its
+    hand-over failed (``FleetAgentStatus.handover_failed``). A failed hand-over with no reset
+    reads ``limited`` only while its session is fresh (``fleet._derive``: ``_STALE_AFTER``),
+    and such a row stands for hours; after that it reads ``waiting`` or ``working`` from tmux,
+    still flagged and drawn 🚫, and the lane still says to open it to move it (review of #787,
+    M1). The switch takes such a row as it takes a limited one."""
+    return status.state == "limited" or status.handover_failed
+
+
 def move_offer(status: FleetAgentStatus) -> MoveOffer | None:
-    """Where *Move* would take ``status``'s agent, or ``None``: it is not limited, or no other
-    account of its agent has room. Off the UI thread: the accounts' usage is read, through the
-    five-minute cache.
+    """Where *Move* would take ``status``'s agent, or ``None``: it is not parked
+    (:func:`parked`), or no other account of its agent can take it. Off the UI thread: the
+    accounts' usage is read, through the five-minute cache.
 
     The pick is the switch's own (``accounts_service.choose_for_handover``: headroom first,
     the account it is on left out, its session's model family counted where the agent's
@@ -390,7 +408,7 @@ def move_offer(status: FleetAgentStatus) -> MoveOffer | None:
     switch reads without ``to``, is what keeps a header from asking every account every
     minute."""
     agent = status.agent
-    if status.state != "limited":
+    if not parked(status):
         return None
     kind = agent.agent or accounts_core.AGENT
     adapter = recorded_adapter(agent.agent)
@@ -406,10 +424,14 @@ def move_offer(status: FleetAgentStatus) -> MoveOffer | None:
         agent.account_slot, session.account if session is not None else None
     )
     try:
+        # Never an account the lane's words do not count (disabled, or not signed in), so a
+        # role binding or a project default on one is skipped here as it is there
+        # (``accounts_service.kept_from_a_move``, review of #787, m1).
+        kept = accounts_service.kept_from_a_move(leaving, agent=kind)
         choice = accounts_service.choose_for_handover(
             role=agent.role,
             project=fleet_service.project_of(agent),
-            exclude=[leaving] if leaving is not None else [],
+            exclude=sorted(kept),
             agent=kind,
             family=family,
             max_age=accounts_service.USAGE_MAX_AGE_SECONDS,
@@ -434,6 +456,35 @@ def move_offer(status: FleetAgentStatus) -> MoveOffer | None:
         name=accounts_service.display_name(account, identity),
         left=None if used is None else max(0.0, 100.0 - used),
     )
+
+
+NO_ROOM_YET = "No other account can take it yet: one is free {when}, and Move shows here then."
+"""What the view of a failed hand-over says where *Move* would be while every other account of
+its agent is at a limit it named (:func:`no_room_words`): when the first is free again."""
+NO_ROOM = (
+    "No other account can take it, so it waits at its limit. Add, enable or sign in another "
+    "account on the Accounts page, and Move shows here."
+)
+"""What the view of a failed hand-over says where *Move* would be when its agent has no other
+account enabled and signed in (:func:`no_room_words`): why, what happens next, and what
+would offer *Move*."""
+
+
+def no_room_words(status: FleetAgentStatus, *, now: datetime | None = None) -> str | None:
+    """The line the view of a failed hand-over (``FleetAgentStatus.handover_failed``) shows in
+    place of *Move* when no other account can take it (``handover_no_room``, RA16): its
+    :data:`NO_ROOM_YET` while a limit shuts them all, its :data:`NO_ROOM` when there is none;
+    ``None`` for any other row, and once the soonest of those limits has lifted. The needs-you
+    lane's row says the same of it (``needs.handover_said``), from the same row."""
+    if not (status.handover_failed and status.handover_no_room):
+        return None
+    at = status.handover_room_at
+    if at is None:
+        return NO_ROOM
+    moment = now or datetime.now(tz=UTC)
+    if at <= moment:
+        return None
+    return NO_ROOM_YET.format(when=accounts_core.format_reset(at, now=moment))
 
 
 def move_agent(agent: FleetAgent, offer: MoveOffer) -> fleet_service.SwitchReceipt:
@@ -832,6 +883,7 @@ class AgentView(Vertical):
     AgentView #agent-bar.-tight Button { padding: 0; height: 1; }
     AgentView #agent-offer { height: 1; padding: 0 1; }
     AgentView #agent-offer Button { min-width: 0; margin: 0 1 0 0; }
+    AgentView #agent-room { height: auto; padding: 0 1; }
     AgentView #agent-pane { height: 1fr; }
     """
 
@@ -866,6 +918,10 @@ class AgentView(Vertical):
         """The row the offer was last asked for, and when."""
         self._waited: str | None = None
         """The row whose limit *Wait* chose to sit out: no offer for it while it stays limited."""
+        self._room_timer: Timer | None = None
+        """Redraws :data:`NO_ROOM_YET` while it shows (:meth:`_paint_room`); none otherwise."""
+        self._room_words: str | None = None
+        """What the line in place of *Move* says, ``None`` while it is hidden."""
 
     def _paint_info(self) -> None:
         if self.is_mounted:
@@ -921,6 +977,9 @@ class AgentView(Vertical):
             offer.display = False  # until there is an account to offer (``_paint_offer``)
             yield GuardedButton("Move", id="agent-move", compact=True, variant="primary")
             yield GuardedButton("Wait", id="agent-wait", compact=True)
+        room = Static("", id="agent-room", markup=False)
+        room.display = False  # until no account can take a failed hand-over (``_paint_offer``)
+        yield room
         yield from self.compose_bars()
         yield TerminalPane(
             shown_pane(self.status),
@@ -948,7 +1007,7 @@ class AgentView(Vertical):
         """Ask where *Move* would take the agent, in a thread worker, while it is limited: at
         once for a row newly limited, then at most once per :data:`OFFER_TTL`."""
         status = self.status
-        if status.state != "limited" or self._waited == status.agent.id:
+        if not parked(status) or self._waited == status.agent.id:
             return
         now = time.monotonic()
         if self._offer_for is not None:
@@ -973,7 +1032,7 @@ class AgentView(Vertical):
         ``is_mounted`` is not yet true)."""
         status = self.status
         bar = self.query_one("#agent-offer", Horizontal)
-        if status.state != "limited":
+        if not parked(status):
             # The limit is over: the next one offers again, from a read of its own, and never
             # this one's account and room in the meantime.
             self._waited = None
@@ -981,12 +1040,13 @@ class AgentView(Vertical):
             self.offer = None
         offer = self.offer
         shown = (
-            status.state == "limited"
+            parked(status)
             and offer is not None
             and self._waited != status.agent.id
             and not self._busy()
         )
         bar.display = shown
+        self._paint_room()
         if offer is None:
             return
         move = self.query_one("#agent-move", Button)
@@ -998,6 +1058,35 @@ class AgentView(Vertical):
         self.query_one(
             "#agent-wait", Button
         ).tooltip = "Leave it where it is: it carries on when its account's limit resets"
+
+    def _paint_room(self) -> None:
+        """The line in place of *Move* when no other account can take a failed hand-over
+        (:func:`no_room_words`, RA16): why, and what happens next. Not while *Move* is offered
+        after all (an account was found when it was asked), nor while a restart or a pause
+        runs. Painted with the offer, and while it says when (:data:`NO_ROOM_YET`) read again
+        every :data:`ROOM_REPAINT` seconds too, so its distance (``in 3h 10m``) moves on with no
+        new frame from the shell: by a timer started then and stopped as the line goes. A
+        removed view's timers are stopped by Textual; the short interval is what keeps such a
+        stop from holding the view (:data:`ROOM_REPAINT`). :meth:`on_unmount` stops it too."""
+        room = self.query_one("#agent-room", Static)
+        words = None if self.offer is not None or self._busy() else no_room_words(self.status)
+        room.display = words is not None
+        if words is not None and words != self._room_words:
+            room.update(words)
+        self._room_words = words
+        ticking = words is not None and self.status.handover_room_at is not None
+        if ticking and self._room_timer is None:
+            self._room_timer = self.set_interval(ROOM_REPAINT, self._paint_room, name="room")
+        elif not ticking:
+            self._stop_room_timer()
+
+    def _stop_room_timer(self) -> None:
+        if self._room_timer is not None:
+            self._room_timer.stop()
+            self._room_timer = None
+
+    def on_unmount(self) -> None:
+        self._stop_room_timer()
 
     @property
     def pane(self) -> TerminalPane:
@@ -1190,7 +1279,7 @@ class AgentView(Vertical):
             offer is None
             or self._busy()
             or moving(self.app, self.status.agent)
-            or self.status.state != "limited"
+            or not parked(self.status)
         ):
             return
         self._moving = (self.status.agent, offer)
