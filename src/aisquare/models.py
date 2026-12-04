@@ -659,6 +659,9 @@ class WeekReset(BaseModel):
 
     slot: int
     resets_at: datetime
+    agent: str | None = Field(default=None, exclude=True)
+    """Whose account ``slot`` is (``None``: Claude Code's), so the fleet line names it and not
+    another agent's account in its number (#106). Not in ``--json``: 0.9.2's shape."""
 
 
 class HeadroomSummary(BaseModel):
@@ -696,6 +699,12 @@ class HeadroomSummary(BaseModel):
     """The sum of ``(100 - week used) / 100``: account-weeks left, read as "1.8 of 3"."""
     week_resets_soonest: WeekReset | None = None
     """The usable account whose weekly window resets first, and when."""
+    limit_by_account: dict[tuple[str, int], float] = Field(default_factory=dict, exclude=True)
+    """:attr:`limit_by_slot` by agent and number: in a number two agents share (a 0.9.2
+    rollback's), each account's own (#106), where :attr:`limit_by_slot` has one. Not in
+    ``--json``, whose keys are numbers."""
+    week_left_by_account: dict[tuple[str, int], float] = Field(default_factory=dict, exclude=True)
+    """:attr:`week_left_by_slot` by agent and number, as :attr:`limit_by_account` is."""
 
 
 class StatuslineSession(BaseModel):
