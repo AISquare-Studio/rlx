@@ -80,8 +80,11 @@ _REAL_INSTALL = service.install
 #: flag, hidden from ``codex login --help``, prints a URL and a one-time code, and has the
 #: strings of the device-code flow ("Follow these steps to sign in with ChatGPT using device
 #: code authorization", "device auth timed out after 15 minutes"). 0.164.0 is the beta's
-#: floor, so no release it holds signs in with plain ``login``.
-DEVICE_AUTH_MEASURED = frozenset({"0.164.0", "0.166.0", "0.167.0"})
+#: floor, so no release it holds signs in with plain ``login``. 0.174.0, the current pin since
+#: CX1, was read off its source, not run (CX1 installs nothing): its ``codex login`` command is
+#: 0.167.0's to the letter (``cli/src/main.rs``, ``#[arg(long = "device-auth")]``) and its
+#: ``login/src/device_code_auth.rs`` holds both strings.
+DEVICE_AUTH_MEASURED = frozenset({"0.164.0", "0.166.0", "0.167.0", "0.174.0"})
 
 STEPS = "open the URL it prints, on any device, and enter the code it shows"
 HINT = (
