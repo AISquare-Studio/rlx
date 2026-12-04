@@ -19781,7 +19781,7 @@ def test_one_burst_after_the_notice_is_not_an_answer(
 ) -> None:
     """#153: output after the notification reads as ``working`` only while the pane is
     still producing it. Once it is quiet again the prompt may well still be there, and
-    the row must read 🔔 — not ▶ working for as long as it is fresh (``_STALE_AFTER``)."""
+    the row must read ● — not ▶ working for as long as it is fresh (``_STALE_AFTER``)."""
     agent = fleet_service.spawn(project, "coder", worktree=False).agent
     _stale_board_session(agent, "attention", seen_ago=seen_ago)  # still fresh, hooks quiet since
     tmux.printed(agent.pane_id, ago=printed_ago)  # after the notice, then nothing
@@ -19797,7 +19797,7 @@ def test_the_bell_clears_when_the_pane_prints_after_the_notice(
     tmux: FakeTmux, claude_on_path: Path, project: ProjectInfo
 ) -> None:
     """#153: a granted permission (or a classifier verdict) shows as output AFTER the
-    notification; the row must not stay 🔔 until a human types."""
+    notification; the row must not stay ● until a human types."""
     agent = fleet_service.spawn(project, "coder", worktree=False).agent
     _board_session(agent, "attention")
     [parked] = fleet_service.list_agents(project)
@@ -21405,11 +21405,23 @@ def test_a_stop_whose_death_a_listing_recorded_asks_again_for_the_release_it_cou
     that worked, and the stop returned that row with nothing released, without asking.
     A listing has no report to carry a release the store refused, so a claim the dead
     session still held stayed with it until the lease lapsed, and nothing said so. The
-    stop asks again (a release is idempotent) and its receipt carries what that did."""
+    stop asks again (a release is idempotent) and its receipt carries what that did.
+
+    A stop marks the session before its ``/exit`` (review of #769), and a listing leaves a
+    marked row to the stop, so a listing records that death only when the mark was not set:
+    here the store refused it, which never fails a stop (``fleet._mark_stopping``)."""
     mine = _task(project, "the task this coder is for")
     agent, first = _spawned(project, "coder", mine.id, tmux, monkeypatch)
     team_service.hook_session_start(first, project.root, "startup")
     team_service.claim_task(mine.id, session_ref=first)
+    real_mark = SqliteStore.mark_handover
+
+    def mark_refused(self: SqliteStore, session_id: str, *, held_after: datetime) -> bool:
+        if session_id == first:
+            raise sqlite3.OperationalError("database is locked (fake)")
+        return real_mark(self, session_id, held_after=held_after)
+
+    monkeypatch.setattr(SqliteStore, "mark_handover", mark_refused)
     real_release = team_service.release_agent_claims
     refusals = 1
 

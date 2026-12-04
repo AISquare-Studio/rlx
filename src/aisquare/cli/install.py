@@ -29,7 +29,7 @@ from aisquare.core.agent_adapters import default_adapter, get_adapter
 from aisquare.core.agent_adapters.types import LastingInstall
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
-from aisquare.core.version import __version__
+from aisquare.core.version import __version__, release_name
 from aisquare.services import install_route
 from aisquare.services import lifecycle as lifecycle_service
 from aisquare.services import updates as updates_service
@@ -157,7 +157,7 @@ def _emit_check(plan: lifecycle_service.UpgradePlan) -> None:
     if get_state().json_output:
         _echo_json(_plan_json(plan))
         return
-    _say(f"rlx {plan.current} — {plan.route.describe()}")
+    _say(f"{release_name(plan.current)} — {plan.route.describe()}")
     _say(_latest_line(plan))
     if plan.home_move is not None:
         # The move is said with or without a newer release: on the release that runs,
@@ -236,9 +236,12 @@ def _emit_plan(plan: lifecycle_service.UpgradePlan) -> None:
             held = "latest on PyPI" if python is None else "the newest"
         where += f" ({held} for Python {python})" if python else f" ({held})"
     if plan.tray_only:
-        _say(f"rlx {plan.current}: adds the {_tray_icon(plan)} (the tray extra), the release kept")
+        _say(
+            f"{release_name(plan.current)}: adds the {_tray_icon(plan)} (the tray extra), "
+            "the release kept"
+        )
     else:
-        _say(f"rlx {plan.current} → {where}")
+        _say(f"{release_name(plan.current)} → {where}")
     if plan.target is None and plan.latest is not None and plan.latest.version is None:
         _say(
             f"  {plan.latest.error}; uv will install the release it picks for this "
@@ -388,14 +391,16 @@ def _emit_report(report: lifecycle_service.UpgradeReport) -> None:
     elif same and plan.tray_only:
         # The one line that says what the run was for: the receipt now records the extra
         # (lifecycle._verify), and the rlx service, restarted, shows the icon (PL15).
-        _say(f"✓ the {_tray_icon(plan)} was added to rlx {report.version} (the tray extra)")
+        _say(
+            f"✓ the {_tray_icon(plan)} was added to {release_name(report.version)} (the tray extra)"
+        )
     elif same:
         # Only reachable when PyPI was not asked or could not answer, or when the receipt uv
         # wrote records a setting that can hold releases back: otherwise an unchanged
         # version is a failure (lifecycle._verify). Which setting did, it does not guess.
-        _say(f"✓ rlx {report.version} is the release uv picks for this install")
+        _say(f"✓ {release_name(report.version)} is the release uv picks for this install")
     else:
-        _say(f"✓ rlx {report.version} (was {plan.current}) — checked in a new process")
+        _say(f"✓ {release_name(report.version)} (was {plan.current}) — checked in a new process")
     if report.home is not None:
         _home_lines(report.home)
     for hook in report.hooks:
@@ -457,7 +462,8 @@ def _the_tray_not_added(
     if not get_state().json_output:
         _say(
             f"✗ the {_tray_icon(plan)} was not added: {report.tray_problem} (its output is "
-            f"above). rlx {report.version} runs as it did. Run it again by hand: {plan.command}"
+            f"above). {release_name(report.version)} runs as it did. Run it again by hand: "
+            f"{plan.command}"
         )
         if moved and not one_click:
             _offer_the_cache(yes=yes)
@@ -482,7 +488,7 @@ def _move_the_home(
     off one, a dry run unless ``--yes``. After it, at a terminal, the cache is offered."""
     json_output = get_state().json_output
     where = (
-        f"rlx {plan.current} is up to date"
+        f"{release_name(plan.current)} is up to date"
         if plan.runnable
         else f"rlx does not upgrade this install itself ({plan.reason})"
     )
@@ -906,23 +912,23 @@ def _upgrade(
                 {"dry_run": planned, "upgraded": False, "up_to_date": True, **_plan_json(plan)}
             )
         elif plan.target is not None:
-            _say(f"rlx {plan.current} is already the version asked for — nothing to do")
+            _say(f"{release_name(plan.current)} is already the version asked for — nothing to do")
         elif plan.latest is not None and plan.latest.cutoff is not None:
             python = plan.latest.for_python
             held = f" for Python {python}" if python else ""
             _say(
-                f"rlx {plan.current} is up to date ({plan.latest_version} is the newest "
+                f"{release_name(plan.current)} is up to date ({plan.latest_version} is the newest "
                 f"release your uv cutoff allows{held}: {plan.latest.cutoff}) — nothing to do"
             )
         elif plan.latest is not None and plan.latest.for_python is not None:
             _say(
-                f"rlx {plan.current} is up to date (PyPI's latest is "
+                f"{release_name(plan.current)} is up to date (PyPI's latest is "
                 f"{plan.latest.passed_over}; {plan.latest_version} is the newest for Python "
                 f"{plan.latest.for_python}) — nothing to do"
             )
         else:
             _say(
-                f"rlx {plan.current} is up to date (PyPI's latest is "
+                f"{release_name(plan.current)} is up to date (PyPI's latest is "
                 f"{plan.latest_version}) — nothing to do"
             )
         _reopen(reopen, one_click=one_click, started=started)
@@ -959,11 +965,11 @@ def _upgrade(
             busy.append("Remote is on")
         during = f" while {' and '.join(busy)}" if busy else ""
         move = (
-            f"Move rlx {plan.current} back to {plan.destination}"
+            f"Move {release_name(plan.current)} back to {plan.destination}"
             if plan.backwards
-            else f"Add the {_tray_icon(plan)} to rlx {plan.current}"
+            else f"Add the {_tray_icon(plan)} to {release_name(plan.current)}"
             if plan.tray_only
-            else f"Upgrade rlx {plan.current} → {plan.destination}"
+            else f"Upgrade {release_name(plan.current)} → {plan.destination}"
         )
         if not typer.confirm(f"{move}{during}?", default=False):
             _say("nothing changed")
@@ -972,11 +978,11 @@ def _upgrade(
     elif not json_output:
         _fleet_lines(plan, one_click=one_click)  # --yes skips the plan, not what it costs the fleet
         move = (
-            f"moving rlx {plan.current} back to {plan.destination}"
+            f"moving {release_name(plan.current)} back to {plan.destination}"
             if plan.backwards
-            else f"adding the {_tray_icon(plan)} to rlx {plan.current}"
+            else f"adding the {_tray_icon(plan)} to {release_name(plan.current)}"
             if plan.tray_only
-            else f"upgrading rlx {plan.current} → {plan.destination}"
+            else f"upgrading {release_name(plan.current)} → {plan.destination}"
         )
         _say(f"{move}: {plan.command}")
     try:
@@ -997,7 +1003,7 @@ def _upgrade(
             report.version, plan.current
         )
         then = (
-            f"rlx {plan.current} is still installed. Run it again by hand: {plan.command}"
+            f"{release_name(plan.current)} is still installed. Run it again by hand: {plan.command}"
             if kept
             else _fallback(plan)
         )
@@ -1015,7 +1021,10 @@ def _upgrade(
             # The release that runs answered from the install in place: it works as it did, and
             # needs no reinstall from nothing (PL15).
             unconfirmed = f"the {_tray_icon(plan)} was not added"
-            then = f"rlx {report.version} is still installed. Run it again by hand: {plan.command}"
+            then = (
+                f"{release_name(report.version)} is still installed. Run it again by hand: "
+                f"{plan.command}"
+            )
         fail(
             f"{unconfirmed}: {report.problem}. {then}",
             error="upgrade_not_confirmed",

@@ -702,6 +702,28 @@ def test_a_child_is_refused_the_proxy_port_as_this_process_is(own_log: Path) -> 
     assert _tried(own_log) == [("socket.connect", "127.0.0.1", guard.PROXY_PORT, "audit")]
 
 
+def test_a_test_that_may_reach_the_network_is_still_refused_the_proxy_port_and_its_child_too(
+    own_log: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``NETWORK_FILES`` test opens the network for itself and its children
+    (:data:`~guard.OPEN_VAR`), and the proxy's port stays closed for both: the open network
+    was let through ahead of the port rule (CI9b n1, #7965). The ``proxy_port`` mark alone
+    lifts it. Judged without a socket: nothing is sent either way."""
+    monkeypatch.setenv(guard.OPEN_VAR, "1")
+    assert guard.PROXY_PORT_OPEN_VAR not in os.environ
+    guard._hook("socket.connect", (None, STAND_IN))  # off this machine: the network is open
+    with pytest.raises(guard.NetworkRefused):
+        guard._hook("socket.connect", (None, ("127.0.0.1", guard.PROXY_PORT)))
+    assert _child([], PROXY_CONNECT) == "NetworkRefused"
+    refused = ("socket.connect", "127.0.0.1", guard.PROXY_PORT, "audit")
+    assert _tried(own_log) == [refused, refused]
+
+    monkeypatch.setenv(guard.PROXY_PORT_OPEN_VAR, "1")
+    guard._hook("socket.connect", (None, ("127.0.0.1", guard.PROXY_PORT)))  # lifted
+    assert _child([], PROXY_CONNECT) == "let through"
+    assert _tried(own_log) == [refused, refused]
+
+
 def test_the_proxy_port_rule_is_lifted_by_its_switch_alone() -> None:
     assert guard.proxy_port_closed(guard.PROXY_PORT, {})
     assert guard.proxy_port_closed(guard.PROXY_PORT, {guard.PROXY_PORT_OPEN_VAR: "0"})
@@ -726,7 +748,16 @@ def test_a_test_marked_proxy_port_may_reach_the_port_and_so_may_its_children(
 PROXY_PORT_FILES = frozenset({"tests/test_no_test_reaches_the_network.py"})
 """The test files that may mark a test ``proxy_port``, by name, as ``NETWORK_FILES`` are: this
 one, for the opt-in's own test. A file that serves a stand-in on the proxy's port is added here."""
-_MARKING = re.compile(r"mark\.proxy_port|PROXY_PORT_MARK|[\"']proxy_port[\"']")
+_MARKING = re.compile(
+    r"mark\.proxy_port\b"
+    r"|PROXY_PORT_MARK"
+    r"|(?:add_marker|Mark)\(\s*[\"']proxy_port[\"']"
+    r"|getattr\(\s*(?:pytest\.)?mark\s*,\s*[\"']proxy_port[\"']"
+)
+"""What marks a test ``proxy_port``: the mark by attribute (``@pytest.mark.proxy_port``, a
+``pytestmark``, a ``marks=``), conftest's name for it, or its name handed to pytest's own marking
+(``add_marker``, ``pytest.Mark``, ``getattr(pytest.mark, …)``). Never the bare word: a string
+``"proxy_port"`` in src is a setting's or a field's name, not a mark (CI9b n2, #7965)."""
 
 
 def test_the_proxy_port_opens_for_the_listed_files_alone() -> None:
@@ -739,6 +770,29 @@ def test_the_proxy_port_opens_for_the_listed_files_alone() -> None:
     deciding = {"tests/conftest.py", "tests/keychain_guard/rlx_network_guard.py"}  # its advice
     assert sorted(set(marking) - PROXY_PORT_FILES - deciding) == []
     assert conftest.PROXY_PORT_MARK == PROXY_PORT_MARK == "proxy_port"
+
+
+@pytest.mark.parametrize(
+    ("line", "marks"),
+    [
+        pytest.param("@pytest.mark.proxy_port", True, id="decorator"),
+        pytest.param("pytestmark = [pytest.mark.proxy_port]", True, id="pytestmark"),
+        pytest.param("pytest.param(1, marks=pytest.mark.proxy_port)", True, id="marks"),
+        pytest.param("request.node.add_marker('proxy_port')", True, id="add_marker"),
+        pytest.param('getattr(pytest.mark, "proxy_port")', True, id="getattr"),
+        pytest.param('pytest.Mark("proxy_port", (), {})', True, id="Mark"),
+        pytest.param("from tests.conftest import PROXY_PORT_MARK", True, id="conftest-s-name"),
+        pytest.param('settings = {"proxy_port": 9090}', False, id="a-setting-s-key"),
+        pytest.param('config.get("proxy_port")', False, id="a-setting-read"),
+        pytest.param("proxy_port = urlsplit(url).port", False, id="a-variable"),
+    ],
+)
+def test_a_mark_is_what_marks_a_test_proxy_port_and_the_bare_word_is_not(
+    line: str, marks: bool
+) -> None:
+    """What :func:`test_the_proxy_port_opens_for_the_listed_files_alone` lists a file for
+    (CI9b n2): a src setting named ``proxy_port`` would have been listed as a mark."""
+    assert bool(_MARKING.search(line)) is marks, line
 
 
 def test_the_proxy_s_health_read_answers_as_a_port_nothing_listens_on(own_log: Path) -> None:

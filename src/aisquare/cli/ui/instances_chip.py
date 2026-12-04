@@ -18,6 +18,7 @@ from rich.text import Text
 from textual.widgets import Static
 
 from aisquare.core.instances import Instance, host_name
+from aisquare.core.version import release_name
 
 HERE = "here"
 """The word that marks this asq's place in the chip."""
@@ -76,7 +77,7 @@ def chip_tooltip(live: Sequence[Instance], this_id: str | None) -> str:
     lines = ["rlx running on this home:"]
     for instance in live:
         mark = "  ← this rlx" if instance.id == this_id else ""
-        lines.append(f"• rlx {instance.version} — {instance.where}{mark}")
+        lines.append(f"• {release_name(instance.version)} — {instance.where}{mark}")
     if differ(live):
         lines.append("They run different releases: quit the older one (q in it).")
     return "\n".join(lines)

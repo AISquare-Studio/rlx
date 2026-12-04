@@ -226,6 +226,10 @@ ALLOWED: dict[str, str] = {
     "services/diagnostics.py::_check_other_agents": "doctor-fix: the coding-agent rows' fixes",
     "services/diagnostics.py::_check_remote_control": "doctor-fix: the Remote Control row's fix",
     "services/diagnostics.py::_check_role_bindings.unset": "doctor-fix: returns the fix line",
+    "services/diagnostics.py::_check_service": (
+        "doctor-fix: the start its row's fix names, and its OK row offers, a quiet button in asq "
+        "(SV1); its detail says it as detail_advice"
+    ),
     "services/diagnostics.py::_coders_missed": (
         "doctor-fix: the connects its rows' fixes name; its detail's clause says them in "
         "detail_advice"

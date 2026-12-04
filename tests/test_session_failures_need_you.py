@@ -1,5 +1,5 @@
 """A turn that failed on an API error, and a hand-over that could not start its replacement,
-need the person: each takes one row on the board's needs-you lane, counts in the 🔔 and rings
+need the person: each takes one row on the board's needs-you lane, puts the ● on its card and rings
 the bell once when it starts (0.10.3's RA3 and RA6, the needs-you audit's M1 and M2).
 
 The owner's relax principle (#6683, #7005): the bell and the lane flag only when rlx itself
@@ -206,7 +206,7 @@ def test_a_turn_that_failed_on_an_api_error_takes_one_lane_row_and_rings_once(
     alpha: ProjectInfo, error: str, message: str, said: str
 ) -> None:
     """``coder-1``'s turn ends on an API error: the next frame gives it one lane row, saying
-    what happened and the one thing to do, a 🔔 on alpha's card, and one bell. The frames after
+    what happened and the one thing to do, a ● on alpha's card, and one bell. The frames after
     it, the failure standing, ring no more. The row's key opens ``coder-1``'s view, where its
     pane is."""
 
@@ -229,10 +229,10 @@ def test_a_turn_that_failed_on_an_api_error_takes_one_lane_row_and_rings_once(
 
     seen = drive(go)
     lane, chips, bells = seen["before"]
-    assert lane == [] and "🔔" not in chips and bells == [], seen["before"]
+    assert lane == [] and "●" not in chips and bells == [], seen["before"]
     lane, chips, bells = seen["after"]
     assert lane == [f"1  ❗ {said}   selects it"], lane
-    assert "🔔1" in chips.split(), chips
+    assert "●" in chips.split(), chips  # one dot, no count (OA3)
     assert bells == ["rung"], "one bell for the one flip"
     assert seen["later"] == seen["after"], "the failure stands: no second bell, no second row"
     assert seen["opened"] == f"agent-{CODER}"
@@ -256,8 +256,8 @@ def _agent_gone() -> None:
 def test_a_failed_turn_clears_when_the_next_turn_starts_or_the_agent_ends(
     alpha: ProjectInfo, then: Any
 ) -> None:
-    """The failure's row and 🔔 stand until a hook moves the session past it (the next turn's
-    prompt) or the agent ends: then the lane says nothing needs you, the card has no 🔔, and
+    """The failure's row and ● stand until a hook moves the session past it (the next turn's
+    prompt) or the agent ends: then the lane says nothing needs you, the card has no ●, and
     nothing rings again."""
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
@@ -278,9 +278,9 @@ def test_a_failed_turn_clears_when_the_next_turn_starts_or_the_agent_ends(
     seen = drive(go)
     lane, chips = seen["failed"]
     assert lane == ["1  ❗ coder-1's turn failed: open it to retry   selects it"], lane
-    assert "🔔1" in chips.split(), chips
+    assert "●" in chips.split(), chips  # one dot, no count (OA3)
     lane, chips = seen["cleared"]
-    assert lane == [] and "🔔" not in chips, seen["cleared"]
+    assert lane == [] and "●" not in chips, seen["cleared"]
     assert seen["lead"].startswith("nothing needs you"), seen["lead"]
     assert seen["bells"] == ["rung"], "the flip into the need rang once; its end rings nothing"
 
@@ -327,7 +327,7 @@ def test_a_hand_over_whose_replacement_did_not_start_takes_one_lane_row_and_ring
     """A hand-over stops ``coder-1`` (its ``/exit``, its window killed) and starts the
     replacement: meanwhile the row is out of the listing, and nothing needs the person. The
     replacement does not start: the next frame shows ``coder-1``'s ended row again (💤, where
-    Restart is), with one lane row, a 🔔 on the card and one bell. The frames after ring no
+    Restart is), with one lane row, a ● on the card and one bell. The frames after ring no
     more. The row's key opens ``coder-1``'s view."""
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
@@ -355,11 +355,11 @@ def test_a_hand_over_whose_replacement_did_not_start_takes_one_lane_row_and_ring
 
     seen = drive(go)
     lane, chips, bells = seen["moving"]
-    assert lane == [] and "🔔" not in chips and bells == [], seen["moving"]
+    assert lane == [] and "●" not in chips and bells == [], seen["moving"]
     assert seen["listed while moving"] == ["agt_coder_2"], seen["listed while moving"]
     lane, chips, bells = seen["abandoned"]
     assert lane == [NOT_RESTARTED_ROW], lane
-    assert "🔔1" in chips.split(), chips
+    assert "●" in chips.split(), chips  # one dot, no count (OA3)
     assert bells == ["rung"], "one bell for the one flip"
     assert "coder-1" in seen["row"] and "💤 exited" in seen["row"], seen["row"]
     assert seen["later"] == seen["abandoned"], "it stands: no second bell, no second row"
@@ -392,7 +392,7 @@ def test_a_hand_over_s_row_clears_once_a_replacement_starts_or_its_hour_passes(
     alpha: ProjectInfo, monkeypatch: pytest.MonkeyPatch, then: str, now: datetime
 ) -> None:
     """The ended row's need stands until a row of its label starts (the replacement after all,
-    or a Restart) or its hour passes: then it leaves the lane and the 🔔, and the ended row
+    or a Restart) or its hour passes: then it leaves the lane and the ●, and the ended row
     leaves the listing as any killed window's does."""
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
@@ -411,9 +411,9 @@ def test_a_hand_over_s_row_clears_once_a_replacement_starts_or_its_hour_passes(
 
     seen = drive(go)
     lane, chips = seen["abandoned"]
-    assert lane == [NOT_RESTARTED_ROW] and "🔔1" in chips.split(), seen["abandoned"]
+    assert lane == [NOT_RESTARTED_ROW] and "●" in chips.split(), seen["abandoned"]
     lane, chips = seen["cleared"]
-    assert lane == [] and "🔔" not in chips, seen["cleared"]
+    assert lane == [] and "●" not in chips, seen["cleared"]
     assert CODER not in seen["rows"], seen["rows"]
 
 
@@ -466,7 +466,7 @@ def test_waiting_and_a_stop_someone_asked_for_take_no_row_and_ring_no_bell(
     """Not needs (the relax principle): a usage limit with a known reset is ⏳, waiting; a
     hand-over that found no room waits for that reset and resumes by itself; an agent the
     person or another agent (the manager) stopped exited cleanly, as asked. None takes a lane
-    row, a 🔔 or a bell, and no row is flagged."""
+    row, a ● or a bell, and no row is flagged."""
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -484,7 +484,7 @@ def test_waiting_and_a_stop_someone_asked_for_take_no_row_and_ring_no_bell(
         }
 
     seen = drive(go)
-    assert seen["lane"] == [] and "🔔" not in seen["chips"], seen
+    assert seen["lane"] == [] and "●" not in seen["chips"], seen
     assert seen["bells"] == [], seen["bells"]
     assert not any(seen["needs"].values()), seen["needs"]
     if then in (_limited_with_a_reset, _waits_for_the_reset):

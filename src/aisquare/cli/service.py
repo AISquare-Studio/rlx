@@ -21,7 +21,7 @@ from aisquare.cli.common import expected_config_write_errors, fail
 from aisquare.core import paths
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
-from aisquare.core.version import PRODUCT_NAME
+from aisquare.core.version import PRODUCT_NAME, release_name
 
 if TYPE_CHECKING:
     from aisquare.services.service_host import ServiceStatus
@@ -212,12 +212,15 @@ def service_install(
 ) -> None:
     """Start the service at each login (on by default): a LaunchAgent on macOS, a systemd user
     unit on Linux and in WSL. Starts it now too, and adds it back after a removal elsewhere."""
-    from aisquare.services import service_login
+    from aisquare.services import service_host, service_login
 
     if if_undecided:
         with expected_config_write_errors():
             said = service_login.register_by_default(by_installer=True)
-        _say({"said": said}, said)
+        # An item already set up was only refreshed: the service runs from this install now,
+        # not only from the next login, and one of another release goes (SV1). Never fails.
+        started = _after_an_install(service_host)
+        _say({"said": said, "service": started}, "\n".join(filter(None, (said, started))))
         return
     if linger is None:
         linger = _ask_to_linger()
@@ -231,6 +234,18 @@ def service_install(
         {"at_login": done.state.to_json(), "notes": list(done.notes)},
         "\n".join((line, *(f"note: {note}" for note in done.notes))),
     )
+
+
+def _after_an_install(service_host: Any) -> str | None:
+    """``service_host.after_an_install``, by the install now in place (the installers' step,
+    the upgrade's refresh): what it says, and never a failure, the install being done."""
+    if sys.platform == "win32":
+        return None
+    try:
+        said: str | None = service_host.after_an_install()
+    except Exception as exc:  # the install is done: what the service could not, said
+        said = f"the {SERVICE} was not started: {exc}"
+    return said
 
 
 def _ask_to_linger() -> bool:
@@ -257,14 +272,19 @@ def _ask_to_linger() -> bool:
 def service_refresh() -> None:
     """The upgrade's step, run by the install it put in place: this home's login item rewritten
     as this install writes it (its path to rlx, its PATH), when one is there and rlx's. Never
-    makes one, and touches nothing while config.toml cannot be read."""
-    from aisquare.services import service_login
+    makes one, and touches nothing while config.toml cannot be read.
+
+    Then the service, as the installers' step leaves it (SV1): one that starts at login runs
+    now, from the item just rewritten, so the tray shows after the upgrade and not only from
+    the next login. Every upgrade runs this step, whichever release runs the upgrade: one
+    before 0.10.3 starts again only a service that ran before it. One the person turned off
+    stays off; one the upgrade stopped is started again by the upgrade, as before."""
+    from aisquare.services import service_host, service_login
 
     refreshed = service_login.refresh_the_item()
-    _say(
-        {"refreshed": refreshed},
-        "the login item was refreshed" if refreshed else "the login item was left as it is",
-    )
+    started = _after_an_install(service_host)
+    item = "the login item was refreshed" if refreshed else "the login item was left as it is"
+    _say({"refreshed": refreshed, "service": started}, "\n".join(filter(None, (item, started))))
 
 
 @app.command("uninstall")
@@ -298,7 +318,9 @@ def status_lines(found: ServiceStatus, now: datetime | None = None) -> list[str]
     if instance is None:
         return [f"the {SERVICE} is not running"]
     uptime = _duration(found.uptime(now or datetime.now(UTC)) or 0.0)
-    lines = [f"the {SERVICE} runs: rlx {instance.version}, pid {instance.pid}, up {uptime}"]
+    lines = [
+        f"the {SERVICE} runs: {release_name(instance.version)}, pid {instance.pid}, up {uptime}"
+    ]
     if found.mismatch is not None:
         lines.append(f"⚠ {found.mismatch}")
     parts = found.to_json(now).get("parts") or {}

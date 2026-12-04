@@ -46,7 +46,7 @@ from aisquare.core.spawn import (
 from aisquare.core.store import damaged_store_recovery, store_session
 from aisquare.core.stubs import stub
 from aisquare.core.terminal import outer_terminal
-from aisquare.core.version import DISTRIBUTION, __version__
+from aisquare.core.version import DISTRIBUTION, __version__, release_name
 from aisquare.core.workspace import active_project, git_common_root
 from aisquare.models import (
     CheckStatus,
@@ -227,6 +227,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # Warns when two asqs, or an asq and this aisquare, run different releases (#20), so
             # it waits with the late rows.
             _check_instances(),
+            # Beside the rlx processes that run: whether rlx's service does, which the tray shows
+            # with (SV1). It warns only when it starts at login and does not run: a late row.
+            *_optional(_check_service()),
             # The experimental switches, captain and Remote (#46): one ok row, and how to
             # turn one on while it is off.
             _experimental_check(),
@@ -3365,6 +3368,44 @@ def _check_file_events() -> DoctorCheck | None:
     )
 
 
+def _check_service() -> DoctorCheck | None:
+    """``service`` (SV1): whether rlx's service runs, which the tray shows with, and whether
+    it starts at login. Read-only: the registry and the OS's login tools. ``None`` on native
+    Windows, where it runs inside WSL. Not running while it starts at login warns, its fix the
+    one button that starts it: rlx failed there, and the person acts (the owner's relax
+    principle; no bell, no need). Turned off by the person, it is an ok row whose button is
+    quiet."""
+    if sys.platform == "win32":
+        return None
+    from aisquare.services import service_host, service_login
+
+    name = "service"  # not "rlx service", which reads as a command in asq (R13)
+    try:
+        if (uncreated := _uncreated_home(name)) is not None:
+            return uncreated
+        found = service_host.service_status()
+        at_login = service_login.at_login_state()
+    except Exception as exc:  # diagnostics must never crash
+        return _ok(name, f"not evaluated ({exc})")
+    login = (
+        "it starts at login" if at_login.on else f"it does not start at login: {at_login.why_off}"
+    )
+    start = prog.words("service", "start")
+    if found.instance is not None:
+        return _ok(
+            name,
+            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}",
+        )
+    if at_login.on:
+        return _warn(name, f"not running, so the tray does not show; {login}", start)
+    return _ok(
+        name,
+        f"not running, so the tray does not show; {login}"
+        + prog.detail_advice(f"; `{start}` starts it"),
+        offer=start,
+    )
+
+
 def _check_watcher() -> DoctorCheck:
     """``fleet watcher``: whether ``aisquare watch`` runs for this home, and how old its
     last look is (P2-W2, #284). Warn when it runs but has not looked for three intervals: a
@@ -3532,8 +3573,8 @@ def _check_instances() -> DoctorCheck:
         named = "; ".join(f"{i.label}: schema {i.schema}" for i in others)
         return _warn(
             name,
-            f"{len(live)} running, {len(others)} on another release than this rlx "
-            f"{me.version} (schema {me.schema}): {named}",
+            f"{len(live)} running, {len(others)} on another release than this "
+            f"{release_name(me.version)} (schema {me.schema}): {named}",
             "Quit "
             + ("it" if len(others) == 1 else "each of them")
             + f" (q in that rlx), then start {prog.word()} again, so one release uses this home",
