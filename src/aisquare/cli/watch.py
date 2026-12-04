@@ -686,6 +686,16 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
             """The one board this app hosts (what tests and actions reach for)."""
             return self.query_one(BoardPanel)
 
+        def _board_shown(self) -> BoardPanel | None:
+            """The board, while this app is up and shows it: ``None`` once the app has begun to
+            quit (``q``, or a failure: its ``return_code`` is set) or its screen holds no board.
+            The fleet read is a thread, and it can land then (BW1): ``run_test`` ends an app by
+            pruning its screens while the app still handles what is queued, and a read that
+            landed there asked :attr:`board` for a board that was gone (``NoMatches``)."""
+            if self.return_code is not None:
+                return None
+            return next(iter(self.query(BoardPanel)), None)
+
         def compose(self) -> ComposeResult:
             shown: ProjectInfo | None = project
             if shown is None:
@@ -741,17 +751,20 @@ def _build_app_class(interval: float, project: ProjectInfo | None = None) -> Any
         def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
             if event.worker.group != FLEET_WORKER:
                 return
+            board = self._board_shown()
+            if board is None:  # quit before the read landed: nothing to show it on, nor say
+                return
             if event.state is WorkerState.SUCCESS and isinstance(event.worker.result, tuple):
                 self._fleet_said_unread = False
                 rows, bell = event.worker.result
                 quiet = self.silenced if bell is None else not bell  # unreadable: as shown
                 if quiet != self.silenced:  # turned on or off in asq, or in the file
                     self.silenced = quiet
-                    self.board.show_silence()
-                self.board.show_agents(rows)
+                    board.show_silence()
+                board.show_agents(rows)
             elif event.state is WorkerState.ERROR:
                 _log.warning("board -w could not read the fleet (%r)", event.worker.error)
-                self.board.fleet_unread()
+                board.fleet_unread()
                 if not self._fleet_said_unread:
                     self._fleet_said_unread = True
                     self.notify(FLEET_UNREAD, timeout=8, markup=False)
