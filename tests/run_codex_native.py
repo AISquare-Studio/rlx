@@ -6,7 +6,8 @@
 that was not skipped, and none failed. ``--any-version`` is the nightly leg's: whatever
 ``latest`` installed, said in the log, so Codex's drift shows before a user meets it.
 ``--no-skips`` is the macOS leg's: there Codex's sandbox starts a command, so its sandbox and
-automatic-reviewer tests run, and one skipped fails the leg.
+automatic-reviewer tests run, and one skipped fails the leg. pytest dumps a native test's
+threads at :data:`HANG_DUMP_SECONDS`, past the slowest one's healthy run.
 """
 
 from __future__ import annotations
@@ -25,6 +26,18 @@ from pathlib import Path
 #: suite on each.
 CODEX_VERSIONS = ("0.164.0", "0.166.0", "0.167.0")
 NATIVE_MODULE = Path(__file__).with_name("test_codex_native.py")
+
+#: When pytest dumps a native test's threads (``faulthandler_timeout``), for this suite alone:
+#: 1.5 times the slowest native test's longest passing run,
+#: ``test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_human`` on macOS
+#: (303 s in run 45647266263, 283.6 s in 46541119203; 199-273 s on ubuntu). The suite's 300 s
+#: (pyproject.toml) is where that test ends on macOS, and there the dump fired as it removed
+#: its home, inside the suite's Keychain guard (an audit hook). CPython 3.12's watchdog never
+#: finishes a dump that walks a thread running an audit hook: pytest's cancel at the test's
+#: end waited for it, and the leg ran out its 30 minutes (job 144599732190). It stays under
+#: half the shortest leg's job timeout (ubuntu's 20 minutes): a test that hangs in a leg's
+#: first half is still named before the leg is cancelled.
+HANG_DUMP_SECONDS = 450
 
 
 def installed_version() -> str:
@@ -64,6 +77,8 @@ def run(argv: Sequence[str] | None = None) -> int:
                 "pytest",
                 "-ra",
                 "--durations=0",
+                "-o",
+                f"faulthandler_timeout={HANG_DUMP_SECONDS}",
                 str(NATIVE_MODULE),
                 f"--junitxml={report}",
             ],

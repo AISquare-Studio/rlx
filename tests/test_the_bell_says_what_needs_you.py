@@ -218,9 +218,9 @@ def test_nothing_sits_over_the_panes_and_f6_opens_nothing(size: tuple[int, int])
 @pytest.mark.usefixtures("alpha_needs_you")
 def test_the_bell_counts_what_needs_you_and_the_lane_opens_it() -> None:
     """The sidebar's ● is on alpha's card, with no count, and on ``coder-1``'s row, none on beta's;
-    alpha's lane lists the waiting agent and the question in its order, and not the blocked
-    card, which Work lists (RA1); ``1`` selects the waiting agent (its view opens, where its
-    pane is answered)."""
+    alpha's lane lists the waiting agent, and not the blocked card, which Work lists (RA1), nor
+    the manager's question, which its ❓ line on the Stream says (RA7); ``1`` selects the
+    waiting agent (its view opens, where its pane is answered)."""
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -243,7 +243,6 @@ def test_the_bell_counts_what_needs_you_and_the_lane_opens_it() -> None:
     assert "●" in seen["coder row"], seen["coder row"]
     assert [line.split("   ")[0] for line in seen["lane"]] == [
         "1  ● coder-1 waits for you in its pane",
-        "2  ❓ manager asks: staging or prod first?",
     ], seen["lane"]
     assert BLOCKED in seen["work"], seen["work"]
     assert seen["after 1"] == f"agent-{CODER}"
@@ -299,7 +298,6 @@ def test_the_lane_and_the_sidebar_read_one_needs_model(script: Script, now: date
     assert [line.split("   ")[0] for line in seen["lane"]] == [
         "1  ● coder-1 waits for you in its pane",
         "2  🚫 coder-3 couldn't be moved: open it to move it",
-        "3  ❓ manager asks: staging or prod first?",
     ], seen["lane"]
 
 

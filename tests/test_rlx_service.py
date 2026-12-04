@@ -861,7 +861,9 @@ def test_the_service_sweep_asks_each_login_once_in_six_hours_whatever_the_keycha
 
     reads: list[tuple[str, str]] = []
 
-    def keychain(service: str, account: str, *, fresh: bool = False) -> Any:
+    def keychain(
+        service: str, account: str, *, fresh: bool = False, again: str | None = None
+    ) -> Any:
         reads.append((service, account))
         if answer == "not found":
             return accounts_core.KeychainRead(found=False)
@@ -906,7 +908,9 @@ def test_the_service_sweep_asks_the_keychain_only_for_a_login_it_has_a_use_for(
 
     reads: list[tuple[str, str]] = []
 
-    def keychain(service: str, account: str, *, fresh: bool = False) -> Any:
+    def keychain(
+        service: str, account: str, *, fresh: bool = False, again: str | None = None
+    ) -> Any:
         reads.append((service, account))
         return accounts_core.KeychainRead(found=False)
 
