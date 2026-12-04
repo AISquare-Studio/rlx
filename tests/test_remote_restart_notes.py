@@ -8,7 +8,8 @@ Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles". Now:
 - ``api/agent/restart`` answers the receipt's notes in the phone's words. The page draws
   them once (a failure its toast says is not said again), beside the row the restart
   started, in the agent's view and on the Fleet tab, until another row holds the label.
-  ``tests/js/remote_restart_notes.js`` is fed the real handler's body.
+  ``tests/js/remote_restart_notes.js`` is fed the real handler's body. A Switch's answer
+  carries its notes as a restart's does, and the page draws them the same (#8211).
 - Every sentence built for the phone (``program.for_the_phone``) says each of asq's places
   as rlx's, on the machine, and so does one of rlx's board lines on the Board tab
   (``core.places``: each place named once, beside the phone's words for it).
@@ -18,6 +19,7 @@ Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles". Now:
 from __future__ import annotations
 
 import ast
+import dataclasses
 import json
 import re
 from collections.abc import Callable
@@ -34,7 +36,7 @@ from aisquare.core.config import FleetRoleSettings
 from aisquare.core.places import ON_THE_MACHINE, on_the_machine
 from aisquare.models import ProjectInfo
 from aisquare.services import fleet as fleet_service
-from aisquare.services.fleet import FleetError, RestartReceipt
+from aisquare.services.fleet import FleetError, RestartReceipt, SwitchReceipt
 from tests.test_remote_actions import (  # noqa: F401 - fixtures, by name
     LABEL,
     PINNED,
@@ -115,11 +117,52 @@ def test_a_restart_from_the_phone_answers_its_notes_and_the_page_draws_them_besi
     assert (answer["started"]["id"], answer["replaced"]["id"]) == ("agt_two", "agt_one")
     report = _node_report(NOTES_HARNESS, env={"ASQ_RESTART_ANSWER": json.dumps(answer)})
     view = report["agentView"]
-    beside = ["From its restart:", ACCOUNT_NOTE, legacy_on_the_phone]
+    beside = ["From its launch:", ACCOUNT_NOTE, legacy_on_the_phone]
     assert view["before"] == []
     assert view["answered"]["noted"] == [], "nothing beside the row the fleet still names"
     assert view["answered"]["toasts"] == [f"Restarted {LABEL}, but not all of it: {CLAIMS}"]
     assert view["started"] == [beside], "each note once; the failure is the toast's"
+    assert view["again"] == [beside], "drawn once over three more fleet frames, not once each"
+    assert view["tab"] == [f"row {LABEL}", "notes: " + " | ".join(beside)]
+    assert view["later"] == [f"row {LABEL}"], "another row under the label: not its notes"
+    assert report["ledger"]["noted"] == [beside], "an answer the ledger brings back too"
+
+
+SWITCH_NOTE = "headroom: slot 2 has the most left"
+
+
+def test_a_switch_from_the_phone_answers_its_notes_and_the_page_draws_them_as_a_restart_s(
+    phone: Phone,  # noqa: F811
+    needs: FakeNeeds,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    receipts: Receipts,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Switch answers its receipt's notes as a Restart does (Remote's switch handler), and the
+    page dropped them (#8211, MINOR 2): a switch at a usage limit is the phone's common case.
+    They are drawn as a restart's are, from the sheet's answer and from the ledger's."""
+    _row(project)
+
+    def switch(*args: Any, **kwargs: Any) -> SwitchReceipt:
+        kwargs["before_stop"]()
+        notes = [SWITCH_NOTE, "resumed its transcript", SWITCH_NOTE]
+        return dataclasses.replace(receipts.switch, notes=notes)
+
+    monkeypatch.setattr(fleet_service, "switch", switch)
+
+    response = phone.post("agent/switch", **PINNED)
+
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    assert answer["notes"] == [SWITCH_NOTE, "resumed its transcript", SWITCH_NOTE]
+    assert (answer["started"]["id"], answer["stopped"]["id"]) == ("agt_two", "agt_one")
+    env = {"ASQ_RESTART_ANSWER": json.dumps(answer), "ASQ_ACTION": "switch"}
+    report = _node_report(NOTES_HARNESS, env=env)
+    view = report["agentView"]
+    beside = ["From its launch:", SWITCH_NOTE, "resumed its transcript"]
+    assert view["answered"]["toasts"] == [f"Switched {LABEL}"]
+    assert view["answered"]["noted"] == [], "nothing beside the row the fleet still names"
+    assert view["started"] == view["again"] == [beside], "each note once, drawn once"
     assert view["tab"] == [f"row {LABEL}", "notes: " + " | ".join(beside)]
     assert view["later"] == [f"row {LABEL}"], "another row under the label: not its notes"
     assert report["ledger"]["noted"] == [beside], "an answer the ledger brings back too"
@@ -234,6 +277,50 @@ def test_a_refusal_a_restart_from_the_phone_meets_says_it_is_settled_on_the_mach
     assert "▸" not in said and "Settings" not in said, "no page of asq's"
 
 
+def test_the_refusal_of_an_install_the_sandbox_writes_says_rlx_s_agent_setup_on_the_phone(
+    phone: Phone,  # noqa: F811
+    needs: FakeNeeds,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A Restart or a Switch from the phone can meet the refusal of an rlx install the launch's
+    sandbox may write (``store_broker._remedy``, raised by fleet's
+    ``_refuse_an_install_the_sandbox_writes``). It named Welcome's agent step, a screen of
+    asq's (#8211, MINOR 1). The phone says rlx's agent setup on the machine; asq's words are
+    rc's."""
+    from aisquare.core.agent_adapters.types import SandboxWrites
+    from aisquare.services import store_broker
+
+    temporary = tmp_path.resolve()
+    writes = SandboxWrites(writable=(temporary,), temporary=(temporary,))
+
+    def restart(*args: Any, **kwargs: Any) -> RestartReceipt:
+        raise FleetError(store_broker._remedy(temporary / "rlx-install", writes))
+
+    _row(project)
+    monkeypatch.setattr(fleet_service, "restart", restart)
+
+    response = phone.post("agent/restart", **PINNED)
+    prog.enter_app()
+    try:
+        in_asq = store_broker._remedy(temporary / "rlx-install", writes)
+    finally:
+        prog.leave_app()
+
+    assert in_asq == (
+        f"reinstall rlx outside {temporary}, which every such sandbox may write, with rlx's "
+        "installer, connect the agent's hooks with that install (Connect, on Welcome's agent "
+        "step), then launch again"
+    )
+    said = response.json()["message"]
+    assert response.status_code >= 400
+    assert said == in_asq.replace(
+        "Connect, on Welcome's agent step", "rlx's agent setup on the machine"
+    )
+    assert "Welcome" not in said
+
+
 @pytest.mark.parametrize("name", sorted(REFUSALS))
 def test_the_refusal_s_words_in_asq_and_at_a_shell_are_rc_s(name: str) -> None:
     build, shell, app, _phone = REFUSALS[name]
@@ -265,7 +352,7 @@ def test_the_phone_s_words_for_each_place_name_no_page_and_say_them_once() -> No
     assert (on_the_machine(tray), on_the_machine(deeper)) == (tray, deeper)
 
 
-ASQ_PLACE = re.compile(r"(?<!System )Settings ▸|App settings|Accounts page|Spawn dialog")
+ASQ_PLACE = re.compile(r"(?<!System )Settings ▸|App settings|Accounts page|Spawn dialog|Welcome")
 """A page of asq's a sentence names (macOS's own System Settings aside). Remote's own
 sentences name its page on the machine as ``rlx's Settings > Remote control, on the machine``
 (``remote_server.REMOTE_CONTROL``), as they did."""
@@ -277,6 +364,7 @@ NOT_ON_THE_PHONE: dict[str, str] = {
     "core/experimental.py::remote_off": "the CLI's refusal while Remote is off: a phone is "
     "served only while it is on",
     "core/spawn.py::<module>": "a seam's description (test_spawn_seams), not a sentence",
+    "services/diagnostics.py::_coders_missed": "the Doctor's claude-code row; the phone shows none",
 }
 """The sentences of ``services`` and ``core`` naming a page of asq's that the phone's words
 would keep, each with why the phone never gets it (PL7, objective 3)."""

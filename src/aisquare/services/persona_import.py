@@ -45,6 +45,7 @@ from aisquare.core import harness
 from aisquare.core import program as prog
 from aisquare.core.paths import aisquare_home
 from aisquare.core.personas import BODY_SOFT_CAP, SKILL_NAME_MAX
+from aisquare.core.places import APP_SETTINGS
 
 if TYPE_CHECKING:
     from aisquare.services.agent_launch import ResolvedAgent
@@ -84,7 +85,7 @@ _CLOSE = "SOURCE>>>"
 
 NO_ENGINE_IN_APP = (
     "install the manager's agent and sign it in on the Accounts page, or change the manager's "
-    "preset in Settings ▸ App settings; the api engine needs Anthropic credentials set in the "
+    f"preset in {APP_SETTINGS}; the api engine needs Anthropic credentials set in the "
     "environment rlx runs in"
 )
 """What the Import dialog says to do when no import engine could run: where in rlx the

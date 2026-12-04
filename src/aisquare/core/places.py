@@ -32,6 +32,11 @@ EXPERIMENTAL_IN_SETTINGS = "Settings ▸ App settings ▸ Experimental"
 APP_SETTINGS = "Settings ▸ App settings"
 """App settings itself, where a sentence names no tab of it: a role's preset or persona."""
 
+CONNECT_ON_WELCOME = "Connect, on Welcome's agent step"
+"""Where the app connects an agent's hooks with this install: Welcome's agent step. The refusal
+of an rlx install a launch's sandbox may write sends a person there (``store_broker._remedy``),
+and a Restart or a Switch done on the phone meets that refusal."""
+
 ON_THE_MACHINE: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(re.escape(ROLES_IN_SETTINGS)), "rlx's role settings on the machine"),
     (re.compile(re.escape(PRESETS_IN_SETTINGS)), "rlx's presets on the machine"),
@@ -41,6 +46,7 @@ ON_THE_MACHINE: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bon the Accounts page\b"), "in rlx's accounts on the machine"),
     (re.compile(r"\bthe Accounts page\b"), "rlx's accounts on the machine"),
     (re.compile(r"\bthe Spawn dialog\b"), "rlx's Spawn on the machine"),
+    (re.compile(re.escape(CONNECT_ON_WELCOME)), "rlx's agent setup on the machine"),
 )
 """Each place of asq's a sentence for the phone can name, longest first, and how the phone
 says it: where in rlx, on the machine, never a page path the phone does not have. A phone's

@@ -932,7 +932,7 @@ function settleFromLedger(entries) {
       savePending();
       const not = res.ok && untold(res.data);
       toast(verb + ": " + (res.ok ? "done" + (not && " — " + not) : failText(res)));
-      if (res.ok && entry.endpoint === "agent/restart") keepNotes(res.data);
+      if (res.ok && /^agent\/(restart|switch)$/.test(entry.endpoint)) keepNotes(res.data);
     }
   }
 }
@@ -2127,7 +2127,7 @@ function untold(d) {
   return d.prompt_typed === false ? plainText(d.how) + (why && " — " + why) + ". Tell it what to do" : why;
 }
 
-/* A restart's notes, once each but the failures its toast says, beside the row it started. */
+/* A launch's notes, once each but the failures its toast says, beside the row it started. */
 function keepNotes(data) {
   const d = obj(data), texts = (list) => (Array.isArray(list) ? list : []).map(plainText);
   S.noted.set(obj(d.started).id, [...new Set(texts(d.notes))].filter((n) => n && !texts(d.failures).includes(n)));
@@ -2138,7 +2138,7 @@ function notesOf(row) {
   const notes = (row && S.noted.get(row.agent.id)) || [];
   if (!notes.length) return [];
   const box = el("div", "event noted");
-  box.append(el("p", "muted", "From its restart:"), ...notes.map((n) => el("p", "text", n)));
+  box.append(el("p", "muted", "From its launch:"), ...notes.map((n) => el("p", "text", n)));
   return [box];
 }
 
@@ -2203,7 +2203,7 @@ function actionSheet(kind, ctx) {
       if (res.ok) {
         sheet.close();
         toast(doneSentence(kind, label, res.data));
-        if (kind === "restart") keepNotes(res.data);
+        if (kind !== "stop") keepNotes(res.data);
         refreshNeeds();
         return;
       }

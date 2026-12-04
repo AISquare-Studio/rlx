@@ -7282,8 +7282,7 @@ def _chosen_persona(
             f"[fleet.roles.{role}].persona = {name!r}: {exc.rule} — "
             + prog.shell_advice(
                 "fix the key or pass --persona",
-                app=f"change {role}'s persona in Settings ▸ App settings, or choose another "
-                "Persona",
+                app=f"change {role}'s persona in {APP_SETTINGS}, or choose another Persona",
             )
         ) from exc
     # ``harness.base_role``: a seat of a profiled role counts as it, and a declared role

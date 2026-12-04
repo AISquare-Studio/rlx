@@ -1456,7 +1456,9 @@ def test_an_install_the_sandbox_may_write_is_refused_in_rlx_s_words_in_the_app(
     """Manager #5704 (4): ``store_broker._remedy``, which a fleet launch's refusal says
     (``fleet._refuse_an_install_the_sandbox_writes``), named two install commands, a flag, a
     setting's key and an ``agents connect`` in the app. Each of its four remedies says rlx's
-    installer there; the CLI's, and the sandboxed agent's, are byte for byte."""
+    installer there; the CLI's, and the sandboxed agent's, are byte for byte. The phone's are
+    the app's, but for Welcome's agent step, which it says as rlx's agent setup on the
+    machine."""
     monkeypatch.delenv("TMPDIR", raising=False)
     writes = ["codex", "--sandbox", "workspace-write"]
     checkout = beyond_tmp / "Code" / "Proj"
@@ -1478,7 +1480,11 @@ def test_an_install_the_sandbox_may_write_is_refused_in_rlx_s_words_in_the_app(
         finally:
             prog.leave_app()
         with prog.for_the_phone():
-            assert _launch_refusal(argv, cwd) == app, name
+            phone = _launch_refusal(argv, cwd)
+        # The phone has no Welcome: where in rlx, on the machine (tester #8211, MINOR 1).
+        welcome = ("Connect, on Welcome's agent step", "rlx's agent setup on the machine")
+        assert phone == app.replace(*welcome), (name, phone)
+        assert "Welcome" not in phone, (name, phone)
         assert "(`uv tool install aisquare-cli`, or `pipx install aisquare-cli`)" in shell, name
         assert "rlx's installer" in app, (name, app)
         if "connect the agent's hooks" in app:  # where in rlx (reviewer #5748, nit 4)
