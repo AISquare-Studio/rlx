@@ -33,7 +33,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlparse
 
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import spawn
@@ -325,8 +324,7 @@ def inherited_routing(env: Mapping[str, str]) -> tuple[str, ...]:
     shell set up by hand from Kimi's own guide exports a Kimi key as ``ANTHROPIC_API_KEY``) and
     would otherwise reach the Anthropic API. Empty for any other environment."""
     base_url = env.get(claude_provider.BASE_URL_VAR, "").strip()
-    kimi_hosts = {urlparse(url).hostname for url in claude_provider.REGIONS.values()}
-    routed_url = bool(base_url) and urlparse(base_url).hostname in kimi_hosts
+    routed_url = bool(base_url) and claude_provider.kimi_region(base_url) is not None
     kimi_model = any(
         claude_kimi.is_kimi_model(env.get(name, "")) for name in claude_provider.MODEL_VARS
     )
