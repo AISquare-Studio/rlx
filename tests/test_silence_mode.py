@@ -560,7 +560,7 @@ def test_the_board_the_manager_tab_and_the_agent_view_draw_no_mark_in_silence(
     needs = "needs you: Claude needs your permission"
     if silence:
         assert not any("waits for you in its pane" in row for row in seen["lane"]), seen["lane"]
-        assert any("manager asks: staging or prod first?" in row for row in seen["lane"])
+        assert any("staging or prod first?" in line for line in seen["stream"]), seen["stream"]
         for where in ("lane", "stream"):
             assert not any(MARK in row for row in seen[where]), (where, seen[where])
         for where in ("team", "select", "strip", "info"):

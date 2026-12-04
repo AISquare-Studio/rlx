@@ -659,8 +659,8 @@ has no words beside it (OA3)."""
 def bells_of(statuses: Iterable[FleetAgentStatus]) -> int:
     """How many needs ``statuses`` hold: the needs model's, one per need. A row's, and a
     project's once (RA5: a manager down with none to replace it, tmux not answering), so it is
-    the lane's rows that are not questions, and a crash a restart took on counts no more. The
-    needs-you mark shows while there is any: one dot, never the count (OA3)."""
+    the lane's rows (a question to the owner is none, RA7), and a crash a restart took on counts
+    no more. The needs-you mark shows while there is any: one dot, never the count (OA3)."""
     return len(needs_model.agent_needs(statuses))
 
 
@@ -2536,8 +2536,8 @@ on (OA2)."""
 SILENCE_OFF_TIP = "Silence: off. Click to silence rlx: no bell, and no needs-you dots."
 SILENCE_ON_TIP = "Silence: on. No bell, and no needs-you dots in rlx. Click to bring them back."
 """The toggle's words, said as its tooltip: the icon alone names nothing (OA2). "Dots", the one
-thing silence hides: the board's lane keeps its ❗, 🚫, 💤, ✗ and ❓ rows, and Display's
-"Agent marks" are another switch's."""
+thing silence hides: the board's lane keeps its ❗, 🚫, 💤 and ✗ rows, and Display's "Agent
+marks" are another switch's."""
 SILENCE_ON_SAID = "Silence on: no bell, and no needs-you dots"
 SILENCE_OFF_SAID = "Silence off: the bell and the needs-you dots are back"
 """What a click on the toggle says, for a moment (OA2)."""

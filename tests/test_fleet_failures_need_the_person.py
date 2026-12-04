@@ -366,24 +366,20 @@ def test_a_recovered_state_clears_its_row_and_rings_nothing(now: datetime) -> No
         assert not needs.rings(before, after), after
 
 
-def test_a_question_to_a_manager_on_standby_is_the_manager_s(now: datetime) -> None:
+def test_a_manager_on_standby_is_no_need(now: datetime) -> None:
     """RA10's false stale: a manager on standby (its fleet row waiting) or at its limit fires
-    no hook for longer than 30 minutes, and the queue read it as absent, so a coder's question
-    to it fell to the person. It is the manager's: a manager truly down is ``manager_down``'s,
-    one row for the project, never a row per question."""
+    no hook for longer than 30 minutes, and the queue read it as absent. It is no need: a
+    manager truly down is ``manager_down``'s, one row for the project. (A coder's question to
+    it raises none either way since RA7: its ❓ line on the Stream says it.)"""
     stale = _manager_session(now)
-    coder, asked = _coder_asks_the_manager(now)
-    seen = needs.BoardSeen(PROJECT, [stale, coder], [], [asked], 1)
-    to_the_person = asked.model_copy(update={"to_role": None})
+    coder, _asked = _coder_asks_the_manager(now)
 
     for state in ("waiting", "limited"):
         rows = [
             _row(now, "manager", state, session=stale),
             _row(now, "coder-1", "working", session=coder),
         ]
-        assert needs.project_needs(rows, seen, now=now) == [], state
-    asking = needs.BoardSeen(PROJECT, [stale, coder], [], [to_the_person], 1)
-    assert [n.kind for n in needs.project_needs([], asking, now=now)] == [needs.QUESTION]
+        assert needs.project_needs(rows, now=now) == [], state
 
 
 def _manager_session(now: datetime, **changes: Any) -> TeamSession:
@@ -409,55 +405,48 @@ def _coder_asks_the_manager(now: datetime) -> tuple[TeamSession, TeamEvent]:
 
 
 NO_MANAGER_READS = {
-    "the manager stopped on purpose": [needs.QUESTION],
-    "never a manager": [needs.QUESTION],
+    "the manager stopped on purpose": [],
+    "never a manager": [],
     "a manager started by hand": [],
     "the manager down": [needs.MANAGER_DOWN],
     "the manager being restarted": [],
 }
-"""Who reads a coder's question to the manager, by what the fleet's rows say of the manager:
-the person (its row), the manager, or ``manager_down``'s one row."""
+"""What the fleet's rows raise, by what they say of the manager, while a coder's question to it
+is open: ``manager_down``'s one row for a manager down, else nothing. Before RA7 the question
+itself was the person's row in the first two (review of #769, MINOR 2); it is its ❓ line on
+the Stream now, whoever reads it."""
 
 
 @pytest.mark.parametrize("case", list(NO_MANAGER_READS))
-def test_a_question_to_the_manager_is_the_person_s_when_no_manager_reads_it(
+def test_only_a_manager_down_raises_a_need_while_a_question_to_it_is_open(
     case: str, now: datetime
 ) -> None:
-    """A question to the manager is the manager's while a manager holds the seat, and while
-    ``manager_down`` says it is down (one row for the project). With neither, nobody else
-    reads it, and it is the person's again, as before RA5 (review of #769, MINOR 2): the
-    manager stopped on purpose (its row and session ended), or the project never had one. A
-    manager started by hand, with no fleet row, is read off its live session, however long it
-    has been quiet; one a restart is moving holds the seat through the move."""
-    coder, asked = _coder_asks_the_manager(now)
-    sessions: list[TeamSession] = [coder]
+    """A manager down is ``manager_down``'s one row for the project. A manager stopped on
+    purpose (its row and session ended), a project that never had one, a manager started by
+    hand (no fleet row) and one a restart is moving raise nothing, and the coder's open
+    question to it raises nothing in any of them (RA7)."""
+    coder, _asked = _coder_asks_the_manager(now)
     rows = [_row(now, "coder-1", "working", session=coder)]
     if case == "the manager stopped on purpose":
         ended = _manager_session(now, ended_at=now - timedelta(minutes=30))
-        sessions.append(ended)
         rows.append(
             _row(now, "manager", "exited", exit_status=0, ended_by="stopped", session=ended)
         )
     elif case == "a manager started by hand":
-        sessions.append(_manager_session(now))
+        pass  # its live session is on the board, which raises nothing; it has no fleet row
     elif case == "the manager down":
         live = _manager_session(now)
-        sessions.append(live)
         rows.append(_row(now, "manager", "exited", exit_status=1, ended_by="died", session=live))
     elif case == "the manager being restarted":
         moving = _manager_session(
             now, state=team_service.HANDOVER_STATE, last_seen_at=now - timedelta(minutes=1)
         )
-        sessions.append(moving)
         rows.append(_row(now, "manager", "lost", detail="pane gone", session=moving))
-    seen = needs.BoardSeen(PROJECT, sessions, [], [asked], 1)
 
-    found = needs.project_needs(rows, seen, now=now)
+    found = needs.project_needs(rows, now=now)
 
     assert [need.kind for need in found] == NO_MANAGER_READS[case], case
-    if NO_MANAGER_READS[case] == [needs.QUESTION]:
-        assert found[0].subject == "coder-1"
-    assert needs.project_needs(None, seen, now=now) == [], "no frame yet: the fleet says nothing"
+    assert needs.project_needs(None, now=now) == [], "no frame yet: the fleet says nothing"
 
 
 def test_each_row_says_what_failed_and_the_one_thing_to_do(now: datetime) -> None:
@@ -496,11 +485,11 @@ def test_each_row_says_what_failed_and_the_one_thing_to_do(now: datetime) -> Non
 
 
 def test_the_rule_asks_no_tmux_and_no_store(monkeypatch: pytest.MonkeyPatch, now: datetime) -> None:
-    """The board tick's cost: the rule reads the rows the fleet already derived for the
-    sidebar, and the questions off what the tick read, and asks tmux and the store nothing of
-    its own, whatever the rows hold. Refused where any read would have to go, not by the
-    names a read goes through today (review of #769, MINOR 4): no database is opened
-    (``sqlite3.connect``) and no process started (``subprocess.Popen``, ``os.posix_spawn``)."""
+    """The board tick's cost: the rule reads the rows the fleet already derived for the sidebar,
+    and asks tmux and the store nothing of its own, whatever the rows hold. Refused where any
+    read would have to go, not by the names a read goes through today (review of #769, MINOR 4):
+    no database is opened (``sqlite3.connect``) and no process started (``subprocess.Popen``,
+    ``os.posix_spawn``)."""
 
     def refused(*_a: Any, **_k: Any) -> Any:
         raise AssertionError("the needs model asked for a read")
@@ -509,7 +498,7 @@ def test_the_rule_asks_no_tmux_and_no_store(monkeypatch: pytest.MonkeyPatch, now
     monkeypatch.setattr(subprocess, "Popen", refused)
     monkeypatch.setattr(os, "posix_spawn", refused, raising=False)
     monkeypatch.setattr(os, "system", refused)
-    coder, asked = _coder_asks_the_manager(now)
+    coder, _asked = _coder_asks_the_manager(now)
     rows = [
         _row(now, "manager", "exited", exit_status=1, ended_by="died"),
         _row(now, "coder-1", "lost", detail="pane gone", session=coder),
@@ -517,8 +506,6 @@ def test_the_rule_asks_no_tmux_and_no_store(monkeypatch: pytest.MonkeyPatch, now
         _row(now, "coder-3", "unknown", held=True),
         _row(now, "manager", "working", unheard=True, project_id=OTHER),
     ]
-    alone = [rows[1]]  # no manager seated: the question is the person's
-
     assert [n.kind for n in needs.project_needs(rows, now=now)] == [
         needs.FLEET_DOWN,
         needs.MANAGER_DOWN,
@@ -527,11 +514,6 @@ def test_the_rule_asks_no_tmux_and_no_store(monkeypatch: pytest.MonkeyPatch, now
         needs.CRASHED,
     ]
     assert needs.frame(rows, now=now)[needs.PROJECT_KEY + OTHER] == needs.FLEET_DOWN
-    seen = needs.BoardSeen(PROJECT, [coder], [], [asked], 1)
-    assert [n.kind for n in needs.project_needs(alone, seen, now=now)] == [
-        needs.LOST,
-        needs.QUESTION,
-    ]
 
 
 # --- through the fleet's own read (a fake tmux server) ----------------------------------
