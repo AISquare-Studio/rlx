@@ -41,7 +41,12 @@ from typer.testing import CliRunner
 from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core import program
-from aisquare.core.agent_adapters import claude_kimi, claude_provider
+from aisquare.core.agent_adapters import (
+    claude_kimi,
+    claude_modes,
+    claude_provider,
+    claude_sandbox,
+)
 from aisquare.core.config import (
     AppConfig,
     ExplainabilitySettings,
@@ -122,6 +127,18 @@ def _kimi(account: ClaudeAccount, *, region: str = "global") -> ClaudeAccount:
     key.chmod(0o600)
     assert claude_provider.is_kimi(account)
     return account
+
+
+@pytest.fixture(autouse=True)
+def no_sandbox_here(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude Code's sandbox as unavailable, whatever this machine has installed: these tests
+    pin the launch's mode, guard and lines, the same on every machine; where it runs is
+    ``tests/test_kimi_sandbox.py``'s."""
+    monkeypatch.setattr(
+        claude_sandbox,
+        "support",
+        lambda: claude_sandbox.Support(False, "pinned off by the test", "nothing to install"),
+    )
 
 
 @pytest.fixture
@@ -318,31 +335,44 @@ def test_a_kimi_launch_that_names_no_mode_is_given_accept_edits(
     assert "--permission-mode" not in anthropic_argv
 
 
+GUARDED = ["--settings", json.dumps(claude_modes.merged({}, claude_modes.GUARD))]
+"""What every launch on a Kimi slot is given after the binary: auto mode locked away, the
+remote's destructive commands asked first."""
+
+
 def test_auto_mode_off_a_kimi_slot_reads_only_the_agents_own_options(machine: Path) -> None:  # noqa: F811
     """Either spelling of the option, never a word after ``--`` (a prompt), never another
-    mode, and nothing on an account of the agent's own provider."""
+    mode, and nothing on an account of the agent's own provider. Every launch on the slot has
+    auto mode locked away (``claude_modes.GUARD``), a mode it names kept or not."""
     routed = account_provider.of_account(_kimi(core.create_account()))
+    assert routed is not None
+    note = account_provider.auto_mode_note(routed)
     argv = ["claude", "--permission-mode=auto", "--", "--permission-mode", "auto"]
 
-    assert account_provider.off_server_checks(argv, routed) == (
-        ["claude", "--permission-mode=acceptEdits", "--", "--permission-mode", "auto"],
-        True,
+    off = account_provider.OffServer
+
+    assert account_provider.off_server_checks(argv, routed) == off(
+        ["claude", *GUARDED, "--permission-mode=acceptEdits", "--", "--permission-mode", "auto"],
+        note,
     )
     plan = ["claude", "--permission-mode", "plan"]
-    assert account_provider.off_server_checks(plan, routed) == (plan, False)
+    assert account_provider.off_server_checks(plan, routed) == off(
+        ["claude", *GUARDED, "--permission-mode", "plan"]
+    )
     plan_given = ["claude", "--permission-mode=plan"]
-    assert account_provider.off_server_checks(plan_given, routed) == (plan_given, False)
-    assert account_provider.off_server_checks(argv, None) == (argv, False)
+    assert account_provider.off_server_checks(plan_given, routed) == off(
+        ["claude", *GUARDED, "--permission-mode=plan"]
+    )
+    assert account_provider.off_server_checks(argv, None) == off(argv)
     # No mode named: Claude Code's own default is auto, so the stand-in is passed, in front of
     # a prompt after `--`.
     bare = ["claude", "--name", "coder", "--", "--permission-mode", "auto"]
-    given = ["claude", "--permission-mode", "acceptEdits", "--name", "coder", "--"]
-    assert account_provider.off_server_checks(bare, routed) == (
-        [*given, "--permission-mode", "auto"],
-        True,
+    given = ["claude", *GUARDED, "--permission-mode", "acceptEdits", "--name", "coder", "--"]
+    assert account_provider.off_server_checks(bare, routed) == off(
+        [*given, "--permission-mode", "auto"], note
     )
-    assert account_provider.off_server_checks(bare, None) == (bare, False)
-    assert account_provider.off_server_checks([], routed) == ([], False)
+    assert account_provider.off_server_checks(bare, None) == off(bare)
+    assert account_provider.off_server_checks([], routed) == off([])
 
 
 def test_an_account_no_provider_backs_answers_none_everywhere(
@@ -391,17 +421,18 @@ def test_accounts_run_on_a_kimi_slot_passes_accept_edits_and_keeps_a_named_mode(
         assert result.exit_code == 0, _said(result)
     # The one provider rewrite (R1's B4) names the slot's Kimi model too, as `rlx launch` does.
     assert execs == [
-        ["/opt/bin/claude", "--model", "k3.1-pro", "--permission-mode", "acceptEdits"],
+        ["/opt/bin/claude", "--model", "k3.1-pro", *GUARDED, "--permission-mode", "acceptEdits"],
         [
             "/opt/bin/claude",
             "--model",
             "k3.1-pro",
+            *GUARDED,
             "--permission-mode",
             "acceptEdits",
             "mcp",
             "list",
         ],
-        ["/opt/bin/claude", "--model", "k3.1-pro", "--permission-mode", "plan"],
+        ["/opt/bin/claude", "--model", "k3.1-pro", *GUARDED, "--permission-mode", "plan"],
         ["/opt/bin/claude"],
     ]
     assert (

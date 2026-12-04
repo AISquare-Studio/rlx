@@ -72,6 +72,11 @@ narrowing their environment would be change without a reason:
   * ``core/agents.py::hook_binary_version`` — ``<hook's aisquare> --version``,
     a string: doctor asking another install of this CLI what version it is,
     so hooks that name a stale binary stop grading as healthy (#84).
+  * ``core/agent_adapters/claude_sandbox.py::_git`` — ``git rev-parse``: the git directory a
+    Kimi session's sandbox may not write (#98); stripped, as every git seam is.
+  * ``core/agent_adapters/claude_sandbox.py::_refusal`` — ``bwrap …`` and ``socat -V``:
+    whether Claude Code's sandbox can be made on this Linux, and its socat starts, before a
+    Kimi launch asks for it (#98). No model.
   * ``core/workspace.py::git_common_root`` — ``git rev-parse``; stripped, as every
     git seam is (:func:`git_env`).
   * ``core/workspace.py::repository_has_hooks`` — ``git config --get core.hooksPath`` and
@@ -458,6 +463,17 @@ SEAMS: dict[str, Seam] = {
         "`git config`/`remote -v`/`ls-files` for a repository's profile (Usage & stats): a "
         "remote's host and file counts, run in `git_env()`; no model",
         strips_identity=True,
+    ),
+    "aisquare/core/agent_adapters/claude_sandbox.py::_git": Seam(
+        EXCLUDED,
+        "`git rev-parse` for the git directory a Kimi session's sandbox may not write, in "
+        "`git_env()`; no model",
+        strips_identity=True,
+    ),
+    "aisquare/core/agent_adapters/claude_sandbox.py::_refusal": Seam(
+        EXCLUDED,
+        "`bwrap …` and `socat -V`: whether Claude Code's sandbox can be made here, and its socat "
+        "starts, before a Kimi launch asks for it; no model",
     ),
     "aisquare/core/workspace.py::git_common_root": Seam(
         EXCLUDED, "`git rev-parse`, in `git_env()`", strips_identity=True

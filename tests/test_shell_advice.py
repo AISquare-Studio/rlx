@@ -73,6 +73,10 @@ ALLOWED: dict[str, str] = {
         "data: the argv that runs an agent in its account, which server_note wraps"
     ),
     "services/diagnostics.py::_check_role_bindings": "doctor-fix: the connect its fix names",
+    "core/agent_adapters/claude_sandbox.py::<module>": (
+        "data: each Linux family's install line, which install_line returns: the doctor's kimi "
+        "sandbox fix, and the launch's note wraps it in shell_advice"
+    ),
     "core/agent_adapters/claude_code.py::<module>": (
         "data: a third party's install line; asq links the install page instead (R13a)"
     ),

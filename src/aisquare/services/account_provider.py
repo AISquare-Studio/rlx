@@ -35,8 +35,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from aisquare.core import claude_accounts as accounts_core
-from aisquare.core import spawn
-from aisquare.core.agent_adapters import claude_kimi, claude_modes, claude_provider
+from aisquare.core import program, spawn
+from aisquare.core.agent_adapters import claude_kimi, claude_modes, claude_provider, claude_sandbox
 from aisquare.models import ClaudeAccount, LaunchSpec
 
 AGENT_OWN_PROVIDER = "Anthropic"
@@ -162,13 +162,53 @@ def remote_control_refusal(routed: Routed | None) -> str | None:
     )
 
 
-def off_server_checks(argv: Sequence[str], routed: Routed | None) -> tuple[list[str], bool]:
-    """``argv`` on ``routed`` kept out of the permission mode whose check is Anthropic's own
-    (``agent_adapters.claude_modes``), and whether it changed. A launch on the agent's own
-    provider is left as it is."""
+@dataclass(frozen=True)
+class OffServer:
+    """What :func:`off_server_checks` made of a launch: its argv, the line it says (``None``
+    where nothing changed that a person needs told), and the tree its shell commands are
+    sandboxed in (``None`` where they are not)."""
+
+    argv: list[str]
+    said: str | None = None
+    sandboxed: Path | None = None
+
+
+def off_server_checks(
+    argv: Sequence[str], routed: Routed | None, *, cwd: Path | None = None
+) -> OffServer:
+    """``argv`` on ``routed`` kept out of the permission mode whose check is Anthropic's own. A
+    launch on the agent's own provider is left as it is.
+
+    On ``routed``: a launch that would run in that mode runs in the stand-in
+    (``agent_adapters.claude_modes``); every launch has the mode taken away for its session,
+    and the remote's destructive commands asked first (``claude_modes.GUARD``), so no dialog
+    offers the mode and Shift+Tab skips it. And a launch with a working directory (``cwd``: a
+    role's, which ``workspace:auto`` would have run in auto mode) runs its shell commands in
+    Claude Code's sandbox where the machine has it (``agent_adapters.claude_sandbox``): they
+    run without asking, writing only that tree and the temp directory, reading no credential
+    store and reaching no network. Not the reviewer's read-only seat (its editing tools
+    denied, ``core.config.REVIEWER_ARGS``), which the sandbox would let write its tree."""
     if routed is None:
-        return list(argv), False
-    return claude_modes.off_server_checks(argv)
+        return OffServer(list(argv))
+    out, off_auto = claude_modes.off_server_checks(argv)
+    layer = dict(claude_modes.GUARD)
+    support: claude_sandbox.Support | None = None
+    tree: Path | None = None
+    if off_auto and cwd is not None and not claude_modes.read_only(out):
+        support = claude_sandbox.support()
+        if support.ok:
+            layer = claude_modes.merged(layer, claude_sandbox.settings(cwd))
+            tree = cwd.resolve()
+    guarded = claude_modes.with_settings(out, layer)
+    if guarded is None:
+        return OffServer(
+            out,
+            f"{routed.where()}: the --settings file this launch names holds no JSON object rlx "
+            f"can add to, so Claude Code's {claude_modes.SERVER_CHECKED_MODE} mode stays "
+            "selectable in the session (it stalls there: choose No in a dialog offering it)"
+            + (" and its shell commands are not sandboxed" if tree is not None else ""),
+        )
+    return OffServer(guarded, auto_mode_note(routed, support) if off_auto else None, tree)
 
 
 @dataclass(frozen=True)
@@ -181,7 +221,12 @@ class OnProvider:
 
 
 def on_provider(
-    argv: Sequence[str], env: dict[str, str], routed: Routed | None, *, agent: str
+    argv: Sequence[str],
+    env: dict[str, str],
+    routed: Routed | None,
+    *,
+    agent: str,
+    cwd: Path | None = None,
 ) -> OnProvider:
     """THE provider rewrite of a launch's ``argv`` (the binary first) and ``env`` (in place),
     keyed on ``routed``, the slot the launch runs on as its environment says it
@@ -194,7 +239,9 @@ def on_provider(
       routing inherited from its pane). Idempotent: ``rlx launch`` scrubs before its tracing
       wiring reads the environment, and this finds nothing more;
     - on another provider's slot, :func:`off_server_checks` (the permission mode whose check is
-      Anthropic's own stands aside), then ``claude_kimi.launch_argv``: every ``--model`` a Kimi
+      Anthropic's own stands aside and is locked out of the session; a role's launch, which
+      names its working directory ``cwd``, runs its shell commands in Claude Code's sandbox
+      where the machine has one), then ``claude_kimi.launch_argv``: every ``--model`` a Kimi
       id or :class:`~aisquare.core.agent_adapters.claude_kimi.ModelRefused` before anything
       starts, every ``--effort`` on Kimi's scale, and thinking kept on a thinking-only model;
     - on another provider's slot, rlx's board commands allowed in its own settings.json
@@ -213,9 +260,13 @@ def on_provider(
         notes.extend(allow_board(routed))
     if routed is None or not argv:
         return OnProvider(list(argv), tuple(notes))
-    out, off_auto = off_server_checks(argv, routed)
-    if off_auto:
-        notes.append(auto_mode_note(routed))
+    off = off_server_checks(argv, routed, cwd=cwd)
+    if off.said is not None:
+        notes.append(off.said)
+    if off.sandboxed is not None:
+        # A board command runs outside the sandbox: what it reads for a person stays in here.
+        env[claude_sandbox.TREE_ENV] = str(off.sandboxed)
+    out = off.argv
     tail, mapped = claude_kimi.launch_argv(routed.provider, out[1:], env, slot=routed.account.slot)
     notes.extend(mapped)
     return OnProvider([out[0], *tail], tuple(notes))
@@ -276,12 +327,26 @@ def _board_commands_caught(denied: list[str]) -> list[str]:
     ]
 
 
-def auto_mode_note(routed: Routed) -> str:
-    """The launch's one line for :func:`off_server_checks`."""
-    return (
+def auto_mode_note(routed: Routed, sandbox: claude_sandbox.Support | None = None) -> str:
+    """The launch's one line for :func:`off_server_checks`: the stand-in mode, and with
+    ``sandbox`` asked, whether its shell commands run in Claude Code's sandbox or why not."""
+    said = (
         f"{routed.where()}, and Claude Code's {claude_modes.SERVER_CHECKED_MODE} mode has each "
         f"action checked on Anthropic's own server — launching in {claude_modes.STAND_IN_MODE} "
         "mode instead"
+    )
+    if sandbox is None:
+        return said
+    if sandbox.ok:
+        return (
+            f"{said}, its shell commands in Claude Code's sandbox: they run without asking, "
+            "writing only this worktree and the temp directory, reading none of your "
+            "credentials and reaching no network; a commit, a push or anything else asks"
+        )
+    fix = program.shell_advice(f": {sandbox.fix}") if sandbox.fix else ""
+    return (
+        f"{said}; Claude Code's sandbox cannot run here ({sandbox.reason}{fix}), so a command no "
+        "rule allows asks"
     )
 
 

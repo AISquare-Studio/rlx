@@ -1982,7 +1982,8 @@ def run(ctx: typer.Context, slot: SlotRef) -> None:
     # Anthropic slot the Kimi session's base URL, model pins and logins stay behind; onto a
     # Kimi slot no Anthropic login or tracing header goes with it, the permission mode whose
     # check is Anthropic's own stands aside, every --model is a Kimi id (or refused here,
-    # before anything starts), every --effort on Kimi's scale, and thinking stays on.
+    # before anything starts), every --effort on Kimi's scale, and thinking stays on. A
+    # person's own session: auto mode locked away, no sandbox (that is a role's, `rlx launch`).
     routed = account_provider.in_env(env, account.agent, known=account)
     try:
         rewritten = account_provider.on_provider(

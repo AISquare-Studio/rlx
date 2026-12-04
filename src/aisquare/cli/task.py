@@ -220,10 +220,11 @@ def _detail_from(path: Path) -> str:
     regular file of the launch's own tree, of at most ``store_broker.MAX_DETAIL_FILE`` bytes,
     as ``brief evidence --artifact`` does, on its own board and a member's (``--project``)
     alike. Any other path is refused, saying why and holding none of it, and logged as the
-    broker's other refusals are (review r38 of #113, finding 1). Any other command reads the
-    path as it always did."""
+    broker's other refusals are (review r38 of #113, finding 1). So does a command of a session
+    Claude Code sandboxes (:func:`_detail_scope`). Any other command reads the path as it always
+    did."""
     try:
-        body = store_broker.read_in_tree(path, store_broker.MAX_DETAIL_FILE)
+        body = store_broker.read_in_tree(path, store_broker.MAX_DETAIL_FILE, _detail_scope())
         if body is None:
             return path.read_text(encoding="utf-8")
         return io.TextIOWrapper(io.BytesIO(body), encoding="utf-8").read()
@@ -231,6 +232,22 @@ def _detail_from(path: Path) -> str:
         _fail_team(store_broker.OutOfScope(f"--detail-file {exc}", kind=exc.kind))
     except (OSError, UnicodeDecodeError) as exc:
         fail(f"--detail-file {path}: {exc}", error="invalid_brief", exit_code=2)
+
+
+def _detail_scope() -> dict[str, str] | None:
+    """What ``--detail-file`` is read by: in a session whose shell commands Claude Code
+    sandboxes (a Kimi agent's, ``claude_sandbox.TREE_ENV``), its tree, as a broker's command
+    reads it: a board command runs outside that sandbox, allowed by the slot's own rule, and
+    ``--detail-file <a slot's key>`` put the key on the board, where ``task show`` reads it back
+    (#98's reopen). ``None`` otherwise: a broker's command reads by its own environment."""
+    import os
+
+    from aisquare.core.agent_adapters.claude_sandbox import TREE_ENV
+
+    tree = os.environ.get(TREE_ENV)
+    if not tree or store_broker.brokered_call():
+        return None
+    return {store_broker.CALLER_ENV: "1", store_broker.ROOTS_ENV: tree}
 
 
 @app.command("list")

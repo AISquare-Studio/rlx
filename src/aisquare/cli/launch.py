@@ -394,14 +394,21 @@ def _role_remote_control(role: str) -> bool:
 
 
 def _on_provider(
-    argv: list[str], routed: account_provider.Routed | None, env: dict[str, str], agent: str
+    argv: list[str],
+    routed: account_provider.Routed | None,
+    env: dict[str, str],
+    agent: str,
+    *,
+    cwd: Path | None = None,
 ) -> list[str]:
     """``argv`` and ``env`` through the one provider rewrite (``account_provider.on_provider``),
-    its lines said; a model the slot cannot run stops the launch before anything starts."""
+    its lines said; a model the slot cannot run stops the launch before anything starts. A
+    role's launch names its working directory (``cwd``): there a Kimi agent's shell commands run
+    in Claude Code's sandbox where the machine has one."""
     from aisquare.core.agent_adapters import claude_kimi
 
     try:
-        rewritten = account_provider.on_provider(argv, env, routed, agent=agent)
+        rewritten = account_provider.on_provider(argv, env, routed, agent=agent, cwd=cwd)
     except claude_kimi.ModelRefused as exc:
         fail(str(exc), error="agent_configuration")
     for note in rewritten.notes:
@@ -1089,9 +1096,12 @@ def launch(
         ]
     # The one provider rewrite, keyed on the slot this launch runs on as its environment says
     # (`routed`, above), not on an account chosen here, which a launch in a Kimi pane has none
-    # of: auto mode stands aside (its safety check is Anthropic's), only Kimi ids reach Kimi at
+    # of: auto mode stands aside (its safety check is Anthropic's) and is locked out of the
+    # session, the remote's destructive commands ask, a role's shell commands run in Claude
+    # Code's sandbox where the machine has it (writing only the tree it runs in and the temp
+    # directory, reading no credential store, reaching no network), only Kimi ids reach Kimi at
     # its effort scale, and thinking stays on (`account_provider.on_provider`).
-    argv = _on_provider(argv, routed, env, selected.adapter.id)
+    argv = _on_provider(argv, routed, env, selected.adapter.id, cwd=Path.cwd())
     # The first message (P0-W1a, #122), last: the agent's positional prompt, after `--`
     # (`capabilities.positional_prompt`).
     # Read from a file and the file deleted, so the window's command, which tmux carries and
