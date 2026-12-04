@@ -24,7 +24,7 @@ from rich.color import Color as RichColor
 from rich.style import Style as RichStyle
 from rich.terminal_theme import TerminalTheme
 from textual.app import App, ComposeResult
-from textual.color import Color
+from textual.color import Color, rgb_to_lab
 from textual.containers import Vertical
 from textual.filter import dim_color
 from textual.screen import ModalScreen
@@ -523,6 +523,124 @@ def selected_text_colour(theme: Theme) -> str:
     return readable(Color.parse(colours["foreground"]), *bars).hex
 
 
+# --- each role's ink: the Board's team block and its Stream, one colour (BF13) ------------------
+
+ROLE_INK_PREFIX = "rlx-role-"
+"""The ink a role's name is drawn in on the Board (BF13): ``$rlx-role-coder`` and so on, one per
+key of :func:`role_inks`, on the Stream's author chip. The team block, a Rich text that takes no
+variable, draws the same colour resolved (:func:`role_ink`, :func:`rich_ink`)."""
+
+ROLE_TONES: dict[str, str] = {
+    "manager": "primary",
+    "planner": "primary",
+    "coder": "accent",
+    "tester": "success",
+    "runner": "success",
+    "reviewer": "secondary",
+    "debugger": "warning",
+    "remote": "warning",
+}
+"""The theme's tone a role's name is drawn in. The roles the Stream coloured keep theirs
+(``cli.watch._ROLE_STYLE``: cyan a planner, magenta a coder, green a tester or a runner, yellow a
+debugger or a remote); a manager and a reviewer, drawn in the text colour before, take the two no
+role had. Two roles share a tone only where they share a job: a manager and a planner (one icon),
+a tester and a runner, a debugger and a remote."""
+
+OTHER_ROLE = "other"
+"""Every role :data:`ROLE_TONES` does not name (an unassigned session, a ui-tester, a validator,
+a ``team bind`` role): the theme's text colour, made readable."""
+
+ROLE_ORDER: tuple[str, ...] = ("foreground", "primary", "accent", "success", "secondary", "warning")
+"""The tones in the order :func:`role_inks` keeps them apart: each gives way to those before it,
+so the text colour stays the text colour."""
+
+ANSI_ROLE_TONES: dict[str, str] = {
+    "foreground": "ansi_default",
+    "primary": "ansi_blue",
+    "accent": "ansi_magenta",
+    "success": "ansi_green",
+    "secondary": "ansi_cyan",
+    "warning": "ansi_yellow",
+}
+"""Each tone's ink under a theme of the terminal's own ANSI colours, whose ratios no one can know:
+one ANSI colour each, and the terminal's own text colour for the rest. Not the theme's own names:
+ansi-dark's ``accent`` IS its ``success`` (``ansi_green``), so a coder and a tester were one
+colour there."""
+
+ROLE_APART = 8.0
+"""The least CIE76 difference (ΔE) between two tones' inks: closer, two roles read as one colour
+(two of #99's chips at 2.2 did). Of the themes rlx offers, only textual-dark's and
+textual-light's ``warning`` IS their ``accent``; every other pair stands 8.7 or more apart."""
+
+_ROLE_INKS_BY_THEME: dict[str, dict[str, str]] = {}
+
+
+def _delta(one: Color, other: Color) -> float:
+    """CIE76 ΔE of two colours: how far apart a person sees them."""
+    a, b = rgb_to_lab(one), rgb_to_lab(other)
+    return float(((a.L - b.L) ** 2 + (a.a - b.a) ** 2 + (a.b - b.b) ** 2) ** 0.5)
+
+
+def _kept_apart(ink: Color, kept: Sequence[Color], ground: Color) -> Color:
+    """``ink``, or the nearest colour of its hue further from ``ground`` (toward black or white,
+    as :func:`readable` moves it, so it reads no worse) that stands :data:`ROLE_APART` from each
+    of ``kept``; moved in twentieths. ``ink`` as it was where none does."""
+    if all(_delta(ink, other) >= ROLE_APART for other in kept):
+        return ink
+    toward = max((_BLACK, _WHITE), key=lambda end: contrast_ratio(end, ground))
+    for step in range(1, 21):
+        moved = ink.blend(toward, step / 20)
+        if all(_delta(moved, other) >= ROLE_APART for other in kept):
+            return moved
+    return ink
+
+
+def role_key(role: str | None) -> str:
+    """The key of ``role``'s ink in :func:`role_inks`: the role itself, or :data:`OTHER_ROLE`."""
+    return role if role is not None and role in ROLE_TONES else OTHER_ROLE
+
+
+def role_inks(theme: Theme) -> dict[str, str]:
+    """Each role's ink under ``theme`` (BF13), by :func:`role_key`: its tone
+    (:data:`ROLE_TONES`) made :func:`readable` on every ground a role's name is drawn on, the
+    screen's and a card's (:data:`GROUNDS`) and the Stream's neutral chip (:func:`chip_colours`),
+    at 4.5:1 and at 3:1 with its side faded; then kept :data:`ROLE_APART` from the tones before it
+    (:data:`ROLE_ORDER`). The team block and the Stream draw these: one colour for one role.
+    Worked out once per theme name, as :func:`chip_colours` is. A theme of the terminal's own ANSI
+    colours takes :data:`ANSI_ROLE_TONES`."""
+    inks = _ROLE_INKS_BY_THEME.get(theme.name)
+    if inks is not None:
+        return inks
+    colours = theme.to_color_system().generate()
+    under = [Color.parse(colours[ground]) for ground in GROUNDS]
+    if theme.ansi or any(ground.ansi is not None for ground in under):
+        by_tone = dict(ANSI_ROLE_TONES)
+    else:
+        under.append(Color.parse(chip_colours(theme)[CHIP_VARIABLE]))
+        by_tone = {}
+        kept: list[Color] = []
+        for tone in ROLE_ORDER:
+            ink = _kept_apart(readable(Color.parse(colours[tone]), *under), kept, under[0])
+            kept.append(ink)
+            by_tone[tone] = ink.hex
+    inks = {role: by_tone[tone] for role, tone in ROLE_TONES.items()}
+    inks[OTHER_ROLE] = by_tone["foreground"]
+    _ROLE_INKS_BY_THEME[theme.name] = inks
+    return inks
+
+
+def role_ink(theme: Theme, role: str | None) -> str:
+    """``role``'s ink under ``theme``: a ``#rrggbb``, or an ANSI theme's ``ansi_…`` name."""
+    return role_inks(theme)[role_key(role)]
+
+
+def rich_ink(ink: str) -> str:
+    """``ink`` as a Rich style names it: a ``#rrggbb`` as it is, Textual's ``ansi_blue`` as Rich's
+    ``blue`` (the same ANSI colour, which the terminal paints) and ``ansi_default`` as
+    ``default``."""
+    return ink.removeprefix("ansi_")
+
+
 CHIP_VARIABLE = "rlx-chip"
 """The ground of the Board Stream's neutral chips (#99, the owner's "muted and relative to the
 theme"): the theme's text colour at :data:`NEUTRAL_STRENGTH` over its ``surface``, the Stream's
@@ -604,6 +722,9 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
 
     Merge it into the app's ``get_theme_variable_defaults``, Textual's place for an app's
     own variables. A theme that sets one (``rlx`` sets the first three) overrides it there.
+
+    Each role's ink on the Board is one of them too (:data:`ROLE_INK_PREFIX`, as
+    :func:`role_inks`, BF13): no theme sets it.
     """
     theme = app.current_theme
     bar, text = highlight_colours(theme)
@@ -615,6 +736,7 @@ def theme_variable_defaults(app: App[Any]) -> dict[str, str]:
         ACTION_VARIABLE: action_colour(theme),
         **{f"{LABEL_PREFIX}{fill}": colour for fill, colour in label_colours(theme).items()},
         SELECTED_TEXT_VARIABLE: selected_text_colour(theme),
+        **{f"{ROLE_INK_PREFIX}{role}": ink for role, ink in role_inks(theme).items()},
         **chip_colours(theme),
     }
 

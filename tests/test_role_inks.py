@@ -1,0 +1,378 @@
+"""BF13: a role's name reads in every theme, in one colour on the Board's team block and its
+Stream, and no two roles share one.
+
+The team block drew a role in Rich's terminal colour (``cli.watch._ROLE_STYLE``: magenta a coder,
+green a tester), which inside the app is Textual's ANSI palette: 2.94:1 for a coder on
+catppuccin-frappe, 3.16:1 for a tester on textual-light. The Stream drew a coder and a tester in
+the theme's tone on its chip, another colour. A manager, a reviewer and an agent of no role
+were one colour in both places, the text's; and ansi-dark's ``accent`` is its ``success``, so
+there a coder and a tester were one colour on the Stream. Now one source, ``theme.role_inks``:
+each role's tone of the theme, made readable on every ground it is drawn on, and kept apart
+from the others.
+
+Measured on the screen a headless ``FleetApp`` draws (asq's Board), cell by cell, under every
+theme it offers, with the Board holding the keyboard and with it faded; and through a live
+switch between two themes that differ in one role's tone alone.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import itertools
+from collections.abc import Iterator
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from rich.color import Color as RichColor
+from rich.style import Style as RichStyle
+from textual.color import Color
+from textual.theme import BUILTIN_THEMES, Theme
+from textual.widget import Widget
+from textual.widgets import OptionList, Static, TabbedContent
+
+from aisquare.cli.ui import board as board_mod
+from aisquare.cli.ui.app import FleetApp
+from aisquare.cli.ui.board import BoardPanel
+from aisquare.cli.ui.sidebar import ProjectSelected
+from aisquare.cli.ui.theme import (
+    ANSI_ROLE_TONES,
+    CHIP_VARIABLE,
+    FADED_TEXT_CONTRAST,
+    GROUNDS,
+    OTHER_ROLE,
+    RLX_THEME,
+    ROLE_APART,
+    ROLE_ORDER,
+    ROLE_TONES,
+    TEXT_CONTRAST,
+    _delta,
+    chip_colours,
+    contrast_ratio,
+    faded,
+    role_ink,
+    role_inks,
+    role_key,
+)
+from aisquare.core import event_time
+from aisquare.core.store import store_session
+from aisquare.models import ProjectInfo, TeamEvent, TeamSession
+from tests.test_ui_shell import Script, seed, settle
+from tests.test_ui_shell import no_real_tmux as _no_real_tmux
+from tests.test_ui_shell import script as _script
+from tests.ui_workers import settle_page
+
+#: Re-exported so pytest collects them here (the guard is autouse there, and here).
+no_real_tmux = _no_real_tmux
+script = _script
+
+THEMES: dict[str, Theme] = {**BUILTIN_THEMES, RLX_THEME.name: RLX_THEME}
+"""Every theme ``t`` offers: Textual's built-ins and rlx."""
+TERMINALS = sorted(name for name, theme in THEMES.items() if theme.ansi)
+READABLE = sorted(set(THEMES) - set(TERMINALS))
+"""The themes whose colours are known, each measured; the two ANSI ones are the terminal's."""
+
+ROLES = {
+    "manager": "ink-manager",
+    "coder": "ink-coder",
+    "tester": "ink-tester",
+    "reviewer": "ink-reviewer",
+    "general-purpose": "ink-general",
+}
+"""The roles told apart (BF13's five: a manager, a coder, a tester, a reviewer, and a row of no
+role of its own), each by the label its agent is named by on the Board."""
+
+PROJECT_ID = "prj_role_inks"
+NOW = datetime.now().astimezone().replace(second=0, microsecond=0)
+SIZE = (170, 40)
+
+
+def _session(role: str, label: str) -> TeamSession:
+    return TeamSession(
+        id=f"ses_{label}",
+        project_id=PROJECT_ID,
+        role=role,
+        label=label,
+        started_at=NOW - timedelta(hours=1),
+        last_seen_at=NOW - timedelta(minutes=1),
+        state="working",
+    )
+
+
+@pytest.fixture
+def board(tmp_path: Path, script: Script, monkeypatch: pytest.MonkeyPatch) -> Iterator[ProjectInfo]:
+    """A project whose five agents each wrote one Stream line: each name is drawn once in the
+    team block and once on its Stream line's author chip."""
+    (project,) = seed(tmp_path, (PROJECT_ID, "role-inks", None))
+    with store_session() as store:
+        for n, (role, label) in enumerate(ROLES.items(), start=1):
+            store.upsert_session(_session(role, label))
+            store.add_team_event(
+                TeamEvent(
+                    id=f"evt_{n:03d}",
+                    project_id=PROJECT_ID,
+                    session_id=f"ses_{label}",
+                    kind="note",
+                    text=f"a line by the {role}",
+                    created_at=NOW - timedelta(minutes=10 - n),
+                )
+            )
+    monkeypatch.setattr(board_mod, "_now", lambda: NOW)
+    monkeypatch.setattr(event_time, "_now", lambda: NOW)
+    yield project
+
+
+Ink = tuple[object, ...]
+"""A drawn colour, comparable: its RGB, or an ANSI one's number (the terminal paints it)."""
+
+
+def _ink(colour: RichColor | None) -> Ink:
+    assert colour is not None
+    if colour.triplet is not None and colour.number is None:
+        return tuple(colour.triplet)
+    return ("ansi", colour.number)
+
+
+def _drawn(app: Any, widget: Widget) -> dict[str, tuple[Ink, Ink, RichStyle]]:
+    """Each agent's name as the screen shows it inside ``widget``: (its ink, its ground, the
+    style), read off the compositor's full frame, cell colours as the terminal gets them (an
+    ``opacity`` fade blended in)."""
+    update = app.screen._compositor.render_full_update(simplify=True)
+    region = widget.content_region
+    found: dict[str, tuple[Ink, Ink, RichStyle]] = {}
+    for y in range(region.y, region.bottom):
+        strip = next(iter(update.strips[y])).crop(region.x, region.right)
+        for segment in strip:
+            style = segment.style
+            for name in ROLES.values():
+                if name in segment.text and style is not None:
+                    assert not style.reverse, (name, segment)
+                    found[name] = (_ink(style.color), _ink(style.bgcolor), style)
+    return found
+
+
+async def _open(app: FleetApp) -> BoardPanel:
+    app.post_message(ProjectSelected(PROJECT_ID))
+    await settle(app)
+    app.query_one(f"#project-{PROJECT_ID}", TabbedContent).active = "tab-board"
+    await settle(app)
+    panel = app.query_one(BoardPanel)
+    feed = panel.query_one("#feed", OptionList)
+    feed.highlighted = None  # the keyboard's row is drawn plain, on its bar: no chip to read
+    return panel
+
+
+async def _both(app: FleetApp, panel: BoardPanel) -> dict[str, Any]:
+    """The five names in the team block and on the Stream, as drawn now."""
+    await settle_page(app)
+    team = _drawn(app, panel.query_one("#sessions", Static))
+    stream = _drawn(app, panel.query_one("#feed", OptionList))
+    assert set(team) == set(stream) == set(ROLES.values()), (app.theme, team, stream)
+    return {"team": team, "stream": stream}
+
+
+def _measure(themes: list[str]) -> dict[str, dict[str, Any]]:
+    """Under each of ``themes`` in turn (``t``'s live switch): the Board holding the keyboard,
+    then the sidebar holding it, the Board faded."""
+
+    async def run() -> dict[str, dict[str, Any]]:
+        app = FleetApp(refresh_seconds=3600, doctor=lambda: [], accounts=None)
+        seen: dict[str, dict[str, Any]] = {}
+        async with app.run_test(size=SIZE) as pilot:
+            await pilot.pause()
+            await settle(app)
+            panel = await _open(app)
+            feed = panel.query_one("#feed", OptionList)
+            for theme in themes:
+                app.theme = theme
+                feed.focus()
+                feed.highlighted = None
+                held = await _both(app, panel)
+                assert not app.content.has_class("-unfocused"), theme
+                app.sidebar.focus()
+                faded_now = await _both(app, panel)
+                assert app.content.has_class("-unfocused"), theme
+                seen[theme] = {"held": held, "faded": faded_now}
+        return seen
+
+    return asyncio.run(run())
+
+
+def _rgb(ink: Ink) -> tuple[int, int, int]:
+    assert len(ink) == 3, ink
+    return (int(ink[0]), int(ink[1]), int(ink[2]))  # type: ignore[call-overload]
+
+
+def _ratio(ink: Ink, ground: Ink) -> float:
+    return contrast_ratio(Color(*_rgb(ink)), Color(*_rgb(ground)))
+
+
+# --- on the screen ----------------------------------------------------------------------------
+
+
+def test_every_role_s_name_reads_at_aa_on_the_team_block_and_its_stream_in_every_theme(
+    board: ProjectInfo,
+) -> None:
+    """Acceptance 1, the screen: under each of the 20 themes whose colours are known, each
+    role's name reads at 4.5:1 or more in the team block and on its Stream chip while the Board
+    holds the keyboard, and at 3:1 with the Board faded; it is the role's ink
+    (``theme.role_ink``) in both places, and the Stream's chip is the team block's colour."""
+    seen = _measure(READABLE)
+    low: list[str] = []
+    for theme, sides in seen.items():
+        for side, floor in (("held", TEXT_CONTRAST), ("faded", FADED_TEXT_CONTRAST)):
+            for where in ("team", "stream"):
+                for name, (ink, ground, _style) in sides[side][where].items():
+                    if (ratio := _ratio(ink, ground)) < floor:
+                        low.append(f"{theme} {side} {where} {name}: {ink} on {ground} {ratio:.2f}")
+        for role, name in ROLES.items():
+            own = Color.parse(role_ink(THEMES[theme], role)).rgb
+            team, stream = (
+                seen[theme]["held"]["team"][name][0],
+                seen[theme]["held"]["stream"][name][0],
+            )
+            assert (_rgb(team), _rgb(stream)) == (own, own), (theme, role, team, stream, own)
+    assert not low, low
+
+
+def test_a_terminal_theme_draws_each_role_in_its_own_ansi_colour_in_both_places(
+    board: ProjectInfo,
+) -> None:
+    """ansi-dark and ansi-light, whose colours the terminal paints: each role is one ANSI colour
+    of :data:`ANSI_ROLE_TONES`, the same in the team block and on the Stream, and no two roles
+    share one. In ansi-dark the theme's own ``accent`` is its ``success``: a coder and a tester
+    were one colour on the Stream."""
+    seen = _measure(TERMINALS)
+    for theme in TERMINALS:
+        drawn = seen[theme]["held"]
+        inks = {}
+        for role, name in ROLES.items():
+            team, stream = drawn["team"][name][0], drawn["stream"][name][0]
+            assert team == stream, (theme, role, team, stream)
+            wanted = role_ink(THEMES[theme], role)
+            if wanted == "ansi_default":
+                assert team == ("ansi", None), (theme, role, team)
+            else:
+                assert team[0] == "ansi" and team != ("ansi", None), (theme, role, team)
+            inks[role] = team
+        assert len(set(inks.values())) == len(inks), (theme, inks)
+
+
+def test_no_two_roles_share_a_colour_on_the_screen_in_any_theme(board: ProjectInfo) -> None:
+    """Acceptance 1: the five drawn inks, pairwise different in every theme (the ANSI two in
+    the test above); and at least :data:`ROLE_APART` apart, so none passes for another."""
+    seen = _measure(READABLE)
+    close: list[str] = []
+    for theme in READABLE:
+        team = {role: seen[theme]["held"]["team"][name][0] for role, name in ROLES.items()}
+        for one, other in itertools.combinations(team, 2):
+            apart = _delta(Color(*_rgb(team[one])), Color(*_rgb(team[other])))
+            if apart < ROLE_APART:
+                close.append(f"{theme} {one}/{other}: ΔE {apart:.1f}")
+    assert not close, close
+
+
+@pytest.mark.parametrize(
+    ("role", "tone", "other"),
+    [
+        ("manager", "primary", "#2F9E44"),
+        ("coder", "accent", "#E05CFF"),
+        ("tester", "success", "#C92A2A"),
+        ("reviewer", "secondary", "#E8590C"),
+        ("general-purpose", "foreground", "#FFD8A8"),
+    ],
+)
+def test_a_live_switch_between_twins_recolours_both_the_team_block_and_the_stream(
+    board: ProjectInfo, role: str, tone: str, other: str
+) -> None:
+    """Two themes that differ in one role's tone alone, switched live: the role's name takes
+    the new theme's ink in the team block, whose Rich text holds its inks resolved, so it is
+    painted again when the Board is told of the switch (``theme_changed_signal``,
+    ``BoardPanel._recolour_roles``); and on the Stream, whose cached lines a switch lets go."""
+    base = THEMES["textual-dark"]
+    changes: dict[str, Any] = {"name": f"bf13-twin-{tone}", tone: other}
+    twin = dataclasses.replace(base, **changes)
+    before, after = role_ink(base, role), role_ink(twin, role)
+    assert before != after
+
+    async def run() -> tuple[dict[str, Any], dict[str, Any]]:
+        app = FleetApp(refresh_seconds=3600, doctor=lambda: [], accounts=None)
+        async with app.run_test(size=SIZE) as pilot:
+            await pilot.pause()
+            await settle(app)
+            app.register_theme(twin)
+            panel = await _open(app)
+            panel.query_one("#feed", OptionList).focus()
+            app.theme = base.name
+            first = await _both(app, panel)
+            app.theme = twin.name
+            second = await _both(app, panel)
+            return first, second
+
+    first, second = asyncio.run(run())
+    name = ROLES[role]
+    for where in ("team", "stream"):
+        assert _rgb(first[where][name][0]) == Color.parse(before).rgb, where
+        assert _rgb(second[where][name][0]) == Color.parse(after).rgb, where
+
+
+# --- the inks themselves ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("theme", READABLE)
+def test_each_role_s_ink_reads_on_every_ground_it_is_drawn_on(theme: str) -> None:
+    """``role_inks``: 4.5:1 or more on the screen's ground, a card's and the Stream's chip, and
+    3:1 or more faded, for every role, the roles with no tone of their own included."""
+    colours = THEMES[theme].to_color_system().generate()
+    grounds = [Color.parse(colours[ground]) for ground in GROUNDS]
+    grounds.append(Color.parse(chip_colours(THEMES[theme])[CHIP_VARIABLE]))
+    inks = role_inks(THEMES[theme])
+    assert set(inks) == {*ROLE_TONES, OTHER_ROLE}
+    for role, ink in inks.items():
+        for ground in grounds:
+            colour = Color.parse(ink)
+            assert contrast_ratio(colour, ground) >= TEXT_CONTRAST, (role, ink, ground.hex)
+            dimmed = faded(colour, ground)
+            assert contrast_ratio(dimmed, ground) >= FADED_TEXT_CONTRAST, (role, ink, ground.hex)
+
+
+@pytest.mark.parametrize("theme", sorted(THEMES))
+def test_no_two_tones_share_a_role_s_ink_in_any_theme(theme: str) -> None:
+    """Every tone a role is drawn in, :data:`ROLE_APART` from every other (the ANSI themes: one
+    ANSI colour each): textual-dark's and textual-light's ``warning`` IS their ``accent``, so a
+    debugger's ink steps away from a coder's there."""
+    inks = role_inks(THEMES[theme])
+    by_tone = {
+        tone: inks[next(r for r, t in ROLE_TONES.items() if t == tone)]
+        for tone in ROLE_ORDER
+        if tone != "foreground"
+    }
+    by_tone["foreground"] = inks[OTHER_ROLE]
+    if THEMES[theme].ansi:
+        assert by_tone == ANSI_ROLE_TONES
+        return
+    for one, other in itertools.combinations(ROLE_ORDER, 2):
+        apart = _delta(Color.parse(by_tone[one]), Color.parse(by_tone[other]))
+        assert apart >= ROLE_APART, (one, other, apart)
+
+
+def test_two_tones_a_theme_makes_one_are_still_kept_apart() -> None:
+    """A theme of truecolours whose ``accent`` is its ``success`` (as ansi-dark's is): a coder
+    and a tester still stand :data:`ROLE_APART` apart, the later tone moved, readable still."""
+    base = THEMES["textual-dark"]
+    alike = dataclasses.replace(base, name="bf13-alike", accent=base.success)
+    inks = role_inks(alike)
+    coder, tester = Color.parse(inks["coder"]), Color.parse(inks["tester"])
+    assert _delta(coder, tester) >= ROLE_APART
+    assert inks["coder"] == role_inks(base)["tester"]  # the earlier tone keeps its ink
+    ground = Color.parse(alike.to_color_system().generate()["background"])
+    assert contrast_ratio(tester, ground) >= TEXT_CONTRAST
+
+
+def test_a_role_without_a_tone_is_the_other_row() -> None:
+    for role in ("unassigned", "general-purpose", "ui-tester", "validator", "scribe", None):
+        assert role_key(role) == OTHER_ROLE
+    for role in ROLE_TONES:
+        assert role_key(role) == role

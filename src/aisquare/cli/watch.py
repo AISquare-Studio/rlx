@@ -343,6 +343,7 @@ def _session_lines(
     sessions: list[TeamSession],
     labels: Mapping[int, str] | None = None,
     *,
+    role_styles: Mapping[str, str] | None = None,
     switches: Mapping[str, str] | None = None,
     names: Mapping[str, str] | None = None,
     fleet: Sequence[FleetAgentStatus] = (),
@@ -371,6 +372,11 @@ def _session_lines(
     the UI thread at every tick (fourth round). Without one, as ``watch``'s
     Rich loop calls it, they are read here: once per render, and only once
     several accounts are in play.
+
+    ``role_styles``: the style each role's name is drawn in where the host has its own: the
+    Board's, the theme's ink of the role (``cli.ui.theme.role_ink``, the Stream's colour of it,
+    BF13). A role not in it, as ``watch``'s Rich loop draws every role, takes the terminal's
+    colour of it (:data:`_ROLE_STYLE`).
     """
     text = Text(no_wrap=True, overflow="ellipsis")
     live = [s for s in sessions if s.ended_at is None]
@@ -384,7 +390,9 @@ def _session_lines(
     rows = {status.agent.session_id: status for status in fleet if status.agent.session_id}
     for session in live:
         emoji = role_icon(session.role)
-        style = _ROLE_STYLE.get(session.role, ROLE_STYLE_NONE)
+        style = (role_styles or {}).get(session.role) or _ROLE_STYLE.get(
+            session.role, ROLE_STYLE_NONE
+        )
         minutes = max(0, int((now - session.last_seen_at).total_seconds() // 60))
         name = (names or {}).get(session.id) or team_service.board_name(session)
         text.append(f"{emoji} {name}", style=style)

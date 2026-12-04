@@ -77,7 +77,15 @@ from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedRow, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
-from aisquare.cli.ui.theme import CHIP_INK_PREFIX, CHIP_VARIABLE, text_on
+from aisquare.cli.ui.theme import (
+    CHIP_INK_PREFIX,
+    CHIP_VARIABLE,
+    ROLE_INK_PREFIX,
+    rich_ink,
+    role_ink,
+    role_key,
+    text_on,
+)
 from aisquare.cli.ui.ticks import while_running
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
@@ -425,6 +433,15 @@ def chip_style(style: str) -> str:
     return f"bold {chip}" if "bold" in words else chip
 
 
+def author_chip_style(event: TeamEvent, roles: Mapping[str, str]) -> str:
+    """A Stream line's author chip (BF13): its role's own ink, ``$rlx-role-…``
+    (``theme.role_inks``), the colour the team block draws that role's names in, on the neutral
+    chip. The person's, who has no role, is the muted ink, as before."""
+    if event.session_id is None:
+        return chip_style("dim")
+    return f"${ROLE_INK_PREFIX}{role_key(roles.get(event.session_id))} on ${CHIP_VARIABLE}"
+
+
 @dataclass(frozen=True)
 class StreamFold:
     """What a Stream line leaves out as it is DRAWN (BF1's seam): the folds that quiet the
@@ -468,7 +485,7 @@ def stream_line(
     leaves the agent's chip blank, its width kept (feedback 2 B2); a past day's later lines,
     the date (BF2); a task's earlier lines, the chip (BF3); an added task, its role (BF5).
     Unfolded, it is the whole line, which the filter reads (:func:`stream_filter_text`)."""
-    emoji, name, style = watch._who(event, roles, names)
+    emoji, name, _terminal_style = watch._who(event, roles, names)
     verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
     when = event.created_at
     stamp = watch.clock(when)
@@ -478,7 +495,9 @@ def stream_line(
         stamp = " " * (cell_len(stamp) - cell_len(hours)) + hours
     parts: list[str | tuple[str, str]] = [(f"{stamp} ", "dim")]
     author = f" {emoji} {name} "
-    parts.append(" " * cell_len(author) if fold.author else (author, chip_style(style)))
+    parts.append(
+        " " * cell_len(author) if fold.author else (author, author_chip_style(event, roles))
+    )
     parts.append(" ")
     parts.append((f" {verb_emoji} {verb} ", chip_style("bold")))
     status = None if fold.status else (statuses or {}).get(event.task_id or "")
@@ -1009,6 +1028,15 @@ class BoardPanel(Vertical):
         self._restore_view()
         self.refresh_data()
         self.set_interval(self.interval, self._tick)
+        self.app.theme_changed_signal.subscribe(self, self._recolour_roles)
+
+    def _recolour_roles(self, _theme: object) -> None:
+        """A theme switch (BF13): the team block's names again in the new theme's role inks,
+        which its Rich text holds resolved (:meth:`_role_styles`), so two themes that differ in a
+        role's tone alone left them in the old ink. The Stream's chips name the ink's variable
+        and its lines are let go on every switch (:meth:`StreamList.notify_style_update`)."""
+        if self._sessions:
+            self._paint_team()
 
     def _view(self) -> dict[str, object]:
         return {"folds": sorted(self.folds), "filter": self.stream_filter, "pane": self.pane}
@@ -1204,6 +1232,12 @@ class BoardPanel(Vertical):
             if self.is_mounted:
                 self._paint_team()
 
+    def _role_styles(self) -> dict[str, str]:
+        """Each role's ink in the team block: the Stream's ``$rlx-role-…`` colour of it under the
+        theme now (``theme.role_ink``), resolved, as a Rich text takes no variable (BF13)."""
+        theme = self.app.current_theme
+        return {s.role: rich_ink(role_ink(theme, s.role)) for s in self._sessions.values()}
+
     def _paint_team(self) -> None:
         """The team block, from what the panel holds. Its 🔔 is the needs model's, as the lane's
         and the sidebar's are (``needs.session_state``): a stored ``attention`` the fleet derived
@@ -1214,6 +1248,7 @@ class BoardPanel(Vertical):
             watch._session_lines(
                 list(self._sessions.values()),
                 self._labels,
+                role_styles=self._role_styles(),
                 switches=self._switches,
                 names=self._names,
                 fleet=self.agents or (),
