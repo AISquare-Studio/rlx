@@ -72,6 +72,18 @@ def ui_settings() -> UiSettings:
         return UiSettings()
 
 
+def bell_setting() -> bool | None:
+    """``[ui] bell`` as the file holds it now, for a running app that follows a switch turned
+    elsewhere: silence mode (OA2) toggled in another asq, or in ``board -w``'s asq, reaches it
+    with its next fleet read. ``None`` when the file cannot be read: the app keeps what it shows,
+    rather than fall back to the default halfway through a run (a file being edited is no click
+    on the toggle)."""
+    try:
+        return load_config().ui.bell
+    except Exception:
+        return None
+
+
 def asks_first(kind: str) -> bool:
     """Whether the ``kind`` action (``stop``, ``pause``, ``restart``, or one added later) asks
     before it acts: not when its box was ticked *Don't ask again* (``[ui] dont_ask``).

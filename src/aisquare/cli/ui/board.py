@@ -83,6 +83,7 @@ from aisquare.cli.ui.theme import (
     NEEDS_YOU_FALLBACK,
     NEEDS_YOU_VARIABLE,
     needs_you_style,
+    silenced,
     text_on,
 )
 from aisquare.cli.ui.ticks import while_running
@@ -266,6 +267,14 @@ NOTHING_NEEDS_YOU_ALONE = (
     "nothing needs you — the manager is working; talk to it in rlx, on this project's Manager tab"
 )
 """:data:`NOTHING_NEEDS_YOU` in ``board -w`` (B1 #8)."""
+SILENCED_LANE = "silence hides agents waiting — 🔇 shows them"
+"""What the lane says in silence mode (OA2) when it lists nothing: never "nothing needs you",
+which it cannot tell, since an agent waiting in its pane is the one need silence hides. Said
+whether or not one waits, so the line itself is no mark. 🔇 is the toggle, as the sidebar's
+bottom bar shows it in silence. Whole in asq at 80 columns, where the lane has 47 cells
+(tester #7687 found the longer line cut there)."""
+SILENCED_LANE_ALONE = "silence hides agents waiting — turn it off in rlx, beside ⚙ Settings"
+""":data:`SILENCED_LANE` in ``board -w``, which has no toggle of its own."""
 WHAT_TO_DO_HERE: tuple[tuple[str, str], ...] = (
     (f"{needs_model.MARK}  ❓", "need you: click the agent and answer in its pane"),
     ("👀", "waits for a reviewer agent, or for you on the PR"),
@@ -501,6 +510,7 @@ def stream_line(
     statuses: Mapping[str, str] | None = None,
     *,
     fold: StreamFold = UNFOLDED,
+    quiet: bool = False,
 ) -> Content:
     """One Stream line (B2), on one row: its time, then a chip for the agent, one for the kind,
     and — for a line about a task — one for that task's status now, then the text. The chips
@@ -509,7 +519,8 @@ def stream_line(
     what it leaves out as drawn (:class:`StreamFold`): a line that continues its author's run
     leaves the agent's chip blank, its width kept (feedback 2 B2); a past day's later lines,
     the date (BF2); a task's earlier lines, the chip (BF3); an added task, its role (BF5).
-    Unfolded, it is the whole line, which the filter reads (:func:`stream_filter_text`)."""
+    Unfolded, it is the whole line, which the filter reads (:func:`stream_filter_text`).
+    ``quiet``: silence mode (OA2), the kind's chip with its words and no needs-you mark."""
     emoji, name, style = watch._who(event, roles, names)
     verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
     when = event.created_at
@@ -522,7 +533,9 @@ def stream_line(
     author = f" {emoji} {name} "
     parts.append(" " * cell_len(author) if fold.author else (author, chip_style(style)))
     parts.append(" ")
-    if verb_emoji == needs_model.MARK:
+    if verb_emoji == needs_model.MARK and quiet:
+        parts.append((f" {verb} ", chip_style("bold")))  # silence mode (OA2): no mark
+    elif verb_emoji == needs_model.MARK:
         # The needs-you dot in its own ink on the chip (OA3), the words in the chip's.
         parts.append((" ", chip_style("bold")))
         parts.append((verb_emoji, f"${NEEDS_YOU_VARIABLE} on ${CHIP_VARIABLE}"))
@@ -560,14 +573,17 @@ def stream_filter_text(
     roles: dict[str, str],
     names: Mapping[str, str] | None = None,
     statuses: Mapping[str, str] | None = None,
+    *,
+    quiet: bool = False,
 ) -> str:
     """What the Stream's ``/`` filter reads of a line (BF1): the WHOLE line, built unfolded, its
     time (a past day's date with it), its author, its kind, its task's status, its text and
     who it is for, whatever the line as drawn leaves out. The Stream draws a folded line
     (:func:`stream_line`'s ``fold``: B2's runs, and the B3 folds after it), and never filters
     on it: a part a fold hides would hide the line from ``/`` (the B3 audit's shared risk).
-    Plain text, case-folded by the caller; built only while a filter is set."""
-    return stream_line(event, roles, names, statuses).plain
+    Plain text, case-folded by the caller; built only while a filter is set. ``quiet``: in
+    silence mode (OA2), as the line is drawn then, with no needs-you mark to find."""
+    return stream_line(event, roles, names, statuses, quiet=quiet).plain
 
 
 def board_help(*, standalone: bool = False, mark_style: str = NEEDS_YOU_FALLBACK) -> Text:
@@ -1284,7 +1300,7 @@ class BoardPanel(Vertical):
                 self._labels,
                 switches=self._switches,
                 names=self._names,
-                fleet=self.agents or (),
+                fleet=self._drawn_agents() or (),
                 styles={"attention": needs_you_style(self.app)},
             )
         )
@@ -1303,9 +1319,39 @@ class BoardPanel(Vertical):
         only while the panel is on screen, as its tick reads (:meth:`_tick`): asq hands every
         open project's board each frame, and :meth:`on_show` draws a hidden one's on return."""
         self.agents = list(agents)
+        # From the rows as they are, silence mode or not (OA2): the app's bell is silent while
+        # it is on, and turning it off rings for nothing the bell saw meanwhile.
         if self.standalone and self._bell.ring(needs_model.frame(self.agents), _now()):
             self.app.bell()
         self._draw_agents()
+
+    def _drawn_agents(self) -> list[FleetAgentStatus] | None:
+        """The fleet rows as the team block and the lane draw them: in silence mode (OA2) with
+        no needs-you mark (``services.needs.drawn``), so the lane lists no agent waiting in its
+        pane; its failed turns (❗), failed hand-overs (🚫), agents not restarted or crashed
+        (💤), agents lost, a manager down and tmux silent (✗, RA4, RA5) and questions (❓)
+        stay, being no mark."""
+        if self.agents is None:
+            return None
+        return needs_model.drawn(self.agents, silenced=silenced(self))
+
+    def show_silence(self) -> None:
+        """Silence mode (OA2) turned on or off: every needs-you mark the panel draws again,
+        from what it holds (the team block, the lane, the Stream, select mode's frozen
+        feed). No read, and no bell."""
+        if not self.is_mounted:
+            return
+        self._paint_team()
+        self._update_needs()
+        if self._select_mode:
+            self._paint_select_text()
+            return
+        feed = self.query_one("#feed", OptionList)
+        for event_id in self._feed_order:
+            event = self._events_by_id[event_id]
+            if event.kind in watch.MARKED_KINDS:
+                with contextlib.suppress(OptionDoesNotExist):  # filtered out of the Stream
+                    feed.replace_option_prompt(event_id, self._stream_prompt(event))
 
     def fleet_unread(self) -> None:
         """``board -w``'s read of the fleet failed: the rows the panel held are no longer known,
@@ -1338,7 +1384,7 @@ class BoardPanel(Vertical):
             shown,
             seq=self._last_seq,
             fleet_labels=self._fleet_labels,
-            agents=self.agents,
+            agents=self._drawn_agents(),
         )
         self._show_lane()
 
@@ -1501,6 +1547,8 @@ class BoardPanel(Vertical):
         if rows:
             lead = Text("needs you", style="bold")
             lead.append(" — a number or a click acts on its row", style="dim")
+        elif silenced(self):
+            lead = Text(SILENCED_LANE_ALONE if self.standalone else SILENCED_LANE, style="dim")
         else:
             nothing = NOTHING_NEEDS_YOU_ALONE if self.standalone else NOTHING_NEEDS_YOU
             lead = Text(nothing, style="dim")
@@ -1715,7 +1763,12 @@ class BoardPanel(Vertical):
         """``event``'s Stream line as DRAWN: folded (:meth:`_fold_of`). Never what the filter
         reads (:meth:`_shows`)."""
         return stream_line(
-            event, self._roles, self._names, self._statuses, fold=self._fold_of(event)
+            event,
+            self._roles,
+            self._names,
+            self._statuses,
+            fold=self._fold_of(event),
+            quiet=silenced(self),
         )
 
     def _restatus(self, tasks: set[str]) -> None:
@@ -1738,7 +1791,9 @@ class BoardPanel(Vertical):
         wanted = self.stream_filter.casefold()
         if not wanted:
             return True
-        text = stream_filter_text(event, self._roles, self._names, self._statuses)
+        text = stream_filter_text(
+            event, self._roles, self._names, self._statuses, quiet=silenced(self)
+        )
         return wanted in text.casefold()
 
     def _last_shown(self, feed: OptionList) -> TeamEvent | None:
@@ -2268,13 +2323,19 @@ class BoardPanel(Vertical):
                 feed.scroll_end(animate=False)
 
     def _paint_select_text(self) -> None:
-        """Select mode's frozen copy of the feed, its needs-you mark in the theme's ink (OA3)."""
+        """Select mode's frozen copy of the feed, its needs-you mark in the theme's ink (OA3),
+        or none in silence mode (OA2)."""
         mark_style = needs_you_style(self.app)
+        quiet = silenced(self)
         snapshot = Text()
         for event_id in self._feed_order:
             snapshot.append(
                 watch.feed_line(
-                    self._events_by_id[event_id], self._roles, self._names, mark_style=mark_style
+                    self._events_by_id[event_id],
+                    self._roles,
+                    self._names,
+                    mark_style=mark_style,
+                    quiet=quiet,
                 )
             )
             snapshot.append("\n")

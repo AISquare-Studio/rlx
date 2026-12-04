@@ -299,12 +299,13 @@ DISPLAY_LABELS = {
     "ui-show-agent-marks": "Agent marks in a mixed fleet",
     "ui-show-live-count": "Live count in the sidebar's title",
     "ui-fade-unfocused": "Fade the side without the keyboard",
-    "ui-bell": "Bell when an agent needs you",
+    "ui-bell": "Bell and needs-you dots",
     "ui-board-autoscroll": "Follow the board's live feed",
     "ui-always-show-path": "Always show project directory",
 }
 """Each *Display* switch's words: what it shows, said on. The marks' switch names the marks
-themselves, the adapters' own (:func:`display_label`), never spelled here."""
+themselves, the adapters' own (:func:`display_label`), never spelled here. The bell's is silence
+mode's too (OA2): off, the bottom bar's toggle shows 🔇, and a click there turns this switch."""
 
 
 def display_label(wid: str) -> str:
