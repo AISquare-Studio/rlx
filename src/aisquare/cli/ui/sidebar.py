@@ -643,16 +643,25 @@ def project_title_text(project: ProjectInfo) -> Text:
 
 
 def rings_the_bell(status: FleetAgentStatus) -> bool:
-    """Whether ``status`` puts the needs-you mark on its card: whether the needs model
+    """Whether ``status`` alone puts the needs-you mark on its card: whether the needs model
     (``services.needs``, the rule the board's lane reads too) finds a need in it — an agent
-    waiting on the person (``attention``), or one at its usage limit whose automatic hand-over
-    failed with no reset to resume at (#104). Its ⏳ is counted as before, not in the mark."""
+    waiting on the person (``attention``), one at its usage limit whose automatic hand-over
+    failed with no reset to resume at (#104), or one lost or crashed (RA4). Its ⏳ is counted
+    as before, not in the mark. The card reads :func:`bells_of`, which reads the rows together."""
     return needs_model.agent_need(status) is not None
 
 
 NEEDS_YOU_TIP = f"{needs_model.MARK} an agent here {needs_model.WORDS}"
 """What the card's and a group header's needs-you mark says, as their tooltip: the mark alone
 has no words beside it (OA3)."""
+
+
+def bells_of(statuses: Iterable[FleetAgentStatus]) -> int:
+    """How many needs ``statuses`` hold: the needs model's, one per need. A row's, and a
+    project's once (RA5: a manager down with none to replace it, tmux not answering), so it is
+    the lane's rows that are not questions, and a crash a restart took on counts no more. The
+    needs-you mark shows while there is any: one dot, never the count (OA3)."""
+    return len(needs_model.agent_needs(statuses))
 
 
 def project_chips_text(
@@ -663,16 +672,17 @@ def project_chips_text(
     quiet: bool = False,
 ) -> Text:
     """``  captured  3 · ● · ⏳2`` — what follows the name: captured, agents alive, the needs-you
-    mark while an agent needs the person (one dot, however many: OA3), and the ⏳ count of agents
-    at a usage limit (M1 of the UX audit: a limited agent is alive and parked, and the card said
-    nothing of it until its row was found). ``styles``, :func:`state_styles`: the mark in its
-    theme's ink, else :data:`STATE_CHIP`'s. ``quiet``: silence mode (OA2), no mark."""
+    mark while an agent or the project needs the person (:func:`bells_of`; one dot, however
+    many: OA3), and the ⏳ count of agents at a usage limit (M1 of the UX audit: a limited agent
+    is alive and parked, and the card said nothing of it until its row was found). ``styles``,
+    :func:`state_styles`: the mark in its theme's ink, else :data:`STATE_CHIP`'s. ``quiet``:
+    silence mode (OA2), no mark."""
     text = Text(no_wrap=True)
     if project.onboarded_at is None:
         # Listed only while the shell shows captured directories (#139).
         text.append("  captured", style="dim italic")
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
-    bells = 0 if quiet else sum(1 for s in statuses if rings_the_bell(s))
+    bells = 0 if quiet else bells_of(statuses)
     limited = sum(1 for s in statuses if s.state == "limited")
     counts: list[tuple[str, str]] = []
     if alive:
@@ -1330,7 +1340,7 @@ class CardChips(Static):
         project, statuses = self._shown
         styles = state_styles(self.app.current_theme, self.app.ansi_theme)
         self.update(project_chips_text(project, statuses, styles, quiet=quiet), layout=layout)
-        needs = not quiet and any(rings_the_bell(status) for status in statuses)
+        needs = not quiet and bells_of(statuses) > 0
         self.tooltip = NEEDS_YOU_TIP if needs else None
 
     def render(self) -> RenderResult:
@@ -1723,7 +1733,7 @@ def group_header_text(
     statuses = [s for member in members for s in agents.get(member.id, [])]
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
     alive += sum((live or {}).get(member.id, 0) for member in members if member.id not in agents)
-    bells = 0 if quiet else sum(1 for s in statuses if rings_the_bell(s))
+    bells = 0 if quiet else bells_of(statuses)
     if alive or bells:
         text.append("  ")
     if alive:
@@ -1863,9 +1873,7 @@ class GroupHeader(DragHandle):
             styles = state_styles(self.app.current_theme, self.app.ansi_theme)
             self._text = group_header_text(entry, agents, live, styles, quiet=quiet)
             members = [*entry.members, *entry.pinned_members]
-            needs = not quiet and any(
-                rings_the_bell(s) for m in members for s in agents.get(m.id, [])
-            )
+            needs = not quiet and bells_of(s for m in members for s in agents.get(m.id, [])) > 0
             self.tooltip = f"{NEEDS_YOU_TIP} · {GROUP_TIP}" if needs else GROUP_TIP
         width = self.content_size.width
         menu = self.menu_shown
@@ -2528,8 +2536,8 @@ on (OA2)."""
 SILENCE_OFF_TIP = "Silence: off. Click to silence rlx: no bell, and no needs-you dots."
 SILENCE_ON_TIP = "Silence: on. No bell, and no needs-you dots in rlx. Click to bring them back."
 """The toggle's words, said as its tooltip: the icon alone names nothing (OA2). "Dots", the one
-thing silence hides: the board's lane keeps its ❗, 🚫, 💤 and ❓ rows, and Display's "Agent
-marks" are another switch's."""
+thing silence hides: the board's lane keeps its ❗, 🚫, 💤, ✗ and ❓ rows, and Display's
+"Agent marks" are another switch's."""
 SILENCE_ON_SAID = "Silence on: no bell, and no needs-you dots"
 SILENCE_OFF_SAID = "Silence off: the bell and the needs-you dots are back"
 """What a click on the toggle says, for a moment (OA2)."""

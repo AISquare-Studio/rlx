@@ -659,6 +659,58 @@ def test_in_silence_a_failed_turn_keeps_its_lane_row_draws_no_dot_and_rings_noth
     assert seen["dot back"] is True and seen["rung back"] == [], seen
 
 
+FLEET_FAILURES = {
+    "lost": "✗ coder-1 is lost: open it to restart it",
+    "tmux silent": "✗ tmux isn't answering: open it to see what to do",
+}
+"""#769's needs (RA4, RA5) as the lane says them: an agent's, and the project's own."""
+
+
+@pytest.mark.usefixtures("alpha_needs_you")
+@pytest.mark.parametrize("case", list(FLEET_FAILURES))
+def test_in_silence_a_fleet_failure_keeps_its_lane_row_draws_no_dot_and_rings_nothing(
+    script: Script, monkeypatch: pytest.MonkeyPatch, rung: list[str], case: str
+) -> None:
+    """#769's needs with silence on, as the failed turn's above: ``coder-1`` lost, or tmux
+    answering for none of alpha's rows (the project's need, no agent's). Its ✗ row stays on the
+    lane, being no dot; alpha's card draws no dot, and the failure rings nothing. Turned off,
+    the card's dot is back, the project's need's too (``sidebar.bells_of``), and nothing rings
+    for the flip silence saw."""
+    _without_questions(monkeypatch)
+    rows = [row.model_copy(update={"state": "working"}) for row in script["prj_alpha"]]
+    script["prj_alpha"] = rows
+
+    def card_dot(app: FleetApp) -> bool:
+        chips = card_for(app, "prj_alpha").query_one(CardChips)
+        return MARK in composited_text(app, chips) or MARK in str(chips.tooltip or "")
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        await _click_the_toggle(pilot, app)
+        if case == "lost":
+            lost = rows[1].model_copy(update={"state": "lost", "detail": "pane gone"})
+            script["prj_alpha"] = [rows[0], lost]
+        else:
+            unheard = {"unheard": True, "state": "unknown"}
+            script["prj_alpha"] = [row.model_copy(update=unheard) for row in rows]
+        await refreshed(app)
+        panel.query_one("#tasks").focus()
+        await settle(app)
+        seen: dict[str, Any] = {"lane": lane_rows(panel), "dot": card_dot(app), "rung": list(rung)}
+        await _click_the_toggle(pilot, app)
+        await refreshed(app)
+        seen["dot back"], seen["rung back"] = card_dot(app), list(rung)
+        return seen
+
+    seen = drive(go)
+    lead, *lane = seen["lane"]
+    assert lead.startswith("needs you") and len(lane) == 1, seen["lane"]
+    assert FLEET_FAILURES[case] in lane[0], lane
+    assert seen["dot"] is False and seen["rung"] == [], seen
+    assert seen["dot back"] is True and seen["rung back"] == [], seen
+
+
 @pytest.mark.usefixtures("alpha_needs_you")
 def test_the_silenced_lane_line_is_whole_in_asq_at_80_columns(
     script: Script, monkeypatch: pytest.MonkeyPatch

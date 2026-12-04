@@ -562,11 +562,12 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                     held = store.get_task(task.id)
                 assert row is not None and held is not None
                 assert held.claimed_by == row.session_id, "the claim moved with the row"
-                # A graceful stop: Codex's own SessionEnd hook gives the claim back
-                # ("session ended") before the window goes; a window kill fires no
-                # hook and leaves the release to stop ("agent stopped").
+                # A graceful stop: the stop marks the session before its /exit (review of
+                # #769), so Codex's own SessionEnd hook parks the claim, as for a hand-over,
+                # and the stop gives it back with the row ("agent stopped"), counted on its
+                # receipt. A window kill fires no hook and leaves the release to stop too.
                 stopped = fleet.stop(project, label, grace=10)
-                assert not stopped.released, stopped
+                assert [freed.id for freed in stopped.released] == [task.id], stopped
                 with store_session() as store:
                     ended = store.get_session(row.session_id or "")
                     released = [
@@ -575,7 +576,7 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                         if event.kind == "task_released" and event.task_id == task.id
                     ]
                 assert ended is not None and ended.ended_at is not None
-                assert released == ["graceful stop fixture (session ended)"], released
+                assert released == ["graceful stop fixture (agent stopped)"], released
             finally:
                 if srv.has_session(
                     fleet.session_name(fleet.ensure_codename(project).codename or "")
