@@ -293,7 +293,6 @@ NEEDS_YOU: tuple[tuple[str, str, str, str], ...] = (
     (needs_model.CRASHED, "💤", "crashed", "crashed"),
     (needs_model.HANDOVER, "🚫", "could not be moved", "could not be moved"),
     (needs_model.NOT_RESTARTED, "💤", "didn't restart", "didn't restart"),
-    (needs_model.QUESTION, "❓", "question", "questions"),
 )
 """How each kind of need (``services.needs.KINDS``, in its order) is drawn: (kind, glyph, one,
 many). ``waiting``: the needs-you mark, one calm dot in its theme's ink (OA3).
@@ -303,7 +302,8 @@ an API error (RA3). ``not_restarted``: an agent a hand-over stopped and could no
 again (RA6), marked as its row is (💤, ended). ``lost``, ``crashed`` and the project's
 ``manager_down`` and ``fleet_down`` (RA4, RA5) take the marks the sidebar's rows show
 (``sidebar.STATE_CHIP``: ✗ lost, 💤 exited). A card in review or blocked is no need (RA1): it
-waits on another agent, and Work lists it."""
+waits on another agent, and Work lists it. Nor is a question to the owner (RA7): its ❓ line on
+the Stream says it, and the Stream's filter finds it."""
 
 SELECTS: frozenset[str] = frozenset(
     {
@@ -314,7 +314,6 @@ SELECTS: frozenset[str] = frozenset(
         needs_model.MANAGER_DOWN,
         needs_model.HANDOVER,
         needs_model.NOT_RESTARTED,
-        needs_model.QUESTION,
     }
 )
 """The kinds whose lane row selects its agent in asq's left pane: every kind but ``fleet_down``,
@@ -338,15 +337,18 @@ bottom bar shows it in silence. Whole in asq at 80 columns, where the lane has 4
 SILENCED_LANE_ALONE = "silence hides agents waiting — turn it off in rlx, beside ⚙ Settings"
 """:data:`SILENCED_LANE` in ``board -w``, which has no toggle of its own."""
 WHAT_TO_DO_HERE: tuple[tuple[str, str], ...] = (
-    (f"{needs_model.MARK}  ❓", "need you: click the agent and answer in its pane"),
+    (needs_model.MARK, "needs you: click the agent and answer in its pane"),
+    ("❓", "asks you: its line on the Stream (/❓ finds them); click the asker to answer"),
     ("👀", "waits for a reviewer agent, or for you on the PR"),
     ("typing", "nothing here is typed into — you talk to the manager"),
 )
-"""What a human does on the board (#286), as the help screens list it."""
+"""What a human does on the board (#286), as the help screens list it. A question to the owner
+is read on the Stream, not the lane (RA7)."""
 WHAT_TO_DO_ALONE: tuple[tuple[str, str], ...] = (
-    (f"{needs_model.MARK}  ❓", "need you: click one for what it asks; answer in rlx"),
-    WHAT_TO_DO_HERE[1],
+    (needs_model.MARK, "needs you: click one for what it shows; answer in rlx"),
+    ("❓", "asks you: its line on the Stream (/❓ finds them); answer in rlx"),
     WHAT_TO_DO_HERE[2],
+    WHAT_TO_DO_HERE[3],
 )
 """:data:`WHAT_TO_DO_HERE` in ``board -w``: no left pane to select the agent in (B1 #8, #10)."""
 
@@ -376,24 +378,14 @@ class NeedsYou:
 
 
 def needs_you(
-    project: ProjectInfo,
-    sessions: Sequence[TeamSession],
-    tasks: Sequence[TeamTask],
-    events: Sequence[TeamEvent],
-    *,
-    seq: int,
-    now: datetime | None = None,
-    fleet_labels: Mapping[str, str] | None = None,
-    agents: Sequence[FleetAgentStatus] | None = None,
+    agents: Sequence[FleetAgentStatus] | None, *, now: datetime | None = None
 ) -> NeedsYou:
     """What needs the owner on one board (#286): ``services.needs.project_needs`` over the
-    project's fleet rows (``agents``, as the fleet derived them: ``None`` before a frame came)
-    and what the board's tick holds, by kind."""
-    board = needs_model.BoardSeen(
-        project, sessions, tasks, events, seq, fleet_labels=dict(fleet_labels or {})
-    )
+    project's fleet rows (``agents``, as the fleet derived them: ``None`` before a frame came),
+    by kind. The board's own lines raise none: a question to the owner is its ❓ line on the
+    Stream (RA7)."""
     found = NeedsYou()
-    for need in needs_model.project_needs(agents, board, now=now or _now()):
+    for need in needs_model.project_needs(agents, now=now or _now()):
         named = found.agents.setdefault(need.kind, [])
         if need.subject not in named:
             named.append(need.subject)
@@ -1016,7 +1008,7 @@ class BoardPanel(Vertical):
             super().__init__()
 
     class AgentWanted(Message):
-        """A needs-you or ❓ count was pressed: the agent it names, by its label on ``project_id``'s
+        """A lane row or a count was pressed: the agent it names, by its label on ``project_id``'s
         board. The fleet UI selects that agent's row, where its pane is answered."""
 
         def __init__(self, project_id: str, label: str) -> None:
@@ -1037,7 +1029,7 @@ class BoardPanel(Vertical):
         self.interval = interval
         self.standalone = standalone
         """Hosted by ``board -w``, not asq: no Manager tab to point at and no left pane to select
-        an agent in, so a needs-you or ❓ count shows what it counts here (B1 #8, #10)."""
+        an agent in, so a lane row or a count shows what it counts here (B1 #8, #10)."""
         self._events_by_id: dict[str, TeamEvent] = {}
         self._feed_order: list[str] = []
         self._follows: set[str] = set()
@@ -1450,8 +1442,8 @@ class BoardPanel(Vertical):
         """The fleet rows as the team block and the lane draw them: in silence mode (OA2) with
         no needs-you mark (``services.needs.drawn``), so the lane lists no agent waiting in its
         pane; its failed turns (❗), failed hand-overs (🚫), agents not restarted or crashed
-        (💤), agents lost, a manager down and tmux silent (✗, RA4, RA5) and questions (❓)
-        stay, being no mark."""
+        (💤), and agents lost, a manager down and tmux silent (✗, RA4, RA5) stay, being no
+        mark."""
         if self.agents is None:
             return None
         return needs_model.drawn(self.agents, silenced=silenced(self))
@@ -1493,20 +1485,10 @@ class BoardPanel(Vertical):
 
     def _update_needs(self) -> None:
         """The lane, worked out again from what the panel holds (:func:`needs_you`): the last
-        fleet rows and the board the last tick read. No read of its own."""
-        project = self._read_project
-        if project is None:
+        fleet rows, once the board has been read. No read of its own."""
+        if self._read_project is None:
             return
-        shown = [self._events_by_id[event_id] for event_id in self._feed_order]
-        self.needs = needs_you(
-            project,
-            list(self._sessions.values()),
-            self._all_tasks,
-            shown,
-            seq=self._last_seq,
-            fleet_labels=self._fleet_labels,
-            agents=self._drawn_agents(),
-        )
+        self.needs = needs_you(self._drawn_agents())
         self._show_lane()
 
     def _done_event_for(self, task_id: str) -> TeamEvent | None:
@@ -1684,21 +1666,14 @@ class BoardPanel(Vertical):
         form (``needs.short_said``, #7544). What its key does is the heading's to say, once for
         every row (BF8): a row's own "selects it" (asq), "shows it" (``board -w``) or "shows
         why" (a row whose key selects nobody, ``fleet_down``) said it again on each. The
-        needs-you dot is in its theme's ink (OA3); ✗, ❗, 🚫, 💤 and ❓ keep their own
-        colours."""
+        needs-you dot is in its theme's ink (OA3); ✗, ❗, 🚫 and 💤 keep their own colours."""
         ink = needs_you_style(self.app) if glyph == needs_model.MARK else ""
-        if kind != "question":
-            said = self._agent_said(kind, target)
-            name = needs_model.named(kind, target)
-            if said.startswith(name):
-                short = needs_model.short_said(said).removeprefix(name)
-                return NeedRow(glyph, name, said.removeprefix(name), short, ink=ink)
-            return Text.assemble((glyph, ink), " ", (said, "bold"))
-        asked = self._question_of(target)
-        text = Text(f"{glyph} ")
-        text.append(f"{target} asks: ", style="bold")
-        text.append(watch.one_row(asked.text) if asked else "a question")
-        return text
+        said = self._agent_said(kind, target)
+        name = needs_model.named(kind, target)
+        if said.startswith(name):
+            short = needs_model.short_said(said).removeprefix(name)
+            return NeedRow(glyph, name, said.removeprefix(name), short, ink=ink)
+        return Text.assemble((glyph, ink), " ", (said, "bold"))
 
     def _agent_said(self, kind: str, label: str) -> str:
         """What an agent's or a project's lane row says: the needs model's words for it
@@ -1730,19 +1705,6 @@ class BoardPanel(Vertical):
         rows = [status for status in self.agents or () if status.agent.label == label]
         return max(rows, key=lambda status: status.agent.created_at, default=None)
 
-    def _question_of(self, label: str) -> TeamEvent | None:
-        """The newest question the agent named ``label`` asked, from the feed."""
-        asking = {
-            sid
-            for sid, session in self._sessions.items()
-            if team_service.board_name(session, self._fleet_labels) == label
-        }
-        for event_id in reversed(self._feed_order):
-            event = self._events_by_id[event_id]
-            if event.kind == "question" and event.session_id in asking:
-                return event
-        return None
-
     def on_needs_you_lane_picked(self, event: NeedsYouLane.Picked) -> None:
         self.action_lane_item(event.index)
 
@@ -1765,28 +1727,11 @@ class BoardPanel(Vertical):
             self.post_message(self.AgentWanted(project.id, target))
 
     def _show_agent_need(self, kind: str, label: str) -> None:
-        """In ``board -w``, a needs-you or ❓ count shows what it counts: the question itself,
-        picked in the feed, or the agent waiting in its pane (B1 #10). asq selects the agent instead
-        (:class:`AgentWanted`); here there is no left pane to select it in."""
-        asking = [
-            sid
-            for sid, session in self._sessions.items()
-            if team_service.board_name(session, self._fleet_labels) == label
-        ]
-        if kind == "question":
-            for index in range(len(self._feed_order) - 1, -1, -1):
-                event = self._events_by_id[self._feed_order[index]]
-                if event.kind == "question" and event.session_id in asking:
-                    feed = self.query_one("#feed", OptionList)
-                    with contextlib.suppress(Exception):  # the line went since
-                        feed.highlighted = feed.get_option_index(event.id)
-                    self._show_event_detail(event)
-                    return
+        """In ``board -w``, a lane row shows what it counts: the agent waiting in its pane, or
+        what failed (B1 #10). asq selects the agent instead (:class:`AgentWanted`); here there is
+        no left pane to select it in, and ``fleet_down`` names no agent in either."""
         detail = Text()
-        if kind == "question":  # asked, but its line has left the feed this board keeps
-            detail.append(f"❓ {label} asked you a question", style="bold")
-            detail.append(" — it is no longer on this feed.", style="dim")
-        elif kind == needs_model.FLEET_DOWN:
+        if kind == needs_model.FLEET_DOWN:
             detail.append(f"✗ {self._agent_said(kind, label)}", style="bold")
             detail.append(
                 "\nEvery agent's tmux server failed to answer on the last read. rlx asks again"
