@@ -1110,7 +1110,7 @@ def test_accounts_list_shows_the_provider(
     (kimi_row,) = [r for r in rows if r["account"]["slot"] == account.slot]
     assert kimi_row["provider"]["name"] == "kimi" and kimi_row["signed_in"] is True
     assert kimi_row["hooks_installed"] is True
-    assert all(r["provider"] is None for r in rows if r["account"]["slot"] != account.slot)
+    assert all(r.get("provider") is None for r in rows if r["account"]["slot"] != account.slot)
     assert FAKE_KEY not in result.output
 
 
@@ -1133,7 +1133,7 @@ def test_accounts_list_says_a_kimi_slot_is_out_of_automatic_selection_and_how_to
         read = CliRunner().invoke(app, ["--json", "accounts", "list"])
         assert read.exit_code == 0, read.output
         rows = json.loads(read.output)["accounts"]
-        assert all(r["provider"] is None for r in rows if r["account"]["slot"] != account.slot)
+        assert all(r.get("provider") is None for r in rows if r["account"]["slot"] != account.slot)
         (kimi_row,) = [r for r in rows if r["account"]["slot"] == account.slot]
         return shown.output, row, kimi_row["provider"]
 
@@ -1176,7 +1176,7 @@ def test_the_opt_in_command_names_a_number_two_agents_hold_as_the_table_does() -
     (kimi_row, codex_row) = json.loads(accounts_cli._overview_json(overview))["accounts"]
     assert kimi_row["provider"]["enable"].endswith(f" accounts enable {core.qualified_ref(kimi)}")
     assert core.qualified_ref(kimi) != "8"
-    assert codex_row["provider"] is None
+    assert codex_row.get("provider") is None
 
 
 def test_the_provider_is_found_by_config_dir_and_by_number(

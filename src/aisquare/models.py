@@ -830,9 +830,10 @@ class ClaudeAccountStatus(BaseModel):
     hooks_installed: bool = False
     detail: str = ""
     usage: ClaudeUsage | None = None
-    provider: AccountProvider | None = None
+    provider: AccountProvider | None = Field(default=None, exclude_if=lambda value: value is None)
     """The provider behind a Claude Code slot that is not Anthropic's (a Kimi-backed slot);
-    ``None`` for every other slot."""
+    ``None`` for every other slot, which a dump leaves out: an account's JSON on a machine with
+    no Kimi slot is 0.10.3's, byte for byte (``tests/test_shown_usage_is_each_accounts_own.py``)."""
 
 
 class ClaudeInstall(BaseModel):
