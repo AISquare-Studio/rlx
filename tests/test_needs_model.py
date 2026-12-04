@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from rich.cells import cell_len
 
-from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent, TeamSession
+from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamSession
 from aisquare.services import needs
 
 PROJECT = ProjectInfo(id="prj_needs", root=Path("/tmp/needs-project"))
@@ -118,29 +118,20 @@ def test_the_bell_sounds_once_for_an_agent_seen_before_that_newly_waits(now: dat
     }
 
 
-def test_the_needs_come_in_the_lane_s_order_and_no_frame_raises_no_agent_s(now: datetime) -> None:
-    """Every agent's need before a question, waiting before a failed hand-over, whatever order
-    the rows came in; before a frame came (``None``), a stored ``attention`` raises nothing."""
-    manager = _session(now, "manager", role="manager")
-    asked = TeamEvent(
-        seq=1, id="evt_1", project_id=PROJECT.id, session_id=manager.id, kind="question",
-        text="staging or prod first?", created_at=now - timedelta(minutes=2),
-    )  # fmt: skip
-    board = needs.BoardSeen(
-        PROJECT, [manager, _session(now, "a", state="attention")], [], [asked], 1
-    )
+def test_the_needs_come_in_the_lane_s_order_and_no_frame_raises_any(now: datetime) -> None:
+    """Waiting before a failed hand-over, whatever order the rows came in; before a frame came
+    (``None``), a stored ``attention`` raises nothing. A question to the owner is no kind: the
+    board's lines raise no need (RA7)."""
     rows = [_row(now, "c", "limited", failed=True), _row(now, "a", "attention", stored="attention")]
 
-    found = needs.project_needs(rows, board, now=now)
-    before_a_frame = needs.project_needs(None, board, now=now)
+    found = needs.project_needs(rows, now=now)
 
     assert [(need.kind, need.subject) for need in found] == [
         (needs.WAITING, "a"),
         (needs.HANDOVER, "c"),
-        (needs.QUESTION, "manager"),
     ]
-    assert [need.agent_id for need in found] == ["agt_a", "agt_c", None]
-    assert [(need.kind, need.subject) for need in before_a_frame] == [(needs.QUESTION, "manager")]
+    assert [need.agent_id for need in found] == ["agt_a", "agt_c"]
+    assert needs.project_needs(None, now=now) == []
     assert needs.KINDS == (
         needs.FLEET_DOWN,
         needs.MANAGER_DOWN,
@@ -150,7 +141,6 @@ def test_the_needs_come_in_the_lane_s_order_and_no_frame_raises_no_agent_s(now: 
         needs.CRASHED,
         needs.HANDOVER,
         needs.NOT_RESTARTED,
-        needs.QUESTION,
     )
     assert {
         needs.WAITING,
