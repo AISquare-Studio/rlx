@@ -512,10 +512,10 @@ def _read_otherwise_by_win32(rest: str) -> bool:
     r"""Whether ``rest``, a ``\\?\`` path after its prefix, holds what Win32 reads otherwise
     and ``\\?\`` keeps as it is spelt: what names nothing (:func:`_names_nothing`), which Win32
     reads as a path (``..`` walked, ``/`` a separator, a doubled ``\`` one), or a segment
-    ending in a dot or a space. Win32 drops a segment's one trailing dot and the last
-    segment's trailing dots and spaces; a middle segment's trailing space it keeps, and that
-    text kept whole names the same place. Without its prefix such a text names another place,
-    the home for some (SH5c)."""
+    ending in a dot or a space. Win32 drops a segment's one trailing dot and, where the path
+    ends in no separator, the last segment's trailing dots and spaces; a middle segment's
+    trailing space it keeps, and that text kept whole names the same place. Without its prefix
+    such a text names another place, the home for some (SH5c)."""
     return _names_nothing(rest) or any(seg.endswith((".", " ")) for seg in _segments(rest))
 
 
