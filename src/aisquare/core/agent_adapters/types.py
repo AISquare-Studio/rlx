@@ -2579,7 +2579,8 @@ class AgentAccounts(Protocol):
     ) -> ClaudeIdentity | None: ...
     def signed_in(self, account: ClaudeAccount, *, fresh: bool = False) -> bool:
         """A login is recorded in the slot and usable; ``fresh`` reads the store it is kept in
-        again rather than take a read of the last few seconds (Claude Code's Keychain)."""
+        again rather than take the read this process kept (Claude Code's Keychain, until
+        something can have changed the item: ``claude_accounts.forget_keychain_reads``)."""
         ...
 
     def subscription(self, account: ClaudeAccount) -> str | None: ...
@@ -2623,8 +2624,9 @@ class AgentAccounts(Protocol):
         when the store would not say (a locked Keychain, its ``problem`` ``"locked"``):
         ``None`` there would let the login already stored land. For an agent of
         :attr:`keychain_login`, the rows' look on every tick asks it through Claude Code's
-        Keychain memo, by :meth:`keychain_item` (``core.claude_accounts.item_login``): once
-        per ``KEYCHAIN_MEMO_SECONDS``, a refusal until the next forced refresh. Its row
+        Keychain memo, by :meth:`keychain_item` (``core.claude_accounts.item_login``): once,
+        and again only once something can have changed the item (focus, the Accounts page
+        opened, a forced refresh: ``forget_keychain_reads``). Its row
         carries no expiry, so a locked process serves that login's readings until the row
         names another."""
         ...
