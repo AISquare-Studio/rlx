@@ -404,8 +404,7 @@ def _answers(of: ProjectInfo, endpoint: _Usage) -> dict[str, Any]:
             f"fair share {role}",
             {"tier": balance.tier, "live": dict(sorted(live.items())), "human": balance.human},
         )
-    readings = service.cached_usage(claude)
-    shares = service.usage_shares(claude, readings)
+    shares = _numbers(service.usage_shares(claude, service.usage_by_account(claude)))
     asked("shares", {str(slot): list(share) for slot, share in sorted(shares.items())})
     with store_session() as store:
         rows = store.live_fleet_agents()

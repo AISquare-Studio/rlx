@@ -50,7 +50,7 @@ from aisquare.cli.common import fail
 from aisquare.cli.global_flags import DISPATCHED_WORDS, GlobalFlagsGroup
 from aisquare.core import feature_use, sharing
 from aisquare.core.state import RuntimeState, get_state, set_state
-from aisquare.core.version import __version__
+from aisquare.core.version import release_name
 
 app = typer.Typer(
     cls=GlobalFlagsGroup,
@@ -63,7 +63,7 @@ app = typer.Typer(
 def _print_version(value: bool) -> None:
     """Eager callback for ``--version``."""
     if value:
-        typer.echo(f"rlx {__version__}")
+        typer.echo(release_name())
         raise typer.Exit()
 
 

@@ -1,12 +1,12 @@
 """RA11 and RA16: a failed hand-over's own sidebar row shows it, and its lane row promises only
 what opening it offers.
 
-RA11: a limited agent whose automatic hand-over failed with no reset to resume at (#104) counts
-in its project card's 🔔, but its own row in the sidebar drew ⏳, as a merely limited one does.
-Its row now draws the lane's mark for that need, 🚫 (``needs.HANDOVER_MARK``; OA3 #768 keeps 🚫
-for the lane's failed hand-over and turns only ``attention``'s 🔔 into its dot), and the card's
-⏳ counts the rows that draw ⏳. Nothing new rings: a failed hand-over has never sounded the
-bell (``needs.RINGS``).
+RA11: a limited agent whose automatic hand-over failed with no reset to resume at (#104) puts
+the needs-you mark (``needs.MARK``) on its project card, but its own row in the sidebar drew ⏳,
+as a merely limited one does. Its row now draws the lane's mark for that need, 🚫
+(``needs.HANDOVER_MARK``; OA3 keeps 🚫 for the lane's failed hand-over and draws only
+``attention``'s as the dot), and the card's ⏳ counts the rows that draw ⏳. Nothing new
+rings: a failed hand-over has never sounded the bell (``needs.RINGS``).
 
 RA16: its lane row said "open it to move it", but asq's agent view offers *Move* only when
 another account of that agent can take it (``views.agent.move_offer``). Now the row says what
@@ -239,9 +239,9 @@ def test_a_failed_hand_overs_row_draws_its_mark_the_card_agrees_and_nothing_new_
 ) -> None:
     """Through asq's sidebar: ``coder-1`` and ``coder-2`` at their limits, each row ⏳. Then
     ``coder-1``'s hand-over fails: its row draws 🚫 and no ⏳, ``coder-2``'s keeps ⏳, and the
-    card counts what the rows draw: 🔔1 for ``coder-1``, ⏳1 for ``coder-2``. The bell does not
-    ring for it, as it never has; a prompt that waits on the person after it rings once, as
-    always (the spy is live)."""
+    card shows what the rows draw: the needs-you mark for ``coder-1``, ⏳1 for ``coder-2``. The
+    bell does not ring for it, as it never has; a prompt that waits on the person after it
+    rings once, as always (the spy is live)."""
     seed(tmp_path, ("prj_alpha", "alpha", None))
     manager = status("prj_alpha", "manager", "manager", "working")
     coder_1 = status("prj_alpha", "coder-1", "coder", "limited", minute=1)
@@ -272,10 +272,11 @@ def test_a_failed_hand_overs_row_draws_its_mark_the_card_agrees_and_nothing_new_
     assert needs_model.HANDOVER_MARK == "🚫"
     assert "🚫" in after["coder-1"] and "⏳" not in after["coder-1"], after
     assert "⏳" in after["coder-2"] and "🚫" not in after["coder-2"], "merely limited: ⏳"
-    assert seen["chips"] == ["3", "·", "🔔1", "·", "⏳1"], seen["chips"]
+    assert seen["chips"] == ["3", "·", needs_model.MARK, "·", "⏳1"], seen["chips"]
     drawn = after.values()
     assert _count(seen["chips"], "⏳") == sum("⏳" in row for row in drawn)
-    assert _count(seen["chips"], "🔔") == sum("🚫" in row or "🔔" in row for row in drawn)
+    marked = any(needs_model.HANDOVER_MARK in row or needs_model.MARK in row for row in drawn)
+    assert (needs_model.MARK in seen["chips"]) is marked, (seen["chips"], drawn)
     assert seen["rung"] == [], "a failed hand-over has never sounded the bell"
     assert seen["rung after a prompt"] == ["rung"], seen["rung after a prompt"]
 

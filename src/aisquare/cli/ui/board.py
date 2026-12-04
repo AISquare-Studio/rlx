@@ -18,8 +18,8 @@ detail texts, the transcript helpers — stay in ``cli.watch``: the Rich fallbac
 there needs them without Textual, and other modules import them from there.
 
 **What needs you** (#286) is the lane over the board: what ``services.needs`` says needs the
-person on this project, the one rule the sidebar's 🔔 reads too (0.10.3's bell core). An agent's
-need is read off its fleet row as the fleet derived it, which the host hands in
+person on this project, the one rule the sidebar's needs-you mark reads too (0.10.3's bell
+core). An agent's need is read off its fleet row as the fleet derived it, which the host hands in
 (:meth:`BoardPanel.show_agents`): asq the frame it already read for the sidebar, ``board -w``'s
 app its own read; a question off what the tick already read — no second definition of "needs
 the owner", no tmux call, no extra store read, and nothing written to ``captain/queue.json``.
@@ -77,7 +77,15 @@ from aisquare.cli.ui.autosave import Autosave
 from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedRow, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
-from aisquare.cli.ui.theme import CHIP_INK_PREFIX, CHIP_VARIABLE, text_on
+from aisquare.cli.ui.theme import (
+    CHIP_INK_PREFIX,
+    CHIP_VARIABLE,
+    NEEDS_YOU_FALLBACK,
+    NEEDS_YOU_VARIABLE,
+    needs_you_style,
+    silenced,
+    text_on,
+)
 from aisquare.cli.ui.ticks import while_running
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
@@ -215,32 +223,66 @@ EMPTY_TASKS_ALONE = (
 EMPTY_ROW = "__no-open-tasks__"
 """The row key of :data:`EMPTY_TASKS`: no task's id, so a pick on it shows nothing."""
 NEEDS_YOU: tuple[tuple[str, str, str, str], ...] = (
-    (needs_model.WAITING, "🔔", "waiting", "waiting"),
+    (needs_model.FLEET_DOWN, "✗", "tmux silent", "tmux silent"),
+    (needs_model.MANAGER_DOWN, "✗", "manager down", "manager down"),
+    (needs_model.WAITING, needs_model.MARK, "waiting", "waiting"),
     (needs_model.FAILED, "❗", "turn failed", "turns failed"),
+    (needs_model.LOST, "✗", "lost", "lost"),
+    (needs_model.CRASHED, "💤", "crashed", "crashed"),
     (needs_model.HANDOVER, needs_model.HANDOVER_MARK, "could not be moved", "could not be moved"),
     (needs_model.NOT_RESTARTED, "💤", "didn't restart", "didn't restart"),
     (needs_model.QUESTION, "❓", "question", "questions"),
 )
 """How each kind of need (``services.needs.KINDS``, in its order) is drawn: (kind, glyph, one,
-many). ``handover``: a limited agent whose hand-over failed with no reset (#104), marked as the
+many). ``waiting``: the needs-you mark, one calm dot in its theme's ink (OA3).
+``handover``: a limited agent whose hand-over failed with no reset (#104), marked as the
 feed marks its line (``watch``'s 🚫 "could not be moved"), and as its own row in the sidebar
-is (RA11). ``failed``: a turn that ended on an
-API error (RA3). ``not_restarted``: an agent a hand-over stopped and could not start again
-(RA6), marked as its row is (💤, ended). A card in review or blocked is no need (RA1): it waits
-on another agent, and Work lists it."""
+is (RA11). ``failed``: a turn that ended on an API error (RA3). ``not_restarted``: an agent
+a hand-over stopped and could not start again (RA6), marked as its row is (💤, ended).
+``lost``, ``crashed`` and the project's ``manager_down`` and ``fleet_down`` (RA4, RA5) take
+the marks the sidebar's rows show (``sidebar.STATE_CHIP``: ✗ lost, 💤 exited). A card in
+review or blocked is no need (RA1): it waits on another agent, and Work lists it."""
+
+SELECTS: frozenset[str] = frozenset(
+    {
+        needs_model.WAITING,
+        needs_model.FAILED,
+        needs_model.LOST,
+        needs_model.CRASHED,
+        needs_model.MANAGER_DOWN,
+        needs_model.HANDOVER,
+        needs_model.NOT_RESTARTED,
+        needs_model.QUESTION,
+    }
+)
+"""The kinds whose lane row selects its agent in asq's left pane: every kind but ``fleet_down``,
+which names none (no agent of the project could be seen); its row shows why instead."""
+FLEET_DOWN_WHAT_TO_DO = (
+    "What to do: if tmux was closed, each agent's Restart, on its row in rlx, starts it again; "
+    "if tmux can't run here, Doctor says what is missing."
+)
+"""The ``fleet_down`` pick's one action line (#7523, NIT 5)."""
 NOTHING_NEEDS_YOU = "nothing needs you — the manager is working; talk to it on the Manager tab"
 NOTHING_NEEDS_YOU_ALONE = (
     "nothing needs you — the manager is working; talk to it in rlx, on this project's Manager tab"
 )
 """:data:`NOTHING_NEEDS_YOU` in ``board -w`` (B1 #8)."""
+SILENCED_LANE = "silence hides agents waiting — 🔇 shows them"
+"""What the lane says in silence mode (OA2) when it lists nothing: never "nothing needs you",
+which it cannot tell, since an agent waiting in its pane is the one need silence hides. Said
+whether or not one waits, so the line itself is no mark. 🔇 is the toggle, as the sidebar's
+bottom bar shows it in silence. Whole in asq at 80 columns, where the lane has 47 cells
+(tester #7687 found the longer line cut there)."""
+SILENCED_LANE_ALONE = "silence hides agents waiting — turn it off in rlx, beside ⚙ Settings"
+""":data:`SILENCED_LANE` in ``board -w``, which has no toggle of its own."""
 WHAT_TO_DO_HERE: tuple[tuple[str, str], ...] = (
-    ("🔔  ❓", "need you: click the agent and answer in its pane"),
+    (f"{needs_model.MARK}  ❓", "need you: click the agent and answer in its pane"),
     ("👀", "waits for a reviewer agent, or for you on the PR"),
     ("typing", "nothing here is typed into — you talk to the manager"),
 )
 """What a human does on the board (#286), as the help screens list it."""
 WHAT_TO_DO_ALONE: tuple[tuple[str, str], ...] = (
-    ("🔔  ❓", "need you: click one for what it asks; answer in rlx"),
+    (f"{needs_model.MARK}  ❓", "need you: click one for what it asks; answer in rlx"),
     WHAT_TO_DO_HERE[1],
     WHAT_TO_DO_HERE[2],
 )
@@ -311,8 +353,9 @@ class NeedsYouStrip(Horizontal):
     """The line over the board: what needs you, each count a button to it (#286).
 
     It fits the width it has rather than run off it: the whole line, else without its
-    tail, else each count as its glyph and number alone (``🔔 1``). Inside `asq` at 80
-    columns the board is about 50 wide, which the whole line overran."""
+    tail, else each count as its glyph and number alone (``● 1``). Inside `asq` at 80
+    columns the board is about 50 wide, which the whole line overran. The needs-you mark is in
+    its theme's ink, drawn again when the theme changes (OA3)."""
 
     DEFAULT_CSS = """
     NeedsYouStrip { height: 1; }
@@ -332,6 +375,9 @@ class NeedsYouStrip(Horizontal):
         self.needs = NeedsYou()
         self.nothing = nothing
         """What the strip says when nothing needs you: where its host sends the person."""
+
+    def on_mount(self) -> None:
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._fit(self.size.width))
 
     def compose(self) -> ComposeResult:
         yield Static("", id="needs-you-lead")
@@ -383,12 +429,16 @@ class NeedsYouStrip(Horizontal):
                 used += cell_len(STRIP_TAIL)
             if width <= 0 or used <= width or compact:
                 break
+        mark_style = needs_you_style(self.app)
         for kind, label in labels.items():
             button = self.query_one(f"#needs-you-{kind}", Button)
-            button.label = label
+            drawn = Text(label)
+            if label.startswith(needs_model.MARK):
+                drawn.stylize(mark_style, 0, len(needs_model.MARK))
+            button.label = drawn
             # Sized from the label, not left to ``width: auto``: a Button keeps the width
             # it measured for its LAST label, so a terminal shrunk from 160 columns to 80
-            # kept "🔔 1 waiting"'s 14 cells for "🔔 1", and the last counts ran off the
+            # kept "● 1 waiting"'s 13 cells for "● 1", and the last counts ran off the
             # strip (review of #324, round 2, from the tmux walk).
             button.styles.width = cell_len(label) + BUTTON_PAD
         lead.update(Text(lead_text, style="bold"))
@@ -460,6 +510,7 @@ def stream_line(
     statuses: Mapping[str, str] | None = None,
     *,
     fold: StreamFold = UNFOLDED,
+    quiet: bool = False,
 ) -> Content:
     """One Stream line (B2), on one row: its time, then a chip for the agent, one for the kind,
     and — for a line about a task — one for that task's status now, then the text. The chips
@@ -468,7 +519,8 @@ def stream_line(
     what it leaves out as drawn (:class:`StreamFold`): a line that continues its author's run
     leaves the agent's chip blank, its width kept (feedback 2 B2); a past day's later lines,
     the date (BF2); a task's earlier lines, the chip (BF3); an added task, its role (BF5).
-    Unfolded, it is the whole line, which the filter reads (:func:`stream_filter_text`)."""
+    Unfolded, it is the whole line, which the filter reads (:func:`stream_filter_text`).
+    ``quiet``: silence mode (OA2), the kind's chip with its words and no needs-you mark."""
     emoji, name, style = watch._who(event, roles, names)
     verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
     when = event.created_at
@@ -481,7 +533,15 @@ def stream_line(
     author = f" {emoji} {name} "
     parts.append(" " * cell_len(author) if fold.author else (author, chip_style(style)))
     parts.append(" ")
-    parts.append((f" {verb_emoji} {verb} ", chip_style("bold")))
+    if verb_emoji == needs_model.MARK and quiet:
+        parts.append((f" {verb} ", chip_style("bold")))  # silence mode (OA2): no mark
+    elif verb_emoji == needs_model.MARK:
+        # The needs-you dot in its own ink on the chip (OA3), the words in the chip's.
+        parts.append((" ", chip_style("bold")))
+        parts.append((verb_emoji, f"${NEEDS_YOU_VARIABLE} on ${CHIP_VARIABLE}"))
+        parts.append((f" {verb} ", chip_style("bold")))
+    else:
+        parts.append((f" {verb_emoji} {verb} ", chip_style("bold")))
     status = None if fold.status else (statuses or {}).get(event.task_id or "")
     if status is not None:
         glyph, _style, _meaning = STATUS_ICONS.get(status, ("?", "dim", ""))
@@ -513,26 +573,35 @@ def stream_filter_text(
     roles: dict[str, str],
     names: Mapping[str, str] | None = None,
     statuses: Mapping[str, str] | None = None,
+    *,
+    quiet: bool = False,
 ) -> str:
     """What the Stream's ``/`` filter reads of a line (BF1): the WHOLE line, built unfolded, its
     time (a past day's date with it), its author, its kind, its task's status, its text and
     who it is for, whatever the line as drawn leaves out. The Stream draws a folded line
     (:func:`stream_line`'s ``fold``: B2's runs, and the B3 folds after it), and never filters
     on it: a part a fold hides would hide the line from ``/`` (the B3 audit's shared risk).
-    Plain text, case-folded by the caller; built only while a filter is set."""
-    return stream_line(event, roles, names, statuses).plain
+    Plain text, case-folded by the caller; built only while a filter is set. ``quiet``: in
+    silence mode (OA2), as the line is drawn then, with no needs-you mark to find."""
+    return stream_line(event, roles, names, statuses, quiet=quiet).plain
 
 
-def board_help(*, standalone: bool = False) -> Text:
+def board_help(*, standalone: bool = False, mark_style: str = NEEDS_YOU_FALLBACK) -> Text:
     """The board's keys, what a human does here, and the icon legend, for a help screen;
-    ``standalone`` for ``board -w``'s, which has no left pane beside it."""
+    ``standalone`` for ``board -w``'s, which has no left pane beside it. ``mark_style``: the
+    needs-you mark's, as the board draws it (``theme.needs_you_style``)."""
     text = Text()
     for key, what in board_keys():
         text.append(f"  {key:<11}", style="bold cyan")
         text.append(f" {what}\n")
     text.append("\n  what to do here\n", style="bold")
     for key, what in WHAT_TO_DO_ALONE if standalone else WHAT_TO_DO_HERE:
-        text.append(f"  {key:<11}", style="bold cyan")
+        if key.startswith(needs_model.MARK):  # the dot in its own ink, never bold
+            text.append("  ")
+            text.append(needs_model.MARK, style=mark_style)
+            text.append(f"{key.removeprefix(needs_model.MARK):<10}", style="bold cyan")
+        else:
+            text.append(f"  {key:<11}", style="bold cyan")
         text.append(f" {what}\n")
     text.append("\n  task icons\n", style="bold")
     for state, (glyph, style, meaning) in STATUS_ICONS.items():
@@ -709,7 +778,9 @@ class BoardHelp(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         text = Text("Board — keys\n\n", style="bold")  # no command to type (R13)
-        text.append_text(board_help(standalone=self._standalone))
+        text.append_text(
+            board_help(standalone=self._standalone, mark_style=needs_you_style(self.app))
+        )
         if self._extra:
             text.append("\n")
             for key, what in self._extra:
@@ -842,7 +913,7 @@ class BoardPanel(Vertical):
             super().__init__()
 
     class AgentWanted(Message):
-        """A 🔔 or ❓ count was pressed: the agent it names, by its label on ``project_id``'s
+        """A needs-you or ❓ count was pressed: the agent it names, by its label on ``project_id``'s
         board. The fleet UI selects that agent's row, where its pane is answered."""
 
         def __init__(self, project_id: str, label: str) -> None:
@@ -863,7 +934,7 @@ class BoardPanel(Vertical):
         self.interval = interval
         self.standalone = standalone
         """Hosted by ``board -w``, not asq: no Manager tab to point at and no left pane to select
-        an agent in, so a 🔔 or ❓ count shows what it counts here (B1 #8, #10)."""
+        an agent in, so a needs-you or ❓ count shows what it counts here (B1 #8, #10)."""
         self._events_by_id: dict[str, TeamEvent] = {}
         self._feed_order: list[str] = []
         self._follows: set[str] = set()
@@ -1010,6 +1081,17 @@ class BoardPanel(Vertical):
         self._restore_view()
         self.refresh_data()
         self.set_interval(self.interval, self._tick)
+        # The needs-you mark is in its theme's ink: a theme change draws the team block and
+        # the lane again (OA3).
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._recolour())
+
+    def _recolour(self) -> None:
+        """The team block, the lane and select mode's frozen feed in the theme now, from what
+        the panel holds (the frozen feed's lines as they were frozen)."""
+        self._paint_team()
+        self._show_lane()
+        if self._select_mode:
+            self._paint_select_text()
 
     def _view(self) -> dict[str, object]:
         return {"folds": sorted(self.folds), "filter": self.stream_filter, "pane": self.pane}
@@ -1206,18 +1288,20 @@ class BoardPanel(Vertical):
                 self._paint_team()
 
     def _paint_team(self) -> None:
-        """The team block, from what the panel holds. Its 🔔 is the needs model's, as the lane's
-        and the sidebar's are (``needs.session_state``): a stored ``attention`` the fleet derived
-        past (a granted permission: Claude Code fires no hook until the turn's Stop) shows what
-        the fleet derived, and one with no fleet row (a session started by hand, no fleet read
-        yet, or one that failed) shows no bell."""
+        """The team block, from what the panel holds. Its needs-you mark is the needs model's, as
+        the lane's and the sidebar's are (``needs.session_state``): a stored ``attention`` the
+        fleet derived past (a granted permission: Claude Code fires no hook until the turn's Stop)
+        shows what the fleet derived, and one with no fleet row (a session started by hand, no
+        fleet read yet, or one that failed) shows no mark. The mark is in the theme's ink, as the
+        sidebar's (OA3)."""
         self.query_one("#sessions", Static).update(
             watch._session_lines(
                 list(self._sessions.values()),
                 self._labels,
                 switches=self._switches,
                 names=self._names,
-                fleet=self.agents or (),
+                fleet=self._drawn_agents() or (),
+                styles={"attention": needs_you_style(self.app)},
             )
         )
 
@@ -1228,25 +1312,55 @@ class BoardPanel(Vertical):
         frame the shell read for the sidebar (``ProjectView.refresh_status``), in ``board -w`` its
         app's own read (``cli.watch``). The lane's agents are read off them, never off the stored
         session rows (RA2): a permission the person granted clears with the pane's next output,
-        not at the turn's end, as the sidebar's 🔔 does.
+        not at the turn's end, as the sidebar's needs-you mark does.
 
         Only ``board -w`` rings the bell here: in asq the sidebar rings for every project it
         reads, this one's among them, from these same rows (one bell per flip, RA14). Drawn
         only while the panel is on screen, as its tick reads (:meth:`_tick`): asq hands every
         open project's board each frame, and :meth:`on_show` draws a hidden one's on return."""
         self.agents = list(agents)
+        # From the rows as they are, silence mode or not (OA2): the app's bell is silent while
+        # it is on, and turning it off rings for nothing the bell saw meanwhile.
         if self.standalone and self._bell.ring(needs_model.frame(self.agents), _now()):
             self.app.bell()
         self._draw_agents()
 
+    def _drawn_agents(self) -> list[FleetAgentStatus] | None:
+        """The fleet rows as the team block and the lane draw them: in silence mode (OA2) with
+        no needs-you mark (``services.needs.drawn``), so the lane lists no agent waiting in its
+        pane; its failed turns (❗), failed hand-overs (🚫), agents not restarted or crashed
+        (💤), agents lost, a manager down and tmux silent (✗, RA4, RA5) and questions (❓)
+        stay, being no mark."""
+        if self.agents is None:
+            return None
+        return needs_model.drawn(self.agents, silenced=silenced(self))
+
+    def show_silence(self) -> None:
+        """Silence mode (OA2) turned on or off: every needs-you mark the panel draws again,
+        from what it holds (the team block, the lane, the Stream, select mode's frozen
+        feed). No read, and no bell."""
+        if not self.is_mounted:
+            return
+        self._paint_team()
+        self._update_needs()
+        if self._select_mode:
+            self._paint_select_text()
+            return
+        feed = self.query_one("#feed", OptionList)
+        for event_id in self._feed_order:
+            event = self._events_by_id[event_id]
+            if event.kind in watch.MARKED_KINDS:
+                with contextlib.suppress(OptionDoesNotExist):  # filtered out of the Stream
+                    feed.replace_option_prompt(event_id, self._stream_prompt(event))
+
     def fleet_unread(self) -> None:
         """``board -w``'s read of the fleet failed: the rows the panel held are no longer known,
-        so the lane drops its agents and the team block its 🔔 (no fleet row, no need), rather
-        than hold the last read's as if they were current. The bell keeps what it has seen of
-        each agent (``needs.Bell``): no bell for the failure, and a need that started while
-        the fleet could not be read rings once on the read that sees it. The board's own rows,
-        questions among them, stay as its tick read them. Saying so is the host's
-        (``cli.watch``), once."""
+        so the lane drops its agents and the team block its needs-you mark (no fleet row, no
+        need), rather than hold the last read's as if they were current. The bell keeps what
+        it has seen of each agent (``needs.Bell``): no bell for the failure, and a need that
+        started while the fleet could not be read rings once on the read that sees it. The
+        board's own rows, questions among them, stay as its tick read them. Saying so is the
+        host's (``cli.watch``), once."""
         self.agents = []
         self._draw_agents()
 
@@ -1270,7 +1384,7 @@ class BoardPanel(Vertical):
             shown,
             seq=self._last_seq,
             fleet_labels=self._fleet_labels,
-            agents=self.agents,
+            agents=self._drawn_agents(),
         )
         self._show_lane()
 
@@ -1433,22 +1547,33 @@ class BoardPanel(Vertical):
         if rows:
             lead = Text("needs you", style="bold")
             lead.append(" — a number or a click acts on its row", style="dim")
+        elif silenced(self):
+            lead = Text(SILENCED_LANE_ALONE if self.standalone else SILENCED_LANE, style="dim")
         else:
             nothing = NOTHING_NEEDS_YOU_ALONE if self.standalone else NOTHING_NEEDS_YOU
             lead = Text(nothing, style="dim")
         lane.show(lead, rows)
 
     def _lane_text(self, kind: str, glyph: str, target: str) -> Text | NeedRow:
-        """One lane row's words. An agent's need is drawn to the row's width (``NeedRow``): a
-        name too long for it is cut in its middle, never what to do (#7491), and a lane too
-        narrow for the whole sentence says its short form (``needs.short_said``, #7544)."""
-        key = "   shows it" if self.standalone else "   selects it"
+        """One lane row's words. An agent's or a project's need is drawn to the row's width
+        (``NeedRow``): the name its words start with (``needs.named``: the agent's, the
+        manager, tmux) is cut in its middle when the row is too narrow, never what to do
+        (#7491, review of #769), and a lane too narrow for the whole sentence says its short
+        form (``needs.short_said``, #7544). A row whose key selects nobody (``fleet_down``)
+        says it shows why. The needs-you dot is in its theme's ink (OA3); ✗, ❗, 🚫, 💤 and ❓
+        keep their own colours."""
+        if kind not in SELECTS:
+            key = "   shows why"
+        else:
+            key = "   shows it" if self.standalone else "   selects it"
+        ink = needs_you_style(self.app) if glyph == needs_model.MARK else ""
         if kind != "question":
             said = self._agent_said(kind, target)
-            if said.startswith(target):
-                short = needs_model.short_said(said).removeprefix(target)
-                return NeedRow(glyph, target, said.removeprefix(target), key, short)
-            return Text.assemble(f"{glyph} ", (said, "bold"), (key, "dim"))
+            name = needs_model.named(kind, target)
+            if said.startswith(name):
+                short = needs_model.short_said(said).removeprefix(name)
+                return NeedRow(glyph, name, said.removeprefix(name), key, short, ink=ink)
+            return Text.assemble((glyph, ink), " ", (said, "bold"), (key, "dim"))
         asked = self._question_of(target)
         text = Text(f"{glyph} ")
         text.append(f"{target} asks: ", style="bold")
@@ -1457,13 +1582,34 @@ class BoardPanel(Vertical):
         return text
 
     def _agent_said(self, kind: str, label: str) -> str:
-        """What an agent's lane row says: the needs model's words for it (``Need.said``)."""
+        """What an agent's or a project's lane row says: the needs model's words for it
+        (``Need.said``)."""
         said = self.needs.said.get((kind, label))
         if said:
             return said
         if kind == needs_model.HANDOVER:
             return team_service.handover_failed_said(label)
         return f"{label} waits for you in its pane"
+
+    def _failure_cause(self, kind: str, label: str) -> str:
+        """A fleet failure's cause (RA4, RA5), for a pick's detail, from the last fleet rows the
+        panel holds: its full label, and its exit status or why its pane is out of sight."""
+        status = self._agent_named(label)
+        if status is not None and status.state == "exited":
+            code = status.agent.exit_status
+            cause = f"{label} exited with status {code}" if code is not None else f"{label} exited"
+            cause += ", and nobody asked it to stop."
+        else:
+            why = status.detail if status is not None and status.detail else "its pane is gone"
+            cause = f"{label}: {why}."
+        if kind == needs_model.MANAGER_DOWN:
+            cause += " No manager has replaced it."
+        return cause
+
+    def _agent_named(self, label: str) -> FleetAgentStatus | None:
+        """The newest of the panel's last fleet rows labelled ``label``."""
+        rows = [status for status in self.agents or () if status.agent.label == label]
+        return max(rows, key=lambda status: status.agent.created_at, default=None)
 
     def _question_of(self, label: str) -> TeamEvent | None:
         """The newest question the agent named ``label`` asked, from the feed."""
@@ -1492,7 +1638,7 @@ class BoardPanel(Vertical):
         if not 0 <= index < min(lane.drawn, len(self.lane)):
             return  # a row not drawn acts on nothing (review of #573)
         kind, target = self.lane[index]
-        if self.standalone:
+        if self.standalone or kind not in SELECTS:
             self._show_agent_need(kind, target)
             return
         project = self._read_project
@@ -1500,8 +1646,8 @@ class BoardPanel(Vertical):
             self.post_message(self.AgentWanted(project.id, target))
 
     def _show_agent_need(self, kind: str, label: str) -> None:
-        """In ``board -w``, a 🔔 or ❓ count shows what it counts: the question itself, picked in
-        the feed, or the agent waiting in its pane (B1 #10). asq selects the agent instead
+        """In ``board -w``, a needs-you or ❓ count shows what it counts: the question itself,
+        picked in the feed, or the agent waiting in its pane (B1 #10). asq selects the agent instead
         (:class:`AgentWanted`); here there is no left pane to select it in."""
         asking = [
             sid
@@ -1521,6 +1667,25 @@ class BoardPanel(Vertical):
         if kind == "question":  # asked, but its line has left the feed this board keeps
             detail.append(f"❓ {label} asked you a question", style="bold")
             detail.append(" — it is no longer on this feed.", style="dim")
+        elif kind == needs_model.FLEET_DOWN:
+            detail.append(f"✗ {self._agent_said(kind, label)}", style="bold")
+            detail.append(
+                "\nEvery agent's tmux server failed to answer on the last read. rlx asks again"
+                " at each refresh, and this row goes once tmux answers.",
+                style="dim",
+            )
+            detail.append(f"\n{FLEET_DOWN_WHAT_TO_DO}", style="dim")
+            self.detail_moment = None
+            self._show_detail(detail)
+            return
+        elif kind in (needs_model.LOST, needs_model.CRASHED, needs_model.MANAGER_DOWN):
+            glyph = "💤" if kind == needs_model.CRASHED else "✗"
+            detail.append(f"{glyph} {self._agent_said(kind, label)}", style="bold")
+            detail.append(f"\n{self._failure_cause(kind, label)}", style="dim")
+            detail.append("\nIn rlx, its row in the left pane opens it.", style="dim")
+            self.detail_moment = None
+            self._show_detail(detail)
+            return
         elif kind != needs_model.WAITING:
             glyph = next((g for k, g, _one, _many in NEEDS_YOU if k == kind), "")
             detail.append(f"{glyph} {self._agent_said(kind, label)}", style="bold")
@@ -1529,7 +1694,8 @@ class BoardPanel(Vertical):
             self._show_detail(detail)
             return
         else:
-            detail.append(f"🔔 {self._agent_said(kind, label)}", style="bold")
+            detail.append(needs_model.MARK, style=needs_you_style(self.app))
+            detail.append(f" {self._agent_said(kind, label)}", style="bold")
         detail.append("\nAnswer it in rlx: its row in the left pane opens the pane.", style="dim")
         self.detail_moment = None
         self._show_detail(detail)
@@ -1597,7 +1763,12 @@ class BoardPanel(Vertical):
         """``event``'s Stream line as DRAWN: folded (:meth:`_fold_of`). Never what the filter
         reads (:meth:`_shows`)."""
         return stream_line(
-            event, self._roles, self._names, self._statuses, fold=self._fold_of(event)
+            event,
+            self._roles,
+            self._names,
+            self._statuses,
+            fold=self._fold_of(event),
+            quiet=silenced(self),
         )
 
     def _restatus(self, tasks: set[str]) -> None:
@@ -1620,7 +1791,9 @@ class BoardPanel(Vertical):
         wanted = self.stream_filter.casefold()
         if not wanted:
             return True
-        text = stream_filter_text(event, self._roles, self._names, self._statuses)
+        text = stream_filter_text(
+            event, self._roles, self._names, self._statuses, quiet=silenced(self)
+        )
         return wanted in text.casefold()
 
     def _last_shown(self, feed: OptionList) -> TeamEvent | None:
@@ -2136,13 +2309,7 @@ class BoardPanel(Vertical):
         feed = self.query_one("#feed", OptionList)
         wrap = self.query_one("#feedtext", VerticalScroll)
         if self._select_mode:
-            snapshot = Text()
-            for event_id in self._feed_order:
-                snapshot.append(
-                    watch.feed_line(self._events_by_id[event_id], self._roles, self._names)
-                )
-                snapshot.append("\n")
-            self.query_one("#feedstatic", Static).update(snapshot)
+            self._paint_select_text()
             feed.add_class("hidden")
             wrap.add_class("active")
             wrap.border_title = self._feed_title()
@@ -2154,6 +2321,25 @@ class BoardPanel(Vertical):
             self.refresh_data()  # apply the backlog accumulated while frozen
             if self.autoscroll:
                 feed.scroll_end(animate=False)
+
+    def _paint_select_text(self) -> None:
+        """Select mode's frozen copy of the feed, its needs-you mark in the theme's ink (OA3),
+        or none in silence mode (OA2)."""
+        mark_style = needs_you_style(self.app)
+        quiet = silenced(self)
+        snapshot = Text()
+        for event_id in self._feed_order:
+            snapshot.append(
+                watch.feed_line(
+                    self._events_by_id[event_id],
+                    self._roles,
+                    self._names,
+                    mark_style=mark_style,
+                    quiet=quiet,
+                )
+            )
+            snapshot.append("\n")
+        self.query_one("#feedstatic", Static).update(snapshot)
 
     def action_copy_selection(self) -> None:
         """Copy the mouse-selected text (select mode) to the clipboard."""

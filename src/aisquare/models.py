@@ -659,6 +659,9 @@ class WeekReset(BaseModel):
 
     slot: int
     resets_at: datetime
+    agent: str | None = Field(default=None, exclude=True)
+    """Whose account ``slot`` is (``None``: Claude Code's), so the fleet line names it and not
+    another agent's account in its number (#106). Not in ``--json``: 0.9.2's shape."""
 
 
 class HeadroomSummary(BaseModel):
@@ -696,6 +699,12 @@ class HeadroomSummary(BaseModel):
     """The sum of ``(100 - week used) / 100``: account-weeks left, read as "1.8 of 3"."""
     week_resets_soonest: WeekReset | None = None
     """The usable account whose weekly window resets first, and when."""
+    limit_by_account: dict[tuple[str, int], float] = Field(default_factory=dict, exclude=True)
+    """:attr:`limit_by_slot` by agent and number: in a number two agents share (a 0.9.2
+    rollback's), each account's own (#106), where :attr:`limit_by_slot` has one. Not in
+    ``--json``, whose keys are numbers."""
+    week_left_by_account: dict[tuple[str, int], float] = Field(default_factory=dict, exclude=True)
+    """:attr:`week_left_by_slot` by agent and number, as :attr:`limit_by_account` is."""
 
 
 class StatuslineSession(BaseModel):
@@ -1351,6 +1360,14 @@ class UsageStats(BaseModel):
     features: list[UsageFeatureRow] = Field(default_factory=list)
     """The features used most, by command path or TUI view; never arguments."""
     prices_as_of: str = ""
+    """The date of the price list that priced the most of :attr:`cost_usd` (the first of
+    :attr:`price_lists` on a tie): the one agent's whose table priced everything, else Claude
+    Code's (``core.pricing``) when none priced a thing. Each list's own is in
+    :attr:`price_lists`."""
+    price_lists: list[dict[str, str]] = Field(default_factory=list)
+    """Every agent's price list that priced a model here, in adapter order: ``agent`` (its
+    label), ``as_of`` and ``source``, as ``TokenSummary.price_lists``; a mixed team's has one
+    per agent."""
 
 
 class DayRepo(BaseModel):
@@ -2243,8 +2260,8 @@ class FleetAgentStatus(BaseModel):
     again."""
     handover_failed: bool = Field(default=False, exclude=True)
     """A row whose session is at its usage limit, its automatic hand-over failed and no reset
-    to resume at (``team.handover_failed``, #104): it counts in the sidebar's 🔔. Left out of
-    every dump, so ``fleet ls --json`` and Remote's payload are what they were."""
+    to resume at (``team.handover_failed``, #104): it puts the needs-you mark on its card. Left
+    out of every dump, so ``fleet ls --json`` and Remote's payload are what they were."""
     handover_no_room: bool = Field(default=False, exclude=True)
     """With :attr:`handover_failed`: no other account of its agent can take it by hand now
     (``claude_accounts.move_room``), so asq's agent view offers no *Move*, and the needs-you
@@ -2253,6 +2270,13 @@ class FleetAgentStatus(BaseModel):
     """With :attr:`handover_no_room`: when the first of those accounts' limits lifts, and
     *Move* is offered; ``None`` when no limit shuts them (it has no other account enabled and
     signed in). Left out of every dump, as above."""
+    unheard: bool = Field(default=False, exclude=True)
+    """A live row whose tmux server could not be asked at all on this read (``services.fleet``'s
+    view of its address is ``None``): its state is the board's word while that is fresh, else
+    ``unknown``. Every live row of a project unheard is tmux not answering for it
+    (``services.needs.FLEET_DOWN``, RA5), said the read it happens, not once the board goes
+    stale. Never on a host that runs no tmux of the fleet's (Windows outside WSL, no tmux on
+    PATH: ``fleet._runs_the_fleet_s_tmux``). Out of every dump, as ``handover_failed`` is."""
     turn_failed: str | None = Field(default=None, exclude=True)
     """A ``waiting`` row whose turn ended on an API error with no hook since (the session's
     ``turn_failed`` line, ``<error>: <message>``: a login that expired, credit run out, the API
