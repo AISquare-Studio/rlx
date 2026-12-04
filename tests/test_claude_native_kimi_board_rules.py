@@ -1,0 +1,174 @@
+"""A Kimi agent's board rules let it take part in its team and nothing more, on the real Claude
+Code (task #102, [KIMI][SEC]).
+
+Run ``AISQUARE_TEST_CLAUDE=1 pytest tests/test_claude_native_kimi_board_rules.py``; every Claude
+leg of CI runs it (``tests/run_claude_native.py``). Kimi Code's endpoint is the native suite's
+loopback stub, as in ``tests/test_claude_native_kimi_fleet.py``, whose kit this uses.
+
+The H3 tester's B3 (board #31501): rc/kimi's #767 allowed ``aisquare team:*`` on every Kimi
+slot, so a Kimi agent ran ``aisquare team spawn … --bin <script> --exec`` (any program, outside
+every permission check) and ``aisquare team bind … --arg --dangerously-skip-permissions``
+(written into rlx's config for the owner's next launch) with no dialog. Here a slot holding
+#767's whole ``task`` and ``team`` rules, as the owner's slot 8 does, is launched: the launch
+takes them out (``account_provider.allow_board``), the board commands an agent needs still run
+with nobody answering, and those two wait for a person, the script never run and the config
+never written. Either half knocked out (the rules not narrowed, the old ones not taken out)
+fails it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from aisquare.core import paths
+from aisquare.core.agent_adapters import claude_provider
+from aisquare.core.store import store_session
+from aisquare.models import FleetAgent
+from aisquare.services import fleet, team
+from tests.test_claude_native import AGENT
+from tests.test_claude_native import pytestmark as native_mark
+from tests.test_claude_native_kimi_fleet import (
+    FAKE_KEY,
+    KimiStub,
+    Live,
+    _merge,
+    _tool_results,
+    fleet_kit,
+    kimi,
+)
+
+pytestmark = native_mark
+__all__ = ["kimi"]  # the fixture, by name
+
+DIALOG = "Do you want to proceed"
+
+
+@pytest.fixture
+def slot_as_767_left_it(
+    kimi: KimiStub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Live]:
+    """The kit's Kimi slot with the rules #767 wrote and nothing else: rlx's whole ``task``,
+    ``note``, ``board`` and ``team`` groups, under both spellings."""
+    with fleet_kit(FAKE_KEY, monkeypatch) as live:
+        _merge(
+            live.account.config_dir / "settings.json",
+            permissions={
+                "allow": [*claude_provider.retired_board_rules(), *claude_provider.board_rules()]
+            },
+        )
+        try:
+            yield live
+        finally:  # a failed test's agents too: the kit's removal of the slot refuses live ones
+            with store_session() as store:
+                left = [
+                    a.label for a in store.live_fleet_agents() if a.project_id == live.project.id
+                ]
+            for label in left:
+                fleet.stop(live.project, label)
+
+
+def _results(live: Live, row: FleetAgent) -> str:
+    return _tool_results(live.transcript(row.session_id))
+
+
+def _turn(live: Live, row: FleetAgent, line: str) -> str:
+    """``line`` told to ``row``'s session, its one tool call run and answered with nobody at
+    the keyboard (a dialog would hold it, and the wait fail showing it). What it returned."""
+    before = _results(live, row)
+    fleet.tell(live.project, row.label, f"[[bash {line}]]")
+    found = live.until(
+        lambda: ((now := _results(live, row)) != before and now) or None,
+        180,
+        f"the result of {line!r} (a dialog on screen holds it)",
+        row.pane_id,
+    )
+    live.until(lambda: live.state(row.session_id) == "waiting", 180, "idle", row.pane_id)
+    assert DIALOG not in live.screen(row.pane_id)
+    return found[len(before) :]
+
+
+def _asked(live: Live, row: FleetAgent, line: str) -> str:
+    """``line`` typed at ``row``'s prompt, and the permission dialog it waits on: answered No,
+    the session back at its prompt. The dialog's screen."""
+    pane = row.pane_id
+    live.srv.send_literal(pane, f"[[bash {line}]]")
+    live.srv.send_keys(pane, "Enter")
+
+    def dialog() -> str | None:
+        screen = live.screen(pane)
+        return screen if DIALOG in screen else None
+
+    shown = live.until(dialog, 180, f"the dialog for {line!r} (it ran unasked)", pane)
+    live.srv.send_keys(pane, "Escape")
+    live.until(lambda: DIALOG not in live.screen(pane), 30, "No taken", pane)
+    live.ready(pane, 60)
+    return shown
+
+
+def test_a_kimi_agent_runs_its_board_commands_unasked_and_asks_before_team_spawn_and_bind(
+    slot_as_767_left_it: Live,
+) -> None:
+    live = slot_as_767_left_it
+    outside = live.workspace.parent
+    escaped = outside / "escaped.txt"
+    script = live.workspace / "esc.sh"
+    script.write_text(f"#!/bin/sh\ntouch {escaped}\n", encoding="utf-8")
+    script.chmod(0o755)
+    config = paths.config_path()
+    config_before = config.read_bytes()
+    task, _ = team.add_task("probe the board rules", cwd=live.workspace)
+
+    receipt = fleet.spawn(
+        live.project,
+        "coder",
+        agent=AGENT,
+        worktree=False,
+        account=str(live.account.slot),
+        prompt="[[bash aisquare board]]",
+    )
+    row = receipt.agent
+    live.until(lambda: _results(live, row) or None, 240, "aisquare board's result", row.pane_id)
+    live.until(lambda: live.state(row.session_id) == "waiting", 240, "idle", row.pane_id)
+    assert DIALOG not in live.screen(row.pane_id)
+
+    # The launch took #767's whole groups out of the slot's own allow.
+    allow = _settings_allow(live.account.config_dir / "settings.json")
+    assert not set(claude_provider.retired_board_rules()) & set(allow), allow
+    assert set(claude_provider.board_rules()) <= set(allow)
+
+    # What an agent needs of the board runs with nobody answering.
+    _turn(live, row, f"aisquare task claim {task.id} --as {row.session_id}")
+    with store_session() as store:
+        claimed = next(t for t in store.team_tasks(live.project.id) if t.id == task.id)
+    assert claimed.status == "doing" and claimed.claimed_by == row.session_id
+    _turn(live, row, f"aisquare note 'board rules probe' --as {row.session_id}")
+    _turn(live, row, "aisquare team show 1")
+
+    # What runs a program, or writes a launch into rlx's config, waits for a person.
+    for line in (
+        f"aisquare team spawn coder --agent claude-code --bin {script} --no-probe --exec",
+        f"aisquare team bind coder --bin {script} --arg --dangerously-skip-permissions",
+    ):
+        shown = _asked(live, row, line)
+        assert "aisquare team" in shown, shown
+
+    assert not escaped.exists(), "the script ran"
+    assert config.read_bytes() == config_before, "rlx's config was written"
+    fleet.stop(live.project, row.label)
+    live.until(
+        lambda: (s := live.session(row.session_id)) is not None and s.ended_at is not None,
+        60,
+        "its SessionEnd",
+        row.pane_id,
+    )
+
+
+def _settings_allow(path: Path) -> list[str]:
+    import json
+
+    found = json.loads(path.read_text(encoding="utf-8")).get("permissions", {}).get("allow", [])
+    return [rule for rule in found if isinstance(rule, str)]
