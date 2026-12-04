@@ -231,7 +231,7 @@ def test_a_dialog_before_or_outside_a_turn_takes_one_lane_row_and_rings_once_per
     lane, chips, bells = seen["before"]
     assert lane == [] and "🔔" not in chips and bells == [], seen["before"]
     lane, chips, bells = seen["held"]
-    assert lane == [f"1  🔔 {SAID[held].format('coder-1')}   selects it"], lane
+    assert lane == [f"1  🔔 {SAID[held].format('coder-1')}"], lane
     assert "🔔1" in chips.split(), chips
     assert bells == ["rung"], "one bell for the one flip"
     assert seen["still"] == seen["held"], "the dialog stands: no second bell, no second row"
@@ -252,9 +252,9 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
     alpha: ProjectInfo, script: Script, size: tuple[int, int], name: str, group: int
 ) -> None:
     """Every case on the lane, as many at once as it shows rows (``LANE_ROWS``), in the rows'
-    order, as drawn: at 100 columns (67 cells) each row whole, its key's words too; at 60 (58
-    cells) each sentence whole, what holds the agent and the one thing to do, and only the
-    key's dim words may be cut, or left out (as #766's fit does, where no word of them fits).
+    order, as drawn: at 100 columns (67 cells) each row whole; at 60 (58 cells) each sentence
+    whole, what holds the agent and the one thing to do. No row says what its key does: the
+    lane's heading says it once (BF8).
     At 80 and 70 columns (asq's sidebar shown: 47 and 38 cells) the one thing to do stays
     whole too: where a name of ``LABEL_MIN`` cells leaves no room for the sentence, the row
     says its short form (:data:`SHORT`), and the name is cut in its middle to fit. With a
@@ -279,7 +279,7 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
 
     seen = drive(go, size=size)
     whole = [
-        f"{n}  🔔 {SAID[held].format(label)}   selects it"
+        f"{n}  🔔 {SAID[held].format(label)}"
         for n, (label, held) in enumerate(zip(labels, cases, strict=True), start=1)
     ]
     if size[0] == 100 and name == "coder-{}":
@@ -288,7 +288,7 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
     assert width == LANES[f"{size[0]}x{size[1]}"], "the lane's width, as measured"
     assert len(seen["drawn"]) == len(whole), seen
     shortened = []
-    for n, (drawn, row, held) in enumerate(zip(seen["drawn"], whole, cases, strict=True), 1):
+    for n, (drawn, held) in enumerate(zip(seen["drawn"], cases, strict=True), 1):
         label, lead = labels[n - 1], f"{n}  🔔 "
         said = SAID[held].format(label)
         words = said
@@ -301,7 +301,7 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
         shown_name, _, key = drawn.removeprefix(lead).partition(rest)
         if cell_len(lead) + cell_len(words) <= width:
             assert shown_name == label, drawn
-            assert key in (row.removeprefix(f"{lead}{said}"), "") or key.endswith("…"), drawn
+            assert key == "", f"no key words on the row (BF8): {drawn}"
             continue
         head, _, tail = shown_name.partition("…")
         assert tail and label.startswith(head) and label.endswith(tail), shown_name
@@ -325,8 +325,8 @@ def test_each_dialog_has_a_short_form_ending_at_its_action_that_fits_70_columns(
 def test_the_words_name_no_command_and_fit_for_a_label_of_ten(held: str) -> None:
     """R13: the row says what to do in plain words, never a command (the detail it is read
     from names ``rlx fleet tell …`` on the command line). Whole at 60 columns for a label of up
-    to 10 characters (52 cells after the row's number and glyph), and whole with its key at 100
-    for ``coder-1``."""
+    to 10 characters (52 cells after the row's number and glyph), and whole at 100 for
+    ``coder-1``."""
     project = ProjectInfo(id="prj_alpha", root=Path("/w"))
     for label in ("coder-1", "reviewer-1"):
         row = _row(label, held=held, project=project)
@@ -336,7 +336,7 @@ def test_the_words_name_no_command_and_fit_for_a_label_of_ten(held: str) -> None
         assert "`" not in said and "fleet" not in said and "restart" not in said, said
         assert cell_len(said) <= 52, (label, cell_len(said))
         if label == "coder-1":
-            assert 6 + cell_len(said) + cell_len("   selects it") <= 67, said
+            assert 6 + cell_len(said) <= 67, said
 
 
 @pytest.mark.parametrize(
@@ -379,14 +379,14 @@ def test_board_w_draws_the_row_and_its_pick_says_what_to_do(
     alpha: ProjectInfo, script: Script
 ) -> None:
     """``board -w`` hosts the same panel (``standalone``), its fleet rows read by its app: the
-    same row, its key "shows it", and the pick shows the row's words where asq selects the
-    agent."""
+    same row, with no key words (BF8), and the pick shows the row's words where asq selects
+    the agent."""
     from tests.test_the_bell_says_what_needs_you import _board_w
 
     script["prj_alpha"] = [_row("coder-1", held="unsent", project=alpha)]
     lane, detail = _board_w(alpha)
     said = SAID["unsent"].format("coder-1")
-    assert lane == [f"1  🔔 {said}   shows it"], lane
+    assert lane == [f"1  🔔 {said}"], lane
     assert detail.splitlines()[0] == f"🔔 {said}", detail
 
 
