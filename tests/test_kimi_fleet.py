@@ -678,6 +678,47 @@ def test_a_spawn_records_the_provider_its_session_runs_on(
     assert on_anthropic.launch_spec.provider == account_provider.OWN_KEY
 
 
+def test_an_agents_json_names_its_provider_only_when_it_is_not_its_agents_own(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The tester's B1 on #827: an agent's JSON (``fleet ls --json``, which Remote gets as it
+    is, and every receipt) is 0.10.3's for an agent on its own provider, with no
+    ``launch_spec.provider``; a Kimi agent's says ``kimi``. The store keeps ``anthropic``:
+    that record is what a hand-over reads (``account_provider.ran_on``), so only the output
+    leaves it out."""
+    from aisquare.cli import fleet as fleet_cli
+
+    kimi, anthropic = _kimi_and_anthropic(monkeypatch)
+    on_kimi, _ = _running(project, kimi.slot, tmp_path)
+    on_anthropic, _ = _running(project, anthropic.slot, tmp_path)
+
+    with store_session() as store:
+        stored = {row.id: row.launch_spec for row in store.fleet_agents(project.id)}
+    kept = stored[on_anthropic.id]
+    assert kept is not None and kept.provider == account_provider.OWN_KEY
+    assert account_provider.ran_on(kept) == account_provider.OWN_KEY
+
+    listed = fleet_cli.agents_json(project, fleet.list_agents(project, live_only=False))
+    agents = listed["agents"]
+    assert isinstance(agents, list)
+    rows = {row["agent"]["id"]: row["agent"]["launch_spec"] for row in agents}
+    assert "provider" not in rows[on_anthropic.id], rows[on_anthropic.id]
+    assert rows[on_kimi.id]["provider"] == claude_provider.KIMI
+    # A receipt dumps the row as fleet ls does; a spec with no record (a row from before it,
+    # or an agent no provider backs) shows none either, as 0.10.3 printed it.
+    assert "provider" not in on_anthropic.model_dump(mode="json")["launch_spec"]
+    assert on_kimi.model_dump(mode="json")["launch_spec"]["provider"] == claude_provider.KIMI
+    assert on_anthropic.launch_spec is not None
+    unrecorded = on_anthropic.model_copy(
+        update={"launch_spec": on_anthropic.launch_spec.model_copy(update={"provider": None})}
+    )
+    assert "provider" not in json.loads(unrecorded.model_dump_json())["launch_spec"]
+
+
 def test_a_session_whose_kimi_slot_was_removed_still_reads_as_kimis(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811

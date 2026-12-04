@@ -13,7 +13,15 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    computed_field,
+    field_serializer,
+    model_validator,
+)
 
 _SIGNAL_TEXT = re.compile(r"^([a-z0-9][a-z0-9._-]*): (\S+)(?: \(was (\S+)\))?$")
 """The anchored serialization of a signal event's text: ``name: value`` with
@@ -1143,10 +1151,14 @@ class TokenSummary(BaseModel):
     """List price over the priced models only."""
     unpriced_models: list[str] = Field(default_factory=list)
     unpriced_tokens: int = 0
-    included_models: dict[str, str] = Field(default_factory=dict)
+    included_models: dict[str, str] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     """Models a plan includes rather than prices (a Kimi-backed slot's), by name: what their
-    cost reads (``included in the Kimi plan``). Not priced, and not in ``unpriced_models``."""
-    included_tokens: int = 0
+    cost reads (``included in the Kimi plan``). Not priced, and not in ``unpriced_models``.
+    Left out of a dump when there is none, with :attr:`included_tokens`: a machine with no
+    Kimi slot prints 0.10.3's ``--json metrics tokens``."""
+    included_tokens: int = Field(default=0, exclude_if=lambda value: not value)
     models: dict[str, dict[str, Any]] = Field(default_factory=dict)
     tool_calls: int = 0
     tools: dict[str, int] = Field(default_factory=dict)
@@ -1483,9 +1495,11 @@ class OutcomeEffort(BaseModel):
     cost_usd: float = 0.0
     cost_per_merged_pr: float | None = None
     cost_per_done_task: float | None = None
-    included: dict[str, int] = Field(default_factory=dict)
+    included: dict[str, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
     """Tokens a plan includes rather than prices (a Kimi-backed slot's models), by what their
-    cost reads (``included in the Kimi plan``): in ``tokens``, never in ``cost_usd``."""
+    cost reads (``included in the Kimi plan``): in ``tokens``, never in ``cost_usd``. Left out
+    of a dump when there are none: a machine with no Kimi slot prints 0.10.3's ``--json
+    outcomes``."""
 
 
 class OutcomeDirection(BaseModel):
@@ -2129,6 +2143,12 @@ class PendingRevocation(BaseModel):
     """Why the last attempt did not revoke it; ``None`` until one was made."""
 
 
+OWN_PROVIDER = "anthropic"
+"""What :attr:`LaunchSpec.provider` records for a session on its agent's own provider
+(``services.account_provider.OWN_KEY``): the default, which an agent's JSON leaves out
+(:meth:`FleetAgent._spec_as_shown`)."""
+
+
 class LaunchSpec(BaseModel):
     """What an agent was launched WITH, recorded at spawn and replayed by a restart (#144).
 
@@ -2230,6 +2250,21 @@ class FleetAgent(BaseModel):
     ``None`` when nothing chose one and the window ran on whatever its shell had."""
     launch_spec: LaunchSpec | None = None
     """How it was launched (#144); ``None`` on rows spawned before the spec existed."""
+
+    @field_serializer("launch_spec", mode="wrap", when_used="json")
+    def _spec_as_shown(
+        self, spec: LaunchSpec | None, handler: SerializerFunctionWrapHandler
+    ) -> Any:
+        """The spec in an agent's JSON (``fleet ls --json``, which Remote gets as it is, and
+        every receipt): its ``provider`` only when it is another provider's (``kimi``), so a
+        machine with no Kimi slot prints 0.10.3's JSON byte for byte. The store writes the
+        spec on its own (``core.store``), with its provider: a hand-over still reads what the
+        session ran on (``account_provider.ran_on``)."""
+        shown = handler(spec)
+        if isinstance(shown, dict) and shown.get("provider") in (None, OWN_PROVIDER):
+            shown.pop("provider", None)
+        return shown
+
     socket_path: Path | None = None
     """The socket its server listened on at spawn, as tmux said (``#{socket_path}``):
     where uninstall and upgrade ask whether it may still run, whatever shell asks.
