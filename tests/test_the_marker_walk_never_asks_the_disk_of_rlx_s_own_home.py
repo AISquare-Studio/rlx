@@ -25,9 +25,11 @@ import io
 import ntpath
 import os
 import posixpath
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -237,8 +239,8 @@ def test_the_account_s_own_home_is_skipped_when_home_is_a_scratch_folder_inside_
         pytest.param(ntpath.normcase, True, id="windows-folds-case"),
         pytest.param(
             posixpath.normcase,
-            False,
-            id="posix-keeps-case",
+            None,
+            id="posix-as-the-volume-folds",
             marks=pytest.mark.skipif(
                 os.name == "nt", reason="Windows resolves a folder to its case on disk"
             ),
@@ -250,16 +252,21 @@ def test_the_home_s_spelling_is_compared_as_the_platform_compares_paths(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     fold: Callable[[str], str],
-    unasked: bool,
+    unasked: bool | None,
 ) -> None:
     """Acceptance 3: ``HOME`` spelt in another case than the folder the walk is in. Where the
-    platform folds case (Windows' ``normcase``) that is the home, skipped unasked; where it
-    keeps case it is not by its spelling, and the home is told by what is in it, as before
-    SH5. Either way the walk answers the same."""
+    platform folds case (Windows' ``normcase``) that is the home, skipped unasked. Elsewhere
+    it is the home where the VOLUME folds case (SH5b, NIT 4 of SH5's review: macOS's do by
+    default, and ``normcase`` folds on Windows alone): ``~/FOLKS`` and ``~/Folks`` are one
+    folder by a ``stat`` of each, never of the home, so it is skipped unasked as well. On a
+    volume that keeps case (Linux's) ``~/FOLKS`` is another folder, and the home is told by
+    what is in it, as before SH5. Either way the walk answers the same."""
     real = tmp_path / "Folks"
     _lay_out(real / ".aisquare")
     start = real / "notes"
     start.mkdir()
+    if unasked is None:
+        unasked = (tmp_path / "FOLKS").exists()  # the scratch folder by another case: it folds
     monkeypatch.setenv("HOME", str(tmp_path / "FOLKS"))
     if os.name == "nt":
         monkeypatch.setenv("USERPROFILE", str(tmp_path / "FOLKS"))
@@ -385,3 +392,334 @@ def test_the_doctor_s_code_index_row_from_under_the_home_never_reads_the_home(
     assert row.status.value == "ok"
     assert not row.detail.startswith("not evaluated"), row.detail
     assert row.detail.startswith("none yet"), row.detail
+
+
+# --- SH5b: a home reached through a link, spelt in another case, and the walks beside it ------
+
+ENTRY_ONLY = frozenset({"lstat", "readlink"})
+"""The asks that touch the entry they name alone, never what a link there leads to."""
+
+
+@contextmanager
+def _asked_how(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, Path]]]:
+    """Every path the code in the block asks the disk of (:data:`ASKS`), with how: the call's
+    name, ``lstat`` for a ``stat`` that follows no link (``pathlib``'s ``lstat``)."""
+    asked: list[tuple[str, Path]] = []
+
+    def spying(name: str, real: Callable[..., Any]) -> Callable[..., Any]:
+        def spy(*args: Any, **kwargs: Any) -> Any:
+            path = args[0] if args else kwargs.get("path", kwargs.get("file", "."))
+            if not isinstance(path, int):
+                how = "lstat" if kwargs.get("follow_symlinks") is False else name
+                asked.append((how, Path(os.fsdecode(path))))
+            return real(*args, **kwargs)
+
+        return spy
+
+    with monkeypatch.context() as patched:
+        for module, name in ASKS:
+            patched.setattr(module, name, spying(name, getattr(module, name)))
+        yield asked
+
+
+def _reached(asked: list[tuple[str, Path]], *roots: Path) -> list[tuple[str, Path]]:
+    """What of ``asked`` reached one of ``roots`` or a path under it, as the kernel would see
+    it: for an ask that follows no link (:data:`ENTRY_ONLY`), the entry itself, its folder
+    resolved; for any other, where the path leads once every link on it is followed (a
+    ``stat`` of a link to the home is a read of the home). Each root as spelt, its folder
+    resolved, and resolved."""
+    within = set()
+    for root in roots:
+        within |= {root, Path(os.path.realpath(root.parent)) / root.name, root.resolve()}
+    hits = []
+    for how, path in asked:
+        if how in ENTRY_ONLY:
+            reached = Path(os.path.realpath(path.parent)) / path.name
+        else:
+            reached = Path(os.path.realpath(path))
+        if any(root == reached or root in reached.parents for root in within):
+            hits.append((how, path))
+    return hits
+
+
+@pytest.mark.parametrize("spelt", ["relative, as a repository commits it", "absolute"])
+def test_a_project_s_aisquare_that_links_to_rlx_s_home_is_told_by_its_text(
+    user_home: Path, monkeypatch: pytest.MonkeyPatch, spelt: str
+) -> None:
+    """NIT 3 of SH5's review (S7): a repository that commits its ``.aisquare`` as a link to
+    ``../.aisquare``, rlx's home beside it, walked from inside. ``os.stat`` followed the link
+    into the home and ``resolve`` read it again, where a sandbox's refusal of the home
+    raises. The link's own text names the home: it is skipped with only the link asked
+    (``lstat``, ``readlink``), and the walk answers as before."""
+    home = _lay_out(user_home / ".aisquare")
+    app = user_home / "app"
+    (app / "src").mkdir(parents=True)
+    _link(app / ".aisquare", Path("..", ".aisquare") if spelt.startswith("relative") else home)
+
+    with _asked_how(monkeypatch) as asked:
+        found = _walks(app / "src")
+
+    assert found == {
+        "find_project_root": (app / "src").resolve(),
+        "real_project_root": None,
+        "marks_project_root(~)": False,
+    }
+    assert _reached(asked, home) == []
+    assert ("lstat", app.resolve() / ".aisquare") in asked, "the link itself is asked"
+
+
+@pytest.mark.parametrize("variable", [paths.RLX_HOME_ENV, paths.HOME_ENV_VAR])
+@pytest.mark.parametrize("links", ["one link", "a link to a link"])
+def test_a_home_a_variable_names_through_a_link_of_another_name_is_skipped_unasked(
+    user_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, links: str
+) -> None:
+    """NIT 3 of SH5's review (S12): ``$RLX_HOME`` (or ``$AISQUARE_HOME``) names a link of
+    another name, ``~/lh`` to ``/srv/.aisquare``. No spelling matched the ``.aisquare`` the
+    walk meets from ``/srv/jobs``, and it asked that home four times. The variable's path is
+    told a link by the folder it is in (its listing, never a ``stat`` of it), its text read,
+    and so each link after it: the home it leads to is skipped unasked."""
+    home = _lay_out(tmp_path / "srv" / ".aisquare")
+    start = tmp_path / "srv" / "jobs"
+    start.mkdir()
+    named = user_home / "lh"
+    if links == "one link":
+        _link(named, Path("..", "srv", ".aisquare"))
+    else:
+        _link(user_home / "lh2", home)
+        _link(named, Path("lh2"))
+    monkeypatch.setenv(variable, str(named))
+
+    with _asked_how(monkeypatch) as asked:
+        found = find_project_root(start)
+        real = real_project_root(start)
+
+    assert (found, real) == (start.resolve(), None)
+    assert _reached(asked, home) == []
+
+
+def test_a_variable_naming_a_loop_of_links_ends_and_the_walk_answers_as_before(
+    user_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``$RLX_HOME`` naming one of two links that lead to each other: the hops end (as many as
+    the kernel follows), and the walk answers as it did."""
+    _link(user_home / "a", user_home / "b")
+    _link(user_home / "b", user_home / "a")
+    monkeypatch.setenv(paths.RLX_HOME_ENV, str(user_home / "a"))
+    start = user_home / "notes"
+    start.mkdir()
+
+    assert find_project_root(start) == start.resolve()
+    assert len(paths.LinkReader().where_it_links(user_home / "a")) == paths._LINK_HOPS
+
+
+def test_a_project_s_aisquare_that_links_elsewhere_is_its_marker_as_before(
+    user_home: Path, tmp_path: Path
+) -> None:
+    """A ``.aisquare`` link to a folder that is no home (a shared rules folder) still marks the
+    project, and one that leads nowhere does not: told as before, by asking it."""
+    rules = tmp_path / "shared" / "rules"
+    rules.mkdir(parents=True)
+    app, gone = user_home / "app", user_home / "gone"
+    for project, target in ((app, rules), (gone, tmp_path / "nowhere")):
+        (project / "src").mkdir(parents=True)
+        _link(project / ".aisquare", target)
+
+    assert find_project_root(app / "src") == app.resolve()
+    assert find_project_root(gone / "src") == (gone / "src").resolve()
+
+
+@pytest.mark.parametrize("volume", ["folds case", "keeps case"])
+def test_a_home_a_variable_names_in_another_case_is_skipped_where_the_volume_folds_it(
+    user_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, volume: str
+) -> None:
+    """NIT 4 of SH5's review: case is folded where the VOLUME folds it, never by the platform's
+    name. ``$RLX_HOME`` spelt ``/srv/.AISQUARE`` is the ``.aisquare`` the walk meets in
+    ``/srv`` where that folder's volume folds case (macOS's ``pathconf``, asked of ``/srv``),
+    skipped unasked; where it keeps case it is another entry, and the walk asks the
+    ``.aisquare`` it meets, as before."""
+    home = _lay_out(tmp_path / "srv" / ".aisquare")
+    start = tmp_path / "srv" / "jobs"
+    start.mkdir()
+    monkeypatch.setenv(paths.RLX_HOME_ENV, str(tmp_path / "srv" / ".AISQUARE"))
+    monkeypatch.setattr(
+        paths, "folds_case", lambda folder: volume == "folds case", raising=False
+    )  # rc asks no volume
+
+    with _asked(monkeypatch) as asked:
+        found = find_project_root(start)
+
+    assert found == start.resolve()
+    assert (_of(asked, home) == []) is (volume == "folds case")
+
+
+@pytest.mark.parametrize("volume", ["as it is", "a case-sensitive macOS volume"])
+def test_whether_a_volume_folds_case_is_asked_of_the_volume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, volume: str
+) -> None:
+    """:func:`paths.folds_case` says what the volume does: ``Folks`` found as ``FOLKS`` there
+    (macOS's volumes by default, Windows'), or not (Linux's); and on macOS it is the volume's
+    answer, not the platform's: one formatted case-sensitive (its ``pathconf`` says so) does
+    not fold."""
+    (tmp_path / "Folks").mkdir()
+    folds = (tmp_path / "FOLKS").exists()
+    if volume != "as it is":
+        if sys.platform != "darwin":
+            pytest.skip("macOS's pathconf alone is asked")
+        real = os.pathconf
+        monkeypatch.setattr(
+            os, "pathconf", lambda path, name: 1 if name == 11 else real(path, name)
+        )
+        folds = False
+
+    assert paths.folds_case(tmp_path) is folds
+
+
+@pytest.mark.parametrize("named", ["~/.aisquare itself", "a link to ~/.aisquare"])
+def test_a_variable_naming_rlx_s_default_home_after_the_move_leaves_its_link_unread(
+    user_home: Path, monkeypatch: pytest.MonkeyPatch, named: str
+) -> None:
+    """A shell that keeps ``AISQUARE_HOME=~/.aisquare`` after the move, or names a link to it:
+    ``~/.aisquare`` is a link to ``~/.rlx``. The walk follows the links a variable names
+    (SH5b) but never reads the one at ``HOME``'s ``.aisquare`` or ``.rlx`` (a sandbox that
+    refuses rlx's home refuses it too), and answers as before with neither asked."""
+    _lay_out(user_home / ".rlx")
+    _link(user_home / ".aisquare", user_home / ".rlx")
+    value = user_home / ".aisquare"
+    if named != "~/.aisquare itself":
+        _link(user_home / "lh", value)
+        value = user_home / "lh"
+    monkeypatch.setenv(paths.HOME_ENV_VAR, str(value))
+    start = user_home / "notes"
+    start.mkdir()
+
+    with _asked_how(monkeypatch) as asked:
+        found = _walks(start)
+
+    assert found == {
+        "find_project_root": start.resolve(),
+        "real_project_root": None,
+        "marks_project_root(~)": False,
+    }
+    assert _reached(asked, user_home / ".aisquare", user_home / ".rlx") == []
+
+
+@pytest.mark.parametrize("move", ["before the move", "after the move"])
+@pytest.mark.parametrize("walk", ["checkout_of", "source_root_for"])
+def test_the_source_walks_from_under_the_home_never_take_rlx_s_home_for_a_marker(
+    user_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, move: str, walk: str
+) -> None:
+    """NOTE A of SH5's review: ``core.source_revision``'s two walks checked each folder's
+    ``.aisquare`` with ``exists`` and no rule for rlx's home. From a folder under the home
+    with no marker and no git, ``checkout_of`` took ``~/.aisquare`` for one and gave the home
+    itself, and where a sandbox refused the home it raised ``EPERM``. Now they walk as the
+    project walk does (``workspace.marked_ancestor``): the start, with the home unasked."""
+    from aisquare.core import orchestrator, source_revision
+
+    if move == "before the move":
+        _lay_out(user_home / ".aisquare")
+    else:
+        _lay_out(user_home / ".rlx")
+        _link(user_home / ".aisquare", user_home / ".rlx")
+    homes = (user_home / ".aisquare", user_home / ".rlx")
+    start = user_home / "notes" / "2026"
+    start.mkdir(parents=True)
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setattr(orchestrator, "team_project", lambda where: SimpleNamespace(root=project))
+
+    def walked() -> Path:
+        if walk == "checkout_of":
+            return source_revision.checkout_of(start)
+        return source_revision.source_root_for(project, start)
+
+    with _asked_how(monkeypatch) as asked:
+        found = walked()
+    assert found == start.resolve()
+    assert _reached(asked, *homes) == []
+
+    with _refused(monkeypatch, *homes):
+        assert walked() == start.resolve()
+
+
+def test_the_doctor_s_home_row_never_asks_the_old_home_of_a_home_a_variable_names_elsewhere(
+    user_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NOTE B of SH5's review: with ``$AISQUARE_HOME`` naming a home elsewhere, the doctor's
+    home row (``paths.home_of``) ran ``stat`` on ``~/.aisquare`` to tell whether the variable
+    named it (``paths._names_the_old_default``). Told now by the two spellings, and by the
+    variable's link when it is one: ``~/.aisquare``, a folder, is not asked."""
+    from aisquare.services import diagnostics
+
+    old = _lay_out(user_home / ".aisquare")
+    active = tmp_path / "active"
+    active.mkdir()
+    monkeypatch.setenv(paths.HOME_ENV_VAR, str(active))
+
+    with _asked_how(monkeypatch) as asked:
+        where = paths.home_of()
+        row = diagnostics._check_home()
+
+    assert where[0] == active
+    assert row.status.value == "ok", row.detail
+    assert _reached(asked, old) == []
+    with _refused(monkeypatch, old):
+        assert paths.home_of()[0] == active
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "as given",
+        "a trailing slash",
+        "its folder through a link",
+        "a link to it",
+        "another case",
+        "~/.rlx once ~/.aisquare links to it",
+        "~/.rlx with ~/.aisquare a folder",
+    ],
+)
+def test_a_variable_naming_the_old_home_by_another_spelling_is_it_as_before(
+    user_home: Path, tmp_path: Path, spelling: str
+) -> None:
+    """What ``_names_the_old_default`` answered with two ``stat``-s it answers by spellings
+    and links' text: ``~/.aisquare`` as given, with a trailing slash, through a link to the
+    folder it is in, or through a link to it, is the old home, and so is ``~/.rlx`` once the
+    move left ``~/.aisquare`` a link to it (not before); in another case it is where the
+    volume folds case, as one ``stat`` of each found."""
+    if spelling.startswith("~/.rlx once"):
+        _lay_out(user_home / ".rlx")
+        _link(user_home / ".aisquare", Path(".rlx"))
+        old = user_home / ".aisquare"
+    else:
+        old = _lay_out(user_home / ".aisquare")
+    if spelling == "its folder through a link":
+        _link(tmp_path / "home-link", user_home)
+    if spelling == "a link to it":
+        _link(tmp_path / "alias", old)
+    named = {
+        "as given": str(old),
+        "a trailing slash": f"{old}/",
+        "its folder through a link": str(tmp_path / "home-link" / ".aisquare"),
+        "a link to it": str(tmp_path / "alias"),
+        "another case": str(user_home / ".AISQUARE"),
+        "~/.rlx once ~/.aisquare links to it": str(user_home / ".rlx"),
+        "~/.rlx with ~/.aisquare a folder": str(user_home / ".rlx"),
+    }[spelling]
+    expected = {
+        "another case": (user_home / ".AISQUARE").exists(),
+        "~/.rlx with ~/.aisquare a folder": False,
+    }.get(spelling, True)
+
+    assert paths._names_the_old_default(Path(named), user_home) is expected
+
+
+def test_spellings_alike_but_for_case_are_one_entry_only_in_one_folder(tmp_path: Path) -> None:
+    """:func:`paths.one_entry_but_for_case` asks the two folders: spellings of a folder that is
+    not there are not one entry (nor, on a volume that keeps case, ``FOLKS`` and ``Folks``)."""
+    (tmp_path / "Folks").mkdir()
+    one_entry = paths.one_entry_but_for_case
+
+    assert not one_entry(tmp_path / "gone" / ".aisquare", tmp_path / "GONE" / ".aisquare")
+    assert one_entry(tmp_path / "Folks" / ".aisquare", tmp_path / "Folks" / ".aisquare")
+    folds = (tmp_path / "FOLKS").exists()
+    assert one_entry(tmp_path / "Folks" / ".aisquare", tmp_path / "FOLKS" / ".aisquare") is folds
