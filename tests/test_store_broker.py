@@ -1119,22 +1119,82 @@ def beyond_tmp() -> Iterator[Path]:
         shutil.rmtree(place, ignore_errors=True)
 
 
-def _skip_where_a_sandbox_may_write_this_rlx() -> None:
-    """Skip where a Codex sandbox may write THIS rlx: its code, its interpreter or its
-    environment lies in a temporary root every workspace sandbox may write (``/tmp`` and
-    ``$TMPDIR``, as ``store_broker.start_for_launch`` and ``codex.sandbox_writes`` take
-    them), as a tester's scratch worktree under ``/private/tmp`` with its own venv does.
-    ``refuse_inside`` then refuses every sandboxed Codex launch of it first, by design (a
-    sandbox never writes the rlx that runs outside it: ``core/launch_seal.py``), and the
-    refusal a test aims at is never reached. CI's checkouts lie in neither root (TP3)."""
+def _a_part_of_this_rlx_a_sandbox_may_write() -> tuple[Path, Path] | None:
+    """The first part of THIS rlx (its code, its interpreter or its environment:
+    ``store_broker.install_paths``) that lies in a temporary root every workspace sandbox may
+    write (``/tmp`` and ``$TMPDIR``, as ``store_broker.start_for_launch`` and
+    ``codex.sandbox_writes`` take them), with that root; ``None`` where none does, as in CI's
+    checkouts and a developer's own."""
     shared = {Path(place).resolve() for place in ("/tmp", os.environ.get("TMPDIR") or "/tmp")}
     for part in REAL_INSTALL_PATHS():
         for root in shared:
             if part == root or root in part.parents:
-                pytest.skip(
-                    f"a Codex sandbox may write this rlx ({part}, in {root}): every "
-                    "sandboxed launch of it is refused first, by design"
-                )
+                return part, root
+    return None
+
+
+def _skip_where_a_sandbox_may_write_this_rlx() -> None:
+    """Skip where a Codex sandbox may write THIS rlx (the part the function above finds), as
+    it may in a tester's scratch worktree under ``/private/tmp`` with its own venv.
+    ``refuse_inside`` then refuses every sandboxed Codex launch of it first, by design
+    (a sandbox never writes the rlx that runs outside it: ``core/launch_seal.py``), and the
+    refusal a test aims at is never reached. That refusal itself is pinned wherever the suite
+    runs: ``test_an_rlx_a_sandbox_may_write_is_refused_for_every_sandboxed_launch`` (TP3)."""
+    found = _a_part_of_this_rlx_a_sandbox_may_write()
+    if found is not None:
+        part, root = found
+        pytest.skip(
+            f"a Codex sandbox may write this rlx ({part}, in {root}): every sandboxed launch "
+            "of it is refused first, by design"
+        )
+
+
+@pytest.fixture
+def in_tmp() -> Iterator[Path]:
+    """A directory in ``/tmp``, which every workspace sandbox may write."""
+    if sys.platform == "win32":
+        pytest.skip("POSIX's")
+    place = Path(tempfile.mkdtemp(prefix="asq-test-", dir="/tmp"))
+    try:
+        yield place.resolve()
+    finally:
+        shutil.rmtree(place, ignore_errors=True)
+
+
+def test_an_rlx_a_sandbox_may_write_is_refused_for_every_sandboxed_launch(
+    beyond_tmp: Path, in_tmp: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What :func:`_skip_where_a_sandbox_may_write_this_rlx` skips for, pinned wherever the
+    suite runs (TP3, the manager's ruling #8127): an rlx whose console script lies in
+    ``/tmp``, as a scratch worktree's venv does there, is one a Codex sandbox may write. So
+    ``refuse_inside`` refuses a sandboxed launch of it, for a project beyond every temporary
+    root, names what lies in ``/tmp``, and says to install rlx outside it. The control, the
+    same launch with that script beyond ``/tmp``, is refused for nothing, wherever this rlx
+    itself lies outside every such root."""
+    from aisquare.core import agents
+
+    monkeypatch.setattr(store_broker, "install_paths", REAL_INSTALL_PATHS)
+    here = _a_part_of_this_rlx_a_sandbox_may_write()  # before the script below is this rlx's
+    project = beyond_tmp / "proj"
+    project.mkdir()
+    argv = ["codex", "--sandbox", "workspace-write"]
+    root = Path("/tmp").resolve()
+    for at in (in_tmp, beyond_tmp):
+        script = at / "venv" / "bin" / "aisquare"
+        script.parent.mkdir(parents=True)
+        script.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(agents, "current_install", lambda: in_tmp / "venv" / "bin" / "aisquare")
+
+    with pytest.raises(store_broker.LaunchRefused) as refusal:
+        store_broker.refuse_inside(argv, project, get_adapter("codex"))
+    said = str(refusal.value)
+    named = Path(said.partition("a sandbox that may write ")[2].partition(", which is")[0])
+    assert named.is_relative_to(root), said
+    assert f"install rlx outside {root}" in said.lower(), said
+
+    monkeypatch.setattr(agents, "current_install", lambda: beyond_tmp / "venv" / "bin" / "aisquare")
+    if here is None:
+        store_broker.refuse_inside(argv, project, get_adapter("codex"))  # no refusal
 
 
 def test_the_install_check_reads_what_the_sandbox_may_write(
