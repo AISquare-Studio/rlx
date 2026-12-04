@@ -21405,11 +21405,23 @@ def test_a_stop_whose_death_a_listing_recorded_asks_again_for_the_release_it_cou
     that worked, and the stop returned that row with nothing released, without asking.
     A listing has no report to carry a release the store refused, so a claim the dead
     session still held stayed with it until the lease lapsed, and nothing said so. The
-    stop asks again (a release is idempotent) and its receipt carries what that did."""
+    stop asks again (a release is idempotent) and its receipt carries what that did.
+
+    A stop marks the session before its ``/exit`` (review of #769), and a listing leaves a
+    marked row to the stop, so a listing records that death only when the mark was not set:
+    here the store refused it, which never fails a stop (``fleet._mark_stopping``)."""
     mine = _task(project, "the task this coder is for")
     agent, first = _spawned(project, "coder", mine.id, tmux, monkeypatch)
     team_service.hook_session_start(first, project.root, "startup")
     team_service.claim_task(mine.id, session_ref=first)
+    real_mark = SqliteStore.mark_handover
+
+    def mark_refused(self: SqliteStore, session_id: str, *, held_after: datetime) -> bool:
+        if session_id == first:
+            raise sqlite3.OperationalError("database is locked (fake)")
+        return real_mark(self, session_id, held_after=held_after)
+
+    monkeypatch.setattr(SqliteStore, "mark_handover", mark_refused)
     real_release = team_service.release_agent_claims
     refusals = 1
 
