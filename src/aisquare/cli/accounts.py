@@ -281,12 +281,14 @@ def _overview_json(overview: AccountsOverview) -> str:
 def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
     console = stdout_console()
     claude = overview.claude
+    # An agent that is not installed is said in the terminal's own ink, with no mark: a fact
+    # to read, not an alarm (#6762's AC5). Codex's line is there only once Codex is used.
     if not claude.installed:
         console.print(
-            Text.assemble(
-                ("✗ Claude Code is not installed", "bold red"),
-                f" — install it: {core.INSTALL_COMMAND}  (or: {core.INSTALL_ALTERNATIVE})",
-            )
+            "Claude Code is not installed — install it: "
+            f"{core.INSTALL_COMMAND}  (or: {core.INSTALL_ALTERNATIVE})",
+            markup=False,
+            highlight=False,
         )
     else:
         version = f" {claude.version}" if claude.version else ""
@@ -303,10 +305,9 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             console.print(Text.assemble(("✓ ", "green"), f"{name}{version} · {found.binary}"))
         else:
             console.print(
-                Text.assemble(
-                    (f"✗ {name} is not installed", "bold red"),
-                    f" — install it: {core.kind(agent).install_command}",
-                )
+                f"{name} is not installed — install it: {core.kind(agent).install_command}",
+                markup=False,
+                highlight=False,
             )
     several = len(agents) > 1
     listed = [status.account for status in overview.accounts]
@@ -509,11 +510,13 @@ def list_(
         # reading younger than five minutes (#146; review of #205, third round):
         # a slow endpoint costs one timeout, not one each.
         signed = [status for status in overview.accounts if status.signed_in]
-        readings = accounts_service.cached_usage(
+        # By agent and number (#106): a Codex account in a Claude Code account's number
+        # (a 0.9.2 rollback's) shows its own reading.
+        readings = accounts_service.usage_by_account(
             [status.account for status in signed], force=refresh
         )
         for status in signed:
-            status.usage = readings.get(status.account.slot)
+            status.usage = readings.get(accounts_service.account_key(status.account))
         _say_why(overview.accounts)
     if get_state().json_output:
         typer.echo(_overview_json(overview))
@@ -564,12 +567,17 @@ def usage_(
     accounts = [_resolve(slot)] if slot is not None else accounts_service.list_accounts()
     statuses = accounts_service.describe_all(accounts)
     asked = [status for status in statuses if status.signed_in or slot is not None]
-    readings = accounts_service.cached_usage([status.account for status in asked], force=refresh)
+    # Every figure below is each account's own, by agent and number (#106).
+    readings = accounts_service.usage_by_account(
+        [status.account for status in asked], force=refresh
+    )
     for status in asked:
-        status.usage = readings.get(status.account.slot)
+        status.usage = readings.get(accounts_service.account_key(status.account))
     # The fleet's figure and the status-line record come from the readings as taken;
     # `_say_why` then fills the display rows that have none (it never touches `readings`).
-    fleet = accounts_service.fleet_headroom([status.account for status in asked], readings)
+    fleet = accounts_service.fleet_headroom_by_account(
+        [status.account for status in asked], readings
+    )
     accounts_service.write_statusline_fleet(
         fleet, [status.account for status in asked], readings=readings
     )
@@ -609,7 +617,7 @@ def usage_(
     shares = accounts_service.usage_shares(
         [status.account for status in statuses],
         readings,
-        {status.account.slot: status.subscription for status in statuses},
+        {accounts_service.account_key(status.account): status.subscription for status in statuses},
     )
     fleet_runs = any(agents for agents, _ in shares.values())
     if fleet_runs:
@@ -634,30 +642,27 @@ def usage_(
             session,
             week,
         ]
-        agents, share = shares.get(status.account.slot, (0, None))
+        agents, share = shares.get(accounts_service.account_key(status.account), (0, None))
         fleet_cells: list[Text | str] = (
             [str(agents), Text(_DASH, style="dim") if share is None else f"{share:.1f}"]
             if fleet_runs
             else []
         )
         table.add_row(*row, *([windows or ""] if windowed else []), *fleet_cells)
-    if fleet.limit_by_slot:
+    if limits := fleet.limit_by_account:
         # The fleet's row (#287): the mean of the usable accounts, percent USED like the
-        # rows above it, so the columns keep one meaning.
-        # The five-hour figure the column above is headed by, not the window that limits the
-        # account (``limit_by_slot``, which the headroom line below is worked out from).
+        # rows above it, so the columns keep one meaning, each account counted as its own
+        # (#106). The five-hour figure the column above is headed by, not the window that
+        # limits the account (``limit_by_account``, which the headroom line below is worked
+        # out from).
         sessions = [
             status.usage.session_percent
             for status in statuses
-            if status.account.slot in fleet.limit_by_slot
+            if accounts_service.account_key(status.account) in limits
             and status.usage is not None
             and status.usage.session_percent is not None
         ]
-        used_now = (
-            sum(sessions) / len(sessions)
-            if sessions
-            else sum(fleet.limit_by_slot.values()) / len(fleet.limit_by_slot)
-        )
+        used_now = sum(sessions) / len(sessions) if sessions else sum(limits.values()) / len(limits)
         used_week = (
             f"{round(100 - fleet.week_percent_left)}%"
             if fleet.week_percent_left is not None
@@ -682,8 +687,8 @@ def usage_(
         console.print(line)
 
 
-def _labels(statuses: list[ClaudeAccountStatus]) -> dict[int, str]:
-    return {status.account.slot: status.label for status in statuses}
+def _labels(statuses: list[ClaudeAccountStatus]) -> dict[accounts_service.AccountKey, str]:
+    return {accounts_service.account_key(status.account): status.label for status in statuses}
 
 
 # --- the Claude Code status line and the sessions it reports (#287, 2c) -----------------------

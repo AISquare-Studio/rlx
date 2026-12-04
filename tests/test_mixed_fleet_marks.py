@@ -276,7 +276,7 @@ def test_in_a_narrow_sidebar_the_mark_gives_way_and_no_chip_is_cut(
         async with app.run_test(size=(width, 40)):
             await settle_page(app)
             await to_the_sidebar(app)  # under 70 columns, start on Welcome shows the other side
-            app.sidebar.session_usage = {5: 100.0, 2: 64.0}
+            app.sidebar.session_usage = {("codex", 5): 100.0, (accounts_core.AGENT, 2): 64.0}
             app.sidebar.show_projects([project], {project.id: rows})
             await settle_page(app)
             await settle_until_held(
