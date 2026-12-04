@@ -3,7 +3,9 @@
 Every rule is ``services.tidy``'s; this prints its plan (``--dry-run``) or carries it out, as a
 table a person reads or, with the global ``--json``, as one object the watcher and the doctor
 read. A dry run lists every path with its size and the rule that picked it; a real run frees
-exactly that list, and says what it did not free and why.
+exactly that list, and says what it did not free and why. Either ends with rlx's folders against
+their limit (OA6, ``services.tidy.size_said``): the last full count and the limit now, never a
+walk of its own (``size`` under ``--json``).
 """
 
 from __future__ import annotations
@@ -117,7 +119,8 @@ def tidy(
         console.print(tidy_service.REPORTS_ONLY, markup=False)
     if dry_run:
         if get_state().json_output:
-            typer.echo(json.dumps(plan_json(plan)))
+            reading = tidy_service.size_reading(plan.roots)
+            typer.echo(json.dumps({**plan_json(plan), "size": tidy_service.size_json(reading)}))
             return
         count = len(plan.items)
         console.print(
@@ -132,10 +135,12 @@ def tidy(
             console.print(f"branch {branch} in {paths.shown(repo)} would go", markup=False)
         _print_kept(plan.kept)
         _print_ignored(plan.ignored)
+        _print_size(plan)
         return
     report = tidy_service.apply(plan)
     if get_state().json_output:
-        typer.echo(json.dumps(report_json(report)))
+        reading = tidy_service.size_reading(plan.roots)
+        typer.echo(json.dumps({**report_json(report), "size": tidy_service.size_json(reading)}))
         return
     count = len(report.freed)
     console.print(
@@ -152,3 +157,11 @@ def tidy(
     for repo, branch in report.branches_deleted:
         console.print(f"deleted branch {branch} in {paths.shown(repo)}", markup=False)
     _print_kept(report.kept)
+    _print_size(plan)
+
+
+def _print_size(plan: tidy_service.Plan) -> None:
+    """The last line: rlx's folders against their limit (OA6), after what was freed, so the
+    free space it is read against is the space now."""
+    reading = tidy_service.size_reading(plan.roots)
+    stdout_console().print(f"\n{tidy_service.size_said(reading)}", markup=False)
