@@ -695,8 +695,8 @@ def used_percent_text(percent: float) -> Text:
     Green below :data:`SESSION_WARN_FROM`, yellow up to :data:`SESSION_HIGH_FROM`, red from
     there: the one format the sidebar's agent rows and the agent info line share. The
     colour is the shown figure's, so ``70%`` is never green for a 69.6 read. The window
-    that limits (``HeadroomSummary.limit_by_slot``): the five-hour one unless the week, or
-    another window of the agent's, is fuller.
+    that limits (``HeadroomSummary.limit_by_slot``, ``claude_accounts.limit_by_account``): the
+    five-hour one unless the week, or another window of the agent's, is fuller.
     """
     shown = round(percent)
     colour = RED if shown >= SESSION_HIGH_FROM else YELLOW if shown >= SESSION_WARN_FROM else GREEN
@@ -1542,9 +1542,11 @@ class AgentRow(Activatable):
         read), so a row mounted between two reads shows the last figure at once.
         """
         sidebar = self._sidebar()
-        slot = self.status.agent.account_slot
+        # By agent and number (#106): a Codex agent in a Claude Code account's number (a 0.9.2
+        # rollback's) shows its own account's use.
+        whose = accounts_service.agent_account(self.status.agent)
         usage = sidebar.session_usage if sidebar is not None else {}
-        percent = usage.get(slot) if slot is not None else None
+        percent = usage.get(whose) if whose is not None else None
         width = self.content_size.width
         marked = sidebar is not None and sidebar.agents_marked
         shown = sidebar is None or sidebar.usage_shown
@@ -2550,9 +2552,9 @@ class Sidebar(Vertical):
         """The word the first dot names its accounts by (``status_line_text``'s ``name``)."""
         self.more_headroom: tuple[AgentHeadroom, ...] = ()
         """Every other agent's accounts the status line shows, each on its own line."""
-        self.session_usage: Mapping[int, float] = {}
-        """Slot → its window that limits, percent USED, from the last headroom read: the
-        ``#N·NN%`` on the agent rows (``HeadroomSummary.limit_by_slot``)."""
+        self.session_usage: Mapping[accounts_service.AccountKey, float] = {}
+        """Agent and number → its window that limits, percent USED, from the last headroom
+        read: the ``#N·NN%`` on the agent rows (``claude_accounts.limit_by_account``)."""
         self.agents_marked = False
         """Whether the agent rows carry their agent's mark (:func:`agent_row_text`'s ``mark``):
         exactly while the frame's projects list agents of more than one agent
@@ -3278,16 +3280,20 @@ class Sidebar(Vertical):
         every_needs_login: bool = False,
         name: str | None = None,
         more: Sequence[AgentHeadroom] = (),
+        usage: Mapping[accounts_service.AccountKey, float] | None = None,
     ) -> None:
         """The status line's Claude dot, and one for each other agent's accounts (``more``),
         from the usage cache (``FleetApp.refresh_headroom``), and the agent rows' session use
-        from the same read, every agent's slots — never from the two-second tick."""
+        from the same read, every agent's accounts (``usage``, by agent and number:
+        ``claude_accounts.limit_by_account``) — never from the two-second tick. With no
+        ``usage``, ``headroom``'s accounts are Claude Code's and the rows show only theirs."""
         self.headroom = headroom
         self.every_needs_login = every_needs_login
         self.headroom_name = name or default_binary()
         self.more_headroom = tuple(more)
         self._paint_status()
-        usage = accounts_service.limit_by_slot([headroom, *(m.headroom for m in more)])
+        if usage is None:
+            usage = accounts_service.limit_by_account([(None, headroom)])
         if usage != self.session_usage:
             self.session_usage = usage
             for row in self.query(AgentRow):

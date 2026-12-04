@@ -4379,7 +4379,11 @@ def test_a_long_detail_is_what_the_agent_view_cuts_never_the_account_or_its_use(
     class ViewHost(App[None]):
         def compose(self) -> ComposeResult:
             yield agent_view.AgentView(
-                status, server=server, escape_key="f12", usage={3: 87.0}, id="view"
+                status,
+                server=server,
+                escape_key="f12",
+                usage={(accounts_service.AGENT, 3): 87.0},
+                id="view",
             )
 
     async def drive() -> tuple[str, str]:
