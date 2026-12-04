@@ -221,11 +221,6 @@ static SERVED: OnceLock<OsString> = OnceLock::new();
 pub fn init(home: &Home) {
     let _ = SERVED.set(home.root().as_os_str().to_owned());
     let (kept, dropped) = base();
-    if std::env::var_os("CI").is_some_and(|value| !value.is_empty())
-        && std::env::var_os(NO_TELEMETRY).is_none()
-    {
-        info!("child environment: CI is set, so every child gets {NO_TELEMETRY}=1");
-    }
     if dropped.is_empty() {
         info!("child environment: every one of rlxd's variables is on the allowlist");
     } else {
@@ -235,6 +230,12 @@ pub fn init(home: &Home) {
             dropped.len() + kept.len(),
             dropped.join(", ")
         );
+    }
+    // Its own words, not the line above's: a reader of that line finds it by them.
+    if std::env::var_os("CI").is_some_and(|value| !value.is_empty())
+        && std::env::var_os(NO_TELEMETRY).is_none()
+    {
+        info!("telemetry: CI is set, so every child gets {NO_TELEMETRY}=1");
     }
 }
 

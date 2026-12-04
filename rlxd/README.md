@@ -496,7 +496,8 @@ empty environment (`env_clear`), then gets (`src/child_env.rs`, the one builder)
    case and passes on in its own.
    `CI` is not on it, as rlx reads it for more than telemetry, but a non-empty `CI` in
    rlxd's environment gives every child `AISQUARE_NO_TELEMETRY=1`, unless rlxd has its
-   own (#84).
+   own (#84); its log says so once, as it starts:
+   `telemetry: CI is set, so every child gets AISQUARE_NO_TELEMETRY=1`.
 2. **The home** rlxd serves, as `RLX_HOME` and `AISQUARE_HOME`, set by rlxd: the brain
    and `rlxd-hook` find this rlxd by them.
 3. **What rlxd adds**: the app's values above; to each Claude Code it starts, Claude
