@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import json
 import os
-import pwd
 import shlex
 import shutil
 import subprocess
@@ -54,7 +53,7 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import agents, selfcli
+from aisquare.core import agents, paths, selfcli
 from aisquare.core import claude_accounts as core
 from aisquare.core.agent_adapters import claude_provider
 from aisquare.core.config import load_config, save_config
@@ -341,8 +340,12 @@ def owners_rules(workspace: Path, account: ClaudeAccount) -> None:
     --sync`` merges them into the Kimi slot's own settings, and ``accounts trust`` trusts the
     repository on every account."""
     plain = accounts_service.settings_source()
-    real_home = Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
-    assert real_home not in plain.resolve().parents, f"{plain} is the owner's real home's"
+    # The account's real home, whatever HOME says; None on Windows, where the smoke never runs
+    # (its fleet is tmux's).
+    real_home = paths.account_home()
+    assert real_home is None or real_home.resolve() not in plain.resolve().parents, (
+        f"{plain} is the owner's real home's"
+    )
     plain.parent.mkdir(parents=True, exist_ok=True)
     plain.write_text(json.dumps({"permissions": {"allow": GIT_RULES}}), encoding="utf-8")
     _invoke("accounts", "settings", "--sync")
