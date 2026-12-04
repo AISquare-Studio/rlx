@@ -40,7 +40,7 @@ from typing import Any, TypeVar
 
 import pytest
 
-from aisquare.core.agent_adapters import claude_provider, claude_sandbox
+from aisquare.core.agent_adapters import claude_modes, claude_provider, claude_sandbox
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, TeamTask
 from aisquare.services import fleet, team
@@ -329,7 +329,9 @@ def test_the_remotes_destructive_commands_ask_on_a_kimi_slot(unattended: Live) -
 
     for line in DESTRUCTIVE:
         shown = _asked(live, row, line)
-        assert "says to ask" in shown or "requires approval" in shown, shown
+        # The dialog names the rule that asked: "Rule Bash(…) from user settings says to ask"
+        # on 2.1.336, "Permission rule Bash(…) requires confirmation" on CI's 2.1.318.
+        assert any(rule in shown for rule in claude_modes.ASKED_FIRST), shown
     _stopped(live, row)
 
 
