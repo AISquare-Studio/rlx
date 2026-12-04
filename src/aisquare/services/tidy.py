@@ -94,6 +94,7 @@ from typing import Any
 from aisquare.core import atomic, cachedir, claude_accounts, locking, paths, process_table
 from aisquare.core.config import TidySettings, load_config
 from aisquare.core.store import FLEET_HELD, ContextStore, store_session
+from aisquare.core.version import release_name
 from aisquare.models import FleetAgent, ProjectInfo
 from aisquare.services import agent_tmp
 from aisquare.services import fleet as fleet_service
@@ -182,9 +183,11 @@ DELETES = sys.platform != "win32"
 """Whether tidy deletes here. Not on native Windows in 0.10.2 (manager #3647): it reports and
 lists, and removes nothing; the fleet there runs in WSL, where tidy deletes."""
 REPORTS_ONLY = (
-    "tidy only reports on native Windows in 0.10.2: the fleet runs in WSL, so run it there"
+    f"tidy only reports on native Windows in {release_name()}: the fleet runs in WSL, so run it "
+    "there"
 )
-"""What a report on native Windows says of each item it would free (:data:`DELETES`)."""
+"""What a report on native Windows says of each item it would free (:data:`DELETES`): in this
+release, named as ``core.version`` names it (VR1; it said 0.10.2 in every release after)."""
 
 
 # --- what may be deleted -------------------------------------------------------------------

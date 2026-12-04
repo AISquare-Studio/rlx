@@ -77,9 +77,35 @@ CALM = 1.6
 tint of a theme's tone over its surface measures 1.03 to 1.49 here; the reverse-video chips it
 replaces measured 3 to 17."""
 
-STATUS_CHIPS = {status: chip_style("dim") for status in STATUS_ICONS}
+
+def _drawn_status_chip(status: str) -> str:
+    """``status``'s chip as ``board.stream_line`` draws it, on a line about a task that is
+    ``status`` now: the style of the span its glyph and its word are drawn in."""
+    glyph = STATUS_ICONS[status][0]
+    line = board_mod.stream_line(
+        TeamEvent(
+            seq=1,
+            id="evt_status_chip",
+            project_id="prj_colours",
+            session_id=None,
+            kind="task_claimed",
+            text="a line about a task",
+            task_id="tsk_status_chip",
+            created_at=datetime(2026, 12, 3, 12, tzinfo=UTC),
+        ),
+        {},
+        statuses={"tsk_status_chip": status},
+    )
+    at = line.plain.index(f" {glyph} {status} ")
+    [style] = [span.style for span in line.spans if span.start == at]
+    assert isinstance(style, str), style
+    return style
+
+
+STATUS_CHIPS = {status: _drawn_status_chip(status) for status in STATUS_ICONS}
 """Each status's chip as ``board.stream_line`` draws it: the muted ink on the neutral chip,
-whatever the status (BF3)."""
+whatever the status (BF3). Read off a drawn line, so the one-style check below reads what the
+board draws, not a style this file builds (BF2b, #7861)."""
 ROLE_CHIPS = {
     **{role: chip_style(style) for role, style in watch._ROLE_STYLE.items()},
     "another role": chip_style(watch.ROLE_STYLE_NONE),  # watch._who's, a role with no colour

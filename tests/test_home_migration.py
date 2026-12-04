@@ -921,6 +921,10 @@ def test_a_home_in_the_new_layout_has_nothing_to_move(user_home: Path) -> None:
 # --- rlx upgrade runs it -------------------------------------------------------------------------
 
 
+WITH_THE_TRAY = '{ name = "aisquare-cli", extras = ["serve", "tray"], specifier = "==0.6.0" }'
+"""The receipt's requirement for an install with the ``tray`` extra (#34) beside ``serve``."""
+
+
 @dataclass
 class Installed:
     """The fakes' record: each process the upgrade ran, and the release PyPI says is latest
@@ -934,10 +938,12 @@ class Installed:
 @pytest.fixture
 def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Installed]:
     """A uv tool install of 0.10.2, the release PyPI's latest, with uv, PyPI and the new
-    install's processes as fakes: the new install's ``move-home`` is this one's, run here."""
-    from tests.test_lifecycle_upgrade import _OURS_PINNED, _facts, _prefix, _receipt
+    install's processes as fakes: the new install's ``move-home`` is this one's, run here. Its
+    receipt records the ``tray`` extra, as 0.10.2's installer and upgrade leave one: one that
+    lacks it has the extra to add with nothing newer (PL15, tests/test_tray_extra_added.py)."""
+    from tests.test_lifecycle_upgrade import _facts, _prefix, _receipt
 
-    prefix = _prefix(tmp_path / "uv", _receipt(_OURS_PINNED))
+    prefix = _prefix(tmp_path / "uv", _receipt(WITH_THE_TRAY))
     script = prefix / "bin" / "aisquare"
     script.write_text("#!/bin/sh\n", encoding="utf-8")
     script.chmod(0o755)
@@ -986,6 +992,234 @@ def test_upgrade_on_the_latest_release_moves_an_old_home(
     assert result.exit_code == 0, result.output
     assert "✓ the home moved: ~/.aisquare → ~/.rlx" in result.output
     assert paths.home_of() == (user_home / ".rlx", paths.NEW)
+
+
+def test_a_jump_from_0_10_1_adds_the_tray_and_moves_the_home_in_one_upgrade(
+    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PL15: 0.10.1's upgrade left the release that runs with the home where it was and the
+    receipt 0.10.1's installer wrote (no extra). With nothing newer, this release's own upgrade
+    reinstalls it with the ``tray`` extra, then moves the home, in the one run that made the
+    move alone before; the app's ⬆ row offers both, as the move (its dialog says the icon)."""
+    from tests.test_lifecycle_upgrade import _TIKTOKEN, _receipt
+
+    receipt = installed.script.parent.parent / install_route.RECEIPT_NAME
+    receipt.write_text(_receipt('{ name = "aisquare-cli" }', _TIKTOKEN), encoding="utf-8")
+    monkeypatch.setattr(install_route, "tray_extra_here", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(install_route, "tray_could_run", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(updates, "__version__", "0.10.2")
+    installs: list[list[str]] = []
+
+    def uv(argv: Any, *, env: Any, to_stderr: bool) -> int:
+        installs.append(list(argv))
+        with_it = _receipt('{ name = "aisquare-cli", extras = ["tray"] }', _TIKTOKEN)
+        receipt.write_text(with_it, encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(install_route, "run_installer", uv)
+    offer = updates.check_for_release(datetime_later())
+
+    result = CliRunner().invoke(app, ["upgrade", "--yes"])
+
+    assert offer is not None and offer.home_only and offer.tray == "tray icon", offer
+    assert result.exit_code == 0, result.output
+    assert [argv[-1] for argv in installs] == ["aisquare-cli[tray]>=0.10.2"], installs
+    assert "✓ the tray icon was added to rlx 0.10.2 (the tray extra)" in result.output
+    assert "✓ the home moved: ~/.aisquare → ~/.rlx" in result.output
+    assert paths.home_of() == (user_home / ".rlx", paths.NEW)
+
+
+def _a_mac_jumper_to_0_10_3(installed: Installed, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A Mac that jumped from 0.10.1 to 0.10.3, a release that pauses for the home's move
+    (``lifecycle.FIRST_PAUSING_MOVE``): the receipt 0.10.1's installer wrote (no extra), nothing
+    newer on PyPI, and the tray's own checks as they are (``install_route.tray_extra_here``,
+    ``install_route.tray_could_run``: the Mac has it, on in App settings, at the machine's login
+    session). uv as the fake, writing the receipt with the extra; its runs are returned, and
+    recorded in ``installed.captured`` too, in their order among the new install's processes."""
+    from tests.test_lifecycle_upgrade import _TIKTOKEN, _facts, _receipt
+
+    receipt = installed.script.parent.parent / install_route.RECEIPT_NAME
+    receipt.write_text(_receipt('{ name = "aisquare-cli" }', _TIKTOKEN), encoding="utf-8")
+    on_a_mac = _facts(receipt.parent, platform="darwin")
+    monkeypatch.setattr(install_route, "facts", lambda: on_a_mac)
+    monkeypatch.setattr(lifecycle, "__version__", "0.10.3")
+    monkeypatch.setattr(updates, "__version__", "0.10.3")
+    installed.latest = "0.10.3"
+    installs: list[str] = []
+
+    def uv(argv: Any, *, env: Any, to_stderr: bool) -> int:
+        installs.append(argv[-1])
+        installed.captured.append(list(argv))
+        with_it = _receipt('{ name = "aisquare-cli", extras = ["tray"] }', _TIKTOKEN)
+        receipt.write_text(with_it, encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(install_route, "run_installer", uv)
+    return installs
+
+
+def test_a_mac_jump_to_0_10_3_without_the_tray_adds_it_then_moves_the_home_by_the_pausing_mover(
+    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Review of #748, MAJOR 3, with HF1 (#786) in: the Move press of a home from before 0.10.2
+    on a Mac without the tray runs ``rlx upgrade`` (the add, then the move), not the move alone,
+    so HF1's pause and resume must be that run's too. The add goes first; then the NEW install
+    moves the home by its pausing mover (``move-home --yes --progress``), once."""
+    installs = _a_mac_jumper_to_0_10_3(installed, monkeypatch)
+    offer = updates.check_for_release(datetime_later())
+    planned = lifecycle.upgrade_plan()
+
+    result = CliRunner().invoke(app, ["upgrade", "--yes"])
+
+    assert planned.tray and planned.home_move == "~/.aisquare → ~/.rlx", planned
+    assert offer is not None and offer.home_only and offer.tray == "menu bar icon", offer
+    assert result.exit_code == 0, result.output
+    assert installs == ["aisquare-cli[tray]>=0.10.3"], installs
+    movers = [argv for argv in installed.captured if "move-home" in argv]
+    assert [argv[-4:] for argv in movers] == [PAUSING_MOVE], installed.captured
+    assert movers[0][0] == str(installed.script), "the new install's own mover"
+    added_at = next(at for at, argv in enumerate(installed.captured) if argv[-1] == installs[0])
+    assert added_at < installed.captured.index(movers[0]), "the add, then the move"
+    assert "✓ the menu bar icon was added to rlx 0.10.3 (the tray extra)" in result.output
+    assert "✓ the home moved: ~/.aisquare → ~/.rlx" in result.output
+    assert paths.home_of() == (user_home / ".rlx", paths.NEW)
+
+
+def test_a_one_click_add_then_move_reopens_as_the_move_alone_does(
+    old_home: Path,
+    user_home: Path,
+    installed: Installed,
+    terminal: Terminal,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The tester of #748, MAJOR 1: the app's Move press for a Mac jumper runs ``rlx upgrade
+    --one-click``, the add and then the move. asq reopened at once, over the move's lines
+    unread, and reattached the press, whose agents the move had resumed under new rows. As
+    after the move alone: one Enter, the press dropped, asq opened as itself."""
+    installs = _a_mac_jumper_to_0_10_3(installed, monkeypatch)
+    updates.record_press([], tray=True)  # the ⬆ row's press
+
+    result = CliRunner().invoke(app, ["upgrade", "--one-click"])
+
+    assert result.exit_code == 0, result.output
+    assert installs == ["aisquare-cli[tray]>=0.10.3"], installs
+    assert "✓ the menu bar icon was added to rlx 0.10.3 (the tray extra)" in result.output
+    assert "✓ the home moved: ~/.aisquare → ~/.rlx" in result.output
+    assert terminal.prompts == ["Press Enter to go back to rlx "], "read before rlx reopens"
+    assert terminal.reopened == [["ui"]], "as itself, as after the move alone"
+    assert updates.take_press() is None, "the press is dropped, not reattached"
+
+
+def _a_0_10_1_jumper(
+    installed: Installed, monkeypatch: pytest.MonkeyPatch, *, exit_code: int, records: bool
+) -> list[list[str]]:
+    """PL15's jumper on 0.10.2: the receipt 0.10.1's installer wrote (no extra) and a home from
+    before 0.10.2. uv as the fake: each run recorded and answered ``exit_code``; one that
+    succeeds writes the receipt with the extra only when it ``records`` it."""
+    from tests.test_lifecycle_upgrade import _TIKTOKEN, _receipt
+
+    receipt = installed.script.parent.parent / install_route.RECEIPT_NAME
+    receipt.write_text(_receipt('{ name = "aisquare-cli" }', _TIKTOKEN), encoding="utf-8")
+    monkeypatch.setattr(install_route, "tray_extra_here", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(install_route, "tray_could_run", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(updates, "__version__", "0.10.2")
+    installs: list[list[str]] = []
+
+    def uv(argv: Any, *, env: Any, to_stderr: bool) -> int:
+        installs.append(list(argv))
+        if exit_code == 0 and records:
+            with_it = _receipt('{ name = "aisquare-cli", extras = ["tray"] }', _TIKTOKEN)
+            receipt.write_text(with_it, encoding="utf-8")
+        return exit_code
+
+    monkeypatch.setattr(install_route, "run_installer", uv)
+    return installs
+
+
+@pytest.mark.parametrize("how", ["--yes", "--one-click"])
+@pytest.mark.parametrize(
+    ("exit_code", "problem"),
+    [
+        (1, "uv exited 1"),
+        (0, "uv reported success but the install still lacks the tray extra"),
+    ],
+    ids=["uv-fails", "receipt-lacks-tray"],
+)
+def test_a_failed_add_still_moves_the_home_with_the_release_kept(
+    old_home: Path,
+    user_home: Path,
+    installed: Installed,
+    terminal: Terminal,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    exit_code: int,
+    problem: str,
+    how: str,
+) -> None:
+    """Review of #748, MAJOR 2 (and the tester's MAJOR 1, #7265, whose probe this is): the
+    tray's add went before the move, and a failed add (uv's exit, or a receipt without the
+    extra) returned before it. The home stayed where it was, nothing said so, and every retry
+    and every Move press reinstalled first; as the app's press, offline, always would. The
+    release that runs is kept, so its move goes ahead; each outcome is said once, the add last;
+    nothing reinstalls by itself, and with the home moved the ⬆ row offers the add alone,
+    quietly. ``rlx upgrade --yes`` and the ⬆ row's one-click run alike: the one-click run waits
+    for Enter so it is read, then opens asq as itself with the press dropped, as the move alone
+    does, since the move resumed its agents under new rows (the tester of #748, MAJOR 1: it
+    reopened to reattach the press, a toast that said its agents were left as they were)."""
+    installs = _a_0_10_1_jumper(installed, monkeypatch, exit_code=exit_code, records=False)
+    if how == "--one-click":
+        updates.record_press([], tray=True)  # the ⬆ row's Restart & add
+
+    result = CliRunner().invoke(app, ["upgrade", how])
+    plan = lifecycle.upgrade_plan()
+    offer = updates.check_for_release(datetime_later())
+
+    said = " ".join(result.output.split())
+    assert result.exit_code == 1, result.output
+    assert len(installs) == 1, installs
+    assert said.count("the home moved") == 1, said
+    assert "✓ the home moved: ~/.aisquare → ~/.rlx" in said
+    assert paths.home_of() == (user_home / ".rlx", paths.NEW)
+    assert said.count("was not added") == 1, said
+    assert (
+        f"✗ the tray icon was not added: {problem} (its output is above). rlx 0.10.2 runs as it"
+        " did." in said
+    ), said
+    assert "was added to" not in said
+    assert plan.home_move is None and plan.tray_only, "what is left is the add, as its own press"
+    assert offer is not None and offer.tray_only and not offer.announce, offer
+    assert len(installs) == 1, "nothing reinstalls by itself"
+    if how == "--one-click":
+        assert terminal.prompts == ["Press Enter to go back to rlx "], "read before rlx reopens"
+        assert terminal.reopened == [["ui"]], "as itself, as after the move alone"
+        assert updates.take_press() is None, "the press is dropped, not reattached"
+    else:
+        assert terminal.prompts == [] and terminal.reopened == []
+
+
+def test_a_failed_add_whose_home_did_not_move_moves_it_next_time_without_reinstalling(
+    old_home: Path, user_home: Path, installed: Installed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MAJOR 2's last clause: the add failed and the new install's move stopped too, the home
+    rolled back. The next run moves the home alone, with no reinstall first; then the add is
+    offered again, as a press of its own."""
+    installs = _a_0_10_1_jumper(installed, monkeypatch, exit_code=1, records=False)
+    stopped = lifecycle.HomeMove(False, problem="a file of the home was busy", rolled_back=True)
+    with monkeypatch.context() as first_run:
+        first_run.setattr(lifecycle, "move_home_in", lambda _script, **_kw: stopped)
+        first = CliRunner().invoke(app, ["upgrade", "--yes"])
+    planned = lifecycle.upgrade_plan()
+    again = CliRunner().invoke(app, ["upgrade", "--yes"])
+    after = lifecycle.upgrade_plan()
+
+    said = " ".join(first.output.split())
+    assert first.exit_code == 1, first.output
+    assert "✗ the home was not moved" in said and "a file of the home was busy" in said, said
+    assert said.count("the tray icon was not added") == 1, said
+    assert planned.home_move is not None and planned.tray is False, "the move alone"
+    assert again.exit_code == 0, again.output
+    assert "✓ the home moved: ~/.aisquare → ~/.rlx" in again.output
+    assert len(installs) == 1, "no reinstall before the move"
+    assert after.home_move is None and after.tray_only, "the add, offered again on its own"
 
 
 def test_an_upgrade_moves_the_home_in_the_new_install_then_rewrites_its_hooks_there(

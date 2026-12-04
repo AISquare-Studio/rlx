@@ -135,10 +135,26 @@ def test_a_relabel_keeps_the_key_with_the_row(
 
 
 @posix
+@pytest.mark.parametrize("shell_tmpdir", ["set", "unset"])
 def test_a_launch_by_hand_runs_its_agent_in_a_private_dir_of_its_own(
-    runner: CliRunner, work_dir: Path, spy: dict[str, Any], roomy: None
+    runner: CliRunner,
+    work_dir: Path,
+    spy: dict[str, Any],
+    roomy: None,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    shell_tmpdir: str,
 ) -> None:
-    inherited = os.environ.get("TMPDIR", "")
+    # A plain shell's, set here and not inherited: a run from inside a fleet agent carries
+    # that agent's own TMPDIR and the outer one its launch kept, and a run under `env -i`
+    # carries neither, so the launch saw a different shell in each.
+    inherited = ""
+    for name in ("TMPDIR", OUTER_TMPDIR_ENV, TMP_KEY_ENV):
+        monkeypatch.delenv(name, raising=False)
+    if shell_tmpdir == "set":
+        inherited = str(tmp_path / "shell-tmp")
+        Path(inherited).mkdir()
+        monkeypatch.setenv("TMPDIR", inherited)
     result = runner.invoke(app, ["launch", "coder"])
 
     assert result.exit_code == 0, result.output
