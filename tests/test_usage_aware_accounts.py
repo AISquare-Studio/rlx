@@ -1901,8 +1901,9 @@ def test_the_pages_read_opens_the_store_four_times_however_many_accounts(
     fetched = service.cached_usage_with_trends([a, b], now=NOW, fetch=fetch)
 
     assert opens == [1, 1, 1, 1]
-    assert fetched[a.slot][0].session_percent == 40 and fetched[b.slot][0].session_percent == 60
-    trend = fetched[a.slot][1]
+    first, second = service.account_key(a), service.account_key(b)
+    assert fetched[first][0].session_percent == 40 and fetched[second][0].session_percent == 60
+    trend = fetched[first][1]
     assert trend is not None and trend.per_hour == pytest.approx(40.0)  # 20 → 40 in 30 min
     with store_session() as store:
         assert len(store.usage_samples(a.slot, since=NOW - timedelta(days=1))) == 2
@@ -2306,8 +2307,9 @@ def test_doctor_live_and_the_page_read_every_account_in_one_round(
     accounts = [a for a in service.list_accounts() if a.slot != 1]
     fetched = service.cached_usage_with_trends(accounts)  # what the page's usage worker runs
     assert rounds == []  # doctor's round was recorded: the page is served it
-    assert fetched[2][0].session_percent == 10 and fetched[3][0].session_percent == 20
-    assert fetched[2][1] is not None  # the reading was recorded, so a trend object exists
+    two, three = (service.AGENT, 2), (service.AGENT, 3)
+    assert fetched[two][0].session_percent == 10 and fetched[three][0].session_percent == 20
+    assert fetched[two][1] is not None  # the reading was recorded, so a trend object exists
     service.cached_usage_with_trends(accounts, force=True)  # ↻ Refresh usage
     assert rounds == [[2, 3]]
 
@@ -2585,7 +2587,7 @@ def test_the_summary_says_how_much_of_the_week_is_left_across_the_fleet() -> Non
     assert summary.week_left_by_slot == {2: 10.0, 3: 80.0}
     assert summary.week_percent_left == 45.0
     assert summary.weeks_left == pytest.approx(0.9)
-    assert summary.week_resets_soonest == WeekReset(slot=3, resets_at=soon)
+    assert summary.week_resets_soonest == WeekReset(slot=3, resets_at=soon, agent=service.AGENT)
     # The now-figure is unchanged: the fuller window decides it.
     assert summary.percent_left == pytest.approx(((100 - 90) + (100 - 30)) / 2)
 
@@ -2602,7 +2604,7 @@ def test_an_account_without_a_week_reading_is_left_out_of_the_week_figures() -> 
 def test_the_sentence_says_now_the_week_and_the_soonest_reset() -> None:
     soon = NOW + timedelta(days=2, hours=4)
     summary = _two((NOW + timedelta(days=5), soon))
-    sentence = service.summary_sentence(summary, {3: "work"}, now=NOW)
+    sentence = service.summary_sentence(summary, {(service.AGENT, 3): "work"}, now=NOW)
     reset = core.format_reset(soon, now=NOW)
     assert sentence == (
         f"Fleet: 40% left now · week: 0.9 of 2 accounts left · next weekly reset {reset} (work)"

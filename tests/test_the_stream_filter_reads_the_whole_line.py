@@ -388,14 +388,14 @@ def test_a_board_started_fresh_under_a_kept_filter_counts_the_lines_it_holds_now
 
 def _whole_lines_built(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """The id of each line whose WHOLE line is built from here on: ``stream_line`` called with
-    the line's parts alone, as the filter's ``stream_filter_text`` builds it. The drawn line
-    names what it folds (``fold=``, ``BoardPanel._stream_prompt``; rc's ``follows=``) and is
-    not counted."""
+    no ``fold=``, as the filter's ``stream_filter_text`` builds it (with silence mode's
+    ``quiet=``, OA2). The drawn line names what it folds (``fold=``,
+    ``BoardPanel._stream_prompt``; rc's ``follows=``) and is not counted."""
     built: list[str] = []
     real = board_mod.stream_line
 
     def counting(event: TeamEvent, *args: Any, **kwargs: Any) -> Any:
-        if not kwargs:
+        if "fold" not in kwargs:
             built.append(event.id)
         return real(event, *args, **kwargs)
 

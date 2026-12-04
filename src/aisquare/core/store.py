@@ -2099,6 +2099,7 @@ class ContextStore(Protocol):
     def fleet_board(self, project_id: str) -> str | None: ...
     def fleet_manager_board(self, project_id: str) -> str | None: ...
     def fleet_agent_for_session(self, session_id: str) -> FleetAgent | None: ...
+    def fleet_agent_of_session(self, session_id: str) -> FleetAgent | None: ...
     def fleet_labels_for_sessions(self, session_ids: Collection[str]) -> dict[str, str]: ...
     def fleet_session_ids(self) -> set[str]: ...
     def land_fleet_session(self, agent_id: str) -> bool: ...
@@ -6722,6 +6723,26 @@ class SqliteStore:
             "(session_id IS NULL AND (SELECT value FROM team_meta "
             "WHERE key = 'fleet-session:' || fleet_agent.id) = ?)) "
             "ORDER BY created_at DESC, id DESC LIMIT 1",
+            (session_id, session_id),
+        ).fetchone()
+        return self._bound_fleet_agent(row) if row is not None else None
+
+    def fleet_agent_of_session(self, session_id: str) -> FleetAgent | None:
+        """The fleet row recorded against ``session_id``, LIVE OR ENDED, in whichever project
+        it is: a live one, as :meth:`fleet_agent_for_session` picks it, else the newest.
+
+        What a session's own ``SessionEnd`` asks when it lands after its row has ended
+        (``services.team.hook_session_end``, HM3). A pause or a hand-over ends the row before
+        the process it stopped has always run its hook: one killed or slow to exit fires it
+        seconds later, outside the hand-over's mark. Then only the ended row says the fleet
+        stopped it. Not on the live rows' index, so asked on that path alone.
+        """
+        row = self._conn.execute(
+            f"SELECT {self._fleet_agent_read} FROM fleet_agent "
+            "WHERE session_id = ? OR "
+            "(session_id IS NULL AND (SELECT value FROM team_meta "
+            "WHERE key = 'fleet-session:' || fleet_agent.id) = ?) "
+            "ORDER BY ended_at IS NULL DESC, created_at DESC, id DESC LIMIT 1",
             (session_id, session_id),
         ).fetchone()
         return self._bound_fleet_agent(row) if row is not None else None

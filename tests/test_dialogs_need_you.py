@@ -1,6 +1,7 @@
 """A dialog that holds an agent before or outside a turn needs the person: each takes one row
-on the board's needs-you lane that says the one thing to do, counts in the 🔔, and rings the
-bell once when it starts (0.10.3's RA8 and RA9, the needs-you audit's B2-B3 (d) and (e)).
+on the board's needs-you lane that says the one thing to do, puts the needs-you mark (●) on its
+card, and rings the bell once when it starts (0.10.3's RA8 and RA9, the needs-you audit's
+B2-B3 (d) and (e)).
 
 The owner's relax principle (#6683, #7005): the bell and the lane flag only when rlx itself
 failed and a person has to act. Before its first hook, an agent can stop at Claude Code's
@@ -202,9 +203,9 @@ def test_a_dialog_before_or_outside_a_turn_takes_one_lane_row_and_rings_once_per
     alpha: ProjectInfo, script: Script, held: str
 ) -> None:
     """``coder-1`` is working; then the fleet reads it held at the dialog: one lane row, saying
-    what holds it and the one thing to do, a 🔔 on alpha's card, and one bell. The frames after
+    what holds it and the one thing to do, the ● on alpha's card, and one bell. The frames after
     it, the dialog still up, ring no more. Once it moves on (answered in its pane), the row and
-    the 🔔 go, and nothing rings; held again later, it rings once more."""
+    the ● go, and nothing rings; held again later, it rings once more."""
     script["prj_alpha"] = [_row("coder-1")]
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
@@ -229,14 +230,14 @@ def test_a_dialog_before_or_outside_a_turn_takes_one_lane_row_and_rings_once_per
 
     seen = drive(go)
     lane, chips, bells = seen["before"]
-    assert lane == [] and "🔔" not in chips and bells == [], seen["before"]
+    assert lane == [] and "●" not in chips and bells == [], seen["before"]
     lane, chips, bells = seen["held"]
-    assert lane == [f"1  🔔 {SAID[held].format('coder-1')}"], lane
-    assert "🔔1" in chips.split(), chips
+    assert lane == [f"1  ● {SAID[held].format('coder-1')}"], lane
+    assert "●" in chips.split(), chips
     assert bells == ["rung"], "one bell for the one flip"
     assert seen["still"] == seen["held"], "the dialog stands: no second bell, no second row"
     lane, chips, bells = seen["moved on"]
-    assert lane == [] and "🔔" not in chips and bells == ["rung"], seen["moved on"]
+    assert lane == [] and "●" not in chips and bells == ["rung"], seen["moved on"]
     assert seen["again"] == ["rung", "rung"], "a second flip rings once more"
 
 
@@ -279,7 +280,7 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
 
     seen = drive(go, size=size)
     whole = [
-        f"{n}  🔔 {SAID[held].format(label)}"
+        f"{n}  ● {SAID[held].format(label)}"
         for n, (label, held) in enumerate(zip(labels, cases, strict=True), start=1)
     ]
     if size[0] == 100 and name == "coder-{}":
@@ -289,7 +290,7 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
     assert len(seen["drawn"]) == len(whole), seen
     shortened = []
     for n, (drawn, held) in enumerate(zip(seen["drawn"], cases, strict=True), 1):
-        label, lead = labels[n - 1], f"{n}  🔔 "
+        label, lead = labels[n - 1], f"{n}  ● "
         said = SAID[held].format(label)
         words = said
         if cell_len(lead) + LABEL_MIN + cell_len(said.removeprefix(label)) > width:
@@ -318,14 +319,14 @@ def test_each_dialog_has_a_short_form_ending_at_its_action_that_fits_70_columns(
         short = needs.short_said(said)
         assert short == SHORT[held].format("coder-1"), (held, short)
         assert short.endswith(needs.ACTION), short
-        assert cell_len("1  🔔 ") + LABEL_MIN + cell_len(short.removeprefix("coder-1")) <= 38
+        assert cell_len("1  ● ") + LABEL_MIN + cell_len(short.removeprefix("coder-1")) <= 38
 
 
 @pytest.mark.parametrize("held", sorted(HELD))
 def test_the_words_name_no_command_and_fit_for_a_label_of_ten(held: str) -> None:
     """R13: the row says what to do in plain words, never a command (the detail it is read
     from names ``rlx fleet tell …`` on the command line). Whole at 60 columns for a label of up
-    to 10 characters (52 cells after the row's number and glyph), and whole at 100 for
+    to 10 characters (53 cells after the row's number and the ●), and whole at 100 for
     ``coder-1``."""
     project = ProjectInfo(id="prj_alpha", root=Path("/w"))
     for label in ("coder-1", "reviewer-1"):
@@ -334,9 +335,10 @@ def test_the_words_name_no_command_and_fit_for_a_label_of_ten(held: str) -> None
         said = needs.agent_said(row, needs.WAITING)
         assert said == SAID[held].format(label), said
         assert "`" not in said and "fleet" not in said and "restart" not in said, said
-        assert cell_len(said) <= 52, (label, cell_len(said))
+        lead = cell_len("1  ● ")
+        assert cell_len(said) <= LANES["60x24"] - lead, (label, cell_len(said))
         if label == "coder-1":
-            assert 6 + cell_len(said) <= 67, said
+            assert lead + cell_len(said) <= LANES["100x30"], said
 
 
 @pytest.mark.parametrize(
@@ -386,14 +388,14 @@ def test_board_w_draws_the_row_and_its_pick_says_what_to_do(
     script["prj_alpha"] = [_row("coder-1", held="unsent", project=alpha)]
     lane, detail = _board_w(alpha)
     said = SAID["unsent"].format("coder-1")
-    assert lane == [f"1  🔔 {said}"], lane
-    assert detail.splitlines()[0] == f"🔔 {said}", detail
+    assert lane == [f"1  ● {said}"], lane
+    assert detail.splitlines()[0] == f"● {said}", detail
 
 
 def test_the_lane_reads_the_same_rows_the_sidebar_counts(
     alpha: ProjectInfo, script: Script
 ) -> None:
-    """One model (RA1, RA2): the lane's rows are the needs the sidebar's 🔔 counts, each held
+    """One model (RA1, RA2): the lane's rows are the needs the sidebar's ● marks, each held
     agent once, whatever holds it."""
     script["prj_alpha"] = [
         _row("coder-1", held="folder-trust", project=alpha),
@@ -407,9 +409,9 @@ def test_the_lane_reads_the_same_rows_the_sidebar_counts(
 
     seen = drive(go)
     assert [row.split("   ")[0] for row in seen["lane"]] == [
-        f"1  🔔 {SAID['folder-trust'].format('coder-1')}",
-        f"2  🔔 {SAID['unknown-dialog'].format('coder-3')}",
+        f"1  ● {SAID['folder-trust'].format('coder-1')}",
+        f"2  ● {SAID['unknown-dialog'].format('coder-3')}",
     ], seen["lane"]
-    assert "🔔2" in seen["chips"].split(), seen["chips"]
+    assert "●" in seen["chips"].split(), seen["chips"]
     rows: list[FleetAgentStatus] = script["prj_alpha"]
     assert [need.subject for need in needs.agent_needs(rows)] == ["coder-1", "coder-3"]

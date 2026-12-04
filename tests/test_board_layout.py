@@ -216,7 +216,7 @@ def test_the_lane_lists_each_thing_that_needs_you_with_its_text_and_its_action(
 
     rows, wanted = drive(size, go)
     assert len(rows) == 2, "the card in review and the blocked one are no need (RA1)"
-    assert rows[0] == "1  🔔 coder-auth waits for you in its pane", (
+    assert rows[0] == "1  ● coder-auth waits for you in its pane", (
         "what its key does: the heading's"
     )
     assert rows[1].startswith("2  ❓ manager asks: staging or prod first?")

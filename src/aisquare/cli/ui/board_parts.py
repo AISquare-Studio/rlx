@@ -103,18 +103,20 @@ class NeedRow:
     (:func:`fit_need`): its glyph, the agent's name as the left pane gives it, and the rest of
     its sentence (what happened and the one thing to do). And ``short``, the rest without what
     the action is for (``needs.short_said``), for a lane too narrow for the whole sentence;
-    ``None`` when it has none. What the row's key does is the lane heading's to say, once for
-    every row ("a number or a click acts on its row"): no row repeats it (BF8, the B3 audit's
-    item 7)."""
+    ``None`` when it has none. ``ink``: the glyph's style, the needs-you dot's theme ink (OA3),
+    or none for a glyph with colours of its own. What the row's key does is the lane heading's
+    to say, once for every row ("a number or a click acts on its row"): no row repeats it (BF8,
+    the B3 audit's item 7)."""
 
     glyph: str
     label: str
     rest: str
     short: str | None = None
+    ink: str = ""
 
     def whole(self) -> Text:
         """The row as it is said, whatever its width."""
-        return Text.assemble(f"{self.glyph} ", (f"{self.label}{self.rest}", "bold"))
+        return Text.assemble((self.glyph, self.ink), " ", (f"{self.label}{self.rest}", "bold"))
 
 
 def fit_need(lead: Text, need: NeedRow, width: int) -> Text:
@@ -125,7 +127,7 @@ def fit_need(lead: Text, need: NeedRow, width: int) -> Text:
     the row says its short form, ending at the action (``didn't restart: open it``), its name
     cut to fit that. Only a row too narrow for even that is cut at its end, by the row's own
     ellipsis."""
-    head = Text.assemble(lead, f"{need.glyph} ")
+    head = Text.assemble(lead, (need.glyph, need.ink), " ")
     rest = need.rest
     fewest = cell_len(head.plain) + min(cell_len(need.label), LABEL_MIN)
     if need.short is not None and fewest + cell_len(rest) > width:
