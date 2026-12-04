@@ -586,7 +586,7 @@ REAL_HOME_FILES = frozenset({"test_cross_account_e2e.py"})
 #: The opt-in live tests on another model provider's account, which run the real ``claude``
 #: against that provider beside the native suites, not among them: a native module that skips
 #: fails CI (``tests/run_claude_native.py``), and these skip without their key. Each by name.
-LIVE_PROVIDER_FILES = frozenset({"test_kimi_live_e2e.py"})
+LIVE_PROVIDER_FILES = frozenset({"test_kimi_live_e2e.py", "test_kimi_release_smoke.py"})
 #: The test files whose tests, and their children, may reach the network (#80), each by its
 #: exact name: the native suites, which drive the real Claude Code and Codex, and the opt-in
 #: real-account e2e. A new file is added here on purpose, never let in by a prefix (reviewer
