@@ -526,7 +526,10 @@ def test_init_under_ci_adds_none_and_says_so_and_an_installer_still_does(
 
     assert by_installer.exit_code == 0, by_installer.output
     assert _plist().is_file() and _choice() is True
-    assert "runs now (pid 4242), as it starts at login" in by_installer.output
+    if sys.platform == "win32":  # no rlx service of its own there: the step starts none
+        assert "(pid 4242)" not in by_installer.output, by_installer.output
+    else:
+        assert "runs now (pid 4242), as it starts at login" in by_installer.output
 
 
 # --- a removal respected (acceptance 2) -----------------------------------------------------------
