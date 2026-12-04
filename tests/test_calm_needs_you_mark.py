@@ -203,7 +203,7 @@ def test_the_words_go_where_the_mark_goes() -> None:
     legend = HelpScreen("f12").keys_text().plain.splitlines()
     assert any(row.strip().startswith(f"{MARK} ") and "needs you" in row for row in legend)
     assert any(
-        MARK in row and "need you" in row for row in board_mod.board_help().plain.split("\n")
+        MARK in row and "needs you" in row for row in board_mod.board_help().plain.split("\n")
     )
 
 
