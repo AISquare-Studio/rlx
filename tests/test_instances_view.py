@@ -173,7 +173,15 @@ def test_instances_lists_nothing_on_a_home_with_no_asq(runner: CliRunner) -> Non
     assert json.loads(as_json.stdout) == {"instances": []}
 
 
-def test_instances_lists_each_live_asq(runner: CliRunner) -> None:
+HOST = "studio.local"
+"""The host the listing test draws as this machine's: a stand-in, never this machine's own
+name (TP2, item 3). The table runs at CliRunner's 80 columns, and a Mac's own name (24
+characters on the one that found it) widened the row past them: the last heading read
+``HEARTBE…`` and the test failed on that Mac alone."""
+
+
+def test_instances_lists_each_live_asq(runner: CliRunner, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(instances, "host_name", lambda: HOST)
     beat = datetime.now(UTC) - timedelta(seconds=30)  # another host's: live under a minute
     with (
         asq_running(kind="native") as mac,
@@ -187,7 +195,8 @@ def test_instances_lists_each_live_asq(runner: CliRunner) -> None:
     native = next(line for line in rows if line.startswith("native"))
     remote = next(line for line in rows if line.startswith("ssh"))
     since = mac.started_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
-    assert native.split()[:6] == ["native", mac.host, str(mac.pid), mac.version, *since.split()]
+    assert mac.host == HOST
+    assert native.split()[:6] == ["native", HOST, str(mac.pid), mac.version, *since.split()]
     assert remote.split()[:4] == ["ssh", "mini.local", str(ssh.pid), ssh.version]
     assert any(f"{age} s ago" in remote for age in (30, 31, 32))
 
