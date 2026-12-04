@@ -3577,9 +3577,9 @@ def _disk_detail(use: DiskUse) -> str:
 
 
 def _disk_way_in_app(every: float, watching: bool, *, deletes: bool) -> str:
-    """What asq says under a ``disk`` row with GBs to free (R13, manager #3817): rlx's own
-    way, never a command. Native Windows only reports; the watcher's periodic tidy frees it,
-    while it runs and is on."""
+    """What asq says under a ``disk`` row with GBs to free, or over its limit on native Windows
+    (R13, manager #3817 and #8395): rlx's own way, never a command. Native Windows only reports;
+    the watcher's periodic tidy frees it, while it runs and is on."""
     if not deletes:
         return "rlx only reports this here: on native Windows it frees nothing"
     if every <= 0:
