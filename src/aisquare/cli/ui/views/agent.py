@@ -76,6 +76,7 @@ from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services import needs as needs_model
 from aisquare.services import team as team_service
+from aisquare.services.claude_accounts import AccountKey
 
 SEPARATOR = "  "
 LABELS_TTL = 30.0
@@ -137,7 +138,7 @@ label stays at this and the line is cut at its end as any other (the owner's rul
 def info_line(
     status: FleetAgentStatus,
     labels: Mapping[int, str] | None = None,
-    usage: Mapping[int, float] | None = None,
+    usage: Mapping[AccountKey, float] | None = None,
     *,
     width: int | None = None,
     named: bool = False,
@@ -151,12 +152,13 @@ def info_line(
     ``<icon> <label>  <chip> <state>[(exit)]  <account> · <pct>%  [#N title]  <model> <effort>
     [detail][ · <persona>]``. The role icon and the label; the state chip (``💤 exited(N)``
     once it ended); the account (:func:`account_text`, its NAME alone — no ``#slot``) with its
-    five-hour window percent USED from ``usage`` (slot → percent, the slow headroom read's
-    ``limit_by_slot``); the agent's ``task`` (:func:`task_words`, ``#14`` and its title, cut
-    to :data:`TASK_KEEP` cells: the 0.10.2 UX audit's M2); the model and the effort the
-    session reported (``TeamSession.effort``, left out while unknown); and the state's
-    detail. No role word, working directory, tmux command or pane id: the sidebar row says
-    the role, and a ``%4`` is tmux's name for the pane, nobody's (the audit's Q2).
+    five-hour window percent USED from ``usage`` (agent and number → percent, the slow headroom
+    read's: ``claude_accounts.limit_by_account``); the agent's ``task`` (:func:`task_words`,
+    ``#14`` and its title, cut to :data:`TASK_KEEP` cells: the 0.10.2 UX audit's M2); the
+    model and the effort the session reported (``TeamSession.effort``, left out while
+    unknown); and the state's detail. No role word, working directory, tmux command or pane
+    id: the sidebar row says the role, and a ``%4`` is tmux's name for the pane, nobody's
+    (the audit's Q2).
 
     The order is the owner's, ruled on #267: a line too long for its row is cut at its end,
     so what matters most at a glance comes first. The account and its use right after the
@@ -218,7 +220,7 @@ def _info_line(
     status: FleetAgentStatus,
     label: Text,
     labels: Mapping[int, str] | None,
-    usage: Mapping[int, float] | None,
+    usage: Mapping[AccountKey, float] | None,
     named: bool = False,
     task: str | None = None,
     mark_style: str | None = None,
@@ -242,8 +244,10 @@ def _info_line(
     if account:
         text.append(SEPARATOR)
         text.append(account, style=ACCOUNT_STYLE)
-        slot = agent.account_slot
-        percent = (usage or {}).get(slot) if slot is not None else None
+        # By agent and number (#106): a Codex agent in a Claude Code account's number (a 0.9.2
+        # rollback's) shows its own account's use.
+        whose = accounts_service.agent_account(agent)
+        percent = (usage or {}).get(whose) if whose is not None else None
         if percent is not None:
             text.append(" · ", style="dim")
             text.append_text(used_percent_text(percent))
@@ -526,7 +530,8 @@ class InfoLine(Static):
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
         self._line: (
-            tuple[FleetAgentStatus, Mapping[int, str], Mapping[int, float], bool, str | None] | None
+            tuple[FleetAgentStatus, Mapping[int, str], Mapping[AccountKey, float], bool, str | None]
+            | None
         ) = None
         self._painted: tuple[object, ...] | None = None
 
@@ -538,7 +543,7 @@ class InfoLine(Static):
         self,
         status: FleetAgentStatus,
         labels: Mapping[int, str],
-        usage: Mapping[int, float],
+        usage: Mapping[AccountKey, float],
         *,
         named: bool = False,
         task: str | None = None,
@@ -836,7 +841,7 @@ class AgentView(Vertical):
         *,
         server: TmuxServer | None = None,
         escape_key: str | None = None,
-        usage: Mapping[int, float] | None = None,
+        usage: Mapping[AccountKey, float] | None = None,
         named: bool = False,
         id: str | None = None,
     ) -> None:
@@ -848,7 +853,7 @@ class AgentView(Vertical):
         self.server = server or TmuxServer(status.agent.tmux_socket).at(status.socket_at)
         self.escape_key = escape_key or fleet_service.settings().escape_key
         self.labels = SlotLabels()
-        self.usage: Mapping[int, float] = usage or {}
+        self.usage: Mapping[AccountKey, float] = usage or {}
         """Slot → session percent USED, as the shell's slow headroom read last handed it."""
         self.named = named
         """Whether the header names the agent: :attr:`FleetApp.agents_named`, as the shell's
@@ -882,7 +887,7 @@ class AgentView(Vertical):
             self.offer = result if isinstance(result, MoveOffer) else None
             self._paint_offer()
 
-    def show_usage(self, usage: Mapping[int, float]) -> None:
+    def show_usage(self, usage: Mapping[AccountKey, float]) -> None:
         """The accounts' session use from the shell's headroom read — never the 2 s tick."""
         if usage != self.usage:
             self.usage = usage

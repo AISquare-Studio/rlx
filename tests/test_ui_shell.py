@@ -7032,8 +7032,10 @@ def test_a_drag_released_where_nothing_is_a_place_moves_nothing(
 ) -> None:
     """Only a card, a group header and the list's own empty space are places. Read as
     "below the list", a drag abandoned over the main pane ungrouped its project and
-    moved it last; one onto a pinned card took a pinned member out of its group; a
-    group dropped on a card went to the end (review of #171, round 1)."""
+    moved it last; one onto a pinned card took a pinned member out of its group (review
+    of #171, round 1). A group dropped on a pinned card stays where it is: the Pinned
+    section is the pins'. (On any other card a group lands, since OA1:
+    tests/test_sidebar_group_drag.)"""
     seed(
         tmp_path,
         ("prj_a", "api", None),
@@ -7060,7 +7062,7 @@ def test_a_drag_released_where_nothing_is_a_place_moves_nothing(
         seen.append(_cards(app))
         await _drag_onto(pilot, title("prj_b"), card_for(app, "prj_c"))  # onto a pinned card
         seen.append(_cards(app))
-        await _drag_onto(pilot, header("tools"), card_for(app, "prj_a"))  # a group onto a card
+        await _drag_onto(pilot, header("tools"), card_for(app, "prj_c"))  # a group, a pinned card
         seen.append(_cards(app))
         abandoned = len(app._undo)
         # The list's own empty space below the last row is still the end of the top level.

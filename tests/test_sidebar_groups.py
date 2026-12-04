@@ -521,7 +521,10 @@ def test_an_empty_group_says_so_quietly_and_its_menu_deletes_it(
         app = fleet_app(pilot)
         seen: dict[str, object] = {"listed": listed(app)}
         line = app.sidebar.query_one(GroupEmptyLine)
-        seen["says"] = " ".join(drawn(line).split())  # two lines at the sidebar's 30
+        # Two lines at the sidebar's 30, each after its group's guide line (OA8).
+        rows = drawn(line).splitlines()
+        seen["guide"] = [row[:1] for row in rows]
+        seen["says"] = " ".join(" ".join(row[1:] for row in rows).split())
         await highlight(pilot, app, "old")
         await pilot.press("down")
         await pilot.pause()
@@ -541,6 +544,7 @@ def test_an_empty_group_says_so_quietly_and_its_menu_deletes_it(
     seen = drive(go)
     assert seen["listed"] == ["group:tools", "prj_b", "group:old", "empty:old", "prj_a"]
     assert seen["says"] == GROUP_EMPTY == "Empty. Drag a project here, or ⋯ → Delete"
+    assert seen["guide"] == ["│", "│"], "its group's guide line, as a member's"
     assert seen["arrow past it"] == "project:prj_a", "the empty line is no row"
     assert seen["folded"] == ["group:tools", "prj_b", "group:old", "prj_a"]
     assert seen["note"] == "old is empty. No project is deleted."
