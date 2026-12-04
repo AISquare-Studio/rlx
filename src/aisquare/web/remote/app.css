@@ -90,7 +90,6 @@ h3 { font-size: 16px; margin: 12px 0 4px; }
 .status { color: var(--muted); font-size: 14px; min-height: 1em; overflow-wrap: anywhere; }
 .lead { margin: 4px 0 12px; }
 
-/* the bottom nav */
 .bottom {
   display: flex; border-top: 1px solid var(--line); background: var(--bg);
   padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
@@ -110,12 +109,10 @@ h3 { font-size: 16px; margin: 12px 0 4px; }
 }
 body.kb .bottom { display: none; }
 
-/* tabs inside a screen */
 .tabs { display: flex; gap: 4px; margin: 0 0 12px; overflow-x: auto; }
 .tabs .tab { flex: 1; background: transparent; color: var(--muted); }
 .tabs .tab.on { background: var(--raise); color: var(--fg); border-color: var(--accent); font-weight: 600; }
 
-/* badges */
 .badge {
   display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: .02em; padding: 2px 8px;
   border-radius: 999px; background: var(--raise); color: var(--muted); white-space: nowrap;
@@ -179,7 +176,6 @@ body.ro .ro-note { display: block; }
 .field { width: 100%; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 4px 12px 12px; margin: 0 0 12px; }
 
-/* one agent */
 .agent-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .agent-head .title { margin: 0; margin-right: auto; }
 .agent-head .state { display: inline-flex; gap: 6px; }
@@ -221,7 +217,6 @@ pre.pane.fit {
 .pad-more { display: none; flex-wrap: wrap; gap: 6px; width: 100%; }
 .pad-more.open { display: flex; }
 
-/* sheets and toasts */
 .sheet-wrap { position: fixed; inset: 0; z-index: 20; display: none; align-items: flex-end; background: rgba(0, 0, 0, .55); }
 .sheet-wrap.open { display: flex; }
 .sheet {
@@ -240,7 +235,6 @@ pre.pane.fit {
 .toast p { margin: 0; }
 .toast p + p { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--muted); }
 
-/* unlock and the off screen */
 .unlock, .off { max-width: 420px; margin: 8vh auto 0; display: flex; flex-direction: column; gap: 10px; }
 .pass { width: 100%; font-size: 18px; }
 
