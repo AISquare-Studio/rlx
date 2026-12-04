@@ -596,6 +596,119 @@ def test_board_w_reads_its_fleet_one_read_at_a_time_and_the_next_tick_reads_agai
     ], lane
 
 
+AFTER_QUIT = ("its board removed", "quit begun", "run_test's end")
+"""When BW1's held fleet read lands: on an app whose board is gone from its screen; on one
+that has begun to quit (``q``: ``App.exit``), its board still there; and in ``run_test``'s
+end, which prunes the app's screens while the app still handles what is queued (integration-8's
+Windows run, where the read that landed there raised ``NoMatches``)."""
+
+
+@pytest.mark.parametrize("outcome", ["rows", "failure"])
+@pytest.mark.parametrize("when", AFTER_QUIT)
+def test_board_w_drops_a_fleet_read_that_lands_after_quit_quietly(
+    when: str,
+    outcome: str,
+    board: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """BW1: ``board -w``'s fleet read is a thread, and it can end after the app has begun to
+    quit. Integration-8's Windows run ended a board test, which never named the fleet, with
+    ``NoMatches: No nodes match 'BoardPanel'``: the read landed while ``run_test`` was pruning
+    the screen, and ``on_worker_state_changed`` asked for the board that was gone.
+
+    Here the read is held on an event the test sets, and the app is held too (a callback it
+    awaits), so the read's state change waits in the app's queue while the test brings the app
+    to each moment of :data:`AFTER_QUIT`; then the app goes on. The read, its rows or its
+    failure, is dropped quietly: no traceback, nothing shown or said on the board, no notice,
+    no warning in the log."""
+    import threading
+
+    release = threading.Event()
+    listed = fleet_service.list_agents
+
+    def held(project: ProjectInfo, *, live_only: bool = True) -> list[FleetAgentStatus]:
+        release.wait(timeout=60)
+        if outcome == "failure":
+            raise sqlite3.OperationalError("database is locked")
+        return listed(project, live_only=live_only)
+
+    monkeypatch.setattr(fleet_service, "list_agents", held)
+    board["sessions"] = [MANAGER, CODER]
+    board["agents"] = [_row(MANAGER, "working"), _row(CODER, "attention")]
+    shown: list[str] = []
+
+    def told(name: str) -> Callable[..., Any]:
+        real = getattr(BoardPanel, name)
+
+        def tell(panel: BoardPanel, *args: Any, **kwargs: Any) -> Any:
+            shown.append(name)
+            return real(panel, *args, **kwargs)
+
+        return tell
+
+    for name in ("show_agents", "show_silence", "fleet_unread"):
+        monkeypatch.setattr(BoardPanel, name, told(name))
+    said: list[str] = []
+
+    async def run() -> None:
+        app = Standalone()
+        app.notify = lambda message, **_kw: said.append(str(message))
+        holding, going_on, handled = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def hold() -> None:  # the app handles nothing else while it waits here
+            holding.set()
+            await going_on.wait()
+
+        async def go_on_once_its_end_begins() -> bool:
+            for _ in range(2000):  # run_test's end: the app stops running, then its screens go
+                if not app.is_running:
+                    break
+                await asyncio.sleep(0.005)
+            going_on.set()
+            return not app.is_running
+
+        ending: asyncio.Task[bool] | None = None
+        try:
+            async with app.run_test(size=(140, 40)) as pilot:
+                await pilot.pause()
+                await settle_page(app, group="a group no worker has")
+                (read,) = [w for w in app.workers if w.group == watch.FLEET_WORKER]
+                assert not read.is_finished and not shown, "the premise: the read is out"
+                if when == "its board removed":
+                    await app.query_one(BoardPanel).remove()
+                app.call_later(hold)
+                await asyncio.wait_for(holding.wait(), 10)
+                release.set()
+                for _ in range(500):  # landed: its state change waits in the app's queue
+                    if read.is_finished:
+                        break
+                    await asyncio.sleep(0.02)
+                assert read.is_finished, "the read landed"
+                if when == "run_test's end":
+                    ending = asyncio.ensure_future(go_on_once_its_end_begins())
+                else:
+                    if when == "quit begun":
+                        app.exit()  # what q does
+                    app.call_later(handled.set)  # queued after the read's state change
+                    going_on.set()
+                    for _ in range(500):  # handled, or the app failed on it (run_test raises it)
+                        if handled.is_set() or app.return_code == 1:
+                            break
+                        await asyncio.sleep(0.02)
+                    assert handled.is_set() or app.return_code == 1, "the read was handled"
+        finally:
+            release.set()
+            going_on.set()
+        if ending is not None:
+            assert ending.done() and ending.result(), "held until run_test's end began"
+
+    asyncio.run(run())
+    assert shown == [], "nothing shown on the board after quit"
+    assert said == [], "nothing said"
+    assert [r.getMessage() for r in caplog.records if r.levelname == "WARNING"] == []
+
+
 def test_the_lane_draws_each_kind_of_the_needs_model_in_its_order() -> None:
     """The lane's glyphs and words are drawn per kind of the one model, in its order."""
     from aisquare.services import needs as needs_model
