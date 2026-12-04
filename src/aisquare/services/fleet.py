@@ -4953,9 +4953,20 @@ def _start_dialog(agent: FleetAgent, pane: PlacedPane) -> str | None:
             # nobody typed into — a window the human opened first, or a refused key.
             return SECURITY_NOTES_DETAIL
         if adapter is not None and not pane_screen.ready(agent, lines):
-            # Any other dialog it holds its start at, which its screen reader names (RA9):
-            # an MCP server's question, its auto-mode setup, one rlx does not know.
-            asking = pane_screen.modal_showing(agent, lines)
+            # Any dialog its screen names holds its start (RA9b): a dialog it put up by itself,
+            # which no hook tells of (RA9: its auto-mode setup, a chooser rlx knows only by its
+            # box; its questions at its start, the .mcp.json servers' and the first-run theme's,
+            # by their words); a question it asks (a chooser with a Yes: one whose hooks never
+            # run reads "no hook since it began" all its life, and its permission chooser has no
+            # Notification); and one rlx does not know. All but a picker the person opened
+            # (``/model``, ``/hooks``…: ``AgentScreen.picker_on_screen``), which they are at:
+            # an agent held for good with no row and no bell is worse than one bell for an odd
+            # picker.
+            asking = (
+                pane_screen.unhooked_dialog(agent, lines)
+                or _asked_of_the_person(agent, lines)
+                or _not_a_picker(agent, lines)
+            )
             if asking is not None:
                 return unread_dialog_detail(asking)
         return None
@@ -4966,6 +4977,27 @@ def _start_dialog(agent: FleetAgent, pane: PlacedPane) -> str | None:
     if prompt is not None and (asked := prompt(lines)) is not None and asked.shape == "trust":
         return trust_prompt_detail(agent.cwd)
     return f"{AT_A_DIALOG}: {words}"
+
+
+def _asked_of_the_person(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """The screen reader's words (``AgentScreen.modal``) for a chooser on ``lines`` with a Yes
+    among its options (``ScreenPrompt.yes_key``), or ``None``: a question ``agent``'s agent
+    asks, as Claude Code's permission chooser is (:func:`_start_dialog`, RA9b). Its pickers ask
+    nothing: ``/model``'s models say no Yes, and the rest are no chooser at all. Read before
+    :func:`_not_a_picker`, so a chooser with a Yes is a need wherever it is drawn (#7998)."""
+    asked = pane_screen.prompt_showing(agent, lines)
+    if asked is None or asked.shape != "chooser" or asked.yes_key is None:
+        return None
+    return pane_screen.modal_showing(agent, lines)
+
+
+def _not_a_picker(agent: FleetAgent, lines: Sequence[str]) -> str | None:
+    """The screen reader's words (``AgentScreen.modal``) for a dialog on ``lines`` that is no
+    picker the person opened (``AgentScreen.picker_on_screen``), or ``None``: before the first
+    hook, an unknown dialog defaults to a need (:func:`_start_dialog`, RA9b)."""
+    if pane_screen.picker_showing(agent, lines):
+        return None
+    return pane_screen.modal_showing(agent, lines)
 
 
 def _with_first_prompts(

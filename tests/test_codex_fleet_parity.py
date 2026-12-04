@@ -69,6 +69,7 @@ from aisquare.services import (
     delivery,
     diagnostics,
     model_memory,
+    needs,
 )
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
@@ -1326,6 +1327,57 @@ def test_a_codex_dialog_after_its_stop_gets_no_keystroke_though_its_hooks_say_wa
     assert tmux.typed == [], "no /exit, whose Enter would pick the cheaper model"
     assert receipt.killed is not None and "dialog" in receipt.killed, receipt
     assert manager.pane_id in tmux.killed and receipt.agent.ended_at is not None
+
+
+#: Codex's two dialogs of its own after a turn, as it draws them (``codex.json``): near its limit,
+#: the model it offers to switch to, and after a Plan-mode turn, the plan to implement.
+AFTER_ITS_STOP = {
+    shown["what"]: shown["rows"]
+    for shown in json.loads(
+        (Path(__file__).parent / "fixtures" / "agent_screens" / "codex.json").read_text(
+            encoding="utf-8"
+        )
+    )["dialogs"]
+    if shown["what"]
+    in (
+        "Switch to gpt-6-luna, after a turn's Stop near the limit",
+        "Implement this plan?, after a Plan-mode turn's Stop",
+    )
+}
+
+
+@pytest.mark.parametrize("quiet", [31, 121], ids=["quiet-31s", "quiet-121s"])
+@pytest.mark.parametrize("what", list(AFTER_ITS_STOP))
+def test_codexs_own_dialog_after_its_stop_is_no_need_no_lane_row_and_no_bell(
+    what: str,
+    quiet: int,
+    codex_agent: tuple[Codex, TeamTask],
+    tmux: FakeTmux,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RA9b (ruled #7780; #7883, MINOR 1): Codex's dialogs after a turn are the person's to
+    answer when they look. Its hooks said the turn is over (its ``Stop``), its pane then drew
+    the dialog and has been quiet since: the row reads ``waiting``, no need, so no lane row
+    and no ●, and nothing rings. They read so because Codex's screen reads no dialog it put up
+    by itself (no ``AgentScreen.unhooked_dialog``): given one, they were each a need that rang
+    (``attention``), the read Claude Code's auto-mode setup gets."""
+    assert len(AFTER_ITS_STOP) == 2, list(AFTER_ITS_STOP)
+    codex, _ = codex_agent
+    pane = codex.agent.pane_id
+    tmux.set_command(pane, "codex")
+    _stopped(codex)
+    (before,) = fleet_service.list_agents(codex.project)
+    assert before.state == "waiting", "the premise: its Stop said the turn is over"
+    tmux.screens[pane] = list(AFTER_ITS_STOP[what])
+    tmux.printed(pane)  # drawn after its Stop
+    later = datetime.now(UTC) + timedelta(seconds=quiet)
+    monkeypatch.setattr(fleet_service, "_now", lambda: later)
+
+    (status,) = fleet_service.list_agents(codex.project)
+
+    assert (status.state, needs.agent_need(status)) == ("waiting", None), status.detail
+    assert needs.agent_needs([status]) == [], "no lane row"
+    assert not needs.rings(needs.frame([before]), needs.frame([status])), "no bell"
 
 
 def test_an_agent_that_reads_its_prompt_by_its_screen_alone_gets_the_same_checks(
