@@ -76,6 +76,7 @@ from aisquare.core import launch_seal, paths
 from aisquare.core import program as prog
 from aisquare.core.atomic import write_replacing
 from aisquare.core.locking import acquire, open_lock_file, unlock
+from aisquare.core.version import release_name
 from aisquare.models import ClaudeAccount
 
 if TYPE_CHECKING:
@@ -749,7 +750,7 @@ def _later_daemon_named(lock: Path) -> str:
     if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
         said += f" (pid {pid})"
     if isinstance(version, str) and re.fullmatch(r"[0-9][0-9A-Za-z.+-]{0,31}", version):
-        return f"{said}, an rlx process from rlx {version} this release does not know,"
+        return f"{said}, an rlx process from {release_name(version)} this release does not know,"
     return f"{said}, an rlx process this release does not know,"
 
 

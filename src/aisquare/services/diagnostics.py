@@ -46,7 +46,7 @@ from aisquare.core.spawn import (
 from aisquare.core.store import damaged_store_recovery, store_session
 from aisquare.core.stubs import stub
 from aisquare.core.terminal import outer_terminal
-from aisquare.core.version import DISTRIBUTION, PRODUCT_NAME, __version__
+from aisquare.core.version import DISTRIBUTION, __version__, release_name
 from aisquare.core.workspace import active_project, git_common_root
 from aisquare.models import (
     CheckStatus,
@@ -3368,7 +3368,7 @@ def _check_service() -> DoctorCheck | None:
     if found.instance is not None:
         return _ok(
             name,
-            f"runs (pid {found.instance.pid}), {PRODUCT_NAME} {found.instance.version}; {login}",
+            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}",
         )
     if at_login.on:
         return _warn(name, f"not running, so the tray does not show; {login}", start)
@@ -3547,8 +3547,8 @@ def _check_instances() -> DoctorCheck:
         named = "; ".join(f"{i.label}: schema {i.schema}" for i in others)
         return _warn(
             name,
-            f"{len(live)} running, {len(others)} on another release than this rlx "
-            f"{me.version} (schema {me.schema}): {named}",
+            f"{len(live)} running, {len(others)} on another release than this "
+            f"{release_name(me.version)} (schema {me.schema}): {named}",
             "Quit "
             + ("it" if len(others) == 1 else "each of them")
             + f" (q in that rlx), then start {prog.word()} again, so one release uses this home",

@@ -53,7 +53,7 @@ from types import FrameType
 from typing import IO, TYPE_CHECKING, Any, Literal, Protocol
 
 from aisquare.core import atomic, experimental, instances, locking, paths, selfcli
-from aisquare.core.version import PRODUCT_NAME
+from aisquare.core.version import PRODUCT_NAME, release_name
 
 if TYPE_CHECKING:
     from aisquare.cli.ui.remote_control import RemoteController
@@ -699,7 +699,8 @@ def _register() -> instances.Registration:
         if other is not None:
             raise ServiceError(
                 f"not started: {other.label} runs another release on this home; the service "
-                f"runs rlx {me.version}. Quit that rlx, or start the service of its release"
+                f"runs {release_name(me.version)}. Quit that rlx, or start the service of its "
+                "release"
             )
         return instances.register(me)
 
@@ -870,8 +871,8 @@ class ServiceStatus:
         if self.instance is None or self.instance.version == self.this_version:
             return None
         return (
-            f"version mismatch: the service runs rlx {self.instance.version}, this rlx is "
-            f"{self.this_version}"
+            f"version mismatch: the service runs {release_name(self.instance.version)}, this "
+            f"rlx is {self.this_version}"
         )
 
     def uptime(self, now: datetime | None = None) -> float | None:
@@ -1038,15 +1039,15 @@ def after_an_install() -> str | None:
     try:
         stop_service()
     except ServiceError as exc:
-        return f"the {SERVICE} still runs rlx {running.version}: {exc}"
+        return f"the {SERVICE} still runs {release_name(running.version)}: {exc}"
     try:
         service = start_service()
     except ServiceError as exc:
         return (
-            f"nothing runs now: the {SERVICE} of rlx {running.version} stopped, then "
+            f"nothing runs now: the {SERVICE} of {release_name(running.version)} stopped, then "
             f"{not_started(str(exc))}"
         )
-    return f"the {SERVICE} runs again (pid {service.pid}), on rlx {service.version}"
+    return f"the {SERVICE} runs again (pid {service.pid}), on {release_name(service.version)}"
 
 
 def _log_tail(path: Path, lines: int = 3, *, since: int = 0) -> str:

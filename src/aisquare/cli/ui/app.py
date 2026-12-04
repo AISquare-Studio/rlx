@@ -203,6 +203,7 @@ from aisquare.cli.ui.views.agent import (
 )
 from aisquare.cli.ui.views.app_settings import AppSettingsView, UiSettingsChanged
 from aisquare.cli.ui.views.doctor import (
+    A_PROJECT,
     ASK_WORKER,
     DoctorRefreshed,
     DoctorView,
@@ -230,7 +231,7 @@ from aisquare.core.feature_use import view_feature
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.terminal import mac_keyboard
 from aisquare.core.tmux import TmuxServer
-from aisquare.core.version import PRODUCT_NAME
+from aisquare.core.version import PRODUCT_NAME, release_name
 from aisquare.core.workspace import project_id_for
 from aisquare.models import (
     AccountsOverview,
@@ -2967,13 +2968,15 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.query_one("#doctor", DoctorView).show_running(self._doctor_subject(scope))
 
     def _doctor_subject(self, root: Path | None) -> str:
-        """What a report about ``root`` is about, as the Doctor page's header names it: the
-        project's name, or "this machine" for the global checks."""
+        """What a report about ``root`` is about, as the Doctor page's header names it: "the
+        project" and its name, or "this machine" for the global checks. Named AS a project, so
+        a project named like a release (``rlx 0.10.3``) never reads as rlx's version (VR1)."""
         if root is None:
             return "this machine"
         snapshot = self.snapshot
         project = next((p for p in snapshot.projects if p.root == root), None) if snapshot else None
-        return project_service.display_name(project) if project is not None else root.name
+        name = project_service.display_name(project) if project is not None else root.name
+        return f"{A_PROJECT}{name}"
 
     def on_worker_state_changed(self, event: Worker.StateChanged) -> None:
         """Paint what the app's own workers answered: the accounts read and the doctor.
@@ -4555,7 +4558,8 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         if offer.announce:
             how = "restarts rlx to update" if offer.runnable else "says how to update this install"
             self.notify(
-                f"rlx {offer.version} is out (you run {offer.current}) — ⬆ in the sidebar {how}",
+                f"{release_name(offer.version)} is out (you run {offer.current}) — ⬆ in the "
+                f"sidebar {how}",
                 timeout=10,
                 markup=False,
             )
@@ -4685,7 +4689,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
                 if screen is not None:
                     screen.dismiss(False)
                 self.notify(
-                    f"rlx {current} is the newest release — nothing to update",
+                    f"{release_name(current)} is the newest release — nothing to update",
                     timeout=8,
                     markup=False,
                 )

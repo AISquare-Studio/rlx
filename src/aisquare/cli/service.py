@@ -21,7 +21,7 @@ from aisquare.cli.common import expected_config_write_errors, fail
 from aisquare.core import paths
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
-from aisquare.core.version import PRODUCT_NAME
+from aisquare.core.version import PRODUCT_NAME, release_name
 
 if TYPE_CHECKING:
     from aisquare.services.service_host import ServiceStatus
@@ -318,7 +318,9 @@ def status_lines(found: ServiceStatus, now: datetime | None = None) -> list[str]
     if instance is None:
         return [f"the {SERVICE} is not running"]
     uptime = _duration(found.uptime(now or datetime.now(UTC)) or 0.0)
-    lines = [f"the {SERVICE} runs: rlx {instance.version}, pid {instance.pid}, up {uptime}"]
+    lines = [
+        f"the {SERVICE} runs: {release_name(instance.version)}, pid {instance.pid}, up {uptime}"
+    ]
     if found.mismatch is not None:
         lines.append(f"⚠ {found.mismatch}")
     parts = found.to_json(now).get("parts") or {}
