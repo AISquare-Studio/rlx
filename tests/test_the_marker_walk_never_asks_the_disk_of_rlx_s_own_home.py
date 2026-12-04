@@ -547,6 +547,24 @@ def test_a_variable_naming_a_loop_of_links_ends_and_the_walk_answers_as_before(
             id="a volume, no drive",
         ),
         pytest.param("darwin", "\\\\?\\C:\\srv", "\\\\?\\C:\\srv", id="a POSIX link's own text"),
+        pytest.param(
+            "win32",
+            "\\\\?\\C:\\Users\\me.name\\.aisquare",
+            "C:\\Users\\me.name\\.aisquare",
+            id="a dotted name",
+        ),
+        pytest.param(
+            "win32",
+            "\\\\?\\C:\\Users\\me\\.aisquare\\",
+            "C:\\Users\\me\\.aisquare\\",
+            id="a trailing separator",
+        ),
+        pytest.param(
+            "win32",
+            "\\\\?\\UNC\\host\\share\\me.name\\.aisquare",
+            "\\\\host\\share\\me.name\\.aisquare",
+            id="a share's dotted name",
+        ),
     ],
 )
 def test_a_link_s_text_is_spelt_as_the_path_it_names_is_elsewhere(
@@ -561,6 +579,66 @@ def test_a_link_s_text_is_spelt_as_the_path_it_names_is_elsewhere(
     monkeypatch.setattr(sys, "platform", platform)
 
     assert paths._as_spelt(text) == spelt
+
+
+def _as_windows_reads(text: str) -> str:
+    r"""``text`` as Windows compares it with a home (``workspace._spelling``: ``abspath``, then
+    ``normpath`` and ``normcase``). There ``abspath`` is Win32's ``GetFullPathNameW``: ``/`` is a
+    separator, a doubled one is one, ``.`` and ``..`` are walked, a segment's one trailing dot
+    is dropped, and the last segment's trailing dots and spaces (Microsoft's "File path
+    formats on Windows systems", its normalization). A ``\\?\`` text it leaves as spelt, and
+    Python's ``normpath`` keeps its prefix."""
+    if not text.startswith("\\\\?\\"):
+        drive, rest = ntpath.splitdrive(ntpath.normpath(text))
+        *folders, last = rest.split("\\")
+        folders = [f[:-1] if f.endswith(".") and not f.endswith("..") else f for f in folders]
+        text = drive + "\\".join([*folders, last.rstrip(". ")])
+    return ntpath.normcase(ntpath.normpath(text))
+
+
+DRIVE_HOME = "C:\\Users\\me\\.aisquare"
+SHARE_HOME = "\\\\host\\share\\.aisquare"
+
+
+@pytest.mark.parametrize(
+    ("text", "home"),
+    [
+        pytest.param("\\\\?\\C:\\x\\..\\Users\\me\\.aisquare", DRIVE_HOME, id="a .. segment"),
+        pytest.param("\\\\?\\C:\\Users\\.\\me\\.aisquare", DRIVE_HOME, id="a . segment"),
+        pytest.param("\\\\?\\C:\\Users\\me.\\.aisquare", DRIVE_HOME, id="a folder ending in a dot"),
+        pytest.param("\\\\?\\C:\\Users\\me\\.aisquare.", DRIVE_HOME, id="the name ending in a dot"),
+        pytest.param(
+            "\\\\?\\C:\\Users\\me\\.aisquare ", DRIVE_HOME, id="the name ending in a space"
+        ),
+        pytest.param("\\\\?\\C:\\Users\\\\me\\.aisquare", DRIVE_HOME, id="a doubled separator"),
+        pytest.param("\\\\?\\C:/Users/me/.aisquare", DRIVE_HOME, id="slashes"),
+        pytest.param(
+            "\\\\?\\UNC\\host\\share\\x\\..\\.aisquare", SHARE_HOME, id="a share's .. segment"
+        ),
+        pytest.param(
+            "\\\\?\\UNC\\host\\share\\.aisquare.", SHARE_HOME, id="a share's name ending in a dot"
+        ),
+    ],
+)
+def test_a_long_path_win32_would_read_otherwise_is_never_spelt_as_the_home(
+    monkeypatch: pytest.MonkeyPatch, text: str, home: str
+) -> None:
+    r"""Under ``\\?\`` a path's segments are taken as spelt: ``\\?\C:\x\..\Users\me\.aisquare``
+    names a folder ``..`` under ``C:\x``, which no file system holds, and
+    ``\\?\C:\Users\me.\.aisquare`` a folder ``me.``. Without the prefix Win32 reads each as
+    the home (``..`` walked, the dot dropped), so SH5b's strip spelt a link to nowhere as rlx's
+    home: a hop left unread, or the doctor's old-default check saying True (#818's Windows
+    review, n1). Such a text keeps its prefix, and never reads as the home, compared as
+    Windows compares paths."""
+    monkeypatch.setattr(sys, "platform", "win32")
+    unc = "\\\\?\\UNC\\"
+    stripped = "\\\\" + text[len(unc) :] if text.startswith(unc) else text[len("\\\\?\\") :]
+    assert _as_windows_reads(stripped) == _as_windows_reads(home), "the premise: stripped, the home"
+
+    spelt = paths._as_spelt(text)
+
+    assert spelt == text
+    assert _as_windows_reads(spelt) != _as_windows_reads(home)
 
 
 def test_a_link_is_followed_by_its_text_as_spelt(

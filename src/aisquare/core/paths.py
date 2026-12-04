@@ -495,20 +495,40 @@ _LONG_PREFIX = "\\\\?\\"
 _LONG_UNC_PREFIX = "\\\\?\\UNC\\"
 
 
+def _read_otherwise_by_win32(rest: str) -> bool:
+    r"""Whether ``rest``, a ``\\?\`` path after its prefix, holds what Win32 reads otherwise
+    and ``\\?\`` keeps as it is spelt: a ``.`` or ``..`` segment, one ending in a dot or a
+    space (Win32 drops them), an empty one (a doubled ``\``) or a ``/`` (no separator after
+    ``\\?\``). A trailing ``\`` is no segment: Win32 and ``\\?\`` both read a folder so.
+    Without its prefix such a text names another place, the home for some (SH5c)."""
+    if "/" in rest:
+        return True
+    segments = rest.removesuffix("\\").split("\\")
+    return any(seg in ("", ".", "..") or seg.endswith((".", " ")) for seg in segments)
+
+
 def _as_spelt(text: str) -> str:
     r"""A link's text (``os.readlink``) spelt as the path it names is spelt anywhere else: on
     Windows, a drive's path without the ``\\?\`` before it, and a share's as ``\\host\share``
     (:data:`_LONG_PREFIX`). With it, the home an absolute link leads to was never one of rlx's
     homes by its spelling, so the walk asked it and the doctor's old-default check missed it
     (integration-5's Windows shards, SH5b). Any other text is kept as it is: a relative one, a
-    POSIX link's (whose ``\\?\`` would be its own), and a ``\\?\Volume{…}\`` that names no
-    drive, which would read as relative without its prefix."""
+    POSIX link's (whose ``\\?\`` would be its own), a ``\\?\Volume{…}\`` that names no drive,
+    which would read as relative without its prefix, and one whose segments Win32 would read
+    otherwise (:func:`_read_otherwise_by_win32`): ``\\?\C:\x\..\Users\me\.aisquare`` names no
+    home, but stripped it is spelt as one (SH5c)."""
     if sys.platform != "win32":
         return text
     if text.startswith(_LONG_UNC_PREFIX):
-        return "\\\\" + text[len(_LONG_UNC_PREFIX) :]
+        rest = text[len(_LONG_UNC_PREFIX) :]
+        return text if _read_otherwise_by_win32(rest) else "\\\\" + rest
     rest = text[len(_LONG_PREFIX) :]
-    if text.startswith(_LONG_PREFIX) and rest[1:2] == ":" and rest[:1].isalpha():
+    if (
+        text.startswith(_LONG_PREFIX)
+        and rest[1:2] == ":"
+        and rest[:1].isalpha()
+        and not _read_otherwise_by_win32(rest)
+    ):
         return rest
     return text
 
