@@ -40,6 +40,7 @@ from __future__ import annotations
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from rich.cells import cell_len
@@ -48,6 +49,7 @@ from textual import on
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.message import Message
+from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Button, Static
 from textual.worker import Worker, WorkerState
@@ -65,6 +67,7 @@ from aisquare.cli.ui.sidebar import (
     used_percent_text,
 )
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
+from aisquare.cli.ui.theme import needs_you_style, silenced
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core import harness
 from aisquare.core.agent_adapters import recorded_adapter
@@ -73,7 +76,9 @@ from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent, FleetAgentStatus, TeamTask
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
+from aisquare.services import needs as needs_model
 from aisquare.services import team as team_service
+from aisquare.services.claude_accounts import AccountKey
 
 SEPARATOR = "  "
 LABELS_TTL = 30.0
@@ -88,6 +93,12 @@ MOVE_WORKER = "agent-move"
 OFFER_TTL = 60.0
 """How long a view keeps a limited agent's offer before asking again: the accounts' room
 moves, and the usage cache it reads through is five minutes deep."""
+ROOM_REPAINT = 1.0
+"""How often the line that says when another account is free again (:data:`NO_ROOM_YET`) is
+read again while it shows, and redrawn when its distance moved (once a minute): by a timer that
+runs only then (:meth:`AgentView._paint_room`). A second, and not the minute itself: a timer's
+sleep outlives its stop by what is left of it, and holds the view that started it until then
+(``test_ui_unmount_agent_views``)."""
 
 
 def account_text(status: FleetAgentStatus, labels: Mapping[int, str] | None = None) -> str:
@@ -135,11 +146,12 @@ label stays at this and the line is cut at its end as any other (the owner's rul
 def info_line(
     status: FleetAgentStatus,
     labels: Mapping[int, str] | None = None,
-    usage: Mapping[int, float] | None = None,
+    usage: Mapping[AccountKey, float] | None = None,
     *,
     width: int | None = None,
     named: bool = False,
     task: str | None = None,
+    mark_style: str | None = None,
 ) -> Text:
     """``🔨 coder-auth  ▶ working  dev · 87%  #14 Agent view…  claude-opus-5-5 high · skeptic``
     — one agent at a glance.
@@ -148,12 +160,13 @@ def info_line(
     ``<icon> <label>  <chip> <state>[(exit)]  <account> · <pct>%  [#N title]  <model> <effort>
     [detail][ · <persona>]``. The role icon and the label; the state chip (``💤 exited(N)``
     once it ended); the account (:func:`account_text`, its NAME alone — no ``#slot``) with its
-    five-hour window percent USED from ``usage`` (slot → percent, the slow headroom read's
-    ``limit_by_slot``); the agent's ``task`` (:func:`task_words`, ``#14`` and its title, cut
-    to :data:`TASK_KEEP` cells: the 0.10.2 UX audit's M2); the model and the effort the
-    session reported (``TeamSession.effort``, left out while unknown); and the state's
-    detail. No role word, working directory, tmux command or pane id: the sidebar row says
-    the role, and a ``%4`` is tmux's name for the pane, nobody's (the audit's Q2).
+    five-hour window percent USED from ``usage`` (agent and number → percent, the slow headroom
+    read's: ``claude_accounts.limit_by_account``); the agent's ``task`` (:func:`task_words`,
+    ``#14`` and its title, cut to :data:`TASK_KEEP` cells: the 0.10.2 UX audit's M2); the
+    model and the effort the session reported (``TeamSession.effort``, left out while
+    unknown); and the state's detail. No role word, working directory, tmux command or pane
+    id: the sidebar row says the role, and a ``%4`` is tmux's name for the pane, nobody's
+    (the audit's Q2).
 
     The order is the owner's, ruled on #267: a line too long for its row is cut at its end,
     so what matters most at a glance comes first. The account and its use right after the
@@ -185,10 +198,11 @@ def info_line(
     its whole label.
 
     Each field is a style of its own and no two neighbours share one, so each reads apart
-    at a glance; every one is appended as data.
+    at a glance; every one is appended as data. ``mark_style``: the needs-you mark's, in its
+    theme's ink (``theme.needs_you_style``, OA3), else the sidebar's ``STATE_CHIP`` style.
     """
     label = Text(status.agent.label, style=LABEL_STYLE)
-    text, essential = _info_line(status, label, labels, usage, named, task)
+    text, essential = _info_line(status, label, labels, usage, named, task, mark_style)
     badge = persona_badge(status)
     if width is None or text.cell_len + badge.cell_len <= width:
         text.append_text(badge)
@@ -206,7 +220,7 @@ def info_line(
     room = width - rest - (essential - label.cell_len)
     if label.cell_len > room:
         label.truncate(max(room, LABEL_KEEP + 1), overflow="ellipsis")
-        text, _ = _info_line(status, label, labels, usage, named, task)
+        text, _ = _info_line(status, label, labels, usage, named, task, mark_style)
     return text
 
 
@@ -214,9 +228,10 @@ def _info_line(
     status: FleetAgentStatus,
     label: Text,
     labels: Mapping[int, str] | None,
-    usage: Mapping[int, float] | None,
+    usage: Mapping[AccountKey, float] | None,
     named: bool = False,
     task: str | None = None,
+    mark_style: str | None = None,
 ) -> tuple[Text, int]:
     """:func:`info_line` with ``label`` as given, and the cells up to the end of what a narrow
     row keeps whole: the label, the state, and the account with its use. The task, and the
@@ -224,6 +239,8 @@ def _info_line(
     agent = status.agent
     session = status.session
     chip, chip_style = STATE_CHIP.get(status.state, ("·", "dim"))
+    if status.state == "attention" and mark_style is not None:
+        chip_style = mark_style
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append(f"{ROLE_ICON.get(agent.role, '🤖')} ")
     text.append_text(label)
@@ -235,8 +252,10 @@ def _info_line(
     if account:
         text.append(SEPARATOR)
         text.append(account, style=ACCOUNT_STYLE)
-        slot = agent.account_slot
-        percent = (usage or {}).get(slot) if slot is not None else None
+        # By agent and number (#106): a Codex agent in a Claude Code account's number (a 0.9.2
+        # rollback's) shows its own account's use.
+        whose = accounts_service.agent_account(agent)
+        percent = (usage or {}).get(whose) if whose is not None else None
         if percent is not None:
             text.append(" · ", style="dim")
             text.append_text(used_percent_text(percent))
@@ -367,10 +386,20 @@ class MoveOffer:
         return f"Move to {self.name}{room}"
 
 
+def parked(status: FleetAgentStatus) -> bool:
+    """Whether the view offers *Move* (and *Wait*) for ``status``: its agent is limited, or its
+    hand-over failed (``FleetAgentStatus.handover_failed``). A failed hand-over with no reset
+    reads ``limited`` only while its session is fresh (``fleet._derive``: ``_STALE_AFTER``),
+    and such a row stands for hours; after that it reads ``waiting`` or ``working`` from tmux,
+    still flagged and drawn 🚫, and the lane still says to open it to move it (review of #787,
+    M1). The switch takes such a row as it takes a limited one."""
+    return status.state == "limited" or status.handover_failed
+
+
 def move_offer(status: FleetAgentStatus) -> MoveOffer | None:
-    """Where *Move* would take ``status``'s agent, or ``None``: it is not limited, or no other
-    account of its agent has room. Off the UI thread: the accounts' usage is read, through the
-    five-minute cache.
+    """Where *Move* would take ``status``'s agent, or ``None``: it is not parked
+    (:func:`parked`), or no other account of its agent can take it. Off the UI thread: the
+    accounts' usage is read, through the five-minute cache.
 
     The pick is the switch's own (``accounts_service.choose_for_handover``: headroom first,
     the account it is on left out, its session's model family counted where the agent's
@@ -379,7 +408,7 @@ def move_offer(status: FleetAgentStatus) -> MoveOffer | None:
     switch reads without ``to``, is what keeps a header from asking every account every
     minute."""
     agent = status.agent
-    if status.state != "limited":
+    if not parked(status):
         return None
     kind = agent.agent or accounts_core.AGENT
     adapter = recorded_adapter(agent.agent)
@@ -395,10 +424,14 @@ def move_offer(status: FleetAgentStatus) -> MoveOffer | None:
         agent.account_slot, session.account if session is not None else None
     )
     try:
+        # Never an account the lane's words do not count (disabled, or not signed in), so a
+        # role binding or a project default on one is skipped here as it is there
+        # (``accounts_service.kept_from_a_move``, review of #787, m1).
+        kept = accounts_service.kept_from_a_move(leaving, agent=kind)
         choice = accounts_service.choose_for_handover(
             role=agent.role,
             project=fleet_service.project_of(agent),
-            exclude=[leaving] if leaving is not None else [],
+            exclude=sorted(kept),
             agent=kind,
             family=family,
             max_age=accounts_service.USAGE_MAX_AGE_SECONDS,
@@ -423,6 +456,35 @@ def move_offer(status: FleetAgentStatus) -> MoveOffer | None:
         name=accounts_service.display_name(account, identity),
         left=None if used is None else max(0.0, 100.0 - used),
     )
+
+
+NO_ROOM_YET = "No other account can take it yet: one is free {when}, and Move shows here then."
+"""What the view of a failed hand-over says where *Move* would be while every other account of
+its agent is at a limit it named (:func:`no_room_words`): when the first is free again."""
+NO_ROOM = (
+    "No other account can take it, so it waits at its limit. Add, enable or sign in another "
+    "account on the Accounts page, and Move shows here."
+)
+"""What the view of a failed hand-over says where *Move* would be when its agent has no other
+account enabled and signed in (:func:`no_room_words`): why, what happens next, and what
+would offer *Move*."""
+
+
+def no_room_words(status: FleetAgentStatus, *, now: datetime | None = None) -> str | None:
+    """The line the view of a failed hand-over (``FleetAgentStatus.handover_failed``) shows in
+    place of *Move* when no other account can take it (``handover_no_room``, RA16): its
+    :data:`NO_ROOM_YET` while a limit shuts them all, its :data:`NO_ROOM` when there is none;
+    ``None`` for any other row, and once the soonest of those limits has lifted. The needs-you
+    lane's row says the same of it (``needs.handover_said``), from the same row."""
+    if not (status.handover_failed and status.handover_no_room):
+        return None
+    at = status.handover_room_at
+    if at is None:
+        return NO_ROOM
+    moment = now or datetime.now(tz=UTC)
+    if at <= moment:
+        return None
+    return NO_ROOM_YET.format(when=accounts_core.format_reset(at, now=moment))
 
 
 def move_agent(agent: FleetAgent, offer: MoveOffer) -> fleet_service.SwitchReceipt:
@@ -519,15 +581,20 @@ class InfoLine(Static):
     def __init__(self, *, id: str | None = None) -> None:
         super().__init__(id=id)
         self._line: (
-            tuple[FleetAgentStatus, Mapping[int, str], Mapping[int, float], bool, str | None] | None
+            tuple[FleetAgentStatus, Mapping[int, str], Mapping[AccountKey, float], bool, str | None]
+            | None
         ) = None
         self._painted: tuple[object, ...] | None = None
+
+    def on_mount(self) -> None:
+        # The needs-you mark is in its theme's ink (OA3): a theme change paints the line again.
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._paint(layout=False))
 
     def show_line(
         self,
         status: FleetAgentStatus,
         labels: Mapping[int, str],
-        usage: Mapping[int, float],
+        usage: Mapping[AccountKey, float],
         *,
         named: bool = False,
         task: str | None = None,
@@ -545,16 +612,32 @@ class InfoLine(Static):
     def on_resize(self) -> None:
         self._paint(layout=False)
 
+    def show_silence(self) -> None:
+        """The line again, for a silence mode (OA2) it was not drawn in."""
+        self._paint(layout=False)
+
     def _paint(self, *, layout: bool = True) -> None:
         if self._line is None:
             return
         width = self.content_size.width or None
-        wanted = (*self._line, width)
+        mark_style = needs_you_style(self.app)
+        quiet = silenced(self)
+        wanted = (*self._line, width, mark_style, quiet)
         if wanted != self._painted:
             self._painted = wanted
             status, labels, usage, named, task = self._line
+            # Silence mode (OA2): the state it waits at, with no needs-you mark.
+            (status,) = needs_model.drawn([status], silenced=quiet)
             self.update(
-                info_line(status, labels, usage, width=width, named=named, task=task),
+                info_line(
+                    status,
+                    labels,
+                    usage,
+                    width=width,
+                    named=named,
+                    task=task,
+                    mark_style=mark_style,
+                ),
                 layout=layout,
             )
 
@@ -800,6 +883,7 @@ class AgentView(Vertical):
     AgentView #agent-bar.-tight Button { padding: 0; height: 1; }
     AgentView #agent-offer { height: 1; padding: 0 1; }
     AgentView #agent-offer Button { min-width: 0; margin: 0 1 0 0; }
+    AgentView #agent-room { height: auto; padding: 0 1; }
     AgentView #agent-pane { height: 1fr; }
     """
 
@@ -809,7 +893,7 @@ class AgentView(Vertical):
         *,
         server: TmuxServer | None = None,
         escape_key: str | None = None,
-        usage: Mapping[int, float] | None = None,
+        usage: Mapping[AccountKey, float] | None = None,
         named: bool = False,
         id: str | None = None,
     ) -> None:
@@ -821,7 +905,7 @@ class AgentView(Vertical):
         self.server = server or TmuxServer(status.agent.tmux_socket).at(status.socket_at)
         self.escape_key = escape_key or fleet_service.settings().escape_key
         self.labels = SlotLabels()
-        self.usage: Mapping[int, float] = usage or {}
+        self.usage: Mapping[AccountKey, float] = usage or {}
         """Slot → session percent USED, as the shell's slow headroom read last handed it."""
         self.named = named
         """Whether the header names the agent: :attr:`FleetApp.agents_named`, as the shell's
@@ -834,6 +918,10 @@ class AgentView(Vertical):
         """The row the offer was last asked for, and when."""
         self._waited: str | None = None
         """The row whose limit *Wait* chose to sit out: no offer for it while it stays limited."""
+        self._room_timer: Timer | None = None
+        """Redraws :data:`NO_ROOM_YET` while it shows (:meth:`_paint_room`); none otherwise."""
+        self._room_words: str | None = None
+        """What the line in place of *Move* says, ``None`` while it is hidden."""
 
     def _paint_info(self) -> None:
         if self.is_mounted:
@@ -855,7 +943,7 @@ class AgentView(Vertical):
             self.offer = result if isinstance(result, MoveOffer) else None
             self._paint_offer()
 
-    def show_usage(self, usage: Mapping[int, float]) -> None:
+    def show_usage(self, usage: Mapping[AccountKey, float]) -> None:
         """The accounts' session use from the shell's headroom read — never the 2 s tick."""
         if usage != self.usage:
             self.usage = usage
@@ -889,6 +977,9 @@ class AgentView(Vertical):
             offer.display = False  # until there is an account to offer (``_paint_offer``)
             yield GuardedButton("Move", id="agent-move", compact=True, variant="primary")
             yield GuardedButton("Wait", id="agent-wait", compact=True)
+        room = Static("", id="agent-room", markup=False)
+        room.display = False  # until no account can take a failed hand-over (``_paint_offer``)
+        yield room
         yield from self.compose_bars()
         yield TerminalPane(
             shown_pane(self.status),
@@ -916,7 +1007,7 @@ class AgentView(Vertical):
         """Ask where *Move* would take the agent, in a thread worker, while it is limited: at
         once for a row newly limited, then at most once per :data:`OFFER_TTL`."""
         status = self.status
-        if status.state != "limited" or self._waited == status.agent.id:
+        if not parked(status) or self._waited == status.agent.id:
             return
         now = time.monotonic()
         if self._offer_for is not None:
@@ -941,7 +1032,7 @@ class AgentView(Vertical):
         ``is_mounted`` is not yet true)."""
         status = self.status
         bar = self.query_one("#agent-offer", Horizontal)
-        if status.state != "limited":
+        if not parked(status):
             # The limit is over: the next one offers again, from a read of its own, and never
             # this one's account and room in the meantime.
             self._waited = None
@@ -949,12 +1040,13 @@ class AgentView(Vertical):
             self.offer = None
         offer = self.offer
         shown = (
-            status.state == "limited"
+            parked(status)
             and offer is not None
             and self._waited != status.agent.id
             and not self._busy()
         )
         bar.display = shown
+        self._paint_room()
         if offer is None:
             return
         move = self.query_one("#agent-move", Button)
@@ -967,9 +1059,43 @@ class AgentView(Vertical):
             "#agent-wait", Button
         ).tooltip = "Leave it where it is: it carries on when its account's limit resets"
 
+    def _paint_room(self) -> None:
+        """The line in place of *Move* when no other account can take a failed hand-over
+        (:func:`no_room_words`, RA16): why, and what happens next. Not while *Move* is offered
+        after all (an account was found when it was asked), nor while a restart or a pause
+        runs. Painted with the offer, and while it says when (:data:`NO_ROOM_YET`) read again
+        every :data:`ROOM_REPAINT` seconds too, so its distance (``in 3h 10m``) moves on with no
+        new frame from the shell: by a timer started then and stopped as the line goes. A
+        removed view's timers are stopped by Textual; the short interval is what keeps such a
+        stop from holding the view (:data:`ROOM_REPAINT`). :meth:`on_unmount` stops it too."""
+        room = self.query_one("#agent-room", Static)
+        words = None if self.offer is not None or self._busy() else no_room_words(self.status)
+        room.display = words is not None
+        if words is not None and words != self._room_words:
+            room.update(words)
+        self._room_words = words
+        ticking = words is not None and self.status.handover_room_at is not None
+        if ticking and self._room_timer is None:
+            self._room_timer = self.set_interval(ROOM_REPAINT, self._paint_room, name="room")
+        elif not ticking:
+            self._stop_room_timer()
+
+    def _stop_room_timer(self) -> None:
+        if self._room_timer is not None:
+            self._room_timer.stop()
+            self._room_timer = None
+
+    def on_unmount(self) -> None:
+        self._stop_room_timer()
+
     @property
     def pane(self) -> TerminalPane:
         return self.query_one("#agent-pane", TerminalPane)
+
+    def show_silence(self) -> None:
+        """Silence mode (OA2) turned on or off: the info line's needs-you mark again."""
+        if self.is_mounted:
+            self.query_one("#agent-header", InfoLine).show_silence()
 
     def refresh_status(self, status: FleetAgentStatus) -> None:
         """New facts about the same agent: redraw the info line, re-attach on a new pane.
@@ -1153,7 +1279,7 @@ class AgentView(Vertical):
             offer is None
             or self._busy()
             or moving(self.app, self.status.agent)
-            or self.status.state != "limited"
+            or not parked(self.status)
         ):
             return
         self._moving = (self.status.agent, offer)

@@ -463,11 +463,12 @@ def test_a_kept_reading_has_no_trend(fake_home: Path, monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(service, "usage_trend", trend)
     endpoint = _Endpoint({"tok-work": _payload(40)})
-    live = service.cached_usage_with_trends([work], now=NOW, fetch=endpoint)[work.slot]
+    key = service.account_key(work)
+    live = service.cached_usage_with_trends([work], now=NOW, fetch=endpoint)[key]
     endpoint.by_token["tok-work"] = (429, {"Retry-After": "600"})
     _new_process()
     later = NOW + timedelta(minutes=6)
-    kept = service.cached_usage_with_trends([work], now=later, fetch=endpoint)[work.slot]
+    kept = service.cached_usage_with_trends([work], now=later, fetch=endpoint)[key]
 
     assert live[1] is pace and not service.is_kept(live[0])
     assert service.is_kept(kept[0]) and kept[0].session_percent == 40

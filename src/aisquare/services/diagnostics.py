@@ -46,7 +46,7 @@ from aisquare.core.spawn import (
 from aisquare.core.store import damaged_store_recovery, store_session
 from aisquare.core.stubs import stub
 from aisquare.core.terminal import outer_terminal
-from aisquare.core.version import DISTRIBUTION, __version__
+from aisquare.core.version import DISTRIBUTION, __version__, release_name
 from aisquare.core.workspace import active_project, git_common_root
 from aisquare.models import (
     CheckStatus,
@@ -227,6 +227,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # Warns when two asqs, or an asq and this aisquare, run different releases (#20), so
             # it waits with the late rows.
             _check_instances(),
+            # Beside the rlx processes that run: whether rlx's service does, which the tray shows
+            # with (SV1). It warns only when it starts at login and does not run: a late row.
+            *_optional(_check_service()),
             # The experimental switches, captain and Remote (#46): one ok row, and how to
             # turn one on while it is off.
             _experimental_check(),
@@ -3279,10 +3282,11 @@ def _check_fleet_capacity() -> DoctorCheck:
         f"{head.available_mb} MB available" if head.available_mb is not None else "memory unread"
     )
     budget = f" of {report.max_agents_total}" if report.max_agents_total else ""
-    burst = (
-        f"busy_burst {report.busy_burst} per {report.busy_hold_minutes:g} min"
+    burst = (  # in words, never the setting's name (R13): the app's Doctor shows this row
+        f"at most {report.busy_burst} new agents per {report.busy_hold_minutes:g} min in a "
+        f"project running {report.busy_floor} or more"
         if report.busy_burst
-        else "busy_burst off"
+        else "no limit on new agents in a project while the machine is calm"
     )
     mode = f"auto, {burst}" if report.auto else f"max {report.max_agents_per_project} per project"
     signals = "; ".join(
@@ -3338,6 +3342,44 @@ def _check_file_events() -> DoctorCheck | None:
     )
 
 
+def _check_service() -> DoctorCheck | None:
+    """``service`` (SV1): whether rlx's service runs, which the tray shows with, and whether
+    it starts at login. Read-only: the registry and the OS's login tools. ``None`` on native
+    Windows, where it runs inside WSL. Not running while it starts at login warns, its fix the
+    one button that starts it: rlx failed there, and the person acts (the owner's relax
+    principle; no bell, no need). Turned off by the person, it is an ok row whose button is
+    quiet."""
+    if sys.platform == "win32":
+        return None
+    from aisquare.services import service_host, service_login
+
+    name = "service"  # not "rlx service", which reads as a command in asq (R13)
+    try:
+        if (uncreated := _uncreated_home(name)) is not None:
+            return uncreated
+        found = service_host.service_status()
+        at_login = service_login.at_login_state()
+    except Exception as exc:  # diagnostics must never crash
+        return _ok(name, f"not evaluated ({exc})")
+    login = (
+        "it starts at login" if at_login.on else f"it does not start at login: {at_login.why_off}"
+    )
+    start = prog.words("service", "start")
+    if found.instance is not None:
+        return _ok(
+            name,
+            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}",
+        )
+    if at_login.on:
+        return _warn(name, f"not running, so the tray does not show; {login}", start)
+    return _ok(
+        name,
+        f"not running, so the tray does not show; {login}"
+        + prog.detail_advice(f"; `{start}` starts it"),
+        offer=start,
+    )
+
+
 def _check_watcher() -> DoctorCheck:
     """``fleet watcher``: whether ``aisquare watch`` runs for this home, and how old its
     last look is (P2-W2, #284). Warn when it runs but has not looked for three intervals: a
@@ -3375,7 +3417,10 @@ def _check_disk() -> DoctorCheck:
     worktrees, the build output in them, the sessions' temp) and what tidy would free. Warns at
     ``tidy.RECEIPT_BYTES`` (1 GB) to free, at a folder it cannot read, or where the last
     periodic pass could not free a path (OA6, ruled on NIT 2 of its review: rlx failed, and a
-    person may have to act; the row is passive, never the lane or the bell). One look, within
+    person may have to act; the row is passive, never the lane or the bell). On native Windows
+    with a limit, where tidy frees nothing and the row names no amount it would, it warns when
+    rlx's folders are over the limit in place of the 1 GB (manager #8395,
+    :func:`_over_the_limit`); with no limit there, 0.10.2's rule stands. One look, within
     ``tidy.DISK_BUDGET_S``, per Doctor run (``tidy.disk_use``): the last periodic pass's stamp
     while fresh, else a dry run; past the budget each size is a lower bound. It never frees:
     the fix is ``tidy``'s, or the watcher's (R13: in asq, rlx's own words, never a command).
@@ -3397,6 +3442,8 @@ def _check_disk() -> DoctorCheck:
     if named:
         detail += f"; {named} could not be read, so nothing in it was measured"
     to_free = use.would_free >= tidy.RECEIPT_BYTES
+    if use.limit is not None and not tidy.DELETES:
+        to_free = _over_the_limit(use)
     failed = use.failed_said is not None
     if not (named or to_free or failed):
         return _ok(name, detail)
@@ -3441,6 +3488,23 @@ def _disk_failed_in_app(every: float, watching: bool) -> str:
             f"rlx tries each again at its next pass; one that keeps failing {DISK_FAILED_BY_HAND}"
         )
     return f"A path rlx could not free {DISK_FAILED_BY_HAND}"
+
+
+def _over_the_limit(use: DiskUse) -> bool:
+    """Whether ``disk``'s own figures put rlx's folders over their limit (OA6): the size its look
+    reached and names (a lower bound where the look ran out of time), or the last full count it
+    names beside a look cut short. A size the row does not name never counts: the warning on
+    native Windows is about the size and the limit its detail says (manager #8395)."""
+    if use.limit is None:
+        return False
+    looked = (use.trees_whole or use.worktrees > 0) and use.total > use.limit
+    counted = (
+        not use.use_whole
+        and use.counted is not None
+        and use.counted_said is not None
+        and use.counted > use.limit
+    )
+    return looked or counted
 
 
 def _disk_detail(use: DiskUse) -> str:
@@ -3548,8 +3612,8 @@ def _check_instances() -> DoctorCheck:
         named = "; ".join(f"{i.label}: schema {i.schema}" for i in others)
         return _warn(
             name,
-            f"{len(live)} running, {len(others)} on another release than this rlx "
-            f"{me.version} (schema {me.schema}): {named}",
+            f"{len(live)} running, {len(others)} on another release than this "
+            f"{release_name(me.version)} (schema {me.schema}): {named}",
             "Quit "
             + ("it" if len(others) == 1 else "each of them")
             + f" (q in that rlx), then start {prog.word()} again, so one release uses this home",
@@ -3582,23 +3646,48 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
             live = [source for source in sources if source.verdict == "ours-live"]
             if live:
                 return _ok(name, f"the tracing proxy, set in {len(live)} place(s) while on")
-            return _ok(name, "no ANTHROPIC_BASE_URL set anywhere an agent here reads")
-        said = "; ".join(f"{s.base_url or 'headers only'} in {s.where}" for s in foreign)
+            return _ok(
+                name,
+                "no gateway address or extra headers for Anthropic set anywhere an agent here "
+                "reads, so they reach Anthropic directly",
+            )
+        said = "; ".join(f"{s.base_url or 'headers only'} in {_place(s)}" for s in foreign)
         return _ok(name, f"your own gateway, left as it is: {said}")
     why = {"unparsable": "not a usable URL", "ours-stale": "a proxy of ours tracing is not using"}
-    said = "; ".join(
-        f"{s.where}: {s.base_url or 'our identity headers'} ({why[s.verdict]})" for s in stale
+    said = "; ".join(  # each place in words, as the ok row says it (R13): the app shows this row
+        f"{_place(s)}: {s.base_url or 'our identity headers'} ({why[s.verdict]})" for s in stale
     )
-    fixes = [explainability_ops.RESET_COMMAND] + [
+    fixes = [explainability_ops.RESET_COMMAND] + [  # the shell's: the app shows its own way
         s.fix for s in stale if s.kind == "process" or s.verdict == "unparsable"
     ]
+    ui_fix = None
     if all(s.verdict == "unparsable" for s in stale):
         fixes.pop(0)  # reset removes only what is ours
+        # No command is left, so the app would show the shell's words, which name the variable
+        # and its config table: the app says it as the row does (R13).
+        places = "; ".join(dict.fromkeys(_place(s) for s in stale))
+        ui_fix = f"correct or remove the gateway address in {places}"
     return _warn(
         name,
         f"{said} — agents launched with it fail at their first model call once that proxy is gone",
         "; ".join(dict.fromkeys(fixes)),
+        ui_fix=ui_fix,
     )
+
+
+def _place(source: explainability_ops.RoutingSource) -> str:
+    """Where ``source`` sets Anthropic's address, said in words for the row, ok or warn (R13): a
+    role's environment or its environment file, never its config table; the fleet's tmux server,
+    never a command. A settings file is its path, and this process is said as it is. The warn
+    row's fix is the shell's and keeps :attr:`~explainability_ops.RoutingSource.where`; the app's
+    Doctor shows its own way instead (``views.doctor.ui_way``)."""
+    if source.kind == "binding":
+        return f"the {source.role} role's environment"
+    if source.kind == "env-file":
+        return f"the {source.role} role's environment file {source.path}"
+    if source.kind == "tmux":
+        return "the fleet tmux server's environment"
+    return source.where
 
 
 def _check_fleet_server_env(

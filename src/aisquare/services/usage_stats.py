@@ -1249,6 +1249,12 @@ def _stats_in(
         ),
         key=lambda row: (-row.tokens.total, row.model),
     )
+    priced = metrics_service.price_lists_with_cost(
+        {row.model: row.cost_usd for row in stats.models if row.priced}
+    )
+    stats.price_lists = [listed for listed, _ in priced]
+    if priced:  # the list that priced the most dollars dates the total; the first on a tie
+        stats.prices_as_of = max(priced, key=lambda pair: pair[1])[0]["as_of"]
     stats.accounts = _accounts_of(store, turns, total)
     stats.repos = _repos_of(store, turns, profiles)
     uses: Counter[str] = Counter()

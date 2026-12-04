@@ -1264,14 +1264,18 @@ class UiSettings(BaseModel):
     header's ``· 87%``), ``show_agent_marks`` (``✻`` and ``>_`` before the names in a fleet
     of more than one agent), ``show_live_count`` (``r\\x · 3 live`` in the sidebar's title),
     ``fade_unfocused`` (the side without the keyboard drawn faded), ``bell`` (the terminal
-    bell when an agent needs its person) and ``board_autoscroll`` (the board follows its
-    live feed when it opens; ``a`` still toggles it).
+    bell when an agent needs its person, and the needs-you mark wherever rlx draws one; off is
+    silence mode, OA2, the one switch the bottom bar's toggle and this tab's row both turn,
+    :attr:`silenced`) and ``board_autoscroll`` (the board follows its live feed when it opens;
+    ``a`` still toggles it).
 
     Read from the config file alone, like ``[fleet]``: there is no ``AISQUARE_UI_*``
     variable. ``asq`` reads it once at start and again when App settings saves, reloads
     or resets, or a box saves *Don't ask again* — not on every refresh tick. Whether an
     action asks is read from the file at each press (``settings.asks_first``), so two asqs
-    on one home agree at once.
+    on one home agree at once. ``bell`` alone is read again with each fleet frame
+    (``settings.bell_setting``): silence turned on in one asq is the other's, and ``board
+    -w``'s, within a tick, before that frame can ring.
     """
 
     always_show_project_path: bool = False
@@ -1283,6 +1287,11 @@ class UiSettings(BaseModel):
     fade_unfocused: bool = True
     bell: bool = True
     board_autoscroll: bool = True
+
+    @property
+    def silenced(self) -> bool:
+        """Silence mode (OA2): ``bell`` off. No terminal bell from rlx, and no needs-you mark."""
+        return not self.bell
 
     @model_validator(mode="after")
     def _stop_kept_in_step(self) -> UiSettings:

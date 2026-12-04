@@ -100,52 +100,47 @@ def fit_label(label: str, cells: int) -> str:
 @dataclass(frozen=True)
 class NeedRow:
     """A lane row about one agent's need, kept in its parts so the row is drawn to its width
-    (:func:`fit_need`): its glyph, the agent's name as the left pane gives it, the rest of its
-    sentence (what happened and the one thing to do), and what the row's key does. And
-    ``short``, the rest without what the action is for (``needs.short_said``), for a lane too
-    narrow for the whole sentence; ``None`` when it has none."""
+    (:func:`fit_need`): its glyph, the agent's name as the left pane gives it, and the rest of
+    its sentence (what happened and the one thing to do). And ``short``, the rest without what
+    the action is for (``needs.short_said``), for a lane too narrow for the whole sentence;
+    ``None`` when it has none. ``ink``: the glyph's style, the needs-you dot's theme ink (OA3),
+    or none for a glyph with colours of its own. What the row's key does is the lane heading's
+    to say, once for every row ("a number or a click acts on its row"): no row repeats it (BF8,
+    the B3 audit's item 7)."""
 
     glyph: str
     label: str
     rest: str
-    key: str
     short: str | None = None
+    ink: str = ""
 
     def whole(self) -> Text:
         """The row as it is said, whatever its width."""
-        return Text.assemble(
-            f"{self.glyph} ", (f"{self.label}{self.rest}", "bold"), (self.key, "dim")
-        )
+        return Text.assemble((self.glyph, self.ink), " ", (f"{self.label}{self.rest}", "bold"))
 
 
 def fit_need(lead: Text, need: NeedRow, width: int) -> Text:
     """``lead`` (the row's key: ``1``) and ``need`` in ``width`` cells, the one thing to do
-    never cut (#7491): the whole row when it fits; else the key's dim words cut at their end;
-    else, those gone, the agent's name cut in its middle (:func:`fit_label`) so the rest of its
-    sentence fits whole. Where even a name of :data:`LABEL_MIN` cells leaves no room for the
-    whole sentence (asq at 70-80 columns, #7544), the row says its short form, ending at the
-    action (``didn't restart: open it``), its name cut to fit that. Only a row too narrow for
-    even that is cut at its end, by the row's own ellipsis."""
-    head = Text.assemble(lead, f"{need.glyph} ")
+    never cut (#7491): the whole row when it fits; else the agent's name cut in its middle
+    (:func:`fit_label`) so the rest of its sentence fits whole. Where even a name of
+    :data:`LABEL_MIN` cells leaves no room for the whole sentence (asq at 70-80 columns, #7544),
+    the row says its short form, ending at the action (``didn't restart: open it``), its name
+    cut to fit that. Only a row too narrow for even that is cut at its end, by the row's own
+    ellipsis."""
+    head = Text.assemble(lead, (need.glyph, need.ink), " ")
     rest = need.rest
     fewest = cell_len(head.plain) + min(cell_len(need.label), LABEL_MIN)
     if need.short is not None and fewest + cell_len(rest) > width:
         rest = need.short
-    sentence = cell_len(head.plain) + cell_len(need.label) + cell_len(rest)
-    label, key = need.label, need.key
-    spare = width - sentence
-    if spare < cell_len(key):
-        indent = len(key) - len(key.lstrip())
-        key = f"{key[: spare - 1]}…" if spare > indent + 1 else ""
-    if spare < 0:
-        label = fit_label(label, cell_len(label) + spare)
-    return Text.assemble(head, (f"{label}{rest}", "bold"), (key, "dim"))
+    spare = width - (cell_len(head.plain) + cell_len(need.label) + cell_len(rest))
+    label = need.label if spare >= 0 else fit_label(need.label, cell_len(need.label) + spare)
+    return Text.assemble(head, (f"{label}{rest}", "bold"))
 
 
 class LaneRow(Static):
-    """One thing that needs the person: its key, its glyph, its text and what the key does.
-    An agent's row (:class:`NeedRow`) is drawn to the row's width at each render
-    (:func:`fit_need`), so a long name is cut where the action never is."""
+    """One thing that needs the person: its key, its glyph and its text (what the key does is
+    the lane heading's to say, BF8). An agent's row (:class:`NeedRow`) is drawn to the row's
+    width at each render (:func:`fit_need`), so a long name is cut where the action never is."""
 
     DEFAULT_CSS = """
     LaneRow { height: 1; text-wrap: nowrap; text-overflow: ellipsis; }

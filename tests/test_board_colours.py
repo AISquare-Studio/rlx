@@ -50,6 +50,7 @@ from aisquare.cli.ui.theme import (
     NEUTRAL_STRENGTH,
     RLX_THEME,
     chip_colours,
+    role_ink,
 )
 from aisquare.core import event_time
 from aisquare.models import ProjectInfo, TaskStatus, TeamEvent, TeamSession, TeamTask
@@ -76,9 +77,35 @@ CALM = 1.6
 tint of a theme's tone over its surface measures 1.03 to 1.49 here; the reverse-video chips it
 replaces measured 3 to 17."""
 
-STATUS_CHIPS = {status: chip_style("dim") for status in STATUS_ICONS}
+
+def _drawn_status_chip(status: str) -> str:
+    """``status``'s chip as ``board.stream_line`` draws it, on a line about a task that is
+    ``status`` now: the style of the span its glyph and its word are drawn in."""
+    glyph = STATUS_ICONS[status][0]
+    line = board_mod.stream_line(
+        TeamEvent(
+            seq=1,
+            id="evt_status_chip",
+            project_id="prj_colours",
+            session_id=None,
+            kind="task_claimed",
+            text="a line about a task",
+            task_id="tsk_status_chip",
+            created_at=datetime(2026, 12, 3, 12, tzinfo=UTC),
+        ),
+        {},
+        statuses={"tsk_status_chip": status},
+    )
+    at = line.plain.index(f" {glyph} {status} ")
+    [style] = [span.style for span in line.spans if span.start == at]
+    assert isinstance(style, str), style
+    return style
+
+
+STATUS_CHIPS = {status: _drawn_status_chip(status) for status in STATUS_ICONS}
 """Each status's chip as ``board.stream_line`` draws it: the muted ink on the neutral chip,
-whatever the status (BF3)."""
+whatever the status (BF3). Read off a drawn line, so the one-style check below reads what the
+board draws, not a style this file builds (BF2b, #7861)."""
 ROLE_CHIPS = {
     **{role: chip_style(style) for role, style in watch._ROLE_STYLE.items()},
     "another role": chip_style(watch.ROLE_STYLE_NONE),  # watch._who's, a role with no colour
@@ -170,9 +197,10 @@ def test_statuses_stay_apart_at_a_glance() -> None:
     """Acceptance 2: each status keeps its own glyph and word. The Stream's status chip is one
     style whatever the status (BF3: the muted ink on the neutral chip; it says the task's status
     now), so there its glyph and its word tell it apart; the Work table's icon keeps each its own
-    colour: todo, waiting, doing, review, blocked and dropped (done shares doing's green, as it
-    always has: its ✓ tells it apart, and whether they should differ is the hub's call). Before
-    BF3 each status's chip was its tone as a low tint, measured apart in every theme here."""
+    colour: todo, waiting, doing, review, blocked and dropped. Done is no longer doing's green:
+    doing's, dimmer (BF11, the hub's small call e; ``tests/test_the_board_s_next_folds.py``
+    measures it as drawn). Before BF3 each status's chip was its tone as a low tint, measured
+    apart in every theme here."""
     glyphs = [glyph for glyph, _s, _m in STATUS_ICONS.values()]
     assert len(set(glyphs)) == len(glyphs)
     assert len(set(STATUS_CHIPS.values())) == 1, STATUS_CHIPS
@@ -180,7 +208,7 @@ def test_statuses_stay_apart_at_a_glance() -> None:
     icons[WAITING] = board_mod.status_icon("todo", waiting=True).style
     apart = ["todo", WAITING, "doing", "review", "blocked", "dropped"]
     assert len({icons[status] for status in apart}) == len(apart), icons
-    assert icons["done"] == icons["doing"]
+    assert icons["done"] != icons["doing"]
 
 
 # --- the board as drawn ---------------------------------------------------------------------------
@@ -208,11 +236,8 @@ SESSIONS = [
     _session("ses_tester", "tester"),
     _session("ses_reviewer", "reviewer"),
     _session("ses_debugger", "debugger"),
-    _session("ses_scribe", "scribe"),  # a role watch._ROLE_STYLE has no colour for
+    _session("ses_scribe", "scribe"),  # a role theme.ROLE_TONES has no tone for
 ]
-NO_COLOUR = [s for s in SESSIONS if s.role not in watch._ROLE_STYLE]
-"""The sessions whose role has no colour of its own: the manager, the reviewer and the scribe,
-whose names were Rich's ``white`` (1.03:1 to 1.33:1 on the light themes, #99's review)."""
 STATUSES: list[TaskStatus] = ["todo", "doing", "review", "blocked", "done", "dropped"]
 TASKS = [
     TeamTask(
@@ -382,9 +407,9 @@ async def _keyboard_row(app: Any, feed: OptionList) -> list[tuple[Any, ...]]:
 
 async def _wide(app: Any, theme: str) -> list[str]:
     """What reads below its floor on the wide board under ``theme``: each pane's title (4.5:1, 3:1
-    faded), a no-colour role's name in the team block (the block's own text colour, and 4.5:1 on
-    a light theme), a line's ``→ target`` (4.5:1), and the keyboard's row on the Stream (one bar,
-    its text at 4.5:1), the Stream holding the keyboard and not."""
+    faded), every session's name in the team block (its role's ink, ``theme.role_ink``, at 4.5:1),
+    a line's ``→ target`` (4.5:1), and the keyboard's row on the Stream (one bar, its text at
+    4.5:1), the Stream holding the keyboard and not."""
     app.theme = theme
     panel = app.query_one(BoardPanel)
     feed = panel.query_one("#feed", OptionList)
@@ -403,16 +428,18 @@ async def _wide(app: Any, theme: str) -> list[str]:
             if rest < TEXT or dimmed < FADED_TEXT:
                 low.append(f"{pane} title {text!r} {rest:.2f}:1, faded {dimmed:.2f}:1")
     block = panel.query_one("#sessions", Static)
-    own = _rgb(block.rich_style.color)
-    names = {team_service.board_name(session) for session in NO_COLOUR}
+    names = {team_service.board_name(session): session.role for session in SESSIONS}
     seen = set()
     for y in range(block.size.height):
         for text, ink, ground in _line(block, y):
-            for name in (name for name in names if name in text):
+            for name, role in names.items():
+                if name not in text:
+                    continue
                 seen.add(name)
-                if ink != own or (theme in LIGHT and contrast(ink, ground) < TEXT):
+                own = Color.parse(role_ink(THEMES[theme], role)).rgb
+                if ink != own or contrast(ink, ground) < TEXT:
                     low.append(f"team {text!r}: {ink} on {ground} ({contrast(ink, ground):.2f}:1)")
-    assert seen == names, (theme, seen)
+    assert seen == set(names), (theme, seen)
     targets = [cell for y in range(feed.size.height) for cell in _line(feed, y) if "→" in cell[0]]
     assert targets, theme
     for text, ink, ground in targets:
@@ -437,8 +464,8 @@ def test_the_wide_board_reads_its_titles_names_targets_and_keyboard_row(scripted
 
     - a pane's title took its border's colour, ``$primary``, 2.61:1 in rlx and 1.91:1 in flexoki
       for the detail's: each title is now its tone as text (``$text-primary``);
-    - a manager's, a reviewer's or another colourless role's name was Rich's ``white``: it is the
-      block's own text colour (``watch.ROLE_STYLE_NONE``);
+    - a manager's, a reviewer's or another colourless role's name was Rich's ``white``; every
+      role's name is now its role's ink (BF13, ``theme.role_inks``), the Stream's colour of it;
     - a line's ``→ target`` was the terminal's yellow, 1.96:1 to 2.69:1 on the light themes: it
       is the theme's warning, made readable (``$rlx-chip-ink-warning``);
     - the chips broke the keyboard's bar into pieces: the row is now one bar, its text black or

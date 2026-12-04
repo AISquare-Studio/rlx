@@ -241,7 +241,6 @@ def test_the_strip_names_a_relabelled_waiting_agent_as_the_left_pane_does() -> N
     (``services.needs``, RA2): a session no fleet row runs raises none, as the sidebar shows
     none for it."""
     waiting = _session("8888bbbb-waiting", "coder", state="attention")
-    fleet = {waiting.id: "login-fix"}
     row = FleetAgentStatus(
         agent=FleetAgent(
             id="agt_login-fix", project_id=PROJECT.id, label="login-fix", role="coder",
@@ -251,8 +250,8 @@ def test_the_strip_names_a_relabelled_waiting_agent_as_the_left_pane_does() -> N
         session=waiting,
     )  # fmt: skip
 
-    found = needs_you(PROJECT, [MANAGER, waiting], [], [], seq=0, fleet_labels=fleet, agents=[row])
-    no_row = needs_you(PROJECT, [MANAGER, waiting], [], [], seq=0, agents=[])
+    found = needs_you([row])
+    no_row = needs_you([])
 
     assert found.agents.get("waiting") == ["login-fix"]
     assert no_row.agents == {}
@@ -610,7 +609,7 @@ def test_the_board_draws_each_role_and_state_as_the_sidebar_does() -> None:
         )
     ]
     names = {s.id: s.label or s.role for s in sessions}
-    # Each session's fleet row, derived as stored: the 🔔 is the needs model's (#752), and a
+    # Each session's fleet row, derived as stored: the ● is the needs model's (#752), and a
     # stored attention with no fleet row shows none.
     fleet = [
         FleetAgentStatus(

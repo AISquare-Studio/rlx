@@ -210,17 +210,16 @@ def test_the_lane_lists_each_thing_that_needs_you_with_its_text_and_its_action(
         rows = [str(row.render()) for row in panel.query(LaneRow) if row.display]
         await pilot.click("#lane-0")  # the waiting agent: selected in asq's left pane
         await settle_page(app)
-        await pilot.press("2")  # the asker: selected too
+        await pilot.press("2")  # no second row: the manager's question is on the Stream (RA7)
         await settle_page(app)
         return rows, app.wanted
 
     rows, wanted = drive(size, go)
-    assert len(rows) == 2, "the card in review and the blocked one are no need (RA1)"
-    assert (
-        rows[0].startswith("1  🔔 coder-auth waits for you in its pane") and "selects it" in rows[0]
+    assert len(rows) == 1, "the card in review, the blocked one (RA1) and a question (RA7)"
+    assert rows[0] == "1  ● coder-auth waits for you in its pane", (
+        "what its key does: the heading's"
     )
-    assert rows[1].startswith("2  ❓ manager asks: staging or prod first?")
-    assert wanted == ["coder-auth", "manager"]
+    assert wanted == ["coder-auth"]
 
 
 # --- Work ---------------------------------------------------------------------------------------
@@ -279,7 +278,11 @@ def test_the_stream_is_one_row_a_line_with_chips_for_agent_kind_and_status(
     # The coder's chip on its run's first line; its second line leaves it out (B2's runs).
     assert " 🔨 coder-auth " in claimed and " 🤝 claimed " in claimed
     assert "coder-auth" not in blocked and " 🧱 hit a wall on " in blocked
-    assert " ⛔ blocked " in blocked and "fix the login race — no API key" in blocked
+    # The task's later moves say its #2 in the title's place, its note kept (BF4).
+    assert " ⛔ blocked " in blocked and blocked.endswith(
+        " 🧱 hit a wall on   ⛔ blocked   #2  — no API key"
+    )
+    assert "fix the login race" not in claimed + blocked, (claimed, blocked)
 
 
 @SIZES
@@ -665,10 +668,10 @@ def test_enter_on_a_task_opens_the_reader_full_height_with_its_history(
     history = seen["text"].split("\nhistory\n", 1)[1].splitlines()
     assert seen["text"].startswith("fix the login race\n#2 · blocked")
     assert [line.split("  ", 1)[1] for line in history] == [
-        "🧭 manager 📌 added: fix the login race",
-        "🔨 coder-auth 🤝 claimed: fix the login race",
-        "🔨 coder-auth 🧱 hit a wall on: fix the login race — no API key",
-    ]
+        "🧭 manager 📌 added",
+        "🔨 coder-auth 🤝 claimed",
+        "🔨 coder-auth 🧱 hit a wall — no API key",
+    ], "a move without the title the heading says (BF4)"
     assert seen["main"] is False and seen["height"] >= size[1] - 10, "it takes the board's height"
     assert seen["back"] == (True, "tasks")
 
@@ -832,10 +835,10 @@ def test_only_the_lanes_drawn_rows_act_and_more_opens_the_rest(
         return seen
 
     seen = drive(size, go)
-    assert len(seen["collapsed"]) == 5 and seen["collapsed"][4].startswith("5     + 4 more")
+    assert len(seen["collapsed"]) == 5 and seen["collapsed"][4].startswith("5     + 3 more")
     assert seen["after_6"] == [], "a key past the drawn rows selects nothing"
     assert seen["after_more"] == [], "+ N more opens the lane, not an agent"
-    assert len(seen["expanded"]) == 8, "the seven waiting agents and the question"
+    assert len(seen["expanded"]) == 7, "the seven waiting agents (the question is no row, RA7)"
     assert seen["opened"] == ["coder-5"], "6: the sixth item, drawn now (the fifth coder)"
 
 

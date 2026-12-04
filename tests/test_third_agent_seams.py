@@ -432,7 +432,8 @@ def test_its_daily_per_model_quotas_are_its_usage_and_the_info_line_shows_the_on
             account_slot=slot.slot,
             created_at=datetime.now(UTC),
         )
-        line = info_line(FleetAgentStatus(agent=row, state="waiting"), None, summary.limit_by_slot)
+        usage = accounts_service.limit_by_account([(adapter.id, summary)])  # as the shell keys it
+        line = info_line(FleetAgentStatus(agent=row, state="waiting"), None, usage)
         assert f"{accounts_core.label(slot)} · 70%" in line.plain, line.plain
     finally:
         unregister(adapter.id)
@@ -589,7 +590,7 @@ def test_a_network_reading_of_its_own_windows_is_cached_whole_and_has_a_doctor_r
 
         assert counted.asked == [slot.slot], "two ticks and a listing, one request"
         for tick in ticks:
-            reading, _trend = tick[slot.slot]
+            reading, _trend = tick[accounts_service.account_key(slot)]
             assert [w.name for w in reading.windows] == [
                 "gemini-2.5-flash daily",
                 "gemini-2.5-pro daily",
@@ -735,7 +736,9 @@ def test_its_keychain_rows_are_on_the_item_its_accounts_name(
         row = f"usage-login:gemini-shaped-oauth-{slot.slot}\t{accounts_core.keychain_account()}"
 
         read = accounts_service.read_usage([slot])[slot.slot]
-        tick = accounts_service.cached_usage_with_trends([slot])[slot.slot][0]
+        tick = accounts_service.cached_usage_with_trends([slot])[
+            accounts_service.account_key(slot)
+        ][0]
 
         assert read.available and tick.available, (read.reason, tick.reason)
         rows = _login_rows()
@@ -754,7 +757,9 @@ def test_its_keychain_rows_are_on_the_item_its_accounts_name(
         accounts_core.forget_keychain_reads()  # and it is another process, with no reads of
         with accounts_service._NOTED_LOCK:  # the Mac's remembered, nor the rows it read
             accounts_service._ROWS.clear()
-        served = accounts_service.cached_usage_with_trends([slot])[slot.slot][0]
+        served = accounts_service.cached_usage_with_trends([slot])[
+            accounts_service.account_key(slot)
+        ][0]
 
         assert served.available and served.recorded_elsewhere, served.reason
         assert served.limiting is not None and served.limiting.used_percent == 70.0
@@ -787,11 +792,10 @@ def test_its_keychain_login_is_read_through_claude_codes_memo_on_the_tick(
     """r37 finding 7: the rows' look at an agent whose login is a Keychain item it names
     (``keychain_item``) asked its ``login_fingerprint`` on every tick (10 reads over 10 cached
     ticks), where Claude Code's goes through the Keychain memo. It goes through that memo now,
-    by the item: one read per ``KEYCHAIN_MEMO_SECONDS``, a locked answer kept until a forced
-    refresh forgets it, and a ``fresh`` look asks again."""
+    by the item: one read, kept until something can have changed the item (AC4: focus, the
+    Accounts page opened, a forced refresh, ``forget_keychain_reads``), a locked answer too,
+    and a ``fresh`` look asks again."""
     monkeypatch.setattr(accounts_core, "keychain_platform", lambda: True)  # the Mac's rows
-    clock = [1000.0]
-    monkeypatch.setattr(accounts_core, "_monotonic", lambda: clock[0])
     adapter = GeminiShapedAdapter()
     slot_answers = _Fingerprinted()
     adapter.accounts = slot_answers
@@ -809,15 +813,13 @@ def test_its_keychain_login_is_read_through_claude_codes_memo_on_the_tick(
             reads.append(slot_answers.reads)
 
         ticks(10)
-        clock[0] += accounts_core.KEYCHAIN_MEMO_SECONDS - 0.5
+        ticks(10)  # however long they take: a tick alone asks nothing
+        accounts_core.forget_keychain_reads()  # the app gained focus
         ticks(1)
-        clock[0] += 0.5  # the read is KEYCHAIN_MEMO_SECONDS old: asked again
-        ticks(10)
         slot_answers.locked = True
-        clock[0] += accounts_core.KEYCHAIN_MEMO_SECONDS
+        accounts_core.forget_keychain_reads()  # the Accounts page opened
         ticks(10)  # locked once, and kept: no unlock dialog per tick
-        clock[0] += 10 * accounts_core.KEYCHAIN_MEMO_SECONDS
-        ticks(1)
+        ticks(10)
         accounts_core.forget_keychain_reads()  # a forced refresh
         ticks(1)
         slot_answers.locked = False

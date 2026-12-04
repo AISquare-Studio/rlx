@@ -365,6 +365,8 @@ def _row(monkeypatch: pytest.MonkeyPatch, use: tidy.DiskUse) -> DoctorCheck:
 def test_the_doctor_says_the_size_against_the_limit_and_over_it_is_no_warning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Where tidy deletes. On native Windows, over the limit is the row's warning (below)."""
+    monkeypatch.setattr(tidy, "DELETES", True)
     row = _row(monkeypatch, _use(limit=25 * GB))
 
     assert row.detail.startswith(
@@ -409,6 +411,45 @@ def test_nothing_reached_in_time_still_says_the_limit(monkeypatch: pytest.Monkey
     )
 
     assert row.detail.startswith("rlx's folders: not reached in time; their limit is 5.0 GB")
+
+
+def test_on_native_windows_with_a_limit_the_row_warns_over_it_and_never_on_what_tidy_would_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The manager's ruling (#8395): on native Windows, with a limit, the Doctor's disk row
+    warns only when rlx's folders are over it, by the size and the limit its detail names;
+    never on the 1 GB tidy would free, which the row does not name there and tidy frees none
+    of. With no limit, 0.10.2's rule and words stand. Where tidy deletes, as before."""
+    monkeypatch.setattr(tidy, "DELETES", False)
+    small = {"worktrees": 10 * GB, "build_caches": 5 * GB, "session_temp": 2 * GB}
+    reports = "rlx only reports this here: on native Windows it frees nothing"
+
+    under = _row(monkeypatch, _use(**small, would_free=3 * GB, limit=25 * GB))
+    over = _row(monkeypatch, _use(limit=25 * GB))  # 63.0 GB, nothing tidy would free
+    cut = _row(
+        monkeypatch,
+        _use(**small, use_whole=False, limit=25 * GB, counted=63 * GB, counted_said="at 12:19"),
+    )
+    unnamed = _row(  # the temp alone is over, but the look reached no size it names
+        monkeypatch,
+        _use(worktrees=0, session_temp=30 * GB, use_whole=False, trees_whole=False, limit=5 * GB),
+    )
+    unlimited = _row(monkeypatch, _use(**small, would_free=3 * GB))
+    quiet = _row(monkeypatch, _use())
+
+    assert under.status is CheckStatus.ok and under.fix is None, "3 GB to free, unnamed there"
+    assert over.status is CheckStatus.warn and over.ui_fix == reports, over
+    assert over.detail.startswith("rlx's folders take 63.0 GB of their 25.0 GB limit")
+    assert cut.status is CheckStatus.warn, "the last full count it names is over"
+    assert unnamed.status is CheckStatus.ok, unnamed.detail
+    assert unlimited.status is CheckStatus.warn, "no limit: 0.10.2's 1 GB rule"
+    assert "; tidy would free 3.0 GB" in unlimited.detail and unlimited.ui_fix == reports
+    assert unlimited.fix is not None and "in WSL, where the fleet runs" in unlimited.fix
+    assert quiet.status is CheckStatus.ok and quiet.fix is None
+    monkeypatch.setattr(tidy, "DELETES", True)  # the control: where tidy deletes, as before
+    assert _row(monkeypatch, _use(limit=25 * GB)).status is CheckStatus.ok
+    elsewhere = _row(monkeypatch, _use(**small, would_free=3 * GB, limit=25 * GB))
+    assert elsewhere.status is CheckStatus.warn and "tidy would free 3.0 GB" in elsewhere.detail
 
 
 def test_the_doctor_s_look_reads_the_limit_and_the_stamp_s_count(
@@ -490,8 +531,8 @@ def test_on_native_windows_the_size_is_said_with_that_rlx_frees_none_of_it(
         "native Windows"
     ), "the size and the limit, then that: tidy frees nothing there either (reviewer #8372)"
     assert of_a_pass.detail == row.detail, "nor what tidy would free as of a pass"
-    assert row.status is CheckStatus.ok and row.fix is None, "over the limit, nothing failed"
-    for words in (shown.output, row.detail):
+    assert row.status is CheckStatus.warn, "over the limit there: its one warning (#8395)"
+    for words in (shown.output, row.detail, row.ui_fix or ""):
         assert "tidy.limit_gb" not in words and "limit_gb" not in words
     _limit(0)  # no limit: the size is said as in 0.10.2, with no word on freeing
     never = CliRunner().invoke(app, ["tidy", "--dry-run"])
