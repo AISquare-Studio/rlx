@@ -1054,8 +1054,9 @@ def test_on_windows_asq_and_board_w_say_no_tmux_need_and_ring_nothing(
     """The run that found it (CI's windows-py3.12, run 47182580166), emulated on this host
     (:func:`on_windows`): ``board -w`` drew a first lane row ``tmux isn't answering`` over the
     five limited coders. They read the board's word now: the card's needs-you mark is for
-    ``coder-1``'s failed hand-over alone, the lane has its one row, nothing rings over a second
-    frame, and ``board -w`` draws that same one row."""
+    ``coder-1``'s failed hand-over alone and its ⏳ for the four others (``coder-1``'s row draws
+    🚫, RA11), the lane has its one row, nothing rings over a second frame, and ``board -w``
+    draws that same one row."""
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -1067,7 +1068,7 @@ def test_on_windows_asq_and_board_w_say_no_tmux_need_and_ring_nothing(
         return {"chips": chips, "lane": _lane(panel), "rung": list(bells)}
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "●", "·", "⏳5"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     assert seen["rung"] == []
     lane, _detail = _board_w(limited_fleet)

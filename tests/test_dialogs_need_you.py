@@ -270,7 +270,7 @@ def test_an_agent_first_seen_held_rings_once_and_one_held_when_asq_opens_rings_n
 
     seen = drive(go)
     lane, bells_then = seen["opened"]
-    assert lane == [f"1  ● {SAID['folder-trust'].format('coder-1')}   selects it"], lane
+    assert lane == [f"1  ● {SAID['folder-trust'].format('coder-1')}"], lane
     assert bells_then == [], "asq's first frame rings nothing"
     lane, bells_then = seen["spawned"]
     assert any(SAID["folder-trust"].format("coder-2") in row for row in lane), lane
@@ -324,7 +324,7 @@ def test_a_row_held_before_asq_could_read_it_rings_nothing_once_read(
     assert seen["opened"] == ([], []), "alpha unread: no row, no bell"
     assert seen["unread"], "the premise: alpha's first read failed"
     lane, bells_then = seen["read"]
-    assert lane == [f"1  ● {SAID['folder-trust'].format('coder-1')}   selects it"], lane
+    assert lane == [f"1  ● {SAID['folder-trust'].format('coder-1')}"], lane
     assert bells_then == [], "first seen held, not spawned since: no bell"
     assert seen["still"] == [], "nor after"
 
@@ -519,9 +519,10 @@ def test_board_w_s_pick_of_any_other_agent_need_names_no_left_pane(
     from tests.test_the_bell_says_what_needs_you import _board_w
 
     script["prj_alpha"] = [_needing(kind)]
-    assert [need.kind for need in needs.agent_needs(script["prj_alpha"])] == [kind], "premise"
+    (need,) = needs.agent_needs(script["prj_alpha"])
+    assert need.kind == kind, "the premise"
     lane, detail = _board_w(alpha)
-    assert len(lane) == 1 and lane[0].endswith("   shows it"), lane
+    assert len(lane) == 1 and lane[0].endswith(need.said), lane
     assert "This board can't open coder-1: in rlx, click coder-1 to open it there." in (
         detail.splitlines()
     ), detail

@@ -295,19 +295,20 @@ NEEDS_YOU: tuple[tuple[str, str, str, str], ...] = (
     (needs_model.FAILED, "❗", "turn failed", "turns failed"),
     (needs_model.LOST, "✗", "lost", "lost"),
     (needs_model.CRASHED, "💤", "crashed", "crashed"),
-    (needs_model.HANDOVER, "🚫", "could not be moved", "could not be moved"),
+    (needs_model.HANDOVER, needs_model.HANDOVER_MARK, "could not be moved", "could not be moved"),
     (needs_model.NOT_RESTARTED, "💤", "didn't restart", "didn't restart"),
 )
 """How each kind of need (``services.needs.KINDS``, in its order) is drawn: (kind, glyph, one,
 many). ``waiting``: the needs-you mark, one calm dot in its theme's ink (OA3).
 ``handover``: a limited agent whose hand-over failed with no reset (#104), marked as the
-feed marks its line (``watch``'s 🚫 "could not be moved"). ``failed``: a turn that ended on
-an API error (RA3). ``not_restarted``: an agent a hand-over stopped and could not start
-again (RA6), marked as its row is (💤, ended). ``lost``, ``crashed`` and the project's
-``manager_down`` and ``fleet_down`` (RA4, RA5) take the marks the sidebar's rows show
-(``sidebar.STATE_CHIP``: ✗ lost, 💤 exited). A card in review or blocked is no need (RA1): it
-waits on another agent, and Work lists it. Nor is a question to the owner (RA7): its ❓ line on
-the Stream says it, and the Stream's filter finds it."""
+feed marks its line (``watch``'s 🚫 "could not be moved"), and as its own row in the sidebar
+is (RA11). ``failed``: a turn that ended on an API error (RA3). ``not_restarted``: an agent
+a hand-over stopped and could not start again (RA6), marked as its row is (💤, ended).
+``lost``, ``crashed`` and the project's ``manager_down`` and ``fleet_down`` (RA4, RA5) take
+the marks the sidebar's rows show (``sidebar.STATE_CHIP``: ✗ lost, 💤 exited). A card in
+review or blocked is no need (RA1): it waits on another agent, and Work lists it. Nor is a
+question to the owner (RA7): its ❓ line on the Stream says it, and the Stream's filter finds
+it."""
 
 SELECTS: frozenset[str] = frozenset(
     {

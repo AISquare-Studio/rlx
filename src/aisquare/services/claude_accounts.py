@@ -5912,6 +5912,95 @@ def room_on_record(
     return False
 
 
+@dataclass(frozen=True)
+class MoveRoom:
+    """Whether a limited agent can be moved to another account of its agent by hand, and if
+    not, when it can (:func:`move_room`)."""
+
+    open: bool
+    """An account *Move* may take it to (asq's agent view offers it)."""
+    at: datetime | None = None
+    """With none open: when the first of those accounts' limits lifts, and one is; ``None``
+    when none is shut by a limit (it has no other account enabled and signed in)."""
+
+
+def move_room(
+    leaving: int | None,
+    *,
+    agent: str = AGENT,
+    family: str | None = None,
+    now: datetime | None = None,
+) -> MoveRoom:
+    """Whether an account of ``agent`` other than ``leaving`` can take a limited agent of
+    ``family`` by hand: one enabled and signed in (:func:`_move_candidates`), at no limit it
+    named for ``family`` (its limit mark). A move by hand takes the least-bad of those whatever
+    their usage reads (:func:`choose_for_handover`, not ``automatic``), so no usage is read
+    here: the registry, the logins and the marks. The logins are read through the memo that
+    keeps each Keychain read a few seconds: a cold read asks the Keychain once for each of
+    ``agent``'s accounts with a recorded login, a read the memo still holds asks nothing, and
+    it is read only for a failed hand-over's row. With none open, when the first of them is
+    again: its marks' latest end. A registry that cannot be read has none open, and no time,
+    as the pick takes nothing from it.
+
+    The needs-you lane's words for a failed hand-over (RA16) are read off this, so they say
+    what asq's agent view offers when it is opened: *Move*, or the time it is offered, or that
+    no account can take the agent. The view's pick leaves out every account this does not
+    count (:func:`kept_from_a_move`), so the two read one rule."""
+    accounts, note = _read_for_handover()
+    if accounts is None or note is not None:
+        return MoveRoom(False)
+    moment = now or _now()
+    candidates = _move_candidates(accounts, leaving, agent=agent, now=moment)
+    if not candidates:
+        return MoveRoom(False)
+    marks = limit_marks(now=moment)
+    lifts: list[datetime] = []
+    for account in candidates:
+        shut = [mark.until for mark in marks_on(account, marks) if mark.blocks(family)]
+        if not shut:
+            return MoveRoom(True)
+        lifts.append(max(shut))
+    return MoveRoom(False, min(lifts))
+
+
+def _move_candidates(
+    accounts: Sequence[ClaudeAccount], leaving: int | None, *, agent: str, now: datetime
+) -> list[ClaudeAccount]:
+    """The accounts a move by hand may take an agent of ``agent`` on ``leaving`` to: that
+    agent's (a Codex agent's are Codex accounts), enabled, signed in by their own login
+    (:func:`signed_in_keys`), and not the one it leaves. The one rule :func:`move_room` (the
+    lane's words) and :func:`kept_from_a_move` (the view's *Move*) read."""
+    theirs = [account for account in accounts if account.agent == agent]
+    signed = signed_in_keys(theirs, now=now)
+    return [
+        account
+        for account in theirs
+        if not account.disabled and account.slot != leaving and account_key(account) in signed
+    ]
+
+
+def kept_from_a_move(
+    leaving: int | None, *, agent: str = AGENT, now: datetime | None = None
+) -> frozenset[int]:
+    """The numbers of ``agent``'s accounts a move by hand may not take an agent on ``leaving``
+    to: ``leaving`` itself, and each one :func:`move_room` does not count (disabled, or not
+    signed in: :func:`_move_candidates`). asq's *Move* leaves them out of its pick
+    (``choose_for_handover``'s ``exclude``), so a role binding or a project default on an
+    account that is signed out is skipped there as the lane's words skip it, and *Move* names
+    the account the next rung picks, or none (review of #787, m1). A registry that cannot be
+    read keeps only ``leaving``: the pick takes nothing from it either."""
+    kept = {leaving} if leaving is not None else set()
+    accounts, note = _read_for_handover()
+    if accounts is None or note is not None:
+        return frozenset(kept)
+    takes = {
+        account.slot
+        for account in _move_candidates(accounts, leaving, agent=agent, now=now or _now())
+    }
+    kept.update(account.slot for account in accounts if account.agent == agent)
+    return frozenset(kept - takes)
+
+
 def account_pin(role: str | None, *, named: bool, agent: str = AGENT) -> str | None:
     """Why an agent of ``role`` stays on its account whatever its usage reads, or ``None``.
 

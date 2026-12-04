@@ -1321,6 +1321,87 @@ def test_a_limited_agents_menu_offers_move_and_wait_and_move_runs_the_switch(
     assert NOTED in said and FAILED in said, "the switch's notes and failures, view or none"
 
 
+FAILED_READS = ["waiting", "working"]
+"""What a failed hand-over's row reads once its last hook is past the board's stale mark: what
+tmux says, not ``limited``, still flagged (``handover_failed``) and parked
+(``views.agent.parked``). Such a row stands for hours (review of #787, M1)."""
+
+
+@pytest.fixture
+def failed_hand_over(switched: Switched, monkeypatch: pytest.MonkeyPatch) -> Switched:
+    """The switch recorded (:func:`switched`), and the offer the header and the menu read:
+    :data:`OFFER` for a parked row (limited, or its hand-over failed), as ``move_offer``'s is,
+    and none for any other."""
+
+    def offer(status: FleetAgentStatus) -> MoveOffer | None:
+        return OFFER if status.state == "limited" or status.handover_failed else None
+
+    monkeypatch.setattr(agent_view_module, "move_offer", offer)
+    monkeypatch.setattr(agent_menu_module, "move_offer", offer)
+    return switched
+
+
+def _failed(tmp_path: Path, script: Script, state: str) -> None:
+    """:func:`one_coder` reading ``state``, its hand-over failed."""
+    row = one_coder(tmp_path, script, state)
+    failed = row.model_copy(update={"handover_failed": True})
+    script["prj_a"] = [failed if r is row else r for r in script["prj_a"]]
+
+
+@pytest.mark.parametrize("state", FAILED_READS)
+def test_move_on_a_failed_hand_over_s_view_runs_the_switch_whatever_its_row_reads(
+    tmp_path: Path, script: Script, failed_hand_over: Switched, state: str
+) -> None:
+    """Review of #787 (#8210, m1): the view of a failed hand-over reading ``waiting`` or
+    ``working`` offers *Move* (and *Wait*), and pressing *Move* runs the switch, to the account
+    offered and pinned to this row, said once, as a limited agent's is. Showing *Move* was
+    pinned; pressing it was not (its press checked ``limited`` alone and did nothing)."""
+    _failed(tmp_path, script, state)
+
+    async def go(pilot: Pilot[None]) -> tuple[bool, list[str], list[SwitchCall]]:
+        app = fleet_app(pilot)
+        view = await open_view(pilot, app, CODER)
+        await settle(app)
+        shown, buttons = offer_bar(view)
+        assert view.status.state == state and view.status.handover_failed, "the premise"
+        await press(pilot, view, "move")
+        await settle(app)
+        return shown, buttons, list(failed_hand_over.calls)
+
+    shown, buttons, moved = drive(go)
+    assert shown and buttons == ["Move to personal@example.com (80% left)", "Wait"], buttons
+    assert moved == [("prj_a", "coder-auth", "claude-code:3", CODER)], "pressed: the switch ran"
+    assert [m for m in messages() if m.startswith(("⇄", "✓ restarted"))] == [MOVED], "said once"
+
+
+@pytest.mark.parametrize("state", FAILED_READS)
+def test_move_on_a_failed_hand_over_s_menu_finds_room_and_runs_the_switch_with_no_view_open(
+    tmp_path: Path, script: Script, failed_hand_over: Switched, state: str
+) -> None:
+    """Review of #787 (#8210, m1): the ⋯ menu of a failed hand-over reading ``waiting`` or
+    ``working``, its view not open, lists *Move* and *Wait* first, finds the account *Move*
+    takes it to (not "finding room…" for good), and *Move* from it runs the switch, to that
+    account and pinned to the row, said once, as a limited agent's is."""
+    _failed(tmp_path, script, state)
+
+    async def go(pilot: Pilot[None]) -> tuple[list[tuple[str, bool]], list[SwitchCall]]:
+        app = fleet_app(pilot)
+        await settle(app)
+        menu = await right_click(pilot, app, CODER)
+        await settle(app)
+        listed = entries(menu)
+        if any(prompt.endswith("(80% left)") for prompt, _ in listed):
+            await choose(pilot, app, menu, "(80% left)")
+            await settle(app)
+        assert not isinstance(app.current_view(), AgentView), "no view open: the menu's own"
+        return listed, list(failed_hand_over.calls)
+
+    listed, moved = drive(go)
+    assert listed[:2] == [("⇄ Move to personal@example.com (80% left)", False), ("⏳ Wait", False)]
+    assert moved == [("prj_a", "coder-auth", "claude-code:3", CODER)], "chosen: the switch ran"
+    assert [m for m in messages() if m.startswith(("⇄", "✓ restarted"))] == [MOVED], "said once"
+
+
 SPARE = MoveOffer(ref="claude-code:4", name="spare@example.com", left=60.0)
 """Where a later limit's own read says Move would take the agent."""
 
