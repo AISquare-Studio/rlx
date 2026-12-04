@@ -543,6 +543,37 @@ UNDER_ITS_OWN_RULE = {
 ``---``) higher up and a stray edge between the two. The edge is under the FIRST rule and
 above the LAST: no picker. In the second, no reply stands between the edge and the dialog, so
 only the last rule tells it apart."""
+ONE_TRANSCRIPT_ROW = {
+    "a turn's status line": "✻ Cogitated for 1s · done 7:17 PM",
+    "a tool's result": "  ⎿  $ touch asked.txt",
+    "a live spinner drawn with ✽": "✽ Sautéing… (running UserPromptSubmit hook · 0s)",
+    "a live spinner drawn with ·": "· Cogitating…",
+    "a live spinner drawn with *": "* Cogitating…",
+}
+"""Each kind of transcript row but a reply's bullet (``claude_screen.TRANSCRIPT_ROW``). The first
+three are captured rows (``fixtures/agent_screens/claude-code.json``); the last two are made up.
+A ``·`` or a ``*`` first on a row is the transcript's only as a live spinner."""
+UNDER_ONE_TRANSCRIPT_ROW = {
+    f"a chooser in the permission chooser's shape under a stray edge and only {what}": [
+        STRAY_EDGE,
+        row,
+        *shots.AN_UNKNOWN_CHOOSER_IN_THE_PERMISSION_SHAPE,
+    ]
+    for what, row in ONE_TRANSCRIPT_ROW.items()
+}
+"""RA9c's check (seq 8441, NITs 2 and 3): MADE-UP screens with one transcript row, and no reply,
+between a stray edge and a rule-less dialog rlx does not know. Each screen above has a reply's
+bullet under its stray row, so nothing told whether the other kinds were read; and ``✽``, a
+spinner glyph, was not."""
+MODEL_PICKER_AT_50 = (
+    "dialogs: Claude Code 2.1.327's /model picker in a fleet window at 50x22 (R25): its numbered"
+    " models under the edge"
+)
+FOOTER_AT_50 = ["  ←/→ to adjust · s to use this session only ·", "  Enter to save · Esc to cancel"]
+FOOTER_AT_44 = ["  ←/→ to adjust · s to use this session only", "  · Enter to save · Esc to cancel"]
+"""2.1.327's ``/model`` footer as its 50-column capture wraps it, and as a 44-column pane does
+(MADE UP, RA9c's check, seq 8441): wrap-ansi's rule, which Ink uses, breaks there just before a
+`` · ``, and the next row starts with it."""
 
 
 ASKED_BEFORE_ANY_HOOK = {
@@ -563,6 +594,7 @@ ASKED_BEFORE_ANY_HOOK = {
     **{f"(made up) {what}, with no rule": rows for what, rows in RULE_LESS.items()},
     **{f"(made up) {what}": rows for what, rows in UNDER_A_STRAY_ROW.items()},
     **{f"(made up) {what}": rows for what, rows in UNDER_ITS_OWN_RULE.items()},
+    **{f"(made up) {what}": rows for what, rows in UNDER_ONE_TRANSCRIPT_ROW.items()},
     "(made up) a dialog rlx knows nothing of under a 'Select model' row": (
         shots.A_DIALOG_NOBODY_KNOWS_UNDER_A_MODEL_TITLE
     ),
@@ -632,15 +664,19 @@ def test_an_edge_or_a_model_title_in_the_transcript_makes_no_picker(above: str) 
     assert claude_screen.picker_opened([rule, row, *dialog]), "below the rule, a picker's row"
 
 
-@pytest.mark.parametrize("screen", [*UNDER_A_STRAY_ROW, *UNDER_ITS_OWN_RULE])
+@pytest.mark.parametrize(
+    "screen", [*UNDER_A_STRAY_ROW, *UNDER_ITS_OWN_RULE, *UNDER_ONE_TRANSCRIPT_ROW]
+)
 def test_a_dialog_under_a_stray_edge_or_title_in_the_transcript_is_no_picker(screen: str) -> None:
     """RA9c (the tester of #805, seq 8337): a dialog rlx does not know, under the transcript's
     last reply with a stray edge or a lone ``Select model`` row above it, is a dialog the reader
     names and no picker. MINOR 1: drawn with no rule, as the permission chooser and the trust
     dialog are, it was read as one, the stray row being "below the last rule" when no rule is on
     screen; a reply under the row says it was the transcript's. NIT 3: under its own rule, the
-    stray edge is under a transcript rule higher up, and only the LAST rule leaves it out."""
-    rows = {**UNDER_A_STRAY_ROW, **UNDER_ITS_OWN_RULE}[screen]
+    stray edge is under a transcript rule higher up, and only the LAST rule leaves it out. And
+    (RA9c's check, seq 8441) a turn's status line, a tool's result or a live spinner under the
+    row says so as well as a reply does."""
+    rows = {**UNDER_A_STRAY_ROW, **UNDER_ITS_OWN_RULE, **UNDER_ONE_TRANSCRIPT_ROW}[screen]
     assert claude_screen.modal_showing(rows) is not None, "a dialog the reader names"
     assert not claude_screen.picker_opened(rows)
 
@@ -657,6 +693,41 @@ def test_every_real_picker_stays_one_under_a_stray_row_and_over_a_rule_left_unde
         for row in (STRAY_EDGE, STRAY_TITLE):
             assert claude_screen.picker_opened([row, *REPLIED, *rows]), (what, row)
         assert claude_screen.picker_opened([*rows, shots.REAL_RULE]), what
+
+
+def _wrapped_before_a_dot(rows: Sequence[str]) -> list[list[str]]:
+    """Each way a narrow pane can wrap one row of a picker just before one of its `` · ``, the
+    rest of the row then starting ``· `` at the row's own indent (wrap-ansi's rule, which Ink
+    uses, breaks at a space). Its edge is drawn to the pane's width and never wraps. A wrap that
+    takes the tabs' footer off the last row is left out: RA9b reads that footer on the last row
+    only (2.1.318's ``/config`` scrolled past its edge), with a ``·`` first on a row or not."""
+    wrapped = []
+    for at, row in enumerate(rows):
+        if claude_screen.PANEL_EDGE.match(row):
+            continue
+        indent = row[: len(row) - len(row.lstrip())]
+        for dot in re.finditer(" · ", row):
+            rest = row[dot.start() + 1 :]
+            if claude_screen.TABS_FOOTER.search(row) and not claude_screen.TABS_FOOTER.search(rest):
+                continue
+            wrapped.append([*rows[:at], row[: dot.start()], indent + rest, *rows[at + 1 :]])
+    return wrapped
+
+
+def test_every_real_picker_stays_one_with_a_row_wrapped_before_one_of_its_dots() -> None:
+    """RA9c's check (seq 8441, MINOR 1): Claude Code joins a picker footer's keys, and a model's
+    words, with `` · ``, and a narrow pane wraps the row, at some widths just before one: the
+    next row starts ``· Enter to save``. RA9c first read a ``·`` first on a row as a turn's
+    status line, the transcript's, and the panel's edge above it as the transcript's too: 13 of
+    the 29 real pickers, re-wrapped at the widths that do so, read no picker, a need before the
+    first hook, where RA9b read them right. A ``·`` is the transcript's only as a live spinner,
+    so each real picker stays one, any one of its rows wrapped before any one of its dots: 61
+    wraps of 24 pickers (the other five have no dot off their edge)."""
+    wrapped = {what: _wrapped_before_a_dot(rows) for what, rows in PICKERS.items()}
+    assert (sum(map(len, wrapped.values())), sum(map(bool, wrapped.values()))) == (61, 24)
+    for what, screens in wrapped.items():
+        for rows in screens:
+            assert claude_screen.picker_opened(rows), (what, rows)
 
 
 @pytest.mark.parametrize("question", sorted(START_QUESTIONS))
@@ -758,6 +829,34 @@ def test_a_picker_over_a_rule_left_under_it_before_the_first_hook_is_no_need(
     (status,) = fleet_service.list_agents(project)
 
     assert claude_screen.modal_showing([*hooks, shots.REAL_RULE]) is not None, "the premise"
+    assert (status.state, needs.agent_need(status)) == (before.state, None), status.detail
+    assert not needs.rings(needs.frame([before]), needs.frame([status])), "no bell"
+
+
+def test_a_model_picker_its_footer_wrapped_before_a_dot_before_the_first_hook_is_no_need(
+    tmux: FakeTmux,
+    claude_on_path: Path,
+    project: ProjectInfo,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """RA9c's check (seq 8441, MINOR 1): the real ``/model`` picker of 2.1.327, its footer
+    wrapped as a 44-column pane wraps it (MADE UP from its 50-column capture: the second row
+    starts ``· Enter to save``), opened before the agent's first hook, reads as the picker it
+    is: no need and no bell. RA9c first read that row as a turn's status line and the panel's
+    edge above it as the transcript's, and the picker was a need that rang."""
+    rows = _captures()[MODEL_PICKER_AT_50]
+    assert rows[-2:] == FOOTER_AT_50, "the premise: the capture's footer, wrapped at 50"
+    wrapped = [*rows[:-2], *FOOTER_AT_44]
+    agent = _coder(project)
+    tmux.set_command(agent.pane_id, "claude")
+    tmux.screens[agent.pane_id] = list(shots.REAL_IDLE)
+    (before,) = fleet_service.list_agents(project)
+    _drawn(tmux, agent, wrapped)
+    _later(monkeypatch, timedelta(minutes=2))
+
+    (status,) = fleet_service.list_agents(project)
+
+    assert claude_screen.modal_showing(wrapped) is not None, "the premise"
     assert (status.state, needs.agent_need(status)) == (before.state, None), status.detail
     assert not needs.rings(needs.frame([before]), needs.frame([status])), "no bell"
 

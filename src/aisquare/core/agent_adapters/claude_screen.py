@@ -459,11 +459,15 @@ MODEL_PICKER_TITLE = re.compile(r"^\s*Select (?:a )?model\s*$")
 TABS_FOOTER = re.compile(r"↑ to (?:switch )?tabs\b")
 """The footer of Claude Code's tabbed settings panel (``/config``, ``/status``): ``↑ to tabs``
 (2.1.318), ``↑ to switch tabs`` (2.1.327)."""
-TRANSCRIPT_ROW = re.compile(r"^\s*(?:[●⏺✻✳✶✢·*]\s|⎿)")
+TRANSCRIPT_ROW = re.compile(r"^\s*(?:[●⏺✻✳✶✢✽]\s|⎿)|" + LIVE_SPINNER.pattern)
 """A row of the transcript, never of a picker's panel: a reply's bullet (``● Done.``), a turn's
-status line (``✻ Cooked for 5s``) or a tool's result (``⎿``). A panel's edge or the model
-picker's title with one of these under it was the transcript's, and the panel is not on
-screen (:func:`picker_opened`, RA9c)."""
+status line (``✻ Cogitated for 1s · done``), a tool's result (``⎿``) or a turn's live spinner
+(:data:`LIVE_SPINNER`, ``✽ Sautéing…``). A ``·`` or a ``*`` first on a row counts only in the
+spinner's shape, its ellipsis and all: Claude Code joins a picker footer's keys with `` · ``,
+and a narrow pane wraps the footer, so a picker's own row can start ``· Enter to save · Esc to
+cancel`` (RA9c's check, seq 8441). A panel's edge or the model picker's title with one of
+these under it was the transcript's, and the panel is not on screen (:func:`picker_opened`,
+RA9c)."""
 
 
 def picker_opened(lines: Sequence[str]) -> bool:
