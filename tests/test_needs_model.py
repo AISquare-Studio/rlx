@@ -264,3 +264,106 @@ def test_the_bell_forgets_an_agent_gone_past_the_ra6_window(now: datetime) -> No
         {},
     ), "b is forgotten"
     assert not bell.ring(needs.frame([a, stopped]), past), "first seen again: no bell"
+
+
+def _spawned(row: FleetAgentStatus, at: datetime) -> FleetAgentStatus:
+    """``row``, its agent spawned at ``at`` (``FleetAgent.created_at``)."""
+    return row.model_copy(update={"agent": row.agent.model_copy(update={"created_at": at})})
+
+
+def _heard(bell: needs.Bell, rows: list[FleetAgentStatus], at: datetime) -> bool:
+    """One frame of ``rows`` to ``bell`` at ``at``, as asq's sidebar and ``board -w`` hand it."""
+    return bell.ring(needs.frame(rows), at, born=needs.born(rows))
+
+
+def test_an_agent_spawned_since_the_bell_opened_and_first_seen_held_rings_once(
+    now: datetime,
+) -> None:
+    """RA9b (the tester of #774, NIT 5; ruled: it rings once, as any new need does). A spawn
+    whose first frame finds it at its folder trust got its lane row and the ● but no bell:
+    ``needs.Bell`` rang only for a flip of an agent an earlier frame saw. It now rings once for
+    an agent spawned since the bell's first frame (``FleetAgent.created_at`` later than it) and
+    first seen with a need that rings, and not again while the need stays. The first frame rings
+    nothing (the person just opened the app), a held agent in it included, and a spawn first
+    seen with no need rings nothing."""
+    a, held = _row(now, "a", "working"), _row(now, "b", "attention")
+    assert needs.frame([held])["agt_b"] == needs.WAITING, "the premise"
+
+    opened = needs.Bell()
+    assert not _heard(opened, [a, held], now), "the first frame rings nothing"
+    assert not _heard(opened, [a, held], now + timedelta(seconds=2)), "nor the next"
+
+    bell = needs.Bell()
+    assert not _heard(bell, [a], now)
+    spawn = _spawned(held, now + timedelta(seconds=1))
+    assert _heard(bell, [a, spawn], now + timedelta(seconds=2)), "b spawned held: a new need"
+    assert not _heard(bell, [a, spawn], now + timedelta(seconds=4)), "once, not per frame"
+    quiet = _spawned(_row(now, "c", "working"), now + timedelta(seconds=5))
+    assert not _heard(bell, [a, spawn, quiet], now + timedelta(seconds=6)), "c: no need"
+
+    empty = needs.Bell()
+    assert not _heard(empty, [], now), "asq opened on a fleet with no agent"
+    first = _spawned(held, now + timedelta(seconds=1))
+    assert _heard(empty, [first], now + timedelta(seconds=2)), "its first spawn, held, rings"
+
+
+def test_a_spawn_first_listed_frames_after_its_birth_rings_once(now: datetime) -> None:
+    """The tester of #805's fold (MINOR 2): the bell keeps its FIRST frame's time
+    (``Bell.opened``), and a spawn first listed two or more frames after it was born (its first
+    read failed for a frame or two, or its group was folded) rings once, at the frame that lists
+    it held, and not again. A bell that took each frame's time as its opening rang only for a
+    spawn listed in the very next frame after its birth, and so not for this one."""
+    a = _row(now, "a", "working")
+    frames = [now + timedelta(seconds=2 * n) for n in range(6)]
+    spawn = _spawned(_row(now, "b", "attention"), now + timedelta(seconds=3))
+    assert frames[1] < spawn.agent.created_at < frames[2], "the premise: born between 2 and 3"
+
+    bell = needs.Bell()
+    rung = [_heard(bell, [a], at) for at in frames[:4]]
+    rung += [_heard(bell, [a, spawn], at) for at in frames[4:]]
+
+    assert rung == [False, False, False, False, True, False], "listed 3 frames on: once"
+    assert bell.opened == now, "the first frame's time, kept"
+
+
+def test_a_row_first_seen_that_was_not_spawned_since_rings_nothing(now: datetime) -> None:
+    """RA9b, the tester of #805 (MINOR 2; ruled: the first-seen bell is a spawn's). A row is
+    first seen in other ways, its need standing since before the person looked, and nothing
+    new arrived: it is heard, silently. (a) asq opened while a project's first read failed
+    (tmux timed out), b held since before; the next frame reads it. (b) b, held all along in a
+    collapsed group, which asq does not read, is forgotten past ``FORGET_AFTER``; the group is
+    opened again. At 676af214 each rang once."""
+    a, held = _row(now, "a", "working"), _row(now, "b", "attention")
+    assert held.agent.created_at < now, "b was spawned before the bell opened"
+
+    failed_first = needs.Bell()
+    assert not _heard(failed_first, [a], now), "alpha's first read failed: b unseen"
+    assert not _heard(failed_first, [a, held], now + timedelta(seconds=2)), "(a) no bell"
+
+    folded = needs.Bell()
+    rung = [_heard(folded, [a, held], now)]
+    rung.append(_heard(folded, [a], now + timedelta(minutes=1)))  # its group collapsed
+    past = now + timedelta(minutes=1) + needs.FORGET_AFTER + timedelta(seconds=1)
+    rung.append(_heard(folded, [a], past))
+    assert "agt_b" not in folded.seen, "b is forgotten"
+    rung.append(_heard(folded, [a, held], past + timedelta(seconds=2)))  # the group opened
+    assert rung == [False, False, False, False], "(b) no bell"
+
+    spawn = _spawned(_row(now, "c", "attention"), past + timedelta(seconds=3))
+    assert _heard(folded, [a, held, spawn], past + timedelta(seconds=4)), "a spawn still rings"
+
+
+def test_an_agent_first_seen_with_a_need_that_never_rings_rings_nothing(now: datetime) -> None:
+    """RA9b, the tester of #805 (NIT 4): a spawn first seen with a failed hand-over
+    (``handover``, outside ``needs.RINGS``: it counts in the ● and has its lane row, but has
+    never sounded the bell) rings nothing, as a spawn first seen with no need does."""
+    a = _row(now, "a", "working")
+    handed = _spawned(
+        _row(now, "h", "limited", stored="limited", failed=True), now + timedelta(seconds=1)
+    )
+    assert needs.agent_need(handed) == needs.HANDOVER, "the premise"
+    assert needs.HANDOVER not in needs.RINGS, "the premise"
+
+    bell = needs.Bell()
+    assert not _heard(bell, [a], now)
+    assert not _heard(bell, [a, handed], now + timedelta(seconds=2)), "first seen: no bell"

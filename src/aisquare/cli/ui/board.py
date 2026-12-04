@@ -352,6 +352,14 @@ WHAT_TO_DO_ALONE: tuple[tuple[str, str], ...] = (
     WHAT_TO_DO_HERE[3],
 )
 """:data:`WHAT_TO_DO_HERE` in ``board -w``: no left pane to select the agent in (B1 #8, #10)."""
+WAITING_PICK_ALONE = "This board can't open {0}'s pane: in rlx, click {0} to answer it there."
+"""What a waiting agent's pick says in ``board -w`` under its words, the agent's name in its
+place: no left pane here opens its pane, as asq's does (RA9b; the tester of #774, NIT 6)."""
+NEED_PICK_ALONE = "This board can't open {0}: in rlx, click {0} to open it there."
+"""What the pick of an agent's every other need says in ``board -w`` (a failed turn or
+hand-over, one not restarted, lost or crashed, the manager down), the agent's name in its
+place: no left pane here, as for a waiting one (:data:`WAITING_PICK_ALONE`; RA9b, the tester
+of #805, NIT 3)."""
 
 
 @dataclass(frozen=True)
@@ -1440,7 +1448,8 @@ class BoardPanel(Vertical):
         self.agents = list(agents)
         # From the rows as they are, silence mode or not (OA2): the app's bell is silent while
         # it is on, and turning it off rings for nothing the bell saw meanwhile.
-        if self.standalone and self._bell.ring(needs_model.frame(self.agents), _now()):
+        heard, born = needs_model.frame(self.agents), needs_model.born(self.agents)
+        if self.standalone and self._bell.ring(heard, _now(), born=born):
             self.app.bell()
         self._draw_agents()
 
@@ -1752,21 +1761,21 @@ class BoardPanel(Vertical):
             glyph = "💤" if kind == needs_model.CRASHED else "✗"
             detail.append(f"{glyph} {self._agent_said(kind, label)}", style="bold")
             detail.append(f"\n{self._failure_cause(kind, label)}", style="dim")
-            detail.append("\nIn rlx, its row in the left pane opens it.", style="dim")
+            detail.append(f"\n{NEED_PICK_ALONE.format(label)}", style="dim")
             self.detail_moment = None
             self._show_detail(detail)
             return
         elif kind != needs_model.WAITING:
             glyph = next((g for k, g, _one, _many in NEEDS_YOU if k == kind), "")
             detail.append(f"{glyph} {self._agent_said(kind, label)}", style="bold")
-            detail.append("\nIn rlx, its row in the left pane opens it.", style="dim")
+            detail.append(f"\n{NEED_PICK_ALONE.format(label)}", style="dim")
             self.detail_moment = None
             self._show_detail(detail)
             return
         else:
             detail.append(needs_model.MARK, style=needs_you_style(self.app))
             detail.append(f" {self._agent_said(kind, label)}", style="bold")
-        detail.append("\nAnswer it in rlx: its row in the left pane opens the pane.", style="dim")
+        detail.append(f"\n{WAITING_PICK_ALONE.format(label)}", style="dim")
         self.detail_moment = None
         self._show_detail(detail)
 
