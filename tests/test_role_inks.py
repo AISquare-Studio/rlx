@@ -32,8 +32,9 @@ from textual.color import Color, rgb_to_lab
 from textual.containers import VerticalScroll
 from textual.theme import BUILTIN_THEMES, Theme
 from textual.widget import Widget
-from textual.widgets import OptionList, Static, TabbedContent
+from textual.widgets import DataTable, OptionList, Static, TabbedContent
 
+from aisquare.cli import watch
 from aisquare.cli.ui import board as board_mod
 from aisquare.cli.ui.app import FleetApp
 from aisquare.cli.ui.board import BoardPanel
@@ -56,7 +57,15 @@ from aisquare.cli.ui.theme import (
 )
 from aisquare.core import event_time
 from aisquare.core.store import store_session
-from aisquare.models import ProjectInfo, TeamEvent, TeamSession, TeamTask
+from aisquare.models import (
+    FleetAgent,
+    FleetAgentStatus,
+    ProjectInfo,
+    TeamEvent,
+    TeamSession,
+    TeamTask,
+)
+from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests.test_ui_shell import Script, seed, settle
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
@@ -449,6 +458,117 @@ def test_select_mode_the_reader_and_a_line_s_detail_name_each_role_in_its_stream
                 if ink != stream:
                     off.append(f"{theme} {where} {name}: {ink}, its Stream chip's {stream}")
     assert not off, off
+
+
+def _shown(app: Any, panel: BoardPanel) -> str:
+    """The detail pane's text as the screen shows it (the compositor's full frame), not what the
+    panel last put there: a theme switch draws it again (``BoardPanel._recolour``)."""
+    update = app.screen._compositor.render_full_update(simplify=True)
+    wrap = panel.query_one("#detailwrap", VerticalScroll).content_region
+    region = panel.query_one("#detail", Static).content_region.intersection(wrap)
+    rows = []
+    for y in range(region.y, region.bottom):
+        strip = next(iter(update.strips[y])).crop(region.x, region.right)
+        rows.append("".join(segment.text for segment in strip).rstrip())
+    return "\n".join(rows)
+
+
+LINE = "a line by the coder"
+"""The Stream line whose detail is shown first (``evt_002``, the coder's)."""
+TASK = "paint the roles"
+"""The task's title, the first line of its detail."""
+
+
+async def _a_line_then_a_task(app: Any, pilot: Any, panel: BoardPanel) -> str:
+    """A Stream line's detail, then the task's (Enter on its Work row, which opens the reader
+    over it; Esc closes the reader), then a live theme switch: what the detail pane shows."""
+    feed = panel.query_one("#feed", OptionList)
+    feed.focus()
+    feed.highlighted = feed.get_option_index("evt_002")
+    feed.action_select()
+    await settle_page(app)
+    assert LINE in _shown(app, panel), "the premise: the line's detail is on the screen"
+    table = panel.query_one("#tasks", DataTable)
+    table.focus()
+    table.move_cursor(row=table.get_row_index(TASK_ID))
+    await pilot.press("enter")
+    await settle_page(app)
+    assert TASK in panel.reader_text, "the premise: Enter on the task opened it in the reader"
+    await pilot.press("escape")
+    await settle_page(app)
+    assert not panel.reader_text, "the premise: Esc closed the reader"
+    before = _shown(app, panel)
+    assert TASK in before and LINE not in before, ("the premise: the task's detail", before)
+    app.theme = "nord" if app.theme != "nord" else "textual-light"
+    await settle_page(app)
+    return _shown(app, panel)
+
+
+def test_a_detail_shown_over_a_line_s_stays_through_a_theme_switch(
+    board: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A theme switch draws a Stream line's detail again in the new theme's inks
+    (``BoardPanel._recolour``) only while it is the detail shown. Once a task's detail has taken
+    its place (Enter on its Work row, then Esc out of the reader), or in ``board -w`` a needs-you
+    lane item's, the switch leaves that one on the screen, in asq and in ``board -w``. Kept, the
+    line came back over the task's, ``detail_text`` still the task's (#815's delta, MINOR 1). An
+    asq lane row selects its agent in the left pane and shows no detail, so the lane is
+    ``board -w``'s only."""
+    coder = _session("coder", "ink-coder")
+    agent = FleetAgent(
+        id="agt_ink-coder",
+        project_id=PROJECT_ID,
+        label="ink-coder",
+        role="coder",
+        pane_id="%ink-coder",
+        session_id=coder.id,
+        cwd=board.root,
+        created_at=coder.started_at,
+    )
+    waiting = [FleetAgentStatus(agent=agent, state="attention", session=coder)]
+
+    async def in_asq() -> str:
+        app = FleetApp(refresh_seconds=3600, doctor=lambda: [], accounts=None)
+        async with app.run_test(size=SIZE) as pilot:
+            await pilot.pause()
+            await settle(app)
+            panel = await _open(app)
+            return await _a_line_then_a_task(app, pilot, panel)
+
+    async def in_board_w() -> tuple[str, str]:
+        monkeypatch.setattr(
+            fleet_service, "list_agents", lambda project, *, live_only=True: list(waiting)
+        )
+        app = watch._build_app_class(3600.0, board)()
+        async with app.run_test(size=(170, 50)) as pilot:
+            await pilot.pause()
+            await settle_page(app)
+            panel = app.query_one(BoardPanel)
+            task = await _a_line_then_a_task(app, pilot, panel)
+            feed = panel.query_one("#feed", OptionList)
+            feed.focus()
+            feed.highlighted = feed.get_option_index("evt_002")
+            feed.action_select()
+            await settle_page(app)
+            assert LINE in _shown(app, panel), "the premise: the line's detail again"
+            assert ("waiting", "ink-coder") in panel.lane, ("the premise: the lane", panel.lane)
+            panel.action_lane_item(panel.lane.index(("waiting", "ink-coder")))
+            await settle_page(app)
+            assert LINE not in _shown(app, panel), "the premise: the lane item's detail"
+            app.theme = "rose-pine-dawn"
+            await settle_page(app)
+            return task, _shown(app, panel)
+
+    asq = asyncio.run(in_asq())
+    task_w, lane_w = asyncio.run(in_board_w())
+    after = (
+        ("asq, a task's detail", asq, TASK),
+        ("board -w, a task's detail", task_w, TASK),
+        ("board -w, a lane item's detail", lane_w, "waits for you"),
+    )
+    off = [f"{where}: {shown!r}" for where, shown, wanted in after if wanted not in shown]
+    back = [f"{where}: {shown!r}" for where, shown, _wanted in after if LINE in shown]
+    assert not off and not back, (off, back)
 
 
 @pytest.mark.parametrize(
