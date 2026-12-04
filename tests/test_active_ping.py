@@ -391,7 +391,9 @@ def test_the_rlx_service_never_starts_a_ping(
     monkeypatch.setattr(feature_use, "record", counted.append)
     keychain: list[tuple[str, str]] = []
 
-    def no_keychain(service: str, account: str, *, fresh: bool = False) -> Any:
+    def no_keychain(
+        service: str, account: str, *, fresh: bool = False, again: str | None = None
+    ) -> Any:
         keychain.append((service, account))
         return accounts_core.KeychainRead(found=False)
 
