@@ -880,8 +880,9 @@ class AppSettingsView(SavesAsYouGo, Vertical):
         "Automatic is the lower of a tenth of the free space and 25 GB. The Doctor's disk row "
         "says how much rlx's folders take against it."
     )
-    """OA6's row in words (R13: never the key). The second sentence says what this setting does
-    so far; freeing by it, and asking the manager about the rest, are OA6's next step."""
+    """OA6's row in words (R13: never the key): what Automatic comes to, and where the size
+    against the limit is said. What a pass frees by the limit, and whom it asks about the rest
+    (OA6 PR 2), the label over the pick promises and the Doctor's row and ``rlx tidy`` say."""
     LIMIT_LABEL_REPORTS: ClassVar[str] = "Say the size of rlx's folders against a limit of"
     """:attr:`LIMIT_LABEL` on native Windows, where tidy deletes nothing (``tidy.DELETES``):
     rlx frees nothing by itself there, so the label promises no freeing (tester #8386, MINOR 3)."""

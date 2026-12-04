@@ -3513,12 +3513,14 @@ def _disk_detail(use: DiskUse) -> str:
     said so, never as "at least 0 B" (reviewer #4085, NIT 1).
 
     With a limit (OA6), the size is said against it: "rlx's folders take 63.0 GB of their
-    25.0 GB limit". Over it is said by the numbers alone, never as a warning: nothing failed.
-    Where the look ran out of time, the last periodic pass's full count is said beside it. With
-    a limit, on native Windows, where tidy deletes nothing, the size and the limit are followed
-    by saying so (``tidy.FREES_NOTHING_HERE``, OA6: the size is read there, and nothing frees
-    it), with no "tidy would free" before it: tidy only reports there, and "none of it" would
-    read as that amount (reviewer #8372, NIT 1)."""
+    25.0 GB limit". Over it is said by the numbers alone. Where tidy deletes it is no warning:
+    nothing failed. On native Windows with a limit it is the row's warning, in place of the
+    1 GB tidy would free (manager #8395, :func:`_check_disk`). Where the look ran out of time,
+    the last periodic pass's full count is said beside it. With a limit, on native Windows,
+    where tidy deletes nothing, the size and the limit are followed by saying so
+    (``tidy.FREES_NOTHING_HERE``, OA6: the size is read there, and nothing frees it), with no
+    "tidy would free" before it: tidy only reports there, and "none of it" would read as that
+    amount (reviewer #8372, NIT 1)."""
     from aisquare.services import tidy
     from aisquare.services.tidy import size_text
 
@@ -3566,7 +3568,8 @@ def _disk_detail(use: DiskUse) -> str:
                 f" as of its last pass {use.as_of_said}, which freed {size_text(use.freed_then)}"
             )
     # OA6: what the last pass did over the limit and whom it asked, and what it could not free,
-    # in tidy's words (R13: no key, no command). Over the limit is still no warning.
+    # in tidy's words (R13: no key, no command). Where tidy deletes, over the limit is still no
+    # warning; on native Windows with a limit it is (_check_disk, manager #8395).
     for more in (use.held_said, use.failed_said):
         if more is not None:
             said += f"; {more}"

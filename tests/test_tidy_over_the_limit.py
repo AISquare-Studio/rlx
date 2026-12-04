@@ -859,6 +859,29 @@ def test_a_delete_that_fails_is_said_once_and_the_pass_goes_on(disk: Disk) -> No
 
 
 @frees_here
+def test_a_path_under_1_gb_that_could_not_be_freed_is_the_doctor_s_warning_by_itself(
+    disk: Disk,
+) -> None:
+    """Review of PR 2 at bcb718f1, MINOR 1: a path the last pass could not free warns the Doctor's
+    disk row by itself (ruled on NIT 2 of the first review: rlx failed, and a person may have to
+    act), not only beside 1 GB tidy would free. Under 1 GB, the 1 GB rule says nothing, so the
+    warning, the shell's fix and asq's words are the failed path's alone."""
+    disk.add("ended-1", GB // 2, freeable=True)
+    disk.failing.add("ended-1")
+    done = tidy.periodic_pass(T0)
+    assert done is not None and done.failed_anew == 1 and disk.freed == []
+
+    row = diagnostics._check_disk()
+
+    failed = disk.trees / "ended-1"
+    assert f"the last pass could not free 1 path: {paths.shown(failed)}" in row.detail
+    assert "tidy would free 500.0 MB" in row.detail, "under the 1 GB rule"
+    assert row.status is CheckStatus.warn, "the failed path alone"
+    assert row.ui_fix == f"A path rlx could not free {diagnostics.DISK_FAILED_BY_HAND}"
+    assert row.fix == "rlx tidy --dry-run says why each was not freed"
+
+
+@frees_here
 def test_a_delete_that_fails_in_a_pass_that_frees_under_a_gb_is_said_on_the_board_once(
     disk: Disk,
 ) -> None:
