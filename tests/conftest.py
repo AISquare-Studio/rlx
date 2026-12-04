@@ -926,10 +926,18 @@ def no_tidy_of_the_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> P
 
     Nor does a watcher's tick run tidy's periodic job (#59), nor start its thread: a test that
     ticks a watcher over a sandbox fleet of ended agents would have that fleet tidied under it.
-    The job's own tests put it back (``tests/test_tidy_tick.py``)."""
+    The job's own tests put it back (``tests/test_tidy_tick.py``).
+
+    Nor is this machine's free space read (OA6's limit, ``tidy._volume_free``): what a row
+    said would hang on the disk the suite ran on. No volume answers, so the automatic limit is
+    unknown; a test that wants one sets the free space (``tests/test_tidy_size_limit.py``)."""
     from aisquare.services import tidy
 
+    def no_free_space(path: Path) -> tuple[int, int]:
+        raise OSError(f"the suite reads no free space of this machine's disks: {path}")
+
     system = tmp_path / "system-temp"
+    monkeypatch.setattr(tidy, "_volume_free", no_free_space)
     monkeypatch.setattr(tidy, "_system_temp_dirs", lambda: [system])
     monkeypatch.setattr(tidy, "_command_lines", lambda: [])
     monkeypatch.setattr(tidy, "pass_due", lambda at, *, last_attempt=None: False)

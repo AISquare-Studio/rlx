@@ -28,18 +28,19 @@ CODEX_VERSIONS = ("0.164.0", "0.166.0", "0.174.0")
 NATIVE_MODULE = Path(__file__).with_name("test_codex_native.py")
 
 #: When pytest dumps a native test's threads (``faulthandler_timeout``), for this suite alone:
-#: 1.5 times the slowest native test's longest passing run,
+#: 1.5 times the slowest native test's longest passing run, rounded up to ten seconds:
 #: ``test_real_codex_reaches_the_store_from_its_sandbox_and_rings_only_for_a_human`` on macOS
-#: under Codex 0.167.0 (303 s in run 45647266263, 283.6 s in 46541119203; 199-273 s on ubuntu;
-#: the macOS leg runs 0.174.0 since CX1, and this holds while that test passes there in up to
-#: 321 s, 450 / 1.4, the most ``test_codex_ci_runner`` allows). The suite's 300 s
-#: (pyproject.toml) is where that test ends on macOS, and there the dump fired as it removed
-#: its home, inside the suite's Keychain guard (an audit hook). CPython 3.12's watchdog never
-#: finishes a dump that walks a thread running an audit hook: pytest's cancel at the test's
-#: end waited for it, and the leg ran out its 30 minutes (job 144599732190). It stays under
-#: half the shortest leg's job timeout (ubuntu's 20 minutes): a test that hangs in a leg's
-#: first half is still named before the leg is cancelled.
-HANG_DUMP_SECONDS = 450
+#: under Codex 0.174.0, 336.14 s in run 47324312160 (job 145011441972; 268.41 s on ubuntu
+#: 0.174.0 in the same run, job 145011442186). It holds while that test passes in up to 364 s,
+#: 510 / 1.4, the most ``test_codex_ci_runner`` allows. Under 0.167.0 that test took 303 s on
+#: macOS (run 45647266263; 283.6 s in 46541119203; 199-273 s on ubuntu), and 450 s held it
+#: (CI5). The suite's 300 s (pyproject.toml) was where that test ended on macOS, and there
+#: the dump fired as it removed its home, inside the suite's Keychain guard (an audit hook).
+#: CPython 3.12's watchdog never finishes a dump that walks a thread running an audit hook:
+#: pytest's cancel at the test's end waited for it, and the leg ran out its 30 minutes (job
+#: 144599732190). It stays under half the shortest leg's job timeout (ubuntu's 20 minutes,
+#: 600 s): a test that hangs in a leg's first half is still named before the leg is cancelled.
+HANG_DUMP_SECONDS = 510
 
 
 def installed_version() -> str:
