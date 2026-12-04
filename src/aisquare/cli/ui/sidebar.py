@@ -667,9 +667,15 @@ def rings_the_bell(status: FleetAgentStatus) -> bool:
     return needs_model.agent_need(status) is not None
 
 
-NEEDS_YOU_TIP = f"{needs_model.MARK} an agent here {needs_model.WORDS}"
-"""What the card's and a group header's needs-you mark says, as their tooltip: the mark alone
-has no words beside it (OA3)."""
+NEEDS_YOU_TIP = f"{needs_model.MARK} this project {needs_model.WORDS}"
+"""What the card's needs-you mark says, as its tooltip: the mark alone has no words beside it
+(OA3). True of every need the mark shows (:func:`bells_of`): an agent's (waiting, a failed turn,
+one not restarted, lost or crashed, a failed hand-over) and the project's own, where no agent is
+the one in need (the manager down, tmux not answering). "An agent here" said those wrong (OA3b)."""
+
+GROUP_NEEDS_YOU_TIP = f"{needs_model.MARK} a project here {needs_model.WORDS}"
+"""What a group header's needs-you mark says, before :data:`GROUP_TIP`: one of the group's
+projects needs the person, whatever the need (OA3b)."""
 
 
 def bells_of(statuses: Iterable[FleetAgentStatus]) -> int:
@@ -1901,7 +1907,7 @@ class GroupHeader(DragHandle):
             self._text = group_header_text(entry, agents, live, styles, quiet=quiet)
             members = [*entry.members, *entry.pinned_members]
             needs = not quiet and bells_of(s for m in members for s in agents.get(m.id, [])) > 0
-            self.tooltip = f"{NEEDS_YOU_TIP} · {GROUP_TIP}" if needs else GROUP_TIP
+            self.tooltip = f"{GROUP_NEEDS_YOU_TIP} · {GROUP_TIP}" if needs else GROUP_TIP
         width = self.content_size.width
         menu = self.menu_shown
         wanted = (self._text, width, menu)

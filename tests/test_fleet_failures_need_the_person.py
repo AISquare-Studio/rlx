@@ -35,13 +35,21 @@ from textual.pilot import Pilot
 from aisquare.cli.ui import app as app_mod
 from aisquare.cli.ui.board import NEEDS_YOU, BoardPanel
 from aisquare.cli.ui.board_parts import LABEL_MIN, LaneRow
-from aisquare.cli.ui.sidebar import CardChips, bells_of, group_header_text
+from aisquare.cli.ui.sidebar import (
+    GROUP_NEEDS_YOU_TIP,
+    GROUP_TIP,
+    NEEDS_YOU_TIP,
+    CardChips,
+    GroupHeader,
+    bells_of,
+    group_header_text,
+)
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent, TeamSession
 from aisquare.services import autostop, needs
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
-from aisquare.services.project_groups import arrange
+from aisquare.services.project_groups import arrange, create_group
 from tests import windows_timers
 from tests.test_board_needs_you import (  # noqa: F401 - the fixture, by name
     MANAGER,
@@ -926,6 +934,7 @@ def test_a_lost_and_a_crashed_agent_ring_once_and_their_rows_select_them(
         await _flip(app, panel)
         seen["lane"] = _lane(panel)
         seen["chips"] = shown(card_for(app, "prj_alpha").query_one(CardChips))
+        seen["tip"] = card_for(app, "prj_alpha").query_one(CardChips).tooltip
         seen["rung"] = list(bells)
         await _flip(app, panel)
         seen["still"] = list(bells)
@@ -941,6 +950,7 @@ def test_a_lost_and_a_crashed_agent_ring_once_and_their_rows_select_them(
         "2  💤 coder-2 crashed: open it to restart it",
     ], seen["lane"]
     assert seen["chips"].split()[-1] == "●", seen["chips"]
+    assert seen["tip"] == NEEDS_YOU_TIP, seen["tip"]
     assert seen["rung"] == ["rung"] and seen["still"] == ["rung"], "one bell for the one flip"
     assert seen["opened"] == "agent-agt_alpha_coder-2"
 
@@ -965,6 +975,7 @@ def test_a_manager_down_is_one_row_and_a_new_manager_clears_it_without_a_bell(
         seen: dict[str, Any] = {
             "lane": _lane(panel),
             "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)),
+            "tip": card_for(app, "prj_alpha").query_one(CardChips).tooltip,
             "rung": list(bells),
         }
         await pilot.press("1")
@@ -978,15 +989,18 @@ def test_a_manager_down_is_one_row_and_a_new_manager_clears_it_without_a_bell(
         await _flip(app, panel)
         seen["replaced"] = _lane(panel)
         seen["replaced chips"] = shown(card_for(app, "prj_alpha").query_one(CardChips))
+        seen["replaced tip"] = card_for(app, "prj_alpha").query_one(CardChips).tooltip
         seen["after"] = list(bells)
         return seen
 
     seen = drive(go)
     assert seen["lane"] == ["1  ✗ the manager is down: open it to restart it"], seen["lane"]
     assert seen["chips"].split()[-1] == "●", seen["chips"]
+    assert seen["tip"] == NEEDS_YOU_TIP and "agent" not in seen["tip"], "the project's need (OA3b)"
     assert seen["rung"] == ["rung"]
     assert seen["opened"] == "agent-agt_alpha_manager"
     assert seen["replaced"] == [] and "●" not in seen["replaced chips"], seen["replaced"]
+    assert seen["replaced tip"] is None, "no need, no words"
     assert seen["after"] == ["rung"], "a need going rings nothing"
 
 
@@ -1011,6 +1025,7 @@ def test_tmux_silent_is_one_row_that_shows_why_and_selects_nobody(
         seen: dict[str, Any] = {
             "lane": _lane(panel),
             "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)),
+            "tip": card_for(app, "prj_alpha").query_one(CardChips).tooltip,
             "rung": list(bells),
         }
         await pilot.press("1")
@@ -1020,17 +1035,69 @@ def test_tmux_silent_is_one_row_that_shows_why_and_selects_nobody(
         script["prj_alpha"] = _alpha_rows()
         await _flip(app, panel)
         seen["back"] = _lane(panel)
+        seen["tip back"] = card_for(app, "prj_alpha").query_one(CardChips).tooltip
         seen["after"] = list(bells)
         return seen
 
     seen = drive(go)
     assert seen["lane"] == ["1  ✗ tmux isn't answering: open it to see what to do"], seen["lane"]
     assert seen["chips"].split()[-1] == "●", seen["chips"]
+    assert seen["tip"] == NEEDS_YOU_TIP and "agent" not in seen["tip"], "the project's need (OA3b)"
+    assert seen["tip back"] is None, "no need, no words"
     assert seen["rung"] == ["rung"]
     assert seen["detail"].startswith("✗ tmux isn't answering"), seen["detail"]
     assert "Doctor says what is missing" in seen["detail"], "what to do (#7523, NIT 5)"
     assert seen["stayed"], "no agent to select"
     assert seen["back"] == [] and seen["after"] == ["rung"], seen
+
+
+def _no_agent_in_need(rows: list[FleetAgentStatus], case: str) -> list[FleetAgentStatus]:
+    """Alpha's rows as ``case`` fails the project with no agent the one in need: tmux not
+    answering (``fleet_down``), or the manager crashed with none to replace it
+    (``manager_down``)."""
+    if case == "tmux silent":
+        return [row.model_copy(update={"unheard": True, "state": "unknown"}) for row in rows]
+    return [_crashed(rows[0]), *rows[1:]]
+
+
+@pytest.mark.parametrize("case", ["tmux silent", "the manager down"])
+def test_a_folded_group_s_mark_says_a_project_needs_you_while_it_does(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: Script, case: str
+) -> None:
+    """Review of #768, m1 and n1 (OA3b): alpha in a folded group, its fleet failing with no
+    agent in need. The group's line shows the dot and its tooltip says so in words true of it,
+    a project here, not an agent; once the need clears, the line's tooltip is its own again.
+    OA3's rule (an agent's own need, ``rings_the_bell``) found nothing here for tmux silent."""
+    _alpha(tmp_path, monkeypatch, script)
+    with store_session() as store:
+        group, _undo = create_group(store, "folded", ["prj_alpha"])
+        store.update_project_group(group.id, collapsed=True)
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        app.bell = lambda: None  # type: ignore[method-assign]
+        panel = await _alphas_board(pilot)  # alpha in a view: the folded group reads its rows
+
+        def line() -> tuple[str, object]:
+            header = next(h for h in app.sidebar.query(GroupHeader) if h.group.name == "folded")
+            return shown(header), header.tooltip
+
+        seen: dict[str, Any] = {"before": line()}
+        script["prj_alpha"] = _no_agent_in_need(_alpha_rows(), case)
+        await _flip(app, panel)
+        seen["failing"] = line()
+        script["prj_alpha"] = _alpha_rows()
+        await _flip(app, panel)
+        seen["back"] = line()
+        return seen
+
+    seen = drive(go)
+    assert seen["before"][1] == GROUP_TIP and "●" not in seen["before"][0], seen["before"]
+    drawn, tip = seen["failing"]
+    assert drawn.rstrip().endswith("●"), drawn
+    assert tip == f"{GROUP_NEEDS_YOU_TIP} · {GROUP_TIP}", tip
+    assert "agent" not in GROUP_NEEDS_YOU_TIP, "a project here needs the person, no agent"
+    assert seen["back"][1] == GROUP_TIP and "●" not in seen["back"][0], seen["back"]
 
 
 @pytest.fixture
