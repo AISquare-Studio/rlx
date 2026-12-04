@@ -1656,6 +1656,10 @@ def upgrade(
     from aisquare.services import service_host, service_login
 
     service_ran = _stop_the_service(plan.command)
+    # One that did not run is started after too when it starts at login, as the next login
+    # would start it, so the tray shows now and not only from that login (SV1). Read before the
+    # installer, as everything this process reads of the service is.
+    at_login = not service_ran and service_login.starts_at_login()
     # Into a release with no service, its login item goes first: there it would run a command
     # that release does not have at every login, and nothing there could take it away (M1).
     item_said, taken = _no_login_item_for(service_login, plan.target or plan.latest_version)
@@ -1701,8 +1705,8 @@ def upgrade(
     if problem is not None:
         if version is not None and not lacks_the_service(version):
             _refresh_the_login_item(plan)
-        service_said = (
-            _start_the_service_again(service_host, plan, version) if service_ran else None
+        service_said = _start_as_set(
+            service_host, plan, version, ran=service_ran, at_login=at_login
         )
         said = tuple(note for note in (item_said, service_said) if note)
         return UpgradeReport(plan, exit_code=code, version=version, problem=problem, notes=said)
@@ -1719,7 +1723,10 @@ def upgrade(
         # hooks are: a new path to rlx, a new PATH, and after the home moved (#31), the home
         # where it now is.
         _refresh_the_login_item(plan)
-    service_said = _start_the_service_again(service_host, plan, version) if service_ran else None
+    moved = home is not None and home.moved
+    service_said = _start_as_set(
+        service_host, plan, version, ran=service_ran, at_login=at_login, moved=moved
+    )
     notes: list[str] = [note for note in (item_said, service_said) if note]
     latest = plan.latest_version
     moved_elsewhere = latest is not None and not install_route.same_version(version or "", latest)
@@ -1843,11 +1850,42 @@ def _stop_the_service(command: str) -> bool:
         raise UpgradeRefused(f"{exc}: the upgrade replaces nothing under it", command) from exc
 
 
+def _start_as_set(
+    service_host: ModuleType,
+    plan: UpgradePlan,
+    version: str | None,
+    *,
+    ran: bool,
+    at_login: bool,
+    moved: bool = False,
+) -> str | None:
+    """The service after an upgrade that put a release in place (SV1): started again when it ran
+    before (``ran``), and started now when it did not but starts at login (``at_login``, read
+    before the installer), as the next login would start it, so the tray shows now. One that
+    did not run is started only into a release told to have the service: where the release in
+    place has none, or could not be told, nothing is said of it. ``None`` when nothing was to
+    do; a service the person turned off stays off. A failed install never asks: it starts again
+    only the service it stopped (#2927), whatever its item says, as the upgrade did not happen.
+
+    After the home's move (``moved``), a service that runs was started by the new install's
+    mover, which said so: the upgrade stopped it before the installer, and the mover, finding
+    none, starts one that starts at login (``home_migration``). Said once, by the move, not again
+    here of the same process (coder-tray-extra's #7950)."""
+    if moved and service_host.running_service() is not None:
+        return None
+    if ran:
+        return _start_the_service_again(service_host, plan, version)
+    if not at_login or version is None or lacks_the_service(version):
+        return None
+    return _start_the_service_again(service_host, plan, version, ran=False)
+
+
 def _start_the_service_again(
-    service_host: ModuleType, plan: UpgradePlan, version: str | None
+    service_host: ModuleType, plan: UpgradePlan, version: str | None, *, ran: bool = True
 ) -> str:
-    """Start the rlx service that :func:`_stop_the_service` stopped, as a new process of the
-    install now in place: what the upgrade says of it.
+    """Start the rlx service that :func:`_stop_the_service` stopped (``ran``), or one that did
+    not run and starts at login (:func:`_start_as_set`), as a new process of the install now in
+    place: what the upgrade says of it.
 
     On that install's interpreter (``plan.route.facts.executable``, the one the version check
     asks), never this process's: the installer has replaced what this one runs. And only into
@@ -1863,7 +1901,13 @@ def _start_the_service_again(
     try:
         service = service_host.start_service(argv=[*command, "run"])
     except service_host.ServiceError as exc:
-        return f"the {service_host.SERVICE} did not start again: {exc}"
+        said: str = service_host.not_started(str(exc), again=ran)
+        return said
+    if not ran:
+        return (
+            f"the {service_host.SERVICE} runs now (pid {service.pid}), on {service.version}, "
+            "as it starts at login"
+        )
     return f"the {service_host.SERVICE} runs again (pid {service.pid}), on {service.version}"
 
 
