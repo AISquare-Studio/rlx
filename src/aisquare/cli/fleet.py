@@ -34,7 +34,7 @@ from aisquare.core import harness
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters import agents_named, recorded_adapter
 from aisquare.core.agent_adapters.types import staged_label
-from aisquare.core.claude_accounts import agent_label
+from aisquare.core.claude_accounts import account_agents_named, agent_label
 from aisquare.core.console import stdout_console
 from aisquare.core.state import get_state
 from aisquare.models import FleetAgentStatus, ProjectInfo
@@ -329,7 +329,8 @@ def spawn(
         typer.Option(
             "--account",
             "-a",
-            help="Account to run under, one of the agent's own (Claude Code or Codex): a "
+            help="Account to run under, one of the agent's own "
+            f"({account_agents_named()}): a "
             "slot number, alias or email (see `rlx accounts`); default: the role's "
             "binding, the project default, then the machine default. -a is this option's, "
             "as launch's is (Codex's own --ask-for-approval: spell it out, or after --).",

@@ -16,9 +16,11 @@ a throwaway home):
   revoked_reason_code?}``. Kimi renews the access token in every process of its own, under
   its own lock, and writes the file anew each time.
 - **Who is signed in** is only Kimi's to say: ``GET {base}/me`` with the access token
-  (``user_id``, ``email``, ``nickname``, ``user_level_name``…). A usage read asks it when the
-  login changed or a day went by and keeps, in the slot's :data:`PROFILE_FILE`, the id, the
-  name the Accounts page shows and the plan tier; never a token.
+  (``user_id``, ``email``, ``nickname``, ``user_level_name``…). A usage read, and a sign-in that
+  landed, ask it when the login changed or a day went by and keep, in the slot's
+  :data:`PROFILE_FILE` (0600), the name the Accounts page shows (the email, else the nickname)
+  and the plan tier, for display alone (decision 104, as a Claude Code slot's email): never the
+  id, a token or anything else ``/me`` says (:class:`KimiProfile`).
 - **Usage** is ``GET {base}/usages``, the answer Route A's Kimi-backed slots read
   (``claude_kimi.usage_from``): a refused login is ``token_rejected``.
 - **Folder trust** is ``workspace-trust/wd_<slug>_<sha256(root)[:12]>``, a JSON document
@@ -52,7 +54,12 @@ from aisquare.core.claude_sharing import SharingError, TrustScope
 from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage, UsageCause
 
 if TYPE_CHECKING:
-    from aisquare.core.agent_adapters.types import SharedMemory, SharePart, UsageFetch
+    from aisquare.core.agent_adapters.types import (
+        SharedMemory,
+        SharePart,
+        SlotProfile,
+        UsageFetch,
+    )
 
 AGENT = "kimi"
 HOME_VAR = "KIMI_CODE_HOME"
@@ -64,7 +71,6 @@ PLAIN_VARS: Mapping[str, str] = MappingProxyType({HOME_VAR: "AISQUARE_PLAIN_KIMI
 PLAIN_SLOT = -3
 """The plain ``kimi``'s reserved number, the owner's own ``~/.kimi-code``: below every managed
 slot of any agent (Claude Code's plain is 1, Codex's 0; the suite's fakes hold -1 and -2)."""
-INSTALL_COMMAND = "npm install -g @moonshot-ai/kimi-code"
 SIGN_IN_ARGS = ("login",)
 """``kimi login``: its device-code sign-in, in the region the slot's marker names."""
 
@@ -281,45 +287,65 @@ def token_state(account: ClaudeAccount) -> str:
 
 @dataclass(frozen=True)
 class Profile:
-    """What ``/me`` said of a login, as :data:`PROFILE_FILE` keeps it."""
+    """What ``/me`` said of a login, as :data:`PROFILE_FILE` keeps it: what a person reads, and
+    no id (decision 104)."""
 
-    user_id: str
     name: str
     plan: str | None
     login: str
-    """The :func:`login_fingerprint` it was read for."""
+    """The :func:`profile_key` of the login it was read for."""
     read_at: datetime
 
 
+def profile_key(login: Login) -> str | None:
+    """Which login a profile was read for: a digest of its refresh token (its access token's
+    with none), never the token. Kimi renews the access token in its sessions and keeps the
+    refresh token; a sign-in, the same account's or another's, brings a new one, so a profile
+    read before it is not the new login's (:func:`identity`). ``None`` with neither."""
+    token = login.refresh_token or login.access_token
+    if token is None:
+        return None
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()[:32]
+
+
 def read_profile(account: ClaudeAccount) -> Profile | None:
+    """The slot's profile as written, whichever login it was read for; ``None`` with none."""
     try:
         data = _json((account.config_dir / PROFILE_FILE).read_bytes())
     except OSError:
         return None
     if data is None:
         return None
-    user, name, login = _string(data.get("user_id")), _string(data.get("name")), data.get("login")
-    when = _string(data.get("read_at"))
+    name, login, when = _string(data.get("name")), data.get("login"), _string(data.get("read_at"))
     try:
         read_at = datetime.fromisoformat(when) if when else None
     except ValueError:
         read_at = None
-    if user is None or name is None or not isinstance(login, str) or read_at is None:
+    if name is None or not isinstance(login, str) or read_at is None:
         return None
-    return Profile(user, name, _string(data.get("plan")), login, read_at)
+    return Profile(name, _string(data.get("plan")), login, read_at)
+
+
+def _current_profile(account: ClaudeAccount) -> Profile | None:
+    """The slot's profile while it is its login's (:func:`profile_key`): one read for an earlier
+    login says nothing of this one, which reads :data:`PENDING_IDENTITY` until ``/me`` says."""
+    login = _login(account)
+    if login is None or not login.usable:
+        return None
+    found = read_profile(account)
+    return found if found is not None and found.login == profile_key(login) else None
 
 
 def profile_from(body: bytes, login: str, now: datetime) -> Profile | None:
-    """What a ``/me`` answer's ``body`` says of the login, or ``None`` when it names no user:
-    its id, a name to show (the email, else the nickname, else the id) and the plan tier
-    (``user_level_name``). Nothing else of it is read or kept."""
+    """What a ``/me`` answer's ``body`` says of the login, or ``None`` when it names no user (no
+    ``user_id``): a name to show, the email, else the nickname, else :data:`PENDING_IDENTITY`,
+    and the plan tier (``user_level_name``). Nothing else of it is read or kept: not the id,
+    which only tells the answer is a user's."""
     data = _json(body)
     if data is None:
         return None
     raw_id = data.get("user_id")
-    user = str(raw_id) if isinstance(raw_id, int) and not isinstance(raw_id, bool) else None
-    user = user or _string(raw_id)
-    if user is None:
+    if _string(raw_id) is None and not (isinstance(raw_id, int) and not isinstance(raw_id, bool)):
         return None
     shown = next(
         (
@@ -327,16 +353,15 @@ def profile_from(body: bytes, login: str, now: datetime) -> Profile | None:
             for text in (_string(data.get("email")), _string(data.get("nickname")))
             if text is not None and _SHOWN_NAME.fullmatch(text)
         ),
-        f"Kimi user {user}",
+        PENDING_IDENTITY,
     )
     tier = _string(data.get("user_level_name"))
     plan = tier if tier is not None and _TIER_NAME.fullmatch(tier) else None
-    return Profile(user, shown, plan, login, now)
+    return Profile(shown, plan, login, now)
 
 
 def write_profile(account: ClaudeAccount, found: Profile) -> None:
     body = {
-        "user_id": found.user_id,
         "name": found.name,
         "plan": found.plan,
         "login": found.login,
@@ -348,21 +373,22 @@ def write_profile(account: ClaudeAccount, found: Profile) -> None:
 
 
 def identity(account: ClaudeAccount) -> ClaudeIdentity | None:
-    """Who the slot is signed in as: its profile's name and id once a usage read asked
-    ``/me``, else :data:`PENDING_IDENTITY`, told apart from every other slot's by its number
-    (a rate-limit wait is kept per login: ``services.claude_accounts``). ``None`` with no
-    usable login."""
+    """Who the slot is signed in as: its profile's name once ``/me`` was asked for this login,
+    else :data:`PENDING_IDENTITY`, told apart from every other slot's by its number (a
+    rate-limit wait is kept per login: ``services.claude_accounts``). No id: ``account_uuid``
+    is ``None`` for a named one (decision 104). ``None`` with no usable login."""
     if not signed_in(account):
         return None
-    found = read_profile(account)
-    if found is not None:
-        return ClaudeIdentity(email=found.name, account_uuid=f"kimi:{found.user_id}")
+    found = _current_profile(account)
+    if found is not None and found.name != PENDING_IDENTITY:  # a name to show: an email or one
+        return ClaudeIdentity(email=found.name)
     return ClaudeIdentity(email=PENDING_IDENTITY, account_uuid=f"kimi-slot:{account.slot}")
 
 
 def plan(account: ClaudeAccount) -> str | None:
-    """The plan tier ``/me`` named (``Ultra``, ``Allegretto``…), from the slot's profile."""
-    found = read_profile(account) if signed_in(account) else None
+    """The plan tier ``/me`` named (``Ultra``, ``Allegretto``…), from the slot's profile for
+    its login."""
+    found = _current_profile(account)
     return found.plan if found is not None else None
 
 
@@ -374,10 +400,7 @@ def _refresh_profile(
     written, leaves the profile as it was."""
     from aisquare.core.agent_adapters import claude_kimi
 
-    try:
-        stamp = login_fingerprint(account)
-    except LoginUnreadable:
-        return
+    stamp = profile_key(login)
     held = read_profile(account)
     fresh = held is not None and held.login == stamp and now - held.read_at < PROFILE_MAX_AGE
     if stamp is None or fresh or login.api is None or login.access_token is None:
@@ -389,6 +412,18 @@ def _refresh_profile(
             write_profile(account, found)
         except OSError:
             return
+
+
+class KimiProfile:
+    """The slot's :data:`PROFILE_FILE` (``agent_adapters.types.SlotProfile``): ``/me``'s name
+    and plan tier for display, read again where a sign-in landed (:meth:`refresh`)."""
+
+    files: tuple[str, ...] = (PROFILE_FILE,)
+
+    def refresh(self, account: ClaudeAccount, *, now: datetime, fetch: UsageFetch) -> None:
+        login = _login(account)
+        if login is not None and login.usable and not login.expired(now):
+            _refresh_profile(account, login, now, fetch)
 
 
 # --- usage ---------------------------------------------------------------------------------------
@@ -552,7 +587,13 @@ class KimiFolderTrust:
 
 
 class KimiAccounts:
-    """Kimi Code CLI's answers to the accounts slot (``agent_adapters.types.AgentAccounts``)."""
+    """Kimi Code CLI's answers to the accounts slot (``agent_adapters.types.AgentAccounts``).
+
+    ``install_command`` is the adapter's ``install_hint``, handed over where the adapter makes
+    its slot: the one place the install line is spelled."""
+
+    def __init__(self, install_command: str) -> None:
+        self.install_command = install_command
 
     agent = AGENT
     home_env = HOME_VAR
@@ -561,7 +602,6 @@ class KimiAccounts:
     dir_name = "kimi-accounts"
     plain_slot = PLAIN_SLOT
     plain_label = "plain kimi"
-    install_command = INSTALL_COMMAND
     network_usage = True
     legacy_slots = False
     noun = "Kimi Code"
@@ -596,6 +636,7 @@ class KimiAccounts:
     opt_in = True  # decision 100: never an automatic pick until the owner enables it
     limits_from_errors = True  # an idle slot's token is renewed by its next session alone
     regions: tuple[str, ...] = tuple(KIMI_REGIONS)  # global first: a new slot's unless told
+    profile: SlotProfile | None = KimiProfile()  # /me's name and tier: Kimi's login names none
 
     def prepare_slot(self, home: Path, region: str | None) -> None:
         write_region(home, region or self.regions[0])

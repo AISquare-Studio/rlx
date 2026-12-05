@@ -52,6 +52,7 @@ shows the last good reading (:func:`_refresh_stale`).
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -390,14 +391,16 @@ def overview() -> AccountsOverview:
     "Offline" still holds: the registry is a local SQLite read. A store that
     cannot be opened costs the ARRANGEMENT (order, aliases, disabled flags)
     and never the listing — see :func:`list_accounts`. ``installs`` has every
-    agent with account slots; Claude Code's is ``claude`` too, as it always was.
+    agent with account slots that rlx offers here (``core.offered_agents``: an opt-in one's,
+    Kimi Code's, only where it is installed or has a slot); Claude Code's is ``claude`` too, as
+    it always was.
 
     The registry's read and the logins' rows (:func:`describe_all`) share ONE store
     session: asq reads the overview on its two-second tick, and over SSH the rows of the
     slots locked there opened a second session each time their memo lapsed (tester's
     reopen of #18, seq 5229).
     """
-    installs = {agent: install(agent) for agent in core.account_agents()}
+    installs = {agent: install(agent) for agent in core.offered_agents()}
     try:
         with store_session() as store:
             accounts = _arranged(store)
@@ -3076,7 +3079,12 @@ def _login_key(account: ClaudeAccount, now: datetime) -> str | None:
     """
     who = core.identity(account)
     if who is not None:
-        return f"login:{who.account_uuid or ''}:{who.email}"
+        key = f"login:{who.account_uuid or ''}:{who.email}"
+        if core.kind(account.agent).profile is not None:
+            # A name rlx keeps for display alone (Kimi Code's /me, decision 104) reaches the
+            # store as its digest, never as itself.
+            return "login:" + hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
+        return key
     return _token_fingerprint(account, now)
 
 
@@ -4914,6 +4922,35 @@ def provider_limit_notice(
     return core.kimi_limit_notice(message, now=moment, reading=reading)
 
 
+def unnamed_limit_notice(
+    slot: int | None, *, agent: str, now: datetime | None = None
+) -> core.LimitNotice | None:
+    """A quota error on ``agent``'s slot whose words name no window, for an agent whose limits
+    come from its errors (``AgentAccounts.limits_from_errors``: Kimi Code's): the window the
+    slot's ``/usages`` shows spent now, with its reset, else a short mark
+    (``core.unnamed_limit_notice``), so the next automatic pick does not take the slot straight
+    back. One read of the slot's usage, from the hook (the reading on record when that read
+    fails); ``None`` for another agent, and for a slot that cannot be found."""
+    try:
+        if not core.kind(agent).limits_from_errors:
+            return None
+    except ValueError:
+        return None
+    account = core.find_account(slot, agent) if slot is not None else None
+    if account is None:
+        return None
+    moment = now or _now()
+    reading: ClaudeUsage | None = None
+    with contextlib.suppress(Exception):  # best effort: the mark is made all the same
+        reading = usage(account, now=moment)
+    if reading is None or not reading.available:
+        with contextlib.suppress(sqlite3.Error, OSError):
+            reading = _on_record(
+                [account], max_age=LAST_GOOD_LOOKBACK.total_seconds(), now=moment
+            ).get(account.slot)
+    return core.unnamed_limit_notice(reading, now=moment)
+
+
 def limit_marks(*, now: datetime | None = None) -> dict[AccountKey, list[LimitMark]]:
     """Every limit mark still in force at ``now``, by its account's agent and number; ``{}``
     when the store cannot be read (a pick then reads usage as it did before #277)."""
@@ -6633,6 +6670,20 @@ def shared_login_note(account: ClaudeAccount) -> str:
     )
 
 
+def refresh_profile(account: ClaudeAccount, *, fetch: Fetch | None = None) -> None:
+    """Ask who ``account``'s login is, for an agent whose login names nobody (``AgentAccounts.
+    profile``: Kimi Code's ``/me``, through ``fetch``, :func:`http_get` unless given), when its
+    profile is missing, old or another login's: what a sign-in that landed runs before
+    :func:`complete_sign_in` (the add command, the Accounts page), so the slot names the login
+    that landed rather than nobody until its next usage read. Nothing for every other agent.
+    Best effort: a failure leaves the profile as it was."""
+    kept = core.kind(account.agent).profile
+    if kept is None:
+        return
+    with contextlib.suppress(Exception):
+        kept.refresh(account, now=_now(), fetch=fetch or http_get)
+
+
 def complete_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus:
     """Wire the newly signed-in directory like any other: aisquare's hooks into its settings.
 
@@ -6785,13 +6836,22 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
             "its Kimi Code key file was deleted (the key itself stays valid in the "
             "Kimi Code Console until you revoke it there)"
         )
+    kept = core.kind(account.agent).profile
+    if kept is not None:
+        # Who rlx said it was goes with the slot (decision 104): never kept in the retired
+        # folder, nor handed to the role bindings below.
+        for name in kept.files:
+            (account.config_dir / name).unlink(missing_ok=True)
     moved = core.remove_account(account)
     # After the rename, never before: the number is free again the moment the
     # directory moves, and a default or alias left behind would be inherited by
     # whatever `add` puts in that slot next.
     forget_arrangement(account.slot, account)
-    # Only an email can stand in for the slot: an API-key login reads `API key`.
+    # Only an email can stand in for the slot: an API-key login reads `API key`; and never one
+    # rlx kept for display alone (a profile's, decision 104).
     email = identity.email if identity is not None and "@" in identity.email else None
+    if kept is not None:
+        email = None
     _retarget_bindings(account.slot, alias, email, notes, signed_by=signed_by)
     return moved
 

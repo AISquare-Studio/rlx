@@ -2656,7 +2656,13 @@ class AgentAccounts(Protocol):
     whose marker field is a Kimi-backed slot's, ``claude_kimi.AUTO_FIELD``). A flag and a
     role binding run it all the same. Kimi Code's (decision 100, as a Kimi-backed Claude
     Code slot's, decision 9): a Kimi plan's quota is spent only where the owner said. False
-    for Claude Code's and Codex's."""
+    for Claude Code's and Codex's.
+
+    Nor does rlx offer such an agent where it is not here (decision 103): until it is
+    installed or has a slot, ``aisquare accounts`` lists no install of it and its last line
+    names no ``--agent`` for it, a hand-over has nowhere on it to go and the SSH refusal names
+    it not (``core.claude_accounts.offered_agents``); the accounts commands' ``--agent`` help
+    names it never. A machine without it reads as it did before it had accounts."""
 
     limits_from_errors: bool
     """Whether an account of it whose usage cannot be read now still has room in a pick while
@@ -2680,6 +2686,11 @@ class AgentAccounts(Protocol):
         ``region`` (one of :attr:`regions`) or the first of them. Nothing for an agent with no
         :attr:`regions`. ``OSError`` when the home cannot be written."""
         ...
+
+    profile: SlotProfile | None
+    """What rlx itself keeps in a slot to say who is signed in there, when the agent's own
+    login names nobody: Kimi Code's ``/me`` answer (decision 104). ``None`` for an agent whose
+    login file names its person (Claude Code's ``.claude.json``, Codex's ``auth.json``)."""
 
     def plain_home(self, home: Path, plain: Mapping[str, str]) -> Path:
         """The plain home, from the shell's own launch variables (``plain``)."""
@@ -2803,6 +2814,27 @@ class FolderTrust(Protocol):
         """Record a yes for each of ``keys`` in the account's file; those written. A key
         already trusted is left out, and nothing else in the file changes. Raises
         ``core.claude_sharing.SharingError``, the file left as it was."""
+        ...
+
+
+class SlotProfile(Protocol):
+    """Who a slot is signed in as, kept by rlx in the slot (:attr:`AgentAccounts.profile`):
+    the name a person reads there (an email, else a nickname) and the plan tier, for display
+    alone (decision 104). Never an id, never a token; and what it names never reaches the
+    store, a log, the board or metrics: a usage wait is keyed by a digest of it
+    (``services.claude_accounts._login_key``), a removed slot's role bindings are not
+    retargeted to it, and the slot's removal deletes :attr:`files` rather than keep them in
+    the retired folder."""
+
+    files: tuple[str, ...]
+    """The files it is kept in, by their names in the slot's home."""
+
+    def refresh(self, account: ClaudeAccount, *, now: datetime, fetch: UsageFetch) -> None:
+        """Ask the agent's service who ``account``'s login is, when the profile is missing, old
+        or another login's, and keep the answer: what a sign-in that landed runs
+        (``services.claude_accounts.complete_sign_in``), so a new login reads as itself at
+        once. Best effort: a refusal, the network or a file that cannot be written leave the
+        profile as it was."""
         ...
 
 

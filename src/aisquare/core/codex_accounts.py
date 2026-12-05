@@ -62,7 +62,7 @@ from aisquare.models import (
 )
 
 if TYPE_CHECKING:
-    from aisquare.core.agent_adapters.types import SharedMemory, SharePart
+    from aisquare.core.agent_adapters.types import SharedMemory, SharePart, SlotProfile
 
 AGENT = "codex"
 HOME_VAR = "CODEX_HOME"
@@ -664,6 +664,7 @@ class CodexAccounts:
     opt_in = False  # every slot of it is an automatic pick's from the start
     limits_from_errors = False  # its readings are its limits
     regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
+    profile: SlotProfile | None = None  # its `auth.json` names its person
 
     def prepare_slot(self, home: Path, region: str | None) -> None:
         return None

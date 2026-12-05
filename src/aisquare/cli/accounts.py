@@ -55,6 +55,7 @@ from aisquare.models import (
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountStatus,
+    ClaudeIdentity,
     ClaudeUsage,
     ProjectInfo,
 )
@@ -92,25 +93,33 @@ ProjectOpt = Annotated[
 def whose_account_help() -> str:
     """``--agent``'s help: the default agent, then every other agent with account slots, by
     their ids, a beta one's with its mark (``types.stage_mark``): ``Whose account:
-    claude-code (the default) or codex.``"""
+    claude-code (the default) or codex.`` Not an opt-in agent's (``AgentAccounts.opt_in``:
+    Kimi Code's): it is offered where it is here, on ``aisquare accounts``' last line
+    (:func:`_other_agents_choice`), and a help is drawn before anything is looked at
+    (decision 103). ``--agent`` takes it all the same."""
     first = default_adapter()
     named = [f"{first.id}{stage_mark(first)} (the default)"]
     named += [
         f"{each.id}{stage_mark(each)}"
         for each in adapters()
-        if each.accounts is not None and each is not first
+        if each.accounts is not None and each is not first and not each.accounts.opt_in
     ]
     return f"Whose account: {' or '.join(named)}."
 
 
-def _other_agents_choice() -> str:
+def _other_agents_choice(overview: AccountsOverview | None = None) -> str:
     """`` [--agent codex]``: the other agents with account slots ``accounts add`` takes,
-    a beta one's with its mark (``types.stage_mark``); ``""`` with none."""
+    a beta one's with its mark (``types.stage_mark``); ``""`` with none. An opt-in agent's
+    (Kimi Code's) only where ``overview`` lists its install, which it does where the agent is
+    installed or has a slot (``core.offered_agents``, decision 103)."""
     first = default_adapter()
+    offered = overview.installs if overview is not None else {}
     others = [
         f"{each.id}{stage_mark(each)}"
         for each in adapters()
-        if each.accounts is not None and each is not first
+        if each.accounts is not None
+        and each is not first
+        and (not each.accounts.opt_in or each.id in offered)
     ]
     return f" [--agent {' | '.join(others)}]" if others else ""
 
@@ -163,8 +172,7 @@ RegionOpt = Annotated[
     str | None,
     typer.Option(
         "--region",
-        help="global (kimi.ai) or china (kimi.com). --kimi: found by trying both when not "
-        "given; --agent kimi: the region its sign-in goes to, global when not given.",
+        help="--kimi: global (kimi.ai) or china (kimi.com). Found by trying both when not given.",
         metavar="REGION",
     ),
 ]
@@ -218,6 +226,15 @@ def _resolve(ref: str) -> ClaudeAccount:
         fail(str(exc), error="ambiguous_account", ref=ref, detail=str(exc))
     except accounts_service.NoSuchAccount as exc:
         fail(str(exc), error="unknown_account", ref=ref)
+
+
+def _signed_in_as(described: ClaudeAccountStatus, landed: ClaudeIdentity) -> str:
+    """Who an added slot signed in as: who the login landed as, or for an agent whose login
+    names nobody, who its profile, asked as the sign-in completed, says (Kimi Code's ``/me``,
+    ``AgentAccounts.profile``)."""
+    if core.kind(described.account.agent).profile is not None and described.identity is not None:
+        return described.identity.email
+    return landed.email
 
 
 def _fail_not_installed(exc: Exception, agent: str = core.AGENT) -> NoReturn:
@@ -465,7 +482,7 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             )
     console.print(
         Text(
-            f"add one: {prog.word()} accounts add{_other_agents_choice()} · open one: "
+            f"add one: {prog.word()} accounts add{_other_agents_choice(overview)} · open one: "
             f"{prog.word()} "
             "accounts run <slot> · the Accounts page in rlx does both",
             style="dim",
@@ -1415,11 +1432,11 @@ def add(
             browser_add = f"{prog.word()} accounts add --agent {whose} --browser"
             said += f". {slots.browser_sign_in_hint}: {browser_add}"
         fail(said, error="not_signed_in")
+    accounts_service.refresh_profile(account)  # who it is, where the login names nobody
     described = accounts_service.complete_sign_in(account)
     name = core.kind(whose).noun
-    console.print(
-        Text.assemble(("✓ ", "green"), f"Added {name} account {account.slot}: {landed.email}")
-    )
+    who = _signed_in_as(described, landed)
+    console.print(Text.assemble(("✓ ", "green"), f"Added {name} account {account.slot}: {who}"))
     if described.detail:
         console.print(described.detail, markup=False, style="yellow")
     if not described.hooks_installed:

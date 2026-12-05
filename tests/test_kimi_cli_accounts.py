@@ -59,7 +59,7 @@ QUOTA = (
     "https://www.kimi.com/membership/subscription?tab=quota"
 )
 #: The record Kimi Code 2.9.0 wrote for the turn its monthly quota failed (its modelSteps out).
-QUOTA_TURN_ENDED = {
+QUOTA_TURN_ENDED: dict[str, Any] = {
     "type": "turn.ended",
     "agentId": "main",
     "turnId": 10,
@@ -107,12 +107,14 @@ def _sign_in(
     expires_at: datetime | None = None,
     revoked: bool = False,
     access: bool = True,
+    refresh: str | None = None,
 ) -> None:
-    """A Kimi Code login in ``home``, as ``kimi login`` leaves it: fake tokens."""
+    """A Kimi Code login in ``home``, as ``kimi login`` leaves it: fake tokens. ``refresh`` keeps
+    another login's refresh token, as Kimi's renewal of the access token does."""
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.toml").write_text(_config(base_url), encoding="utf-8")
     body: dict[str, Any] = {
-        "refresh_token": f"kimi-test-refresh-{name}",
+        "refresh_token": refresh or f"kimi-test-refresh-{name}",
         "expires_at": (expires_at or datetime.now(UTC) + timedelta(minutes=15)).timestamp(),
         "scope": "kimi-code",
         "token_type": "Bearer",
@@ -225,18 +227,22 @@ def test_add_signs_a_new_slot_in_to_the_region_it_names_and_holds_it_out(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch, stub_kimi: Path
 ) -> None:
     """``accounts add --agent kimi --region china``: the slot's marker names the region
-    before ``kimi login`` runs in it, the login lands, and the add ends saying the slot is
-    out of automatic selection until the owner enables it (decision 100)."""
+    before ``kimi login`` runs in it, the login lands, ``/me`` is asked as it lands (in the
+    region's host) so the add names who signed in, and the add ends saying the slot is out of
+    automatic selection until the owner enables it (decision 100)."""
     from aisquare.cli import accounts as accounts_cli
 
     monkeypatch.setattr(accounts_cli, "not_interactive_reason", lambda: None)
+    api = _Kimi(me={"kimi-test-access-stub": ME})
+    monkeypatch.setattr(service, "http_get", api)
 
     result = CliRunner().invoke(app, ["accounts", "add", "--agent", "kimi", "--region", "china"])
 
     assert result.exit_code == 0, result.output
     [slot] = core.managed_accounts("kimi")
     assert (slot.config_dir / "stub-saw-region").read_text(encoding="utf-8") == "mainland-cn\n"
-    assert f"Added Kimi Code account {slot.slot}: {kimi.PENDING_IDENTITY}" in result.stderr
+    assert api.calls == [(f"{CHINA_API}/me", "kimi-test-access-stub")]
+    assert f"Added Kimi Code account {slot.slot}: owner@example.com" in result.stderr
     assert f"out of automatic selection until you opt in: rlx accounts enable {slot.slot}" in (
         " ".join(result.stderr.split())
     )
@@ -310,18 +316,68 @@ def test_usages_reads_its_windows_and_me_names_the_slot_once_a_day(fake_home: Pa
         (f"{GLOBAL_API}/me", "kimi-test-access-one"),
     ]
     who = accounts.identity(account)
-    assert who is not None and (who.email, who.account_uuid) == (
-        "owner@example.com",
-        "kimi:d1kimi000test",
-    )
+    assert who is not None and (who.email, who.account_uuid) == ("owner@example.com", None)
     assert accounts.subscription(account) == "Allegretto"
     kept = (account.config_dir / kimi.PROFILE_FILE).read_bytes()
     assert b"kimi-test-" not in kept and b"+10000000000" not in kept  # no token, no phone
+    assert b"d1kimi000test" not in kept  # no id (decision 104)
 
     accounts.usage(account, now=now + timedelta(hours=1), fetch=api)
     assert [url for url, _ in api.calls].count(f"{GLOBAL_API}/me") == 1  # fresh: not asked
     accounts.usage(account, now=now + timedelta(days=1, minutes=1), fetch=api)
     assert [url for url, _ in api.calls].count(f"{GLOBAL_API}/me") == 2  # a day on: asked
+
+
+def test_a_new_login_never_reads_as_the_last_and_its_landing_asks_who_it_is(
+    fake_home: Path,
+) -> None:
+    """A profile names the login it was read for (by its refresh token's digest). Kimi's
+    renewal of the access token keeps the refresh token: the same name, ``/me`` not asked
+    again. A log-in over the slot, as another account, never reads as the last one, its name
+    or its plan: until ``/me`` says, it is :data:`kimi.PENDING_IDENTITY`, and the landing asks
+    (``refresh_profile``, which the add command and the Accounts page run)."""
+    now = datetime.now(UTC)
+    account = _slot("one", expires_at=now + timedelta(days=3))
+    accounts = KIMI.accounts
+    assert accounts is not None
+    second = {**ME, "email": "second@example.com", "user_level_name": "Moderato"}
+    api = _Kimi(
+        {
+            "kimi-test-access-one": _usages(0.4, now=now),
+            "kimi-test-access-renewed": _usages(0.5, now=now),
+        },
+        me={"kimi-test-access-one": ME, "kimi-test-access-two": second},
+    )
+    accounts.usage(account, now=now, fetch=api)
+    assert _named(account) == ("owner@example.com", "Allegretto")
+
+    _sign_in(account.config_dir, "renewed", expires_at=now + timedelta(days=3), refresh=_one())
+    assert _named(account) == ("owner@example.com", "Allegretto")
+    accounts.usage(account, now=now + timedelta(minutes=5), fetch=api)
+    assert [url for url, _ in api.calls].count(f"{GLOBAL_API}/me") == 1
+
+    before = accounts.login_fingerprint(account)
+    _sign_in(account.config_dir, "two", expires_at=now + timedelta(days=3))
+    landed = service.sign_in_landed(account, since=before)
+    assert landed is not None and landed.email == kimi.PENDING_IDENTITY
+    assert _named(account) == (kimi.PENDING_IDENTITY, None)
+
+    service.refresh_profile(account, fetch=api)
+
+    assert api.calls[-1] == (f"{GLOBAL_API}/me", "kimi-test-access-two")
+    assert _named(account) == ("second@example.com", "Moderato")
+
+
+def _one() -> str:
+    return "kimi-test-refresh-one"
+
+
+def _named(account: ClaudeAccount) -> tuple[str | None, str | None]:
+    """Who the slot reads as and its plan, as the Accounts page shows them."""
+    accounts = KIMI.accounts
+    assert accounts is not None
+    who = accounts.identity(account)
+    return (who.email if who is not None else None), accounts.subscription(account)
 
 
 def test_a_usage_read_that_fails_says_why_and_sends_no_token_it_should_not(
@@ -492,6 +548,147 @@ def test_a_reading_of_a_fresh_month_lifts_its_monthly_mark(board: ProjectInfo) -
     service.read_usage([full, fresh], fetch=api)
 
     assert _marks(full) == [claude_kimi.MONTHLY] and _marks(fresh) == []
+
+
+@pytest.mark.parametrize("usages", ["a-week-spent", "none-spent", "unread"])
+def test_a_quota_whose_words_name_no_window_still_marks_its_slot(
+    board: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, usages: str
+) -> None:
+    """A quota error in words outside Kimi's three (another language's, ``quota exhausted``),
+    its wire naming no window either: the hook reads the slot's ``/usages`` and marks the
+    window it shows spent, with its reset; with none spent, or none read, a short mark of the
+    session window (``core.UNNAMED_LIMIT_WAIT``). Either way the next automatic pick does not
+    take the slot straight back (decision 32)."""
+    now = datetime.now(UTC)
+    slot = _slot("one", expires_at=now + timedelta(days=3))
+    unnamed = {**QUOTA_TURN_ENDED, "error": {**QUOTA_TURN_ENDED["error"], "message": "配额已用尽"}}
+    wire = _wire(tmp_path / "wire.jsonl", unnamed)
+    _running(board, slot, "sess-kimi", wire)
+    answers = {
+        "a-week-spent": {"kimi-test-access-one": _usages(0.3, week=1.0, month=0.5, now=now)},
+        "none-spent": {"kimi-test-access-one": _usages(0.3, week=0.6, month=0.5, now=now)},
+        "unread": {},
+    }[usages]
+    api = _Kimi(answers)
+    monkeypatch.setattr(service, "http_get", api)
+
+    hooks_service.turn_failed(
+        session_id="sess-kimi",
+        error="rate_limit",
+        message="quota exhausted",
+        transcript_path=str(wire),
+        cwd=board.root,
+        agent="kimi",
+    )
+
+    assert api.calls[0] == (f"{GLOBAL_API}/usages", "kimi-test-access-one")  # then /me, if due
+    with store_session() as store:
+        session = store.get_session("sess-kimi")
+    assert session is not None and session.state == "limited"
+    resets = session.limit_resets_at
+    assert resets is not None
+    if usages == "a-week-spent":
+        assert _marks(slot) == [claude_kimi.WEEKLY]
+        assert abs(resets - (now + timedelta(days=3))) < timedelta(minutes=1)
+    else:
+        assert _marks(slot) == [claude_kimi.SESSION]
+        assert abs(resets - (now + core.UNNAMED_LIMIT_WAIT)) < timedelta(minutes=1)
+
+
+def test_a_claude_code_rate_limit_naming_no_window_reads_nothing_more(
+    board: ProjectInfo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Claude Code's limit names its reset in its own words: the Kimi fallback asks nothing
+    for it, neither a usage read nor the store (its limits are its readings)."""
+
+    def refused(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("asked for a Claude Code limit")
+
+    monkeypatch.setattr(service, "unnamed_limit_notice", refused)
+    assert hooks_service._unnamed_notice("sess-claude", "claude-code") is None
+    assert hooks_service._unnamed_notice("sess-claude", None) is None
+
+
+#: ``/me`` with a name of each kind rlx might keep, each unlike any other text in the suite.
+PRIVATE_ME = {
+    **ME,
+    "user_id": "zq-user-id-0104",
+    "email": "zq-owner-0104@example.test",
+    "nickname": "zq-nickname-0104",
+}
+PRIVATE = (b"zq-user-id-0104", b"zq-owner-0104@example.test", b"zq-nickname-0104")
+
+
+def _holding(root: Path) -> dict[str, list[bytes]]:
+    """Every file under ``root`` that holds any of :data:`PRIVATE`, by its path, with those
+    it holds."""
+    found: dict[str, list[bytes]] = {}
+    for path in root.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            raw = path.read_bytes()
+            if held := [text for text in PRIVATE if text in raw]:
+                found[str(path.relative_to(root))] = held
+    return found
+
+
+def test_who_a_kimi_slot_is_stays_in_its_profile_and_goes_with_the_slot(
+    board: ProjectInfo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decision 104, by a search of every byte the test's machine holds. ``/me``'s email is
+    kept for display in the slot's 0600 profile alone, as a Claude Code slot's email is in its
+    ``.claude.json``; the nickname (with an email to show) and the user id nowhere. After the
+    listings, a usage wait (a 429, kept in the store per login), the quota hook (the board,
+    metrics) and a role binding that names the slot: nothing else holds any of it, the
+    ``--json`` names no id; and the slot's removal takes the profile with it, its retired
+    folder keeps none, and no binding is retargeted to the email."""
+    from aisquare.services import settings as settings_service
+
+    now = datetime.now(UTC)
+    slot = _slot("one", expires_at=now + timedelta(days=3))
+    api = _Kimi(
+        {"kimi-test-access-one": _usages(0.4, month=0.6, now=now)},
+        me={"kimi-test-access-one": PRIVATE_ME},
+    )
+    monkeypatch.setattr(service, "http_get", api)
+    runner = CliRunner()
+
+    service.read_usage([slot], fetch=api)  # /usages, then /me
+    assert runner.invoke(app, ["accounts", "list", "--usage"]).exit_code == 0
+    listed = runner.invoke(app, ["--json", "accounts", "list", "--usage"])
+    assert listed.exit_code == 0 and "zq-user-id-0104" not in listed.output
+    [row] = [
+        row for row in json.loads(listed.output)["accounts"] if row["account"]["agent"] == "kimi"
+    ]
+    assert row["identity"] == {  # what the Accounts page shows: the email, no id
+        "email": "zq-owner-0104@example.test",
+        "organization": None,
+        "account_uuid": None,
+    }
+    api.usages["kimi-test-access-one"] = 429  # a usage wait, kept per login
+    service.read_usage([slot], fetch=api, now=now + timedelta(minutes=6))
+    wire = _wire(tmp_path / "wire.jsonl", QUOTA_TURN_ENDED)
+    _running(board, slot, "sess-kimi", wire)
+    hooks_service.turn_failed(
+        session_id="sess-kimi",
+        error="rate_limit",
+        message=QUOTA,
+        transcript_path=str(wire),
+        cwd=board.root,
+        agent="kimi",
+    )
+    settings_service.bind_role("coder", account=str(slot.slot))
+    profile = slot.config_dir / kimi.PROFILE_FILE
+
+    assert _holding(tmp_path) == {
+        str(profile.relative_to(tmp_path)): [b"zq-owner-0104@example.test"]
+    }
+    if sys.platform != "win32":
+        assert profile.stat().st_mode & 0o777 == 0o600
+
+    retired = service.remove(slot)
+
+    assert retired.is_dir() and not (retired / kimi.PROFILE_FILE).exists()
+    assert _holding(tmp_path) == {}
 
 
 # --- the hand-over -----------------------------------------------------------------------------
@@ -701,6 +898,44 @@ def test_a_kimi_slot_needs_the_owners_opt_in_and_says_so(fake_home: Path) -> Non
 
     assert CliRunner().invoke(app, ["accounts", "disable", str(slot.slot)]).exit_code == 0
     assert not core.auto_selectable(slot)
+
+
+def test_a_machine_with_no_kimi_reads_as_before_and_one_with_it_offers_it(
+    fake_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decision 103: with no ``kimi`` installed and no Kimi slot, ``aisquare accounts`` lists no
+    Kimi install (nor ``--json``'s ``installs``), its last line offers no ``--agent kimi``, a
+    hand-over has nowhere on Kimi to go and the SSH refusal names no Kimi agent. Installed, each
+    offers it but the hand-over (no slot to go to); with a slot, even uninstalled, the
+    hand-over too. The accounts' ``--agent`` help never names it (drawn before any look)."""
+    from aisquare.cli import accounts as accounts_cli
+
+    bare = tmp_path / "bare-bin"
+    bare.mkdir()
+    monkeypatch.setenv("PATH", str(bare))
+    every = handoff.other_agents("codex", which=lambda binary: "/bin/x")
+    runner = CliRunner()
+
+    def offered() -> tuple[bool, bool, bool, bool, bool, bool]:
+        said = runner.invoke(app, ["accounts"]).output
+        listed = json.loads(runner.invoke(app, ["--json", "accounts", "list"]).output)
+        return (
+            "kimi" in core.offered_agents(),
+            "Kimi Code (beta)" in said,  # its install's line
+            "kimi (beta)]" in said,  # the last line's `[--agent codex | kimi (beta)]`
+            "kimi" in listed["installs"],
+            "kimi" in handoff.other_agents("codex", which=lambda binary: "/bin/x"),
+            "Kimi Code agent" in fleet_service._file_login_agents(),
+        )
+
+    assert every == ("claude-code",)
+    assert offered() == (False, False, False, False, False, False)
+    found = fakebin.executable_fake(bare, "kimi", posix="exit 0", windows="exit /b 0")
+    assert offered() == (True, True, True, True, False, True)
+    found.unlink()
+    _slot("one")
+    assert offered() == (True, True, True, True, True, True)
+    assert "kimi" not in accounts_cli.whose_account_help()
 
 
 # --- a hook names its transcript ----------------------------------------------------------------

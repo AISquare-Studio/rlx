@@ -327,7 +327,7 @@ class KimiAdapter:
     exit_command = "/exit"
     dismiss_key = "Escape"
     key_spellings: Mapping[str, str] = MappingProxyType({})
-    accounts: AgentAccounts | None = kimi_accounts.KimiAccounts()
+    accounts: AgentAccounts | None = kimi_accounts.KimiAccounts(install_hint)
     plugin: AgentPlugin | None = None
     hook_trust: AgentHookTrust | None = None  # it runs every hook its config holds
     mcp_registration: AgentMcpRegistration | None = None  # no command of its own adds one
