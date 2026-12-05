@@ -1729,6 +1729,8 @@ def upgrade(
         # hooks are: a new path to rlx, a new PATH, and after the home moved (#31), the home
         # where it now is.
         _refresh_the_login_item(plan)
+    if version is not None:
+        _refresh_the_app_entry(plan)
     moved = home is not None and home.moved
     service_said = _start_as_set(
         service_host, plan, version, ran=service_ran, at_login=at_login, moved=moved
@@ -1841,6 +1843,23 @@ def _refresh_the_login_item(plan: UpgradePlan) -> None:
     which never makes one), as its own hooks are rewritten by its own process. Best effort:
     an item left as it was still starts the service."""
     command = [str(plan.route.facts.executable), "-P", "-m", "aisquare", "service", "refresh"]
+    install_route.run_captured(command, timeout=VERSION_CHECK_TIMEOUT_SECONDS)
+
+
+def _refresh_the_app_entry(plan: UpgradePlan) -> None:
+    """The install now in place writes or refreshes rlx's app entry (AE1: ``rlx app-entry
+    install --if-wanted``, run by that install, so its ``Exec`` names it): the default home's,
+    unless the person removed it. A release before the entry has no such verb, which fails
+    quietly here: the upgrade is done either way."""
+    command = [
+        str(plan.route.facts.executable),
+        "-P",
+        "-m",
+        "aisquare",
+        "app-entry",
+        "install",
+        "--if-wanted",
+    ]
     install_route.run_captured(command, timeout=VERSION_CHECK_TIMEOUT_SECONDS)
 
 
@@ -2256,6 +2275,9 @@ class UninstallPlan:
     """The config directories whose ``statusLine`` aisquare set (``accounts statusline``,
     #287): removed with the hooks, a wrapped one put back as the user had it, so no status
     line is left naming ``asq-statusline`` once the package is gone."""
+    app_entry: tuple[Path, ...] = ()
+    """This home's app entry (AE1, ``services.app_entry``): the files rlx wrote that are there,
+    each carrying rlx's marker. Taken away with the rest; a later install adds it again."""
     only_home: Path | None = None
     """The home this run keeps to: a home ``RLX_HOME`` or ``AISQUARE_HOME`` names, run without
     ``--all`` (RB3 of 0.10.2, the owner's ruling). It takes away that home's own login item and
@@ -3152,6 +3174,17 @@ def _plugin_answers_there() -> tuple[Path, ...]:
     return tuple(found)
 
 
+def _app_entry_files() -> list[Path]:
+    """This home's app entry files that are rlx's (AE1), for the plan; none when it cannot be
+    read."""
+    from aisquare.services import app_entry
+
+    try:
+        return app_entry.ours_in_place()
+    except Exception:  # a plan reads only, and never fails over the entry
+        return []
+
+
 def uninstall_plan(*, purge: bool = False, every: bool = False) -> UninstallPlan:
     """Decide what ``aisquare uninstall`` would do. Reads only; never creates the home.
 
@@ -3327,6 +3360,7 @@ def _uninstall_plan(purge: bool, *, every: bool) -> UninstallPlan:
         hooks=tuple(hooks),
         unreadable=tuple(unreadable),
         statuslines=tuple(statuslines),
+        app_entry=tuple(_app_entry_files()),
         mcp=mcp,
         package_argv=tuple(install_route.remove_argv(route)),
         package_env=install_route.installer_env(route),
@@ -3412,6 +3446,12 @@ def uninstall(plan: UninstallPlan) -> UninstallReport:
             removals.append(HookRemoval(site.config_dir, False, why, agent=site.agent))
         else:
             removals.append(HookRemoval(site.config_dir, True, agent=site.agent))
+    if plan.app_entry:
+        # Only the files carrying rlx's marker; not remembered as the person's choice, so a
+        # later install adds the entry again (AE1).
+        from aisquare.services import app_entry
+
+        app_entry.remove(remember=False)
     for directory in plan.statuslines:
         # Ours names asq-statusline, which goes with the package: a status line left on it
         # would fail on every message. Failed like a hook, so the package stays to try again.

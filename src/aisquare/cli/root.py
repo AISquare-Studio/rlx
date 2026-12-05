@@ -132,6 +132,13 @@ def init(
             report.notes.append(service_login.decline_by_default())
         else:
             report.notes.append(service_login.register_by_default())
+    # rlx in the installed apps (AE1): the default home's entry, unless the person removed it;
+    # a named home's only when asked (`app-entry install` there).
+    from aisquare.services import app_entry
+
+    said = app_entry.write_if_wanted()
+    if said:
+        report.notes.append(said)
     emit_setup(report)
 
 

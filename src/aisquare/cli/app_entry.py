@@ -1,0 +1,101 @@
+"""``rlx app-entry``: rlx in the installed apps, with its icon, opening rlx in your terminal (AE1).
+The work is ``services.app_entry``; this parses, prints and honours ``--json``.
+
+``install`` writes it (or refreshes it, for this install); ``remove`` takes away what rlx wrote,
+and no update puts it back until ``install`` runs again; ``status`` says whether it is in place.
+``open`` is what the entry itself runs, hidden.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Annotated
+
+import typer
+
+from aisquare.cli.common import fail
+from aisquare.core import paths
+from aisquare.core.console import stdout_console
+from aisquare.core.state import get_state
+
+app = typer.Typer(
+    help="rlx in your installed apps, with its icon: choosing it opens rlx in your terminal.",
+    no_args_is_help=True,
+)
+
+
+def _say(lines: list[str], data: dict[str, object]) -> None:
+    if get_state().json_output:
+        typer.echo(json.dumps(data))
+        return
+    for line in lines:
+        stdout_console().print(line, markup=False, highlight=False)
+
+
+@app.command("install")
+def install(
+    if_wanted: Annotated[
+        bool,
+        typer.Option(
+            "--if-wanted",
+            help="Only for the default home, and not when you removed it (what the installer "
+            "and updates run).",
+        ),
+    ] = False,
+) -> None:
+    """Add rlx to your installed apps (or refresh it for this install)."""
+    from aisquare.services import app_entry
+
+    if if_wanted:
+        said = app_entry.write_if_wanted()
+        _say([said] if said else [], {"said": said})
+        return
+    try:
+        report = app_entry.write()
+    except app_entry.AppEntryError as exc:
+        fail(str(exc), error="app_entry")
+    lines = [f"✓ rlx is in your installed apps: {paths.shown(report.files[0])}", *report.notes]
+    _say(lines, {"files": [str(p) for p in report.files], "notes": list(report.notes)})
+
+
+@app.command("remove")
+def remove() -> None:
+    """Take rlx out of your installed apps (only the files rlx wrote)."""
+    from aisquare.services import app_entry
+
+    report = app_entry.remove()
+    if report.files:
+        lines = ["✓ removed rlx's app entry:", *(f"  {paths.shown(p)}" for p in report.files)]
+    else:
+        lines = ["rlx has no app entry here"]
+    _say([*lines, *report.notes], {"removed": [str(p) for p in report.files]})
+
+
+@app.command("status")
+def status() -> None:
+    """Whether rlx is in your installed apps."""
+    from aisquare.services import app_entry
+
+    found = app_entry.status()
+    where = f": {paths.shown(found.where)}" if found.where is not None else ""
+    _say(
+        [f"app entry: {found.detail}{where}"],
+        {
+            "state": found.state,
+            "where": str(found.where) if found.where else None,
+            "detail": found.detail,
+        },
+    )
+    if found.state in ("absent", "stale"):
+        raise typer.Exit(3)
+
+
+@app.command("open", hidden=True)
+def open_command() -> None:
+    """What the app entry runs: rlx in your terminal app, as the tray's Open rlx opens it."""
+    from aisquare.services import app_entry
+
+    try:
+        app_entry.open_rlx()
+    except app_entry.AppEntryError as exc:
+        fail(str(exc), error="app_entry")

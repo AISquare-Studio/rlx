@@ -230,6 +230,7 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # Beside the rlx processes that run: whether rlx's service does, which the tray shows
             # with (SV1). It warns only when it starts at login and does not run: a late row.
             *_optional(_check_service()),
+            *_optional(_check_app_entry()),
             # The experimental switches, captain and Remote (#46): one ok row, and how to
             # turn one on while it is off.
             _experimental_check(),
@@ -3378,6 +3379,31 @@ def _check_service() -> DoctorCheck | None:
         + prog.detail_advice(f"; `{start}` starts it"),
         offer=start,
     )
+
+
+def _check_app_entry() -> DoctorCheck | None:
+    """``app entry`` (AE1): whether rlx is in the installed apps with its icon (the Linux
+    ``.desktop`` entry, the macOS ``~/Applications`` bundle), as this install would write it.
+    Read-only. ``None`` where rlx writes none (native Windows, WSL). Missing or written by
+    another install warns, its fix the one button that writes it; removed by the person, or a
+    named home's, it is an ok row whose button is quiet (the relax principle: no bell)."""
+    from aisquare.services import app_entry
+
+    name = "app entry"
+    try:
+        found = app_entry.status()
+    except Exception as exc:  # diagnostics must never crash
+        return _ok(name, f"not evaluated ({exc})")
+    if found.state == "not here":
+        return None
+    install = prog.words("app-entry", "install")
+    where = f": {paths.shown(found.where)}" if found.where is not None else ""
+    if found.state == "in place":
+        return _ok(name, f"rlx is in the installed apps{where}")
+    if found.state in ("absent", "stale"):
+        said = "not in the installed apps" if found.state == "absent" else found.detail
+        return _warn(name, f"{said}{where}", install)
+    return _ok(name, f"{found.detail}{where}", offer=install)
 
 
 def _check_watcher() -> DoctorCheck:

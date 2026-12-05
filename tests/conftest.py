@@ -1540,6 +1540,35 @@ def no_real_login_item(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Login
     return login_os
 
 
+class AppEntryOs:
+    """The app entry's OS tools as a test sees them (``services.app_entry._run_tool``): each
+    call recorded, none run, each answered ``ok``."""
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.ok = True
+
+    def run(self, argv: Sequence[str]) -> bool:
+        self.calls.append(list(argv))
+        return self.ok
+
+
+@pytest.fixture(autouse=True)
+def no_real_app_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AppEntryOs:
+    """No test writes the real ``~/.local/share/applications``, ``~/.local/share/icons`` or
+    ``~/Applications`` (AE1), or runs ``update-desktop-database``, ``kbuildsycoca*`` or
+    ``lsregister``: the suite does not scope HOME. Each test has its own folders for them, and
+    asked for by name, this is the recorder of the tools' calls."""
+    from aisquare.services import app_entry
+
+    tools = AppEntryOs()
+    folder = tmp_path / "os-apps"
+    monkeypatch.setattr(app_entry, "_run_tool", tools.run)
+    monkeypatch.setattr(app_entry, "data_home", lambda environ=None: folder / "share")
+    monkeypatch.setattr(app_entry, "applications_dir", lambda: folder / "Applications")
+    return tools
+
+
 @pytest.fixture
 def sharing_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
     """Usage sharing may be turned on: none of the three things that force it off is set

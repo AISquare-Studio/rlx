@@ -23,8 +23,8 @@ import typer
 from aisquare.cli import home as home_cli
 from aisquare.cli.common import fail
 from aisquare.core import agents as agent_core
+from aisquare.core import paths, selfcli
 from aisquare.core import program as prog
-from aisquare.core import selfcli
 from aisquare.core.agent_adapters import default_adapter, get_adapter
 from aisquare.core.agent_adapters.types import LastingInstall
 from aisquare.core.console import stderr_console, stdout_console
@@ -1137,6 +1137,7 @@ def _uninstall_plan_json(plan: lifecycle_service.UninstallPlan) -> dict[str, Any
         "asqs": list(plan.asqs),
         "launchers": list(plan.launchers),
         "commands_taken": [str(path) for path in plan.commands_taken],
+        "app_entry": [str(path) for path in plan.app_entry],
         "refusal": None if refusal is None else {"error": refusal.error, "message": str(refusal)},
     }
 
@@ -1227,6 +1228,10 @@ def _emit_uninstall_plan(plan: lifecycle_service.UninstallPlan) -> None:
         )
         for item in plan.login_items:
             _say(f"    {item}")
+    if plan.app_entry:
+        _say("  remove rlx from your installed apps (only the files rlx wrote):")
+        for path in plan.app_entry:
+            _say(f"    {paths.shown(path)}")
     if plan.hooks:
         _say("  remove rlx's hooks from:")
         for site in plan.hooks:
@@ -1408,6 +1413,8 @@ def _uninstall_question(plan: lifecycle_service.UninstallPlan) -> str | None:
         one = len(plan.login_items) == 1
         named = _listed([str(item) for item in plan.login_items])
         steps.append(f"take away the login item{'' if one else 's'} {named}")
+    if plan.app_entry:
+        steps.append("remove rlx from your installed apps")
     if plan.hooks:
         steps.append(f"remove rlx's hooks from {_listed([str(s.config_dir) for s in plan.hooks])}")
     if plan.purges:
