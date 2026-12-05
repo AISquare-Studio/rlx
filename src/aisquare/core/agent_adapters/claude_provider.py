@@ -258,15 +258,16 @@ def _recorded(marker: Path) -> dict[str, Any] | None:
         kept = _RECORDS.get(key)
     if kept is not None and kept.record is None and 0 <= now - kept.checked < NOT_KIMI_FRESH_NS:
         return None
-    try:
-        current = parsed_files.signature(marker)
-    except OSError:
-        forget(marker)
-        return None
-    if kept is not None and kept.signature == current:
-        with _RECORDS_LOCK:
-            _RECORDS[key] = _Kept(current, kept.record, now)
-        return kept.record
+    if kept is not None:  # a stat to compare with; with nothing kept, the read's own (R2 S2)
+        try:
+            current = parsed_files.signature(marker)
+        except OSError:
+            forget(marker)
+            return None
+        if kept.signature == current:
+            with _RECORDS_LOCK:
+                _RECORDS[key] = _Kept(current, kept.record, now)
+            return kept.record
     try:
         read, body = parsed_files.read_signed(marker)
         found: Any = json.loads(body.decode("utf-8"))
