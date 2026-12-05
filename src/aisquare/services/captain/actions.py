@@ -56,7 +56,7 @@ from aisquare.core.state_file import StateUnwritableError
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import FleetAgent, FleetAgentStatus, ProjectInfo, TeamEvent, TeamTask
-from aisquare.services import fleet
+from aisquare.services import delivery, fleet
 from aisquare.services import project as project_service
 from aisquare.services import team as team_service
 from aisquare.services.captain import gate as captain_gate
@@ -959,7 +959,10 @@ def _paste(target: ProjectInfo, label: str, text: str, submit: bool = False) -> 
     if not text:
         raise Refused("nothing to paste")
     agent, _, srv, _ = _ready(target, label, verb="pasted")
-    srv.paste(agent.pane_id, text)  # one bracketed paste: its newlines submit nothing
+    try:  # one bracketed paste: its newlines submit nothing
+        delivery.paste(srv, agent.pane_id, text, agent=agent.agent)
+    except delivery.TypedCommand as exc:  # Kimi Code's `/auto`, its `!` shell (#110)
+        raise Refused(f"{label}: {exc} — nothing pasted") from exc
     if submit:
         try:
             srv.send_keys(agent.pane_id, "Enter")  # exactly one, for the whole paste (13013)

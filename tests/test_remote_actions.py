@@ -43,8 +43,8 @@ from aisquare.models import (
     TeamTask,
 )
 from aisquare.services import claude_accounts as claude_accounts_service
+from aisquare.services import delivery, remote_actions, remote_needs, remote_server
 from aisquare.services import fleet as fleet_service
-from aisquare.services import remote_actions, remote_needs, remote_server
 from aisquare.services.claude_accounts import AccountChoice
 from aisquare.services.fleet import RestartReceipt, StopReceipt, SwitchReceipt, TellResult
 from aisquare.services.remote_actions import (
@@ -3856,3 +3856,36 @@ def test_a_restart_the_fleet_refuses_up_front_sends_no_escape_first(
     assert "cannot restart 'coder-1': task tsk_1 is done" in response.json()["message"]
     assert pane.sent == [] and stopped == []
     assert phone.audit() == [], "nothing reached the agent"
+
+
+@pytest.mark.parametrize("mode", ["prompt", "interrupt"])
+@pytest.mark.parametrize("text", ["/auto", "\ufeff/auto", "\u3000!touch f"])
+def test_a_line_kimi_code_takes_as_its_own_command_is_refused_before_any_key(
+    phone: Phone,
+    fleet: FleetCalls,
+    needs: FakeNeeds,
+    pane: FakePane,
+    project: ProjectInfo,
+    log: list[str],
+    mode: str,
+    text: str,
+) -> None:
+    """#110's round-4 reopen: the remote's ``interrupt`` typed ``/auto`` into Kimi Code past
+    the check ``fleet tell`` asks, and its next ``ok`` chose Never Ask. Both modes ask
+    ``delivery.typed_command`` (the one check ``delivery.paste`` enforces), before the
+    interrupt's Escape: no key, no paste, and the trail says it."""
+    agent = _agent(project).model_copy(update={"agent": "kimi"})
+    with store_session() as store:
+        store.upsert_fleet_agent(agent)
+    needs.state, needs.lag = ("working", 3) if mode == "interrupt" else ("waiting", 0)
+    response = phone.post("agent/tell", agent=LABEL, text=text, mode=mode)
+    assert response.status_code == 409, response.text
+    opener = text.lstrip("\ufeff\u3000")[0]
+    assert response.json() == {
+        "error": "fleet_error",
+        "message": f"coder-1: {delivery.typed_command('kimi', opener)} — nothing was typed",
+    }
+    assert log == [] and pane.keys() == [], "no Escape, no paste"
+    assert fleet.calls == []
+    [(name, line)] = phone.audit()
+    assert name == "agent/tell" and "delivered=no failed=command" in line, line

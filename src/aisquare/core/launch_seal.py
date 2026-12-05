@@ -139,6 +139,9 @@ VERSION = 1
 """The version of :class:`LaunchRecord` this aisquare writes; a newer one is refused."""
 
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.IGNORECASE)
+#: A native session id: a bare UUID (Claude Code's, Codex's thread), or one behind a word's
+#: ``<word>_`` (Kimi Code's ``session_<uuid4>``, read on 2.9.0). Never an option or a path.
+_NATIVE_ID = re.compile(rf"(?:[a-z]+_)?{_UUID.pattern}", re.IGNORECASE)
 
 
 class SessionFacts(BaseModel):
@@ -857,10 +860,10 @@ def _with_session(record: LaunchRecord, facts: SessionFacts) -> LaunchRecord:
 
 def native_id(value: str | None) -> str | None:
     """``value`` when it is a session id in the shape an agent makes one (a UUID, Codex's
-    thread id and Claude Code's session id both), ``None`` otherwise: what goes on a
-    native command line (``codex resume <id>``, ``codex queue --thread <id>``) is never
-    an option or a name."""
-    if value is None or not _UUID.fullmatch(value):
+    thread id and Claude Code's session id both; Kimi Code's ``session_<uuid>``), ``None``
+    otherwise: what goes on a native command line (``codex resume <id>``, ``codex queue
+    --thread <id>``, ``kimi -S <id>``) is never an option or a name."""
+    if value is None or not _NATIVE_ID.fullmatch(value):
         return None
     return value
 

@@ -118,6 +118,10 @@ EXPECTED_PERMISSIONS: dict[str, dict[str, list[str]]] = {
         "coder": ["--approval-mode", "default"],
         "reviewer": ["--approval-mode", "plan"],
     },
+    "kimi": {  # Ask When Needed; the reviewer's in its Plan mode too (no sandbox)
+        "coder": ["--yolo"],
+        "reviewer": ["--plan", "--yolo"],
+    },
 }
 
 
@@ -245,13 +249,24 @@ def _home(adapter: AgentAdapter, tmp_path: Path) -> Path:
     return home
 
 
+def _hooks_doc(path: Path) -> dict[str, Any]:
+    """The hooks file at ``path`` as the hook writers read it: JSON, or the agent's own format
+    through its codec (``AgentAdapter.hooks_file``: Kimi Code's ``config.toml``)."""
+    return agent_core.read_settings(path)
+
+
+def _write_hooks_doc(path: Path, settings: dict[str, Any]) -> None:
+    """``settings`` into the hooks file at ``path`` as the hook writers write it."""
+    agent_core._write_settings(path, settings)
+
+
 def _commands(groups: list[Any]) -> list[str]:
     return [item["command"] for group in groups for item in group.get("hooks", [])]
 
 
 def _installed_args(adapter: AgentAdapter, home: Path, event: str) -> list[str]:
     """What the installed hook for ``event`` gives ``aisquare hook``, as the shell splits it."""
-    settings = json.loads((home / adapter.settings_name).read_text(encoding="utf-8"))
+    settings = _hooks_doc(home / adapter.settings_name)
     ours = [
         c for c in _commands(settings["hooks"][event]) if agent_core._is_aisquare_hook_command(c)
     ]
@@ -351,11 +366,11 @@ def test_hook_install_and_remove_keep_every_foreign_entry(
             "SomeoneElsesEvent": [{"hooks": [{"type": "command", "command": "webhook stop"}]}],
         },
     }
-    settings.write_text(json.dumps(foreign), encoding="utf-8")
+    _write_hooks_doc(settings, foreign)
 
     assert agent_core.install_hooks(adapter.id, home)
     assert agent_core.install_hooks(adapter.id, home)  # again: replaced, never doubled
-    written = json.loads(settings.read_text(encoding="utf-8"))
+    written = _hooks_doc(settings)
     assert written["theme"] == "dark"
     assert written["hooks"]["SomeoneElsesEvent"] == foreign["hooks"]["SomeoneElsesEvent"]
     assert "~/bin/my-hook stop" in _commands(written["hooks"][first])
@@ -383,7 +398,7 @@ def test_hook_install_and_remove_keep_every_foreign_entry(
         assert handler == adapter.hook_entry(spec, handler["command"]), spec.event
 
     assert agent_core.remove_hooks(adapter.id, home)
-    assert json.loads(settings.read_text(encoding="utf-8")) == foreign
+    assert _hooks_doc(settings) == foreign
     assert not agent_core.hooks_installed(adapter.id, home)
 
 
@@ -394,6 +409,11 @@ def test_the_hooks_off_switch_silences_a_complete_install(
     assert adapter.hooks_switch(home, home / adapter.settings_name) is None
     assert agent_core.install_hooks(adapter.id, home)
     switch = _fixture(adapter)["hooks_off"]
+    if switch is None:  # it has no setting that silences every hook (Kimi Code)
+        assert not adapter.hooks_off_setting
+        assert agent_core.hooks_switch(adapter.id, home) is None
+        assert agent_core.connected(adapter.id, home)
+        return
     path = home / switch["file"]
     if path == home / adapter.settings_name:  # the switch shares the hooks file
         merged = {**json.loads(path.read_text(encoding="utf-8")), **json.loads(switch["text"])}
@@ -434,9 +454,9 @@ def test_a_plugin_only_home_is_configured_once_its_hooks_are_trusted(
         assert state == "unverified"
         assert "aisquare plugin 0.9.0" in detail and f"/hooks in {adapter.label}" in detail
     agent_core.install_hooks(adapter.id, home)
-    settings = json.loads((home / adapter.settings_name).read_text(encoding="utf-8"))
+    settings = _hooks_doc(home / adapter.settings_name)
     del settings["hooks"][adapter.capabilities.hooks[0].event]  # partial: ours, not the plugin's
-    (home / adapter.settings_name).write_text(json.dumps(settings), encoding="utf-8")
+    _write_hooks_doc(home / adapter.settings_name, settings)
     assert agent_core.connected(adapter.id, home) is per_event
 
 
@@ -548,7 +568,12 @@ def test_permission_intent_maps_every_combination(adapter: AgentAdapter) -> None
             except ValueError as exc:
                 assert str(exc), "a refused intent says why"
                 continue
-            assert args and all(isinstance(arg, str) for arg in args)
+            # No flag only for asking, and only for an agent no flag puts in a mode that asks,
+            # whose home's setting a spawn keeps at asking (`home_mode`: Kimi Code's Always Ask
+            # has no flag). Every other agent's every intent is a flag: Claude Code's and
+            # Codex's `ask` are pinned here as their `auto` and `never` are.
+            assert args or (approvals == "ask" and adapter.home_mode is not None), intent
+            assert all(isinstance(arg, str) for arg in args)
     expected = EXPECTED_PERMISSIONS[adapter.id]
     for role, flags in expected.items():
         intent = PermissionIntent.for_role(role)
@@ -1265,8 +1290,16 @@ def _written(moment: dict[str, Any], path: Path) -> Path:
     return path
 
 
+#: An agent whose transcript reader is still to come, and the card it comes in: its rows have
+#: no card and an empty page until then (the protocol's None). Any other agent without one
+#: fails: Remote would read nothing of it.
+_READER_TO_COME = {"kimi": "KB2 of #110"}
+
+
 def _reader(adapter: AgentAdapter) -> Any:
     reader = adapter.transcript_reader
+    if reader is None and adapter.id in _READER_TO_COME:
+        pytest.skip(f"{adapter.id} has no transcript_reader until {_READER_TO_COME[adapter.id]}")
     assert reader is not None, f"{adapter.id} has no transcript_reader: Remote reads nothing of it"
     return reader
 

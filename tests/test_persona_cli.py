@@ -531,7 +531,8 @@ def test_import_list_reads_every_skill_directory_of_every_agent(
 ) -> None:
     """SCOPE #113 0.8.2 A2: ``import --list`` reads each agent's ``skill_dirs``: Claude Code's
     two and Codex's four (measured on 0.162.1), each named with the agents that read it, and
-    a skill from any of them imports by its name. 0.9.2's two places first, in its order
+    a skill from any of them imports by its name; Kimi Code's ``.kimi-code/skills`` and the
+    ``.agents/skills`` it shares with Codex (#110). 0.9.2's two places first, in its order
     (review r40 of #113, finding 5), then the others, the user's first."""
     codex_home = tmp_path / "codex-home"
     monkeypatch.setenv("CODEX_HOME", str(codex_home))
@@ -539,10 +540,12 @@ def test_import_list_reads_every_skill_directory_of_every_agent(
     roots = {
         "claude-user": (claude_dir / "skills", "user", ["claude-code"]),
         "claude-project": (repo / ".claude" / "skills", "project", ["claude-code"]),
-        "agents-user": (home / ".agents" / "skills", "user", ["codex"]),
+        "agents-user": (home / ".agents" / "skills", "user", ["codex", "kimi"]),
         "codex-user": (codex_home / "skills", "user", ["codex"]),
-        "agents-project": (repo / ".agents" / "skills", "project", ["codex"]),
+        "kimi-user": (home / ".kimi-code" / "skills", "user", ["kimi"]),
+        "agents-project": (repo / ".agents" / "skills", "project", ["codex", "kimi"]),
         "codex-project": (repo / ".codex" / "skills", "project", ["codex"]),
+        "kimi-project": (repo / ".kimi-code" / "skills", "project", ["kimi"]),
     }
     for name, (base, _, _) in roots.items():
         _skill(base, name)
@@ -564,7 +567,7 @@ def test_import_list_reads_every_skill_directory_of_every_agent(
         (base, scope, agents) for base, scope, agents in roots.values()
     ]
     rows = {row.split()[0]: row.split() for row in listed.stdout.splitlines()}
-    assert rows["agents-user"][1:3] == ["user", "codex"]
+    assert rows["codex-user"][1:3] == ["user", "codex"]
     assert rows["claude-project"][1:3] == ["project", "claude-code"]
     assert imported.exit_code == 0, imported.output
     assert _tree(_user_layer() / "codex-project") == _tree(
@@ -606,6 +609,7 @@ def test_import_list_reads_each_account_slots_own_skills_dir_for_every_agent(
         agents_core.home() / ".agents" / "skills",
         codex_home / "skills",
         codex_slot / "skills",
+        agents_core.home() / ".kimi-code" / "skills",
     ]
     assert imported.exit_code == 0, imported.output
     assert (_user_layer() / "codex-slot" / "SKILL.md").is_file()

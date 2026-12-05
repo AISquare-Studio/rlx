@@ -39,6 +39,40 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   import's manager engine runs on the Kimi account's own model, and its api engine refuses to
   run in a Kimi agent's pane, where it would send an Anthropic key to Kimi. See
   [Kimi Code](docs/kimi-code.md).
+- **Kimi Code CLI as a third agent, in beta.** With Kimi Code 2.9.0 installed
+  (`npm install -g @moonshot-ai/kimi-code`), `rlx fleet spawn <role> --agent kimi` and
+  `rlx launch <role> --agent kimi` start it with rlx's hooks in its home's `config.toml` and
+  rlx's MCP server in its `mcp.json`. A fleet window reaches its prompt with no dialog of its
+  own (folder trust, auto-update, fullscreen notice, feedback survey), has its kickoff typed,
+  joins the board with its first message, and takes `tell`, `stop` (`/exit`) and `restart`,
+  which resumes the same session (`kimi -S <id>`). A coder runs Ask When Needed (`--yolo`);
+  a reviewer adds `--plan`; `full:never` is `--auto`, and only when a role names it. An
+  intent that asks (`workspace:ask`, `read_only:ask`, `full:ask`) has no flag of Kimi Code's:
+  it starts in its home's `default_permission_mode`, which Kimi Code's own `/yolo` writes. So
+  a spawn there refuses, naming the file and the line, when your home sets another mode, or
+  when your machine's Kimi Code policy does: an intent that asks never runs looser. Every
+  spelling Kimi Code reads that setting by counts (`defaultPermissionMode` too, the last in
+  the file winning). rlx types no line that opens with `/` or `!` into a Kimi Code agent,
+  whoever sends it (`fleet tell`, a spawn's or a restart's prompt, the Remote's tell in each
+  mode, the captain), and refuses it plainly: Kimi Code takes it as a command of its own,
+  `/auto` among them, which opens a picker that sets its permission mode, and `!` is its
+  shell mode. The line is read as Kimi Code reads it: blanks, control characters and unseen
+  ones such as a byte order mark before it do not hide it. A
+  restart that resumes a Kimi Code session with an intent that asks says, in one line,
+  that the session keeps the mode it last ran in, and names it. Its
+  accounts, usage, limits and transcripts, and its screens in rlx's windows, come next. In a
+  terminal of your own, Kimi Code asks once per folder whether to trust it, as it always does.
+
+### For contributors
+
+- **A hooks file need not be JSON.** An adapter's `hooks_file` (`types.AgentHooksFile`)
+  reads and writes its own format; Kimi Code's `[[hooks]]` tables in `config.toml` keep
+  every other line of the file. `capabilities.resumes_at_its_prompt` is an agent whose
+  resumed session starts at rest at its prompt, though a new one starts with its first
+  message. `home_mode` (`types.AgentHomeMode`) is an agent no flag puts in a mode that
+  asks: the home's setting is set to asking in a slot rlx made before its window starts,
+  and refused in a home of the user's. CI runs `tests/test_kimi_native.py` on Kimi Code 2.9.0 against a loopback model
+  with a fake key (`python -m tests.run_kimi_native --version 2.9.0 --no-skips`).
 
 ## [0.10.2.1] - 2026-12-03
 

@@ -235,6 +235,11 @@ AMBIENT_ENV_VARS = (
     # chose (`services.agent_launch`): a suite run from inside a Codex session, or a
     # fleet pane, would otherwise detect, connect and launch THEIR agent.
     "CODEX_HOME",
+    # Kimi Code's, and what it sets in its tools' shells: a suite run from a Kimi Code
+    # session would otherwise read and write the developer's own home.
+    "KIMI_CODE_HOME",
+    "KIMI_CODE_SESSION_ID",
+    "KIMI_CODE_WORKSPACE_ID",
     "AISQUARE_CODING_AGENT",
     "AISQUARE_LAUNCH_AGENT",
     "AISQUARE_LAUNCH_ID",
@@ -580,9 +585,10 @@ rlx_keychain_guard.install()
 #: The variables that name a user's home: ``HOME``, and on Windows ``USERPROFILE``, which is
 #: the one ``Path.home()`` reads there.
 USER_HOME_VARS = ("HOME", "USERPROFILE") if os.name == "nt" else ("HOME",)
-#: The test files that exist to run the real ``claude`` and ``codex`` (the native suites, as
-#: ``tests/run_claude_native.py`` and ``tests/run_codex_native.py`` select them).
-NATIVE_SUITES = ("test_claude_native", "test_codex_native")
+#: The test files that exist to run the real ``claude``, ``codex`` and ``kimi`` (the native
+#: suites, as ``tests/run_claude_native.py``, ``run_codex_native.py`` and ``run_kimi_native.py``
+#: select them).
+NATIVE_SUITES = ("test_claude_native", "test_codex_native", "test_kimi_native")
 #: The one test file that may ask for :func:`real_home`: the opt-in real-account e2e.
 REAL_HOME_FILES = frozenset({"test_cross_account_e2e.py"})
 #: The opt-in live tests on another model provider's account, which run the real ``claude``

@@ -468,6 +468,7 @@ NOTE_SOURCES = (
     "services/delivery.py",
     "core/agent_adapters/codex.py",
     "core/agent_adapters/claude_code.py",
+    "core/agent_adapters/kimi.py",
     "core/agent_adapters/types.py",
     "core/agent_adapters/native_models.py",
 )
@@ -1041,6 +1042,7 @@ _FLEET, _ACCOUNTS, _LAUNCH = (
     "services/agent_launch.py",
 )
 _CODEX, _CLAUDE = "core/agent_adapters/codex.py", "core/agent_adapters/claude_code.py"
+_KIMI = "core/agent_adapters/kimi.py"
 _SPAWNED = ((f"{_FLEET}::spawn", "gathers"),)
 _RESPAWNED = ((f"{_FLEET}::_respawn", "via"), *_SPAWNED)
 _HEADROOM = ((f"{_ACCOUNTS}::headroom_decision", "gathers"),)
@@ -1070,6 +1072,11 @@ READ_ELSEWHERE: dict[str, Made] = {
     f"{_ACCOUNTS}::choose_for_handover::decision.notes": Made(
         _HEADROOM, "the headroom ladder's notes"
     ),
+    f"{_FLEET}::_asks_as_its_intent_says::said": Made(
+        ((f"{_KIMI}::KimiHomeMode.pin", "returns"),),
+        "a slot rlx made, set to ask before its launch (``AgentHomeMode.pin``; #110 round 3): "
+        "Kimi Code's, the one agent whose home sets its mode",
+    ),
     f"{_FLEET}::_handover_target::notes": Made(
         ((f"{_FLEET}::_handover_target.among", "via"), *_HANDED_OVER[1:]),
         "the hand-over's account notes, the ladder's",
@@ -1095,6 +1102,10 @@ READ_ELSEWHERE: dict[str, Made] = {
     f"{_FLEET}::spawn::model_resolution.notes if model_resolution else []": Made(
         ((f"{_LAUNCH}::launch_model_for", "via"), (f"{_LAUNCH}::model_for", "gathers")),
         "the launch's model resolution's notes",
+    ),
+    f"{_FLEET}::spawn::kept": Made(
+        ((f"{_KIMI}::KimiHomeMode.resumed", "returns"),),
+        "the mode a resumed session keeps (``AgentHomeMode.resumed``; #110 round 4): Kimi Code's",
     ),
     f"{_FLEET}::switch::choice.notes": Made(_HANDED_OVER, "the hand-over's account notes"),
     f"{_FLEET}::switch::receipt.failures": Made(_RESPAWNED, "the replacement's spawn receipt"),
@@ -1598,3 +1609,26 @@ def test_a_role_s_blank_sandbox_is_role_default_at_a_restart_as_app_settings_sho
             for each in (blank, unset)
         ]
         assert flags[0] == flags[1], f"{mode}: Role default's flags"
+
+
+def test_kimis_two_notes_are_read_where_they_are_made() -> None:
+    """Manager on #110's round-4 reopen, blocker 2: the slot's pin note and a resume's kept mode
+    are made by Kimi Code's ``AgentHomeMode`` and read there, in rlx's words. The mutants: the
+    pin note naming its key as the file spells it, the resume line naming a flag."""
+    sweep, now = _the_sources(), _sources()[_KIMI]
+    pin = (
+        f"{_FLEET}::_asks_as_its_intent_says::said",
+        READ_ELSEWHERE[f"{_FLEET}::_asks_as_its_intent_says::said"],
+    )
+    kept = (f"{_FLEET}::spawn::kept", READ_ELSEWHERE[f"{_FLEET}::spawn::kept"])
+    assert _made_wrong(sweep, *pin) == [] and _made_wrong(sweep, *kept) == []
+
+    asks = '"to Always Ask, which this launch\'s intent asks for"'
+    keeps = 'f"{LABEL} cannot be started asking on a resume, so the session keeps its own"'
+    assert now.count(asks) == 1 and now.count(keeps) == 1, "the two notes, as this round words them"
+    keyed = _Sweep(
+        {**_sources(), _KIMI: now.replace(asks, '"to default_permission_mode = manual"')}
+    )
+    flagged = _Sweep({**_sources(), _KIMI: now.replace(keeps, 'f"only --yolo sets {LABEL}\'s"')})
+    assert any("'default_permission_mode" in said for said in _made_wrong(keyed, *pin))
+    assert any("'--yolo'" in said for said in _made_wrong(flagged, *kept))

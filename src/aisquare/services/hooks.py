@@ -213,6 +213,22 @@ def _observe(
         )
 
 
+def observe_stop(
+    session_id: str,
+    agent: str,
+    native_session_id: str | None,
+    transcript_path: str | None,
+    account: str | None,
+) -> None:
+    """What a ``Stop`` handed of its session, for its row's launch record, as a start or a
+    prompt hands it (:func:`_observe`): an agent that names its transcript only at its turn's
+    end (Kimi Code's ``Stop``, whose ``transcript_path`` its start and prompt never carry)
+    has it recorded there too, so a restart resumes it. Merged with what the record holds
+    (``core.launch_seal``): nothing an earlier hook said is lost. Never raises."""
+    if transcript_path:
+        _observe(session_id, agent, native_session_id, transcript_path, account)
+
+
 def _home_of(agent: str) -> str | None:
     """The config dir this hook's agent runs under, as its launch exported it."""
     from aisquare.core.agent_adapters import recorded_adapter

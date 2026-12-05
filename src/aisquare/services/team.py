@@ -107,6 +107,8 @@ CAPTAIN_ROLE = "captain"
 
 _COMPACT_SOURCE = "compact"
 """The ``SessionStart`` source of a compaction — the one start that can come mid-turn."""
+_RESUME_SOURCE = "resume"
+"""The ``SessionStart`` source of a resumed session (``capabilities.resumes_at_its_prompt``)."""
 
 CLEAR_REASON = "clear"
 """Claude Code's ``SessionEnd`` reason for ``/clear``: the session id ends, the process
@@ -3516,7 +3518,12 @@ def hook_session_start(
         at_its_prompt = (
             source != _COMPACT_SOURCE
             and adapter is not None
-            and adapter.capabilities.starts_at_its_prompt
+            and (
+                adapter.capabilities.starts_at_its_prompt
+                # Kimi Code's resumed session starts at launch, at rest; its new one with
+                # its first prompt, which is working.
+                or (adapter.capabilities.resumes_at_its_prompt and source == _RESUME_SOURCE)
+            )
         )
         session = store.upsert_session(
             TeamSession(

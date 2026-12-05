@@ -452,7 +452,7 @@ def _provider_key(routed: Routed | None) -> str:
 
 def _label(key: str) -> str:
     """``Kimi Code`` for Kimi's key, else the agent's own provider as prose names it."""
-    return claude_provider.LABEL if key == claude_provider.KIMI else AGENT_OWN_PROVIDER
+    return claude_provider.LABEL if claude_provider.names_kimi(key) else AGENT_OWN_PROVIDER
 
 
 def _gone(slot: int | None) -> str:

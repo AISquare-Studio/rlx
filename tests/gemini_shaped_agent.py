@@ -55,6 +55,7 @@ from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
     AgentCapabilities,
     AgentEvent,
+    AgentHomeMode,
     AgentHookTrust,
     AgentMark,
     AgentScreen,
@@ -791,6 +792,8 @@ class GeminiShapedAdapter:
     accounts = GeminiShapedAccounts()
     plugin = None
     mcp_registration = GeminiShapedMcp()
+    hooks_file = None  # a JSON hooks file
+    home_mode: AgentHomeMode | None = None  # a flag puts it in a mode that asks
     telemetry_reader: TelemetryReader | None = GeminiShapedTelemetry()
     transcript_reader: AgentTranscript | None = GeminiShapedTranscript()
     price_table: PriceTable | None = PRICES

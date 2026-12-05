@@ -54,7 +54,7 @@ from aisquare.core.locking import lock_exclusive, unlock
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxError, TmuxServer
 from aisquare.models import FleetAgent, TeamSession
-from aisquare.services import fleet
+from aisquare.services import delivery, fleet
 from aisquare.services import project as project_service
 from aisquare.services.captain import screen, words
 from aisquare.services.captain import state as captain_state
@@ -429,7 +429,9 @@ def _placed(agent: FleetAgent) -> FleetAgent:
 def _type(srv: TmuxServer, agent: FleetAgent, text: str) -> None:
     """One bracketed paste, one Enter — a tmux refusal is said, as ``fleet.tell`` says it."""
     try:
-        srv.paste(agent.pane_id, text)
+        delivery.paste(srv, agent.pane_id, text, agent=agent.agent)
+    except delivery.TypedCommand as exc:  # a captain run by an agent with commands of its own
+        raise NoReply(f"{exc} — nothing was typed", timed_out=False) from exc
     except TmuxError as exc:
         raise NoReply(
             f"tmux could not type into the captain's pane ({exc}); nothing reached it"

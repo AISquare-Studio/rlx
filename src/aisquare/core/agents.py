@@ -34,6 +34,7 @@ from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
     AgentAdapter,
+    AgentHooksFile,
     AgentPlugin,
     HookPlace,
     HookSpec,
@@ -326,6 +327,12 @@ def read_settings(path: Path) -> dict[str, Any]:
     text = path.read_text(encoding="utf-8")
     if not text.strip():
         return {}
+    codec = _hooks_file_of(path)
+    if codec is not None:
+        try:
+            return codec.read(text)
+        except ValueError as exc:
+            raise SettingsNotAnObjectError(f"can't read {path}: {exc}") from exc
     try:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
@@ -442,7 +449,23 @@ def _write_settings(path: Path, settings: dict[str, Any]) -> None:
     differs, in its links, owner, group, device or Windows DACL.
 
     No change means no rewrite: Codex trust refers to the installed definition.
+
+    An agent's hooks file of its own format (``AgentAdapter.hooks_file``: Kimi Code's
+    ``config.toml``) is written by its codec, from the text it holds, which keeps what the
+    file held beside its hooks as it was.
     """
+    codec = _hooks_file_of(path)
+    if codec is not None:
+        try:
+            before = path.read_text(encoding="utf-8") if _regular_settings(path) else ""
+        except FileNotFoundError:
+            before = ""
+        try:
+            body = codec.write(before, settings)
+        except ValueError as exc:
+            raise AgentSettingsError(f"{path}: {exc}; existing settings preserved") from exc
+        write_settings_text(path, body.encode("utf-8"))
+        return
     text = json.dumps(settings, indent=2, ensure_ascii=False) + "\n"
     write_settings_text(path, text.encode("utf-8", errors="backslashreplace").decode("utf-8"))
 
@@ -586,6 +609,17 @@ def _regular_settings(path: Path) -> os.stat_result | None:
     if not stat.S_ISREG(info.st_mode):
         raise AgentSettingsError(f"{path} is not a regular file; existing settings preserved.")
     return info
+
+
+def _hooks_file_of(path: Path) -> AgentHooksFile | None:
+    """The codec of the agent whose hooks file ``path`` is, where that file is not JSON
+    (``AgentAdapter.hooks_file``: Kimi Code's ``config.toml``); ``None`` for a JSON one. Known
+    by its name: no other file the hook writers read is named as such an agent's is."""
+    for adapter in adapters():
+        codec = adapter.hooks_file
+        if codec is not None and path.name == adapter.settings_name:
+            return codec
+    return None
 
 
 def _adapter(name: str) -> AgentAdapter | None:
