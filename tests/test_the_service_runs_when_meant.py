@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,17 +28,18 @@ from typing import Any
 
 import pytest
 from textual.app import App
-from textual.widgets._toast import Toast
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli_app
 from aisquare.cli.ui import app as ui_app
+from aisquare.cli.ui import instance_gate
 from aisquare.cli.ui.app import FleetApp
-from aisquare.core import instances, paths
+from aisquare.core import instance_scan, instances, paths
 from aisquare.core.config import load_config, save_config
 from aisquare.core.version import __version__
 from aisquare.models import CheckStatus
 from aisquare.services import diagnostics, install_route, service_host, service_login
+from tests.asq_elsewhere import asq_running
 from tests.conftest import LoginOs
 from tests.test_the_service_runs_after_an_install import STARTS, AnInstance, Running
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
@@ -51,6 +53,11 @@ STARTS_A_SERVICE = pytest.mark.skipif(
 )
 ICON = install_route.tray_icon(sys.platform)
 NOT_LOADED = "Could not find service in domain for user gui: 501"
+OLDER = "0.10.2"
+"""A release before this one, whatever this tree says: until the train's bump it says 0.10.2.1,
+the owner's, which would read here as this release."""
+_LIVE_INSTANCES = instances.live_instances
+"""The registry's own read, which :func:`default_home` stands in for."""
 
 
 @pytest.fixture(autouse=True)
@@ -99,8 +106,8 @@ def _another_release() -> instances.Instance:
     now = datetime.now(UTC)
     return instances.Instance(
         id="asq-old",
-        version="0.10.2.1",
-        schema=0,
+        version=OLDER,
+        schema=instances.describe_this_process().schema,
         kind="native",
         host=instances.host_name(),
         pid=4242,
@@ -281,35 +288,67 @@ def test_a_start_that_fails_is_said_for_the_doctor_and_never_raises(
     )
 
 
+@STARTS_A_SERVICE
+def test_a_start_another_asq_won_reads_as_running_not_failed(
+    login_os: LoginOs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Two asqs opened at once: the second's start is refused as one runs already, which is no
+    failure for the Doctor to say."""
+    _the_owners_item(login_os)
+    runs: list[AnInstance] = []
+    monkeypatch.setattr(service_host, "running_service", lambda **_: runs[0] if runs else None)
+
+    def refused(**_: Any) -> Any:
+        runs.append(AnInstance(77, __version__))  # the other asq's, started meanwhile
+        raise service_host.ServiceError("the rlx service already runs on this home (pid 77)")
+
+    monkeypatch.setattr(service_host, "start_service", refused)
+
+    assert service_host.start_when_meant() == service_host.AtStart()
+
+
 # --- asq: once per start, quietly ---------------------------------------------------------------
 
 
 def _open_asq(
     service_start: ui_app.ServiceStart | None, *, after_update: bool = False
 ) -> tuple[list[str], int]:
-    """One asq start, ticking its refresh a few times: the toasts it showed, and how many times
-    the Doctor ran."""
+    """One asq start, ticking its refresh a few times: every toast it asked for, and how many
+    times the Doctor ran."""
     doctors: list[int] = []
 
     def doctor() -> list[Any]:
         doctors.append(1)
         return []
 
-    async def run() -> list[str]:
-        app = FleetApp(
-            refresh_seconds=0.05,
-            doctor=doctor,
-            service_start=service_start,
-            after_update=after_update,
-        )
+    app = FleetApp(
+        refresh_seconds=0.05, doctor=doctor, service_start=service_start, after_update=after_update
+    )
+    said = _toasts_of(app)
+
+    async def run() -> None:
         async with app.run_test(size=(140, 40), notifications=True) as pilot:
             await settle_page(app)
             await pilot.pause(0.3)  # several refresh ticks
             await settle_page(app)
-            return [toast.render().plain for toast in app.screen.query(Toast)]
 
-    toasts = asyncio.run(run())
-    return toasts, len(doctors)
+    asyncio.run(run())
+    return said, len(doctors)
+
+
+def _toasts_of(app: FleetApp) -> list[str]:
+    """Every toast ``app`` asks for, as it asks: the screen shows only the newest three, and a
+    start with no network has its headroom warnings to show, which put a later one under
+    "+N more" (a toast added to the start's end went unseen there)."""
+    said: list[str] = []
+    notify = app.notify
+
+    def spy(message: Any, *args: Any, **kwargs: Any) -> None:
+        said.append(str(message))
+        notify(message, *args, **kwargs)
+
+    app.notify = spy  # type: ignore[method-assign]
+    return said
 
 
 @pytest.mark.parametrize("after_update", [False, True], ids=["a-start", "the-update-reopen"])
@@ -370,6 +409,93 @@ def test_an_app_a_test_builds_starts_no_service(monkeypatch: pytest.MonkeyPatch)
 
     assert asked == ["asked"], "control: the start is asked at mount"
     assert (started, doctors) == ([], 1)
+
+
+_NO_PID = 4_194_305
+"""A pid no process has: above every system's highest (Linux's ``pid_max`` at most 2^22)."""
+
+
+@STARTS_A_SERVICE
+def test_the_reopen_after_the_update_starts_the_service_once_the_old_asq_has_quit(
+    login_os: LoginOs, running: Running, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first start after 0.10.2.1 to 0.10.3 (seq 8701): the service is started only once the
+    old asq has gone. Beside it, the release gate would refuse the service, and at login that
+    refusal exits 0, never retried: so asq's start holds back. ``run_ui`` passes the instance gate
+    first, which asks the old asq to quit and waits for it to go, and only then runs the app whose
+    start starts the service: once, quietly, on the update's reopen. The real registry and
+    gate; the old asq stands in from here (``tests/asq_elsewhere.py``)."""
+    monkeypatch.setattr(instances, "live_instances", _LIVE_INSTANCES)
+    monkeypatch.setattr(instances, "attached_kind", lambda env=None: "native")  # no tmux asked
+    monkeypatch.setattr(instance_scan, "unregistered_uis", lambda registered: [])  # no ps
+    monkeypatch.setattr(instance_gate, "_interactive", lambda: True)
+    monkeypatch.setattr(ui_app.updates_service, "check_for_release", lambda now=None: None)
+    monkeypatch.setattr(ui_app.updates_service, "reattach_after_update", lambda: None)
+    rang: list[str] = []
+    monkeypatch.setattr(App, "bell", lambda _app: rang.append("bell"))
+    _the_owners_item(login_os)
+    order: list[object] = []
+    old_asq = ExitStack()
+    old = old_asq.enter_context(asq_running(version=OLDER, kind="native", pid=_NO_PID))
+
+    def confirm(question: str) -> bool:
+        order.append(question)
+        return True
+
+    def request_quit(instance: instances.Instance, *, by: instances.Instance) -> None:
+        order.append(f"asked {instance.label} to quit")
+        old_asq.close()  # it quits: its record and its lock go
+
+    start_when_meant = service_host.start_when_meant
+
+    def start() -> service_host.AtStart:
+        outcome = start_when_meant()
+        order.append(outcome)
+        return outcome
+
+    monkeypatch.setattr(instance_gate, "_confirm", confirm)
+    monkeypatch.setattr(instances, "request_quit", request_quit)
+    monkeypatch.setattr(service_host, "start_when_meant", start)
+    said: list[str] = []
+    doctors: list[int] = []
+
+    def doctor() -> list[Any]:
+        doctors.append(1)
+        return []
+
+    def run(app: FleetApp) -> None:
+        """The app ``run_ui`` built, run headless as :func:`_open_asq` runs one."""
+        spied = _toasts_of(app)
+
+        async def drive() -> None:
+            async with app.run_test(size=(140, 40), notifications=True) as pilot:
+                await settle_page(app)
+                await pilot.pause(0.3)
+                await settle_page(app)
+
+        try:
+            asyncio.run(drive())
+        finally:
+            said.extend(spied)
+
+    monkeypatch.setattr(FleetApp, "run", run)
+    held = start_when_meant()
+    assert held.why_not is not None and f"{old.label} runs another release" in held.why_not
+    assert not any(call[:2] in STARTS for call in login_os.calls), "control: held back beside it"
+
+    ui_app.run_ui(after_update=True, doctor=doctor, refresh_seconds=0.05)
+
+    assert order == [
+        instance_gate.QUESTION,
+        f"asked {old.label} to quit",
+        service_host.AtStart(started=True),
+    ]
+    assert [call for call in login_os.calls if call[:2] in STARTS] == [
+        ("launchctl", "bootstrap", "gui/501", str(_plist()))
+    ]
+    assert running() is not None and len(doctors) == 2
+    assert not any("service" in toast.lower() for toast in said), said
+    assert rang == [] and instances.this_registration() is None
 
 
 # --- the Doctor's service row ---------------------------------------------------------------------

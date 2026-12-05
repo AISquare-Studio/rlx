@@ -1186,12 +1186,9 @@ def meant_to_run() -> bool:
         state = at_login_state()
         if state.on:
             return True
-        return (
-            state.how is not None
-            and state.choice is None
-            and state.why_off == NEVER_ON
-            and _named_home() is None
-        )
+        # Not set up yet: said only while nothing was chosen, where the OS has login items, and
+        # the choice can be read (:func:`at_login_state`).
+        return state.why_off == NEVER_ON and _named_home() is None
     except Exception:  # one unreadable state is no start
         return False
 
