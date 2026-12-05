@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.3] - 2026-12-05
+
 ### Added
 
 - **The needs-you lane now flags what has stopped work and needs you to act:** an agent
@@ -7705,7 +7707,8 @@ First release — a portable memory layer for coding agents.
 - **Diagnostics & config** — `status`, `doctor` (dependency + setup health with
   fixes), the `config` group, and `log` (captured prompt history).
 
-[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2.1...HEAD
+[Unreleased]: https://github.com/AISquare-Studio/rlx/compare/v0.10.3...HEAD
+[0.10.3]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2.1...v0.10.3
 [0.10.2.1]: https://github.com/AISquare-Studio/rlx/compare/v0.10.2...v0.10.2.1
 [0.10.2]: https://github.com/AISquare-Studio/rlx/compare/v0.10.1...v0.10.2
 [0.10.1]: https://github.com/AISquare-Studio/rlx/compare/v0.10.0...v0.10.1
