@@ -45,9 +45,12 @@ from aisquare.services.remote_server import _live_transcript as live_transcript
 from tests.test_claude_native import DONE, Stub
 from tests.test_kimi_native import AGENT, FAKE_KEY, Kit, kimi_kit, model_env
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AISQUARE_TEST_KIMI") != "1", reason="opt-in native Kimi Code test"
-)
+pytestmark = [
+    pytest.mark.skipif(
+        os.environ.get("AISQUARE_TEST_KIMI") != "1", reason="opt-in native Kimi Code test"
+    ),
+    pytest.mark.usefixtures("real_kimi"),  # conftest hides `kimi` from every other test (107)
+]
 
 MODEL = "k3.1-pro"
 """A Kimi model's id, as the model the stub answers as: what a turn's end records."""

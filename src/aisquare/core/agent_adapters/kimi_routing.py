@@ -12,8 +12,8 @@ moves to the beta agent by itself. A launch that names a Kimi model and no agent
 2. else Claude Code, when a Kimi-backed slot is enabled (not disabled, and opted in to
    automatic selection: ``accounts enable``);
 3. else Kimi Code CLI, when one of its own slots is enabled (not disabled, and in automatic
-   selection: ``auto_selectable``, which a Kimi Code CLI slot needs an opt-in for once its
-   accounts half lands, decision 100);
+   selection: ``auto_selectable``, which a Kimi Code CLI slot is in only once the owner opted
+   it in, ``accounts enable``, decision 100);
 4. else nowhere: a plain refusal (:func:`no_account`) naming the Kimi accounts here that are
    out of automatic selection and the command that enables one, or, with none, both ways to
    add one.

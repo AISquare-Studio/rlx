@@ -69,8 +69,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `fleet top`, `metrics`, `outcomes` and the Remote's Transcript tab and needs-you cards:
   its messages, tool calls, subagents and dialogs, with quick answers to its approvals and
   questions, and its tokens per model, which count as included in the Kimi plan and are
-  never priced. Its accounts, usage limits and screens in rlx's windows come next. In a
-  terminal of your own, Kimi Code asks once per folder whether to trust it, as it always does.
+  never priced. Its screens in rlx's windows come next. In a terminal of your own, Kimi Code
+  asks once per folder whether to trust it, as it always does.
   A Kimi model named with no agent (`rlx fleet spawn coder --model k3.1-pro`, or `rlx launch
   coder -- --model k3.1-pro`) never moves to the beta agent by itself: it runs Claude Code on
   an enabled Kimi account first, Kimi Code CLI only with `--agent kimi`, a role binding or

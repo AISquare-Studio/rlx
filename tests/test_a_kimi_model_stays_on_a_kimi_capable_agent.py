@@ -27,6 +27,7 @@ from typer.testing import CliRunner
 
 from aisquare.cli.app import app
 from aisquare.core import agent_adapters, harness, paths
+from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.agent_adapters import claude_kimi, get_adapter, kimi_routing, model_owner
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.config import RoleLaunchProfile, load_config, save_config
@@ -45,6 +46,7 @@ from tests.test_fleet_service import (  # noqa: F401 - fixtures, by name
     repo,
     tmux,
 )
+from tests.test_kimi_cli_accounts import _sign_in as _kimi_sign_in
 from tests.test_kimi_fleet import _kimi, launched  # noqa: F401 - fixture, by name
 from tests.test_one_priority_order_across_agents import (  # noqa: F401 - fixture, by name
     _claude,
@@ -74,21 +76,18 @@ def _home(monkeypatch: pytest.MonkeyPatch, *, kimi_backed: str = "enabled") -> d
     return home
 
 
-def _a_kimi_cli_slot(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, disabled: bool = False
-) -> ClaudeAccount:
-    """A Kimi Code CLI slot in the accounts list, as #853's accounts half lists one (this
-    branch's Kimi Code CLI has no slots of its own yet)."""
-    slot = ClaudeAccount(
-        slot=90,
-        config_dir=tmp_path / "kimi-90",
-        agent=get_adapter(KIMI_CLI).id,
-        managed=True,
-        disabled=disabled,
-    )
-    listed = accounts_service.list_accounts
-    monkeypatch.setattr(accounts_service, "list_accounts", lambda: [*listed(), slot])
-    return slot
+def _a_kimi_cli_slot(*, opted_in: bool = True, disabled: bool = False) -> ClaudeAccount:
+    """A Kimi Code CLI slot of its own, signed in, as ``accounts add --agent kimi`` leaves one:
+    out of automatic selection until the owner opts it in (decision 100), which ``accounts
+    enable`` does here unless ``opted_in`` is false; ``disabled``, ``accounts disable`` after."""
+    account = accounts_core.create_account(KIMI_CLI)
+    _kimi_sign_in(account.config_dir)
+    ref = accounts_service.ref_for(account)
+    if opted_in:
+        accounts_service.set_disabled(ref, False)
+    if disabled:
+        accounts_service.set_disabled(ref, True)
+    return account
 
 
 def _bind(**profile: Any) -> None:
@@ -143,7 +142,6 @@ def test_a_bare_kimi_model_runs_claude_code_on_the_enabled_kimi_slot_not_the_bet
     codex_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
     named: dict[str, Any],
 ) -> None:
     """Work, Anthropic's, is first in the order with the most room; spare is Kimi-backed and
@@ -159,7 +157,7 @@ def test_a_bare_kimi_model_runs_claude_code_on_the_enabled_kimi_slot_not_the_bet
     receipt = fleet_service.spawn(project, "coder", worktree=False, **named)
     assert (receipt.agent.agent, receipt.agent.account_slot) == (CLAUDE, home["spare"].slot)
 
-    _a_kimi_cli_slot(monkeypatch, tmp_path)
+    _a_kimi_cli_slot()
     assert fleet_service.role_agent(project, "coder", **named).adapter.id == CLAUDE
 
 
@@ -199,41 +197,52 @@ def test_the_beta_agent_runs_a_kimi_model_where_it_is_named(
 def test_the_beta_agent_runs_a_kimi_model_where_only_a_slot_of_its_own_is_enabled(
     project: ProjectInfo,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
     kimi_backed: str,
 ) -> None:
     """No Kimi-backed slot enabled (none, one held out of automatic selection, one disabled)
     and a Kimi Code CLI slot enabled: the beta agent runs it, chosen by the model."""
     _home(monkeypatch, kimi_backed=kimi_backed)
-    _a_kimi_cli_slot(monkeypatch, tmp_path)
+    _a_kimi_cli_slot()
 
     picked = fleet_service.role_agent(project, "coder", model=KIMI_MODEL)
 
     assert (picked.adapter.id, picked.source) == (KIMI_CLI, "model")
 
 
-def test_a_kimi_cli_slot_never_opted_in_takes_no_bare_kimi_model(
+def test_a_kimi_cli_slot_never_opted_in_takes_no_bare_kimi_model_until_enabled(
     project: ProjectInfo,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
 ) -> None:
     """ "Enabled" is one thing on rungs 2 and 3: in automatic selection (``auto_selectable``).
-    A Kimi Code CLI slot out of it (as #853's decision 100 holds one the owner never opted in,
-    stood in for here) is not taken by a bare Kimi model, which an account pick would then
-    refuse; the refusal names it with its fix."""
+    A Kimi Code CLI slot as ``accounts add --agent kimi`` leaves it, held out until the owner
+    opts in (decision 100), is not taken by a bare Kimi model: the refusal names it with its
+    fix. Once ``accounts enable`` opts it in, Kimi Code CLI runs the model on it."""
     _home(monkeypatch, kimi_backed="none")
-    cli = _a_kimi_cli_slot(monkeypatch, tmp_path)
-    selectable = claude_kimi.auto_selectable  # what kimi_routing asks
-    monkeypatch.setattr(
-        kimi_routing,
-        "auto_selectable",
-        lambda account: account.slot != cli.slot and selectable(account),
-    )
+    cli = _a_kimi_cli_slot(opted_in=False)
+    assert accounts_core.needs_opt_in(cli) and not accounts_core.auto_selectable(cli)
     with pytest.raises(ValueError) as refused:
         fleet_service.role_agent(project, "coder", model=KIMI_MODEL)
-    assert f"slot {cli.slot} runs Kimi models but is out of automatic selection" in str(
-        refused.value
-    )
+    said = str(refused.value)
+    assert f"slot {cli.slot} runs Kimi models but is out of automatic selection — " in said
+    assert said.endswith(f"accounts enable {cli.slot}, or name it with --account {cli.slot}")
+
+    enabled = CliRunner().invoke(app, ["accounts", "enable", str(cli.slot)])
+    assert enabled.exit_code == 0, enabled.output
+    picked = fleet_service.role_agent(project, "coder", model=KIMI_MODEL)
+    assert (picked.adapter.id, picked.source) == (KIMI_CLI, "model")
+
+
+def test_knocked_out_the_opt_in_a_kimi_cli_slot_never_opted_in_takes_a_bare_kimi_model(
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rung 3 asking only "not disabled", as before: the slot the owner never opted in runs
+    the model, against decision 100."""
+    _home(monkeypatch, kimi_backed="none")
+    _a_kimi_cli_slot(opted_in=False)
+    monkeypatch.setattr(kimi_routing, "auto_selectable", lambda account: True)
+    picked = fleet_service.role_agent(project, "coder", model=KIMI_MODEL)
+    assert (picked.adapter.id, picked.source) == (KIMI_CLI, "model")
 
 
 # --- 4. neither: a plain refusal, naming the fix ----------------------------------------------
@@ -283,7 +292,6 @@ def test_with_its_kimi_accounts_out_of_selection_the_refusal_names_them_and_the_
     codex_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
     kimi_backed: str,
     kimi_cli: str,
 ) -> None:
@@ -294,7 +302,7 @@ def test_with_its_kimi_accounts_out_of_selection_the_refusal_names_them_and_the_
     home = _home(monkeypatch, kimi_backed=kimi_backed)
     off = [home["spare"].slot] if kimi_backed != "none" else []
     if kimi_cli == "disabled":
-        off.append(_a_kimi_cli_slot(monkeypatch, tmp_path, disabled=True).slot)
+        off.append(_a_kimi_cli_slot(disabled=True).slot)
     said = _refused(project, tmux)
     head = "'k3.1-pro' is a Kimi model, and no enabled account here runs one: "
     if len(off) == 1:
