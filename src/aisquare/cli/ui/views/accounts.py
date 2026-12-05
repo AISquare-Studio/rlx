@@ -1139,6 +1139,10 @@ def account_kinds(overview: AccountsOverview | None, *, dark: bool = True) -> li
         name = core.agent_label(agent) + stage_mark_of(agent)
         mark = marks.get(agent, Text())
         kinds.append(AccountKind(agent, mark, name, words or "installed", installed))
+    from aisquare.core import experimental
+
+    if not experimental.kimi_enabled():
+        return kinds  # #127: Kimi is experimental and off, so the menu offers no Kimi entry
     kimi = (
         "Claude Code on a Kimi Code Console key"
         if ready
@@ -2577,6 +2581,11 @@ class AccountsView(SavesAsYouGo, Vertical):
         a key and no sign-in window; ``replacing`` opens it on that Kimi account's re-key, a
         row's *Replace key*."""
         from aisquare.cli.ui.kimi_dialog import KimiAddScreen, added_words, kimi_slots_listed
+        from aisquare.core import experimental
+
+        if not experimental.kimi_enabled():  # #127: no add, no re-key while Kimi is off
+            self._notice(f"✗ {experimental.kimi_off()}", "error")
+            return
 
         def answered(added: object) -> None:
             if added is None:

@@ -150,12 +150,14 @@ def initialize(
     # And Remote's switch once decided (#46): undecided again, a home with Remote set up would
     # read as on, an off undone.
     remote: bool | None = None
+    kimi: bool | None = None  # Kimi's switch too (#127), once decided
     if reinit and paths.config_path().exists():
         try:
             loaded = load_config()
             existing: ExplainabilitySettings | None = loaded.explainability
             start_at_login = loaded.service.start_at_login
             remote = loaded.experimental.remote
+            kimi = loaded.experimental.kimi
         except Exception as exc:
             # Read from its text: the reset of a broken file must not lose an off (#33).
             with contextlib.suppress(OSError):
@@ -175,6 +177,7 @@ def initialize(
         fresh = AppConfig()
         fresh.service.start_at_login = start_at_login
         fresh.experimental.remote = remote
+        fresh.experimental.kimi = kimi
         save_config(fresh, discard_unreadable=unreadable is not None)
 
     project = ProjectInfo(id=project_id_for(root), root=root, linked_repos=[])

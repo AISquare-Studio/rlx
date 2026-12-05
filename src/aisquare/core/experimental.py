@@ -30,6 +30,16 @@ on, so no one is cut off by the upgrade, and :func:`settle_remote` writes that `
 from the CLI. ``AISQUARE_EXPERIMENTAL_REMOTE`` wins in both directions, as the captain's does.
 Off, nothing of Remote loads: no tab, worker, server or module (the TUI, the rlx service), and
 ``rlx remote`` exits 2 with :func:`remote_off`. Nothing here imports Remote.
+
+``kimi`` — Kimi, Claude Code on a Kimi Code key — ships OFF in 0.10.3 (the owner, #127), its
+switch beside Remote's, read as Remote's is: ``[experimental] kimi`` is ``None`` until decided,
+a home that has a Kimi-backed slot (:func:`kimi_set_up`) reads as on and :func:`settle_kimi`
+writes that once from the CLI, and ``AISQUARE_EXPERIMENTAL_KIMI`` wins in both directions.
+Off: ``rlx accounts add --kimi`` (every re-key too) exits 2 with :func:`kimi_off`; *+ Add
+account* ▾ lists no Kimi entry and a Kimi row's *Replace key* refuses with it; a Kimi slot is
+in no automatic choice (``claude_kimi.auto_selectable``), and a launch or switch onto one is
+refused with it (``services.claude_accounts.choose``, ``account_provider.on_provider``);
+doctor says so in its ``experimental`` row. On, Kimi is as it was before the switch.
 """
 
 from __future__ import annotations
@@ -43,6 +53,7 @@ from aisquare.core.places import EXPERIMENTAL_IN_SETTINGS
 
 CAPTAIN_ENV = "AISQUARE_EXPERIMENTAL_CAPTAIN"
 REMOTE_ENV = "AISQUARE_EXPERIMENTAL_REMOTE"
+KIMI_ENV = "AISQUARE_EXPERIMENTAL_KIMI"
 
 CAPTAIN_OFF_IN_RLX = f"the captain is experimental; turn it on in {EXPERIMENTAL_IN_SETTINGS}"
 """:func:`captain_off` as a person reads it in the app and on the phone (R13): where in rlx,
@@ -210,6 +221,73 @@ def settle_remote() -> bool:
     if config.experimental.remote is not None or not remote_set_up():
         return False
     config.experimental.remote = True
+    try:
+        save_config(config)
+    except OSError:
+        return False
+    return True
+
+
+# --- Kimi (#127) -------------------------------------------------------------------------------
+
+
+def kimi_off() -> str:
+    """The one line every refusal says while Kimi is off: the add, a re-key, a launch or a
+    switch onto a Kimi slot, and the page's *Replace key*."""
+    where = "Settings > App settings > Experimental"
+    return "Kimi is experimental and off; turn it on in " + prog.shell_advice(
+        f"{where}, or with {prog.word()} config set experimental.kimi true, or {KIMI_ENV}=1",
+        app=EXPERIMENTAL_IN_SETTINGS,
+    )
+
+
+def kimi_enabled() -> bool:
+    """Whether Kimi is on: the variable when set, else ``[experimental] kimi``, else (not
+    decided) whether the home has a Kimi-backed slot (:func:`kimi_set_up`). Read at every
+    call, never cached, never a write."""
+    forced = kimi_forced()
+    if forced is not None:
+        return forced
+    try:
+        chosen = load_config(copy=False).experimental.kimi
+    except Exception:  # an unreadable config is no opt-in
+        return False
+    return kimi_set_up() if chosen is None else chosen
+
+
+def kimi_forced() -> bool | None:
+    """What :data:`KIMI_ENV` forces: on, off, or ``None`` when it is unset or empty."""
+    override = os.environ.get(KIMI_ENV, "").strip().lower()
+    return override in _ON_VALUES if override else None
+
+
+def kimi_set_up() -> bool:
+    """Whether this home had Kimi set up before it had a switch: a managed Claude Code slot
+    whose marker records the Kimi provider (``claude_provider.provider_of``, the one place that
+    says a slot is Kimi-backed). The slots' folders and their markers only; nothing that cannot
+    be read counts."""
+    from aisquare.core import claude_accounts as accounts_core
+    from aisquare.core.agent_adapters import claude_provider
+
+    try:
+        listed = accounts_core.managed_accounts(accounts_core.AGENT)
+    except Exception:
+        return False
+    return any(claude_provider.provider_of(account) is not None for account in listed)
+
+
+def settle_kimi() -> bool:
+    """Write ``[experimental] kimi = true`` once, for a home :func:`kimi_set_up` finds set up
+    while the key is undecided: whether it wrote. Afterwards the key is decided, so it is never
+    written again. From the CLI only (test_config_writes_stay_in_the_cli). A config that cannot
+    be read or written is left as it is: the reader still finds such a home on."""
+    try:
+        config = load_config()
+    except Exception:
+        return False
+    if config.experimental.kimi is not None or not kimi_set_up():
+        return False
+    config.experimental.kimi = True
     try:
         save_config(config)
     except OSError:

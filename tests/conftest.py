@@ -2453,6 +2453,14 @@ def remote_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(experimental.REMOTE_ENV, "1")
 
 
+@pytest.fixture(autouse=True)
+def kimi_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The suite runs with Kimi ON (``AISQUARE_EXPERIMENTAL_KIMI=1``, #127): every Kimi pin was
+    written while Kimi was always there, and runs unchanged. Kimi's switch has its own pins
+    (``tests/test_kimi_flag.py``), which unset or set it themselves."""
+    monkeypatch.setenv(experimental.KIMI_ENV, "1")
+
+
 @pytest.fixture
 def remote_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """Remote OFF, as a fresh home has it: the variable set to ``0``, which wins over the

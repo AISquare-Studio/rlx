@@ -59,6 +59,11 @@ REMOTE_ABOUT = (
     "rlx's next start"
 )
 """The line under Remote's box while the config (or the home, undecided) decides."""
+KIMI_ABOUT = (
+    "Claude Code on a Kimi Code key: adding a Kimi account, and launches on one. Off, every "
+    "Kimi account is out of automatic choice"
+)
+"""The line under Kimi's box while the config (or the home, undecided) decides (#127)."""
 CAPTAIN = "captain"
 """The captain's role, whose binding names its agent (``services.fleet.CAPTAIN_ROLE``)."""
 
@@ -94,7 +99,8 @@ class RemoteSwitched(Message):
 
 class ExperimentalSection(Vertical):
     """*Experimental*: one heading, then the captain's box with its agent under it, then
-    Remote's box, each with its dim line, in the form's own format (no border of its own)."""
+    Remote's box, then Kimi's (#127), each with its dim line, in the form's own format (no
+    border of its own)."""
 
     DEFAULT_CSS = """
     ExperimentalSection { height: auto; }
@@ -106,11 +112,13 @@ class ExperimentalSection(Vertical):
         yield Static(section_title(*TITLE), id="experimental-title", classes="section")
         yield CaptainToggle(id="settings-captain")
         yield RemoteToggle(id="settings-remote-switch")
+        yield KimiToggle(id="settings-kimi-switch")
 
     def reread(self, config: AppConfig) -> None:
         """The form re-read the file: each box shows what it holds."""
         self.query_one(CaptainToggle).reread(config)
         self.query_one(RemoteToggle).reread(config)
+        self.query_one(KimiToggle).reread(config)
 
 
 class CaptainToggle(Vertical):
@@ -371,4 +379,83 @@ class RemoteToggle(Vertical):
             save_config(config)
         except OSError as exc:  # the operator's filesystem saying no
             return f"could not write the config — Remote is left as it was: {exc}"
+        return None
+
+
+class KimiToggle(Vertical):
+    """*Kimi*: a box that saves ``[experimental] kimi`` (#127). Kept as it changes, and its
+    page's ctrl+z takes it back (M5, ``cli.ui.save_model``). It shows Kimi as it reads:
+    undecided, on for a home that has a Kimi-backed slot (``core.experimental.kimi_set_up``). A
+    tick writes the choice, which a reset keeps. Nothing else is told: the Accounts page and
+    every launch read the switch when they need it (``core.experimental.kimi_enabled``)."""
+
+    DEFAULT_CSS = """
+    KimiToggle { height: auto; }
+    """
+
+    def compose(self) -> ComposeResult:
+        forced = experimental.kimi_forced()
+        with Horizontal(classes="row preference"):
+            yield Checkbox(
+                "Kimi",
+                value=experimental.kimi_enabled() if forced is None else forced,
+                disabled=forced is not None,
+                id="kimi-toggle",
+                compact=True,
+            )
+        about = KIMI_ABOUT if forced is None else forced_text(forced, experimental.KIMI_ENV, "Kimi")
+        yield Static(Text(about), id="kimi-toggle-about", classes="about")
+
+    def reread(self, config: AppConfig) -> None:
+        """The form re-read the file (Reset all among them): the box shows Kimi as it now
+        reads. While the variable decides, the box keeps the state it forces."""
+        if experimental.kimi_forced() is not None:
+            return
+        on = (
+            experimental.kimi_set_up()
+            if config.experimental.kimi is None
+            else bool(config.experimental.kimi)
+        )
+        box = self.query_one("#kimi-toggle", Checkbox)
+        with self.prevent(Checkbox.Changed):
+            box.value = on
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        if event.checkbox.id != "kimi-toggle":
+            return
+        event.stop()
+        if not self._switch(event.value):
+            return
+        page = page_of(self)
+        if page is not None:
+            back = not event.value
+            page.kept(f"Kimi: {'on' if event.value else 'off'}", lambda: self._switch(back))
+
+    def _switch(self, on: bool) -> bool:
+        """Save Kimi ``on`` (or off), shown on the box; said, and the box put back, when the
+        config would not take it."""
+        box = self.query_one("#kimi-toggle", Checkbox)
+        problem = self._save(on)
+        if problem is not None:
+            self.notify(problem, severity="error", timeout=8, markup=False)
+            with self.prevent(Checkbox.Changed):
+                box.value = not on
+            return False
+        if box.value != on:
+            with self.prevent(Checkbox.Changed):
+                box.value = on
+        return True
+
+    @staticmethod
+    def _save(on: bool) -> str | None:
+        """Write ``[experimental] kimi``; why not, when the config would not take it."""
+        try:
+            config = load_config()
+        except Exception as exc:  # a broken config.toml: say so, change nothing
+            return f"config unreadable — Kimi is left as it was: {exc}"
+        config.experimental.kimi = on
+        try:
+            save_config(config)
+        except OSError as exc:  # the operator's filesystem saying no
+            return f"could not write the config — Kimi is left as it was: {exc}"
         return None

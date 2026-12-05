@@ -210,9 +210,15 @@ def on_provider(
       resume or switch onto a slot made before the add wrote them otherwise waited for a person
       at its first ``aisquare board`` (board #31421).
 
-    An agent no provider backs is left as it is."""
+    An agent no provider backs is left as it is. While Kimi is off (#127), a launch onto a
+    Kimi slot is refused here before anything is rewritten (``claude_kimi.KimiOff``)."""
     if not claude_provider.hosts(agent):
         return OnProvider(list(argv), ())
+    if routed is not None:
+        from aisquare.core import experimental
+
+        if not experimental.kimi_enabled():
+            raise claude_kimi.KimiOff(experimental.kimi_off())
     notes: list[str] = []
     dropped = scrub(env, routed)
     if dropped:

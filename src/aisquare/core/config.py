@@ -199,10 +199,16 @@ class ExperimentalSettings(BaseModel):
     (``core.experimental.remote_enabled``, the one reader, with
     ``AISQUARE_EXPERIMENTAL_REMOTE``). ``true`` and ``false`` are a choice made, kept by a
     reset as ``[service]`` is, so an off is never turned back on behind the person's back.
+
+    ``kimi``: Kimi, Claude Code on a Kimi Code key (#127, the owner's call for 0.10.3). As
+    ``remote``: ``None`` until decided, read then as on for a home that has a Kimi-backed slot
+    (``core.experimental.kimi_set_up``), else off; ``AISQUARE_EXPERIMENTAL_KIMI`` wins either
+    way (``core.experimental.kimi_enabled``, the one reader). Kept by a reset as ``remote`` is.
     """
 
     captain: bool = False
     remote: bool | None = None
+    kimi: bool | None = None
 
 
 class RoleLaunchProfile(BaseModel):

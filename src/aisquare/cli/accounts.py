@@ -1378,6 +1378,15 @@ def add(
         "--new": new,
     }
     if kimi:
+        from aisquare.core import experimental
+
+        if not experimental.kimi_enabled():  # #127: the add and every re-key, one line
+            fail(
+                experimental.kimi_off(),
+                error="kimi_off",
+                hint=experimental.kimi_off(),
+                exit_code=2,
+            )
         _add_kimi(agent, browser, key_file=key_file, region=region, model=model, slot=slot, new=new)
         return
     stray = [flag for flag, given in kimi_only.items() if given]

@@ -37,6 +37,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   environment, the board or a log. A key Kimi refuses, or one rlx couldn't check (an edge's
   403, a 5xx, no answer in 10 seconds), adds nothing, and a key that isn't one key is never
   sent. Its requests draw on your Kimi membership's quota, not an Anthropic plan.
+  - Kimi is experimental and off until you turn it on: Settings > App settings >
+    Experimental, `rlx config set experimental.kimi true`, or `AISQUARE_EXPERIMENTAL_KIMI=1`,
+    which wins over the setting either way. A machine that already has a Kimi account reads
+    as on, and the setting is written once, so the upgrade cuts no one off. Off,
+    `accounts add --kimi` and every key replacement exit 2 with one line saying how to turn
+    it on, *+ Add account* ▾ lists no Kimi entry, no automatic choice takes a Kimi account, a
+    launch or `fleet switch` onto one is refused with that line, and the doctor's
+    `experimental` row says Kimi is off.
   - With one Kimi account already, `accounts add --kimi` replaces that account's key in
     place and keeps its model; `--new` adds another account beside it, and with several,
     `--slot` names the one whose key it replaces. On the Accounts page, *+ Add account* ▾ ▸

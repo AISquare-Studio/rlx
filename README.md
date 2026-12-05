@@ -131,10 +131,11 @@ in the Kimi plan. An agent never moves between Kimi and Anthropic accounts mid-c
 a limit hands it over to another Kimi account you opted in (or, with
 `cross_agent_handover` on and those full, starts it fresh on another agent's account).
 Remote Control, explainability tracing and auto mode stand aside on a Kimi account (its
-agents run in `acceptEdits`).
-[Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) has the
-quota, usage, limits and cost, what stands aside and why, troubleshooting, and how to remove
-it.
+agents run in `acceptEdits`). Kimi accounts are off until you turn them on; a machine that
+already has one keeps them on.
+[Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) has how to
+turn them on, the quota, usage, limits and cost, what stands aside and why, troubleshooting,
+and how to remove it.
 
 ## Over SSH
 

@@ -363,6 +363,8 @@ NOT_ON_THE_PHONE: dict[str, str] = {
     "services/tray.py::terminal_argv": "the tray's Open rlx",
     "core/experimental.py::remote_off": "the CLI's refusal while Remote is off: a phone is "
     "served only while it is on",
+    "core/experimental.py::kimi_off": "the shell's words of the refusal while Kimi is off; the "
+    "app's (and so the phone's) are places.EXPERIMENTAL_IN_SETTINGS, said on the machine",
     "core/spawn.py::<module>": "a seam's description (test_spawn_seams), not a sentence",
     "services/diagnostics.py::_coders_missed": "the Doctor's claude-code row; the phone shows none",
 }

@@ -30,6 +30,10 @@ def list_values() -> AppConfig:
         from aisquare.core import experimental
 
         config.experimental.remote = experimental.remote_set_up()
+    if config.experimental.kimi is None:  # #127: as Remote's, the home's own Kimi slots
+        from aisquare.core import experimental
+
+        config.experimental.kimi = experimental.kimi_set_up()
     return config
 
 

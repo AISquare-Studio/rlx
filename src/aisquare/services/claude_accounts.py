@@ -52,6 +52,7 @@ shows the last good reading (:func:`_refresh_stale`).
 from __future__ import annotations
 
 import contextlib
+import functools
 import json
 import math
 import os
@@ -67,7 +68,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, ParamSpec, TypeVar
 
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as core
@@ -127,6 +128,7 @@ network. The answer's headers are optional, so a fetch that has none to give (a 
 fake) still works; :func:`http_get` gives them, for ``Retry-After``."""
 
 _T = TypeVar("_T")
+_P = ParamSpec("_P")
 
 AccountKey = tuple[str, int]
 """Which account a reading, a pick, a hold, a fair-share count, a signed-in answer or a limit
@@ -197,6 +199,12 @@ class AccountsError(RuntimeError):
 
 class NoSuchAccount(AccountsError):
     pass
+
+
+class KimiOff(NoSuchAccount):
+    """A launch whose flag, role binding or default names a Kimi-backed slot while Kimi is off
+    (``core.experimental.kimi_off``, #127). A :class:`NoSuchAccount`, so every caller that stops
+    a launch on a missing account stops this one the same way, with its one line."""
 
 
 class ClaudeNotInstalled(AccountsError):
@@ -1123,6 +1131,25 @@ def _named(account: ClaudeAccount) -> str:
     return display_name(account, identity)
 
 
+def _kimi_off_refused(resolver: Callable[_P, AccountChoice]) -> Callable[_P, AccountChoice]:
+    """:func:`choose`, refused with :class:`KimiOff` when what it chose is a Kimi-backed slot
+    while Kimi is off (#127): a flag, a role binding or a default naming one. An automatic
+    pick never takes one then (``claude_kimi.auto_selectable``)."""
+
+    @functools.wraps(resolver)
+    def refusing(*args: _P.args, **kwargs: _P.kwargs) -> AccountChoice:
+        choice = resolver(*args, **kwargs)
+        if choice.account is not None and claude_provider.provider_of(choice.account) is not None:
+            from aisquare.core import experimental
+
+            if not experimental.kimi_enabled():
+                raise KimiOff(experimental.kimi_off())
+        return choice
+
+    return refusing
+
+
+@_kimi_off_refused
 def choose(
     explicit: str | None = None,
     *,
