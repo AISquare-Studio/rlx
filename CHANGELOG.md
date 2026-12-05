@@ -119,11 +119,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   automatic selection until you enable it (`rlx accounts enable <slot>`). `accounts list` and
   the Accounts page read its session window and its month, its name, and its plan in a Kimi
   key account's words (*Kimi Allegretto*); the page's *+ Add account* ▾ offers *Kimi Code
-  (native)* beside *Kimi (Claude Code on a Kimi key)* wherever Kimi Code is installed or has a
-  slot. A session that reaches the monthly quota is parked and its slot marked until a reading
-  shows a new month. The agent is handed to another enabled Kimi Code slot with room, starting
-  fresh there with the hand-off brief, and to an account of another agent only once every
-  Kimi Code slot is full and `[accounts] cross_agent_handover` is on.
+  (native, beta)* beside *Kimi (Claude Code on a Kimi key)* wherever Kimi Code is installed or
+  has a slot. A session that reaches the monthly quota is parked and its slot marked until a
+  reading shows a new month. The agent is handed to another enabled Kimi Code slot with room,
+  starting fresh there with the hand-off brief, and to an account of another agent only once
+  every Kimi Code slot is full and `[accounts] cross_agent_handover` is on.
   A Kimi model named with no agent (`rlx fleet spawn coder --model k3.1-pro`, or `rlx launch
   coder -- --model k3.1-pro`) never moves to the beta agent by itself: it runs Claude Code on
   an enabled Kimi account first, Kimi Code CLI only with `--agent kimi`, a role binding or
@@ -174,11 +174,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The Accounts page reads the same for every agent.** One **+ Add account** button adds a
   Claude Code account, and its **▾** lists every kind rlx supports: Claude Code, Codex and
-  Kimi (Claude Code on a Kimi key), and Kimi Code (native) where it is installed or has a
-  slot. An agent that isn't installed stays in the list, dimmed, with a link to its install
-  page. Each account is one row with the columns
-  session | week | month | plan: a window's bar and percent, and its reset (↻ 3h 10m) on the
-  line under it. A window an account doesn't have is a dim —, and the month column shows only
+  Kimi (Claude Code on a Kimi key), and Kimi Code (native, beta) where it is installed or has
+  a slot. An agent that isn't installed stays in the list, dimmed, with a link to its install
+  page. Each account is one row with the columns session | week | month | plan: a window's bar
+  and percent, and its reset (↻ 3h 10m) on the line under it. A window an account doesn't have is a dim —, and the month column shows only
   while a Kimi account is listed. The plan column names every account's plan, a Kimi
   account's membership tier included (read from Kimi once a day; until then "Kimi Code"). A
   Kimi row offers **Replace key**, never *Log in again*. On a narrow terminal each row's

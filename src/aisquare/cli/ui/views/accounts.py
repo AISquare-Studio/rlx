@@ -1112,9 +1112,18 @@ def install_words(agent: str, found: ClaudeInstall | None) -> tuple[bool, str]:
     return True, " · ".join(part for part in (found.version, found.binary) if part)
 
 
-NATIVE = " (native)"
+NATIVE = "native"
 """What the add menu writes after the name of an agent that bears a Claude Code provider's name
-(Kimi Code's), told apart from the entry that runs Claude Code on that provider's key."""
+(Kimi Code's), told apart from the entry that runs Claude Code on that provider's key: in one
+parenthesis with its release stage, *Kimi Code (native, beta)* (:func:`native_name`)."""
+
+
+def native_name(label: str, agent: str) -> str:
+    """``label`` with :data:`NATIVE` and ``agent``'s release stage in one parenthesis: ``Kimi
+    Code (native, beta)``, and ``Kimi Code (native)`` once the agent is stable, whose stage mark
+    is none (``types.stage_mark``). Two parentheses read as two asides (the manager, #861)."""
+    stage = stage_mark_of(agent).strip().removeprefix("(").removesuffix(")")
+    return f"{label} ({', '.join(word for word in (NATIVE, stage) if word)})"
 
 
 def account_kinds(overview: AccountsOverview | None, *, dark: bool = True) -> list[AccountKind]:
@@ -1124,7 +1133,8 @@ def account_kinds(overview: AccountsOverview | None, *, dark: bool = True) -> li
     Code Console key, so installed when Claude Code is. Each by its agent's mark and its name
     with its release stage (``types.stage_mark``), and what is installed or how to install it.
     An agent whose name is that provider's too (``claude_provider.LABEL``: Kimi Code the agent)
-    reads ``(native)`` after it, so the two Kimi entries are told apart (#112).
+    reads ``(native, beta)`` after it (:func:`native_name`), so the two Kimi entries are told
+    apart (#112).
 
     Every kind is listed, installed or not: Codex's *Add* hid until Codex was installed, and
     the owner asked where Codex was. An opt-in agent (``AgentAccounts.opt_in``,
@@ -1152,8 +1162,9 @@ def account_kinds(overview: AccountsOverview | None, *, dark: bool = True) -> li
         installed, words = install_words(agent, found)
         label = core.agent_label(agent)
         if label == claude_provider.LABEL:  # the agent the Kimi-key entry below is not
-            label += NATIVE
-        name = label + stage_mark_of(agent)
+            name = native_name(label, agent)
+        else:
+            name = label + stage_mark_of(agent)
         mark = marks.get(agent, Text())
         kinds.append(AccountKind(agent, mark, name, words or "installed", installed))
     kimi = "a Kimi Code Console key" if ready else f"needs Claude Code · {install_hint(core.AGENT)}"
