@@ -360,6 +360,8 @@ def test_a_pytest_of_folder_another_uid_owns_is_never_looked_in(
 ) -> None:
     """pytest's own check before it uses one: the folder is this user's. One by this user's
     name that another uid owns is not this user's runs."""
+    if sys.platform == "win32":  # mypy narrows on this, not on the skipif that keeps it off
+        pytest.skip("no user ids on Windows")
     for number in range(1, 6):
         temp.run(number, 10 * GB)
     mine = os.getuid()
