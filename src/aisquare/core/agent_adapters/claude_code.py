@@ -622,10 +622,15 @@ class ClaudeCodeAdapter:
 
     def claims_model(self, model: str) -> bool:
         """Its ladders' families (``harness.model_family``: an alias, a full id, a dated or a
-        provider's id of one), and what its price table lists."""
+        provider's id of one), what its price table lists, and a Kimi model, which it runs on a
+        Kimi-backed slot (``claude_kimi.is_kimi_model``). Kimi Code CLI claims that one too, so
+        ``model_owner`` names neither, as before that agent came: ``kimi_routing`` places it
+        (decision 105)."""
         table = self.price_table
-        return harness.model_family(model) is not None or (
-            table is not None and table.price_for(model) is not None
+        return (
+            harness.model_family(model) is not None
+            or (table is not None and table.price_for(model) is not None)
+            or claude_kimi.is_kimi_model(model)
         )
 
     def role_defaults(self, role: str, *, binary: str, args: Sequence[str]) -> harness.RoleDefaults:

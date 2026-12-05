@@ -578,8 +578,15 @@ def is_kimi_model(model: str | None) -> bool:
     slot may pin (``claude_provider.KIMI_MODELS``) are all Kimi's by it."""
     if not model or not model.strip():
         return False
-    lowered = _SUFFIX.sub("", model.strip().lower().removeprefix(_CLI_PREFIX))
+    lowered = canonical_model(model)
     return lowered in KIMI_IDS or bool(_KIMI_FAMILY.match(lowered))
+
+
+def canonical_model(model: str) -> str:
+    """A Kimi model id as one spelling: lower case, without the CLI's ``kimi-code/`` prefix or
+    a context suffix (``kimi-code/K3.1-Pro[1m]`` is ``k3.1-pro``); what Kimi Code's price
+    table keys a model by (``KimiAdapter.price_table``)."""
+    return _SUFFIX.sub("", model.strip().lower().removeprefix(_CLI_PREFIX))
 
 
 EFFORTS: Mapping[str, str] = {

@@ -3453,12 +3453,31 @@ def _transcript_to_keep(known: TeamSession | None, transcript_path: str | None) 
 
 
 def _heals(session: TeamSession, transcript_path: str | None) -> bool:
-    """Whether a prompt's ``transcript_path`` should replace the row's: the row's is not on
-    disk and the prompt's is (:func:`_transcript_to_keep`'s other half)."""
+    """Whether a hook's ``transcript_path`` should replace the row's: the row names none (an
+    agent whose start names no transcript: Kimi Code 2.9.0's names it only at its turn's
+    end), or the row's is not on disk and the hook's is (:func:`_transcript_to_keep`'s other
+    half)."""
     recorded = session.transcript_path
-    if not transcript_path or not recorded or transcript_path == recorded:
+    if not transcript_path or transcript_path == recorded:
         return False
+    if not recorded:
+        return True
     return not Path(recorded).is_file() and Path(transcript_path).is_file()
+
+
+def hook_transcript(session_id: str, transcript_path: str | None) -> bool:
+    """Point the board session at the transcript a hook other than its start and its prompts
+    named (Kimi Code's ``Stop``), where :func:`_heals` says to: what Remote's Transcript tab,
+    its needs-you scan and ``metrics ledger`` read. Nothing else of the row is touched
+    (``set_transcript_path``). Whether it was written; ``False`` for no such session."""
+    if not transcript_path:
+        return False
+    with store_session() as store:
+        session = store.get_session(session_id)
+        if session is None or not _heals(session, transcript_path):
+            return False
+        store.set_transcript_path(session.id, transcript_path)
+    return True
 
 
 def _briefing_events(

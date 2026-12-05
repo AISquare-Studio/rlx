@@ -181,7 +181,7 @@ RECORDED_HEADLESS: dict[str, dict[str, str | None]] = {
 #: first response of SCOPE #113 main-274 on the default gpt-6.1-sol (400 uncached of 1000
 #: input, 600 cached, 51 out): 400 x 2.00 + 600 x 0.10 + 51 x 10.00 per MTok, and
 #: 400 + 0.1 x 600 + 5 x 51.
-EXPECTED_PRICES: dict[str, tuple[str, RequestTokens, float, float]] = {
+EXPECTED_PRICES: dict[str, tuple[str, RequestTokens, float | None, float | None]] = {
     "claude-code": (
         "claude-opus-5-5[1m]",
         RequestTokens(input=400, cache_write_5m=100, cache_read=600, output=51),
@@ -189,6 +189,8 @@ EXPECTED_PRICES: dict[str, tuple[str, RequestTokens, float, float]] = {
         840.0,
     ),
     "codex": ("gpt-6.1-sol", RequestTokens(input=400, cache_read=600, output=51), 0.001370, 715.0),
+    # Included in the Kimi plan: counted, never priced (``PriceTable.included``).
+    "kimi": ("kimi-code/k3.1-pro", RequestTokens(input=400, cache_read=600, output=51), None, None),
     "fake-agent": (
         "FAKE:swift",
         RequestTokens(input=400, cache_read=600, output=51),
@@ -1293,8 +1295,8 @@ def _written(moment: dict[str, Any], path: Path) -> Path:
 
 #: An agent whose transcript reader is still to come, and the card it comes in: its rows have
 #: no card and an empty page until then (the protocol's None). Any other agent without one
-#: fails: Remote would read nothing of it.
-_READER_TO_COME = {"kimi": "KB2 of #110"}
+#: fails: Remote would read nothing of it. Kimi Code's came with KB2 (#111).
+_READER_TO_COME: dict[str, str] = {}
 
 
 def _reader(adapter: AgentAdapter) -> Any:
@@ -1709,14 +1711,16 @@ def test_a_price_table_is_dated_sourced_and_lists_each_model_under_its_own_name(
 ) -> None:
     """``price_table`` (C2 of SCOPE #113 main-274): a dated, sourced table whose every row is
     positive and keyed by its own canonical spelling, whose long-context rates come whole,
-    and which prices nothing it does not list."""
+    and which prices nothing it does not list. One that lists none says what a plan includes
+    instead (Kimi Code's: ``included in the Kimi plan``)."""
     from datetime import date
 
     table = adapter.price_table
     if table is None:
         return
     assert date.fromisoformat(table.as_of) and table.source
-    assert table.prices, f"{adapter.id}'s table lists no model"
+    model = EXPECTED_PRICES[adapter.id][0]
+    assert table.prices or table.included_note(model), f"{adapter.id}'s table lists no model"
     for model, price in table.prices.items():
         assert table.canonical(model) == model, model
         assert table.price_for(model) is price
@@ -1736,6 +1740,14 @@ def test_a_request_is_priced_at_its_agents_own_list_price(adapter: AgentAdapter)
     if table is None:
         return
     model, tokens, cost, weighted = EXPECTED_PRICES[adapter.id]
+    if cost is None:  # a plan's: what it reads instead, never a price of any table's
+        from aisquare.core import pricing
+
+        note = table.included_note(model)
+        assert note and pricing.included_in_plan(model) == note, model
+        assert table.cost_usd(model, tokens) is None and weighted is None
+        assert table.weighted_tokens(model, tokens) is None
+        return
     assert table.cost_usd(model, tokens) == pytest.approx(cost)
     assert table.weighted_tokens(model, tokens) == pytest.approx(weighted)
     for name, price in table.prices.items():

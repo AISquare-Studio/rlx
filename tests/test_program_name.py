@@ -371,6 +371,7 @@ _KEEP_FILES: dict[str, str] = {
     "core/spawn.py": "the inventory of process seams the tests walk; never printed",
     "core/agent_adapters/claude_usage.py": "usage traces, recorded as data",
     "core/agent_adapters/codex_usage.py": "usage traces, recorded as data",
+    "core/agent_adapters/kimi_usage.py": "usage traces, recorded as data",
 }
 #: ... and single functions (qualified names), the agents' protocol and the integration's rows:
 _KEEP_FUNCS: dict[tuple[str, str], str] = {

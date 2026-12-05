@@ -224,9 +224,13 @@ def observe_stop(
     prompt hands it (:func:`_observe`): an agent that names its transcript only at its turn's
     end (Kimi Code's ``Stop``, whose ``transcript_path`` its start and prompt never carry)
     has it recorded there too, so a restart resumes it. Merged with what the record holds
-    (``core.launch_seal``): nothing an earlier hook said is lost. Never raises."""
+    (``core.launch_seal``): nothing an earlier hook said is lost. The board session takes it
+    too where it names none (``team.hook_transcript``): Remote's Transcript tab, its
+    needs-you scan and ``metrics ledger`` read it there. Never raises."""
     if transcript_path:
         _observe(session_id, agent, native_session_id, transcript_path, account)
+        with suppress(Exception):
+            team_service.hook_transcript(session_id, transcript_path)
 
 
 def _home_of(agent: str) -> str | None:

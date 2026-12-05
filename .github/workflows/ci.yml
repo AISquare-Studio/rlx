@@ -673,7 +673,7 @@ jobs:
           sudo apt-get install -y tmux
           npm install --global --prefix "$RUNNER_TEMP/kimi" @moonshot-ai/kimi-code@${{ matrix.kimi }}
           echo "$RUNNER_TEMP/kimi/bin" >> "$GITHUB_PATH"
-      - name: Spawn, join the board, run a tool, stop and resume, and a launch by hand
+      - name: Spawn, join the board, run a tool, stop and resume, a launch by hand, and its journals read
         run: python -m tests.run_kimi_native --version ${{ matrix.kimi }} --no-skips
 
   codex-latest:

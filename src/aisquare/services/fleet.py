@@ -6532,6 +6532,7 @@ def spawn(
                 pick=selected.pick,
                 family=family,
                 task_id=resolved_task_id,  # its tier: a task another one --needs is high (#35)
+                model=models.runs.model,  # a Kimi model runs on a Kimi account (decision 105)
             )
         except claude_accounts_service.NoSuchAccount as exc:
             message = str(exc)
@@ -13056,6 +13057,10 @@ def role_agent(
       no usage (``measure=False``), so it never crosses for an account's room.
     - With none named, the accounts rung weighs the family :func:`ladder_family` says (#277),
       and may cross (f163791d).
+    - A Kimi model, which two agents claim, has its own rung (``agent_adapters.model_runner``,
+      decision 105): Claude Code on an enabled Kimi-backed slot first; Kimi Code CLI (beta)
+      where the default agent is it or only a slot of its own is enabled; ``ValueError``
+      naming both ways to add one where neither is, and where Codex is named.
     A ``replay`` names its agent and asks no rung of these. What the Spawn dialog's Agent field
     names (``(role's: …)``) and its label reads (:func:`launch_default`): asked another way,
     the field named Claude Code while the spawn ran Codex. Raises ``ValueError`` as
@@ -13070,6 +13075,7 @@ def role_agent(
         measure=named is None,
         family=None if replay else _rung_family(role, agent_args, model, effort, config),
         model_agent=agent_launch.model_owner(named),
+        named_model=named,
     )
 
 
@@ -13117,6 +13123,7 @@ def launch_default(
         family=harness.model_family(runs.model) if kind.capabilities.model_ladders else None,
         agent=kind.id,
         pick=pick,
+        model=runs.model,
     )
 
 
@@ -17477,6 +17484,13 @@ def restart(
         )
     try:
         _require_role(runs_as)
+        # Its first message, typed into an agent that takes a line opening so as a command of
+        # its own (Kimi Code's `/`, `!`): refused here, before anything is stopped, as the
+        # replacement's spawn would refuse it once the agent was gone (the #110 tester's
+        # should-fix 1, round 5).
+        refused = delivery.typed_command(onto or record.agent, first_line)
+        if refused is not None:
+            raise FleetError(f"its first message is not typed: {refused} — nothing was stopped")
         if onto is not None:
             if runs_as == record.role:
                 _refuse_a_replay_spawn_refuses(project, agent, record.role)

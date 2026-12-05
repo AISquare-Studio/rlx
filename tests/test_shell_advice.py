@@ -94,6 +94,9 @@ ALLOWED: dict[str, str] = {
     "core/agent_adapters/codex_usage.py::_item": (
         "data: a usage trace's label: aisquare's context (a noun) found in a message"
     ),
+    "core/agent_adapters/kimi_usage.py::_count": (
+        "data: a usage trace's label: aisquare's context (a noun) found in a message"
+    ),
     "core/agent_adapters/codex.py::<module>": (
         "data: a third party's install line; asq links the install page instead (R13a)"
     ),
