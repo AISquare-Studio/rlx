@@ -1112,13 +1112,22 @@ def install_words(agent: str, found: ClaudeInstall | None) -> tuple[bool, str]:
     return True, " · ".join(part for part in (found.version, found.binary) if part)
 
 
+NATIVE = " (native)"
+"""What the add menu writes after the name of an agent that bears a Claude Code provider's name
+(Kimi Code's), told apart from the entry that runs Claude Code on that provider's key."""
+
+
 def account_kinds(overview: AccountsOverview | None, *, dark: bool = True) -> list[AccountKind]:
     """Every kind of account *+ Add account*'s ▾ adds (#106), in its order: Claude Code (the
-    default, the button's own), each other agent with account slots (Codex), and Kimi — Claude
-    Code on a Kimi Code Console key, so installed when Claude Code is. Each by its agent's mark
-    and its name with its release stage (``types.stage_mark``), and what is installed or how to
-    install it. Every kind is listed, installed or not: Codex's *Add* hid until Codex was
-    installed, and the owner asked where Codex was. An opt-in agent (``AgentAccounts.opt_in``,
+    default, the button's own), each other agent with account slots (Codex, Kimi Code), and
+    *Kimi (Claude Code on a Kimi key)* (``claude_provider.MENU_NAME``): Claude Code on a Kimi
+    Code Console key, so installed when Claude Code is. Each by its agent's mark and its name
+    with its release stage (``types.stage_mark``), and what is installed or how to install it.
+    An agent whose name is that provider's too (``claude_provider.LABEL``: Kimi Code the agent)
+    reads ``(native)`` after it, so the two Kimi entries are told apart (#112).
+
+    Every kind is listed, installed or not: Codex's *Add* hid until Codex was installed, and
+    the owner asked where Codex was. An opt-in agent (``AgentAccounts.opt_in``,
     Kimi Code's) is the exception, listed only where the frame offers it (its ``installs``,
     ``core.offered_agents``: installed or with a slot here, decision 103), so a machine without
     it reads as before. Before the page's first frame (``overview`` ``None``) what is installed
@@ -1141,15 +1150,14 @@ def account_kinds(overview: AccountsOverview | None, *, dark: bool = True) -> li
             continue  # decision 103: offered only where installed or with a slot
         found = installs.get(agent) if overview is not None else unread
         installed, words = install_words(agent, found)
-        name = core.agent_label(agent) + stage_mark_of(agent)
+        label = core.agent_label(agent)
+        if label == claude_provider.LABEL:  # the agent the Kimi-key entry below is not
+            label += NATIVE
+        name = label + stage_mark_of(agent)
         mark = marks.get(agent, Text())
         kinds.append(AccountKind(agent, mark, name, words or "installed", installed))
-    kimi = (
-        "Claude Code on a Kimi Code Console key"
-        if ready
-        else f"needs Claude Code · {install_hint(core.AGENT)}"
-    )
-    kinds.append(AccountKind(KIMI_KEY, claude_mark, claude_provider.LABEL, kimi, ready))
+    kimi = "a Kimi Code Console key" if ready else f"needs Claude Code · {install_hint(core.AGENT)}"
+    kinds.append(AccountKind(KIMI_KEY, claude_mark, claude_provider.MENU_NAME, kimi, ready))
     return kinds
 
 

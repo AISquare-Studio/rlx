@@ -1,8 +1,9 @@
 """The Accounts page's two menus (#106, the owner's pick of 2026-12-04).
 
 - **+ Add account ▾** (:class:`AddAccountMenu`): the ▾ beside *+ Add account* lists every kind
-  of account rlx makes — Claude Code, each other agent with account slots (Codex), and Kimi
-  (Claude Code on a Kimi Code Console key) — and answers the one chosen. An agent that is not
+  of account rlx makes — Claude Code, each other agent with account slots (Codex; Kimi Code,
+  *Kimi Code (native)*, where it is offered), and *Kimi (Claude Code on a Kimi key)*
+  (:data:`KIMI_KEY`) — and answers the one chosen. An agent that is not
   installed stays listed, dim, with its install page (never a command: asq names none, R13):
   the page says so when it is chosen, and makes nothing (the owner asked where Codex was while
   its button hid until it was installed).
