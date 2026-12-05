@@ -269,7 +269,12 @@ words, which is Codex's, else `screen_prompt`'s question),
 in the owner's words, or `None`: the fleet reads an agent its hooks say waits or works but
 held there as a need, RA9. Claude Code's `claude_screen.raised_dialog`, its auto-mode setup
 and a chooser known only by its box, never a picker the person opened; `None`, Codex's,
-leaves its screen unread for one after its start).
+leaves its screen unread for one after its start),
+`picker_on_screen` (whether its screen shows a picker the person opened and is at, which asks
+nothing of them: before its first hook the fleet reads every other dialog `modal_on_screen`
+names as a need, one it does not know included, RA9b. Claude Code's
+`claude_screen.picker_opened`, a panel under its edge or one of the two it draws with none;
+`None`, Codex's, has no picker, so each such dialog is a need).
 
 A `PermissionIntent` is a `write` scope (`read_only`, `workspace`, `full`) and an
 `approvals` policy (`ask`, `auto`, `never`), written `workspace:auto`

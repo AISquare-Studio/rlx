@@ -48,7 +48,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -330,6 +330,19 @@ class Sources(Protocol):
 
     def sessions(self, project_id: str) -> list[TeamSession]: ...
 
+    def standing_by(
+        self,
+        project_id: str,
+        sessions: Sequence[TeamSession],
+        rows: Sequence[FleetAgentStatus],
+        *,
+        now: datetime,
+    ) -> frozenset[str]:
+        """The ids of ``sessions`` on standby at ``now`` (``team.standing_by``): present however
+        long they stay quiet. ``rows``, the project's fleet rows as :meth:`agents` read them,
+        say which are gone whatever mark outlived them."""
+        ...
+
     def pane_tail(self, status: FleetAgentStatus) -> list[str] | None: ...
 
     def pull_requests(self, project: ProjectInfo) -> list[PullRequest]: ...
@@ -385,6 +398,19 @@ class StoreSources:
     def sessions(self, project_id: str) -> list[TeamSession]:
         with store_session() as store:
             return store.team_sessions(project_id)
+
+    def standing_by(
+        self,
+        project_id: str,
+        sessions: Sequence[TeamSession],
+        rows: Sequence[FleetAgentStatus],
+        *,
+        now: datetime,
+    ) -> frozenset[str]:
+        if all(team_service.present(s, now) for s in sessions if s.ended_at is None):
+            return frozenset()  # nobody quiet: no store opens
+        with store_session() as store:
+            return team_service.standing_by(store, sessions, now=now, rows=rows)
 
     def pane_tail(self, status: FleetAgentStatus) -> list[str] | None:
         """The pane's screen, or ``None`` when it could not be read this pass.
@@ -522,11 +548,15 @@ def is_owner_question(event: TeamEvent, *, roles: Mapping[str, str], manager_liv
     return to == "manager" and not manager_live
 
 
-def _manager_live(sessions: Iterable[TeamSession], now: datetime) -> bool:
+def _manager_live(
+    sessions: Iterable[TeamSession], now: datetime, standing: Collection[str] = frozenset()
+) -> bool:
+    """Whether a manager reads its board: one present (``team.present``), seen within
+    :data:`STALE_AFTER` or on standby (``standing``, RA10). A manager waiting on its person
+    fires no hook, and its coders' questions went to the owner at 30 minutes."""
     return any(
         team_service.base_role(session.role) == "manager"
-        and session.ended_at is None
-        and now - session.last_seen_at <= STALE_AFTER
+        and team_service.present(session, now, standing, window=STALE_AFTER)
         for session in sessions
     )
 
@@ -577,7 +607,9 @@ def observe(sources: Sources, *, cursors: Mapping[str, int], now: datetime) -> O
         sessions = sources.sessions(project.id)
         roles = {session.id: session.role for session in sessions}
         labels = {session.id: session.label or session.role for session in sessions}
-        manager_live = _manager_live(sessions, now)
+        statuses = sources.agents(project)
+        standing = sources.standing_by(project.id, sessions, statuses, now=now)
+        manager_live = _manager_live(sessions, now, standing)
         cursor = cursors.get(project.id)
         horizon: datetime | None = None
         if cursor is None:
@@ -656,7 +688,7 @@ def observe(sources: Sources, *, cursors: Mapping[str, int], now: datetime) -> O
                             source_ref=task.id,
                         )
                     )
-        for status in sources.agents(project):
+        for status in statuses:
             agent_row = status.agent
             label = agent_row.label
             seen.agent_state[agent_row.id] = status.state
@@ -671,7 +703,12 @@ def observe(sources: Sources, *, cursors: Mapping[str, int], now: datetime) -> O
                     pane.observed("waiting", f"{label} waits on you{suffix}", seen_at)
                 )
             elif status.state == "waiting":
-                if session is not None and now - session.last_seen_at > STALE_AFTER:
+                # On standby it is quiet by design (RA10): its pane is read as a fresh one's is.
+                if (
+                    session is not None
+                    and now - session.last_seen_at > STALE_AFTER
+                    and session.id not in standing
+                ):
                     minutes = int((now - session.last_seen_at).total_seconds() // 60)
                     seen.observations.append(
                         pane.observed("stale", f"{label} {QUIET} for {minutes} min", seen_at)

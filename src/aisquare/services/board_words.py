@@ -24,6 +24,7 @@ from __future__ import annotations
 import re
 
 from aisquare.core.experimental import CAPTAIN_OFF_IN_RLX
+from aisquare.core.places import ROLES_IN_SETTINGS
 
 MACHINE_KINDS: frozenset[str] = frozenset(
     {
@@ -100,9 +101,6 @@ wrote them (``store.add_signal_events``, ``store.add_brief``, ``store.save_brief
 
 ACCOUNTS_PAGE = "see the Accounts page"
 """Where in rlx an account is added, enabled or named: the app's Accounts page."""
-
-ROLES_IN_SETTINGS = "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
-"""Where the app keeps a role's permission: Agent settings' Advanced, folded by default."""
 
 IN_RLX: tuple[tuple[re.Pattern[str], str], ...] = (
     # fleet._refuse_the_captain_while_off, which a hand-over of the captain's row meets.

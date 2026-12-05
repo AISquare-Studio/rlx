@@ -7,6 +7,7 @@ provider credential, production hook trust or model spend is used.
 from __future__ import annotations
 
 import contextlib
+import functools
 import io
 import json
 import os
@@ -31,7 +32,7 @@ import pytest
 
 from aisquare.core import agents, launch_seal, outbox, paths, prompt_origin, selfcli
 from aisquare.core import claude_accounts as claude_accounts_core
-from aisquare.core.agent_adapters import codex_config, get_adapter
+from aisquare.core.agent_adapters import codex_config, codex_transcript, get_adapter
 from aisquare.core.agent_adapters.types import screen_of, store_dir, store_read_only
 from aisquare.core.config import load_config, save_config
 from aisquare.core.entries import new_entry
@@ -68,6 +69,17 @@ def _user_texts(request: dict[str, Any]) -> list[str]:
         for part in item.get("content", [])
         if part.get("type") == "input_text"
     ]
+
+
+def _said(request: dict[str, Any]) -> list[str]:
+    """The person's lines in a provider request, oldest first: its user messages
+    (:func:`_user_texts`) less the context Codex sends as one (``codex_transcript._own``:
+    ``<environment_context>``, ``<turn_aborted>``, AGENTS.md…), so the last is the line the
+    turn was told. From 0.164.0 that context names the day (``<current_date>``), and Codex
+    sends it again in the first turn after midnight: read as the told line, it ended that
+    turn with nothing run (0.167.0 ubuntu, job 142279742027: a ``RUN`` told at 00:00 UTC,
+    after one at 23:59, answered ``local fixture complete``)."""
+    return [text for text in _user_texts(request) if not codex_transcript._own(text)]
 
 
 def _answer(
@@ -166,6 +178,28 @@ def at_its_shortcuts_hint(last: str) -> bool:
     return last.removeprefix(AGENTS_HINT).startswith("? for shortcuts")
 
 
+#: The release from which Codex opens its rate-limit nudge (``Approaching rate limits`` /
+#: ``Switch to gpt-6-luna for lower credit usage?``) on OpenAI's own provider alone: its
+#: ``tui/src/chatwidget/rate_limits.rs`` adds ``self.quota_provider_id() ==
+#: OPENAI_PROVIDER_ID`` to the nudge's condition in 0.174.0 (0.173.0 has none). These tests
+#: run Codex on a loopback provider of their own (``model_provider = "local"``), where it
+#: opens none: the limit is still read and handled, with no dialog (CX1, CI job
+#: 144820207496). The nudge's own code is unchanged, so its screens stay pinned
+#: (``tests/fixtures/agent_screens/codex.json``).
+NUDGE_ON_OPENAI_ONLY = (0, 174, 0)
+
+
+@functools.cache
+def _nudge_opens() -> bool:
+    """Whether the installed Codex, the release ``tests/run_codex_native.py`` asserts
+    (``codex --version``), opens its rate-limit nudge under these tests' own provider."""
+    from tests.run_codex_native import installed_version
+
+    shown = re.match(r"(\d+)\.(\d+)\.(\d+)", installed_version())
+    assert shown is not None, installed_version()
+    return tuple(map(int, shown.groups())) < NUDGE_ON_OPENAI_ONLY
+
+
 def _warnings_shown(srv: Any, pane: str, shown: str) -> list[str]:
     """Each warning Codex's pane names in its footer (``⚠ N warning · f2 to view``), read one
     by one in its warnings panel, which F2 opens and Right pages; the panel closed after."""
@@ -227,7 +261,7 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                 self.wfile.write(b"{}")
                 return
             requests.append(json.loads(raw))
-            said = _user_texts(requests[-1])
+            said = _said(requests[-1])
             if said and said[-1] == "SLOW busy fixture":
                 time.sleep(8)  # a turn long enough to tell the agent something mid-turn
             item = _message("local fixture complete")
@@ -477,7 +511,7 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                     return session.state if session is not None else None
 
                 def ran(text: str) -> bool:
-                    return any((_user_texts(request) or [""])[-1] == text for request in requests)
+                    return any((_said(request) or [""])[-1] == text for request in requests)
 
                 # A busy agent is told through `codex queue`, which reaches the
                 # interactive session: the message runs as its next turn. One that
@@ -517,7 +551,7 @@ def test_real_codex_hooks_resume_and_usage(tmp_path: Path, monkeypatch: pytest.M
                 pane = restarted.started.pane_id
                 until(
                     lambda: any(
-                        (_user_texts(request) or [""])[-1] == line and told in _user_texts(request)
+                        (_said(request) or [""])[-1] == line and told in _user_texts(request)
                         for request in requests
                     ),
                     40,
@@ -833,10 +867,11 @@ _ALLOW = {
 
 
 class _Scripted(BaseHTTPRequestHandler):
-    """A loopback Responses provider driven by the last user line: ``RUN <cmd>`` calls
-    ``exec_command`` in the sandbox, ``ESC <cmd>`` asks for it outside (``sandbox_permissions
-    = require_escalated``), anything else is answered. Codex's automatic reviewer
-    (:func:`_asks_a_review`) is told to allow. Each request lands in ``server.requests``."""
+    """A loopback Responses provider driven by the person's last line (:func:`_said`):
+    ``RUN <cmd>`` calls ``exec_command`` in the sandbox, ``ESC <cmd>`` asks for it outside
+    (``sandbox_permissions = require_escalated``), anything else is answered. Codex's automatic
+    reviewer (:func:`_asks_a_review`) is told to allow. Each request lands in
+    ``server.requests``."""
 
     def do_POST(self) -> None:
         raw = self.rfile.read(int(self.headers["Content-Length"]))
@@ -851,7 +886,7 @@ class _Scripted(BaseHTTPRequestHandler):
         if _asks_a_review(request):
             _answer(self, _message(json.dumps(_ALLOW)))
             return
-        items, said = request.get("input", []), _user_texts(request)
+        items, said = request.get("input", []), _said(request)
         verb, _, command = (said[-1] if said else "").partition(" ")
         if verb not in {"RUN", "ESC"} or items[-1].get("type") == "function_call_output":
             _answer(self, _message("local fixture complete"))
@@ -1698,12 +1733,13 @@ def test_real_codex_reads_the_code_index_and_records_evidence_from_its_sandbox(
 
 class _AtItsLimit(BaseHTTPRequestHandler):
     """A loopback Responses provider for an account at its usage limit. A turn whose last
-    user line starts ``LIMIT`` is answered as the ChatGPT backend answered a team plan at its
-    spend cap: ``429`` ``usage_limit_reached`` with the server's own text, the active limit
-    ``premium``. Codex 0.162.1 records it as it recorded SMOKE3's live limit (a ``premium``
-    reading with both windows ``null``, then the turn's ``task_complete`` ``error``
-    ``usage_limit_exceeded``) and fires no ``Stop`` for it. Every other turn is answered with
-    the five-hour window at 100 % in its headers, resetting at ``server.resets_at``."""
+    line of the person's (:func:`_said`) starts ``LIMIT`` is answered as the ChatGPT backend
+    answered a team plan at its spend cap: ``429`` ``usage_limit_reached`` with the server's
+    own text, the active limit ``premium``. Codex 0.162.1 records it as it recorded SMOKE3's
+    live limit (a ``premium`` reading with both windows ``null``, then the turn's
+    ``task_complete`` ``error`` ``usage_limit_exceeded``) and fires no ``Stop`` for it. Every
+    other turn is answered with the five-hour window at 100 % in its headers, resetting at
+    ``server.resets_at``."""
 
     def do_POST(self) -> None:
         raw = self.rfile.read(int(self.headers["Content-Length"]))
@@ -1712,7 +1748,7 @@ class _AtItsLimit(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(b"{}")
             return
-        said = _user_texts(json.loads(raw))
+        said = _said(json.loads(raw))
         resets: int = self.server.resets_at  # type: ignore[attr-defined]
         windows = {
             "x-codex-primary-used-percent": "100.0",
@@ -1765,8 +1801,11 @@ def test_real_codex_at_its_usage_limit_reaches_the_board_with_no_stop(
     after a typed line picked option 1 (tsk_01m4ysys67). The fleet's launch hides it
     (``-c notice.hide_rate_limit_model_nudge=true``); an operator who keeps it on
     (``[notice] … = false``) gets a board note from ``tell``, the dialog unanswered, and a
-    stop that kills the window without an ``/exit``. No command runs in Codex's sandbox
-    here, so a runner whose bwrap cannot start one (``_sandbox_refused``) runs it as well."""
+    stop that kills the window without an ``/exit``. From 0.174.0 Codex opens no nudge under a
+    provider of its own (:data:`NUDGE_ON_OPENAI_ONLY`), and the operator's leg reads and
+    handles the limit as the fleet's own does, with no dialog. No command runs in Codex's
+    sandbox here, so a runner whose bwrap cannot start one (``_sandbox_refused``) runs it as
+    well."""
     binary = shutil.which("codex")
     assert binary, "AISQUARE_TEST_CODEX requires an installed Codex"
     native_home = tmp_path / "codex"
@@ -1847,7 +1886,7 @@ def test_real_codex_at_its_usage_limit_reaches_the_board_with_no_stop(
                 coder.pane_id,
             )
             offer = "Switch to gpt-6-luna"
-            if dialog:
+            if dialog and _nudge_opens():
                 until(lambda: offer in screen(coder.pane_id), 20, "its dialog", coder.pane_id)
                 refused = fleet.tell(project, coder.label, "LIMIT probe")
                 assert not refused.delivered and "hooks say waiting" in refused.how, refused
@@ -1870,7 +1909,9 @@ def test_real_codex_at_its_usage_limit_reaches_the_board_with_no_stop(
                 assert detached == []
                 return
             until(lambda: quiet_at_its_prompt(coder), 30, "quiet after its turn", coder.pane_id)
-            assert offer not in screen(coder.pane_id), "the fleet's launch hides the dialog"
+            assert offer not in screen(coder.pane_id), (
+                "the fleet's launch hides the dialog, and 0.174.0 opens none on this provider"
+            )
             told = fleet.tell(project, coder.label, "LIMIT probe")
             assert told.delivered and "typed" in told.how, told
             until(
@@ -1995,7 +2036,10 @@ def test_real_codex_at_its_switch_dialog_is_handed_over_and_the_session_it_leave
     the empty prompt, then ``/exit``: Codex's own ``SessionEnd`` ends the session it
     leaves, its process is gone with its window, and the doctor names no agent parked on
     a limit. Killed at the dialog, that session stayed limited and the doctor warned until
-    the reset while the agent ran on the other slot."""
+    the reset while the agent ran on the other slot. From 0.174.0 Codex opens no nudge under
+    a provider of its own (:data:`NUDGE_ON_OPENAI_ONLY`): its empty prompt sits under the
+    limit's own line (``You've hit your usage limit.``), and the same read, hand-over and
+    ``/exit`` move it, with no dialog to leave."""
     from aisquare.core import claude_accounts as accounts_core
     from aisquare.core import codex_sharing
     from aisquare.services import diagnostics, hooks
@@ -2020,7 +2064,7 @@ def test_real_codex_at_its_switch_dialog_is_handed_over_and_the_session_it_leave
                 self.end_headers()
                 self.wfile.write(b"{}")
                 return
-            said = _user_texts(json.loads(raw))
+            said = _said(json.loads(raw))
             resets: int = self.server.resets_at  # type: ignore[attr-defined]
             window = {
                 "x-codex-primary-used-percent": "100.0",
@@ -2132,10 +2176,12 @@ def test_real_codex_at_its_switch_dialog_is_handed_over_and_the_session_it_leave
                 prompt="LIMIT please",
                 agent_args=["--dangerously-bypass-hook-trust"],
             ).agent
+            # The nudge under its limit up to 0.173; from 0.174.0, the limit's own line.
+            shown = offer if _nudge_opens() else "hit your usage limit"
             until(
-                lambda: offer in screen(coder.pane_id),
+                lambda: shown in screen(coder.pane_id),
                 40,
-                "the dialog under its limit",
+                "the dialog under its limit" if _nudge_opens() else "its limit, no dialog",
                 lambda: screen(coder.pane_id),
             )
             pid = int(srv.run("display-message", "-p", "-t", coder.pane_id, "#{pane_pid}"))
@@ -2213,7 +2259,7 @@ class _Background(BaseHTTPRequestHandler):
             self.wfile.write(b"{}")
             return
         request = json.loads(raw)
-        said = _user_texts(request)
+        said = _said(request)
         window = {
             "x-codex-primary-used-percent": str(self.server.percent),  # type: ignore[attr-defined]
             "x-codex-primary-window-minutes": "300",
@@ -2348,6 +2394,39 @@ def test_real_codex_over_the_line_moves_before_its_limit_once_no_exec_is_open(
         def records(of: Path, kind: str) -> int:
             return sum(1 for line in of.read_text(encoding="utf-8").splitlines() if kind in line)
 
+        def open_execs(of: Path) -> list[str]:
+            """The exec sessions its turns left running, as the move reads them: its adapter's
+            reader (``AgentTranscript.background_work``), not a word in the rollout, which
+            0.174.0 writes on 26 lines with the exec still running (CX1, job 144820207496)."""
+            reader = get_adapter("codex").transcript_reader
+            assert reader is not None
+            return reader.background_work(of, None)
+
+        def exec_lines(of: Path) -> list[str]:
+            """What each rollout line that names an exec says of it, for a failure's message:
+            its record's type, its payload's, the item's and its status and process."""
+            said: list[str] = []
+            for line in of.read_text(encoding="utf-8").splitlines():
+                if '"CommandExecution"' not in line and "Process running with" not in line:
+                    continue
+                record = json.loads(line)
+                payload = record.get("payload") or {}
+                found = payload.get("item")
+                item: dict[str, Any] = found if isinstance(found, dict) else {}
+                said.append(
+                    " ".join(
+                        str(part)
+                        for part in (
+                            record.get("type"),
+                            payload.get("type"),
+                            item.get("type"),
+                            item.get("status"),
+                            item.get("process_id"),
+                        )
+                    )
+                )
+            return said
+
         def turn(of: Path, line: str) -> None:
             ended = records(of, '"task_complete"')
             srv.run("send-keys", "-t", coder.pane_id, "-l", line)
@@ -2386,12 +2465,12 @@ def test_real_codex_over_the_line_moves_before_its_limit_once_no_exec_is_open(
                 handle.commit()
 
             turn(path, "BG 20")
-            assert records(path, '"CommandExecution"') == 0, "the exec runs on past its turn"
+            assert open_execs(path), f"the exec runs on past its turn: {exec_lines(path)}"
             time.sleep(hooks.BEFORE_LIMIT_SETTLE_SECONDS + 3)
             assert looked() is None, "a turn end with an exec open started the move's worker"
             assert live().id == coder.id and live().account_slot == full.slot
 
-            until(lambda: records(path, '"CommandExecution"'), 40, "its exec's end", coder.pane_id)
+            until(lambda: not open_execs(path), 40, "its exec's end", coder.pane_id)
             turn(path, "hi again")
             moved = until(
                 lambda: (row := live()) is not None and row.id != coder.id and row,
@@ -3416,10 +3495,11 @@ def test_real_fleet_refuses_a_codex_agent_given_a_directory_inside_the_aisquare_
 
 
 class _Asking(BaseHTTPRequestHandler):
-    """A loopback Responses provider for Remote's Codex cards, driven by the last user line:
-    ``ESC <cmd>`` asks to run ``cmd`` outside the sandbox (Codex's approval view), ``ASK``
-    asks one question with ``request_user_input`` (Plan mode only), and a call's result is
-    answered with words that end on a question. Each request lands in ``server.requests``."""
+    """A loopback Responses provider for Remote's Codex cards, driven by the person's last line
+    (:func:`_said`): ``ESC <cmd>`` asks to run ``cmd`` outside the sandbox (Codex's approval
+    view), ``ASK`` asks one question with ``request_user_input`` (Plan mode only), and a call's
+    result is answered with words that end on a question. Each request lands in
+    ``server.requests``."""
 
     def do_POST(self) -> None:
         raw = self.rfile.read(int(self.headers["Content-Length"]))
@@ -3431,7 +3511,7 @@ class _Asking(BaseHTTPRequestHandler):
         request = json.loads(raw)
         requests: list[dict[str, Any]] = self.server.requests  # type: ignore[attr-defined]
         requests.append(request)
-        items, said = request.get("input", []), _user_texts(request)
+        items, said = request.get("input", []), _said(request)
         verb, _, command = (said[-1] if said else "").partition(" ")
         if items and items[-1].get("type") == "function_call_output":
             _answer(self, _message(f"done: {str(items[-1].get('output'))[:40]}. Shall I go on?"))
@@ -3613,7 +3693,15 @@ def test_real_codex_approval_and_question_are_answered_from_the_remote_page(
                 {"label": "2", "keys": ["2"]},
                 {"label": "No", "keys": ["Escape"]},
             ]
-            assert "Would you like to run" in srv.run("capture-pane", "-p", "-t", pane)
+            # Its view, drawn: the card can come first, as Codex records the call before its
+            # hooks run and draws its view after (`answer`). Read once, 0.174.0's pane on CI's
+            # ubuntu still held the launch line under the card (job 144916226983).
+            until(
+                lambda: "Would you like to run" in srv.run("capture-pane", "-p", "-t", pane),
+                20,
+                "its approval view",
+                pane,
+            )
             answer(asked, "1")
             until(first.exists, 30, "the command the phone approved ran", pane)
             # Its turn ends on a question: an `asked` card once its Stop says waiting.
@@ -3668,14 +3756,14 @@ def test_real_codex_approval_and_question_are_answered_from_the_remote_page(
 
 
 class _Remembered(_AtItsLimit):
-    """:class:`_AtItsLimit`, remembering the newest user line of every turn in ``heard``: what
-    reached the provider as a prompt, and what never did."""
+    """:class:`_AtItsLimit`, remembering the person's newest line (:func:`_said`) of every turn
+    in ``heard``: what reached the provider as a prompt, and what never did."""
 
     def do_POST(self) -> None:
         length = int(self.headers["Content-Length"])
         raw = self.rfile.read(length)
         if self.path.endswith("/responses"):
-            said = _user_texts(json.loads(raw))
+            said = _said(json.loads(raw))
             self.server.heard.extend(said[-1:])  # type: ignore[attr-defined]
         self.rfile = io.BytesIO(raw)
         super().do_POST()
@@ -3693,7 +3781,10 @@ def test_real_codex_takes_a_phones_prompt_tell_at_its_empty_prompt_and_none_at_i
     gpt-6-luna for lower credit usage?`` (the operator keeps ``[notice] …`` off), which no
     hook reports: its row reads waiting, and Prompt mode pasted into the dialog, its Enter
     picking for the human. Prompt and Interrupt & tell are refused at it now, before any
-    key, and the dialog stays the human's. No command runs in Codex's sandbox here."""
+    key, and the dialog stays the human's. From 0.174.0 Codex opens no nudge under a provider
+    of its own (:data:`NUDGE_ON_OPENAI_ONLY`): its empty prompt takes the phone's next line,
+    which meets the limit, and the fleet's read of its rollout parks the row with no ``Stop``.
+    No command runs in Codex's sandbox here."""
     from aisquare.services import remote_needs, remote_server
     from tests.remote_kit_helpers import PASSWORD, make_runtime
 
@@ -3796,6 +3887,33 @@ def test_real_codex_takes_a_phones_prompt_tell_at_its_empty_prompt_and_none_at_i
                     coder.pane_id,
                 )
                 offer = "Switch to gpt-6-luna"
+                if not _nudge_opens():
+                    # No dialog: the phone's line is typed at its empty prompt and meets the
+                    # limit, read off the rollout as a fleet agent's is (no Stop for it).
+                    deadline = time.monotonic() + 30
+                    told = tell("LIMIT probe", "prompt")
+                    while told.status_code == 409 and told.json()["error"] == "agent_busy":
+                        assert time.monotonic() < deadline, f"{told.text}\n{screen(coder.pane_id)}"
+                        time.sleep(0.5)
+                        told = tell("LIMIT probe", "prompt")
+                    assert told.status_code == 200, f"{told.text}\n{screen(coder.pane_id)!r}"
+                    assert told.json()["delivered"] is True, told.text
+                    until(lambda: "LIMIT probe" in heard, 30, "the line, heard", coder.pane_id)
+                    until(
+                        lambda: fleet.status_of(coder).state == "limited",
+                        20,
+                        "the fleet's read parks it",
+                        coder.pane_id,
+                    )
+                    # No Stop came: the read parks only a row still working (services.fleet
+                    # _record_failed_turns), and a Stop since would have written waiting over
+                    # its mark (team.hook_stop). The row reads limited off this session alone.
+                    session = board(coder)
+                    assert session is not None and session.state == "limited", (
+                        f"parked, and no Stop wrote waiting since: {session}"
+                    )
+                    assert offer not in screen(coder.pane_id)
+                    return
                 until(lambda: offer in screen(coder.pane_id), 20, "its dialog", coder.pane_id)
                 for mode in ("prompt", "interrupt"):
                     refused = tell("LIMIT probe", mode)
@@ -3959,7 +4077,10 @@ def test_real_codex_dialogs_no_hook_reports_are_cards_on_the_phone(
     every tell was refused as a dialog, and the auto tell's receipt sent the human to
     Interrupt & tell, refused there too. Each dialog is now a card read off Codex's screen,
     with its words and no quick answers, pushed 30 s after it was first seen, and answered
-    from the phone with the keys the human picks. No command runs in Codex's sandbox."""
+    from the phone with the keys the human picks. From 0.174.0 Codex opens no nudge under a
+    provider of its own (:data:`NUDGE_ON_OPENAI_ONLY`): no card after the turn, and its
+    empty prompt takes the phone's next line, which meets the limit, and the fleet's read of
+    its rollout parks the row. No command runs in Codex's sandbox."""
     from aisquare.services import remote_needs, remote_push, remote_server
     from tests.remote_kit_helpers import PASSWORD, make_runtime
 
@@ -4109,6 +4230,36 @@ def test_real_codex_dialogs_no_hook_reports_are_cards_on_the_phone(
                     told = tell("reply ok", "prompt")
                 assert told.status_code == 200, f"{told.text}\n{screen(coder.pane_id)!r}"
                 until(lambda: "reply ok" in heard, 30, "its first prompt", coder.pane_id)
+                if not _nudge_opens():
+                    # No dialog after the turn: a line from the phone is typed, not refused as
+                    # one, meets the limit, and the row is parked off its rollout.
+                    deadline = time.monotonic() + 30
+                    told = tell("LIMIT probe", "prompt")
+                    while told.status_code == 409 and told.json()["error"] == "agent_busy":
+                        assert time.monotonic() < deadline, f"{told.text}\n{screen(coder.pane_id)}"
+                        time.sleep(0.5)
+                        told = tell("LIMIT probe", "prompt")
+                    assert told.status_code == 200, f"{told.text}\n{screen(coder.pane_id)!r}"
+                    assert told.json()["delivered"] is True, told.text
+                    until(lambda: "LIMIT probe" in heard, 30, "the line, heard", coder.pane_id)
+                    until(
+                        lambda: fleet.status_of(coder).state == "limited",
+                        20,
+                        "the fleet's read parks it",
+                        coder.pane_id,
+                    )
+                    # No Stop came, as in the phone-tell test: parked only while working, and
+                    # still limited, which a Stop would have written waiting over.
+                    with store_session() as store:
+                        row = store.get_fleet_agent(coder.id)
+                        session = (
+                            store.get_session(row.session_id) if row and row.session_id else None
+                        )
+                    assert session is not None and session.state == "limited", (
+                        f"parked, and no Stop wrote waiting since: {session}"
+                    )
+                    assert not [c for c in cards() if c["excerpt"].startswith("Approaching")]
+                    return
                 offer = until(
                     lambda: card("Approaching rate limits Switch to gpt-6-luna"),
                     40,
@@ -4140,12 +4291,13 @@ def test_real_codex_dialogs_no_hook_reports_are_cards_on_the_phone(
 
 
 class _HeardOk(_SaysOk):
-    """:class:`_SaysOk`, remembering the newest user line of every turn in ``heard``."""
+    """:class:`_SaysOk`, remembering the person's newest line (:func:`_said`) of every turn in
+    ``heard``."""
 
     def do_POST(self) -> None:
         raw = self.rfile.read(int(self.headers["Content-Length"]))
         if self.path.endswith("/responses"):
-            self.server.heard.extend(_user_texts(json.loads(raw))[-1:])  # type: ignore[attr-defined]
+            self.server.heard.extend(_said(json.loads(raw))[-1:])  # type: ignore[attr-defined]
         self.rfile = io.BytesIO(raw)
         super().do_POST()
 
