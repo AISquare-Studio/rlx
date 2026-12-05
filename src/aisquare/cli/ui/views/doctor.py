@@ -31,9 +31,10 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import work
-from textual.app import ComposeResult
+from textual.app import ComposeResult, RenderResult
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.screen import ModalScreen
@@ -45,6 +46,7 @@ from aisquare.cli.ui.terminal import EscapeToSidebar, TerminalPane
 from aisquare.core import program, selfcli
 from aisquare.core.agent_adapters import stage_mark_of
 from aisquare.core.selfcli import CliResult
+from aisquare.core.version import release_name
 from aisquare.models import CheckStatus, DoctorCheck
 from aisquare.services import install_route, onboarding
 from aisquare.services.onboarding import FixCommand, FixResult, Runner
@@ -296,6 +298,53 @@ def _update_refusal() -> str | None:
     )
 
 
+A_PROJECT = "the project "
+"""How the app names a project the checks are about (``app._doctor_subject``): AS a project."""
+NAME_CELLS = 12
+"""The fewest cells of a project's name the Doctor header's long form may leave it: fewer, and
+the header says the short form, so some of the name shows at every width asq has (m1 of VR1's
+review: at 70 columns the long form cut the name off whole, for every project)."""
+
+
+def scope_line(release: str, about: str | None, width: int) -> str:
+    """The Doctor page's header for ``width`` cells: rlx's ``release`` (``release_name``), then
+    what the checks are about. Whole while it fits: ``rlx 0.10.2.1 · checks for the project rlx
+    0.10.3``. Where that leaves a project's name fewer than :data:`NAME_CELLS` cells (or the
+    machine's subject no room), the short form: ``rlx 0.10.2.1 · project rlx 0.10.3``, ``rlx
+    0.10.2.1 · this machine``, the project still named as a project. Either is cut at its end
+    as drawn, so the version, first, never is."""
+    if not about:
+        return release
+    whole = f"{release} · checks for {about}"
+    if cell_len(whole) <= width:
+        return whole
+    if about.startswith(A_PROJECT):
+        room = width - cell_len(f"{release} · checks for {A_PROJECT}")
+        if room >= NAME_CELLS:
+            return whole
+    return f"{release} · {about.removeprefix('the ')}"
+
+
+class DoctorScope(Static):
+    """The Doctor page's header (VR1): its content is the whole line, as said; each render
+    draws :func:`scope_line` for the width it has, so a narrow page still shows some of the
+    project's name."""
+
+    def __init__(self) -> None:
+        super().__init__("", id="doctor-scope")
+        self.release = ""
+        self.about: str | None = None
+
+    def show_scope(self, release: str, about: str | None) -> None:
+        self.release, self.about = release, about
+        self.update(Text(scope_line(release, about, width=10_000)))
+
+    def render(self) -> RenderResult:
+        if not self.release or not self.size.width:
+            return super().render()
+        return Text(scope_line(self.release, self.about, self.size.width))
+
+
 class DoctorView(VerticalScroll):
     """Scrollable doctor report for the selected project, with one-click fixes.
 
@@ -309,7 +358,10 @@ class DoctorView(VerticalScroll):
 
     DEFAULT_CSS = """
     DoctorView { padding: 1 2; }
-    DoctorView #doctor-scope { height: auto; margin-bottom: 1; text-style: bold; }
+    DoctorView #doctor-scope {
+        height: auto; margin-bottom: 1; text-style: bold;
+        text-wrap: nowrap; text-overflow: ellipsis;
+    }
     DoctorView #doctor-rerun { margin-bottom: 1; }
     DoctorView #doctor-status { height: auto; margin-top: 1; }
     DoctorView #doctor-fixes { height: auto; }
@@ -373,15 +425,15 @@ class DoctorView(VerticalScroll):
         """Button id → the fix it runs, for the report currently shown."""
         self.busy = False
         self.about: str | None = None
-        """What the report on screen is about — a project's name, or "this machine" — named
-        in the machine Doctor's header (review of #261, m9: nothing on screen said which
-        project the rows described)."""
+        """What the report on screen is about — "the project" and its name, or "this machine"
+        — named in the machine Doctor's header (review of #261, m9: nothing on screen said
+        which project the rows described), after rlx's version (VR1)."""
         self._rerunning = False
         """A run is under way and no report has arrived since: the status line says so."""
 
     def compose(self) -> ComposeResult:
         if self.machine:
-            yield Static("", id="doctor-scope")
+            yield DoctorScope()
             rerun = Button("Re-run checks", id="doctor-rerun")
             rerun.tooltip = "Run every check again now"
             yield rerun
@@ -500,9 +552,14 @@ class DoctorView(VerticalScroll):
         self.call_later(self._rebuild_fixes)
 
     def _show_about(self) -> None:
+        """The header: rlx's version (``core.version.release_name``), then what the checks are
+        about, the project named as a project: ``rlx 0.10.2.1 · checks for the project rlx
+        0.10.3``, ``rlx 0.10.2.1 · checks for this machine``. The owner read the project
+        ``rlx 0.10.3``'s name, alone after "checks for", as rlx's version (VR1). One row, drawn
+        to its width (:func:`scope_line`): narrow, ``rlx 0.10.2.1 · project rlx 0.10.3``; a name
+        too long for it is cut at its end with ``…``, so the version, first, is never cut."""
         if self.machine:
-            header = Text(f"checks for {self.about}") if self.about else Text("")
-            self.query_one("#doctor-scope", Static).update(header)
+            self.query_one(DoctorScope).show_scope(release_name(), self.about)
 
     async def _rebuild_fixes(self) -> None:
         """Replace the buttons for the report now shown.

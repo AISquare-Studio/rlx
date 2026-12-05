@@ -46,7 +46,7 @@ from aisquare.core.spawn import (
 from aisquare.core.store import damaged_store_recovery, store_session
 from aisquare.core.stubs import stub
 from aisquare.core.terminal import outer_terminal
-from aisquare.core.version import DISTRIBUTION, __version__
+from aisquare.core.version import DISTRIBUTION, __version__, release_name
 from aisquare.core.workspace import active_project, git_common_root
 from aisquare.models import (
     CheckStatus,
@@ -227,6 +227,9 @@ def doctor(*, live: bool = False, cwd: Path | None = None) -> list[DoctorCheck]:
             # Warns when two asqs, or an asq and this aisquare, run different releases (#20), so
             # it waits with the late rows.
             _check_instances(),
+            # Beside the rlx processes that run: whether rlx's service does, which the tray shows
+            # with (SV1). It warns only when it starts at login and does not run: a late row.
+            *_optional(_check_service()),
             # The experimental switches, captain and Remote (#46): one ok row, and how to
             # turn one on while it is off.
             _experimental_check(),
@@ -3279,10 +3282,11 @@ def _check_fleet_capacity() -> DoctorCheck:
         f"{head.available_mb} MB available" if head.available_mb is not None else "memory unread"
     )
     budget = f" of {report.max_agents_total}" if report.max_agents_total else ""
-    burst = (
-        f"busy_burst {report.busy_burst} per {report.busy_hold_minutes:g} min"
+    burst = (  # in words, never the setting's name (R13): the app's Doctor shows this row
+        f"at most {report.busy_burst} new agents per {report.busy_hold_minutes:g} min in a "
+        f"project running {report.busy_floor} or more"
         if report.busy_burst
-        else "busy_burst off"
+        else "no limit on new agents in a project while the machine is calm"
     )
     mode = f"auto, {burst}" if report.auto else f"max {report.max_agents_per_project} per project"
     signals = "; ".join(
@@ -3338,6 +3342,44 @@ def _check_file_events() -> DoctorCheck | None:
     )
 
 
+def _check_service() -> DoctorCheck | None:
+    """``service`` (SV1): whether rlx's service runs, which the tray shows with, and whether
+    it starts at login. Read-only: the registry and the OS's login tools. ``None`` on native
+    Windows, where it runs inside WSL. Not running while it starts at login warns, its fix the
+    one button that starts it: rlx failed there, and the person acts (the owner's relax
+    principle; no bell, no need). Turned off by the person, it is an ok row whose button is
+    quiet."""
+    if sys.platform == "win32":
+        return None
+    from aisquare.services import service_host, service_login
+
+    name = "service"  # not "rlx service", which reads as a command in asq (R13)
+    try:
+        if (uncreated := _uncreated_home(name)) is not None:
+            return uncreated
+        found = service_host.service_status()
+        at_login = service_login.at_login_state()
+    except Exception as exc:  # diagnostics must never crash
+        return _ok(name, f"not evaluated ({exc})")
+    login = (
+        "it starts at login" if at_login.on else f"it does not start at login: {at_login.why_off}"
+    )
+    start = prog.words("service", "start")
+    if found.instance is not None:
+        return _ok(
+            name,
+            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}",
+        )
+    if at_login.on:
+        return _warn(name, f"not running, so the tray does not show; {login}", start)
+    return _ok(
+        name,
+        f"not running, so the tray does not show; {login}"
+        + prog.detail_advice(f"; `{start}` starts it"),
+        offer=start,
+    )
+
+
 def _check_watcher() -> DoctorCheck:
     """``fleet watcher``: whether ``aisquare watch`` runs for this home, and how old its
     last look is (P2-W2, #284). Warn when it runs but has not looked for three intervals: a
@@ -3373,7 +3415,12 @@ def _check_watcher() -> DoctorCheck:
 def _check_disk() -> DoctorCheck:
     """``disk`` (#60, the owner's disk tidy, item 4): what rlx's folders take (the agents'
     worktrees, the build output in them, the sessions' temp) and what tidy would free. Warns at
-    ``tidy.RECEIPT_BYTES`` (1 GB) to free, or at a folder it cannot read. One look, within
+    ``tidy.RECEIPT_BYTES`` (1 GB) to free, at a folder it cannot read, or where the last
+    periodic pass could not free a path (OA6, ruled on NIT 2 of its review: rlx failed, and a
+    person may have to act; the row is passive, never the lane or the bell). On native Windows
+    with a limit, where tidy frees nothing and the row names no amount it would, it warns when
+    rlx's folders are over the limit in place of the 1 GB (manager #8395,
+    :func:`_over_the_limit`); with no limit there, 0.10.2's rule stands. One look, within
     ``tidy.DISK_BUDGET_S``, per Doctor run (``tidy.disk_use``): the last periodic pass's stamp
     while fresh, else a dry run; past the budget each size is a lower bound. It never frees:
     the fix is ``tidy``'s, or the watcher's (R13: in asq, rlx's own words, never a command).
@@ -3395,7 +3442,10 @@ def _check_disk() -> DoctorCheck:
     if named:
         detail += f"; {named} could not be read, so nothing in it was measured"
     to_free = use.would_free >= tidy.RECEIPT_BYTES
-    if not (named or to_free):
+    if use.limit is not None and not tidy.DELETES:
+        to_free = _over_the_limit(use)
+    failed = use.failed_said is not None
+    if not (named or to_free or failed):
         return _ok(name, detail)
     unread = [f"make {named} readable by you: nothing in it is measured or freed"] if named else []
     return _warn(
@@ -3414,34 +3464,81 @@ def _check_disk() -> DoctorCheck:
                     if to_free
                     else []
                 ),
+                *([f"{prog.word()} tidy --dry-run says why each was not freed"] if failed else []),
             ]
         ),
         ui_fix="; ".join(
             [
                 *(f"{way[0].upper()}{way[1:]}" for way in unread),
                 *([_disk_way_in_app(every, watching, deletes=tidy.DELETES)] if to_free else []),
+                *([_disk_failed_in_app(every, watching)] if failed else []),
             ]
         ),
     )
 
 
+DISK_FAILED_BY_HAND = "may need its permissions fixed, or removing by hand"
+
+
+def _disk_failed_in_app(every: float, watching: bool) -> str:
+    """What asq says under a ``disk`` row naming a path the last periodic pass could not free
+    (OA6, R13: no command): that rlx tries it again, only where its tidy runs by itself."""
+    if every > 0 and watching:
+        return (
+            f"rlx tries each again at its next pass; one that keeps failing {DISK_FAILED_BY_HAND}"
+        )
+    return f"A path rlx could not free {DISK_FAILED_BY_HAND}"
+
+
+def _over_the_limit(use: DiskUse) -> bool:
+    """Whether ``disk``'s own figures put rlx's folders over their limit (OA6): the size its look
+    reached and names (a lower bound where the look ran out of time), or the last full count it
+    names beside a look cut short. A size the row does not name never counts: the warning on
+    native Windows is about the size and the limit its detail says (manager #8395)."""
+    if use.limit is None:
+        return False
+    looked = (use.trees_whole or use.worktrees > 0) and use.total > use.limit
+    counted = (
+        not use.use_whole
+        and use.counted is not None
+        and use.counted_said is not None
+        and use.counted > use.limit
+    )
+    return looked or counted
+
+
 def _disk_detail(use: DiskUse) -> str:
     """``disk``'s detail: the sizes, "at least" where the look ran out of time, and what tidy
     would free, now or as of the last pass (local time). A size the look never reached is
-    said so, never as "at least 0 B" (reviewer #4085, NIT 1)."""
+    said so, never as "at least 0 B" (reviewer #4085, NIT 1).
+
+    With a limit (OA6), the size is said against it: "rlx's folders take 63.0 GB of their
+    25.0 GB limit". Over it is said by the numbers alone. Where tidy deletes it is no warning:
+    nothing failed. On native Windows with a limit it is the row's warning, in place of the
+    1 GB tidy would free (manager #8395, :func:`_check_disk`). Where the look ran out of time,
+    the last periodic pass's full count is said beside it. With a limit, on native Windows,
+    where tidy deletes nothing, the size and the limit are followed by saying so
+    (``tidy.FREES_NOTHING_HERE``, OA6: the size is read there, and nothing frees it), with no
+    "tidy would free" before it: tidy only reports there, and "none of it" would read as that
+    amount (reviewer #8372, NIT 1)."""
+    from aisquare.services import tidy
     from aisquare.services.tidy import size_text
 
     def amount(count: int, whole: bool) -> str:
         return size_text(count) if whole else f"at least {size_text(count)}"
 
     whole, trees = use.use_whole, use.trees_whole
+    limit = size_text(use.limit) if use.limit is not None else None
     if not (trees or use.worktrees):
         sizes = "rlx's folders: not reached in time"
+        if limit is not None:
+            sizes += f"; their limit is {limit}"
     else:
         head = (
             f"rlx's folders take {amount(use.total, whole)}"
+            + (f" of their {limit} limit" if limit is not None else "")
             if whole or use.total
-            else "rlx's folders"
+            else "rlx's folders" + (f" (their limit is {limit})" if limit is not None else "")
         )
         caches = (
             f" (build caches {amount(use.build_caches, trees)} of it)"
@@ -3455,21 +3552,34 @@ def _disk_detail(use: DiskUse) -> str:
             f"{head}: worktrees {amount(use.worktrees, trees)}{caches}, session and agent temp "
             f"{temp}"
         )
-    free = (
-        f"tidy would free {amount(use.would_free, use.free_whole)}"
-        if use.free_whole or use.would_free
-        else "what tidy would free was not reached in time"
-    )
-    said = f"{sizes}; {free}"
-    if use.as_of_said is not None:  # tidy's to say: no clock is spelt here (#152)
-        said += f" as of its last pass {use.as_of_said}, which freed {size_text(use.freed_then)}"
+    if not whole and use.counted is not None and use.counted_said is not None:
+        sizes += f"; the last full count was {size_text(use.counted)} {use.counted_said}"
+    if use.limit is not None and not tidy.DELETES:
+        said = f"{sizes}; {tidy.FREES_NOTHING_HERE}"
+    else:
+        free = (
+            f"tidy would free {amount(use.would_free, use.free_whole)}"
+            if use.free_whole or use.would_free
+            else "what tidy would free was not reached in time"
+        )
+        said = f"{sizes}; {free}"
+        if use.as_of_said is not None:  # tidy's to say: no clock is spelt here (#152)
+            said += (
+                f" as of its last pass {use.as_of_said}, which freed {size_text(use.freed_then)}"
+            )
+    # OA6: what the last pass did over the limit and whom it asked, and what it could not free,
+    # in tidy's words (R13: no key, no command). Where tidy deletes, over the limit is still no
+    # warning; on native Windows with a limit it is (_check_disk, manager #8395).
+    for more in (use.held_said, use.failed_said):
+        if more is not None:
+            said += f"; {more}"
     return said
 
 
 def _disk_way_in_app(every: float, watching: bool, *, deletes: bool) -> str:
-    """What asq says under a ``disk`` row with GBs to free (R13, manager #3817): rlx's own
-    way, never a command. Native Windows only reports; the watcher's periodic tidy frees it,
-    while it runs and is on."""
+    """What asq says under a ``disk`` row with GBs to free, or over its limit on native Windows
+    (R13, manager #3817 and #8395): rlx's own way, never a command. Native Windows only reports;
+    the watcher's periodic tidy frees it, while it runs and is on."""
     if not deletes:
         return "rlx only reports this here: on native Windows it frees nothing"
     if every <= 0:
@@ -3505,8 +3615,8 @@ def _check_instances() -> DoctorCheck:
         named = "; ".join(f"{i.label}: schema {i.schema}" for i in others)
         return _warn(
             name,
-            f"{len(live)} running, {len(others)} on another release than this rlx "
-            f"{me.version} (schema {me.schema}): {named}",
+            f"{len(live)} running, {len(others)} on another release than this "
+            f"{release_name(me.version)} (schema {me.schema}): {named}",
             "Quit "
             + ("it" if len(others) == 1 else "each of them")
             + f" (q in that rlx), then start {prog.word()} again, so one release uses this home",
@@ -3539,23 +3649,48 @@ def _check_anthropic_routing(server: explainability_ops.FleetServer | None = Non
             live = [source for source in sources if source.verdict == "ours-live"]
             if live:
                 return _ok(name, f"the tracing proxy, set in {len(live)} place(s) while on")
-            return _ok(name, "no ANTHROPIC_BASE_URL set anywhere an agent here reads")
-        said = "; ".join(f"{s.base_url or 'headers only'} in {s.where}" for s in foreign)
+            return _ok(
+                name,
+                "no gateway address or extra headers for Anthropic set anywhere an agent here "
+                "reads, so they reach Anthropic directly",
+            )
+        said = "; ".join(f"{s.base_url or 'headers only'} in {_place(s)}" for s in foreign)
         return _ok(name, f"your own gateway, left as it is: {said}")
     why = {"unparsable": "not a usable URL", "ours-stale": "a proxy of ours tracing is not using"}
-    said = "; ".join(
-        f"{s.where}: {s.base_url or 'our identity headers'} ({why[s.verdict]})" for s in stale
+    said = "; ".join(  # each place in words, as the ok row says it (R13): the app shows this row
+        f"{_place(s)}: {s.base_url or 'our identity headers'} ({why[s.verdict]})" for s in stale
     )
-    fixes = [explainability_ops.RESET_COMMAND] + [
+    fixes = [explainability_ops.RESET_COMMAND] + [  # the shell's: the app shows its own way
         s.fix for s in stale if s.kind == "process" or s.verdict == "unparsable"
     ]
+    ui_fix = None
     if all(s.verdict == "unparsable" for s in stale):
         fixes.pop(0)  # reset removes only what is ours
+        # No command is left, so the app would show the shell's words, which name the variable
+        # and its config table: the app says it as the row does (R13).
+        places = "; ".join(dict.fromkeys(_place(s) for s in stale))
+        ui_fix = f"correct or remove the gateway address in {places}"
     return _warn(
         name,
         f"{said} — agents launched with it fail at their first model call once that proxy is gone",
         "; ".join(dict.fromkeys(fixes)),
+        ui_fix=ui_fix,
     )
+
+
+def _place(source: explainability_ops.RoutingSource) -> str:
+    """Where ``source`` sets Anthropic's address, said in words for the row, ok or warn (R13): a
+    role's environment or its environment file, never its config table; the fleet's tmux server,
+    never a command. A settings file is its path, and this process is said as it is. The warn
+    row's fix is the shell's and keeps :attr:`~explainability_ops.RoutingSource.where`; the app's
+    Doctor shows its own way instead (``views.doctor.ui_way``)."""
+    if source.kind == "binding":
+        return f"the {source.role} role's environment"
+    if source.kind == "env-file":
+        return f"the {source.role} role's environment file {source.path}"
+    if source.kind == "tmux":
+        return "the fleet tmux server's environment"
+    return source.where
 
 
 def _check_fleet_server_env(
@@ -3652,19 +3787,24 @@ def _fleet_boards(socket: str, cwd: Path | None) -> list[Path]:
 
 
 def _resolved(path: Path) -> Path:
+    """``path`` resolved, ``~`` expanded by ``paths.expand_user``: a hub the fleet server's
+    environment names as ``~nosuchuser/hub`` is kept as written, where ``Path.expanduser``
+    raised and doctor ended in a traceback (PH1)."""
+    path = paths.expand_user(path)
     try:
-        return path.expanduser().resolve()
+        return path.resolve()
     except OSError:
         return path
 
 
 def _gh_config_dir() -> Path:
-    """Where ``gh`` keeps ``hosts.yml`` — its own precedence, mirrored so we read the right one."""
+    """Where ``gh`` keeps ``hosts.yml`` — its own precedence, mirrored so we read the right one.
+    A ``~nosuchuser`` value is kept as written (``paths.expand_user``, PH1): no file is there."""
     explicit = os.environ.get("GH_CONFIG_DIR", "").strip()
     if explicit:
-        return Path(explicit).expanduser()
+        return paths.expand_user(Path(explicit))
     xdg = os.environ.get("XDG_CONFIG_HOME", "").strip()
-    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    base = paths.expand_user(Path(xdg)) if xdg else Path.home() / ".config"
     return base / "gh"
 
 

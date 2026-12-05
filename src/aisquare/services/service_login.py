@@ -201,10 +201,13 @@ def _named_home() -> Path | None:
 
 
 def _same_path(one: Path, other: Path) -> bool:
+    """Whether ``one`` and ``other`` are one folder, ``~`` expanded by ``paths.expand_user``: a
+    ``~nosuchuser/x`` home is kept as written, where ``Path.expanduser`` raised (PH1)."""
+    one, other = paths.expand_user(one), paths.expand_user(other)
     try:
-        return one.expanduser().resolve() == other.expanduser().resolve()
+        return one.resolve() == other.resolve()
     except OSError:
-        return one.expanduser().absolute() == other.expanduser().absolute()
+        return one.absolute() == other.absolute()
 
 
 def _named_by() -> str:
@@ -387,8 +390,14 @@ def unit_text(argv: Sequence[str], env: Mapping[str, str]) -> str:
     return "\n".join(lines)
 
 
+def _stderr_folder() -> Path:
+    """``~/Library/Logs/rlx`` (:data:`STDERR_FOLDER`): where every home's LaunchAgent sends what
+    its service says before its own log opens."""
+    return launch_agents_dir().parent.parent.joinpath(*STDERR_FOLDER)
+
+
 def _stderr_path() -> Path:
-    return launch_agents_dir().parent.parent.joinpath(*STDERR_FOLDER) / f"{label()}.log"
+    return _stderr_folder() / f"{label()}.log"
 
 
 def item_body(how: How, *, kept: Mapping[str, str] | None = None) -> bytes:
@@ -679,18 +688,25 @@ def _listed(names: Sequence[str]) -> str:
 
 
 def _write_item(item: Path, body: bytes) -> None:
+    """``item`` written as ``body``, and a LaunchAgent's log folder with it, so the folder its
+    ``StandardErrorPath`` names is there for every item rlx writes: added, refreshed or put
+    back (SV1; only an added one made it before). launchd makes a missing one as it starts the
+    job (SV1's probe on macOS 27.2: a scratch label whose folder was missing ran, and the
+    folder was there after), so one that cannot be made is no failure here."""
     try:
         item.parent.mkdir(parents=True, exist_ok=True)
         atomic.write_replacing(item, body, keep_mode=False)
     except OSError as exc:
         raise LoginError(f"could not write {paths.shown(item)}: {exc.strerror or exc}") from exc
+    if item.parent == launch_agents_dir():
+        with contextlib.suppress(OSError):
+            _stderr_folder().mkdir(parents=True, exist_ok=True)
 
 
 def _add_launch_agent(body: bytes) -> list[str]:
     domain, target, item = _domain(), _target(), item_path("launchd")
     loaded = _service_manager(["launchctl", "print", target]).ok
     _write_item(item, body)
-    _stderr_path().parent.mkdir(parents=True, exist_ok=True)
     notes: list[str] = []
     enabled = _service_manager(["launchctl", "enable", target])
     if not enabled.ok:
@@ -1141,6 +1157,18 @@ def record_from_the_item() -> str:
     return state_line(at_login_state())
 
 
+def starts_at_login() -> bool:
+    """Whether the OS starts the service at this user's next login (:func:`at_login_state`'s
+    ``on``): an install, an upgrade and the home's move start it now as well, as that login
+    would, so the tray shows now and not only after it (SV1). ``False`` where it cannot be
+    told, and so where the person turned it off: in rlx, in Login Items, or by removing the
+    item."""
+    try:
+        return at_login_state().on
+    except Exception:  # one unreadable state is no start, never a failed install
+        return False
+
+
 def state_line(state: AtLogin) -> str:
     """How it stands, in one line for a person."""
     if state.on and state.item is not None:
@@ -1251,6 +1279,7 @@ __all__ = [
     "service_argv",
     "service_env",
     "start_through_the_os",
+    "starts_at_login",
     "state_line",
     "turn_lingering_on",
     "unit_name",

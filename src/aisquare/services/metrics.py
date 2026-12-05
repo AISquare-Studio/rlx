@@ -30,7 +30,7 @@ experiment never measured.
 from __future__ import annotations
 
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from statistics import median
@@ -494,12 +494,22 @@ def summarize_tokens(
 def _price_lists(models: Iterable[str]) -> list[dict[str, str]]:
     """The price list of every agent whose table prices one of ``models``, in adapter order:
     each agent's reader priced its own models off it (``AgentAdapter.price_table``)."""
+    return [listed for listed, _ in price_lists_with_cost(dict.fromkeys(models, 0.0))]
+
+
+def price_lists_with_cost(costs: Mapping[str, float]) -> list[tuple[dict[str, str], float]]:
+    """:func:`_price_lists` of ``costs``' models (each model's list-price dollars), each list
+    with the dollars of the models its table prices: ``metrics stats`` dates its cost by the
+    list that priced the most of it."""
     from aisquare.core.agent_adapters import adapters
 
-    names = list(models)
-    lists: list[dict[str, str]] = []
+    lists: list[tuple[dict[str, str], float]] = []
     for adapter in adapters():
         table = adapter.price_table
-        if table is not None and any(table.canonical(name) in table.prices for name in names):
-            lists.append({"agent": adapter.label, "as_of": table.as_of, "source": table.source})
+        if table is None:
+            continue
+        mine = [cost for name, cost in costs.items() if table.canonical(name) in table.prices]
+        if mine:
+            listed = {"agent": adapter.label, "as_of": table.as_of, "source": table.source}
+            lists.append((listed, sum(mine)))
     return lists

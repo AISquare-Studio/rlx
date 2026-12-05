@@ -50,7 +50,7 @@ from aisquare.cli.common import fail
 from aisquare.cli.global_flags import DISPATCHED_WORDS, GlobalFlagsGroup
 from aisquare.core import feature_use, sharing
 from aisquare.core.state import RuntimeState, get_state, set_state
-from aisquare.core.version import __version__
+from aisquare.core.version import release_name
 
 app = typer.Typer(
     cls=GlobalFlagsGroup,
@@ -63,7 +63,7 @@ app = typer.Typer(
 def _print_version(value: bool) -> None:
     """Eager callback for ``--version``."""
     if value:
-        typer.echo(f"rlx {__version__}")
+        typer.echo(release_name())
         raise typer.Exit()
 
 
@@ -114,6 +114,8 @@ def main_callback(
     )
     set_state(state)
     ctx.obj = state
+    if not _asks_for_help(list(ctx.meta.get(DISPATCHED_WORDS, []))):
+        _refuse_a_home_naming_no_user(ctx.invoked_subcommand)
     if ctx.invoked_subcommand not in _THROUGH_A_MOVE and not _only_asks(ctx):
         _refuse_a_half_moved_home(ctx.invoked_subcommand)
     if ctx.invoked_subcommand is None:
@@ -134,6 +136,24 @@ def _only_asks(ctx: typer.Context) -> bool:
     if _asks_for_help(words):
         return True
     return ctx.invoked_subcommand == "uninstall" and "--dry-run" in words
+
+
+def _refuse_a_home_naming_no_user(command: str | None) -> None:
+    """Start no command on a home naming a user this machine does not have
+    (``RLX_HOME=~nosuchuser/x``, PH1). Kept as written, it is a relative path, and a command
+    that writes under it (``config set``'s save, the store) would make it in the working
+    directory. ``paths.NoSuchUsersHome`` is said in one line by the dispatch's
+    ``expected_home_creation_errors``, under ``--json`` too. Only a help page is read
+    through it. A hook does nothing and says nothing, as on a home part-way through its
+    move, so no agent is held up by it."""
+    from aisquare.core import paths
+
+    named = paths.named_home()
+    if named is None or not paths.names_no_home(named):
+        return
+    if command == "hook":
+        raise typer.Exit(0)
+    raise paths.NoSuchUsersHome(named)
 
 
 def _refuse_a_half_moved_home(command: str | None) -> None:

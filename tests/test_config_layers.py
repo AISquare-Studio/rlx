@@ -306,6 +306,8 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "min_free_mb": 2048,
             "test_gate_mb": 0,
             "test_gate_wait_minutes": 15,
+            # The gate's cap on a pytest run's xdist workers (PL9).
+            "test_gate_workers": 3,
             # Auto admission by the machine's load, the default since it came (#12).
             "max_agents_per_project": "auto",
             "busy_floor": 3,
@@ -369,9 +371,10 @@ def test_the_v1_snapshot_differs_from_today_only_by_the_headroom_defaults_and_th
             "auto_stop": True,
             "sources": {},
         },
-        # `rlx tidy`'s idle live coders' build output (the owner's disk tidy, #58), and how
-        # often the watcher runs its periodic job (#59).
-        "tidy": {"idle_build_hours": 24.0, "every_minutes": 60.0},
+        # `rlx tidy`'s idle live coders' build output (the owner's disk tidy, #58), how
+        # often the watcher runs its periodic job (#59), and the size limit on rlx's folders
+        # (OA6: automatic, the lower of a tenth of the free space and 25 GB).
+        "tidy": {"idle_build_hours": 24.0, "every_minutes": 60.0, "limit_gb": "auto"},
         # Opt-in usage sharing (docs/usage-telemetry.md): off, the default. The daily active
         # ping beside it (0.10.2, its own switch): on unless turned off.
         "sharing": {"enabled": False, "active_ping": True},

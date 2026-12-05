@@ -17,13 +17,13 @@ theme picker. The pure renderers — ``feed_line``, ``_session_lines``, the
 detail texts, the transcript helpers — stay in ``cli.watch``: the Rich fallback
 there needs them without Textual, and other modules import them from there.
 
-**What needs you** (#286) is one line over the board: the waiting panes, the owner's
-questions, the cards waiting on a gate and the blocked ones, counted by the captain's
-attention queue's own classifier (``services.captain.queue.observe``) over what the
-tick already read — no second definition of "needs the owner", no tmux call, no extra
-store read, and nothing written to ``captain/queue.json``. Each count is a button that
-goes to the first thing it counts. With no open tasks the table says where they come
-from.
+**What needs you** (#286) is the lane over the board: what ``services.needs`` says needs the
+person on this project, the one rule the sidebar's needs-you mark reads too (0.10.3's bell
+core). An agent's need is read off its fleet row as the fleet derived it, which the host hands in
+(:meth:`BoardPanel.show_agents`): asq the frame it already read for the sidebar, ``board -w``'s
+app its own read; a question off what the tick already read — no second definition of "needs
+the owner", no tmux call, no extra store read, and nothing written to ``captain/queue.json``.
+Each row goes to what it names. With no open tasks the table says where they come from.
 
 All data comes from ``services.team``; nothing here writes. The panel resolves
 its project ONCE (or takes it from the caller) and passes it to every board
@@ -46,25 +46,30 @@ import functools
 import math
 import textwrap
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, ClassVar
 
 from rich.cells import cell_len
+from rich.terminal_theme import TerminalTheme
 from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
 from textual.binding import Binding
+from textual.color import Color
+from textual.constants import DIM_FACTOR
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.coordinate import Coordinate
+from textual.css.query import NoMatches
 from textual.geometry import Size
 from textual.message import Message
 from textual.screen import ModalScreen
 from textual.strip import Strip
 from textual.style import Style
+from textual.theme import Theme
 from textual.visual import Padding, Visual
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, OptionList, Static, TabbedContent
@@ -73,10 +78,30 @@ from textual.worker import Worker, WorkerState
 
 from aisquare.cli import board_names, watch
 from aisquare.cli.ui.autosave import Autosave
-from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedsYouLane
+from aisquare.cli.ui.board_parts import STREAM, WORK, BoardSwitch, NeedRow, NeedsYouLane
 from aisquare.cli.ui.clipboard import copy_and_tell
 from aisquare.cli.ui.divider import Divider, floor_of
-from aisquare.cli.ui.theme import CHIP_INK_PREFIX, CHIP_VARIABLE, TINT_PREFIX, TINTS, text_on
+from aisquare.cli.ui.theme import (
+    CHIP_INK_PREFIX,
+    CHIP_VARIABLE,
+    FADED_TEXT_CONTRAST,
+    GROUNDS,
+    NEEDS_YOU_FALLBACK,
+    NEEDS_YOU_VARIABLE,
+    ROLE_INK_PREFIX,
+    TEXT_CONTRAST,
+    contrast_ratio,
+    drawn_ink,
+    faded,
+    needs_you_style,
+    readable,
+    rich_ink,
+    role_ink,
+    role_key,
+    silenced,
+    text_on,
+    theme_tones,
+)
 from aisquare.cli.ui.ticks import while_running
 from aisquare.core.state_file import read_state
 from aisquare.core.store import unmet_needs
@@ -90,6 +115,7 @@ from aisquare.models import (
     TeamTask,
 )
 from aisquare.services import claude_accounts as accounts_service
+from aisquare.services import needs as needs_model
 from aisquare.services import settings as settings_service
 from aisquare.services import team as team_service
 
@@ -141,11 +167,13 @@ STATUS_ICONS: dict[str, tuple[str, str, str]] = {
     "doing": ("▶", "green", "doing — claimed and being worked on"),
     "review": ("👀", "cyan", "in review — waiting to be checked"),
     "blocked": ("⛔", "red", "blocked — the detail says on what"),
-    "done": ("✓", "green", "done"),
+    "done": ("✓", "dim green", "done"),
     "dropped": ("✗", "dim", "dropped — no longer worth doing"),
 }
 """status → (glyph, style, what it means): the tasks table's one icon per state, and the
-legend the help screens print from it. Each glyph is one or two cells wide."""
+legend the help screens print from it. Each glyph is one or two cells wide. Done is doing's
+green, dimmer (BF11): finished work steps back from the work going on; under a theme of the
+board's own colours Work draws both from the theme (:func:`work_icon_styles`)."""
 ICON_CELLS = 2
 """The status column's width: the widest glyph, so every row's title starts at one column."""
 TASK_COLUMNS = ("#", "st", "title", "owner", "age")
@@ -197,10 +225,58 @@ def board_keys() -> tuple[tuple[str, str], ...]:
     )
 
 
-def status_icon(status: str, *, waiting: bool = False) -> Text:
-    """The status as its icon, coloured, padded to :data:`ICON_CELLS`."""
-    glyph, style, _meaning = STATUS_ICONS.get(WAITING if waiting else status, ("?", "dim", ""))
+def status_icon(
+    status: str, *, waiting: bool = False, styles: Mapping[str, str] | None = None
+) -> Text:
+    """The status as its icon, coloured, padded to :data:`ICON_CELLS`: in its style under the
+    active theme where ``styles`` (:func:`work_icon_styles`) has one, else in its own."""
+    state = WAITING if waiting else status
+    glyph, style, _meaning = STATUS_ICONS.get(state, ("?", "dim", ""))
+    style = (styles or {}).get(state, style)
     return Text(glyph + " " * max(0, ICON_CELLS - cell_len(glyph)), style=style)
+
+
+_WORK_ICONS: dict[tuple[str, int], dict[str, str]] = {}
+
+
+def work_icon_styles(theme: Theme, terminal: TerminalTheme) -> dict[str, str]:
+    """Doing's and done's icon styles under ``theme`` and the app's ANSI theme (BF11, small
+    call e): done dimmer than doing, theme-derived, in every theme. Worked out once per theme.
+
+    - Doing is its green where that reads (4.5:1 on the theme's ``background`` and
+      ``surface``, 3:1 on the faded side), as the sidebar's marks keep their style (M8,
+      ``theme.state_inks``); else the theme's ``success``, made readable and never under what
+      green read.
+    - Done is doing's ink as it is drawn, blended toward the theme's ``background`` as
+      Textual dims (``DIM_FACTOR``), and brought back to 3:1 where that fell under it: a mark
+      still read, only quieter.
+    - A theme of the terminal's own ANSI colours, whose ratios nobody knows, has none here:
+      :data:`STATUS_ICONS`' ``green`` and ``dim green``, which the terminal draws, done faint.
+
+    The rest of Work's icons keep their own styles."""
+    key = (theme.name, id(terminal))
+    if key in _WORK_ICONS:
+        return _WORK_ICONS[key]
+    tones = theme_tones(theme)
+    if not tones:
+        _WORK_ICONS[key] = {}
+        return _WORK_ICONS[key]
+    colours = theme.to_color_system().generate()
+    grounds = [Color.parse(colours[ground]) for ground in GROUNDS]
+    foreground = Color.parse(colours["foreground"])
+    green = STATUS_ICONS["doing"][1]
+    drawn = [drawn_ink(green, terminal, foreground, ground) for ground in grounds]
+    ratios = [contrast_ratio(ink, ground) for ink, ground in zip(drawn, grounds, strict=True)]
+    stands = all(
+        ratio >= TEXT_CONTRAST and contrast_ratio(faded(ink, ground), ground) >= FADED_TEXT_CONTRAST
+        for ink, ground, ratio in zip(drawn, grounds, ratios, strict=True)
+    )
+    doing = (
+        drawn[0] if stands else readable(Color.parse(tones["success"]), *grounds, at_least=ratios)
+    )
+    done = readable(grounds[0].blend(doing, DIM_FACTOR), *grounds, floor=FADED_TEXT_CONTRAST)
+    _WORK_ICONS[key] = {"doing": green if stands else doing.hex, "done": done.hex}
+    return _WORK_ICONS[key]
 
 
 EMPTY_TASKS = "No open tasks. The manager writes them when you give it a goal on the Manager tab."
@@ -213,45 +289,94 @@ EMPTY_TASKS_ALONE = (
 EMPTY_ROW = "__no-open-tasks__"
 """The row key of :data:`EMPTY_TASKS`: no task's id, so a pick on it shows nothing."""
 NEEDS_YOU: tuple[tuple[str, str, str, str], ...] = (
-    ("waiting", "🔔", "waiting", "waiting"),
-    ("handover", "🚫", "could not be moved", "could not be moved"),
-    ("question", "❓", "question", "questions"),
-    ("review", "👀", "in review", "in review"),
-    ("blocked", "⛔", "blocked", "blocked"),
+    (needs_model.FLEET_DOWN, "✗", "tmux silent", "tmux silent"),
+    (needs_model.MANAGER_DOWN, "✗", "manager down", "manager down"),
+    (needs_model.WAITING, needs_model.MARK, "waiting", "waiting"),
+    (needs_model.FAILED, "❗", "turn failed", "turns failed"),
+    (needs_model.LOST, "✗", "lost", "lost"),
+    (needs_model.CRASHED, "💤", "crashed", "crashed"),
+    (needs_model.HANDOVER, needs_model.HANDOVER_MARK, "could not be moved", "could not be moved"),
+    (needs_model.NOT_RESTARTED, "💤", "didn't restart", "didn't restart"),
 )
-"""The strip's counts in order: (kind, glyph, one, many). ``stale`` is left to the captain.
-``handover``: a limited agent whose hand-over failed with no reset (``team.handover_failed``,
-#104), marked as the feed marks its line (``watch``'s 🚫 "could not be moved")."""
+"""How each kind of need (``services.needs.KINDS``, in its order) is drawn: (kind, glyph, one,
+many). ``waiting``: the needs-you mark, one calm dot in its theme's ink (OA3).
+``handover``: a limited agent whose hand-over failed with no reset (#104), marked as the
+feed marks its line (``watch``'s 🚫 "could not be moved"), and as its own row in the sidebar
+is (RA11). ``failed``: a turn that ended on an API error (RA3). ``not_restarted``: an agent
+a hand-over stopped and could not start again (RA6), marked as its row is (💤, ended).
+``lost``, ``crashed`` and the project's ``manager_down`` and ``fleet_down`` (RA4, RA5) take
+the marks the sidebar's rows show (``sidebar.STATE_CHIP``: ✗ lost, 💤 exited). A card in
+review or blocked is no need (RA1): it waits on another agent, and Work lists it. Nor is a
+question to the owner (RA7): its ❓ line on the Stream says it, and the Stream's filter finds
+it."""
+
+SELECTS: frozenset[str] = frozenset(
+    {
+        needs_model.WAITING,
+        needs_model.FAILED,
+        needs_model.LOST,
+        needs_model.CRASHED,
+        needs_model.MANAGER_DOWN,
+        needs_model.HANDOVER,
+        needs_model.NOT_RESTARTED,
+    }
+)
+"""The kinds whose lane row selects its agent in asq's left pane: every kind but ``fleet_down``,
+which names none (no agent of the project could be seen); its row shows why instead."""
+FLEET_DOWN_WHAT_TO_DO = (
+    "What to do: if tmux was closed, each agent's Restart, on its row in rlx, starts it again; "
+    "if tmux can't run here, Doctor says what is missing."
+)
+"""The ``fleet_down`` pick's one action line (#7523, NIT 5)."""
 NOTHING_NEEDS_YOU = "nothing needs you — the manager is working; talk to it on the Manager tab"
 NOTHING_NEEDS_YOU_ALONE = (
     "nothing needs you — the manager is working; talk to it in rlx, on this project's Manager tab"
 )
 """:data:`NOTHING_NEEDS_YOU` in ``board -w`` (B1 #8)."""
+SILENCED_LANE = "silence hides agents waiting — 🔇 shows them"
+"""What the lane says in silence mode (OA2) when it lists nothing: never "nothing needs you",
+which it cannot tell, since an agent waiting in its pane is the one need silence hides. Said
+whether or not one waits, so the line itself is no mark. 🔇 is the toggle, as the sidebar's
+bottom bar shows it in silence. Whole in asq at 80 columns, where the lane has 47 cells
+(tester #7687 found the longer line cut there)."""
+SILENCED_LANE_ALONE = "silence hides agents waiting — turn it off in rlx, beside ⚙ Settings"
+""":data:`SILENCED_LANE` in ``board -w``, which has no toggle of its own."""
 WHAT_TO_DO_HERE: tuple[tuple[str, str], ...] = (
-    ("🔔  ❓", "need you: click the agent and answer in its pane"),
+    (needs_model.MARK, "needs you: click the agent and answer in its pane"),
+    ("❓", "asks you: its line on the Stream (/❓ finds them); click the asker to answer"),
     ("👀", "waits for a reviewer agent, or for you on the PR"),
     ("typing", "nothing here is typed into — you talk to the manager"),
 )
-"""What a human does on the board (#286), as the help screens list it."""
+"""What a human does on the board (#286), as the help screens list it. A question to the owner
+is read on the Stream, not the lane (RA7)."""
 WHAT_TO_DO_ALONE: tuple[tuple[str, str], ...] = (
-    ("🔔  ❓", "need you: click one for what it asks; answer in rlx"),
-    WHAT_TO_DO_HERE[1],
+    (needs_model.MARK, "needs you: click one for what it shows; answer in rlx"),
+    ("❓", "asks you: its line on the Stream (/❓ finds them); answer in rlx"),
     WHAT_TO_DO_HERE[2],
+    WHAT_TO_DO_HERE[3],
 )
 """:data:`WHAT_TO_DO_HERE` in ``board -w``: no left pane to select the agent in (B1 #8, #10)."""
+WAITING_PICK_ALONE = "This board can't open {0}'s pane: in rlx, click {0} to answer it there."
+"""What a waiting agent's pick says in ``board -w`` under its words, the agent's name in its
+place: no left pane here opens its pane, as asq's does (RA9b; the tester of #774, NIT 6)."""
+NEED_PICK_ALONE = "This board can't open {0}: in rlx, click {0} to open it there."
+"""What the pick of an agent's every other need says in ``board -w`` (a failed turn or
+hand-over, one not restarted, lost or crashed, the manager down), the agent's name in its
+place: no left pane here, as for a waiting one (:data:`WAITING_PICK_ALONE`; RA9b, the tester
+of #805, NIT 3)."""
 
 
 @dataclass(frozen=True)
 class NeedsYou:
-    """What the strip shows: per kind, what it counts — task ids or agent labels."""
+    """What the lane shows: per kind of need, the agents it names (``services.needs``)."""
 
-    tasks: dict[str, list[str]] = field(default_factory=dict)
-    """``blocked`` and ``review``: the cards, in the table's order."""
     agents: dict[str, list[str]] = field(default_factory=dict)
-    """``waiting`` and ``question``: the agents' labels."""
+    """Each kind's agents, by the name asq's left pane gives them, in the model's order."""
+    said: dict[tuple[str, str], str] = field(default_factory=dict)
+    """What each agent's row says, by (kind, name): the model's words (``Need.said``)."""
 
     def count(self, kind: str) -> int:
-        return len(self.tasks.get(kind, ())) + len(self.agents.get(kind, ()))
+        return len(self.agents.get(kind, ()))
 
     def line(self) -> str:
         """The strip as one line of text: what a test, and a screen reader, reads."""
@@ -265,109 +390,20 @@ class NeedsYou:
         return "needs you: " + " · ".join(parts) + " — click one to go to it"
 
 
-@dataclass(frozen=True)
-class _TickSources:
-    """The attention queue's sources over what one board tick read: one project, its
-    sessions, tasks and the feed's events. No pane is read (the fleet's agents are tmux's)
-    and no pull request asked for, so nothing here leaves the tick."""
-
-    project: ProjectInfo
-    read_sessions: list[TeamSession]
-    read_tasks: list[TeamTask]
-    read_events: list[TeamEvent]
-    seq: int
-
-    def projects(self) -> list[ProjectInfo]:
-        return [self.project]
-
-    def agents(self, project: ProjectInfo) -> list[FleetAgentStatus]:
-        return []
-
-    def tasks(self, project_id: str) -> list[TeamTask]:
-        return self.read_tasks
-
-    def events(self, project_id: str, *, since_seq: int) -> list[TeamEvent]:
-        return [event for event in self.read_events if event.seq > since_seq]
-
-    def recent_events(self, project_id: str, *, limit: int) -> list[TeamEvent]:
-        return self.read_events[-limit:]
-
-    def events_about(self, project_id: str, task_id: str, *, since: datetime) -> list[TeamEvent]:
-        return [e for e in self.read_events if e.task_id == task_id and e.created_at >= since]
-
-    def latest_seq(self, project_id: str) -> int:
-        return self.seq
-
-    def sessions(self, project_id: str) -> list[TeamSession]:
-        return self.read_sessions
-
-    def pane_tail(self, status: FleetAgentStatus) -> None:
-        return None
-
-    def pull_requests(self, project: ProjectInfo) -> list[Any]:
-        return []
-
-
 def needs_you(
-    project: ProjectInfo,
-    sessions: Sequence[TeamSession],
-    tasks: Sequence[TeamTask],
-    events: Sequence[TeamEvent],
-    *,
-    seq: int,
-    now: datetime | None = None,
-    fleet_labels: Mapping[str, str] | None = None,
-    failed: Collection[str] = (),
+    agents: Sequence[FleetAgentStatus] | None, *, now: datetime | None = None
 ) -> NeedsYou:
-    """What needs the owner on one board, from what its tick read (#286).
-
-    Questions, blocked cards and cards waiting on a gate are the attention queue's
-    observations (``queue.observe``). A question counts while it is still its asker's last
-    word on the board and the asker is live: the queue's own rows are resolved by the
-    owner, which a board cannot see. A waiting pane is a live session in the fleet's
-    ``attention`` state — the state the queue reads as "waits on you". A failed hand-over is a
-    live session in ``failed``, the read's ``BoardRead.failed``: judged in the store by its own
-    newest line, however many lines on the board followed it (#104).
-    """
-    from aisquare.services.captain import queue  # lazy: the captain's module, read on a tick
-
-    sources = _TickSources(project, list(sessions), list(tasks), list(events), seq)
-    seen = queue.observe(sources, cursors={}, now=now or _now())
-    live_sessions = {session.id: session for session in sessions if session.ended_at is None}
-    last_said: dict[str, int] = {}
-    by_id = {event.id: event for event in events}
-    for event in events:
-        if event.session_id:
-            last_said[event.session_id] = max(last_said.get(event.session_id, 0), event.seq)
+    """What needs the owner on one board (#286): ``services.needs.project_needs`` over the
+    project's fleet rows (``agents``, as the fleet derived them: ``None`` before a frame came),
+    by kind. The board's own lines raise none: a question to the owner is its ❓ line on the
+    Stream (RA7)."""
     found = NeedsYou()
-    for observation in seen.observations:
-        if observation.kind in ("blocked", "review") and observation.source_ref:
-            found.tasks.setdefault(observation.kind, []).append(observation.source_ref)
-        elif observation.kind == "question":
-            asked = by_id.get(observation.source_ref or "")
-            asker = asked.session_id if asked is not None else None
-            if (
-                asked is None
-                or asker not in live_sessions
-                or last_said.get(asker or "") != asked.seq
-            ):
-                continue  # answered since (the asker spoke again), or nobody left to answer
-            asking = live_sessions.get(asker or "")
-            label = (
-                team_service.board_name(asking, fleet_labels) if asking else observation.agent or ""
-            )
-            if label not in found.agents.get("question", []):
-                found.agents.setdefault("question", []).append(label)
-    for session in live_sessions.values():
-        if session.state == "attention":
-            # The left pane's name, as a relabel left it (#140): the button finds the agent by it.
-            found.agents.setdefault("waiting", []).append(
-                team_service.board_name(session, fleet_labels)
-            )
-        elif session.id in failed:
-            found.agents.setdefault("handover", []).append(
-                team_service.board_name(session, fleet_labels)
-            )
+    for need in needs_model.project_needs(agents, now=now or _now()):
+        named = found.agents.setdefault(need.kind, [])
+        if need.subject not in named:
+            named.append(need.subject)
+            if need.said:
+                found.said[(need.kind, need.subject)] = need.said
     return found
 
 
@@ -384,8 +420,9 @@ class NeedsYouStrip(Horizontal):
     """The line over the board: what needs you, each count a button to it (#286).
 
     It fits the width it has rather than run off it: the whole line, else without its
-    tail, else each count as its glyph and number alone (``🔔 1``). Inside `asq` at 80
-    columns the board is about 50 wide, which the whole line overran."""
+    tail, else each count as its glyph and number alone (``● 1``). Inside `asq` at 80
+    columns the board is about 50 wide, which the whole line overran. The needs-you mark is in
+    its theme's ink, drawn again when the theme changes (OA3)."""
 
     DEFAULT_CSS = """
     NeedsYouStrip { height: 1; }
@@ -405,6 +442,9 @@ class NeedsYouStrip(Horizontal):
         self.needs = NeedsYou()
         self.nothing = nothing
         """What the strip says when nothing needs you: where its host sends the person."""
+
+    def on_mount(self) -> None:
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._fit(self.size.width))
 
     def compose(self) -> ComposeResult:
         yield Static("", id="needs-you-lead")
@@ -456,12 +496,16 @@ class NeedsYouStrip(Horizontal):
                 used += cell_len(STRIP_TAIL)
             if width <= 0 or used <= width or compact:
                 break
+        mark_style = needs_you_style(self.app)
         for kind, label in labels.items():
             button = self.query_one(f"#needs-you-{kind}", Button)
-            button.label = label
+            drawn = Text(label)
+            if label.startswith(needs_model.MARK):
+                drawn.stylize(mark_style, 0, len(needs_model.MARK))
+            button.label = drawn
             # Sized from the label, not left to ``width: auto``: a Button keeps the width
             # it measured for its LAST label, so a terminal shrunk from 160 columns to 80
-            # kept "🔔 1 waiting"'s 14 cells for "🔔 1", and the last counts ran off the
+            # kept "● 1 waiting"'s 13 cells for "● 1", and the last counts ran off the
             # strip (review of #324, round 2, from the tmux walk).
             button.styles.width = cell_len(label) + BUTTON_PAD
         lead.update(Text(lead_text, style="bold"))
@@ -488,20 +532,83 @@ colour of that meaning (#99), where it drew the terminal palette's in reverse vi
 with none of these (``bold``, or none: a role with no colour of its own) is the text colour."""
 
 
-def chip_style(style: str, *, tinted: bool = False) -> str:
+def chip_style(style: str) -> str:
     """A Stream chip's style for a board style (``green``, ``bold``, ``dim``), in the theme's
     chip variables (``theme.chip_colours``), which the app resolves as it draws, so a theme
-    change repaints every chip (#99). ``tinted`` (a status) lays the tone's low tint where it
-    has one (``theme.TINTS``); otherwise, and for an author or a kind, the neutral chip, its
-    text in the tone. Bold stays bold. Never a solid fill: the owner found reverse video too
-    loud ("it is pricking my eyes")."""
+    change repaints every chip (#99): the neutral chip, its text in the tone. Bold stays bold.
+    Never a solid fill: the owner found reverse video too loud ("it is pricking my eyes")."""
     words = style.split()
     tone = next((NAMED_TONES[word] for word in words if word in NAMED_TONES), "foreground")
-    if tinted and tone in TINTS:
-        chip = f"${TINT_PREFIX}{tone}-ink on ${TINT_PREFIX}{tone}"
-    else:
-        chip = f"${CHIP_INK_PREFIX}{tone} on ${CHIP_VARIABLE}"
+    chip = f"${CHIP_INK_PREFIX}{tone} on ${CHIP_VARIABLE}"
     return f"bold {chip}" if "bold" in words else chip
+
+
+def author_chip_style(event: TeamEvent, roles: Mapping[str, str]) -> str:
+    """A Stream line's author chip (BF13): its role's own ink, ``$rlx-role-…``
+    (``theme.role_inks``), the colour the team block draws that role's names in, on the neutral
+    chip. The person's, who has no role, is the muted ink, as before."""
+    if event.session_id is None:
+        return chip_style("dim")
+    return f"${ROLE_INK_PREFIX}{role_key(roles.get(event.session_id))} on ${CHIP_VARIABLE}"
+
+
+@dataclass(frozen=True)
+class StreamFold:
+    """What a Stream line leaves out as it is DRAWN (BF1's seam): the folds that quiet the
+    Stream (B2's runs, then the B3 audit's items) are drawn through it, one per line, as the
+    panel works it out (:meth:`BoardPanel._fold_of`). The filter never reads a folded line
+    (:func:`stream_filter_text`), so nothing a fold leaves out hides a line from ``/``."""
+
+    author: bool = False
+    """A line that continues its author's run (B2): the agent's chip blank, its width kept."""
+    date: bool = False
+    """A past day's date left out, its time kept (``14:05``) and the date's width left blank,
+    so the lines of one day line up under its first (BF2, the B3 audit's item 1)."""
+    status: bool = False
+    """The task's status chip left out: on every line about a task but its latest (BF3, the B3
+    audit's item 2)."""
+    title: tuple[int, str] | None = None
+    """A task's number and title, on a run's later task moves (BF4, the B3 audit's item 3): the
+    title the line's text begins with left out and a ``#n`` chip in its place, the rest of the
+    text (``— <note>``) kept. A line whose text does not begin with it is drawn whole."""
+    to_role: bool = False
+    """Who the line is for left out: an added task's suggested role (``→ coder``), which is not
+    an addressee (BF5, the B3 audit's item 4). A note or a question keeps its ``→``."""
+
+
+UNFOLDED = StreamFold()
+"""A line drawn whole: every part of it shown."""
+
+
+def same_task_run(before: TeamEvent | None, event: TeamEvent) -> bool:
+    """Whether ``event``, shown right after ``before``, continues a run of one task's moves on
+    one day (BF4): its title said on the run's first line, a ``#n`` chip in its place on the
+    later ones. Another line between them, about the task or not, or a new day (whose first
+    line is dated, BF2) begins a run again, which says the title again."""
+    return (
+        before is not None
+        and event.task_id is not None
+        and before.task_id == event.task_id
+        and before.kind in team_service.TASK_MOVES
+        and event.kind in team_service.TASK_MOVES
+        and _same_day(before, event)
+    )
+
+
+UNTITLED_VERBS = {"task_blocked": "hit a wall"}
+"""A task move's verb whose object was the title, said without it in the reader's history
+(BF4): "🧱 hit a wall — no API key", where "hit a wall on" would dangle. The Stream keeps the
+verb whole, its ``#n`` the object (``hit a wall on #2``)."""
+
+
+def untitled(text: str, title: str) -> str | None:
+    """A task move's ``text`` without the task's ``title`` it begins with: its note
+    (``" — fixed"``), its why (``" (session pruned)"``) or nothing (``""``); ``None`` when it does
+    not begin with the title (one written under an earlier title), which is then said whole."""
+    if not title or not text.startswith(title):
+        return None
+    rest = text[len(title) :]
+    return rest if not rest or rest.startswith((" — ", " (")) else None
 
 
 def stream_line(
@@ -510,43 +617,110 @@ def stream_line(
     names: Mapping[str, str] | None = None,
     statuses: Mapping[str, str] | None = None,
     *,
-    follows: bool = False,
+    fold: StreamFold = UNFOLDED,
+    quiet: bool = False,
 ) -> Content:
     """One Stream line (B2), on one row: its time, then a chip for the agent, one for the kind,
     and — for a line about a task — one for that task's status now, then the text. The chips
-    are :func:`chip_style`'s, in the active theme's colours. ``follows``, a line that continues
-    its author's run: the agent's chip left blank, its width kept (feedback 2 B2)."""
-    emoji, name, style = watch._who(event, roles, names)
+    are :func:`chip_style`'s, in the active theme's colours; the status chip in the muted tone,
+    never bold (BF3: it says the task's status now, not when the line was written). ``fold`` is
+    what it leaves out as drawn (:class:`StreamFold`): a line that continues its author's run
+    leaves the agent's chip blank, its width kept (feedback 2 B2); a past day's later lines,
+    the date (BF2); a task's earlier lines, the chip (BF3); an added task, its role (BF5); a
+    run's later task moves, the title, a ``#n`` chip in its place (BF4). Unfolded, it is the
+    whole line, which the filter reads (:func:`stream_filter_text`). ``quiet``: silence mode
+    (OA2), the kind's chip with its words and no needs-you mark."""
+    emoji, name, _terminal_style = watch._who(event, roles, names)
     verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
-    parts: list[str | tuple[str, str]] = [(f"{watch.clock(event.created_at)} ", "dim")]
+    when = event.created_at
+    stamp = watch.clock(when)
+    if fold.date:
+        # The time is the stamp's last word (event_time.stamp), today's its only one: one clock.
+        hours = stamp.rpartition(" ")[2]
+        stamp = " " * (cell_len(stamp) - cell_len(hours)) + hours
+    parts: list[str | tuple[str, str]] = [(f"{stamp} ", "dim")]
     author = f" {emoji} {name} "
-    parts.append(" " * cell_len(author) if follows else (author, chip_style(style)))
+    parts.append(
+        " " * cell_len(author) if fold.author else (author, author_chip_style(event, roles))
+    )
     parts.append(" ")
-    parts.append((f" {verb_emoji} {verb} ", chip_style("bold")))
-    status = (statuses or {}).get(event.task_id or "")
+    if verb_emoji == needs_model.MARK and quiet:
+        parts.append((f" {verb} ", chip_style("bold")))  # silence mode (OA2): no mark
+    elif verb_emoji == needs_model.MARK:
+        # The needs-you dot in its own ink on the chip (OA3), the words in the chip's.
+        parts.append((" ", chip_style("bold")))
+        parts.append((verb_emoji, f"${NEEDS_YOU_VARIABLE} on ${CHIP_VARIABLE}"))
+        parts.append((f" {verb} ", chip_style("bold")))
+    else:
+        parts.append((f" {verb_emoji} {verb} ", chip_style("bold")))
+    status = None if fold.status else (statuses or {}).get(event.task_id or "")
     if status is not None:
-        glyph, status_style, _meaning = STATUS_ICONS.get(status, ("?", "dim", ""))
+        glyph, _style, _meaning = STATUS_ICONS.get(status, ("?", "dim", ""))
         parts.append(" ")
-        parts.append((f" {glyph} {status} ", chip_style(status_style, tinted=True)))
+        parts.append((f" {glyph} {status} ", chip_style("dim")))
+    text = watch.one_row(watch.shown_text(event))
+    head = fold.title
+    rest = None if head is None else untitled(text, watch.one_row(head[1]))
     parts.append(" ")
-    parts.append(watch.one_row(watch.shown_text(event)))
-    if event.to_role:
+    if head is None or rest is None:
+        parts.append(text)
+    else:
+        # The task's number in the title's place, in the neutral chip, never beside the title
+        # (the B3 audit's relax principle, item 3): the run's first line said the title.
+        parts.append((f" #{head[0]} ", chip_style("")))
+        parts.append(rest)
+    if event.to_role and not fold.to_role:
         # The theme's warning, readable: the terminal palette's yellow was 1.96:1 to 2.69:1 on
         # the light themes (#99's review). A terminal theme's is its own ANSI yellow, as before.
         parts.append((f" → {event.to_role}", f"italic ${CHIP_INK_PREFIX}warning"))
     return Content.assemble(*parts)
 
 
-def board_help(*, standalone: bool = False) -> Text:
+def _same_day(before: TeamEvent, event: TeamEvent) -> bool:
+    """Whether two Stream lines were written on one local day, as their times are dated."""
+    return before.created_at.astimezone().date() == event.created_at.astimezone().date()
+
+
+def _a_past_day(event: TeamEvent) -> bool:
+    """Whether a Stream line's time is dated: one not written today, whose stamp is its date
+    and then its time (``watch.clock``, ``event_time.stamp``); today's is the time alone."""
+    return " " in watch.clock(event.created_at)
+
+
+def stream_filter_text(
+    event: TeamEvent,
+    roles: dict[str, str],
+    names: Mapping[str, str] | None = None,
+    statuses: Mapping[str, str] | None = None,
+    *,
+    quiet: bool = False,
+) -> str:
+    """What the Stream's ``/`` filter reads of a line (BF1): the WHOLE line, built unfolded, its
+    time (a past day's date with it), its author, its kind, its task's status, its text and
+    who it is for, whatever the line as drawn leaves out. The Stream draws a folded line
+    (:func:`stream_line`'s ``fold``: B2's runs, and the B3 folds after it), and never filters
+    on it: a part a fold hides would hide the line from ``/`` (the B3 audit's shared risk).
+    Plain text, case-folded by the caller; built only while a filter is set. ``quiet``: in
+    silence mode (OA2), as the line is drawn then, with no needs-you mark to find."""
+    return stream_line(event, roles, names, statuses, quiet=quiet).plain
+
+
+def board_help(*, standalone: bool = False, mark_style: str = NEEDS_YOU_FALLBACK) -> Text:
     """The board's keys, what a human does here, and the icon legend, for a help screen;
-    ``standalone`` for ``board -w``'s, which has no left pane beside it."""
+    ``standalone`` for ``board -w``'s, which has no left pane beside it. ``mark_style``: the
+    needs-you mark's, as the board draws it (``theme.needs_you_style``)."""
     text = Text()
     for key, what in board_keys():
         text.append(f"  {key:<11}", style="bold cyan")
         text.append(f" {what}\n")
     text.append("\n  what to do here\n", style="bold")
     for key, what in WHAT_TO_DO_ALONE if standalone else WHAT_TO_DO_HERE:
-        text.append(f"  {key:<11}", style="bold cyan")
+        if key.startswith(needs_model.MARK):  # the dot in its own ink, never bold
+            text.append("  ")
+            text.append(needs_model.MARK, style=mark_style)
+            text.append(f"{key.removeprefix(needs_model.MARK):<10}", style="bold cyan")
+        else:
+            text.append(f"  {key:<11}", style="bold cyan")
         text.append(f" {what}\n")
     text.append("\n  task icons\n", style="bold")
     for state, (glyph, style, meaning) in STATUS_ICONS.items():
@@ -723,7 +897,9 @@ class BoardHelp(ModalScreen[None]):
 
     def compose(self) -> ComposeResult:
         text = Text("Board — keys\n\n", style="bold")  # no command to type (R13)
-        text.append_text(board_help(standalone=self._standalone))
+        text.append_text(
+            board_help(standalone=self._standalone, mark_style=needs_you_style(self.app))
+        )
         if self._extra:
             text.append("\n")
             for key, what in self._extra:
@@ -856,7 +1032,7 @@ class BoardPanel(Vertical):
             super().__init__()
 
     class AgentWanted(Message):
-        """A 🔔 or ❓ count was pressed: the agent it names, by its label on ``project_id``'s
+        """A lane row or a count was pressed: the agent it names, by its label on ``project_id``'s
         board. The fleet UI selects that agent's row, where its pane is answered."""
 
         def __init__(self, project_id: str, label: str) -> None:
@@ -877,12 +1053,29 @@ class BoardPanel(Vertical):
         self.interval = interval
         self.standalone = standalone
         """Hosted by ``board -w``, not asq: no Manager tab to point at and no left pane to select
-        an agent in, so a 🔔 or ❓ count shows what it counts here (B1 #8, #10)."""
+        an agent in, so a lane row or a count shows what it counts here (B1 #8, #10)."""
         self._events_by_id: dict[str, TeamEvent] = {}
         self._feed_order: list[str] = []
         self._follows: set[str] = set()
         """The Stream lines drawn without their author: each continues the run of the line shown
         above it (``watch.same_author_run``, feedback 2 B2)."""
+        self._day_starts: set[str] = set()
+        """The Stream lines that began their day among the lines shown as they came in: a past
+        day's date is drawn on these alone (BF2), and on the line at the top of the view
+        (:attr:`_top`). The line the cap leaves first is the top line wherever it can be seen,
+        so the top-line rule dates it when the day's first line goes."""
+        self._top: str | None = None
+        """The Stream line at the top of the view: dated when it is a past day's, so a view
+        scrolled to the middle of a day still says which (BF2)."""
+        self._latest: dict[str, str] = {}
+        """Each task's latest line among the lines shown: the one line that draws its status
+        chip (BF3)."""
+        self._task_follows: set[str] = set()
+        """The Stream lines that continue a run of one task's moves (:func:`same_task_run`):
+        drawn with the task's ``#n`` in its title's place (BF4)."""
+        self._heads: dict[str, tuple[int | None, str]] = {}
+        """Each task's number and title the board read, those of tasks it did not read among
+        them (``BoardRead.heads``): what a run's later lines say in a title's place (BF4)."""
         self._tasks_by_id: dict[str, TeamTask] = {}
         self._roles: dict[str, str] = {}
         self._names: dict[str, str] = {}
@@ -894,7 +1087,11 @@ class BoardPanel(Vertical):
         self._last_seq = 0
         self._terminal_by_task: dict[str, TeamEvent] = {}
         self._terminal_fetched = False
-        self._prev_states: dict[str, str] = {}
+        self.agents: list[FleetAgentStatus] | None = None
+        """The project's fleet rows as the fleet derived them, the last frame's
+        (:meth:`show_agents`); ``None`` before one came. What the lane's agents are read off."""
+        self._bell = needs_model.Bell()
+        """What ``board -w``'s bell has seen of each agent (``needs.Bell``)."""
         self._select_mode = False
         self.pane = WORK
         """Which half shows while the panel is narrower than :data:`WIDE_FROM`."""
@@ -909,6 +1106,9 @@ class BoardPanel(Vertical):
         self._sessions: dict[str, TeamSession] = {}
         self._switches: dict[str, str] = {}
         """The ``fleet switch`` of each limited session the last refresh read, by its id."""
+        self._standing: frozenset[str] = frozenset()
+        """The sessions on standby, as the last read found them in the store
+        (``team.BoardRead.standing``): the team block takes off those its fleet rows read gone."""
         self._labels: Mapping[int, str] = {}
         self._labels_asked_at: float | None = None
         self._all_tasks: list[TeamTask] = []
@@ -940,7 +1140,8 @@ class BoardPanel(Vertical):
         self._unseen_since: datetime | None = None
         """When the first of :attr:`unseen` was written: the marker's "since"."""
         self.stream_filter = ""
-        """What ``/`` filters the Stream by (case-insensitive, over the line as shown)."""
+        """What ``/`` filters the Stream by (case-insensitive, over the whole line, whatever the
+        line as drawn leaves out: :func:`stream_filter_text`)."""
         self._view_saver: Autosave | None = None
         """The debounced save of this project's view (:data:`VIEW_KEY`); ``None`` with no
         project to keep it for."""
@@ -952,6 +1153,11 @@ class BoardPanel(Vertical):
         """The plain text of the reader, while a task is open in it (what a test reads)."""
         self._reading: str | None = None
         """The task the reader shows, by id; ``None`` while it is closed."""
+        self._reader_history: Sequence[TeamEvent] | None = None
+        """The history the reader shows (``None``: still reading it), kept to draw it again in a
+        new theme's inks (:meth:`_recolour`)."""
+        self._detail_event: TeamEvent | None = None
+        """The Stream line the detail pane shows, if it shows one, kept as the reader's is."""
         self.detail_moment: tuple[str | None, datetime] | None = None
         """(author session id, timestamp) of the selected item, for the transcript jump."""
 
@@ -1008,6 +1214,31 @@ class BoardPanel(Vertical):
         self._restore_view()
         self.refresh_data()
         self.set_interval(self.interval, self._tick)
+        # Doing's and done's icons are worked out from the theme (BF11): drawn again as it
+        # changes, as a person browses themes, not at the next tick.
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._rework())
+        # The needs-you mark is in its theme's ink: a theme change draws the team block and
+        # the lane again (OA3).
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self._recolour())
+
+    def _rework(self) -> None:
+        """Work again, from the tasks it last showed: its icons in the active theme's styles."""
+        if self.is_mounted:
+            self._refresh_tasks(self._all_tasks)
+
+    def _recolour(self) -> None:
+        """The team block, the lane and select mode's frozen feed in the theme now, from what
+        the panel holds (the frozen feed's lines as they were frozen); and the reader and a
+        Stream line's detail, whose authors are in their roles' inks (BF13), where they stand."""
+        self._paint_team()
+        self._show_lane()
+        if self._select_mode:
+            self._paint_select_text()
+        task = self._tasks_by_id.get(self._reading or "")
+        if task is not None:
+            self._render_reader(task, self._reader_history)
+        if self._detail_event is not None:
+            self.query_one("#detail", Static).update(self._event_detail(self._detail_event))
 
     def _view(self) -> dict[str, object]:
         return {"folds": sorted(self.folds), "filter": self.stream_filter, "pane": self.pane}
@@ -1107,6 +1338,7 @@ class BoardPanel(Vertical):
                 closed=closed,
                 sessions=self._shown_sessions(),
                 task_ids={e.task_id for e in self._events_by_id.values() if e.task_id},
+                known_heads=self._heads.keys(),
             )
             project, sessions, tasks, events, switches = read[:5]
         except team_service.TeamDisabledError:
@@ -1132,30 +1364,21 @@ class BoardPanel(Vertical):
         self._statuses = statuses
         self._restatus(moved)
         self._all_tasks = tasks
+        # Before the lines are drawn: a run's later lines say their task's number (BF4).
+        self._heads.update(read.heads)
+        self._heads.update((task.id, (task.number, task.title)) for task in tasks)
         self._archive_counts = dict(read.closed)
         self._closed_read = closed
         self._refresh_labels(sessions)
         self._switches = switches
-        self.query_one("#sessions", Static).update(
-            watch._session_lines(sessions, self._labels, switches=self._switches, names=self._names)
-        )
-        self._ring_on_attention(sessions)
+        self._standing = read.standing
+        self._paint_team()
         # Events first: a task_done/dropped this tick flushes the attribution
         # cache BEFORE the archive rebuilds, so the closer is never one frame stale.
         self._append_events(events)
         self._refresh_tasks(tasks)
         self._read_project = project
-        shown = [self._events_by_id[event_id] for event_id in self._feed_order]
-        self.needs = needs_you(
-            project,
-            sessions,
-            tasks,
-            shown,
-            seq=self._last_seq,
-            fleet_labels=self._fleet_labels,
-            failed=read.failed,
-        )
-        self._show_lane()
+        self._update_needs()
         self.post_message(self.Refreshed(project))
 
     def _unread(self, ids: set[str]) -> set[str]:
@@ -1214,24 +1437,111 @@ class BoardPanel(Vertical):
         if event.state is WorkerState.SUCCESS and isinstance(event.worker.result, dict):
             self._labels = event.worker.result
             if self.is_mounted:
-                self.query_one("#sessions", Static).update(
-                    watch._session_lines(
-                        list(self._sessions.values()),
-                        self._labels,
-                        switches=self._switches,
-                        names=self._names,
-                    )
-                )
+                self._paint_team()
 
-    def _ring_on_attention(self, sessions: list[TeamSession]) -> None:
-        """Terminal bell when a session newly flips to needing the user."""
-        states = {s.id: s.state for s in sessions if s.ended_at is None}
-        for session_id, state in states.items():
-            previous = self._prev_states.get(session_id)
-            if state == "attention" and previous not in (None, "attention"):
-                self.app.bell()
-                break
-        self._prev_states = states
+    def _role_styles(self) -> dict[str, str]:
+        """Each role's ink where a Rich text names an agent (the team block, select mode, the
+        reader, a line's detail): the Stream's ``$rlx-role-…`` colour of it under the theme now
+        (``theme.role_ink``), resolved, as a Rich text takes no variable (BF13). For every role
+        the panel knows: its sessions', its Stream's authors' and a session it does not know's
+        (``cli.watch._who``'s ``unassigned``)."""
+        theme = self.app.current_theme
+        roles = {s.role for s in self._sessions.values()} | {*self._roles.values(), "unassigned"}
+        return {role: rich_ink(role_ink(theme, role)) for role in roles}
+
+    def _paint_team(self) -> None:
+        """The team block, from what the panel holds. Its needs-you mark is the needs model's, as
+        the lane's and the sidebar's are (``needs.session_state``): a stored ``attention`` the
+        fleet derived past (a granted permission: Claude Code fires no hook until the turn's Stop)
+        shows what the fleet derived, and one with no fleet row (a session started by hand, no
+        fleet read yet, or one that failed) shows no mark. The mark is in the theme's ink, as the
+        sidebar's (OA3)."""
+        self.query_one("#sessions", Static).update(
+            watch._session_lines(
+                list(self._sessions.values()),
+                self._labels,
+                role_styles=self._role_styles(),
+                switches=self._switches,
+                names=self._names,
+                fleet=self._drawn_agents() or (),
+                standing=self._standing,
+                styles={"attention": needs_you_style(self.app)},
+            )
+        )
+
+    # --- what needs you -----------------------------------------------------------
+
+    def show_agents(self, agents: Sequence[FleetAgentStatus]) -> None:
+        """The project's fleet rows as the fleet derived them, handed in by the host: in asq the
+        frame the shell read for the sidebar (``ProjectView.refresh_status``), in ``board -w`` its
+        app's own read (``cli.watch``). The lane's agents are read off them, never off the stored
+        session rows (RA2): a permission the person granted clears with the pane's next output,
+        not at the turn's end, as the sidebar's needs-you mark does.
+
+        Only ``board -w`` rings the bell here: in asq the sidebar rings for every project it
+        reads, this one's among them, from these same rows (one bell per flip, RA14). Drawn
+        only while the panel is on screen, as its tick reads (:meth:`_tick`): asq hands every
+        open project's board each frame, and :meth:`on_show` draws a hidden one's on return."""
+        self.agents = list(agents)
+        # From the rows as they are, silence mode or not (OA2): the app's bell is silent while
+        # it is on, and turning it off rings for nothing the bell saw meanwhile.
+        heard, born = needs_model.frame(self.agents), needs_model.born(self.agents)
+        if self.standalone and self._bell.ring(heard, _now(), born=born):
+            self.app.bell()
+        self._draw_agents()
+
+    def _drawn_agents(self) -> list[FleetAgentStatus] | None:
+        """The fleet rows as the team block and the lane draw them: in silence mode (OA2) with
+        no needs-you mark (``services.needs.drawn``), so the lane lists no agent waiting in its
+        pane; its failed turns (❗), failed hand-overs (🚫), agents not restarted or crashed
+        (💤), and agents lost, a manager down and tmux silent (✗, RA4, RA5) stay, being no
+        mark."""
+        if self.agents is None:
+            return None
+        return needs_model.drawn(self.agents, silenced=silenced(self))
+
+    def show_silence(self) -> None:
+        """Silence mode (OA2) turned on or off: every needs-you mark the panel draws again,
+        from what it holds (the team block, the lane, the Stream, select mode's frozen
+        feed). No read, and no bell."""
+        if not self.is_mounted:
+            return
+        self._paint_team()
+        self._update_needs()
+        if self._select_mode:
+            self._paint_select_text()
+            return
+        feed = self.query_one("#feed", OptionList)
+        for event_id in self._feed_order:
+            event = self._events_by_id[event_id]
+            if event.kind in watch.MARKED_KINDS:
+                with contextlib.suppress(OptionDoesNotExist):  # filtered out of the Stream
+                    feed.replace_option_prompt(event_id, self._stream_prompt(event))
+
+    def fleet_unread(self) -> None:
+        """``board -w``'s read of the fleet failed: the rows the panel held are no longer known,
+        so the lane drops its agents and the team block its needs-you mark (no fleet row, no
+        need), rather than hold the last read's as if they were current. The bell keeps what
+        it has seen of each agent (``needs.Bell``): no bell for the failure, and a need that
+        started while the fleet could not be read rings once on the read that sees it. The
+        board's own rows, questions among them, stay as its tick read them. Saying so is the
+        host's (``cli.watch``), once."""
+        self.agents = []
+        self._draw_agents()
+
+    def _draw_agents(self) -> None:
+        if self.is_mounted and self.is_on_screen:
+            if self._sessions:  # before the first read there is no team to draw yet
+                self._paint_team()
+            self._update_needs()
+
+    def _update_needs(self) -> None:
+        """The lane, worked out again from what the panel holds (:func:`needs_you`): the last
+        fleet rows, once the board has been read. No read of its own."""
+        if self._read_project is None:
+            return
+        self.needs = needs_you(self._drawn_agents())
+        self._show_lane()
 
     def _done_event_for(self, task_id: str) -> TeamEvent | None:
         """The latest done/dropped event for a task (who closed it, when).
@@ -1270,6 +1580,7 @@ class BoardPanel(Vertical):
         table.add_columns(*TASK_COLUMNS)
         self._tasks_by_id = {}
         now = _now()
+        icon_styles = work_icon_styles(self.app.current_theme, self.app.ansi_theme)
         open_count = sum(1 for t in tasks if t.status in OPEN_STATUSES)
         table.border_title = f"work — {open_count} open · f folds, d done"
         rows: list[tuple[str, list[Text]]] = []
@@ -1295,7 +1606,7 @@ class BoardPanel(Vertical):
                 owner = (self._names.get(holder) or team_service.short_id(holder)) if holder else ""
                 cells = [
                     _number_cell(task),
-                    status_icon(task.status, waiting=waiting),
+                    status_icon(task.status, waiting=waiting, styles=icon_styles),
                     Text(task.title, no_wrap=True, overflow="ellipsis"),
                     Text(owner, style="dim", no_wrap=True, overflow="ellipsis"),
                     Text(team_service.age_text(task.updated_at, now), style="dim"),
@@ -1378,76 +1689,80 @@ class BoardPanel(Vertical):
     def _show_lane(self) -> None:
         """The needs-you lane (B2): one row per thing that needs the person, from what this
         tick read (:func:`needs_you` and the panel's caches; no read of its own), each with its
-        text and what its key does."""
-        tasks = {t.id: t for t in self._all_tasks}
+        text; the heading says once what a row's key or a click does (BF8)."""
+        try:
+            lane = self.query_one(NeedsYouLane)
+        except NoMatches:  # not composed yet: the first refresh draws it
+            return
         self.lane = []
-        rows: list[Text] = []
+        rows: list[Text | NeedRow] = []
         for kind, glyph, _one, _many in NEEDS_YOU:
-            targets = self.needs.agents.get(kind) or self.needs.tasks.get(kind) or []
-            for target in targets:
+            for target in self.needs.agents.get(kind, ()):
                 self.lane.append((kind, target))
-                rows.append(self._lane_text(kind, glyph, target, tasks.get(target)))
+                rows.append(self._lane_text(kind, glyph, target))
         if rows:
             lead = Text("needs you", style="bold")
             lead.append(" — a number or a click acts on its row", style="dim")
+        elif silenced(self):
+            lead = Text(SILENCED_LANE_ALONE if self.standalone else SILENCED_LANE, style="dim")
         else:
             nothing = NOTHING_NEEDS_YOU_ALONE if self.standalone else NOTHING_NEEDS_YOU
             lead = Text(nothing, style="dim")
-        self.query_one(NeedsYouLane).show(lead, rows)
+        lane.show(lead, rows)
 
-    def _lane_text(self, kind: str, glyph: str, target: str, task: TeamTask | None) -> Text:
-        text = Text(f"{glyph} ")
-        if kind in ("review", "blocked"):
-            text.append(f"#{task.number} " if task and task.number else "", style="bold")
-            text.append(task.title if task else target)
-            if kind == "blocked":
-                why = self._blocked_said(target)
-                text.append(f" — {why}" if why else " — blocked", style="red")
-            else:
-                text.append(" — in review", style="cyan")
-            text.append("   opens it", style="dim")
-            return text
-        if kind == "question":
-            asked = self._question_of(target)
-            text.append(f"{target} asks: ", style="bold")
-            text.append(watch.one_row(asked.text) if asked else "a question")
-        elif kind == "handover":
-            text.append(team_service.handover_failed_said(target), style="bold")
+    def _lane_text(self, kind: str, glyph: str, target: str) -> Text | NeedRow:
+        """One lane row's words. An agent's or a project's need is drawn to the row's width
+        (``NeedRow``): the name its words start with (``needs.named``: the agent's, the
+        manager, tmux) is cut in its middle when the row is too narrow, never what to do
+        (#7491, review of #769), and a lane too narrow for the whole sentence says its short
+        form (``needs.short_said``, #7544). What its key does is the heading's to say, once for
+        every row (BF8): a row's own "selects it" (asq), "shows it" (``board -w``) or "shows
+        why" (a row whose key selects nobody, ``fleet_down``) said it again on each. The
+        needs-you dot is in its theme's ink (OA3); ✗, ❗, 🚫 and 💤 keep their own colours."""
+        ink = needs_you_style(self.app) if glyph == needs_model.MARK else ""
+        said = self._agent_said(kind, target)
+        name = needs_model.named(kind, target)
+        if said.startswith(name):
+            short = needs_model.short_said(said).removeprefix(name)
+            return NeedRow(glyph, name, said.removeprefix(name), short, ink=ink)
+        return Text.assemble((glyph, ink), " ", (said, "bold"))
+
+    def _agent_said(self, kind: str, label: str) -> str:
+        """What an agent's or a project's lane row says: the needs model's words for it
+        (``Need.said``)."""
+        said = self.needs.said.get((kind, label))
+        if said:
+            return said
+        if kind == needs_model.HANDOVER:
+            return team_service.handover_failed_said(label)
+        return f"{label} waits for you in its pane"
+
+    def _failure_cause(self, kind: str, label: str) -> str:
+        """A fleet failure's cause (RA4, RA5), for a pick's detail, from the last fleet rows the
+        panel holds: its full label, and its exit status or why its pane is out of sight."""
+        status = self._agent_named(label)
+        if status is not None and status.state == "exited":
+            code = status.agent.exit_status
+            cause = f"{label} exited with status {code}" if code is not None else f"{label} exited"
+            cause += ", and nobody asked it to stop."
         else:
-            text.append(f"{target} waits for you in its pane", style="bold")
-        text.append("   shows it" if self.standalone else "   selects it", style="dim")
-        return text
+            why = status.detail if status is not None and status.detail else "its pane is gone"
+            cause = f"{label}: {why}."
+        if kind == needs_model.MANAGER_DOWN:
+            cause += " No manager has replaced it."
+        return cause
 
-    def _blocked_said(self, task_id: str) -> str | None:
-        """Why the card is blocked, from the newest block line the feed holds: its text past
-        the title (``team.stopped_because``'s shape), with no store read on a tick."""
-        for event_id in reversed(self._feed_order):
-            event = self._events_by_id[event_id]
-            if event.kind == "task_blocked" and event.task_id == task_id:
-                _title, said, why = event.text.partition(" — ")
-                return why if said else None
-        return None
-
-    def _question_of(self, label: str) -> TeamEvent | None:
-        """The newest question the agent named ``label`` asked, from the feed."""
-        asking = {
-            sid
-            for sid, session in self._sessions.items()
-            if team_service.board_name(session, self._fleet_labels) == label
-        }
-        for event_id in reversed(self._feed_order):
-            event = self._events_by_id[event_id]
-            if event.kind == "question" and event.session_id in asking:
-                return event
-        return None
+    def _agent_named(self, label: str) -> FleetAgentStatus | None:
+        """The newest of the panel's last fleet rows labelled ``label``."""
+        rows = [status for status in self.agents or () if status.agent.label == label]
+        return max(rows, key=lambda status: status.agent.created_at, default=None)
 
     def on_needs_you_lane_picked(self, event: NeedsYouLane.Picked) -> None:
         self.action_lane_item(event.index)
 
     def action_lane_item(self, index: int) -> None:
-        """``1`` to ``9``, or a click on the lane's row: act on that item. A card opens in the
-        reader; an agent is selected in asq's left pane (:class:`AgentWanted`), or in
-        ``board -w`` what it asks is shown."""
+        """``1`` to ``9``, or a click on the lane's row: act on that item. Its agent is selected
+        in asq's left pane (:class:`AgentWanted`), or in ``board -w`` what it asks is shown."""
         lane = self.query_one(NeedsYouLane)
         if index == lane.more_row and not lane.expanded:
             lane.expanded = True  # "+ N more": the lane opens to its nine rows
@@ -1456,18 +1771,7 @@ class BoardPanel(Vertical):
         if not 0 <= index < min(lane.drawn, len(self.lane)):
             return  # a row not drawn acts on nothing (review of #573)
         kind, target = self.lane[index]
-        if kind in ("review", "blocked"):
-            self._show_work()
-            group = next(g for g, _h, statuses in WORK_GROUPS if kind in statuses)
-            if group in self.folds:
-                self._fold(group)
-            table = self.query_one("#tasks", DataTable)
-            with contextlib.suppress(Exception):  # the row went in a rebuild since
-                table.move_cursor(row=table.get_row_index(target))
-            self._show_task_detail(target)
-            self.open_reader(target)
-            return
-        if self.standalone:
+        if self.standalone or kind not in SELECTS:
             self._show_agent_need(kind, target)
             return
         project = self._read_project
@@ -1475,36 +1779,40 @@ class BoardPanel(Vertical):
             self.post_message(self.AgentWanted(project.id, target))
 
     def _show_agent_need(self, kind: str, label: str) -> None:
-        """In ``board -w``, a 🔔 or ❓ count shows what it counts: the question itself, picked in
-        the feed, or the agent waiting in its pane (B1 #10). asq selects the agent instead
-        (:class:`AgentWanted`); here there is no left pane to select it in."""
-        asking = [
-            sid
-            for sid, session in self._sessions.items()
-            if team_service.board_name(session, self._fleet_labels) == label
-        ]
-        if kind == "question":
-            for index in range(len(self._feed_order) - 1, -1, -1):
-                event = self._events_by_id[self._feed_order[index]]
-                if event.kind == "question" and event.session_id in asking:
-                    feed = self.query_one("#feed", OptionList)
-                    with contextlib.suppress(Exception):  # the line went since
-                        feed.highlighted = feed.get_option_index(event.id)
-                    self._show_event_detail(event)
-                    return
+        """In ``board -w``, a lane row shows what it counts: the agent waiting in its pane, or
+        what failed (B1 #10). asq selects the agent instead (:class:`AgentWanted`); here there is
+        no left pane to select it in, and ``fleet_down`` names no agent in either."""
         detail = Text()
-        if kind == "question":  # asked, but its line has left the feed this board keeps
-            detail.append(f"❓ {label} asked you a question", style="bold")
-            detail.append(" — it is no longer on this feed.", style="dim")
-        elif kind == "handover":
-            detail.append(f"🚫 {team_service.handover_failed_said(label)}", style="bold")
-            detail.append("\nIn rlx, its row in the left pane opens it.", style="dim")
+        if kind == needs_model.FLEET_DOWN:
+            detail.append(f"✗ {self._agent_said(kind, label)}", style="bold")
+            detail.append(
+                "\nEvery agent's tmux server failed to answer on the last read. rlx asks again"
+                " at each refresh, and this row goes once tmux answers.",
+                style="dim",
+            )
+            detail.append(f"\n{FLEET_DOWN_WHAT_TO_DO}", style="dim")
+            self.detail_moment = None
+            self._show_detail(detail)
+            return
+        elif kind in (needs_model.LOST, needs_model.CRASHED, needs_model.MANAGER_DOWN):
+            glyph = "💤" if kind == needs_model.CRASHED else "✗"
+            detail.append(f"{glyph} {self._agent_said(kind, label)}", style="bold")
+            detail.append(f"\n{self._failure_cause(kind, label)}", style="dim")
+            detail.append(f"\n{NEED_PICK_ALONE.format(label)}", style="dim")
+            self.detail_moment = None
+            self._show_detail(detail)
+            return
+        elif kind != needs_model.WAITING:
+            glyph = next((g for k, g, _one, _many in NEEDS_YOU if k == kind), "")
+            detail.append(f"{glyph} {self._agent_said(kind, label)}", style="bold")
+            detail.append(f"\n{NEED_PICK_ALONE.format(label)}", style="dim")
             self.detail_moment = None
             self._show_detail(detail)
             return
         else:
-            detail.append(f"🔔 {label} waits for you in its pane", style="bold")
-        detail.append("\nAnswer it in rlx: its row in the left pane opens the pane.", style="dim")
+            detail.append(needs_model.MARK, style=needs_you_style(self.app))
+            detail.append(f" {self._agent_said(kind, label)}", style="bold")
+        detail.append(f"\n{WAITING_PICK_ALONE.format(label)}", style="dim")
         self.detail_moment = None
         self._show_detail(detail)
 
@@ -1530,9 +1838,61 @@ class BoardPanel(Vertical):
                 with contextlib.suppress(OptionDoesNotExist):  # filtered out of the Stream
                     feed.replace_option_prompt(event_id, self._stream_prompt(event))
 
+    def _fold_of(self, event: TeamEvent) -> StreamFold:
+        """What ``event``'s Stream line leaves out as drawn (BF1): its author on a run's later
+        line (B2); a past day's date but on the day's first line shown and the line at the top
+        of the view (BF2); its task's status chip but on the task's latest line shown (BF3);
+        an added task's role (BF5); a task's title on a run's later moves, its number in its
+        place, where the board knows it (BF4). Worked out here, never reaching the filter."""
+        head = self._heads.get(event.task_id or "") if event.id in self._task_follows else None
+        number, title = head if head is not None else (None, "")
+        return StreamFold(
+            author=event.id in self._follows,
+            date=event.id not in self._day_starts and event.id != self._top,
+            status=event.task_id is not None and self._latest.get(event.task_id) != event.id,
+            title=None if number is None else (number, title),
+            to_role=event.kind == "task_added",
+        )
+
+    def _place(self, before: TeamEvent | None, event: TeamEvent) -> str | None:
+        """Note what ``event``'s line, shown right after ``before``'s, continues or begins: its
+        author's run (B2), its day (BF2), its task's latest line (BF3), its task's run (BF4).
+        The id of the line about its task that was the latest shown, which then draws no chip,
+        or ``None``."""
+        if watch.same_author_run(before, event):
+            self._follows.add(event.id)
+        if same_task_run(before, event):
+            self._task_follows.add(event.id)
+        if before is None or not _same_day(before, event):
+            self._day_starts.add(event.id)
+        if event.task_id is None:
+            return None
+        earlier = self._latest.get(event.task_id)
+        self._latest[event.task_id] = event.id
+        return earlier
+
+    def _redraw(self, event_id: str | None) -> None:
+        """Draw ``event_id``'s Stream line again, as it is folded now; one no longer shown or
+        held is left alone."""
+        event = self._events_by_id.get(event_id or "")
+        if event is None:
+            return
+        with contextlib.suppress(OptionDoesNotExist):
+            self.query_one("#feed", OptionList).replace_option_prompt(
+                event.id, self._stream_prompt(event)
+            )
+
     def _stream_prompt(self, event: TeamEvent) -> Content:
-        follows = event.id in self._follows
-        return stream_line(event, self._roles, self._names, self._statuses, follows=follows)
+        """``event``'s Stream line as DRAWN: folded (:meth:`_fold_of`). Never what the filter
+        reads (:meth:`_shows`)."""
+        return stream_line(
+            event,
+            self._roles,
+            self._names,
+            self._statuses,
+            fold=self._fold_of(event),
+            quiet=silenced(self),
+        )
 
     def _restatus(self, tasks: set[str]) -> None:
         """Redraw the Stream lines about ``tasks``, whose status moved: a status chip says the
@@ -1547,13 +1907,17 @@ class BoardPanel(Vertical):
                     feed.replace_option_prompt(event_id, self._stream_prompt(event))
 
     def _shows(self, event: TeamEvent) -> bool:
-        """Whether the Stream's filter lets ``event`` through: read over the whole line, its
-        author too where the Stream leaves it out (B2)."""
+        """Whether the Stream's filter lets ``event`` through: read over the whole line
+        (:func:`stream_filter_text`), never the line as drawn, whose folds leave out its
+        author on a run's later lines (B2) and what the B3 folds leave out (BF1). No filter, no
+        line is built."""
         wanted = self.stream_filter.casefold()
         if not wanted:
             return True
-        line = stream_line(event, self._roles, self._names, self._statuses)
-        return wanted in line.plain.casefold()
+        text = stream_filter_text(
+            event, self._roles, self._names, self._statuses, quiet=silenced(self)
+        )
+        return wanted in text.casefold()
 
     def _last_shown(self, feed: OptionList) -> TeamEvent | None:
         """The event of the Stream's last line, which a new line's run continues or not."""
@@ -1567,18 +1931,23 @@ class BoardPanel(Vertical):
         feed = self.query_one("#feed", OptionList)
         feed.clear_options()
         self._follows.clear()
-        shown: list[Option] = []
+        self._task_follows.clear()
+        self._day_starts.clear()
+        self._latest.clear()
+        self._top = None
+        shown: list[TeamEvent] = []
         before: TeamEvent | None = None
         for event in (self._events_by_id[event_id] for event_id in self._feed_order):
             if not self._shows(event):
                 continue
-            if watch.same_author_run(before, event):
-                self._follows.add(event.id)
-            shown.append(Option(self._stream_prompt(event), id=event.id))
+            self._place(before, event)
+            shown.append(event)
             before = event
-        feed.add_options(shown)
+        # Drawn once every line is placed: a task's chip on its latest line alone (BF3).
+        feed.add_options([Option(self._stream_prompt(event), id=event.id) for event in shown])
         self._retitle_feed()
         feed.scroll_end(animate=False)
+        self.call_after_refresh(self._date_the_top)
 
     def _append_events(self, events: list[TeamEvent]) -> None:
         if self._select_mode:
@@ -1590,14 +1959,16 @@ class BoardPanel(Vertical):
         following = self.autoscroll and self._following
         hidden = self._stream_out_of_sight()
         before = self._last_shown(feed)
+        shown: list[TeamEvent] = []
         for event in fresh:
             self._events_by_id[event.id] = event
             self._feed_order.append(event.id)
             if self._shows(event):
-                if watch.same_author_run(before, event):
-                    self._follows.add(event.id)
+                earlier = self._place(before, event)
                 feed.add_option(Option(self._stream_prompt(event), id=event.id))
+                self._redraw(earlier)  # its chip moves to this line (BF3)
                 before = event
+                shown.append(event)
             self._last_seq = max(self._last_seq, event.seq)
             if event.kind in ("task_done", "task_dropped"):
                 # A close happened — attribution (positive AND negative entries)
@@ -1605,6 +1976,11 @@ class BoardPanel(Vertical):
                 self._terminal_by_task = {}
                 self._terminal_fetched = False
         self._evict_oldest(feed, len(self._feed_order) - self.FEED_LIMIT)
+        self.call_after_refresh(self._date_the_top)
+        if self.stream_filter:
+            # "filter: N of M" as it is now: each line that came in, each one the cap let go
+            # (#6644, #6646: it kept the count of the frame the filter was set in; BF12).
+            self._retitle_feed()
         if following and hidden:
             # Out of sight (Work has the column, or the reader is open), the Stream does not
             # scroll: it catches up when it shows again (B2's tester, #695).
@@ -1615,7 +1991,6 @@ class BoardPanel(Vertical):
             # Scrolled up (or autoscroll off): the view stays where the person put it, and the
             # marker under the feed counts what came in below it (B1 #11) — while it is below
             # it: once laid out, lines a feed that does not overflow shows are not unseen.
-            shown = [event for event in fresh if self._shows(event)]
             if shown and not self.unseen:
                 self._unseen_since = shown[0].created_at
             self.unseen += len(shown)  # a line the filter hides is not unseen (review of #573)
@@ -1634,6 +2009,26 @@ class BoardPanel(Vertical):
         if self._following and self.unseen:
             self.unseen = 0
             self._show_unseen()
+        self._date_the_top()
+
+    def _date_the_top(self) -> None:
+        """The line now at the top of the view dated, if a past day's, and the one that was
+        there folded again (BF2): a view scrolled to the middle of a day says which day. One
+        row a line (B1 #4), so the top line is the one at the scroll offset. Asked on every
+        scroll, and once laid out after the lines change under a view that did not move (a
+        filter, the cap letting the oldest go)."""
+        if not self.is_mounted:
+            return
+        feed = self.query_one("#feed", OptionList)
+        index = int(feed.scroll_y)
+        top = feed.get_option_at_index(index).id if 0 <= index < feed.option_count else None
+        if top == self._top:
+            return
+        was, self._top = self._top, top
+        for event_id in (was, top):
+            event = self._events_by_id.get(event_id or "")
+            if event is not None and _a_past_day(event):
+                self._redraw(event.id)
 
     def _recount_unseen(self) -> None:
         """``↓ N new`` counts only the lines that came in below the view, once laid out.
@@ -1696,6 +2091,12 @@ class BoardPanel(Vertical):
         self._events_by_id.clear()
         self._feed_order.clear()
         self._follows.clear()
+        self._task_follows.clear()
+        self._heads.clear()
+        self._day_starts.clear()
+        self._latest.clear()
+        self._top = None
+        self._retitle_feed()  # a filter kept counts the lines read again from here (BF12)
         self._last_seq = 0
         self._terminal_by_task = {}
         self._terminal_fetched = False
@@ -1715,24 +2116,34 @@ class BoardPanel(Vertical):
         holds the row on screen. A close attribution does NOT come from here
         (``_done_event_for`` asks the store), so an evicted line costs only
         history the user can no longer scroll to. The line left first names its author, whose
-        run's first line may have gone (B2).
+        run's first line may have gone (B2), and says its task's title (BF4), for the same.
         """
         if count <= 0:
             return
+        gone = set(self._feed_order[:count])
         for event_id in self._feed_order[:count]:
             self._events_by_id.pop(event_id, None)
             self._follows.discard(event_id)
+            self._task_follows.discard(event_id)
+            self._day_starts.discard(event_id)
             with contextlib.suppress(OptionDoesNotExist):  # already gone
                 feed.remove_option(event_id)
         del self._feed_order[:count]
+        # A task's latest line goes only with every line about it: the oldest go first.
+        self._latest = {task: line for task, line in self._latest.items() if line not in gone}
         first = feed.get_option_at_index(0).id if feed.option_count else None
-        if first is not None and first in self._follows:
+        if first is not None and (first in self._follows or first in self._task_follows):
+            # It begins what is shown: its author named (B2), its task's title said (BF4). Its
+            # day is dated where it can be seen, at the top of the view, by the top-line rule
+            # (_date_the_top, BF2).
             self._follows.discard(first)
+            self._task_follows.discard(first)
             feed.replace_option_prompt(first, self._stream_prompt(self._events_by_id[first]))
 
     # --- the detail pane -----------------------------------------------------------
 
     def _show_detail(self, content: Text) -> None:
+        self._detail_event = None
         self.detail_text = content.plain
         self.query_one("#detail", Static).update(content)
         self.query_one("#detailwrap", VerticalScroll).scroll_home(animate=False)
@@ -1766,7 +2177,7 @@ class BoardPanel(Vertical):
             # the person closed names none.
             self.detail_moment = (closer, done_event.created_at)
             self._read_on_demand({closer})
-        detail = watch._task_detail(task, self._statuses, self._names, why=why)
+        detail = watch._task_detail(task, self._statuses, self._names, why=why, now=_now())
         if done_event is not None:
             who = (
                 watch._named(done_event.session_id, self._names)
@@ -1823,10 +2234,17 @@ class BoardPanel(Vertical):
 
     def _show_event_detail(self, stored: TeamEvent) -> None:
         self.detail_moment = (stored.session_id, stored.created_at)
-        detail = watch._event_detail(stored, self._roles, self._names)
+        self._show_detail(self._event_detail(stored))
+        self._detail_event = stored
+
+    def _event_detail(self, stored: TeamEvent) -> Text:
+        """A Stream line in full, its author in their role's ink (BF13)."""
+        detail = watch._event_detail(
+            stored, self._roles, self._names, role_styles=self._role_styles()
+        )
         if self._moment_transcript() is not None:
             detail.append(TRANSCRIPT_HINT, style="dim")
-        self._show_detail(detail)
+        return detail
 
     # --- the reader (B2) ----------------------------------------------------------------
 
@@ -1876,20 +2294,31 @@ class BoardPanel(Vertical):
 
     def _render_reader(self, task: TeamTask, history: Sequence[TeamEvent] | None) -> None:
         why = team_service.stopped_because(task) if task.status in watch.STOPPED_BECAUSE else None
-        text = watch._task_detail(task, self._statuses, self._names, why=why)
+        text = watch._task_detail(task, self._statuses, self._names, why=why, now=_now())
         text.append("\n\nhistory", style="bold")
         if history is None:
             text.append("\nreading…", style="dim")
         elif not history:
             text.append("\nnothing on the board names it yet", style="dim")
+        self._reader_history = history
+        role_styles = self._role_styles()
         for event in history or ():
-            emoji, name, style = watch._who(event, self._roles, self._names)
+            emoji, name, style = watch._who(
+                event, self._roles, self._names, role_styles=role_styles
+            )
             verb_emoji, verb = watch._KIND_VERB.get(event.kind, ("•", event.kind))
             text.append(f"\n{watch.clock(event.created_at)}  ", style="dim")
             text.append(f"{emoji} {name} ", style=style)
-            text.append(f"{verb_emoji} {verb}: ", style="bold")
             first, *rest = watch.shown_text(event).split("\n")
-            text.append(first)
+            # A task move without the title the heading says (BF4, the B3 audit's item 3):
+            # "🤝 claimed", "📤 sent to review — <note>". Any other line says its text.
+            moved = untitled(first, task.title) if event.kind in team_service.TASK_MOVES else None
+            if moved is None:
+                text.append(f"{verb_emoji} {verb}: ", style="bold")
+                text.append(first)
+            else:
+                text.append(f"{verb_emoji} {UNTITLED_VERBS.get(event.kind, verb)}", style="bold")
+                text.append(moved)
             for line in rest:
                 text.append(f"\n    {line}")
         self.reader_text = text.plain
@@ -2028,13 +2457,7 @@ class BoardPanel(Vertical):
         feed = self.query_one("#feed", OptionList)
         wrap = self.query_one("#feedtext", VerticalScroll)
         if self._select_mode:
-            snapshot = Text()
-            for event_id in self._feed_order:
-                snapshot.append(
-                    watch.feed_line(self._events_by_id[event_id], self._roles, self._names)
-                )
-                snapshot.append("\n")
-            self.query_one("#feedstatic", Static).update(snapshot)
+            self._paint_select_text()
             feed.add_class("hidden")
             wrap.add_class("active")
             wrap.border_title = self._feed_title()
@@ -2046,6 +2469,27 @@ class BoardPanel(Vertical):
             self.refresh_data()  # apply the backlog accumulated while frozen
             if self.autoscroll:
                 feed.scroll_end(animate=False)
+
+    def _paint_select_text(self) -> None:
+        """Select mode's frozen copy of the feed, its needs-you mark in the theme's ink (OA3),
+        or none in silence mode (OA2), its authors in their roles' (BF13)."""
+        mark_style = needs_you_style(self.app)
+        quiet = silenced(self)
+        role_styles = self._role_styles()
+        snapshot = Text()
+        for event_id in self._feed_order:
+            snapshot.append(
+                watch.feed_line(
+                    self._events_by_id[event_id],
+                    self._roles,
+                    self._names,
+                    mark_style=mark_style,
+                    quiet=quiet,
+                    role_styles=role_styles,
+                )
+            )
+            snapshot.append("\n")
+        self.query_one("#feedstatic", Static).update(snapshot)
 
     def action_copy_selection(self) -> None:
         """Copy the mouse-selected text (select mode) to the clipboard."""

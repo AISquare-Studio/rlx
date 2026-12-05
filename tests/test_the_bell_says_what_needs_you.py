@@ -3,16 +3,16 @@
 The owner's second sandbox feedback (2C, #102): the one-line strip over every view that named
 what needed the person in any project (UX audit M7) was noisy; the bell is enough. It is gone,
 with its F6. These pin what stays, in the real shell and the suite's scratch home: the sidebar's
-🔔 count on the project and on the agent's row, the board's needs-you lane, and a lane row's
-key opening what it names. And they pin what went: the panes start on the app's first row, and
-F6 opens nothing.
+● on the project and on the agent's row (one dot, no count: OA3), the board's needs-you lane,
+and a lane row's key opening what it names. And they pin what went: the panes start on the
+app's first row, and F6 opens nothing.
 
 Two projects in the store; each board's read is scripted (``team.board_read``) and the fleet's
 agents are scripted rows on the tests' private socket.
 
 And what the strip carried that the bell had not (#104, the hub's ruling on #736's test): a
-usage-limited agent whose automatic hand-over failed, with no reset to resume at, counts in the
-🔔 and has its row on the lane; one that has a reset is waiting, which is never a need (the
+usage-limited agent whose automatic hand-over failed, with no reset to resume at, puts the ● on
+its card and has its row on the lane; one that has a reset is waiting, which is never a need (the
 owner's rule, ruling (a)). Those tests read the store for real: the board's own read, and the
 fleet's own listing over a fake tmux server.
 """
@@ -26,16 +26,24 @@ from typing import Any, Self
 
 import pytest
 from textual.pilot import Pilot
-from textual.widgets import Static, TabbedContent
+from textual.widgets import DataTable, Static, TabbedContent
 
 from aisquare.cli import fleet as fleet_cli
 from aisquare.cli.ui.app import Panes, PaneSwitch
-from aisquare.cli.ui.board import BoardPanel
+from aisquare.cli.ui.board import GROUP_ROW, BoardPanel
 from aisquare.cli.ui.board_parts import LaneRow
 from aisquare.cli.ui.sidebar import CardChips, ProjectSelected
 from aisquare.core import tmux as tmux_core
 from aisquare.core.store import ContextStore, store_session
-from aisquare.models import FleetAgent, ProjectInfo, TeamEvent, TeamSession, TeamTask
+from aisquare.models import (
+    FleetAgent,
+    FleetAgentStatus,
+    ProjectInfo,
+    TaskStatus,
+    TeamEvent,
+    TeamSession,
+    TeamTask,
+)
 from aisquare.services import fleet as fleet_service
 from aisquare.services import team as team_service
 from tests.test_ui_shell import (
@@ -209,10 +217,10 @@ def test_nothing_sits_over_the_panes_and_f6_opens_nothing(size: tuple[int, int])
 
 @pytest.mark.usefixtures("alpha_needs_you")
 def test_the_bell_counts_what_needs_you_and_the_lane_opens_it() -> None:
-    """The sidebar's 🔔 count is on alpha's card and on ``coder-1``'s row, none on beta's;
-    alpha's lane lists the waiting agent, the question and the blocked card in its order; ``1``
-    selects the waiting agent (its view opens, where its pane is answered), and ``3`` opens the
-    blocked card in the board's reader."""
+    """The sidebar's ● is on alpha's card, with no count, and on ``coder-1``'s row, none on beta's;
+    alpha's lane lists the waiting agent, and not the blocked card, which Work lists (RA1), nor
+    the manager's question, which its ❓ line on the Stream says (RA7); ``1`` selects the
+    waiting agent (its view opens, where its pane is answered)."""
 
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
@@ -223,26 +231,187 @@ def test_the_bell_counts_what_needs_you_and_the_lane_opens_it() -> None:
         }
         panel = await _alphas_board(pilot)
         seen["lane"] = [shown(row) for row in panel.query(LaneRow) if row.display]
+        seen["work"] = [str(key.value) for key in panel.query_one("#tasks", DataTable).rows]
         await pilot.press("1")
         await settle(app)
         seen["after 1"] = app.content.current
-        panel = await _alphas_board(pilot)
-        await pilot.press("3")
-        await settle(app)
-        seen["after 3"] = (app.content.current, panel._reading)
         return seen
 
     seen = drive(go)
-    assert "🔔1" in seen["alpha"], seen["alpha"]
-    assert not any("🔔" in chip for chip in seen["beta"]), seen["beta"]
-    assert "🔔" in seen["coder row"], seen["coder row"]
+    assert "●" in seen["alpha"], seen["alpha"]  # a chip of its own: no count beside it
+    assert not any("●" in chip for chip in seen["beta"]), seen["beta"]
+    assert "●" in seen["coder row"], seen["coder row"]
     assert [line.split("   ")[0] for line in seen["lane"]] == [
-        "1  🔔 coder-1 waits for you in its pane",
-        "2  ❓ manager asks: staging or prod first?",
-        "3  ⛔ #1 wire the auth — blocked",
+        "1  ● coder-1 waits for you in its pane",
     ], seen["lane"]
+    assert BLOCKED in seen["work"], seen["work"]
     assert seen["after 1"] == f"agent-{CODER}"
-    assert seen["after 3"] == ("project-prj_alpha", BLOCKED)
+
+
+@pytest.mark.usefixtures("alpha_needs_you")
+@LATER
+def test_the_lane_and_the_sidebar_read_one_needs_model(script: Script, now: datetime) -> None:
+    """Acceptance 1 of the bell core: one scenario, fed once, read by the lane and the sidebar.
+    ``coder-1`` waits on a prompt; ``coder-2``'s row is stored ``attention`` but its pane moved
+    on after the grant (the fleet derives ``working``, RA2); ``coder-3``'s hand-over failed with
+    no reset; ``coder-4`` waits for a known reset (⏳, no need); a card is blocked and another in
+    review (no need, RA1). The agents the lane names are the agents the sidebar rings for, and
+    the card's ● shows them, one dot: neither can say what the other does not. Its ⏳ counts
+    ``coder-4`` alone: ``coder-3``'s row draws 🚫 (RA11)."""
+    from aisquare.cli.ui.sidebar import rings_the_bell
+    from aisquare.services import needs as needs_model
+
+    granted = TeamSession(
+        id="ses_coder_2", project_id="prj_alpha", role="coder", label="coder-2",
+        state="attention", started_at=now - timedelta(minutes=20), last_seen_at=now,
+    )  # fmt: skip
+    rows = [
+        status("prj_alpha", "manager", "manager", "working"),
+        status("prj_alpha", "coder-1", "coder", "attention", minute=1),
+        status("prj_alpha", "coder-2", "coder", "working", minute=2).model_copy(
+            update={"session": granted}
+        ),
+        status("prj_alpha", "coder-3", "coder", "limited", minute=3).model_copy(
+            update={"handover_failed": True}
+        ),
+        status("prj_alpha", "coder-4", "coder", "limited", minute=4),
+    ]
+    script["prj_alpha"] = rows
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        return {
+            "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)).split(),
+            "rows": {row.agent.label: composited(row_for(app, row.agent.id)) for row in rows[1:]},
+            "lane": [shown(line) for line in panel.query(LaneRow) if line.display],
+            "kinds": list(panel.lane),
+        }
+
+    seen = drive(go)
+    rung = [row.agent.label for row in rows if rings_the_bell(row)]
+    on_the_lane = [label for kind, label in seen["kinds"] if kind in needs_model.AGENT_KINDS]
+    assert rung == on_the_lane == ["coder-1", "coder-3"], (rung, seen["kinds"])
+    assert seen["chips"].count("●") == 1 and "⏳1" in seen["chips"], seen["chips"]
+    assert "●" in seen["rows"]["coder-1"], seen["rows"]
+    assert "●" not in seen["rows"]["coder-2"], "granted: the row moved on, as the lane did"
+    assert [line.split("   ")[0] for line in seen["lane"]] == [
+        "1  ● coder-1 waits for you in its pane",
+        "2  🚫 coder-3 couldn't be moved: open it to move it",
+    ], seen["lane"]
+
+
+def _alpha_board(
+    monkeypatch: pytest.MonkeyPatch,
+    sessions: list[TeamSession],
+    tasks: list[TeamTask],
+    events: list[TeamEvent],
+) -> None:
+    """Alpha's board read as ``sessions``, ``tasks`` and ``events`` (beta's as empty)."""
+
+    def board_read(*, project: ProjectInfo | None = None, **_k: Any) -> team_service.BoardRead:
+        assert project is not None, "a board reads the board it shows"
+        if project.id != "prj_alpha":
+            return team_service.BoardRead(project, [], [], [], {})
+        return team_service.BoardRead(project, sessions, tasks, events, {})
+
+    monkeypatch.setattr(team_service, "board_read", board_read)
+
+
+def _coder_1_row(state: str) -> FleetAgentStatus:
+    """``coder-1``'s fleet row, joined to its session, in the state the fleet DERIVED."""
+    row = status("prj_alpha", "coder-1", "coder", state, minute=1)
+    joined = row.agent.model_copy(update={"session_id": "ses_coder"})
+    return row.model_copy(update={"agent": joined})
+
+
+def _coder_1(state: str, now: datetime) -> TeamSession:
+    """``coder-1``'s session as the store holds it at the test's time ``now``: ``state`` is its
+    STORED state."""
+    return TeamSession(
+        id="ses_coder", project_id="prj_alpha", role="coder", label="coder-1", state=state,
+        started_at=now - timedelta(minutes=20), last_seen_at=now - timedelta(minutes=1),
+    )  # fmt: skip
+
+
+@pytest.mark.usefixtures("alpha_needs_you")
+@pytest.mark.parametrize("status_", ["review", "blocked"])
+@LATER
+def test_a_card_in_review_or_blocked_takes_no_lane_row_and_work_lists_it(
+    script: Script, monkeypatch: pytest.MonkeyPatch, status_: TaskStatus, now: datetime
+) -> None:
+    """RA1: a card in review waits on a reviewer agent and a blocked one on the manager who
+    routes blocks: neither needs the person. With nothing else on alpha, its lane says nothing
+    needs you and its card shows no ●; Work lists the card, in its group, as before."""
+    card = TeamTask(
+        id="tsk_alpha0007", project_id="prj_alpha", number=7, key="task-7", title="the card",
+        status=status_, created_at=now - timedelta(hours=1), updated_at=now,
+    )  # fmt: skip
+    _alpha_board(monkeypatch, [_coder_1("working", now)], [card], [])
+    script["prj_alpha"] = [_coder_1_row("working")]
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        return {
+            "lead": shown(panel.query_one("#lane-lead", Static)),
+            "lane": _lane(panel),
+            "work": [str(key.value) for key in panel.query_one("#tasks", DataTable).rows],
+            "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)),
+        }
+
+    seen = drive(go)
+    assert seen["lane"] == [], seen["lane"]
+    assert seen["lead"].startswith("nothing needs you"), seen["lead"]
+    assert "●" not in seen["chips"], seen["chips"]
+    assert f"{GROUP_ROW}{status_}" in seen["work"] and "tsk_alpha0007" in seen["work"], seen["work"]
+
+
+@pytest.mark.usefixtures("alpha_needs_you")
+@LATER
+def test_a_granted_permission_clears_the_lane_and_a_fresh_prompt_rings_once(
+    script: Script, monkeypatch: pytest.MonkeyPatch, now: datetime
+) -> None:
+    """RA2: ``coder-1``'s row is STORED ``attention`` (rlx installs no PostToolUse hook for
+    Claude Code, so a granted permission's row stays so until the turn's Stop), and its pane
+    printed after the notice: the fleet derives ``working``. The lane has no row for it, the
+    card and the row no ●, the team block does not say it needs you, and nothing rang. Then a
+    fresh prompt (derived ``attention``): its row is back, and the bell rings once — the
+    sidebar's; the board in asq leaves it to the sidebar (one bell per flip, RA14)."""
+    _alpha_board(monkeypatch, [_coder_1("attention", now)], [], [])
+    script["prj_alpha"] = [_coder_1_row("working")]
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        bells: list[str] = []
+        app.bell = lambda: bells.append("rung")  # type: ignore[method-assign]
+        panel = await _alphas_board(pilot)
+        seen: dict[str, Any] = {
+            "lane": _lane(panel),
+            "chips": shown(card_for(app, "prj_alpha").query_one(CardChips)),
+            "row": composited(row_for(app, CODER)),
+            "team": shown(panel.query_one("#sessions", Static)),
+            "bells": list(bells),
+        }
+        script["prj_alpha"] = [_coder_1_row("attention")]
+        await refreshed(app)
+        panel.refresh_data()
+        await settle(app)
+        seen["asked"] = _lane(panel)
+        seen["asked chips"] = shown(card_for(app, "prj_alpha").query_one(CardChips))
+        seen["rung"] = list(bells)
+        return seen
+
+    seen = drive(go)
+    assert seen["lane"] == [], seen["lane"]
+    assert "●" not in seen["chips"] and "●" not in seen["row"], (seen["chips"], seen["row"])
+    assert "coder-1  ▶ working" in seen["team"] and "NEEDS YOU" not in seen["team"], seen["team"]
+    assert seen["bells"] == [], "nothing newly needed the person"
+    assert [line.split("   ")[0] for line in seen["asked"]] == [
+        "1  ● coder-1 waits for you in its pane"
+    ], seen["asked"]
+    assert seen["asked chips"].split()[-1] == "●", seen["asked chips"]
+    assert seen["rung"] == ["rung"], "one bell for the one flip"
 
 
 # --- #104: a failed hand-over with no reset rings the bell and has its row; one that waits not
@@ -321,7 +490,10 @@ def limited_fleet(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, now: datetime
     return alpha
 
 
-FAILED_ROW = "1  🚫 coder-1 couldn't be moved: open it to move it   selects it"
+FAILED_ROW = "1  🚫 coder-1 can't be moved: open it to see why"
+"""``coder-1``'s lane row. The suite's home has no other account it could move to, and asq's
+view of it offers no *Move*: its row promises none (RA16). What its key does is the lane's
+heading's to say, once for every row (BF8)."""
 
 
 def _lane(panel: BoardPanel) -> list[str]:
@@ -333,9 +505,10 @@ def _lane(panel: BoardPanel) -> list[str]:
 def test_a_failed_hand_over_rings_the_bell_once_and_its_lane_row_selects_the_agent(
     limited_fleet: ProjectInfo,
 ) -> None:
-    """Five limited coders: the card's 🔔 counts ``coder-1`` alone, once, and its ⏳ all five
-    as before; the lane has one row, ``coder-1``'s, and ``1`` opens ``coder-1``'s view (where
-    its pane is, and its Move). ``coder-2``, still on its way, ``coder-3``, moved on, and
+    """Five limited coders: the card's ● is ``coder-1``'s alone, one dot, and its ⏳ counts the
+    four others, as their rows draw it (``coder-1``'s draws 🚫, RA11); the lane has one row,
+    ``coder-1``'s, and ``1`` opens ``coder-1``'s view (where its pane is, and why it cannot be
+    moved). ``coder-2``, still on its way, ``coder-3``, moved on, and
     ``coder-4`` (errored) and ``coder-5`` (no account with room), each waiting for its reset,
     have no row and no bell."""
 
@@ -352,7 +525,7 @@ def test_a_failed_hand_over_rings_the_bell_once_and_its_lane_row_selects_the_age
         return seen
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     assert seen["opened"] == "agent-agt_coder_1"
 
@@ -394,30 +567,26 @@ def test_the_bell_and_the_row_clear_once_the_agent_moves_resumes_or_ends(
         }
 
     seen = drive(go)
-    assert "🔔1" in seen["before"][0] and seen["before"][1] == [FAILED_ROW], seen["before"]
-    assert "🔔" not in seen["after"][0] and seen["after"][1] == [], seen["after"]
+    assert "●" in seen["before"][0].split() and seen["before"][1] == [FAILED_ROW], seen["before"]
+    assert "●" not in seen["after"][0] and seen["after"][1] == [], seen["after"]
     assert seen["lead"].startswith("nothing needs you"), seen["lead"]
 
 
 def _board_w(project: ProjectInfo) -> tuple[list[str], str]:
-    """``board -w``'s panel (``standalone``) on ``project``: its lane, and the detail ``1``
-    shows."""
+    """``board -w``'s own app on ``project`` (its panel ``standalone``, the fleet's rows read by
+    the app): its lane, and the detail ``1`` shows."""
     import asyncio
 
-    from textual.app import App, ComposeResult
-
-    class Alone(App[None]):
-        def compose(self) -> ComposeResult:
-            yield BoardPanel(project, interval=3600, standalone=True)
+    from aisquare.cli import watch
 
     async def run() -> tuple[list[str], str]:
-        app = Alone()
+        app = watch._build_app_class(3600.0, project)()
         async with app.run_test(size=(140, 40)) as pilot:
-            await settle(app)  # type: ignore[arg-type]
+            await settle(app)
             panel = app.query_one(BoardPanel)
             panel.query_one("#tasks").focus()
             await pilot.press("1")
-            await settle(app)  # type: ignore[arg-type]
+            await settle(app)
             return _lane(panel), panel.detail_text
 
     return asyncio.run(run())
@@ -429,8 +598,8 @@ def test_board_w_draws_the_same_row_and_its_pick_says_what_it_is(
     """``board -w`` hosts the same panel (``standalone``): the same one row, and its key shows
     what it counts there, as it has no left pane to select the agent in."""
     lane, detail = _board_w(limited_fleet)
-    assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
-    assert detail.splitlines()[0] == FAILED_ROW.removeprefix("1  ").split("   ")[0], detail
+    assert lane == [FAILED_ROW], lane
+    assert detail.splitlines()[0] == FAILED_ROW.removeprefix("1  "), detail
 
 
 def _manager_lines(project: ProjectInfo, count: int, now: datetime, *, first: int = 0) -> None:
@@ -459,7 +628,7 @@ def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
 ) -> None:
     """The board's first read holds its newest 400 lines; a failed agent with no reset stays
     parked while the rest of the fleet writes. With 450 lines from the manager after
-    ``coder-1``'s failure, the card's 🔔 and the lane still name it, once, in asq and in
+    ``coder-1``'s failure, the card's ● and the lane still name it, once, in asq and in
     ``board -w``: both read it from the store, not from the lines the feed holds."""
     _manager_lines(limited_fleet, 450, now)
 
@@ -472,10 +641,10 @@ def test_the_bell_and_the_lane_agree_when_450_later_lines_follow_the_failure(
         }
 
     seen = drive(go)
-    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
     lane, _detail = _board_w(limited_fleet)
-    assert lane == [FAILED_ROW.replace("selects it", "shows it")], lane
+    assert lane == [FAILED_ROW], lane
 
 
 @TMUX_ONLY
@@ -485,7 +654,7 @@ def test_the_bell_and_the_lane_agree_once_an_open_board_drops_the_failure_from_i
 ) -> None:
     """The second way the line leaves a board: one left open keeps its last ``FEED_LIMIT``
     lines (2000; 20 here). ``coder-1``'s failure is on the feed at first; 30 manager lines
-    later it has been dropped from it, and the 🔔 and the lane still name ``coder-1``, once."""
+    later it has been dropped from it, and the ● and the lane still name ``coder-1``, once."""
     monkeypatch.setattr(BoardPanel, "FEED_LIMIT", 20)
     failure = "evt_ses_coder_1_handover_failed_9"  # `_line`'s id for coder-1's failure
 
@@ -506,14 +675,14 @@ def test_the_bell_and_the_lane_agree_once_an_open_board_drops_the_failure_from_i
     seen = drive(go)
     assert seen["on the feed at first"] and not seen["on the feed after"], seen
     assert seen["lane at first"] == [FAILED_ROW], seen["lane at first"]
-    assert seen["chips"] == ["5", "·", "🔔1", "·", "⏳5"], seen["chips"]
+    assert seen["chips"] == ["5", "·", "●", "·", "⏳4"], seen["chips"]
     assert seen["lane"] == [FAILED_ROW], seen["lane"]
 
 
 @TMUX_ONLY
 def test_the_row_shows_whole_at_100_columns(limited_fleet: ProjectInfo) -> None:
     """At 100 columns the lane is 67 cells wide: the row shows whole, as drawn, its sentence
-    and its key's "selects it", with nothing cut (no "…")."""
+    with nothing cut (no "…")."""
 
     async def go(pilot: Pilot[None]) -> str:
         app = fleet_app(pilot)
@@ -534,7 +703,7 @@ def test_the_listing_flags_the_failed_one_and_fleet_json_says_what_it_said(
     """The fleet's listing flags ``coder-1`` alone, by the board's rule (``coder-4`` and
     ``coder-5`` wait); ``fleet ls --json``, which Remote serves verbatim, has the keys it had.
     And half an hour on, when the fleet no longer trusts a limit with no reset (its state falls
-    back to its pane's), the flag stays with the lane's row: its 🔔 does not go quiet."""
+    back to its pane's), the flag stays with the lane's row: its ● does not go quiet."""
     statuses = fleet_service.list_agents(limited_fleet)
     payload = fleet_cli.agents_json(limited_fleet, statuses)
 
@@ -562,7 +731,7 @@ def test_a_failed_agent_whose_pane_died_with_no_session_end_rings_no_bell(
     limited_fleet: ProjectInfo,
 ) -> None:
     """``coder-1``'s pane goes with no SessionEnd: the very read that finds it dead flags
-    nothing, so the card shows no 🔔 for an agent that is no longer there (no ghost)."""
+    nothing, so the card shows no ● for an agent that is no longer there (no ghost)."""
     from aisquare.cli.ui.sidebar import ALIVE_STATES, project_chips_text, rings_the_bell
 
     server = tmux_core._tmux
@@ -575,7 +744,7 @@ def test_a_failed_agent_whose_pane_died_with_no_session_end_rings_no_bell(
     gone = next(s for s in statuses if s.agent.label == "coder-1")
     assert gone.state not in ALIVE_STATES and not gone.handover_failed, gone.state
     assert not any(rings_the_bell(s) for s in statuses)
-    assert "🔔" not in project_chips_text(limited_fleet, statuses).plain
+    assert "●" not in project_chips_text(limited_fleet, statuses).plain
 
 
 def test_the_rule_needs_a_live_limited_agent_whose_failed_hand_over_has_no_reset(

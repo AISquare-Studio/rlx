@@ -19,6 +19,9 @@ A home from before it (``~/.aisquare``) keeps the layout it was made in until H2
 WHERE the home is: ``$RLX_HOME``, else ``$AISQUARE_HOME`` (the name before it, still honoured),
 else ``~/.rlx`` if it exists, else ``~/.aisquare`` if it exists, else ``~/.rlx`` (a new user).
 A variable naming ``~/.aisquare`` itself, by any spelling, is read as no variable (#31).
+A variable's leading ``~`` is expanded as pathlib does, but one naming a user this machine does
+not have (``~nosuchuser/x``) is kept as written (PH1): such a home is no home, and
+:func:`ensure_home` refuses to make it.
 HOW it is laid out: a home a variable names is laid out by what is in it (``rlx.db``: the new
 layout; ``context.db``, ``launch-seals/``, ``instances/``, ``log/``, an agent's ``*-accounts/`` and
 the old layout's other top-level names: the old one;
@@ -399,8 +402,9 @@ def expand_user(path: Path) -> Path:
     a user this machine does not have: a recorded or exported ``~olduser/.claude`` ended
     doctor, status, ``agents list``, ``accounts list`` and uninstall in a traceback
     (sweep of #257). Read as written it names a directory that does not exist, and
-    :func:`names_no_home` lets anything that would MAKE it refuse instead. Not for
-    :func:`aisquare_home`: a home read as written would be made in the cwd.
+    :func:`names_no_home` lets anything that would MAKE it refuse instead. The home a variable
+    names is read through it too (:func:`named_home`, PH1): read as written, it would be made
+    in the cwd, so :func:`ensure_home` and the CLI's first step refuse it instead.
     """
     try:
         return path.expanduser()
@@ -417,13 +421,274 @@ def names_no_home(path: Path) -> bool:
 
 def named_home(environment: Mapping[str, str] | None = None) -> Path | None:
     """The home a variable names, ``$RLX_HOME`` first, then ``$AISQUARE_HOME``; ``None``
-    when neither is set (``environment``: another process's, else this one's)."""
+    when neither is set (``environment``: another process's, else this one's).
+
+    A leading ``~`` is expanded by :func:`expand_user`, never by ``Path.expanduser``: a
+    ``~nosuchuser/x`` naming a user this machine does not have raised RuntimeError there, so
+    rlx started with a traceback, and a scan of another process's environment
+    (``core.instance_scan``) could raise on one odd variable (PH1). It is kept as written,
+    a home :func:`names_no_home` names, which :func:`ensure_home` refuses to make."""
     source = os.environ if environment is None else environment
-    for variable in (RLX_HOME_ENV, HOME_ENV_VAR):
-        value = source.get(variable)
-        if value:
-            return Path(value).expanduser()
-    return None
+    variable = home_variable(source)
+    return None if variable is None else expand_user(Path(source[variable]))
+
+
+def home_variable(environment: Mapping[str, str] | None = None) -> str | None:
+    """Which variable names the home, as :func:`named_home` reads them: :data:`RLX_HOME_ENV`
+    when set, else :data:`HOME_ENV_VAR` when set, else ``None``."""
+    source = os.environ if environment is None else environment
+    return next((name for name in (RLX_HOME_ENV, HOME_ENV_VAR) if source.get(name)), None)
+
+
+class NoSuchUsersHome(FileNotFoundError):
+    """The home starts with ``~user`` for a user this machine does not have (``~nosuchuser/x``,
+    :func:`names_no_home`), so :func:`ensure_home` refuses to make it: made as written, it
+    would land in the working directory (PH1). Its ``filename`` is the home as written."""
+
+    def __init__(self, home: Path) -> None:
+        super().__init__(errno.ENOENT, "names a user this machine does not have", str(home))
+
+
+def own_homes(
+    environment: Mapping[str, str] | None = None, *, user_home: Path | None = None
+) -> tuple[Path, ...]:
+    """Every folder that is rlx's home, or may be, by its path alone, with nothing on disk
+    asked (SH5): the homes ``$RLX_HOME`` and ``$AISQUARE_HOME`` name, and ``.rlx`` and
+    ``.aisquare`` in the user's home as ``HOME`` names it (``user_home``: another process's).
+    As spelt: relative or unresolved, for the caller to compare. :func:`home_of` asks the disk
+    which one it is, and so cannot be asked from a folder that must not touch it
+    (``core.workspace``'s marker walk). :func:`account_home`'s are the others. With no
+    ``HOME`` and no entry in the user database, ``Path.home`` raises: the pair under it is left
+    out, and the walk goes on as it did before (the review of #781)."""
+    return (*named_homes(environment), *default_homes(user_home=user_home))
+
+
+def named_homes(environment: Mapping[str, str] | None = None) -> tuple[Path, ...]:
+    """The homes ``$RLX_HOME`` and ``$AISQUARE_HOME`` name, as written (a leading ``~``
+    expanded by :func:`expand_user`), with nothing on disk asked: :func:`own_homes`' first."""
+    source = os.environ if environment is None else environment
+    return tuple(
+        expand_user(Path(source[var])) for var in (RLX_HOME_ENV, HOME_ENV_VAR) if source.get(var)
+    )
+
+
+def default_homes(*, user_home: Path | None = None) -> tuple[Path, ...]:
+    """``.rlx`` and ``.aisquare`` in the user's home as ``HOME`` names it (``user_home``:
+    another process's), as spelt, with nothing on disk asked: :func:`own_homes`' last two.
+    ``()`` with no ``HOME`` and no entry in the user database, where ``Path.home`` raises."""
+    if user_home is None:
+        try:
+            user_home = Path.home()
+        except RuntimeError:  # "Could not determine home directory."
+            return ()
+    return (user_home / HOME_NAME, user_home / OLD_HOME_NAME)
+
+
+#: How many links :meth:`LinkReader.where_it_links` follows from one path: as many as Linux's kernel
+#: does (``MAXSYMLINKS``; macOS's 32), so a loop of links ends where the kernel's would.
+_LINK_HOPS = 40
+
+#: What Windows' ``os.readlink`` puts before a link's absolute text: from Python 3.8 it reads the
+#: link's substitute name, ``\\?\C:\srv`` for a link made to ``C:\srv`` and ``\\?\UNC\host\share``
+#: for one made to ``\\host\share``. A relative text comes back as it was written.
+_LONG_PREFIX = "\\\\?\\"
+_LONG_UNC_PREFIX = "\\\\?\\UNC\\"
+
+
+def _segments(rest: str) -> list[str]:
+    r"""``rest``'s segments, a ``\\?\`` path's after its prefix. A trailing ``\`` is no
+    segment: Win32 and ``\\?\`` both read a folder so."""
+    return rest.removesuffix("\\").split("\\")
+
+
+def _names_nothing(rest: str) -> bool:
+    r"""Whether ``rest``, a ``\\?\`` path after its prefix, holds what no NTFS name is: a
+    ``.`` or ``..`` segment, an empty one (a doubled ``\``) or a ``/`` (no separator after
+    ``\\?\``). ``\\?\`` takes each as spelt, so such a text names no place (SH5c)."""
+    return "/" in rest or any(seg in ("", ".", "..") for seg in _segments(rest))
+
+
+def _read_otherwise_by_win32(rest: str) -> bool:
+    r"""Whether ``rest``, a ``\\?\`` path after its prefix, holds what Win32 reads otherwise
+    and ``\\?\`` keeps as it is spelt: what names nothing (:func:`_names_nothing`), which Win32
+    reads as a path (``..`` walked, ``/`` a separator, a doubled ``\`` one), or a segment
+    ending in a dot or a space. Win32 drops a segment's one trailing dot and, where the path
+    ends in no separator, the last segment's trailing dots and spaces; a middle segment's
+    trailing space it keeps, and that text kept whole names the same place. Without its prefix
+    such a text names another place, the home for some (SH5c)."""
+    return _names_nothing(rest) or any(seg.endswith((".", " ")) for seg in _segments(rest))
+
+
+def _leads_nowhere(text: str) -> bool:
+    r"""Whether a link's text, as :func:`_as_spelt` spells it, names no place: on Windows, a
+    ``\\?\`` text that kept its prefix with what no NTFS name is after it
+    (:func:`_names_nothing`). Followed, ``pathlib`` and ``os.path.realpath`` would fold what
+    ``\\?\`` keeps (a ``..`` walked after ``\\?\C:\``) and spell the hop as the home with
+    ``\\?\`` before it, which no home's spelling is, so the walk and the doctor's old-default
+    check read on past it (#837's tester, seq 8431). A trailing dot or space is followed: an
+    NTFS name may end so, and the hop keeps it as spelt."""
+    return (
+        sys.platform == "win32"
+        and text.startswith(_LONG_PREFIX)
+        and _names_nothing(text[len(_LONG_PREFIX) :])
+    )
+
+
+def _as_spelt(text: str) -> str:
+    r"""A link's text (``os.readlink``) spelt as the path it names is spelt anywhere else: on
+    Windows, a drive's path without the ``\\?\`` before it, and a share's as ``\\host\share``
+    (:data:`_LONG_PREFIX`). With it, the home an absolute link leads to was never one of rlx's
+    homes by its spelling, so the walk asked it and the doctor's old-default check missed it
+    (integration-5's Windows shards, SH5b). Any other text is kept as it is: a relative one, a
+    POSIX link's (whose ``\\?\`` would be its own), a ``\\?\Volume{…}\`` that names no drive,
+    which would read as relative without its prefix, and one whose segments Win32 would read
+    otherwise (:func:`_read_otherwise_by_win32`): ``\\?\C:\x\..\Users\me\.aisquare`` names no
+    home, but stripped it is spelt as one (SH5c)."""
+    if sys.platform != "win32":
+        return text
+    if text.startswith(_LONG_UNC_PREFIX):
+        rest = text[len(_LONG_UNC_PREFIX) :]
+        return text if _read_otherwise_by_win32(rest) else "\\\\" + rest
+    rest = text[len(_LONG_PREFIX) :]
+    if (
+        text.startswith(_LONG_PREFIX)
+        and rest[1:2] == ":"
+        and rest[:1].isalpha()
+        and not _read_otherwise_by_win32(rest)
+    ):
+        return rest
+    return text
+
+
+class LinkReader:
+    """Links read for one question (a walk, one :func:`_names_the_old_default`), with nothing
+    asked of what a link leads to (SH5b): whether a path is a link, as the folder it is in
+    lists it (the type ``os.scandir`` reads with each name), never asked of the path itself,
+    so a home that is a folder is not touched to learn that it is no link; where one leads, by
+    its text (``os.readlink``). Each folder is listed once and resolved once for the question
+    (a chain in one folder, ``~/.aisquare`` to ``~/.rlx``, lists it once), and nothing is kept
+    past it: a link made after is a new reader's."""
+
+    def __init__(self) -> None:
+        self._listed: dict[str, dict[str, os.DirEntry[str]] | None] = {}
+        self._resolved: dict[str, Path] = {}
+
+    def resolved(self, folder: Path) -> Path:
+        """``folder`` resolved (``os.path.realpath``), once for the question."""
+        key = os.fspath(folder)
+        if key not in self._resolved:
+            self._resolved[key] = Path(os.path.realpath(key))
+        return self._resolved[key]
+
+    def is_a_link(self, path: Path) -> bool:
+        """Whether ``path`` is a symbolic link, as the folder it is in lists it. ``False``
+        where that folder cannot be listed or lists no entry spelt so. On a file system that
+        lists no types (``DT_UNKNOWN``) ``DirEntry.is_symlink`` asks ``lstat`` of that entry
+        alone: the one case it is touched."""
+        folder = os.fspath(path.parent)
+        if folder not in self._listed:
+            try:
+                with os.scandir(folder) as entries:
+                    self._listed[folder] = {entry.name: entry for entry in entries}
+            except OSError:
+                self._listed[folder] = None
+        entry = (self._listed[folder] or {}).get(path.name)
+        try:
+            return entry is not None and entry.is_symlink()
+        except OSError:
+            return False
+
+    def leads_to(self, link: Path) -> Path | None:
+        """Where the link at ``link`` leads, one hop, from its text alone (as spelt elsewhere,
+        :func:`_as_spelt`): joined to the folder the link is in, with the folder it names
+        resolved (never the place itself). ``None`` where it cannot be read, where its text
+        ends in no name (``..``, ``/``), or where it names no place (:func:`_leads_nowhere`)."""
+        try:
+            text = _as_spelt(os.readlink(link))
+        except (OSError, ValueError):
+            return None
+        if _leads_nowhere(text):
+            return None
+        folder, name = os.path.split(text.rstrip("/" + os.sep))
+        if name in ("", os.curdir, os.pardir):
+            return None
+        return self.resolved(self.resolved(link.parent) / folder) / name
+
+    def where_it_links(
+        self, path: Path, *, leave: Callable[[Path], bool] | None = None
+    ) -> tuple[Path, ...]:
+        """Each place the link at ``path`` leads, hop by hop (:meth:`leads_to`); ``()`` for a
+        path that is no link (:meth:`is_a_link`). Only links are read, never what one leads
+        to, so a home reached through a link is learnt with no touch of it:
+        ``RLX_HOME=~/lh``, ``~/lh`` a link to ``/srv/.aisquare``, names ``/srv/.aisquare`` too.
+        Stops at a link that cannot be read, after :data:`_LINK_HOPS`, and before a place
+        ``leave`` says to leave unread (``path`` or a hop), which is neither listed nor read."""
+        hops: list[Path] = []
+        while (
+            len(hops) < _LINK_HOPS and (leave is None or not leave(path)) and self.is_a_link(path)
+        ):
+            hop = self.leads_to(path)
+            if hop is None:
+                break
+            hops.append(hop)
+            path = hop
+        return tuple(hops)
+
+
+#: ``pathconf``'s ``_PC_CASE_SENSITIVE`` on macOS (``<sys/unistd.h>``), which
+#: ``os.pathconf_names`` does not list.
+_PC_CASE_SENSITIVE = 11
+
+
+def folds_case(folder: Path) -> bool:
+    """Whether the volume ``folder`` is on folds case, so that two names in it that differ
+    only in case are one entry. Asked of macOS (``pathconf``'s ``_PC_CASE_SENSITIVE`` of
+    ``folder``: APFS and HFS+ fold unless formatted case-sensitive), never taken from the
+    platform's name; every Windows volume, as ``os.path.normcase`` takes them; no other (a
+    Linux folder with ``casefold`` set keeps its case here). ``False`` where it cannot be
+    asked."""
+    if sys.platform == "win32":
+        return True
+    if sys.platform != "darwin":
+        return False
+    try:
+        return os.pathconf(folder, _PC_CASE_SENSITIVE) == 0
+    except (OSError, ValueError):
+        return False
+
+
+def one_entry_but_for_case(one: Path, other: Path) -> bool:
+    """Whether ``one`` and ``other``, two absolute paths spelt alike but for case, are one
+    entry, asked of the folders they are in and never of the entries (SH5b): the two folders
+    are one (``os.path.samefile``: device and inode), and the two names are equal, or equal
+    but for case on a volume that folds it (:func:`folds_case`). macOS's volumes fold by
+    default, so ``HOME=/Users/ME`` names ``/Users/me``'s ``.aisquare``, where
+    ``os.path.normcase`` folds only on Windows; a case-sensitive volume has no other folder
+    spelt so, or keeps the two names apart."""
+    if one.name.casefold() != other.name.casefold():
+        return False
+    try:
+        if not os.path.samefile(one.parent, other.parent):
+            return False
+    except (OSError, ValueError):
+        return False
+    return one.name == other.name or folds_case(one.parent)
+
+
+def account_home() -> Path | None:
+    """This user's home directory as the system names it, whatever ``HOME`` says: where
+    ``.rlx`` or ``.aisquare`` is rlx's home for this account's own processes, when ``HOME`` is
+    a scratch folder inside it (#6932's sandbox). ``None`` on Windows, where ``Path.home``
+    reads ``USERPROFILE``, and for an account with no entry. A read of the user database,
+    never of the home."""
+    if sys.platform == "win32":
+        return None
+    import pwd
+
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (KeyError, OSError):
+        return None
 
 
 def home_of(
@@ -473,16 +738,86 @@ def this_home_is_named() -> bool:
 
 
 def _names_the_old_default(named: Path, base: Path) -> bool:
-    """Whether ``named`` is ``base``'s ``~/.aisquare``: the same folder (two stats, links
-    followed, so a link to it, an alias or a trailing slash is it, and so is ``~/.rlx`` once
-    ``~/.aisquare`` links to it), or, when either is not there, the same spelling resolved
-    (``os.path.realpath``: each link that is there followed, the rest as spelled)."""
+    """Whether ``named`` is ``base``'s ``~/.aisquare``, told by the two spellings and the text
+    of the links on the way, with no ``stat`` of ``~/.aisquare`` (SH5b: the doctor's home row
+    asked it of the disk where a variable names a home elsewhere, and a sandbox refuses that
+    read). It is: spelt alike, as given, with a trailing slash, or with its folder resolved;
+    spelt alike but for case on a volume that folds it (:func:`one_entry_but_for_case`);
+    ``named`` a link to it (an alias: ``lstat`` of ``named``, the home this process reads
+    next, never of ``~/.aisquare``); or ``~/.aisquare`` a link to ``named`` (``~/.rlx`` once
+    the move linked it: told a link by the listing of the folder it is in, and its text read
+    only then, :meth:`LinkReader.where_it_links`). Another name for the folder that is no
+    link (a bind mount, macOS's ``/System/Volumes/Data`` firmlink) is not seen, where two
+    ``stat``-s saw it before."""
     old = base / OLD_HOME_NAME
+    reader = LinkReader()
+    ones, others = _spellings_of(reader, named), _spellings_of(reader, old)
+    if _one_of(ones, others):
+        return True
+    ones |= _spellings_of(reader, *_where_the_named_home_links(reader, named, others))
+    if not ones.isdisjoint(others):
+        return True
+    others |= _spellings_of(
+        reader,
+        *reader.where_it_links(
+            _made_absolute(old),
+            leave=lambda place: not _spellings_of(reader, place).isdisjoint(ones),
+        ),
+    )
+    return _one_of(ones, others)
+
+
+def _where_the_named_home_links(reader: LinkReader, named: Path, old: set[str]) -> tuple[Path, ...]:
+    """Each place ``named``, the home a variable names, leads when it is a link, asked of
+    ``named`` itself (``lstat``: the home this process reads next, or a link to one) and of
+    each link after it, up to one spelt as one of ``old`` (``~/.aisquare``, never read)."""
+    named = _made_absolute(named)
     try:
-        one, other = os.stat(named), os.stat(old)
-    except OSError:
-        return os.path.realpath(named) == os.path.realpath(old)
-    return (one.st_dev, one.st_ino) == (other.st_dev, other.st_ino)
+        if not stat.S_ISLNK(os.lstat(named).st_mode):
+            return ()
+    except (OSError, ValueError):
+        return ()
+    hop = reader.leads_to(named)
+    if hop is None:
+        return ()
+    return (
+        hop,
+        *reader.where_it_links(
+            hop, leave=lambda place: not _spellings_of(reader, place).isdisjoint(old)
+        ),
+    )
+
+
+def _one_of(ones: set[str], others: set[str]) -> bool:
+    """Whether a spelling of ``ones`` is one of ``others``, or that entry in another case on a
+    volume that folds it (:func:`one_entry_but_for_case`)."""
+    return not ones.isdisjoint(others) or any(
+        one_entry_but_for_case(Path(one), Path(other))
+        for one in ones
+        for other in others
+        if one != other and one.casefold() == other.casefold()
+    )
+
+
+def _made_absolute(place: Path) -> Path:
+    """``place`` made absolute, its ``..`` and doubled separators taken by their words, with
+    nothing asked of the disk: what ``os.path.abspath`` answers, spelt without it, as that
+    call is ``workspace._spelled``'s alone (the loop fallback's one place,
+    ``test_project_root_symlink_loop``), and this module imports nothing of the package."""
+    return Path(os.path.normpath(place.absolute()))
+
+
+def _spellings_of(reader: LinkReader, *places: Path) -> set[str]:
+    """Each of ``places`` spelt for a comparison with nothing asked of it: absolute, ``..``,
+    doubled separators and a trailing one gone, case folded where the platform folds it, and
+    once more with the folder it is in resolved (``reader``'s ``os.path.realpath`` of that
+    folder only)."""
+    spelt: set[str] = set()
+    for place in places:
+        place = _made_absolute(place)
+        for one in (place, reader.resolved(place.parent) / place.name):
+            spelt.add(os.path.normcase(os.fspath(one)))
+    return spelt
 
 
 def layout_of(root: Path) -> Layout:
@@ -1259,8 +1594,12 @@ under them finds its folder there, whoever writes it first."""
 
 def ensure_home() -> Path:
     """Create the home if missing, laid out as its layout says, and return its root: the new
-    layout's folders (:data:`NEW_LAYOUT_FOLDERS`), or the old layout's ``cache`` and ``log``."""
+    layout's folders (:data:`NEW_LAYOUT_FOLDERS`), or the old layout's ``cache`` and ``log``.
+    Raises :class:`NoSuchUsersHome`, making nothing, for a home naming a user this machine
+    does not have (``cli.common.expected_home_creation_errors`` says so in one line)."""
     home, layout = home_of()
+    if names_no_home(home):
+        raise NoSuchUsersHome(home)
     home.mkdir(parents=True, exist_ok=True)
     if layout == NEW:
         for parts in NEW_LAYOUT_FOLDERS:

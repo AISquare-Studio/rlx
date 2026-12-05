@@ -1119,7 +1119,9 @@ def needs_from_agent(
     plain dialog's, without Switch (the agent's own menu has it) and pushed at once.
 
     Attention is the derived ``attention``, or a session still marked so after the row
-    went stale (past ``_STALE_AFTER`` it derives ``waiting``, the dialog maybe still up).
+    went stale (past ``_STALE_AFTER`` it derives ``attention`` only while its pane has
+    printed nothing since the notice, ``fleet._prompt_held``, else ``waiting``, the dialog
+    maybe still up).
     Rules 7 and 8 also hold for a row that reads ``working`` on output since the notice,
     while its transcript shows its agent wrote nothing since (:func:`_needs_unanswered`):
     a key that moves the dialog's highlight prints too, and a card that went and came back

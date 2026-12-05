@@ -843,7 +843,10 @@ class FleetSettings(BaseModel):
     the captain excluded (``0``: no budget); ``min_free_mb`` refuses a spawn below that
     much available memory, or at critical memory pressure (``0``: off);
     ``test_gate_mb`` is ``fleet gate``'s floor (``0``: ``min_free_mb``) and
-    ``test_gate_wait_minutes`` how long the gate waits for it.
+    ``test_gate_wait_minutes`` how long the gate waits for it. The gate also waits for the
+    CPU, at ``busy_load_per_cpu`` and ``busy_cpu_psi`` below, and runs anyway when it is still
+    busy at that bound (PL9); ``test_gate_workers`` caps a gated pytest's xdist workers
+    (``-n auto`` and ``-n N`` above it; ``0``: no cap).
 
     ``max_agents_per_project`` is a number of at least 1, refused at as it always was, or
     ``"auto"`` (in any case), the default: a spawn is admitted unless the machine is busy,
@@ -922,6 +925,7 @@ class FleetSettings(BaseModel):
     min_free_mb: int = 2048
     test_gate_mb: int = 0
     test_gate_wait_minutes: int = 15
+    test_gate_workers: int = Field(default=3, ge=0)
     busy_floor: int = Field(default=3, ge=1, le=BUSY_FLOOR_MAX)
     busy_burst: int = Field(default=2, ge=0, le=BUSY_FLOOR_MAX)
     busy_load_per_cpu: float = Field(
@@ -984,6 +988,26 @@ class WatchSettings(BaseModel):
     sources: dict[str, WatchSource] = Field(default_factory=dict)
 
 
+def _limit_gb(value: object) -> object:
+    """``[tidy] limit_gb`` as a file, ``config set`` or App settings gives it: ``"auto"`` in
+    any case and around any spaces; anything else is left to the number it must be, of at
+    least 0. A boolean is refused, as ``max_agents_per_project``'s is: TOML's ``true`` is no
+    size."""
+    if isinstance(value, bool):
+        raise ValueError('limit_gb is "auto" or a number of GB, 0 for no limit')
+    if isinstance(value, str):
+        text = value.strip()
+        return "auto" if text.lower() == "auto" else text
+    return value
+
+
+LimitGb = Annotated[
+    Annotated[float, Field(ge=0, allow_inf_nan=False)] | Literal["auto"],
+    BeforeValidator(_limit_gb),
+]
+"""``[tidy] limit_gb`` (OA6): ``"auto"`` or a finite number of GB, ``0`` for no limit."""
+
+
 class TidySettings(BaseModel):
     """``[tidy]`` — ``rlx tidy``, which frees the disk rlx's ended agents and sessions left
     (the owner's disk tidy, #58).
@@ -996,10 +1020,16 @@ class TidySettings(BaseModel):
     the same rules as ``rlx tidy``, one pass at a time on the machine, waking nobody. ``0``
     turns it off; ``rlx tidy`` by hand is unchanged. At most a week (10080), and a number:
     an infinite one would overflow the cadence's clock (reviewer #3894).
+
+    ``limit_gb``: how much rlx's folders may take on disk (OA6, ``services.tidy.limit_bytes``).
+    ``"auto"`` is the lower of a tenth of the free space and 25 GB; a number is that many GB;
+    ``0`` is no limit. The Doctor's disk row and ``rlx tidy`` say the size against it; nothing
+    is freed by it yet (OA6's next step).
     """
 
     idle_build_hours: float = Field(default=24, ge=0)
     every_minutes: float = Field(default=60, ge=0, le=10080, allow_inf_nan=False)
+    limit_gb: LimitGb = "auto"
 
 
 class CodeSettings(BaseModel):
@@ -1234,14 +1264,18 @@ class UiSettings(BaseModel):
     header's ``· 87%``), ``show_agent_marks`` (``✻`` and ``>_`` before the names in a fleet
     of more than one agent), ``show_live_count`` (``r\\x · 3 live`` in the sidebar's title),
     ``fade_unfocused`` (the side without the keyboard drawn faded), ``bell`` (the terminal
-    bell when an agent needs its person) and ``board_autoscroll`` (the board follows its
-    live feed when it opens; ``a`` still toggles it).
+    bell when an agent needs its person, and the needs-you mark wherever rlx draws one; off is
+    silence mode, OA2, the one switch the bottom bar's toggle and this tab's row both turn,
+    :attr:`silenced`) and ``board_autoscroll`` (the board follows its live feed when it opens;
+    ``a`` still toggles it).
 
     Read from the config file alone, like ``[fleet]``: there is no ``AISQUARE_UI_*``
     variable. ``asq`` reads it once at start and again when App settings saves, reloads
     or resets, or a box saves *Don't ask again* — not on every refresh tick. Whether an
     action asks is read from the file at each press (``settings.asks_first``), so two asqs
-    on one home agree at once.
+    on one home agree at once. ``bell`` alone is read again with each fleet frame
+    (``settings.bell_setting``): silence turned on in one asq is the other's, and ``board
+    -w``'s, within a tick, before that frame can ring.
     """
 
     always_show_project_path: bool = False
@@ -1253,6 +1287,11 @@ class UiSettings(BaseModel):
     fade_unfocused: bool = True
     bell: bool = True
     board_autoscroll: bool = True
+
+    @property
+    def silenced(self) -> bool:
+        """Silence mode (OA2): ``bell`` off. No terminal bell from rlx, and no needs-you mark."""
+        return not self.bell
 
     @model_validator(mode="after")
     def _stop_kept_in_step(self) -> UiSettings:

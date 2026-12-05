@@ -40,6 +40,7 @@ from textual.worker import Worker, WorkerState
 from aisquare.cli.ui.board import BoardPanel
 from aisquare.cli.ui.sidebar import CUSTOM_ROLE_ICON, ROLE_ICON, STATE_CHIP, agent_name
 from aisquare.cli.ui.terminal import PANE_GONE, TerminalPane
+from aisquare.cli.ui.theme import needs_you_style, silenced
 from aisquare.cli.ui.views.agent import InfoLine, SlotLabels, key_spellings, shown_pane
 from aisquare.cli.ui.views.fleet_bulk import BulkAsked
 from aisquare.cli.ui.views.settings import SettingsView
@@ -47,6 +48,8 @@ from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgentStatus, ProjectInfo
 from aisquare.services import fleet as fleet_service
+from aisquare.services import needs as needs_model
+from aisquare.services.claude_accounts import AccountKey
 
 SPAWN_WORKER = "spawn-manager"
 """Name of the worker that starts the manager; how its result is told apart."""
@@ -110,14 +113,17 @@ TEAM_STRIP_TAIL = "  · board for detail"
 """What ends the team strip: where the detail is, a click away."""
 
 
-def team_strip_text(agents: Sequence[FleetAgentStatus]) -> Text | None:
-    """``🔨 2▶  🧪 1⏸  👀 1🔔  · board for detail`` — the team under the manager (#287, 2b).
+def team_strip_text(
+    agents: Sequence[FleetAgentStatus], styles: Mapping[str, str] | None = None
+) -> Text | None:
+    """``🔨 2▶  🧪 1⏸  👀 1●  · board for detail`` — the team under the manager (#287, 2b).
 
     Each live agent but the manager, counted per role and, within a role, per state: the
     role's icon, then each state's count and chip in the sidebar's colours, roles in the
     sidebar's order and a role it has no icon for by its name, after them. Rows that ended
     (#138 keeps one while its window stands) are not the team. ``None`` when nobody but the
     manager runs: the strip is hidden then. Pure: it reads the frame it is handed.
+    ``styles``, by state, overrides a chip's colour: the needs-you mark's theme ink (OA3).
     """
     counts: dict[str, dict[str, int]] = {}
     for status in agents:
@@ -142,7 +148,7 @@ def team_strip_text(agents: Sequence[FleetAgentStatus]) -> Text | None:
         for place, state in enumerate(shown):
             chip, style = STATE_CHIP.get(state, STATE_CHIP["unknown"])
             text.append(" " if place else "")
-            text.append(f"{by_state[state]}{chip}", style=style)
+            text.append(f"{by_state[state]}{chip}", style=(styles or {}).get(state, style))
     text.append(TEAM_STRIP_TAIL, style="dim")
     return text
 
@@ -208,7 +214,7 @@ class ManagerTab(Vertical):
         project: ProjectInfo,
         *,
         escape_key: str,
-        usage: Mapping[int, float] | None = None,
+        usage: Mapping[AccountKey, float] | None = None,
         named: bool = False,
         id: str | None = None,
     ) -> None:
@@ -218,11 +224,14 @@ class ManagerTab(Vertical):
         self.status: FleetAgentStatus | None = None
         self.labels = SlotLabels()
         """The manager's account named as the Agent view names it, read off the UI thread."""
-        self.usage: Mapping[int, float] = usage or {}
-        """Slot → session percent USED, as the shell's slow headroom read last handed it."""
+        self.usage: Mapping[AccountKey, float] = usage or {}
+        """Agent and number → session percent USED, as the shell's slow headroom read last
+        handed it."""
         self.named = named
         """Whether the header names the agent (``views.agent.info_line``'s ``named``), as the
         shell's accounts read last handed it."""
+        self._team: Sequence[FleetAgentStatus] = ()
+        """The frame's agents the team strip last showed: a theme change draws it again."""
 
     def compose(self) -> ComposeResult:
         yield InfoLine(id="manager-header")
@@ -242,8 +251,10 @@ class ManagerTab(Vertical):
 
     def on_mount(self) -> None:
         self.refresh_from_service()
+        # The strip's needs-you mark is in its theme's ink (OA3): a theme change draws it again.
+        self.app.theme_changed_signal.subscribe(self, lambda _theme: self.show_team(self._team))
 
-    def show_usage(self, usage: Mapping[int, float]) -> None:
+    def show_usage(self, usage: Mapping[AccountKey, float]) -> None:
         """The accounts' session use from the shell's headroom read — never the 2 s tick."""
         if usage != self.usage:
             self.usage = usage
@@ -266,10 +277,18 @@ class ManagerTab(Vertical):
             header = self.query_one("#manager-header", InfoLine)
             header.show_line(self.status, self.labels.labels, self.usage, named=self.named)
 
+    def show_silence(self) -> None:
+        """Silence mode (OA2) turned on or off: the header's and the strip's mark again."""
+        self.show_team(self._team)
+        self.query_one("#manager-header", InfoLine).show_silence()
+
     def show_team(self, agents: Sequence[FleetAgentStatus]) -> None:
-        """The team strip for the shell's frame: hidden while nobody but the manager runs."""
+        """The team strip for the shell's frame: hidden while nobody but the manager runs. In
+        silence mode (OA2) an agent waiting on the person counts as waiting, with no mark."""
+        self._team = agents
         strip = self.query_one("#team-strip", TeamStrip)
-        text = team_strip_text(agents)
+        drawn = needs_model.drawn(agents, silenced=silenced(self))
+        text = team_strip_text(drawn, {"attention": needs_you_style(self.app)})
         strip.display = text is not None
         if text is not None:
             strip.update(text)
@@ -423,7 +442,7 @@ class ManagerTab(Vertical):
 class ProjectView(TabbedContent):
     """One project: its manager's pane first, then the board and settings.
 
-    ``usage`` is the shell's last per-slot session use (``HeadroomSummary.limit_by_slot``),
+    ``usage`` is the shell's last per-account session use (``limit_by_account``),
     so a view opened between two headroom reads shows the figure at once; ``named`` is the
     shell's :attr:`FleetApp.agents_named`, handed on the same way.
     """
@@ -440,7 +459,7 @@ class ProjectView(TabbedContent):
         *,
         id: str | None = None,
         refresh_seconds: float = 2.0,
-        usage: Mapping[int, float] | None = None,
+        usage: Mapping[AccountKey, float] | None = None,
         named: bool = False,
     ) -> None:
         super().__init__(id=id)
@@ -482,6 +501,14 @@ class ProjectView(TabbedContent):
         for settings in self.query(SettingsView):
             settings.show_project(project)
 
+    def show_silence(self) -> None:
+        """Silence mode (OA2) turned on or off: every needs-you mark the view draws again, from
+        what it holds (the Manager tab's header and team strip, the Board). No read, no bell."""
+        for tab in self.query(ManagerTab):
+            tab.show_silence()
+        for board in self.query(BoardPanel):
+            board.show_silence()
+
     def refresh_status(
         self, agents: Sequence[FleetAgentStatus], *, fleet_paused: bool = False
     ) -> None:
@@ -489,7 +516,9 @@ class ProjectView(TabbedContent):
 
         The Manager tab shows the manager; the Settings tab, the tmux attach command, and
         Pause / Resume by what they would act on (``fleet_paused``: the project's signal
-        reads on). Safe before mount: the snapshot waits for the tabs and lands then.
+        reads on); the Board, what needs the person (``services.needs``, as the sidebar
+        reads it from this same frame). Safe before mount: the snapshot waits for the tabs and
+        lands then.
         """
         tabs = self.query(ManagerTab)
         self._fleet_paused = fleet_paused
@@ -501,8 +530,10 @@ class ProjectView(TabbedContent):
         tab.show_team(agents)
         for settings in self.query(SettingsView):
             settings.show_agents(agents, fleet_paused=fleet_paused)
+        for board in self.query(BoardPanel):
+            board.show_agents(agents)
 
-    def show_usage(self, usage: Mapping[int, float]) -> None:
+    def show_usage(self, usage: Mapping[AccountKey, float]) -> None:
         """The accounts' session use from the shell's slow headroom read, for the Manager tab."""
         for tab in self.query(ManagerTab):
             tab.show_usage(usage)
