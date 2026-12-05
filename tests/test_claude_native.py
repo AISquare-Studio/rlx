@@ -65,6 +65,12 @@ QUIET_ENV = {
 HEARD = "native fixture heard you"
 #: What it answers once a tool's result comes back.
 DONE = "native fixture done"
+QUOTA = (
+    "You've reached your monthly usage limit for this billing cycle. Your quota will be "
+    "refreshed in the next cycle. To continue now, purchase extra usage or upgrade your plan: "
+    "https://www.kimi.com/membership/subscription?tab=quota"
+)
+"""Kimi's monthly quota's words, as its API's 429 says them (``[[quota]]``)."""
 #: What Claude Code's ``/compact`` asks the model for (2.1.318), and the stub's answer.
 COMPACTING = "<summary>"
 SUMMARY = "<summary>native fixture summary of the conversation</summary>"
@@ -240,6 +246,13 @@ class Stub(ThreadingHTTPServer):
         self.holding = threading.Event()
         self.lock = threading.Lock()
         self.thread = threading.Thread(target=self.serve_forever, daemon=True)
+        self.script: Callable[[Turn], str | None] | None = None
+        """A model's reading of a prompt that carries no directive: the directive it answers
+        with (``[[bash …]]``), or ``None`` for its plain words. Not asked of a tool's result."""
+        self.asked: list[str] = []
+        """Every path asked with a ``GET``, in order."""
+        self.refuse_next = threading.Event()
+        """Set: the next main-loop request is refused with Kimi's quota 429 (``[[quota]]``)."""
 
     @property
     def url(self) -> str:
@@ -285,6 +298,8 @@ class _Messages(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:
+        with self.server.lock:
+            self.server.asked.append(self.path.split("?", 1)[0])
         self._send(404, b"{}")
 
     def do_POST(self) -> None:
@@ -311,6 +326,11 @@ class _Messages(BaseHTTPRequestHandler):
         # The newest directive: a prompt after a failed turn rides in one user message with
         # the failed one's, and one after an interrupted tool with its refused result.
         found = DIRECTIVE.findall(turn.said)
+        if self.server.refuse_next.is_set():
+            self.server.refuse_next.clear()
+            found = [("quota", "")]
+        elif not found and not turn.tool_results and self.server.script is not None:
+            found = DIRECTIVE.findall(self.server.script(turn) or "")
         verb, rest = found[-1] if found else ("", "")
         if turn.tool_results and not found:
             self._reply(body, model, text_reply(model, DONE), DONE)
@@ -337,6 +357,13 @@ class _Messages(BaseHTTPRequestHandler):
             reply = tool_reply(model, f"mcp__aisquare__{tool}", json.loads(arguments or "{}"))
         elif verb == "stall":
             self._stall(model)
+            return
+        elif verb == "quota":  # Kimi's monthly quota, as its API answers it: a 429 of its type
+            error = {
+                "type": "error",
+                "error": {"type": "exceeded_current_quota_error", "message": QUOTA},
+            }
+            self._send(429, json.dumps(error).encode())
             return
         elif verb == "fail":
             error = {
