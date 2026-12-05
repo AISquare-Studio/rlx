@@ -834,6 +834,16 @@ def read_in_tree(
     return body
 
 
+RESTART_IN_ITS_PROJECT = (
+    "restart it in its project from rlx (the agent's Restart, or Restart all… under ⚙ "
+    "Settings), managers first"
+)
+"""What :func:`read_named` asks of an agent whose launch named no tree: an rlx before 0.10.3
+started it, and a restart names one. In the words of the in-app note after an update into
+0.10.3 (``cli.ui.app.RESTART_AFTER_UPDATE``, UP1 #83, PR #868), managers first, as a manager
+passes its contracts by path (K2b's addendum 2)."""
+
+
 def _unresolved(path: Path, reader: str = BROKER_READER) -> str:
     """Why a path placed in the tree is not read after all: it no longer resolves."""
     return (
@@ -917,7 +927,7 @@ def read_named(path: Path, limit: int, environ: Mapping[str, str] | None = None)
         raise OutOfScope(
             f"{path} is not read: this agent's launch named no tree {AGENT_READER} may read "
             "in (an earlier rlx started it, its environment lost its tree, or it runs in "
-            "the home): relaunch it in its project",
+            f"the home): {RESTART_IN_ITS_PROJECT}",
             kind="path",
         )
     scope = {CALLER_ENV: "1", ROOTS_ENV: os.pathsep.join(str(root) for root in roots)}

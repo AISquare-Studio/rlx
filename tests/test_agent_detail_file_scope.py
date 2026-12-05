@@ -53,6 +53,12 @@ POSIX_READS = pytest.mark.skipif(
     "an agent's board command reads no file by name there, and #103's refusal holds fail-closed",
 )
 NO_TREE = "this agent's launch named no tree"
+#: What it asks for (K2b's addendum 2): a restart from rlx, managers first, in the words of the
+#: in-app note after an update (UP1 #83).
+RESTART = (
+    "restart it in its project from rlx (the agent's Restart, or Restart all… under ⚙ "
+    "Settings), managers first"
+)
 
 
 @dataclass(frozen=True)
@@ -153,6 +159,8 @@ def test_an_agent_whose_tree_is_lost_or_widened_reads_no_file(
         result = _add("lost", named)
         assert result.exit_code != 0, _said(result)
         assert NO_TREE in _said(result) and FAKE not in _said(result), _said(result)
+        assert RESTART in " ".join(_said(result).split()), _said(result)
+        assert "relaunch" not in _said(result), _said(result)
     assert FAKE.encode() not in _store_bytes()
 
 
