@@ -3377,6 +3377,46 @@ def test_send_keys_with_the_dialog_guard_types_nothing_into_a_pane_not_at_rest(
     assert pane.sent == [] and pane.answered == [] and phone.audit() == []
 
 
+@pytest.mark.parametrize("text", ["/auto", "\ufeff/auto", "\u3000!touch f"])
+def test_the_transcript_tabs_send_types_no_line_kimi_code_takes_as_its_own_command(
+    phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo, text: str
+) -> None:
+    """#110's follow-up, with Kimi Code's transcript reader (#111): the Transcript tab's Send
+    (``dialog_guard``) is a message, and asks ``delivery.typed_command`` as a tell does,
+    before the guard reads the agent: a Kimi Code at rest at its prompt takes ``/auto`` as
+    its mode picker. Nothing is typed, the trail says why; the Live tab, which shows the
+    pane, keys it in as typed."""
+    kimi = _agent(project).model_copy(update={"agent": "kimi"})
+    with store_session() as store:
+        store.upsert_fleet_agent(kimi)
+    needs.state = "waiting"
+    refused = phone.post("send-keys", agent=LABEL, text=text, enter=True, dialog_guard=True)
+    assert refused.status_code == 409, refused.text
+    opener = text.lstrip("\ufeff\u3000")[0]
+    assert refused.json() == {
+        "error": "fleet_error",
+        "message": f"coder-1: {delivery.typed_command('kimi', opener)} — nothing was typed",
+    }
+    assert pane.sent == [] and needs.reads == 0, "no key, and the guard never asked"
+    [(name, line)] = phone.audit()
+    assert name == "send-keys" and "delivered=no failed=command" in line, line
+    live = phone.post("send-keys", agent=LABEL, text=text)
+    assert live.status_code == 200, live.text
+    assert pane.sent == [("%7", "literal", text)]
+
+
+def test_the_transcript_tabs_send_types_a_slash_into_an_agent_that_has_no_such_command(
+    phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo
+) -> None:
+    """An agent with no ``command_prefixes`` (Claude Code's row) takes the same line as a
+    message: the check refuses Kimi Code's alone."""
+    assert _row(project).agent != "kimi"
+    needs.state = "waiting"
+    sent = phone.post("send-keys", agent=LABEL, text="/auto", enter=True, dialog_guard=True)
+    assert sent.status_code == 200, sent.text
+    assert pane.sent == [("%7", "literal", "/auto"), ("%7", "key", "Enter")]
+
+
 def test_send_keys_with_the_dialog_guard_types_nothing_into_a_pane_not_the_agents(
     phone: Phone, needs: FakeNeeds, pane: FakePane, project: ProjectInfo
 ) -> None:

@@ -4197,11 +4197,14 @@ def live_writes(*, clock: Callable[[], float] = time.monotonic) -> Writes:
 
         ``dialog_guard`` is for a sender that does not see the pane, the page's
         Transcript tab: nothing is typed unless the agent is at rest at its prompt
-        (``remote_actions.action_keys_guard``). 409 ``dialog_open`` while it may be
-        showing a dialog, which the text and its Enter would answer; ``agent_busy`` while
-        it is at work, its pane not yet quiet, or parked on its usage limit; ``not_agent``
-        for a pane that is not running it. The Live tab shows the dialog, and its keys
-        are how one is answered, so they go without it.
+        (``remote_actions.action_keys_guard``), and no text the agent takes as a command
+        of its own (``delivery.typed_command``: Kimi Code's ``/`` and ``!``), as a tell's is
+        not (#110's follow-up, with Kimi Code's transcript reader, #111): 409
+        ``fleet_error``, audited, before the guard reads anything. 409 ``dialog_open``
+        while it may be showing a dialog, which the text and its Enter would answer;
+        ``agent_busy`` while it is at work, its pane not yet quiet, or parked on its usage
+        limit; ``not_agent`` for a pane that is not running it. The Live tab shows the
+        dialog, and its keys are how one is answered, so they go without it.
 
         ``agent_id`` pins the keys to the row whose screen they were typed at, which a
         pane frame and a transcript page name: once another row holds the label, or none
@@ -4260,6 +4263,16 @@ def live_writes(*, clock: Callable[[], float] = time.monotonic) -> Writes:
                 said = refusal.format(label=label)
                 raise RequestError(409, "not_agent", f"{said} — nothing was sent")
             if guarded:
+                from aisquare.services import delivery
+
+                command = delivery.typed_command(agent.agent, text)
+                if command is not None:
+                    raise RequestError(
+                        409,
+                        "fleet_error",
+                        f"{label}: {command} — nothing was typed",
+                        audit=f"{summary} delivered=no failed=command",
+                    )
                 remote_actions.action_keys_guard(target, label, agent.id)
             keys = remote_keys_spelled(server, agent, keys)
             exits = sum(key in EXIT_KEYS for key in keys)

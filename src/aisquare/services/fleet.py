@@ -17477,6 +17477,13 @@ def restart(
         )
     try:
         _require_role(runs_as)
+        # Its first message, typed into an agent that takes a line opening so as a command of
+        # its own (Kimi Code's `/`, `!`): refused here, before anything is stopped, as the
+        # replacement's spawn would refuse it once the agent was gone (the #110 tester's
+        # should-fix 1, round 5).
+        refused = delivery.typed_command(onto or record.agent, first_line)
+        if refused is not None:
+            raise FleetError(f"its first message is not typed: {refused} — nothing was stopped")
         if onto is not None:
             if runs_as == record.role:
                 _refuse_a_replay_spawn_refuses(project, agent, record.role)
