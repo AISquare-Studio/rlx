@@ -36,9 +36,9 @@ which does the same.
   the Kimi account you have, and `--slot <slot>` names one when you have several. The
   account keeps its model, and rlx tries its region first, unless you name them. `--new`
   adds another Kimi account beside it. In the TUI, once you have a Kimi account, the box
-  asks what the key is for: to replace one account's key, or to add another. A Kimi row whose
-  key Kimi refused, or that has none, offers *Replace key*, which opens the box on that
-  account.
+  asks what the key is for: to replace one account's key, or to add another. Every Kimi row
+  offers *Replace key*, which opens the box on that account; it stays in view when Kimi
+  refused the account's key or the account has none.
 
 The key is kept in one place: a file only you can read, inside the slot. Claude Code reads
 it from there through its `apiKeyHelper` setting. It isn't in `settings.json`, the
@@ -253,7 +253,7 @@ its contracts by path.
 - A launch on a Kimi account uses that account: it doesn't pass on your shell's
   `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`, or tracing's
   headers, which Claude Code would send to Kimi ahead of the slot's own key. It leaves them
-  out without a line saying so, as every launch that runs on an account does.
+  out without a line saying so.
 - Claude Code passes a Kimi account's settings (its base URL and model pins) to every
   process it starts. So `rlx launch` or `rlx accounts run` typed in a Kimi agent's pane, onto
   an Anthropic account, leaves them out, and says so. Your Anthropic login never goes to
@@ -298,8 +298,8 @@ its contracts by path.
 - **The key isn't one key.** At the add, a key with spaces or line breaks inside is refused
   ("that is not one key"), and so is one cut short in copying, ending in "…" ("that is not a
   whole key"). A key file edited by hand into something that isn't one key is never sent:
-  `rlx doctor`'s row says "kimi-code.key is not one key: …", and `rlx accounts usage` reads
-  the account as not signed in. Re-add the key with `rlx accounts add --kimi --slot <slot>`.
+  `rlx doctor`'s row and `rlx accounts usage` say the key file is not one key, and usage
+  gives the fix, to re-add its key. Re-add it with `rlx accounts add --kimi --slot <slot>`.
 - **An agent asks before a board command.** The launch says why in a dim line. "rlx's board
   commands are not allowed in account N's settings.json (…)" means the account's
   `settings.json` isn't a file of its own, or doesn't read as JSON, so rlx couldn't add its

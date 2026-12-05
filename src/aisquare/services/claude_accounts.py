@@ -215,12 +215,14 @@ class HeldOut(NoSuchAccount):
     def __init__(self, held: Sequence[ClaudeAccount]) -> None:
         self.held = tuple(held)
         first = ref_for(self.held[0])
+        which = "it" if len(self.held) == 1 else "one"
         super().__init__(
             self._head()
             + prog.shell_advice(
-                f". Name it: --account {first}, or opt it in: {prog.word()} accounts enable "
-                f"{first}",
-                app=". Choose it as the Account, or press Enable on its row on the Accounts page",
+                f". Name {which}: --account {first}, or opt it in: {prog.word()} accounts "
+                f"enable {first}",
+                app=f". Choose {which} as the Account, or press Enable on its row on the "
+                "Accounts page",
             )
         )
 

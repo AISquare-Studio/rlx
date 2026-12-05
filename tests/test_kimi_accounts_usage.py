@@ -941,7 +941,8 @@ def test_held_out_says_per_surface_how_to_run_there(fake_home: Path, work: Proje
 
 def test_held_out_says_slots_of_several_and_slot_of_one(fake_home: Path) -> None:
     """The #785 pre-review's nit: two held Kimi slots read "Kimi Code slot 2, 3 are out of
-    automatic selection"; several are "slots", one is "slot"."""
+    automatic selection"; several are "slots", one is "slot". And its verdict's: with several
+    the tail names one of them ("Name one: --account 2"), not "it"."""
     first, second = _kimi_slot("a"), _kimi_slot("b")
 
     several = str(service.HeldOut([first, second]))
@@ -955,6 +956,8 @@ def test_held_out_says_slots_of_several_and_slot_of_one(fake_home: Path) -> None
         f"no account to run on by itself: Kimi Code slot {first.slot} is out of automatic "
         "selection until opted in"
     ), one
+    assert f". Name one: --account {first.slot}, or opt it in: " in several, several
+    assert f". Name it: --account {first.slot}, or opt it in: " in one, one
 
 
 def test_persona_import_on_a_held_kimi_slot_names_the_binding_not_a_flag(

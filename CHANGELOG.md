@@ -41,8 +41,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     place and keeps its model; `--new` adds another account beside it, and with several,
     `--slot` names the one whose key it replaces. On the Accounts page, *+ Add account* ▾ ▸
     *Kimi Code* opens the Kimi box, which asks whether a key replaces one account's or adds
-    another, and a row whose key Kimi refused offers *Replace key*. Where a Codex account holds the same number,
-    the add names the slot as commands take it (`claude-code:N`).
+    another, and every Kimi row offers *Replace key*, kept in view when Kimi refused its key
+    or it has none. Where a Codex account holds the same number, the add names the slot as
+    commands take it (`claude-code:N`).
   - A new Kimi account stays out of automatic selection until you opt it in with
     `rlx accounts enable <slot>` (or make it the machine's default); `--account`, a role
     binding or a default run it before that. `rlx accounts list` marks it `(auto off)` with
