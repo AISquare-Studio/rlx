@@ -266,6 +266,7 @@ def resolve(
     measure: bool = True,
     family: Callable[[], str | None] | None = None,
     model_agent: str | None = None,
+    named_model: str | None = None,
     folder_default: bool = True,
 ) -> ResolvedAgent:
     """The agent ``role`` launches, its binary and why. ``account`` is the launch's
@@ -295,7 +296,14 @@ def resolve(
     fleet spawn's, ``services.fleet.role_agent``): the rung above the accounts', ``model``,
     which keeps the launch on it, so no other agent's account takes it for its room. A launch
     that names a model no agent claims passes ``measure=False``: the order alone, no
-    crossing (review r29 of #113, m1, and its delta's)."""
+    crossing (review r29 of #113, m1, and its delta's).
+
+    ``named_model`` is the model the launch names itself, for one two agents claim, which
+    :func:`model_owner` names neither of: a Kimi model, which Claude Code runs on a Kimi-backed
+    slot and Kimi Code CLI on its own. Unpinned, its rung is ``agent_adapters.model_runner``
+    (decision 105): the beta agent only where the default agent is it or only a slot of its own
+    is enabled, and ``ValueError`` where no enabled account runs it. An agent that does not run
+    it, by any rung (Codex, a Kimi model), is ``ValueError`` too."""
     profile = harness.resolve_profile(role, env_overrides=env_overrides, extra_args=extra_args)
     chosen_binary = harness.resolve_binary(role, override=binary)
     try:
@@ -334,6 +342,8 @@ def resolve(
     # the one priority order and headroom (owner, PR #113).
     unpinned = not pinned and chosen_binary.source == "default"
     model = model_agent if unpinned and not named else None
+    if model is None and unpinned and not named:
+        model = _shared_model_agent(named_model, config.agents.default)
     pick = (
         accounts_pick(measure=measure, family=family)
         if unpinned and not named and not model
@@ -354,6 +364,9 @@ def resolve(
     )
     name, source = next((value, origin) for value, origin in choices if value)
     adapter = get_adapter(name)
+    refused = agent_adapters.model_refusal(adapter, named_model)
+    if refused is not None:  # a Kimi model on Codex, by any rung (decision 105)
+        raise ValueError(refused)
     if chosen_binary.source == "default":
         # The selected agent's own binary, chosen by no rung of the binary's: its source stays
         # "default", as 0.9.2 said it, and why the AGENT was chosen is `source` (agent_source).
@@ -404,6 +417,18 @@ def account_agent(account: str | None, role: str) -> str | None:
         return claude_accounts.account_agent(account, role=role)
     except claude_accounts.AmbiguousAccount as exc:
         raise ValueError(str(exc)) from exc
+
+
+def _shared_model_agent(model: str | None, default: str | None) -> str | None:
+    """:func:`resolve`'s rung for a model two agents claim (``agent_adapters.model_runner``),
+    asked of the accounts as the priority order lists them; ``None`` for any other model."""
+    if model is None or agent_adapters.model_owner(model) is not None:
+        return None
+    from aisquare.services import claude_accounts
+
+    return agent_adapters.model_runner(
+        model, default=default, accounts=claude_accounts.list_accounts()
+    )
 
 
 def model_owner(model: str | None) -> str | None:

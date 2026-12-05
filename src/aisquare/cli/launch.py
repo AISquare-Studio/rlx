@@ -694,6 +694,7 @@ def launch(
             binary=command,
             env_overrides=environment,
             account=account,
+            named_model=harness.model_arg(list(ctx.args)),
         )
     except ValueError as exc:
         _refuse_an_ambiguous_account(exc)
@@ -794,7 +795,14 @@ def launch(
     if selected.adapter.accounts is not None:
         try:
             choice = claude_accounts_service.choose(
-                account, role=role, project=project, agent=selected.adapter.id, pick=selected.pick
+                account,
+                role=role,
+                project=project,
+                agent=selected.adapter.id,
+                pick=selected.pick,
+                # A Kimi model runs on a Kimi account (decision 105): the line's, else the
+                # binding's.
+                model=harness.model_arg(line) or harness.model_arg(profile.args),
             )
         except claude_accounts_service.NoSuchAccount as exc:
             _refuse_an_ambiguous_account(exc)

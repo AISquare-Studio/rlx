@@ -124,7 +124,7 @@ keep, so a second telemetry agent edits nothing there).
 | `decode_event(payload)` | The payload as an `AgentEvent` of one kind: `session_start`, `prompt`, `stop`, `session_end`, `interrupt`, `attention`, `tool_done`, `turn_failed`, `notification`; `None` for one AISquare ignores. Its `session_id` is the agent's own id for the session (`None`: the payload carries none), beside `cwd` and `transcript_path`; the rest is what the kind uses: `prompt`, `source` (`startup|resume|clear|compact`) for `session_start`, `reason` for `session_end`, `stop_hook_active` (the loop guard) and `permission_mode` (plan mode is no quiet point to compact at) for `stop`, `error`, `message` and `details` for `turn_failed`, `message` and `notification_type` for `attention` and `notification`, and `turn_id`, where the agent has one, by which a redelivered prompt or stop answers as it did the first time. Its `model` and `effort` are what the session runs with, wherever the agent records them: Claude Code's payloads carry both; Codex's carry no effort and its `Stop` no model, so its `prompt` and `stop` take them from the rollout's newest `turn_context` (`codex.turn_settings`, measured on 0.162.1). |
 | `encode_reply(kind, reply)` | What the hook prints: context for `session_start`/`prompt`, a "keep going" decision for `stop`, `""` for nothing. |
 | `model_args`, `resolve_model`, `native_args`, `native_choice`, `validate`, `effort_alias` | Model and reasoning effort: the flags, the configured choice, the native spelling (`native_args`: Codex's takes rlx's `--effort <level>`, a Claude Code binding's or a role's, as its `-c model_reasoning_effort`), what a native argv already chose. `native_choice(args)` is a `types.NativeChoice` the adapter builds: the `model` and `effort` the argv chooses, the last winning, and `effort_index`, where an effort AISquare validates was given (Claude Code's `--effort`, on AISquare's scale), `None` where the native CLI validates its own (Codex's `-c model_reasoning_effort`). `validate(model, effort)` raises `types.BadEffortError` (a `ValueError`; the adapter raises it, as does `services.agent_launch` for an empty `--effort`) for an effort the agent cannot take, which `aisquare launch` and `team` report as `bad_effort`. |
-| `model_flags`, `claims_model(model)`, `effort_levels` | Every spelling of its model option (Codex's `-m` beside `--model`), by which `harness.model_arg` reads the model a spawn names whichever agent it is for; where none names one, each agent's own reader (`native_choice`: Codex's `-c model=…`) is asked, and the one model they find is the spawn's. Whether a model name is the agent's own, by its families as much as its price table (Claude Code's ladders' families, `harness.model_family`; Codex's `gpt-*`, `o<digit>*`, `codex-*` and the catalog 0.164.0 bundles, `codex.BUNDLED_MODELS`), which `agent_adapters.model_owner` asks every agent: the one agent that claims a model a launch names keeps the launch on it (`services.agent_launch`'s `model` rung), and a model one agent claims is never another's remembered pick (`services.model_memory`). And the efforts it takes, lowest first, by its own names: what the Spawn dialog's Effort offers while it follows the agent, and what its pick keeps (Claude Code's `harness.EFFORT_SCALE` and `ultracode`; Codex's `minimal` to `ultra`). |
+| `model_flags`, `claims_model(model)`, `effort_levels` | Every spelling of its model option (Codex's `-m` beside `--model`), by which `harness.model_arg` reads the model a spawn names whichever agent it is for; where none names one, each agent's own reader (`native_choice`: Codex's `-c model=…`) is asked, and the one model they find is the spawn's. Whether a model name is the agent's own, by its families as much as its price table (Claude Code's ladders' families, `harness.model_family`; Codex's `gpt-*`, `o<digit>*`, `codex-*` and the catalog 0.164.0 bundles, `codex.BUNDLED_MODELS`), which `agent_adapters.model_owner` asks every agent: the one agent that claims a model a launch names keeps the launch on it (`services.agent_launch`'s `model` rung), and a model one agent claims is never another's remembered pick (`services.model_memory`). A Kimi model is Claude Code's (on a Kimi-backed slot) and Kimi Code CLI's alike, so it is no one's: `kimi_routing` places it (decision 105: Claude Code on an enabled Kimi-backed slot first, the beta agent only where named or where only its own slot is enabled, never an Anthropic or a Codex account). And the efforts it takes, lowest first, by its own names: what the Spawn dialog's Effort offers while it follows the agent, and what its pick keeps (Claude Code's `harness.EFFORT_SCALE` and `ultracode`; Codex's `minimal` to `ultra`). |
 | `merged_args(under, over)` | A role's (or its binding's) arguments `under` less each option the agent takes once that the spawn's own `over` name, by its own reading (`types.without_options_named`): the spawn's win, and none is passed twice (Codex 0.164.0 does not start on `--model` given twice; each `-c` key is merged too). Claude Code's are left as they are, its model choice replacing the role's `--model` and `--effort` (`services.fleet`). The adapters read their own options as that does, through `types.option_occurrences(args, *options)`, which stops at the native `--` and yields each value as a `types.OptionValue` it builds: the option's `index`, its value's `value_index` (the same where both are one word), the `prefix` before the value in that word (`--opt=`, `-m` for `-mfoo`, `""` for a value of its own) and the `value`. |
 | `permission_args(intent, role, native)` | A `types.PermissionArgs(args, notes)`: the flags for a `PermissionIntent` (below), less what the `native` arguments already settle, with `store_access` for its write scope, and what the spawn's receipt says of them; `ValueError` for one it cannot express. An agent with no reviewer of its own (`capabilities.approves_for_me` False) runs `auto` approvals as `ask` (`types.stepped_down`), so the built-in `workspace:auto` is not refused for every role, and the receipt and the Settings page's launch line say "<agent> has no reviewer of its own: workspace:auto runs as workspace:ask"; Claude Code's `auto` mode and Codex's `--approve-for-me` are reviewers. `fleet.roles.<role>.permission` and `--permission-mode WRITE:APPROVALS` reach every agent through it (`services.fleet.permission_flags`). |
 | `store_access(write, store)` | The launch arguments that hold the aisquare store in `store` (`types.store_dir()`) read-only in a session sandboxed at `write`, all of it (`types.store_read_only(store)`), made first by `types.prepare_store` (the sandbox and the store (`core.launch_seal`)). `[]` without `sandboxes_tools` and for a scope run unsandboxed. |
@@ -421,10 +421,13 @@ counted), offered by Welcome with their own installers, and found, connected and
 first run, with no edit to a shared file.
 """  # noqa: E501
 
+from collections.abc import Iterable
+
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.agent_adapters.codex import CodexAdapter
 from aisquare.core.agent_adapters.kimi import KimiAdapter
 from aisquare.core.agent_adapters.types import AgentAdapter, AgentMark, executable_name, stage_mark
+from aisquare.models import ClaudeAccount
 
 _ADAPTERS: dict[str, AgentAdapter] = {}
 
@@ -514,11 +517,35 @@ def model_owner(model: str | None) -> str | None:
     """The agent whose own model ``model`` is: the one registered agent that claims it
     (``AgentAdapter.claims_model``: Claude Code's ``opus``, ``claude-opus-5-5``; Codex's
     ``gpt-x``, ``o3``, ``codex-mini-latest``). ``None`` for no model, one no agent claims,
-    or one two agents claim."""
+    or one two agents claim: a Kimi model (Claude Code's on a Kimi-backed slot, and Kimi Code
+    CLI's), which :func:`model_runner` places."""
     if not model or not model.strip():
         return None
     owners = [adapter.id for adapter in adapters() if adapter.claims_model(model)]
     return owners[0] if len(owners) == 1 else None
+
+
+def model_runner(
+    model: str | None, *, default: str | None, accounts: Iterable[ClaudeAccount]
+) -> str | None:
+    """The agent a launch that names ``model`` and no agent runs when two agents claim it
+    (:func:`model_owner` names neither): a Kimi model's, by decision 105
+    (``kimi_routing.agent_for``: ``ValueError`` where no enabled account runs one). ``None``
+    for every other model, whose rung is :func:`model_owner`'s."""
+    from aisquare.core.agent_adapters import kimi_routing
+
+    if model is None or not kimi_routing.kimi_model(model):
+        return None
+    return kimi_routing.agent_for(model, default=default, accounts=accounts)
+
+
+def model_refusal(adapter: AgentAdapter, model: str | None) -> str | None:
+    """Why ``adapter`` cannot run the model a launch names, where two agents claim it and
+    ``adapter`` is neither (``kimi_routing.model_refusal``: Codex and a Kimi model); ``None``
+    where it can, and for every other model."""
+    from aisquare.core.agent_adapters import kimi_routing
+
+    return kimi_routing.model_refusal(adapter, model)
 
 
 register(ClaudeCodeAdapter())

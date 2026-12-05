@@ -75,7 +75,12 @@ from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core import paths, tls
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import claude_provider, get_adapter, recorded_adapter
+from aisquare.core.agent_adapters import (
+    claude_provider,
+    get_adapter,
+    kimi_routing,
+    recorded_adapter,
+)
 from aisquare.core.agent_adapters.types import FolderTrust, SharePart, trusted_by
 from aisquare.core.config import AccountsSettings, FleetSettings, load_config, save_config
 from aisquare.core.names import name_key
@@ -249,6 +254,13 @@ class WrongAgent(NoSuchAccount):
     def __init__(self, message: str, *, account: ClaudeAccount | None = None) -> None:
         super().__init__(message)
         self.account = account
+
+
+class ModelElsewhere(NoSuchAccount):
+    """The launch's model runs on none of the accounts its rungs could take: a Kimi model named
+    with an Anthropic or a Codex account, or with no enabled Kimi one (decision 105,
+    ``kimi_routing``). A :class:`NoSuchAccount`, so every caller that stops a launch on a missing
+    account stops this one the same way."""
 
 
 class AmbiguousAccount(NoSuchAccount):
@@ -1135,6 +1147,7 @@ def choose(
     family: str | None = None,
     max_age: float | None = None,
     task_id: str | None = None,
+    model: str | None = None,
 ) -> AccountChoice:
     """THE account resolver: which Claude account a launch runs under, and why.
 
@@ -1201,13 +1214,19 @@ def choose(
     so a hand-over on a machine that arranged its accounts does not re-pick the
     account it is leaving (review of #205, finding 2). The registry and the
     ``[accounts]`` settings are read once per call (finding 12).
+
+    ``model`` is the model the launch runs, where it names one. A Kimi model runs only on a
+    Kimi-backed Claude Code slot or a Kimi Code CLI one (``kimi_routing.runs_on``, decision 105):
+    a flag, a role binding or a project default naming another account is refused
+    (:class:`ModelElsewhere`), the automatic rungs weigh only the accounts that run it, and
+    where none is left the launch is refused rather than run on this shell's own login. Any
+    other model chooses exactly as none does.
     """
     skip = frozenset(exclude)  # once: an iterator would be spent by its first reader
     accounts, registry_note, project_slot = _read_registry(project, agent=agent)
     if explicit is not None:
-        return AccountChoice(
-            _resolve_in(accounts, explicit, note=registry_note, agent=agent), "flag"
-        )
+        flagged = _resolve_in(accounts, explicit, note=registry_note, agent=agent)
+        return AccountChoice(_running(flagged, model, None), "flag")
     notes: list[str] = []
     bound, note = _role_binding_ref(role)
     if note is not None:
@@ -1237,7 +1256,11 @@ def choose(
         elif account.slot in skip:
             notes.append(f"{_named(account)} ({_rung(role)}) is the account being left — skipped")
         else:
-            return AccountChoice(account, "role binding", notes)
+            return AccountChoice(
+                _running(account, model, f"{_bound_to(role)} names account {bound!r}"),
+                "role binding",
+                notes,
+            )
     if registry_note is not None:
         notes.append(registry_note)
         return AccountChoice(None, None, notes)
@@ -1258,7 +1281,8 @@ def choose(
                     f"{_named(preferred)} (project default) is the account being left — skipped"
                 )
             else:
-                return AccountChoice(preferred, "project default", notes)
+                where = f"the default account of {project.root.name or project.id}"
+                return AccountChoice(_running(preferred, model, where), "project default", notes)
     # The rungs below are SILENT defaults: neither may restore this shell's variables over
     # a `team bind <role> --env CLAUDE_CONFIG_DIR=…` someone wrote by hand, which is what
     # applying an account does (core.apply_launch_env). That binding launched on its own
@@ -1277,7 +1301,9 @@ def choose(
         # agent rung's account (``pick``) is the first of the order under the line: the
         # balanced pick weighs that agent's accounts again, from the readings the rung took.
         depth = PICK_MAX_AGE_SECONDS if max_age is None else max_age
-        own = auto_pickable([a for a in accounts if a.agent == agent])
+        own = auto_pickable(
+            [a for a in accounts if a.agent == agent and kimi_routing.runs_on(a, model)]
+        )
         decision = headroom_decision(
             own,
             switch_at=settings.switch_at,
@@ -1302,12 +1328,26 @@ def choose(
         return AccountChoice(None, None, notes)
     # Rank 1 of the one order, among this launch's agent's accounts: with the agent left
     # to the order it is the top account's agent, so the launch's agent and rank 1 agree.
-    preferred = preferred_account([a for a in accounts if a.agent == agent], skip, notes)
+    preferred = preferred_account(
+        [a for a in accounts if a.agent == agent and kimi_routing.runs_on(a, model)], skip, notes
+    )
     if preferred is not None:
         return AccountChoice(preferred, "preferred", notes)
     if spread is None:  # a launch, not a hand-over's fallback, which says "not moved" itself
         _refuse_held_only(accounts, agent, skip)
+        if model is not None and not kimi_routing.home_runs(agent, model):
+            # This shell's own login is no Kimi account: never a Kimi model on it.
+            raise ModelElsewhere(kimi_routing.no_account(model))
     return AccountChoice(None, None, notes)
+
+
+def _running(account: ClaudeAccount, model: str | None, rung: str | None) -> ClaudeAccount:
+    """``account``, which ``rung`` named (``None``: the flag), when it runs ``model``
+    (``kimi_routing.runs_on``); :class:`ModelElsewhere` naming both when it does not."""
+    if kimi_routing.runs_on(account, model):
+        return account
+    said = kimi_routing.account_refusal(account, str(model))
+    raise ModelElsewhere(said if rung is None else f"{rung}: {said}")
 
 
 def _refuse_held_only(accounts: Sequence[ClaudeAccount], agent: str, skip: Iterable[int]) -> None:
@@ -1352,6 +1392,7 @@ def launch_default(
     family: str | None = None,
     agent: str = AGENT,
     pick: AgentPick | None = None,
+    model: str | None = None,
 ) -> LaunchDefault:
     """:func:`choose` with no flag, as ``fleet spawn`` asks it for ``role`` in ``project``.
 
@@ -1359,8 +1400,8 @@ def launch_default(
     (:data:`USAGE_MAX_AGE_SECONDS`, the status line's depth), so a form that shows it sends
     no request the status line would not. The launch itself reads a minute deep and can
     pick another account when a window moved since. ``agent`` and ``pick`` are the launch's
-    agent and its agent rung's answer (:func:`agent_pick`), as ``choose`` takes them. Raises
-    :class:`NoSuchAccount` as the launch would.
+    agent and its agent rung's answer (:func:`agent_pick`), and ``model`` the model it runs, as
+    ``choose`` takes them. Raises :class:`NoSuchAccount` as the launch would.
     """
     choice = choose(
         None,
@@ -1370,6 +1411,7 @@ def launch_default(
         pick=pick,
         family=family,
         max_age=USAGE_MAX_AGE_SECONDS,
+        model=model,
     )
     return LaunchDefault(choice, choice.account is None and _binding_names_a_directory(role, agent))
 

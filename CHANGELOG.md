@@ -71,6 +71,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   questions, and its tokens per model, which count as included in the Kimi plan and are
   never priced. Its accounts, usage limits and screens in rlx's windows come next. In a
   terminal of your own, Kimi Code asks once per folder whether to trust it, as it always does.
+  A Kimi model named with no agent (`rlx fleet spawn coder --model k3.1-pro`, or `rlx launch
+  coder -- --model k3.1-pro`) never moves to the beta agent by itself: it runs Claude Code on
+  an enabled Kimi account first, Kimi Code CLI only with `--agent kimi`, a role binding or
+  default of it, or when a slot of its own is the only enabled Kimi account, and with neither
+  the launch is refused, naming both ways to add one. A Kimi model is never run on an
+  Anthropic or a Codex account, whether a flag, a role binding or a default names it.
 
 ### For contributors
 

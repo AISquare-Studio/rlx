@@ -160,11 +160,13 @@ def test_a_login_alias_is_priced_as_its_kimi_model_and_a_foreign_one_stays_unpri
 
 
 def test_kimi_models_are_kimis_by_the_one_predicate_and_no_other_agents_are() -> None:
-    """``claims_model`` is ``claude_kimi.is_kimi_model``: a spawn pinned by nothing but a Kimi
-    model runs Kimi Code; Claude Code's and Codex's models keep their owners."""
+    """``claims_model`` is ``claude_kimi.is_kimi_model``. Claude Code claims a Kimi model too
+    (it runs one on a Kimi-backed slot), so ``model_owner`` names neither and the Kimi rung
+    places it (decision 105, ``test_a_kimi_model_stays_on_a_kimi_capable_agent.py``); Claude
+    Code's and Codex's own models keep their owners."""
     kimi = get_adapter("kimi")
     for model in ("k3.1-pro", "kimi-code/k3.1-pro", "k3.1-pro[1m]", "kimi-for-coding"):
-        assert kimi.claims_model(model) and model_owner(model) == "kimi", model
+        assert kimi.claims_model(model) and model_owner(model) is None, model
     for model in ("claude-opus-5-5", "opus", "gpt-6.1-sol", "", "native-fixture"):
         assert not kimi.claims_model(model), model
     assert model_owner("claude-opus-5-5") == "claude-code"

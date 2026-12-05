@@ -505,12 +505,12 @@ class KimiAdapter:
             raise BadEffortError(f"{self.label} takes no effort: its model's thinking is its own")
 
     def claims_model(self, model: str) -> bool:
-        """Kimi's models, by THE predicate (``claude_kimi.is_kimi_model``, #784's N1): what
-        ``model_owner`` answers ``kimi`` for, so a spawn pinned by nothing but such a model
-        (no ``--agent``, ``--account``, role binding or project default above the model rung
-        of ``agent_launch.resolve``) runs Kimi Code, and a remembered Kimi model is no
-        Claude Code pick (``model_memory``). A Kimi-backed Claude Code slot keeps its own
-        models: its pins sit above the model rung."""
+        """Kimi's models, by THE predicate (``claude_kimi.is_kimi_model``, #784's N1). Claude
+        Code claims them too (it runs one on a Kimi-backed slot), so ``model_owner`` names
+        neither: a bare ``--model k3.1-pro`` never moves to this beta agent by itself.
+        ``kimi_routing`` places it (decision 105): Claude Code on an enabled Kimi-backed slot
+        first, this agent where its default, a role binding or ``--agent`` names it, or where
+        only a slot of its own is enabled."""
         return claude_kimi.is_kimi_model(model)
 
     def effort_alias(self, effort: str) -> str:
