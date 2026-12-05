@@ -208,6 +208,10 @@ setting, and rlx doesn't change your home's settings itself.
   a `fleet tell` into that screen: the agent shows as at a dialog of its own, and the choice
   is yours, in its pane.
 - **Its commands.** rlx never types a line that opens with `/` or `!` into a Kimi Code pane:
-  those are Kimi Code's own commands, and one of them changes its permission mode. A
-  `fleet tell` of one is refused.
+  those are Kimi Code's own commands. `/auto` opens a picker that the next line typed answers,
+  which changes the agent's permission mode, and `!` runs the rest in its shell. A `fleet
+  tell` of one is refused, and so is the same line from a spawn's or a restart's prompt, the
+  Remote or the captain. This stays now that rlx reads Kimi Code's screen: seeing the picker
+  doesn't make it safe to type into. To run one of its commands, type it in the agent's pane
+  yourself.
 - **Folder trust.** A fleet launch trusts the agent's folder for it, so Kimi Code doesn't ask.

@@ -394,8 +394,9 @@ class AgentCapabilities:
     Kimi Code's ``/`` (its ``/auto``, ``/yolo``, ``/yes`` and ``/permission`` open a mode picker
     that the next line typed confirms: two tells, ``/auto`` and ``ok``, put an ``ask`` agent in
     Never Ask, tester's q4 on #833) and ``!`` (a ``!`` pasted into its empty prompt is its
-    shell mode, which runs the rest as a command of the person's). Until its screen is read
-    (``AgentAdapter.screen``, KB3)."""
+    shell mode, which runs the rest as a command of the person's). Its screen read
+    (``AgentAdapter.screen``, KB3) does not lift it: a typed ``/auto`` is unsafe whatever the
+    screen shows (decision 110)."""
     takes_a_quick_enter: bool = False
     """The agent submits an Enter that comes ``delivery.ENTER_GAP`` (0.1 s) after its text is
     seen in its input box, as 0.9.2 typed every Claude Code ``fleet tell``. Without it, the
