@@ -152,6 +152,31 @@ rlxd gate unpair [<device> | --all]      # unpair one device, or every device (t
   file), and on macOS and Linux it first closes every other descriptor it inherited. So
   a caller that reads its starter's output to the end, such as `rlxd here --start | jq`,
   is never left waiting for rlxd to stop.
+- **Its own responsible process** (macOS, task #87). macOS holds one process responsible
+  for each process: TCC asks for, and keeps, access in its name, and RunningBoard counts
+  the process against it. A child inherits its parent's across `fork`, `exec` and
+  `setsid`, so the app that ran `rlxd serve --detach` (rlx.app, a terminal, an IDE) stayed
+  responsible for rlxd, and for every Claude Code and PTY rlxd runs. So a detached rlxd,
+  first thing, starts itself again in place with its responsibility disclaimed, as a
+  terminal app starts each shell: `posix_spawn` with `POSIX_SPAWN_SETEXEC` and
+  libquarantine's private `responsibility_spawnattrs_setdisclaim`, found with `dlsym`. Its
+  pid, session, environment, descriptors and standard streams stay, and
+  `RLXD_RESPONSIBLE_WAS` marks the second start, so it happens once. One line of its log
+  says what it is, such as `responsibility: rlxd is its own responsible process, no longer
+  pid 88101 (iTerm2)`. A macOS without either function gets a warning instead,
+  `responsibility: this macOS has no responsibility_spawnattrs_setdisclaim, so rlxd runs as
+  before, …`, and rlxd runs as before: nothing here makes a start fail. An rlxd that
+  launchd starts is its own already, and does nothing. What it changes:
+  - **TCC** asks and grants in rlxd's name, not the app's. An agent in an rlxd PTY that
+    opens a protected folder (Documents, Desktop, Downloads, a removable volume) is asked
+    about as rlxd, and a grant the app holds, such as a terminal's Full Disk Access, no
+    longer covers it. TCC keeps a grant against the program's signature, which changes
+    with each ad-hoc-signed build and not with a Developer ID one's (board task 66).
+  - **The Keychain** is not expected to change: an item's access list names the program
+    that reads it, and Claude Code's sign-in and rlx's secrets are read by
+    `/usr/bin/security`, whoever is responsible. The suite's stand-in store
+    (`RLXD_TEST_SECRET_STORE`, `tests/secrets.rs`) passes under the disclaimed rlxd. The
+    real Keychain is checked by hand, on the owner's Mac (task #87's `[real]` probe).
 - **Exit codes:** 0 when the envelope printed is `ok`, 1 when it is not, 2 on a usage
   error, 3 when rlxd is not running for the home. `rlxd here` also exits 3, and 4, with
   an `ok` envelope: see below. `rlxd events` exits 4 when its `--timeout` runs out.

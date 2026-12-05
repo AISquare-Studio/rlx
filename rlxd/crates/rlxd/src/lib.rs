@@ -70,6 +70,8 @@ pub mod peer;
 mod pending;
 pub mod pty;
 pub mod registry;
+#[cfg(target_os = "macos")]
+mod responsible;
 mod route;
 mod runner;
 pub(crate) mod scheduler;
