@@ -207,30 +207,6 @@ runs the board commands:
 To let an agent run more without asking, allow the commands in your plain `settings.json` and
 run `rlx accounts settings --sync`, or allow them in the account's own `settings.json`.
 
-## What an agent's board commands can reach
-
-A Kimi agent's board commands run with nobody asked, so rlx limits what any agent's board
-command can do. This holds for every agent rlx starts (by `rlx launch`, the fleet or
-`rlx accounts run`), on any account, Anthropic's too:
-
-- `rlx task add --detail-file PATH` reads only a regular file of at most 1 MB inside the
-  agent's own tree: the folder rlx launched it in. A file outside it, a link out of it or a
-  `..` path is refused, and nothing of the file is read, so an agent can't put a key or a
-  login on the board by naming its file. A manager also reads one from its own rlx state
-  folder (`projects/<id>/manager/` in rlx's home), where it keeps its contracts, and from no
-  other. On native Windows, where no rlx agent runs, an agent's board command reads no file
-  by name; give the text with `--detail` instead.
-- An agent's `note`, `task`, `team` and `brief` commands take `--as` only for its own session
-  (left out, it's its own), and name only its own board's tasks. Anything else is refused,
-  with nothing written. rlx's MCP server, when the launch mounts it (`[agents] mcp`), is bound
-  the same way. A manager keeps its powers over its own board.
-- A command you type at a shell no agent started is unchanged: it reads any file you name.
-
-**After upgrading, relaunch your running agents, managers first.** An agent an earlier rlx
-started has no tree, so every `--detail-file` it passes is refused ("this agent's launch
-named no tree …: relaunch it in its project") until it is relaunched, and a manager passes
-its contracts by path.
-
 ## What else stands aside on a Kimi account
 
 - **Remote Control.** Claude Code turns it on only behind the Anthropic API. A launch on a
