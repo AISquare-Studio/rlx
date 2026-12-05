@@ -6,6 +6,9 @@ on it as they do on any account. Its requests go to Kimi Code's Anthropic-compat
 endpoint, signed with your Kimi Code Console key, and draw on your Kimi Code membership
 quota instead of an Anthropic plan.
 
+rlx can also run Kimi Code CLI itself as a fleet agent, in beta. For work nobody watches,
+choose that one: see [Kimi Code (native)](#kimi-code-native).
+
 ## What it costs
 
 Kimi Code is a subscription, not pay-per-token billing. Every request a Kimi account makes
@@ -135,3 +138,80 @@ This removes the slot, with its key file. While a fleet agent still runs on the 
 removal is refused, because the agent's next request needs that key. Stop the agent first
 (`rlx fleet stop <label>`), or pass `--force` to remove it anyway: the removal then names
 the agents left without a key. To revoke the key itself, delete it in the Kimi Code Console.
+
+## Kimi Code (native)
+
+rlx also runs Kimi Code CLI (`kimi`, from npm's `@moonshot-ai/kimi-code`) as a fleet agent
+of its own, in beta. The agent is then Kimi's harness, with its own tools and its own
+permission modes, not Claude Code.
+
+### Which one to choose
+
+- **For unattended work, choose native Kimi Code.** On a Kimi account, Claude Code's auto
+  mode stands aside (see above), so any shell command your allow rules don't cover waits
+  for a person. Kimi Code's own *Ask When Needed* mode decides routine edits and commands
+  itself and asks only about the rest, so an agent can work through a task with no one
+  watching.
+- **Choose Claude Code on a Kimi account** to keep Claude Code's tools, skills and
+  settings, and rlx's account slots for it: their usage, their limits and the move to
+  another Kimi account when one runs out. It suits work someone is around to answer.
+
+### Set it up
+
+rlx drives Kimi Code 2.9.0 or newer:
+
+```sh
+npm install -g @moonshot-ai/kimi-code
+kimi login                       # signs in by a device code, in Kimi Code's own home
+rlx agents connect kimi          # rlx's hooks, in that home's config.toml: a launch needs them
+rlx doctor                       # kimi-version: the release, and whether it is new enough
+```
+
+Kimi Code keeps its login and settings in one folder: `KIMI_CODE_HOME` when your shell sets
+it, `~/.kimi-code` otherwise. In this beta, rlx runs Kimi Code on that folder: it doesn't
+keep Kimi Code account slots yet, read their usage, or move an agent between them at a limit.
+
+### Use it for agents
+
+```sh
+rlx fleet spawn coder --agent kimi --task <n>
+rlx team bind coder --agent kimi        # every coder from now on
+```
+
+In the TUI, pick *Kimi Code (beta)* in the Spawn dialog's Agent field. Its Permission field
+then lists Kimi Code's own modes for each rlx permission it can run, and hides Claude Code's
+*Permission mode*:
+
+| rlx permission | Kimi Code mode |
+| --- | --- |
+| `workspace:auto`, every role's default | Ask When Needed (`--yolo`) |
+| `read_only:auto`, a reviewer's default | Plan, Ask When Needed (`--plan --yolo`) |
+| `workspace:ask`, `full:ask` | Always Ask |
+| `read_only:ask` | Plan, Always Ask (`--plan`) |
+| `full:never` | Never Ask (`--auto`) |
+
+Kimi Code's Never Ask runs every command, inside the workspace or not, so it is `full:never`
+alone: `rlx fleet spawn coder --agent kimi --permission-mode workspace:never` is refused, and
+the refusal says what to use instead (`workspace:auto`, or `full:never`). Kimi Code starts in
+its home's `default_permission_mode` when no flag names a mode, so a launch that should ask
+is refused while that setting is looser than asking. The refusal names the file and the
+setting, and rlx doesn't change your home's settings itself.
+
+### What rlx does differently for it
+
+- **Its screens.** rlx reads Kimi Code's prompt, a turn running, its approval panel and its
+  own dialogs. An approval it asks for shows the agent as needing you, in `rlx fleet ls` and
+  the TUI.
+- **Its upgrade screen.** A fleet launch turns Kimi Code's automatic update off. When Kimi's
+  service still demands a newer release, Kimi Code opens its *Upgrade Required* screen
+  before it starts, and there an Enter installs. rlx doesn't type the agent's first prompt or
+  a `fleet tell` into that screen: the agent shows as at a dialog of its own, and the choice
+  is yours, in its pane.
+- **Its commands.** rlx never types a line that opens with `/` or `!` into a Kimi Code pane:
+  those are Kimi Code's own commands. `/auto` opens a picker that the next line typed answers,
+  which changes the agent's permission mode, and `!` runs the rest in its shell. A `fleet
+  tell` of one is refused, and so is the same line from a spawn's or a restart's prompt, the
+  Remote or the captain. This stays now that rlx reads Kimi Code's screen: seeing the picker
+  doesn't make it safe to type into. To run one of its commands, type it in the agent's pane
+  yourself.
+- **Folder trust.** A fleet launch trusts the agent's folder for it, so Kimi Code doesn't ask.

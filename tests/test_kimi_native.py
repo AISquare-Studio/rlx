@@ -26,7 +26,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,7 +42,7 @@ from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent, ProjectInfo, TeamSession
 from aisquare.services import fleet, remote_actions, team
 from aisquare.services.remote_server import RequestError
-from tests.test_claude_native import DONE, Stub, Turn, end_server, scrub_agent_env
+from tests.test_claude_native import DONE, Stub, Turn, _Messages, end_server, scrub_agent_env
 
 pytestmark = [
     pytest.mark.skipif(
@@ -65,6 +65,99 @@ DIALOGS = (
     "Migrate from kimi-cli",
     "Run this command?",
 )
+
+
+#: A port nothing listens on: a request past loopback fails at once (Kimi Code sends loopback
+#: past its proxy, so the stub is still reached).
+DEAD_PROXY = "http://127.0.0.1:9"
+PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+
+
+#: Spawns the hold test makes before it calls a machine too loaded for 2.9.0's 2 s policy fetch.
+POLICY_TRIES = 3
+
+
+class KimiService(_Messages):
+    """The stub as Kimi Code's own service too (KB3): its ``client_configs`` answers the upgrade
+    policy with :attr:`Stub.minimum`, when set, as the least CLI version that may run (2.9.0
+    posts ``{"name": "client_upgrade_policy"}`` there before its start), and nothing else.
+    Each config asked for is kept, by name, in the stub's ``asked`` when the test gave it one,
+    and a connection that closed before its first request line is counted in its ``dropped``:
+    2.9.0 gives its policy fetch 2 s (``AbortSignal.timeout(2e3)``, no setting moves it, and
+    its preflight reads no cache), and on a loaded machine it can give up before it sends a
+    byte, then start at its prompt."""
+
+    def setup(self) -> None:
+        super().setup()
+        self.requests = 0
+
+    def handle_one_request(self) -> None:
+        self.raw_requestline = b""
+        try:
+            super().handle_one_request()
+        except (ConnectionResetError, BrokenPipeError):  # Kimi gone before its answer
+            self.close_connection = True
+        if self.raw_requestline:
+            self.requests += 1
+        elif not self.requests and isinstance(getattr(self.server, "dropped", None), list):
+            self.server.dropped.append(time.monotonic())  # type: ignore[attr-defined]
+
+    def do_POST(self) -> None:
+        if not self.path.split("?", 1)[0].endswith("/client_configs"):
+            super().do_POST()
+            return
+        size = int(self.headers.get("content-length") or 0)
+        asked = json.loads(self.rfile.read(size) or b"{}")
+        kept = getattr(self.server, "asked", None)
+        if isinstance(kept, list):
+            kept.append(asked.get("name"))
+        minimum = getattr(self.server, "minimum", None)
+        if asked.get("name") == "client_upgrade_policy" and minimum:
+            answer = {"name": asked["name"], "config": {"cli_min_version": minimum}}
+            self._send(200, json.dumps(answer).encode())
+        else:
+            self._send(404, b"{}")
+
+
+#: Where 2.9.0 calls a package global by its path alone (``classifyByPathHeuristic``).
+_GLOBAL_SEGMENTS = (
+    "pnpm/global/",
+    ".config/yarn/global/",
+    "/.yarn/global/",
+    ".bun/install/global/",
+    "/cellar/",
+)
+#: npm's global package folders under its prefix, as 2.9.0 lists them on POSIX.
+_UNDER_PREFIX = (
+    ("lib", "node_modules", "@moonshot-ai", "kimi-code"),
+    ("node_modules", "@moonshot-ai", "kimi-code"),
+)
+
+
+def upgrade_skipped(binary: str, env: Mapping[str, str]) -> str | None:
+    """Why the Kimi Code at ``binary`` would skip its forced upgrade, drawing nothing, in
+    ``env``; ``None`` when it would draw it. 2.9.0 asks its service for the policy first, then
+    draws the screen only for an install it can upgrade (``detectInstallSource`` in its bundle):
+    a native build, a package under a global manager's path, or one in npm's global prefix as
+    ``npm prefix -g`` says in its environment. Installed with ``npm install --global --prefix
+    DIR`` outside that prefix (CI's install, before ``NPM_CONFIG_PREFIX`` named DIR: the #855
+    tester's B3), it is "unsupported", and it starts at its prompt."""
+    found = Path(binary).resolve()
+    root = next((at for at in found.parents if (at / "package.json").is_file()), None)
+    if root is None or any(part in str(root).lower() for part in _GLOBAL_SEGMENTS):
+        return None  # a native build, or a global manager's package
+    npm = shutil.which("npm", path=env.get("PATH"))
+    if npm is None:
+        return "no npm on its PATH, so it cannot read npm's global prefix"
+    prefix = subprocess.run(
+        [npm, "prefix", "-g"], env=dict(env), capture_output=True, text=True, timeout=60
+    ).stdout.strip()
+    if any(Path(prefix, *parts).resolve() == root for parts in _UNDER_PREFIX):
+        return None
+    return (
+        f"it is installed at {root}, outside npm's global prefix ({prefix or 'none read'}): "
+        "set NPM_CONFIG_PREFIX to the prefix it was installed with"
+    )
 
 
 @dataclass
@@ -582,3 +675,80 @@ def test_a_told_command_of_kimis_is_refused_its_mode_holds_and_a_restart_names_i
             "its SessionEnd",
             back.pane_id,
         )
+
+
+def test_a_kimi_spawned_while_its_service_demands_an_upgrade_is_held_there_never_typed_into(
+    stub: Stub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kimi Code's forced upgrade (KB3, #112): drawn before its start whenever its service
+    names a least version above it, whatever ``KIMI_CODE_NO_AUTO_UPDATE`` says, its first
+    option ``Install update now`` (here, the network shut, ``Retry update``), which an Enter
+    picks. A spawn's first prompt is not typed there, its receipt says so, and ``fleet ls``
+    reads the row at that dialog with its words, never a ``waiting`` to type at. Before KB3
+    the prompt's Enter answered it.
+
+    It waits on the policy POST, never on a clock. A spawn whose Kimi gave up on its fetch
+    within its 2 s started at its prompt, where its kickoff was rightly typed, and drew no
+    upgrade: before it sent the POST (:class:`KimiService`'s ``dropped``) or after, its answer
+    too late (#855 S1). Such a spawn is stopped and spawned again, at most :data:`POLICY_TRIES`
+    times. The hold is checked on the first spawn that drew the upgrade, or whose kickoff was
+    held: a hold that failed there types the kickoff into the upgrade, which stays on screen,
+    so it fails on that try and is never retried."""
+    stub.RequestHandlerClass = KimiService
+    stub.minimum = "99.0.0"  # type: ignore[attr-defined]
+    asked: list[str | None] = []
+    stub.asked = asked  # type: ignore[attr-defined]
+    dropped: list[float] = []
+    stub.dropped = dropped  # type: ignore[attr-defined]
+    with kimi_kit(stub, monkeypatch) as kit:
+        for key in PROXY_VARS:  # its update check never leaves the machine
+            monkeypatch.setenv(key, DEAD_PROXY)
+        binary = shutil.which(AGENT)
+        assert binary is not None
+        skipped = upgrade_skipped(binary, os.environ)
+        assert skipped is None, (
+            f"Kimi skips its forced upgrade (install source unsupported): {skipped}"
+        )
+        for tried in range(1, POLICY_TRIES + 1):
+            title = f"native fixture task: held at the upgrade ({tried})"
+            task, _ = team.add_task(title, role="coder")
+            receipt = fleet.spawn(kit.project, "coder", agent=AGENT, task_id=task.id)
+            kit.until(
+                lambda: "client_upgrade_policy" in asked or dropped,
+                10,
+                f"Kimi never asked for its upgrade policy: {asked}",
+                receipt.agent.pane_id,
+            )
+            shown = "Kimi Code Upgrade Required" in kit.screen(receipt.agent.pane_id)
+            typed = not any("NOT typed" in note for note in receipt.notes)
+            if shown or not typed:
+                break
+            # Kimi gave up on its policy within its 2 s and started at its prompt: not the hold.
+            gave_up = (list(asked), len(dropped), kit.screen(receipt.agent.pane_id))
+            fleet.stop(kit.project, receipt.agent.label, force=True)
+            asked.clear()
+            dropped.clear()
+            with stub.lock:
+                stub.turns.clear()
+        else:
+            last_asked, last_dropped, last_screen = gave_up
+            pytest.fail(
+                f"Kimi drew no upgrade on any of {POLICY_TRIES} spawns, each at its prompt: it "
+                "gave up on its policy within its 2 s (a loaded machine?). The last asked "
+                f"{last_asked}, dropped {last_dropped}:\n{last_screen}"
+            )
+        pane = receipt.agent.pane_id
+        assert "client_upgrade_policy" in asked, (tried, asked)
+        assert "Kimi Code Upgrade Required" in kit.screen(pane), (tried, kit.screen(pane))
+        assert any("NOT typed" in note for note in receipt.notes), (tried, receipt.notes)
+        (status,) = [
+            s for s in fleet.list_agents(kit.project) if s.agent.label == receipt.agent.label
+        ]
+        assert status.state == "attention", (status.state, status.detail)
+        assert (status.detail or "").startswith(
+            f"{fleet.AT_A_DIALOG}: Kimi Code Upgrade Required"
+        ), status.detail
+        told = fleet.tell(kit.project, receipt.agent.label, "never typed")
+        assert told.typed != "yes", told
+        assert "Kimi Code Upgrade Required" in kit.screen(pane), "nothing answered it"
+        assert not kit.turns(), "no prompt reached the model"

@@ -197,7 +197,7 @@ from aisquare.core.agent_adapters import (
     get_adapter,
     recorded_adapter,
 )
-from aisquare.core.agent_adapters.types import staged_label
+from aisquare.core.agent_adapters.types import PermissionIntent, staged_label
 from aisquare.core.config import FleetRoleSettings, load_config
 from aisquare.core.personas import Persona
 from aisquare.core.store import store_session
@@ -257,6 +257,44 @@ INTENT_CHOICES: list[tuple[str, str]] = [
     *((intent, intent) for intent in INTENTS),
 ]
 """One value every agent maps to its own flags; chosen, it replaces the agent's own below."""
+
+
+def names_its_modes(agent: str | None) -> bool:
+    """Whether ``agent``'s permission is a mode of its own that it names for each intent
+    (``PermissionArgs.named``: Kimi Code's Always Ask, Ask When Needed, Never Ask), neither
+    Claude Code's modes nor a sandbox: its Permission field offers those (:func:`intent_options`)
+    and Claude Code's *Permission mode* is neither shown nor sent for it (KB3)."""
+    if agent is None:
+        return False
+    try:
+        return get_adapter(agent).permission_args(PermissionIntent(), "coder").named is not None
+    except ValueError:
+        return False
+
+
+def intent_options(
+    agent: str | None, role: str, settings: FleetRoleSettings
+) -> list[tuple[str, str]]:
+    """The Permission field's options for a spawn of ``agent`` as ``role``: every intent
+    (:data:`INTENT_CHOICES`) for an agent that names no mode of its own; for one that does
+    (:func:`names_its_modes`), only the intents it takes, each by its name
+    (``workspace:auto — Ask When Needed (--yolo)``), the role's own named in the first, so
+    none is offered that its spawn would refuse (Kimi Code's ``workspace:never``)."""
+    if not names_its_modes(agent):
+        return INTENT_CHOICES
+    adapter = get_adapter(agent or DEFAULT_AGENT)
+    named: dict[str, str] = {}
+    for intent in INTENTS:
+        try:
+            granted = adapter.permission_args(PermissionIntent.parse(intent), role)
+        except ValueError:
+            continue  # a mode it has not
+        named[intent] = granted.named or intent
+    own = settings.permission or str(PermissionIntent.for_role(role))
+    default = f"role default ({own} — {named[own]})" if own in named else "role default"
+    return [(default, ROLE_DEFAULT), *((f"{i} — {name}", i) for i, name in named.items())]
+
+
 SPAWN_SANDBOX_OPTIONS: list[tuple[str, str]] = [
     ("role default", ROLE_DEFAULT),
     *SANDBOX_OPTIONS[1:],
@@ -694,6 +732,9 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         """What the Agent field offers now (:meth:`_follow_agent`)."""
         self._accounts_offered: list[tuple[str, str]] = []
         """What the Account field offers now (:meth:`_offer_accounts`)."""
+        self._intents_offered: list[tuple[str, str]] = INTENT_CHOICES
+        """What the Permission field offers now: Claude Code's intents, or the agent's own
+        names for those it takes (:meth:`_offer_intents`)."""
         self._personas, self._personas_unavailable = self._read_personas()
         self._persona_touched = persona is not None
         """A preset or a pick: from then on the persona no longer follows the role."""
@@ -1564,10 +1605,13 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         if self._default_key != self._default_inputs():
             self._read_default()  # the no-account option is the agent's own pick
         sandboxed = self._sandboxed(agent)
+        self._offer_intents(agent)
         # One value for every agent replaces the agent's own words, which then hide. The
-        # captain is started by ``brain.start``, which takes a permission and no sandbox.
+        # captain is started by ``brain.start``, which takes a permission and no sandbox. An
+        # agent whose modes are named in the Permission field has no other words of its own.
         intent = self._value_of("#spawn-intent")
-        self.query_one("#spawn-permission-row").display = not sandboxed and not intent
+        claude_modes = not sandboxed and not names_its_modes(agent)
+        self.query_one("#spawn-permission-row").display = claude_modes and not intent
         own = sandboxed and not intent and not self._captain
         self.query_one("#spawn-sandbox-row").display = own
         self.query_one("#spawn-approval-row").display = own
@@ -1591,6 +1635,20 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
             Text(f"  {self._role} → {PICKING}", style="dim")
         )
 
+    def _offer_intents(self, agent: str) -> None:
+        """``agent``'s intents in the Permission field (:func:`intent_options`); one chosen
+        that it does not take goes back to the role's default."""
+        select = self.query_one("#spawn-intent", Select)
+        options = intent_options(agent, self._role, self._defaults(self._role))
+        if options == self._intents_offered:
+            return
+        self._intents_offered = options
+        current = select.value
+        with self.prevent(Select.Changed):
+            select.set_options(options)
+            select.value = current if current in {v for _, v in options} else ROLE_DEFAULT
+            select.mutate_reactive(type(select).value)
+
     def _offer_accounts(self, agent: str | None) -> None:
         """``agent``'s accounts in the Account field; one shown that is not among them goes
         back to ``(this shell's)``."""
@@ -1611,7 +1669,12 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         role's settings, with what this form chose over them, as ``fleet spawn`` takes it."""
         settings = self._defaults(self._role)
         intent = self._value_of("#spawn-intent")
-        mode = self._value_of("#spawn-permission")
+        # Claude Code's mode, hidden and never sent for an agent that names its own.
+        mode = (
+            settings.permission_mode
+            if names_its_modes(agent)
+            else self._value_of("#spawn-permission")
+        )
         sandbox = self._value_of("#spawn-sandbox") if sandboxed else ""
         approval = self._value_of("#spawn-approval") if sandboxed else ""
         overrides: dict[str, object] = {
@@ -2475,7 +2538,8 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         remote = self.query_one("#spawn-remote", Switch).value
         remote_shown = self.query_one("#spawn-remote-row").display
         prompt = self.query_one("#spawn-prompt", TextArea).text
-        sandboxed = self._sandboxed(self.launch_agent() or DEFAULT_AGENT)
+        launched = self.launch_agent() or DEFAULT_AGENT
+        sandboxed = self._sandboxed(launched)
         # One value for every agent, as `fleet spawn --permission-mode WRITE:APPROVALS`
         # takes it; else the agent's own words: the mode for Claude Code, the sandbox and
         # the approval policy for an agent whose permission is a sandbox (Codex). Another
@@ -2486,8 +2550,13 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         permission_mode: str | None = None
         if intent:
             permission_mode = intent
-        elif not sandboxed and mode != defaults.permission_mode and isinstance(mode, str):
-            permission_mode = mode
+        elif (
+            not sandboxed
+            and not names_its_modes(launched)
+            and mode != defaults.permission_mode
+            and isinstance(mode, str)
+        ):
+            permission_mode = mode  # Claude Code's own (an agent naming its modes has none)
         chosen = self._persona_value()
         persona: str | None = chosen
         if not self._persona_touched or (

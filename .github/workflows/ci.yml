@@ -673,6 +673,9 @@ jobs:
           sudo apt-get install -y tmux
           npm install --global --prefix "$RUNNER_TEMP/kimi" @moonshot-ai/kimi-code@${{ matrix.kimi }}
           echo "$RUNNER_TEMP/kimi/bin" >> "$GITHUB_PATH"
+          # npm's global prefix is the install's: Kimi Code draws its forced upgrade only for
+          # an install it can upgrade (`npm prefix -g`), else it starts at its prompt (#855 B3).
+          echo "NPM_CONFIG_PREFIX=$RUNNER_TEMP/kimi" >> "$GITHUB_ENV"
       - name: Spawn, join the board, run a tool, stop and resume, a launch by hand, and its journals read
         run: python -m tests.run_kimi_native --version ${{ matrix.kimi }} --no-skips
 
