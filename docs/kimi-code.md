@@ -24,7 +24,8 @@ rlx accounts add --kimi
 rlx asks for the key with hidden input, checks it with Kimi, and makes a new account slot.
 It says which slot. Nothing is made until Kimi takes the key: a key Kimi refuses, or one rlx
 couldn't check, adds nothing (see [Troubleshooting](#troubleshooting)). In the TUI, the
-Accounts page's *+ Add Kimi account* does the same.
+Accounts page's *+ Add account* ▾ lists *Kimi Code* (Claude Code on a Kimi Code Console key),
+which does the same.
 
 - `--key-file PATH` reads the key from a file instead (`--key-file -` reads stdin).
 - rlx finds your region by trying kimi.ai, then kimi.com. `--region global` or
@@ -35,7 +36,9 @@ Accounts page's *+ Add Kimi account* does the same.
   the Kimi account you have, and `--slot <slot>` names one when you have several. The
   account keeps its model, and rlx tries its region first, unless you name them. `--new`
   adds another Kimi account beside it. In the TUI, once you have a Kimi account, the box
-  asks what the key is for: to replace one account's key, or to add another.
+  asks what the key is for: to replace one account's key, or to add another. A Kimi row whose
+  key Kimi refused, or that has none, offers *Replace key*, which opens the box on that
+  account.
 
 The key is kept in one place: a file only you can read, inside the slot. Claude Code reads
 it from there through its `apiKeyHelper` setting. It isn't in `settings.json`, the
@@ -83,14 +86,16 @@ rlx accounts enable <slot>   # "… is enabled — it runs on Kimi Code, and is 
 Making it the machine's default (`rlx accounts default <slot>`) opts it in too, since the
 default is what an automatic pick takes first. `rlx accounts disable <slot>` takes it out of
 automatic selection again; naming it still works. On the Accounts page, *Enable* on its row
-opts it in.
+(in its ⋯ menu on a narrow terminal) opts it in.
 
 ## Usage, limits and cost
 
 **Usage.** `rlx accounts usage` and the TUI's Accounts page read a Kimi account's quota from
-Kimi's usage endpoint, as they read an Anthropic account's: the rolling 5-hour window and the
-monthly quota, each with how much is used and when it resets, and the weekly window on the
-legacy plans that have one. If Kimi has no figures for the key, the account reads "Kimi's
+Kimi's usage endpoint, in the columns every account has: *session* is the rolling 5-hour
+window, *week* the weekly window on the legacy plans that have one (a dim — on the others),
+and *month* the monthly quota, each with how much is used and when it resets. The *plan*
+column names its membership tier, which rlx reads from Kimi once a day; until then it reads
+"Kimi Code". If Kimi has no figures for the key, the account reads "Kimi's
 usage endpoint has no figures for this key", and rlx learns its limits from the errors its
 sessions hit instead. It never shows a figure nobody read.
 
@@ -245,10 +250,10 @@ its contracts by path.
 
 ## Credentials stay with their provider
 
-- A launch on a Kimi account doesn't pass on your shell's `ANTHROPIC_API_KEY`,
-  `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`, or tracing's headers. Claude Code
-  would send those to Kimi ahead of the slot's own key. The launch names what it left out,
-  never the values.
+- A launch on a Kimi account uses that account: it doesn't pass on your shell's
+  `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`, or tracing's
+  headers, which Claude Code would send to Kimi ahead of the slot's own key. It leaves them
+  out without a line saying so, as every launch that runs on an account does.
 - Claude Code passes a Kimi account's settings (its base URL and model pins) to every
   process it starts. So `rlx launch` or `rlx accounts run` typed in a Kimi agent's pane, onto
   an Anthropic account, leaves them out, and says so. Your Anthropic login never goes to
@@ -268,6 +273,10 @@ its contracts by path.
   bills a Console key's requests to your membership's quota.
 - `/status` lists Kimi's URL as its `Anthropic base URL`, and `Auto mode server:
   Disabled`. Both are expected on a Kimi account.
+- If the slot's `settings.json` sets `"defaultMode": "plan"`, Claude Code may ask "Make auto
+  mode your default permission mode?" with *Yes* chosen. Answer *No*: *Yes* writes
+  `"defaultMode": "auto"` into the slot's settings, which the launch's `acceptEdits` wins
+  over anyway (see [Permissions on a Kimi account](#permissions-on-a-kimi-account)).
 
 ## Troubleshooting
 

@@ -39,15 +39,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   sent. Its requests draw on your Kimi membership's quota, not an Anthropic plan.
   - With one Kimi account already, `accounts add --kimi` replaces that account's key in
     place and keeps its model; `--new` adds another account beside it, and with several,
-    `--slot` names the one whose key it replaces. The Accounts page's Kimi box asks whether a
-    key replaces one account's or adds another. Where a Codex account holds the same number,
+    `--slot` names the one whose key it replaces. On the Accounts page, *+ Add account* ▾ ▸
+    *Kimi Code* opens the Kimi box, which asks whether a key replaces one account's or adds
+    another, and a row whose key Kimi refused offers *Replace key*. Where a Codex account holds the same number,
     the add names the slot as commands take it (`claude-code:N`).
   - A new Kimi account stays out of automatic selection until you opt it in with
     `rlx accounts enable <slot>` (or make it the machine's default); `--account`, a role
     binding or a default run it before that. `rlx accounts list` marks it `(auto off)` with
     the command that opts it in, and the enable says the account runs on Kimi Code and is now
     in automatic selection.
-  - `rlx accounts usage` and the Accounts page read its usage windows from Kimi. Kimi's limit
+  - `rlx accounts usage` and the Accounts page read its usage windows from Kimi, in their
+    session, week and month columns, and its plan column names its membership tier. Kimi's limit
     messages mark the account full until the window resets (a month at most 31 days, lifted
     sooner by a reading of the new month). A key Kimi refuses is said as such, and the
     account is left out of automatic selection until it is re-keyed. A Kimi agent hands over
@@ -120,8 +122,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   Kimi row offers **Replace key**, never *Log in again*. On a narrow terminal each row's
   buttons fold into one **⋯** menu and the names keep their width. The line above the table
   names the accounts it counts. `rlx accounts usage` and `rlx accounts list --usage` use the
-  same columns, and `accounts usage` gains the plan; a machine with Claude Code accounts only
-  prints the same tables and JSON as before.
+  same columns, and `accounts usage` gains the plan. On a machine with Claude Code accounts
+  only, the JSON is the same as before, and `accounts usage` adds only the plan column and its
+  fleet line's opening words, which name the accounts it counts ("All 4 Claude Code
+  accounts:" where it said "Fleet:").
 - **What needs you is one calm dot now, and a 🔈 beside ⚙ Settings silences rlx in one
   click.** The 🔔 and its count are gone from the sidebar, the board and `rlx fleet ls`: a
   dot in the theme's own muted red (or the terminal's red) marks what needs you, with no

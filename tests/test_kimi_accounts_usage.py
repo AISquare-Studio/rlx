@@ -939,6 +939,24 @@ def test_held_out_says_per_surface_how_to_run_there(fake_home: Path, work: Proje
     assert "Name it: --account" not in import_said
 
 
+def test_held_out_says_slots_of_several_and_slot_of_one(fake_home: Path) -> None:
+    """The #785 pre-review's nit: two held Kimi slots read "Kimi Code slot 2, 3 are out of
+    automatic selection"; several are "slots", one is "slot"."""
+    first, second = _kimi_slot("a"), _kimi_slot("b")
+
+    several = str(service.HeldOut([first, second]))
+    one = str(service.HeldOut([first]))
+
+    assert several.startswith(
+        f"no account to run on by itself: Kimi Code slots {first.slot}, {second.slot} are out "
+        "of automatic selection until opted in"
+    ), several
+    assert one.startswith(
+        f"no account to run on by itself: Kimi Code slot {first.slot} is out of automatic "
+        "selection until opted in"
+    ), one
+
+
 def test_persona_import_on_a_held_kimi_slot_names_the_binding_not_a_flag(
     fake_home: Path, work: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
