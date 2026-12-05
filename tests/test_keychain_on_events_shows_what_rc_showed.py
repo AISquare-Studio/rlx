@@ -16,7 +16,7 @@ file ran on rc's code twice, byte-identical, and what it showed is
 ``fixtures/keychain_reads/shown_rc_b545777b.json``. The surfaces #106 redrew (its Accounts page
 for every agent: ``accounts usage``'s plan column, the page's rows and fleet line) are compared
 with its recording, ``fixtures/keychain_reads/shown_106.json``, whose figures are rc's
-(:func:`tests.test_shown_usage_is_each_accounts_own.shows_rcs_figures`).
+(:func:`tests.test_shown_usage_is_each_accounts_own.rcs_figures_missed`).
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ from tests.test_claude_keychain import POSIX_ONLY, FakeKeychain
 from tests.test_claude_keychain import keychain as _keychain
 from tests.test_codex_account_switch import codex_on_path  # noqa: F401 - fixture, by name
 from tests.test_fleet_service import claude_on_path  # noqa: F401 - fixture, by name
-from tests.test_shown_usage_is_each_accounts_own import REDRAWN, shows_rcs_figures
+from tests.test_shown_usage_is_each_accounts_own import REDRAWN, rcs_figures_missed
 from tests.test_ui_accounts import line, open_accounts
 from tests.test_ui_shell import Script, card_for, drive, fleet_app, on_screen, settle, shown
 from tests.test_ui_shell import no_real_tmux as _no_real_tmux
@@ -184,7 +184,7 @@ def test_the_table_is_rcs_table() -> None:
 def test_what_106_redrew_shows_rcs_figures(name: str) -> None:
     """With each login in its Keychain item, the surfaces #106 redrew show rc b545777b's
     figures, row by row, and ask as many times."""
-    shows_rcs_figures(_recorded()[name], _recorded(SHOWN_106)[name])
+    assert rcs_figures_missed(_recorded()[name], _recorded(SHOWN_106)[name]) == []
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))

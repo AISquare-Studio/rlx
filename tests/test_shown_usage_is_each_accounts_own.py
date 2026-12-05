@@ -263,22 +263,63 @@ def _figures(answer: Any) -> list[str]:
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
 def test_what_106_redrew_shows_rcs_figures(name: str) -> None:
-    """The surfaces #106 redrew show rc's figures (:func:`shows_rcs_figures`)."""
-    shows_rcs_figures(_recorded()[name], _recorded(SHOWN_106)[name])
+    """The surfaces #106 redrew show rc's figures (:func:`rcs_figures_missed`)."""
+    assert rcs_figures_missed(_recorded()[name], _recorded(SHOWN_106)[name]) == []
 
 
-def shows_rcs_figures(rc: dict[str, Any], redrawn: dict[str, Any]) -> None:
-    """The surfaces #106 redrew (``redrawn``, its recording of one machine) show ``rc``'s
-    figures, each as many times: the page's rows and its fleet line every one; ``accounts
-    usage`` every one and, in its new plan column, each account's plan as the page's row shows
-    it (so the CLI's table and the page agree). Also the keychain differential's
-    (tests/test_keychain_on_events_shows_what_rc_showed.py)."""
-    for key in ("ui fleet line", "ui rows"):
-        assert _figures(redrawn[key]) == _figures(rc[key]), key
+def test_two_accounts_figures_swapped_on_the_page_are_missed() -> None:
+    """The control: the page's rows compared one by one (the tester's note on #106), so a
+    recording whose two accounts show each other's figures fails, though the page as a whole
+    shows the same figures as many times."""
+    name = next(name for name in sorted(SCENARIOS) if _two_differing(_page_rows(name)))
+    rc, redrawn = _recorded()[name], _recorded(SHOWN_106)[name]
     rows = redrawn["ui rows"]["answer"]
-    assert sorted(rows) == sorted(rc["ui rows"]["answer"])
-    for row, text in rows.items():  # row by row: no two accounts' figures swapped
-        assert _figures(text) == _figures(rc["ui rows"]["answer"][row]), row
+    differing = _two_differing(rows)
+    assert differing is not None
+    first, second = differing
+    swapped = {**rows, first: rows[second], second: rows[first]}
+    shown = {**redrawn, "ui rows": {**redrawn["ui rows"], "answer": swapped}}
+    assert rcs_figures_missed(rc, redrawn) == [], name
+    assert rcs_figures_missed(rc, shown) == [f"ui rows: {first}", f"ui rows: {second}"], name
+
+
+def _page_rows(name: str) -> dict[str, str]:
+    rows: dict[str, str] = _recorded(SHOWN_106)[name]["ui rows"]["answer"]
+    return rows
+
+
+def _two_differing(rows: dict[str, str]) -> tuple[str, str] | None:
+    """Two accounts on the page whose rows show different figures, the first of them the
+    page's first; ``None`` where every row shows the same."""
+    if not rows:
+        return None
+    first = next(iter(rows))
+    second = next(
+        (account for account, text in rows.items() if _figures(text) != _figures(rows[first])),
+        None,
+    )
+    return (first, second) if second is not None else None
+
+
+def rcs_figures_missed(rc: dict[str, Any], redrawn: dict[str, Any]) -> list[str]:
+    """What the surfaces #106 redrew (``redrawn``, its recording of one machine) do not show as
+    ``rc`` did; ``[]`` when they show rc's figures, each as many times: the page's rows and its
+    fleet line every one, row by row (no two accounts' figures swapped); ``accounts usage``
+    every one and, in its new plan column, each account's plan as the page's row shows it (so
+    the CLI's table and the page agree); the same requests. Also the keychain differential's
+    (tests/test_keychain_on_events_shows_what_rc_showed.py)."""
+    missed = [
+        key for key in ("ui fleet line", "ui rows") if _figures(redrawn[key]) != _figures(rc[key])
+    ]
+    rows = redrawn["ui rows"]["answer"]
+    rc_rows = rc["ui rows"]["answer"]
+    if sorted(rows) != sorted(rc_rows):
+        missed.append("ui rows: the accounts")
+    missed += [
+        f"ui rows: {account}"
+        for account, text in rows.items()
+        if account in rc_rows and _figures(text) != _figures(rc_rows[account])
+    ]
     plans = Counter(
         plan for text in rows.values() for plan in re.findall(r"\bmax \d+x$|\bpro$", text)
     )
@@ -286,12 +327,18 @@ def shows_rcs_figures(rc: dict[str, Any], redrawn: dict[str, Any]) -> None:
     added = Counter(
         plan for text in out for plan in re.findall(r"\bmax \d+x(?=$|  )|\bpro(?=$|  )", text)
     )
-    assert added == plans, "accounts usage's plan column says each row's plan"
-    assert (Counter(_figures(redrawn["accounts usage"])) - added) == Counter(
+    if added != plans:
+        missed.append("accounts usage: its plan column says each row's plan")
+    if (Counter(_figures(redrawn["accounts usage"])) - added) != Counter(
         _figures(rc["accounts usage"])
-    )
-    assert redrawn["accounts usage"]["answer"]["exit"] == rc["accounts usage"]["answer"]["exit"]
-    assert all(redrawn[key]["requests"] == rc[key]["requests"] for key in REDRAWN)
+    ):
+        missed.append("accounts usage: its figures")
+    if redrawn["accounts usage"]["answer"]["exit"] != rc["accounts usage"]["answer"]["exit"]:
+        missed.append("accounts usage: its exit")
+    missed += [
+        f"{key}: its requests" for key in REDRAWN if redrawn[key]["requests"] != rc[key]["requests"]
+    ]
+    return missed
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
