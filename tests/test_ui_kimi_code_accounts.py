@@ -1,5 +1,5 @@
 """Kimi Code the agent on the Accounts page (#112 part 2, KB3 of #111): its slots (#853) read in
-#106's columns as every other account's, and *+ Add account* ▾ offers *Kimi Code (native)*
+#106's columns as every other account's, and *+ Add account* ▾ offers *Kimi Code (native, beta)*
 beside *Kimi (Claude Code on a Kimi key)*, which signs a new slot in with Kimi Code's own
 device-code sign-in.
 """
@@ -63,10 +63,10 @@ Kimi Code (decision 103)."""
 MENU = """\
 ✻  Claude Code                       2.1.266 · /opt/bin/claude · the default
 >_ Codex                             0.162.1 · /opt/bin/codex
-⬢  Kimi Code (native) (beta)         2.9.0 · /opt/bin/kimi
+⬢  Kimi Code (native, beta)          2.9.0 · /opt/bin/kimi
 ✻  Kimi (Claude Code on a Kimi key)  a Kimi Code Console key"""
-"""*+ Add account*'s ▾ where Kimi Code is installed: the agent's own entry, *(native)* and in
-beta, beside the one that runs Claude Code on a Kimi key."""
+"""*+ Add account*'s ▾ where Kimi Code is installed: the agent's own entry, *(native, beta)* in
+one parenthesis, beside the one that runs Claude Code on a Kimi key."""
 
 
 @pytest.fixture
@@ -176,11 +176,11 @@ def test_kimi_code_native_opens_its_device_sign_in_in_a_new_kimi_code_slot(
     windows: list[dict[str, Any]],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """*Kimi Code (native)* makes a Kimi Code slot, its region marker the global one unless told
-    (``prepare_slot``), and opens ``kimi login`` (its device code) in the sign-in pane, which
-    says whose sign-in runs there and never its command (R13). When a login lands, the page asks
-    ``/me`` who it is (``refresh_profile``) before it wires the slot, so the row names the
-    person, not :data:`kimi.PENDING_IDENTITY`."""
+    """*Kimi Code (native, beta)* makes a Kimi Code slot, its region marker the global one
+    unless told (``prepare_slot``), and opens ``kimi login`` (its device code) in the sign-in
+    pane, which says whose sign-in runs there and never its command (R13). When a login lands,
+    the page asks ``/me`` who it is (``refresh_profile``) before it wires the slot, so the row
+    names the person, not :data:`kimi.PENDING_IDENTITY`."""
     asked: list[tuple[int, str]] = []
     completed: list[tuple[int, str]] = []
 
@@ -239,7 +239,8 @@ def test_kimi_code_native_opens_its_device_sign_in_in_a_new_kimi_code_slot(
 def test_the_two_kimi_entries_are_named_apart_by_their_adapters() -> None:
     """The names come from the adapters, never from a word the page keeps for one agent: the
     key entry's is ``claude_provider.MENU_NAME``, and an agent whose label is that provider's
-    reads ``(native)`` after it."""
+    reads ``(native, beta)`` after it, one parenthesis (``native_name``)."""
     kinds = {entry.kind: entry for entry in accounts_view.account_kinds(_with())}
-    assert kinds[KIMI_CODE].name == f"{claude_provider.LABEL} (native) (beta)"
+    assert kinds[KIMI_CODE].name == f"{claude_provider.LABEL} (native, beta)"
+    assert accounts_view.native_name("Kimi Code", core.AGENT) == "Kimi Code (native)"  # stable
     assert [entry.name for entry in kinds.values()][-1] == claude_provider.MENU_NAME

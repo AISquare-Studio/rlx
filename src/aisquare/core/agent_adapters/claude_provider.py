@@ -77,7 +77,7 @@ LABEL: Final = "Kimi Code"
 
 MENU_NAME: Final = "Kimi (Claude Code on a Kimi key)"
 """What the Accounts page's *+ Add account* ▾ calls the entry that adds a Kimi-backed slot,
-beside Kimi Code the agent's, which bears :data:`LABEL` and so reads "Kimi Code (native)"
+beside Kimi Code the agent's, which bears :data:`LABEL` and so reads "Kimi Code (native, beta)"
 there (``cli.ui.views.accounts.account_kinds``, #112)."""
 
 IDENTITY: Final = "Kimi Code key"

@@ -2,7 +2,7 @@
 
 - **+ Add account ▾** (:class:`AddAccountMenu`): the ▾ beside *+ Add account* lists every kind
   of account rlx makes — Claude Code, each other agent with account slots (Codex; Kimi Code,
-  *Kimi Code (native)*, where it is offered), and *Kimi (Claude Code on a Kimi key)*
+  *Kimi Code (native, beta)*, where it is offered), and *Kimi (Claude Code on a Kimi key)*
   (:data:`KIMI_KEY`) — and answers the one chosen. An agent that is not
   installed stays listed, dim, with its install page (never a command: asq names none, R13):
   the page says so when it is chosen, and makes nothing (the owner asked where Codex was while
