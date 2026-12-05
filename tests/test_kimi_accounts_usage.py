@@ -429,6 +429,35 @@ def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
     assert "Log in" not in kimi_rows  # not a login problem: nothing to log in to
 
 
+def test_accounts_usage_counts_only_the_kimi_slots_whose_figures_it_shows(
+    fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fleet line's count and its figures agree (#124 FL1): a fresh Kimi slot, read but out
+    of automatic selection until enabled (decision 100), is left out of both, as a disabled one
+    is; enabled, it is in both, its month with it. Its row is listed and read either way."""
+    _kimi_slot("a", auto=True)
+    fresh = _kimi_slot("b")
+    now = service._now()
+    kimi = _Kimi(
+        {
+            "sk-kimi-test-a": _usages(0.4, month=0.6, now=now),
+            "sk-kimi-test-b": _usages(0.2, month=0.3, now=now),
+        }
+    )
+    monkeypatch.setattr(service, "http_get", kimi)
+
+    def line() -> str:
+        result = runner.invoke(app, ["accounts", "usage", "--refresh"], env={"COLUMNS": "250"})
+        assert result.exit_code == 0, result.output
+        [said] = [row for row in result.output.splitlines() if "left now" in row]
+        assert "20% · resets in 2h" in " ".join(result.output.split()), result.output
+        return said
+
+    assert line() == "1 Kimi account: 40% left now · month: 0.4 of 1 account left"
+    assert claude_kimi.set_auto(fresh, True)
+    assert line() == "All 2 Kimi accounts: 55% left now · month: 1.1 of 2 accounts left"
+
+
 def test_a_kimi_reading_is_cached_under_a_digest_of_its_key_never_the_key(
     fake_home: Path,
 ) -> None:

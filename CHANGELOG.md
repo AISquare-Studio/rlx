@@ -48,7 +48,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     `rlx accounts enable <slot>` (or make it the machine's default); `--account`, a role
     binding or a default run it before that. `rlx accounts list` marks it `(auto off)` with
     the command that opts it in, and the enable says the account runs on Kimi Code and is now
-    in automatic selection.
+    in automatic selection. Until then the fleet line, on the Accounts page and under
+    `rlx accounts usage`, leaves it out as it leaves out a disabled account: it counts the
+    enabled accounts whose figures it gives ("2 enabled Claude Code accounts").
   - `rlx accounts usage` and the Accounts page read its usage windows from Kimi, in their
     session, week and month columns, and its plan column names its membership tier. Kimi's limit
     messages mark the account full until the window resets (a month at most 31 days, lifted
