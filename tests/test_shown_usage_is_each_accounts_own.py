@@ -263,13 +263,22 @@ def _figures(answer: Any) -> list[str]:
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
 def test_what_106_redrew_shows_rcs_figures(name: str) -> None:
-    """The surfaces #106 redrew show rc's figures, each as many times: the page's rows and
-    its fleet line every one; ``accounts usage`` every one and, in its new plan column, each
-    account's plan as the page's row shows it (so the CLI's table and the page agree)."""
-    rc, redrawn = _recorded()[name], _recorded(SHOWN_106)[name]
+    """The surfaces #106 redrew show rc's figures (:func:`shows_rcs_figures`)."""
+    shows_rcs_figures(_recorded()[name], _recorded(SHOWN_106)[name])
+
+
+def shows_rcs_figures(rc: dict[str, Any], redrawn: dict[str, Any]) -> None:
+    """The surfaces #106 redrew (``redrawn``, its recording of one machine) show ``rc``'s
+    figures, each as many times: the page's rows and its fleet line every one; ``accounts
+    usage`` every one and, in its new plan column, each account's plan as the page's row shows
+    it (so the CLI's table and the page agree). Also the keychain differential's
+    (tests/test_keychain_on_events_shows_what_rc_showed.py)."""
     for key in ("ui fleet line", "ui rows"):
         assert _figures(redrawn[key]) == _figures(rc[key]), key
     rows = redrawn["ui rows"]["answer"]
+    assert sorted(rows) == sorted(rc["ui rows"]["answer"])
+    for row, text in rows.items():  # row by row: no two accounts' figures swapped
+        assert _figures(text) == _figures(rc["ui rows"]["answer"][row]), row
     plans = Counter(
         plan for text in rows.values() for plan in re.findall(r"\bmax \d+x$|\bpro$", text)
     )
