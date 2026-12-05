@@ -1293,7 +1293,7 @@ def _written(moment: dict[str, Any], path: Path) -> Path:
 #: An agent whose transcript reader is still to come, and the card it comes in: its rows have
 #: no card and an empty page until then (the protocol's None). Any other agent without one
 #: fails: Remote would read nothing of it.
-_READER_TO_COME = {"kimi": "KB2 of #110"}
+_READER_TO_COME: dict[str, str] = {}
 
 
 def _reader(adapter: AgentAdapter) -> Any:

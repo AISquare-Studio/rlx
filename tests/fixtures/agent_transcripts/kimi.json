@@ -1,0 +1,187 @@
+{
+  "about": "Kimi Code 2.9.0's main-agent wire.jsonl, recorded under tmux by rlx's native kit against the loopback model stub (fake key, throwaway homes under /var/tmp), 2026-12-05, for KB2 (#111). Sanitized: the throwaway workspace path reads /work, and the tool catalogue and Kimi's system prompt (tools.settled, mcp.tools_discovered, llm.tools_snapshot, tool_select.initialized, profile.bind) are emptied; nothing else changed. kimi-subagent-wire-2.9.0.jsonl is the Agent call's subagent, agents/agent-0/wire.jsonl.",
+  "moments": {
+    "permission": {
+      "what": "2.9.0 TUI, manual mode: `touch` outside the workspace waits on its approval panel (its interaction.request, before any tool.call)",
+      "rollout": "kimi-wire-2.9.0.jsonl",
+      "lines": 38,
+      "expect": {
+        "newest": "assistant_tool",
+        "pending": [
+          [
+            "toolu_native_37400450365427",
+            "Bash",
+            "tool"
+          ]
+        ],
+        "mark": "touch /work/denied.txt"
+      }
+    },
+    "question": {
+      "what": "an AskUserQuestion call with two options, its question panel up",
+      "rollout": "kimi-wire-2.9.0.jsonl",
+      "lines": 58,
+      "expect": {
+        "newest": "assistant_tool",
+        "pending": [
+          [
+            "toolu_native_37404810616957",
+            "AskUserQuestion",
+            "question"
+          ]
+        ],
+        "options": 2
+      }
+    },
+    "interrupted": {
+      "what": "Esc while the reply streamed: turn.cancel, step.end interrupted, turn.ended cancelled, prompt.aborted",
+      "rollout": "kimi-wire-2.9.0.jsonl",
+      "lines": 81,
+      "expect": {
+        "newest": "interrupted",
+        "pending": []
+      }
+    },
+    "asked": {
+      "what": "the kickoff answered, then a prompt answered with words ending in a question",
+      "rollout": "kimi-wire-2.9.0.jsonl",
+      "lines": 32,
+      "expect": {
+        "newest": "assistant_text",
+        "pending": [],
+        "last_text_end": "Shall I go on?"
+      }
+    }
+  },
+  "usage": [
+    {
+      "what": "the whole recorded session (15 model requests, the model run as KIMI_MODEL_NAME's alias): a request each usage.record, unpriced (a Kimi plan includes it), the SessionStart hook's injected context, the calls by name, the first edit a Write",
+      "rollout": "kimi-wire-2.9.0.jsonl",
+      "expect": {
+        "models": {
+          "__kimi_env_model__": {
+            "requests": 15,
+            "input": 18000,
+            "cache_write_5m": 0,
+            "cache_write_1h": 0,
+            "cache_read": 0,
+            "output": 450,
+            "priced": false
+          }
+        },
+        "tools": {
+          "Bash": 2,
+          "AskUserQuestion": 1,
+          "Write": 1,
+          "Agent": 1,
+          "TaskStop": 1
+        },
+        "lookup_calls": 0,
+        "injected_chars": 2759,
+        "first_edit": {
+          "edited": true,
+          "tokens": 8610,
+          "tool_calls": 2
+        }
+      }
+    }
+  ],
+  "turn_end": [
+    {
+      "what": "a Bash call with run_in_background (`sleep 900`) approved: task.started, and the turn ended",
+      "rollout": "kimi-wire-2.9.0.jsonl",
+      "lines": 138,
+      "turn_end": 138,
+      "expect": {
+        "background": [
+          "bash-ypkwz6ai"
+        ],
+        "begun": false
+      }
+    },
+    {
+      "what": "then a TaskStop of it: task.terminated, and a turn of the task's news began after the first turn end",
+      "rollout": "kimi-wire-2.9.0.jsonl",
+      "lines": 164,
+      "turn_end": 138,
+      "expect": {
+        "background": [],
+        "begun": true
+      }
+    },
+    {
+      "what": "at the end of the news' turn: nothing running, nothing begun since",
+      "rollout": "kimi-wire-2.9.0.jsonl",
+      "lines": 164,
+      "turn_end": 164,
+      "expect": {
+        "background": [],
+        "begun": false
+      }
+    }
+  ],
+  "facts": [
+    {
+      "what": "the whole recorded session: the kickoff and each told prompt, an approval refused (Esc), Esc while it streamed, a Write, a background task's news (origin task), and the quota's prompt",
+      "rollout": "kimi-wire-2.9.0.jsonl",
+      "expect": [
+        [
+          "p",
+          "text"
+        ],
+        [
+          "p",
+          "text"
+        ],
+        [
+          "p",
+          "text"
+        ],
+        [
+          "d",
+          ""
+        ],
+        [
+          "p",
+          "text"
+        ],
+        [
+          "p",
+          "text"
+        ],
+        [
+          "i",
+          ""
+        ],
+        [
+          "p",
+          "text"
+        ],
+        [
+          "e",
+          "hello.txt"
+        ],
+        [
+          "p",
+          "text"
+        ],
+        [
+          "p",
+          "text"
+        ],
+        [
+          "p",
+          "text"
+        ],
+        [
+          "p",
+          "notice"
+        ],
+        [
+          "p",
+          "text"
+        ]
+      ]
+    }
+  ]
+}

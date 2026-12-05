@@ -39,7 +39,7 @@ from types import MappingProxyType
 from typing import Any
 
 from aisquare.core import harness
-from aisquare.core.agent_adapters import kimi_config
+from aisquare.core.agent_adapters import kimi_config, kimi_transcript
 from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
@@ -334,7 +334,7 @@ class KimiAdapter:
     hooks_file: AgentHooksFile | None = kimi_config.KimiHooksFile()
     home_mode: AgentHomeMode | None = KimiHomeMode()
     telemetry_reader: TelemetryReader | None = None
-    transcript_reader: AgentTranscript | None = None  # KB2
+    transcript_reader: AgentTranscript | None = kimi_transcript.KimiTranscript()
     price_table: PriceTable | None = None
     screen: AgentScreen | None = None  # KB3
     model_flags: tuple[str, ...] = ("--model", "-m")

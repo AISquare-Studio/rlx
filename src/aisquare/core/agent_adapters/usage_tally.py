@@ -157,11 +157,19 @@ class Tally:
             separators=(",", ":"),
         )
 
-    def read(self, path: Path, wanted: tuple[bytes, ...] = ()) -> Iterator[dict[str, Any]]:
+    def read(
+        self,
+        path: Path,
+        wanted: tuple[bytes, ...] = (),
+        *,
+        normalize: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    ) -> Iterator[dict[str, Any]]:
         """The records appended to ``path`` since the last scan, in the file's order, each a
         JSON object a line; ``wanted``, where given, the bytes one of which a line must hold
         to be parsed at all (most of a transcript is records no reader counts). Read again
-        from its start, a rewritten file yields only what is newer than its newest before."""
+        from its start, a rewritten file yields only what is newer than its newest before.
+        ``normalize`` hands each record over as its reader reads it first: one that gives it
+        its ISO ``timestamp`` (Kimi Code's records say when in epoch milliseconds)."""
         key = str(path)
         start = self.offsets.get(key, 0)
         lines, consumed, restarted = appended(path, start)
@@ -177,6 +185,8 @@ class Tally:
                 continue
             if not isinstance(record, dict):
                 continue
+            if normalize is not None:
+                record = normalize(record)
             stamp = record.get("timestamp")
             stamp = stamp if isinstance(stamp, str) else ""
             if restarted and stamp <= newest:
