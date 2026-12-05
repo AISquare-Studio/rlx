@@ -3539,29 +3539,20 @@ def test_a_paste_kimi_code_takes_as_its_own_command_is_refused_and_nothing_paste
     monkeypatch: pytest.MonkeyPatch,
     text: str,
 ) -> None:
-    """#110's round-4 reopen: the captain pasted straight into tmux. Today a Kimi Code pane is
-    refused before that (no screen of its own is read yet: KB3), and under that its paste takes
+    """#110's round-4 reopen: the captain pasted straight into tmux. Its paste takes
     ``delivery.paste``, the one step every typed message takes, with the agent its launch
-    record places there."""
+    record places there: on a Kimi Code pane, whose screen is read (KB3), a line Kimi Code
+    takes as a command of its own is refused, and nothing is pasted (decision 110: a screen
+    reader does not make a typed ``/auto`` safe)."""
     placed = fleet.placed_row
     monkeypatch.setattr(
         fleet, "placed_row", lambda row: placed(row).model_copy(update={"agent": "kimi"})
     )
     said = refused(lambda: actions.paste("alpha", "coder-1", text, submit=True))
-    assert "screen is not read for a prompt (kimi)" in said, said
-    monkeypatch.setattr(fleet, "placed_row", placed)
-
-    ready = actions._ready
-
-    def ready_as_kimi(target: ProjectInfo, label: str, *, verb: str) -> Any:
-        agent, status, srv, lines = ready(target, label, verb=verb)
-        return agent.model_copy(update={"agent": "kimi"}), status, srv, lines
-
-    monkeypatch.setattr(actions, "_ready", ready_as_kimi)  # its screen read, as KB3's will be
-    said = refused(lambda: actions.paste("alpha", "coder-1", text, submit=True))
     opener = "!" if "!" in text else "/"
     assert said == (
         f"refused: coder-1: {delivery.typed_command('kimi', opener)} — nothing pasted "
-        "(action seq 2)"
+        "(action seq 1)"
     ), said
+    assert "screen is not read" not in said, "Kimi Code's screen is read (KB3)"
     assert fleet_rec.panes["%1"].typed == []

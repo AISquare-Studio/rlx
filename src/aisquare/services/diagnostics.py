@@ -5176,7 +5176,6 @@ def _found_here(adapter: AgentAdapter, detected: bool) -> bool:
         return True
 
 
-@agent_core.inspection_snapshot()
 def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
     """``<agent>-version``: an installed agent that names the oldest release AISquare drives
     (``capabilities.least_version``, Kimi Code's 2.9.0) against the one on PATH, read from its
@@ -5208,6 +5207,7 @@ def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
     return _ok(name, f"{adapter.label} {version} at {found} ({least} or newer)")
 
 
+@agent_core.inspection_snapshot()
 def _check_other_agents(cwd: Path | None = None) -> list[DoctorCheck]:
     from aisquare.core.agent_adapters import adapters
     from aisquare.services import agent_launch

@@ -41,7 +41,7 @@ from typing import Any
 from aisquare.core.agent_adapters import kimi
 from aisquare.core.tmux import BUNDLED_CONF
 from tests.test_claude_native import Stub, _turn, tool_reply
-from tests.test_kimi_native import DEAD_PROXY, PROXY_VARS, KimiService, model_env
+from tests.test_kimi_native import DEAD_PROXY, PROXY_VARS, KimiService, model_env, upgrade_skipped
 
 WIDTH, HEIGHT = 120, 40
 SHOWN_WORKSPACE = "/work/repo"
@@ -180,12 +180,22 @@ def _home(where: Path) -> None:
     (where / kimi.NO_MIGRATION).touch()
 
 
+#: The developer's variables a capture keeps: npm's global prefix, which Kimi Code reads (with
+#: ``npm prefix -g``) to decide whether it may draw its forced upgrade (the #855 tester's B3).
+KEPT = ("NPM_CONFIG_PREFIX",)
+
+
 def _env(outside: Path, extra: Mapping[str, str]) -> dict[str, str]:
-    """A clean environment: no variable of the developer's but ``PATH`` reaches the pane."""
+    """A clean environment: no variable of the developer's but ``PATH`` and :data:`KEPT`
+    reaches the pane. Its ``PATH`` has ``kimi``'s folder and ``npm``'s, which differ for an
+    install with ``--prefix`` (CI's)."""
     binary = shutil.which("kimi")
     assert binary, "no kimi on PATH"
+    npm = shutil.which("npm")
+    folders = [str(Path(binary).parent), *([str(Path(npm).parent)] if npm else [])]
     env = {
-        "PATH": os.pathsep.join([str(Path(binary).parent), "/usr/bin", "/bin"]),
+        "PATH": os.pathsep.join([*dict.fromkeys(folders), "/usr/bin", "/bin"]),
+        **{name: os.environ[name] for name in KEPT if name in os.environ},
         "HOME": str(outside / "home"),
         "TERM": "xterm-256color",
         "LANG": "C.UTF-8",
@@ -343,7 +353,10 @@ def capture() -> dict[str, Any]:
 
             # The forced upgrade: its service names a minimum above it.
             stub.minimum = "99.0.0"  # type: ignore[attr-defined]
-            pane = Pane(outside, "upgrade", _env(outside, {**fleet_env, **model}), [])
+            upgrade_env = _env(outside, {**fleet_env, **model})
+            skipped = upgrade_skipped(shutil.which("kimi") or "kimi", upgrade_env)
+            assert skipped is None, f"Kimi skips its forced upgrade here: {skipped}"
+            pane = Pane(outside, "upgrade", upgrade_env, [])
             try:
                 shot("forced upgrade", pane.until(lambda s: "Upgrade Required" in s, "upgrade"))
                 time.sleep(6)

@@ -10883,14 +10883,20 @@ def _started_by_its_hook(record: launch_seal.LaunchRecord) -> bool:
     return record.session is not None and record.session.started_at is not None
 
 
+#: A chooser's cursor, drawn before the row it has chosen (Kimi Code's is U+276F).
+_CHOSEN = "\u276f\u25b6"
+
+
 def _at_a_start_dialog(pane: PlacedPane, adapter: AgentAdapter | None) -> bool:
     """Whether the screen of ``pane`` shows a dialog its agent puts up before its start,
     where an Enter answers it for the human (``AgentScreen.start_dialog_mark``): the
     dialog's own row, its last line on the screen, starts with the mark (Claude Code's
-    ``Enter to confirm · Esc to cancel``). Not the phrase anywhere on the screen: the agent's
-    own output shows it as soon as it opens a file or a conversation that does — this
-    repository's tests and docs, a ``--continue`` — and every ``tell`` became a note, a
-    spawn's prompt held back (review r5 of #113, finding 8). Or its own reader's ``trust``
+    ``Enter to confirm · Esc to cancel``), chosen or not (:data:`_CHOSEN`): Kimi Code's forced
+    upgrade ends on its ``Skip for this run`` row, its cursor before it when Skip is the one
+    choice it offers or a person moved there (S2 on #855). Not the phrase anywhere on the
+    screen: the agent's own output shows it as soon as it opens a file or a conversation that
+    does — this repository's tests and docs, a ``--continue`` — and every ``tell`` became a
+    note, a spawn's prompt held back (review r5 of #113, finding 8). Or its own reader's ``trust``
     prompt (``AgentScreen.screen_prompt``), whose last line may be another: Claude Code
     2.1.326, on a pane too short for its question about an ``--add-dir`` folder, cuts the
     question off and names the folder under the mark (R19), where the start waited out
@@ -10905,7 +10911,7 @@ def _at_a_start_dialog(pane: PlacedPane, adapter: AgentAdapter | None) -> bool:
     except TmuxError:
         return False
     last = next((row.strip() for row in reversed(screen) if row.strip()), "")
-    if last.startswith(mark):
+    if last.lstrip(_CHOSEN).lstrip().startswith(mark):
         return True
     asked = reader.screen_prompt(screen) if reader.screen_prompt is not None else None
     return asked is not None and asked.shape == "trust"

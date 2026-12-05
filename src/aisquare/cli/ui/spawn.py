@@ -731,8 +731,10 @@ class SpawnDialog(ModalScreen[fleet_service.SpawnReceipt | None]):
         self._agents_offered: list[tuple[str, str]] = []
         """What the Agent field offers now (:meth:`_follow_agent`)."""
         self._accounts_offered: list[tuple[str, str]] = []
-        self._intents_offered: list[tuple[str, str]] = INTENT_CHOICES
         """What the Account field offers now (:meth:`_offer_accounts`)."""
+        self._intents_offered: list[tuple[str, str]] = INTENT_CHOICES
+        """What the Permission field offers now: Claude Code's intents, or the agent's own
+        names for those it takes (:meth:`_offer_intents`)."""
         self._personas, self._personas_unavailable = self._read_personas()
         self._persona_touched = persona is not None
         """A preset or a pick: from then on the persona no longer follows the role."""

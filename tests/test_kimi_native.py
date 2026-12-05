@@ -26,7 +26,7 @@ import subprocess
 import tempfile
 import time
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -76,7 +76,8 @@ PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_pro
 class KimiService(_Messages):
     """The stub as Kimi Code's own service too (KB3): its ``client_configs`` answers the upgrade
     policy with :attr:`Stub.minimum`, when set, as the least CLI version that may run (2.9.0
-    posts ``{"name": "client_upgrade_policy"}`` there before its start), and nothing else."""
+    posts ``{"name": "client_upgrade_policy"}`` there before its start), and nothing else.
+    Each config asked for is kept, by name, in the stub's ``asked`` when the test gave it one."""
 
     def do_POST(self) -> None:
         if not self.path.split("?", 1)[0].endswith("/client_configs"):
@@ -84,12 +85,56 @@ class KimiService(_Messages):
             return
         size = int(self.headers.get("content-length") or 0)
         asked = json.loads(self.rfile.read(size) or b"{}")
+        kept = getattr(self.server, "asked", None)
+        if isinstance(kept, list):
+            kept.append(asked.get("name"))
         minimum = getattr(self.server, "minimum", None)
         if asked.get("name") == "client_upgrade_policy" and minimum:
             answer = {"name": asked["name"], "config": {"cli_min_version": minimum}}
             self._send(200, json.dumps(answer).encode())
         else:
             self._send(404, b"{}")
+
+
+#: Where 2.9.0 calls a package global by its path alone (``classifyByPathHeuristic``).
+_GLOBAL_SEGMENTS = (
+    "pnpm/global/",
+    ".config/yarn/global/",
+    "/.yarn/global/",
+    ".bun/install/global/",
+    "/cellar/",
+)
+#: npm's global package folders under its prefix, as 2.9.0 lists them on POSIX.
+_UNDER_PREFIX = (
+    ("lib", "node_modules", "@moonshot-ai", "kimi-code"),
+    ("node_modules", "@moonshot-ai", "kimi-code"),
+)
+
+
+def upgrade_skipped(binary: str, env: Mapping[str, str]) -> str | None:
+    """Why the Kimi Code at ``binary`` would skip its forced upgrade, drawing nothing, in
+    ``env``; ``None`` when it would draw it. 2.9.0 asks its service for the policy first, then
+    draws the screen only for an install it can upgrade (``detectInstallSource`` in its bundle):
+    a native build, a package under a global manager's path, or one in npm's global prefix as
+    ``npm prefix -g`` says in its environment. Installed with ``npm install --global --prefix
+    DIR`` outside that prefix (CI's install, before ``NPM_CONFIG_PREFIX`` named DIR: the #855
+    tester's B3), it is "unsupported", and it starts at its prompt."""
+    found = Path(binary).resolve()
+    root = next((at for at in found.parents if (at / "package.json").is_file()), None)
+    if root is None or any(part in str(root).lower() for part in _GLOBAL_SEGMENTS):
+        return None  # a native build, or a global manager's package
+    npm = shutil.which("npm", path=env.get("PATH"))
+    if npm is None:
+        return "no npm on its PATH, so it cannot read npm's global prefix"
+    prefix = subprocess.run(
+        [npm, "prefix", "-g"], env=dict(env), capture_output=True, text=True, timeout=60
+    ).stdout.strip()
+    if any(Path(prefix, *parts).resolve() == root for parts in _UNDER_PREFIX):
+        return None
+    return (
+        f"it is installed at {root}, outside npm's global prefix ({prefix or 'none read'}): "
+        "set NPM_CONFIG_PREFIX to the prefix it was installed with"
+    )
 
 
 @dataclass
@@ -620,12 +665,21 @@ def test_a_kimi_spawned_while_its_service_demands_an_upgrade_is_held_there_never
     the prompt's Enter answered it."""
     stub.RequestHandlerClass = KimiService
     stub.minimum = "99.0.0"  # type: ignore[attr-defined]
+    asked: list[str | None] = []
+    stub.asked = asked  # type: ignore[attr-defined]
     with kimi_kit(stub, monkeypatch) as kit:
         for key in PROXY_VARS:  # its update check never leaves the machine
             monkeypatch.setenv(key, DEAD_PROXY)
+        binary = shutil.which(AGENT)
+        assert binary is not None
+        skipped = upgrade_skipped(binary, os.environ)
+        assert skipped is None, (
+            f"Kimi skips its forced upgrade (install source unsupported): {skipped}"
+        )
         task, _ = team.add_task("native fixture task: held at the upgrade", role="coder")
         receipt = fleet.spawn(kit.project, "coder", agent=AGENT, task_id=task.id)
         pane = receipt.agent.pane_id
+        assert "client_upgrade_policy" in asked, f"Kimi never asked for its upgrade policy: {asked}"
         assert "Kimi Code Upgrade Required" in kit.screen(pane), kit.screen(pane)
         assert any("NOT typed" in note for note in receipt.notes), receipt.notes
         (status,) = [

@@ -105,6 +105,10 @@ def test_the_floor_compares_release_numbers_not_text() -> None:
     assert older_than_least(caps, "2.8.10") and older_than_least(caps, "v2.8.0")
     assert not older_than_least(caps, "2.10.0"), "2.10 is newer than 2.9, though it sorts first"
     assert not older_than_least(caps, None) and not older_than_least(caps, "unknown")
+    # N3 on #855: semver orders a pre-release below its release; build metadata is none.
+    assert older_than_least(caps, "2.9.0-beta.1") and older_than_least(caps, "2.9.0-rc.2")
+    assert not older_than_least(caps, "2.9.0") and not older_than_least(caps, "2.9")
+    assert not older_than_least(caps, "2.9.0+build.7") and not older_than_least(caps, "2.9.1-beta")
 
 
 # --------------------------------------------------------------------------------- Welcome
