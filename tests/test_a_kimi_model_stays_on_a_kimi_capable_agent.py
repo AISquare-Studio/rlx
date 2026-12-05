@@ -26,13 +26,13 @@ import pytest
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app
-from aisquare.core import agent_adapters, harness
+from aisquare.core import agent_adapters, harness, paths
 from aisquare.core.agent_adapters import claude_kimi, get_adapter, kimi_routing, model_owner
 from aisquare.core.agent_adapters.claude_code import ClaudeCodeAdapter
 from aisquare.core.config import RoleLaunchProfile, load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.models import ClaudeAccount, ProjectInfo
-from aisquare.services import agent_launch
+from aisquare.services import agent_launch, agent_tmp
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import fleet as fleet_service
 from aisquare.services.fleet import FleetError
@@ -436,14 +436,24 @@ def test_every_other_model_chooses_its_agent_and_account_as_before(
     assert asked() == with_rule
 
 
+def _launch_own(name: str, value: str) -> str:
+    """``value``, but the launch's own temp folder (``agent_tmp.prepare``: ``TEMP`` and
+    ``TMP`` on win32, ``TMPDIR`` elsewhere, a fresh folder under the home's ``tmp`` each launch)
+    as one mark. Anything else in those variables, the inherited folder a home too long for a
+    socket keeps (``agent_tmp.MAX_BYTES``, as under pytest on POSIX), is compared as it is."""
+    folder = Path(value)
+    own = folder.parent == paths.agent_tmp_root() and agent_tmp.is_key(folder.name)
+    return "<the launch's own temp folder>" if name in agent_tmp.VARS and own else value
+
+
 def test_route_a_launches_on_a_kimi_slot_are_byte_identical_with_the_rule_knocked_out(
     launched: Mock,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``aisquare launch`` on a Kimi-backed slot (a Kimi model, by either spelling, or none) and
     on an Anthropic one (an Anthropic model, or none): the same binary, argv and environment,
-    byte for byte, with the rule and without it, but the launch's own fresh id. Route A's own
-    refusal, an Anthropic model on a Kimi slot, says what it said."""
+    byte for byte, with the rule and without it, but the launch's own fresh id and temp folder.
+    Route A's own refusal, an Anthropic model on a Kimi slot, says what it said."""
     kimi = _kimi(_claude("kimi@example.com"))
     anthropic = _claude("anthropic@example.com")
     _usage(monkeypatch, {kimi.slot: 10.0, anthropic.slot: 10.0})
@@ -467,8 +477,9 @@ def test_route_a_launches_on_a_kimi_slot_are_byte_identical_with_the_rule_knocke
                 seen.append((result.exit_code, result.output))
                 continue
             binary, argv, env = launched.call_args.args
-            # A fresh id every launch, by design (``agent_launch``): the one value that differs.
-            unique = {k: v for k, v in env.items() if k != "AISQUARE_LAUNCH_ID"}
+            # A fresh id and temp folder every launch, by design (``agent_launch``,
+            # ``agent_tmp``): the values that differ, the folder still checked as the launch's own.
+            unique = {k: _launch_own(k, v) for k, v in env.items() if k != "AISQUARE_LAUNCH_ID"}
             seen.append((result.exit_code, (binary, argv, unique)))
         return seen
 
@@ -554,11 +565,15 @@ def test_knocked_out_the_last_resort_leaves_a_kimi_model_on_this_shells_login(
 
 
 def test_knocked_out_the_agent_rule_runs_a_kimi_model_on_codex_or_refuses_nothing(
+    claude_on_path: Path,  # noqa: F811
+    codex_on_path: Path,  # noqa: F811
     project: ProjectInfo,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``model_refusal`` out: Codex named takes a Kimi model. ``model_runner`` out: with no
-    enabled Kimi account, the order's agent takes it, refused by no one."""
+    enabled Kimi account, the order's agent takes it, refused by no one. Both binaries are
+    the test's own: on win32 conftest puts no stand-in ``claude`` on PATH, and an account
+    whose agent is not installed is no account's rung's pick."""
     _home(monkeypatch, kimi_backed="none")
     monkeypatch.setattr(kimi_routing, "model_refusal", lambda adapter, model: None)
     assert (
