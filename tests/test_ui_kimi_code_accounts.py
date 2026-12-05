@@ -6,6 +6,7 @@ device-code sign-in.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ from aisquare.models import (
     ClaudeInstall,
 )
 from aisquare.services import claude_accounts as accounts_service
-from tests.test_kimi_cli_accounts import _sign_in
+from tests.test_kimi_cli_accounts import ME, _Kimi, _sign_in
 from tests.test_ui_accounts import (  # noqa: F401 - the two fixtures guard every test here
     PRIVATE_SOCKET,
     add_account_of,
@@ -179,20 +180,24 @@ def test_kimi_code_native_opens_its_device_sign_in_in_a_new_kimi_code_slot(
     """*Kimi Code (native, beta)* makes a Kimi Code slot, its region marker the global one
     unless told (``prepare_slot``), and opens ``kimi login`` (its device code) in the sign-in
     pane, which says whose sign-in runs there and never its command (R13). When a login lands,
-    the page asks ``/me`` who it is (``refresh_profile``) before it wires the slot, so the row
-    names the person, not :data:`kimi.PENDING_IDENTITY`."""
-    asked: list[tuple[int, str]] = []
-    completed: list[tuple[int, str]] = []
+    the page asks ``/me`` who it is (the real ``refresh_profile``, on a fake Kimi API) before it
+    wires the slot, so the landing names the person ``/me`` gave, not
+    :data:`kimi.PENDING_IDENTITY`: wired first, it read ``Kimi Code account`` (S1 of #861)."""
+    steps: list[str] = []  # `/me` and the wiring, in the order the landing took them
+    api = _Kimi(me={"kimi-test-access-new": ME})
+
+    def kimi_api(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
+        if url.endswith("/me"):
+            steps.append("me")
+        return api(url, headers, timeout)
 
     def complete(account: ClaudeAccount) -> ClaudeAccountStatus:
-        completed.append((account.slot, account.agent))
+        steps.append(f"wire {account.slot} {account.agent}")
         return accounts_service.describe(account).model_copy(
             update={"hooks_installed": True, "detail": ""}
         )
 
-    monkeypatch.setattr(
-        accounts_service, "refresh_profile", lambda account: asked.append((account.slot, "me"))
-    )
+    monkeypatch.setattr(accounts_service, "http_get", kimi_api)
     monkeypatch.setattr(accounts_service, "complete_sign_in", complete)
     monkeypatch.setattr(accounts_service, "install", lambda agent=core.AGENT: WITH_KIMI_CODE[agent])
     overview = accounts_service.overview().model_copy(
@@ -232,8 +237,10 @@ def test_kimi_code_native_opens_its_device_sign_in_in_a_new_kimi_code_slot(
     assert "Kimi Code's sign-in runs in this pane" in seen["header"]
     assert "Claude Code's login" not in seen["header"] and "kimi login" not in seen["header"]
     assert seen["screen"] != "KimiAddScreen"  # the key box is the other entry's
-    assert asked == [(account.slot, "me")] and completed == [(account.slot, KIMI_CODE)]
-    assert not seen["box"] and seen["notice"].startswith(f"✓ account {account.slot}: ")
+    assert steps == ["me", f"wire {account.slot} {KIMI_CODE}"]
+    assert not seen["box"]
+    assert seen["notice"].startswith(f"✓ account {account.slot}: {ME['email']}"), seen["notice"]
+    assert kimi.PENDING_IDENTITY not in seen["notice"]
 
 
 def test_the_two_kimi_entries_are_named_apart_by_their_adapters() -> None:
