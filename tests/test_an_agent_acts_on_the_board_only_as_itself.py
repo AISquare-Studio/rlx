@@ -25,7 +25,7 @@ from aisquare.cli.app import app
 from aisquare.core.store import store_session
 from aisquare.models import TeamTask
 from aisquare.services import team
-from tests.test_store_broker import MINE, THEIRS, work  # noqa: F401 - the fixture, by name
+from tests.test_store_broker import LAUNCH, MINE, THEIRS, work  # noqa: F401 - the fixture
 
 
 def _run(*argv: str) -> Result:
@@ -227,7 +227,7 @@ def test_an_agent_whose_board_is_not_known_yet_names_no_task(
     board's included, and says why."""
     _, own, _ = boards
     with store_session() as store:
-        store.delete_meta("launch-session:11111111-2222-3333-4444-555555555555")
+        store.delete_meta(f"launch-session:{LAUNCH}")
     verb = ("task", "done", own.id)
     assert _error(_run(*verb)) == "out_of_scope"
     assert f"task {own.id}: this agent's own board is not known yet" in _said(*verb)
@@ -249,3 +249,72 @@ def test_a_launch_told_by_its_tree_alone_is_scoped(
     for task in (own, foreign):
         assert _error(_run("task", "done", task.id)) == "out_of_scope"
     assert _task(own.id).status == _task(foreign.id).status == "todo"
+
+
+# --- round 3 (#31670): the MCP server's two fail-closed branches, and its refusal's words ---
+
+
+def _tool_error() -> type[Exception]:
+    pytest.importorskip("mcp", reason="the [serve] extra is not installed")
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    return ToolError
+
+
+def test_rlxs_mcp_server_for_a_launch_whose_board_is_not_known_binds_its_own_directorys(
+    boards: tuple[str, TeamTask, TeamTask],
+) -> None:
+    """KM2: no session of its launch on a board yet and no fleet row: the server binds the
+    board of the directory it was started in, its agent's, which the agent cannot move. Another
+    board's task is refused; this one's goes through."""
+    tool_error = _tool_error()
+    from aisquare.services import mcp_server
+
+    _, own, foreign = boards
+    with store_session() as store:
+        store.delete_meta(f"launch-session:{LAUNCH}")
+    assert team.launch_board() is None
+    with pytest.raises(tool_error, match=rf"^error: task {foreign.id} is on another board"):
+        mcp_server.task_update(foreign.id, "done")
+    assert _task(foreign.id).status == "todo"
+    mcp_server.task_update(str(own.number), "review", note="how to verify")
+    assert _task(own.id).status == "review"
+
+
+def test_rlxs_mcp_server_that_can_tell_no_board_names_no_task(
+    boards: tuple[str, TeamTask, TeamTask], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """KM3: when the launch's board cannot be told (its store unreadable), the server binds
+    none of them rather than leaving its tools unscoped: every task is another board's."""
+    tool_error = _tool_error()
+    from aisquare.services import mcp_server
+
+    _, own, foreign = boards
+
+    def unreadable() -> str | None:
+        raise RuntimeError("the store cannot be read")
+
+    monkeypatch.setattr(team, "launch_board", unreadable)
+    for task in (foreign, own):
+        with pytest.raises(tool_error, match=rf"^error: task {task.id} is on another board"):
+            mcp_server.task_update(task.id, "done")
+    assert _task(foreign.id).status == _task(own.id).status == "todo"
+
+
+def test_rlxs_mcp_server_started_in_another_boards_checkout_writes_only_its_launchs_board(
+    boards: tuple[str, TeamTask, TeamTask], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The server of an agent with no sandbox, started in another board's checkout: its note is
+    refused in an agent's words, not a sandbox's (N7), and that board gets nothing."""
+    tool_error = _tool_error()
+    from aisquare.services import mcp_server
+
+    _, _, foreign = boards
+    before = _events(foreign.project_id)
+    monkeypatch.chdir(tmp_path / "other")
+    with pytest.raises(tool_error) as refused:
+        mcp_server.note_add("from the other checkout")
+    said = str(refused.value)
+    assert "is on another board than this agent's launch: an agent's command writes only" in said
+    assert "sandbox" not in said
+    assert _events(foreign.project_id) == before, "nothing stored"

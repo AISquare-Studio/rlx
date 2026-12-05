@@ -32,7 +32,7 @@ from aisquare.models import FleetAgent, TeamSession
 from aisquare.services import fleet, team
 from tests.test_claude_native import AGENT
 from tests.test_claude_native import pytestmark as native_mark
-from tests.test_claude_native_kimi_board_rules import DIALOG, _results, _turn
+from tests.test_claude_native_kimi_board_rules import DIALOG, _results, _say_yes, _turn
 from tests.test_claude_native_kimi_fleet import FAKE_KEY, KimiStub, Live, fleet_kit, kimi
 
 pytestmark = native_mark
@@ -64,7 +64,7 @@ def _approved_tool(live: Live, row: FleetAgent, tool: str, arguments: dict[str, 
     before = _results(live, row)
     fleet.tell(live.project, row.label, f"[[mcp {tool} {json.dumps(arguments)}]]")
     live.until(lambda: DIALOG in live.screen(pane) or None, 180, f"the dialog for {tool}", pane)
-    live.srv.send_keys(pane, "Enter")  # 1. Yes
+    _say_yes(live, pane, tool)
     found = live.until(
         lambda: ((now := _results(live, row)) != before and now) or None,
         180,

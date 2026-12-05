@@ -1395,8 +1395,9 @@ def _board(
     different board than the session's audience). Without a session, cwd
     resolves the board exactly as before. A cwd that disagrees with the
     session's board produces a warning, never a reroute. A command a sandboxed agent's
-    broker runs delivers only to its launch's board (``services.store_broker.BOARD_ENV``),
-    asked before any project is registered.
+    broker runs delivers only to its launch's board (``services.store_broker.BOARD_ENV``), and
+    so does an MCP tool of any agent rlx launched (``mcp_server._launch_board``), asked before
+    any project is registered.
     """
     from aisquare.services.store_broker import OutOfScope, own_board
 
@@ -1404,15 +1405,15 @@ def _board(
     if session is None:
         if own is not None and orchestrator.team_project(cwd).id != own:
             raise OutOfScope(
-                "this directory's board is not this agent's: a command from its sandbox "
-                "writes only its own board"
+                "this directory's board is not this agent's: an agent's command writes only "
+                "its own board"
             )
         return _board_named(store, _project(store, cwd, write=write))
     board = _board_of(store, session.project_id)
     if own is not None and board.id != own:
         raise OutOfScope(
             f"session {short_id(session.id)} is on another board than this agent's launch: "
-            "a command from its sandbox writes only its own board"
+            "an agent's command writes only its own board"
         )
     cwd_board = orchestrator.team_project(cwd)
     if cwd_board.id == board.id:

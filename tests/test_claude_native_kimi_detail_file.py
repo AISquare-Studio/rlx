@@ -32,7 +32,7 @@ from aisquare.models import FleetAgent
 from aisquare.services import fleet
 from tests.test_claude_native import AGENT
 from tests.test_claude_native import pytestmark as native_mark
-from tests.test_claude_native_kimi_board_rules import DIALOG, _results, _turn
+from tests.test_claude_native_kimi_board_rules import DIALOG, _results, _say_yes, _turn
 from tests.test_claude_native_kimi_fleet import FAKE_KEY, KimiStub, Live, fleet_kit, kimi
 
 pytestmark = native_mark
@@ -86,7 +86,7 @@ def _approved(live: Live, row: FleetAgent, line: str) -> str:
         return screen if DIALOG in screen else None
 
     live.until(dialog, 180, f"the dialog for {line!r} (it ran unasked)", pane)
-    live.srv.send_keys(pane, "Enter")  # 1. Yes
+    _say_yes(live, pane, repr(line))
     found = live.until(
         lambda: ((now := _results(live, row)) != before and now) or None,
         180,

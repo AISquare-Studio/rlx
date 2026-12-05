@@ -91,6 +91,29 @@ def _turn(live: Live, row: FleetAgent, line: str) -> str:
     return found[len(before) :]
 
 
+YES_TRIES = 5
+"""How many times :func:`_say_yes` presses Enter on a dialog that stays: on macOS, Claude Code
+2.1.318 left one on screen with ``1. Yes`` selected after a single Enter (#113 round 2, run
+47478926957)."""
+
+
+def _say_yes(live: Live, pane: str, what: str) -> None:
+    """Enter on the permission dialog ``pane`` shows (``1. Yes``, selected first), pressed again
+    while the dialog is still on screen a few seconds later, at most :data:`YES_TRIES` times:
+    the one way every native test approves a dialog. An Enter after the dialog went reaches
+    the session's empty prompt, which sends nothing."""
+    for _ in range(YES_TRIES):
+        live.srv.send_keys(pane, "Enter")
+        try:
+            live.until(lambda: DIALOG not in live.screen(pane), 4, what, pane)
+        except AssertionError:
+            continue
+        return
+    raise AssertionError(
+        f"the dialog for {what} stayed after {YES_TRIES} Enters:\n{live.screen(pane)}"
+    )
+
+
 def _asked(live: Live, row: FleetAgent, line: str) -> str:
     """``line`` typed at ``row``'s prompt, and the permission dialog it waits on: answered No,
     the session back at its prompt. The dialog's screen."""
