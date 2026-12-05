@@ -43,7 +43,6 @@ from aisquare.core.store import store_session
 from aisquare.models import (
     CheckStatus,
     ClaudeAccount,
-    ClaudeInstall,
     ClaudeUsage,
     OutcomeEffort,
     ProjectInfo,
@@ -1509,6 +1508,11 @@ class _KimiCheck:
 def test_the_add_command_says_how_to_opt_in_and_a_new_key_keeps_the_choice(
     fake_home: Path, runner: CliRunner, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    from tests.test_codex_device_sign_in import _claude_installed
+
+    # A new slot needs Claude Code on PATH: said here, not left to the runner (windows-latest
+    # has no `claude`, so the add refused there: run 47284170718).
+    _claude_installed(monkeypatch)
     monkeypatch.setattr(service, "http_get", _KimiCheck())
     key = tmp_path / "key"
     key.write_text("sk-kimi-test-add\n", encoding="utf-8")
@@ -1883,12 +1887,12 @@ def test_the_doctors_routing_row_names_a_kimi_slots_endpoint_as_kimi_codes(
     slot and its region (``claude_provider.kimi_region``); a Kimi URL anywhere else (a shell a
     Kimi session started) as Kimi's endpoint; an operator's own gateway as before."""
     from aisquare.services import kimi_slots
+    from tests.test_codex_device_sign_in import _claude_installed
     from tests.test_explainability_routing import FOREIGN, _configure, _row, _slot_settings
 
-    # Claude Code installed, as every add needs it: a Windows runner has no stand-in on PATH.
-    monkeypatch.setattr(
-        service, "install", lambda agent=core.AGENT: ClaudeInstall(installed=True, binary="claude")
-    )
+    # The Kimi add below needs Claude Code on PATH: said here, not left to the runner
+    # (windows-latest has no `claude`, so the add refused there: run 47284170718).
+    _claude_installed(monkeypatch)
     _configure(enabled=False)
     monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
     _slot_settings({"ANTHROPIC_BASE_URL": FOREIGN})

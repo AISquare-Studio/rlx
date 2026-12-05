@@ -1,0 +1,114 @@
+{
+  "made_by": "rlx at 13e4186ca (fix(kimi): A1 \u2014 the marker's provider is read through a cache of its own)",
+  "how": "services.kimi_slots.add(<a fake key>, new=True) run by that commit's code in a throwaway home, its key check answered by a stand-in. Placeholders: {slot}, {key_file} (the slot's key file, POSIX-spelled and quoted as its key_helper spells it), {key}, {rlx} (the command rlx's hooks run). tests/test_kimi_upgrade_path.py builds a slot from it.",
+  "files": {
+    ".aisquare-account.json": {
+      "mode": "0o644",
+      "json": {
+        "slot": "{slot}",
+        "created_at": "2026-12-04T10:52:59.251995+00:00",
+        "created_by": "aisquare-cli 0.10.2.1",
+        "provider": {
+          "name": "kimi",
+          "region": "global",
+          "base_url": "https://api.kimi.ai/coding/",
+          "model": "k3.1-pro",
+          "key_file": "kimi-code.key"
+        }
+      }
+    },
+    ".claude.json": {
+      "mode": "0o600",
+      "json": {
+        "hasCompletedOnboarding": true
+      }
+    },
+    "kimi-code.key": {
+      "mode": "0o600",
+      "text": "{key}\n"
+    },
+    "settings.json": {
+      "mode": "0o644",
+      "json": {
+        "env": {
+          "ANTHROPIC_BASE_URL": "https://api.kimi.ai/coding/",
+          "ANTHROPIC_MODEL": "k3.1-pro",
+          "ANTHROPIC_DEFAULT_FABLE_MODEL": "k3.1-pro",
+          "ANTHROPIC_DEFAULT_OPUS_MODEL": "k3.1-pro",
+          "ANTHROPIC_DEFAULT_SONNET_MODEL": "k3.1-pro",
+          "ANTHROPIC_DEFAULT_HAIKU_MODEL": "k3.1-pro",
+          "CLAUDE_CODE_SUBAGENT_MODEL": "k3.1-pro",
+          "CLAUDE_CODE_EFFORT_LEVEL": "high",
+          "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "262144",
+          "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "262144"
+        },
+        "apiKeyHelper": "cat {key_file}",
+        "hooks": {
+          "SessionStart": [
+            {
+              "hooks": [
+                {
+                  "type": "command",
+                  "command": "{rlx} hook session-start",
+                  "timeout": 120
+                }
+              ]
+            }
+          ],
+          "UserPromptSubmit": [
+            {
+              "hooks": [
+                {
+                  "type": "command",
+                  "command": "{rlx} hook user-prompt-submit",
+                  "timeout": 120
+                }
+              ]
+            }
+          ],
+          "SessionEnd": [
+            {
+              "hooks": [
+                {
+                  "type": "command",
+                  "command": "{rlx} hook session-end",
+                  "timeout": 10
+                }
+              ]
+            }
+          ],
+          "Stop": [
+            {
+              "hooks": [
+                {
+                  "type": "command",
+                  "command": "{rlx} hook stop"
+                }
+              ]
+            }
+          ],
+          "Notification": [
+            {
+              "hooks": [
+                {
+                  "type": "command",
+                  "command": "{rlx} hook notification"
+                }
+              ]
+            }
+          ],
+          "StopFailure": [
+            {
+              "hooks": [
+                {
+                  "type": "command",
+                  "command": "{rlx} hook stop-failure"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  }
+}

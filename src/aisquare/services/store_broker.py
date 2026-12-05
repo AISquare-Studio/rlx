@@ -182,7 +182,7 @@ from typing import TYPE_CHECKING, Any
 from aisquare.core import paths, selfcli
 from aisquare.core import program as prog
 from aisquare.core.names import undecodable_argument
-from aisquare.core.spawn import AGENT_TREE_ENV
+from aisquare.core.spawn import AGENT_TREE_ENV, MANAGER_DIR_ENV
 
 _log = logging.getLogger(__name__)
 
@@ -835,6 +835,35 @@ def agent_tree(environ: Mapping[str, str] | None = None) -> tuple[Path, ...] | N
     return tuple(root for root in roots if root.is_absolute() and _project_root(root))
 
 
+def manager_folder(environ: Mapping[str, str] | None = None) -> tuple[Path, ...]:
+    """The manager's own state folder its launch named (``core.spawn.MANAGER_DIR_ENV``,
+    ``services.agent_launch.name_tree``), for a command a manager runs: the one place outside
+    its tree it reads a file it is named in, since the manager protocol keeps its contracts
+    there and passes them by path (#104). Empty for any other role, and for a folder that is
+    not one: only ``<rlx home>/projects/<one name>/manager``, the home resolved, counts, so a
+    name set by hand to a slot's directory, the home itself or another of its folders (which
+    Claude Code asks about first, as it does a tree set by hand) reads nothing there. Which
+    project's folder it is is the launch's to say, from the manager's cycle
+    (``team.own_state_dir``); a link in it, or a ``..``, that leads out is refused by the walk
+    as one out of the tree is (:func:`read_in_tree`)."""
+    from aisquare.core import harness
+
+    source = os.environ if environ is None else environ
+    named = source.get(MANAGER_DIR_ENV, "")
+    role = source.get("AISQUARE_ROLE", "").strip()
+    if not named or not role or harness.base_role(role) != "manager":
+        return ()
+    folder = Path(named)
+    projects = _resolved(paths.expand_user(paths.aisquare_home())) / "projects"
+    shaped = (
+        folder.is_absolute()
+        and folder.name == "manager"
+        and folder.parent.parent == projects
+        and folder.parent.name not in ("", os.curdir, os.pardir)
+    )
+    return (folder,) if shaped else ()
+
+
 def read_named(path: Path, limit: int, environ: Mapping[str, str] | None = None) -> bytes | None:
     """The bytes of the file a board command is named (``task add --detail-file``), for a
     command an agent runs; ``None`` for any other, which reads the path as it always did.
@@ -846,13 +875,16 @@ def read_named(path: Path, limit: int, environ: Mapping[str, str] | None = None)
     agent's ``--detail-file <its slot>/kimi-code.key`` put the key there (board #31515). The
     same refusals hold: a path outside the tree, a link in it to a file outside, a ``..`` out,
     a FIFO, a device, a directory, a file over ``limit``; each is :class:`OutOfScope`, saying
-    why with no byte of the file. An agent with no tree (:func:`agent_tree`) reads none."""
+    why with no byte of the file. An agent with no tree (:func:`agent_tree`) reads none. A
+    manager reads its own state folder too (:func:`manager_folder`, #104), and nothing else
+    outside its tree."""
     source = os.environ if environ is None else environ
     if brokered_call(source):
         return read_in_tree(path, limit, source)
-    roots = agent_tree(source)
-    if roots is None:
+    tree = agent_tree(source)
+    if tree is None:
         return None
+    roots = (*tree, *manager_folder(source))
     if not roots:
         raise OutOfScope(
             f"{path} is not read: this agent's launch named no tree {AGENT_READER} may read "
