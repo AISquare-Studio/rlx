@@ -49,6 +49,7 @@ Kimi plan.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import stat
@@ -358,9 +359,119 @@ def account_usage(
     account: ClaudeAccount, *, now: datetime | None, fetch: UsageFetch
 ) -> ClaudeUsage | None:
     """:func:`usage` for a Kimi-backed ``account``; ``None`` for any other, whose reader is its
-    own (``ClaudeCodeAccounts.usage``)."""
+    own (``ClaudeCodeAccounts.usage``). A reading Kimi answered also refreshes the slot's plan
+    tier when it is a day old (:func:`refresh_plan`): the one other request a usage read makes,
+    at most once a day per key."""
     provider = provider_of(account)
-    return None if provider is None else usage(provider, now=now, fetch=fetch)
+    if provider is None:
+        return None
+    reading = usage(provider, now=now, fetch=fetch)
+    if reading.available:
+        refresh_plan(account, provider, now=now, fetch=fetch)
+    return reading
+
+
+# --- the plan tier (#106) ----------------------------------------------------------------------
+
+ME_PATH: Final = "/me"
+"""Under :attr:`SlotProvider.api_base`: ``https://api.kimi.ai/coding/v1/me``. It answers a Kimi
+Code Console key (measured 2026-12-04 with the owner's dev key, global region: HTTP 200 with
+``user_level`` 30 and ``user_level_name`` ``Ultra``), beside the person's email, nickname, ids
+and avatar, none of which rlx reads past the answer: :func:`plan_tier` takes the level's name
+alone."""
+
+PLAN_FILE: Final = "kimi-plan.json"
+"""In the slot's folder (``config_dir``), beside its key: the tier ``/me`` named, the digest of
+the key it named it for, and when. Removed with the slot."""
+
+PLAN_MAX_AGE: Final = timedelta(days=1)
+"""How long a tier read (or a ``/me`` that named none) stands before a usage read asks again: a
+membership changes by the month, and every request draws on nothing but Kimi's patience."""
+
+_TIER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .+-]{0,23}")
+"""A level name as the plan cell shows it (``Ultra``, ``Allegretto``): a word or two, never a
+sentence or a markup string. Anything else is no tier."""
+
+
+def plan_tier(provider: SlotProvider, key: str, *, fetch: UsageFetch) -> str | None:
+    """The membership tier ``GET {api_base}/me`` names (``user_level_name``), or ``None`` when it
+    answered nothing usable: not 200, not JSON, no name, a name the plan cell would not show.
+    Nothing else of the answer is read, kept or said."""
+    answer = ask(provider.base_url, ME_PATH, key, fetch=fetch)
+    if answer.status != 200:
+        return None
+    try:
+        payload = json.loads(answer.body)
+    except ValueError:
+        return None
+    name = payload.get("user_level_name") if isinstance(payload, dict) else None
+    if not isinstance(name, str) or not _TIER_NAME.fullmatch(name.strip()):
+        return None
+    return name.strip()
+
+
+@dataclass(frozen=True)
+class PlanRead:
+    """What :data:`PLAN_FILE` holds: the tier (``None`` when ``/me`` named none), the digest of
+    the key it was read for, and when."""
+
+    tier: str | None
+    digest: str
+    read_at: datetime
+
+
+def read_plan(account: ClaudeAccount) -> PlanRead | None:
+    """The slot's :data:`PLAN_FILE`, or ``None`` when there is none or it cannot be read."""
+    try:
+        found = json.loads((account.config_dir / PLAN_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(found, dict):
+        return None
+    tier, digest, when = found.get("tier"), found.get("digest"), _when(found.get("read_at"))
+    if not isinstance(digest, str) or when is None:
+        return None
+    return PlanRead(tier if isinstance(tier, str) else None, digest, when)
+
+
+def _key_digest(account: ClaudeAccount) -> str | None:
+    """The slot's key digest, the one its readings are cached under (``provider_fingerprint``)."""
+    from aisquare.core.claude_accounts import provider_fingerprint
+
+    return provider_fingerprint(account)
+
+
+def refresh_plan(
+    account: ClaudeAccount, provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch
+) -> None:
+    """Ask ``/me`` for the slot's tier when :data:`PLAN_FILE` is missing, older than
+    :data:`PLAN_MAX_AGE`, or was read for another key (a re-key may be another membership), and
+    write what it named. A ``/me`` that named nothing is written too, so it is asked again a day
+    later, not at every read; a file that cannot be written is asked again at the next read."""
+    digest = _key_digest(account)
+    key = read_key(provider)
+    if digest is None or key is None:
+        return
+    moment = now or datetime.now(UTC)
+    kept = read_plan(account)
+    if kept is not None and kept.digest == digest and moment - kept.read_at < PLAN_MAX_AGE:
+        return
+    from aisquare.core import atomic
+
+    record = {"tier": plan_tier(provider, key, fetch=fetch), "digest": digest}
+    record["read_at"] = moment.astimezone(UTC).isoformat()
+    with contextlib.suppress(OSError):
+        atomic.write_replacing(account.config_dir / PLAN_FILE, json.dumps(record), durable=False)
+
+
+def plan_label(account: ClaudeAccount) -> str:
+    """What a Kimi-backed slot's plan reads: ``Kimi Ultra``, the tier ``/me`` named for its
+    current key, or ``Kimi Code`` (:data:`LABEL`) when none was named, or was named for a key the
+    slot no longer has. Read from :data:`PLAN_FILE` alone: no request."""
+    kept = read_plan(account)
+    if kept is None or kept.tier is None or kept.digest != _key_digest(account):
+        return LABEL
+    return kept.tier if kept.tier.lower().startswith("kimi") else f"Kimi {kept.tier}"
 
 
 # --- limits ------------------------------------------------------------------------------------

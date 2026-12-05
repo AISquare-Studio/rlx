@@ -5,9 +5,10 @@
 They are now in the page's own ink (the theme's text colour) and the terminal's, with no mark.
 The words stay, and the page still names no command to type (R13: its install page instead).
 
-Hidden until used was the other choice; the Codex line already is (``agent_section_shown``, and
-``accounts list``'s own rule): it shows only once Codex is installed or has an account. Claude
-Code's line is the one rlx cannot work without, so it stays, said plainly.
+Hidden until used was the other choice, and the page's Codex line was (``accounts list``'s
+still is: it shows only once Codex is installed or has an account). Since #106 the page says it
+in *+ Add account*'s ▾ instead, where every agent is listed, installed or not, dim beside the
+installed ones and never in an alarm's colours.
 """
 
 from __future__ import annotations
@@ -21,7 +22,8 @@ from rich.style import Style
 from rich.text import Text
 from textual.geometry import Region
 from textual.pilot import Pilot
-from textual.widgets import Static
+from textual.widget import Widget
+from textual.widgets import OptionList
 from typer.testing import CliRunner
 
 from aisquare.cli.app import app as cli_app
@@ -51,7 +53,7 @@ def _red(style: Style) -> bool:
     return red >= 150 and red - max(green, blue) >= 60
 
 
-def _painted(widget: Static) -> list[tuple[str, Style]]:
+def _painted(widget: Widget) -> list[tuple[str, Style]]:
     """The widget's words as the screen draws them, each run with its style: the theme's
     colours and the widget's CSS applied."""
     strips = widget.render_lines(Region(0, 0, widget.size.width, widget.size.height))
@@ -64,7 +66,7 @@ def _painted(widget: Static) -> list[tuple[str, Style]]:
 
 
 def _not_installed() -> AccountsOverview:
-    """Neither agent installed, and a Codex account (signed out) so the Codex section shows."""
+    """Neither agent installed, and a Codex account (signed out)."""
     overview = _overview(_status(1, None, signed_in=False), installed=False)
     return overview.model_copy(
         update={
@@ -79,30 +81,32 @@ def _not_installed() -> AccountsOverview:
 
 @pytest.mark.parametrize("theme", ["textual-dark", "textual-light"])
 def test_the_page_says_an_agent_is_not_installed_in_its_own_ink(theme: str) -> None:
-    """On rc c21edfec both titles were bold red, on either theme."""
+    """On rc c21edfec both section titles were bold red, on either theme; since #106 the add
+    menu says it, each entry's words neither bold nor red."""
 
-    async def go(pilot: Pilot[None]) -> dict[str, list[tuple[str, Style]]]:
+    async def go(pilot: Pilot[None]) -> list[tuple[str, Style]]:
         app = fleet_app(pilot)
-        view = await open_accounts(pilot)
+        await open_accounts(pilot)
         app.theme = theme
         await settle(app)
-        return {
-            agent: _painted(view.query_one(f"#{agent}-title", Static))
-            for agent in ("claude", CODEX)
-        }
+        await pilot.click("#accounts-add-kinds")
+        await settle(app)
+        options = app.screen.query_one("#accounts-add-options", OptionList)
+        options.highlighted = None  # the cursor's own bold row is no alarm: none is drawn
+        await settle(app)
+        return _painted(options)
 
-    painted = drive(go, overview=_not_installed())
+    runs = drive(go, overview=_not_installed())
 
-    claude = "".join(text for text, _ in painted["claude"])
-    codex = "".join(text for text, _ in painted[CODEX])
-    assert "Claude Code is not installed" in claude and "is not installed" in codex, painted
+    said = "".join(text for text, _ in runs)
+    assert "Claude Code" in said and "Codex" in said and said.count("not installed") == 2, runs
     # Where to install each from, never a command to type (R13, ruled Q1).
-    assert core.INSTALL_COMMAND not in claude
-    assert core.kind(CODEX).install_command not in codex
-    for agent, runs in painted.items():
-        assert runs, agent
-        assert not [text for text, style in runs if style.bold], (agent, runs)
-        assert not [text for text, style in runs if _red(style)], (agent, runs)
+    assert "install it from https://code.claude.com/docs/en/setup" in said
+    assert "install it from https://developers.openai.com/codex/cli" in said
+    assert core.INSTALL_COMMAND not in said
+    assert core.kind(CODEX).install_command not in said
+    assert not [text for text, style in runs if style.bold], runs
+    assert not [text for text, style in runs if _red(style)], runs
 
 
 def test_accounts_list_says_an_agent_is_not_installed_with_no_colour_and_no_mark(

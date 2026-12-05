@@ -301,7 +301,12 @@ def test_the_claude_code_slot_reads_a_kimi_slot_from_kimi_and_an_anthropic_one_a
 
     assert [w.name for w in kimi_reading.windows] == ["session", "month"]
     assert anthropic_reading.window("session").used_percent == 20  # type: ignore[union-attr]
-    assert asked == ["https://api.kimi.ai/coding/v1/usages", core.USAGE_URL]
+    # The Kimi slot's /me (its plan tier, #106) follows its usages: Kimi's, as its usage is.
+    assert asked == [
+        "https://api.kimi.ai/coding/v1/usages",
+        "https://api.kimi.ai/coding/v1/me",
+        core.USAGE_URL,
+    ]
 
 
 def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
@@ -310,7 +315,7 @@ def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
     _kimi_slot("a")
     _kimi_slot("b")
     refused = _kimi_slot("c")
-    now = datetime.now(tz=UTC)
+    now = service._now()  # the clock the table's resets are said by
     kimi = _Kimi(
         {
             "sk-kimi-test-a": _usages(0.4, week=0.25, month=0.6, now=now),
@@ -320,17 +325,19 @@ def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
     )
     monkeypatch.setattr(service, "http_get", kimi)
 
-    result = runner.invoke(app, ["accounts", "usage", "--refresh"])
+    result = runner.invoke(app, ["accounts", "usage", "--refresh"], env={"COLUMNS": "250"})
 
     assert result.exit_code == 0, result.output
     text = " ".join(result.output.split())
-    assert "session 40%" in text and "week 25%" in text and "month 60%" in text
+    # Each window in its own column, the month's too (#106: it was a line under the row).
+    assert "40% · resets in 2h" in text and "25% · resets in 3d" in text, text
+    assert "60% · resets in 20d" in text and "month used" in text, text
+    assert not [line for line in result.output.splitlines() if line.strip().startswith("month ")]
     assert "Kimi reports usage to its own CLI only" in text
     assert "its limits come from the errors its sessions hit" in text
     # A refused key says so, with the fix: re-add it (R1's B2).
     assert "Kimi refused the slot's key (HTTP 401)" in text
     assert f"re-add its key: rlx accounts add --kimi --slot {refused.slot}" in text
-    assert "month 60% · resets in 19d" in text and "· limits" in text
     kimi_rows = text[text.index("Kimi Code key") :]
     assert "Log in" not in kimi_rows  # not a login problem: nothing to log in to
 
@@ -345,7 +352,8 @@ def test_a_kimi_reading_is_cached_under_a_digest_of_its_key_never_the_key(
     again = service.cached_usage([account], fetch=kimi)
 
     assert first[account.slot].available and again[account.slot].available
-    assert len(kimi.calls) == 1  # the second read is the cache's
+    # The second read is the cache's (the first asked /me too, for the plan tier: #106).
+    assert [url for url, _key in kimi.calls if url.endswith("/usages")] == [kimi.calls[0][0]]
     fingerprint = core.provider_fingerprint(account)
     assert fingerprint is not None and "sk-kimi-test-a" not in fingerprint
     assert fingerprint == core.kind(account.agent).login_fingerprint(account)  # one digest

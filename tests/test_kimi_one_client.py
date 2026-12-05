@@ -75,8 +75,9 @@ class _Recorder:
 def test_every_kimi_request_is_the_one_request_through_the_one_public_get(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The usage read, the doctor's ``--live`` and the add command's key check, each called the
-    way rlx calls it (no ``fetch`` handed in), reach ``services.claude_accounts.http_get`` and
+    """The usage read (with the plan tier ``/me`` names beside it, #106), the doctor's
+    ``--live`` and the add command's key check, each called the way rlx calls it (no ``fetch``
+    handed in), reach ``services.claude_accounts.http_get`` and
     send one header set with one timeout: the two header sets the review found
     (``User-Agent: rlx-accounts`` beside ``aisquare-cli/<v>``) and the two timeouts (15 s, 10 s)
     are one. No private GET is left to stub around it."""
@@ -89,8 +90,9 @@ def test_every_kimi_request_is_the_one_request_through_the_one_public_get(
     assert kimi_slots.check_key("sk-kimi-test-add") == "global"
 
     asked = [(url.rsplit("/", 1)[-1], headers, timeout) for url, headers, timeout in kimi.asked]
-    assert [path for path, _, _ in asked] == ["usages", "models", "models"], asked
+    assert [path for path, _, _ in asked] == ["usages", "me", "models", "models"], asked
     assert [headers for _, headers, _ in asked] == [
+        claude_kimi.request_headers("sk-kimi-test-a"),
         claude_kimi.request_headers("sk-kimi-test-a"),
         claude_kimi.request_headers("sk-kimi-test-a"),
         claude_kimi.request_headers("sk-kimi-test-add"),
