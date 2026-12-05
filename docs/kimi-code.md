@@ -90,9 +90,9 @@ opts it in.
 **Usage.** `rlx accounts usage` and the TUI's Accounts page read a Kimi account's quota from
 Kimi's usage endpoint, as they read an Anthropic account's: the rolling 5-hour window and the
 monthly quota, each with how much is used and when it resets, and the weekly window on the
-legacy plans that have one. If Kimi has no figures for the key, the account reads "Kimi
-reports usage to its own CLI only", and rlx learns its limits from the errors its sessions
-hit instead. It never shows a figure nobody read.
+legacy plans that have one. If Kimi has no figures for the key, the account reads "Kimi's
+usage endpoint has no figures for this key", and rlx learns its limits from the errors its
+sessions hit instead. It never shows a figure nobody read.
 
 **Limits.** Kimi has three limits: the 5-hour window, the weekly window (legacy plans only)
 and the monthly quota. When a session hits one, Kimi says which ("You've reached your
@@ -105,8 +105,10 @@ billing cycle" and the latest it can be, and a reading that shows the month unde
 lifts it sooner. Kimi's Extra Usage bills a prepaid balance past the quota, but only if you
 turned it on in Kimi.
 
-**Hand-over.** A Kimi agent that hits a limit moves only to another Kimi account you opted
-in that has room, and resumes its session there; see [Moving an agent between
+**Hand-over.** A Kimi agent that hits a limit moves to another Kimi account you opted in
+that has room, and resumes its session there. With `[accounts] cross_agent_handover` on and
+every such account full, it starts fresh on another agent's account instead, as any agent
+does with that setting. See [Moving an agent between
 accounts](#moving-an-agent-between-accounts).
 
 **Cost.** A Kimi account's tokens are counted, never priced at Claude's prices: Kimi bills
@@ -141,7 +143,8 @@ number is reused by another account.
 - A usage-limit hand-over, and `fleet switch` without `--to`, move a Kimi agent only to
   another Kimi account you opted in, never to an Anthropic one, and never to one whose key
   Kimi refused. When there's none with room, the agent stays where it is and waits for its
-  limit to lift.
+  limit to lift, unless `[accounts] cross_agent_handover` is on: then a hand-over starts it
+  fresh on another agent's account, since no conversation moves between agents either.
 - A restart or a fork onto another provider's account (the Spawn dialog's *Continue from*)
   starts fresh, with a hand-off prompt built from the board, and says so.
 
@@ -163,13 +166,19 @@ account in `acceptEdits` mode instead, and say so in one dim line.
 account's login, so it is never linked to your plain Claude Code's settings, as an Anthropic
 account's can be. Its rules come from two places:
 
-- **rlx's board commands.** The add writes allow rules for the four commands an agent uses
-  to work with its team: `task`, `note`, `board` and `team`, under both `rlx` and `aisquare`
-  (`Bash(rlx task:*)`, `Bash(aisquare task:*)`, …). Every launch onto the account (a spawn,
-  restart, resume or switch, `rlx launch`, `rlx accounts run`) makes sure they're still
-  there, whatever `share_settings` says. An account added before rlx wrote them gets them at
-  its next launch, which says "account N now allows rlx's board commands (task, note, board,
-  team)". rlx allows these four and nothing else: a test run or a commit is yours to allow.
+- **rlx's board commands.** The add writes allow rules for the commands an agent uses to
+  work with its team, each by name and under both `rlx` and `aisquare`
+  (`Bash(rlx task claim:*)`, `Bash(aisquare task claim:*)`, …):
+  `task add/list/show/claim/next/review/done/block/release/reopen`, `note`, `board` and
+  `team show/status/log/verify/focus/signals`. `team spawn` and `team bind` (which can run a
+  program, or change a role's launch for the next one) and `task drop` aren't among them, so
+  they ask. Every launch onto the account (a spawn, restart, resume or switch, `rlx launch`,
+  `rlx accounts run`) makes sure the rules are still there, whatever `share_settings` says.
+  An account added before rlx wrote them gets them at its next launch, which says "account N
+  now allows rlx's board commands (…)". An account that allowed all of `task` and `team`, as
+  an earlier build wrote, has those two rules taken out at its next launch, and they're
+  never merged in from your plain settings. rlx itself allows these commands and nothing
+  else: a test run or a commit is yours to allow.
 - **Your plain Claude Code's permissions.** The `allow`, `ask`, `deny` and
   `additionalDirectories` of your plain `settings.json` (`~/.claude/settings.json`) are merged
   into the account's own: at the add, at `rlx accounts settings --sync`, and at each launch
@@ -192,6 +201,30 @@ runs the board commands:
 
 To let an agent run more without asking, allow the commands in your plain `settings.json` and
 run `rlx accounts settings --sync`, or allow them in the account's own `settings.json`.
+
+## What an agent's board commands can reach
+
+A Kimi agent's board commands run with nobody asked, so rlx limits what any agent's board
+command can do. This holds for every agent rlx starts (by `rlx launch`, the fleet or
+`rlx accounts run`), on any account, Anthropic's too:
+
+- `rlx task add --detail-file PATH` reads only a regular file of at most 1 MB inside the
+  agent's own tree: the folder rlx launched it in. A file outside it, a link out of it or a
+  `..` path is refused, and nothing of the file is read, so an agent can't put a key or a
+  login on the board by naming its file. A manager also reads one from its own rlx state
+  folder (`projects/<id>/manager/` in rlx's home), where it keeps its contracts, and from no
+  other. On native Windows, where no rlx agent runs, an agent's board command reads no file
+  by name; give the text with `--detail` instead.
+- An agent's `note`, `task`, `team` and `brief` commands take `--as` only for its own session
+  (left out, it's its own), and name only its own board's tasks. Anything else is refused,
+  with nothing written. rlx's MCP server, when the launch mounts it (`[agents] mcp`), is bound
+  the same way. A manager keeps its powers over its own board.
+- A command you type at a shell no agent started is unchanged: it reads any file you name.
+
+**After upgrading, relaunch your running agents, managers first.** An agent an earlier rlx
+started has no tree, so every `--detail-file` it passes is refused ("this agent's launch
+named no tree …: relaunch it in its project") until it is relaunched, and a manager passes
+its contracts by path.
 
 ## What else stands aside on a Kimi account
 
@@ -262,9 +295,9 @@ run `rlx accounts settings --sync`, or allow them in the account's own `settings
   commands are not allowed in account N's settings.json (…)" means the account's
   `settings.json` isn't a file of its own, or doesn't read as JSON, so rlx couldn't add its
   rules. "account N's settings.json denies …" names a deny rule of yours that covers them.
-- **No usage figures.** "Kimi reports usage to its own CLI only" means Kimi's usage endpoint
-  has no figures for this key. The account still works; rlx learns its limits from the
-  sessions' errors.
+- **No usage figures.** "Kimi's usage endpoint has no figures for this key" means what it
+  says: Kimi answered, with no window rlx knows. The account still works; rlx learns its
+  limits from the sessions' errors.
 - **A model is refused.** "slot N runs on Kimi Code (k3.1-pro): '…' is not a Kimi model"
   means a full Anthropic model id reached a Kimi account: a role's model, a `--model` you
   typed, or a ladder. Use a tier (`opus`, `sonnet`) or a Kimi id.
