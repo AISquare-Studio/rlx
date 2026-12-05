@@ -502,6 +502,7 @@ def type_then_enter(
     label: str,
     *,
     press: str,
+    agent: str | None,
     done: str = "typed into its pane at its prompt",
     what: str = "the text",
     origin: str | None = None,
@@ -512,13 +513,16 @@ def type_then_enter(
     of its own, as Codex takes keys that arrive in one burst for a paste and keeps the Enter
     in it as text (:meth:`PlacedPane.type_line`). The fleet's own text goes through
     :meth:`PlacedPane.type_then_enter`, without its control characters. ``origin`` leaves the
-    marker its turn is recorded by (``core.prompt_origin``)."""
+    marker its turn is recorded by (``core.prompt_origin``). ``agent`` is the pane's, as its
+    launch record says: a line it takes as its own command is refused
+    (``delivery.TypedCommand``), nothing typed."""
     return delivery.type_then_enter(
         server,
         pane_id,
         text,
         label,
         press=press,
+        agent=agent,
         done=done,
         what=what,
         gap=_KEY_GAP,
@@ -1018,14 +1022,23 @@ class PlacedPane:
         label: str,
         *,
         press: str,
+        agent: str | None,
         done: str = "typed into its pane at its prompt",
         what: str = "the text",
     ) -> TellResult | PaneWrite:
         """:func:`type_then_enter` into this pane, how every message the fleet types is typed:
         ``text`` without its control characters (:func:`_typeable`), its Enter
-        :data:`_KEY_GAP` after the paste (:meth:`type_line`), each saying how it ended."""
+        :data:`_KEY_GAP` after the paste (:meth:`type_line`), each saying how it ended.
+        ``agent``: the one its launch record says runs here (``delivery.paste``)."""
         return type_then_enter(
-            self.server(), self.pane_id, _typeable(text), label, press=press, done=done, what=what
+            self.server(),
+            self.pane_id,
+            _typeable(text),
+            label,
+            press=press,
+            agent=agent,
+            done=done,
+            what=what,
         )
 
     def deliver_typed(
@@ -1036,6 +1049,7 @@ class PlacedPane:
         press: str,
         acked: Callable[[], bool] | None,
         reads_box: bool,
+        agent: str | None,
         done: str = "typed into its pane at its prompt",
         what: str = "the text",
         guard: float | None = None,
@@ -1048,7 +1062,9 @@ class PlacedPane:
         without its control characters (:func:`_typeable`), its Enter ``gap`` after the text is
         in, a key of its own: :data:`_KEY_GAP` unless the caller knows the agent takes a
         quicker one (:func:`_enter_gap`). ``origin`` leaves the marker the turn it starts is
-        recorded by (``core.prompt_origin``), whichever agent runs here."""
+        recorded by (``core.prompt_origin``), whichever agent runs here, and ``agent`` is that
+        agent as its launch record says: a line it takes as its own command is refused
+        (``delivery.TypedCommand``), nothing typed."""
         return delivery.deliver_typed(
             self.server(),
             self.pane_id,
@@ -1059,6 +1075,7 @@ class PlacedPane:
             reads_box=reads_box,
             sleep=_sleep,
             monotonic=_monotonic,
+            agent=agent,
             done=done,
             what=what,
             guard=guard,
@@ -1068,7 +1085,7 @@ class PlacedPane:
             origin=origin,
         )
 
-    def type_line(self, text: str, *, command: bool = False) -> None:
+    def type_line(self, text: str, *, agent: str | None, command: bool = False) -> None:
         """Type ``text`` at the agent's prompt and submit it: how the fleet types every line.
 
         The text goes in as one bracketed paste, a line break in it part of the message — a
@@ -1081,10 +1098,10 @@ class PlacedPane:
         """
         srv = self.server()
         text = _typeable(text)
-        if command:
+        if command:  # its agent's own exit command (`exit_command_for`), keyed as typed
             srv.send_literal(self.pane_id, text)
         else:
-            srv.paste(self.pane_id, text)
+            delivery.paste(srv, self.pane_id, text, agent=agent)
         _sleep(_KEY_GAP)
         srv.send_keys(self.pane_id, "Enter")
 
@@ -6460,7 +6477,7 @@ def spawn(
     # its own (Kimi Code's `/`, `!`): refused before anything is made, as a tell's is. A
     # task's kickoff opens with our own words.
     if not (task_id is not None and kickoff):
-        refused = _a_typed_command(selected.adapter, prompt)
+        refused = delivery.typed_command(selected.adapter.id, prompt)
         if refused is not None:
             raise FleetError(f"its first message is not typed: {refused}")
     # The agent's own flags, refused (a sandbox for Claude Code, a Claude mode for Codex,
@@ -10282,7 +10299,7 @@ def _type_prompt(
     agent, pane = placement.agent, placement.pane
     to = (project, agent.label)
     adapter = recorded_adapter(agent.agent)
-    refused = _a_typed_command(adapter, prompt)
+    refused = delivery.typed_command(agent.agent, prompt)
     if refused is not None:
         notes.append(f"the prompt was NOT typed: {refused}")
         return "no", None
@@ -10382,11 +10399,25 @@ def _type_prompt(
         notes,
         done,
         to=to,
+        runs=agent.agent,
         reads_box=box is not None,
         agent_id=agent_id,
         guard=guard,
         gap=_enter_gap(adapter),
     )
+
+
+@contextlib.contextmanager
+def _typed_command_noted(notes: list[str]) -> Iterator[list[str]]:
+    """A prompt the one typing step refused (``delivery.TypedCommand``: a line its agent takes
+    as its own command, as typed), noted as :func:`_type_prompt` notes one it refused first;
+    the list it yields holds the refusal, empty when none."""
+    refused: list[str] = []
+    try:
+        yield refused
+    except delivery.TypedCommand as exc:
+        refused.append(str(exc))
+        notes.append(f"the prompt was NOT typed: {exc}")
 
 
 def _input_box_of(adapter: AgentAdapter | None) -> AgentScreen | None:
@@ -10407,6 +10438,7 @@ def _typed_prompt(
     done: list[str] | None = None,
     *,
     to: tuple[ProjectInfo, str],
+    runs: str | None,
     reads_box: bool = False,
     agent_id: str | None = None,
     guard: float | None = None,
@@ -10418,18 +10450,21 @@ def _typed_prompt(
     ``reads_box``: an agent whose input box is read (:func:`_input_box_of`), whose text is
     checked in the box and whose Enter is pressed again while the box provably holds it."""
     # One store connection for the whole acknowledgement wait (`delivery.acked_reader`).
-    with store_session() as store:
+    with store_session() as store, _typed_command_noted(notes) as refused:
         delivered = pane.deliver_typed(
             prompt,
             "the agent",
             press="press Enter in its pane",
             acked=delivery.acked_reader(store, agent_id) if agent_id and reads_box else None,
             reads_box=reads_box,
+            agent=runs,
             what="the prompt",
             guard=guard,
             origin=prompt_origin.SPAWN,
             gap=gap,
         )
+    if refused:
+        return "no", None
     if delivered.refused is not None and delivered.in_box:
         notes.append(
             f"the prompt was NOT sent: {delivered.refused}. Read its input box before you send it "
@@ -10799,6 +10834,7 @@ def _type_at_its_start(
         notes,
         done,
         to=to,
+        runs=agent.agent,
         reads_box=box is not None,
         agent_id=agent_id,
         guard=guard,
@@ -11864,7 +11900,7 @@ def tell(
         # Its record read once (r6, 11).
         row, record = _live_row(store, project, label, agent_id=agent_id)
     recorded = record.agent if isinstance(record, launch_seal.LaunchRecord) else row.agent
-    refused = _a_typed_command(recorded_adapter(recorded), text)
+    refused = delivery.typed_command(recorded, text)
     if refused is not None:
         raise FleetError(f"not told to {label}: {refused}")
     placement = resolve_place(row, record)
@@ -11997,21 +12033,25 @@ def tell(
             return TellResult("no", noted(why, agent))
         # One store connection for the acknowledgement wait (`delivery.prompted_since`).
         with store_session() as store:
-            done = pane.deliver_typed(
-                text,
-                label,
-                press="press Enter in its pane",
-                acked=(
-                    delivery.prompted_since(store, agent.session_id, _now())
-                    if agent.session_id is not None
-                    else None
-                ),
-                reads_box=_input_box_of(adapter) is not None,
-                done="typed into its pane (it was waiting)",
-                guard=settings().draft_quiet_seconds,
-                origin=prompt_origin.TELL,
-                gap=_enter_gap(adapter),
-            )
+            try:
+                done = pane.deliver_typed(
+                    text,
+                    label,
+                    press="press Enter in its pane",
+                    acked=(
+                        delivery.prompted_since(store, agent.session_id, _now())
+                        if agent.session_id is not None
+                        else None
+                    ),
+                    reads_box=_input_box_of(adapter) is not None,
+                    agent=recorded,
+                    done="typed into its pane (it was waiting)",
+                    guard=settings().draft_quiet_seconds,
+                    origin=prompt_origin.TELL,
+                    gap=_enter_gap(adapter),
+                )
+            except delivery.TypedCommand as exc:  # the text as typed, its controls gone
+                raise FleetError(f"not told to {label}: {exc}") from exc
         if done.refused is not None and done.in_box:
             return TellResult("no", noted(done.refused, agent))
         if done.refused is not None:
@@ -12429,26 +12469,6 @@ def setting_command(text: str | None) -> str | None:
     visible = "".join(char for char in text if unicodedata.category(char) != "Cf")
     found = _SETTING_COMMAND.match(visible)
     return f"/{found.group(1)}" if found is not None else None
-
-
-def _a_typed_command(adapter: AgentAdapter | None, text: str | None) -> str | None:
-    """Why ``text`` is not typed into ``adapter``'s agent, or ``None``: it opens, past any
-    blank, with a character that makes a typed line one of its own commands
-    (``capabilities.command_prefixes``: Kimi Code's ``/`` and ``!``), whose picker or dialog
-    the fleet cannot see, one of them its permission mode's (the #110 reopen: a told
-    ``/auto`` and ``ok`` put an ``ask`` agent in Never Ask). A message's later lines are its
-    own: one of more than one line is typed as one bracketed paste or not at all
-    (:func:`_type_prompt`)."""
-    if adapter is None or not text:
-        return None
-    opener = text.lstrip()[:1]
-    if not opener or opener not in adapter.capabilities.command_prefixes:
-        return None
-    return (
-        f"{adapter.label} takes a line typed into it that opens with {opener} as a command of "
-        "its own, not a message, and rlx cannot see what such a command opens (one of them sets "
-        f"its permission mode), so it types none into it — say it without the {opener} first"
-    )
 
 
 def _refuse_an_agents_setting_command(
@@ -13572,7 +13592,7 @@ def _stop_row(
                 and window is not None
                 and not window.dead
             ):
-                pane.type_line(exit_command_for(place), command=True)
+                pane.type_line(exit_command_for(place), agent=place.agent, command=True)
                 exited_here = True
                 deadline = _monotonic() + grace
                 dead_seen: float | None = None
@@ -21033,6 +21053,7 @@ def _nudge(project_id: str, *, owe: bool, board: str | None = None) -> bool:
                 press="press Enter in its pane",
                 acked=delivery.prompted_since(store, session.id, now),
                 reads_box=_input_box_of(recorded_adapter(manager.agent)) is not None,
+                agent=manager.agent,
                 what="the nudge",
                 guard=settings().draft_quiet_seconds,
                 re_press=_NUDGE_RE_PRESS,
@@ -21185,15 +21206,26 @@ def type_line(agent: FleetAgent, text: str, *, acked: Callable[[], bool]) -> del
     if not isinstance(placement, Placed):
         why = f"its pane is not placed ({placement.why})"
         return delivery.Delivered(TellResult("no", why), None, 0, refused=why)
-    refused = _a_typed_command(recorded_adapter(placement.agent.agent), text)
+    refused = delivery.typed_command(placement.agent.agent, text)
     if refused is not None:
         return delivery.Delivered(TellResult("no", refused), None, 0, refused=refused)
+    try:
+        return _delivered_line(placement, agent.label, text, acked)
+    except delivery.TypedCommand as exc:
+        return delivery.Delivered(TellResult("no", str(exc)), None, 0, refused=str(exc))
+
+
+def _delivered_line(
+    placement: Placed, label: str, text: str, acked: Callable[[], bool]
+) -> delivery.Delivered:
+    """:func:`type_line`'s delivery, into the pane its record places."""
     return placement.pane.deliver_typed(
         text,
-        agent.label,
+        label,
         press="press Enter in its pane",
         acked=acked,
         reads_box=_input_box_of(recorded_adapter(placement.agent.agent)) is not None,
+        agent=placement.agent.agent,
         what="the line",
         guard=settings().draft_quiet_seconds,
         origin=prompt_origin.UPKEEP,

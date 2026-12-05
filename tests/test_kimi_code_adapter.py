@@ -15,17 +15,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
-from aisquare.core import agents, launch_seal
+from aisquare.core import agents, launch_seal, prompt_origin
 from aisquare.core.agent_adapters import get_adapter, kimi_config
 from aisquare.core.agent_adapters.types import PermissionIntent
 from aisquare.core.orchestrator import team_project
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent, LaunchSpec
-from aisquare.services import agent_events
+from aisquare.services import agent_events, delivery
 from aisquare.services import fleet as fleet_service
 
 KIMI = get_adapter("kimi")
@@ -435,8 +435,8 @@ def test_its_pin_sets_the_mode_to_ask_in_place_and_keeps_every_other_line(
     after = (home / "config.toml").read_text(encoding="utf-8")
     assert after == 'default_permission_mode = "manual"\n' + THEIRS
     assert said == (
-        f'Kimi Code\'s {home / "config.toml"} had default_permission_mode = "yolo", a slot rlx '
-        'made: set it to "manual" (Always Ask), so this launch asks as its intent says'
+        f"Kimi Code in this slot was set to Ask When Needed (yolo) ({home / 'config.toml'}); rlx "
+        "made the slot, so it set it to Always Ask, which this launch's intent asks for"
     )
     assert KIMI.home_mode.looser(home, []) is None
 
@@ -521,7 +521,7 @@ def test_a_kimi_spawn_on_a_home_of_yours_that_would_not_ask_is_refused_naming_fi
     monkeypatch.setattr(claude_accounts, "managed_slot", lambda h, a: 2)
     notes: list[str] = []
     fleet_service._asks_as_its_intent_says(KIMI, home, args, notes)
-    assert notes and 'set it to "manual" (Always Ask)' in notes[0], notes
+    assert notes and "so it set it to Always Ask, which this launch's" in notes[0], notes
     assert 'default_permission_mode = "manual"\n' in (home / "config.toml").read_text("utf-8")
 
 
@@ -568,7 +568,10 @@ def test_its_pin_leaves_one_line_that_asks_of_every_spelling(
     assert kimi_config.spellings(settings, "defaultPermissionMode") == [
         ("default_permission_mode", "manual")
     ]
-    assert 'had defaultPermissionMode = "auto"' in said, said
+    assert said == (
+        f"Kimi Code in this slot was set to Never Ask (auto) ({home / 'config.toml'}); rlx made "
+        "the slot, so it set it to Always Ask, which this launch's intent asks for"
+    )
     assert KIMI.home_mode.looser(home, []) is None
 
 
@@ -603,6 +606,15 @@ def test_its_machines_policy_is_read_by_every_spelling_as_kimi_merges_it(
     assert looser.path == no_machine_policy / found[0] and found[1] in looser.setting
 
 
+def _refused(opener: str) -> str:
+    return (
+        f"Kimi Code takes a line that opens with {opener} as a command of its own, not a message, "
+        "even with blanks or unseen characters before it, and rlx cannot see what such a command "
+        f"opens (one of them sets its permission mode), so it types none into it — say it "
+        f"without the {opener} first"
+    )
+
+
 @pytest.mark.parametrize(
     ("text", "refused"),
     [
@@ -610,23 +622,67 @@ def test_its_machines_policy_is_read_by_every_spelling_as_kimi_merges_it(
         ("  /yolo", "/"),
         ("/permission", "/"),
         ("!rm -rf here", "!"),
+        # What Kimi Code drops before it reads the line (2.9.0: `handlePaste` keeps nothing
+        # below U+0020 but the line break, `submitValue` trims): the tester's round-4 lines,
+        # and one of each category the rule names (Cc, Cf, Zs, Zl, Zp, and isspace's own).
+        ("\ufeff/auto", "/"),
+        ("\x01/auto", "/"),
+        ("\x01!touch f", "!"),
+        ("\ufeff\x01 \t!touch f", "!"),
+        ("\x1b/auto", "/"),
+        ("\x7f/auto", "/"),
+        ("\x85/auto", "/"),
+        ("\u200b/auto", "/"),
+        ("\u2060!ls", "!"),
+        ("\u00a0/auto", "/"),
+        ("\u3000/auto", "/"),
+        ("\u2028/auto", "/"),
+        ("\u2029/auto", "/"),
+        ("\n/auto", "/"),
+        ("\r\n!ls", "!"),
+        ("\x1c/auto", "/"),
         ("ok", None),
+        ("\ufeffok", None),
         ("hello\n/auto", None),  # one bracketed paste: its later lines are the message's
         ("look at /etc/hosts", None),
+        ("\u2215auto", None),  # a division slash is no slash
+        ("\ufeff", None),
+        ("", None),
     ],
 )
 def test_a_line_kimi_code_takes_as_its_own_command_is_not_typed(
     text: str, refused: str | None
 ) -> None:
-    said = fleet_service._a_typed_command(KIMI, text)
-    assert (said is not None) is (refused is not None)
-    if refused is not None:
-        assert said == (
-            f"Kimi Code takes a line typed into it that opens with {refused} as a command of its "
-            "own, not a message, and rlx cannot see what such a command opens (one of them sets "
-            f"its permission mode), so it types none into it — say it without the {refused} first"
-        )
-    assert fleet_service._a_typed_command(CLAUDE, text) is None  # no command_prefixes
+    """``delivery.typed_command``: the one check of every message typed into a pane, read as
+    Kimi Code reads the line (manager on the #110 round-4 reopen)."""
+    said = delivery.typed_command("kimi", text)
+    assert said == (_refused(refused) if refused is not None else None)
+    assert delivery.typed_command("claude", text) is None  # no command_prefixes
+    assert delivery.typed_command(None, text) is None  # no agent's pane
+
+
+def test_the_one_paste_refuses_it_and_asks_tmux_nothing() -> None:
+    """``delivery.paste``, the step every typed message takes, and the deliveries over it: a
+    refused line raises before tmux is asked anything, and leaves no marker."""
+    server = Mock()
+    for line, opener in (("\ufeff/auto", "/"), ("\x01!touch f", "!")):
+        with pytest.raises(delivery.TypedCommand) as refused:
+            delivery.paste(server, "%1", line, agent="kimi")
+        assert str(refused.value) == _refused(opener)
+        with pytest.raises(delivery.TypedCommand):
+            delivery.type_then_enter(
+                server, "%1", line, "coder-1", press="", agent="kimi", origin=prompt_origin.TELL
+            )
+        with pytest.raises(delivery.TypedCommand):
+            delivery.deliver_typed(
+                server, "%1", line, "coder-1", press="", acked=None, reads_box=False,
+                sleep=lambda _s: None, monotonic=lambda: 0.0, agent="kimi", guard=1.0,
+                origin=prompt_origin.TELL,
+            )  # fmt: skip
+        assert prompt_origin.take_origin(line) is None, "no marker left"
+    assert server.method_calls == [], "tmux asked nothing"
+    delivery.paste(server, "%1", "\ufeff/auto", agent="claude")
+    assert server.method_calls == [call.paste("%1", "\ufeff/auto")]
 
 
 def test_no_prompt_the_fleet_types_opens_with_a_command_of_its(
@@ -637,11 +693,11 @@ def test_no_prompt_the_fleet_types_opens_with_a_command_of_its(
     pane = Mock()
     notes: list[str] = []
     typed = fleet_service._type_prompt(
-        _placed("kimi", pane), "/yolo", notes, project=Mock(), session_id="board-1",
+        _placed("kimi", pane), "\u3000/yolo", notes, project=Mock(), session_id="board-1",
         launched=datetime.now(UTC),
     )  # fmt: skip
     assert typed == ("no", None)
-    assert notes == [f"the prompt was NOT typed: {fleet_service._a_typed_command(KIMI, '/yolo')}"]
+    assert notes == [f"the prompt was NOT typed: {_refused('/')}"]
     assert not pane.deliver_typed.called
 
 
@@ -677,8 +733,8 @@ def test_a_resume_with_no_mode_flag_says_the_mode_its_session_keeps(
     _wire(home, *modes)
     assert KIMI.home_mode is not None
     assert KIMI.home_mode.resumed(home, ["--plan"], SID) == (
-        f"Kimi Code resumes {SID} in the permission mode it last ran in, {named}: no flag of "
-        "Kimi Code's sets one that asks, so a resumed session keeps its own"
+        f"Kimi Code resumes {SID} in the permission mode it last ran in, {named}: Kimi Code "
+        "cannot be started asking on a resume, so the session keeps its own"
     )
     assert KIMI.home_mode.resumed(home, ["--yolo"], SID) is None
     from aisquare.core.agent_adapters import kimi

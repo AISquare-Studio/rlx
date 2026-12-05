@@ -388,7 +388,9 @@ class AgentCapabilities:
     command_prefixes: tuple[str, ...] = ()
     """The characters that make a line typed into the agent one of its own commands, not a
     message, where the fleet cannot see what the command opens: rlx types into it no line
-    whose first character (past any blank) is one, and ``fleet tell`` refuses it plainly.
+    whose first character is one, past every blank, control and format character (what Kimi
+    Code drops before it reads the line), and refuses it plainly: ``delivery.typed_command``,
+    the one check, enforced in ``delivery.paste``, the one step every typed message takes.
     Kimi Code's ``/`` (its ``/auto``, ``/yolo``, ``/yes`` and ``/permission`` open a mode picker
     that the next line typed confirms: two tells, ``/auto`` and ``ok``, put an ``ask`` agent in
     Never Ask, tester's q4 on #833) and ``!`` (a ``!`` pasted into its empty prompt is its

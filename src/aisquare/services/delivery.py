@@ -40,6 +40,7 @@ import hashlib
 import os
 import re
 import time
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -48,6 +49,7 @@ from typing import Literal
 
 from aisquare.core import claude_screen as screen
 from aisquare.core import paths, prompt_origin
+from aisquare.core.agent_adapters import recorded_adapter
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.tmux import (
     TmuxError,
@@ -81,8 +83,63 @@ started, the input box still holds the text, and no dialog is drawn."""
 LAST_WAIT = 10.0
 """The wait for an acknowledgement after the last press: 60 s in all with :data:`RE_PRESS`."""
 
+_UNSEEN = frozenset({"Cc", "Cf", "Zs", "Zl", "Zp"})
+"""The Unicode categories an agent's prompt drops before it reads how a typed line opens:
+control characters (Kimi Code 2.9.0's ``handlePaste`` keeps none below U+0020 but the line
+break), format characters (a byte order mark, which its ``submitValue``'s ``trim()`` drops,
+as it does every space and line separator). :func:`typed_command` drops them all, and every
+character ``str.isspace`` calls blank."""
+
 _PASTE_CHIP = re.compile(r"^\[Pasted text #\d+(?: \+\d+ lines?)?\]")
 """What Claude Code draws in the box for a long paste, in place of its text."""
+
+
+# --- a line an agent takes as its own command -------------------------------------------------
+
+
+class TypedCommand(Exception):
+    """:func:`paste` refused ``text``: :func:`typed_command`'s words, and nothing typed."""
+
+
+def typed_command(agent: str | None, text: str | None) -> str | None:
+    """Why ``text`` is not typed into a pane whose launch record says ``agent`` runs there, or
+    ``None``: once every character its prompt drops first is gone (:data:`_UNSEEN`, and
+    blanks), it opens with one that makes a typed line one of the agent's own commands
+    (``capabilities.command_prefixes``: Kimi Code's ``/`` and ``!``). The fleet cannot see what
+    such a command opens: ``/auto`` opens Kimi Code's mode picker and the next Enter chose
+    Never Ask, and a ``!`` line runs in its shell (#110, rounds 3 and 4: ``\ufeff/auto``,
+    ``\x01!touch``). A message's later lines are its own: one of more than one line is typed
+    as one bracketed paste or not at all. The one check of every message the fleet types
+    (:func:`paste`); a caller asks it first only to refuse before anything else it does."""
+    adapter = recorded_adapter(agent) if agent else None
+    if adapter is None or not text or not adapter.capabilities.command_prefixes:
+        return None
+    opener = next((c for c in text if not _dropped(c)), "")
+    if not opener or opener not in adapter.capabilities.command_prefixes:
+        return None
+    return (
+        f"{adapter.label} takes a line that opens with {opener} as a command of its own, not a "
+        "message, even with blanks or unseen characters before it, and rlx cannot see what such "
+        "a command opens (one of them sets its permission mode), so it types none into it — say "
+        f"it without the {opener} first"
+    )
+
+
+def _dropped(char: str) -> bool:
+    return char.isspace() or unicodedata.category(char) in _UNSEEN
+
+
+def paste(server: TmuxServer, pane_id: str, text: str, *, agent: str | None) -> None:
+    """Paste ``text`` into ``pane_id``, where ``agent`` runs as its launch record says (``None``:
+    no agent's, as a pane the fleet did not start): the one step every message the fleet,
+    the remote and the captain type into an agent goes through, and the one place
+    :func:`typed_command` is enforced. A line the agent takes as its own command raises
+    :class:`TypedCommand` before tmux is asked anything (a guard holds every other paste out
+    of ``services``: ``tests/test_one_paste_types_every_message.py``)."""
+    refused = typed_command(agent, text)
+    if refused is not None:
+        raise TypedCommand(refused)
+    server.paste(pane_id, text)
 
 
 # --- the first message on the command line ---------------------------------------------------
@@ -288,6 +345,7 @@ def deliver_typed(
     reads_box: bool,
     sleep: Callable[[float], None],
     monotonic: Callable[[], float],
+    agent: str | None,
     done: str = "typed into its pane at its prompt",
     what: str = "the text",
     guard: float | None = None,
@@ -329,12 +387,16 @@ def deliver_typed(
     ``spawn``, ``wake``…): a marker for the text is left before the paste, so the turn it starts
     records who sent it, and withdrawn when the paste did not go through.
 
+    ``agent`` is the pane's, as its launch record says: a line it takes as its own command
+    (:func:`typed_command`) raises :class:`TypedCommand`, nothing typed, before the guard.
+
     This narrows ``type_then_enter``'s "never a second Enter" rule (review of #259, round
     10) rather than dropping it: a second Enter is pressed only when the first one provably
     did not submit, with the text still there and nothing else on the screen (W0: one
     Enter after the box submitted every stranded prompt). Without ``reads_box`` nothing
     proves that, so one Enter is all there is, as before.
     """
+    _refuse_a_command(agent, text)
     if guard is not None:
         why = draft_guard(server, pane_id, ours=text, quiet=guard)
         if why is not None:
@@ -346,7 +408,9 @@ def deliver_typed(
     waiting = guard is not None and reads_box and holds(box, text)
     marker = prompt_origin.mark_origin(text, origin) if origin is not None else None
     pasted = (
-        PaneWrite("yes", what) if waiting else pane_write(what, lambda: server.paste(pane_id, text))
+        PaneWrite("yes", what)
+        if waiting
+        else pane_write(what, lambda: paste(server, pane_id, text, agent=agent))
     )
     if pasted.typed != "yes":
         if pasted.typed == "no":
@@ -657,6 +721,7 @@ def type_then_enter(
     label: str,
     *,
     press: str,
+    agent: str | None,
     done: str = "typed into its pane at its prompt",
     what: str = "the text",
     gap: float = 0.0,
@@ -675,20 +740,29 @@ def type_then_enter(
     ``done``, or :func:`pasted_unsent` (``press``). The three wrote paste, Enter and
     :func:`pasted_unsent` out each in words of its own (review of #259, round 11, 12/13).
 
-    ``origin`` leaves a marker for the text first, as :func:`deliver_typed` does.
+    ``origin`` leaves a marker for the text first, as :func:`deliver_typed` does, and ``agent``
+    is the pane's: a line it takes as its own command raises :class:`TypedCommand` first.
     """
 
     def enter() -> None:
         sleep(gap)
         server.send_keys(pane_id, "Enter")
 
+    _refuse_a_command(agent, text)
     marker = prompt_origin.mark_origin(text, origin) if origin is not None else None
-    wrote = pane_writes((what, lambda: server.paste(pane_id, text)), ("Enter", enter))
+    wrote = pane_writes((what, lambda: paste(server, pane_id, text, agent=agent)), ("Enter", enter))
     if wrote.typed == "yes":
         return TellResult("yes", done)
     if wrote.typed == "no" and not wrote.went:
         prompt_origin.unmark_origin(marker)
     return pasted_unsent(wrote, label, press=press) if wrote.went else wrote
+
+
+def _refuse_a_command(agent: str | None, text: str) -> None:
+    """:func:`paste`'s refusal, raised before a delivery leaves its marker or reads the pane."""
+    refused = typed_command(agent, text)
+    if refused is not None:
+        raise TypedCommand(refused)
 
 
 def pasted_unsent(entered: PaneWrite, label: str, *, press: str, put: str = "pasted") -> TellResult:

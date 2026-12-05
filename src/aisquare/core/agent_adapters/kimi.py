@@ -273,10 +273,12 @@ class KimiHomeMode:
         body = kimi_config.with_value(text, MODE_KEY, ASKS, name=MODE_FIELD)
         if body != text:
             agents.write_settings_text(path, body.encode("utf-8"))
-        said = kimi_config.spelled(*found[-1]) if found else f"no {MODE_KEY}"
+        # In rlx's words, as every note a spawn's receipt shows (no key as the file spells
+        # it: tests/test_codex_flag_words.py); the refusal on a home of yours names the line.
+        was = _mode_named(found[-1][1]) if found else "a mode rlx could not read"
         return (
-            f"{LABEL}'s {path} had {said}, a slot rlx made: set it to "
-            f"{json.dumps(ASKS)} (Always Ask), so this launch asks as its intent says"
+            f"{LABEL} in this slot was set to {was} ({path}); rlx made the slot, so it set it "
+            "to Always Ask, which this launch's intent asks for"
         )
 
     def resumed(self, home: Path, args: Sequence[str], session_id: str) -> str | None:
@@ -287,11 +289,20 @@ class KimiHomeMode:
         if any(word in _OWN_MODE_FLAGS for word in args):
             return None
         mode = session_mode(home, session_id)
-        named = f"{MODE_NAMES.get(mode, mode)} ({mode})" if mode else "which rlx could not read"
+        named = _mode_named(mode) if mode else "which rlx could not read"
         return (
             f"{LABEL} resumes {session_id} in the permission mode it last ran in, {named}: "
-            f"no flag of {LABEL}'s sets one that asks, so a resumed session keeps its own"
+            f"{LABEL} cannot be started asking on a resume, so the session keeps its own"
         )
+
+
+def _mode_named(mode: object) -> str:
+    """A permission mode as Kimi Code's window names it, its value after: "Never Ask (auto)"."""
+    return (
+        f"{MODE_NAMES[mode]} ({mode})"
+        if isinstance(mode, str) and mode in MODE_NAMES
+        else (f"a mode it does not name ({mode})")
+    )
 
 
 _SESSION_FLAGS = ("-S", "--session", "-r", "--resume")

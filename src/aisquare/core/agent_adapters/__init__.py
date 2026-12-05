@@ -193,7 +193,7 @@ refuses every agent a second within 3 s; empty for an agent that asks for a seco
 Claude Code's; each must be a key the pad reaches the agent as),
 `starts_at_its_prompt` (its `SessionStart` fires once it is at rest at its prompt,
 Claude Code's), `resumes_at_its_prompt` (only a resumed session's `SessionStart` does, a new
-one's coming with its first prompt: Kimi Code's), `command_prefixes` (the characters that make a typed line one of its own commands, whose picker the fleet cannot see: no line opening with one is typed into it, and `fleet tell` refuses it plainly; Kimi Code's `/` and `!`, until KB3 reads its screen), `takes_a_quick_enter` (a typed line's Enter comes 0.1 s after its text is
+one's coming with its first prompt: Kimi Code's), `command_prefixes` (the characters that make a typed line one of its own commands, whose picker the fleet cannot see: no line opening with one, past blanks and unseen characters, is typed into it by any path, refused plainly in `delivery.paste`, the one step every typed message takes; Kimi Code's `/` and `!`, until KB3 reads its screen), `takes_a_quick_enter` (a typed line's Enter comes 0.1 s after its text is
 in the box, as 0.9.2 typed Claude Code's; without it 0.2 s, since Codex reads keys arriving in
 one burst as a paste), `resumes_across_homes`, `resume_keeps_system_prompt` (a
 resumed session keeps the system prompt `system_prompt_args` gave its first launch and

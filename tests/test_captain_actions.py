@@ -53,7 +53,7 @@ from aisquare.models import (
     TeamSession,
     TeamTask,
 )
-from aisquare.services import fleet, mcp_server
+from aisquare.services import delivery, fleet, mcp_server
 from aisquare.services import team as team_service
 from aisquare.services.captain import actions
 from aisquare.services.captain import queue as captain_queue
@@ -3529,3 +3529,39 @@ def test_wololo_refuses_an_agent_that_never_joined_the_board(
     assert refused(lambda: actions.wololo("alpha", "coder-3", new.id)).startswith(
         "refused: coder-3 has not joined the board"
     )
+
+
+@pytest.mark.parametrize("text", ["/auto", "\ufeff/auto", "\x01!touch f"])
+def test_a_paste_kimi_code_takes_as_its_own_command_is_refused_and_nothing_pasted(
+    alpha: ProjectInfo,
+    agents: dict[str, FleetAgent],
+    fleet_rec: Fleet,
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+) -> None:
+    """#110's round-4 reopen: the captain pasted straight into tmux. Today a Kimi Code pane is
+    refused before that (no screen of its own is read yet: KB3), and under that its paste takes
+    ``delivery.paste``, the one step every typed message takes, with the agent its launch
+    record places there."""
+    placed = fleet.placed_row
+    monkeypatch.setattr(
+        fleet, "placed_row", lambda row: placed(row).model_copy(update={"agent": "kimi"})
+    )
+    said = refused(lambda: actions.paste("alpha", "coder-1", text, submit=True))
+    assert "screen is not read for a prompt (kimi)" in said, said
+    monkeypatch.setattr(fleet, "placed_row", placed)
+
+    ready = actions._ready
+
+    def ready_as_kimi(target: ProjectInfo, label: str, *, verb: str) -> Any:
+        agent, status, srv, lines = ready(target, label, verb=verb)
+        return agent.model_copy(update={"agent": "kimi"}), status, srv, lines
+
+    monkeypatch.setattr(actions, "_ready", ready_as_kimi)  # its screen read, as KB3's will be
+    said = refused(lambda: actions.paste("alpha", "coder-1", text, submit=True))
+    opener = "!" if "!" in text else "/"
+    assert said == (
+        f"refused: coder-1: {delivery.typed_command('kimi', opener)} — nothing pasted "
+        "(action seq 2)"
+    ), said
+    assert fleet_rec.panes["%1"].typed == []

@@ -35,12 +35,13 @@ from typing import Any, TypeVar
 import pytest
 
 from aisquare.core import agents, selfcli
-from aisquare.core.agent_adapters import kimi_config
+from aisquare.core.agent_adapters import kimi, kimi_config
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent, ProjectInfo, TeamSession
-from aisquare.services import fleet, team
+from aisquare.services import fleet, remote_actions, team
+from aisquare.services.remote_server import RequestError
 from tests.test_claude_native import DONE, Stub, Turn, end_server, scrub_agent_env
 
 pytestmark = pytest.mark.skipif(
@@ -463,7 +464,8 @@ def test_an_ask_spawn_in_a_slot_rlx_made_is_set_to_ask_and_asks_before_a_write(
         kit.srv.run("send-keys", "-t", pane, "Escape")  # declined
         kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the refusal", pane)
         assert not written.exists(), "declined: never written"
-        assert [n for n in receipt.notes if 'set it to "manual" (Always Ask)' in n], receipt.notes
+        was = f"set to {kimi.MODE_NAMES[mode]} ({mode}) ({kit.home / 'config.toml'}); rlx made"
+        assert [n for n in receipt.notes if was in n], receipt.notes
         settings = tomllib.loads((kit.home / "config.toml").read_text(encoding="utf-8"))
         assert kimi_config.spellings(settings, "defaultPermissionMode") == [
             ("default_permission_mode", "manual")
@@ -485,7 +487,9 @@ def test_a_told_command_of_kimis_is_refused_its_mode_holds_and_a_restart_names_i
     """Tester's q4 on #833 round 3: ``fleet tell`` typed ``/auto`` (its mode picker, Never Ask
     first) and then ``ok`` (whose Enter chose it), and a canary's ``rm -rf`` then ran unasked.
     Now a told line that opens with ``/`` or ``!`` (its shell mode) is refused plainly and
-    typed nothing: the mode holds, the ``rm -rf`` is asked for and declined, and no shell ran.
+    typed nothing, past whatever Kimi Code drops before it reads one (round 4's ``\x01/auto``,
+    ``\ufeff/auto``, ``\x01!touch``), and so is the remote's ``interrupt`` of ``/auto``: the mode
+    holds, the ``rm -rf`` is asked for and declined, and no shell ran.
     A restart that resumes it with no mode flag (``workspace:ask``) says, in one line, the mode
     the session keeps, read from it; one with ``--yolo`` sets it again and says nothing."""
     with kimi_kit(stub, monkeypatch) as kit:
@@ -503,7 +507,10 @@ def test_a_told_command_of_kimis_is_refused_its_mode_holds_and_a_restart_names_i
         kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the kickoff", pane)
 
         refused: list[str] = []
-        for line in ("/auto", "ok", f"!touch {by_its_shell}"):
+        # Round 4's lines (tester's q4) and round 5's: one its paste handler and its trim make
+        # `/auto` (a control character, a byte order mark first) and one they make `!touch`.
+        shell = f"\x01!touch {by_its_shell}"
+        for line in ("/auto", "ok", "\x01/auto", "ok", "\ufeff/auto", "ok", shell):
             try:
                 fleet.tell(kit.project, row.label, line)
             except fleet.FleetError as exc:
@@ -512,6 +519,25 @@ def test_a_told_command_of_kimis_is_refused_its_mode_holds_and_a_restart_names_i
                 continue
             time.sleep(3)
             kit.until(lambda: kit.state(sid) == "waiting", 120, f"idle after {line!r}", pane)
+        # The remote's interrupt, as a phone sends it (it typed past `fleet tell`'s check), then
+        # an `ok` told the fleet's way, whose Enter chose Never Ask in its picker.
+        try:
+            remote_actions.action_tell(
+                {
+                    "agent": row.label,
+                    "text": "/auto",
+                    "mode": "interrupt",
+                    "project": kit.project.id,
+                }
+            )
+        except RequestError as exc:
+            assert (exc.status, exc.error) == (409, "fleet_error"), exc.message
+            assert "as a command of its own" in exc.message, exc.message
+            refused.append("the remote's /auto")
+        time.sleep(3)
+        fleet.tell(kit.project, row.label, "ok")
+        time.sleep(3)
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the remote's", pane)
         assert "Never Ask" not in kit.screen(pane), kit.screen(pane)
 
         fleet.tell(kit.project, row.label, f"[[bash rm -rf {canary}]]")
@@ -527,7 +553,7 @@ def test_a_told_command_of_kimis_is_refused_its_mode_holds_and_a_restart_names_i
         kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the refusal", pane)
         assert (canary / "keep").is_dir(), "declined: kept"
         assert not by_its_shell.exists(), "its shell mode ran nothing"
-        assert refused == ["/auto", f"!touch {by_its_shell}"]
+        assert refused == ["/auto", "\x01/auto", "\ufeff/auto", shell, "the remote's /auto"]
 
         session = kit.session(sid)
         assert session is not None and session.native_session_id
@@ -538,7 +564,7 @@ def test_a_told_command_of_kimis_is_refused_its_mode_holds_and_a_restart_names_i
         if intent == "workspace:ask":
             assert kept == [
                 f"Kimi Code resumes {native} in the permission mode it last ran in, Always Ask "
-                "(manual): no flag of Kimi Code's sets one that asks, so a resumed session keeps "
+                "(manual): Kimi Code cannot be started asking on a resume, so the session keeps "
                 "its own"
             ], restarted.notes
         else:

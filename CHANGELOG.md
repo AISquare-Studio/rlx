@@ -52,9 +52,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a spawn there refuses, naming the file and the line, when your home sets another mode, or
   when your machine's Kimi Code policy does: an intent that asks never runs looser. Every
   spelling Kimi Code reads that setting by counts (`defaultPermissionMode` too, the last in
-  the file winning). `fleet tell` types no line that opens with `/` or `!` into a Kimi Code
-  agent and refuses it plainly: Kimi Code takes it as a command of its own, `/auto` among
-  them, which opens a picker that sets its permission mode, and `!` is its shell mode. A
+  the file winning). rlx types no line that opens with `/` or `!` into a Kimi Code agent,
+  whoever sends it (`fleet tell`, a spawn's or a restart's prompt, the Remote's tell in each
+  mode, the captain), and refuses it plainly: Kimi Code takes it as a command of its own,
+  `/auto` among them, which opens a picker that sets its permission mode, and `!` is its
+  shell mode. The line is read as Kimi Code reads it: blanks, control characters and unseen
+  ones such as a byte order mark before it do not hide it. A
   restart that resumes a Kimi Code session with an intent that asks says, in one line,
   that the session keeps the mode it last ran in, and names it. Its
   accounts, usage, limits and transcripts, and its screens in rlx's windows, come next. In a
