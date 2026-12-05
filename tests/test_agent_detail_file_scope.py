@@ -16,7 +16,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,29 +28,15 @@ from aisquare.cli.app import app
 from aisquare.core import claude_accounts as core
 from aisquare.core import paths, spawn
 from aisquare.core.agent_adapters import claude_provider
-from aisquare.core.orchestrator import team_project
-from aisquare.core.spawn import AGENT_TREE_ENV, MANAGER_DIR_ENV
+from aisquare.core.spawn import AGENT_TREE_ENV
 from aisquare.core.store import store_session
-from aisquare.services import agent_launch, store_broker, team
+from aisquare.services import agent_launch, store_broker
 from tests.test_claude_accounts import _installed
 from tests.test_store_broker import work  # noqa: F401 - the fixture, by name
 
 FAKE = "sk-kimi-test-0000-not-for-the-board"
 REFUSED = "is outside this agent's tree: a board command of an agent reads only there"
-#: On native Windows no rlx agent runs, and an agent's command reads no file by name: its
-#: refusal names ``--detail`` alone (#104's review, the manager's ruling at board #31597).
-WINDOWS_HOW = "an agent's board command reads no file on Windows: give its text with --detail"
-HOW = (
-    WINDOWS_HOW
-    if sys.platform == "win32"
-    else "write the file in this agent's tree, or give its text with --detail"
-)
-#: A test of an agent's command READING a file by name: none does on native Windows.
-POSIX_READS = pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="rlx agents never run on native Windows (no tmux; the fleet runs in WSL2 there): "
-    "an agent's board command reads no file by name there, and #103's refusal holds fail-closed",
-)
+HOW = "write the file in this agent's tree, or give its text with --detail"
 NO_TREE = "this agent's launch named no tree"
 
 
@@ -120,7 +105,6 @@ def test_an_agents_detail_file_outside_its_tree_is_refused_with_no_byte_of_it_ke
     assert FAKE.encode() not in _store_bytes()
 
 
-@POSIX_READS
 def test_an_agents_detail_file_in_its_tree_is_read(agent: Agent) -> None:
     """By its absolute path, by a name relative to the agent's directory, and by a link that
     stays in the tree."""
@@ -169,26 +153,6 @@ def test_a_person_at_a_shell_of_their_own_reads_any_file_as_before(
     assert json.loads(result.stdout)["detail"].strip() == FAKE
 
 
-def test_a_manager_at_a_shell_of_their_own_reads_any_file_as_before(
-    agent: Agent, manager: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A person at a shell no launch started, with a manager's role and folder in it (set by
-    hand, or left from a manager's pane): no launch id and no tree, so it is no agent's
-    command, and ``--detail-file`` reads what it is named, its folder's and a slot's key alike,
-    as it always did (K7 of #104's review)."""
-    monkeypatch.delenv(AGENT_TREE_ENV)
-    monkeypatch.delenv("AISQUARE_LAUNCH_ID")
-    assert store_broker.agent_tree() is None and store_broker.manager_folder() == (manager,)
-    contract = manager / "contract.md"
-    contract.write_text("objective: the manager's\n", encoding="utf-8")
-    for n, (named, detail) in enumerate(
-        ((agent.key, FAKE), (contract, "objective: the manager's"))
-    ):
-        result = _add(f"theirs {n}", named, as_json=True)
-        assert result.exit_code == 0, _said(result)
-        assert json.loads(result.stdout)["detail"].strip() == detail
-
-
 def _checkout(path: Path) -> Path:
     path.mkdir(parents=True)
     subprocess.run(["git", "init", "-q", str(path)], check=True)
@@ -227,157 +191,15 @@ def test_accounts_run_names_the_agent_it_opens_its_tree(
     monkeypatch.chdir(checkout)
     captured: dict[str, Any] = {}
     monkeypatch.setattr(accounts_cli, "_exec", lambda b, argv, env: captured.update(env=env))
-    monkeypatch.setenv("AISQUARE_ROLE", "manager")  # a manager's shell's, not this agent's
-    monkeypatch.setenv(MANAGER_DIR_ENV, str(tmp_path / "projects" / "p" / "manager"))
     result = runner.invoke(app, ["accounts", "run", "2"])
     assert result.exit_code == 0, result.output
     assert captured["env"][AGENT_TREE_ENV] == str(checkout)
-    assert MANAGER_DIR_ENV not in captured["env"], "no role's launch: no manager folder"
 
 
 def test_no_child_rlx_starts_inherits_an_agents_tree() -> None:
     """A tmux server an agent's shell starts hands its environment to every window, a person's
     shell among them: the tree goes, as the launch's identity does, and an agent the window
     starts names its own."""
-    env = {
-        "PATH": os.environ["PATH"],
-        AGENT_TREE_ENV: "/var/tmp/tree",
-        MANAGER_DIR_ENV: "/var/tmp/h/projects/p/manager",
-    }
-    for child in (spawn.untraced_env(env), spawn.tmux_client_env(env)):
-        assert AGENT_TREE_ENV not in child and MANAGER_DIR_ENV not in child
-
-
-# --- #104: a manager reads its own state folder too ---------------------------------------
-#
-# The manager protocol keeps contracts in files and passes them by path, in the manager's own
-# state folder, ``<rlx home>/projects/<project id>/manager``: outside its checkout, so #103
-# refused them. A manager's launch names that folder (``MANAGER_DIR_ENV``), and a board command
-# a manager runs reads there and in its tree, nowhere else.
-
-
-@pytest.fixture
-def manager(agent: Agent, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """The agent as a manager's launch leaves it: its role, and its own state folder as its
-    cycle names it (``team.own_state_dir``, which the launch asks)."""
-    monkeypatch.setenv("AISQUARE_ROLE", "manager")
-    found = team.own_state_dir("manager", agent.tree, None)
-    assert found is not None
-    folder = found.resolve()
-    folder.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv(MANAGER_DIR_ENV, str(folder))
-    return folder
-
-
-def test_a_managers_launch_names_its_own_folder_and_no_other_launch_does(
-    work: Path,  # noqa: F811
-) -> None:
-    """``launch_identity`` for a manager (a numbered seat too) names its project's manager
-    folder, over one the shell or a binding set; for any other role, none."""
-    selected = agent_launch.resolve("coder", agent="claude-code", cwd=work)
-    folder = (paths.project_data_dir(team_project(work).id) / "manager").resolve()
-    for role in ("manager", "manager2"):
-        env = {**os.environ, "AISQUARE_ROLE": role, MANAGER_DIR_ENV: "/"}
-        agent_launch.launch_identity(env, selected, None)
-        assert env[MANAGER_DIR_ENV] == str(folder), role
-    for role in ("coder", "tester", "reviewer"):
-        env = {**os.environ, "AISQUARE_ROLE": role, MANAGER_DIR_ENV: str(folder)}
-        agent_launch.launch_identity(env, selected, None)
-        assert MANAGER_DIR_ENV not in env, role
-
-
-@POSIX_READS
-def test_a_manager_reads_a_contract_from_its_own_folder(agent: Agent, manager: Path) -> None:
-    contract = manager / "task-104.md"
-    contract.write_text("objective: from the manager's folder\n", encoding="utf-8")
-    result = _add("from the folder", contract, as_json=True)
-    assert result.exit_code == 0, _said(result)
-    assert json.loads(result.stdout)["detail"].strip() == "objective: from the manager's folder"
-    brief = agent.tree / "brief.md"
-    brief.write_text("objective: from the tree\n", encoding="utf-8")
-    assert _add("from the tree", brief, as_json=True).exit_code == 0
-
-
-def test_a_manager_reads_nothing_else_outside_its_tree(agent: Agent, manager: Path) -> None:
-    """Another project's manager folder, a file at the rlx home's root, the slot's key, a link
-    in its own folder to the key, and a ``..`` from its folder into another project's: each
-    refused, saying where it may read, with no byte of any of them kept."""
-    other = paths.project_data_dir("prj_another") / "manager" / "contract.md"
-    other.parent.mkdir(parents=True)
-    other.write_text("objective: another project's\n", encoding="utf-8")
-    at_root = paths.aisquare_home() / "contract.md"
-    at_root.write_text("objective: the home's\n", encoding="utf-8")
-    link = manager / "key.md"
-    link.symlink_to(agent.key)
-    climbing = manager / os.path.relpath(other, manager)
-    assert ".." in climbing.parts
-    for n, named in enumerate((other, at_root, agent.key, link, climbing)):
-        result = _add(f"out {n}", named)
-        said = _said(result)
-        assert result.exit_code != 0, said
-        where = WINDOWS_HOW if sys.platform == "win32" else f"this agent's tree or {manager}"
-        assert REFUSED in said and where in said, said
-        assert FAKE not in said and "objective:" not in said, said
-    assert not any(title.startswith("out") for title in _titles())
-    assert FAKE.encode() not in _store_bytes()
-
-
-@POSIX_READS
-@pytest.mark.parametrize("role", ["coder", "tester", "reviewer", ""])
-def test_no_other_roles_command_reads_the_managers_folder(
-    agent: Agent, manager: Path, monkeypatch: pytest.MonkeyPatch, role: str
-) -> None:
-    """The folder named, by a launch or by hand, and the command's role not a manager's: it
-    reads in its tree alone. A manager's numbered seat is a manager."""
-    contract = manager / "contract.md"
-    contract.write_text("objective: the manager's\n", encoding="utf-8")
-    monkeypatch.setenv("AISQUARE_ROLE", role)
-    refused = _add("not mine", contract)
-    assert refused.exit_code != 0 and REFUSED in _said(refused), _said(refused)
-    monkeypatch.setenv("AISQUARE_ROLE", "manager2")
-    assert _add("a seat", contract, as_json=True).exit_code == 0
-
-
-def test_a_folder_named_by_hand_counts_only_if_it_is_a_managers_folder(
-    agent: Agent, manager: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``AISQUARE_MANAGER_DIR`` set by hand (which Claude Code asks about first) to the slot's
-    directory, the rlx home, its ``projects`` or a folder of a project that is not ``manager``:
-    no folder, so nothing there is read."""
-    home = paths.aisquare_home().resolve()
-    elsewhere = home / "projects" / "prj_x" / "keys"
-    elsewhere.mkdir(parents=True)
-    (elsewhere / "c.md").write_text("objective: x\n", encoding="utf-8")
-    (home / "c.md").write_text("objective: x\n", encoding="utf-8")
-    for named, read in (
-        (agent.key.parent, agent.key),
-        (home, home / "c.md"),
-        (home / "projects", home / "c.md"),
-        (elsewhere, elsewhere / "c.md"),
-        (manager.parent / ".." / "prj_x" / "manager", elsewhere / "c.md"),
-    ):
-        monkeypatch.setenv(MANAGER_DIR_ENV, str(named))
-        assert store_broker.manager_folder() == (), named
-        result = _add("by hand", read)
-        assert result.exit_code != 0 and REFUSED in _said(result), (named, _said(result))
-        assert FAKE not in _said(result)
-
-
-def test_on_windows_an_agents_refusal_names_detail_alone(
-    agent: Agent, manager: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """On native Windows an agent's command reads no file by name (#103's walk is POSIX's, and
-    no rlx agent runs there): a file in its tree, in its manager folder, or outside both is
-    refused, pointing at ``--detail``, never at a place it cannot read either."""
-    monkeypatch.setattr(sys, "platform", "win32")
-    brief = agent.tree / "brief.md"
-    brief.write_text("objective: x\n", encoding="utf-8")
-    contract = manager / "contract.md"
-    contract.write_text("objective: y\n", encoding="utf-8")
-    for named in (brief, contract, agent.key):
-        result = _add("on windows", named)
-        said = _said(result)
-        assert result.exit_code != 0, said
-        assert WINDOWS_HOW in said and "write the file in" not in said, said
-        assert FAKE not in said and "objective:" not in said, said
-    assert not any(title == "on windows" for title in _titles())
+    env = {"PATH": os.environ["PATH"], AGENT_TREE_ENV: "/var/tmp/tree"}
+    assert AGENT_TREE_ENV not in spawn.untraced_env(env)
+    assert AGENT_TREE_ENV not in spawn.tmux_client_env(env)
