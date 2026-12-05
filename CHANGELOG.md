@@ -34,6 +34,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   questions, and its tokens per model, which count as included in the Kimi plan and are
   never priced. In a terminal of your own, Kimi Code asks once per folder whether to trust
   it, as it always does.
+  Its accounts are slots of their own, each with its own Kimi Code home: `rlx accounts add
+  --agent kimi` makes one, runs Kimi Code's device-code sign-in in it (the global region
+  unless `--region china` names the other) and says who signed in. A new slot stays out of
+  automatic selection until you enable it (`rlx accounts enable <slot>`). `accounts list` and
+  the Accounts page read its session window and its month, its name, and its plan in a Kimi
+  key account's words (*Kimi Allegretto*); the page's *+ Add account* ▾ offers *Kimi Code
+  (native, beta)* beside *Kimi (Claude Code on a Kimi key)* wherever Kimi Code is installed or
+  has a slot. A session that reaches the monthly quota is parked and its slot marked until a
+  reading shows a new month. The agent is handed to another enabled Kimi Code slot with room,
+  starting fresh there with the hand-off brief, and to an account of another agent only once
+  every Kimi Code slot is full and `[accounts] cross_agent_handover` is on.
   A Kimi model named with no agent (`rlx fleet spawn coder --model k3.1-pro`, or `rlx launch
   coder -- --model k3.1-pro`) never moves to the beta agent by itself: it runs Claude Code on
   an enabled Kimi account first, Kimi Code CLI only with `--agent kimi`, a role binding or
