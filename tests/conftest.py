@@ -1870,6 +1870,12 @@ def keychain_guard(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
 
 rlx_network_guard.install()  # in this process from its first test on (#80)
 
+#: What a child's probe reads on ``sys`` to say the network guard is in it
+#: (``rlx_network_guard.installed()``) without importing the guard: only this file and the
+#: guard's own may name it (``test_no_test_reaches_the_network``). A test hands it to its probe as
+#: a value (``tests/test_kimi_e2e_knock_outs.py``).
+NETWORK_GUARD_MARK = rlx_network_guard.INSTALLED_MARK
+
 #: Names the venv a scratch run made for itself, by its prefix (``sys.prefix``): the suite's
 #: ``.pth`` may go in there, as on CI (:func:`run_owns_the_venv`).
 OWN_VENV_VAR = "RLX_TESTS_OWN_VENV"
