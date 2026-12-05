@@ -1,23 +1,41 @@
 """The knock-outs of the native Kimi end-to-end scenario (#122, ``tests/test_kimi_native_e2e.py``).
 
 ``AISQUARE_KIMI_E2E_KNOCK_OUT=<step>`` names one of :data:`KNOCK_OUTS`: the product piece that
-step stands on, broken. The scenario breaks it in its own process, and puts this folder on
-``PYTHONPATH`` so that, as ``sitecustomize``, it is broken in every Python process its agents
-start too: their hooks, the hand-over worker, the board commands their model runs. Without the
-variable this file does nothing; CI never sets it.
+step stands on, broken. The scenario breaks it in its own process, and puts this folder first on
+``PYTHONPATH`` (:func:`pythonpath`) so that, as ``sitecustomize``, it is broken in every Python
+process its agents start too: their hooks, the hand-over worker, the board commands their model
+runs. Without the variable this file breaks nothing; CI never sets it.
+
+Python loads one ``sitecustomize``, the first on its path, and this one stands before the suite's
+own (``tests/keychain_guard``: the Keychain guard, the network guard and the children's Keychain
+fake). So, as ``sitecustomize``, it runs that one first, by its path (:data:`GUARD`), before it
+breaks anything: a knocked-out child is guarded as every child of the suite is
+(``tests/test_kimi_e2e_knock_outs.py``).
 """
 
 from __future__ import annotations
 
 import importlib
 import os
+import runpy
 from collections.abc import Callable
 from contextlib import suppress
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any
 
 VARIABLE = "AISQUARE_KIMI_E2E_KNOCK_OUT"
+SITE = Path(__file__).resolve().parent
+"""This folder: first on the agents' ``PYTHONPATH`` while a knock-out is asked for."""
+GUARD = SITE.parent / "keychain_guard" / "sitecustomize.py"
+"""The suite's own ``sitecustomize``, which this one stands before: run first, always."""
 Set = Callable[[Any, str, Any], None]
+
+
+def pythonpath(held: str | None) -> str:
+    """``PYTHONPATH`` for a knocked-out run's agents: this folder, then what it was (the suite's
+    guard folder first in it, ``tests/conftest.py``'s ``keychain_guard``)."""
+    return os.pathsep.join(filter(None, (str(SITE), held)))
 
 
 def _refused(*_args: object, **_kwargs: object) -> Any:
@@ -101,6 +119,10 @@ def knock_out(name: str, put: Set = setattr) -> None:
     KNOCK_OUTS[name](put)
 
 
-if (_asked := os.environ.get(VARIABLE)) in KNOCK_OUTS:
-    with suppress(ImportError):  # a Python that runs no rlx
-        knock_out(_asked)
+if __name__ == "sitecustomize":
+    # The suite's guards first, as the sitecustomize this one stands before would have: a
+    # guard that cannot run raises here, and nothing below breaks anything unguarded.
+    runpy.run_path(str(GUARD), run_name="rlx_tests_guard_site")
+    if (_asked := os.environ.get(VARIABLE)) in KNOCK_OUTS:
+        with suppress(ImportError):  # a Python that runs no rlx
+            knock_out(_asked)
