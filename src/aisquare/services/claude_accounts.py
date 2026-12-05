@@ -4362,11 +4362,7 @@ def fleet_headroom_by_account(
     per-number fields (``left_by_slot`` and the rest, 0.9.2's keys) give such a number's figure
     as Claude Code's account's (:func:`_by_number`); :attr:`HeadroomSummary.limit_by_account`
     and ``week_left_by_account`` give each account's."""
-    enabled = [
-        account
-        for account in accounts
-        if not account.disabled and core.auto_selectable(account)  # a Kimi slot once opted in
-    ]
+    enabled = [account for account in accounts if counts_in_fleet(account)]
     read = [readings[key] for key in map(account_key, enabled) if key in readings]
     needs_login = sum(1 for reading in read if reading.needs_login)
     if not enabled:
@@ -4422,6 +4418,15 @@ def fleet_headroom_by_account(
         limit_by_account=used_by,
         week_left_by_account=week_left,
     )
+
+
+def counts_in_fleet(account: ClaudeAccount) -> bool:
+    """Whether ``account`` is one of the fleet's for its room: enabled, and one an automatic
+    pick may take (a Kimi slot once the owner opted it in, decision 100). The one test both the
+    figures (:func:`fleet_headroom_by_account`) and the words that count the accounts behind
+    them (:func:`counted_words`) apply, so the line never counts an account whose figures it
+    leaves out (#124 FL1)."""
+    return not account.disabled and core.auto_selectable(account)
 
 
 def limit_by_account(
@@ -4510,10 +4515,12 @@ def reread_plans(statuses: Sequence[ClaudeAccountStatus]) -> None:
 def counted_words(counted: Sequence[ClaudeAccountStatus], read: int) -> str:
     """What the fleet line counts, before its first figure: ``All 3 Claude Code accounts``,
     ``All 4 accounts, 3 read`` (agents mixed, one with no reading), ``2 enabled Codex accounts``
-    (another is disabled, and the figures leave it out), ``1 Kimi account``. A Kimi-backed slot
-    is named for Kimi, not for the Claude Code it runs, as its row is: by its listed provider
-    (``ClaudeAccountStatus.provider``), with no read of its folder."""
-    enabled = [status for status in counted if not status.account.disabled]
+    (another is disabled, and the figures leave it out), ``1 Kimi account``. An account the
+    figures leave out (:func:`counts_in_fleet`) is left out here too: a disabled one, and a Kimi
+    slot not yet enabled, whose row offers *Enable* as a disabled one's does (#124 FL1). A
+    Kimi-backed slot is named for Kimi, not for the Claude Code it runs, as its row is: by its
+    listed provider (``ClaudeAccountStatus.provider``)."""
+    enabled = [status for status in counted if counts_in_fleet(status.account)]
     kinds = {
         "Kimi" if status.provider is not None else core.agent_label(status.account.agent)
         for status in enabled

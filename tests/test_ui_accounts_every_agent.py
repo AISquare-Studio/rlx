@@ -9,6 +9,7 @@ Claude-only, Claude + Kimi, Claude + Codex + Kimi, and Kimi-only.
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from aisquare.cli.ui.account_menus import KIMI
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.cli.ui.views.accounts import AccountsTable, AccountsView
 from aisquare.core import claude_accounts as core
+from aisquare.core.agent_adapters import claude_kimi, claude_provider
 from aisquare.models import (
     MONTH_WINDOW,
     SESSION_WINDOW,
@@ -331,6 +333,45 @@ Replace key  Disable Remove
 ↑ ↓ account                  session used     week used  month used plan
 ↑ ↓ Kimi Code key            ▮▯▯▯▯ 20%        —          ▮▮▯▯▯ 35%  Kimi Code  ⋯
                              ↻ 2h 05m                    ↻ 18d 16h"""
+    )
+
+
+def _kimi_on_disk(folder: Path, slot: int) -> ClaudeAccountStatus:
+    """:func:`_kimi`, its marker on disk as a fresh ``accounts add --kimi`` writes it: out of
+    automatic selection until the owner enables it (decision 100), which ``core.auto_selectable``
+    reads there. ``folder`` holds the slot's folder: only its ``config_dir`` is read, so it is
+    no home and takes none of a home's names (``test_home_layout``)."""
+    folder = folder / f"kimi-slot-{slot}"
+    folder.mkdir(parents=True)
+    record = {claude_provider.MARKER_FIELD: claude_provider.marker_record("global", "k3.1-pro")}
+    (folder / core.MARKER).write_text(json.dumps(record), encoding="utf-8")
+    account = ClaudeAccount(slot=slot, config_dir=folder, managed=True)
+    return _kimi(slot).model_copy(update={"account": account})
+
+
+def test_a_kimi_slot_not_yet_enabled_is_left_out_of_the_line_as_a_disabled_one_is(
+    tmp_path: Path,
+) -> None:
+    """The line's count and its figures agree (#124 FL1). A Kimi slot held out of automatic
+    selection is no account of the fleet's room, as a disabled one is not: its row offers
+    *Enable*, and the line counts the enabled accounts it read, never "All 3 accounts, 2 read"
+    over three read. Once enabled, it counts, its month with it."""
+    kimi = _kimi_on_disk(tmp_path, 4)
+    overview = _overview(*CLAUDE_ONLY.accounts, kimi)
+    table, fleet, _ = _snapshot(overview)
+    assert table.splitlines()[-2].endswith("Kimi Ultra Replace key  Enable  Remove"), table
+    assert fleet == (
+        "2 enabled Claude Code accounts: 44% left now · week: 0.9 of 2 accounts left · "
+        f"next weekly reset {_reset(timedelta(days=2, hours=4))} (two@example.com)"
+    )
+
+    assert claude_kimi.set_auto(kimi.account, True)
+    table, fleet, _ = _snapshot(overview)
+    assert table.splitlines()[-2].endswith("Replace key  Disable Remove"), table
+    assert fleet == (
+        "All 3 accounts: 51% left now · week: 0.9 of 2 accounts left · "
+        "month: 0.7 of 1 account left · "
+        f"next weekly reset {_reset(timedelta(days=2, hours=4))} (two@example.com)"
     )
 
 
