@@ -11,8 +11,12 @@ moves to the beta agent by itself. A launch that names a Kimi model and no agent
    ``--agent`` and a project default name the agent above this rung);
 2. else Claude Code, when a Kimi-backed slot is enabled (not disabled, and opted in to
    automatic selection: ``accounts enable``);
-3. else Kimi Code CLI, when one of its own slots is enabled;
-4. else nowhere: a plain refusal naming both ways to add an account (:func:`no_account`).
+3. else Kimi Code CLI, when one of its own slots is enabled (not disabled, and in automatic
+   selection: ``auto_selectable``, which a Kimi Code CLI slot needs an opt-in for once its
+   accounts half lands, decision 100);
+4. else nowhere: a plain refusal (:func:`no_account`) naming the Kimi accounts here that are
+   out of automatic selection and the command that enables one, or, with none, both ways to
+   add one.
 
 And never on an account that does not run it (:func:`runs_on`): a Kimi model runs on a
 Kimi-backed Claude Code slot or a Kimi Code CLI one, never an Anthropic or a Codex account
@@ -22,7 +26,7 @@ module's: every answer here is the one before it for those.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from aisquare.core import program as prog
 from aisquare.core.agent_adapters.claude_kimi import auto_selectable, is_kimi_model
@@ -85,7 +89,15 @@ def _enabled_kimi_backed(account: ClaudeAccount) -> bool:
 
 
 def _enabled_kimi_cli(account: ClaudeAccount) -> bool:
-    return account.agent == _kimi_cli() and not account.disabled
+    return account.agent == _kimi_cli() and not account.disabled and auto_selectable(account)
+
+
+def _kimi_account(account: ClaudeAccount) -> bool:
+    """Whether ``account`` runs Kimi models, enabled or not: a Kimi-backed Claude Code slot or
+    a Kimi Code CLI one."""
+    return account.agent == _kimi_cli() or (
+        account.agent == _claude_code() and provider_of(account) is not None
+    )
 
 
 def agent_for(model: str, *, default: str | None, accounts: Iterable[ClaudeAccount]) -> str:
@@ -98,14 +110,48 @@ def agent_for(model: str, *, default: str | None, accounts: Iterable[ClaudeAccou
         return _claude_code()
     if any(_enabled_kimi_cli(account) for account in listed):
         return _kimi_cli()
-    raise ValueError(no_account(model))
+    raise ValueError(no_account(model, [a for a in listed if _kimi_account(a)]))
 
 
-def no_account(model: str) -> str:
-    """The refusal of a Kimi model no enabled account here runs, naming both ways to add one."""
+def _slots(numbers: Sequence[int]) -> str:
+    """``slot 2``, ``slots 2 and 5``, ``slots 2, 5 and 7``."""
+    if len(numbers) == 1:
+        return f"slot {numbers[0]}"
+    named = [str(number) for number in numbers]
+    return f"slots {', '.join(named[:-1])} and {named[-1]}"
+
+
+def no_account(model: str, off: Sequence[ClaudeAccount] = ()) -> str:
+    """The refusal of a Kimi model no enabled account here runs: the Kimi accounts ``off``
+    automatic selection (disabled, or never opted in) named, with the command that enables
+    one (``accounts enable``, which does both); with none, both ways to add one."""
+    head = f"{model!r} is a Kimi model, and no enabled account here runs one: "
+    if off:
+        slots = [account.slot for account in off]
+        first = str(slots[0])
+        one = len(slots) == 1
+        return (
+            head
+            + f"{_slots(slots)} {'runs' if one else 'run'} Kimi models but "
+            + f"{'is' if one else 'are'} out of automatic selection — "
+            + prog.shell_advice(
+                f"{prog.words('accounts', 'enable', first)}"
+                + ("" if one else " (or another of them)")
+                + (
+                    f", or name it with --account {first}"
+                    if one
+                    else ", or name one with --account"
+                ),
+                app=(
+                    "turn it on in Accounts (Enable), or choose it as the Account"
+                    if one
+                    else "turn one on in Accounts (Enable), or choose one as the Account"
+                ),
+            )
+        )
     return (
-        f"{model!r} is a Kimi model, and no enabled account here runs one: Claude Code runs it "
-        "on a Kimi-backed slot, Kimi Code CLI (beta) on a slot of its own — "
+        head
+        + "Claude Code runs it on a Kimi-backed slot, Kimi Code CLI (beta) on a slot of its own — "
         + prog.shell_advice(
             f"add one ({prog.words(*ADD_KIMI_BACKED)}, then {prog.word()} accounts enable "
             f"<slot>; or {prog.words(*ADD_KIMI_CLI)}), or name another model",

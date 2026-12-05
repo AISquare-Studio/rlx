@@ -212,12 +212,72 @@ def test_the_beta_agent_runs_a_kimi_model_where_only_a_slot_of_its_own_is_enable
     assert (picked.adapter.id, picked.source) == (KIMI_CLI, "model")
 
 
-# --- 4. neither: a plain refusal naming both ways ----------------------------------------------
+def test_a_kimi_cli_slot_never_opted_in_takes_no_bare_kimi_model(
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """ "Enabled" is one thing on rungs 2 and 3: in automatic selection (``auto_selectable``).
+    A Kimi Code CLI slot out of it (as #853's decision 100 holds one the owner never opted in,
+    stood in for here) is not taken by a bare Kimi model, which an account pick would then
+    refuse; the refusal names it with its fix."""
+    _home(monkeypatch, kimi_backed="none")
+    cli = _a_kimi_cli_slot(monkeypatch, tmp_path)
+    selectable = claude_kimi.auto_selectable  # what kimi_routing asks
+    monkeypatch.setattr(
+        kimi_routing,
+        "auto_selectable",
+        lambda account: account.slot != cli.slot and selectable(account),
+    )
+    with pytest.raises(ValueError) as refused:
+        fleet_service.role_agent(project, "coder", model=KIMI_MODEL)
+    assert f"slot {cli.slot} runs Kimi models but is out of automatic selection" in str(
+        refused.value
+    )
 
 
-@pytest.mark.parametrize("kimi_cli", ["none", "disabled"])
-@pytest.mark.parametrize("kimi_backed", ["none", "held out", "disabled"])
-def test_with_no_enabled_kimi_account_a_kimi_model_is_refused_naming_both_ways(
+# --- 4. neither: a plain refusal, naming the fix ----------------------------------------------
+
+
+def _refused(project: ProjectInfo, tmux: FakeTmux) -> str:  # noqa: F811
+    """The refusal of a bare Kimi model, by ``role_agent`` and by a spawn, which opens no
+    window and writes no row."""
+    before = len(tmux.spawned)
+    with pytest.raises(ValueError) as refused:
+        fleet_service.role_agent(project, "coder", model=KIMI_MODEL)
+    said = str(refused.value)
+    with pytest.raises(FleetError) as spawned:
+        fleet_service.spawn(project, "coder", worktree=False, model=KIMI_MODEL)
+    assert said in str(spawned.value)
+    _nothing_spawned(tmux, before)
+    return said
+
+
+def test_with_no_kimi_account_a_kimi_model_is_refused_naming_both_ways_to_add_one(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    codex_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No Kimi account at all: refused before a window opens, naming both ways to add one
+    (and the opt-in a new Kimi-backed slot needs), rather than run the model on work, an
+    Anthropic account, or on the beta agent."""
+    _home(monkeypatch, kimi_backed="none")
+    said = _refused(project, tmux)
+    assert said.startswith(
+        "'k3.1-pro' is a Kimi model, and no enabled account here runs one: Claude Code runs it "
+        "on a Kimi-backed slot, Kimi Code CLI (beta) on a slot of its own — add one ("
+    ), said
+    for way in ("accounts add --kimi", "accounts enable <slot>", "accounts add --agent kimi"):
+        assert way in said, way
+
+
+@pytest.mark.parametrize(
+    ("kimi_backed", "kimi_cli"),
+    [("held out", "none"), ("disabled", "none"), ("none", "disabled"), ("held out", "disabled")],
+)
+def test_with_its_kimi_accounts_out_of_selection_the_refusal_names_them_and_the_fix(
     tmux: FakeTmux,  # noqa: F811
     claude_on_path: Path,  # noqa: F811
     codex_on_path: Path,  # noqa: F811
@@ -227,28 +287,30 @@ def test_with_no_enabled_kimi_account_a_kimi_model_is_refused_naming_both_ways(
     kimi_backed: str,
     kimi_cli: str,
 ) -> None:
-    """No enabled Kimi-backed slot and no enabled Kimi Code CLI slot: the spawn is refused
-    before a window opens, naming both ways to add one (and the opt-in a held-out slot
-    needs), rather than run the model on work, an Anthropic account, or on the beta agent."""
-    _home(monkeypatch, kimi_backed=kimi_backed)
+    """A Kimi account the owner has, out of automatic selection (never opted in, or
+    disabled): the refusal names it and the one command that puts it back
+    (``accounts enable <slot>``, which does both), or ``--account``; never "add one", which
+    told the owner to add an account they already have (the tester's should-fix 1)."""
+    home = _home(monkeypatch, kimi_backed=kimi_backed)
+    off = [home["spare"].slot] if kimi_backed != "none" else []
     if kimi_cli == "disabled":
-        _a_kimi_cli_slot(monkeypatch, tmp_path, disabled=True)
-    before = len(tmux.spawned)
-
-    with pytest.raises(ValueError) as refused:
-        fleet_service.role_agent(project, "coder", model=KIMI_MODEL)
-    said = str(refused.value)
-    assert said.startswith(
-        "'k3.1-pro' is a Kimi model, and no enabled account here runs one: Claude Code runs it "
-        "on a Kimi-backed slot, Kimi Code CLI (beta) on a slot of its own — add one ("
-    ), said
-    for way in ("accounts add --kimi", "accounts enable <slot>", "accounts add --agent kimi"):
-        assert way in said, way
-
-    with pytest.raises(FleetError) as spawned:
-        fleet_service.spawn(project, "coder", worktree=False, model=KIMI_MODEL)
-    assert said in str(spawned.value)
-    _nothing_spawned(tmux, before)
+        off.append(_a_kimi_cli_slot(monkeypatch, tmp_path, disabled=True).slot)
+    said = _refused(project, tmux)
+    head = "'k3.1-pro' is a Kimi model, and no enabled account here runs one: "
+    if len(off) == 1:
+        assert said.startswith(
+            f"{head}slot {off[0]} runs Kimi models but is out of automatic selection — "
+        ), said
+        assert said.endswith(f"accounts enable {off[0]}, or name it with --account {off[0]}")
+    else:
+        assert said.startswith(
+            f"{head}slots {off[0]} and {off[1]} run Kimi models but are out of automatic "
+            "selection — "
+        ), said
+        assert said.endswith(
+            f"accounts enable {off[0]} (or another of them), or name one with --account"
+        )
+    assert "add one" not in said
 
 
 # --- never on an Anthropic or a Codex account ----------------------------------------------------

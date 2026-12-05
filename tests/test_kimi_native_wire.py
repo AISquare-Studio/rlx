@@ -40,7 +40,8 @@ import pytest
 import tests.test_claude_native as native
 from aisquare.core.agent_adapters import kimi_transcript
 from aisquare.core.agent_adapters.kimi_transcript import TRANSCRIPT, last_failure
-from aisquare.services import fleet, team
+from aisquare.services import fleet, remote_needs, team
+from aisquare.services.remote_server import _live_transcript as live_transcript
 from tests.test_claude_native import DONE, Stub
 from tests.test_kimi_native import AGENT, FAKE_KEY, Kit, kimi_kit, model_env
 
@@ -287,8 +288,9 @@ def test_a_fleet_kimis_tui_session_reads_as_each_moment_the_remote_classifies(
         assert session is not None and session.native_session_id
         wire = dict(TRANSCRIPT.conversations(kit.home)).get(session.native_session_id)
         assert wire is not None, "its journal"
+        # Named by its own hooks (#854's blocker 1): what Remote and `metrics ledger` read.
         written = session.transcript_path
-        assert written is None or Path(written) == wire, written
+        assert written is not None and Path(written).resolve() == wire.resolve(), written
         moments: dict[str, int] = {}
 
         def tail() -> Any:
@@ -320,6 +322,17 @@ def test_a_fleet_kimis_tui_session_reads_as_each_moment_the_remote_classifies(
         assert [(call.name, TRANSCRIPT.call_asks(call)) for call in pending] == [
             ("AskUserQuestion", "question")
         ]
+        # Remote, off the board session its hooks named: a question card while it is open,
+        # and the Transcript tab's page down to it.
+        snap = remote_needs.needs_agent_now(kit.project, row.label)
+        assert [(item.kind, item.reason) for item in snap.items] == [
+            ("question", f"{row.label} asks you a question")
+        ], snap.items
+        assert "Which way shall we go?" in (snap.items[0].excerpt or "")
+        page = live_transcript(row.label, kit.project.id, 200, None, 60)
+        shown = page["lines"]
+        assert isinstance(shown, list)
+        assert any("Which way shall we go?" in str(line) for line in shown), shown
         _answer(kit, pane, lambda: not tail().pending, "1")  # its first option, chosen
         waits("waiting")
         moments["question_answered"] = _lines(wire)

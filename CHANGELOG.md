@@ -74,9 +74,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   A Kimi model named with no agent (`rlx fleet spawn coder --model k3.1-pro`, or `rlx launch
   coder -- --model k3.1-pro`) never moves to the beta agent by itself: it runs Claude Code on
   an enabled Kimi account first, Kimi Code CLI only with `--agent kimi`, a role binding or
-  default of it, or when a slot of its own is the only enabled Kimi account, and with neither
-  the launch is refused, naming both ways to add one. A Kimi model is never run on an
-  Anthropic or a Codex account, whether a flag, a role binding or a default names it.
+  default of it, or when a slot of its own is the only enabled Kimi account. With neither, the
+  launch is refused: it names your Kimi account that is out of automatic selection and the
+  command that enables it (`rlx accounts enable 2`), or, with none, both ways to add one. A
+  Kimi model is never run on an Anthropic or a Codex account, whether a flag, a role binding
+  or a default names it.
 
 ### For contributors
 

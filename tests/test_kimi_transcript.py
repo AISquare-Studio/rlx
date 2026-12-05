@@ -64,7 +64,8 @@ def test_a_homes_sessions_are_its_main_journals_each_by_its_id(tmp_path: Path) -
     (``related_files``), no conversation of its own."""
     home, wire = _home(tmp_path)
     assert list(TRANSCRIPT.conversations(home)) == [(SESSION, wire)]
-    for named in ("..", "session_*", "not-a-session", "session_xyz"):
+    # Each a name Windows takes too (no ``*``): a glob's class, an empty id, words.
+    for named in ("..", "session_[0f]", "session_", "not-a-session", "session_xyz"):
         stray = home / "sessions" / "wd_w_0123456789ab" / named / "agents" / "main"
         stray.mkdir(parents=True, exist_ok=True)
         (stray / "wire.jsonl").write_text("{}\n", encoding="utf-8")
