@@ -1031,16 +1031,15 @@ class DeliveryUnconfirmedError(RuntimeError):
 
 
 class ForeignSessionError(PermissionError):
-    """A command an agent rlx launched runs (:func:`scope_to_launch`), or one a sandboxed
-    agent's broker runs for it (``services.store_broker.CALLER_ENV``), named a session that
-    is not its launch's own: one the agent's own hooks bound to that launch
-    (``core.agent_sessions.bind_launch_session``)."""
+    """A command a sandboxed agent's broker runs (``services.store_broker.CALLER_ENV``)
+    named a session that is not its launch's own: one the agent's own hooks, outside the
+    sandbox, bound to that launch (``core.agent_sessions.bind_launch_session``)."""
 
     def __init__(self, ref: str, own: list[str]) -> None:
         mine = ", ".join(short_id(value) for value in own) or "none yet: its first hook has not run"
         super().__init__(
-            f"--as {ref} is not this agent's own session (its own: {mine}): an agent's command "
-            "acts only as the sessions its own launch registered"
+            f"--as {ref} is not this agent's own session (its own: {mine}): a command from "
+            "its sandbox acts only as the sessions its own launch registered"
         )
         self.ref = ref
 
@@ -1277,13 +1276,9 @@ def _resolve_session(
 ) -> TeamSession | None:
     """The session ``ref`` names (an id, an id prefix or a fleet label:
     :func:`_session_named`); the one a command acts as unless it is only a filter
-    (``acting``), which a brokered command, or one an agent rlx launched runs, may name only
-    when it is its own (:func:`_acting_as`). Left out by an agent rlx launched, the one it acts
-    as is its own: its launch's, else its fleet row's (:func:`_launch_sessions`), else none."""
+    (``acting``), which a brokered command may name only when it is its own
+    (:func:`_acting_as`)."""
     if ref is None:
-        if acting and _LAUNCHED.get():
-            own = (store.get_session(found) for found in _launch_sessions(store))
-            return next((session for session in own if session is not None), None)
         return None
     session = _session_named(store, ref)
     return _acting_as(store, session, ref) if acting else session
@@ -1375,60 +1370,6 @@ def brokered() -> bool:
     return brokered_call()
 
 
-_LAUNCHED: ContextVar[bool] = ContextVar("aisquare_team_launched", default=False)
-"""Set while a board command an agent rlx launched runs (:func:`scope_to_launch`)."""
-
-
-def scope_to_launch(environ: Mapping[str, str] | None = None) -> Callable[[], None] | None:
-    """Scope the board command this process runs to the agent rlx launched that runs it, as a
-    broker scopes a sandboxed agent's (#113, the R2 review's S1): ``--as`` names one of its
-    launch's own sessions, or is left out and is its own (:func:`_resolve_session`), and a
-    task it names is one of its launch's own board (:func:`_own_task`). Every agent rlx starts
-    is told by what its launch set (``store_broker.agent_tree``: its tree, its launch id), as
-    ``task add --detail-file`` tells it (#103). A person, the owner or a manager at a shell of
-    their own, and a command a broker runs (scoped as ever), are left as they were: ``None``.
-    Otherwise the function that ends the scope, which the CLI runs when the command is done
-    (``cli.app.LAUNCH_SCOPED_COMMANDS``: the board's commands, never the hooks' or the MCP
-    servers', which act for sessions of their own)."""
-    from aisquare.services.store_broker import agent_tree, brokered_call
-
-    if brokered_call(environ) or agent_tree(environ) is None:
-        return None
-    token = _LAUNCHED.set(True)
-    return lambda: _LAUNCHED.reset(token)
-
-
-def _scoped() -> bool:
-    """Whether this command acts only as its launch's own: a brokered one, or one an agent rlx
-    launched runs (:func:`scope_to_launch`)."""
-    return brokered() or _LAUNCHED.get()
-
-
-def launch_board() -> str | None:
-    """:func:`_launch_board`, with a store of its own: what rlx's MCP server binds its tools
-    to for an agent rlx launched (``mcp_server._launch_board``)."""
-    with store_session() as store:
-        return _launch_board(store)
-
-
-def _launch_board(store: ContextStore) -> str | None:
-    """The board of the agent rlx launched that this process runs for, by its launch's tokens
-    in its environment: its launch's own sessions' (:func:`_launch_sessions`), else its fleet
-    row's; ``None`` when neither says. A command it runs then names no task
-    (:func:`_own_task`)."""
-    for session_id in _launch_sessions(store):
-        session = store.get_session(session_id)
-        if session is not None:
-            return session.project_id
-    row_id = os.environ.get("AISQUARE_FLEET_AGENT", "").strip()
-    if row_id:
-        with suppress(AmbiguousIdError):
-            row = store.get_fleet_agent(row_id)
-            if row is not None:
-                return row.project_id
-    return None
-
-
 def _own_task(store: ContextStore, ref: str, board_id: str | Callable[[], str]) -> TeamTask:
     """The task ``ref`` names (:func:`find_task`: a number on ``board_id``, the caller's,
     else an id); for a command a sandboxed agent's broker runs, only one of its launch's
@@ -1441,17 +1382,10 @@ def _own_task(store: ContextStore, ref: str, board_id: str | Callable[[], str]) 
     if task is None:
         raise KeyError(ref)
     board = own_board()
-    if board is None and _LAUNCHED.get():
-        board = _launch_board(store)
-        if board is None:
-            raise OutOfScope(
-                f"task {task.id}: this agent's own board is not known yet (no session of its "
-                "launch is on a board), and an agent's command names only its own board's tasks"
-            )
     if board is not None and task.project_id != board:
         raise OutOfScope(
-            f"task {task.id} is on another board than this agent's: an agent's command names "
-            "only its own board's tasks"
+            f"task {task.id} is on another board than this agent's: a command from its "
+            "sandbox names only its own board's tasks"
         )
     return task
 
@@ -1462,7 +1396,7 @@ def _out_of_board(message: str) -> NoReturn:
     of #113, finding 13)."""
     from aisquare.services.store_broker import OutOfScope
 
-    if _scoped():
+    if brokered():
         raise OutOfScope(message)
     raise ValueError(message)
 
@@ -1481,14 +1415,12 @@ def note_refusal(project_id: str, text: str, *, key: str) -> bool:
 
 
 def _acting_as(store: ContextStore, session: TeamSession, ref: str) -> TeamSession:
-    """``session``, when this command may act as it: any session for a command a person runs
-    at a shell of their own, only its launch's own for one an agent rlx launched runs
-    (:func:`scope_to_launch`; #113) or a sandboxed agent's broker runs (:func:`brokered`).
-    Its own are the sessions bound to the launch's tokens, which its environment carries (a
-    broker's, the launch's, never the caller's) and only the agent's own hooks bind; for a
-    sandboxed agent from outside the sandbox, where nothing inside it writes
-    (``types.store_read_only``)."""
-    if not _scoped():
+    """``session``, when this command may act as it: any session for a command run here,
+    only its launch's own for one a sandboxed agent's broker runs (:func:`brokered`).
+    Its own are the sessions bound to the launch's tokens, which the broker's environment
+    carries (the launch's, never the caller's) and only the agent's own hooks bind, from
+    outside the sandbox, where nothing inside it writes (``types.store_read_only``)."""
+    if not brokered():
         return session
     own = _launch_sessions(store)
     if session.id not in own:
@@ -1605,9 +1537,8 @@ def _board(
     different board than the session's audience). Without a session, cwd
     resolves the board exactly as before. A cwd that disagrees with the
     session's board produces a warning, never a reroute. A command a sandboxed agent's
-    broker runs delivers only to its launch's board (``services.store_broker.BOARD_ENV``), and
-    so does an MCP tool of any agent rlx launched (``mcp_server._launch_board``), asked before
-    any project is registered.
+    broker runs delivers only to its launch's board (``services.store_broker.BOARD_ENV``),
+    asked before any project is registered.
     """
     from aisquare.services.store_broker import OutOfScope, own_board
 
@@ -1615,15 +1546,15 @@ def _board(
     if session is None:
         if own is not None and orchestrator.team_project(cwd).id != own:
             raise OutOfScope(
-                "this directory's board is not this agent's: an agent's command writes only "
-                "its own board"
+                "this directory's board is not this agent's: a command from its sandbox "
+                "writes only its own board"
             )
         return _board_named(store, _project(store, cwd, write=write))
     board = _board_of(store, session.project_id)
     if own is not None and board.id != own:
         raise OutOfScope(
             f"session {short_id(session.id)} is on another board than this agent's launch: "
-            "an agent's command writes only its own board"
+            "a command from its sandbox writes only its own board"
         )
     cwd_board = orchestrator.team_project(cwd)
     if cwd_board.id == board.id:
