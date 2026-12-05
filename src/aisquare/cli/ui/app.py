@@ -332,13 +332,18 @@ NO_PRESS_TO_TAKE = (
 """The reopen's toast when there is no press to take (``updates.reattach_after_update``)."""
 
 RESTART_AFTER_UPDATE = (
-    "Restart the agents that were running before this update, managers first, so their board "
-    "commands can read files: an agent's Restart resumes its session, and Restart all… under "
-    "⚙ Settings does every one"
+    "Restart the agents that were running before this update so their board commands can read "
+    "files: Restart all… under ⚙ Settings does every one, or use each agent's Restart, managers "
+    "first. A restart resumes the agent's session"
 )
 """What the first start after an update into 0.10.3 says once, when agents run that the release
 before started (``updates.restart_after_update``): with no tree, a board command they run reads
-no file they name until they are restarted. In words, never a command (R13)."""
+no file they name until they are restarted. In words, never a command (R13).
+
+"Managers first" is for restarting them one by one: each agent's refusal ends with its own
+restart, whatever the order, but a manager names a file in its board commands most (a task's
+details), so it can again soonest. *Restart all…* brings each project's manager back last
+(``fleet.BulkPlan``, #38), and once it is done every agent reads files (UP1 review, NIT 1)."""
 
 
 def _tray_row(offer: updates_service.Offer) -> str | None:

@@ -5,8 +5,9 @@ agent's launch named, and an agent 0.10.2.1 started has none: every one running 
 update fails that command until it is restarted. The in-app update reattaches agents, it does
 not relaunch them, and nothing said so (RR1, board seq 8633, MAJOR 1). Now every asq a person
 opens records the release it runs, and the first one after an update into the rule says, once,
-in words, to restart them, managers first. A calm toast: never the bell, never the needs-you
-lane. An update between two releases that both have the rule says nothing.
+in words, to restart them: all at once, or one by one, managers first. A calm toast: never the
+bell, never the needs-you lane. An update between two releases that both have the rule says
+nothing.
 
 The release that runs is ``updates.__version__``, set per test: rc still says 0.10.2.1 until
 the release bump. The store is the suite's own isolated one.
@@ -172,7 +173,10 @@ def test_the_first_start_after_the_update_says_it_calmly_once_and_never_rings(
     assert [toast for toast, _ in again if toast == ui_app.RESTART_AFTER_UPDATE] == []
     assert rang == []
     words = ui_app.RESTART_AFTER_UPDATE
-    assert "managers first" in words and "Restart all… under ⚙ Settings" in words
+    assert "Restart all… under ⚙ Settings does every one" in words
+    # One by one, managers first; Restart all brings each manager back last (UP1 review, NIT 1).
+    assert "each agent's Restart, managers first" in words
+    assert words.count("managers first") == 1
 
 
 def test_a_start_after_an_update_between_releases_with_the_rule_says_nothing(
