@@ -23,7 +23,17 @@ from pathlib import Path
 #: The Kimi Code CLI releases the beta is held to: 2.9.0, the one its hooks, flags and dialogs
 #: were read on (#110). CI runs the suite on each.
 KIMI_VERSIONS = ("2.9.0",)
-NATIVE_MODULES = tuple(sorted(Path(__file__).parent.glob("test_kimi_native*.py")))
+OPT_IN = frozenset({"test_kimi_native_kickoff_load.py"})
+"""Native modules CI never runs: each also skips unless a variable of its own is set (the
+#117 live 10-launch check under load, ``AISQUARE_TEST_KIMI_LOAD``), so ``--no-skips`` would
+fail on it. Run by hand, as each one's docstring says."""
+NATIVE_MODULES = tuple(
+    sorted(
+        module
+        for module in Path(__file__).parent.glob("test_kimi_native*.py")
+        if module.name not in OPT_IN
+    )
+)
 
 
 def installed_version() -> str:

@@ -387,3 +387,18 @@ def test_one_retry_is_kimis_alone(
         pane, "go on", [], to=(Mock(), "coder-1"), runs=agent, reads_box=True, agent_id="agt-1"
     )
     assert (asked["re_press"], asked["ack_grace"]) == (schedule, grace)
+
+
+def test_ci_never_runs_the_opt_in_load_check() -> None:
+    """The live 10-launch check (``tests/test_kimi_native_kickoff_load.py``) is a native module
+    by its name, which ``real_kimi`` needs, and skips unless ``AISQUARE_TEST_KIMI_LOAD`` is set:
+    CI's Kimi job (``run_kimi_native --no-skips``) would fail on that skip, so it never runs it.
+    Every other native module it runs."""
+    from tests import run_kimi_native
+
+    here = Path(__file__).parent
+    names = {module.name for module in run_kimi_native.NATIVE_MODULES}
+    every = {module.name for module in here.glob("test_kimi_native*.py")}
+    assert "test_kimi_native_kickoff_load.py" in every
+    assert names == every - {"test_kimi_native_kickoff_load.py"}
+    assert every >= run_kimi_native.OPT_IN, "an opt-in that names no module"
