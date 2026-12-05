@@ -44,9 +44,13 @@ from aisquare.services import fleet, remote_actions, team
 from aisquare.services.remote_server import RequestError
 from tests.test_claude_native import DONE, Stub, Turn, end_server, scrub_agent_env
 
-pytestmark = pytest.mark.skipif(
-    os.environ.get("AISQUARE_TEST_KIMI") != "1", reason="opt-in native Kimi Code test"
-)
+pytestmark = [
+    pytest.mark.skipif(
+        os.environ.get("AISQUARE_TEST_KIMI") != "1", reason="opt-in native Kimi Code test"
+    ),
+    # The real `kimi` on PATH: every other test runs without it (decision 107).
+    pytest.mark.usefixtures("real_kimi"),
+]
 
 T = TypeVar("T")
 AGENT = "kimi"

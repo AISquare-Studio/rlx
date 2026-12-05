@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import errno
+import hashlib
 import os
 import shlex
 import shutil
@@ -806,6 +807,103 @@ def real_agent_binaries(
     before, _ = rlx_keychain_guard.lift(agents=True)
     yield
     rlx_keychain_guard.lift(agents=before)
+
+
+#: The agent no test finds on PATH unless it asks for :func:`real_kimi` (decision 107). rlx
+#: offers Kimi Code where ``kimi`` is installed (``core.claude_accounts.offered_agents``,
+#: decision 103), so a developer's own ``kimi`` changed what dozens of tests saw: each now runs
+#: as CI does, where none is installed. A stand-in a test puts on PATH itself is still found.
+HIDDEN_AGENT = "kimi"
+#: The test files that may ask for :func:`real_kimi`, by their names' start: the native Kimi
+#: Code suite, which drives the real ``kimi``.
+REAL_KIMI_SUITES = ("test_kimi_native",)
+_KIMI_FREE: dict[str, str] = {}
+
+
+def _hides(name: str) -> bool:
+    """Whether a directory entry is :data:`HIDDEN_AGENT` under any spelling a lookup takes."""
+    return os.path.splitext(name)[0].lower() == HIDDEN_AGENT
+
+
+def _shadow(entry: str, shadow: Path) -> bool:
+    """``shadow``, made once: a link to every entry of the directory ``entry`` but the hidden
+    agent's, so ``node`` and the rest beside it resolve as before. On Windows a ``.cmd`` or
+    ``.bat`` one is a forwarder, not a link: npm's shims find their package from where they
+    are run (``%~dp0``). Whether it could be made: a link this machine refuses (Windows
+    without the right to make one) leaves no shadow."""
+    if shadow.is_dir():
+        return True
+    building = shadow.with_name(shadow.name + ".part")
+    shutil.rmtree(building, ignore_errors=True)
+    building.mkdir(parents=True)
+    try:
+        for name in os.listdir(entry):
+            if _hides(name):
+                continue
+            target = os.path.join(entry, name)
+            if sys.platform == "win32" and os.path.splitext(name)[1].lower() in (".cmd", ".bat"):
+                (building / name).write_text(f'@"{target}" %*\r\n', encoding="utf-8")
+            else:
+                os.symlink(target, building / name)
+    except OSError:
+        shutil.rmtree(building, ignore_errors=True)
+        return False
+    building.rename(shadow)
+    return True
+
+
+def kimi_free_path(path: str, shadows: Path) -> str:
+    """``path`` with every directory in which :data:`HIDDEN_AGENT` is found replaced by its
+    shadow under ``shadows`` (:func:`_shadow`), or left out where none can be made; every
+    other directory as it was, in its place."""
+    kept: list[str] = []
+    for entry in path.split(os.pathsep):
+        if not entry or not os.path.isdir(entry) or shutil.which(HIDDEN_AGENT, path=entry) is None:
+            kept.append(entry)
+            continue
+        shadow = shadows / hashlib.sha256(os.path.abspath(entry).encode()).hexdigest()[:16]
+        if _shadow(entry, shadow):
+            kept.append(str(shadow))
+    return os.pathsep.join(kept)
+
+
+@pytest.fixture(autouse=True)
+def no_real_kimi(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    """Decision 107: no test finds a ``kimi`` the machine has, on PATH or by any lookup its
+    children make, but one that asks for :func:`real_kimi`, so a developer with Kimi Code
+    installed gets what CI gets. Cheap where there is none: the PATH is looked through once a
+    session."""
+    if "real_kimi" in request.fixturenames:
+        return
+    path = os.environ.get("PATH", "")
+    if path not in _KIMI_FREE:
+        _KIMI_FREE[path] = kimi_free_path(path, tmp_path_factory.getbasetemp() / "kimi-free-path")
+    if _KIMI_FREE[path] != path:
+        monkeypatch.setenv("PATH", _KIMI_FREE[path])
+
+
+def may_ask_for_real_kimi(file_name: str) -> bool:
+    """Whether a test in ``file_name`` may ask for :func:`real_kimi`: the native Kimi suite's
+    alone (:data:`REAL_KIMI_SUITES`)."""
+    return file_name.startswith(REAL_KIMI_SUITES)
+
+
+@pytest.fixture
+def real_kimi(request: pytest.FixtureRequest) -> None:
+    """The ``kimi`` the session found on PATH, left there for this test and its children
+    (:func:`no_real_kimi` steps aside): the native Kimi suite's opt-in. A test in any other
+    file that asks for it fails at setup."""
+    if not may_ask_for_real_kimi(request.node.path.name):
+        pytest.fail(
+            f"{request.node.nodeid} may not ask for real_kimi: only the native Kimi suite "
+            f"({', '.join(f'{name}*' for name in REAL_KIMI_SUITES)}) may (tests/conftest.py, "
+            "decision 107)",
+            pytrace=False,
+        )
 
 
 @pytest.fixture
