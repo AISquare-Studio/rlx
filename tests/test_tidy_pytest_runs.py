@@ -28,7 +28,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
+from aisquare.cli.app import app
 from aisquare.core import cachedir, procs
 from aisquare.core.config import TidySettings, load_config, save_config
 from aisquare.core.store import store_session
@@ -401,6 +403,31 @@ def test_a_pytest_of_link_and_a_run_that_is_a_link_are_never_followed(
     assert target.is_dir()
 
 
+@links_here
+@frees_here
+def test_a_link_inside_an_ended_run_goes_as_a_link_and_what_it_points_at_stays(
+    temp: Temp, tmp_path: Path
+) -> None:
+    """Manager #8668: nothing is followed or deleted through a link. A run that goes takes a
+    link in it as a link (tidy's one delete, ``cachedir.remove_dir``); pytest's own
+    ``pytest-current`` link stays, as does what either points at."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("not the run's\n")
+    run = temp.run(1, 10 * GB)
+    (run / "test_it0" / "to-outside").symlink_to(outside, target_is_directory=True)
+    _age(run, QUIET)
+    for number in (2, 3, 4):
+        temp.run(number, 1 * GB)
+    (temp.root / "pytest-current").symlink_to(temp.root / "pytest-4", target_is_directory=True)
+
+    done = tidy.periodic_pass(T0)
+
+    assert done is not None and done.freed == {tidy.PYTEST_RUN: 1} and not run.exists()
+    assert (outside / "keep.txt").read_text() == "not the run's\n"
+    assert (temp.root / "pytest-current").is_symlink()
+
+
 # --- only over the limit, and largest first with the rest ---------------------------------------
 
 
@@ -489,11 +516,11 @@ def test_only_a_run_s_name_in_this_user_s_pytest_of_folder_is_allowed(tmp_path: 
 # --- the words ------------------------------------------------------------------------------------
 
 
-def test_the_doctor_says_pytest_runs_like_the_other_folders(
-    temp: Temp, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_the_doctor_names_pytest_runs_and_when_rlx_frees_them(temp: Temp) -> None:
     """Measured after the temp roots in what is left of the budget, and said after them, where
-    there are any: ``, pytest runs 13.0 GB``. None, and nothing is said of them."""
+    there are any, with when rlx frees them (manager #8668): ``, pytest runs 13.0 GB (rlx frees
+    the ended ones while over the limit)``. On native Windows, where tidy frees nothing, the
+    size alone. None, and nothing is said of them."""
     temp.run(1, 4 * GB)
     temp.run(2, 9 * GB, lock=os.getpid())
 
@@ -502,9 +529,36 @@ def test_the_doctor_says_pytest_runs_like_the_other_folders(
     assert use.pytest_runs == 13 * GB and use.total == 13 * GB
     assert use.would_free == 0, "rlx tidy by hand frees no run"
     detail = diagnostics._disk_detail(use)
+    when = " (rlx frees the ended ones while over the limit)" if tidy.DELETES else ""
     assert detail.startswith(
         "rlx's folders take 13.0 GB of their 10.0 GB limit: worktrees 0 B (build caches 0 B of "
-        "it), session and agent temp 0 B, pytest runs 13.0 GB; "
+        f"it), session and agent temp 0 B, pytest runs 13.0 GB{when}; "
     ), detail
     none = diagnostics._disk_detail(tidy.DiskUse(**{**use.__dict__, "pytest_runs": 0}))
     assert "pytest" not in none, none
+    unlimited = diagnostics._disk_detail(tidy.DiskUse(**{**use.__dict__, "limit": None}))
+    assert ", pytest runs 13.0 GB; " in unlimited, "no limit: nothing frees them"
+
+
+@frees_here
+def test_rlx_tidy_says_when_rlx_frees_pytest_runs_and_that_it_frees_none_by_hand(
+    temp: Temp,
+) -> None:
+    """Manager #8668: the rule named in ``rlx tidy``'s words, after the size line, where this
+    user has a ``pytest-of-<user>``: a dry run lists no run, and that says why."""
+    temp.run(1, 4 * GB)
+    for number in (2, 3, 4):
+        temp.run(number, 1 * GB)
+
+    shown = CliRunner().invoke(app, ["tidy", "--dry-run"])
+
+    assert shown.exit_code == 0, shown.output
+    assert "pytest-1" not in shown.output, "listed nowhere: tidy by hand frees no run"
+    lines = shown.output.splitlines()
+    said = lines.index(f"{tidy.RUNS_SAID}.")
+    assert lines[said - 1].startswith("rlx's folders "), "right after the size line"
+    assert "rlx config" not in tidy.RUNS_SAID and "limit_gb" not in tidy.RUNS_SAID, "R13"
+
+    temp.root.rename(temp.root.with_name("set-aside"))
+    without = CliRunner().invoke(app, ["tidy", "--dry-run"])
+    assert without.exit_code == 0 and tidy.RUNS_SAID not in without.output, without.output

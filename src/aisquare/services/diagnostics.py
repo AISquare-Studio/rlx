@@ -3514,7 +3514,8 @@ def _disk_detail(use: DiskUse) -> str:
     said so, never as "at least 0 B" (reviewer #4085, NIT 1).
 
     pytest's runs in the system temp (OA6's A7) are said after the temp, where there are any:
-    ", pytest runs 18.2 GB".
+    ", pytest runs 18.2 GB", and with a limit, where tidy deletes, when rlx frees them: " (rlx
+    frees the ended ones while over the limit)".
 
     With a limit (OA6), the size is said against it: "rlx's folders take 63.0 GB of their
     25.0 GB limit". Over it is said by the numbers alone. Where tidy deletes it is no warning:
@@ -3553,7 +3554,10 @@ def _disk_detail(use: DiskUse) -> str:
             amount(use.session_temp, whole) if whole or use.session_temp else "not reached in time"
         )
         # A7: pytest's runs, where there are any, said as the other folders are; measured last.
+        # Where a limit is set and tidy deletes, with when rlx frees them (rule 6).
         runs = f", pytest runs {amount(use.pytest_runs, whole)}" if use.pytest_runs else ""
+        if runs and use.limit is not None and tidy.DELETES:
+            runs += " (rlx frees the ended ones while over the limit)"
         sizes = (
             f"{head}: worktrees {amount(use.worktrees, trees)}{caches}, session and agent temp "
             f"{temp}{runs}"

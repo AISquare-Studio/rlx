@@ -162,6 +162,13 @@ it as the run's session ends."""
 RUN_QUIET = timedelta(minutes=10)
 """How long nothing at a run's top two levels may have moved before rule 6 takes it for ended:
 ``agent_tmp.GRACE``'s ten minutes."""
+RUNS_SAID = (
+    "pytest's runs in the system temp count with rlx's folders. While those are over their "
+    "limit, rlx's own pass frees the ended runs, never a live one nor the newest three; tidy by "
+    "hand frees none"
+)
+"""Rule 6 in ``rlx tidy``'s words (manager #8668), where this user has a ``pytest-of-<user>``
+and tidy deletes: why a dry run lists no run, and when one goes (R13: no key, no command)."""
 
 
 def _now() -> datetime:
