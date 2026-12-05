@@ -889,7 +889,7 @@ def read_named(path: Path, limit: int, environ: Mapping[str, str] | None = None)
     if not roots:
         raise OutOfScope(
             f"{path} is not read: this agent's launch named no tree {AGENT_READER} may read "
-            "in (an rlx before #103 started it, its environment lost its tree, or it runs in "
+            "in (an earlier rlx started it, its environment lost its tree, or it runs in "
             "the home): relaunch it in its project",
             kind="path",
         )

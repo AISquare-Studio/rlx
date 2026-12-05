@@ -215,20 +215,24 @@ class HeldOut(NoSuchAccount):
     def __init__(self, held: Sequence[ClaudeAccount]) -> None:
         self.held = tuple(held)
         first = ref_for(self.held[0])
+        which = "it" if len(self.held) == 1 else "one"
         super().__init__(
             self._head()
             + prog.shell_advice(
-                f". Name it: --account {first}, or opt it in: {prog.word()} accounts enable "
-                f"{first}",
-                app=". Choose it as the Account, or press Enable on its row on the Accounts page",
+                f". Name {which}: --account {first}, or opt it in: {prog.word()} accounts "
+                f"enable {first}",
+                app=f". Choose {which} as the Account, or press Enable on its row on the "
+                "Accounts page",
             )
         )
 
     def _head(self) -> str:
         slots = ", ".join(str(account.slot) for account in self.held)
+        one = len(self.held) == 1
         return (
-            f"no account to run on by itself: {claude_provider.LABEL} slot {slots} "
-            f"{'is' if len(self.held) == 1 else 'are'} out of automatic selection until opted in"
+            f"no account to run on by itself: {claude_provider.LABEL} "
+            f"{'slot' if one else 'slots'} {slots} {'is' if one else 'are'} out of automatic "
+            "selection until opted in"
         )
 
     def for_role(self, role: str) -> str:
@@ -6918,17 +6922,22 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     live = _live_on(account) if claude_provider.is_kimi(account) else []
     if live:
         who = ", ".join(row.label for row in live)
-        agents, run = (f"agent {who}", "runs") if len(live) == 1 else (f"agents {who}", "run")
+        one = len(live) == 1
+        agents, run = (f"agent {who}", "runs") if one else (f"agents {who}", "run")
+        # One agent is "it", as the rest of the sentence says it (the #785 pre-review's nit).
+        their, them = ("its", "it") if one else ("their", "them")
         if not force:
             raise LiveOnSlot(
                 f"{core.label(account)} (slot {account.slot}) runs on {claude_provider.LABEL} "
                 f"and the fleet's {agents} still {run} on it: removing it deletes its key, so "
-                "their next request fails — stop them first, or reap them if their window is "
-                "gone"
+                f"{their} next request fails — stop {them} first, or reap {them} if {their} "
+                "window is gone"
                 + prog.shell_advice(f"{_stop_or_reap(live)}, or remove it anyway with --force")
             )
         if notes is not None:
-            notes.append(f"removed while the fleet's {agents} ran on it: their next request fails")
+            notes.append(
+                f"removed while the fleet's {agents} ran on it: {their} next request fails"
+            )
     identity = core.identity(account)  # read before the rename moves the directory
     # The alias too, from the registry itself: a caller holding a plain
     # directory record (``core.create_account`` hands one out) knows none.

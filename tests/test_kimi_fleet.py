@@ -788,8 +788,9 @@ def test_removing_a_kimi_slot_a_fleet_agent_runs_on_is_refused_unless_forced(
     said = " ".join(_said(refused).split())
     assert (
         f"account {kimi.slot} (slot {kimi.slot}) runs on Kimi Code and the fleet's agents "
-        f"{agent.label}, {elsewhere.label} still run on it: removing it deletes its key"
-    ) in said, said
+        f"{agent.label}, {elsewhere.label} still run on it: removing it deletes its key, so "
+        "their next request fails — stop them first, or reap them if their window is gone"
+    ) in said, said  # several agents are "they" (one is "it": the next test)
     word = program.word()
     for row in (agent, elsewhere):
         with store_session() as store:
@@ -844,8 +845,8 @@ def test_the_removal_refusal_gives_its_fleet_commands_at_a_shell_and_none_in_the
     shell_said, app_said = str(shell.value), str(in_app.value)
     refusal = (
         f"the fleet's agent {agent.label} still runs on it: removing it deletes its key, so "
-        "their next request fails — stop them first, or reap them if their window is gone"
-    )
+        "its next request fails — stop it first, or reap it if its window is gone"
+    )  # one agent is "it" (the #785 pre-review's nit; "their … them" for several)
     assert refusal in shell_said and refusal in app_said
     assert f"`{word} fleet stop --project " in shell_said, shell_said
     assert f"`{word} fleet reap --project " in shell_said, shell_said

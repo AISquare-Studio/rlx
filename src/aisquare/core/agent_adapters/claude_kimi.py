@@ -94,7 +94,7 @@ TIMEOUT_SECONDS: Final = 10.0
 """How long one request to Kimi may take (:func:`ask`): a usage read, the doctor's, the add
 command's key check alike."""
 
-NOT_REPORTED: Final = "Kimi reports usage to its own CLI only"
+NOT_REPORTED: Final = "Kimi's usage endpoint has no figures for this key"
 """What a slot shows in place of figures when ``/usages`` has none for its key (a 404, an answer
 with no window this reader knows): its limits come from the errors its sessions hit (a limit
 mark), never from a number nobody read."""
@@ -314,7 +314,30 @@ def key_file_reason(provider: SlotProvider) -> str:
     return f"the slot's Kimi Code key file {KEY_FLAW_WORDS[flaw]}"
 
 
-def usage(provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch) -> ClaudeUsage:
+REKEY_FIX: Final = "re-add the key: {program} accounts add --kimi --slot {slot}"
+"""The one way to give a Kimi slot a good key, as the doctor's rows and a key file's reason say
+it, and as the shell's usage fix does (``services.claude_accounts.USAGE_FIXES[key_refused]``):
+plain ``accounts add`` starts an Anthropic sign-in (R2 S6 on #109)."""
+
+
+REKEY_IN_APP: Final = "replace its key on the Accounts page"
+"""asq's way to the same new key, which names no command (R13)."""
+
+
+def rekey_fix(slot: int | None) -> str:
+    """:data:`REKEY_FIX` for ``slot`` (``<slot>`` when not known), in the program's own word, at
+    a shell; :data:`REKEY_IN_APP` in asq (``program.shell_advice``)."""
+    from aisquare.core import program
+
+    return program.shell_advice(
+        REKEY_FIX.format(program=program.word(), slot="<slot>" if slot is None else slot),
+        REKEY_IN_APP,
+    )
+
+
+def usage(
+    provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch, slot: int | None = None
+) -> ClaudeUsage:
     """The slot's Kimi windows from ``GET {api_base}/usages``, or why there are none.
 
     The key goes to Kimi's endpoint alone, by :func:`ask` (through ``fetch``, the service's
@@ -328,7 +351,9 @@ def usage(provider: SlotProvider, *, now: datetime | None, fetch: UsageFetch) ->
         said = key_file_reason(provider)
         if said == NO_KEY:
             return _unread(UsageCause.token_missing, said, now)
-        return _unread(UsageCause.token_missing, f"{said}: nothing was sent — re-add the key", now)
+        return _unread(
+            UsageCause.token_missing, f"{said}: nothing was sent — {rekey_fix(slot)}", now
+        )
     answer = ask(provider.base_url, USAGES_PATH, key, fetch=fetch)
     reading, status = answer.reading, answer.status
     if status is None:
@@ -375,7 +400,7 @@ def account_usage(
     provider = provider_of(account)
     if provider is None:
         return None
-    reading = usage(provider, now=now, fetch=fetch)
+    reading = usage(provider, now=now, fetch=fetch, slot=account.slot)
     if reading.available:
         refresh_plan(account, provider, now=now, fetch=fetch)
     return reading
@@ -894,20 +919,22 @@ class Check:
     fix: str | None = None
 
 
-def checks(provider: SlotProvider, *, fetch: UsageFetch | None) -> list[Check]:
+def checks(
+    provider: SlotProvider, *, fetch: UsageFetch | None, slot: int | None = None
+) -> list[Check]:
     """The doctor's checks of one Kimi slot, in order, stopping where the next cannot be asked:
     the key file there and owner-only (0600; on Windows its DACL, ``core.paths.owner_only``);
     the endpoint answering; the key accepted (:func:`key_refused`); the pinned model in
     ``{api_base}/models``. ``fetch`` ``None`` (a doctor that stays on this machine) stops after
-    the key file. Never says the key."""
+    the key file. Every fix that needs a new key names the one command (:func:`rekey_fix`) for
+    ``slot``. Never says the key."""
     found: list[Check] = []
+    rekey = rekey_fix(slot)
     path = provider.key_path
     try:
         restricted = paths.owner_only(path)
     except OSError:
-        found.append(
-            Check("key file", False, f"{path} is missing", "re-add the key (accounts add)")
-        )
+        found.append(Check("key file", False, f"{path} is missing", rekey))
         return found
     windows = sys.platform == "win32"
     if restricted is False and windows:
@@ -917,7 +944,7 @@ def checks(provider: SlotProvider, *, fetch: UsageFetch | None) -> list[Check]:
                 "key file",
                 False,
                 f"{path} is readable by other accounts on this machine",
-                "re-add the key (accounts add), which writes it owner-only",
+                f"{rekey}, which writes it owner-only",
             )
         )
         return found
@@ -942,7 +969,7 @@ def checks(provider: SlotProvider, *, fetch: UsageFetch | None) -> list[Check]:
     if key is None:
         flaw = key_file_flaw(provider) or "empty"
         words = KEY_FLAW_WORDS[flaw]
-        found.append(Check("key file", False, f"{path.name} {words}", "re-add the key"))
+        found.append(Check("key file", False, f"{path.name} {words}", rekey))
         return found
     if fetch is None:
         return found
@@ -961,7 +988,12 @@ def checks(provider: SlotProvider, *, fetch: UsageFetch | None) -> list[Check]:
     found.append(Check("endpoint", True, f"{provider.api_base} answered HTTP {status}"))
     if answer.reading == "refused":
         found.append(
-            Check("key", False, f"Kimi refused the key (HTTP {status})", "re-add a Console key")
+            Check(
+                "key",
+                False,
+                f"Kimi refused the key (HTTP {status})",
+                f"make a key in the Kimi Code Console, then {rekey}",
+            )
         )
         return found
     if status != 200:
@@ -995,7 +1027,7 @@ def doctor_row(account: ClaudeAccount, *, fetch: UsageFetch | None) -> DoctorRow
     provider = provider_of(account)
     if provider is None:
         return None
-    found = checks(provider, fetch=fetch)
+    found = checks(provider, fetch=fetch, slot=account.slot)
     said = "; ".join(f"{check.name} {'✓' if check.ok else '✗'} {check.detail}" for check in found)
     ok = all(check.ok for check in found)
     if fetch is None and ok:
@@ -1026,6 +1058,7 @@ __all__ = [
     "INCLUDED",
     "KIMI_IDS",
     "NOT_REPORTED",
+    "REKEY_FIX",
     "Check",
     "LaunchModel",
     "ModelRefused",

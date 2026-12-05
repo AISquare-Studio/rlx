@@ -90,7 +90,7 @@ CAUSES: dict[UsageCause, tuple[str, str | None]] = {
     UsageCause.bad_answer: ("the usage endpoint did not answer with JSON", None),
     UsageCause.read_failed: ("usage read failed (RuntimeError)", None),
     # A Kimi-backed slot whose /usages has no figures for its key: a note, not a fault.
-    UsageCause.not_reported: ("Kimi reports usage to its own CLI only", None),
+    UsageCause.not_reported: ("Kimi's usage endpoint has no figures for this key", None),
     # A Kimi-backed slot whose key Kimi refuses: revoked or wrong, re-added to fix.
     UsageCause.key_refused: (
         "Kimi refused the slot's key (HTTP 401)",
