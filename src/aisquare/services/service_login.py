@@ -612,6 +612,10 @@ class Registered:
 
     state: AtLogin
     notes: tuple[str, ...] = ()
+    loaded: bool = True
+    """Whether the OS took the item now: ``False`` for a LaunchAgent launchd could not load in
+    this session (over SSH, say), which starts only at the next login at the Mac; the caller
+    starts the service itself then (``rlx service install``, SV2)."""
 
 
 def register_at_login(*, linger: bool = False) -> Registered:
@@ -623,7 +627,7 @@ def register_at_login(*, linger: bool = False) -> Registered:
     _readable_or_refused()
     body = item_body(how)
     dropped = _places_dropped(how, body)
-    notes = _add_launch_agent(body) if how == "launchd" else _add_user_unit(body)
+    notes, loaded = _add_launch_agent(body) if how == "launchd" else (_add_user_unit(body), True)
     if dropped:
         # An install records the places this rlx runs with (a refresh keeps them): said, as
         # one it runs without is gone from the item (RB1b). At a shell by their variables; in
@@ -644,7 +648,7 @@ def register_at_login(*, linger: bool = False) -> Registered:
     if how == "launchd" and state.why_off == OFF_IN_LOGIN_ITEMS:
         # Background Task Management keeps an item turned off there whatever launchctl says.
         notes.append(TURN_IT_ON_THERE)
-    return Registered(state, tuple(notes))
+    return Registered(state, tuple(notes), loaded)
 
 
 def _places_dropped(how: How, body: bytes) -> list[str]:
@@ -703,7 +707,9 @@ def _write_item(item: Path, body: bytes) -> None:
             _stderr_folder().mkdir(parents=True, exist_ok=True)
 
 
-def _add_launch_agent(body: bytes) -> list[str]:
+def _add_launch_agent(body: bytes) -> tuple[list[str], bool]:
+    """The agent written, taken off launchd's disabled list and started through launchd: what
+    to say of it, and whether launchd took it now (:attr:`Registered.loaded`)."""
     domain, target, item = _domain(), _target(), item_path("launchd")
     loaded = _service_manager(["launchctl", "print", target]).ok
     _write_item(item, body)
@@ -714,7 +720,7 @@ def _add_launch_agent(body: bytes) -> list[str]:
     if loaded:
         # Loaded already: started if it is not running, and a running one is left as it is.
         _service_manager(["launchctl", "kickstart", target])
-        return notes
+        return notes, True
     started = _service_manager(["launchctl", "bootstrap", domain, str(item)])
     if not started.ok:
         # Over SSH, say, with no login session at the Mac to load it into: the file is in
@@ -723,7 +729,7 @@ def _add_launch_agent(body: bytes) -> list[str]:
             "it starts at your next login at the Mac: launchd could not load it in this "
             f"session ({started.said or started.code})"
         )
-    return notes
+    return notes, started.ok
 
 
 def _add_user_unit(body: bytes) -> list[str]:
@@ -1169,6 +1175,27 @@ def starts_at_login() -> bool:
         return False
 
 
+def meant_to_run() -> bool:
+    """Whether the service is meant to run now (SV2): it starts at login (:func:`starts_at_login`),
+    or nothing was chosen on the default home, where it is on by default and no item is set up
+    yet. asq's start starts it then (``service_host.start_when_meant``). Never one the person
+    turned off: off in rlx, in Login Items, its unit disabled, or its item removed outside rlx
+    while the choice says on; never a named home's that nobody asked for. ``False`` where it
+    cannot be told, and where it cannot start at login at all (native Windows)."""
+    try:
+        state = at_login_state()
+        if state.on:
+            return True
+        return (
+            state.how is not None
+            and state.choice is None
+            and state.why_off == NEVER_ON
+            and _named_home() is None
+        )
+    except Exception:  # one unreadable state is no start
+        return False
+
+
 def state_line(state: AtLogin) -> str:
     """How it stands, in one line for a person."""
     if state.on and state.item is not None:
@@ -1267,6 +1294,7 @@ __all__ = [
     "label",
     "lingering",
     "login_how",
+    "meant_to_run",
     "named_home",
     "place_env",
     "plist_bytes",

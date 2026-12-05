@@ -230,9 +230,13 @@ def service_install(
     except service_login.LoginError as exc:
         fail(str(exc), error="service_not_installed", detail=str(exc))
     line = at_login_line(done.state)
+    # It runs now, not only from the next login: where launchd could not load it in this session
+    # (no login at the Mac here, say), the service is started here, as the installers' step
+    # starts it (SV2). Said, never a failure.
+    started = None if done.loaded else _after_an_install(service_host)
     _say(
-        {"at_login": done.state.to_json(), "notes": list(done.notes)},
-        "\n".join((line, *(f"note: {note}" for note in done.notes))),
+        {"at_login": done.state.to_json(), "notes": list(done.notes), "service": started},
+        "\n".join((line, *(f"note: {note}" for note in done.notes), *filter(None, (started,)))),
     )
 
 

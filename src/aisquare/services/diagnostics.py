@@ -3343,15 +3343,17 @@ def _check_file_events() -> DoctorCheck | None:
 
 
 def _check_service() -> DoctorCheck | None:
-    """``service`` (SV1): whether rlx's service runs, which the tray shows with, and whether
-    it starts at login. Read-only: the registry and the OS's login tools. ``None`` on native
-    Windows, where it runs inside WSL. Not running while it starts at login warns, its fix the
-    one button that starts it: rlx failed there, and the person acts (the owner's relax
-    principle; no bell, no need). Turned off by the person, it is an ok row whose button is
-    quiet."""
+    """``service`` (SV1, SV2): whether rlx's service runs, whether its icon is up (the menu bar's
+    on macOS, the tray's on Linux) or why not, and whether it starts at login. Read-only: the
+    registry, the service's status and the OS's login tools. ``None`` on native Windows, where it
+    runs inside WSL. Not running while it is meant to run (``service_login.meant_to_run``: on at
+    login, or undecided on the default home) warns, saying what holds it back when an rlx of
+    another release does, its fix the one button that starts it: rlx failed there, and the
+    person acts (the owner's relax principle; no bell, no need). Turned off by the person, it is
+    an ok row whose button is quiet."""
     if sys.platform == "win32":
         return None
-    from aisquare.services import service_host, service_login
+    from aisquare.services import install_route, service_host, service_login
 
     name = "service"  # not "rlx service", which reads as a command in asq (R13)
     try:
@@ -3359,25 +3361,46 @@ def _check_service() -> DoctorCheck | None:
             return uncreated
         found = service_host.service_status()
         at_login = service_login.at_login_state()
+        meant = found.instance is None and service_login.meant_to_run()
+        held = service_host.held_back() if meant else None
     except Exception as exc:  # diagnostics must never crash
         return _ok(name, f"not evaluated ({exc})")
+    icon = install_route.tray_icon(sys.platform)
     login = (
         "it starts at login" if at_login.on else f"it does not start at login: {at_login.why_off}"
     )
     start = prog.words("service", "start")
     if found.instance is not None:
+        shown = _icon_shown(getattr(found, "status", None), icon)
         return _ok(
             name,
-            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; {login}",
+            f"runs (pid {found.instance.pid}), {release_name(found.instance.version)}; "
+            f"{shown}; {login}",
         )
-    if at_login.on:
-        return _warn(name, f"not running, so the tray does not show; {login}", start)
+    if meant:
+        why = "" if held is None else f"; {held.removeprefix('not started: ')}"
+        return _warn(name, f"not running, so the {icon} does not show; {login}{why}", start)
     return _ok(
         name,
-        f"not running, so the tray does not show; {login}"
+        f"not running, so the {icon} does not show; {login}"
         + prog.detail_advice(f"; `{start}` starts it"),
         offer=start,
     )
+
+
+def _icon_shown(status: object, icon: str) -> str:
+    """Whether the running service's icon is up, from its tray part's health in ``status.json``
+    (``service_tray.TrayPart``), or why not: off in App settings, the tray extra missing, a
+    service started over SSH, a session with no place for one, a tray that kept stopping."""
+    parts = status.get("parts") if isinstance(status, dict) else None
+    tray = parts.get("tray") if isinstance(parts, dict) else None
+    state = tray.get("state") if isinstance(tray, dict) else None
+    detail = tray.get("detail") if isinstance(tray, dict) else None
+    if state == "ok":
+        return f"its {icon} shows"
+    if state in ("off", "error") and detail:
+        return f"no {icon}: {detail}"
+    return f"its {icon} is not up yet"
 
 
 def _check_watcher() -> DoctorCheck:

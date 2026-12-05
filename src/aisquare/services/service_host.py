@@ -342,6 +342,13 @@ KEYCHAIN_OUT_OF_REACH = (
 login's session on macOS (design A.3 of #32)."""
 
 
+FROM_AN_SSH_LOGIN = (
+    "rlx was opened from an SSH login, where the Mac's login Keychain and menu bar are out of "
+    "reach, and the OS did not start it for the login at the Mac; it starts there"
+)
+"""Why asq's start leaves the service to the OS from an SSH login (:func:`start_when_meant`)."""
+
+
 def keychain_out_of_reach() -> bool:
     """Whether this process runs in a macOS security session an SSH login established
     (``core.login_session``), where the login Keychain does not answer: every process started
@@ -697,12 +704,31 @@ def _register() -> instances.Registration:
     with instances.gate() as roll:
         other = next((i for i in roll.live if i.differs_from(me)), None)
         if other is not None:
-            raise ServiceError(
-                f"not started: {other.label} runs another release on this home; the service "
-                f"runs {release_name(me.version)}. Quit that rlx, or start the service of its "
-                "release"
-            )
+            raise ServiceError(_another_release(other, me))
         return instances.register(me)
+
+
+def _another_release(other: instances.Instance, me: instances.Instance) -> str:
+    """Why the service of ``me``'s release does not start beside ``other``, a live rlx of another
+    release on this home (:func:`_register`, :func:`held_back`)."""
+    return (
+        f"not started: {other.label} runs another release on this home; the service "
+        f"runs {release_name(me.version)}. Quit that rlx, or start the service of its "
+        "release"
+    )
+
+
+def held_back() -> str | None:
+    """Why a service of this release would not start now: a live rlx of another release on this
+    home, which :func:`_register` refuses it beside (SV2). ``None`` when nothing holds it back,
+    and when the registry cannot be read. Reads only: registers nothing and prunes nothing."""
+    me = instances.describe_this_process(kind=KIND)
+    try:
+        live = instances.live_instances(prune=False)
+    except OSError:
+        return None
+    other = next((i for i in live if i.differs_from(me)), None)
+    return None if other is None else _another_release(other, me)
 
 
 Stopping = Callable[[str], None]
@@ -1022,6 +1048,51 @@ def start_as_set(*, ran: bool) -> str | None:
     if ran:
         return f"the {SERVICE} runs again (pid {service.pid})"
     return f"the {SERVICE} runs now (pid {service.pid}), as it starts at login"
+
+
+@dataclass(frozen=True)
+class AtStart:
+    """What asq's start did about the service (:func:`start_when_meant`)."""
+
+    started: bool = False
+    """This start started it."""
+    why_not: str | None = None
+    """It is meant to run and does not: why, in a start's words (:func:`not_started`)."""
+
+
+def start_when_meant() -> AtStart:
+    """asq's start (SV2): the service started when it is meant to run
+    (``service_login.meant_to_run``) and none runs, as :func:`start_service` starts it: through
+    the OS where its login item is set up, which loads one launchd has not loaded yet, else
+    directly. Quiet: what it did is for the Doctor's service row, never a toast or a need
+    (rlx healing itself is no need).
+
+    Not tried beside an rlx of another release (:func:`held_back`), which the start would be
+    refused beside after waiting for the OS; and from an SSH login only through the OS, as a
+    copy started directly there would hold the home's one service in a session whose login
+    Keychain does not answer and whose menu bar is not the Mac's. Never raises."""
+    from aisquare.services import service_login
+
+    try:
+        if sys.platform == "win32" or running_service() is not None:
+            return AtStart()
+        if not service_login.meant_to_run():
+            return AtStart()
+        if (held := held_back()) is not None:
+            return AtStart(why_not=not_started(held.removeprefix("not started: ")))
+        if keychain_out_of_reach():
+            if service_login.start_through_the_os():
+                found = service_login.wait_for(running_service, START_WAIT_SECONDS)
+                if found is not None:
+                    return AtStart(started=True)
+            return AtStart(why_not=not_started(FROM_AN_SSH_LOGIN))
+        start_service()
+    except Exception as exc:  # a start that failed is the Doctor's to say, never a crash
+        with contextlib.suppress(Exception):
+            if running_service() is not None:  # another asq's start won the race
+                return AtStart()
+        return AtStart(why_not=not_started(str(exc) or type(exc).__name__))
+    return AtStart(started=True)
 
 
 def after_an_install() -> str | None:
