@@ -110,6 +110,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   boards say "(on standby)" in place of a red "(stale)", and `rlx team prune` leaves it be.
   A manager that is really gone still reads gone at once; one you started by hand reads gone
   once its process has ended, or after a day of quiet where its process can't be told.
+- **`rlx board -w` no longer shows a read of its agents that finishes after you quit:** the
+  closing board keeps the rows it had, and a read that failed then no longer says it
+  couldn't read them.
 - **A pause, by hand or for the home's move, keeps the agent's task claims** even when its
   session's end arrives after the pause, and a resumed agent keeps its claims when the
   process it replaced ends late. They went back to the board as "session ended", and the
@@ -168,6 +171,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   release's section too, so a release commit no longer hides them.
 - **CI's current Codex is 0.174.0,** and a native Codex leg no longer hangs in a test's
   timeout dump or fails when a turn crosses midnight.
+- **The installer's sudo keep-alive test no longer fails on a loaded runner:** it takes its
+  stand-in sudo's cache away only once a refresh has been accepted, and a new case holds
+  every answer half a second, as a loaded runner would. `install.sh` is unchanged.
 
 ## [0.10.2.1] - 2026-12-03
 
