@@ -151,6 +151,10 @@ def _dispatch(
 ) -> str | None:
     """Run ``event`` through the shared services; the reply to encode, if any."""
     cwd = event.cwd
+    if session_id and event.kind in _TURN_ENDS:
+        # Before anything this end writes (`waiting`, `limited`): a `tool_done` of this turn
+        # landing after it then finds it over (`orders_its_turns`).
+        _end_turn(adapter, session_id, event.turn_id)
     # The account a session runs under, where the hook names its home (else the services
     # read it off the transcript path).
     account = str(config_dir) if adapter.capabilities.hook_names_home else None
@@ -183,6 +187,8 @@ def _dispatch(
             metrics.close_turn(session_id)
         return None
     if event.kind == "session_start":
+        if session_id and adapter.capabilities.orders_its_turns:
+            _forget_turns(session_id)  # a resumed session may number its turns afresh
         if adapter.capabilities.sandboxes_tools and cwd:
             _record_where_it_writes(adapter, Path(cwd))
         return hooks.session_start_context(
@@ -258,6 +264,8 @@ def _dispatch(
             agent=adapter.id,
         )
     elif event.kind in {"attention", "notification"}:
+        if session_id and _turn_over(adapter, session_id, event.turn_id):
+            return None  # its turn ended before this landed: no dialog is up for it
         hooks.needs_attention(
             cwd,
             session_id=session_id,
@@ -275,11 +283,84 @@ def _dispatch(
         with store_session() as store:
             session = store.get_session(session_id)
             if session:
-                store.touch_session(session_id, state="working")
+                # The check and the write in one write transaction (`BEGIN IMMEDIATE`), as the
+                # end's record is in its own: either this lands first and the end's `waiting`
+                # follows it, or the end's record is here to read.
+                with store.transaction():
+                    if not _turn_over(adapter, session_id, event.turn_id, store=store):
+                        store.touch_session(session_id, state="working")
                 store.renew_leases(session_id, harness_lease())
                 owed = _nudge_owed(adapter, store, session.project_id)
         _deliver_owed_nudge(owed)
     return None
+
+
+#: The hooks that end a turn, whose number an agent that orders its turns records.
+_TURN_ENDS = frozenset({"stop", "interrupt"})
+_TURN_ENDED = "turn-ended:"
+"""Store meta ``turn-ended:<session id>``: the highest turn number of the session that has
+ended (``capabilities.orders_its_turns``)."""
+
+
+def _turn_number(adapter: AgentAdapter, turn_id: str | None) -> int | None:
+    """``turn_id`` as the turn's number, for an agent whose hooks number its turns in order
+    (``orders_its_turns``); ``None`` for every other agent, and for an id that is no number."""
+    if not adapter.capabilities.orders_its_turns or turn_id is None:
+        return None
+    try:
+        number = int(turn_id)
+    except ValueError:
+        return None
+    return number if number >= 0 else None
+
+
+def _ended(store: ContextStore, session_id: str) -> int | None:
+    held = store.get_meta(_TURN_ENDED + session_id)
+    try:
+        return int(held) if held is not None else None
+    except ValueError:
+        return None
+
+
+def _end_turn(adapter: AgentAdapter, session_id: str, turn_id: str | None) -> None:
+    """Record that turn ``turn_id`` of ``session_id`` is over, keeping the highest. Never
+    raises: a record not written costs the ordering of this one turn, never the hook."""
+    number = _turn_number(adapter, turn_id)
+    if number is None:
+        return
+    with suppress(Exception), store_session() as store, store.transaction():
+        held = _ended(store, session_id)
+        if held is None or number > held:
+            store.set_meta(_TURN_ENDED + session_id, str(number))
+
+
+def _forget_turns(session_id: str) -> None:
+    with suppress(Exception), store_session() as store:
+        store.delete_meta(_TURN_ENDED + session_id)
+
+
+def _turn_over(
+    adapter: AgentAdapter,
+    session_id: str,
+    turn_id: str | None,
+    *,
+    store: ContextStore | None = None,
+) -> bool:
+    """Whether turn ``turn_id`` of ``session_id`` had already ended when this hook landed (an
+    agent that ``orders_its_turns``): its own ``Stop`` or ``Interrupt``, or a later turn's, is
+    recorded. ``False`` for every other agent and wherever the record cannot be read."""
+    number = _turn_number(adapter, turn_id)
+    if number is None:
+        return False
+    try:
+        if store is not None:
+            ended = _ended(store, session_id)
+        else:
+            with store_session() as opened:
+                ended = _ended(opened, session_id)
+    except Exception:
+        return False
+    return ended is not None and number <= ended
 
 
 def _nudge_owed(adapter: AgentAdapter, store: ContextStore, project_id: str) -> str | None:
