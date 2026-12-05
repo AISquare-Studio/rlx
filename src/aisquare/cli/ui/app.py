@@ -5077,9 +5077,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
 
     def watch_app_focus(self, focused: bool) -> None:
         """asq has the terminal's focus again (the terminal said so, or a key or a click landed
-        while it was away): the person may have signed in or out in another terminal, or
-        unlocked the Keychain, meanwhile. Each account's Keychain item is read once more, by
-        the frame this asks for, and the status line follows it (AC4). The two-second frame
+        while it was away): the person may have signed in or out in another terminal
+        meanwhile. Each account's Keychain item is read once more, by the frame this asks
+        for, and the status line follows it (AC4). The two-second frame
         reads none by itself: a read stands until something can have changed the item
         (``core.claude_accounts.forget_keychain_reads``). A locked or refused answer stands
         (``forget_keychain_logins``): asked again, the Keychain's unlock dialog would take the
