@@ -4866,14 +4866,22 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         before started: say once that they need a restart to read files in board commands
         (:data:`RESTART_AFTER_UPDATE`, ``updates.restart_after_update``), however the update
         came. A calm toast: nothing failed, so never the bell or the needs-you lane (RELAX).
-        Alive is what the first frame shows, read with it on this thread."""
+        Alive is what the first frame shows, read with it on this thread: an agent it lists
+        running, or its header's count of live agents (``live_total``), which is the whole
+        home's. The start records the release for the whole home, so a start scoped to some
+        projects (``ui --project``/``--group``) with none running there still says it when an
+        agent runs elsewhere: counted from the scoped cards alone, it recorded the release
+        silently and no later start said it (UP1 review, MINOR 1)."""
         if self._restart_check is None:
             return
         snapshot = self.snapshot
-        alive = snapshot is not None and any(
-            status.state in fleet_service.PROCESS_STATES
-            for statuses in snapshot.agents.values()
-            for status in statuses
+        alive = snapshot is not None and (
+            self.sidebar.live_total > 0
+            or any(
+                status.state in fleet_service.PROCESS_STATES
+                for statuses in snapshot.agents.values()
+                for status in statuses
+            )
         )
         if self._restart_check(alive):
             self.notify(RESTART_AFTER_UPDATE, severity="information", timeout=12, markup=False)

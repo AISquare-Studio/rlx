@@ -127,15 +127,16 @@ def _team(tmp_path: Path, scripted: Script, *, alive: bool = True) -> None:
     ]
 
 
-def _start() -> list[tuple[str, str]]:
+def _start(scope: frozenset[str] | None = None) -> list[tuple[str, str]]:
     """One asq start with the production check, as ``run_ui`` builds it: the toasts it shows,
-    each with its severity."""
+    each with its severity. ``scope``: the projects ``ui --project``/``--group`` lists."""
 
     async def run() -> list[tuple[str, str]]:
         app = FleetApp(
             refresh_seconds=3600,
             doctor=lambda: [],
             restart_check=updates.restart_after_update,
+            scope=scope,
         )
         async with app.run_test(size=(140, 40), notifications=True) as pilot:
             await settle_page(app)
@@ -201,4 +202,36 @@ def test_a_start_with_no_agent_alive_says_nothing(
     shown = _start()
 
     assert ui_app.RESTART_AFTER_UPDATE not in [toast for toast, _ in shown], shown
+    assert _recorded() == THE_RULE
+
+
+@pytest.mark.parametrize("alive", [True, False], ids=["manager-alive", "manager-ended"])
+def test_a_start_scoped_away_from_the_running_agents_still_says_it_once(
+    tmp_path: Path,
+    script: Script,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    alive: bool,
+) -> None:
+    """The tester's hT (UP1 review, MINOR 1): the first start after the update is ``ui
+    --project beta``, beta with no agents, while alpha's manager runs (a live row, as its spawn
+    recorded it). The start records the release for the whole home, so it says it then, from
+    the frame's count of the whole home's live agents. At 2897065f it counted beta's cards
+    alone, recorded the release silently, and the bare start after it, alpha's manager on its
+    card, said nothing either: never said. The control: alpha's manager ended, nothing is."""
+    seed(tmp_path, ("prj_a", "alpha", "able-ant"), ("prj_b", "beta", "bold-bee"))
+    manager = status("prj_a", "manager", "manager", "waiting" if alive else "exited")
+    script["prj_a"] = [manager]
+    with store_session() as store:
+        store.upsert_fleet_agent(manager.agent)
+        if not alive:
+            store.end_fleet_agent(manager.agent.id, ended_by="stopped")
+    _runs(monkeypatch, THE_RULE)
+
+    scoped = _start(scope=frozenset({"prj_b"}))
+    bare = _start()
+
+    says = [
+        ui_app.RESTART_AFTER_UPDATE in [toast for toast, _ in shown] for shown in (scoped, bare)
+    ]
+    assert says == ([True, False] if alive else [False, False]), (scoped, bare)
     assert _recorded() == THE_RULE
