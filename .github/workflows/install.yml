@@ -654,9 +654,10 @@ jobs:
           systemctl --user is-enabled rlx.service
           for _ in $(seq 1 30); do systemctl --user is-active --quiet rlx.service && break; sleep 1; done
           systemctl --user is-active rlx.service
+          # The part's health before its first tick reads "not started": waited past.
           for _ in $(seq 1 30); do
             detail=$(rlx --json service status | python -c 'import json,sys; print((json.load(sys.stdin)["parts"].get("tray") or {}).get("detail") or "")')
-            [ -n "$detail" ] && break
+            [ -n "$detail" ] && [ "$detail" != "not started" ] && break
             sleep 1
           done
           echo "the tray part: $detail"
