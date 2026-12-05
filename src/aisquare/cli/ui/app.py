@@ -314,6 +314,11 @@ ReleaseCheck = Callable[[], updates_service.Offer | None]
 """What the ⬆ row asks whether a newer aisquare is out: ``updates.check_for_release`` in
 production (PyPI at most once a day), a stub in tests."""
 
+RestartCheck = Callable[[bool], bool]
+"""What asq's start asks whether to say that the agents running from before an update need a
+restart, told whether any runs: ``updates.restart_after_update`` in production (once per
+update), a stub in tests."""
+
 UPDATE_HAND_OFF = ("upgrade", "--one-click")
 """What the ⬆ dialog's *Restart & update* hands the terminal to, as Doctor's Update hands it
 ``upgrade --reopen``: no question, and asq back at once on the new version (``--one-click``).
@@ -325,6 +330,15 @@ NO_PRESS_TO_TAKE = (
     "old: none was looked at. Restart all brings back any that went"
 )
 """The reopen's toast when there is no press to take (``updates.reattach_after_update``)."""
+
+RESTART_AFTER_UPDATE = (
+    "Restart the agents that were running before this update, managers first, so their board "
+    "commands can read files: an agent's Restart resumes its session, and Restart all… under "
+    "⚙ Settings does every one"
+)
+"""What the first start after an update into 0.10.3 says once, when agents run that the release
+before started (``updates.restart_after_update``): with no tree, a board command they run reads
+no file they name until they are restarted. In words, never a command (R13)."""
 
 
 def _tray_row(offer: updates_service.Offer) -> str | None:
@@ -1605,6 +1619,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         headroom_seconds: float = HEADROOM_SECONDS,
         remote: RemoteController | None = None,
         release_check: ReleaseCheck | None = None,
+        restart_check: RestartCheck | None = None,
         after_update: bool = False,
         scope: Collection[str] | None = None,
         sharing: usage_sharing.Sharing | None = None,
@@ -1656,6 +1671,9 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         self.refresh_seconds = refresh_seconds
         self._doctor = doctor
         self._release_check = release_check
+        self._restart_check = restart_check
+        """Asked once, at the start: whether to say the agents need a restart after an update
+        (:meth:`_say_restart_after_update`). ``None`` in an app a test builds without one."""
         self.release: updates_service.Offer | None = None
         """The newer release the ⬆ row offers; ``None`` while none is (``check_release``)."""
         self.after_update = after_update
@@ -1886,6 +1904,7 @@ class FleetApp(SelectionHost, inherit_bindings=False):
         # hourly ask (`services.updates`).
         if self.after_update:
             self._reattach()
+        self._say_restart_after_update()
         if self._release_check is not None:
             self.check_release()
         if self._remote is not None:
@@ -4842,6 +4861,23 @@ class FleetApp(SelectionHost, inherit_bindings=False):
             exit_on_error=False,
         )
 
+    def _say_restart_after_update(self) -> None:
+        """At the first start after an update into 0.10.3, with agents running that the release
+        before started: say once that they need a restart to read files in board commands
+        (:data:`RESTART_AFTER_UPDATE`, ``updates.restart_after_update``), however the update
+        came. A calm toast: nothing failed, so never the bell or the needs-you lane (RELAX).
+        Alive is what the first frame shows, read with it on this thread."""
+        if self._restart_check is None:
+            return
+        snapshot = self.snapshot
+        alive = snapshot is not None and any(
+            status.state in fleet_service.PROCESS_STATES
+            for statuses in snapshot.agents.values()
+            for status in statuses
+        )
+        if self._restart_check(alive):
+            self.notify(RESTART_AFTER_UPDATE, severity="information", timeout=12, markup=False)
+
     def _reattached(self, event: Worker.StateChanged) -> None:
         """Say what the reopen found of the agents the press kept, and show the restarts.
 
@@ -5904,8 +5940,15 @@ def _run_registered(
     terminal_app.remember()
     # The release check runs in the asq a person opens, never in an app a test builds unless
     # the test passes one: each FleetApp started a check worker and an hourly ask, one more
-    # thread worker beside the reads the UI tests time (Windows CI on bff5c05e).
-    app = FleetApp(**{"release_check": updates_service.check_for_release, **options})
+    # thread worker beside the reads the UI tests time (Windows CI on bff5c05e). So does the
+    # start's record of the release it runs, which says once after an update to restart agents.
+    app = FleetApp(
+        **{
+            "release_check": updates_service.check_for_release,
+            "restart_check": updates_service.restart_after_update,
+            **options,
+        }
+    )
     if registration is not None:
         registration.start()  # the heartbeat, and the look for another asq's quit request
     # A hangup or a SIGTERM ends the ngrok of a Remote up here first, one turned on later
