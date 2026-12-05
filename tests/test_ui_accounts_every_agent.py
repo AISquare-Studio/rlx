@@ -336,11 +336,12 @@ Replace key  Disable Remove
     )
 
 
-def _kimi_on_disk(home: Path, slot: int) -> ClaudeAccountStatus:
+def _kimi_on_disk(folder: Path, slot: int) -> ClaudeAccountStatus:
     """:func:`_kimi`, its marker on disk as a fresh ``accounts add --kimi`` writes it: out of
     automatic selection until the owner enables it (decision 100), which ``core.auto_selectable``
-    reads there."""
-    folder = home / "claude-accounts" / str(slot)
+    reads there. ``folder`` holds the slot's folder: only its ``config_dir`` is read, so it is
+    no home and takes none of a home's names (``test_home_layout``)."""
+    folder = folder / f"kimi-slot-{slot}"
     folder.mkdir(parents=True)
     record = {claude_provider.MARKER_FIELD: claude_provider.marker_record("global", "k3.1-pro")}
     (folder / core.MARKER).write_text(json.dumps(record), encoding="utf-8")
