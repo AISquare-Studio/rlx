@@ -39,6 +39,7 @@ from aisquare.core.config import load_config, save_config
 from aisquare.core.version import __version__
 from aisquare.models import CheckStatus
 from aisquare.services import diagnostics, install_route, service_host, service_login
+from aisquare.services import updates as updates_service
 from tests.asq_elsewhere import asq_running
 from tests.conftest import LoginOs
 from tests.test_the_service_runs_after_an_install import STARTS, AnInstance, Running
@@ -359,7 +360,7 @@ def test_asq_starts_the_service_once_per_start_quietly(
     """Once per start, the update's reopen among them, never on a tick; no toast, no bell. A
     start that started it reads the Doctor again (its first read may predate the start)."""
     if after_update:
-        monkeypatch.setattr(ui_app.updates_service, "reattach_after_update", lambda: None)
+        monkeypatch.setattr(updates_service, "reattach_after_update", lambda: None)
     rang: list[str] = []
     monkeypatch.setattr(App, "bell", lambda _app: rang.append("bell"))
     asked: list[str] = []
@@ -429,8 +430,8 @@ def test_the_reopen_after_the_update_starts_the_service_once_the_old_asq_has_qui
     monkeypatch.setattr(instances, "attached_kind", lambda env=None: "native")  # no tmux asked
     monkeypatch.setattr(instance_scan, "unregistered_uis", lambda registered: [])  # no ps
     monkeypatch.setattr(instance_gate, "_interactive", lambda: True)
-    monkeypatch.setattr(ui_app.updates_service, "check_for_release", lambda now=None: None)
-    monkeypatch.setattr(ui_app.updates_service, "reattach_after_update", lambda: None)
+    monkeypatch.setattr(updates_service, "check_for_release", lambda now=None: None)
+    monkeypatch.setattr(updates_service, "reattach_after_update", lambda: None)
     rang: list[str] = []
     monkeypatch.setattr(App, "bell", lambda _app: rang.append("bell"))
     _the_owners_item(login_os)
