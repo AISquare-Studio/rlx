@@ -132,6 +132,24 @@ explainability tracing and auto mode stand aside on a Kimi account (its agents r
 [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) has the
 quota, what stands aside and why, and how to remove it.
 
+### Kimi Code (native)
+
+rlx also runs Kimi's own coding agent, Kimi Code, as a fleet agent. For work nobody
+watches, choose it over Claude Code on a Kimi account: Kimi Code's own *Ask When Needed*
+mode decides routine edits and commands itself, where Claude Code on Kimi asks a person
+about any shell command its allow rules don't cover.
+
+```sh
+npm install -g @moonshot-ai/kimi-code && kimi login
+rlx agents connect kimi
+rlx fleet spawn coder --agent kimi --task <n>
+```
+
+The Spawn dialog's Agent field offers it, with Kimi Code's own permission modes.
+[Kimi Code (native)](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md#kimi-code-native)
+has the release it needs, its modes, what rlx does differently for it, and what it doesn't do
+yet.
+
 ## Over SSH
 
 You can open `rlx` over SSH into the same Mac while the Mac's own is open: both
@@ -209,7 +227,7 @@ turn ends or at its next prompt.
 
 | Page | What is in it |
 | --- | --- |
-| [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) | Run Claude Code on your Kimi Code subscription: the quota, adding the account, opting it into automatic selection, what stands aside (auto mode, Remote Control, tracing) and what works as before (web search and fetch), and removing it |
+| [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) | Run Claude Code on your Kimi Code subscription: the quota, adding the account, opting it into automatic selection, what stands aside (auto mode, Remote Control, tracing) and what works as before (web search and fetch), and removing it. Kimi Code (native): running Kimi's own coding agent in the fleet, when to choose it, and its permission modes |
 | [Usage sharing](https://github.com/AISquare-Studio/rlx/blob/main/docs/usage-telemetry.md) | Opt-in, anonymous daily counts of how rlx is used: what is collected, what never is, how to see exactly what would be sent, and how to turn it off |
 
 ## Community

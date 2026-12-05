@@ -806,8 +806,10 @@ CENSUS = {
     # plain-command block gained `fleet relabel`. Re-measured 2026-11-03 at 14, when it
     # gained `fleet top` and `outcomes` (#485) beside `instances` (#474). Re-measured
     # 2026-11-16 at 15 when it presented rlx: every command written `rlx …`, and an
-    # accounts block of four beside the memory and plain-command blocks.
-    "README.md": (15, 2),
+    # accounts block of four beside the memory and plain-command blocks. Re-measured 2026-12-05
+    # at 24 when it gained Kimi Code (native)'s block (#112: `agents connect kimi`, `fleet spawn
+    # --agent kimi`), the blocks added since the last measure counted too.
+    "README.md": (24, 2),
     # 2026-10-30 (#20): `aisquare instances` and its `--json`, in one block.
     "docs/multi-instance.md": (2, 0),
     # Measured 2026-10-14 on the day the page was written: three fenced commands
@@ -817,8 +819,10 @@ CENSUS = {
     "plugins/codex/README.md": (3, 6),
     # Kimi Code accounts (task #94), measured 2026-12-03 on the day the page was written: eight
     # fenced commands (`accounts add --kimi`, `list`, `run`, `fleet spawn`, `launch`, `team
-    # bind`, `accounts enable`, `accounts remove`) and no other mention.
-    "docs/kimi-code.md": (8, 0),
+    # bind`, `accounts enable`, `accounts remove`) and no other mention. Re-measured 2026-12-05
+    # at 12 when it gained Kimi Code (native) (#112): `agents connect kimi`, `doctor`, `fleet
+    # spawn --agent kimi`, `team bind --agent kimi`.
+    "docs/kimi-code.md": (12, 0),
 }
 
 
