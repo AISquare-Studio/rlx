@@ -216,7 +216,8 @@ def test_the_accounts_page_marks_the_macs_reading_and_says_whose_it_is_on_hover(
 
     assert status.token_state == "unreadable"  # the row still knows its Keychain is locked
     assert service.usage_problem(status, reading) is None, "a figure, not the '!'"
-    session = account_cells(status, reading, now=NOW)["session"].plain
+    # The bar's line: its reset is the line under it (#106).
+    session = account_cells(status, reading, now=NOW)["session"].plain.split("\n")[0]
     assert session == "▮▮▯▯▯ 40% · Mac"
     assert via_tooltip(reading, now=NOW) == f"{VIA} · 2m ago — {LOCKED_SSH}"
     assert kept_tooltip(reading, now=NOW) is None

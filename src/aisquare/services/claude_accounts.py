@@ -2044,7 +2044,7 @@ _APP_FIXES: dict[UsageCause, str] = {
     UsageCause.keychain_failed: "↻ Refresh usage asks the Keychain again",
     UsageCause.tls_cert: tls.CERT_FIX,
     UsageCause.key_refused: (
-        "re-add its key with + Add Kimi account (until then no automatic choice takes it)"
+        "press Replace key on its row (until then no automatic choice takes it)"
     ),
 }
 """asq's words for the causes whose shell fix (:data:`USAGE_FIXES`) names a command or a flag."""
@@ -2056,17 +2056,20 @@ def unreadable_usage(
     *,
     slot: int | None = None,
     agent: str | None = None,
+    fix_of: UsageCause | None = None,
     **fields: Any,
 ) -> ClaudeUsage:
     """A reading with nothing to show: ``reason`` says what is wrong, and ``cause`` and its
     fix (:func:`usage_fix`, in the words of the slot's ``agent``) are stamped here, the one
-    place they are."""
+    place they are. ``fix_of`` is the cause whose fix it takes instead, where the slot's
+    remedy is not its agent's: a key slot with no key to send is given a key, never signed in
+    (#106)."""
     until = fields.get("rate_limited_until") or fields.get("refresh_retry_at")
     return ClaudeUsage(
         available=False,
         reason=reason,
         cause=cause,
-        fix=usage_fix(cause, slot=slot, until=until, agent=agent),
+        fix=usage_fix(fix_of or cause, slot=slot, until=until, agent=agent),
         **fields,
     )
 
@@ -2143,6 +2146,8 @@ def usage_problem(status: ClaudeAccountStatus, reading: ClaudeUsage | None) -> C
     if status.identity is None:
         return unreadable_usage(UsageCause.not_signed_in, "not signed in", slot=slot, agent=agent)
     if not status.signed_in:
+        if status.provider is not None:  # a key slot: its key is gone, no login is (#106)
+            return _no_key(status)
         return unreadable_usage(
             UsageCause.token_missing, _no_login_reason(), slot=slot, agent=agent
         )
@@ -2153,6 +2158,23 @@ def usage_problem(status: ClaudeAccountStatus, reading: ClaudeUsage | None) -> C
     if reading is not None and not reading.available:
         return reading
     return None
+
+
+def _no_key(status: ClaudeAccountStatus) -> ClaudeUsage:
+    """A key slot (``status.provider``) with no key to send: what its file says
+    (``claude_kimi.key_file_reason``), and a refused key's fix, a new key (its row's *Replace
+    key* in asq; ``accounts add --kimi --slot N`` at a shell), never Claude Code's sign-in."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    found = claude_provider.provider_of(status.account)
+    reason = claude_kimi.key_file_reason(found) if found is not None else claude_kimi.NO_KEY
+    return unreadable_usage(
+        UsageCause.token_missing,
+        reason,
+        slot=status.account.slot,
+        agent=status.account.agent,
+        fix_of=UsageCause.key_refused,
+    )
 
 
 def usage(
@@ -4403,28 +4425,43 @@ def limit_by_account(
 
 
 def summary_sentence(
-    summary: HeadroomSummary, labels: Mapping[AccountKey, str], *, now: datetime | None = None
+    summary: HeadroomSummary,
+    labels: Mapping[AccountKey, str],
+    *,
+    counted: Sequence[ClaudeAccountStatus],
+    readings: Mapping[AccountKey, ClaudeUsage],
+    now: datetime | None = None,
 ) -> str | None:
-    """The fleet in one line (#287): ``Fleet: 58% left now · week: 1.8 of 3 accounts left ·
-    next weekly reset in 2d 4h (Thu 14:00) (account 3)``; ``None`` with no reading.
+    """The fleet in one line (#287), saying what it counts (#106): ``All 3 Claude Code
+    accounts: 58% left now · week: 1.8 of 3 accounts left · next weekly reset in 2d 4h (Thu
+    14:00) (account 3)``; ``None`` with no reading.
 
-    The Accounts page's header and ``accounts usage``'s last line. "Now" is the fuller
-    window's share left (:attr:`HeadroomSummary.percent_left`), the week part is
-    account-weeks over the accounts whose week was read, the reset is the soonest
-    (:func:`core.format_reset`, the one reset formatter). ``labels`` is
+    The Accounts page's header and ``accounts usage``'s last line. It opens with the accounts
+    ``counted`` (:func:`counted_words`: how many, of which agent when they are one agent's, and
+    how many of them were read). "Now" is the fuller window's share left
+    (:attr:`HeadroomSummary.percent_left`), over the accounts read; the week part is
+    account-weeks over the accounts whose week was read, and the month part account-months over
+    those whose month was (a Kimi Code plan's, from ``readings``); the reset is the soonest
+    weekly one (:func:`core.format_reset`, the one reset formatter). ``labels`` is
     :data:`AccountKey` → alias; ``now`` is this module's clock unless given. The week counts
     each account (``week_left_by_account``, which a summary built by hand may not have: then
     by number), and the reset is named for its own account, never for another agent's account
-    in its number (#106).
+    in its number (#106 of the 0.10.3 board). The figures are those it said before #106; only
+    the words before the first changed (it said ``Fleet:``, which counted three accounts for
+    "now" and two for the week, and named neither).
     """
     if summary.percent_left is None:
         return None
     now = now or _now()
-    parts = [f"Fleet: {round(summary.percent_left)}% left now"]
+    parts = [f"{counted_words(counted, summary.usable)}: {round(summary.percent_left)}% left now"]
     if summary.weeks_left is not None:
         count = len(summary.week_left_by_account or summary.week_left_by_slot)
         noun = "account" if count == 1 else "accounts"
         parts.append(f"week: {summary.weeks_left:.1f} of {count} {noun} left")
+    months = _months_left(summary, readings)
+    if months:
+        noun = "account" if len(months) == 1 else "accounts"
+        parts.append(f"month: {sum(months) / 100:.1f} of {len(months)} {noun} left")
     if summary.week_resets_soonest is not None:
         soonest = summary.week_resets_soonest
         name = labels.get((soonest.agent or AGENT, soonest.slot)) or core.default_label(
@@ -4433,6 +4470,63 @@ def summary_sentence(
         reset = core.format_reset(soonest.resets_at, now=now)
         parts.append(f"next weekly reset {reset} ({name})")
     return " · ".join(parts)
+
+
+def month_column(statuses: Iterable[ClaudeAccountStatus]) -> bool:
+    """Whether a table of ``statuses`` has a ``month`` column (the Accounts page, ``accounts
+    list --usage`` and ``accounts usage`` alike, #106): once one of them is a Kimi-backed slot,
+    whose plan has a monthly quota. Every row then shows one, ``—`` where its plan has none. A
+    machine with no Kimi account shows the columns it always did, as the agent marks show only
+    when the table lists more than one agent."""
+    return any(status.provider is not None for status in statuses)
+
+
+def reread_plans(statuses: Sequence[ClaudeAccountStatus]) -> None:
+    """Read each Kimi-backed status's plan again after a usage read (#106): the read may have
+    just asked Kimi's ``/me`` for its tier (``claude_kimi.refresh_plan``), which ``describe``
+    read before it. From the slot's file alone, no request; every other status is left as it
+    was, so a Claude-only listing is what it always was."""
+    for status in statuses:
+        if status.provider is not None:
+            status.subscription = core.kind(status.account.agent).subscription(status.account)
+
+
+def counted_words(counted: Sequence[ClaudeAccountStatus], read: int) -> str:
+    """What the fleet line counts, before its first figure: ``All 3 Claude Code accounts``,
+    ``All 4 accounts, 3 read`` (agents mixed, one with no reading), ``2 enabled Codex accounts``
+    (another is disabled, and the figures leave it out), ``1 Kimi account``. A Kimi-backed slot
+    is named for Kimi, not for the Claude Code it runs, as its row is: by its listed provider
+    (``ClaudeAccountStatus.provider``), with no read of its folder."""
+    enabled = [status for status in counted if not status.account.disabled]
+    kinds = {
+        "Kimi" if status.provider is not None else core.agent_label(status.account.agent)
+        for status in enabled
+    }
+    kind = f"{next(iter(kinds))} " if len(kinds) == 1 else ""
+    many = len(enabled)
+    noun = "account" if many == 1 else "accounts"
+    if many == 1:
+        words = f"1 {kind}{noun}"
+    elif len(enabled) < len(counted):
+        words = f"{many} enabled {kind}{noun}"
+    else:
+        words = f"All {many} {kind}{noun}"
+    return words if read >= many else f"{words}, {read} read"
+
+
+def _months_left(
+    summary: HeadroomSummary, readings: Mapping[AccountKey, ClaudeUsage]
+) -> list[float]:
+    """Each counted account's month LEFT (0-100), for those whose reading has a month read: the
+    accounts the summary counted (``limit_by_account``), so a disabled one, or one whose kept
+    reading is too old to count, is left out here as it is everywhere else in the line."""
+    left: list[float] = []
+    for key in summary.limit_by_account:
+        reading = readings.get(key)
+        month = reading.window(MONTH_WINDOW) if reading is not None else None
+        if month is not None and month.used_percent is not None:
+            left.append(max(0.0, 100.0 - month.used_percent))
+    return left
 
 
 def read_fleet_headroom(

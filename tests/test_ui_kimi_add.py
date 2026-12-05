@@ -1,4 +1,5 @@
-"""The Accounts page's *+ Add Kimi account* (``cli.ui.kimi_dialog``).
+"""The Accounts page's Kimi box (``cli.ui.kimi_dialog``): *+ Add account*'s ▾, Kimi Code, and a
+Kimi row's *Replace key* (#106; *+ Add Kimi account* before).
 
 The box takes the key hidden, the region and the model, and hands them to
 ``services.kimi_slots.add`` off the UI thread (scripted here: no key goes anywhere). A key
@@ -16,6 +17,7 @@ import pytest
 from textual.app import App
 from textual.widgets import Button, Input, Select, Static
 
+from aisquare.cli.ui.account_menus import KIMI
 from aisquare.cli.ui.kimi_dialog import (
     ADD_ANOTHER,
     FIND_REGION,
@@ -29,6 +31,7 @@ from aisquare.models import AccountProvider, ClaudeAccount, ClaudeAccountStatus
 from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import kimi_slots
 from tests.test_ui_accounts import (  # noqa: F401 - the two fixtures guard every test here
+    add_account_of,
     drive,
     no_network,
     no_real_tmux,
@@ -55,13 +58,17 @@ def _added(slot: int = 8, *, refreshed: bool = False) -> kimi_slots.KimiAdded:
 
 
 class Host(App[None]):
-    def __init__(self, existing: list[KimiSlot] | None = None) -> None:
+    def __init__(
+        self, existing: list[KimiSlot] | None = None, *, replacing: int | None = None
+    ) -> None:
         super().__init__()
         self.answers: list[object] = []
         self.existing = existing
+        self.replacing = replacing
 
     def on_mount(self) -> None:
-        self.push_screen(KimiAddScreen(self.existing), self.answers.append)
+        box = KimiAddScreen(self.existing, replacing=self.replacing)
+        self.push_screen(box, self.answers.append)
 
 
 def _shown(widget: Static) -> str:
@@ -148,17 +155,50 @@ def test_the_pages_line_for_an_added_and_a_refreshed_slot() -> None:
     assert added_words(_added(8, refreshed=True)).startswith("✓ replaced the key of Kimi account 8")
 
 
-def test_the_accounts_page_offers_it_beside_the_claude_add() -> None:
-    async def run(pilot: Any) -> bool:
-        view = await open_accounts(pilot)
-        button = view.query_one("#claude-add-kimi", Button)
-        button.scroll_visible(animate=False, immediate=True)
-        await pilot.pause()
-        button.press()
-        await settle(pilot.app)
-        return isinstance(pilot.app.screen, KimiAddScreen)
+def test_the_accounts_page_opens_it_from_the_add_menus_kimi_entry() -> None:
+    """#106: one *+ Add account*, its ▾ listing Kimi Code; no button of Kimi's own."""
 
-    assert drive(run)
+    async def run(pilot: Any) -> tuple[bool, bool]:
+        view = await open_accounts(pilot)
+        own_button = bool(view.query("#claude-add-kimi"))
+        await add_account_of(pilot, KIMI)
+        return own_button, isinstance(pilot.app.screen, KimiAddScreen)
+
+    assert drive(run) == (False, True)
+
+
+def test_replace_key_opens_the_box_on_that_account_with_its_pins_and_sends_its_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A Kimi row's *Replace key* (#106) opens the box chosen on that account: its region and
+    model shown, the key field focused, and the key sent for that slot."""
+    calls: list[dict[str, Any]] = []
+
+    def add(key: str, **kwargs: Any) -> kimi_slots.KimiAdded:
+        calls.append(kwargs)
+        return _added(9, refreshed=True)
+
+    monkeypatch.setattr(kimi_slots, "add", add)
+
+    async def run() -> tuple[object, object, object, bool]:
+        app = Host(TWO, replacing=9)
+        async with app.run_test() as pilot:
+            await pilot.pause()
+            screen = app.screen
+            chosen = (
+                screen.query_one("#kimi-target", Select).value,
+                screen.query_one("#kimi-region", Select).value,
+                screen.query_one("#kimi-model", Select).value,
+            )
+            key = screen.query_one("#kimi-key", Input)
+            focused = app.focused is key
+            key.value = FAKE_KEY
+            await pilot.click("#kimi-add")
+            await settle_page(app)
+            return (*chosen, focused)
+
+    assert asyncio.run(run()) == ("9", "china", "k3.1-pro[1m]", True)
+    assert calls == [{"region": "china", "model": "k3.1-pro[1m]", "slot": "9", "new": False}]
 
 
 # --------------------------------------------------------------------- while a Kimi account exists

@@ -19,6 +19,14 @@ The same harness ran on rc's code, and what it showed is
 ``fixtures/shown_usage/claude_code_only_rc_c21edfec.json``: each command's output, the page's rows
 and lines, the sidebar's rows, and the requests each cost.
 
+#106 redrew three of those surfaces for every agent: the page's rows (each reset under its
+bar, ``↻ 2h``), its fleet line and ``accounts usage``'s (named for what they count, where they
+said ``Fleet:``), and ``accounts usage``'s table (the page's plan column). What they show on
+those machines is ``fixtures/shown_usage/claude_code_only_106.json``, recorded by the same
+harness, and :func:`test_what_106_redrew_shows_rcs_figures` holds every figure in them to rc's:
+the same percents, resets, counts and plans, each as many times. Every other surface is still
+rc's, byte for byte.
+
 Part two shares numbers between the agents: one test per path, each failing on rc c21edfec.
 """
 
@@ -27,6 +35,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -82,6 +91,11 @@ no_real_tmux = _no_real_tmux
 script = _script
 
 RC_SHOWN = Path(__file__).parent / "fixtures" / "shown_usage" / "claude_code_only_rc_c21edfec.json"
+SHOWN_106 = RC_SHOWN.with_name("claude_code_only_106.json")
+"""What the surfaces #106 redrew show (:data:`REDRAWN`), by the same harness as rc's."""
+
+REDRAWN: tuple[str, ...] = ("accounts usage", "ui fleet line", "ui rows")
+"""The surfaces #106 redrew: compared with :data:`SHOWN_106`, their figures with rc's."""
 
 #: The commands whose output is compared, as a person types them (``--json`` before the group).
 COMMANDS: tuple[tuple[str, ...], ...] = (
@@ -218,14 +232,113 @@ def _shown(of: ProjectInfo, endpoint: _Usage, script: Script, tmp: Path) -> dict
     return out
 
 
-def _recorded() -> dict[str, Any]:
-    recorded: dict[str, Any] = json.loads(RC_SHOWN.read_text(encoding="utf-8"))
+def _recorded(path: Path = RC_SHOWN) -> dict[str, Any]:
+    recorded: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
     return recorded
 
 
 def test_the_table_is_rcs_table() -> None:
-    """Every scenario has rc's figures recorded, and nothing recorded is left untested."""
+    """Every scenario has rc's figures recorded, and nothing recorded is left untested; #106's
+    recording has each scenario's redrawn surfaces, and those alone."""
     assert sorted(_recorded()) == sorted(SCENARIOS)
+    redrawn = _recorded(SHOWN_106)
+    assert sorted(redrawn) == sorted(SCENARIOS)
+    assert all(sorted(shown) == sorted(REDRAWN) for shown in redrawn.values())
+
+
+_FIGURES = re.compile(
+    r"\b\d+(?:\.\d+)?%"  # a percent
+    r"|\b\d+(?:\.\d+)? of \d+ accounts?\b"  # the week's count
+    r"|\b\d+ usable\b"
+    r"|\b\d+d(?: \d+h)?\b|\b\d+h(?: \d+m)?\b|\b\d+m\b"  # a reset's distance, a reading's age
+    r"|\bmax \d+x\b|\bpro\b"  # a plan
+)
+"""What a surface shows that is a figure: what #106 had to show as rc did, however laid out."""
+
+
+def _figures(answer: Any) -> list[str]:
+    """Every figure in a recorded answer, sorted: one surface's, whatever its layout."""
+    return sorted(_FIGURES.findall(json.dumps(answer, ensure_ascii=False)))
+
+
+@pytest.mark.parametrize("name", sorted(SCENARIOS))
+def test_what_106_redrew_shows_rcs_figures(name: str) -> None:
+    """The surfaces #106 redrew show rc's figures (:func:`rcs_figures_missed`)."""
+    assert rcs_figures_missed(_recorded()[name], _recorded(SHOWN_106)[name]) == []
+
+
+def test_two_accounts_figures_swapped_on_the_page_are_missed() -> None:
+    """The control: the page's rows compared one by one (the tester's note on #106), so a
+    recording whose two accounts show each other's figures fails, though the page as a whole
+    shows the same figures as many times."""
+    name = next(name for name in sorted(SCENARIOS) if _two_differing(_page_rows(name)))
+    rc, redrawn = _recorded()[name], _recorded(SHOWN_106)[name]
+    rows = redrawn["ui rows"]["answer"]
+    differing = _two_differing(rows)
+    assert differing is not None
+    first, second = differing
+    swapped = {**rows, first: rows[second], second: rows[first]}
+    shown = {**redrawn, "ui rows": {**redrawn["ui rows"], "answer": swapped}}
+    assert rcs_figures_missed(rc, redrawn) == [], name
+    assert rcs_figures_missed(rc, shown) == [f"ui rows: {first}", f"ui rows: {second}"], name
+
+
+def _page_rows(name: str) -> dict[str, str]:
+    rows: dict[str, str] = _recorded(SHOWN_106)[name]["ui rows"]["answer"]
+    return rows
+
+
+def _two_differing(rows: dict[str, str]) -> tuple[str, str] | None:
+    """Two accounts on the page whose rows show different figures, the first of them the
+    page's first; ``None`` where every row shows the same."""
+    if not rows:
+        return None
+    first = next(iter(rows))
+    second = next(
+        (account for account, text in rows.items() if _figures(text) != _figures(rows[first])),
+        None,
+    )
+    return (first, second) if second is not None else None
+
+
+def rcs_figures_missed(rc: dict[str, Any], redrawn: dict[str, Any]) -> list[str]:
+    """What the surfaces #106 redrew (``redrawn``, its recording of one machine) do not show as
+    ``rc`` did; ``[]`` when they show rc's figures, each as many times: the page's rows and its
+    fleet line every one, row by row (no two accounts' figures swapped); ``accounts usage``
+    every one and, in its new plan column, each account's plan as the page's row shows it (so
+    the CLI's table and the page agree); the same requests. Also the keychain differential's
+    (tests/test_keychain_on_events_shows_what_rc_showed.py)."""
+    missed = [
+        key for key in ("ui fleet line", "ui rows") if _figures(redrawn[key]) != _figures(rc[key])
+    ]
+    rows = redrawn["ui rows"]["answer"]
+    rc_rows = rc["ui rows"]["answer"]
+    if sorted(rows) != sorted(rc_rows):
+        missed.append("ui rows: the accounts")
+    missed += [
+        f"ui rows: {account}"
+        for account, text in rows.items()
+        if account in rc_rows and _figures(text) != _figures(rc_rows[account])
+    ]
+    plans = Counter(
+        plan for text in rows.values() for plan in re.findall(r"\bmax \d+x$|\bpro$", text)
+    )
+    out = redrawn["accounts usage"]["answer"]["out"]
+    added = Counter(
+        plan for text in out for plan in re.findall(r"\bmax \d+x(?=$|  )|\bpro(?=$|  )", text)
+    )
+    if added != plans:
+        missed.append("accounts usage: its plan column says each row's plan")
+    if (Counter(_figures(redrawn["accounts usage"])) - added) != Counter(
+        _figures(rc["accounts usage"])
+    ):
+        missed.append("accounts usage: its figures")
+    if redrawn["accounts usage"]["answer"]["exit"] != rc["accounts usage"]["answer"]["exit"]:
+        missed.append("accounts usage: its exit")
+    missed += [
+        f"{key}: its requests" for key in REDRAWN if redrawn[key]["requests"] != rc[key]["requests"]
+    ]
+    return missed
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
@@ -237,12 +350,13 @@ def test_with_claude_code_accounts_alone_every_figure_shown_is_rcs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """THE DIFFERENTIAL TEST (AC2's acceptance 1): rc c21edfec's figures, every one."""
+    """THE DIFFERENTIAL TEST (AC2's acceptance 1): rc c21edfec's figures, every one; on the
+    surfaces #106 redrew, its recording (whose figures are rc's: the test above)."""
     endpoint = _machine(SCENARIOS[name], work, monkeypatch)
 
     shown_now = _shown(work, endpoint, script, tmp_path)
 
-    recorded = _recorded()[name]
+    recorded = {**_recorded()[name], **_recorded(SHOWN_106)[name]}
     assert sorted(shown_now) == sorted(recorded)
     for key, answer in shown_now.items():
         assert _as_compared(answer) == _as_compared(recorded[key]), key
@@ -518,13 +632,13 @@ def test_accounts_usage_counts_and_names_each_account_in_a_shared_number_as_its_
     out = _cli("accounts", "usage")
 
     claude, codex = _cells(out, CLAUDE_EMAIL), _cells(out, CODEX_EMAIL)
-    # Each row's five hours, week, live agents and fair share of them.
-    assert (claude[-4].split(" · ")[0], claude[-3].split(" · ")[0], claude[-2:]) == (
+    # Each row's five hours, week, plan (#106: the page's column), live agents and fair share.
+    assert (claude[-5].split(" · ")[0], claude[-4].split(" · ")[0], claude[-2:]) == (
         "50%",
         "30%",
         ["1", "1.0"],
     ), claude
-    assert (codex[-4].split(" · ")[0], codex[-3].split(" · ")[0], codex[-2:]) == (
+    assert (codex[-5].split(" · ")[0], codex[-4].split(" · ")[0], codex[-2:]) == (
         "80%",
         "60%",
         ["2", "2.0"],
@@ -533,10 +647,11 @@ def test_accounts_usage_counts_and_names_each_account_in_a_shared_number_as_its_
     # The mean of the two five hours (50 and 80) and of the two weeks (30 and 60), and the
     # three agents.
     assert _PADDING.split(fleet) == ["all", "2 usable", "65%", "45%", "3"], fleet
-    (said,) = [each for each in out.splitlines() if each.startswith("Fleet:")]
+    (said,) = [each for each in out.splitlines() if each.startswith("All 2 accounts:")]
     # Left: 50 % of Claude Code's and 20 % of Codex's; the weeks 0.7 and 0.4; Codex's resets first.
+    # Two agents' accounts: named for neither (#106), where it said "Fleet:".
     assert said.startswith(
-        "Fleet: 35% left now · week: 1.1 of 2 accounts left · next weekly reset in 1d 2h ("
+        "All 2 accounts: 35% left now · week: 1.1 of 2 accounts left · next weekly reset in 1d 2h ("
     ), said
     record = _fleet_record()
     assert record is not None
@@ -598,7 +713,7 @@ def test_the_accounts_page_shows_each_account_in_a_shared_number_its_own_figures
     assert "≈ 50 min to the limit" in claude_hover, claude_hover
     assert "to the limit" not in codex_hover, codex_hover
     assert seen["fleet"].startswith(
-        "Fleet: 35% left now · week: 1.1 of 2 accounts left · next weekly reset in 1d 2h ("
+        "All 2 accounts: 35% left now · week: 1.1 of 2 accounts left · next weekly reset in 1d 2h ("
     ), seen["fleet"]
     assert seen["fleet"].endswith(f"({CODEX_EMAIL})"), seen["fleet"]  # named as its row is
     assert _no_read_mixes_a_number(shared.reads), shared.reads

@@ -119,7 +119,7 @@ def test_a_place_for_the_one_listed_last_is_refused_on_the_page_too(signed: Pair
     refused, _, _how = REFUSED_RANK.partition(" To give it a number of its own: ")
     assert said == f"✗ {refused} To give it a number of its own: Remove it, then add it again."
     assert "accounts remove" not in said and "accounts add" not in said
-    assert buttons == ["Remove", "+ Add Claude account"], "the two it names are on the page"
+    assert buttons == ["Remove", "+ Add account"], "the two it names are on the page"
     assert _order() == before
 
 

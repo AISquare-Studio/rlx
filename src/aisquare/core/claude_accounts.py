@@ -2643,7 +2643,11 @@ class ClaudeCodeAccounts:
 
     def subscription(self, account: ClaudeAccount) -> str | None:
         if _provider(account) is not None:
-            return None  # no Anthropic plan; the provider's is its own (`_provider`)
+            # No Anthropic plan: the Kimi membership's tier, as its last /usages read found it
+            # (``claude_kimi.plan_label``: ``Kimi Ultra``, else ``Kimi Code``), with no request.
+            from aisquare.core.agent_adapters import claude_kimi
+
+            return claude_kimi.plan_label(account)
         return subscription_label(credentials(account))
 
     def token_state(self, account: ClaudeAccount) -> str:

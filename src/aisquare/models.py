@@ -566,10 +566,12 @@ class ClaudeUsage(BaseModel):
 
     @property
     def own_windows(self) -> tuple[UsageWindow, ...]:
-        """Every window, when one is called other than ``session`` and ``week`` (an agent of
-        daily per-model quotas), for the listings to show each by its name; ``()`` for a
-        reading their session and week columns show whole (Claude Code's, Codex's)."""
-        named = {SESSION_WINDOW, WEEK_WINDOW}
+        """Every window, when one is called other than ``session``, ``week`` and ``month`` (an
+        agent of daily per-model quotas), for the listings to show each by its name; ``()`` for
+        a reading their session, week and month columns show whole (Claude Code's, Codex's, a
+        Kimi Code plan's). A month was such a window until #106: a Kimi row repeated its
+        session and month on lines of their own under the row."""
+        named = {SESSION_WINDOW, WEEK_WINDOW, MONTH_WINDOW}
         return self.windows if any(w.name not in named for w in self.windows) else ()
 
     @property

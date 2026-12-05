@@ -69,6 +69,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- **The Accounts page reads the same for every agent.** One **+ Add account** button adds a
+  Claude Code account, and its **▾** lists every kind rlx supports: Claude Code, Codex and
+  Kimi (Claude Code on a Kimi Code key). An agent that isn't installed stays in the list,
+  dimmed, with a link to its install page. Each account is one row with the columns
+  session | week | month | plan: a window's bar and percent, and its reset (↻ 3h 10m) on the
+  line under it. A window an account doesn't have is a dim —, and the month column shows only
+  while a Kimi account is listed. The plan column names every account's plan, a Kimi
+  account's membership tier included (read from Kimi once a day; until then "Kimi Code"). A
+  Kimi row offers **Replace key**, never *Log in again*. On a narrow terminal each row's
+  buttons fold into one **⋯** menu and the names keep their width. The line above the table
+  names the accounts it counts. `rlx accounts usage` and `rlx accounts list --usage` use the
+  same columns, and `accounts usage` gains the plan; a machine with Claude Code accounts only
+  prints the same tables and JSON as before.
 - **What needs you is one calm dot now, and a 🔈 beside ⚙ Settings silences rlx in one
   click.** The 🔔 and its count are gone from the sidebar, the board and `rlx fleet ls`: a
   dot in the theme's own muted red (or the terminal's red) marks what needs you, with no

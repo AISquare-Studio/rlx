@@ -52,6 +52,7 @@ from aisquare.core.agent_adapters.types import stage_mark
 from aisquare.core.console import stderr_console, stdout_console
 from aisquare.core.state import get_state
 from aisquare.models import (
+    MONTH_WINDOW,
     AccountsOverview,
     ClaudeAccount,
     ClaudeAccountStatus,
@@ -250,11 +251,13 @@ def _percent(value: float | None) -> str:
     return _DASH if value is None else f"{value:.0f}%"
 
 
-def _usage_cells(usage: ClaudeUsage | None, *, now: datetime | None = None) -> tuple[str, str]:
-    """``(session used, week used)`` as the table shows them; the reason when there is nothing,
-    with what to do about it (``explain_usage``: the fix the Accounts page shows on hover).
-    A plan with a week alone (``ClaudeUsage.weekly_only``) reads ``no 5h limit`` in its
-    session cell (``NO_SESSION_LIMIT``).
+def _usage_cells(usage: ClaudeUsage | None, *, now: datetime | None = None) -> tuple[str, str, str]:
+    """``(session used, week used, month used)`` as the table shows them; the reason when there
+    is nothing, with what to do about it (``explain_usage``: the fix the Accounts page shows on
+    hover). A plan with a week alone (``ClaudeUsage.weekly_only``) reads ``no 5h limit`` in its
+    session cell (``NO_SESSION_LIMIT``); a window the plan does not have reads ``—`` (a Kimi
+    Code plan's week, every other plan's month: #106). The month cell is shown only where the
+    table has a month column (``month_column``).
 
     The columns say USED in their headers: a bare ``40%`` read as the room left
     to an agent on a fresh install, which then rationed a nearly empty account.
@@ -264,9 +267,9 @@ def _usage_cells(usage: ClaudeUsage | None, *, now: datetime | None = None) -> t
     cannot drift again (#152). ``now`` is for tests; the table reads the clock.
     """
     if usage is None:
-        return _DASH, _DASH
+        return _DASH, _DASH, _DASH
     if not usage.available:
-        return accounts_service.explain_usage(usage), ""
+        return accounts_service.explain_usage(usage), "", ""
     session = (
         accounts_service.NO_SESSION_LIMIT
         if usage.weekly_only
@@ -289,7 +292,11 @@ def _usage_cells(usage: ClaudeUsage | None, *, now: datetime | None = None) -> t
         week += f" · {family} {_percent(usage.family_week_percent[family])}"
         if resets is not None:
             week += f" resets {format_reset(resets, now=moment)}"
-    return session, week
+    month = usage.window(MONTH_WINDOW)
+    shown_month = (
+        _DASH if month is None else _window_cell(month.used_percent, month.resets_at, now=now)
+    )
+    return session, week, shown_month
 
 
 def _windows_cell(usage: ClaudeUsage | None, *, now: datetime | None = None) -> str | None:
@@ -397,9 +404,12 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
     windowed = with_usage and any(
         _windows_cell(status.usage) is not None for status in overview.accounts
     )
+    months = with_usage and accounts_service.month_column(overview.accounts)
     if with_usage:
         table.add_column("session used")
         table.add_column("week used")
+    if months:
+        table.add_column("month used")
     if windowed:
         table.add_column("windows used")
     table.add_column("directory", overflow="fold")
@@ -409,7 +419,8 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             who = Text(f"{status.identity.email} (token missing)", style="yellow")
         provider = status.provider
         if provider is not None:  # a Kimi-backed slot: its region where an email would be
-            who = Text(f"Kimi · {provider.region}")
+            # and its model, which the plan cell said before it said the tier (#106)
+            who = Text(f"Kimi · {provider.region} · {provider.model}")
             if not status.signed_in:
                 who.append(" (key missing)", style="yellow")
         label = Text(status.label)
@@ -428,11 +439,13 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             ),
             label,
             who,
-            provider.model if provider is not None else (status.subscription or _DASH),
+            # A Kimi-backed slot's plan is its membership's tier, as every row's is its plan
+            # (``claude_kimi.plan_label``); its model is beside its region.
+            status.subscription or _DASH,
             Text("✓", style="green") if status.hooks_installed else Text("✗", style="red"),
         ]
         if with_usage:
-            session, week = _usage_cells(status.usage)
+            session, week, month = _usage_cells(status.usage)
             windows = _windows_cell(status.usage)
             if status.usage is not None and status.usage.available:
                 age = (
@@ -445,6 +458,8 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
                 else:
                     windows += age
             cells.extend((session, week))
+            if months:
+                cells.append(month)
             if windowed:
                 cells.append(windows or "")
         cells.append(Text(_short(status.account.config_dir), style="dim"))
@@ -606,6 +621,7 @@ def list_(
         )
         for status in signed:
             status.usage = readings.get(accounts_service.account_key(status.account))
+        accounts_service.reread_plans(signed)
         _say_why(overview.accounts)
     if get_state().json_output:
         typer.echo(_overview_json(overview))
@@ -662,6 +678,7 @@ def usage_(
     )
     for status in asked:
         status.usage = readings.get(accounts_service.account_key(status.account))
+    accounts_service.reread_plans(asked)
     # The fleet's figure and the status-line record come from the readings as taken;
     # `_say_why` then fills the display rows that have none (it never touches `readings`).
     fleet = accounts_service.fleet_headroom_by_account(
@@ -697,10 +714,16 @@ def usage_(
     table.add_column("label", no_wrap=True, min_width=widest)
     for column in ("signed in as", "session used", "week used"):
         table.add_column(column)
+    # The month (a Kimi Code plan's quota) once a Kimi account is listed, then the plan: the
+    # Accounts page's columns, in its order (#106).
+    months = accounts_service.month_column(statuses)
+    if months:
+        table.add_column("month used")
     # An agent's windows of other names (daily per-model quotas) have a column of their own.
     windowed = any(_windows_cell(status.usage) is not None for status in statuses)
     if windowed:
         table.add_column("windows used")
+    table.add_column("plan")
     # The fleet's agents on each account and its fair share of them (#35): display only, and
     # only while agents run (with none, every share is nought).
     shares = accounts_service.usage_shares(
@@ -714,7 +737,7 @@ def usage_(
         table.add_column("share", justify="right")
     for status, label in zip(statuses, labels, strict=True):
         who = Text(status.identity.email) if status.identity else Text("not signed in", style="dim")
-        session, week = _usage_cells(status.usage)
+        session, week, month = _usage_cells(status.usage)
         windows = _windows_cell(status.usage)
         slots = core.kind(status.account.agent)
         if status.usage and status.usage.available:
@@ -730,6 +753,9 @@ def usage_(
             who,
             session,
             week,
+            *([month] if months else []),
+            *([windows or ""] if windowed else []),
+            status.subscription or _DASH,
         ]
         agents, share = shares.get(accounts_service.account_key(status.account), (0, None))
         fleet_cells: list[Text | str] = (
@@ -737,7 +763,7 @@ def usage_(
             if fleet_runs
             else []
         )
-        table.add_row(*row, *([windows or ""] if windowed else []), *fleet_cells)
+        table.add_row(*row, *fleet_cells)
     if limits := fleet.limit_by_account:
         # The fleet's row (#287): the mean of the usable accounts, percent USED like the
         # rows above it, so the columns keep one meaning, each account counted as its own
@@ -757,18 +783,36 @@ def usage_(
             if fleet.week_percent_left is not None
             else _DASH
         )
+        used_month = [
+            monthly.used_percent
+            for status in statuses
+            if accounts_service.account_key(status.account) in limits
+            and status.usage is not None
+            and (monthly := status.usage.window(MONTH_WINDOW)) is not None
+            and monthly.used_percent is not None
+        ]
+        # The month's mean over the usable accounts that have one, as the week's is.
+        month_mean = f"{round(sum(used_month) / len(used_month))}%" if used_month else _DASH
         table.add_row(
             "all",
             Text(f"{fleet.usable} usable", style="dim"),
             Text(""),
             f"{round(used_now)}%",
             used_week,
+            *([month_mean] if months else []),
             *([""] if windowed else []),
+            "",
             *([str(sum(agents for agents, _ in shares.values())), ""] if fleet_runs else []),
             style="bold",
         )
     console.print(table)
-    if (sentence := accounts_service.summary_sentence(fleet, _labels(statuses))) is not None:
+    sentence = accounts_service.summary_sentence(
+        fleet,
+        _labels(statuses),
+        counted=asked,
+        readings=readings,
+    )
+    if sentence is not None:
         console.print(sentence, markup=False)
     for kept in _kept_lines(asked):
         console.print(kept)
