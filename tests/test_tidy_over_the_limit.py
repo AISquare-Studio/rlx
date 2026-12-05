@@ -338,8 +338,8 @@ def test_under_automatic_a_disk_filled_from_outside_lowers_the_limit_and_rlx_fre
     [ask] = _asks()
     assert ask.text.startswith(
         "rlx's folders are over their 10.0 GB limit: 12.0 GB after tidy freed what it may by "
-        "itself. rlx frees none of the rest by itself. To bring them to 8.0 GB: coder-1's "
-        "worktree, 12.0 GB (coder-1 is live)."
+        "itself. Of that, the work of this project (proj) holds 12.0 GB, which rlx frees none "
+        "of by itself: coder-1's worktree, 12.0 GB (coder-1 is live)."
     ), ask.text
     for minutes in (25, 40, 70):
         assert tidy.pass_due(T0 + timedelta(minutes=minutes)) is False, "no loop at the line"
@@ -492,9 +492,10 @@ def _held_trees(disk: Disk, project: ProjectInfo) -> None:
 def _ask_said(file: Path) -> str:
     return (
         "rlx's folders are over their 25.0 GB limit: 35.0 GB after tidy freed what it may by "
-        "itself. rlx frees none of the rest by itself. To bring them to 20.0 GB: coder-1's "
-        "worktree, 30.0 GB (coder-1 is live); and 2 more. Every held folder, with its size and "
-        f"why: {paths.shown(file)}"
+        "itself. Of that, the work of this project (proj) holds 35.0 GB, which rlx frees none "
+        "of by itself: coder-1's worktree, 30.0 GB (coder-1 is live); coder-2's worktree, "
+        f"3.0 GB (coder-2 is live); reviewer-1's worktree, 2.0 GB (reviewer-1 ended; {KEPT_WHY})."
+        f" Every held folder, with its path, size and why: {paths.shown(file)}"
     )
 
 
@@ -593,6 +594,70 @@ def test_the_ask_is_addressed_to_the_manager_and_wakes_no_one_else(
     )
     assert team_service.wake_class(ask, session) == "wake"
     assert nudges == [(BOARD, fleet_service.board_of_row(manager))]
+
+
+OTHER = "prj_oa6overlimit02"
+
+
+@asks_here
+def test_the_manager_is_told_only_of_its_own_project_s_held_folders_and_given_no_target(
+    disk: Disk, project: ProjectInfo, nudges: list[tuple[str, str | None]], tmp_path: Path
+) -> None:
+    """T2, the release risk review's MAJOR 2: on a Mac with several projects, the ask woke one
+    manager with every project's held folders, named by agent label alone, which is unique only
+    within a project, and "To bring them to …" read as a target. Project A's manager was told
+    of project B's live coder-1 as if it were its own. Now the manager of the project holding
+    the most is told of its own project's folders alone, the project named, as information:
+    what the other projects' work holds is one size, never a label. Still one wake."""
+    with store_session() as store:
+        other = store.onboard_project(ProjectInfo(id=OTHER, root=tmp_path.resolve() / "other"))
+    # The largest held folder is the other project's: the old ask named it first, to this
+    # project's manager, as "coder-1's worktree".
+    theirs = disk.temp(other.root / tidy.WORKTREES_DIR / "coder-1", 12 * GB)
+    disk.add("coder-1", 9 * GB)
+    disk.add("coder-2", 8 * GB)
+    _row("coder-1", "coder", disk.trees / "coder-1")
+    _row("coder-2", "coder", disk.trees / "coder-2")
+    for project_id, label, role, cwd in (
+        (OTHER, "coder-1", "coder", theirs),
+        (OTHER, fleet_service.MANAGER_LABEL, "manager", other.root),
+    ):
+        with store_session() as store:
+            store.upsert_fleet_agent(
+                FleetAgent(
+                    id=f"agt_{uuid.uuid4().hex[:26]}",
+                    project_id=project_id,
+                    label=label,
+                    role=role,
+                    pane_id="%8",
+                    session_id=str(uuid.uuid4()),
+                    cwd=cwd,
+                    created_at=T0 - 5 * HOUR,
+                )
+            )
+    _seat_manager(project)
+
+    done = tidy.periodic_pass(T0)
+
+    assert done is not None and done.asked == fleet_service.MANAGER_LABEL
+    assert done.held == 29 * GB
+    assert nudges == [(BOARD, BOARD)], "one manager woken, the one whose project holds the most"
+    assert tidy.read_stamp()["ask"]["project"] == BOARD
+    [ask] = _asks()
+    assert ask.project_id == BOARD
+    assert ask.text == (
+        "rlx's folders are over their 25.0 GB limit: 29.0 GB after tidy freed what it may by "
+        "itself. Of that, the work of this project (proj) holds 17.0 GB, which rlx frees none "
+        "of by itself: coder-1's worktree, 9.0 GB (coder-1 is live); coder-2's worktree, 8.0 GB "
+        "(coder-2 is live). Work that is not this project's holds 12.0 GB more. Every held "
+        f"folder, with its path, size and why: {paths.shown(tidy.held_path())}"
+    ), ask.text
+    assert "12.0 GB (coder-1" not in ask.text, "the other project's coder-1 is not named here"
+    assert "bring them" not in ask.text, "information, not a target"
+    lines = tidy.held_path().read_text().splitlines()
+    for tree in (disk.trees / "coder-1", theirs):
+        [line] = [line for line in lines if paths.shown(tree) in line]
+        assert "coder-1's worktree" in line, "the file tells the two apart by their paths"
 
 
 @asks_here
@@ -716,9 +781,12 @@ def test_the_accounts_temp_is_held_per_session_and_asked_of_its_session_s_projec
     assert nudges == [(BOARD, BOARD)] and tidy.read_stamp()["ask"]["project"] == BOARD
     [ask] = _asks()
     assert (
-        "To bring them to 20.0 GB: reviewer-1's session temp, 20.0 GB (reviewer-1 ended; tidy "
-        "keeps its session's temp for now); "
+        "which rlx frees none of by itself: reviewer-1's session temp, 20.0 GB (reviewer-1 "
+        "ended; tidy keeps its session's temp for now); "
     ) in ask.text, ask.text
+    assert paths.shown(on_board) in ask.text, "the session on this board is this project's"
+    assert paths.shown(stranger) not in ask.text, "no project is named for it: not this one's"
+    assert " Work that is not this project's holds 8.0 GB more." in ask.text, ask.text
     lines = tidy.held_path().read_text().splitlines()
     assert lines[2].endswith(f"20.0 GB  reviewer-1's session temp  {paths.shown(mine)}"), lines
     for folder in (stranger, on_board):
@@ -747,7 +815,9 @@ def test_a_session_s_temp_no_row_names_counts_to_the_board_its_session_is_on(
     assert done is not None and done.asked == fleet_service.MANAGER_LABEL
     assert nudges == [(BOARD, BOARD)] and tidy.read_stamp()["ask"]["project"] == BOARD
     [ask] = _asks()
-    assert f"To bring them to 20.0 GB: {paths.shown(folder)}, 30.0 GB (" in ask.text, ask.text
+    assert f"which rlx frees none of by itself: {paths.shown(folder)}, 30.0 GB (" in ask.text, (
+        ask.text
+    )
 
 
 @links_here
