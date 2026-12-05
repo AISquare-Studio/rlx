@@ -422,7 +422,9 @@ def _emit_overview(overview: AccountsOverview, *, with_usage: bool) -> None:
             # and its model, which the plan cell said before it said the tier (#106)
             who = Text(f"Kimi · {provider.region} · {provider.model}")
             if not status.signed_in:
-                who.append(" (key missing)", style="yellow")
+                # Why, in its usage's and doctor's words: a file there may hold no one key.
+                reason = accounts_service.no_key_reason(status.account)
+                who.append(f" ({reason})", style="yellow")
         label = Text(status.label)
         if status.account.disabled:
             label.append(" (disabled)", style="dim")

@@ -2164,17 +2164,24 @@ def usage_problem(status: ClaudeAccountStatus, reading: ClaudeUsage | None) -> C
     return None
 
 
-def _no_key(status: ClaudeAccountStatus) -> ClaudeUsage:
-    """A key slot (``status.provider``) with no key to send: what its file says
-    (``claude_kimi.key_file_reason``), and a refused key's fix, a new key (its row's *Replace
-    key* in asq; ``accounts add --kimi --slot N`` at a shell), never Claude Code's sign-in."""
+def no_key_reason(account: ClaudeAccount) -> str:
+    """Why a key slot (``claude_provider.provider_of``) has no key to send, in the one set of
+    words every surface says it in (``claude_kimi.key_file_reason``): its usage, its rows,
+    ``accounts list``'s cell and ``doctor``'s row, so a file that is there but not one key
+    never reads as a key missing (the tester's verdict on #785)."""
     from aisquare.core.agent_adapters import claude_kimi
 
-    found = claude_provider.provider_of(status.account)
-    reason = claude_kimi.key_file_reason(found) if found is not None else claude_kimi.NO_KEY
+    found = claude_provider.provider_of(account)
+    return claude_kimi.key_file_reason(found) if found is not None else claude_kimi.NO_KEY
+
+
+def _no_key(status: ClaudeAccountStatus) -> ClaudeUsage:
+    """A key slot (``status.provider``) with no key to send: what its file says
+    (:func:`no_key_reason`), and a refused key's fix, a new key (its row's *Replace key* in
+    asq; ``accounts add --kimi --slot N`` at a shell), never Claude Code's sign-in."""
     return unreadable_usage(
         UsageCause.token_missing,
-        reason,
+        no_key_reason(status.account),
         slot=status.account.slot,
         agent=status.account.agent,
         fix_of=UsageCause.key_refused,
@@ -2217,9 +2224,14 @@ def usage(
         reading = reading.model_copy(update={"fetched_at": moment})
     if reading.cause is not None and reading.fix is None:
         # The adapter set the kind of what went wrong; the fix for it is this module's one
-        # table (:data:`USAGE_FIXES`), whichever agent's reading it is.
+        # table (:data:`USAGE_FIXES`), whichever agent's reading it is. A key slot with no key
+        # to send needs a new key, as its rows say (:func:`_no_key`), never Claude Code's
+        # sign-in: the cause is asked first, so no other reading reads the slot's marker.
+        fix_of = reading.cause
+        if fix_of is UsageCause.token_missing and claude_provider.is_kimi(account):
+            fix_of = UsageCause.key_refused
         fix = usage_fix(
-            reading.cause,
+            fix_of,
             slot=account.slot,
             until=reading.rate_limited_until or reading.refresh_retry_at,
             agent=account.agent,

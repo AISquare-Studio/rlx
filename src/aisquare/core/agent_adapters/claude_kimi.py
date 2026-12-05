@@ -952,6 +952,13 @@ def checks(
         mode = stat.S_IMODE(path.stat().st_mode)
         found.append(Check("key file", False, f"{path} is mode {mode:04o}", f"chmod 600 {path}"))
         return found
+    key = read_key(provider)
+    if key is None:
+        # A file there, owner-only, that holds no one key is no key file to tick: one row, in
+        # the words the slot's usage and its rows say (:func:`key_file_reason`), not a ✓ for
+        # the file beside a ✗ for what is in it (the tester's verdict on #785).
+        found.append(Check("key file", False, key_file_reason(provider), rekey))
+        return found
     if restricted is None:
         # Windows would not give the DACL back: the add set it owner-only, but nothing here
         # read that it still is, so the row does not say it is (hard reviewer's N7 on #744).
@@ -965,12 +972,6 @@ def checks(
         )
     else:
         found.append(Check("key file", True, f"{path.name} present, owner-only"))
-    key = read_key(provider)
-    if key is None:
-        flaw = key_file_flaw(provider) or "empty"
-        words = KEY_FLAW_WORDS[flaw]
-        found.append(Check("key file", False, f"{path.name} {words}", rekey))
-        return found
     if fetch is None:
         return found
     answer = ask(provider.base_url, MODELS_PATH, key, fetch=fetch)
