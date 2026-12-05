@@ -298,6 +298,78 @@ def test_a_manager_reads_a_contract_from_its_own_folder(agent: Agent, manager: P
     assert _add("from the tree", brief, as_json=True).exit_code == 0
 
 
+@POSIX_READS
+def test_a_manager_reads_its_folder_spelled_through_the_legacy_home_link(
+    agent: Agent, manager: Path
+) -> None:
+    """K1R of #824, MAJOR 2: the 0.10.2.1 home move leaves ``~/.aisquare`` a link to the rlx
+    home beside it (``home_migration``), and a manager writes its contracts' paths that way:
+    ``~/.aisquare/projects/<id>/manager/<file>`` is its own folder, read as such. The home's
+    root by the same link is still refused."""
+    home = paths.aisquare_home().resolve()
+    legacy = home.parent / ".aisquare"
+    legacy.symlink_to(home, target_is_directory=True)
+    contract = manager / "contract.md"
+    contract.write_text("objective: by the old name\n", encoding="utf-8")
+    result = _add("by the link", legacy / contract.relative_to(home), as_json=True)
+    assert result.exit_code == 0, _said(result)
+    assert json.loads(result.stdout)["detail"].strip() == "objective: by the old name"
+    (home / "contract.md").write_text("objective: the home's\n", encoding="utf-8")
+    refused = _add("the home's", legacy / "contract.md")
+    assert refused.exit_code != 0 and REFUSED in _said(refused), _said(refused)
+    assert "objective:" not in _said(refused)
+
+
+@POSIX_READS
+def test_an_agents_detail_file_spelled_through_a_link_to_its_tree_is_read(
+    agent: Agent, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """K1R of #824, MAJOR 2: a shell whose logical ``pwd`` reached the tree through a link (a
+    symlinked cwd), and a path given from it, is the agent's own tree, read as such; so is
+    ``/var`` on macOS, a link to ``/private/var``."""
+    brief = agent.tree / "docs" / "brief.md"
+    brief.parent.mkdir()
+    brief.write_text("objective: x\n", encoding="utf-8")
+    linked = tmp_path / "linked"
+    linked.symlink_to(agent.tree, target_is_directory=True)
+    monkeypatch.chdir(linked)
+    names: list[Path | str] = [linked / "docs" / "brief.md", "docs/brief.md"]
+    if agent.tree.is_relative_to("/private/var"):
+        names.append(Path("/var") / brief.relative_to("/private/var"))
+    for n, named in enumerate(names):
+        result = _add(f"linked {n}", named, as_json=True)
+        assert result.exit_code == 0, (named, _said(result))
+        assert json.loads(result.stdout)["detail"].strip() == "objective: x"
+
+
+@POSIX_READS
+def test_no_link_of_the_way_to_the_tree_leads_out_of_it(agent: Agent, tmp_path: Path) -> None:
+    """K1R of #824, MAJOR 2: following the links of the way to the tree lets nothing outside
+    it in. The slot's key by a link of the way to its directory, by one to above the tree, by
+    a ``..`` from the symlinked tree, by a link in the tree whose target is spelled through a
+    link of the way, and a link that loops: each refused, with no byte of the key kept."""
+    (tmp_path / "out").symlink_to(agent.key.parent, target_is_directory=True)
+    (tmp_path / "up").symlink_to(tmp_path, target_is_directory=True)
+    (tmp_path / "linked").symlink_to(agent.tree, target_is_directory=True)
+    (tmp_path / "loop").symlink_to(tmp_path / "loop")
+    inner = agent.tree / "notes.md"
+    inner.symlink_to(tmp_path / "up" / agent.key.relative_to(tmp_path))
+    for n, named in enumerate(
+        (
+            tmp_path / "out" / agent.key.name,
+            tmp_path / "up" / agent.key.relative_to(tmp_path),
+            tmp_path / "linked" / ".." / agent.key.relative_to(tmp_path),
+            inner,
+            tmp_path / "loop" / "x.md",
+        )
+    ):
+        result = _add(f"leak {n}", named)
+        assert result.exit_code != 0, (named, _said(result))
+        assert REFUSED in _said(result) and FAKE not in _said(result), (named, _said(result))
+    assert not any(title.startswith("leak") for title in _titles())
+    assert FAKE.encode() not in _store_bytes()
+
+
 def test_a_manager_reads_nothing_else_outside_its_tree(agent: Agent, manager: Path) -> None:
     """Another project's manager folder, a file at the rlx home's root, the slot's key, a link
     in its own folder to the key, and a ``..`` from its folder into another project's: each

@@ -442,7 +442,7 @@ def _provider_slot_checks(live: bool) -> list[DoctorCheck]:
         if row.ok:
             rows.append(_ok(row.name, row.detail))
         else:
-            rows.append(_fail(row.name, row.detail, row.fix or "see the detail"))
+            rows.append(_fail(row.name, row.detail, row.fix or "see the detail", ui_fix=row.ui_fix))
     return rows
 
 

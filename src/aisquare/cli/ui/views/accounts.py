@@ -12,26 +12,29 @@ docs/plans/claude-accounts.md. Two halves, one page:
   one priority order a launch that names no agent picks its agent from (owner, PR #113):
   one aligned row per slot that ``services.claude_accounts`` knows, in priority order:
   *↑*/*↓*, the slot, the account behind its agent's two-letter mark (its email, or its alias
-  with the email after it), the five-hour and seven-day windows (a bar and the percent USED,
-  ``no 5h limit`` for a plan with a week alone, or ``!`` and why in words across the two
-  when there is no reading, whose tooltip says the whole of it and what to do) with *Log in*
-  beside them, when each window resets (the distance; the clock time on hover), then the
-  plan. Narrower than the whole line, the table leaves out the slot, the resets and the plan,
-  which the other cells' tooltips say, and fits a 120-column terminal.
-  *Add* makes a fresh slot and opens Claude Code's own login in a tmux window
-  rendered right here (a ``TerminalPane``); the view polls the slot's
+  with the email after it), its session, week and month windows (a bar and the percent USED,
+  ``no 5h limit`` for a plan with a week alone, and on the cell's second line when it resets,
+  the clock time on hover; or ``!`` and why in words across them when there is no reading,
+  :data:`PROBLEM_COLUMN`, whose tooltip says the whole of it and what to do), then the plan
+  and the row's action (*Log in*; a Kimi account's *Replace key*). The month column is there
+  only while a Kimi account is listed (``services.claude_accounts.month_column``). Narrower
+  than the whole line (:data:`NARROW_LAYOUT`), the table leaves out the slot and the action,
+  which the name's tooltip and the row's ⋯ hold, and fits a 120-column terminal.
+  *+ Add account* (#106) makes a fresh Claude Code slot and opens Claude Code's own login in a
+  tmux window rendered right here (a ``TerminalPane``); the view polls the slot's
   directory and, the moment Claude Code has written a login into it, records
   the account, installs aisquare's hooks and closes the window. *Log in* on a row does the same for
   that slot when it has no login or its token is missing, expired or rejected
   (:func:`needs_login`) — then the window waits for a NEW login, not the stale
   one on disk. Nothing is typed for the user and nothing is written into
-  Claude Code's files.
-  Under the table, each agent's install line and its *Add*.
+  Claude Code's files. Its ▾ lists every kind of account, installed or not
+  (:func:`account_kinds`): Claude Code, Codex, and Kimi Code, a Claude Code account on a Kimi
+  Code Console key (``ui.kimi_dialog``: a key, no sign-in window). A kind whose agent is not
+  installed says how to install it, calmly, and makes nothing.
 - **Codex** — rows in the same table for every Codex slot (slot 0 is the plain
-  ``codex``; managed slots share the one ladder); its install line and *Add* are
-  shown once Codex is installed or has a slot. The usage is what the
-  account's own sessions recorded — read offline from its rollouts, never
-  over the network — so a row says how old that reading is. *Add* (and *Log
+  ``codex``; managed slots share the one ladder), added from *+ Add account*'s ▾. The usage
+  is what the account's own sessions recorded — read offline from its rollouts, never
+  over the network — so a row says how old that reading is. Its *Add* (and *Log
   in*) opens ``codex login --device-auth`` in the slot's ``CODEX_HOME`` (``accounts run
   <n> login --device-auth``) in the same watched pane, and the account is recorded, hooks and
   all, the moment ``auth.json`` lands.
@@ -1767,7 +1770,8 @@ class AccountRow(Vertical, can_focus=True):
             disabled = (
                 " (disabled: never picked automatically)"
                 if account.disabled
-                else " (Kimi: picked only by --account, a preset or a default until enabled)"
+                else " (Kimi: picked only where a spawn, a preset or a default names it, until "
+                "you press Enable)"
                 if not core.auto_selectable(account)
                 else ""
             )
@@ -2560,11 +2564,12 @@ class AccountsView(SavesAsYouGo, Vertical):
 
         entry = next((each for each in account_kinds(self.overview) if each.kind == kind), None)
         if entry is not None and not entry.installed:
+            # A fact to read, not an alarm: the page's own dim ink (AC5 of #6762; K1R of #824,
+            # MINOR 4), never a warning's yellow.
             needs = core.AGENT if kind == KIMI else kind
             self._notice(
                 f"{core.agent_label(needs)} is not installed — {install_hint(needs)}, then add "
-                "the account again",
-                "warn",
+                "the account again"
             )
             return
         if kind == KIMI:

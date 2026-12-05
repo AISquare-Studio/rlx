@@ -14,7 +14,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.style import Style
 from textual.app import App
+from textual.color import Color
+from textual.geometry import Region
 from textual.widgets import Button, Input, Select, Static
 
 from aisquare.cli.ui.account_menus import KIMI
@@ -148,6 +151,56 @@ def test_an_empty_key_asks_kimi_nothing(monkeypatch: pytest.MonkeyPatch) -> None
 
     assert "Paste the key" in asyncio.run(run())
     assert asked == []
+
+
+@pytest.mark.parametrize("theme", ["textual-dark", "textual-light"])
+def test_the_boxs_refusal_is_in_the_themes_own_error_ink(
+    monkeypatch: pytest.MonkeyPatch, theme: str
+) -> None:
+    """K1R of #824, MINOR 7: the box's refusals were a hard-coded ``bold red``, the same on every
+    theme. Now each is drawn in the theme's ``$text-error``, not bold; and what follows a
+    refusal (the check under way) leaves that ink."""
+    asked: list[str] = []
+    monkeypatch.setattr(kimi_slots, "add", lambda key, **kw: asked.append(key))
+
+    def painted(status: Static) -> list[tuple[str, Style]]:
+        strips = status.render_lines(Region(0, 0, status.size.width, status.size.height))
+        return [
+            (segment.text, segment.style)
+            for strip in strips
+            for segment in strip
+            if segment.text.strip() and segment.style is not None
+        ]
+
+    async def run() -> tuple[list[tuple[str, Style]], str, list[tuple[str, Style]]]:
+        app = Host()
+        async with app.run_test() as pilot:
+            app.theme = theme
+            await pilot.pause()
+            await pilot.click("#kimi-add")  # no key yet: refused
+            await pilot.pause()
+            status = app.screen.query_one("#kimi-status", Static)
+            refused = painted(status)
+            ink = app.get_css_variables()["text-error"]
+            screen = app.screen
+            assert isinstance(screen, KimiAddScreen)
+            screen._say("Checking the key with Kimi…")  # what an add says next
+            await pilot.pause()
+            return refused, ink, painted(status)
+
+    refused, ink, checking = asyncio.run(run())
+
+    assert asked == [] and "Paste the key" in "".join(text for text, _ in refused), refused
+    want = Color.parse(ink)
+    for text, style in refused:
+        assert not style.bold, (text, style)
+        assert style.color is not None, (text, style)
+        assert style.color.get_truecolor() == (want.r, want.g, want.b), (text, style, ink)
+    assert "Checking the key" in "".join(text for text, _ in checking), checking
+    assert all(
+        style.color is None or style.color.get_truecolor() != (want.r, want.g, want.b)
+        for _, style in checking
+    ), checking
 
 
 def test_the_pages_line_for_an_added_and_a_refreshed_slot() -> None:

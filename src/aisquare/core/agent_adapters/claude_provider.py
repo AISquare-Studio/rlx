@@ -463,6 +463,22 @@ def key_helper(key_path: Path) -> str:
     return f"cat {shlex.quote(key_path.as_posix())}"
 
 
+def stale_key_helper(helper: object, key_path: Path) -> str | None:
+    """The ``apiKeyHelper`` a slot whose key file is ``key_path`` should hold in place of
+    ``helper`` (what its settings.json holds), or ``None`` when ``helper`` is right:
+    :func:`key_helper` of the file as spelled now, or as it really is (links resolved).
+
+    The helper is an absolute path, written at the add and at a re-key only: a home moved or
+    copied since left it naming the old place, a file gone (Claude Code then had no key) or the
+    copy's (K1R of #824, MINOR 8). What it should hold is the file as it really is, never
+    through a link that may go (the legacy ``~/.aisquare`` the home move leaves for one
+    release), and so the same whatever spelling of the home a launch had."""
+    real = Path(os.path.realpath(key_path))
+    if helper in (key_helper(key_path), key_helper(real)):
+        return None
+    return key_helper(real)
+
+
 def settings_env(model: str, base_url: str) -> dict[str, str]:
     """The ``env`` block of a Kimi slot's ``settings.json``: Kimi's Claude Code configuration."""
     window = str(CONTEXT_WINDOWS[model])

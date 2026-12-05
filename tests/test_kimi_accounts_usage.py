@@ -1569,6 +1569,27 @@ def test_the_doctor_says_a_key_file_others_can_read_on_posix(fake_home: Path, mo
     assert paths.owner_only(kimi.config_dir / claude_provider.KEY_FILE) is True
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX mode bits; Windows reads the DACL")
+def test_asqs_doctor_says_a_loose_key_file_in_words_never_a_chmod(fake_home: Path) -> None:
+    """K1R of #824, MINOR 7: the shell's fix stays ``chmod 600 <path>``, but asq's Doctor shows
+    a fix as written when it is no command of rlx's (``ui_way``), so the chmod reached asq
+    verbatim. There it is said in words, with asq's own way (the Accounts page's re-key, which
+    writes the file owner-only), naming no command (R13)."""
+    from aisquare.cli.ui.views.doctor import names_a_command, ui_way
+    from aisquare.services import diagnostics
+
+    kimi = _kimi_slot("a")
+    (kimi.config_dir / claude_provider.KEY_FILE).chmod(0o644)
+
+    rows = diagnostics._provider_slot_checks(live=False)
+
+    [row] = [each for each in rows if each.name == f"kimi-slot-{kimi.slot}"]
+    assert row.fix is not None and row.fix.startswith("chmod 600 "), row  # the shell's, as was
+    way = ui_way(row, {})
+    assert way is not None and "chmod" not in way and not names_a_command(way), way
+    assert claude_kimi.REKEY_IN_APP in way and "readable by you alone" in way, way
+
+
 def test_on_windows_the_doctor_reads_the_key_files_dacl_not_its_mode_bits(
     fake_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1604,6 +1625,24 @@ def test_on_windows_the_doctor_reads_the_key_files_dacl_not_its_mode_bits(
     assert unknown is not None and unknown.ok
     assert "owner-only not verified (Windows did not say)" in unknown.detail
     assert "owner-only ACL set" not in unknown.detail  # never claimed unread
+
+
+def test_a_kimi_rows_name_hover_names_no_flag(fake_home: Path) -> None:
+    """K1R of #824, MINOR 7: the Accounts page's hover on a Kimi row's name said "picked only by
+    --account": a flag to type, in asq (R13). In words, with the page's own Enable."""
+    from rich.text import Text
+
+    from aisquare.cli.ui.views.accounts import AccountRow
+    from aisquare.cli.ui.views.doctor import names_a_command
+
+    status = service.describe(_kimi_slot("a"))
+    assert not core.auto_selectable(status.account), "a Kimi slot is off until enabled"
+
+    hover = AccountRow(status)._cell_tooltip("name", Text("kimi a")) or ""
+
+    assert "picked only where a spawn, a preset or a default names it" in hover, hover
+    assert "until you press Enable" in hover, hover
+    assert "--" not in hover and not names_a_command(hover), hover
 
 
 def test_doctor_lists_one_row_per_kimi_slot(
