@@ -390,8 +390,10 @@ def forwarded(name: str) -> bool:
 #: Variables the hook path reads that describe the brain's own process or machine, not the
 #: hook's, and so are not sent: the shell-completion switches of click and typer (a hook
 #: never completes; named after the program's file, ``rlx.exe``'s on Windows), macOS's
-#: per-user text encoding, and Windows' system folders and program lookup, the same for
-#: every process of the user's.
+#: per-user text encoding, Windows' system folders and program lookup, the same for every
+#: process of the user's, and pydantic's plugin switch, read once per process as its first
+#: model is built (0.10.2's ``services.active_ping``): the brain's interpreter's, as Python's
+#: own are.
 ENV_OF_THE_BRAIN: frozenset[str] = frozenset(
     {
         "_AISQUARE.EXE_COMPLETE",
@@ -403,6 +405,7 @@ ENV_OF_THE_BRAIN: frozenset[str] = frozenset(
         "ARCHFLAGS",
         "COMSPEC",
         "PATHEXT",
+        "PYDANTIC_DISABLE_PLUGINS",
         "SYSTEMROOT",
         "WINDIR",
     }
@@ -523,7 +526,7 @@ def drop_baseline() -> None:
     _BASELINE_MODULES.clear()
 
 
-def _put_back(value: object, kept: object) -> None:
+def _restore_in_place(value: object, kept: object) -> None:
     """Gives the container ``value`` the content ``kept`` (a copy of it), in place, so every
     holder of it sees the change."""
     fresh = _copy(kept)
@@ -578,7 +581,7 @@ def fresh_state() -> int:
             except Exception:
                 same = False
             if not same:
-                _put_back(value, kept)
+                _restore_in_place(value, kept)
                 changed += 1
     return changed
 

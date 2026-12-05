@@ -72,11 +72,26 @@ ConfigDir = Annotated[
 ]
 
 
+TakeOver = Annotated[
+    bool,
+    typer.Option(
+        "--take-over",
+        help="Connect it even where it belongs to another rlx home: its rlx hooks then run "
+        "this install in every session started there, that home's too.",
+    ),
+]
+
+
 @app.command("connect")
-def connect(name: AgentName, config_dir: ConfigDir = None) -> None:
+def connect(name: AgentName, config_dir: ConfigDir = None, take_over: TakeOver = False) -> None:
     """Connect an agent: install rlx's hooks and ingest its existing context."""
+    # Read before connect points the hooks here: afterwards they are this home's (RB2).
+    other = agent_core.other_home(name, config_dir) if take_over else None
     try:
-        connection = agents_service.connect(name, config_dir)
+        connection = agents_service.connect(name, config_dir, take_over=take_over)
+    except agents_service.OtherHomeError as exc:
+        # No button runs --take-over (onboarding.KNOWN_FIXES), so asq's Connect lands here.
+        fail(str(exc), error="other_home", ref=name, detail=str(exc))
     except KeyError:
         fail(f"unknown agent: {name}", error="unknown_agent", ref=name)
     except agents_service.UnsupportedAgentError as exc:
@@ -90,6 +105,14 @@ def connect(name: AgentName, config_dir: ConfigDir = None) -> None:
     except agents_service.AgentNotInstalledError as exc:
         fail(str(exc), error="not_installed", ref=name)
     emit_connected(connection)
+    if other is not None:
+        stderr_console().print(
+            f"warning: {other.config_dir} belonged to {other.whose}; its rlx hooks now run "
+            f"this install ({agent_core.current_install()}) in every session started there, "
+            "that home's too",
+            markup=False,
+            highlight=False,
+        )
     beside = agents_service.plugin_beside_note(name, config_dir)
     if beside is not None:
         stderr_console().print(f"note: {beside}")

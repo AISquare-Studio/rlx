@@ -598,11 +598,6 @@ def _row(
     return agent
 
 
-def _listing(project: ProjectInfo) -> str:
-    """``fleet ls`` for ``project``, as a refusal names it (review of #259, round 21)."""
-    return f"rlx fleet ls --project {project.codename or project.id}"
-
-
 def _replaced(project: ProjectInfo) -> None:
     """What a manager's ``fleet restart coder-1`` leaves: agt_one ended, agt_new holding it."""
     _row(project, "agt_one", ended=True)
@@ -1899,7 +1894,8 @@ def test_a_pinned_action_in_a_hand_overs_gap_is_stale_not_a_gone_agent(
     ``no_such_agent``, which the page reads as "That agent is gone." and leaves the
     agent's screen for the fleet, where coder-1 came back a moment later. Pinned keys
     answer that gap ``stale``, and so does every pinned action now. A tell that named no
-    agent is still 404: it asked for whoever holds the label."""
+    agent is still 404: it asked for whoever holds the label. In the fleet's sentence without
+    its ``fleet ls``: a phone names no command, whichever process serves it (R13; #77)."""
     _row(project, ended=True)
     needs.window_gone = True  # and its window went with it
     pane.gone = True  # as tmux says too: no pane runs under its id (`fleet._pane_alive`)
@@ -1908,7 +1904,7 @@ def test_a_pinned_action_in_a_hand_overs_gap_is_stale_not_a_gone_agent(
     assert response.status_code == 409, response.text
     assert response.json() == {
         "error": "stale",
-        "message": f"no live agent 'coder-1' in api — `{_listing(project)}` shows who is running",
+        "message": "no live agent 'coder-1' in api",
         "current": {"agent_id": None},
     }
     assert pane.sent == []
@@ -1928,7 +1924,8 @@ def test_a_pinned_action_whose_label_was_handed_on_during_the_fleet_call_is_stal
     """The replacement was recorded just after the lock's check, and the fleet's own pin
     refused it: the same state as a replacement seen at the check, which is ``stale``
     naming it, and so is this now, with the fleet's sentence. It was 404, and the page
-    said the agent was gone over the server's "is another agent now"."""
+    said the agent was gone over the server's "is another agent now". Without its ``fleet
+    ls``: a phone names no command, whichever process serves it (R13; #77)."""
     _row(project)
 
     def handed_on(*args: object, **kwargs: object) -> object:
@@ -1945,7 +1942,7 @@ def test_a_pinned_action_whose_label_was_handed_on_during_the_fleet_call_is_stal
     assert response.json() == {
         "error": "stale",
         "message": "'coder-1' is another agent now (agt_new) — agt_one ended and was "
-        f"replaced since; nothing was done to either (`{_listing(project)}` shows who is running)",
+        "replaced since; nothing was done to either",
         "current": {"agent_id": "agt_new"},
     }
     assert pane.sent == []
@@ -2902,10 +2899,10 @@ def test_a_tell_to_a_label_no_row_holds_is_404_and_makes_no_lock(
 ) -> None:
     response = phone.post("agent/tell", agent="ghost-7", text="hi")
     assert response.status_code == 404
-    listing = f"rlx fleet ls --project {project.codename or project.id} --all"
     assert response.json() == {
         "error": "no_such_agent",
-        "message": f"no agent 'ghost-7' in api — `{listing}` shows every row",
+        "message": "no agent 'ghost-7' in api — it has ended, or never ran there; the "
+        "project's Fleet tab lists the agents it has now",
     }
     assert fleet.calls == []
     assert (project.id, "ghost-7") not in remote_server._agent_locks
@@ -3353,12 +3350,20 @@ def test_send_keys_with_the_dialog_guard_types_nothing_into_a_pane_not_at_rest(
     project: ProjectInfo,
     state: FleetAgentState,
     message: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Sweep 4 of #243: coder-1 was at work with no tool pending, so the guard let the text
     through, and a prompt drawn as it read, its tool use not yet in the transcript, took the
     text and the Enter: "1. Yes". Typed only into a pane at rest, where no turn runs: the
     Transcript tab cannot see what the pane shows meanwhile."""
     _row(project)
+    # The stale-key rule (a send-keys whose request reached the server 2 s before its lock is
+    # refused 409 `busy`) is not this test's: a loaded windows-py3.12 runner took longer than
+    # that to bring the request to the lock, and the guard was never asked (CI 44189275429,
+    # shard 8/10: `busy` for `agent_busy`), as for the test at the late-tmux sweep above.
+    # Nothing else holds the lock here, so the 60 s bounds only a hang (a request a minute
+    # from the lock); it is not a race the test waits out.
+    monkeypatch.setattr(remote_server, "SEND_KEYS_LOCK_WAIT_SECONDS", 60.0)
     needs.state, needs.pane_quiet = state, False
 
     def drawn_as_the_guard_reads() -> None:

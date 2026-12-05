@@ -279,19 +279,42 @@ PAGE_ROWS_2026_11_17 = {
 }
 
 
+#: gpt-5.6-sol's row once its promotional price ended (2026-11-30), as the same page printed
+#: its Standard tier on 2026-12-01, in the same order. The table had its promotional $4.00 in,
+#: $20.00 out and $0.40 cached ($8.00 and $30.00 long) before.
+PAGE_ROWS_2026_12_01 = {
+    "gpt-5.6-sol": ((5.00, 30.00, 0.50, 6.25), (10.00, 45.00, 1.00, 12.50)),
+}
+
+
 @pytest.mark.parametrize("model", sorted(PAGE_ROWS_2026_11_17))
 def test_codex_0_169_1s_new_models_are_priced_as_the_page_prints_them(model: str) -> None:
     short, long = PAGE_ROWS_2026_11_17[model]
+    table_short, table_long = _rows_as_the_page_prints_them(model)
+    assert table_short == pytest.approx(short)
+    assert table_long == pytest.approx(long)
+
+
+@pytest.mark.parametrize("model", sorted(PAGE_ROWS_2026_12_01))
+def test_gpt_5_6_sol_is_priced_as_the_page_prints_it_after_its_promotion(model: str) -> None:
+    short, long = PAGE_ROWS_2026_12_01[model]
+    table_short, table_long = _rows_as_the_page_prints_them(model)
+    assert table_short == pytest.approx(short)
+    assert table_long == pytest.approx(long)
+
+
+def _rows_as_the_page_prints_them(model: str) -> tuple[tuple[float, ...], tuple[float, ...]]:
+    """``model``'s row in the table, in the page's columns: the short context's input,
+    output, cached input and 30-minute write, then the long context's."""
     price = PRICE_TABLE.price_for(model)
     assert price is not None, f"{model} is unpriced"
     assert price.cache_write is not None
     assert price.long_input is not None and price.long_output is not None
     assert price.long_prompt_over == 272_000
-    rates = (price.input, price.output, price.input * price.cache_read)
-    assert (*rates, price.input * price.cache_write) == pytest.approx(short)
+    short = (price.input, price.output, price.input * price.cache_read)
     long_input, long_output = price.long_input, price.long_output
-    long_rates = (long_input, long_output, long_input * price.cache_read)
-    assert (*long_rates, long_input * price.cache_write) == pytest.approx(long)
+    long = (long_input, long_output, long_input * price.cache_read)
+    return (*short, price.input * price.cache_write), (*long, long_input * price.cache_write)
 
 
 def test_the_default_model_reaches_its_own_row_with_no_alias_rule() -> None:
@@ -311,7 +334,7 @@ def test_the_default_model_reaches_its_own_row_with_no_alias_rule() -> None:
 
 
 def test_the_table_is_dated_the_day_its_rows_were_read() -> None:
-    assert PRICES_AS_OF == "2026-11-17"
+    assert PRICES_AS_OF == "2026-12-01"
     assert "https://developers.openai.com/api/docs/pricing" in PRICES_SOURCE
     assert PRICES_SOURCE.endswith(f"(read {PRICES_AS_OF})")
 

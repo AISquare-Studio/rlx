@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import shutil
 import signal
@@ -73,7 +74,7 @@ from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core import paths, tls
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import get_adapter
+from aisquare.core.agent_adapters import get_adapter, recorded_adapter
 from aisquare.core.agent_adapters.types import FolderTrust, SharePart, trusted_by
 from aisquare.core.config import AccountsSettings, FleetSettings, load_config, save_config
 from aisquare.core.names import name_key
@@ -81,6 +82,7 @@ from aisquare.core.spawn import untraced_env
 from aisquare.core.store import ContextStore, store_session
 from aisquare.core.tmux import TmuxServer, WindowInfo
 from aisquare.models import (
+    CLOSED_STATUSES,
     SESSION_WINDOW,
     WEEK_WINDOW,
     AccountsOverview,
@@ -95,6 +97,7 @@ from aisquare.models import (
     ProjectInfo,
     StatuslineSession,
     StatuslineSite,
+    TeamTask,
     UsageCause,
     UsageSample,
     UsageTrend,
@@ -276,7 +279,9 @@ def overview() -> AccountsOverview:
             accounts = _arranged(store)
             statuses = describe_all(accounts, store=store)
     except sqlite3.Error:  # as `list_accounts` fails open: the listing, without the arrangement
-        statuses = describe_all(core.list_accounts())
+        accounts = core.list_accounts()
+        statuses = describe_all(accounts)
+    core.forget_unlisted_identities(accounts)
     return AccountsOverview(
         claude=installs.get(AGENT) or install(), accounts=statuses, installs=installs
     )
@@ -284,7 +289,7 @@ def overview() -> AccountsOverview:
 
 # --- the registry: alias, priority order, default, disabled (#145) ------------------------------
 #
-# The directories under ~/.aisquare/claude-accounts say WHICH accounts exist and
+# The directories under ~/.rlx/accounts/claude say WHICH accounts exist and
 # who is signed in (core.claude_accounts). What no directory can say is how the
 # operator ARRANGED them — which one a launch should pick when nothing more
 # specific says, in what order to try them, what to call them — and that lives
@@ -338,9 +343,14 @@ class AccountChoice:
     notes: list[str] = field(default_factory=list)
     """What was skipped or could not be read on the way down the ladder — for
     the launch line's dim notes, never a reason to refuse."""
+    why: str = ""
+    """Why the balanced pick chose the account (``fair share 3/5 · resets Sat · low tier``,
+    :func:`balanced_pick`); ``""`` when another rung did."""
 
     def describe(self) -> str:
-        """``account 2`` for a flag; ``work · preferred (rank 1)`` when the order decided."""
+        """``account 2`` for a flag; ``work · preferred (rank 1)`` when the order decided;
+        ``slot 3 · the man (fair share 3/5 · resets Sat · low tier)`` when the balanced pick
+        did."""
         if self.account is None:
             return ""
         name = core.label(self.account)
@@ -348,6 +358,8 @@ class AccountChoice:
             return name
         if self.source == "preferred":
             return f"{name} · preferred (rank {self.account.position})"
+        if self.why:
+            return f"{pick_name(self.account)} ({self.why})"
         return f"{name} · {self.source}"
 
 
@@ -689,7 +701,7 @@ def _resolve_in(
     if agent is not None and account.agent != agent:
         raise WrongAgent(
             account=account,
-            message=f"{core.label(account)} (slot {account.slot}) is a "
+            message=f"{_named(account)} (slot {account.slot}) is a "
             f"{core.agent_label(account.agent)} account, and this launch runs "
             f"{core.agent_label(agent)} — name a {core.agent_label(agent)} account"
             + prog.shell_advice(f" (see: {prog.word()} accounts)"),
@@ -863,6 +875,51 @@ def slot_labels(store: ContextStore | None = None) -> dict[int, str]:
         return {}
 
 
+def display_name(account: ClaudeAccount, identity: ClaudeIdentity | None) -> str:
+    """What a person reads an account as (the 0.10.2 UX audit's Q1, "accounts named by email"):
+    the alias the operator gave it, else the email it is signed in as, else its built-in
+    name (``plain claude``, ``account 3``: :func:`core.label`).
+
+    Display only. The board text hooks inject into agents, a launch line and ``fleet ls``
+    keep :func:`slot_labels`: an agent names an account by it in its own commands
+    (``--to "account 3"``), and an email in the injected text would put a person's address
+    in every agent's prompt. ``identity`` is the account's signed-in identity
+    (``ClaudeAccountStatus.identity``, or ``core.identity``)."""
+    if account.alias:
+        return account.alias
+    if identity is not None and identity.email:
+        return identity.email
+    return core.label(account)
+
+
+def display_labels(statuses: Iterable[ClaudeAccountStatus] | None = None) -> dict[int, str]:
+    """Slot → :func:`display_name`, for the surfaces a person reads an account on (the
+    Accounts page, the agent header, the account picker): :func:`slot_labels`' shape, so a
+    surface can take either. From ``statuses`` when the caller holds them (the shell's
+    ``AccountsOverview.accounts``: no reading at all), else read here, each account's
+    identity from its home (``core.identity``: Claude Code's ``.claude.json``, which can be
+    large, so not for a hot path). Fails open as :func:`slot_labels` does: ``{}`` when the
+    accounts cannot be listed, and a slot whose identity cannot be read by its built-in
+    name."""
+    if statuses is not None:
+        return {
+            status.account.slot: display_name(status.account, status.identity)
+            for status in statuses
+        }
+    try:
+        accounts = list_accounts()
+    except Exception:
+        return {}
+    labels: dict[int, str] = {}
+    for account in accounts:
+        try:
+            identity = core.identity(account)
+        except Exception:
+            identity = None
+        labels[account.slot] = display_name(account, identity)
+    return labels
+
+
 def slot_of(config_dir: str | Path) -> int | None:
     """Which slot a Claude config directory IS: a managed slot's number, 1 for the plain
     claude's directory, ``None`` for a directory the CLI does not own (a hand-made layout).
@@ -899,7 +956,36 @@ def _role_binding_ref(role: str | None) -> tuple[str | None, str | None]:
     try:
         return settings_service.role_account_bindings().get(role), None
     except Exception as exc:  # a broken config.toml costs the binding, never the launch
-        return None, f"role bindings unreadable ({type(exc).__name__}: {exc})"
+        unread = "presets" if prog.in_app() else "role bindings"
+        return None, f"{unread} unreadable ({type(exc).__name__}: {exc})"
+
+
+def _bound_to(role: str | None) -> str:
+    """The role binding ``role``'s rung of :func:`choose` reads, as its notes and its refusal
+    name it: ``role binding for 'coder'`` at a shell, where ``team bind`` makes one; where
+    asq shows them, ``coder's preset``, as its Spawn dialog, its account picker and App
+    settings' *Presets* call it (the 0.10.2 UX audit's Q15; reviewer #4442 on #71)."""
+    return f"{role}'s preset" if prog.in_app() else f"the role binding for {role!r}"
+
+
+def _rung(role: str | None) -> str:
+    """Why a note's account was on the ladder at all, after its name: ``bound to coder`` at a
+    shell, ``coder's preset`` in asq (:func:`_bound_to`)."""
+    return f"{role}'s preset" if prog.in_app() else f"bound to {role}"
+
+
+def _named(account: ClaudeAccount) -> str:
+    """``account`` in a note of :func:`choose`'s: by :func:`core.label` at a shell, as a launch
+    line and an agent's own commands name it; where asq shows the note (a spawn's toast, the
+    Spawn dialog), by :func:`display_name`, its email, as the dialog's Account field names it
+    (Q1). The identity is read only for a note, a rung skipped: never on a launch's way."""
+    if not prog.in_app():
+        return core.label(account)
+    try:
+        identity = core.identity(account)
+    except Exception:  # an unreadable login costs the email, never the note
+        identity = None
+    return display_name(account, identity)
 
 
 def choose(
@@ -914,6 +1000,7 @@ def choose(
     pick: AgentPick | None = None,
     family: str | None = None,
     max_age: float | None = None,
+    task_id: str | None = None,
 ) -> AccountChoice:
     """THE account resolver: which Claude account a launch runs under, and why.
 
@@ -957,16 +1044,23 @@ def choose(
     usage through the cache, a minute deep (:data:`PICK_MAX_AGE_SECONDS`); a
     hand-over (``spread=True``) reads it live.
 
-    ``pick`` is the launch's agent rung's answer (:func:`agent_pick`): an account of
-    ``agent`` it chose by headroom across agents is the headroom rung's answer, with no
-    second usage read, unless a limit mark shuts it to ``family`` (that rung ran before
-    the model was known), when the headroom rung reads as usual; every rung above it
-    still wins.
+    ``pick`` is the launch's agent rung's answer (:func:`agent_pick`): it chose the agent,
+    and the account it found first under the line is weighed again by the balanced pick
+    among that agent's accounts (the agent rung's readings, from the cache: no second
+    request), so a limit mark it could not see (it ran before the model was known) shuts
+    that account here as it would any; every rung above it still wins.
 
     ``family`` is the launch's model family (``services.fleet.spawn_runs``), for the
     headroom rung's per-family weeks and limit marks (#277). ``max_age`` is how deep a
     launch's headroom rung reads the cache, :data:`PICK_MAX_AGE_SECONDS` when unsaid: a
     form that only SHOWS the pick reads the shared five minutes (:func:`launch_default`).
+
+    The headroom rung is the balanced pick (#35, :func:`balanced_pick`), no longer the first
+    account under the line: each account's capacity left, its fair share of the live fleet,
+    and the tier of the agent being launched (``role``, and ``task_id``, the task it is
+    spawned for: one another open task ``--needs`` makes a coder ``high``). It decides among
+    the agent rung's agent's accounts, so an account ``pick`` chose by the order across agents
+    is weighed again, by the same readings (the cache serves them, a minute deep).
 
     ``exclude`` is honoured on EVERY rung: a binding or a project default that
     names the account being left is skipped with a note and the ladder goes on,
@@ -991,9 +1085,7 @@ def choose(
             )
         except NoSuchAccount as exc:
             if registry_note is None or isinstance(exc, WrongAgent):
-                raise NoSuchAccount(
-                    f"the role binding for {role!r} names account {bound!r}: {exc}"
-                ) from exc
+                raise NoSuchAccount(f"{_bound_to(role)} names account {bound!r}: {exc}") from exc
             # The fallback list carries no aliases, so an alias binding cannot be
             # checked while the registry is unreadable: that costs this rung and
             # leaves a note — never the launch, which is the bar
@@ -1001,17 +1093,15 @@ def choose(
             # #205, second round).
             account = None
             notes.append(
-                f"the role binding for {role!r} names account {bound!r}, which cannot be "
+                f"{_bound_to(role)} names account {bound!r}, which cannot be "
                 f"resolved while the {registry_note} — skipped"
             )
         if account is None:
             pass
         elif account.disabled:
-            notes.append(f"{core.label(account)} (bound to {role}) is disabled — skipped")
+            notes.append(f"{_named(account)} ({_rung(role)}) is disabled — skipped")
         elif account.slot in skip:
-            notes.append(
-                f"{core.label(account)} (bound to {role}) is the account being left — skipped"
-            )
+            notes.append(f"{_named(account)} ({_rung(role)}) is the account being left — skipped")
         else:
             return AccountChoice(account, "role binding", notes)
     if registry_note is not None:
@@ -1028,10 +1118,10 @@ def choose(
                     + prog.shell_advice(f" — see: {prog.word()} accounts default --project")
                 )
             if preferred.disabled:
-                notes.append(f"{core.label(preferred)} (project default) is disabled — skipped")
+                notes.append(f"{_named(preferred)} (project default) is disabled — skipped")
             elif preferred.slot in skip:
                 notes.append(
-                    f"{core.label(preferred)} (project default) is the account being left — skipped"
+                    f"{_named(preferred)} (project default) is the account being left — skipped"
                 )
             else:
                 return AccountChoice(preferred, "project default", notes)
@@ -1048,28 +1138,24 @@ def choose(
         return AccountChoice(None, None, notes)
     settings = accounts_settings()
     by_headroom = spread if spread is not None else settings.pick == "headroom"
-    chosen = pick.account if pick is not None else None
-    if (
-        by_headroom
-        and chosen is not None
-        and chosen.agent == agent
-        and chosen.slot not in skip
-        and not _marked(chosen, family)
-    ):
-        notes.extend(pick.notes if pick is not None else ())
-        return AccountChoice(chosen, "headroom", notes)
     if by_headroom:
-        # A hand-over reads live; a launch through the cache, a minute deep unless told.
+        # A hand-over reads live; a launch through the cache, a minute deep unless told. The
+        # agent rung's account (``pick``) is the first of the order under the line: the
+        # balanced pick weighs that agent's accounts again, from the readings the rung took.
         depth = PICK_MAX_AGE_SECONDS if max_age is None else max_age
-        picked, more = headroom_choice(
-            [a for a in accounts if a.agent == agent],
+        own = [a for a in accounts if a.agent == agent]
+        decision = headroom_decision(
+            own,
             switch_at=settings.switch_at,
             exclude=skip,
             fetch=fetch,
             max_age=depth if spread is None else None,
             family=family,
             prefer=settings.prefer,
+            balance=balance_for(role, task_id, accounts=own),
+            known=pick.readings if pick is not None and spread is None else None,
         )
+        picked, more = decision.account, decision.notes
         if spread is None:
             # The default rung since 0.8.1, so every machine walks it: one with no account
             # to pick from (an API key, no login yet) is not told so on every launch. A
@@ -1077,7 +1163,7 @@ def choose(
             more = [note for note in more if note != _NOTHING_TO_PICK]
         notes.extend(more)
         if picked is not None:
-            return AccountChoice(picked, "headroom", notes)
+            return AccountChoice(picked, "headroom", notes, why=decision.why)
     if hand_written:  # a hand-over that found no room: rank 1 is still a silent default
         return AccountChoice(None, None, notes)
     # Rank 1 of the one order, among this launch's agent's accounts: with the agent left
@@ -1170,7 +1256,7 @@ def preferred_account(
         if account.slot in skip:
             if notes is not None:
                 notes.append(
-                    f"{core.label(account)} (preferred, rank {account.position}) is the "
+                    f"{_named(account)} (preferred, rank {account.position}) is the "
                     "account being left — skipped"
                 )
             continue
@@ -1849,12 +1935,18 @@ def accounts_settings() -> AccountsSettings:
         return AccountsSettings()
 
 
-def somewhere_to_hand_over(leaving: int | None = None, *, agent: str | None = None) -> bool:
+def somewhere_to_hand_over(
+    leaving: int | None = None, *, agent: str | None = None, across: bool = False
+) -> bool:
     """Whether a hand-over of an agent on slot ``leaving`` has an account to go to: an
     enabled, signed-in one other than ``leaving``. Not knowing which slot the agent is on
     (``None``), two such accounts, so that one is not the agent's. Given ``agent`` (the
     row's), only that agent's accounts count, as :func:`choose_for_handover` picks only
     among them: a Codex agent's limit is no hand-over to a Claude Code account.
+
+    ``across`` asks it of ANOTHER agent than the one leaving (``handoff.somewhere_across``):
+    ``leaving`` is none of ``agent``'s accounts, so none is excluded by its number (#106:
+    excluded so, it dropped another agent's account that shares the number).
 
     Where the registry cannot be read, the answer comes from the slot directories it falls
     back to: which accounts are enabled is not known, but a disabled flag only takes an
@@ -1875,16 +1967,21 @@ def somewhere_to_hand_over(leaving: int | None = None, *, agent: str | None = No
     accounts, _note = _read_for_handover()
     if accounts is None:
         return True
-    signed = signed_in_slots(accounts)
-    usable = [
-        account.slot
-        for account in accounts
-        if not account.disabled
-        and (agent is None or account.agent == agent)
-        and account.slot in signed
-    ]
+    # Stop-gap (#106) until 0.10.3 keys every account by agent and number: each agent's
+    # accounts are asked apart, as a set of numbers over both agents read a signed-out Codex
+    # account signed in where a Claude Code account shares its number (a 0.9.2 rollback's).
+    # One agent's accounts are the one call they always were.
+    usable: list[int] = []
+    for each in dict.fromkeys(account.agent for account in accounts):
+        if agent is not None and each != agent:
+            continue
+        own = [account for account in accounts if account.agent == each]
+        signed = signed_in_slots(own)
+        usable += [a.slot for a in own if not a.disabled and a.slot in signed]
     if leaving is None:
         return len(usable) >= 2
+    if across:
+        return bool(usable)
     return any(slot != leaving for slot in usable)
 
 
@@ -4334,6 +4431,12 @@ class HeadroomDecision:
     measured: bool = True
     """``False`` when ``account`` was taken with no reading to go by: an account that could
     not be measured keeps its place (``unread_keeps_place``), it is not a full one."""
+    why: str = ""
+    """What put the agent there when the balanced pick chose (:func:`balanced_pick`):
+    ``fair share 3/5 · resets Sat · low tier``; ``""`` for any other answer."""
+    readings: Mapping[int, ClaudeUsage] = field(default_factory=dict)
+    """The readings it decided by, as read (slot → reading): what the launch's account rung
+    decides by again, with no second read (:attr:`AgentPick.readings`)."""
 
 
 def headroom_choice(
@@ -4347,6 +4450,7 @@ def headroom_choice(
     max_age: float | None = None,
     family: str | None = None,
     prefer: str = "priority",
+    balance: Balance | None = None,
 ) -> tuple[ClaudeAccount | None, list[str]]:
     """The account with headroom, and the notes that say how it was picked
     (:func:`headroom_decision`, an account that cannot be read skipped)."""
@@ -4360,6 +4464,7 @@ def headroom_choice(
         max_age=max_age,
         family=family,
         prefer=prefer,
+        balance=balance,
     )
     return decision.account, decision.notes
 
@@ -4376,6 +4481,8 @@ def headroom_decision(
     family: str | None = None,
     prefer: str = "priority",
     unread_keeps_place: bool = False,
+    balance: Balance | None = None,
+    known: Mapping[int, ClaudeUsage] | None = None,
 ) -> HeadroomDecision:
     """The account with headroom, and the notes that say how it was picked.
 
@@ -4410,6 +4517,15 @@ def headroom_decision(
     by its kept reading, and the next read that can wait refreshes it; an
     account another call is reading is read by the pick itself, without
     waiting (:func:`cached_usage`).
+
+    ``balance`` (#35) replaces that first-under-the-line rule with the balanced pick
+    (:func:`balanced_pick`): among the accounts read under the line, the one its capacity
+    left, its fair share of the live fleet and the tier of the agent being placed (``balance``,
+    read by :func:`balance_for`) say, the reason in :attr:`HeadroomDecision.why` and the
+    note. A launch's account rung and a hand-over pass it (:func:`choose`,
+    :func:`choose_for_handover`); the agent rung and the cross-agent hand-off, which choose
+    an AGENT by the order, do not. ``known`` is readings already taken for every candidate
+    (the agent rung's, :attr:`AgentPick.readings`): decided by, with no read of its own.
 
     ``unread_keeps_place`` is the launch's AGENT rung's rule (:func:`agent_pick`, review
     of #14, M1): an account that could not be read is *unmeasured*, not *full*, so it keeps
@@ -4460,7 +4576,9 @@ def headroom_decision(
     # Never waiting on a stale token's refresh, nor on a fetch lock another call holds
     # (``refresh=False``): the launch, spawn or hand-over behind the pick would, up to a
     # minute and saying nothing (review of #485: m1, rounds 2 and 3).
-    if max_age is None:
+    if known is not None and all(account.slot in known for account in candidates):
+        readings = {account.slot: known[account.slot] for account in candidates}
+    elif max_age is None:
         readings = read_usage(candidates, now=now, fetch=fetch, refresh=False)
     elif len(candidates) == 1 and least_bad:
         return HeadroomDecision(
@@ -4468,6 +4586,7 @@ def headroom_decision(
         )
     else:
         readings = cached_usage(candidates, max_age=max_age, now=now, fetch=fetch, refresh=False)
+    read = dict(readings)
     readings = dict(readings)
     window = timedelta(seconds=max_age if max_age is not None else USAGE_MAX_AGE_SECONDS)
     full_by_age: set[int] = set()
@@ -4605,7 +4724,7 @@ def headroom_decision(
             )
     if not measured:
         notes.append("headroom: no account's usage could be read — the default decides")
-        return HeadroomDecision(None, notes)
+        return HeadroomDecision(None, notes, readings=read)
     summary = " · ".join(
         describe_headroom(a, readings[a.slot], family)
         if pct is not None
@@ -4615,6 +4734,16 @@ def headroom_decision(
     under_line = [(a, pct) for a, pct in measured if pct is None or pct < switch_at]
     first_under = under_line[0] if under_line else None
     read_under = [a for a, pct in under_line if pct is not None]
+    if balance is not None and read_under and not unread_keeps_place:
+        # The balanced pick (#35), where fill-first took the first account under the line.
+        seats = [
+            seat_of(a, readings[a.slot], balance=balance, family=family, plan=_plan_of(a))
+            for a in read_under
+        ]
+        placed = balanced_pick(seats, balance.tier, now=moment, soonest=prefer == "reset-soonest")
+        chosen = next(a for a in read_under if a.slot == placed.slot)
+        notes.append(f"headroom: {summary} — {pick_name(chosen)} ({placed.reason})")
+        return HeadroomDecision(chosen, notes, why=placed.reason, readings=read)
     if (
         prefer == "reset-soonest"
         and len(read_under) > 1
@@ -4626,9 +4755,13 @@ def headroom_decision(
         if soonest is not first_under[0]:
             notes.append(
                 f"headroom: {summary} — {core.label(soonest)}'s week resets first of those "
-                f"under the {switch_at}%-used line (prefer = reset-soonest)"
+                f"under the {switch_at}%-used line"
+                # A spawn's note the app toasts: the setting in its words (manager #5655).
+                + prog.shell_advice(
+                    " (prefer = reset-soonest)", app=" (prefer: the week that resets soonest)"
+                )
             )
-            return HeadroomDecision(soonest, notes)
+            return HeadroomDecision(soonest, notes, readings=read)
     if first_under is not None:
         under, under_percent = first_under
         notes.append(
@@ -4637,13 +4770,13 @@ def headroom_decision(
             else f"headroom: {summary} — {core.label(under)} is first in the order and no "
             f"account measured over the {switch_at}%-used line is ahead of it"
         )
-        return HeadroomDecision(under, notes, measured=under_percent is not None)
+        return HeadroomDecision(under, notes, measured=under_percent is not None, readings=read)
     if not least_bad:
         notes.append(
             f"headroom: {summary} — every account is over the {switch_at}%-used line; "
             "nothing to switch to"
         )
-        return HeadroomDecision(None, notes)
+        return HeadroomDecision(None, notes, readings=read)
     # A floor is a lower bound of use, not a figure: a live reading beats it however the two
     # compare (before a floor counted, it was unread and the live one won), and the floors
     # compete among themselves only when no account has a live reading (review r23 of #113,
@@ -4663,7 +4796,7 @@ def headroom_decision(
         f"headroom: {summary} — every account is over the {switch_at}%-used line; "
         f"{core.label(least)} {room}"
     )
-    return HeadroomDecision(least, notes)
+    return HeadroomDecision(least, notes, readings=read)
 
 
 def _over_the_line(account: ClaudeAccount, switch_at: int, *, now: datetime | None) -> list[str]:
@@ -4685,6 +4818,422 @@ def _over_the_line(account: ClaudeAccount, switch_at: int, *, now: datetime | No
     ]
 
 
+# --- the balanced pick (0.10.2, #35) ------------------------------------------------------------
+#
+# Fill-first, the first account in priority order under ``switch_at``, sent every launch to one
+# account until it crossed the line: on the owner's Mac, 25 of 26 agents on a Max 20x account at
+# 45% of its week while three Max 5x accounts sat at 0-4%. The pick below spreads them by what
+# each account can still give, and there is no setting for it. What stays as it was: the line
+# (an account over ``switch_at`` is no candidate), the explicit rungs (``--account``, a role
+# binding, a project default), disabled accounts, and agents already running, which stay where
+# they are (a hand-over on a limit, ``on_limit = "switch"``, moves one, as before).
+#
+# :func:`balanced_pick` is pure: it is given each account's figures as a :class:`Seat` and
+# returns a :class:`Placement`. :func:`balance_for` reads what it needs (the live fleet rows, the
+# boards' ``--needs``, the status line's sessions), and :func:`headroom_decision` calls the pick
+# where it took the first account under the line.
+
+Tier = Literal["high", "normal", "low"]
+"""How an agent weighs on the pick (:func:`agent_tier`): ``high`` goes where the runway is
+longest, ``low`` where the week resets soonest with room left, ``normal`` by room alone."""
+
+HIGH_TIER_ROLES = frozenset({"manager", "captain"})
+"""Roles whose agents are always ``high``: the ones the rest of the fleet waits on."""
+
+LOW_TIER_ROLES = frozenset({"tester", "reviewer", "validator", "ui-tester", "runner"})
+"""Roles whose agents are ``low``: short, checking work that spends quota soon to reset as well
+as any (``runner`` is the tester's older name)."""
+
+PLAN_UNITS = core.PLAN_UNITS
+"""Capacity units per Claude Code plan, as ``accounts list`` names it (``subscription_label``):
+a Max 5x is one unit, a Max 20x four, a Pro about a fifth. A plan an agent does not name
+(``max`` with no multiplier, ``team``, an unknown or unread plan) counts one unit, and so does
+every plan of an agent with no units (``AgentAccounts.plan_units``: Codex's)."""
+
+HUMAN_RESERVE_PERCENT = 20.0
+"""The share of its week kept free on the account the person uses themselves
+(:func:`human_slot`), while another account has room."""
+
+SESSION_EASE_FROM = 60.0
+"""Over this much of its five-hour window used, an account's units shrink in step, to none at
+100%: it has room for the week but little until its five hours reset."""
+
+TIER_WEIGHT: Mapping[Tier, float] = {"high": 1.5, "normal": 1.0, "low": 0.5}
+"""How much one live agent of each tier loads its account, in the score's denominator: a
+manager runs all day, a reviewer for a while."""
+
+_WEEK = timedelta(days=7)
+
+
+def agent_tier(role: str | None, *, critical: bool = False) -> Tier:
+    """``role``'s tier: ``high`` for a manager (or the captain), and for an agent of any other
+    role but a checking one whose task another open task waits on (``critical``: its task is in
+    their ``--needs``); ``low`` for testers, reviewers and validators; ``normal`` otherwise,
+    an ordinary coder's or a launch with no role."""
+    if role in HIGH_TIER_ROLES:
+        return "high"
+    if role in LOW_TIER_ROLES:
+        return "low"
+    return "high" if critical else "normal"
+
+
+def critical_tasks(tasks: Iterable[TeamTask]) -> set[str]:
+    """The ids of the tasks an open task waits on (its ``needs``): the critical path."""
+    return {need for task in tasks if task.status not in CLOSED_STATUSES for need in task.needs}
+
+
+def plan_units(plan: str | None, agent: str = AGENT) -> float:
+    """Capacity units of ``agent``'s plan named ``plan`` (its ``AgentAccounts.plan_units``,
+    Claude Code's :data:`PLAN_UNITS`); 1 for a plan it does not name, or none."""
+    if plan is None:
+        return 1.0
+    return core.kind(agent).plan_units.get(plan.strip().lower(), 1.0)
+
+
+def human_slot(
+    sessions: Iterable[StatuslineSession],
+    accounts: Sequence[ClaudeAccount],
+    default: ClaudeAccount | None,
+) -> int | None:
+    """The account the person uses for their own sessions, inferred: the one of ``accounts``
+    the newest of ``sessions`` that no fleet row owns ran on (the status line's records, newest
+    first: ``AISQUARE_FLEET_AGENT`` unset), else the machine default, ``default``."""
+    slots = {account.slot for account in accounts}
+    for session in sessions:
+        if not session.fleet_agent and session.slot in slots:
+            return session.slot
+    return default.slot if default is not None else None
+
+
+@dataclass(frozen=True)
+class Seat:
+    """One account as :func:`balanced_pick` weighs it, in figures alone."""
+
+    slot: int
+    plan_units: float = 1.0
+    week_used: float = 0.0
+    """Percent of its week USED (its agent's family week, when fuller)."""
+    week_resets_at: datetime | None = None
+    session_used: float | None = None
+    """Percent of its five-hour window USED; ``None`` for a plan with none."""
+    live: Mapping[Tier, int] = field(default_factory=dict)
+    """Its live fleet agents, by tier."""
+    human: bool = False
+    """The account the person uses themselves (:func:`human_slot`)."""
+
+    @property
+    def agents(self) -> int:
+        return sum(self.live.values())
+
+    @property
+    def load(self) -> float:
+        """Its live agents, each weighed by its tier (:data:`TIER_WEIGHT`)."""
+        return sum(TIER_WEIGHT[tier] * count for tier, count in self.live.items())
+
+
+def seat_units(seat: Seat, *, reserve: bool = False) -> float:
+    """What ``seat`` can still give, in capacity units: its plan's units (:data:`PLAN_UNITS`) times
+    the share of its week left, less :data:`HUMAN_RESERVE_PERCENT` of it on the person's own
+    account when ``reserve``, and scaled down once its five-hour window is past
+    :data:`SESSION_EASE_FROM`."""
+    left = max(0.0, 100.0 - seat.week_used)
+    if reserve and seat.human:
+        left = max(0.0, left - HUMAN_RESERVE_PERCENT)
+    ease = 1.0
+    if seat.session_used is not None and seat.session_used > SESSION_EASE_FROM:
+        ease = max(0.0, 100.0 - seat.session_used) / (100.0 - SESSION_EASE_FROM)
+    return seat.plan_units * left / 100.0 * ease
+
+
+def seats_units(seats: Sequence[Seat]) -> dict[int, float]:
+    """Each seat's :func:`seat_units`, the person's own account's reserve kept while another
+    seat has room, and spent when none has."""
+    plain = {seat.slot: seat_units(seat) for seat in seats}
+    return {
+        seat.slot: seat_units(
+            seat, reserve=any(plain[other.slot] > 0 for other in seats if other is not seat)
+        )
+        for seat in seats
+    }
+
+
+def fair_shares(units: Mapping[int, float], agents: int) -> dict[int, float]:
+    """Each account's fair share of ``agents`` live agents: its units over the total. This IS the
+    most agents an account takes, derived: :func:`balanced_pick` passes over an account one more
+    agent would put more than one over its share."""
+    total = sum(units.values())
+    if total <= 0:
+        return dict.fromkeys(units, 0.0)
+    return {slot: agents * share / total for slot, share in units.items()}
+
+
+def share_text(count: int, share: float) -> str:
+    """``3/5``: ``count`` agents of a fair share of ``share``, the share rounded up."""
+    return f"{count}/{max(1, math.ceil(share - 1e-9))}"
+
+
+@dataclass(frozen=True)
+class Placement:
+    """:func:`balanced_pick`'s answer: the slot, and the figures that put the agent there."""
+
+    slot: int | None
+    tier: Tier
+    units: Mapping[int, float] = field(default_factory=dict)
+    shares: Mapping[int, float] = field(default_factory=dict)
+    """Each seat's fair share of the live agents, this one included."""
+    reason: str = ""
+    """``fair share 3/5 · resets Sat · low tier``: what the spawn line says after the account."""
+
+
+def _runway(seat: Seat, now: datetime) -> float:
+    """How much of a week is left before ``seat``'s week resets, 0 to 1; a half when unknown."""
+    if seat.week_resets_at is None:
+        return 0.5
+    return min(1.0, max(0.0, (seat.week_resets_at - now) / _WEEK))
+
+
+def _reset_words(resets_at: datetime | None, now: datetime) -> str | None:
+    """``resets Sat``, or ``resets in 5h 10m`` within a day; ``None`` when unknown."""
+    if resets_at is None:
+        return None
+    if resets_at - now < timedelta(days=1):
+        return f"resets {core.format_reset(resets_at, now=now, clock=False)}"
+    return f"resets {resets_at.astimezone().strftime('%a')}"
+
+
+def balanced_pick(
+    seats: Sequence[Seat], tier: Tier, *, now: datetime, soonest: bool = False
+) -> Placement:
+    """Where an agent of ``tier`` goes among ``seats``, the candidates in priority order (each
+    enabled, signed in, under the line): pure, no disk, no network.
+
+    1. **Units** (:func:`seats_units`): plan units times the share of the week left, scaled down
+       near a five-hour cap, the person's own account keeping :data:`HUMAN_RESERVE_PERCENT`
+       of its week while another account has room. A seat with none is passed over while
+       another has some.
+    2. **Fair share** (:func:`fair_shares`) of the live agents, this one included: a seat one
+       more agent would put more than one over its share is passed over. Another seat is then
+       always under its share, so no account ends more than one over it.
+    3. **Score**: units ÷ (its live agents weighed by tier + 1), so two equal accounts take
+       turns. ``high`` multiplies it by the runway (1 + the share of a week before its week
+       resets): the most units and the latest reset. ``low`` (and ``normal`` with ``soonest``,
+       ``[accounts] prefer = "reset-soonest"``) takes the seat whose week resets soonest, the
+       score breaking ties: quota that resets in hours is worth less than quota that must
+       last days. Ties go to the priority order.
+    """
+    if not seats:
+        return Placement(None, tier)
+    units = seats_units(seats)
+    shares = fair_shares(units, sum(seat.agents for seat in seats) + 1)
+    roomy = [seat for seat in seats if units[seat.slot] > 0] or list(seats)
+    within = [seat for seat in roomy if seat.agents <= shares[seat.slot] + 1e-9] or roomy
+    order = {seat.slot: index for index, seat in enumerate(seats)}
+
+    def score(seat: Seat) -> float:
+        return round(units[seat.slot] / (seat.load + 1), 9)
+
+    never = datetime.max.replace(tzinfo=UTC)
+    if tier == "low" or (tier == "normal" and soonest):
+        best = min(
+            within,
+            key=lambda s: (s.week_resets_at or never, -score(s), order[s.slot]),
+        )
+    elif tier == "high":
+        best = min(
+            within,
+            key=lambda s: (-round(score(s) * (1 + _runway(s, now)), 9), order[s.slot]),
+        )
+    else:
+        best = min(within, key=lambda s: (-score(s), order[s.slot]))
+    words = [f"fair share {share_text(best.agents + 1, shares[best.slot])}"]
+    if (resets := _reset_words(best.week_resets_at, now)) is not None:
+        words.append(resets)
+    words.append(f"{tier} tier")
+    if best.human and units[best.slot] < seat_units(best):
+        words.append(f"keeps {HUMAN_RESERVE_PERCENT:.0f}% for you")
+    return Placement(best.slot, tier, units, shares, " · ".join(words))
+
+
+def pick_name(account: ClaudeAccount) -> str:
+    """``slot 3 · the man`` for an aliased account, :func:`core.label` otherwise
+    (``account 3``): how the spawn line names the account the balanced pick chose."""
+    if account.alias:
+        return f"slot {account.slot} · {account.alias}"
+    return core.label(account)
+
+
+@dataclass(frozen=True)
+class Balance:
+    """What :func:`balanced_pick` needs besides the readings, read by :func:`balance_for`."""
+
+    tier: Tier = "normal"
+    """The tier of the agent being placed."""
+    live: Mapping[int, Mapping[Tier, int]] = field(default_factory=dict)
+    """Slot → its live fleet agents by tier, every project's."""
+    human: int | None = None
+    """The slot the person uses themselves (:func:`human_slot`)."""
+
+
+def balance_for(
+    role: str | None,
+    task_id: str | None = None,
+    *,
+    accounts: Sequence[ClaudeAccount] = (),
+    now: datetime | None = None,
+) -> Balance:
+    """:class:`Balance` for an agent of ``role`` working ``task_id``, read now: the live fleet
+    rows of every project (each one's tier by its role and whether an open task ``--needs``
+    its task), and the person's own account among ``accounts`` (:func:`human_slot`: the status
+    line's newest session no fleet row owns, else the first of ``accounts`` a launch could take,
+    the machine default). Only an agent's that ``reserves_for_person`` have one (Claude
+    Code's: its sessions are the status line's). Never raises: what
+    cannot be read is left out, and the pick weighs what it has. Makes no store on a machine
+    that has none."""
+    rows: list[Any] = []
+    tasks: list[TeamTask] = []
+    if paths.db_path().exists():
+        try:
+            with store_session() as store:
+                rows = store.live_fleet_agents()
+                boards = {row.board or row.project_id for row in rows if row.task_id}
+                if task_id:
+                    with contextlib.suppress(Exception):
+                        if (task := store.get_task(task_id)) is not None:
+                            boards.add(task.project_id)
+                for board in boards:
+                    tasks.extend(store.team_tasks(board))
+        except Exception:  # a store that cannot be read costs the balance, never the launch
+            rows, tasks = [], []
+    critical = critical_tasks(tasks)
+    live: dict[int, dict[Tier, int]] = {}
+    # Stop-gap (#106) until 0.10.3 keys every account by agent and number: only the rows of
+    # the agent of ``accounts`` count, as another agent's account can share a number (a 0.9.2
+    # rollback's) and its agents are no load on this one. Every row of a one-agent fleet counts.
+    placed = {account.agent for account in accounts}
+    for row in rows:
+        if row.account_slot is None:
+            continue
+        adapter = recorded_adapter(row.agent)  # a row that names none is the default agent's
+        if len(placed) == 1 and (adapter.id if adapter else row.agent) not in placed:
+            continue
+        tier = agent_tier(row.role, critical=row.task_id in critical)
+        counts = live.setdefault(row.account_slot, {})
+        counts[tier] = counts.get(tier, 0) + 1
+    try:
+        sessions = _read_statusline_records(now or _now())
+    except Exception:
+        sessions = []
+    human = None
+    # The person's own sessions are what the status line reports (Claude Code's), so only an
+    # agent that keeps a reserve for them has one (``reserves_for_person``); another agent's
+    # accounts are all the fleet's.
+    with contextlib.suppress(Exception):
+        own = [account for account in accounts if core.kind(account.agent).reserves_for_person]
+        if own:
+            human = human_slot(sessions, own, preferred_account(own))
+    return Balance(
+        tier=agent_tier(role, critical=task_id is not None and task_id in critical),
+        live=live,
+        human=human,
+    )
+
+
+def _week_of(reading: ClaudeUsage, family: str | None) -> tuple[float, datetime | None]:
+    """The percent of its week ``reading`` says is USED, and when the week resets: its week
+    window's, ``family``'s week when fuller; for an agent of other windows, the one that limits."""
+    week = reading.window(WEEK_WINDOW)
+    used = week.used_percent if week is not None else None
+    resets = week.resets_at if week is not None else None
+    if used is None:
+        limiting = reading.limiting
+        used = headroom_percent(reading) or 0.0
+        resets = limiting.resets_at if limiting is not None else None
+    own = reading.family_week_percent.get(family) if family is not None else None
+    if family is not None and own is not None and own > used:
+        used = own
+        resets = reading.family_week_resets_at.get(family) or resets
+    return used, resets
+
+
+def seat_of(
+    account: ClaudeAccount,
+    reading: ClaudeUsage,
+    *,
+    balance: Balance,
+    family: str | None = None,
+    plan: str | None = None,
+) -> Seat:
+    """``account``'s :class:`Seat`, from its ``reading``, its ``plan`` (``accounts list``'s
+    words) and ``balance``."""
+    used, resets = _week_of(reading, family)
+    return Seat(
+        slot=account.slot,
+        plan_units=plan_units(plan, account.agent),
+        week_used=used,
+        week_resets_at=resets,
+        session_used=reading.session_percent,
+        live=balance.live.get(account.slot, {}),
+        human=account.slot == balance.human,
+    )
+
+
+def _plan_of(account: ClaudeAccount) -> str | None:
+    """The plan ``accounts list`` shows for ``account``, or ``None`` when it cannot be read."""
+    try:
+        return core.kind(account.agent).subscription(account)
+    except Exception:
+        return None
+
+
+def account_shares(
+    accounts: Sequence[ClaudeAccount],
+    readings: Mapping[int, ClaudeUsage],
+    *,
+    balance: Balance,
+    switch_at: int,
+    plans: Mapping[int, str | None] | None = None,
+) -> dict[int, tuple[int, float | None]]:
+    """Slot → (its live fleet agents, its fair share of them) for each of ``accounts``, one
+    agent's, as ``accounts usage`` shows them: the figures :func:`balanced_pick` weighs. The
+    share is ``None`` for an account no launch could take now (disabled, unread, or over
+    ``switch_at``), and the shares are of the live agents on the others. Display only.
+    ``plans`` is slot → plan (``accounts list``'s words), read when not given."""
+    seats = []
+    for account in accounts:
+        reading = readings.get(account.slot)
+        used = headroom_percent(reading) if reading is not None else None
+        if account.disabled or reading is None or used is None or used >= switch_at:
+            continue
+        plan = plans.get(account.slot) if plans is not None else _plan_of(account)
+        seats.append(seat_of(account, reading, balance=balance, plan=plan))
+    shares = fair_shares(seats_units(seats), sum(seat.agents for seat in seats))
+    return {
+        account.slot: (
+            sum(balance.live.get(account.slot, {}).values()),
+            shares.get(account.slot),
+        )
+        for account in accounts
+    }
+
+
+def usage_shares(
+    accounts: Sequence[ClaudeAccount],
+    readings: Mapping[int, ClaudeUsage],
+    plans: Mapping[int, str | None] | None = None,
+) -> dict[int, tuple[int, float | None]]:
+    """:func:`account_shares` for ``accounts`` of every agent, each agent's apart (a Claude Code
+    agent never runs on a Codex account), with what :func:`balance_for` reads now."""
+    switch_at = accounts_settings().switch_at
+    found: dict[int, tuple[int, float | None]] = {}
+    for agent in dict.fromkeys(account.agent for account in accounts):
+        own = [account for account in accounts if account.agent == agent]
+        balance = balance_for(None, accounts=own)
+        found.update(
+            account_shares(own, readings, balance=balance, switch_at=switch_at, plans=plans)
+        )
+    return found
+
+
 @dataclass(frozen=True)
 class AgentPick:
     """Which agent, and which of its accounts, the one priority order puts first.
@@ -4699,6 +5248,9 @@ class AgentPick:
     agent: str | None
     account: ClaudeAccount | None
     notes: tuple[str, ...] = ()
+    readings: Mapping[int, ClaudeUsage] = field(default_factory=dict)
+    """The readings the agent rung decided by (slot → reading), which :func:`choose`'s
+    balanced pick weighs again rather than read a second time."""
 
 
 def usable_accounts(
@@ -4856,27 +5408,39 @@ def agent_pick(
     settings = accounts_settings()
     if not measure or settings.pick != "headroom":
         return AgentPick(first.agent, None, (f"{core.label(first)} is first in the order",))
-    decision = headroom_decision(
-        candidates,
-        switch_at=settings.switch_at,
-        fetch=fetch,
-        max_age=PICK_MAX_AGE_SECONDS,
-        family=family,
-        prefer=settings.prefer,
-        unread_keeps_place=True,
-    )
+    # Stop-gap (#106) until 0.10.3 keys every reading by agent and number: a Claude Code
+    # account and a Codex account that share a number (a 0.9.2 rollback's) read one figure
+    # between them, so neither is measured. The first of them is unmeasured, and keeps its
+    # place as an unread account does: only the accounts ahead of it are read. With no
+    # number shared, which is every one-ladder machine, this is the rung it always was.
+    numbers = [account.slot for account in candidates]
+    shared = next((a for a in candidates if numbers.count(a.slot) > 1), None)
+    ahead = candidates if shared is None else candidates[: candidates.index(shared)]
+    if not ahead:
+        decision = HeadroomDecision(None, [])
+    else:
+        decision = headroom_decision(
+            ahead,
+            switch_at=settings.switch_at,
+            fetch=fetch,
+            max_age=PICK_MAX_AGE_SECONDS,
+            family=family,
+            prefer=settings.prefer,
+            unread_keeps_place=True,
+            least_bad=shared is None,
+        )
+    if shared is not None and decision.account is None:
+        said = (
+            f"headroom: {core.label(shared)} not measured — another agent's account has the "
+            "same number, so the order decides"
+        )
+        return AgentPick(shared.agent, None, (*decision.notes, said))
     picked, notes = decision.account, decision.notes
     if picked is None:
         return AgentPick(first.agent, None, (*notes, f"{core.label(first)} is first in the order"))
     if not decision.measured:
         return AgentPick(picked.agent, None, tuple(notes))
-    return AgentPick(picked.agent, picked, tuple(notes))
-
-
-def _marked(account: ClaudeAccount, family: str | None) -> bool:
-    """Whether a limit mark still in force shuts ``account`` to an agent of ``family``: the
-    launch's agent rung picked before the model was known, so a family's mark is read here."""
-    return any(mark.blocks(family) for mark in limit_marks().get(account.slot, []))
+    return AgentPick(picked.agent, picked, tuple(notes), decision.readings)
 
 
 def choose_for_handover(
@@ -4890,6 +5454,7 @@ def choose_for_handover(
     agent: str = AGENT,
     family: str | None = None,
     max_age: float | None = None,
+    task_id: str | None = None,
 ) -> AccountChoice:
     """The target of a hand-over: HEADROOM FIRST; the ladder only when nothing can be measured.
 
@@ -4924,6 +5489,10 @@ def choose_for_handover(
     ``max_age`` reads the candidates through the cache instead, that deep: the move
     ``[accounts] before_limit`` makes (F2 of #400), of an agent that hit no limit, whose
     hook read them a moment ago (:func:`headroom_choice`).
+
+    Among the accounts under the line, the target is the balanced pick's (#35,
+    :func:`balanced_pick`), the one a launch of ``role`` (working ``task_id``) would take:
+    a limit's switch, a switch by hand and asq's *Move* offer all name that account.
     """
     skip = frozenset(exclude)  # read three times below: never an iterator
     if explicit is not None:
@@ -4934,8 +5503,9 @@ def choose_for_handover(
     assert accounts is not None  # listed, or there is a note
     notes: list[str] = []
     settings = accounts_settings()
-    picked, more = headroom_choice(
-        [a for a in accounts if a.agent == agent],
+    own = [a for a in accounts if a.agent == agent]
+    decision = headroom_decision(
+        own,
         switch_at=settings.switch_at,
         exclude=skip,
         fetch=fetch,
@@ -4943,10 +5513,11 @@ def choose_for_handover(
         family=family,
         prefer=settings.prefer,
         max_age=max_age,
+        balance=balance_for(role, task_id, accounts=own),
     )
-    notes.extend(more)
-    if picked is not None:
-        return AccountChoice(picked, "headroom", notes)
+    notes.extend(decision.notes)
+    if decision.account is not None:
+        return AccountChoice(decision.account, "headroom", notes, why=decision.why)
     if automatic:
         return AccountChoice(None, None, notes)
     fallback = choose(
@@ -5034,6 +5605,7 @@ def line_reading(
     on_record: bool = False,
     fetch: Fetch | None = None,
     now: datetime | None = None,
+    agent: str | None = None,
 ) -> LineReading | None:
     """Account ``slot`` against ``switch_at`` for an agent of ``family``, by a LIVE reading;
     ``None`` when there is none: the account cannot be read, or the reading is a kept one (the
@@ -5042,11 +5614,22 @@ def line_reading(
 
     ``on_record`` reads what the cache holds and asks nothing: a hook's read. Otherwise it is
     read through :func:`cached_usage`, :data:`USAGE_MAX_AGE_SECONDS` deep: the worker's.
+
+    ``agent`` is the agent running on ``slot`` (the fleet row's): its account is read, never
+    another agent's account in the same number, and ``None`` when it has none there (#106).
     """
     accounts, note = _read_for_handover()
     if accounts is None or note is not None:
         return None
-    account = next((a for a in accounts if a.slot == slot), None)
+    # Stop-gap (#106) until 0.10.3 keys every account by its agent and number: a Claude Code
+    # account and a Codex account can share a number (a 0.9.2 rollback's), and the first of
+    # the two held or moved the other's agent by its own reading. So ``agent``'s own account
+    # in the number, and no reading where the agent has none there: another agent's account
+    # is never the agent's figure. An agent always has its own account in its row's number
+    # on a machine of one agent's accounts, so there nothing changes.
+    account = next(
+        (a for a in accounts if a.slot == slot and (agent is None or a.agent == agent)), None
+    )
     if account is None or account.slot not in signed_in_slots([account], now=now):
         return None
     if on_record:
@@ -5221,14 +5804,14 @@ def sign_in_command(account: ClaudeAccount) -> list[str]:
     ]
 
 
-CARRIED_VARS = (paths.HOME_ENV_VAR, core.CONFIG_DIR_VAR, core.TMPDIR_VAR)
+CARRIED_VARS = (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR, core.CONFIG_DIR_VAR, core.TMPDIR_VAR)
 """What decides which directory a slot IS: the aisquare home, and the default's two variables."""
 
 
 def carried_vars(agent: str = AGENT) -> tuple[str, ...]:
     """:data:`CARRIED_VARS` for a window of ``agent``: the home, and that agent's variables."""
     accounts = core.kind(agent)
-    return (paths.HOME_ENV_VAR, accounts.home_env, *accounts.extra_env)
+    return (paths.RLX_HOME_ENV, paths.HOME_ENV_VAR, accounts.home_env, *accounts.extra_env)
 
 
 def carry_environment(
@@ -5267,6 +5850,7 @@ def carry_environment(
     """
     source = os.environ if environ is None else environ
     view = {
+        paths.RLX_HOME_ENV: source.get(paths.RLX_HOME_ENV, ""),
         paths.HOME_ENV_VAR: source.get(paths.HOME_ENV_VAR, ""),
         **core.plain_environment(source, agent=agent),
     }
@@ -5394,14 +5978,38 @@ def sign_in_landed(account: ClaudeAccount, *, since: str | None = None) -> Claud
     return identity
 
 
+def shared_login_note(account: ClaudeAccount) -> str:
+    """What a sign-in on ``account`` adds to its words in a named home, when it is the plain
+    login no variable points elsewhere (``~/.claude``, ``~/.codex``): that it signs the agent
+    in for the whole computer, shared with the other homes. ``""`` otherwise: a managed
+    account is the home's own, and the default home's plain login is the computer's anyway.
+    A 0.10.2 known limit (the hub's ruling on #90; docs/home-layout.md); no command (R13)."""
+    if account.managed or not paths.this_home_is_named():
+        return ""
+    machine = core.launched_home(account.agent, {})  # its default folder, no variable set
+    if agent_core.dir_identity(account.config_dir) != agent_core.dir_identity(machine):
+        return ""
+    return (
+        f" — this signs {core.agent_label(account.agent)} in for this whole computer, shared "
+        "with your other rlx homes"
+    )
+
+
 def complete_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus:
     """Wire the newly signed-in directory like any other: aisquare's hooks into its settings.
 
     ``agents connect <agent> --config-dir <slot>``'s own call, for the slot's agent, in
-    the config dir it reads there (``core.agent_config_dir``).
+    the config dir it reads there (``core.agent_config_dir``). Not where another rlx home's
+    hooks are (``agent_core.other_home``: a named home's plain account, ``~/.claude``, RB2):
+    the login is this one's, the hooks that home's, and they are left as they are.
     """
+    home = core.agent_config_dir(account)
+    other = agent_core.other_home(account.agent, home)
+    if other is not None:
+        said = agents_service.other_home_said(other)
+        return describe(account).model_copy(update={"detail": f"Signed in; {said}"})
     try:
-        agents_service.connect(account.agent, core.agent_config_dir(account))
+        agents_service.connect(account.agent, home)
     except (ValueError, OSError) as exc:
         # Login has already landed. Keep the account and report the partial
         # success through both the terminal and the Accounts page.
@@ -5501,11 +6109,15 @@ def _retarget_bindings(
     binding's account is cleared instead. Both go through the one config
     writer, ``bind_role``.
     """
+    # The notes, where asq shows them (Settings > Accounts' Remove notice), say *preset*, as
+    # its Spawn dialog and App settings do (Q15; tester #4949); a shell's are as they were.
+    app = prog.in_app()
     try:
         bindings = settings_service.role_account_bindings()
     except Exception as exc:  # an unreadable config.toml is doctor's to report
         if notes is not None:
-            notes.append(f"role bindings not checked ({type(exc).__name__}: {exc})")
+            unread = "presets" if app else "role bindings"
+            notes.append(f"{unread} not checked ({type(exc).__name__}: {exc})")
         return
     for role, ref in sorted(bindings.items()):
         typed = ref.strip()
@@ -5516,17 +6128,24 @@ def _retarget_bindings(
             if email:
                 settings_service.bind_role(role, account=email)
                 note = (
-                    f"role {role} was bound to {named}; it now names {email} — refused at "
+                    f"{role}'s preset named {named}; it now names {email} — refused at launch "
+                    "until that account is signed in again, or the preset names another"
+                    if app
+                    else f"role {role} was bound to {named}; it now names {email} — refused at "
                     "launch until that account is signed in again, or re-bound"
                 )
             else:
                 settings_service.bind_role(role, clear_account=True)
                 note = (
-                    f"role {role} was bound to {named}, which had no login — the account "
+                    f"{role}'s preset named {named}, which had no login — the preset's "
+                    "account is cleared"
+                    if app
+                    else f"role {role} was bound to {named}, which had no login — the account "
                     "binding is cleared"
                 )
         except Exception as exc:
-            note = f"role {role} still names {named} — config.toml could not be written ({exc})"
+            whose = f"{role}'s preset" if app else f"role {role}"
+            note = f"{whose} still names {named} — config.toml could not be written ({exc})"
         if notes is not None:
             notes.append(note)
 
@@ -6078,7 +6697,7 @@ def shared_memory_root(agent: str | None = None) -> Path:
     memory = core.kind(whose).memory if whose is not None else None
     if memory is None:
         raise ValueError("no agent here shares its memory")
-    return paths.aisquare_home() / memory.root_name / "memory"
+    return paths.shared_memory_dir(memory.root_name)
 
 
 def shared_memory_directory(agent: str, cwd: Path) -> Path | None:
