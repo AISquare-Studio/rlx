@@ -40,10 +40,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - With one Kimi account already, `accounts add --kimi` replaces that account's key in
     place and keeps its model; `--new` adds another account beside it, and with several,
     `--slot` names the one whose key it replaces. On the Accounts page, *+ Add account* ▾ ▸
-    *Kimi Code* opens the Kimi box, which asks whether a key replaces one account's or adds
-    another, and every Kimi row offers *Replace key*, kept in view when Kimi refused its key
-    or it has none. Where a Codex account holds the same number, the add names the slot as
-    commands take it (`claude-code:N`).
+    *Kimi (Claude Code on a Kimi key)* opens the Kimi box, which asks whether a key replaces
+    one account's or adds another, and every Kimi row offers *Replace key*, kept in view when
+    Kimi refused its key or it has none. Where a Codex account holds the same number, the add
+    names the slot as commands take it (`claude-code:N`).
   - A new Kimi account stays out of automatic selection until you opt it in with
     `rlx accounts enable <slot>` (or make it the machine's default); `--account`, a role
     binding or a default run it before that. `rlx accounts list` marks it `(auto off)` with
@@ -113,6 +113,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   questions, and its tokens per model, which count as included in the Kimi plan and are
   never priced. In a terminal of your own, Kimi Code asks once per folder whether to trust
   it, as it always does.
+  Its accounts are slots of their own, each with its own Kimi Code home: `rlx accounts add
+  --agent kimi` makes one, runs Kimi Code's device-code sign-in in it (the global region
+  unless `--region china` names the other) and says who signed in. A new slot stays out of
+  automatic selection until you enable it (`rlx accounts enable <slot>`). `accounts list` and
+  the Accounts page read its session window and its month, its name, and its plan in a Kimi
+  key account's words (*Kimi Allegretto*); the page's *+ Add account* ▾ offers *Kimi Code
+  (native, beta)* beside *Kimi (Claude Code on a Kimi key)* wherever Kimi Code is installed or
+  has a slot. A session that reaches the monthly quota is parked and its slot marked until a
+  reading shows a new month. The agent is handed to another enabled Kimi Code slot with room,
+  starting fresh there with the hand-off brief, and to an account of another agent only once
+  every Kimi Code slot is full and `[accounts] cross_agent_handover` is on.
   A Kimi model named with no agent (`rlx fleet spawn coder --model k3.1-pro`, or `rlx launch
   coder -- --model k3.1-pro`) never moves to the beta agent by itself: it runs Claude Code on
   an enabled Kimi account first, Kimi Code CLI only with `--agent kimi`, a role binding or
@@ -163,19 +174,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **The Accounts page reads the same for every agent.** One **+ Add account** button adds a
   Claude Code account, and its **▾** lists every kind rlx supports: Claude Code, Codex and
-  Kimi (Claude Code on a Kimi Code key). An agent that isn't installed stays in the list,
-  dimmed, with a link to its install page. Each account is one row with the columns
-  session | week | month | plan: a window's bar and percent, and its reset (↻ 3h 10m) on the
-  line under it. A window an account doesn't have is a dim —, and the month column shows only
-  while a Kimi account is listed. The plan column names every account's plan, a Kimi
-  account's membership tier included (read from Kimi once a day; until then "Kimi Code"). A
-  Kimi row offers **Replace key**, never *Log in again*. On a narrow terminal each row's
-  buttons fold into one **⋯** menu and the names keep their width. The line above the table
-  names the accounts it counts. `rlx accounts usage` and `rlx accounts list --usage` use the
-  same columns, and `accounts usage` gains the plan. On a machine with Claude Code accounts
-  only, the JSON is the same as before, and `accounts usage` adds only the plan column and its
-  fleet line's opening words, which name the accounts it counts ("All 4 Claude Code
-  accounts:" where it said "Fleet:").
+  Kimi (Claude Code on a Kimi key), and Kimi Code (native, beta) where it is installed or has
+  a slot. An agent that isn't installed stays in the list, dimmed, with a link to its install
+  page. Each account is one row with the columns session | week | month | plan: a window's bar
+  and percent, and its reset (↻ 3h 10m) on the line under it. A window an account doesn't
+  have is a dim —, and the month column shows only while a Kimi account is listed. The plan
+  column names every account's plan, a Kimi account's membership tier included (read from
+  Kimi once a day; until then "Kimi Code"). A Kimi row offers **Replace key**, never *Log in
+  again*. On a narrow terminal each row's buttons fold into one **⋯** menu and the names keep
+  their width. The line above the table names the accounts it counts. `rlx accounts usage` and
+  `rlx accounts list --usage` use the same columns, and `accounts usage` gains the plan. On a
+  machine with Claude Code accounts only, the JSON is the same as before, and `accounts usage`
+  adds only the plan column and its fleet line's opening words, which name the accounts it
+  counts ("All 4 Claude Code accounts:" where it said "Fleet:").
 - **What needs you is one calm dot now, and a 🔈 beside ⚙ Settings silences rlx in one
   click.** The 🔔 and its count are gone from the sidebar, the board and `rlx fleet ls`: a
   dot in the theme's own muted red (or the terminal's red) marks what needs you, with no

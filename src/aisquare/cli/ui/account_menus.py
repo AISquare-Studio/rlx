@@ -1,8 +1,9 @@
 """The Accounts page's two menus (#106, the owner's pick of 2026-12-04).
 
 - **+ Add account ▾** (:class:`AddAccountMenu`): the ▾ beside *+ Add account* lists every kind
-  of account rlx makes — Claude Code, each other agent with account slots (Codex), and Kimi
-  (Claude Code on a Kimi Code Console key) — and answers the one chosen. An agent that is not
+  of account rlx makes — Claude Code, each other agent with account slots (Codex; Kimi Code,
+  *Kimi Code (native, beta)*, where it is offered), and *Kimi (Claude Code on a Kimi key)*
+  (:data:`KIMI_KEY`) — and answers the one chosen. An agent that is not
   installed stays listed, dim, with its install page (never a command: asq names none, R13):
   the page says so when it is chosen, and makes nothing (the owner asked where Codex was while
   its button hid until it was installed).
@@ -18,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import ClassVar, NamedTuple
 
+from rich.cells import cell_len
 from rich.text import Text
 from textual import events, on
 from textual.app import ComposeResult
@@ -42,6 +44,34 @@ class AccountKind(NamedTuple):
     name: str
     detail: str
     installed: bool
+
+
+MENU_FRAME = 4
+"""The cells a menu's box takes around its widest option: its border and the option's padding.
+A line that fits ``screen width - MENU_FRAME`` is drawn on one line (``_AnchoredMenu.on_mount``).
+"""
+
+_LEAD = 3
+"""A :func:`kind_line`'s cells before its name: the mark's two and a space."""
+
+_GAP = 2
+"""A :func:`kind_line`'s cells between its name column and its detail."""
+
+
+def name_column(kinds: Sequence[AccountKind], room: int | None = None) -> int:
+    """How wide the add menu's name column is: its widest name, so that every detail starts in
+    one column, while the widest line then fits in ``room`` (the cells a line has on screen;
+    ``None``: not known yet). Where it would not, the column narrows to what lets the longest
+    detail fit, and a name wider than that runs on into its own row's detail, so no entry
+    wraps: the Kimi-key entry's 32-cell name (decision 134) wrapped Codex's install page at
+    100 columns (N2 of #861)."""
+    widest = max((cell_len(entry.name) for entry in kinds), default=0)
+    if room is None:
+        return widest
+    longest = max((cell_len(entry.detail) for entry in kinds), default=0)
+    if _LEAD + widest + _GAP + longest <= room:
+        return widest
+    return max(0, room - _LEAD - _GAP - longest)
 
 
 def kind_line(entry: AccountKind, *, name_width: int) -> Text:
@@ -99,7 +129,7 @@ class _AnchoredMenu(ModalScreen[str | None]):
             (Text(words).cell_len if isinstance(words, str) else words.cell_len)
             for _, words in self.options
         )
-        width = min(screen_width, max(widest, len(self.TITLE) + 2) + 4)
+        width = min(screen_width, max(widest, len(self.TITLE) + 2) + MENU_FRAME)
         height = options.option_count + 2
         x = self.near.right - width if self.RIGHT else self.near.x
         box.styles.width = width
@@ -133,10 +163,17 @@ class AddAccountMenu(_AnchoredMenu):
     OPTIONS_ID = "accounts-add-options"
 
     def __init__(self, anchor: Region, kinds: Sequence[AccountKind]) -> None:
-        name_width = max((len(entry.name) for entry in kinds), default=0)
-        super().__init__(
-            anchor, [(entry.kind, kind_line(entry, name_width=name_width)) for entry in kinds]
-        )
+        self.kinds = list(kinds)
+        super().__init__(anchor, self._lines(room=None))
+
+    def _lines(self, *, room: int | None) -> list[tuple[str, Text | str]]:
+        width = name_column(self.kinds, room)
+        return [(entry.kind, kind_line(entry, name_width=width)) for entry in self.kinds]
+
+    def compose(self) -> ComposeResult:
+        # The screen's width is known now: the name column fits it (`name_column`).
+        self.options = self._lines(room=self.app.size.width - MENU_FRAME)
+        yield from super().compose()
 
 
 class AccountRowMenu(_AnchoredMenu):
