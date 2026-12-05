@@ -91,6 +91,35 @@ def _turn(live: Live, row: FleetAgent, line: str) -> str:
     return found[len(before) :]
 
 
+ANSWER_TRIES = 5
+"""How many times :func:`_answer` sends its key to a dialog that stays: on macOS, Claude Code
+2.1.318 left one on screen with ``1. Yes`` selected after a single Enter, and another after a
+single Escape (#113 rounds 2 and 3, runs 47478926957 and 47483295157)."""
+
+
+def _answer(live: Live, pane: str, key: str, what: str) -> None:
+    """``key`` sent to the permission dialog ``pane`` shows, and sent again while the dialog is
+    still on screen a few seconds later, at most :data:`ANSWER_TRIES` times: the one way the
+    native tests answer a dialog (:func:`_say_yes`, :func:`_asked`'s No)."""
+    for _ in range(ANSWER_TRIES):
+        live.srv.send_keys(pane, key)
+        try:
+            live.until(lambda: DIALOG not in live.screen(pane), 4, what, pane)
+        except AssertionError:
+            continue
+        return
+    raise AssertionError(
+        f"the dialog stayed after {ANSWER_TRIES} {key}s ({what}):\n{live.screen(pane)}"
+    )
+
+
+def _say_yes(live: Live, pane: str, what: str) -> None:
+    """The permission dialog ``pane`` shows answered Yes (``1. Yes``, selected first): Enter
+    (:func:`_answer`). An Enter after the dialog went reaches the session's empty prompt, which
+    sends nothing."""
+    _answer(live, pane, "Enter", f"Yes to {what}")
+
+
 def _asked(live: Live, row: FleetAgent, line: str) -> str:
     """``line`` typed at ``row``'s prompt, and the permission dialog it waits on: answered No,
     the session back at its prompt. The dialog's screen."""
@@ -103,8 +132,7 @@ def _asked(live: Live, row: FleetAgent, line: str) -> str:
         return screen if DIALOG in screen else None
 
     shown = live.until(dialog, 180, f"the dialog for {line!r} (it ran unasked)", pane)
-    live.srv.send_keys(pane, "Escape")
-    live.until(lambda: DIALOG not in live.screen(pane), 30, "No taken", pane)
+    _answer(live, pane, "Escape", f"No to {line!r}")
     live.ready(pane, 60)
     return shown
 
