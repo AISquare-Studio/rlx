@@ -1807,6 +1807,15 @@ def test_every_way_to_a_new_kimi_key_names_the_one_command_that_re_keys_the_slot
     assert gone is not None and gone.fix == rekey
     assert "(accounts add)" not in f"{refused.fix} {not_one.fix} {gone.fix} {reading.reason}"
 
+    # asq names no command (R13): there the same fix is the page's way.
+    from aisquare.core import program
+
+    program.enter_app()
+    try:
+        assert claude_kimi.rekey_fix(kimi.slot) == claude_kimi.REKEY_IN_APP
+    finally:
+        program.leave_app()
+
 
 def test_the_doctor_says_each_way_a_kimi_slot_can_be_broken(fake_home: Path) -> None:
     kimi = _kimi_slot("a")

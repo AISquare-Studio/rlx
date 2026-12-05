@@ -320,11 +320,19 @@ it, and as the shell's usage fix does (``services.claude_accounts.USAGE_FIXES[ke
 plain ``accounts add`` starts an Anthropic sign-in (R2 S6 on #109)."""
 
 
+REKEY_IN_APP: Final = "replace its key on the Accounts page"
+"""asq's way to the same new key, which names no command (R13)."""
+
+
 def rekey_fix(slot: int | None) -> str:
-    """:data:`REKEY_FIX` for ``slot`` (``<slot>`` when not known), in the program's own word."""
+    """:data:`REKEY_FIX` for ``slot`` (``<slot>`` when not known), in the program's own word, at
+    a shell; :data:`REKEY_IN_APP` in asq (``program.shell_advice``)."""
     from aisquare.core import program
 
-    return REKEY_FIX.format(program=program.word(), slot="<slot>" if slot is None else slot)
+    return program.shell_advice(
+        REKEY_FIX.format(program=program.word(), slot="<slot>" if slot is None else slot),
+        REKEY_IN_APP,
+    )
 
 
 def usage(
