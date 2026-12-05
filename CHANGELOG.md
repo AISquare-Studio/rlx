@@ -113,6 +113,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   questions, and its tokens per model, which count as included in the Kimi plan and are
   never priced. In a terminal of your own, Kimi Code asks once per folder whether to trust
   it, as it always does.
+  Its row follows its turns, whatever order its hooks land in: an approval refused with Esc
+  no longer leaves it reading working while Kimi Code waits at its prompt. A spawn's first
+  prompt waits for Kimi Code to draw its prompt, up to 20 s, and is read back off its input
+  box: an Enter that left it there is pressed once more, and one still there after that is
+  reported as unsent, with how to send it. Typed as Kimi Code started, a machine under load
+  lost it.
   A Kimi model named with no agent (`rlx fleet spawn coder --model k3.1-pro`, or `rlx launch
   coder -- --model k3.1-pro`) never moves to the beta agent by itself: it runs Claude Code on
   an enabled Kimi account first, Kimi Code CLI only with `--agent kimi`, a role binding or
