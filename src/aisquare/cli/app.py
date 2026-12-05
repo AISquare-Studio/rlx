@@ -122,6 +122,27 @@ def main_callback(
         _no_arguments(ctx)
     else:
         _count_command(ctx)
+        _scope_to_its_launch(ctx)
+
+
+LAUNCH_SCOPED_COMMANDS = frozenset({"note", "task", "team", "brief"})
+"""rlx's commands whose ``--as`` and task references an agent's launch scopes
+(``team.scope_to_launch``): the board's, every one an agent's rules may let run unasked
+(``claude_provider.BOARD_COMMANDS``) among them. Not ``fleet``, a manager's, whose ``--as``
+is its own already and which no agent runs unasked, nor the hooks and the MCP servers, which
+act for sessions of their own (the captain's span every board)."""
+
+
+def _scope_to_its_launch(ctx: typer.Context) -> None:
+    """A board command an agent rlx launched runs acts only as itself, on its own board's
+    tasks (``team.scope_to_launch``; #113), until the command is done."""
+    if ctx.invoked_subcommand not in LAUNCH_SCOPED_COMMANDS:
+        return
+    from aisquare.services import team as team_service
+
+    ended = team_service.scope_to_launch()
+    if ended is not None:
+        ctx.call_on_close(ended)
 
 
 #: The commands that run while the home's move is unfinished: the move itself, and the upgrade,

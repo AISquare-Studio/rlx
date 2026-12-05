@@ -302,7 +302,7 @@ def test_its_release_stage_marks_its_name_wherever_an_agent_is_chosen_or_seen(
     from aisquare.cli.ui.persona_dialogs import ExportPersonaScreen
     from aisquare.cli.ui.spawn import SpawnDialog
     from aisquare.cli.ui.views import app_settings
-    from aisquare.cli.ui.views.accounts import agent_title_text
+    from aisquare.cli.ui.views.accounts import account_kinds
     from aisquare.cli.ui.views.doctor import render_checks
     from aisquare.core.agent_adapters import agents_named
     from aisquare.models import AccountsOverview, CheckStatus, ClaudeInstall, DoctorCheck
@@ -318,10 +318,13 @@ def test_its_release_stage_marks_its_name_wherever_an_agent_is_chosen_or_seen(
     # Doctor's row of it, by its id; the JSON keeps the id bare (install.sh reads it).
     row = DoctorCheck(name=third.id, status=CheckStatus.ok, detail="not detected")
     assert render_checks([row]).plain == f"✓ {third.id}{mark}: not detected\n"
-    # The Accounts page's section of it, and the `--agent` helps that list the agents.
+    # The Accounts page's add menu entry of it (#106: its section's install line before), and
+    # the `--agent` helps that list the agents.
     found = ClaudeInstall(installed=True, binary=f"/opt/bin/{third.binary}", version="1.0")
     overview = AccountsOverview(claude=ClaudeInstall(installed=True), installs={third.id: found})
-    assert agent_title_text(third.id, overview).plain.startswith(f"{shown} 1.0 · /opt/bin/")
+    [entry] = [kind for kind in account_kinds(overview) if kind.kind == third.id]
+    assert entry.name == shown and entry.installed
+    assert entry.detail.startswith("1.0 · /opt/bin/")
     assert f", {third.id}{mark}" in agents_named()
     assert accounts_cli.whose_account_help().endswith(f" or {third.id}{mark}.")
     # `aisquare accounts`' last line names the agents `accounts add --agent` takes.

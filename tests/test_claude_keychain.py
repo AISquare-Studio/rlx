@@ -551,7 +551,7 @@ def test_the_token_never_appears_in_any_output_or_exception(
     def failing(url: str, headers: Mapping[str, str], timeout: float) -> tuple[int, bytes]:
         raise OSError("connection refused")
 
-    monkeypatch.setattr(service, "_http_get", failing)
+    monkeypatch.setattr(service, "http_get", failing)
     said: list[str] = []
     for account in accounts:
         said += [repr(core.stored_login(account)), repr(service.describe(account))]
@@ -705,7 +705,7 @@ def test_accounts_usage_reads_every_slot_on_a_mac(
         keychain.login(account, f"sk-ant-oat01-{account.slot}")
     monkeypatch.setattr(
         service,
-        "_http_get",
+        "http_get",
         _Usage({f"sk-ant-oat01-{n}": _payload(10.0 * n, week=n) for n in (1, 2, 3)}),
     )
     result = runner.invoke(app, ["--json", "accounts", "usage"])

@@ -248,9 +248,11 @@ def test_a_regular_file_of_the_tree_is_read_as_an_unbrokered_add_reads_it(
     full.write_bytes(b"x" * store_broker.MAX_DETAIL_FILE)
     board = setting.member.id if member else _boards(setting)[0]
 
-    def unbrokered(path: Path) -> object:
+    def unbrokered(path: Path) -> object:  # a person's, at a shell no launch started
         result = CliRunner().invoke(
-            app, ["--json", "task", "add", path.name, "--detail-file", str(path)]
+            app,
+            ["--json", "task", "add", path.name, "--detail-file", str(path)],
+            env={"AISQUARE_LAUNCH_ID": None},
         )
         assert result.exit_code == 0, result.output
         return json.loads(result.stdout)["detail"]
@@ -278,18 +280,22 @@ def test_a_missing_file_in_the_tree_says_so_as_an_unbrokered_add_does(
 
 @BOARDS
 def test_an_unbrokered_add_reads_any_file_as_it_always_did(setting: Setting, member: bool) -> None:
-    """A human's, or an agent's whose tools run unsandboxed: no broker reads for it, and the
-    path is read as it was, beside the tree and through a link out of it alike."""
+    """A person's, at a shell no launch started: no broker reads for it, and the path is read
+    as it was, beside the tree and through a link out of it alike. (An agent's whose tools run
+    unsandboxed reads in its tree since #103: ``tests/test_agent_detail_file_scope.py``.)"""
     assert not store_broker.brokered_call()
     (setting.work / "brief.md").symlink_to(setting.outside)
+    person = {"AISQUARE_LAUNCH_ID": None}
     for n, named in enumerate((setting.outside, setting.work / "brief.md")):
         argv = ["--json", "task", "add", f"unbrokered {n}", "--detail-file", str(named)]
         if member:
             argv += ["--project", "api", "--as", MINE[:8]]
-        result = CliRunner().invoke(app, argv)
+        result = CliRunner().invoke(app, argv, env=person)
         assert result.exit_code == 0, result.output
         assert json.loads(result.stdout)["detail"] == FOREIGN, result.output
-    directory = CliRunner().invoke(app, ["task", "add", "d", "--detail-file", str(setting.work)])
+    directory = CliRunner().invoke(
+        app, ["task", "add", "d", "--detail-file", str(setting.work)], env=person
+    )
     assert directory.exit_code == 2 and "is a directory" in directory.output, directory.output
 
 

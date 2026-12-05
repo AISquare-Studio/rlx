@@ -148,7 +148,7 @@ def usage(fake_home: Path, monkeypatch: pytest.MonkeyPatch) -> _Usage:
     """The usage endpoint, scripted: the agent's account (slot 2) full, ``personal`` (slot 3)
     20% used. Its calls are recorded."""
     fetch = _Usage({"tok-work": _payload(100), "tok-personal": _payload(20)})
-    monkeypatch.setattr(accounts_service, "_http_get", fetch)
+    monkeypatch.setattr(accounts_service, "http_get", fetch)
     return fetch
 
 

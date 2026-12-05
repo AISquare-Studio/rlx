@@ -137,7 +137,8 @@ def test_an_expired_token_is_refreshed_and_one_read_shows_fresh_figures(
     assert _row(work) is None, "nothing left to wait for"
     # The row as the page paints it, with the frame described before the refresh:
     assert not needs_login(status, reading) and problem_tooltip(status, reading) is None
-    assert account_cells(status, reading, now=NOW)["session"].plain.endswith("55%")
+    # The bar's line (its reset is under it, #106).
+    assert account_cells(status, reading, now=NOW)["session"].plain.split("\n")[0].endswith("55%")
     assert service.usage_is_readable(status, reading)
     # Recorded for the new token: the next read is the cache's, and asks nothing.
     again = service.cached_usage([work], now=NOW + timedelta(minutes=1), fetch=endpoint)
@@ -166,7 +167,7 @@ def test_accounts_usage_never_says_expired_when_the_refresh_takes(
 ) -> None:
     _expired()
     FakeClaude(monkeypatch, True)
-    monkeypatch.setattr(service, "_http_get", _Usage({"tok-renewed-1": _payload(55)}))
+    monkeypatch.setattr(service, "http_get", _Usage({"tok-renewed-1": _payload(55)}))
 
     shown = runner.invoke(app, ["accounts", "usage"])
 
@@ -205,7 +206,8 @@ def test_a_refresh_that_does_not_take_keeps_the_last_reading_and_retries_after_a
     )
     # The page: the figure, aged, why on hover, and no Log in.
     assert not needs_login(status, first) and problem_tooltip(status, first) is None
-    assert account_cells(status, first, now=NOW)["session"].plain.endswith("40% · 2h")
+    bar = account_cells(status, first, now=NOW)["session"].plain.split("\n")[0]
+    assert bar.endswith("40% · 2h")  # the bar's line: its reset is under it (#106)
     assert kept_tooltip(first, slot=work.slot, now=NOW) == (
         f"reading from 2h ago · {first.last_failed_reason}\n"
         f"fix: none needed yet, Claude Code refreshes the token at {clock} "
