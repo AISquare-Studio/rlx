@@ -70,8 +70,10 @@ from aisquare.cli.ui.sidebar import (
     short_path,
 )
 from aisquare.cli.ui.spawn import (
+    INTENT_CHOICES,
     LABEL_RULE,
     NO_TASK,
+    ROLE_DEFAULT,
     AgentKey,
     PickTargetRequested,
     SpawnDialog,
@@ -2559,6 +2561,96 @@ def test_the_permission_controls_are_the_launch_agents_own_and_sent_in_its_words
         assert kwargs["sandbox"] is None and kwargs["approval_policy"] is None
         assert "--permission-mode plan" in line
     assert kwargs["agent"] == agent
+
+
+KIMI_INTENTS = [
+    ("role default (workspace:auto — Ask When Needed (--yolo))", ROLE_DEFAULT),
+    ("read_only:ask — Plan, Always Ask (--plan)", "read_only:ask"),
+    ("read_only:auto — Plan, Ask When Needed (--plan --yolo)", "read_only:auto"),
+    ("workspace:ask — Always Ask", "workspace:ask"),
+    ("workspace:auto — Ask When Needed (--yolo)", "workspace:auto"),
+    ("full:ask — Always Ask", "full:ask"),
+    ("full:auto — Ask When Needed (--yolo)", "full:auto"),
+    ("full:never — Never Ask (--auto)", "full:never"),
+]
+"""Kimi Code's Permission field (KB3): the intents it takes, each by its mode's name and flags;
+not ``workspace:never`` nor ``read_only:never``, which its spawn refuses."""
+
+
+def test_a_kimi_spawn_offers_its_own_modes_by_name_and_sends_the_intent_chosen(
+    git_project: ProjectInfo, spawns: SpawnRecorder
+) -> None:
+    """KB3 (#112): Kimi Code's permission is a mode of its own (Always Ask, Ask When Needed,
+    Never Ask, Plan), neither Claude Code's nor a sandbox. Its Permission field names them and
+    offers only those its spawn takes; Claude Code's *Permission mode* row and Codex's hide.
+    Before, Claude Code's row showed for it, and a mode chosen there was sent to Kimi's
+    ``fleet_args``, which refused it as no ``WRITE:APPROVALS`` (the next test)."""
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
+        select(dialog, "agent").value = "claude-code"
+        await settle(pilot)
+        select(dialog, "permission").value = "plan"
+        await settle(pilot)
+        select(dialog, "agent").value = "kimi"
+        await settle(pilot)
+        rows = [
+            dialog.query_one(f"#spawn-{name}-row").display
+            for name in ("permission", "sandbox", "approval")
+        ]
+        options = [(str(prompt), value) for prompt, value in select(dialog, "intent")._options]
+        default_line = shown(dialog.query_one("#spawn-launch", Static))
+        select(dialog, "intent").value = "full:never"
+        await settle(pilot)
+        line = shown(dialog.query_one("#spawn-launch", Static))
+        await pilot.click("#spawn-submit")
+        await settle(pilot)
+        return [rows, options, default_line, line]
+
+    rows, options, default_line, line = drive(git_project, scenario)
+    assert rows == [False, False, False]
+    assert options == KIMI_INTENTS
+    assert "--yolo" in default_line and "--permission-mode" not in default_line, default_line
+    assert "--auto" in line, line
+    [(_, _, kwargs)] = spawns.calls
+    assert kwargs["agent"] == "kimi" and kwargs["permission_mode"] == "full:never"
+    assert kwargs["sandbox"] is None and kwargs["approval_policy"] is None
+
+
+def test_a_kimi_spawn_left_at_the_roles_permission_sends_none_and_back_on_claude_all_return(
+    git_project: ProjectInfo, spawns: SpawnRecorder
+) -> None:
+    """An intent Kimi refuses, chosen first, goes back to the role's default when Kimi is
+    picked; picked away, Claude Code's row and every intent are back, as before; and left at
+    its role's default, a Kimi spawn sends no permission (the service maps the role's own),
+    never the Claude Code mode chosen before the agent changed (``plan``, which Kimi's
+    ``fleet_args`` refused: the spawn failed)."""
+
+    async def scenario(pilot: Pilot[None], host: Host, dialog: SpawnDialog) -> list[Any]:
+        select(dialog, "agent").value = "claude-code"
+        await settle(pilot)
+        select(dialog, "permission").value = "plan"  # Claude Code's own, chosen for it
+        select(dialog, "intent").value = "workspace:never"
+        await settle(pilot)
+        select(dialog, "agent").value = "kimi"
+        await settle(pilot)
+        kimi = [select(dialog, "intent").value, dialog.query_one("#spawn-permission-row").display]
+        select(dialog, "agent").value = "claude-code"
+        await settle(pilot)
+        claude = [
+            [(str(prompt), value) for prompt, value in select(dialog, "intent")._options],
+            dialog.query_one("#spawn-permission-row").display,
+        ]
+        select(dialog, "agent").value = "kimi"
+        await settle(pilot)
+        await pilot.click("#spawn-submit")
+        await settle(pilot)
+        return [kimi, claude]
+
+    kimi, claude = drive(git_project, scenario)
+    assert kimi == [ROLE_DEFAULT, False]
+    [(_, _, kwargs)] = spawns.calls
+    assert kwargs["agent"] == "kimi" and kwargs["permission_mode"] is None
+    assert claude == [[(str(p), v) for p, v in INTENT_CHOICES], True]
 
 
 def test_one_permission_for_every_agent_replaces_the_agents_own_controls(

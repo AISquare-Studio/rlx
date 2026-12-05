@@ -33,7 +33,7 @@ from aisquare.core import program as prog
 from aisquare.core import tmux as tmux_core
 from aisquare.core.agent_adapters import adapter_for_binary, adapters, get_adapter
 from aisquare.core.agent_adapters.mcp_servers import DEVTOOLS_COMMAND, DEVTOOLS_NAME
-from aisquare.core.agent_adapters.types import AgentAdapter, PluginInstall
+from aisquare.core.agent_adapters.types import AgentAdapter, PluginInstall, older_than_least
 from aisquare.core.config import RETIRED_SECTIONS, load_config, retired_sections
 from aisquare.core.injection import load_last
 from aisquare.core.keys import EXTENDED_MINIMUM
@@ -5177,6 +5177,37 @@ def _found_here(adapter: AgentAdapter, detected: bool) -> bool:
 
 
 @agent_core.inspection_snapshot()
+def _least_version_check(adapter: AgentAdapter) -> DoctorCheck | None:
+    """``<agent>-version``: an installed agent that names the oldest release AISquare drives
+    (``capabilities.least_version``, Kimi Code's 2.9.0) against the one on PATH, read from its
+    install's layout (``layout_version``; no process is started). An older one warns, with its
+    install route to upgrade, as tmux's floor does: AISquare reads its screens, hooks and
+    modes as that release draws and runs them. ``None`` for an agent with no floor or none on
+    PATH (its not-detected row says so)."""
+    least = adapter.capabilities.least_version
+    found = agent_core.on_path(adapter.id) if least is not None else None
+    if least is None or found is None:
+        return None
+    name = f"{adapter.id}-version"
+    version = adapter.layout_version(found)
+    if version is None:
+        return _ok(
+            name,
+            f"{adapter.label} at {found} — version not readable, so untested against the "
+            f"{least} minimum",
+        )
+    if older_than_least(adapter.capabilities, version):
+        return _warn(
+            name,
+            f"{adapter.label} {version} is too old — rlx drives {least} or newer; its "
+            "screens, hooks and permission modes may not be what rlx reads",
+            f"Upgrade it: {adapter.install_hint}",
+            ui_fix=f"Upgrade {adapter.label} as {adapter.install_page} says, then re-run the "
+            "checks",
+        )
+    return _ok(name, f"{adapter.label} {version} at {found} ({least} or newer)")
+
+
 def _check_other_agents(cwd: Path | None = None) -> list[DoctorCheck]:
     from aisquare.core.agent_adapters import adapters
     from aisquare.services import agent_launch
@@ -5195,6 +5226,9 @@ def _check_other_agents(cwd: Path | None = None) -> list[DoctorCheck]:
     for adapter in adapters():
         if adapter.capabilities.own_doctor_check:
             continue  # its own check includes detailed timeout/version checks
+        floor = _least_version_check(adapter)
+        if floor is not None:
+            checks.append(floor)
         info = agent_core.detect(adapter.id)
         sites = {site.config_dir: site for site in agent_core.hook_sites(adapter.id)}
         configured = selected is not None and selected.adapter.id == adapter.id

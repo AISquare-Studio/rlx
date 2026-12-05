@@ -42,7 +42,7 @@ from aisquare.core.tmux import TmuxServer
 from aisquare.models import FleetAgent, ProjectInfo, TeamSession
 from aisquare.services import fleet, remote_actions, team
 from aisquare.services.remote_server import RequestError
-from tests.test_claude_native import DONE, Stub, Turn, end_server, scrub_agent_env
+from tests.test_claude_native import DONE, Stub, Turn, _Messages, end_server, scrub_agent_env
 
 pytestmark = [
     pytest.mark.skipif(
@@ -65,6 +65,31 @@ DIALOGS = (
     "Migrate from kimi-cli",
     "Run this command?",
 )
+
+
+#: A port nothing listens on: a request past loopback fails at once (Kimi Code sends loopback
+#: past its proxy, so the stub is still reached).
+DEAD_PROXY = "http://127.0.0.1:9"
+PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
+
+
+class KimiService(_Messages):
+    """The stub as Kimi Code's own service too (KB3): its ``client_configs`` answers the upgrade
+    policy with :attr:`Stub.minimum`, when set, as the least CLI version that may run (2.9.0
+    posts ``{"name": "client_upgrade_policy"}`` there before its start), and nothing else."""
+
+    def do_POST(self) -> None:
+        if not self.path.split("?", 1)[0].endswith("/client_configs"):
+            super().do_POST()
+            return
+        size = int(self.headers.get("content-length") or 0)
+        asked = json.loads(self.rfile.read(size) or b"{}")
+        minimum = getattr(self.server, "minimum", None)
+        if asked.get("name") == "client_upgrade_policy" and minimum:
+            answer = {"name": asked["name"], "config": {"cli_min_version": minimum}}
+            self._send(200, json.dumps(answer).encode())
+        else:
+            self._send(404, b"{}")
 
 
 @dataclass
@@ -582,3 +607,35 @@ def test_a_told_command_of_kimis_is_refused_its_mode_holds_and_a_restart_names_i
             "its SessionEnd",
             back.pane_id,
         )
+
+
+def test_a_kimi_spawned_while_its_service_demands_an_upgrade_is_held_there_never_typed_into(
+    stub: Stub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Kimi Code's forced upgrade (KB3, #112): drawn before its start whenever its service
+    names a least version above it, whatever ``KIMI_CODE_NO_AUTO_UPDATE`` says, its first
+    option ``Install update now`` (here, the network shut, ``Retry update``), which an Enter
+    picks. A spawn's first prompt is not typed there, its receipt says so, and ``fleet ls``
+    reads the row at that dialog with its words, never a ``waiting`` to type at. Before KB3
+    the prompt's Enter answered it."""
+    stub.RequestHandlerClass = KimiService
+    stub.minimum = "99.0.0"  # type: ignore[attr-defined]
+    with kimi_kit(stub, monkeypatch) as kit:
+        for key in PROXY_VARS:  # its update check never leaves the machine
+            monkeypatch.setenv(key, DEAD_PROXY)
+        task, _ = team.add_task("native fixture task: held at the upgrade", role="coder")
+        receipt = fleet.spawn(kit.project, "coder", agent=AGENT, task_id=task.id)
+        pane = receipt.agent.pane_id
+        assert "Kimi Code Upgrade Required" in kit.screen(pane), kit.screen(pane)
+        assert any("NOT typed" in note for note in receipt.notes), receipt.notes
+        (status,) = [
+            s for s in fleet.list_agents(kit.project) if s.agent.label == receipt.agent.label
+        ]
+        assert status.state == "attention", (status.state, status.detail)
+        assert (status.detail or "").startswith(
+            f"{fleet.AT_A_DIALOG}: Kimi Code Upgrade Required"
+        ), status.detail
+        told = fleet.tell(kit.project, receipt.agent.label, "never typed")
+        assert told.typed != "yes", told
+        assert "Kimi Code Upgrade Required" in kit.screen(pane), "nothing answered it"
+        assert not kit.turns(), "no prompt reached the model"

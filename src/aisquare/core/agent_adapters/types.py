@@ -451,6 +451,11 @@ class AgentCapabilities:
     """The agent exports OpenTelemetry to a local receiver AISquare starts
     (:meth:`AgentAdapter.telemetry_args`). Remote's explainability card judges its sessions
     by that lane, not the proxy's (``services.explainability_ops._check_lane``)."""
+    least_version: str | None = None
+    """The oldest release of it AISquare drives (Kimi Code's ``2.9.0``, whose screens, hooks
+    and modes it was built and measured on): an older one installed is the doctor's warning
+    and Welcome's (:func:`older_than_least`), with the agent's install route to upgrade.
+    ``None``: no floor is named (Claude Code's and Codex's, as before)."""
     own_doctor_check: bool = False
     """``services.diagnostics`` has a dedicated check for this agent (Claude Code's hook
     timeouts, plugin route and config-dir siblings), so the per-adapter row skips it; Welcome's
@@ -856,6 +861,12 @@ class PermissionArgs:
 
     args: tuple[str, ...]
     notes: tuple[str, ...] = ()
+    named: str | None = None
+    """The agent's own name for the mode ``args`` run it in, where its permission is a mode
+    of its own rather than Claude Code's or a sandbox (Kimi Code's ``Ask When Needed
+    (--yolo)``): what the Spawn dialog's Permission field calls the intent, offering that
+    agent the intents it takes, by these names, in place of Claude Code's modes (KB3). ``None``
+    for an agent that names none (the field reads as it did)."""
 
 
 def stepped_down(
@@ -957,6 +968,23 @@ def version_in(output: str) -> str | None:
     ``2.1.250 (Claude Code)``, aisquare's own), or ``None`` when it printed none."""
     match = _VERSION_TOKEN.search(output)
     return match.group(0) if match else None
+
+
+def _release(version: str) -> tuple[int, ...] | None:
+    """``version``'s dotted numbers (``2.10.0-beta.1`` is ``(2, 10, 0)``), ``None`` with none."""
+    match = re.match(r"\d+(?:\.\d+)*", version.strip().removeprefix("v"))
+    return tuple(int(part) for part in match.group(0).split(".")) if match else None
+
+
+def older_than_least(capabilities: AgentCapabilities, version: str | None) -> bool:
+    """Whether ``version``, an installed release, is older than the oldest the agent's
+    capabilities name (:attr:`AgentCapabilities.least_version`), its numbers compared
+    (``2.10.0`` is newer than ``2.9.0``). ``False`` with no floor, or no version read: an
+    unknown is not called old."""
+    least = capabilities.least_version
+    found = _release(version) if version is not None else None
+    floor = _release(least) if least is not None else None
+    return found is not None and floor is not None and found < floor
 
 
 def package_version(binary: str, *, depth: int = 4) -> str | None:
