@@ -5,8 +5,10 @@ one of :data:`KIMI_VERSIONS` (CI's ``kimi`` job installs it), then runs every
 ``tests/test_kimi_native*.py`` (the fleet's, KB1, and the wire journals' transcript reader reads,
 KB2) with ``AISQUARE_TEST_KIMI=1``, and fails unless a test of each ran that was not skipped,
 and none failed. ``--any-version`` runs on whatever ``kimi`` is installed,
-said in the log. ``--no-skips`` fails when any test skipped. The suite's model is a loopback
-stub with a fake key: no account, no login, no spend.
+said in the log. ``--no-skips`` fails when any test skipped but a step of the end-to-end
+scenario whose pull request is still in review (:data:`WAITS`, ``tests/test_kimi_native_e2e``'s
+``WAITING``), which it names in the log. The suite's model is a loopback stub with a fake key: no
+account, no login, no spend.
 """
 
 from __future__ import annotations
@@ -24,6 +26,25 @@ from pathlib import Path
 #: were read on (#110). CI runs the suite on each.
 KIMI_VERSIONS = ("2.9.0",)
 NATIVE_MODULES = tuple(sorted(Path(__file__).parent.glob("test_kimi_native*.py")))
+WAITS = "waits for #"
+"""How a skip ``--no-skips`` takes begins: a step that waits for a pull request, which it names."""
+
+
+def unnamed_skips(cases: Sequence[ET.Element]) -> tuple[list[str], list[str]]:
+    """The skipped cases of ``cases`` (JUnit ``testcase`` elements) by name: those ``--no-skips``
+    fails, then those it takes, each with its reason (:data:`WAITS`)."""
+    failing: list[str] = []
+    waiting: list[str] = []
+    for case in cases:
+        skipped = case.find("skipped")
+        if skipped is None:
+            continue
+        reason = skipped.get("message") or ""
+        if reason.startswith(WAITS):
+            waiting.append(f"{case.get('name')}: {reason}")
+        else:
+            failing.append(str(case.get("name")))
+    return failing, waiting
 
 
 def installed_version() -> str:
@@ -75,7 +96,9 @@ def run(argv: Sequence[str] | None = None) -> int:
                 raise RuntimeError(f"Native Kimi Code tests failed in {module.name}")
             if not any(case.find("skipped") is None for case in own):
                 raise RuntimeError(f"Native Kimi Code tests all skipped in {module.name}")
-            skipped = [str(case.get("name")) for case in own if case.find("skipped") is not None]
+            skipped, waiting = unnamed_skips(own)
+            for line in waiting:
+                print(f"{module.name}: {line}", flush=True)
             if asked.no_skips and skipped:
                 names = ", ".join(skipped)
                 raise RuntimeError(f"Native Kimi Code tests skipped in {module.name}: {names}")
