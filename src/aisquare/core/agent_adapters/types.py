@@ -396,8 +396,9 @@ class AgentCapabilities:
     Kimi Code's ``/`` (its ``/auto``, ``/yolo``, ``/yes`` and ``/permission`` open a mode picker
     that the next line typed confirms: two tells, ``/auto`` and ``ok``, put an ``ask`` agent in
     Never Ask, tester's q4 on #833) and ``!`` (a ``!`` pasted into its empty prompt is its
-    shell mode, which runs the rest as a command of the person's). Until its screen is read
-    (``AgentAdapter.screen``, KB3)."""
+    shell mode, which runs the rest as a command of the person's). Its screen read
+    (``AgentAdapter.screen``, KB3) does not lift it: a typed ``/auto`` is unsafe whatever the
+    screen shows (decision 110)."""
     takes_a_quick_enter: bool = False
     """The agent submits an Enter that comes ``delivery.ENTER_GAP`` (0.1 s) after its text is
     seen in its input box, as 0.9.2 typed every Claude Code ``fleet tell``. Without it, the
@@ -453,6 +454,11 @@ class AgentCapabilities:
     """The agent exports OpenTelemetry to a local receiver AISquare starts
     (:meth:`AgentAdapter.telemetry_args`). Remote's explainability card judges its sessions
     by that lane, not the proxy's (``services.explainability_ops._check_lane``)."""
+    least_version: str | None = None
+    """The oldest release of it AISquare drives (Kimi Code's ``2.9.0``, whose screens, hooks
+    and modes it was built and measured on): an older one installed is the doctor's warning
+    and Welcome's (:func:`older_than_least`), with the agent's install route to upgrade.
+    ``None``: no floor is named (Claude Code's and Codex's, as before)."""
     own_doctor_check: bool = False
     """``services.diagnostics`` has a dedicated check for this agent (Claude Code's hook
     timeouts, plugin route and config-dir siblings), so the per-adapter row skips it; Welcome's
@@ -865,6 +871,12 @@ class PermissionArgs:
 
     args: tuple[str, ...]
     notes: tuple[str, ...] = ()
+    named: str | None = None
+    """The agent's own name for the mode ``args`` run it in, where its permission is a mode
+    of its own rather than Claude Code's or a sandbox (Kimi Code's ``Ask When Needed
+    (--yolo)``): what the Spawn dialog's Permission field calls the intent, offering that
+    agent the intents it takes, by these names, in place of Claude Code's modes (KB3). ``None``
+    for an agent that names none (the field reads as it did)."""
 
 
 def stepped_down(
@@ -966,6 +978,38 @@ def version_in(output: str) -> str | None:
     ``2.1.250 (Claude Code)``, aisquare's own), or ``None`` when it printed none."""
     match = _VERSION_TOKEN.search(output)
     return match.group(0) if match else None
+
+
+def _release(version: str) -> tuple[tuple[int, ...], bool] | None:
+    """``version``'s dotted numbers, and whether it is their release rather than a
+    pre-release of them (``2.10.0-beta.1`` is ``((2, 10, 0), False)``, which semver orders
+    below ``2.10.0``; ``+build`` metadata is no pre-release); ``None`` with no numbers."""
+    text = version.strip().removeprefix("v")
+    match = re.match(r"\d+(?:\.\d+)*", text)
+    if match is None:
+        return None
+    numbers = tuple(int(part) for part in match.group(0).split("."))
+    return numbers, not text[match.end() :].startswith("-")
+
+
+def older_than_least(capabilities: AgentCapabilities, version: str | None) -> bool:
+    """Whether ``version``, an installed release, is older than the oldest the agent's
+    capabilities name (:attr:`AgentCapabilities.least_version`), as semver orders them: its
+    numbers compared (``2.10.0`` is newer than ``2.9.0``, ``2.9`` is ``2.9.0``), and a
+    pre-release below its release (``2.9.0-beta.1`` is older than ``2.9.0``). ``False`` with
+    no floor, or no version read: an unknown is not called old."""
+    least = capabilities.least_version
+    found = _release(version) if version is not None else None
+    floor = _release(least) if least is not None else None
+    if found is None or floor is None:
+        return False
+    width = max(len(found[0]), len(floor[0]))
+
+    def ordered(release: tuple[tuple[int, ...], bool]) -> tuple[int, ...]:
+        numbers, final = release
+        return (*numbers, *(0,) * (width - len(numbers)), int(final))
+
+    return ordered(found) < ordered(floor)
 
 
 def package_version(binary: str, *, depth: int = 4) -> str | None:

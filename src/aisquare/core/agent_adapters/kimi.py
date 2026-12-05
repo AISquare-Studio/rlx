@@ -21,9 +21,14 @@ Read on 2.9.0 (its bundle) and measured against a loopback model (``tests/test_k
   is the human's word, as it is Claude Code's.
 - **No first prompt** on its command line: a spawn types it (``positional_prompt`` off).
 
+- **Its screen** (KB3, :mod:`kimi_screen`): its empty prompt, a turn running, and its own
+  dialogs (the approval panel, the folder-trust question, the forced upgrade), so the fleet,
+  Remote and the captain read a Kimi pane as they read Codex's.
+
 Its sessions are read off their wire journals (``transcript_reader``, ``kimi_transcript``,
-KB2 of #111), its models counted as included in the Kimi plan (``PRICE_TABLE``). Its accounts
-and limits (KB2's other half) and its screen (KB3) are not read yet: those slots are ``None``.
+KB2 of #111), its models counted as included in the Kimi plan (``PRICE_TABLE``), and its
+accounts, their usage and limits by :mod:`aisquare.core.kimi_accounts` (KB2). Its telemetry
+is not read yet: that slot is ``None``.
 """
 
 from __future__ import annotations
@@ -40,7 +45,7 @@ from types import MappingProxyType
 from typing import Any
 
 from aisquare.core import harness, kimi_accounts
-from aisquare.core.agent_adapters import claude_kimi, kimi_config
+from aisquare.core.agent_adapters import claude_kimi, kimi_config, kimi_screen
 from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
@@ -149,6 +154,25 @@ ASKS = "manual"
 MODE_NAMES: Mapping[str, str] = MappingProxyType(
     {"manual": "Always Ask", "yolo": "Ask When Needed", "auto": "Never Ask"}
 )
+LEAST_VERSION = "2.9.0"
+"""The oldest Kimi Code rlx drives: its screens (:mod:`kimi_screen`), hooks and modes were
+read and measured on 2.9.0; an older one is the doctor's and Welcome's warning."""
+
+#: The mode each approval runs it in (``manual`` no flag, ``yolo`` ``--yolo``, ``auto``
+#: ``--auto``), as :data:`MODE_KEY` and its ``/permission`` name them.
+_MODE_OF: Mapping[str, str] = MappingProxyType({"ask": ASKS, "auto": "yolo", "never": "auto"})
+
+
+def mode_words(intent: PermissionIntent, flags: Sequence[str]) -> str:
+    """Its own name for the mode ``intent`` runs it in, with the flags it takes for it
+    (``Always Ask``, ``Ask When Needed (--yolo)``, ``Plan, Never Ask (--plan --auto)``): what
+    the Spawn dialog's Permission field calls each intent it offers a Kimi Code spawn."""
+    name = MODE_NAMES[_MODE_OF[intent.approvals]]
+    if intent.write == "read_only":
+        name = f"Plan, {name}"
+    return f"{name} ({' '.join(flags)})" if flags else name
+
+
 #: A session id of its own (``session_<uuid4>``): the only name read as a folder of its home.
 _SESSION_ID = re.compile(r"session_[0-9a-fA-F-]+")
 
@@ -349,7 +373,7 @@ class KimiAdapter:
     home_mode: AgentHomeMode | None = KimiHomeMode()
     telemetry_reader: TelemetryReader | None = None
     price_table: PriceTable | None = PRICE_TABLE
-    screen: AgentScreen | None = None  # KB3
+    screen: AgentScreen | None = kimi_screen.SCREEN
     model_flags: tuple[str, ...] = ("--model", "-m")
     effort_levels: tuple[str, ...] = ()
     capabilities = AgentCapabilities(
@@ -358,6 +382,7 @@ class KimiAdapter:
             for event, kind in EVENTS.items()
         ),
         hook_names_home=True,
+        least_version=LEAST_VERSION,
         strict_hooks_file=True,
         hooks_before_launch=True,
         approves_for_me=True,
@@ -562,7 +587,10 @@ class KimiAdapter:
     def permission_args(
         self, intent: PermissionIntent, role: str, native: Sequence[str] = ()
     ) -> PermissionArgs:
-        return PermissionArgs(tuple(self._permission_flags(intent, native)))
+        flags = self._permission_flags(intent, native)
+        if any(word in _MODE_FLAGS for word in native):
+            return PermissionArgs(tuple(flags))  # the launch's own flag names its mode
+        return PermissionArgs(tuple(flags), named=mode_words(intent, flags))
 
     def _permission_flags(self, intent: PermissionIntent, native: Sequence[str]) -> list[str]:
         """Its mode for the intent: ``ask`` no flag (Always Ask, its home's

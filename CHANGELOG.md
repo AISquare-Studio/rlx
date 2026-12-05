@@ -111,8 +111,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `fleet top`, `metrics`, `outcomes` and the Remote's Transcript tab and needs-you cards:
   its messages, tool calls, subagents and dialogs, with quick answers to its approvals and
   questions, and its tokens per model, which count as included in the Kimi plan and are
-  never priced. Its screens in rlx's windows come next. In a terminal of your own, Kimi Code
-  asks once per folder whether to trust it, as it always does.
+  never priced. In a terminal of your own, Kimi Code asks once per folder whether to trust
+  it, as it always does.
   A Kimi model named with no agent (`rlx fleet spawn coder --model k3.1-pro`, or `rlx launch
   coder -- --model k3.1-pro`) never moves to the beta agent by itself: it runs Claude Code on
   an enabled Kimi account first, Kimi Code CLI only with `--agent kimi`, a role binding or
@@ -121,6 +121,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   command that enables it (`rlx accounts enable 2`), or, with none, both ways to add one. A
   Kimi model is never run on an Anthropic or a Codex account, whether a flag, a role binding
   or a default names it.
+- **rlx reads Kimi Code's screen, and the Spawn dialog speaks its modes.** A Kimi Code agent
+  reads as working while its spinner runs, as at its prompt when a turn is done, and as at a
+  dialog of its own at its approval panel, its folder-trust question and its *Upgrade
+  Required* screen. That screen comes before Kimi Code starts when its service demands a
+  newer release, whatever rlx's launch says about updates, and there an Enter installs: rlx
+  no longer types a spawn's first prompt or a `fleet tell` into it, and the agent shows as at
+  that dialog, with its words, until you choose in its pane. With Kimi Code picked, the Spawn
+  dialog's Permission field lists the permissions Kimi Code runs, each by its own mode's name
+  (`workspace:auto — Ask When Needed (--yolo)`), leaves out the two it refuses
+  (`workspace:never`, `read_only:never`), and hides Claude Code's *Permission mode*, which no
+  longer reaches a Kimi Code spawn (a mode chosen there before switching agents made the
+  spawn fail). `rlx doctor` gains a `kimi-version` row and Welcome a line when the installed
+  Kimi Code is older than 2.9.0, the oldest rlx drives, with how to upgrade it.
+  [Kimi Code (native)](docs/kimi-code.md#kimi-code-native) says when to choose it over Claude
+  Code on a Kimi account (for unattended work), and how to set it up.
 
 ### Security
 
