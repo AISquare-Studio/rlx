@@ -248,28 +248,6 @@ def _sandboxed_launch_board() -> str | None:
         return None
 
 
-def _launch_board() -> str | None:
-    """The board this server's tools are bound to (``store_broker.scoped_board``): for an agent
-    that sandboxes its tools, its launch's (:func:`_sandboxed_launch_board`); for any other
-    agent rlx launched (its environment marks the launch: ``store_broker.agent_tree``, as a
-    board command's does, ``team.scope_to_launch``), its launch's board, its own sessions' else
-    its fleet row's (``team.launch_board``), else the board of the directory this server was
-    started in, which its agent started it in and cannot move (#113 round 2: an approved
-    ``task_update`` on another board's task closed it). Its tools act only as its own session
-    (:func:`_ensure_virtual_session`) and name no other. ``None`` for any other client: a
-    person's, which reads and writes any board, as ever."""
-    from aisquare.core.orchestrator import team_project
-    from aisquare.services.store_broker import agent_tree
-
-    sandboxed = _sandboxed_launch_board()
-    if sandboxed is not None or agent_tree() is None:
-        return sandboxed
-    try:
-        return team_service.launch_board() or team_project(None).id
-    except Exception:  # no board can be told: it names no task and writes no board
-        return ""
-
-
 def _tool_error(message: str) -> Exception:
     """A ``ToolError`` carrying ``message`` verbatim (``mcp`` imports lazily)."""
     from mcp.server.mcpserver.exceptions import ToolError
@@ -287,7 +265,7 @@ def _guard(fn: Any, *args: Any, **kwargs: Any) -> str:
     from aisquare.services.store_broker import OutOfScope, scoped_board
 
     try:
-        with scoped_board(_launch_board()):
+        with scoped_board(_sandboxed_launch_board()):
             return str(fn(*args, **kwargs))
     except OutOfScope as exc:
         raise _tool_error(f"error: {exc}") from exc

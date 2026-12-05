@@ -213,7 +213,7 @@ turn ends or at its next prompt.
 
 | Page | What is in it |
 | --- | --- |
-| [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) | Run Claude Code on your Kimi Code subscription: adding the account, opting it into automatic selection, where its permission rules come from, what an agent's board commands can reach, usage, limits and cost, what stands aside, troubleshooting (auto mode, Remote Control, tracing) and what works as before (web search and fetch), and removing it |
+| [Kimi Code](https://github.com/AISquare-Studio/rlx/blob/main/docs/kimi-code.md) | Run Claude Code on your Kimi Code subscription: adding the account, opting it into automatic selection, where its permission rules come from, usage, limits and cost, what stands aside, troubleshooting (auto mode, Remote Control, tracing) and what works as before (web search and fetch), and removing it |
 | [Usage sharing](https://github.com/AISquare-Studio/rlx/blob/main/docs/usage-telemetry.md) | Opt-in, anonymous daily counts of how rlx is used: what is collected, what never is, how to see exactly what would be sent, and how to turn it off |
 
 ## Community
