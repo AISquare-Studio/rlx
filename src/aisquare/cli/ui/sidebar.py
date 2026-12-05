@@ -80,6 +80,7 @@ from aisquare.cli.ui.theme import (
     MarkStatic,
     needs_you_colour,
     readable_on,
+    silence_level,
     silenced,
     state_inks,
     theme_tones,
@@ -678,12 +679,17 @@ GROUP_NEEDS_YOU_TIP = f"{needs_model.MARK} a project here {needs_model.WORDS}"
 projects needs the person, whatever the need (OA3b)."""
 
 
-def bells_of(statuses: Iterable[FleetAgentStatus]) -> int:
+def bells_of(statuses: Iterable[FleetAgentStatus], heard: Collection[str] | None = None) -> int:
     """How many needs ``statuses`` hold: the needs model's, one per need. A row's, and a
     project's once (RA5: a manager down with none to replace it, tmux not answering), so it is
     the lane's rows (a question to the owner is none, RA7), and a crash a restart took on counts
-    no more. The needs-you mark shows while there is any: one dot, never the count (OA3)."""
-    return len(needs_model.agent_needs(statuses))
+    no more. The needs-you mark shows while there is any: one dot, never the count (OA3).
+    ``heard``: only the kinds silence still hears (``needs.heard_kinds``): the critical ones in
+    its critical-only choice (SM1), none in silence; every kind when not given."""
+    needs = needs_model.agent_needs(statuses)
+    if heard is None:
+        return len(needs)
+    return sum(1 for need in needs if need.kind in heard)
 
 
 def project_chips_text(
@@ -692,6 +698,7 @@ def project_chips_text(
     styles: Mapping[str, str] | None = None,
     *,
     quiet: bool = False,
+    heard: Collection[str] | None = None,
 ) -> Text:
     """``  captured  3 · ● · ⏳2`` — what follows the name: captured, agents alive, the needs-you
     mark while an agent or the project needs the person (:func:`bells_of`; one dot, however
@@ -700,13 +707,14 @@ def project_chips_text(
     counts the rows that draw it (:func:`row_mark`): a limited agent whose hand-over failed
     draws 🚫, and shows in the needs-you mark alone (RA11). ``styles``, :func:`state_styles`:
     the mark in its theme's ink, else :data:`STATE_CHIP`'s. ``quiet``: silence mode (OA2),
-    no mark."""
+    no mark. ``heard``: the kinds whose need draws it (:func:`bells_of`): in silence's
+    critical-only choice the critical ones alone (SM1)."""
     text = Text(no_wrap=True)
     if project.onboarded_at is None:
         # Listed only while the shell shows captured directories (#139).
         text.append("  captured", style="dim italic")
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
-    bells = 0 if quiet else bells_of(statuses)
+    bells = 0 if quiet else bells_of(statuses, heard)
     limited = sum(1 for s in statuses if row_mark(s)[1] == "limited")
     counts: list[tuple[str, str]] = []
     if alive:
@@ -1344,7 +1352,8 @@ class CardChips(Static):
     A widget of its own so the name is what a narrow card cuts, never the chips. A
     click on it is a click on the name. The mark is in its theme's ink, painted again when the
     theme changes, as an agent's row is; its tooltip says it in words (:data:`NEEDS_YOU_TIP`).
-    In silence mode (OA2) neither is drawn.
+    In silence mode (OA2) neither is drawn; in its critical-only choice (SM1), both for a
+    critical need alone (``needs.heard_kinds``).
     """
 
     DEFAULT_CSS = """
@@ -1363,15 +1372,16 @@ class CardChips(Static):
 
     def paint(self, *, layout: bool = True) -> None:
         """Draw the chips in the theme now; nothing when neither they nor the theme changed."""
-        quiet = silenced(self)
-        wanted = (*self._shown, self.app.theme, quiet)
+        level = silence_level(self)
+        wanted = (*self._shown, self.app.theme, level)
         if wanted == self._painted:
             return
         self._painted = wanted
         project, statuses = self._shown
+        heard = needs_model.heard_kinds(level)
         styles = state_styles(self.app.current_theme, self.app.ansi_theme)
-        self.update(project_chips_text(project, statuses, styles, quiet=quiet), layout=layout)
-        needs = not quiet and bells_of(statuses) > 0
+        self.update(project_chips_text(project, statuses, styles, heard=heard), layout=layout)
+        needs = bells_of(statuses, heard) > 0
         self.tooltip = NEEDS_YOU_TIP if needs else None
 
     def render(self) -> RenderResult:
@@ -1746,6 +1756,7 @@ def group_header_text(
     styles: Mapping[str, str] | None = None,
     *,
     quiet: bool = False,
+    heard: Collection[str] | None = None,
 ) -> Text:
     """``▾ 📁 frontend  3 · ●`` — the disclosure, the name, and the roll-up over its members.
 
@@ -1755,7 +1766,8 @@ def group_header_text(
     (OA3), while any member needs the person. A member folded away is not read on the tick
     (#83): it counts its live rows from ``live`` instead, and rings no bell until it is
     unfolded. ``styles``, :func:`state_styles`: the mark in its theme's ink. ``quiet``:
-    silence mode (OA2), no mark.
+    silence mode (OA2), no mark. ``heard``: the kinds whose need draws it (:func:`bells_of`): in
+    silence's critical-only choice the critical ones alone (SM1).
     """
     text = Text(no_wrap=True, overflow="ellipsis")
     text.append("▸ " if entry.group.collapsed else "▾ ")
@@ -1766,7 +1778,7 @@ def group_header_text(
     statuses = [s for member in members for s in agents.get(member.id, [])]
     alive = sum(1 for s in statuses if s.state in ALIVE_STATES)
     alive += sum((live or {}).get(member.id, 0) for member in members if member.id not in agents)
-    bells = 0 if quiet else bells_of(statuses)
+    bells = 0 if quiet else bells_of(statuses, heard)
     if alive or bells:
         text.append("  ")
     if alive:
@@ -1859,9 +1871,9 @@ class GroupHeader(DragHandle):
         self.selection_key = f"group:{entry.group.id}"
         self._shown = (entry, agents, live)
         self._text = text
-        self._styled: tuple[str, bool] | None = None
-        """The theme :attr:`_text` was drawn in, and whether in silence mode (OA2): another
-        draws it again, its mark in its ink, or none."""
+        self._styled: tuple[str, str] | None = None
+        """The theme :attr:`_text` was drawn in, and how silent (OA2, SM1): another draws it
+        again, its mark in its ink, or none."""
         self._painted: tuple[Text, int, bool] | None = None
         self._field: GroupNameInput | None = None
         self.tooltip = GROUP_TIP
@@ -1899,14 +1911,15 @@ class GroupHeader(DragHandle):
         """Draw the line for its width: ⋯ in the last two cells while it is hovered or
         highlighted (:attr:`menu_shown`), the name giving way for it, as an agent's row does.
         Its roll-up is drawn again for a frame and for a theme change, the mark in its ink."""
-        quiet = silenced(self)
-        if self._styled != (self.app.theme, quiet):
-            self._styled = (self.app.theme, quiet)
+        level = silence_level(self)
+        if self._styled != (self.app.theme, level):
+            self._styled = (self.app.theme, level)
             entry, agents, live = self._shown
+            heard = needs_model.heard_kinds(level)
             styles = state_styles(self.app.current_theme, self.app.ansi_theme)
-            self._text = group_header_text(entry, agents, live, styles, quiet=quiet)
+            self._text = group_header_text(entry, agents, live, styles, heard=heard)
             members = [*entry.members, *entry.pinned_members]
-            needs = not quiet and bells_of(s for m in members for s in agents.get(m.id, [])) > 0
+            needs = bells_of((s for m in members for s in agents.get(m.id, [])), heard) > 0
             self.tooltip = f"{GROUP_NEEDS_YOU_TIP} · {GROUP_TIP}" if needs else GROUP_TIP
         width = self.content_size.width
         menu = self.menu_shown
@@ -2589,9 +2602,19 @@ SILENCE_ON_TIP = "Silence: on. No bell, and no needs-you dots in rlx. Click to b
 """The toggle's words, said as its tooltip: the icon alone names nothing (OA2). "Dots", the one
 thing silence hides: the board's lane keeps its ❗, 🚫, 💤 and ✗ rows, and Display's "Agent
 marks" are another switch's."""
+SILENCE_OFF_CRITICAL_TIP = (
+    "Silence: off. Click to silence rlx: the bell and the dots only for what rlx failed at."
+)
+SILENCE_CRITICAL_TIP = (
+    "Silence: on, critical only. The bell and the dot only for what rlx failed at. "
+    "Click to bring them all back."
+)
+"""The toggle's words with Display's *Critical needs still show while silenced* ticked (SM1):
+the same 🔈 and 🔇, the words saying which silence a click turns on, or is on."""
 SILENCE_ON_SAID = "Silence on: no bell, and no needs-you dots"
+SILENCE_CRITICAL_SAID = "Silence on: the bell and the dots only for what rlx failed at"
 SILENCE_OFF_SAID = "Silence off: the bell and the needs-you dots are back"
-"""What a click on the toggle says, for a moment (OA2)."""
+"""What a click on the toggle says, for a moment (OA2; SM1's critical-only choice)."""
 
 
 class SilenceToggle(Static):
@@ -2611,13 +2634,19 @@ class SilenceToggle(Static):
         super().__init__(SILENCE_OFF_ICON, id=id)
         self.on = False
         """Whether silence is on, as the toggle shows it."""
+        self.critical = False
+        """Whether silence lets critical needs through (SM1), as its words say."""
         self.tooltip = SILENCE_OFF_TIP
 
-    def show(self, on: bool) -> None:
-        """Show silence ``on`` or off: the icon and the words."""
-        self.on = on
+    def show(self, on: bool, critical: bool = False) -> None:
+        """Show silence ``on`` or off: the icon and the words, which say whether it lets
+        critical needs through (``critical``, SM1); the icon is the same either way."""
+        self.on, self.critical = on, critical
         self.update(SILENCE_ON_ICON if on else SILENCE_OFF_ICON)
-        self.tooltip = SILENCE_ON_TIP if on else SILENCE_OFF_TIP
+        if on:
+            self.tooltip = SILENCE_CRITICAL_TIP if critical else SILENCE_ON_TIP
+        else:
+            self.tooltip = SILENCE_OFF_CRITICAL_TIP if critical else SILENCE_OFF_TIP
 
     def on_click(self, event: events.Click) -> None:
         event.stop()
@@ -2774,6 +2803,9 @@ class Sidebar(Vertical):
         """Display ▸ *Live count in the sidebar's title* (``[ui] show_live_count``)."""
         self.silence_shown = False
         """Silence mode as the bottom bar's toggle shows it (OA2, ``[ui] bell`` off)."""
+        self.critical_shown = False
+        """Whether silence lets critical needs through, as the toggle's words say (SM1,
+        ``[ui] critical_while_silenced``)."""
         self._bell = needs_model.Bell()
         """What the bell has seen of each agent (``needs.Bell``)."""
         self._anchor_key: str | None = None
@@ -3610,23 +3642,30 @@ class Sidebar(Vertical):
         return self.live_total if self.live_count_shown else 0
 
     def show_display(
-        self, *, usage: bool, marks: bool, live_count: bool, silence: bool = False
+        self,
+        *,
+        usage: bool,
+        marks: bool,
+        live_count: bool,
+        silence: bool = False,
+        critical: bool = False,
     ) -> None:
         """Display's switches for the sidebar (``[ui]``, R17), applied now: the rows'
         ``#N·NN%``, their agent marks, the title's live count, and silence mode (OA2,
-        ``[ui] bell`` off): the bottom bar's toggle shows it, and every needs-you mark here is
-        drawn again, or taken away. The mark's gate is the app's (``theme.silenced``), which
-        says so before this is called."""
+        ``[ui] bell`` off) with its critical-only choice (SM1, ``critical``): the bottom bar's
+        toggle shows it, and every needs-you mark here is drawn again, or taken away. The
+        mark's gate is the app's (``theme.silenced``, ``theme.silence_level``), which says so
+        before this is called."""
         changed = (usage, marks) != (self.usage_shown, self.marks_shown)
         self.usage_shown, self.marks_shown = usage, marks
         self.agents_marked = self._mixed and marks
         if changed:
             for row in self.query(AgentRow):
                 row.paint()
-        if silence != self.silence_shown:
-            self.silence_shown = silence
+        if (silence, critical) != (self.silence_shown, self.critical_shown):
+            self.silence_shown, self.critical_shown = silence, critical
             with contextlib.suppress(NoMatches):  # not composed yet
-                self.query_one(SilenceToggle).show(silence)
+                self.query_one(SilenceToggle).show(silence, critical)
             self._repaint_marks(layout=True)
         if live_count != self.live_count_shown:
             self.live_count_shown = live_count
@@ -3735,11 +3774,14 @@ class Sidebar(Vertical):
         while its need stays, and never for a row that held its need before asq saw it (a
         project's first read failed; a folded group opened again). The board rings from the
         same rule only in ``board -w``, where no sidebar is: in asq this bell is the one for
-        every project (RA14)."""
+        every project (RA14). Silence hears no need, and its critical-only choice the critical
+        ones alone (``needs.heard_kinds``, SM1): rung, such a need rings through it."""
         rows = list(statuses)
-        heard = needs_model.frame(rows)
-        if self._bell.ring(heard, datetime.now(UTC), born=needs_model.born(rows)):
-            self.app.bell()
+        seen = needs_model.frame(rows)
+        heard = needs_model.heard_kinds(silence_level(self))
+        if self._bell.ring(seen, datetime.now(UTC), born=needs_model.born(rows), heard=heard):
+            need_bell = getattr(self.app, "need_bell", None)
+            (need_bell if callable(need_bell) else self.app.bell)()
 
     # --- keyboard -------------------------------------------------------------------
 

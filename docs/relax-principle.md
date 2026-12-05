@@ -87,6 +87,21 @@ What needs the person does not change, and the bell compares the rows as they ar
 (`needs.frame`). So turning silence off brings each dot back without ringing for a flip the bell
 already saw.
 
+### Critical needs still show while silenced (SM1)
+
+The switch under the bell's in App settings ▸ Display (`[ui] critical_while_silenced`, off by
+default, so silence is as above) lets the critical needs through silence: `needs.CRITICAL`, every
+kind but `waiting`, where an agent waits on the person and nothing broke. While silence is on
+with it ticked:
+- a critical need rings the bell once when it starts, if its kind is in `needs.RINGS` (so a
+  failed hand-over never does, as with silence off);
+- the project's card and its group's header draw the dot while a critical need stands;
+- an agent waiting on the person stays silent, as in silence: no bell, no dot, no lane row;
+- the toggle keeps its 🔇, and its words say "critical only".
+
+`needs.heard_kinds` says what each choice hears. The bell remembers every frame whatever it
+hears, so turning silence off, or changing the choice, rings for nothing it already saw.
+
 ## The calm dot (OA3)
 
 `needs.MARK` (●) is how a need is drawn wherever rlx shows one: the project card, the group
@@ -115,7 +130,8 @@ the bell glyph and the count beside it.
    command. Check it whole at 100 columns and its short form at 70 to 80.
 5. **Draw it calmly.** The needs-you dot, or the mark the sidebar's row already shows for that
    state, in theme-derived colours. No new badge, highlight, count or unread mark.
-6. **Say what silence does with it** (`needs.drawn`).
+6. **Say what silence does with it** (`needs.drawn`), and whether its critical-only choice
+   still hears it: every kind is critical (`needs.CRITICAL`) unless taken out there by name.
 7. **Add its row to the table above.** `tests/test_relax_principle_doc.py` fails for a kind in
    the code that this page does not name, and for a row whose "Rings" or "Raised by" disagrees
    with `needs.RINGS`, `needs.AGENT_KINDS` or `needs.PROJECT_KINDS`.
