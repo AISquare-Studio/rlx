@@ -221,20 +221,24 @@ class HeldOut(NoSuchAccount):
     def __init__(self, held: Sequence[ClaudeAccount]) -> None:
         self.held = tuple(held)
         first = ref_for(self.held[0])
+        which = "it" if len(self.held) == 1 else "one"
         super().__init__(
             self._head()
             + prog.shell_advice(
-                f". Name it: --account {first}, or opt it in: {prog.word()} accounts enable "
-                f"{first}",
-                app=". Choose it as the Account, or press Enable on its row on the Accounts page",
+                f". Name {which}: --account {first}, or opt it in: {prog.word()} accounts "
+                f"enable {first}",
+                app=f". Choose {which} as the Account, or press Enable on its row on the "
+                "Accounts page",
             )
         )
 
     def _head(self) -> str:
         slots = ", ".join(str(account.slot) for account in self.held)
+        one = len(self.held) == 1
         return (
-            f"no account to run on by itself: {claude_provider.LABEL} slot {slots} "
-            f"{'is' if len(self.held) == 1 else 'are'} out of automatic selection until opted in"
+            f"no account to run on by itself: {claude_provider.LABEL} "
+            f"{'slot' if one else 'slots'} {slots} {'is' if one else 'are'} out of automatic "
+            "selection until opted in"
         )
 
     def for_role(self, role: str) -> str:
@@ -2089,7 +2093,7 @@ _APP_FIXES: dict[UsageCause, str] = {
     UsageCause.keychain_failed: "↻ Refresh usage asks the Keychain again",
     UsageCause.tls_cert: tls.CERT_FIX,
     UsageCause.key_refused: (
-        "re-add its key with + Add Kimi account (until then no automatic choice takes it)"
+        "press Replace key on its row (until then no automatic choice takes it)"
     ),
 }
 """asq's words for the causes whose shell fix (:data:`USAGE_FIXES`) names a command or a flag."""
@@ -2101,17 +2105,20 @@ def unreadable_usage(
     *,
     slot: int | None = None,
     agent: str | None = None,
+    fix_of: UsageCause | None = None,
     **fields: Any,
 ) -> ClaudeUsage:
     """A reading with nothing to show: ``reason`` says what is wrong, and ``cause`` and its
     fix (:func:`usage_fix`, in the words of the slot's ``agent``) are stamped here, the one
-    place they are."""
+    place they are. ``fix_of`` is the cause whose fix it takes instead, where the slot's
+    remedy is not its agent's: a key slot with no key to send is given a key, never signed in
+    (#106)."""
     until = fields.get("rate_limited_until") or fields.get("refresh_retry_at")
     return ClaudeUsage(
         available=False,
         reason=reason,
         cause=cause,
-        fix=usage_fix(cause, slot=slot, until=until, agent=agent),
+        fix=usage_fix(fix_of or cause, slot=slot, until=until, agent=agent),
         **fields,
     )
 
@@ -2188,6 +2195,8 @@ def usage_problem(status: ClaudeAccountStatus, reading: ClaudeUsage | None) -> C
     if status.identity is None:
         return unreadable_usage(UsageCause.not_signed_in, "not signed in", slot=slot, agent=agent)
     if not status.signed_in:
+        if status.provider is not None:  # a key slot: its key is gone, no login is (#106)
+            return _no_key(status)
         return unreadable_usage(
             UsageCause.token_missing, _no_login_reason(), slot=slot, agent=agent
         )
@@ -2198,6 +2207,30 @@ def usage_problem(status: ClaudeAccountStatus, reading: ClaudeUsage | None) -> C
     if reading is not None and not reading.available:
         return reading
     return None
+
+
+def no_key_reason(account: ClaudeAccount) -> str:
+    """Why a key slot (``claude_provider.provider_of``) has no key to send, in the one set of
+    words every surface says it in (``claude_kimi.key_file_reason``): its usage, its rows,
+    ``accounts list``'s cell and ``doctor``'s row, so a file that is there but not one key
+    never reads as a key missing (the tester's verdict on #785)."""
+    from aisquare.core.agent_adapters import claude_kimi
+
+    found = claude_provider.provider_of(account)
+    return claude_kimi.key_file_reason(found) if found is not None else claude_kimi.NO_KEY
+
+
+def _no_key(status: ClaudeAccountStatus) -> ClaudeUsage:
+    """A key slot (``status.provider``) with no key to send: what its file says
+    (:func:`no_key_reason`), and a refused key's fix, a new key (its row's *Replace key* in
+    asq; ``accounts add --kimi --slot N`` at a shell), never Claude Code's sign-in."""
+    return unreadable_usage(
+        UsageCause.token_missing,
+        no_key_reason(status.account),
+        slot=status.account.slot,
+        agent=status.account.agent,
+        fix_of=UsageCause.key_refused,
+    )
 
 
 def usage(
@@ -2224,8 +2257,7 @@ def usage(
     Claude Code's reading carries the per-family weeks too (#277:
     :attr:`ClaudeUsage.family_week_percent`), and folds ``limits[]`` and a
     ``locked_reason`` into its windows. ``fresh`` reads the login again rather
-    than take a Keychain read from the last ``core.KEYCHAIN_MEMO_SECONDS``: after a
-    refresh, the token it left.
+    than take the Keychain read this process kept: after a refresh, the token it left.
     """
     # The clock is this module's (``_now``), which a test or a caller pins: the adapter reads
     # a 429's wait, a token's expiry and a rollout's age against it, not against its own.
@@ -2237,9 +2269,14 @@ def usage(
         reading = reading.model_copy(update={"fetched_at": moment})
     if reading.cause is not None and reading.fix is None:
         # The adapter set the kind of what went wrong; the fix for it is this module's one
-        # table (:data:`USAGE_FIXES`), whichever agent's reading it is.
+        # table (:data:`USAGE_FIXES`), whichever agent's reading it is. A key slot with no key
+        # to send needs a new key, as its rows say (:func:`_no_key`), never Claude Code's
+        # sign-in: the cause is asked first, so no other reading reads the slot's marker.
+        fix_of = reading.cause
+        if fix_of is UsageCause.token_missing and claude_provider.is_kimi(account):
+            fix_of = UsageCause.key_refused
         fix = usage_fix(
-            reading.cause,
+            fix_of,
             slot=account.slot,
             until=reading.rate_limited_until or reading.refresh_retry_at,
             agent=account.agent,
@@ -2576,10 +2613,11 @@ other's figure (review of #461, item 1)."""
 LOGIN_NOTE_SECONDS = 60.0
 """How long a login this process said in a row goes unsaid again while it reads the same:
 the Mac's asq looks at every slot on its two-second tick. Another login read is said at once."""
-LOGIN_ROW_SECONDS = core.KEYCHAIN_MEMO_SECONDS
+LOGIN_ROW_SECONDS = 10.0
 """How long a row read for a slot whose Keychain is locked here answers the next look without
 the store: the SSH asq's two-second tick opened it twice where it had opened it once (review
-of #461, item 3). As stale as a Keychain read is for a process that can read it."""
+of #461, item 3). A look at the store, never the Keychain, which is locked here: the row is
+what a process that can read the item said, and changes whenever its read does."""
 _NOTED: dict[tuple[str, str], tuple[str | None, float]] = {}
 """What this process last said in each row, by (store, row): the login and when
 (``time.monotonic``). Keyed on the store too, as a test's home is another store each time."""
@@ -2661,12 +2699,15 @@ def _note_login(store: ContextStore, account: ClaudeAccount, seen: SeenLogin) ->
     """Say in ``account``'s row that it holds the login ``seen`` names, read here: written
     only when the row says another (or nothing), compared and set.
 
-    Before a row naming another login is overwritten the login is read again, fresh: this
-    process's read can be :data:`core.KEYCHAIN_MEMO_SECONDS` old, and the row a newer login
-    another process has read since, which an older one written back would hide behind the
-    last login's figure. What the fresh read says is written, if it still differs. Noted as
-    said only when the row ends up holding it: a write that lost the race to another login
-    is looked at again next time (review of #461, item 4)."""
+    Before a row naming a login this process did not say there is overwritten, the login is
+    read again, fresh: this process's read is kept until something can have changed the item
+    here (``core.forget_keychain_reads``), and the row can be a newer login another process
+    has read since, which an older one written back would hide behind the last login's
+    figure. What the fresh read says is written, if it still differs. A row that still says
+    what this process said last is older than what it reads now, and is written without
+    asking the Keychain again (AC4: one read per sign-in, not two). Noted as said only when
+    the row ends up holding it: a write that lost the race to another login is looked at
+    again next time (review of #461, item 4)."""
     key = _seen_key(account)
     memo = _memo_key(account, key)
     if key is None or memo is None:
@@ -2674,10 +2715,13 @@ def _note_login(store: ContextStore, account: ClaudeAccount, seen: SeenLogin) ->
     raw = store.ui_state(key)
     held = SeenLogin.load(raw)
     if held is not None and held.token != seen.token:
-        fresh = _seen_in(core.item_login(account, fresh=True))
-        if fresh is None:
-            return
-        seen = fresh
+        with _NOTED_LOCK:
+            said = _NOTED.get(memo)
+        if said is None or said[0] != held.token:  # another process said it: maybe newer
+            fresh = _seen_in(core.item_login(account, fresh=True))
+            if fresh is None:
+                return
+            seen = fresh
     if (held is None or held.token != seen.token) and not store.replace_ui_state(
         key, raw, seen.dump()
     ):
@@ -3392,11 +3436,12 @@ def _stale_login(account: ClaudeAccount) -> str | None:
     """The login a stale reading of ``account`` belongs to, which its quiet refresh is claimed
     for (:func:`_refresh_stale`): as the reading's own cache key reads it
     (:func:`_token_fingerprint`), for Claude Code the token it was read with, through the
-    Keychain read of the last few seconds (no second read of the item per round). For an
-    agent whose usage is read off its own home (``network_usage`` False), whose readings have
-    no cache key, the fingerprint its accounts slot answers (``login_fingerprint``), so its
-    ``refresh_args`` run as a request-reading agent's do. ``None`` when no login is stored or
-    the store would not say: no claim then, and nothing is run."""
+    Keychain read this process kept (``core.forget_keychain_reads``: no second read of the
+    item per round). For an agent whose usage is read off its own home (``network_usage``
+    False), whose readings have no cache key, the fingerprint its accounts slot answers
+    (``login_fingerprint``), so its ``refresh_args`` run as a request-reading agent's do.
+    ``None`` when no login is stored or the store would not say: no claim then, and nothing
+    is run."""
     token = _token_fingerprint(account)
     if token is not None or core.kind(account.agent).network_usage:
         return token
@@ -3685,8 +3730,9 @@ def read_usage(
 # account, the other was asked to look now. The move `[accounts] before_limit` makes,
 # of an agent that hit no limit, picks from the cache like a launch (F2 of #400).
 
-USAGE_MAX_AGE_SECONDS = 300.0
-"""How old a recorded reading may be and still be served instead of a fetch: five minutes."""
+USAGE_MAX_AGE_SECONDS = core.USAGE_MAX_AGE_SECONDS
+"""How old a recorded reading may be and still be served instead of a fetch: five minutes,
+which a Keychain read of a login that failed stands for too (core's)."""
 LAST_GOOD_LOOKBACK = timedelta(days=7)
 """How far back a failed read looks for the last good reading to show: the history's
 whole retention (``core.store._USAGE_RETENTION``)."""
@@ -4447,28 +4493,43 @@ def limit_by_account(
 
 
 def summary_sentence(
-    summary: HeadroomSummary, labels: Mapping[AccountKey, str], *, now: datetime | None = None
+    summary: HeadroomSummary,
+    labels: Mapping[AccountKey, str],
+    *,
+    counted: Sequence[ClaudeAccountStatus],
+    readings: Mapping[AccountKey, ClaudeUsage],
+    now: datetime | None = None,
 ) -> str | None:
-    """The fleet in one line (#287): ``Fleet: 58% left now · week: 1.8 of 3 accounts left ·
-    next weekly reset in 2d 4h (Thu 14:00) (account 3)``; ``None`` with no reading.
+    """The fleet in one line (#287), saying what it counts (#106): ``All 3 Claude Code
+    accounts: 58% left now · week: 1.8 of 3 accounts left · next weekly reset in 2d 4h (Thu
+    14:00) (account 3)``; ``None`` with no reading.
 
-    The Accounts page's header and ``accounts usage``'s last line. "Now" is the fuller
-    window's share left (:attr:`HeadroomSummary.percent_left`), the week part is
-    account-weeks over the accounts whose week was read, the reset is the soonest
-    (:func:`core.format_reset`, the one reset formatter). ``labels`` is
+    The Accounts page's header and ``accounts usage``'s last line. It opens with the accounts
+    ``counted`` (:func:`counted_words`: how many, of which agent when they are one agent's, and
+    how many of them were read). "Now" is the fuller window's share left
+    (:attr:`HeadroomSummary.percent_left`), over the accounts read; the week part is
+    account-weeks over the accounts whose week was read, and the month part account-months over
+    those whose month was (a Kimi Code plan's, from ``readings``); the reset is the soonest
+    weekly one (:func:`core.format_reset`, the one reset formatter). ``labels`` is
     :data:`AccountKey` → alias; ``now`` is this module's clock unless given. The week counts
     each account (``week_left_by_account``, which a summary built by hand may not have: then
     by number), and the reset is named for its own account, never for another agent's account
-    in its number (#106).
+    in its number (#106 of the 0.10.3 board). The figures are those it said before #106; only
+    the words before the first changed (it said ``Fleet:``, which counted three accounts for
+    "now" and two for the week, and named neither).
     """
     if summary.percent_left is None:
         return None
     now = now or _now()
-    parts = [f"Fleet: {round(summary.percent_left)}% left now"]
+    parts = [f"{counted_words(counted, summary.usable)}: {round(summary.percent_left)}% left now"]
     if summary.weeks_left is not None:
         count = len(summary.week_left_by_account or summary.week_left_by_slot)
         noun = "account" if count == 1 else "accounts"
         parts.append(f"week: {summary.weeks_left:.1f} of {count} {noun} left")
+    months = _months_left(summary, readings)
+    if months:
+        noun = "account" if len(months) == 1 else "accounts"
+        parts.append(f"month: {sum(months) / 100:.1f} of {len(months)} {noun} left")
     if summary.week_resets_soonest is not None:
         soonest = summary.week_resets_soonest
         name = labels.get((soonest.agent or AGENT, soonest.slot)) or core.default_label(
@@ -4477,6 +4538,63 @@ def summary_sentence(
         reset = core.format_reset(soonest.resets_at, now=now)
         parts.append(f"next weekly reset {reset} ({name})")
     return " · ".join(parts)
+
+
+def month_column(statuses: Iterable[ClaudeAccountStatus]) -> bool:
+    """Whether a table of ``statuses`` has a ``month`` column (the Accounts page, ``accounts
+    list --usage`` and ``accounts usage`` alike, #106): once one of them is a Kimi-backed slot,
+    whose plan has a monthly quota. Every row then shows one, ``—`` where its plan has none. A
+    machine with no Kimi account shows the columns it always did, as the agent marks show only
+    when the table lists more than one agent."""
+    return any(status.provider is not None for status in statuses)
+
+
+def reread_plans(statuses: Sequence[ClaudeAccountStatus]) -> None:
+    """Read each Kimi-backed status's plan again after a usage read (#106): the read may have
+    just asked Kimi's ``/me`` for its tier (``claude_kimi.refresh_plan``), which ``describe``
+    read before it. From the slot's file alone, no request; every other status is left as it
+    was, so a Claude-only listing is what it always was."""
+    for status in statuses:
+        if status.provider is not None:
+            status.subscription = core.kind(status.account.agent).subscription(status.account)
+
+
+def counted_words(counted: Sequence[ClaudeAccountStatus], read: int) -> str:
+    """What the fleet line counts, before its first figure: ``All 3 Claude Code accounts``,
+    ``All 4 accounts, 3 read`` (agents mixed, one with no reading), ``2 enabled Codex accounts``
+    (another is disabled, and the figures leave it out), ``1 Kimi account``. A Kimi-backed slot
+    is named for Kimi, not for the Claude Code it runs, as its row is: by its listed provider
+    (``ClaudeAccountStatus.provider``), with no read of its folder."""
+    enabled = [status for status in counted if not status.account.disabled]
+    kinds = {
+        "Kimi" if status.provider is not None else core.agent_label(status.account.agent)
+        for status in enabled
+    }
+    kind = f"{next(iter(kinds))} " if len(kinds) == 1 else ""
+    many = len(enabled)
+    noun = "account" if many == 1 else "accounts"
+    if many == 1:
+        words = f"1 {kind}{noun}"
+    elif len(enabled) < len(counted):
+        words = f"{many} enabled {kind}{noun}"
+    else:
+        words = f"All {many} {kind}{noun}"
+    return words if read >= many else f"{words}, {read} read"
+
+
+def _months_left(
+    summary: HeadroomSummary, readings: Mapping[AccountKey, ClaudeUsage]
+) -> list[float]:
+    """Each counted account's month LEFT (0-100), for those whose reading has a month read: the
+    accounts the summary counted (``limit_by_account``), so a disabled one, or one whose kept
+    reading is too old to count, is left out here as it is everywhere else in the line."""
+    left: list[float] = []
+    for key in summary.limit_by_account:
+        reading = readings.get(key)
+        month = reading.window(MONTH_WINDOW) if reading is not None else None
+        if month is not None and month.used_percent is not None:
+            left.append(max(0.0, 100.0 - month.used_percent))
+    return left
 
 
 def read_fleet_headroom(
@@ -6418,6 +6536,95 @@ def room_on_record(
     return False
 
 
+@dataclass(frozen=True)
+class MoveRoom:
+    """Whether a limited agent can be moved to another account of its agent by hand, and if
+    not, when it can (:func:`move_room`)."""
+
+    open: bool
+    """An account *Move* may take it to (asq's agent view offers it)."""
+    at: datetime | None = None
+    """With none open: when the first of those accounts' limits lifts, and one is; ``None``
+    when none is shut by a limit (it has no other account enabled and signed in)."""
+
+
+def move_room(
+    leaving: int | None,
+    *,
+    agent: str = AGENT,
+    family: str | None = None,
+    now: datetime | None = None,
+) -> MoveRoom:
+    """Whether an account of ``agent`` other than ``leaving`` can take a limited agent of
+    ``family`` by hand: one enabled and signed in (:func:`_move_candidates`), at no limit it
+    named for ``family`` (its limit mark). A move by hand takes the least-bad of those whatever
+    their usage reads (:func:`choose_for_handover`, not ``automatic``), so no usage is read
+    here: the registry, the logins and the marks. The logins are read through the memo that
+    keeps each Keychain read a few seconds: a cold read asks the Keychain once for each of
+    ``agent``'s accounts with a recorded login, a read the memo still holds asks nothing, and
+    it is read only for a failed hand-over's row. With none open, when the first of them is
+    again: its marks' latest end. A registry that cannot be read has none open, and no time,
+    as the pick takes nothing from it.
+
+    The needs-you lane's words for a failed hand-over (RA16) are read off this, so they say
+    what asq's agent view offers when it is opened: *Move*, or the time it is offered, or that
+    no account can take the agent. The view's pick leaves out every account this does not
+    count (:func:`kept_from_a_move`), so the two read one rule."""
+    accounts, note = _read_for_handover()
+    if accounts is None or note is not None:
+        return MoveRoom(False)
+    moment = now or _now()
+    candidates = _move_candidates(accounts, leaving, agent=agent, now=moment)
+    if not candidates:
+        return MoveRoom(False)
+    marks = limit_marks(now=moment)
+    lifts: list[datetime] = []
+    for account in candidates:
+        shut = [mark.until for mark in marks_on(account, marks) if mark.blocks(family)]
+        if not shut:
+            return MoveRoom(True)
+        lifts.append(max(shut))
+    return MoveRoom(False, min(lifts))
+
+
+def _move_candidates(
+    accounts: Sequence[ClaudeAccount], leaving: int | None, *, agent: str, now: datetime
+) -> list[ClaudeAccount]:
+    """The accounts a move by hand may take an agent of ``agent`` on ``leaving`` to: that
+    agent's (a Codex agent's are Codex accounts), enabled, signed in by their own login
+    (:func:`signed_in_keys`), and not the one it leaves. The one rule :func:`move_room` (the
+    lane's words) and :func:`kept_from_a_move` (the view's *Move*) read."""
+    theirs = [account for account in accounts if account.agent == agent]
+    signed = signed_in_keys(theirs, now=now)
+    return [
+        account
+        for account in theirs
+        if not account.disabled and account.slot != leaving and account_key(account) in signed
+    ]
+
+
+def kept_from_a_move(
+    leaving: int | None, *, agent: str = AGENT, now: datetime | None = None
+) -> frozenset[int]:
+    """The numbers of ``agent``'s accounts a move by hand may not take an agent on ``leaving``
+    to: ``leaving`` itself, and each one :func:`move_room` does not count (disabled, or not
+    signed in: :func:`_move_candidates`). asq's *Move* leaves them out of its pick
+    (``choose_for_handover``'s ``exclude``), so a role binding or a project default on an
+    account that is signed out is skipped there as the lane's words skip it, and *Move* names
+    the account the next rung picks, or none (review of #787, m1). A registry that cannot be
+    read keeps only ``leaving``: the pick takes nothing from it either."""
+    kept = {leaving} if leaving is not None else set()
+    accounts, note = _read_for_handover()
+    if accounts is None or note is not None:
+        return frozenset(kept)
+    takes = {
+        account.slot
+        for account in _move_candidates(accounts, leaving, agent=agent, now=now or _now())
+    }
+    kept.update(account.slot for account in accounts if account.agent == agent)
+    return frozenset(kept - takes)
+
+
 def account_pin(role: str | None, *, named: bool, agent: str = AGENT) -> str | None:
     """Why an agent of ``role`` stays on its account whatever its usage reads, or ``None``.
 
@@ -6845,17 +7052,22 @@ def remove(account: ClaudeAccount, *, notes: list[str] | None = None, force: boo
     live = _live_on(account) if claude_provider.is_kimi(account) else []
     if live:
         who = ", ".join(row.label for row in live)
-        agents, run = (f"agent {who}", "runs") if len(live) == 1 else (f"agents {who}", "run")
+        one = len(live) == 1
+        agents, run = (f"agent {who}", "runs") if one else (f"agents {who}", "run")
+        # One agent is "it", as the rest of the sentence says it (the #785 pre-review's nit).
+        their, them = ("its", "it") if one else ("their", "them")
         if not force:
             raise LiveOnSlot(
                 f"{core.label(account)} (slot {account.slot}) runs on {claude_provider.LABEL} "
                 f"and the fleet's {agents} still {run} on it: removing it deletes its key, so "
-                "their next request fails — stop them first, or reap them if their window is "
-                "gone"
+                f"{their} next request fails — stop {them} first, or reap {them} if {their} "
+                "window is gone"
                 + prog.shell_advice(f"{_stop_or_reap(live)}, or remove it anyway with --force")
             )
         if notes is not None:
-            notes.append(f"removed while the fleet's {agents} ran on it: their next request fails")
+            notes.append(
+                f"removed while the fleet's {agents} ran on it: {their} next request fails"
+            )
     identity = core.identity(account)  # read before the rename moves the directory
     # The alias too, from the registry itself: a caller holding a plain
     # directory record (``core.create_account`` hands one out) knows none.

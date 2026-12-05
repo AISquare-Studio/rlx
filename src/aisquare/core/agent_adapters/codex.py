@@ -517,6 +517,12 @@ _DETAIL = "  \u2514 "
 _QUEUED_ROW = "  \u21b3 "
 #: What starts the rows a detail or a follow-up wraps onto, and the queue's own hint.
 _WRAPPED = "    "
+#: The rule 0.174.0 draws right above its composer and right under it, at the margin, the
+#: pane's width: the composer's border (``Borders::TOP | BOTTOM``, grey), drawn where the
+#: composer has no background of its own (its ``chat_composer.rs``). Taken from CI's screen
+#: (job 144820207496, ubuntu under tmux), where the status line sat above the upper one. A
+#: composer with a background of its own draws none, as every release before 0.174.0 did.
+_RULE = re.compile("─+")
 
 
 IDLE_PROMPT_MARK = "? for shortcuts"
@@ -558,7 +564,9 @@ def idle_on_screen(rows: Sequence[str]) -> bool:
     (``1. Switch to gpt-6-luna`` … ``enter select · esc back``, after a turn near the limit;
     the folder-trust and hook-review dialogs), and a draft replaces the placeholder. A turn
     running keeps both layouts' empty prompt, its status line above the composer. 0.164.0's
-    and 0.166.0's screens read as 0.162.1's (measured in both layouts, 120x40).
+    and 0.166.0's screens read as 0.162.1's (measured in both layouts, 120x40). 0.174.0 draws
+    its composer between two rules (:data:`_RULE`): the one under it is the composer's own,
+    no footer row.
     """
     lines = [row.rstrip() for row in rows if row.strip()]
     if not lines:
@@ -572,6 +580,8 @@ def idle_on_screen(rows: Sequence[str]) -> bool:
     if composer is None or lines[composer][len(_CHEVRON) :].strip() not in _PLACEHOLDERS:
         return False
     footer = lines[composer + 1 :]
+    if footer and _RULE.fullmatch(footer[0]):
+        footer = footer[1:]
     return len(footer) == 1 and footer[0].startswith("  ")
 
 
@@ -591,7 +601,9 @@ def working_on_screen(rows: Sequence[str]) -> bool:
     the command awaiting approval, which can hold the status line's very words, among
     them, cut to ``[… N lines]`` in a short pane. The transcript, an agent's output and
     its ``• Running <command>`` included, sits above both. So the words count only in
-    that place, never anywhere else on the screen.
+    that place, never anywhere else on the screen. 0.174.0 draws a rule right above its
+    composer (:data:`_RULE`, its border; taken from CI's screen): one such row at the margin
+    is the composer's, and the rest is read above it.
     """
     lines = [row.rstrip() for row in rows if row.strip()]
     composer = next(
@@ -600,7 +612,10 @@ def working_on_screen(rows: Sequence[str]) -> bool:
     )
     if composer is None:
         return False
-    above = _past(lines, composer - 1, head=_QUEUED, rows=(_QUEUED_ROW, _WRAPPED))
+    above = composer - 1
+    if above >= 0 and _RULE.fullmatch(lines[above]):
+        above -= 1
+    above = _past(lines, above, head=_QUEUED, rows=(_QUEUED_ROW, _WRAPPED))
     above = _past(lines, above, head=_DETAIL, rows=(_WRAPPED,), head_indented=True)
     return above >= 0 and _STATUS_LINE.fullmatch(lines[above]) is not None
 
@@ -841,6 +856,8 @@ class CodexAdapter:
     home_mode = None  # a flag puts it in a mode that asks
     model_flags: tuple[str, ...] = MODEL_FLAGS
     effort_levels: tuple[str, ...] = REASONING_EFFORTS
+    # No ``unhooked_dialog``: its dialogs after a turn (Switch to a cheaper model, Implement
+    # this plan) are the person's to answer when they look, no need and no bell (RA9b, #7780).
     screen: AgentScreen | None = AgentScreen(
         idle_prompt_mark=IDLE_PROMPT_MARK,
         idle_on_screen=idle_on_screen,

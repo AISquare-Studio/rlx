@@ -18,17 +18,19 @@ fails it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from aisquare.core import paths
-from aisquare.core.agent_adapters import claude_provider
+from aisquare.core.agent_adapters import claude_provider, claude_screen
+from aisquare.core.agent_adapters.claude_transcript import REJECTED_MARKER
 from aisquare.core.store import store_session
 from aisquare.models import FleetAgent
-from aisquare.services import fleet, team
+from aisquare.services import delivery, fleet, team
 from tests.test_claude_native import AGENT
 from tests.test_claude_native import pytestmark as native_mark
 from tests.test_claude_native_kimi_fleet import (
@@ -92,25 +94,48 @@ def _turn(live: Live, row: FleetAgent, line: str) -> str:
 
 
 ANSWER_TRIES = 5
-"""How many times :func:`_answer` sends its key to a dialog that stays: on macOS, Claude Code
-2.1.318 left one on screen with ``1. Yes`` selected after a single Enter, and another after a
-single Escape (#113 rounds 2 and 3, runs 47478926957 and 47483295157)."""
+"""How many times :func:`_press_until` sends its key: on macOS, Claude Code 2.1.318 left a
+dialog on screen with ``1. Yes`` selected after a single Enter, and another after a single
+Escape (#113 rounds 2 and 3, runs 47478926957 and 47483295157), and left a typed line in its
+input box after a single Enter (#116: job 145602157810 on PR #852)."""
+PRESS_WAIT = 4.0
+"""How long :func:`_press_until` gives a key to land before it sends the key again."""
+
+
+def _press_until(
+    live: Live,
+    pane: str,
+    key: str,
+    landed: Callable[[], bool],
+    what: str,
+    *,
+    again: Callable[[], bool] | None = None,
+) -> bool:
+    """``key`` sent to ``pane``, and sent again while ``landed()`` still says no
+    :data:`PRESS_WAIT` seconds later, at most :data:`ANSWER_TRIES` times: the one way the
+    native tests press a key Claude Code may drop (:func:`_answer`, :func:`_submit`). Whether
+    it landed. ``again``, when given, must also hold for the key to be sent again: a screen
+    that shows neither the key landed nor it still waiting gets no blind press."""
+    for tries in range(ANSWER_TRIES):
+        if tries and again is not None and not again():
+            return False
+        live.srv.send_keys(pane, key)
+        try:
+            live.until(lambda: landed() or None, PRESS_WAIT, what, pane)
+        except AssertionError:
+            continue
+        return True
+    return False
 
 
 def _answer(live: Live, pane: str, key: str, what: str) -> None:
-    """``key`` sent to the permission dialog ``pane`` shows, and sent again while the dialog is
-    still on screen a few seconds later, at most :data:`ANSWER_TRIES` times: the one way the
-    native tests answer a dialog (:func:`_say_yes`, :func:`_asked`'s No)."""
-    for _ in range(ANSWER_TRIES):
-        live.srv.send_keys(pane, key)
-        try:
-            live.until(lambda: DIALOG not in live.screen(pane), 4, what, pane)
-        except AssertionError:
-            continue
-        return
-    raise AssertionError(
-        f"the dialog stayed after {ANSWER_TRIES} {key}s ({what}):\n{live.screen(pane)}"
-    )
+    """``key`` sent to the permission dialog ``pane`` shows until the dialog goes
+    (:func:`_press_until`): the one way the native tests answer a dialog (:func:`_say_yes`,
+    :func:`_asked`'s No)."""
+    if not _press_until(live, pane, key, lambda: DIALOG not in live.screen(pane), what):
+        raise AssertionError(
+            f"the dialog stayed after {ANSWER_TRIES} {key}s ({what}):\n{live.screen(pane)}"
+        )
 
 
 def _say_yes(live: Live, pane: str, what: str) -> None:
@@ -120,18 +145,65 @@ def _say_yes(live: Live, pane: str, what: str) -> None:
     _answer(live, pane, "Enter", f"Yes to {what}")
 
 
+def _in_box(live: Live, pane: str, text: str) -> bool:
+    """Whether Claude Code's input box on ``pane`` holds ``text`` and nothing else, as the
+    fleet's own delivery reads it (``delivery.holds``, ``claude_screen.composer_text``)."""
+    return delivery.holds(claude_screen.composer_text(live.screen(pane).splitlines()), text)
+
+
+def _left_box(live: Live, pane: str, text: str) -> bool:
+    """Whether ``text`` provably left the input box: the box drawn without it (empty, a turn
+    running under it), or the permission dialog drawn in its place. A screen that shows
+    neither (caught mid-redraw) proves nothing either way."""
+    screen = live.screen(pane)
+    if DIALOG in screen:
+        return True
+    box = claude_screen.composer_text(screen.splitlines())
+    return box is not None and not delivery.holds(box, text)
+
+
+def _submit(live: Live, pane: str, text: str, what: str) -> None:
+    """``text`` typed at ``pane``'s prompt and submitted: once the input box shows it, Enter,
+    pressed again while the line is still in the box (:func:`_press_until`; an Enter Claude
+    Code drops leaves it there). Never pressed again once it has left: the dialog it brings up
+    takes an Enter as Yes. A line no Enter submits fails as "not submitted", never as a
+    command that ran unasked."""
+    live.srv.send_literal(pane, text)
+    live.until(lambda: _in_box(live, pane, text), 30, f"{what} in its input box", pane)
+    time.sleep(delivery.ENTER_GAP)
+    if not _press_until(
+        live,
+        pane,
+        "Enter",
+        lambda: _left_box(live, pane, text),
+        f"{what} submitted",
+        again=lambda: _in_box(live, pane, text),
+    ):
+        raise AssertionError(
+            f"{what} was not submitted: still in its input box, or neither the box nor a "
+            f"dialog on screen, after {ANSWER_TRIES} Enters at most:\n{live.screen(pane)}"
+        )
+
+
 def _asked(live: Live, row: FleetAgent, line: str) -> str:
-    """``line`` typed at ``row``'s prompt, and the permission dialog it waits on: answered No,
-    the session back at its prompt. The dialog's screen."""
+    """``line`` typed at ``row``'s prompt and submitted (:func:`_submit`), and the permission
+    dialog it waits on: answered No, the session back at its prompt. The dialog's screen. A
+    result in the transcript with no dialog first is the command run unasked; a No's own
+    result (``REJECTED_MARKER``), the last one's written late, is not."""
     pane = row.pane_id
-    live.srv.send_literal(pane, f"[[bash {line}]]")
-    live.srv.send_keys(pane, "Enter")
+    before = _results(live, row)
+    _submit(live, pane, f"[[bash {line}]]", repr(line))
 
     def dialog() -> str | None:
         screen = live.screen(pane)
-        return screen if DIALOG in screen else None
+        if DIALOG in screen:
+            return screen
+        came = _results(live, row)[len(before) :]
+        if came.strip() and REJECTED_MARKER not in came:
+            raise AssertionError(f"{line!r} ran unasked: its result came, no dialog:\n{screen}")
+        return None
 
-    shown = live.until(dialog, 180, f"the dialog for {line!r} (it ran unasked)", pane)
+    shown = live.until(dialog, 180, f"the dialog for {line!r}, or its result", pane)
     _answer(live, pane, "Escape", f"No to {line!r}")
     live.ready(pane, 60)
     return shown

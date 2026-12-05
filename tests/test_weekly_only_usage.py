@@ -202,7 +202,7 @@ def test_a_failed_read_or_an_answer_with_neither_window_is_still_no_reading(
     assert not usage.available and usage.windows == ()
     assert not usage.weekly_only
     assert usage.ranked_percent is None and service.headroom_percent(usage) is None
-    session, week = accounts_cli._usage_cells(usage, now=NOW)
+    session, week, _month = accounts_cli._usage_cells(usage, now=NOW)
     assert session != NO_5H and NO_5H not in session and week == ""
     cells = account_cells(_status(account, usage), usage, now=NOW)
     assert cells["session"].plain.startswith(f"{PROBLEM_MARK} ")
@@ -441,8 +441,9 @@ def test_the_page_the_info_line_the_sidebar_and_doctor_show_the_weekly_only_acco
     usage = readings[weekly.slot]
 
     cells = {k: t.plain for k, t in account_cells(_status(weekly, usage), usage, now=NOW).items()}
-    assert cells["session"] == NO_5H and cells["session-resets"] == ""
-    assert cells["week"] == "▯▯▯▯▯ 2%" and cells["week-resets"] == "in 4d"
+    # No reset under "no 5h limit"; the week's under its bar (#106).
+    assert cells["session"] == NO_5H
+    assert cells["week"] == "▯▯▯▯▯ 2%\n↻ 4d"
     assert len(NO_5H) <= 16, "the session column's cells"
     assert attach.account_text(_status(weekly, usage)).endswith(" · week 2%")
 
@@ -458,7 +459,7 @@ def test_the_page_the_info_line_the_sidebar_and_doctor_show_the_weekly_only_acco
 
 def test_a_kept_weekly_only_reading_says_its_age_after_no_5h_limit(fake_home: Path) -> None:
     """The marks a session cell carries for a reading that is not live stay: a kept one's
-    age, in the cell's yellow, after the words; the reset cell stays empty."""
+    age, in the cell's yellow, after the words; no reset line under them."""
     account = ClaudeAccount(slot=4, config_dir=Path("/h/4"), managed=True)
     kept = ClaudeUsage(
         available=True,
@@ -468,8 +469,7 @@ def test_a_kept_weekly_only_reading_says_its_age_after_no_5h_limit(fake_home: Pa
         last_failed_reason="rate-limited until 14:32",
     )
     cells = account_cells(_status(account, kept), kept, now=NOW)
-    assert cells["session"].plain == f"{NO_5H} · 12m"
-    assert cells["session-resets"].plain == ""
+    assert cells["session"].plain == f"{NO_5H} · 12m"  # one line: no reset to say
 
 
 # --------------------------------------------------------------------------- Codex's twin

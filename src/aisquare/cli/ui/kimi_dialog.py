@@ -1,4 +1,5 @@
-"""The Accounts page's *+ Add Kimi account*: ``accounts add --kimi`` as a box.
+"""The Accounts page's Kimi box, ``accounts add --kimi`` as a box: *+ Add account*'s ▾, Kimi
+Code, and a Kimi row's *Replace key* (#106; *+ Add Kimi account* before).
 
 A Claude Code account that runs on a Kimi Code subscription (``services.kimi_slots``): the
 Kimi Code Console key, typed hidden, the region (found by trying both when left on *Find it*)
@@ -107,16 +108,21 @@ class KimiAddScreen(ModalScreen["kimi_slots.KimiAdded | None"]):
     """What the key is for (when a Kimi account exists), the key, the region, the model,
     *Add* and *Cancel*. Answers the :class:`KimiAdded` of a key Kimi took, or ``None`` at
     Cancel or Escape. ``existing`` is the Kimi accounts there are (:func:`kimi_slots_listed`),
-    read from disk when not given."""
+    read from disk when not given. ``replacing`` is the slot of one of them whose key is to be
+    replaced, an Accounts row's *Replace key* (#106): the box opens chosen on it, its region and
+    model shown, the key field focused."""
 
     DEFAULT_CSS = _CSS
     BINDINGS: ClassVar = [Binding("escape", "cancel", "cancel")]
     AUTO_FOCUS = "#kimi-key"
 
-    def __init__(self, existing: Sequence[KimiSlot] | None = None) -> None:
+    def __init__(
+        self, existing: Sequence[KimiSlot] | None = None, *, replacing: int | None = None
+    ) -> None:
         super().__init__()
         self._adding: Worker[Any] | None = None
         self._existing = list(kimi_slots_on_disk() if existing is None else existing)
+        self._replacing = next((one for one in self._existing if one.slot == replacing), None)
 
     def compose(self) -> ComposeResult:
         intro = Text()
@@ -137,7 +143,7 @@ class KimiAddScreen(ModalScreen["kimi_slots.KimiAdded | None"]):
         with Vertical():
             yield Static(intro, classes="picker-header")
             if self._existing:  # its prompt is its label: the box fits 80x24 with it
-                yield Select(
+                target: Select[str] = Select(
                     [
                         *((one.words, str(one.slot)) for one in self._existing),
                         ("Add another Kimi account", ADD_ANOTHER),
@@ -146,17 +152,26 @@ class KimiAddScreen(ModalScreen["kimi_slots.KimiAdded | None"]):
                     allow_blank=True,
                     id="kimi-target",
                 )
+                if self._replacing is not None:  # a row's Replace key: that account, chosen
+                    target.value = str(self._replacing.slot)
+                yield target
             yield Static("Kimi Code key", classes="kimi-label")
             yield Input(
                 placeholder="sk-kimi-… (from the Kimi Code Console)", password=True, id="kimi-key"
             )
             # Side by side: with *What this key is for* above, one under the other the box
             # passed 24 rows and *Add* fell off an 80x24 terminal.
+            replacing = self._replacing
             with Horizontal(classes="kimi-pins"):
-                yield Select(REGION_CHOICES, value=FIND_REGION, allow_blank=False, id="kimi-region")
+                yield Select(
+                    REGION_CHOICES,
+                    value=replacing.region if replacing is not None else FIND_REGION,
+                    allow_blank=False,
+                    id="kimi-region",
+                )
                 yield Select(
                     MODEL_CHOICES,
-                    value=provider_core.DEFAULT_MODEL,
+                    value=replacing.model if replacing is not None else provider_core.DEFAULT_MODEL,
                     allow_blank=False,
                     id="kimi-model",
                 )
@@ -167,7 +182,7 @@ class KimiAddScreen(ModalScreen["kimi_slots.KimiAdded | None"]):
 
     def on_mount(self) -> None:
         self.query_one("#kimi-status", Static).display = False
-        if self._existing:  # what the key is for comes first, above the key
+        if self._existing and self._replacing is None:  # what the key is for comes first
             self.call_after_refresh(self.query_one("#kimi-target", Select).focus)
 
     @on(Select.Changed, "#kimi-target")

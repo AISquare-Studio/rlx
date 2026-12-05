@@ -68,13 +68,16 @@ class TwoAsqs:
     """The Mac's login Keychain, as ``core.read_keychain`` answers it: each slot's item holds
     the token its Claude Code signed in with; read by the Mac's asq, locked over SSH. A read
     is remembered until one asks ``fresh`` or a new process starts, as the core's memo is
-    for ``KEYCHAIN_MEMO_SECONDS``."""
+    until something can have changed the item (``forget_keychain_reads``)."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.monkeypatch = monkeypatch
         self.items: dict[str, str] = {}
         self.expiry: dict[str, datetime] = {}
         self.remembered: dict[str, str | None] = {}
+        self.asked_again: dict[str, str] = {}
+        """The login each item was last asked once more for (``again``), as the core's memo
+        keeps it: one re-read per login that could not be used."""
         self.locked = False
         self.reads: list[str] = []
         monkeypatch.setattr(core, "keychain_platform", lambda: True)
@@ -89,12 +92,17 @@ class TwoAsqs:
         if expires_at is not None:
             self.expiry[token] = expires_at
 
-    def read(self, service_name: str, account: str, *, fresh: bool = False) -> core.KeychainRead:
+    def read(
+        self, service_name: str, account: str, *, fresh: bool = False, again: str | None = None
+    ) -> core.KeychainRead:
         self.reads.append(service_name)
         if self.locked:
             return core.KeychainRead(found=False, unreadable=core.KEYCHAIN_LOCKED, problem="locked")
-        if fresh or service_name not in self.remembered:
+        once_more = again is not None and self.asked_again.get(service_name) != again
+        if fresh or once_more or service_name not in self.remembered:
             self.remembered[service_name] = self.items.get(service_name)
+        if once_more and again is not None:
+            self.asked_again[service_name] = again
         token = self.remembered[service_name]
         if token is None:
             return core.KeychainRead(found=False)
@@ -104,6 +112,7 @@ class TwoAsqs:
         """The asq on the Mac's own screen: its Keychain reads."""
         _new_process()
         self.remembered.clear()
+        self.asked_again.clear()
         self.locked = False
         self.monkeypatch.delenv("SSH_CONNECTION", raising=False)
 
@@ -111,6 +120,7 @@ class TwoAsqs:
         """An asq in an SSH login into the same Mac: the Keychain says locked."""
         _new_process()
         self.remembered.clear()
+        self.asked_again.clear()
         self.locked = True
         self.monkeypatch.setenv("SSH_CONNECTION", SSH)
 
@@ -206,7 +216,8 @@ def test_the_accounts_page_marks_the_macs_reading_and_says_whose_it_is_on_hover(
 
     assert status.token_state == "unreadable"  # the row still knows its Keychain is locked
     assert service.usage_problem(status, reading) is None, "a figure, not the '!'"
-    session = account_cells(status, reading, now=NOW)["session"].plain
+    # The bar's line: its reset is the line under it (#106).
+    session = account_cells(status, reading, now=NOW)["session"].plain.split("\n")[0]
     assert session == "▮▮▯▯▯ 40% · Mac"
     assert via_tooltip(reading, now=NOW) == f"{VIA} · 2m ago — {LOCKED_SSH}"
     assert kept_tooltip(reading, now=NOW) is None

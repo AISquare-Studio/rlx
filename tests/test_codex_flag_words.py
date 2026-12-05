@@ -178,12 +178,20 @@ def test_every_reason_has_the_app_s_words_and_the_permission_ones_say_where() ->
     assert ROLES_IN_SETTINGS == "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles"
 
 
-def test_the_phone_is_told_the_app_s_words() -> None:
-    """A restart or a switch from the phone meets the same refusal (``prog.for_the_phone``)."""
+ROLES_ON_THE_MACHINE = "rlx's role settings on the machine"
+"""Where the phone, which has no Settings page, says a role's sandbox and approval are chosen
+(PL7): the app's :data:`ROLES_IN_SETTINGS`, on the machine."""
+
+
+def test_the_phone_is_told_the_app_s_words_with_the_roles_on_the_machine() -> None:
+    """A restart or a switch from the phone meets the same refusal (``prog.for_the_phone``),
+    which says where the role's settings are: on the machine (PL7)."""
     flag = "--dangerously-skip-permissions"
     with prog.for_the_phone():
         said = CODEX.args_refusal([flag], may_prompt=False)
-    assert said == _both([flag])[1]
+    app = _both([flag])[1]
+    assert app is not None and ROLES_IN_SETTINGS in app
+    assert said == app.replace(ROLES_IN_SETTINGS, ROLES_ON_THE_MACHINE)
 
 
 def _codex_preset(args: list[str], role_args: list[str] | None = None) -> None:
@@ -362,9 +370,10 @@ def test_a_codex_permission_refusal_says_where_in_rlx_in_the_app_and_the_cli_s_w
     _app_says_no_codex_word(app, "<none typed>")
     assert ROLES_IN_SETTINGS in app, app
     # The phone has no Spawn: where the app says to spawn it again, the phone says where
-    # (manager #5876, nit 4).
-    phone = app.replace(" spawn it again (", " spawn it again on the machine (")
-    assert (phone != app) == (name == "a-sandbox-and-a-permission-mode")
+    # (manager #5876, nit 4); nor a Settings page: the role's settings are on the machine (PL7).
+    spawned = app.replace(" spawn it again (", " spawn it again on the machine (")
+    assert (spawned != app) == (name == "a-sandbox-and-a-permission-mode")
+    phone = spawned.replace(ROLES_IN_SETTINGS, ROLES_ON_THE_MACHINE)
     with prog.for_the_phone():
         assert _codex_refusal_on_the_phone(build) == phone
 
@@ -1367,7 +1376,9 @@ def test_a_restart_replaying_codex_s_own_mode_beside_a_role_sandbox_says_where_i
     assert "Use --sandbox for Codex, without --permission-mode" in str(at_a_shell.value)
     said = str(refused.value)
     on_the_machine = " on the machine" if where == "phone" else ""
-    assert said.endswith(RESTART_ADVICE.format(mode=mode, machine=on_the_machine)), said
+    roles = ROLES_ON_THE_MACHINE if where == "phone" else ROLES_IN_SETTINGS
+    advice = RESTART_ADVICE.format(mode=mode, roles=roles, machine=on_the_machine)
+    assert said.endswith(advice), said
     assert "Claude Code" not in said
     _app_says_no_codex_word(said, "<none typed>")
     assert len(tmux.spawned) == spawned, "refused before anything was stopped or started"
@@ -1376,14 +1387,16 @@ def test_a_restart_replaying_codex_s_own_mode_beside_a_role_sandbox_says_where_i
 RESTART_ADVICE = (
     "this agent was started with a permission of its own ({mode}), and its role now has a "
     "sandbox (workspace-write), which Codex cannot take together: to restart it as it was, set "
-    "the role's sandbox back to Role default in Settings ▸ App settings ▸ Agent settings ▸ "
-    "Advanced ▸ Roles, which changes it for every agent of the role; to run it on the role's "
-    "sandbox, stop it and spawn it again{machine} (that starts a new conversation)"
+    "the role's sandbox back to Role default in {roles}, which changes it for every agent of the "
+    "role; to run it on the role's sandbox, stop it and spawn it again{machine} (that starts a "
+    "new conversation)"
 )
 """What the app and the phone say of a Restart that replays Codex's own mode beside the role's
 sandbox: both ways out it names work (reviewer #5748, finding 1), what each costs (Role default
 is the whole role's; a new spawn is a new conversation), and on the phone, which has no Spawn,
-where (``machine``: " on the machine"; manager #5876, nit 4)."""
+where (``machine``: " on the machine"; manager #5876, nit 4). ``roles``: the app's
+:data:`ROLES_IN_SETTINGS`; the phone, which has no Settings page, says them on the machine
+(PL7)."""
 
 
 @pytest.mark.parametrize("mode", ["read-only", "danger-full-access"])
@@ -1408,7 +1421,8 @@ def test_following_the_restart_refusal_s_advice_unblocks_it_either_way(
     try:
         with pytest.raises(FleetError) as refused:
             fleet_service.restart(project, agent.label)
-        assert str(refused.value).endswith(RESTART_ADVICE.format(mode=mode, machine=""))
+        advice = RESTART_ADVICE.format(mode=mode, roles=ROLES_IN_SETTINGS, machine="")
+        assert str(refused.value).endswith(advice)
 
         config.fleet.roles["coder"] = FleetRoleSettings(worktree=False, sandbox=None)
         save_config(config)  # Role default
@@ -1453,7 +1467,9 @@ def test_an_install_the_sandbox_may_write_is_refused_in_rlx_s_words_in_the_app(
     """Manager #5704 (4): ``store_broker._remedy``, which a fleet launch's refusal says
     (``fleet._refuse_an_install_the_sandbox_writes``), named two install commands, a flag, a
     setting's key and an ``agents connect`` in the app. Each of its four remedies says rlx's
-    installer there; the CLI's, and the sandboxed agent's, are byte for byte."""
+    installer there; the CLI's, and the sandboxed agent's, are byte for byte. The phone's are
+    the app's, but for Welcome's agent step, which it says as rlx's agent setup on the
+    machine."""
     monkeypatch.delenv("TMPDIR", raising=False)
     writes = ["codex", "--sandbox", "workspace-write"]
     checkout = beyond_tmp / "Code" / "Proj"
@@ -1475,7 +1491,11 @@ def test_an_install_the_sandbox_may_write_is_refused_in_rlx_s_words_in_the_app(
         finally:
             prog.leave_app()
         with prog.for_the_phone():
-            assert _launch_refusal(argv, cwd) == app, name
+            phone = _launch_refusal(argv, cwd)
+        # The phone has no Welcome: where in rlx, on the machine (tester #8211, MINOR 1).
+        welcome = ("Connect, on Welcome's agent step", "rlx's agent setup on the machine")
+        assert phone == app.replace(*welcome), (name, phone)
+        assert "Welcome" not in phone, (name, phone)
         assert "(`uv tool install aisquare-cli`, or `pipx install aisquare-cli`)" in shell, name
         assert "rlx's installer" in app, (name, app)
         if "connect the agent's hooks" in app:  # where in rlx (reviewer #5748, nit 4)

@@ -37,7 +37,9 @@ import json
 import os
 import shlex
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
@@ -250,23 +252,51 @@ slot, and refreshes only a Kimi one, then forgets what was kept of it), and a Ki
 whose key and model a re-key changes, is checked at every call."""
 
 
+_NOT_KIMI_THIS_LAUNCH: ContextVar[set[str] | None] = ContextVar(
+    "_NOT_KIMI_THIS_LAUNCH", default=None
+)
+"""The markers read as "not Kimi" within the one launch :func:`one_answer_each` scopes, by
+path; ``None`` outside one."""
+
+
+@contextmanager
+def one_answer_each() -> Iterator[None]:
+    """One "not Kimi" answer a marker for what runs within: an ``rlx launch``
+    (``account_provider.one_answer_each``). A fresh marker's answer is never kept
+    (:data:`_RECORDS`'s racy guard), so on a slot made in the last two seconds each of a
+    launch's 160-odd asks read its marker again (R2 S2: 376 marker stats against 50). Within
+    the scope it is read once. It keeps only that answer, the one a slot is never changed out
+    of in place but at its making (``services.kimi_slots`` writes a Kimi slot's marker through
+    :func:`update_marker`, which forgets it here too). A Kimi answer, whose key and model a
+    re-key changes, is checked at every ask, and outside a scope every rule is as it was."""
+    token = _NOT_KIMI_THIS_LAUNCH.set(set())
+    try:
+        yield
+    finally:
+        _NOT_KIMI_THIS_LAUNCH.reset(token)
+
+
 def _recorded(marker: Path) -> dict[str, Any] | None:
     """The marker's ``provider`` object, or ``None`` (no marker, no field, not JSON)."""
     key = str(marker)
+    answered = _NOT_KIMI_THIS_LAUNCH.get()
+    if answered is not None and key in answered:
+        return None
     now = parsed_files.now_ns()
     with _RECORDS_LOCK:
         kept = _RECORDS.get(key)
     if kept is not None and kept.record is None and 0 <= now - kept.checked < NOT_KIMI_FRESH_NS:
         return None
-    try:
-        current = parsed_files.signature(marker)
-    except OSError:
-        forget(marker)
-        return None
-    if kept is not None and kept.signature == current:
-        with _RECORDS_LOCK:
-            _RECORDS[key] = _Kept(current, kept.record, now)
-        return kept.record
+    if kept is not None:  # a stat to compare with; with nothing kept, the read's own (R2 S2)
+        try:
+            current = parsed_files.signature(marker)
+        except OSError:
+            forget(marker)
+            return None
+        if kept.signature == current:
+            with _RECORDS_LOCK:
+                _RECORDS[key] = _Kept(current, kept.record, now)
+            return kept.record
     try:
         read, body = parsed_files.read_signed(marker)
         found: Any = json.loads(body.decode("utf-8"))
@@ -276,6 +306,8 @@ def _recorded(marker: Path) -> dict[str, Any] | None:
         return None
     field = found.get(MARKER_FIELD) if isinstance(found, dict) else None
     record = field if isinstance(field, dict) else None
+    if record is None and answered is not None:
+        answered.add(key)
     with _RECORDS_LOCK:
         if parsed_files.settled(read, after, now):
             _RECORDS[key] = _Kept(read, record, now)
@@ -286,6 +318,9 @@ def _recorded(marker: Path) -> dict[str, Any] | None:
 
 def forget(marker: Path) -> None:
     """Drop what is kept of ``marker``: its writer in this process, after writing it."""
+    answered = _NOT_KIMI_THIS_LAUNCH.get()
+    if answered is not None:
+        answered.discard(str(marker))
     with _RECORDS_LOCK:
         _RECORDS.pop(str(marker), None)
 

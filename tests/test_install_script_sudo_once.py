@@ -83,10 +83,14 @@ _DOCTOR_PAYLOAD = (
 _SUDO = r"""#!/bin/sh
 # Stand-in sudo. It records each call and the environment it was given, keeps its
 # cache as a file, asks for a password on the terminal as sudo does (echo off),
-# and NEVER runs the command it is handed: it only records it.
+# and NEVER runs the command it is handed: it only records it. A call is recorded
+# before it is answered; how a `-n` call was answered is recorded apart
+# (sudo-answers). `answers-slowly` holds its answers that many seconds, as a
+# loaded machine does.
 state='@STATE@'
 printf '%s\n' "$*" >>"$state/sudo-calls"
 env >>"$state/sudo-env"
+[ ! -f "$state/answers-slowly" ] || sleep "$(cat "$state/answers-slowly")"
 cached() { [ -f "$state/cached" ]; }
 ask() {
     cached && return 0
@@ -136,9 +140,11 @@ case "$1" in
             exit 1
         fi
         if ! cached; then
+            printf 'refused %s\n' "$*" >>"$state/sudo-answers"
             echo 'sudo: a password is required' >&2
             exit 1
         fi
+        printf 'accepted %s\n' "$*" >>"$state/sudo-answers"
         ;;
     *)
         ask || exit 1
@@ -228,6 +234,11 @@ class Machine:
     def calls(self) -> list[str]:
         """Every call the stand-in sudo got, argv joined, in order."""
         return self.lines("sudo-calls")
+
+    @property
+    def answers(self) -> list[str]:
+        """How the stand-in sudo answered each `-n` call, "accepted" or "refused", in order."""
+        return self.lines("sudo-answers")
 
     @property
     def asked(self) -> list[str]:
@@ -1116,26 +1127,39 @@ def test_the_keep_alive_refreshes_and_ends_itself_when_the_installer_is_killed_o
 
 
 @pytest.mark.parametrize("shell", list(SHELLS))
+@pytest.mark.parametrize("answering", ["at once", "slowly"])
 def test_a_refresh_sudo_refuses_ends_the_refreshing_and_sudo_done_still_ends_the_keep_alive(
-    tmp_path: Path, shell: str
+    tmp_path: Path, answering: str, shell: str
 ) -> None:
     """(i) sudo's cache goes mid-run (its own timeout, or a `sudo -k` elsewhere in the
     session), so the next refresh is refused. The keep-alive stays, refreshing nothing more
     and still watching its parent, until `sudo_done` ends it. Had it ended at the refusal,
     the installer would have reaped it unseen, and `sudo_done` would have signalled its PID,
     by then free for any other program to take, and KILLed that 3 s later (review of #754,
-    MINOR 1). Fails on 311c1999, where it ended at the refused refresh."""
+    MINOR 1). Fails on 311c1999, where it ended at the refused refresh.
+
+    The cache goes once sudo has ANSWERED a refresh, not once the call is seen. sudo records
+    a call before it reads its cache, so a cache gone at the sight of the first call could
+    refuse that one: the keep-alive then rightly refreshed no more, and this waited for a
+    second refresh that never came (IN1d: CI on #826, [dash], a loaded runner).
+    `slowly` holds every answer half a second after its call, so that window is open on
+    every run."""
     box = machine(tmp_path, "linux", cached=True, shell=_shell(shell))
+    if answering == "slowly":
+        (box.state / "answers-slowly").write_text("0.5\n", encoding="utf-8")
     calls = box.state / "sudo-calls"
+    answers = box.state / "sudo-answers"
     ending = (
         f"refreshes() {{ grep -c -x -e '-n -v' '{calls}' || true; }}\n"
-        'more_than() { tries=0; while [ "$(refreshes)" -le "$1" ] && [ "$tries" -lt 100 ]; '
+        # Until sudo has answered a refresh so ($1: accepted, refused), bounded.
+        "answered() { tries=0; "
+        f'until grep -q -x -e "$1 -n -v" \'{answers}\' || [ "$tries" -ge 100 ]; '
         "do tries=$((tries + 1)); sleep 0.1; done; }\n"
-        "more_than 0\n"
+        "answered accepted\n"
         # sudo's cache runs out: the stand-in's is a file.
         f"rm -f '{box.state / 'cached'}'\n"
         # A refresh that starts after that, so is refused.
-        'more_than "$(refreshes)"\n'
+        "answered refused\n"
         "refused=$(refreshes)\n"
         "sleep 3\n"  # three more of its 1 s rounds
         "jobs >/dev/null\n"
@@ -1150,9 +1174,11 @@ def test_a_refresh_sudo_refuses_ends_the_refreshing_and_sudo_done_still_ends_the
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "SURVIVED" in result.stdout, result.stdout + result.stderr
+    refreshed = [answer for answer in box.answers if answer.endswith(" -n -v")]
+    assert refreshed[:1] == ["accepted -n -v"], f"no refresh was accepted first: {box.answers}"
+    assert "refused -n -v" in refreshed, f"no refresh was refused: {box.answers}"
     counted = re.search(r"refreshes=(\d+),(\d+)", result.stdout)
     assert counted, result.stdout
-    assert int(counted.group(1)) >= 2, f"no refresh was refused: {box.calls}"
     assert "after-the-refusal=there" in result.stdout, "it ended at the refused refresh"
     assert counted.group(1) == counted.group(2), f"it refreshed after a refusal: {box.calls}"
     assert "after-sudo-done=gone" in result.stdout, result.stdout

@@ -22,9 +22,10 @@ from textual.containers import Vertical
 from textual.pilot import Pilot
 from textual.widgets import Button, Static
 
+from aisquare.cli.ui.account_menus import KIMI_KEY
 from aisquare.cli.ui.views.accounts import (
     account_cells,
-    agent_section_shown,
+    account_kinds,
     problem_tooltip,
     reading_age,
 )
@@ -42,6 +43,7 @@ from aisquare.services import claude_accounts as accounts_service
 from aisquare.services import iam
 from tests.test_ui_accounts import (  # noqa: F401 — `no_real_tmux` is an autouse fixture
     PRIVATE_SOCKET,
+    add_account_of,
     cells,
     drive,
     fleet_app,
@@ -51,6 +53,7 @@ from tests.test_ui_accounts import (  # noqa: F401 — `no_real_tmux` is an auto
     open_accounts,
     painted,
     press,
+    resets,
     row,
     settle,
     shown,
@@ -257,7 +260,8 @@ def test_a_codex_row_says_how_old_its_reading_is_and_never_asks_to_open_a_sessio
     assert (shown_row["slot"], shown_row["name"]) == ("4", "me@example.com")
     assert "email" not in shown_row and shown_row["plan"] == "plus"
     # The age is said beside the bar, as a kept reading's is; the whole line is the tooltip.
-    assert (shown_row["session"], shown_row["week"]) == ("▮▮▯▯▯ 42% · 3h", "▯▯▯▯▯ 7%")
+    # Its age on the bar's line, its reset under the bar (#106); a week with no reset, one line.
+    assert (shown_row["session"], shown_row["week"]) == ("▮▮▯▯▯ 42% · 3h\n↻ 2h", "▯▯▯▯▯ 7%")
     unfinished = account_cells(_codex_status(0, "me@example.com", signed_in=False), None, now=NOW)
     assert unfinished["name"].plain == "me@example.com"  # whose it is, its login unfinished
     # The mark and why across the usage (Q19), the whole reason and the fix on hover.
@@ -309,16 +313,27 @@ def test_a_codex_rows_fix_is_codexs_own_sign_in_never_claudes(slot: int) -> None
     )
 
 
-def test_the_codex_section_shows_once_codex_is_installed_or_has_a_slot() -> None:
+def test_codex_is_in_the_add_menu_installed_or_not_and_says_how_to_install_it() -> None:
+    """#106: Codex's entry in *+ Add account*'s ▾ is there on every machine. Its section and its
+    *Add* hid until Codex was installed, and the owner asked where Codex was; not installed, it
+    links its install page (``AgentAdapter.install_page``), never a command: asq names none
+    (R13)."""
+
+    def codex(overview: AccountsOverview) -> tuple[bool, str]:
+        [entry] = [kind for kind in account_kinds(overview) if kind.kind == CODEX]
+        assert entry.name == "Codex"
+        return entry.installed, entry.detail
+
+    install = "install it from https://developers.openai.com/codex/cli"
     claude_only = AccountsOverview(claude=INSTALLED[core.AGENT], accounts=[])
-    assert not agent_section_shown(CODEX, claude_only)  # an overview from before installs
+    # An overview from before installs, and one that found no Codex.
+    assert codex(claude_only) == (False, f"not installed · {install}")
     missing = claude_only.model_copy(
         update={"installs": {**INSTALLED, CODEX: ClaudeInstall(installed=False)}}
     )
-    assert not agent_section_shown(CODEX, missing)
-    assert agent_section_shown(CODEX, missing.model_copy(update={"installs": INSTALLED}))
-    with_slot = missing.model_copy(update={"accounts": [_codex_status(3, None)]})
-    assert agent_section_shown(CODEX, with_slot)
+    assert codex(missing) == (False, f"not installed · {install}")
+    installed = missing.model_copy(update={"installs": INSTALLED})
+    assert codex(installed) == (True, "0.162.1 · /opt/bin/codex")
 
 
 # --- the page ----------------------------------------------------------------------------------
@@ -341,21 +356,19 @@ def test_a_codex_slot_renders_in_the_one_table_with_offline_usage_bars(
         view = await open_accounts(pilot)
         await settle_until(app, lambda: painted(view, slot))
         return {
-            "section": view.query_one("#codex-section", Vertical).display,
-            "title": shown(view.query_one("#codex-title", Static)),
             "header": bool(view.query("#accounts-header")),
             "in_table": bool(
                 view.query_one("#account-rows", Vertical).query(f"#account-row-{slot}")
             ),
             "line": line(view, slot),
             "cells": cells(view, slot),
-            "add": view.query_one("#codex-add", Button).disabled,
+            "resets": resets(view, slot),
             "remove": row(view, slot).query_one(f"#account-remove-{slot}", Button).visible,
             "login": row(view, slot).query_one(f"#account-login-{slot}", Button).visible,
         }
 
     seen = drive(go, overview=overview)
-    assert seen["section"] and seen["title"].startswith("Codex 0.162.1") and seen["header"]
+    assert seen["header"]
     assert seen["in_table"], "every agent's rows are in the one table"
     assert f"{slot}  codex@example.com" in seen["line"]  # by its email (Q1 of 0.10.2)
     assert seen["cells"]["agent"] == ">_"  # the first word of the name's column, Codex's mark
@@ -364,13 +377,19 @@ def test_a_codex_slot_renders_in_the_one_table_with_offline_usage_bars(
     # The reading's age is said beside its bar, as a kept reading's is: a rollout's is as
     # old as its last turn.
     assert (shown_cells["session"], shown_cells["week"]) == ("▮▮▯▯▯ 42% · 3h", "▯▯▯▯▯ 7%")
-    assert shown_cells["session-resets"].startswith("in ") and shown_cells["plan"] == "plus"
+    # Under each bar, when it resets (#106); a Codex plan has no month: a dim dash.
+    assert seen["resets"]["session"].startswith("↻ ") and seen["resets"]["week"].startswith("↻ ")
+    assert shown_cells["month"] == "—" and shown_cells["plan"] == "plus"
     # A signed-in row offers *Log in again* (0.9.0), the same sign-in as *Log in*.
-    assert not seen["add"] and seen["remove"] and seen["login"]
+    assert seen["remove"] and seen["login"]
     assert offline == []  # read from the rollout: no request was made for it
 
 
-def test_a_claude_only_machine_shows_no_codex_section() -> None:
+def test_a_claude_only_machine_lists_codex_in_the_add_menu_dim_with_how_to_install_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#106: no section of Codex's under the table any more, and no Codex row; its entry in
+    the ▾ says how to install it, and choosing it says so on the page and makes nothing."""
     claude = ClaudeAccountStatus(
         account=ClaudeAccount(slot=1, config_dir=Path("/h/.claude")),
         label="plain claude",
@@ -382,11 +401,45 @@ def test_a_claude_only_machine_shows_no_codex_section() -> None:
         installs={core.AGENT: INSTALLED[core.AGENT], CODEX: ClaudeInstall(installed=False)},
     )
 
-    async def go(pilot: Pilot[None]) -> bool:
-        view = await open_accounts(pilot)
-        return view.query_one("#codex-section", Vertical).display
+    made: list[str] = []
+    monkeypatch.setattr(core, "create_account", lambda *args, **kw: made.append("made"))
 
-    assert drive(go, overview=overview) is False
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        from textual.widgets import OptionList
+
+        app = fleet_app(pilot)
+        view = await open_accounts(pilot)
+        await pilot.click("#accounts-add-kinds")
+        await settle(app)
+        options = app.screen.query_one("#accounts-add-options", OptionList)
+        entries = {
+            str(options.get_option_at_index(index).id): str(
+                options.get_option_at_index(index).prompt
+            )
+            for index in range(options.option_count)
+        }
+        await pilot.press("escape")
+        await settle(app)
+        closed = not app.screen.query("#accounts-add-options")
+        await add_account_of(pilot, CODEX)
+        return {
+            "entries": entries,
+            "closed": closed,
+            "notice": notice(view),
+            "codex_rows": [
+                status.account.slot for status in overview.accounts if status.account.agent == CODEX
+            ],
+            "login": view.login,
+        }
+
+    seen = drive(go, overview=overview)
+    install = "install it from https://developers.openai.com/codex/cli"
+    assert list(seen["entries"]) == [core.AGENT, CODEX, KIMI_KEY]
+    assert seen["entries"][CODEX].endswith(f"Codex        not installed · {install}")
+    assert core.kind(CODEX).install_command not in seen["entries"][CODEX]  # R13
+    assert seen["closed"], "Esc closes the menu"
+    assert seen["notice"] == f"Codex is not installed — {install}, then add the account again"
+    assert seen["codex_rows"] == [] and seen["login"] is None and made == []
 
 
 def test_add_codex_account_opens_codex_login_in_a_new_slot_and_records_it(
@@ -407,8 +460,7 @@ def test_add_codex_account_opens_codex_login_in_a_new_slot_and_records_it(
     async def go(pilot: Pilot[None]) -> dict[str, Any]:
         app = fleet_app(pilot)
         view = await open_accounts(pilot)
-        await pilot.click("#codex-add")
-        await settle(app)
+        await add_account_of(pilot, CODEX)
         login = view.login
         assert login is not None and login.fresh
         header = shown(view.query_one("#login-header", Static))

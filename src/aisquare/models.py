@@ -566,10 +566,12 @@ class ClaudeUsage(BaseModel):
 
     @property
     def own_windows(self) -> tuple[UsageWindow, ...]:
-        """Every window, when one is called other than ``session`` and ``week`` (an agent of
-        daily per-model quotas), for the listings to show each by its name; ``()`` for a
-        reading their session and week columns show whole (Claude Code's, Codex's)."""
-        named = {SESSION_WINDOW, WEEK_WINDOW}
+        """Every window, when one is called other than ``session``, ``week`` and ``month`` (an
+        agent of daily per-model quotas), for the listings to show each by its name; ``()`` for
+        a reading their session, week and month columns show whole (Claude Code's, Codex's, a
+        Kimi Code plan's). A month was such a window until #106: a Kimi row repeated its
+        session and month on lines of their own under the row."""
+        named = {SESSION_WINDOW, WEEK_WINDOW, MONTH_WINDOW}
         return self.windows if any(w.name not in named for w in self.windows) else ()
 
     @property
@@ -2343,6 +2345,14 @@ class FleetAgentStatus(BaseModel):
     """A row whose session is at its usage limit, its automatic hand-over failed and no reset
     to resume at (``team.handover_failed``, #104): it puts the needs-you mark on its card. Left
     out of every dump, so ``fleet ls --json`` and Remote's payload are what they were."""
+    handover_no_room: bool = Field(default=False, exclude=True)
+    """With :attr:`handover_failed`: no other account of its agent can take it by hand now
+    (``claude_accounts.move_room``), so asq's agent view offers no *Move*, and the needs-you
+    lane does not promise one (RA16). Left out of every dump, as above."""
+    handover_room_at: datetime | None = Field(default=None, exclude=True)
+    """With :attr:`handover_no_room`: when the first of those accounts' limits lifts, and
+    *Move* is offered; ``None`` when no limit shuts them (it has no other account enabled and
+    signed in). Left out of every dump, as above."""
     unheard: bool = Field(default=False, exclude=True)
     """A live row whose tmux server could not be asked at all on this read (``services.fleet``'s
     view of its address is ``None``): its state is the board's word while that is fresh, else

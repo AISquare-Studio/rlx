@@ -45,6 +45,7 @@ from aisquare.core.orchestrator import team_project
 from aisquare.core.store import store_session
 from aisquare.models import (
     ClaudeAccount,
+    ClaudeAccountStatus,
     ClaudeUsage,
     FleetAgent,
     FleetAgentStatus,
@@ -2601,15 +2602,31 @@ def test_an_account_without_a_week_reading_is_left_out_of_the_week_figures() -> 
     assert summary.week_resets_soonest is None
 
 
+def _counted(*slots: int) -> list[ClaudeAccountStatus]:
+    """The statuses a fleet line counts (``summary_sentence``'s ``counted``)."""
+    return [
+        ClaudeAccountStatus(
+            account=ClaudeAccount(slot=slot, config_dir=Path(f"/accounts/{slot}"), managed=True),
+            label=f"account {slot}",
+        )
+        for slot in slots
+    ]
+
+
 def test_the_sentence_says_now_the_week_and_the_soonest_reset() -> None:
     soon = NOW + timedelta(days=2, hours=4)
     summary = _two((NOW + timedelta(days=5), soon))
-    sentence = service.summary_sentence(summary, {(service.AGENT, 3): "work"}, now=NOW)
-    reset = core.format_reset(soon, now=NOW)
-    assert sentence == (
-        f"Fleet: 40% left now · week: 0.9 of 2 accounts left · next weekly reset {reset} (work)"
+    sentence = service.summary_sentence(
+        summary, {(service.AGENT, 3): "work"}, counted=_counted(2, 3), readings={}, now=NOW
     )
-    assert service.summary_sentence(HeadroomSummary(level="unknown"), {}) is None
+    reset = core.format_reset(soon, now=NOW)
+    # #106: it names what it counts, where it said "Fleet:" over every agent's accounts.
+    assert sentence == (
+        f"All 2 Claude Code accounts: 40% left now · week: 0.9 of 2 accounts left · "
+        f"next weekly reset {reset} (work)"
+    )
+    unknown = HeadroomSummary(level="unknown")
+    assert service.summary_sentence(unknown, {}, counted=[], readings={}) is None
 
 
 def test_the_sentence_says_one_account_and_two_accounts() -> None:
@@ -2620,8 +2637,10 @@ def test_the_sentence_says_one_account_and_two_accounts() -> None:
         {2: ClaudeUsage(available=True, session_percent=30.0, week_percent=20.0,
                         week_resets_at=soon, fetched_at=NOW)},
     )  # fmt: skip
-    assert "week: 0.8 of 1 account left · " in (service.summary_sentence(one, {}, now=NOW) or "")
-    two = service.summary_sentence(_two((soon, soon)), {}, now=NOW) or ""
+    said = service.summary_sentence(one, {}, counted=_counted(2), readings={}, now=NOW) or ""
+    assert said.startswith("1 Claude Code account: ") and "week: 0.8 of 1 account left · " in said
+    pair = _two((soon, soon))
+    two = service.summary_sentence(pair, {}, counted=_counted(2, 3), readings={}, now=NOW) or ""
     assert "week: 0.9 of 2 accounts left · " in two
 
 
@@ -2644,9 +2663,8 @@ def test_accounts_usage_ends_with_the_fleets_row_and_line(
     assert result.exit_code == 0, result.output
     [all_row] = [line for line in result.stdout.splitlines() if line.startswith("all")]
     assert "2 usable" in all_row and "20%" in all_row and "55%" in all_row  # mean used
-    assert "Fleet: 40% left now · week: 0.9 of 2 accounts left · next weekly reset" in (
-        result.stdout
-    )
+    said = "All 2 Claude Code accounts: 40% left now · week: 0.9 of 2 accounts left · next weekly"
+    assert said in result.stdout  # named for what it counts (#106), where it said "Fleet:"
     assert "(account 3)" in result.stdout
 
 

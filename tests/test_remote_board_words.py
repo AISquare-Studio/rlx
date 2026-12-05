@@ -234,6 +234,23 @@ def _says_it_in_rlx(said: str, where: str) -> None:
     assert "`" not in said, f"{where}: {said!r}"
 
 
+ON_THE_PHONE = {
+    "Settings ▸ App settings ▸ Agent settings ▸ Advanced ▸ Roles": "rlx's role settings on the "
+    "machine",
+    "Settings ▸ App settings ▸ Experimental": "rlx's experimental settings on the machine",
+    "see the Accounts page": "see rlx's accounts on the machine",
+}
+"""Each page of asq's a board line names, as the phone, which has none of them, says it (PL7):
+where in rlx, on the machine."""
+
+
+def _on_the_phone(asq: str) -> str:
+    """asq's words for a line as the phone says it: each of :data:`ON_THE_PHONE`'s places."""
+    for page, phone in ON_THE_PHONE.items():
+        asq = asq.replace(page, phone)
+    return asq
+
+
 def _in_asq(kind: str, text: str) -> str:
     event = TeamEvent(id="e", project_id="p", kind=kind, text=text, created_at=datetime.now(UTC))
     program.enter_app()
@@ -400,9 +417,9 @@ def test_the_board_a_phone_reads_and_is_streamed_names_no_command_whichever_proc
         _says_it_in_rlx(text, f"api/board #{seq}")
     sent = set(_texts(read).values())
     assert (
-        "coder-1: not switched — the captain is experimental; turn it on in Settings ▸ App "
-        "settings ▸ Experimental; its own limit resets in 2h"
-    ) in sent, "the tester's leak (#5639), said where in rlx"
+        "coder-1: not switched — the captain is experimental; turn it on in rlx's experimental "
+        "settings on the machine; its own limit resets in 2h"
+    ) in sent, "the tester's leak (#5639), said where in rlx: on the machine (PL7)"
     assert "coder-1 paused — its claims, worktree and session are kept" in sent
     assert "watch: 1 new (1 permission)" in sent
     assert "coder-1 exited (0) — stopped by user (forced)" in sent, "as the app's own stop says"
@@ -454,7 +471,8 @@ def test_each_refusal_a_hand_over_stores_is_said_in_rlx_s_words_whole_in_asq_and
     """Manager #5641 (4): every refusal a failed hand-over can store, made by its builder at a
     shell, reads in asq (``watch.shown_text``) and on the phone (``remote_board_text``) with no
     command, flag or variable to set, as one whole sentence: where in rlx to act, the role list
-    kept, the owner's Resume theirs, the Accounts page for an account. At a shell, whole."""
+    kept, the owner's Resume theirs, the Accounts page for an account. The phone says each of
+    asq's pages on the machine (PL7). At a shell, whole."""
     refusals = _refusals(board_home, monkeypatch)
     assert set(refusals) == SAID_AS_THE_APP_SAYS | set(IN_THE_OWNERS_WORDS) | {
         "default_gone",
@@ -470,16 +488,18 @@ def test_each_refusal_a_hand_over_stores_is_said_in_rlx_s_words_whole_in_asq_and
         asq = _in_asq(kind, stored)
         phone = remote_server.remote_board_text(kind, stored)
         _says_it_in_rlx(asq, f"asq {name}")
-        assert phone == asq, name
+        assert phone == _on_the_phone(asq), name
+        assert "▸" not in phone and "Accounts page" not in phone, (name, phone)
         event = TeamEvent(id="e", project_id="p", kind=kind, text=stored, created_at=NOW)
         assert watch.shown_text(event) == stored, f"{name}: the shell's, whole"
+        # `app` is the builder's own words, built for the phone (`_refusals`).
         if name in SAID_AS_THE_APP_SAYS:  # the hand-over in one word: not `hook hand-over`
             said = f"coder-1: not switched — {app}{RESET_SAID}".replace("hand-over", "handover")
-            assert asq == said, name
+            assert phone == said, name
         elif name in IN_THE_OWNERS_WORDS:
             assert asq == f"coder-1: not switched — {IN_THE_OWNERS_WORDS[name]}{RESET_SAID}"
         else:
-            assert asq.startswith(f"coder-1: not switched — {app}"), (name, asq)
+            assert phone.startswith(f"coder-1: not switched — {app}"), (name, phone)
             assert board_words.ACCOUNTS_PAGE in asq and asq.endswith(RESET_SAID), (name, asq)
     unknown = refusals["unknown_role"][1]
     assert "expected one of: manager, coder" in unknown and "one with a preset, or" in unknown
@@ -932,7 +952,7 @@ def test_the_reviewer_s_three_kinds_say_rlx_s_part_in_rlx_s_words(
         kind, text = stored[name]
         assert PHONE_GUARD.search(text), f"the premise: {name} names a command"
         phone = remote_server.remote_board_text(kind, text)
-        assert phone == _in_asq(kind, text)
+        assert phone == _on_the_phone(_in_asq(kind, text))
         _says_it_in_rlx(phone, name)
         event = TeamEvent(id="e", project_id="p", kind=kind, text=text, created_at=NOW)
         assert watch.shown_text(event) == text, "at a shell, whole"
@@ -946,9 +966,13 @@ def test_the_reviewer_s_three_kinds_say_rlx_s_part_in_rlx_s_words(
     assert (said_its_day is not None) == across, "a reset across midnight says its day"
     blocked = remote_server.remote_board_text(*stored["auto_mode_blocked"])
     assert blocked.endswith(
+        " · choose a permission other than auto for its role in rlx's role settings on the "
+        "machine, then stop it and spawn it again (a Restart keeps its mode)"
+    ), "nothing in the app runs it untraced (reviewer #5763, nit 3); on the machine (PL7)"
+    assert _in_asq(*stored["auto_mode_blocked"]).endswith(
         " · choose a permission other than auto for its role in Settings ▸ App settings ▸ Agent "
         "settings ▸ Advanced ▸ Roles, then stop it and spawn it again (a Restart keeps its mode)"
-    ), "nothing in the app runs it untraced (reviewer #5763, nit 3)"
+    ), "asq's, as it was"
     plain = auto_mode._blocked_text("coder-1", 4, step=None)
     assert remote_server.remote_board_text("auto_mode_blocked", plain).endswith(
         " · restart it in a permission mode other than auto (acceptEdits)"
@@ -1292,7 +1316,8 @@ def test_the_task_reader_says_why_a_correction_reopened_it_in_rlx_s_words(
     said = f"reopened because: {REOPENED_WHY}\n"
     assert said in reader, reader
     assert "brief show" not in reader and PHONE_GUARD.search(reader) is None, reader
-    assert f"bounced back: make the reader say why — {REOPENED_WHY}\n" in reader + "\n", reader
+    # Its history's move without the title the heading says (BF4).
+    assert f"bounced back — {REOPENED_WHY}\n" in reader + "\n", reader
 
     read, _ = list(_served(board_home, monkeypatch))
     lines = [e["payload"]["text"] for e in read["events"] if e["kind"].endswith("task_reopened")]

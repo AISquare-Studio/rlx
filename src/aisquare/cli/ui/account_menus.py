@@ -1,0 +1,149 @@
+"""The Accounts page's two menus (#106, the owner's pick of 2026-12-04).
+
+- **+ Add account ▾** (:class:`AddAccountMenu`): the ▾ beside *+ Add account* lists every kind
+  of account rlx makes — Claude Code, each other agent with account slots (Codex), and Kimi
+  (Claude Code on a Kimi Code Console key) — and answers the one chosen. An agent that is not
+  installed stays listed, dim, with its install page (never a command: asq names none, R13):
+  the page says so when it is chosen, and makes nothing (the owner asked where Codex was while
+  its button hid until it was installed).
+- **⋯** (:class:`AccountRowMenu`): a narrow table's row folds its action and its arranging
+  buttons into one menu, so the names keep their whole column.
+
+Both open under what was pressed, as the sidebar's ``+`` menu does (``ui.add_menu``), and answer
+``None`` at Esc or a click off the menu.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import ClassVar, NamedTuple
+
+from rich.text import Text
+from textual import events, on
+from textual.app import ComposeResult
+from textual.containers import Vertical
+from textual.geometry import Region
+from textual.screen import ModalScreen
+from textual.widgets import OptionList
+from textual.widgets.option_list import Option
+
+KIMI_KEY = "kimi-key"
+"""The add menu's entry for a Claude Code account on a Kimi Code key: not an agent of its own,
+so an id no agent has (Kimi Code the agent, whose slots it lists beside this one, is
+``kimi``)."""
+
+
+class AccountKind(NamedTuple):
+    """One entry of the add menu: what it adds (an agent's id, or :data:`KIMI_KEY`), its mark and
+    name, what it says beside them, and whether what it needs is installed."""
+
+    kind: str
+    mark: Text
+    name: str
+    detail: str
+    installed: bool
+
+
+def kind_line(entry: AccountKind, *, name_width: int) -> Text:
+    """``✻  Claude Code  2.1.335 · /usr/bin/claude · the default``: one entry's words (its mark
+    two cells wide, ``agent_marks``); dim as a whole where what it needs is not installed."""
+    line = Text(no_wrap=True, overflow="ellipsis")
+    # Not installed: its mark too, in no agent's colour (AC5 of #6762: a fact, not an alarm).
+    line.append_text(entry.mark if entry.installed else Text(entry.mark.plain, style="dim"))
+    line.append(" ")
+    line.append(entry.name.ljust(name_width), style="" if entry.installed else "dim")
+    line.append("  ")
+    line.append(entry.detail, style="dim")
+    return line
+
+
+class _AnchoredMenu(ModalScreen[str | None]):
+    """A box of options under ``anchor`` (where its button is on screen), as wide as its widest
+    option: answers the chosen option's id, or ``None`` at Esc or a click off the box."""
+
+    CSS = """
+    _AnchoredMenu { align: left top; background: $background 20%; }
+    _AnchoredMenu .account-menu { height: auto; border: round $accent; background: $surface; }
+    _AnchoredMenu OptionList { height: auto; border: none; padding: 0; }
+    """
+    SCOPED_CSS: ClassVar[bool] = False
+    """Each rule above starts with ``_AnchoredMenu``, the base of both menus: scoped, Textual
+    would prefix them with each subclass's own name and none would match."""
+    BINDINGS: ClassVar = [("escape", "close_menu", "close")]
+
+    TITLE: ClassVar[str] = ""
+    BOX_ID: ClassVar[str] = ""
+    OPTIONS_ID: ClassVar[str] = ""
+    RIGHT: ClassVar[bool] = False
+    """Whether the box ends under its button's right edge (a row's ⋯, at the line's end) or
+    starts under its left (*+ Add account*)."""
+
+    def __init__(self, anchor: Region, options: Sequence[tuple[str, Text | str]]) -> None:
+        super().__init__()
+        self.near = anchor
+        self.options = list(options)
+
+    def compose(self) -> ComposeResult:
+        box = Vertical(classes="account-menu", id=self.BOX_ID)
+        box.border_title = self.TITLE
+        with box:
+            yield OptionList(
+                *(Option(words, id=entry) for entry, words in self.options), id=self.OPTIONS_ID
+            )
+
+    def on_mount(self) -> None:
+        box = self.query_one(f"#{self.BOX_ID}", Vertical)
+        options = self.query_one(OptionList)
+        screen_width, rows = self.app.size
+        widest = max(
+            (Text(words).cell_len if isinstance(words, str) else words.cell_len)
+            for _, words in self.options
+        )
+        width = min(screen_width, max(widest, len(self.TITLE) + 2) + 4)
+        height = options.option_count + 2
+        x = self.near.right - width if self.RIGHT else self.near.x
+        box.styles.width = width
+        box.styles.offset = (
+            max(0, min(x, screen_width - width)),
+            max(0, min(self.near.y + 1, rows - height)),
+        )
+        options.highlighted = 0
+        options.focus()
+
+    @on(OptionList.OptionSelected)
+    def _chosen(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.dismiss(event.option.id)
+
+    def on_click(self, event: events.Click) -> None:
+        # A click that reaches the screen itself fell outside the menu: close, as Esc does.
+        if event.widget is self:
+            self.dismiss(None)
+
+    def action_close_menu(self) -> None:
+        self.dismiss(None)
+
+
+class AddAccountMenu(_AnchoredMenu):
+    """The ▾ beside *+ Add account*: one entry per :class:`AccountKind`, Claude Code first.
+    Answers the chosen entry's ``kind``."""
+
+    TITLE = "Add an account"
+    BOX_ID = "accounts-add-menu"
+    OPTIONS_ID = "accounts-add-options"
+
+    def __init__(self, anchor: Region, kinds: Sequence[AccountKind]) -> None:
+        name_width = max((len(entry.name) for entry in kinds), default=0)
+        super().__init__(
+            anchor, [(entry.kind, kind_line(entry, name_width=name_width)) for entry in kinds]
+        )
+
+
+class AccountRowMenu(_AnchoredMenu):
+    """A narrow table's ⋯: the row's action and its arranging buttons
+    (``AccountRow.menu_entries``). Answers ``login``, ``toggle`` or ``remove``."""
+
+    TITLE = "Account"
+    BOX_ID = "account-row-menu"
+    OPTIONS_ID = "account-row-options"
+    RIGHT = True

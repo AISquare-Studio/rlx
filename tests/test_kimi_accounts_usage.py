@@ -221,7 +221,7 @@ def test_a_new_plan_has_no_week_and_no_figures_is_the_plain_note_never_a_false_z
     unreported = claude_kimi.usage(provider, now=NOW, fetch=_Kimi({"sk-kimi-test-a": 404}))
     assert not unreported.available and unreported.windows == ()
     assert unreported.cause is UsageCause.not_reported
-    assert unreported.reason == "Kimi reports usage to its own CLI only"
+    assert unreported.reason == "Kimi's usage endpoint has no figures for this key"
     assert unreported.ranked_percent is None  # ranks nowhere, never as 0 % used
     # An answer with no window it knows is the same note, not a reading of 0 %.
     empty = claude_kimi.usage(provider, now=NOW, fetch=_Kimi({"sk-kimi-test-a": {"usages": {}}}))
@@ -301,7 +301,99 @@ def test_the_claude_code_slot_reads_a_kimi_slot_from_kimi_and_an_anthropic_one_a
 
     assert [w.name for w in kimi_reading.windows] == ["session", "month"]
     assert anthropic_reading.window("session").used_percent == 20  # type: ignore[union-attr]
-    assert asked == ["https://api.kimi.ai/coding/v1/usages", core.USAGE_URL]
+    # The Kimi slot's /me (its plan tier, #106) follows its usages: Kimi's, as its usage is.
+    assert asked == [
+        "https://api.kimi.ai/coding/v1/usages",
+        "https://api.kimi.ai/coding/v1/me",
+        core.USAGE_URL,
+    ]
+
+
+def test_a_kimi_slot_with_no_key_is_given_a_key_never_a_login(
+    fake_home: Path, runner: CliRunner
+) -> None:
+    """The tester on #106: with its key file gone, a Kimi row said Claude Code's "no credentials
+    file — not signed in", fix "press Log in (… then /login)", beside its one button, *Replace
+    key*. Now it says what its key file says, and a refused key's fix: a new key, the re-key
+    command at a shell and the row's *Replace key* in asq. The '!' words say a key, not a
+    login."""
+    from aisquare.cli.ui.views import accounts as accounts_view
+    from aisquare.core import program
+
+    kimi = _kimi_slot("a")
+    key = kimi.config_dir / claude_provider.KEY_FILE
+    key.unlink()
+    status = service.describe(kimi)
+    problem = service.usage_problem(status, None)
+    assert problem is not None and problem.cause is UsageCause.token_missing
+    assert problem.reason == claude_kimi.NO_KEY == "no Kimi Code key in the slot"
+    assert problem.fix is not None and f"accounts add --kimi --slot {kimi.slot}" in problem.fix
+    assert "/login" not in problem.fix and "Log in" not in problem.fix
+    assert accounts_view.problem_words(status, None).plain == "! no key found"
+    program.enter_app()
+    try:
+        in_app = service.usage_problem(status, None)
+    finally:
+        program.leave_app()
+    assert in_app is not None and in_app.fix is not None
+    assert in_app.fix.startswith("press Replace key on its row"), in_app.fix
+
+    key.write_text("sk-kimi-test one two\n", encoding="utf-8")  # not one key
+    broken = service.usage_problem(service.describe(kimi), None)
+    assert broken is not None and broken.reason is not None
+    assert broken.reason.startswith("the slot's Kimi Code key file is not one key")
+
+    result = runner.invoke(app, ["accounts", "usage", str(kimi.slot)], env={"COLUMNS": "250"})
+    text = " ".join(result.output.split())
+    assert "is not one key" in text and f"accounts add --kimi --slot {kimi.slot}" in text, text
+    assert "/login" not in text and "no credentials file" not in text, text
+
+
+@pytest.mark.parametrize(
+    "key_file", ["missing", "empty", "not one key"], ids=["missing", "empty", "not-one-key"]
+)
+def test_the_reading_of_a_kimi_slot_with_no_key_carries_a_key_fix_never_a_login(
+    key_file: str, fake_home: Path, runner: CliRunner
+) -> None:
+    """#118 N1 (the #106 tester's nit): the reading itself (``service.usage``), not only the
+    surfaces' ``usage_problem``, gave a key slot with no key Claude Code's sign-in, "press Log
+    in (… then /login)", from its cause alone. A future surface that showed a reading's fix
+    would have told a key slot to log in. Now its fix is a refused key's, as its rows say:
+    the re-key command at a shell, the row's *Replace key* in asq. Nothing is sent. And
+    ``accounts list`` says why in the same words (``no_key_reason``), where it said "(key
+    missing)" for a file that is there (the tester's verdict on #785)."""
+    from aisquare.core import program
+
+    kimi = _kimi_slot("a")
+    key = kimi.config_dir / claude_provider.KEY_FILE
+    if key_file == "missing":
+        key.unlink()
+    else:
+        key.write_text("" if key_file == "empty" else "sk-kimi-test one two\n", encoding="utf-8")
+    endpoint = _Kimi()
+
+    reading = service.usage(kimi, now=NOW, fetch=endpoint)
+    program.enter_app()
+    try:
+        in_app = service.usage(kimi, now=NOW, fetch=endpoint)
+    finally:
+        program.leave_app()
+
+    assert reading.cause is UsageCause.token_missing and not reading.available
+    assert reading.fix is not None, reading
+    assert f"accounts add --kimi --slot {kimi.slot}" in reading.fix, reading.fix
+    assert "/login" not in reading.fix and "Log in" not in reading.fix, reading.fix
+    assert in_app.fix is not None and in_app.fix.startswith("press Replace key on its row")
+    assert endpoint.calls == [], "no key, nothing sent"
+    reason = service.no_key_reason(kimi)
+    assert (reading.reason or "").startswith(reason), reading.reason
+    listed = runner.invoke(app, ["accounts", "list"], env={"COLUMNS": "400"})
+    shown = " ".join(listed.output.split())
+    assert f"({reason})" in shown and "(key missing)" not in shown, shown
+    # The control: an Anthropic slot whose login is gone keeps Claude Code's sign-in fix.
+    plain = core.create_account()
+    signed_out = service.usage(plain, now=NOW, fetch=endpoint)
+    assert signed_out.fix is not None and "/login" in signed_out.fix, signed_out
 
 
 def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
@@ -310,7 +402,7 @@ def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
     _kimi_slot("a")
     _kimi_slot("b")
     refused = _kimi_slot("c")
-    now = datetime.now(tz=UTC)
+    now = service._now()  # the clock the table's resets are said by
     kimi = _Kimi(
         {
             "sk-kimi-test-a": _usages(0.4, week=0.25, month=0.6, now=now),
@@ -320,17 +412,19 @@ def test_accounts_usage_shows_the_kimi_windows_or_the_plain_note(
     )
     monkeypatch.setattr(service, "http_get", kimi)
 
-    result = runner.invoke(app, ["accounts", "usage", "--refresh"])
+    result = runner.invoke(app, ["accounts", "usage", "--refresh"], env={"COLUMNS": "250"})
 
     assert result.exit_code == 0, result.output
     text = " ".join(result.output.split())
-    assert "session 40%" in text and "week 25%" in text and "month 60%" in text
-    assert "Kimi reports usage to its own CLI only" in text
+    # Each window in its own column, the month's too (#106: it was a line under the row).
+    assert "40% · resets in 2h" in text and "25% · resets in 3d" in text, text
+    assert "60% · resets in 20d" in text and "month used" in text, text
+    assert not [line for line in result.output.splitlines() if line.strip().startswith("month ")]
+    assert "Kimi's usage endpoint has no figures for this key" in text
     assert "its limits come from the errors its sessions hit" in text
     # A refused key says so, with the fix: re-add it (R1's B2).
     assert "Kimi refused the slot's key (HTTP 401)" in text
     assert f"re-add its key: rlx accounts add --kimi --slot {refused.slot}" in text
-    assert "month 60% · resets in 19d" in text and "· limits" in text
     kimi_rows = text[text.index("Kimi Code key") :]
     assert "Log in" not in kimi_rows  # not a login problem: nothing to log in to
 
@@ -345,7 +439,8 @@ def test_a_kimi_reading_is_cached_under_a_digest_of_its_key_never_the_key(
     again = service.cached_usage([account], fetch=kimi)
 
     assert first[account.slot].available and again[account.slot].available
-    assert len(kimi.calls) == 1  # the second read is the cache's
+    # The second read is the cache's (the first asked /me too, for the plan tier: #106).
+    assert [url for url, _key in kimi.calls if url.endswith("/usages")] == [kimi.calls[0][0]]
     fingerprint = core.provider_fingerprint(account)
     assert fingerprint is not None and "sk-kimi-test-a" not in fingerprint
     assert fingerprint == core.kind(account.agent).login_fingerprint(account)  # one digest
@@ -891,6 +986,27 @@ def test_held_out_says_per_surface_how_to_run_there(fake_home: Path, work: Proje
     assert "Name it: --account" not in import_said
 
 
+def test_held_out_says_slots_of_several_and_slot_of_one(fake_home: Path) -> None:
+    """The #785 pre-review's nit: two held Kimi slots read "Kimi Code slot 2, 3 are out of
+    automatic selection"; several are "slots", one is "slot". And its verdict's: with several
+    the tail names one of them ("Name one: --account 2"), not "it"."""
+    first, second = _kimi_slot("a"), _kimi_slot("b")
+
+    several = str(service.HeldOut([first, second]))
+    one = str(service.HeldOut([first]))
+
+    assert several.startswith(
+        f"no account to run on by itself: Kimi Code slots {first.slot}, {second.slot} are out "
+        "of automatic selection until opted in"
+    ), several
+    assert one.startswith(
+        f"no account to run on by itself: Kimi Code slot {first.slot} is out of automatic "
+        "selection until opted in"
+    ), one
+    assert f". Name one: --account {first.slot}, or opt it in: " in several, several
+    assert f". Name it: --account {first.slot}, or opt it in: " in one, one
+
+
 def test_persona_import_on_a_held_kimi_slot_names_the_binding_not_a_flag(
     fake_home: Path, work: ProjectInfo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1390,7 +1506,8 @@ def test_the_doctor_row_of_a_kimi_slot(fake_home: Path) -> None:
     for answer in (KIMI_401, KIMI_AUTH_403):
         refused = claude_kimi.doctor_row(kimi, fetch=_Kimi(models={"sk-kimi-test-a": answer}))
         assert refused is not None and not refused.ok and "Kimi refused the key" in refused.detail
-        assert refused.fix == "re-add a Console key"
+        rekey = claude_kimi.rekey_fix(kimi.slot)  # the one command (R2 S6)
+        assert refused.fix == f"make a key in the Kimi Code Console, then {rekey}"
     # The edge's 403 says nothing of the key: no re-add asked for.
     edge = claude_kimi.doctor_row(kimi, fetch=_Kimi(models={"sk-kimi-test-a": EDGE_403}))
     assert edge is not None and not edge.ok and "Kimi refused" not in edge.detail
@@ -1450,7 +1567,7 @@ def test_on_windows_the_doctor_reads_the_key_files_dacl_not_its_mode_bits(
     wide = claude_kimi.doctor_row(kimi, fetch=None)
     assert wide is not None and not wide.ok
     assert "readable by other accounts on this machine" in wide.detail
-    assert wide.fix == "re-add the key (accounts add), which writes it owner-only"
+    assert wide.fix == f"{claude_kimi.rekey_fix(kimi.slot)}, which writes it owner-only"
     assert "chmod" not in (wide.fix or "") and "0666" not in wide.detail
 
     monkeypatch.setattr(paths, "dacl_sddl", lambda path: None)  # Windows would not say
@@ -1692,7 +1809,7 @@ def test_a_usage_read_that_fails_says_why_never_a_reading(fake_home: Path) -> No
         assert not reading.available and reading.cause is cause, cause
         assert reading.reason is not None and said in reading.reason
         assert reading.windows == ()
-    assert NOT == "Kimi reports usage to its own CLI only"
+    assert NOT == "Kimi's usage endpoint has no figures for this key"
     provider.key_path.write_text("", encoding="utf-8")
     missing = claude_kimi.usage(provider, now=NOW, fetch=_unreachable)
     assert missing.cause is UsageCause.token_missing
@@ -1728,6 +1845,46 @@ def test_a_reset_reads_as_iso_seconds_or_milliseconds_and_nothing_else() -> None
     assert claude_kimi.limit_reset("session", now=NOW, reading=past) == NOW + timedelta(hours=5)
 
 
+def test_every_way_to_a_new_kimi_key_names_the_one_command_that_re_keys_the_slot(
+    fake_home: Path,
+) -> None:
+    """R2 S6 on #109: the doctor said "re-add the key (accounts add)", which starts an Anthropic
+    sign-in, and the same advice was spelled four more ways. Now the doctor's rows (a key
+    file missing, not one key, readable by others; a key Kimi refuses) and a key file's usage
+    reason name one command, the shell's usage fix's: ``accounts add --kimi --slot N``."""
+    kimi = _kimi_slot("a")
+    command = f"accounts add --kimi --slot {kimi.slot}"
+    rekey = claude_kimi.rekey_fix(kimi.slot)
+    assert rekey.endswith(command) and rekey.startswith("re-add the key: ")
+    shell = service.usage_fix(UsageCause.key_refused, slot=kimi.slot)
+    assert shell is not None and command in shell, shell  # the shell's fix: the same command
+
+    refused = claude_kimi.doctor_row(kimi, fetch=_Kimi(models={"sk-kimi-test-a": KIMI_401}))
+    assert refused is not None and refused.fix is not None and refused.fix.endswith(rekey)
+
+    key = kimi.config_dir / claude_provider.KEY_FILE
+    key.write_text("sk-kimi-test one two\n", encoding="utf-8")
+    not_one = claude_kimi.doctor_row(kimi, fetch=None)
+    assert not_one is not None and not_one.fix == rekey
+    reading = claude_kimi.account_usage(kimi, now=None, fetch=_unreachable)
+    assert reading is not None and reading.reason is not None
+    assert reading.reason.endswith(f"nothing was sent — {rekey}"), reading.reason
+
+    key.unlink()
+    gone = claude_kimi.doctor_row(kimi, fetch=None)
+    assert gone is not None and gone.fix == rekey
+    assert "(accounts add)" not in f"{refused.fix} {not_one.fix} {gone.fix} {reading.reason}"
+
+    # asq names no command (R13): there the same fix is the page's way.
+    from aisquare.core import program
+
+    program.enter_app()
+    try:
+        assert claude_kimi.rekey_fix(kimi.slot) == claude_kimi.REKEY_IN_APP
+    finally:
+        program.leave_app()
+
+
 def test_the_doctor_says_each_way_a_kimi_slot_can_be_broken(fake_home: Path) -> None:
     kimi = _kimi_slot("a")
     provider = claude_provider.provider_of(kimi)
@@ -1749,8 +1906,8 @@ def test_the_doctor_says_each_way_a_kimi_slot_can_be_broken(fake_home: Path) -> 
 
     provider.key_path.write_text("", encoding="utf-8")
     empty = claude_kimi.checks(provider, fetch=_unreachable)
-    assert [(c.name, c.ok) for c in empty][-1] == ("key file", False)
-    assert "is empty" in empty[-1].detail
+    assert [(c.name, c.ok) for c in empty] == [("key file", False)]
+    assert empty[-1].detail == claude_kimi.NO_KEY, "the usage read's words for it"
 
     provider.key_path.unlink()
     gone = claude_kimi.doctor_row(kimi, fetch=_unreachable)
@@ -1809,12 +1966,23 @@ def test_a_key_file_that_is_not_one_key_is_never_sent_and_never_said(
     assert (rows[-1].name, rows[-1].ok) == ("key file", False) and said in rows[-1].detail
     assert result.exception is None or isinstance(result.exception, SystemExit), result.exception
     assert said in " ".join(result.output.split()), result.output
+    # One reason everywhere (the tester's verdict on #785): the doctor's row is one ✗ in the
+    # usage read's words, with no ✓ for the file beside it, and `accounts list` names it, not
+    # "(key missing)" for a file that is there.
+    reason = claude_kimi.key_file_reason(provider)
+    assert said in reason and (reading.reason or "").startswith(reason), reading.reason
+    assert [(row.name, row.ok, row.detail) for row in rows] == [("key file", False, reason)]
+    assert "present, owner-only" not in result.output, result.output
+    listed = runner.invoke(app, ["accounts", "list"], env={"COLUMNS": "400"})
+    shown = " ".join(listed.output.split())
+    assert f"({reason})" in shown and "(key missing)" not in shown, shown
     _never_said(
         reading.model_dump_json(),
         *(f"{row.detail} {row.fix}" for row in rows),
         result.stdout_bytes,
         result.stderr_bytes or b"",
         repr(result.exception),
+        listed.stdout_bytes,
     )
 
 

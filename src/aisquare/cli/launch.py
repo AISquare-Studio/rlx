@@ -663,6 +663,9 @@ def launch(
     ``--command`` cannot resolve — an alias is not an executable — so bind the
     variables the alias sets and keep the ordinary binary.
     """
+    # Each slot's "not Kimi" read once for this launch (#115), its scope closed with the
+    # command's context: the agent's own process replaces this one, or a test's returns.
+    ctx.with_resource(account_provider.one_answer_each())
     if not custom_role and not _role_ok(role):
         fail(
             f"unknown role {role!r} — expected one of: {', '.join(ROLES)}, "

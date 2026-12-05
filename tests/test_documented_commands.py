@@ -819,10 +819,11 @@ CENSUS = {
     "plugins/codex/README.md": (3, 6),
     # Kimi Code accounts (task #94), measured 2026-12-03 on the day the page was written: eight
     # fenced commands (`accounts add --kimi`, `list`, `run`, `fleet spawn`, `launch`, `team
-    # bind`, `accounts enable`, `accounts remove`) and no other mention. Re-measured 2026-12-05
-    # at 12 when it gained Kimi Code (native) (#112): `agents connect kimi`, `doctor`, `fleet
-    # spawn --agent kimi`, `team bind --agent kimi`.
-    "docs/kimi-code.md": (12, 0),
+    # bind`, `accounts enable`, `accounts remove`) and no other mention. Re-measured the same
+    # day at 9 by the docs pass for the merged feature (#99), which added `doctor --live`.
+    # Re-measured 2026-12-05 at 13 when it gained Kimi Code (native) (#112): `agents connect
+    # kimi`, `doctor`, `fleet spawn --agent kimi`, `team bind --agent kimi`.
+    "docs/kimi-code.md": (13, 0),
 }
 
 

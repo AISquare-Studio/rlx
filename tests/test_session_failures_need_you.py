@@ -231,7 +231,7 @@ def test_a_turn_that_failed_on_an_api_error_takes_one_lane_row_and_rings_once(
     lane, chips, bells = seen["before"]
     assert lane == [] and "●" not in chips and bells == [], seen["before"]
     lane, chips, bells = seen["after"]
-    assert lane == [f"1  ❗ {said}   selects it"], lane
+    assert lane == [f"1  ❗ {said}"], lane
     assert "●" in chips.split(), chips  # one dot, no count (OA3)
     assert bells == ["rung"], "one bell for the one flip"
     assert seen["later"] == seen["after"], "the failure stands: no second bell, no second row"
@@ -277,7 +277,7 @@ def test_a_failed_turn_clears_when_the_next_turn_starts_or_the_agent_ends(
 
     seen = drive(go)
     lane, chips = seen["failed"]
-    assert lane == ["1  ❗ coder-1's turn failed: open it to retry   selects it"], lane
+    assert lane == ["1  ❗ coder-1's turn failed: open it to retry"], lane
     assert "●" in chips.split(), chips  # one dot, no count (OA3)
     lane, chips = seen["cleared"]
     assert lane == [] and "●" not in chips, seen["cleared"]
@@ -316,7 +316,7 @@ def test_the_listing_flags_a_failed_turn_by_the_phone_s_rule_and_fleet_json_keep
 
 # --- RA6: a hand-over that stopped its agent and could not start the replacement -------------
 
-NOT_RESTARTED_ROW = "1  💤 coder-1 didn't restart: open it to restart it   selects it"
+NOT_RESTARTED_ROW = "1  💤 coder-1 didn't restart: open it to restart it"
 
 
 @TMUX_ONLY
@@ -543,10 +543,10 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
     alpha: ProjectInfo, size: tuple[int, int]
 ) -> None:
     """Both rows on the lane at once (``coder-2``'s turn failed, ``coder-1``'s hand-over did
-    not restart it), in the lane's order, as drawn: at 100 columns (67 cells) each row whole,
-    its key's words too; at 60 (58 cells) each sentence whole, what happened and the one thing
-    to do, and only the key's dim words may be cut. Each sentence is at most 48 cells for a
-    label of 10 characters (``test_needs_model``), so this holds for any label up to that."""
+    not restart it), in the lane's order, as drawn: at 100 columns (67 cells) and at 60 (58
+    cells) each row whole, what happened and the one thing to do. Each sentence is at most 48
+    cells for a label of 10 characters (``test_needs_model``), so this holds for any label up
+    to that. No row says what its key does: the heading says it once (BF8)."""
     with store_session() as store:
         store.touch_session("ses_coder_2", state="working")
     team_service.hook_stop_failure(
@@ -564,28 +564,20 @@ def test_the_rows_say_the_one_thing_to_do_and_fit_the_lane(
         }
 
     seen = drive(go, size=size)
-    failed = "1  ❗ coder-2's turn failed: open it to retry   selects it"
-    restart = "2  💤 coder-1 didn't restart: open it to restart it   selects it"
-    if size[0] == 100:
-        assert seen["drawn"] == [failed, restart], seen
-        return
-    width = seen["cells"][0]
-    assert width == 58, "the lane at 60 columns, as measured"
-    for drawn, whole in zip(seen["drawn"], (failed, restart), strict=True):
-        assert cell_len(drawn) <= width, (drawn, width)
-        assert drawn.startswith(whole.split("   ")[0]), "what happened and what to do, whole"
-        assert drawn == whole or drawn.endswith("…"), drawn
+    failed = "1  ❗ coder-2's turn failed: open it to retry"
+    restart = "2  💤 coder-1 didn't restart: open it to restart it"
+    assert seen["cells"][0] == {100: 67, 60: 58}[size[0]], "the lane, as measured"
+    assert seen["drawn"] == [failed, restart], seen
 
 
 def test_board_w_draws_the_rows_and_its_pick_says_what_to_do(alpha: ProjectInfo) -> None:
     """``board -w`` hosts the same panel (``standalone``), its fleet rows read by its app: the
-    same rows, their key "shows it", and the pick shows the row's words where asq selects the
-    agent."""
+    same rows, and the pick shows the row's words where asq selects the agent."""
     from tests.test_the_bell_says_what_needs_you import _board_w
 
     _failed_turn("billing_error", "Credit balance is too low")
     lane, detail = _board_w(alpha)
-    assert lane == ["1  ❗ coder-1 is out of credit: open it to move it   shows it"], lane
+    assert lane == ["1  ❗ coder-1 is out of credit: open it to move it"], lane
     assert detail.splitlines()[0] == "❗ coder-1 is out of credit: open it to move it", detail
 
 
@@ -633,8 +625,8 @@ def test_a_long_name_is_cut_in_its_middle_never_the_one_thing_to_do(
 ) -> None:
     """Every agent row on the lane, its agent named as long as spawn allows (24 characters), as
     drawn: what happened and the one thing to do always whole. Where the row does not fit, the
-    key's dim words go first, then the name is cut in its middle (``coder-p…mended``): at 60
-    columns (58 cells) three of the four, at 100 (67) the two longest sentences'. At 70 and 80
+    name is cut in its middle (``coder-p…mended``): at 60 columns (58 cells) three of the four,
+    at 100 (67) the two longest sentences'. At 70 and 80
     columns (38 and 47 cells, #7544), where even a name of ``LABEL_MIN`` cells leaves no room
     for the whole sentence, the row says its short form, which ends at the action
     (``didn't restart: open it``). The row's content is still the whole sentence."""
@@ -693,16 +685,55 @@ def test_a_long_name_is_cut_in_its_middle_never_the_one_thing_to_do(
     assert shortened == SHORTENED[size[0]], "the short form only where the whole cannot fit"
 
 
-def test_the_fit_cuts_the_key_first_then_the_name_in_its_middle_never_the_action() -> None:
-    """``board_parts.fit_need``, the one place every agent row is drawn to its width."""
+@pytest.mark.parametrize("size", [(100, 30), (80, 24), (70, 24)], ids=["100x30", "80x24", "70x24"])
+def test_no_row_says_what_its_key_does_the_heading_says_it_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: Script, size: tuple[int, int]
+) -> None:
+    """BF8, the B3 audit's item 7: the lane's heading says what a row's key or a click does,
+    once ("a number or a click acts on its row"), and no row says it again (rc ended each with
+    "selects it", ``board -w``'s with "shows it"). Every agent row, its agent named as long as
+    spawn allows (24 characters), at 100, 80 and 70 columns: its content is its need's words
+    alone, and as drawn it ends at its action, whole or in its short form, never cut there."""
+    seed(tmp_path, ("prj_alpha", "alpha", None), ("prj_beta", "beta", None))
+    _alpha_board(monkeypatch, [], [], [])
+    rows = _long_rows()
+    script["prj_alpha"] = rows
+
+    async def go(pilot: Pilot[None]) -> dict[str, Any]:
+        app = fleet_app(pilot)
+        panel = await _alphas_board(pilot)
+        lane = [row for row in panel.query(LaneRow) if row.display]
+        return {
+            "heading": shown(panel.query_one("#lane-lead", Static)),
+            "said": [shown(row) for row in lane],
+            "drawn": [composited_text(app, row).rstrip() for row in lane],
+        }
+
+    seen = drive(go, size=size)
+    assert seen["heading"] == "needs you — a number or a click acts on its row", seen
+    glyphs = {kind: glyph for kind, glyph, _one, _many in NEEDS_YOU}
+    assert len(seen["said"]) == len(rows), seen
+    for n, (row, said, drawn) in enumerate(
+        zip(rows, seen["said"], seen["drawn"], strict=True), start=1
+    ):
+        kind = needs.agent_need(row)
+        assert kind is not None
+        words = needs.agent_said(row, kind)
+        assert said == f"{n}  {glyphs[kind]} {words}", said
+        label = row.agent.label
+        ends = {words.removeprefix(label), needs.short_said(words).removeprefix(label)}
+        assert any(drawn.endswith(end) for end in ends), f"ends at its action: {drawn}"
+        assert "selects it" not in drawn and "shows it" not in drawn, drawn
+
+
+def test_the_fit_cuts_the_name_in_its_middle_never_the_action() -> None:
+    """``board_parts.fit_need``, the one place every agent row is drawn to its width: whole
+    where it fits, else its name cut in its middle. It says nothing of what its key does (BF8:
+    the lane's heading says that, once)."""
     lead = Text("1  ")
-    need = NeedRow(
-        "💤", "coder-plucky-ibex-mended", " didn't restart: open it to restart it", "   selects it"
-    )
+    need = NeedRow("💤", "coder-plucky-ibex-mended", " didn't restart: open it to restart it")
     sentence = "1  💤 coder-plucky-ibex-mended didn't restart: open it to restart it"
-    assert fit_need(lead, need, 200).plain == f"{sentence}   selects it"
-    assert fit_need(lead, need, cell_len(sentence) + 7).plain == f"{sentence}   sel…"
-    assert fit_need(lead, need, cell_len(sentence) + 4).plain == sentence, "no key left to read"
+    assert fit_need(lead, need, 200).plain == sentence
     assert fit_need(lead, need, cell_len(sentence)).plain == sentence
     cut = fit_need(lead, need, 58).plain
     assert cut == "1  💤 coder-p…mended didn't restart: open it to restart it", cut
@@ -722,14 +753,12 @@ def test_under_49_cells_the_row_says_its_short_form_and_a_short_name_stays_whole
     label = "coder-plucky-ibex-mended"
     said = f"{label} didn't restart: open it to restart it"
     short = needs.short_said(said)
-    need = NeedRow(
-        "💤", label, said.removeprefix(label), "   selects it", short.removeprefix(label)
-    )
+    need = NeedRow("💤", label, said.removeprefix(label), short.removeprefix(label))
     assert fit_need(lead, need, 49).plain == "1  💤 co…ed didn't restart: open it to restart it"
     assert fit_need(lead, need, 48).plain == "1  💤 coder-plu…x-mended didn't restart: open it"
     assert fit_need(lead, need, 38).plain == "1  💤 code…ded didn't restart: open it"
     assert cell_len(fit_need(lead, need, 30).plain) == 35, "cut at its end by the row"
-    unshortened = NeedRow("💤", label, need.rest, need.key)
+    unshortened = NeedRow("💤", label, need.rest)
     assert fit_need(lead, unshortened, 38).plain == fit_need(lead, unshortened, 49).plain, (
         "a row with no short form keeps its sentence"
     )
