@@ -21,6 +21,7 @@ Each test counts the launch's marker stats against the same launch with no looku
 
 from __future__ import annotations
 
+import json
 import os
 from collections.abc import Iterator
 from importlib import import_module
@@ -144,3 +145,64 @@ def test_within_one_launch_a_fresh_not_kimi_answer_is_read_once_and_a_write_is_r
     seen.clear()
     assert provider.provider_of(plain) is None
     assert seen, "a fresh marker is read again once its launch is over"
+
+
+def _kept(marker: Path) -> object:
+    """What this process keeps of ``marker``'s ``provider`` record, or a sentinel for none."""
+    with provider._RECORDS_LOCK:
+        kept = provider._RECORDS.get(str(marker))
+    return kept.record if kept is not None else "nothing kept"
+
+
+def test_a_kept_marker_rewritten_with_no_forget_then_removed_reads_none_and_is_forgotten(
+    slots: list[ClaudeAccount], clock: list[int], first_launch: None
+) -> None:
+    """A Kimi answer is checked at every ask by its stat. Rewritten by a writer that did not
+    forget it (another process's), then removed, the marker has no stat: the slot reads as no
+    provider's, and nothing is kept of it to hand out (the #852 tester's coverage gap)."""
+    account = slots[0]
+    marker = account.config_dir / core.MARKER
+    _kimi(account)
+    found = provider.provider_of(account)
+    assert found is not None and found.model == provider.DEFAULT_MODEL
+    assert isinstance(_kept(marker), dict), "a settled Kimi answer is kept"
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    data[provider.MARKER_FIELD]["model"] = provider.LONG_CONTEXT_MODEL
+    marker.write_text(json.dumps(data), encoding="utf-8")  # no forget: not this process's write
+    marker.unlink()
+    assert provider.provider_of(account) is None
+    assert _kept(marker) == "nothing kept"
+
+
+def test_a_same_size_same_mtime_rewrite_on_another_inode_is_read_fresh(
+    slots: list[ClaudeAccount], clock: list[int], first_launch: None
+) -> None:
+    """The stat key is the whole signature, not its size and modification time alone (the
+    #852 tester's KO7, which unpinned it and passed every test): a marker replaced by a file of
+    the same size and the same modification time, as an atomic rewrite within the timestamp's
+    granularity leaves it, is another inode with another change time, and is read again."""
+    account = slots[0]
+    marker = account.config_dir / core.MARKER
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    bodies = [
+        json.dumps({**data, provider.MARKER_FIELD: provider.marker_record("global", model)})
+        for model in (provider.DEFAULT_MODEL, provider.LONG_CONTEXT_MODEL)
+    ]
+    size = max(len(body) for body in bodies)
+    first, second = (body.ljust(size).encode("utf-8") for body in bodies)  # JSON ignores blanks
+    marker.write_bytes(first)
+    provider.forget(marker)  # this process wrote it
+    found = provider.provider_of(account)
+    assert found is not None and found.model == provider.DEFAULT_MODEL
+    assert isinstance(_kept(marker), dict), "a settled Kimi answer is kept"
+
+    before = marker.stat()
+    replacement = marker.with_name(marker.name + ".new")
+    replacement.write_bytes(second)
+    os.utime(replacement, ns=(before.st_atime_ns, before.st_mtime_ns))
+    os.replace(replacement, marker)  # no forget: another process's atomic rewrite
+    after = marker.stat()
+    assert (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns)
+    assert after.st_ino != before.st_ino
+    found = provider.provider_of(account)
+    assert found is not None and found.model == provider.LONG_CONTEXT_MODEL, "read fresh"
