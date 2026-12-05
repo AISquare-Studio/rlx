@@ -695,10 +695,11 @@ it falls back to silently. No Anthropic id is spelled so (``claude-…``, or a t
 def is_kimi_model(model: str | None) -> bool:
     """THE answer to "is this model id Kimi's" (the R1 fold): one of :data:`KIMI_IDS`, under any
     context suffix or the CLI's ``kimi-code/`` prefix, or Kimi's spelling of one
-    (:data:`_KIMI_FAMILY`). What prices a Kimi model as included, what tells a Kimi session's
-    model pins in an environment (``services.account_provider.inherited_routing``) and what
-    keeps a Kimi pin off the model ladder's check (``core.harness``) all ask this; the models a
-    slot may pin (``claude_provider.KIMI_MODELS``) are all Kimi's by it."""
+    (:data:`_KIMI_FAMILY`). What prices a Kimi model as included and what keeps a Kimi pin off
+    the model ladder's check (``core.harness``) both ask this; the models a slot may pin
+    (``claude_provider.KIMI_MODELS``) are all Kimi's by it. An environment's routing is told by
+    its base URL alone (``services.account_provider.inherited_routing``): a model variable
+    spelled so may be an operator's own gateway alias."""
     if not model or not model.strip():
         return False
     lowered = _SUFFIX.sub("", model.strip().lower().removeprefix(_CLI_PREFIX))

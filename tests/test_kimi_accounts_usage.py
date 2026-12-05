@@ -490,9 +490,10 @@ def test_a_kimi_reading_is_cached_under_a_digest_of_its_key_never_the_key(
     ],
 )
 def test_kimis_three_limit_messages_read_for_their_window_and_reset(
-    message: str, window: str, bound: timedelta
+    fake_home: Path, message: str, window: str, bound: timedelta
 ) -> None:
-    notice = core.parse_limit_notice(message, now=NOW)
+    kimi = _kimi_slot("a")
+    notice = core.parse_limit_notice(message, now=NOW, account=kimi)
     assert notice is not None and notice.window == window
     # The message names no time: the most the window can still run (a month: the longest
     # billing cycle), so every Kimi limit leaves a mark to wait out.
@@ -503,13 +504,44 @@ def test_kimis_three_limit_messages_read_for_their_window_and_reset(
         available=True,
         windows=claude_kimi.windows_in(_usages(1.0, week=1.0, month=1.0)),
     )
-    read = core.parse_limit_notice(message, now=NOW, reading=reading)
+    read = core.parse_limit_notice(message, now=NOW, reading=reading, account=kimi)
     expected = {
         "session": NOW + timedelta(hours=2),
         "weekly": NOW + timedelta(days=3),
         "monthly": NOW + timedelta(days=20),
     }[window]
     assert read is not None and read.window == window and read.resets_at == expected
+
+
+@pytest.mark.parametrize("message", [KIMI_5H, KIMI_WEEK, KIMI_MONTH], ids=["5h", "week", "month"])
+def test_a_kimi_shaped_message_from_another_slot_is_no_kimi_quota(
+    fake_home: Path,
+    work: ProjectInfo,
+    runner: CliRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    message: str,
+) -> None:
+    """#824's review, NIT 12: Kimi's quota wording was read for every agent's message, ungated,
+    so an Anthropic slot's turn that failed with such words parked its row with Kimi's bound and
+    left a limit mark that kept the slot out of every pick until then. Read for a Kimi-backed
+    slot alone (``core.provider_fingerprint``); any other's is read as Claude Code's, as before
+    Kimi: limited, with no reset and no mark."""
+    monkeypatch.setattr(team_service, "_nudge_manager", lambda project_id, *, reason, board: None)
+    monkeypatch.setattr(hooks_service, "_detach", lambda argv: None)
+    anthropic = _slot("work@example.com", "tok-work")
+    kimi = _kimi_slot("a")
+
+    _park(work, runner, "sess-anthropic", anthropic.slot, message)
+
+    state, resets = _state("sess-anthropic")
+    assert (state, resets) == ("limited", None)
+    assert service.limit_marks().get(service.account_key(anthropic)) is None
+    for slot in (None, anthropic.slot, 99):
+        assert service.provider_limit_notice(slot, message, now=NOW) is None
+    assert service.provider_limit_notice(kimi.slot, message, now=NOW) is not None  # the control
+    for account in (None, anthropic):
+        assert core.parse_limit_notice(message, now=NOW, account=account) is None
+    assert core.parse_limit_notice(message, now=NOW, account=kimi) is not None
 
 
 def test_throttles_and_claude_codes_own_notices_are_not_read_as_kimi_quotas() -> None:
@@ -2193,12 +2225,15 @@ def test_one_kimi_model_predicate_answers_routing_pricing_and_the_ladder_alike(m
     """R1's fold, row 4: five answers to "is this model Kimi's" disagreed (``k3.1-pro-highspeed``
     was Kimi's to three and not to the seam; ``k2.8-preview`` was priced as included and not
     routed as Kimi). Now one (``claude_kimi.is_kimi_model``), and this fails if any of them
-    comes apart from it again."""
+    comes apart from it again. Routing is told by a Kimi base URL alone (#824's review, MINOR
+    5): model pins with none route nothing, whatever they name, and beside one, always."""
     from aisquare.services import account_provider
 
     kimi = claude_kimi.is_kimi_model(model)
     pane = {name: model for name in claude_provider.MODEL_VARS}  # a pane's model pins
-    assert bool(account_provider.inherited_routing(pane)) is kimi
+    assert account_provider.inherited_routing(pane) == ()
+    pane[claude_provider.BASE_URL_VAR] = claude_provider.REGIONS["global"]
+    assert account_provider.inherited_routing(pane)
     assert (claude_kimi.included_note(model) is not None) is kimi
     assert (pricing.included_in_plan(model) is not None) is kimi
     if kimi:  # a Kimi model is off no ladder

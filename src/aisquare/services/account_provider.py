@@ -189,7 +189,12 @@ class OnProvider:
 
 
 def on_provider(
-    argv: Sequence[str], env: dict[str, str], routed: Routed | None, *, agent: str
+    argv: Sequence[str],
+    env: dict[str, str],
+    routed: Routed | None,
+    *,
+    agent: str,
+    inherited: Mapping[str, str] | None = None,
 ) -> OnProvider:
     """THE provider rewrite of a launch's ``argv`` (the binary first) and ``env`` (in place),
     keyed on ``routed``, the slot the launch runs on as its environment says it
@@ -199,8 +204,10 @@ def on_provider(
 
     - :func:`scrub` (both ways: onto another provider's slot, the tracing routing and the
       logins Claude Code would prefer to its key; onto the agent's own, a Kimi session's
-      routing inherited from its pane). Idempotent: ``rlx launch`` scrubs before its tracing
-      wiring reads the environment, and this finds nothing more;
+      routing inherited from its pane, told in ``inherited`` too, the environment the launch
+      was started with, for an ``env`` that has lost its base URL already). Idempotent:
+      ``rlx launch`` scrubs before its tracing wiring reads the environment, and this finds
+      nothing more;
     - on another provider's slot, :func:`off_server_checks` (the permission mode whose check is
       Anthropic's own stands aside), then ``claude_kimi.launch_argv``: every ``--model`` a Kimi
       id or :class:`~aisquare.core.agent_adapters.claude_kimi.ModelRefused` before anything
@@ -214,7 +221,7 @@ def on_provider(
     if not claude_provider.hosts(agent):
         return OnProvider(list(argv), ())
     notes: list[str] = []
-    dropped = scrub(env, routed)
+    dropped = scrub(env, routed, inherited=inherited)
     if dropped:
         notes.append(scrub_note(routed, dropped))
     if routed is not None:
@@ -304,7 +311,9 @@ def auto_mode_note(routed: Routed) -> str:
     )
 
 
-def scrub(env: dict[str, str], routed: Routed | None) -> list[str]:
+def scrub(
+    env: dict[str, str], routed: Routed | None, *, inherited: Mapping[str, str] | None = None
+) -> list[str]:
     """Drop from ``env``, in place, what a launch on ``routed`` must not carry, and return the
     names dropped (never their values). Both ways, as a launch's agent would otherwise send one
     provider's credential to the other's host:
@@ -319,9 +328,14 @@ def scrub(env: dict[str, str], routed: Routed | None) -> list[str]:
     - onto the agent's own provider's (``None``): what a session on such a slot handed its
       children (:func:`inherited_routing`), so a launch from inside a Kimi pane, or in a tmux
       server one started, does not send an Anthropic login to Kimi or a Kimi id to Anthropic.
+      Told by ``env``'s base URL, or by ``inherited``'s, the environment the launch was
+      started with: ``accounts run``'s ``env`` (``claude_accounts.session_env``) has lost its
+      base URL with the tracing variables, and the Kimi pane's model pins and logins stay.
     """
     if routed is None:
-        names: tuple[str, ...] = inherited_routing(env)
+        names: tuple[str, ...] = inherited_routing(env) or (
+            inherited_routing(inherited) if inherited is not None else ()
+        )
     else:
         names = (*spawn.TRACING_ENV_VARS, *claude_provider.launch_drops(routed.account))
     dropped: list[str] = []
@@ -337,17 +351,16 @@ def inherited_routing(env: Mapping[str, str]) -> tuple[str, ...]:
     Code puts its settings' ``env`` into its own environment, so every process a Kimi-backed
     session starts (a tool's shell, a hook, an ``rlx launch`` typed in its pane) carries the
     slot's base URL and model pins (measured on 2.1.335). Named when the base URL is a Kimi
-    host's or a model variable names a Kimi id; then the slot's whole settings block goes:
-    base URL, model pins, effort and context window, and every login variable beside them
-    (``claude_provider.LOGIN_OVERRIDES``), which in such an environment is meant for Kimi (a
-    shell set up by hand from Kimi's own guide exports a Kimi key as ``ANTHROPIC_API_KEY``) and
-    would otherwise reach the Anthropic API. Empty for any other environment."""
+    host's (``claude_provider.kimi_region``), which a Kimi slot's settings always set; then the
+    slot's whole settings block goes: base URL, model pins, effort and context window, and every
+    login variable beside them (``claude_provider.LOGIN_OVERRIDES``), which in such an
+    environment is meant for Kimi (a shell set up by hand from Kimi's own guide exports a Kimi
+    key as ``ANTHROPIC_API_KEY``) and would otherwise reach the Anthropic API. Empty for any
+    other environment: a model variable alone that reads as a Kimi id (an operator's gateway
+    alias, ``ANTHROPIC_MODEL=kimi-k2`` beside their own base URL) routes nothing to Kimi, and
+    that operator's base URL, logins and cloud provider stay (#824's review, MINOR 5)."""
     base_url = env.get(claude_provider.BASE_URL_VAR, "").strip()
-    routed_url = bool(base_url) and claude_provider.kimi_region(base_url) is not None
-    kimi_model = any(
-        claude_kimi.is_kimi_model(env.get(name, "")) for name in claude_provider.MODEL_VARS
-    )
-    if not (routed_url or kimi_model):
+    if not base_url or claude_provider.kimi_region(base_url) is None:
         return ()
     return (
         claude_provider.BASE_URL_VAR,

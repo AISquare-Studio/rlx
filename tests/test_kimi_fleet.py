@@ -451,6 +451,41 @@ def test_accounts_run_onto_an_anthropic_slot_from_a_kimi_pane_leaves_the_kimi_ro
     assert "--permission-mode" not in _said(result)
 
 
+def test_accounts_run_keeps_an_operators_gateway_whose_model_alias_reads_as_kimis(
+    machine: Path,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#824's review, MINOR 5, at ``rlx accounts run <anthropic slot>``: a shell set up for an
+    operator's own gateway, whose model alias reads as a Kimi id, lost the model, its logins and
+    its cloud provider, taken for a Kimi pane's routing. A Kimi pane is told by its Kimi base
+    URL (the test above); this shell has none, and keeps them all."""
+    anthropic = _claude("anthropic@example.com")
+    monkeypatch.setattr(
+        service, "install", lambda agent: SimpleNamespace(installed=True, binary="/opt/bin/claude")
+    )
+    envs: list[dict[str, str]] = []
+    monkeypatch.setattr(
+        import_module("aisquare.cli.accounts"), "_exec", lambda b, argv, env: envs.append(env)
+    )
+    gateway = {
+        "ANTHROPIC_MODEL": "kimi-k2",
+        "ANTHROPIC_API_KEY": SHELL_ANTHROPIC_KEY,
+        "ANTHROPIC_AUTH_TOKEN": "gateway-token",
+        "CLAUDE_CODE_USE_BEDROCK": "1",
+        "CLAUDE_CODE_USE_VERTEX": "1",
+    }
+    monkeypatch.setenv(claude_provider.BASE_URL_VAR, "https://llm-gateway.corp.example/anthropic")
+    for name, value in gateway.items():
+        monkeypatch.setenv(name, value)
+
+    result = CliRunner().invoke(app, ["accounts", "run", str(anthropic.slot)])
+
+    assert result.exit_code == 0, _said(result)
+    (env,) = envs
+    assert {name: env.get(name) for name in gateway} == gateway
+    assert "not passing" not in _said(result)
+
+
 def test_removing_a_kimi_slot_a_role_was_bound_to_names_it_by_its_key(
     machine: Path,  # noqa: F811
 ) -> None:
@@ -1328,6 +1363,76 @@ def test_a_fork_onto_another_providers_account_starts_fresh(
     command = _command(tmux)
     assert "--fork-session" not in command and str(transcript) not in command
     assert any("does not move between model providers — the new agent" in n for n in receipt.notes)
+
+
+def test_a_fork_reads_usage_once_and_judges_the_account_it_spawns_on(
+    tmux: FakeTmux,  # noqa: F811
+    claude_on_path: Path,  # noqa: F811
+    project: ProjectInfo,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """#824's review, MINOR 6: a Claude Code fork asked of the ladder (the Spawn dialog's
+    *(this shell's)*) ran the resolver for its crossing check and threw the pick away, and the
+    spawn ran it again: a second usage read for every such fork, and a check of a pick that
+    need not be the one the spawn made. One pick serves both, as a Codex fork's does."""
+    _kimi, anthropic = _kimi_and_anthropic(monkeypatch)
+    agent, transcript = _running(project, anthropic.slot, tmp_path)
+    reads: list[int | None] = []
+    real_decision = service.headroom_decision
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        decision = real_decision(*args, **kwargs)
+        reads.append(decision.account.slot if decision.account is not None else None)
+        return decision
+
+    judged: list[int | None] = []
+    real_crosses = account_provider.crosses
+
+    def judging(agent: str, leaving: int | None, target: ClaudeAccount | None, **kw: Any) -> bool:
+        judged.append(target.slot if target is not None else None)
+        return real_crosses(agent, leaving, target, **kw)
+
+    monkeypatch.setattr(service, "headroom_decision", counted)
+    monkeypatch.setattr(account_provider, "crosses", judging)
+
+    receipt = fleet.hand_off(project, agent.label, account=fleet.THIS_SHELL_ACCOUNT)
+
+    command = _command(tmux)
+    spawned = _flag(command, "--account")
+    assert reads == [anthropic.slot], "the ladder's usage is read once, and picks slot 3"
+    assert judged and {str(slot) for slot in judged} == {spawned}, (judged, spawned)
+    assert _flag(command, "--resume") == str(transcript) and "--fork-session" in command
+    assert receipt.resumed
+
+
+def test_a_kimi_spelled_model_beside_an_operators_own_base_url_keeps_every_variable() -> None:
+    """#824's review, MINOR 5: every Anthropic-account launch (``scrub(env, None)``) took a model
+    variable that reads as a Kimi id for a Kimi session's routing, and dropped an operator's own
+    gateway with it: its base URL, its logins and its cloud provider. Only a Kimi base URL is a
+    Kimi session's routing; beside it, the whole block goes as before."""
+    shell = {
+        "ANTHROPIC_MODEL": "kimi-k2",  # the operator's gateway's alias
+        "ANTHROPIC_DEFAULT_SONNET_MODEL": "k2-turbo",
+        claude_provider.BASE_URL_VAR: "https://llm-gateway.corp.example/anthropic",
+        "ANTHROPIC_API_KEY": SHELL_ANTHROPIC_KEY,
+        "ANTHROPIC_AUTH_TOKEN": "gateway-token",
+        "ANTHROPIC_CUSTOM_HEADERS": WORKSPACE_HEADER,
+        "CLAUDE_CODE_USE_BEDROCK": "1",
+        "CLAUDE_CODE_USE_VERTEX": "1",
+    }
+    assert claude_kimi.is_kimi_model(shell["ANTHROPIC_MODEL"]), "the premise: it reads as Kimi's"
+    env = dict(shell)
+    assert account_provider.inherited_routing(env) == ()
+    rewritten = account_provider.on_provider(["claude"], env, None, agent=core.AGENT)
+    assert env == shell, "every variable kept"
+    assert rewritten.notes == () and rewritten.argv == ["claude"]
+    assert account_provider.anthropic_api_refusal(shell) is None
+
+    kimi_pane = {**shell, claude_provider.BASE_URL_VAR: claude_provider.REGIONS["global"]}
+    env = dict(kimi_pane)
+    dropped = account_provider.scrub(env, None)
+    assert set(dropped) == set(kimi_pane) and env == {}, "a Kimi base URL: the block goes"
 
 
 # --- the seams outside the pane -----------------------------------------------------------

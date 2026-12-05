@@ -18068,7 +18068,9 @@ def _forkable(
             return None, wanted
     elif forks.accounts is not None:
         # Never forked onto another model provider's account (a Kimi Code-backed slot and an
-        # Anthropic one): its thinking and model ids are the provider's that wrote them.
+        # Anthropic one): its thinking and model ids are the provider's that wrote them. The
+        # account judged is the one the spawn gets, as above: asked of the resolver again, a
+        # ladder read twice could answer another (#824's review, MINOR 6).
         try:
             onto = claude_accounts_service.choose(
                 wanted, role=role, project=project, agent=forks.id
@@ -18076,6 +18078,8 @@ def _forkable(
         except claude_accounts_service.NoSuchAccount:
             onto = None  # the spawn refuses it, with its own words
         else:
+            if onto is not None:
+                wanted = str(onto.slot)
             ran_on = account_provider.ran_on(record.spec)
             if account_provider.crosses(forks.id, record.account_slot, onto, ran_on=ran_on):
                 notes.append(
