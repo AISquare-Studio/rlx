@@ -6586,19 +6586,18 @@ def spawn(
             home,
             _window_path(config, selected.profile.env),
         )
+    starts_in = (
+        claude_accounts_core.agent_config_dir(choice.account)
+        if choice.account is not None
+        else selected.config_dir
+    )
+    # Its intent's asking, for an agent whose home names the mode a launch with no mode flag
+    # runs in: set so in a slot aisquare made, refused in a home of the user's (#110 reopen).
+    _asks_as_its_intent_says(selected.adapter, starts_in, [*native, *arguments.argv], notes)
     # Its hooks where its window starts, for an agent whose hooks are its home's alone:
     # installed now in a slot aisquare made where they are not, a home of the user's refused
     # (started with none, its session never reached the board: SMOKE12 O1, r37 of #113).
-    _hooks_installed_first(
-        selected.adapter,
-        (
-            claude_accounts_core.agent_config_dir(choice.account)
-            if choice.account is not None
-            else selected.config_dir
-        ),
-        cwd or project.root,
-        notes,
-    )
+    _hooks_installed_first(selected.adapter, starts_in, cwd or project.root, notes)
     # The spawn goes ahead: the codename names its tmux session and its branch. A
     # directory with no live row, never seen or forgotten, is captured for it
     # (`ensure_codename`), not listed, and a worktree or a window that then cannot
@@ -16169,8 +16168,10 @@ def _refuse_a_cross_agent_start(
             + prog.shell_advice("change the role's binding", app=IN_THE_PRESET)
             + "; nothing was stopped"
         )
-    if selected.adapter.capabilities.sandboxes_tools:
+    flags: list[str] = []
+    if selected.adapter.capabilities.sandboxes_tools or selected.adapter.home_mode is not None:
         flags, _ = permission_flags(selected.adapter, runs_as, label, role_settings(runs_as))
+    if selected.adapter.capabilities.sandboxes_tools:
         _refuse_an_install_the_sandbox_writes(
             [selected.binary.binary, *flags],
             Path(record.cwd),
@@ -16178,12 +16179,12 @@ def _refuse_a_cross_agent_start(
             home or selected.config_dir,
             _window_path(None, selected.profile.env),
         )
+    starts_in = _config_dir_in(selected.adapter, home) if home is not None else selected.config_dir
+    _asks_as_its_intent_says(
+        selected.adapter, starts_in, flags, notes, nothing="nothing was stopped"
+    )
     _hooks_installed_first(
-        selected.adapter,
-        _config_dir_in(selected.adapter, home) if home is not None else selected.config_dir,
-        Path(record.cwd),
-        notes,
-        nothing="nothing was stopped",
+        selected.adapter, starts_in, Path(record.cwd), notes, nothing="nothing was stopped"
     )
     _refuse_an_env_file_it_cannot_read(runs_as)
     tree = Path(record.cwd)
@@ -16558,6 +16559,53 @@ def _config_dir_in(adapter: AgentAdapter, home: Path) -> Path:
     return adapter.accounts.config_dir(home) if adapter.accounts is not None else home
 
 
+def _asks_as_its_intent_says(
+    adapter: AgentAdapter,
+    home: Path,
+    argv: Sequence[str],
+    notes: list[str] | None,
+    *,
+    nothing: str = "nothing was started",
+) -> None:
+    """A launch with ``argv`` in ``home`` never run looser than its intent asks, for an agent no
+    flag puts in a mode that asks (``AgentAdapter.home_mode``: Kimi Code starts in its home's
+    ``default_permission_mode``, which its own ``/yolo`` writes, when ``argv`` name no mode
+    of its own, as an ``ask`` intent's do). A home's setting that would is set to asking in a
+    slot aisquare made, with the note that says so, and refused in a home the user owns, which
+    aisquare does not write at a launch, naming the file and the setting; a machine's policy,
+    which no launch overrides, is refused wherever (the #110 reopen: an ``ask`` intent ran
+    with no question asked, in Never Ask). ``nothing`` says what was left as it was."""
+    keeper = adapter.home_mode
+    if keeper is None:
+        return
+    looser = keeper.looser(home, argv)
+    if looser is None:
+        return
+    where = f"{looser.path} sets {looser.setting}"
+    if not looser.pinnable:
+        raise FleetError(
+            f"{adapter.label} would run this launch without asking what its intent asks: "
+            f"{where}, its machine's policy, which overrides every home's and every flag of a "
+            f"launch — {nothing}; with {looser.asking} there it asks"
+        )
+    if claude_accounts_core.managed_slot(home, adapter.id) is None:
+        raise FleetError(
+            f"{adapter.label} would run this launch without asking what its intent asks: "
+            f"{where}, in a home of yours that rlx does not write at a launch, and "
+            f"{adapter.label} starts in that mode when no flag names one — {nothing}; with "
+            f"{looser.asking} there, or the line taken out, it asks"
+        )
+    try:
+        said = keeper.pin(home)
+    except (OSError, ValueError) as exc:
+        raise FleetError(
+            f"{adapter.label} would run this launch without asking what its intent asks: "
+            f"{where}, which could not be set to ask ({exc}) — {nothing}"
+        ) from exc
+    if notes is not None:
+        notes.append(said)
+
+
 def _hooks_installed_first(
     adapter: AgentAdapter,
     home: Path,
@@ -16786,6 +16834,20 @@ def _refuse_a_replay_spawn_refuses(project: ProjectInfo, agent: FleetAgent, role
         )
 
 
+def _recorded_launch_args(
+    adapter: AgentAdapter, record: launch_seal.LaunchRecord, permission_mode: str | None
+) -> list[str]:
+    """The agent's arguments as a replay's window's `launch` passes them: after the `--` of
+    the recorded command line (the extra ones, for a record from before there was one); with
+    a new permission mode, that mode's in place of the recorded ones."""
+    command = list(record.spec.command)
+    native = command[command.index("--") + 1 :] if "--" in command else list(record.spec.extra_args)
+    if permission_mode:
+        given = _replay_permission_args(adapter, record, record.label or "", permission_mode)
+        native = [*given, *record.spec.extra_args]
+    return native
+
+
 def _refuse_a_replay_that_cannot_start(
     project: ProjectInfo,
     record: launch_seal.LaunchRecord,
@@ -16871,19 +16933,9 @@ def _refuse_a_replay_that_cannot_start(
         except ValueError as exc:
             raise FleetError(f"{exc} — nothing was stopped") from exc
     account = home or (Path(record.account_home) if record.account_home else None)
+    asks = selected.adapter.capabilities.sandboxes_tools or selected.adapter.home_mode is not None
+    native = _recorded_launch_args(selected.adapter, record, permission_mode) if asks else []
     if selected.adapter.capabilities.sandboxes_tools:
-        # The agent's arguments as its window's `launch` passes them: after the `--` of
-        # the recorded command line (the extra ones, for a record from before there was one);
-        # with a new permission mode, that mode's in place of the recorded ones.
-        command = list(record.spec.command)
-        native = (
-            command[command.index("--") + 1 :] if "--" in command else list(record.spec.extra_args)
-        )
-        if permission_mode:
-            given = _replay_permission_args(
-                selected.adapter, record, record.label or "", permission_mode
-            )
-            native = [*given, *record.spec.extra_args]
         _refuse_an_install_the_sandbox_writes(
             [record.binary, *native],
             Path(record.cwd),
@@ -16891,12 +16943,14 @@ def _refuse_a_replay_that_cannot_start(
             account or selected.config_dir,
             _window_path(None, selected.profile.env),
         )
+    starts_in = (
+        _config_dir_in(selected.adapter, account) if account is not None else selected.config_dir
+    )
+    _asks_as_its_intent_says(
+        selected.adapter, starts_in, native, notes, nothing="nothing was stopped"
+    )
     _hooks_installed_first(
-        selected.adapter,
-        _config_dir_in(selected.adapter, account) if account is not None else selected.config_dir,
-        Path(record.cwd),
-        notes,
-        nothing="nothing was stopped",
+        selected.adapter, starts_in, Path(record.cwd), notes, nothing="nothing was stopped"
     )
     _refuse_an_env_file_it_cannot_read(record.role)
     tree = Path(record.cwd)
@@ -17413,13 +17467,19 @@ def restart(
             )
             if replays is not None and choice.account is not None:
                 # The account it restarts on, which a take-over's `account` may make another
-                # than the record's: its hooks there before anything is stopped (SMOKE12 O1).
+                # than the record's: its intent's asking there and its hooks, before anything
+                # is stopped (#110's reopen; SMOKE12 O1).
+                starts_in = claude_accounts_core.agent_config_dir(choice.account)
+                if replays.home_mode is not None:
+                    _asks_as_its_intent_says(
+                        replays,
+                        starts_in,
+                        _recorded_launch_args(replays, record, permission_mode),
+                        installed,
+                        nothing="nothing was stopped",
+                    )
                 _hooks_installed_first(
-                    replays,
-                    claude_accounts_core.agent_config_dir(choice.account),
-                    Path(record.cwd),
-                    installed,
-                    nothing="nothing was stopped",
+                    replays, starts_in, Path(record.cwd), installed, nothing="nothing was stopped"
                 )
         # The replacement's spawn opens its window where no server may listen: from SSH on
         # macOS it would refuse to start one there for an agent whose login is in the

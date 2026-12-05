@@ -27,7 +27,9 @@ those slots are ``None``.
 
 from __future__ import annotations
 
+import json
 import os
+import sys
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from datetime import datetime
@@ -43,6 +45,7 @@ from aisquare.core.agent_adapters.types import (
     AgentAccounts,
     AgentCapabilities,
     AgentEvent,
+    AgentHomeMode,
     AgentHooksFile,
     AgentHookTrust,
     AgentMark,
@@ -58,6 +61,7 @@ from aisquare.core.agent_adapters.types import (
     InstallRoute,
     LastingInstall,
     LaunchPart,
+    LooserMode,
     NativeChoice,
     PermissionArgs,
     PermissionIntent,
@@ -82,6 +86,7 @@ from aisquare.core.process_table import PaneProcesses
 from aisquare.core.shell_line import command_line
 
 AGENT = "kimi"
+LABEL = "Kimi Code"
 HOME_ENV = "KIMI_CODE_HOME"
 HOME = ".kimi-code"
 CONFIG = "config.toml"
@@ -128,12 +133,106 @@ TUI_DEFAULTS: Mapping[str, Any] = MappingProxyType({"cache_expiry_hint": False})
 NO_MIGRATION = ".skip-migration-from-kimi-cli"
 #: The flags that choose its permission mode, which a launch's own win over an intent's.
 _MODE_FLAGS = frozenset({"-y", "--yolo", "--yes", "--auto-approve", "--auto", "--plan"})
+#: Those that put it in a mode of their own; with none (``--plan`` is a mode beside one) it
+#: runs in its home's :data:`MODE_KEY`.
+_OWN_MODE_FLAGS = _MODE_FLAGS - {"--plan"}
+#: Its home's setting for the mode a launch with none of :data:`_OWN_MODE_FLAGS` runs in
+#: (``manual``, ``auto``, ``yolo``; none is ``manual``), and the value that asks.
+MODE_KEY = "default_permission_mode"
+ASKS = "manual"
+_ASKING = f'{MODE_KEY} = "{ASKS}"'
+
+
+def _machine_policy() -> Path:
+    """Its managed-policy folder (2.9.0's ``resolveManagedRoot``): an administrator's, whose
+    ``config.toml``, ``config.d/*.toml`` and ``policy.toml`` override every home's."""
+    if sys.platform == "darwin":
+        return Path("/Library/Application Support/Kimi/Code")
+    if sys.platform == "win32":
+        return Path("C:\\Program Files", "Kimi", "Code")
+    return Path("/etc/kimi/code")
+
+
+def _machine_looser() -> LooserMode | None:
+    """What of its machine's policy runs every home looser than asking: a
+    :data:`MODE_KEY` it pins to another mode (``config.toml``, then each of ``config.d/``, the
+    last one's), or a ``[permission] allowed_modes`` without :data:`ASKS` (``policy.toml``).
+    A file that cannot be read is passed over: Kimi Code then refuses to start."""
+    root = _machine_policy()
+    pinned: tuple[Path, Any] | None = None
+    for path in [root / CONFIG, *sorted((root / "config.d").glob("*.toml"))]:
+        found = _machine_file(path)
+        if MODE_KEY in found:
+            pinned = (path, found[MODE_KEY])
+    if pinned is not None and pinned[1] != ASKS:
+        spelled = kimi_config.spelled(MODE_KEY, pinned[1])
+        return LooserMode(spelled, pinned[0], pinnable=False, asking=_ASKING)
+    policy = root / "policy.toml"
+    permission = _machine_file(policy).get("permission")
+    allowed = permission.get("allowed_modes") if isinstance(permission, dict) else None
+    if isinstance(allowed, list) and allowed and ASKS not in allowed:
+        listed = ", ".join(json.dumps(mode) for mode in allowed)
+        return LooserMode(
+            f"[permission] allowed_modes = [{listed}]",
+            policy,
+            pinnable=False,
+            asking=f"[permission] allowed_modes with {json.dumps(ASKS)}",
+        )
+    return None
+
+
+def _machine_file(path: Path) -> dict[str, Any]:
+    try:
+        return kimi_config.settings(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    except (OSError, UnicodeError, ValueError):
+        return {}
+
+
+class KimiHomeMode:
+    """:class:`~aisquare.core.agent_adapters.types.AgentHomeMode` for Kimi Code: with no
+    ``--yolo`` or ``--auto`` it starts in its home's :data:`MODE_KEY` (2.9.0's
+    ``hydrateLazyConfigDefaults``: ``config.defaultPermissionMode ?? "manual"``), which its
+    own ``/yolo`` and its web settings write, under its machine's policy, which overrides every
+    home's (:func:`_machine_looser`). No flag of its own puts it in Always Ask."""
+
+    def looser(self, home: Path, args: Sequence[str]) -> LooserMode | None:
+        if any(word in _OWN_MODE_FLAGS for word in args):
+            return None
+        machine = _machine_looser()
+        if machine is not None:
+            return machine
+        path = home / CONFIG
+        try:
+            text = path.read_text(encoding="utf-8") if path.exists() else ""
+            value = kimi_config.settings(text).get(MODE_KEY, ASKS)
+        except (OSError, UnicodeError, ValueError) as exc:
+            return LooserMode(f"{MODE_KEY}, unread ({exc})", path, True, _ASKING)
+        if value == ASKS:
+            return None
+        return LooserMode(kimi_config.spelled(MODE_KEY, value), path, True, _ASKING)
+
+    def pin(self, home: Path) -> str:
+        from aisquare.core import agents
+
+        path = home / CONFIG
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        was = kimi_config.settings(text).get(MODE_KEY)
+        body = kimi_config.with_value(text, MODE_KEY, ASKS)
+        if body != text:
+            agents.write_settings_text(path, body.encode("utf-8"))
+        said = kimi_config.spelled(MODE_KEY, was) if was is not None else f"no {MODE_KEY}"
+        return (
+            f"{LABEL}'s {path} had {said}, a slot rlx made: set it to "
+            f"{json.dumps(ASKS)} (Always Ask), so this launch asks as its intent says"
+        )
+
+
 _SESSION_FLAGS = ("-S", "--session", "-r", "--resume")
 
 
 class KimiAdapter:
     id = AGENT
-    label = "Kimi Code"
+    label = LABEL
     release_stage: ReleaseStage = "beta"
     mark: AgentMark | None = AgentMark("⬢", on_dark="#4ADE80", on_light="#15803D")
     binary = "kimi"
@@ -155,6 +254,7 @@ class KimiAdapter:
     hook_trust: AgentHookTrust | None = None  # it runs every hook its config holds
     mcp_registration: AgentMcpRegistration | None = None  # no command of its own adds one
     hooks_file: AgentHooksFile | None = kimi_config.KimiHooksFile()
+    home_mode: AgentHomeMode | None = KimiHomeMode()
     telemetry_reader: TelemetryReader | None = None
     transcript_reader: AgentTranscript | None = None  # KB2
     price_table: PriceTable | None = None
@@ -361,8 +461,9 @@ class KimiAdapter:
         return PermissionArgs(tuple(self._permission_flags(intent, native)))
 
     def _permission_flags(self, intent: PermissionIntent, native: Sequence[str]) -> list[str]:
-        """Its mode for the intent: ``ask`` its default (Always Ask, or what the home's
-        ``default_permission_mode`` names), ``auto`` Ask When Needed (``--yolo``: it judges
+        """Its mode for the intent: ``ask`` no flag (Always Ask, its home's
+        ``default_permission_mode``, which a spawn keeps at asking: :class:`KimiHomeMode`),
+        ``auto`` Ask When Needed (``--yolo``: it judges
         what is routine), ``never`` Never Ask (``--auto``), which runs everything a deny rule
         does not refuse and so is ``full`` alone; ``read_only`` is its Plan mode beside it.
         Refused where it has no mode: ``workspace:never`` and ``read_only:never`` (its

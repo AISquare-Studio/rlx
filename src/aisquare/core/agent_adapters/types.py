@@ -1144,6 +1144,37 @@ class AgentHooksFile(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class LooserMode:
+    """A setting outside a launch's arguments that runs it looser than they ask
+    (:meth:`AgentHomeMode.looser`): the ``setting`` as its file spells it, the ``path`` of
+    that file, whether it is the home's own (``pinnable``: a slot rlx made is rlx's to set
+    right) or a machine's policy, which no launch overrides, and the setting that asks
+    (``asking``), as the file would spell it."""
+
+    setting: str
+    path: Path
+    pinnable: bool
+    asking: str
+
+
+class AgentHomeMode(Protocol):
+    """For an agent that no flag puts in a mode that asks: the home's setting a launch with
+    no mode flag of the agent's runs in, the mode an ``ask`` intent gives it (Kimi Code's
+    ``default_permission_mode`` in ``config.toml``, which its own ``/yolo`` writes). A spawn
+    asks it of the home its window starts in, and never runs an ``ask`` intent looser."""
+
+    def looser(self, home: Path, args: Sequence[str]) -> LooserMode | None:
+        """What would run a launch with ``args`` in ``home`` looser than asking: ``None`` where
+        ``args`` name a mode of the agent's own, or nothing does (it asks)."""
+        ...
+
+    def pin(self, home: Path) -> str:
+        """``home``'s own setting put at asking, the rest of its file as it was; the note that
+        says so. ``OSError`` or ``ValueError`` where it cannot be."""
+        ...
+
+
 CallAsk = Literal["tool", "question", "plan", "subagent"]
 """What a pending call waits on the human for (:meth:`AgentTranscript.call_asks`)."""
 
@@ -1721,6 +1752,12 @@ class AgentAdapter(Protocol):
     def hooks_file(self) -> AgentHooksFile | None:
         """How its hooks file (:attr:`settings_name`) is read and written, where it is not
         JSON (:class:`AgentHooksFile`); ``None`` for a JSON one."""
+        ...
+
+    @property
+    def home_mode(self) -> AgentHomeMode | None:
+        """Where its home names the mode an ``ask`` intent runs it in, for an agent no flag
+        puts in a mode that asks (:class:`AgentHomeMode`); ``None`` where one does."""
         ...
 
     @property

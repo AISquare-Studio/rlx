@@ -354,3 +354,172 @@ def test_a_start_that_comes_before_its_input_is_read_is_given_its_moment(
     )  # fmt: skip
     assert result == ("yes", True) and typed == ["go on"]
     assert slept == ([fleet_service._PROMPT_SETTLE] if settles else [])
+
+
+# --- an intent that asks never runs looser (the #110 reopen) -------------------------------
+
+MODE_LINE = 'default_permission_mode = "{}"  # set by its web settings\n'
+
+
+@pytest.fixture
+def no_machine_policy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Its machine's policy folder, empty, under this test's: never the real one's."""
+    from aisquare.core.agent_adapters import kimi
+
+    root = tmp_path / "machine"
+    monkeypatch.setattr(kimi, "_machine_policy", lambda: root)
+    return root
+
+
+def _kimi_home(tmp_path: Path, config: str | None) -> Path:
+    home = tmp_path / "kimi-home"
+    home.mkdir(parents=True, exist_ok=True)
+    if config is not None:
+        (home / "config.toml").write_text(config, encoding="utf-8")
+    return home
+
+
+@pytest.mark.parametrize("mode", ["auto", "yolo"])
+@pytest.mark.parametrize("intent", ["workspace:ask", "read_only:ask", "full:ask"])
+def test_an_intent_that_asks_reads_its_homes_mode_and_finds_it_looser(
+    tmp_path: Path, no_machine_policy: Path, mode: str, intent: str
+) -> None:
+    """2.9.0 starts in its home's ``default_permission_mode`` when no ``--yolo`` or ``--auto``
+    names one (``--plan`` is beside one): the tester's p1f (``auto``, Never Ask) and p9
+    (``--plan``, Never Ask plan) ran a write unasked. ``auto`` and ``yolo`` are each looser,
+    named as the file spells them, with the line that asks."""
+    from aisquare.core.agent_adapters.types import LooserMode
+
+    home = _kimi_home(tmp_path, MODE_LINE.format(mode) + THEIRS)
+    args = KIMI.permission_args(PermissionIntent.parse(intent), "coder").args
+    assert KIMI.home_mode is not None
+    assert KIMI.home_mode.looser(home, args) == LooserMode(
+        f'default_permission_mode = "{mode}"',
+        home / "config.toml",
+        pinnable=True,
+        asking='default_permission_mode = "manual"',
+    )
+
+
+@pytest.mark.parametrize(
+    ("config", "args"),
+    [
+        (None, []),  # no file: Always Ask
+        (THEIRS, ["--plan"]),  # no key: Always Ask
+        (MODE_LINE.format("manual"), []),
+        (MODE_LINE.format("auto"), ["--yolo"]),  # a mode of its own: the home's is not read
+        (MODE_LINE.format("yolo"), ["--plan", "--yolo"]),
+        (MODE_LINE.format("yolo"), ["--auto"]),
+        (MODE_LINE.format("auto"), ["-y"]),
+    ],
+)
+def test_a_home_that_asks_or_a_mode_of_its_own_is_not_looser(
+    tmp_path: Path, no_machine_policy: Path, config: str | None, args: list[str]
+) -> None:
+    assert KIMI.home_mode is not None
+    assert KIMI.home_mode.looser(_kimi_home(tmp_path, config), args) is None
+
+
+def test_its_pin_sets_the_mode_to_ask_in_place_and_keeps_every_other_line(
+    tmp_path: Path, no_machine_policy: Path
+) -> None:
+    """In a slot rlx made: the one line set to ``manual`` where it was, its comment gone with
+    it, every other line (the operator's hooks among them) as it was; the note names the file
+    and what it had. Once set, the home asks."""
+    before = MODE_LINE.format("yolo") + THEIRS
+    home = _kimi_home(tmp_path, before)
+    assert KIMI.home_mode is not None
+
+    said = KIMI.home_mode.pin(home)
+
+    after = (home / "config.toml").read_text(encoding="utf-8")
+    assert after == 'default_permission_mode = "manual"\n' + THEIRS
+    assert said == (
+        f'Kimi Code\'s {home / "config.toml"} had default_permission_mode = "yolo", a slot rlx '
+        'made: set it to "manual" (Always Ask), so this launch asks as its intent says'
+    )
+    assert KIMI.home_mode.looser(home, []) is None
+
+
+def test_with_value_sets_a_top_level_key_before_any_table_and_refuses_one_it_cannot_keep() -> None:
+    with_value = kimi_config.with_value
+    assert with_value("", "k", "v") == 'k = "v"\n'
+    assert with_value('a = 1\n[t]\nk = "x"\n', "k", "v") == 'a = 1\nk = "v"\n\n[t]\nk = "x"\n'
+    assert with_value('a = 1\r\nk = "x"\r\n', "k", "v") == 'a = 1\r\nk = "v"\r\n'
+    assert with_value("\"k\" = 'x'\n", "k", "v") == 'k = "v"\n'
+    with pytest.raises(ValueError, match="not set on a line of its own"):
+        with_value('k = """\nx"""\n', "k", "v")
+    with pytest.raises(ValueError, match="not valid TOML"):
+        with_value("k = ", "k", "v")
+
+
+@pytest.mark.parametrize(
+    ("files", "found"),
+    [
+        ({"config.toml": MODE_LINE.format("yolo")}, ("config.toml", '= "yolo"')),
+        (  # the last of config.d wins
+            {
+                "config.toml": MODE_LINE.format("manual"),
+                "config.d/10-a.toml": MODE_LINE.format("auto"),
+                "config.d/20-b.toml": MODE_LINE.format("yolo"),
+            },
+            ("config.d/20-b.toml", '= "yolo"'),
+        ),
+        (
+            {"policy.toml": '[permission]\nallowed_modes = ["yolo", "auto"]\n'},
+            ("policy.toml", 'allowed_modes = ["yolo", "auto"]'),
+        ),
+        ({"policy.toml": '[permission]\nallowed_modes = ["yolo", "manual"]\n'}, None),
+        ({"config.d/10-a.toml": MODE_LINE.format("manual")}, None),
+        ({"config.toml": "not toml ["}, None),  # Kimi Code refuses to start on it
+    ],
+)
+def test_its_machines_policy_overrides_every_home_and_is_never_pinned(
+    tmp_path: Path, no_machine_policy: Path, files: dict[str, str], found: tuple[str, str] | None
+) -> None:
+    """Its managed policy (``/etc/kimi/code`` on Linux, read on 2.9.0) pins a mode over every
+    home's and every flag's: looser there is ``pinnable`` false, whatever the home says."""
+    for name, text in files.items():
+        (no_machine_policy / name).parent.mkdir(parents=True, exist_ok=True)
+        (no_machine_policy / name).write_text(text, encoding="utf-8")
+    home = _kimi_home(tmp_path, MODE_LINE.format("manual"))
+    assert KIMI.home_mode is not None
+
+    looser = KIMI.home_mode.looser(home, ["--plan"])
+
+    if found is None:
+        assert looser is None
+        return
+    assert looser is not None and not looser.pinnable
+    assert looser.path == no_machine_policy / found[0]
+    assert found[1] in looser.setting, looser
+
+
+def test_a_kimi_spawn_on_a_home_of_yours_that_would_not_ask_is_refused_naming_file_and_line(
+    tmp_path: Path, no_machine_policy: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The fleet's gate with Kimi Code's own reading (KB1 has no Kimi slots: every home is
+    yours): refused, the file unwritten; as a slot rlx made, set to ask with the note."""
+    home = _kimi_home(tmp_path, MODE_LINE.format("auto") + THEIRS)
+    args = KIMI.permission_args(PermissionIntent.parse("workspace:ask"), "coder").args
+
+    with pytest.raises(fleet_service.FleetError) as refused:
+        fleet_service._asks_as_its_intent_says(KIMI, home, args, [])
+
+    assert str(refused.value) == (
+        "Kimi Code would run this launch without asking what its intent asks: "
+        f'{home / "config.toml"} sets default_permission_mode = "auto", in a home of yours '
+        "that rlx does not write at a launch, and Kimi Code starts in that mode when no flag "
+        'names one — nothing was started; with default_permission_mode = "manual" there, or '
+        "the line taken out, it asks"
+    )
+    assert (home / "config.toml").read_text(encoding="utf-8") == MODE_LINE.format("auto") + THEIRS
+    fleet_service._asks_as_its_intent_says(CLAUDE, home, [], [])  # no home_mode: not read
+
+    from aisquare.core import claude_accounts
+
+    monkeypatch.setattr(claude_accounts, "managed_slot", lambda h, a: 2)
+    notes: list[str] = []
+    fleet_service._asks_as_its_intent_says(KIMI, home, args, notes)
+    assert notes and 'set it to "manual" (Always Ask)' in notes[0], notes
+    assert 'default_permission_mode = "manual"\n' in (home / "config.toml").read_text("utf-8")

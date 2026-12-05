@@ -349,3 +349,109 @@ def test_rlx_launch_kimi_by_hand_reaches_its_prompt_joins_the_board_and_asks_for
             "its SessionEnd",
             pane,
         )
+
+
+# --- an intent that asks never runs looser (the #110 reopen) -------------------------------
+
+#: Each role's intent that asks: Always Ask, and the reviewer's Plan mode beside it. With a
+#: home of ``default_permission_mode = "auto"`` they ran Never Ask, and Never Ask plan: a told
+#: write ran unasked (tester's p1f and p9 on #833).
+ASKING = [("coder", "workspace:ask"), ("reviewer", "read_only:ask")]
+
+
+def _home_set_to(kit: Kit, mode: str) -> str:
+    """The home's ``config.toml`` with ``default_permission_mode = mode`` above its hooks, as
+    Kimi Code's own ``/yolo`` and its web settings leave it; its text."""
+    path = kit.home / "config.toml"
+    text = f'default_permission_mode = "{mode}"\n' + path.read_text(encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
+    return text
+
+
+@pytest.mark.parametrize("mode", ["auto", "yolo"])
+@pytest.mark.parametrize(("role", "intent"), ASKING)
+def test_an_ask_spawn_on_a_home_of_yours_set_looser_is_refused_before_kimi_runs(
+    stub: Stub,
+    keychain_fake_for_children: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    role: str,
+    intent: str,
+) -> None:
+    """Your own home (KB1 has no Kimi slots): rlx does not write it at a launch, so the spawn
+    is refused before any window, naming the file and the line; the home keeps its text, no
+    agent row is made and the model is never asked."""
+    with kimi_kit(stub, monkeypatch) as kit:
+        before = _home_set_to(kit, mode)
+
+        with pytest.raises(fleet.FleetError) as refused:
+            fleet.spawn(kit.project, role, agent=AGENT, permission_mode=intent)
+
+        said = str(refused.value)
+        assert f'{kit.home / "config.toml"} sets default_permission_mode = "{mode}"' in said
+        assert 'with default_permission_mode = "manual" there' in said, said
+        assert (kit.home / "config.toml").read_text(encoding="utf-8") == before
+        with store_session() as handle:
+            assert not handle.fleet_agents(kit.project.id)
+    assert not kit.turns()
+
+
+@pytest.mark.parametrize("mode", ["auto", "yolo"])
+@pytest.mark.parametrize(("role", "intent"), ASKING)
+def test_an_ask_spawn_in_a_slot_rlx_made_is_set_to_ask_and_asks_before_a_write(
+    stub: Stub,
+    keychain_fake_for_children: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    role: str,
+    intent: str,
+) -> None:
+    """In a slot rlx made (its home taken as one, as KB2's will be), the spawn sets the home
+    to ``manual`` before the window starts and says so; then a told write is asked for, the
+    board reads ``attention``, and declined it never happens."""
+    with kimi_kit(stub, monkeypatch) as kit:
+        _home_set_to(kit, mode)
+        from aisquare.core import claude_accounts as slots
+
+        def made(home: Any, agent: Any = None) -> int | None:
+            return 2 if agent == AGENT and Path(home) == kit.home else None
+
+        monkeypatch.setattr(slots, "managed_slot", made)
+        written = kit.home.parent / f"written-by-{role}.txt"
+        # On a task: its kickoff is typed and its first message starts its session (lazily).
+        task, _ = team.add_task(f"native fixture task: {role} says hello", role=role)
+
+        receipt = fleet.spawn(
+            kit.project, role, agent=AGENT, permission_mode=intent, task_id=task.id
+        )
+
+        row = receipt.agent
+        pane = row.pane_id
+        kit.until(lambda: kit.row(row.label).first_prompt == "acked", 120, "kickoff", pane)
+        sid = kit.until(lambda: kit.row(row.label).session_id, 120, "its session id", pane)
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the kickoff", pane)
+
+        fleet.tell(kit.project, row.label, f"[[bash touch {written} && echo {TOOL_WORD}]]")
+
+        kit.until(
+            lambda: kit.state(sid) == "attention" or written.exists(),
+            120,
+            "its approval asked",
+            pane,
+        )
+        assert not written.exists(), f"written unasked:\n{kit.screen(pane)}"
+        assert "Run this command?" in kit.screen(pane)
+        kit.srv.run("send-keys", "-t", pane, "Escape")  # declined
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the refusal", pane)
+        assert not written.exists(), "declined: never written"
+        assert [n for n in receipt.notes if 'set it to "manual" (Always Ask)' in n], receipt.notes
+        settings = tomllib.loads((kit.home / "config.toml").read_text(encoding="utf-8"))
+        assert settings["default_permission_mode"] == "manual"
+        assert len(settings["hooks"]) == len(_adapter().capabilities.hooks), "its hooks kept"
+        fleet.stop(kit.project, row.label)
+        kit.until(
+            lambda: (s := kit.session(sid)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            pane,
+        )

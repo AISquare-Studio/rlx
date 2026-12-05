@@ -568,9 +568,11 @@ def test_permission_intent_maps_every_combination(adapter: AgentAdapter) -> None
             except ValueError as exc:
                 assert str(exc), "a refused intent says why"
                 continue
-            # No flag only for asking, where asking is the agent's own default (Kimi Code's
-            # Always Ask has none to give).
-            assert args or approvals == "ask", intent
+            # No flag only for asking, and only for an agent no flag puts in a mode that asks,
+            # whose home's setting a spawn keeps at asking (`home_mode`: Kimi Code's Always Ask
+            # has no flag). Every other agent's every intent is a flag: Claude Code's and
+            # Codex's `ask` are pinned here as their `auto` and `never` are.
+            assert args or (approvals == "ask" and adapter.home_mode is not None), intent
             assert all(isinstance(arg, str) for arg in args)
     expected = EXPECTED_PERMISSIONS[adapter.id]
     for role, flags in expected.items():
@@ -1288,10 +1290,17 @@ def _written(moment: dict[str, Any], path: Path) -> Path:
     return path
 
 
+#: An agent whose transcript reader is still to come, and the card it comes in: its rows have
+#: no card and an empty page until then (the protocol's None). Any other agent without one
+#: fails: Remote would read nothing of it.
+_READER_TO_COME = {"kimi": "KB2 of #110"}
+
+
 def _reader(adapter: AgentAdapter) -> Any:
     reader = adapter.transcript_reader
-    if reader is None:  # the protocol's None: its rows have no card and an empty page
-        pytest.skip(f"{adapter.id} has no transcript_reader yet: Remote reads nothing of it")
+    if reader is None and adapter.id in _READER_TO_COME:
+        pytest.skip(f"{adapter.id} has no transcript_reader until {_READER_TO_COME[adapter.id]}")
+    assert reader is not None, f"{adapter.id} has no transcript_reader: Remote reads nothing of it"
     return reader
 
 

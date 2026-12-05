@@ -6,6 +6,8 @@ setting it has; :class:`KimiHooksFile` reads and writes them as the document
 ``core.agents`` edits, and keeps the rest of the file's text as it was. Its ``tui.toml``
 and ``config.toml`` take the switches a launch sets where the operator set none
 (:func:`with_defaults`), and its ``mcp.json`` the servers it starts (:func:`with_servers`).
+A slot rlx made has its ``default_permission_mode`` set to ask (:func:`with_value`) before
+a launch that asks.
 """
 
 from __future__ import annotations
@@ -215,6 +217,45 @@ def with_defaults(text: str, defaults: Mapping[str, Any]) -> tuple[str, tuple[st
     if _loads(body) != {**data, **missing}:
         raise ValueError("its top-level settings cannot be added to")
     return body, kept
+
+
+def settings(text: str) -> dict[str, Any]:
+    """``text`` (a TOML file of Kimi Code's) as its settings; ``{}`` for none. ``ValueError``
+    for a file that is no TOML."""
+    return _loads(text)
+
+
+def spelled(key: str, value: Any) -> str:
+    """``key = value`` as a TOML file spells it (``default_permission_mode = "auto"``)."""
+    return _dumps({key: value}).strip()
+
+
+def with_value(text: str, key: str, value: Any) -> str:
+    """``text`` (a TOML file of Kimi Code's) with its top-level ``key`` set to ``value``: the
+    one line that sets it replaced where the file sets it, else the key put before its first
+    table (:func:`with_defaults`); every other line as it was. ``ValueError`` for a file that
+    is no TOML, or whose ``key`` is not set on one line of its own."""
+    data = _loads(text)
+    if key not in data:
+        return with_defaults(text, {key: value})[0]
+    crlf = "\r\n" in text
+    lines = text.replace("\r\n", "\n").splitlines(keepends=True)
+    end = next((n for n, line in enumerate(lines) if _ANY_HEADER.match(line)), len(lines))
+    name = re.escape(key)
+    sets = re.compile(rf"""^\s*(?:{name}|"{name}"|'{name}')\s*=""")
+    found = [n for n in range(end) if sets.match(lines[n])]
+    if len(found) == 1:
+        lines[found[0]] = _dumps({key: value})
+    body = "".join(lines)
+    if crlf:
+        body = body.replace("\n", "\r\n")
+    try:
+        kept = _loads(body) == {**data, key: value}
+    except ValueError:  # a value over more than one line, its first replaced
+        kept = False
+    if not kept:
+        raise ValueError(f"its {key} is not set on a line of its own that aisquare can set")
+    return body
 
 
 def with_servers(text: str, servers: Mapping[str, Any]) -> str:

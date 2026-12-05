@@ -226,6 +226,7 @@ class ClaudeCodeAdapter:
     plugin = ClaudeCodePlugin()
     mcp_registration = ClaudeCodeMcp()
     hooks_file = None  # a JSON hooks file
+    home_mode = None  # a flag puts it in a mode that asks
     screen: AgentScreen | None = AgentScreen(
         start_dialog_mark="Enter to confirm",
         screen_prompt=prompt_showing,

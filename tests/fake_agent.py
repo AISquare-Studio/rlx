@@ -654,6 +654,7 @@ class FakeAgentAdapter:
     plugin = None
     mcp_registration = None
     hooks_file = None  # a JSON hooks file
+    home_mode = None  # a flag puts it in a mode that asks
     telemetry_reader: TelemetryReader | None = None
     transcript_reader: AgentTranscript | None = FakeTranscript()
     price_table: PriceTable | None = PRICES

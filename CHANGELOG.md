@@ -43,7 +43,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   own (folder trust, auto-update, fullscreen notice, feedback survey), has its kickoff typed,
   joins the board with its first message, and takes `tell`, `stop` (`/exit`) and `restart`,
   which resumes the same session (`kimi -S <id>`). A coder runs Ask When Needed (`--yolo`);
-  a reviewer adds `--plan`; `full:never` is `--auto`, and only when a role names it. Its
+  a reviewer adds `--plan`; `full:never` is `--auto`, and only when a role names it. An
+  intent that asks (`workspace:ask`, `read_only:ask`, `full:ask`) has no flag of Kimi Code's:
+  it starts in its home's `default_permission_mode`, which Kimi Code's own `/yolo` writes. So
+  a spawn there refuses, naming the file and the line, when your home sets another mode, or
+  when your machine's Kimi Code policy does: an intent that asks never runs looser. Its
   accounts, usage, limits and transcripts, and its screens in rlx's windows, come next. In a
   terminal of your own, Kimi Code asks once per folder whether to trust it, as it always does.
 
@@ -53,7 +57,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reads and writes its own format; Kimi Code's `[[hooks]]` tables in `config.toml` keep
   every other line of the file. `capabilities.resumes_at_its_prompt` is an agent whose
   resumed session starts at rest at its prompt, though a new one starts with its first
-  message. CI runs `tests/test_kimi_native.py` on Kimi Code 2.9.0 against a loopback model
+  message. `home_mode` (`types.AgentHomeMode`) is an agent no flag puts in a mode that
+  asks: the home's setting is set to asking in a slot rlx made before its window starts,
+  and refused in a home of the user's. CI runs `tests/test_kimi_native.py` on Kimi Code 2.9.0 against a loopback model
   with a fake key (`python -m tests.run_kimi_native --version 2.9.0 --no-skips`).
 
 ## [0.10.2.1] - 2026-12-03

@@ -35,7 +35,13 @@ from aisquare.cli.ui.views.welcome import claude_text
 from aisquare.core import agents as agent_core
 from aisquare.core import claude_accounts as accounts_core
 from aisquare.core.agent_adapters import register, unregister
-from aisquare.core.agent_adapters.types import AgentAdapter, stage_mark, staged_label
+from aisquare.core.agent_adapters.types import (
+    AgentAdapter,
+    AgentHomeMode,
+    LooserMode,
+    stage_mark,
+    staged_label,
+)
 from aisquare.core.selfcli import CliResult
 from aisquare.models import ClaudeAccount, ClaudeUsage
 from aisquare.services import agents as agents_service
@@ -1563,12 +1569,16 @@ THEIRS = b'{\n  "general": {"vimMode": true}\n}\n'
 
 @contextmanager
 def _a_fleet_running_it(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, in_its_home: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    in_its_home: bool,
+    home_mode: AgentHomeMode | None = None,
 ) -> Iterator[tuple[AgentAdapter, Any, Any]]:
-    """The Gemini-shaped agent registered declaring ``hooks_before_launch`` as ``in_its_home``,
-    its binary and Claude Code's on ``PATH``, the fleet on a fake tmux and a fake clock (each
-    start taken as come, as the fleet suite's own fixtures take it): the agent, the fake tmux
-    and a project, coders in its root."""
+    """The Gemini-shaped agent registered declaring ``hooks_before_launch`` as ``in_its_home``
+    (and ``home_mode``), its binary and Claude Code's on ``PATH``, the fleet on a fake tmux and
+    a fake clock (each start taken as come, as the fleet suite's own fixtures take it): the
+    agent, the fake tmux and a project, coders in its root."""
     from aisquare.core.agent_adapters.types import AgentCapabilities
     from aisquare.core.config import FleetRoleSettings, load_config, save_config
     from aisquare.core.orchestrator import team_project
@@ -1582,6 +1592,7 @@ def _a_fleet_running_it(
         )
 
     adapter = Kind()
+    adapter.home_mode = home_mode  # the instance's, this test's alone
     monkeypatch.delenv(adapter.home_env, raising=False)
     register(adapter)
     try:
@@ -1741,6 +1752,128 @@ def test_a_take_over_restart_onto_its_own_unconnected_home_is_refused_before_the
         with store_session() as store:
             row = store.get_fleet_agent(agent.id)
         assert row is not None and row.ended_at is None, "still running where it was"
+
+
+class _ModeOfItsHome:
+    """:class:`AgentHomeMode` for the Gemini-shaped agent, as Kimi Code's is: with no
+    ``--own-mode`` it runs in its settings file's ``"mode"``, which asks when ``"ask"`` or
+    unset; ``machine`` a machine's policy that overrides every home's."""
+
+    def __init__(self, *, machine: bool = False) -> None:
+        self.machine = machine
+
+    def looser(self, home: Path, args: Any) -> LooserMode | None:
+        if "--own-mode" in args:
+            return None
+        if self.machine:
+            return LooserMode('"mode": "never"', Path("/machine/policy.json"), False, ASKING)
+        path = home / GeminiShapedAdapter.settings_name
+        mode = json.loads(path.read_text(encoding="utf-8")).get("mode", "ask")
+        return None if mode == "ask" else LooserMode(f'"mode": "{mode}"', path, True, ASKING)
+
+    def pin(self, home: Path) -> str:
+        path = home / GeminiShapedAdapter.settings_name
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**settings, "mode": "ask"}), encoding="utf-8")
+        return f"{path}: set to ask"
+
+
+ASKING = '"mode": "ask"'
+#: A home's settings that run a launch with no mode flag of the agent's looser than asking.
+LOOSE = b'{"general": {"vimMode": true}, "mode": "never"}'
+
+
+def test_a_spawn_keeps_an_ask_intent_asking_where_the_agents_home_names_its_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``AgentAdapter.home_mode`` decides it, never the agent's name (the #110 reopen: Kimi
+    Code's ``workspace:ask`` ran in Never Ask, from its home's ``default_permission_mode``).
+    In a slot aisquare made the home's setting is put at asking before the window starts,
+    with the note the receipt shows. In the user's own home it is refused before any window,
+    naming the file, the setting and the one that asks, the home written nothing. A launch
+    whose own flag names the mode is not asked about."""
+    from aisquare.services import fleet as fleet_service
+
+    with _a_fleet_running_it(
+        tmp_path, monkeypatch, in_its_home=False, home_mode=_ModeOfItsHome()
+    ) as (adapter, tmux, project):
+        slot = _slot_of(adapter)
+        made = accounts_core.agent_config_dir(slot)
+        (made / adapter.settings_name).write_bytes(LOOSE)
+        own = _its_own_home(adapter)
+        (own / adapter.settings_name).write_bytes(LOOSE)
+
+        on_slot = fleet_service.spawn(project, "coder", agent=adapter.id, account=str(slot.slot))
+
+        settings = json.loads((made / adapter.settings_name).read_text(encoding="utf-8"))
+        assert settings == {"general": {"vimMode": True}, "mode": "ask"}
+        assert f"{made / adapter.settings_name}: set to ask" in on_slot.notes, on_slot.notes
+        windows = len(tmux.spawned)
+        with pytest.raises(fleet_service.FleetError) as refused:
+            fleet_service.spawn(project, "coder", agent=adapter.id)
+        said = str(refused.value)
+        assert f'{own / adapter.settings_name} sets "mode": "never"' in said, said
+        assert "a home of yours that rlx does not write at a launch" in said, said
+        assert f"nothing was started; with {ASKING} there" in said, said
+        assert len(tmux.spawned) == windows, "no window"
+        assert (own / adapter.settings_name).read_bytes() == LOOSE, "the user's home unwritten"
+
+        fleet_service.spawn(project, "coder", agent=adapter.id, agent_args=["--own-mode"])
+        assert len(tmux.spawned) == windows + 1, "its own flag names the mode"
+        assert (own / adapter.settings_name).read_bytes() == LOOSE
+
+
+def test_a_machines_policy_that_runs_every_home_looser_is_refused_in_a_slot_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A setting no launch overrides (``LooserMode.pinnable`` false: Kimi Code's managed
+    policy) is refused in a slot aisquare made as well, the slot written nothing."""
+    from aisquare.services import fleet as fleet_service
+
+    with _a_fleet_running_it(
+        tmp_path, monkeypatch, in_its_home=False, home_mode=_ModeOfItsHome(machine=True)
+    ) as (adapter, tmux, project):
+        slot = _slot_of(adapter)
+        made = accounts_core.agent_config_dir(slot)
+
+        with pytest.raises(fleet_service.FleetError) as refused:
+            fleet_service.spawn(project, "coder", agent=adapter.id, account=str(slot.slot))
+
+        said = str(refused.value)
+        assert '/machine/policy.json sets "mode": "never", its machine\'s policy' in said.replace(
+            "\\", "/"
+        ), said
+        assert not tmux.spawned
+        assert (made / adapter.settings_name).read_bytes() == THEIRS
+
+
+def test_a_take_over_restart_onto_a_home_that_would_not_ask_is_refused_before_the_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart's own gate asks it of the home it moves to, before the stop: the agent runs
+    on, its window unkilled and nothing typed, and the user's home keeps its bytes."""
+    from aisquare.services import fleet as fleet_service
+
+    with _a_fleet_running_it(
+        tmp_path, monkeypatch, in_its_home=False, home_mode=_ModeOfItsHome()
+    ) as (adapter, tmux, project):
+        slot = _slot_of(adapter)
+        own = _its_own_home(adapter)
+        (own / adapter.settings_name).write_bytes(LOOSE)
+        plain = accounts_core.default_account(agent=adapter.id)
+        agent = fleet_service.spawn(
+            project, "coder", agent=adapter.id, account=str(slot.slot)
+        ).agent
+
+        with pytest.raises(fleet_service.FleetError) as refused:
+            fleet_service.restart(project, agent.label, account=str(plain.slot))
+
+        said = str(refused.value)
+        assert f'{own / adapter.settings_name} sets "mode": "never"' in said, said
+        assert "nothing was stopped" in said, said
+        assert (own / adapter.settings_name).read_bytes() == LOOSE
+        assert agent.pane_id not in tmux.killed
+        assert not [typed for typed in tmux.typed if typed[0] == agent.pane_id], "no /exit"
 
 
 # --- the files a new agent touches ---------------------------------------------------------
