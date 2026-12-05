@@ -73,11 +73,34 @@ DEAD_PROXY = "http://127.0.0.1:9"
 PROXY_VARS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy")
 
 
+#: Spawns the hold test makes before it calls a machine too loaded for 2.9.0's 2 s policy fetch.
+POLICY_TRIES = 3
+
+
 class KimiService(_Messages):
     """The stub as Kimi Code's own service too (KB3): its ``client_configs`` answers the upgrade
     policy with :attr:`Stub.minimum`, when set, as the least CLI version that may run (2.9.0
     posts ``{"name": "client_upgrade_policy"}`` there before its start), and nothing else.
-    Each config asked for is kept, by name, in the stub's ``asked`` when the test gave it one."""
+    Each config asked for is kept, by name, in the stub's ``asked`` when the test gave it one,
+    and a connection that closed before its first request line is counted in its ``dropped``:
+    2.9.0 gives its policy fetch 2 s (``AbortSignal.timeout(2e3)``, no setting moves it, and
+    its preflight reads no cache), and on a loaded machine it can give up before it sends a
+    byte, then start at its prompt."""
+
+    def setup(self) -> None:
+        super().setup()
+        self.requests = 0
+
+    def handle_one_request(self) -> None:
+        self.raw_requestline = b""
+        try:
+            super().handle_one_request()
+        except ConnectionResetError:
+            self.close_connection = True
+        if self.raw_requestline:
+            self.requests += 1
+        elif not self.requests and isinstance(getattr(self.server, "dropped", None), list):
+            self.server.dropped.append(time.monotonic())  # type: ignore[attr-defined]
 
     def do_POST(self) -> None:
         if not self.path.split("?", 1)[0].endswith("/client_configs"):
@@ -662,11 +685,18 @@ def test_a_kimi_spawned_while_its_service_demands_an_upgrade_is_held_there_never
     option ``Install update now`` (here, the network shut, ``Retry update``), which an Enter
     picks. A spawn's first prompt is not typed there, its receipt says so, and ``fleet ls``
     reads the row at that dialog with its words, never a ``waiting`` to type at. Before KB3
-    the prompt's Enter answered it."""
+    the prompt's Enter answered it.
+
+    It waits on the policy POST, never on a clock: a spawn whose Kimi gave up on its fetch
+    (:class:`KimiService`'s ``dropped``) drew no upgrade, so it is stopped and spawned again,
+    at most :data:`POLICY_TRIES` times, and the hold is checked only on a spawn whose POST
+    was answered."""
     stub.RequestHandlerClass = KimiService
     stub.minimum = "99.0.0"  # type: ignore[attr-defined]
     asked: list[str | None] = []
     stub.asked = asked  # type: ignore[attr-defined]
+    dropped: list[float] = []
+    stub.dropped = dropped  # type: ignore[attr-defined]
     with kimi_kit(stub, monkeypatch) as kit:
         for key in PROXY_VARS:  # its update check never leaves the machine
             monkeypatch.setenv(key, DEAD_PROXY)
@@ -676,10 +706,29 @@ def test_a_kimi_spawned_while_its_service_demands_an_upgrade_is_held_there_never
         assert skipped is None, (
             f"Kimi skips its forced upgrade (install source unsupported): {skipped}"
         )
-        task, _ = team.add_task("native fixture task: held at the upgrade", role="coder")
-        receipt = fleet.spawn(kit.project, "coder", agent=AGENT, task_id=task.id)
+        for tried in range(1, POLICY_TRIES + 1):
+            title = f"native fixture task: held at the upgrade ({tried})"
+            task, _ = team.add_task(title, role="coder")
+            receipt = fleet.spawn(kit.project, "coder", agent=AGENT, task_id=task.id)
+            kit.until(
+                lambda: "client_upgrade_policy" in asked or dropped,
+                10,
+                f"Kimi never asked for its upgrade policy: {asked}",
+                receipt.agent.pane_id,
+            )
+            if "client_upgrade_policy" in asked:
+                break
+            # Kimi gave up on the fetch within its 2 s and started at its prompt: not the hold.
+            fleet.stop(kit.project, receipt.agent.label, force=True)
+            dropped.clear()
+            with stub.lock:
+                stub.turns.clear()
+        else:
+            pytest.fail(
+                f"Kimi gave up on its upgrade policy within its 2 s on all {POLICY_TRIES} spawns "
+                "(a loaded machine?); the hold was never reached"
+            )
         pane = receipt.agent.pane_id
-        assert "client_upgrade_policy" in asked, f"Kimi never asked for its upgrade policy: {asked}"
         assert "Kimi Code Upgrade Required" in kit.screen(pane), kit.screen(pane)
         assert any("NOT typed" in note for note in receipt.notes), receipt.notes
         (status,) = [
