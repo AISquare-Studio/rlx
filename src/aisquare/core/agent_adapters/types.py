@@ -2692,6 +2692,12 @@ class AgentAccounts(Protocol):
     login names nobody: Kimi Code's ``/me`` answer (decision 104). ``None`` for an agent whose
     login file names its person (Claude Code's ``.claude.json``, Codex's ``auth.json``)."""
 
+    carry: SessionCarry | None
+    """How a session moves to another of the agent's slots and resumes there, for an agent
+    whose sessions live in their slot's home (``capabilities.resumes_across_homes`` False):
+    Kimi Code's (decision 115). ``None`` for one whose session another home resumes as it is
+    (Claude Code's) or none can carry (Codex's): its switch across homes starts fresh."""
+
     def plain_home(self, home: Path, plain: Mapping[str, str]) -> Path:
         """The plain home, from the shell's own launch variables (``plain``)."""
         ...
@@ -2835,6 +2841,60 @@ class SlotProfile(Protocol):
         (``services.claude_accounts.complete_sign_in``), so a new login reads as itself at
         once. Best effort: a refusal, the network or a file that cannot be written leave the
         profile as it was."""
+        ...
+
+
+class CarryRefused(Exception):
+    """Why a session cannot be carried to another slot, in the owner's words: the hand-over
+    then starts the replacement fresh with the hand-off brief, and says this."""
+
+
+@dataclass(frozen=True)
+class CarriedSession:
+    """A session :class:`SessionCarry` moves between two of an agent's slots: planned
+    (:meth:`SessionCarry.plan`), then copied (:meth:`SessionCarry.copy`)."""
+
+    native_id: str
+    """The agent's own id for it, the one its resume names."""
+    source: Path
+    """Its folder in the slot it leaves, kept there until the target has run a turn."""
+    target: Path
+    """Its folder in the slot it goes to."""
+    home: Path
+    """The home of the slot it goes to, the one its replacement's launch record names."""
+    transcript: Path
+    """The target's copy of its transcript: what the replacement's row records, and what its
+    usage is read from, from where the source's reading had reached."""
+    model: str | None = None
+    """The model to resume it on, where the target names none the session was on (its
+    ``--model``); ``None`` keeps the session's own."""
+
+
+class SessionCarry(Protocol):
+    """How a session moves from one of an agent's slot homes to another, to resume there with
+    its whole conversation (:attr:`AgentAccounts.carry`, decision 115). Asked by a switch
+    between two slots rlx made: :meth:`plan` before the agent is stopped, :meth:`copy` once it
+    has, :meth:`undo` when the replacement could not start, and :meth:`settle` at each turn's
+    end in a slot, which retires the source's copy once the target has run a turn on it."""
+
+    def plan(self, source_home: Path, target_home: Path, native_id: str) -> CarriedSession:
+        """What carrying session ``native_id`` from ``source_home`` to ``target_home`` will
+        be, or :class:`CarryRefused`: nothing is written."""
+        ...
+
+    def copy(self, plan: CarriedSession) -> CarriedSession:
+        """Copy the planned session into its target, whole or not at all: :class:`CarryRefused`
+        leaves nothing behind."""
+        ...
+
+    def undo(self, carried: CarriedSession) -> None:
+        """Remove a copy the replacement never ran on; the source's is untouched."""
+        ...
+
+    def settle(self, home: Path, native_id: str, *, now: datetime) -> str | None:
+        """At the end of a turn of session ``native_id`` in ``home``: retire the copy it was
+        carried from, once ``home``'s holds every byte of it and a turn of its own after
+        them, and prune retired copies past their time. What it did, or ``None``."""
         ...
 
 

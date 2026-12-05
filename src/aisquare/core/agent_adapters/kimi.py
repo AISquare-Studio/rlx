@@ -40,6 +40,7 @@ from typing import Any
 
 from aisquare.core import harness, kimi_accounts
 from aisquare.core.agent_adapters import kimi_config
+from aisquare.core.agent_adapters.kimi_carry import KimiCarry
 from aisquare.core.agent_adapters.lasting import fetches_aisquare, runs_aisquare
 from aisquare.core.agent_adapters.types import (
     GENERIC_HOOK,
@@ -327,7 +328,7 @@ class KimiAdapter:
     exit_command = "/exit"
     dismiss_key = "Escape"
     key_spellings: Mapping[str, str] = MappingProxyType({})
-    accounts: AgentAccounts | None = kimi_accounts.KimiAccounts(install_hint)
+    accounts: AgentAccounts | None = kimi_accounts.KimiAccounts(install_hint, carry=KimiCarry())
     plugin: AgentPlugin | None = None
     hook_trust: AgentHookTrust | None = None  # it runs every hook its config holds
     mcp_registration: AgentMcpRegistration | None = None  # no command of its own adds one

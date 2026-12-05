@@ -75,7 +75,7 @@ from aisquare.core import claude_accounts as core
 from aisquare.core import claude_sharing as sharing
 from aisquare.core import paths, tls
 from aisquare.core import program as prog
-from aisquare.core.agent_adapters import claude_provider, get_adapter, recorded_adapter
+from aisquare.core.agent_adapters import claude_provider, get_adapter, recorded_adapter, usage_tally
 from aisquare.core.agent_adapters.types import FolderTrust, SharePart, trusted_by
 from aisquare.core.config import AccountsSettings, FleetSettings, load_config, save_config
 from aisquare.core.names import name_key
@@ -6682,6 +6682,47 @@ def refresh_profile(account: ClaudeAccount, *, fetch: Fetch | None = None) -> No
         return
     with contextlib.suppress(Exception):
         kept.refresh(account, now=_now(), fetch=fetch or http_get)
+
+
+def carry_rows(session_id: str, old: Path, new: Path, transcript: Path) -> None:
+    """The board's rows of session ``session_id`` following it from folder ``old`` to folder
+    ``new`` in the slot it was carried to (``AgentAccounts.carry``, decision 115), its
+    transcript there ``transcript``: the session's row names that transcript, and its usage
+    reading goes on from the same offset in each file it had reached (``usage_tally.moved``),
+    since the copy begins with every byte of it. Without it the first scan in the new slot
+    read the copy from its start and counted every turn of the old slot's again. The reading
+    is written as a compare-and-set on the state read, as a scan's is (``record_usage``);
+    best effort. Called the other way round, it takes them back."""
+    with contextlib.suppress(sqlite3.Error), store_session() as store:
+        store.set_transcript_path(session_id, str(transcript))
+        existing = store.session_usage(session_id)
+        if existing is None or existing.state is None:
+            return
+        state = usage_tally.moved(existing.state, old, new)
+        store.record_usage(
+            existing.model_copy(update={"state": state, "transcript_path": str(transcript)}),
+            None,
+            previous_state=existing.state,
+        )
+
+
+def settle_carry(agent: str, home: str | None, native_id: str | None) -> str | None:
+    """At the end of a turn of session ``native_id`` under ``home``: the source's copy of a
+    session carried there retired, once this one has run a turn on it
+    (``SessionCarry.settle``). ``None`` for an agent that carries no session, and on any
+    failure: a hook's end is never held up by it."""
+    if not home or not native_id:
+        return None
+    try:
+        carry = core.kind(agent).carry
+    except ValueError:
+        return None
+    if carry is None:
+        return None
+    try:
+        return carry.settle(Path(home), native_id, now=_now())
+    except Exception:
+        return None
 
 
 def complete_sign_in(account: ClaudeAccount) -> ClaudeAccountStatus:

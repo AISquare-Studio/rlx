@@ -88,6 +88,8 @@ from aisquare.core.agent_adapters.types import (
     ROLES_IN_SETTINGS,
     AgentAdapter,
     AgentScreen,
+    CarriedSession,
+    CarryRefused,
     ForkArgs,
     NativeChoice,
     PermissionIntent,
@@ -15710,6 +15712,17 @@ def switch(
     first hook under the new window adopts them (``services.team``'s rule 1). A target
     whose home is the one the session ran under resumes ``codex resume <id>``.
 
+    A KIMI CODE CLI agent's session lives in its slot's home too, but is CARRIED between two
+    slots rlx made (``AgentAccounts.carry``, decision 115): planned before the stop (its
+    model resolves in the target, or the target's default is passed as ``--model``), copied
+    whole into the target's home once the old process is gone, and resumed there with
+    ``kimi -S <id>``; the board's session row, usage reading and launch record follow the
+    copy. The old slot's copy is moved out of Kimi's sight only at the target's first Stop
+    that shows a turn run on it (``SessionCarry.settle``). Any refusal, and a replacement that
+    cannot start on the copy (which is then removed), start it fresh with the hand-off prompt
+    and say why; one whose ``kimi`` exits after it started leaves its error in the pane, the
+    old slot's copy where it was.
+
     What is deliberately NOT promised: that Claude Code resumes a transcript
     written under one ``CLAUDE_CONFIG_DIR`` from another. The path form is
     documented and the id is preserved, but this machine has one login, so the
@@ -15887,6 +15900,7 @@ def switch(
             + said
         )
     target = choice.account
+    carry_plan: CarriedSession | None = None
     if crossing:
         # No conversation moves between agents: the replacement starts fresh on `onto` with
         # a brief of the work (`services.handoff`), and every refusal its start would give
@@ -15926,12 +15940,13 @@ def switch(
             and not _same_home(record, target)
         ):
             # Its thread lives under the old home (a Codex rollout under its CODEX_HOME): no
-            # session on another home resumes it. One on the same home does.
-            fresh = True
-            notes.append(
-                f"{claude_accounts_core.agent_label(kind)} cannot resume a thread under "
-                "another account's home — the replacement starts fresh with a hand-off prompt"
-            )
+            # session on another home resumes it as it is. One on the same home does, and an
+            # agent whose session can be carried there (Kimi Code's, decision 115) is planned
+            # now, before anything is stopped, and copied once its process is gone.
+            carry_plan, why_fresh = _carry_plan(kind, record, target)
+            if carry_plan is None:
+                fresh = True
+                notes.append(why_fresh)
         _refuse_a_replay_that_cannot_start(
             project, record, target.config_dir, branch=agent.branch, notes=notes
         )
@@ -16020,8 +16035,18 @@ def switch(
             # limit's (SMOKE5 of #113).
             else f"the operator moved it from another {whose} account (`fleet switch`)"
         )
-    try:
-        receipt, resumed, more = _respawn(
+    carried: CarriedSession | None = None
+    if carry_plan is not None:
+        # The old process is gone (`stop` returned): its session is copied whole, or the
+        # replacement starts fresh and says why.
+        carried, carry_note = _carry_copy(kind, carry_plan, session)
+        notes.append(carry_note)
+        fresh = fresh or carried is None
+
+    def respawn(
+        fresh: bool, carried: CarriedSession | None
+    ) -> tuple[SpawnReceipt, bool, list[str]]:
+        return _respawn(
             project,
             stopped,
             session,
@@ -16041,7 +16066,26 @@ def switch(
             board_and_hub=board_and_hub,
             ack_wait=ack_wait,
             onto=onto if crossing else None,
+            # A carried session resumes from its copy, on the model the target names for it
+            # where it names none the session ran on (`CarriedSession.model`).
+            model=carried.model if carried is not None else None,
+            carried=carried,
         )
+
+    try:
+        try:
+            receipt, resumed, more = respawn(fresh, carried)
+        except Exception as exc:
+            if carried is None:
+                raise
+            # The carried session never ran in the target: its copy goes, the source's stays
+            # where it is, and the replacement starts fresh (decision 115).
+            _drop_carry(kind, carried, session)
+            notes.append(
+                f"resuming its session in the new slot failed ({exc}) — the replacement "
+                "starts fresh with a hand-off prompt"
+            )
+            receipt, resumed, more = respawn(True, None)
     except Exception:
         if handed_over.withheld:
             _abandon_handover(stopped)  # no replacement is coming for the parked claims
@@ -16292,8 +16336,13 @@ def _respawn(
     effort: str | None = None,
     admit: bool | None = None,
     auto_admit: bool = True,
+    carried: CarriedSession | None = None,
 ) -> tuple[SpawnReceipt, bool, list[str]]:
     """Start ``agent`` again — same label, role, task and worktree — resuming when it can.
+
+    ``carried`` is a session a switch copied into the target's home (``AgentAccounts.carry``):
+    the resume, and the replacement's launch record, name its copy there, so a restart or a
+    second switch before its first turn ends finds it there, not in the home left.
 
     ``model`` and ``effort`` are a restart's own (``fleet restart … --model``): the
     replacement's, over what the agent ran; never the pick.
@@ -16355,6 +16404,8 @@ def _respawn(
         resume, why_not = _resumable(record, recorded_adapter(record.agent))
         if why_not is not None:
             notes.append(f"{why_not} — the replacement starts fresh with a hand-off prompt")
+        if resume is not None and carried is not None:
+            resume = replace(resume, transcript_path=carried.transcript)
     prompt: str | None
     if crossing and onto is not None:
         prompt = _brief_prompt(
@@ -16446,7 +16497,7 @@ def _respawn(
         own_branch=agent.branch,
         board_and_hub=board_and_hub,
         session=(
-            record.session.model_copy(update={"seam_persona": began_as or ""})
+            record.session.model_copy(update={"seam_persona": began_as or "", **_carried(carried)})
             if resume is not None and record.session is not None
             else None
         ),
@@ -16482,6 +16533,13 @@ def _respawn(
     return receipt, resume is not None, notes
 
 
+def _carried(carried: CarriedSession | None) -> dict[str, str]:
+    """What a resumed session's facts say of a carried one: its copy's transcript and home."""
+    if carried is None:
+        return {}
+    return {"transcript": str(carried.transcript), "home": str(carried.home)}
+
+
 def _launched_persona(record: launch_seal.LaunchRecord) -> str | None:
     """The persona ``record``'s launch passed (``launch --persona`` in its window's argv,
     ``LaunchSpec.command``), or ``None`` for none."""
@@ -16494,6 +16552,70 @@ def _seam_persona(record: launch_seal.LaunchRecord) -> str | None:
     launch's (:func:`_launched_persona`); ``None`` for none."""
     carried = record.session.seam_persona if record.session is not None else None
     return (carried or None) if carried is not None else _launched_persona(record)
+
+
+def _carry_plan(
+    kind: str, record: launch_seal.LaunchRecord, target: ClaudeAccount
+) -> tuple[CarriedSession | None, str]:
+    """How the recorded session moves to ``target``'s home to resume there
+    (``AgentAccounts.carry``: Kimi Code's, decision 115), or ``None`` and why the
+    replacement starts fresh instead: an agent that carries no session (Codex's), a session
+    its hooks never named, or one the carry refuses (``SessionCarry.plan``). Nothing is
+    written."""
+    fresh = " — the replacement starts fresh with a hand-off prompt"
+    carry = claude_accounts_core.kind(kind).carry
+    if carry is None:
+        return None, (
+            f"{claude_accounts_core.agent_label(kind)} cannot resume a thread under another "
+            f"account's home{fresh}"
+        )
+    facts = record.session
+    home = (facts.home if facts is not None else None) or record.account_home
+    native = launch_seal.native_id(facts.native_id) if facts is not None else None
+    if not home or native is None:
+        return None, f"no session of its is recorded to carry to the new slot{fresh}"
+    try:
+        return carry.plan(Path(home), target.config_dir, native), ""
+    except CarryRefused as exc:
+        return None, f"its session cannot be carried to the new slot: {exc}{fresh}"
+
+
+def _carry_copy(
+    kind: str, plan: CarriedSession, session: TeamSession | None
+) -> tuple[CarriedSession | None, str]:
+    """The planned session copied into the new slot's home, its usage reading with it
+    (``claude_accounts.carry_usage``), and what to say of it; ``None`` when the copy is
+    refused (a Kimi process still holds it, the copy failed), and why it starts fresh."""
+    carry = claude_accounts_core.kind(kind).carry
+    assert carry is not None  # planned by `_carry_plan`
+    try:
+        carried = carry.copy(plan)
+    except CarryRefused as exc:
+        return None, (
+            f"its session could not be carried to the new slot: {exc} — the replacement "
+            "starts fresh with a hand-off prompt"
+        )
+    if session is not None:
+        claude_accounts_service.carry_rows(
+            session.id, carried.source, carried.target, carried.transcript
+        )
+    model = f", on model {carried.model!r} there" if carried.model is not None else ""
+    return carried, (
+        f"its session was carried to the new slot's home and resumed there{model}; its copy "
+        "in the old slot is kept until a turn has run on it"
+    )
+
+
+def _drop_carry(kind: str, carried: CarriedSession, session: TeamSession | None) -> None:
+    """A carried session the replacement never ran on: the copy removed and its usage
+    reading back on the source's files. Best effort."""
+    carry = claude_accounts_core.kind(kind).carry
+    with contextlib.suppress(Exception):
+        if session is not None:
+            back = carried.source / carried.transcript.relative_to(carried.target)
+            claude_accounts_service.carry_rows(session.id, carried.target, carried.source, back)
+        if carry is not None:
+            carry.undo(carried)
 
 
 def _same_home(record: launch_seal.LaunchRecord, target: ClaudeAccount) -> bool:

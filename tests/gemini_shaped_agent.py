@@ -79,6 +79,7 @@ from aisquare.core.agent_adapters.types import (
     PromptRecord,
     ReleaseStage,
     SandboxWrites,
+    SessionCarry,
     SharedMemory,
     SharePart,
     SkillDirs,
@@ -692,6 +693,7 @@ class GeminiShapedAccounts:
     limits_from_errors = False  # its readings are its limits
     regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
     profile: SlotProfile | None = None  # its own login file names its person
+    carry: SessionCarry | None = None  # its switch across homes starts fresh
 
     def prepare_slot(self, home: Path, region: str | None) -> None:
         return None

@@ -224,9 +224,12 @@ def observe_stop(
     prompt hands it (:func:`_observe`): an agent that names its transcript only at its turn's
     end (Kimi Code's ``Stop``, whose ``transcript_path`` its start and prompt never carry)
     has it recorded there too, so a restart resumes it. Merged with what the record holds
-    (``core.launch_seal``): nothing an earlier hook said is lost. Never raises."""
+    (``core.launch_seal``): nothing an earlier hook said is lost. And a session carried to this
+    slot from another (``AgentAccounts.carry``, decision 115) has its copy there retired once
+    this turn has ended on it (``claude_accounts.settle_carry``). Never raises."""
     if transcript_path:
         _observe(session_id, agent, native_session_id, transcript_path, account)
+    claude_accounts_service.settle_carry(agent, account or _home_of(agent), native_session_id)
 
 
 def _home_of(agent: str) -> str | None:

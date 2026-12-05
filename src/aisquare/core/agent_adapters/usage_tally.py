@@ -15,6 +15,7 @@ whole file twice.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -277,6 +278,51 @@ class Tally:
     def scan(self, usage: Usage) -> UsageScan:
         """``usage``, what this scan read, with the state to pass to the next."""
         return UsageScan(usage, self.to_json(), self.first_edit())
+
+
+def moved(state: str | None, old: Path, new: Path) -> str | None:
+    """``state`` (a :class:`Tally`'s text) with the files under folder ``old`` named under
+    ``new``: a session carried to another home whose files there begin with every byte of the
+    old ones (``agent_adapters.kimi_carry``) is read on from where its reading had reached,
+    never from its start, so nothing it spent before the move is counted twice. Every other
+    file, and
+    every other field, as it was; ``None``, and a state that is no JSON object, unchanged."""
+    if state is None:
+        return None
+    try:
+        data = json.loads(state)
+    except ValueError:
+        return state
+    if not isinstance(data, dict):
+        return state
+    folders = tuple(dict.fromkeys((str(old), os.path.realpath(old))))
+
+    def rename(key: str) -> str:
+        # By the name it was read under, or the real one: a home reached through a link
+        # (macOS's /var) names its files either way.
+        for form in dict.fromkeys((key, os.path.realpath(key))):
+            for folder in folders:
+                tail = _tail(form, folder)
+                if tail is not None:
+                    return str(new) + tail
+        return key
+
+    for name in ("offsets", "newest"):
+        kept = data.get(name)
+        if isinstance(kept, dict):
+            data[name] = {rename(str(key)): value for key, value in kept.items()}
+    return json.dumps(data)
+
+
+def _tail(path: str, folder: str) -> str | None:
+    """What follows ``folder`` in ``path`` (``""`` for the folder itself), or ``None`` when
+    ``path`` is not in it."""
+    if path == folder:
+        return ""
+    for sep in dict.fromkeys((os.sep, "/")):
+        if path.startswith(folder + sep):
+            return path[len(folder) :]
+    return None
 
 
 def cut_turns(

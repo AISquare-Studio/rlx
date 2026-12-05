@@ -108,6 +108,7 @@ if TYPE_CHECKING:
     from aisquare.core.agent_adapters.claude_provider import SlotProvider
     from aisquare.core.agent_adapters.types import (
         AgentAccounts,
+        SessionCarry,
         SharedMemory,
         SharePart,
         SlotProfile,
@@ -2555,6 +2556,7 @@ class ClaudeCodeAccounts:
     limits_from_errors = False  # its readings are its limits
     regions: tuple[str, ...] = ()  # one sign-in, everywhere: `--region` is refused for it
     profile: SlotProfile | None = None  # its `.claude.json` names its person
+    carry: SessionCarry | None = None  # another config dir resumes its transcript as it is
 
     def prepare_slot(self, home: Path, region: str | None) -> None:
         return None

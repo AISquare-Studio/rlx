@@ -55,6 +55,7 @@ from aisquare.models import ClaudeAccount, ClaudeIdentity, ClaudeUsage, UsageCau
 
 if TYPE_CHECKING:
     from aisquare.core.agent_adapters.types import (
+        SessionCarry,
         SharedMemory,
         SharePart,
         SlotProfile,
@@ -590,10 +591,13 @@ class KimiAccounts:
     """Kimi Code CLI's answers to the accounts slot (``agent_adapters.types.AgentAccounts``).
 
     ``install_command`` is the adapter's ``install_hint``, handed over where the adapter makes
-    its slot: the one place the install line is spelled."""
+    its slot: the one place the install line is spelled. ``carry`` is how a session moves to
+    another slot (``agent_adapters.kimi_carry``), handed over there too: it lives in the
+    adapters' package, which imports this module."""
 
-    def __init__(self, install_command: str) -> None:
+    def __init__(self, install_command: str, *, carry: SessionCarry) -> None:
         self.install_command = install_command
+        self.carry: SessionCarry | None = carry
 
     agent = AGENT
     home_env = HOME_VAR
