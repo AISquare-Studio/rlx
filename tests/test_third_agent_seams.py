@@ -1574,6 +1574,7 @@ def _a_fleet_running_it(
     *,
     in_its_home: bool,
     home_mode: AgentHomeMode | None = None,
+    command_prefixes: tuple[str, ...] = (),
 ) -> Iterator[tuple[AgentAdapter, Any, Any]]:
     """The Gemini-shaped agent registered declaring ``hooks_before_launch`` as ``in_its_home``
     (and ``home_mode``), its binary and Claude Code's on ``PATH``, the fleet on a fake tmux and
@@ -1588,7 +1589,9 @@ def _a_fleet_running_it(
 
     class Kind(GeminiShapedAdapter):
         capabilities: AgentCapabilities = replace(
-            GeminiShapedAdapter.capabilities, hooks_before_launch=in_its_home
+            GeminiShapedAdapter.capabilities,
+            hooks_before_launch=in_its_home,
+            command_prefixes=command_prefixes,
         )
 
     adapter = Kind()
@@ -1777,6 +1780,9 @@ class _ModeOfItsHome:
         path.write_text(json.dumps({**settings, "mode": "ask"}), encoding="utf-8")
         return f"{path}: set to ask"
 
+    def resumed(self, home: Path, args: Any, session_id: str) -> str | None:
+        return None if "--own-mode" in args else f"{session_id} resumes in its own mode"
+
 
 ASKING = '"mode": "ask"'
 #: A home's settings that run a launch with no mode flag of the agent's looser than asking.
@@ -1874,6 +1880,40 @@ def test_a_take_over_restart_onto_a_home_that_would_not_ask_is_refused_before_th
         assert (own / adapter.settings_name).read_bytes() == LOOSE
         assert agent.pane_id not in tmux.killed
         assert not [typed for typed in tmux.typed if typed[0] == agent.pane_id], "no /exit"
+
+
+def test_no_line_an_agent_takes_as_its_own_command_is_typed_into_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``capabilities.command_prefixes`` decides it, never the agent's name (the #110 round-3
+    reopen: a told ``/auto`` then ``ok`` put Kimi Code in Never Ask). A spawn whose first
+    message opens so is refused before any window; a tell is refused plainly, nothing typed
+    and no note filed in its place; a line that opens otherwise is not refused for it."""
+    from aisquare.core.store import store_session
+    from aisquare.services import fleet as fleet_service
+
+    with _a_fleet_running_it(
+        tmp_path, monkeypatch, in_its_home=False, command_prefixes=("/", "!")
+    ) as (adapter, tmux, project):
+        with pytest.raises(fleet_service.FleetError) as refused:
+            fleet_service.spawn(project, "coder", agent=adapter.id, prompt=" /auto")
+        assert "its first message is not typed: Gemini-shaped takes a line" in str(refused.value)
+        assert not tmux.spawned, "no window"
+
+        agent = fleet_service.spawn(project, "coder", agent=adapter.id).agent
+        typed = list(tmux.typed)
+        with store_session() as store:
+            notes = len(store.recent_events(project.id, limit=500))
+        for line in ("/auto", "!rm -rf here"):
+            with pytest.raises(fleet_service.FleetError) as refused:
+                fleet_service.tell(project, agent.label, line)
+            said = str(refused.value)
+            assert said.startswith(f"not told to {agent.label}: Gemini-shaped takes"), said
+            assert f"opens with {line[0]} as a command of its own" in said, said
+        assert tmux.typed == typed, "nothing typed"
+        with store_session() as store:
+            assert len(store.recent_events(project.id, limit=500)) == notes, "no note filed"
+        fleet_service.tell(project, agent.label, "ok")  # not one of its commands: not refused
 
 
 # --- the files a new agent touches ---------------------------------------------------------

@@ -385,6 +385,15 @@ class AgentCapabilities:
     :attr:`starts_at_its_prompt`, and a resumed replacement's prompt (a restart's) is typed
     once that start has come: typed two seconds after its process ran, as a new one is,
     the keys reached it while it was still replaying the conversation, and were lost."""
+    command_prefixes: tuple[str, ...] = ()
+    """The characters that make a line typed into the agent one of its own commands, not a
+    message, where the fleet cannot see what the command opens: rlx types into it no line
+    whose first character (past any blank) is one, and ``fleet tell`` refuses it plainly.
+    Kimi Code's ``/`` (its ``/auto``, ``/yolo``, ``/yes`` and ``/permission`` open a mode picker
+    that the next line typed confirms: two tells, ``/auto`` and ``ok``, put an ``ask`` agent in
+    Never Ask, tester's q4 on #833) and ``!`` (a ``!`` pasted into its empty prompt is its
+    shell mode, which runs the rest as a command of the person's). Until its screen is read
+    (``AgentAdapter.screen``, KB3)."""
     takes_a_quick_enter: bool = False
     """The agent submits an Enter that comes ``delivery.ENTER_GAP`` (0.1 s) after its text is
     seen in its input box, as 0.9.2 typed every Claude Code ``fleet tell``. Without it, the
@@ -1172,6 +1181,13 @@ class AgentHomeMode(Protocol):
     def pin(self, home: Path) -> str:
         """``home``'s own setting put at asking, the rest of its file as it was; the note that
         says so. ``OSError`` or ``ValueError`` where it cannot be."""
+        ...
+
+    def resumed(self, home: Path, args: Sequence[str], session_id: str) -> str | None:
+        """The line a restart's receipt says of a session ``session_id`` of ``home`` resumed
+        with ``args``, where the agent brings back the mode the session last ran in rather
+        than the one ``args`` ask for: that mode, named where it can be read. ``None`` where
+        ``args`` set the resumed session's mode themselves."""
         ...
 
 

@@ -230,32 +230,63 @@ def spelled(key: str, value: Any) -> str:
     return _dumps({key: value}).strip()
 
 
-def with_value(text: str, key: str, value: Any) -> str:
-    """``text`` (a TOML file of Kimi Code's) with its top-level ``key`` set to ``value``: the
-    one line that sets it replaced where the file sets it, else the key put before its first
-    table (:func:`with_defaults`); every other line as it was. ``ValueError`` for a file that
-    is no TOML, or whose ``key`` is not set on one line of its own."""
+#: What Kimi Code's TOML loaders camelize (2.9.0's ``snakeToCamel``, every one of them:
+#: ``str.replaceAll(/_([a-z])/g, …)``): an underscore and the lowercase letter after it.
+_SNAKE = re.compile(r"_([a-z])")
+
+
+def field(key: str) -> str:
+    """The setting Kimi Code reads a top-level ``key`` of its ``config.toml`` as: its
+    ``snakeToCamel``, so ``default_permission_mode``, ``defaultPermissionMode``,
+    ``default_permissionMode`` and ``defaultPermission_mode`` all set ``defaultPermissionMode``."""
+    return _SNAKE.sub(lambda found: found.group(1).upper(), key)
+
+
+def spellings(data: Mapping[str, Any], name: str) -> list[tuple[str, Any]]:
+    """Each top-level key of ``data`` that Kimi Code reads as the setting ``name``, with its
+    value, in the file's order: it reads them in that order, so the last one is the value it
+    runs on."""
+    return [(key, value) for key, value in data.items() if field(key) == name]
+
+
+def with_value(text: str, key: str, value: Any, *, name: str | None = None) -> str:
+    """``text`` (a TOML file of Kimi Code's) with ``key = value`` its one setting of ``name``
+    (``key``'s own, :func:`field`, by default): the line of the first key that sets it
+    replaced by ``key = value`` and each other's line taken out, else ``key = value`` put
+    before its first table (:func:`with_defaults`); every other line as it was. ``ValueError``
+    for a file that is no TOML, or one with a key of that setting not on a line of its own."""
     data = _loads(text)
-    if key not in data:
+    name = field(key) if name is None else name
+    found = [spelt for spelt, _ in spellings(data, name)]
+    if not found:
         return with_defaults(text, {key: value})[0]
     crlf = "\r\n" in text
     lines = text.replace("\r\n", "\n").splitlines(keepends=True)
     end = next((n for n, line in enumerate(lines) if _ANY_HEADER.match(line)), len(lines))
-    name = re.escape(key)
-    sets = re.compile(rf"""^\s*(?:{name}|"{name}"|'{name}')\s*=""")
-    found = [n for n in range(end) if sets.match(lines[n])]
-    if len(found) == 1:
-        lines[found[0]] = _dumps({key: value})
+    at = [where for spelt in found if (where := _line_of(lines[:end], spelt)) is not None]
+    if len(at) == len(found):
+        for n, where in enumerate(at):
+            lines[where] = _dumps({key: value}) if n == 0 else ""
     body = "".join(lines)
     if crlf:
         body = body.replace("\n", "\r\n")
+    wanted = {spelt: kept for spelt, kept in data.items() if field(spelt) != name}
     try:
-        kept = _loads(body) == {**data, key: value}
+        kept = _loads(body) == {**wanted, key: value}
     except ValueError:  # a value over more than one line, its first replaced
         kept = False
     if not kept:
-        raise ValueError(f"its {key} is not set on a line of its own that aisquare can set")
+        raise ValueError(f"its {name} is not set on a line of its own that aisquare can set")
     return body
+
+
+def _line_of(lines: list[str], key: str) -> int | None:
+    """The one line of ``lines`` that sets the top-level ``key``, bare or quoted; ``None``
+    for none, or more than one."""
+    spelt = re.escape(key)
+    sets = re.compile(rf"""^\s*(?:{spelt}|"{spelt}"|'{spelt}')\s*=""")
+    found = [n for n, line in enumerate(lines) if sets.match(line)]
+    return found[0] if len(found) == 1 else None
 
 
 def with_servers(text: str, servers: Mapping[str, Any]) -> str:

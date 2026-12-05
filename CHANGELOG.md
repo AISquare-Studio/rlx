@@ -47,7 +47,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   intent that asks (`workspace:ask`, `read_only:ask`, `full:ask`) has no flag of Kimi Code's:
   it starts in its home's `default_permission_mode`, which Kimi Code's own `/yolo` writes. So
   a spawn there refuses, naming the file and the line, when your home sets another mode, or
-  when your machine's Kimi Code policy does: an intent that asks never runs looser. Its
+  when your machine's Kimi Code policy does: an intent that asks never runs looser. Every
+  spelling Kimi Code reads that setting by counts (`defaultPermissionMode` too, the last in
+  the file winning). `fleet tell` types no line that opens with `/` or `!` into a Kimi Code
+  agent and refuses it plainly: Kimi Code takes it as a command of its own, `/auto` among
+  them, which opens a picker that sets its permission mode, and `!` is its shell mode. A
+  restart that resumes a Kimi Code session with an intent that asks says, in one line,
+  that the session keeps the mode it last ran in, and names it. Its
   accounts, usage, limits and transcripts, and its screens in rlx's windows, come next. In a
   terminal of your own, Kimi Code asks once per folder whether to trust it, as it always does.
 

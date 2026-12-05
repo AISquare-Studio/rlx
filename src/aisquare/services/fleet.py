@@ -6456,6 +6456,13 @@ def spawn(
             )
         refuse_if_taken()
 
+    # Its first message, typed into an agent that takes a line opening so as a command of
+    # its own (Kimi Code's `/`, `!`): refused before anything is made, as a tell's is. A
+    # task's kickoff opens with our own words.
+    if not (task_id is not None and kickoff):
+        refused = _a_typed_command(selected.adapter, prompt)
+        if refused is not None:
+            raise FleetError(f"its first message is not typed: {refused}")
     # The agent's own flags, refused (a sandbox for Claude Code, a Claude mode for Codex,
     # an intent the agent cannot express) before a worktree or a codename is made for a
     # spawn that cannot start.
@@ -6594,6 +6601,16 @@ def spawn(
     # Its intent's asking, for an agent whose home names the mode a launch with no mode flag
     # runs in: set so in a slot aisquare made, refused in a home of the user's (#110 reopen).
     _asks_as_its_intent_says(selected.adapter, starts_in, [*native, *arguments.argv], notes)
+    if resume is not None and not resume.fork and selected.adapter.home_mode is not None:
+        # A resumed session that keeps the mode it last ran in, its intent's flags none: said
+        # on the receipt, the mode named where it can be read (the #110 reopen's known limit).
+        kept = selected.adapter.home_mode.resumed(
+            starts_in,
+            [*native, *arguments.argv],
+            resume.native_session_id or resume.session_id,
+        )
+        if kept is not None:
+            notes.append(kept)
     # Its hooks where its window starts, for an agent whose hooks are its home's alone:
     # installed now in a slot aisquare made where they are not, a home of the user's refused
     # (started with none, its session never reached the board: SMOKE12 O1, r37 of #113).
@@ -10233,6 +10250,9 @@ def _type_prompt(
     draft (``guard``, ``[fleet] draft_quiet_seconds``). A key pressed so is said in
     ``done``, not ``notes``: it is what made the prompt go in, not why it did not.
 
+    Nor a prompt that opens with a command of the agent's own (:func:`_a_typed_command`):
+    not typed, and the note says why.
+
     Never raises: it runs after the row is recorded, and ``restart`` and
     ``switch`` read a raise out of ``spawn`` as "no replacement started" — they
     gave the claims parked for a replacement that was up back to the pool,
@@ -10262,6 +10282,10 @@ def _type_prompt(
     agent, pane = placement.agent, placement.pane
     to = (project, agent.label)
     adapter = recorded_adapter(agent.agent)
+    refused = _a_typed_command(adapter, prompt)
+    if refused is not None:
+        notes.append(f"the prompt was NOT typed: {refused}")
+        return "no", None
     box = _input_box_of(adapter)
     if (
         adapter is not None
@@ -11839,6 +11863,10 @@ def tell(
     with store_session() as store:
         # Its record read once (r6, 11).
         row, record = _live_row(store, project, label, agent_id=agent_id)
+    recorded = record.agent if isinstance(record, launch_seal.LaunchRecord) else row.agent
+    refused = _a_typed_command(recorded_adapter(recorded), text)
+    if refused is not None:
+        raise FleetError(f"not told to {label}: {refused}")
     placement = resolve_place(row, record)
     why = placement.why if isinstance(placement, Unplaced) else placement.rewritten
     if not isinstance(placement, Placed) or why is not None:
@@ -12401,6 +12429,26 @@ def setting_command(text: str | None) -> str | None:
     visible = "".join(char for char in text if unicodedata.category(char) != "Cf")
     found = _SETTING_COMMAND.match(visible)
     return f"/{found.group(1)}" if found is not None else None
+
+
+def _a_typed_command(adapter: AgentAdapter | None, text: str | None) -> str | None:
+    """Why ``text`` is not typed into ``adapter``'s agent, or ``None``: it opens, past any
+    blank, with a character that makes a typed line one of its own commands
+    (``capabilities.command_prefixes``: Kimi Code's ``/`` and ``!``), whose picker or dialog
+    the fleet cannot see, one of them its permission mode's (the #110 reopen: a told
+    ``/auto`` and ``ok`` put an ``ask`` agent in Never Ask). A message's later lines are its
+    own: one of more than one line is typed as one bracketed paste or not at all
+    (:func:`_type_prompt`)."""
+    if adapter is None or not text:
+        return None
+    opener = text.lstrip()[:1]
+    if not opener or opener not in adapter.capabilities.command_prefixes:
+        return None
+    return (
+        f"{adapter.label} takes a line typed into it that opens with {opener} as a command of "
+        "its own, not a message, and rlx cannot see what such a command opens (one of them sets "
+        f"its permission mode), so it types none into it — say it without the {opener} first"
+    )
 
 
 def _refuse_an_agents_setting_command(
@@ -21137,6 +21185,9 @@ def type_line(agent: FleetAgent, text: str, *, acked: Callable[[], bool]) -> del
     if not isinstance(placement, Placed):
         why = f"its pane is not placed ({placement.why})"
         return delivery.Delivered(TellResult("no", why), None, 0, refused=why)
+    refused = _a_typed_command(recorded_adapter(placement.agent.agent), text)
+    if refused is not None:
+        return delivery.Delivered(TellResult("no", refused), None, 0, refused=refused)
     return placement.pane.deliver_typed(
         text,
         agent.label,

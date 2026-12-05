@@ -523,3 +523,164 @@ def test_a_kimi_spawn_on_a_home_of_yours_that_would_not_ask_is_refused_naming_fi
     fleet_service._asks_as_its_intent_says(KIMI, home, args, notes)
     assert notes and 'set it to "manual" (Always Ask)' in notes[0], notes
     assert 'default_permission_mode = "manual"\n' in (home / "config.toml").read_text("utf-8")
+
+
+# --- every spelling of the mode, a typed command, a resumed mode (the #110 round-3 reopen) --
+
+CAMEL = 'defaultPermissionMode = "{}"\n'
+
+
+@pytest.mark.parametrize(
+    ("lines", "found"),
+    [
+        (CAMEL.format("auto"), 'defaultPermissionMode = "auto"'),
+        ('default_permissionMode = "yolo"\n', 'default_permissionMode = "yolo"'),
+        ('defaultPermission_mode = "auto"\n', 'defaultPermission_mode = "auto"'),
+        # the last in the file wins (tester's q3: it saw "manual" and Kimi Code ran Never Ask)
+        (MODE_LINE.format("manual") + CAMEL.format("auto"), 'defaultPermissionMode = "auto"'),
+        (CAMEL.format("auto") + MODE_LINE.format("manual"), None),
+        ('default_Permission_mode = "auto"\n', None),  # `_P` is no camelized letter
+    ],
+)
+def test_every_spelling_kimi_code_camelizes_to_the_mode_is_read_and_the_last_wins(
+    tmp_path: Path, no_machine_policy: Path, lines: str, found: str | None
+) -> None:
+    """2.9.0's TOML loaders read a key by its ``snakeToCamel`` (``/_([a-z])/g``), in the
+    file's order: every key that becomes ``defaultPermissionMode`` sets the mode."""
+    home = _kimi_home(tmp_path, lines + THEIRS)
+    assert KIMI.home_mode is not None
+    looser = KIMI.home_mode.looser(home, [])
+    assert (looser.setting if looser is not None else None) == found
+
+
+def test_its_pin_leaves_one_line_that_asks_of_every_spelling(
+    tmp_path: Path, no_machine_policy: Path
+) -> None:
+    before = MODE_LINE.format("manual") + 'defaultPermission_mode = "yolo"\n' + CAMEL.format("auto")
+    home = _kimi_home(tmp_path, before + THEIRS)
+    assert KIMI.home_mode is not None
+
+    said = KIMI.home_mode.pin(home)
+
+    after = (home / "config.toml").read_text(encoding="utf-8")
+    assert after == 'default_permission_mode = "manual"\n' + THEIRS
+    settings = tomllib.loads(after)
+    assert kimi_config.spellings(settings, "defaultPermissionMode") == [
+        ("default_permission_mode", "manual")
+    ]
+    assert 'had defaultPermissionMode = "auto"' in said, said
+    assert KIMI.home_mode.looser(home, []) is None
+
+
+@pytest.mark.parametrize(
+    ("files", "found"),
+    [
+        ({"config.d/10-a.toml": CAMEL.format("yolo")}, ("config.d/10-a.toml", 'Mode = "yolo"')),
+        (  # a key keeps its first place in the merge: the snake one, set later, is last
+            {"config.toml": CAMEL.format("auto"), "config.d/10-a.toml": MODE_LINE.format("manual")},
+            None,
+        ),
+        (
+            {"config.toml": MODE_LINE.format("manual"), "config.d/10-a.toml": CAMEL.format("yolo")},
+            ("config.d/10-a.toml", 'Mode = "yolo"'),
+        ),
+        # its policy's schema takes `allowed_modes` alone and drops any other spelling
+        ({"policy.toml": '[permission]\nallowedModes = ["yolo"]\n'}, None),
+    ],
+)
+def test_its_machines_policy_is_read_by_every_spelling_as_kimi_merges_it(
+    tmp_path: Path, no_machine_policy: Path, files: dict[str, str], found: tuple[str, str] | None
+) -> None:
+    for name, text in files.items():
+        (no_machine_policy / name).parent.mkdir(parents=True, exist_ok=True)
+        (no_machine_policy / name).write_text(text, encoding="utf-8")
+    assert KIMI.home_mode is not None
+    looser = KIMI.home_mode.looser(_kimi_home(tmp_path, None), [])
+    if found is None:
+        assert looser is None
+        return
+    assert looser is not None and not looser.pinnable
+    assert looser.path == no_machine_policy / found[0] and found[1] in looser.setting
+
+
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        ("/auto", "/"),
+        ("  /yolo", "/"),
+        ("/permission", "/"),
+        ("!rm -rf here", "!"),
+        ("ok", None),
+        ("hello\n/auto", None),  # one bracketed paste: its later lines are the message's
+        ("look at /etc/hosts", None),
+    ],
+)
+def test_a_line_kimi_code_takes_as_its_own_command_is_not_typed(
+    text: str, refused: str | None
+) -> None:
+    said = fleet_service._a_typed_command(KIMI, text)
+    assert (said is not None) is (refused is not None)
+    if refused is not None:
+        assert said == (
+            f"Kimi Code takes a line typed into it that opens with {refused} as a command of its "
+            "own, not a message, and rlx cannot see what such a command opens (one of them sets "
+            f"its permission mode), so it types none into it — say it without the {refused} first"
+        )
+    assert fleet_service._a_typed_command(CLAUDE, text) is None  # no command_prefixes
+
+
+def test_no_prompt_the_fleet_types_opens_with_a_command_of_its(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The backstop under a restart's, a hand-off's and a spawn's typed prompt: not typed, and
+    the note says why; nothing reaches the pane."""
+    pane = Mock()
+    notes: list[str] = []
+    typed = fleet_service._type_prompt(
+        _placed("kimi", pane), "/yolo", notes, project=Mock(), session_id="board-1",
+        launched=datetime.now(UTC),
+    )  # fmt: skip
+    assert typed == ("no", None)
+    assert notes == [f"the prompt was NOT typed: {fleet_service._a_typed_command(KIMI, '/yolo')}"]
+    assert not pane.deliver_typed.called
+
+
+SID = "session_845a786e-2003-4d49-9243-b3f2c307dd19"
+
+
+def _wire(home: Path, *modes: str) -> Path:
+    """A session's main wire as 2.9.0 wrote it (measured), with a ``set_mode`` per mode."""
+    wire = home / "sessions" / "wd_w_b8968f35d574" / SID / "agents" / "main" / "wire.jsonl"
+    wire.parent.mkdir(parents=True)
+    records = [{"type": "turn.begin", "agentId": "main"}]
+    records += [{"type": "permission.set_mode", "agentId": "main", "mode": m} for m in modes]
+    records += [{"type": "permission.set_mode", "agentId": "sub-1", "mode": "auto"}]
+    wire.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    return wire
+
+
+@pytest.mark.parametrize(
+    ("modes", "named"),
+    [
+        (("manual", "auto"), "Never Ask (auto)"),
+        (("manual",), "Always Ask (manual)"),
+        (("auto", "yolo"), "Ask When Needed (yolo)"),
+        ((), "which rlx could not read"),
+    ],
+)
+def test_a_resume_with_no_mode_flag_says_the_mode_its_session_keeps(
+    tmp_path: Path, modes: tuple[str, ...], named: str
+) -> None:
+    """2.9.0 applies ``--yolo``/``--auto`` to a resumed session; with neither, the session's
+    own last ``permission.set_mode`` (its main agent's) comes back: the receipt names it."""
+    home = _kimi_home(tmp_path, None)
+    _wire(home, *modes)
+    assert KIMI.home_mode is not None
+    assert KIMI.home_mode.resumed(home, ["--plan"], SID) == (
+        f"Kimi Code resumes {SID} in the permission mode it last ran in, {named}: no flag of "
+        "Kimi Code's sets one that asks, so a resumed session keeps its own"
+    )
+    assert KIMI.home_mode.resumed(home, ["--yolo"], SID) is None
+    from aisquare.core.agent_adapters import kimi
+
+    assert kimi.session_mode(home, "../../etc") is None

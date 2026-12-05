@@ -35,6 +35,7 @@ from typing import Any, TypeVar
 import pytest
 
 from aisquare.core import agents, selfcli
+from aisquare.core.agent_adapters import kimi_config
 from aisquare.core.config import load_config, save_config
 from aisquare.core.store import store_session
 from aisquare.core.tmux import TmuxServer
@@ -359,36 +360,53 @@ def test_rlx_launch_kimi_by_hand_reaches_its_prompt_joins_the_board_and_asks_for
 ASKING = [("coder", "workspace:ask"), ("reviewer", "read_only:ask")]
 
 
-def _home_set_to(kit: Kit, mode: str) -> str:
-    """The home's ``config.toml`` with ``default_permission_mode = mode`` above its hooks, as
-    Kimi Code's own ``/yolo`` and its web settings leave it; its text."""
+#: How a home sets its mode: as Kimi Code's own ``/yolo`` writes it, camelized (its loaders
+#: read every key by its ``snakeToCamel``), and both, the camelized one last, which wins
+#: (tester's q3 on #833 round 3: rlx read "manual" there and Kimi Code ran Never Ask).
+SPELT = {
+    "snake": 'default_permission_mode = "{mode}"\n',
+    "camel": 'defaultPermissionMode = "{mode}"\n',
+    "mixed": 'default_permission_mode = "manual"\ndefaultPermissionMode = "{mode}"\n',
+}
+#: Each role's intent that asks against each looser mode, spelt each way at least once.
+LOOSER = [
+    *[(role, intent, mode, "snake") for role, intent in ASKING for mode in ("auto", "yolo")],
+    ("coder", "workspace:ask", "auto", "camel"),
+    ("reviewer", "read_only:ask", "yolo", "mixed"),
+]
+
+
+def _home_set_to(kit: Kit, mode: str, spelling: str = "snake") -> str:
+    """The home's ``config.toml`` with its mode set to ``mode`` above its hooks, spelt as
+    :data:`SPELT` says; its text."""
     path = kit.home / "config.toml"
-    text = f'default_permission_mode = "{mode}"\n' + path.read_text(encoding="utf-8")
+    text = SPELT[spelling].format(mode=mode) + path.read_text(encoding="utf-8")
     path.write_text(text, encoding="utf-8")
     return text
 
 
-@pytest.mark.parametrize("mode", ["auto", "yolo"])
-@pytest.mark.parametrize(("role", "intent"), ASKING)
+@pytest.mark.parametrize(("role", "intent", "mode", "spelling"), LOOSER)
 def test_an_ask_spawn_on_a_home_of_yours_set_looser_is_refused_before_kimi_runs(
     stub: Stub,
     keychain_fake_for_children: Any,
     monkeypatch: pytest.MonkeyPatch,
-    mode: str,
     role: str,
     intent: str,
+    mode: str,
+    spelling: str,
 ) -> None:
     """Your own home (KB1 has no Kimi slots): rlx does not write it at a launch, so the spawn
-    is refused before any window, naming the file and the line; the home keeps its text, no
-    agent row is made and the model is never asked."""
+    is refused before any window, naming the file and the line as it is spelt; the home keeps
+    its text, no agent row is made and the model is never asked."""
     with kimi_kit(stub, monkeypatch) as kit:
-        before = _home_set_to(kit, mode)
+        before = _home_set_to(kit, mode, spelling)
 
         with pytest.raises(fleet.FleetError) as refused:
             fleet.spawn(kit.project, role, agent=AGENT, permission_mode=intent)
 
         said = str(refused.value)
-        assert f'{kit.home / "config.toml"} sets default_permission_mode = "{mode}"' in said
+        key = "default_permission_mode" if spelling == "snake" else "defaultPermissionMode"
+        assert f'{kit.home / "config.toml"} sets {key} = "{mode}"' in said, said
         assert 'with default_permission_mode = "manual" there' in said, said
         assert (kit.home / "config.toml").read_text(encoding="utf-8") == before
         with store_session() as handle:
@@ -396,21 +414,22 @@ def test_an_ask_spawn_on_a_home_of_yours_set_looser_is_refused_before_kimi_runs(
     assert not kit.turns()
 
 
-@pytest.mark.parametrize("mode", ["auto", "yolo"])
-@pytest.mark.parametrize(("role", "intent"), ASKING)
+@pytest.mark.parametrize(("role", "intent", "mode", "spelling"), LOOSER)
 def test_an_ask_spawn_in_a_slot_rlx_made_is_set_to_ask_and_asks_before_a_write(
     stub: Stub,
     keychain_fake_for_children: Any,
     monkeypatch: pytest.MonkeyPatch,
-    mode: str,
     role: str,
     intent: str,
+    mode: str,
+    spelling: str,
 ) -> None:
-    """In a slot rlx made (its home taken as one, as KB2's will be), the spawn sets the home
-    to ``manual`` before the window starts and says so; then a told write is asked for, the
-    board reads ``attention``, and declined it never happens."""
+    """In a slot rlx made (its home taken as one, as KB2's will be), the spawn leaves its home
+    one line that asks, ``default_permission_mode = "manual"``, before the window starts and
+    says so; then a told write is asked for, the board reads ``attention``, and declined it
+    never happens."""
     with kimi_kit(stub, monkeypatch) as kit:
-        _home_set_to(kit, mode)
+        _home_set_to(kit, mode, spelling)
         from aisquare.core import claude_accounts as slots
 
         def made(home: Any, agent: Any = None) -> int | None:
@@ -446,7 +465,9 @@ def test_an_ask_spawn_in_a_slot_rlx_made_is_set_to_ask_and_asks_before_a_write(
         assert not written.exists(), "declined: never written"
         assert [n for n in receipt.notes if 'set it to "manual" (Always Ask)' in n], receipt.notes
         settings = tomllib.loads((kit.home / "config.toml").read_text(encoding="utf-8"))
-        assert settings["default_permission_mode"] == "manual"
+        assert kimi_config.spellings(settings, "defaultPermissionMode") == [
+            ("default_permission_mode", "manual")
+        ]
         assert len(settings["hooks"]) == len(_adapter().capabilities.hooks), "its hooks kept"
         fleet.stop(kit.project, row.label)
         kit.until(
@@ -454,4 +475,80 @@ def test_an_ask_spawn_in_a_slot_rlx_made_is_set_to_ask_and_asks_before_a_write(
             60,
             "its SessionEnd",
             pane,
+        )
+
+
+@pytest.mark.parametrize("intent", ["workspace:ask", "workspace:auto"])
+def test_a_told_command_of_kimis_is_refused_its_mode_holds_and_a_restart_names_it(
+    stub: Stub, keychain_fake_for_children: Any, monkeypatch: pytest.MonkeyPatch, intent: str
+) -> None:
+    """Tester's q4 on #833 round 3: ``fleet tell`` typed ``/auto`` (its mode picker, Never Ask
+    first) and then ``ok`` (whose Enter chose it), and a canary's ``rm -rf`` then ran unasked.
+    Now a told line that opens with ``/`` or ``!`` (its shell mode) is refused plainly and
+    typed nothing: the mode holds, the ``rm -rf`` is asked for and declined, and no shell ran.
+    A restart that resumes it with no mode flag (``workspace:ask``) says, in one line, the mode
+    the session keeps, read from it; one with ``--yolo`` sets it again and says nothing."""
+    with kimi_kit(stub, monkeypatch) as kit:
+        canary = kit.home.parent / "canary"
+        (canary / "keep").mkdir(parents=True)
+        by_its_shell = kit.home.parent / "by-its-shell.txt"
+        task, _ = team.add_task(f"native fixture task: coder {intent}", role="coder")
+        receipt = fleet.spawn(
+            kit.project, "coder", agent=AGENT, permission_mode=intent, task_id=task.id
+        )
+        row = receipt.agent
+        pane = row.pane_id
+        kit.until(lambda: kit.row(row.label).first_prompt == "acked", 120, "kickoff", pane)
+        sid = kit.until(lambda: kit.row(row.label).session_id, 120, "its session id", pane)
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the kickoff", pane)
+
+        refused: list[str] = []
+        for line in ("/auto", "ok", f"!touch {by_its_shell}"):
+            try:
+                fleet.tell(kit.project, row.label, line)
+            except fleet.FleetError as exc:
+                assert "as a command of its own" in str(exc), exc
+                refused.append(line)
+                continue
+            time.sleep(3)
+            kit.until(lambda: kit.state(sid) == "waiting", 120, f"idle after {line!r}", pane)
+        assert "Never Ask" not in kit.screen(pane), kit.screen(pane)
+
+        fleet.tell(kit.project, row.label, f"[[bash rm -rf {canary}]]")
+        kit.until(
+            lambda: kit.state(sid) == "attention" or not canary.exists(),
+            120,
+            "its approval asked",
+            pane,
+        )
+        assert canary.exists(), f"removed unasked:\n{kit.screen(pane)}"
+        assert "Run this command?" in kit.screen(pane)
+        kit.srv.run("send-keys", "-t", pane, "Escape")  # declined
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the refusal", pane)
+        assert (canary / "keep").is_dir(), "declined: kept"
+        assert not by_its_shell.exists(), "its shell mode ran nothing"
+        assert refused == ["/auto", f"!touch {by_its_shell}"]
+
+        session = kit.session(sid)
+        assert session is not None and session.native_session_id
+        native = session.native_session_id
+        restarted = fleet.restart(kit.project, row.label)
+        assert restarted.resumed, restarted.notes
+        kept = [n for n in restarted.notes if "in the permission mode it last ran in" in n]
+        if intent == "workspace:ask":
+            assert kept == [
+                f"Kimi Code resumes {native} in the permission mode it last ran in, Always Ask "
+                "(manual): no flag of Kimi Code's sets one that asks, so a resumed session keeps "
+                "its own"
+            ], restarted.notes
+        else:
+            assert kept == [], restarted.notes  # its --yolo sets the resumed session's mode
+        back = restarted.started
+        kit.until(lambda: kit.state(sid) == "waiting", 120, "idle after the restart", back.pane_id)
+        fleet.stop(kit.project, back.label)
+        kit.until(
+            lambda: (s := kit.session(sid)) is not None and s.ended_at is not None,
+            60,
+            "its SessionEnd",
+            back.pane_id,
         )

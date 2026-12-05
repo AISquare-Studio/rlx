@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
@@ -137,9 +138,49 @@ _MODE_FLAGS = frozenset({"-y", "--yolo", "--yes", "--auto-approve", "--auto", "-
 #: runs in its home's :data:`MODE_KEY`.
 _OWN_MODE_FLAGS = _MODE_FLAGS - {"--plan"}
 #: Its home's setting for the mode a launch with none of :data:`_OWN_MODE_FLAGS` runs in
-#: (``manual``, ``auto``, ``yolo``; none is ``manual``), and the value that asks.
+#: (``manual``, ``auto``, ``yolo``; none is ``manual``): the field its loaders read, any key
+#: whose ``snakeToCamel`` it is (:func:`kimi_config.field`), the key it writes itself, and the
+#: value that asks.
+MODE_FIELD = "defaultPermissionMode"
 MODE_KEY = "default_permission_mode"
 ASKS = "manual"
+#: Each mode as its screen names it.
+MODE_NAMES: Mapping[str, str] = MappingProxyType(
+    {"manual": "Always Ask", "yolo": "Ask When Needed", "auto": "Never Ask"}
+)
+#: A session id of its own (``session_<uuid4>``): the only name read as a folder of its home.
+_SESSION_ID = re.compile(r"session_[0-9a-fA-F-]+")
+
+
+def session_mode(home: Path, session_id: str) -> str | None:
+    """The permission mode ``session_id`` last ran in, as it records it and a resume (``-S``)
+    brings it back: the last ``permission.set_mode`` of its main agent's
+    ``sessions/<workdir>/<id>/agents/main/wire.jsonl`` (2.9.0, measured: ``/auto`` confirmed in
+    its picker wrote ``{"type": "permission.set_mode", "agentId": "main", "mode": "auto"}``).
+    ``None`` where none is recorded or it cannot be read."""
+    if not _SESSION_ID.fullmatch(session_id):
+        return None
+    found: str | None = None
+    for wire in sorted((home / "sessions").glob(f"*/{session_id}/agents/main/wire.jsonl")):
+        try:
+            with wire.open(encoding="utf-8", errors="replace") as lines:
+                for line in lines:
+                    if "permission.set_mode" not in line:
+                        continue
+                    with suppress(ValueError):
+                        record = json.loads(line)
+                        if (
+                            isinstance(record, dict)
+                            and record.get("type") == "permission.set_mode"
+                            and record.get("agentId") == "main"
+                            and isinstance(record.get("mode"), str)
+                        ):
+                            found = record["mode"]
+        except OSError:
+            continue
+    return found
+
+
 _ASKING = f'{MODE_KEY} = "{ASKS}"'
 
 
@@ -155,18 +196,25 @@ def _machine_policy() -> Path:
 
 def _machine_looser() -> LooserMode | None:
     """What of its machine's policy runs every home looser than asking: a
-    :data:`MODE_KEY` it pins to another mode (``config.toml``, then each of ``config.d/``, the
-    last one's), or a ``[permission] allowed_modes`` without :data:`ASKS` (``policy.toml``).
-    A file that cannot be read is passed over: Kimi Code then refuses to start."""
+    :data:`MODE_FIELD` it pins to another mode, or a ``[permission] allowed_modes`` without
+    :data:`ASKS` (``policy.toml``, whose schema takes that spelling alone and drops any
+    other). The mode is read as 2.9.0's ``mergeManagedToml`` and ``transformTomlData`` read
+    it: ``config.toml`` and then each of ``config.d/`` merged key by key (a key keeps its
+    first place, its last value), every key whose ``snakeToCamel`` is the field, the last of
+    them the one it runs on. A file that cannot be read is passed over: Kimi Code then
+    refuses to start."""
     root = _machine_policy()
-    pinned: tuple[Path, Any] | None = None
+    merged: dict[str, Any] = {}
+    origin: dict[str, Path] = {}
     for path in [root / CONFIG, *sorted((root / "config.d").glob("*.toml"))]:
-        found = _machine_file(path)
-        if MODE_KEY in found:
-            pinned = (path, found[MODE_KEY])
-    if pinned is not None and pinned[1] != ASKS:
-        spelled = kimi_config.spelled(MODE_KEY, pinned[1])
-        return LooserMode(spelled, pinned[0], pinnable=False, asking=_ASKING)
+        for key, value in _machine_file(path).items():
+            merged[key] = value
+            origin[key] = path
+    pinned = kimi_config.spellings(merged, MODE_FIELD)
+    if pinned and pinned[-1][1] != ASKS:
+        key, value = pinned[-1]
+        spelled = kimi_config.spelled(key, value)
+        return LooserMode(spelled, origin[key], pinnable=False, asking=_ASKING)
     policy = root / "policy.toml"
     permission = _machine_file(policy).get("permission")
     allowed = permission.get("allowed_modes") if isinstance(permission, dict) else None
@@ -190,10 +238,13 @@ def _machine_file(path: Path) -> dict[str, Any]:
 
 class KimiHomeMode:
     """:class:`~aisquare.core.agent_adapters.types.AgentHomeMode` for Kimi Code: with no
-    ``--yolo`` or ``--auto`` it starts in its home's :data:`MODE_KEY` (2.9.0's
+    ``--yolo`` or ``--auto`` it starts in its home's :data:`MODE_FIELD` (2.9.0's
     ``hydrateLazyConfigDefaults``: ``config.defaultPermissionMode ?? "manual"``), which its
-    own ``/yolo`` and its web settings write, under its machine's policy, which overrides every
-    home's (:func:`_machine_looser`). No flag of its own puts it in Always Ask."""
+    own ``/yolo`` and its web settings write as :data:`MODE_KEY`, and which any key whose
+    ``snakeToCamel`` it is sets too, the last in the file winning (``defaultPermissionMode =
+    "auto"`` after ``default_permission_mode = "manual"`` runs Never Ask: tester's q3 on
+    #833); under its machine's policy, which overrides every home's
+    (:func:`_machine_looser`). No flag of its own puts it in Always Ask."""
 
     def looser(self, home: Path, args: Sequence[str]) -> LooserMode | None:
         if any(word in _OWN_MODE_FLAGS for word in args):
@@ -204,26 +255,42 @@ class KimiHomeMode:
         path = home / CONFIG
         try:
             text = path.read_text(encoding="utf-8") if path.exists() else ""
-            value = kimi_config.settings(text).get(MODE_KEY, ASKS)
+            found = kimi_config.spellings(kimi_config.settings(text), MODE_FIELD)
         except (OSError, UnicodeError, ValueError) as exc:
             return LooserMode(f"{MODE_KEY}, unread ({exc})", path, True, _ASKING)
-        if value == ASKS:
+        if not found or found[-1][1] == ASKS:  # the last spelling is the one it runs on
             return None
-        return LooserMode(kimi_config.spelled(MODE_KEY, value), path, True, _ASKING)
+        key, value = found[-1]
+        return LooserMode(kimi_config.spelled(key, value), path, True, _ASKING)
 
     def pin(self, home: Path) -> str:
         from aisquare.core import agents
 
         path = home / CONFIG
         text = path.read_text(encoding="utf-8") if path.exists() else ""
-        was = kimi_config.settings(text).get(MODE_KEY)
-        body = kimi_config.with_value(text, MODE_KEY, ASKS)
+        found = kimi_config.spellings(kimi_config.settings(text), MODE_FIELD)
+        # Every spelling of it taken out, and one line that asks left in their place.
+        body = kimi_config.with_value(text, MODE_KEY, ASKS, name=MODE_FIELD)
         if body != text:
             agents.write_settings_text(path, body.encode("utf-8"))
-        said = kimi_config.spelled(MODE_KEY, was) if was is not None else f"no {MODE_KEY}"
+        said = kimi_config.spelled(*found[-1]) if found else f"no {MODE_KEY}"
         return (
             f"{LABEL}'s {path} had {said}, a slot rlx made: set it to "
             f"{json.dumps(ASKS)} (Always Ask), so this launch asks as its intent says"
+        )
+
+    def resumed(self, home: Path, args: Sequence[str], session_id: str) -> str | None:
+        """2.9.0 sets a resumed session's mode from ``--yolo`` or ``--auto``
+        (``applyStartupModesToResumedSession``); with neither, an ``ask`` intent's, the session
+        keeps the mode it last ran in (:func:`session_mode`), over its home's: one a person
+        set in its window comes back with it."""
+        if any(word in _OWN_MODE_FLAGS for word in args):
+            return None
+        mode = session_mode(home, session_id)
+        named = f"{MODE_NAMES.get(mode, mode)} ({mode})" if mode else "which rlx could not read"
+        return (
+            f"{LABEL} resumes {session_id} in the permission mode it last ran in, {named}: "
+            f"no flag of {LABEL}'s sets one that asks, so a resumed session keeps its own"
         )
 
 
@@ -271,6 +338,7 @@ class KimiAdapter:
         hooks_before_launch=True,
         approves_for_me=True,
         resumes_at_its_prompt=True,
+        command_prefixes=("/", "!"),
         tool_shell_env="KIMI_CODE_SESSION_ID",
         tool_shell_vars=("KIMI_CODE_WORKSPACE_ID",),
         launch_inputs=(HOME,),
