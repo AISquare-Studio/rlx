@@ -387,6 +387,14 @@ class AgentCapabilities:
     :attr:`starts_at_its_prompt`, and a resumed replacement's prompt (a restart's) is typed
     once that start has come: typed two seconds after its process ran, as a new one is,
     the keys reached it while it was still replaying the conversation, and were lost."""
+    orders_its_turns: bool = False
+    """The agent's hooks number its turns in order (``turn_id`` an integer, 0 first: Kimi Code's,
+    which its ``PermissionRequest``, ``PermissionResult``, ``Stop`` and ``Interrupt`` all carry)
+    and run as processes it does not wait for, so they can land out of order. A turn's end (its
+    ``stop`` or ``interrupt``) is recorded before it writes ``waiting``, and a ``tool_done`` or
+    an ``attention`` of a turn already over changes no state (``services.agent_events``): a
+    ``PermissionResult`` that landed after its own turn's end, an approval refused with Esc,
+    left the row ``working`` while the agent waited at its prompt (#117)."""
     command_prefixes: tuple[str, ...] = ()
     """The characters that make a line typed into the agent one of its own commands, not a
     message, where the fleet cannot see what the command opens: rlx types into it no line
