@@ -598,14 +598,24 @@ the owner's choice outlives a new key."""
 
 def auto_selectable(account: ClaudeAccount) -> bool:
     """Whether an automatic pick (headroom, rank order, a hand-over) may take ``account``:
-    every Anthropic-backed slot, and a Kimi-backed one the owner opted in while Kimi is on
-    (``core.experimental.kimi_enabled``, #127: off, a Kimi slot is in no automatic choice)."""
+    every Anthropic-backed slot, and a Kimi-backed one the owner opted in (:func:`opted_in`)
+    while Kimi is on (``core.experimental.kimi_enabled``, #127: off, a Kimi slot is in no
+    automatic choice, whatever its marker says)."""
+    if not opted_in(account):
+        return False
     if provider_of(account) is None:
         return True
     from aisquare.core import experimental
 
-    if not experimental.kimi_enabled():
-        return False
+    return experimental.kimi_enabled()
+
+
+def opted_in(account: ClaudeAccount) -> bool:
+    """Whether the owner opted ``account`` into automatic selection, as its marker records it
+    (``accounts enable``): what the list, the page and ``accounts enable`` say of a Kimi slot,
+    apart from Kimi's switch (#127's reopen, B1). Every Anthropic-backed slot is."""
+    if provider_of(account) is None:
+        return True
     from aisquare.core.agent_adapters.claude_provider import _marker
     from aisquare.core.parsed_files import parsed_or
 

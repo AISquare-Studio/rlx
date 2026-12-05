@@ -41,6 +41,7 @@ from aisquare.core.config import (
     ExplainabilitySettings,
     defaults_a_whole_file_reader_lacks,
     load_config,
+    salvaged_kimi,
     salvaged_remote,
     salvaged_start_at_login,
     save_config,
@@ -163,6 +164,7 @@ def initialize(
             with contextlib.suppress(OSError):
                 raw = paths.config_path().read_bytes()
                 start_at_login, remote = salvaged_start_at_login(raw), salvaged_remote(raw)
+                kimi = salvaged_kimi(raw)  # Kimi's off too (#127's reopen, B2)
             # Nothing can say what it configures, so the reset needs consent
             # (UnreadableConfigResetRefused).
             existing, unreadable = None, str(exc)

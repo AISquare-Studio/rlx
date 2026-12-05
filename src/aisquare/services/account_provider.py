@@ -211,7 +211,8 @@ def on_provider(
       at its first ``aisquare board`` (board #31421).
 
     An agent no provider backs is left as it is. While Kimi is off (#127), a launch onto a
-    Kimi slot is refused here before anything is rewritten (``claude_kimi.KimiOff``)."""
+    Kimi slot is refused here before anything is rewritten (``claude_kimi.KimiOff``), and every
+    other launch is left as it is (decision 146: :func:`inherited_routing` names nothing)."""
     if not claude_provider.hosts(agent):
         return OnProvider(list(argv), ())
     if routed is not None:
@@ -347,7 +348,13 @@ def inherited_routing(env: Mapping[str, str]) -> tuple[str, ...]:
     base URL, model pins, effort and context window, and every login variable beside them
     (``claude_provider.LOGIN_OVERRIDES``), which in such an environment is meant for Kimi (a
     shell set up by hand from Kimi's own guide exports a Kimi key as ``ANTHROPIC_API_KEY``) and
-    would otherwise reach the Anthropic API. Empty for any other environment."""
+    would otherwise reach the Anthropic API. Empty for any other environment, and for every one
+    while Kimi is off (decision 146): a hand-set base URL, model or key then passes through as
+    0.10.3's launch passed it, so neither :func:`scrub` nor :func:`anthropic_api_refusal` acts."""
+    from aisquare.core import experimental
+
+    if not experimental.kimi_enabled():
+        return ()
     base_url = env.get(claude_provider.BASE_URL_VAR, "").strip()
     routed_url = bool(base_url) and claude_provider.kimi_region(base_url) is not None
     kimi_model = any(

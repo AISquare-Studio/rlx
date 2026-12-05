@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 from rich.cells import cell_len, set_cell_size
+from rich.text import Text
 from textual.pilot import Pilot
 from textual.widget import Widget
 from textual.widgets import Button, OptionList, Select, Static
@@ -24,6 +25,7 @@ from aisquare.cli.ui.account_menus import KIMI
 from aisquare.cli.ui.views import accounts as accounts_view
 from aisquare.cli.ui.views.accounts import AccountsTable, AccountsView
 from aisquare.core import claude_accounts as core
+from aisquare.core import places
 from aisquare.core.agent_adapters import claude_kimi, claude_provider
 from aisquare.models import (
     MONTH_WINDOW,
@@ -539,3 +541,60 @@ def test_without_claude_code_its_entry_and_kimis_say_how_to_install_it() -> None
     for words, screen, login in drive(go, overview=missing):
         assert words == said and core.INSTALL_COMMAND not in words
         assert screen != "KimiAddScreen" and login is None
+
+
+# --- Kimi's switch off (#127's reopen B1, S2) ----------------------------------------------
+
+IN_THE_APP = "Kimi is experimental and off; turn it on in " + places.EXPERIMENTAL_IN_SETTINGS
+"""``core.experimental.kimi_off`` in the app: where in Settings, and no command to type."""
+
+
+def test_with_kimi_off_an_opted_in_kimi_row_reads_its_opt_in_and_the_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tester's B1: off, the opted-in row offered *Enable* (on, *Disable*), and enabling it
+        said "now in automatic selection". Its button reads the owner's opt-in either way, its name
+        says Kimi is off with the one line, and the fleet line leaves it out (no automatic choice
+        takes it). A press is refused by the switch in ``services.claude_accounts.set_disabled``
+    (``tests/test_kimi_flag.py``: ``accounts enable`` and ``disable`` go through it too)."""
+    from aisquare.core import experimental
+
+    kimi = _kimi_on_disk(tmp_path, 4)
+    assert claude_kimi.set_auto(kimi.account, True)
+    overview = _overview(*CLAUDE_ONLY.accounts, kimi)
+    monkeypatch.setenv(experimental.KIMI_ENV, "0")
+
+    async def go(pilot: Pilot[None]) -> tuple[str, str, str | None]:
+        app = fleet_app(pilot)
+        await pilot.resize_terminal(160, 40)
+        view = await open_accounts(pilot)
+        await settle_until(app, lambda: painted(view, 1, 2, 4))
+        row = next(r for r in view.query(accounts_view.AccountRow) if r.status.account.slot == 4)
+        fleet = _text_of(view.query_one("#fleet-summary", Static))
+        return row.toggle_label, fleet, row._cell_tooltip("name", Text("Kimi Code key"))
+
+    toggle, fleet, tooltip = drive(go, overview=overview)
+    assert toggle == "Disable"
+    assert fleet.startswith("2 enabled Claude Code accounts"), fleet
+    assert tooltip is not None and f"({IN_THE_APP})" in tooltip, tooltip
+
+
+def test_with_kimi_off_replace_key_says_the_line_and_opens_no_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """S2: the page's *Replace key* refusal, which no test caught."""
+    from aisquare.cli.ui.kimi_dialog import KimiAddScreen
+    from aisquare.core import experimental
+
+    overview = _overview(*CLAUDE_ONLY.accounts, _kimi_on_disk(tmp_path, 4))
+    monkeypatch.setenv(experimental.KIMI_ENV, "0")
+
+    async def go(pilot: Pilot[None]) -> tuple[bool, str]:
+        app = fleet_app(pilot)
+        view = await open_accounts(pilot)
+        view.open_kimi(replacing=4)
+        await settle(app)
+        return isinstance(app.screen, KimiAddScreen), notice(view)
+
+    opened, said = drive(go, overview=overview)
+    assert not opened and said == f"✗ {IN_THE_APP}", said

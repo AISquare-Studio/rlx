@@ -374,12 +374,13 @@ def describe_all(
 
 def _provider_shown(account: ClaudeAccount) -> AccountProvider | None:
     """A Kimi-backed slot's provider, as a listing shows it (``claude_provider``), with whether
-    an automatic pick may take it (``core.auto_selectable``); ``None`` for every other slot,
-    which costs no read past the provider's."""
+    the owner opted it into automatic selection (``core.opted_in``: its marker, apart from
+    Kimi's switch, which the listing says on its own, #127's reopen B1); ``None`` for every
+    other slot, which costs no read past the provider's."""
     provider = claude_provider.provider_of(account)
     if provider is None:
         return None
-    return provider.public().model_copy(update={"automatic": core.auto_selectable(account)})
+    return provider.public().model_copy(update={"automatic": core.opted_in(account)})
 
 
 def _hooks_installed(account: ClaudeAccount) -> bool:
@@ -1341,7 +1342,12 @@ def choose(
 def _refuse_held_only(accounts: Sequence[ClaudeAccount], agent: str, skip: Iterable[int]) -> None:
     """Raise :class:`HeldOut` when the only accounts of ``agent`` that could run this launch
     are Kimi-backed slots out of automatic selection: the launch would otherwise run on this
-    shell's own login, which no one chose either. Nothing when there is none."""
+    shell's own login, which no one chose either. Nothing when there is none, and nothing while
+    Kimi is off (#127): no Kimi slot is held then, it is out, as on a home without one."""
+    from aisquare.core import experimental
+
+    if not experimental.kimi_enabled():
+        return
     left = set(skip)
     held = [
         account
@@ -1596,6 +1602,7 @@ def set_default(
         )
     account = resolve(ref, agent=agent) if ref is not None else None
     if account is not None:
+        _refuse_kimi_off(account)  # a default is a launch's and an opt-in (#127)
         _take_on(account)
     whose = account.agent if account is not None else agent or AGENT
     if account is not None and account.disabled:
@@ -1611,7 +1618,7 @@ def set_default(
     # seq 31309; decision 31237 lists an explicit default), so it is opted in, as `accounts
     # enable` would, once the order says it is rank 1: a write the store refused leaves it as
     # it was (hard reviewer's N3 on #744). `accounts move <it> top` opts nothing in.
-    opt_in = account is not None and project is None and not core.auto_selectable(account)
+    opt_in = account is not None and project is None and not core.opted_in(account)
     try:
         with store_session() as store:
             # The row must exist before it can be the default.
@@ -1733,6 +1740,7 @@ def set_disabled(ref: str, disabled: bool) -> ClaudeAccount:
     Enabling a Kimi-backed slot is also the owner's opt-in to automatic selection, which a new
     one is held out of (``core.auto_selectable``); disabling it withdraws that too."""
     account = resolve(ref)
+    _refuse_kimi_off(account)  # the enable is a Kimi slot's opt-in, the disable its opt-out
     _take_on(account)
     from aisquare.core.agent_adapters import claude_kimi
 
@@ -1755,6 +1763,18 @@ def set_disabled(ref: str, disabled: bool) -> ClaudeAccount:
             )
     except sqlite3.Error as exc:
         raise AccountsUnreadable(f"the accounts registry cannot be written ({exc})") from exc
+
+
+def _refuse_kimi_off(account: ClaudeAccount) -> None:
+    """:class:`KimiOff` for a Kimi-backed ``account`` while Kimi is off (#127's reopen, B1):
+    an enable, a disable or a default would change what Kimi's own choice does, said in
+    words that no longer hold while it is off. Nothing for every other account."""
+    if claude_provider.provider_of(account) is None:
+        return
+    from aisquare.core import experimental
+
+    if not experimental.kimi_enabled():
+        raise KimiOff(experimental.kimi_off())
 
 
 def reorder(refs: Sequence[str]) -> list[ClaudeAccount]:

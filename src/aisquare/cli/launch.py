@@ -402,6 +402,8 @@ def _on_provider(
 
     try:
         rewritten = account_provider.on_provider(argv, env, routed, agent=agent)
+    except claude_kimi.KimiOff as exc:  # #127: a launch on a Kimi slot while Kimi is off
+        fail(str(exc), error="kimi_off", hint=str(exc))
     except claude_kimi.ModelRefused as exc:
         fail(str(exc), error="agent_configuration")
     for note in rewritten.notes:
@@ -799,6 +801,8 @@ def launch(
             choice = claude_accounts_service.choose(
                 account, role=role, project=project, agent=selected.adapter.id, pick=selected.pick
             )
+        except claude_accounts_service.KimiOff as exc:  # #127: its own code, its one line
+            fail(str(exc), error="kimi_off", hint=str(exc), ref=account)
         except claude_accounts_service.NoSuchAccount as exc:
             _refuse_an_ambiguous_account(exc)
             message = str(exc)
